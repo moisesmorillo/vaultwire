@@ -131,6 +131,120 @@ describe("MCP note read cancellation", () => {
 		expect(reads).toBe(0);
 	});
 
+	it("keeps stale tombstone ETag results without native links for inline reads", async () => {
+		const path = "Agents/gone.md";
+		const currentEtag = '"0123456789abcdef0123456789abcdef.2"';
+		const gateway = {
+			authorize: async () => ({
+				ok: true as const,
+				ticket: { id: "mcp-tombstone-ticket", expires_at: 1_000 },
+			}),
+			readText: async () => ({
+				ok: true as const,
+				body: {
+					path,
+					etag: currentEtag,
+					hash: "",
+					size: 0,
+					kind: "text" as const,
+					deleted: true,
+					origin: "mcp-client",
+					updated_at: 2,
+					content: null,
+					offset: 0,
+					length: 0,
+					truncated: false,
+				},
+			}),
+			readBlobMetadata: async () => {
+				throw new Error("Unexpected blob metadata read");
+			},
+			finishAdmission: async () => ({ ok: true as const }),
+		} as unknown as Parameters<typeof readMcpNote>[0];
+		const store: BlobContentStore = {
+			head: async () => undefined,
+			putVerified: async ({ payload_hash, size }) => ({
+				hash: payload_hash,
+				size,
+			}),
+			read: async () => {
+				throw new Error("Unexpected blob content read");
+			},
+		};
+
+		for (const include of [undefined, false]) {
+			const outcome = await readMcpNote(
+				gateway,
+				identity,
+				{ path, etag: '"0123456789abcdef0123456789abcdef.1"' },
+				store,
+				undefined,
+				include,
+			);
+			expect(outcome).toMatchObject({
+				ok: true,
+				value: { path, etag: currentEtag, truncated: false },
+			});
+			if (outcome.ok) expect(outcome.value).not.toHaveProperty("obsidian_uri");
+		}
+	});
+
+	it("keeps stale tombstone ETag results without native links for blob metadata", async () => {
+		const path = "Agents/gone-large.md";
+		const currentEtag = '"0123456789abcdef0123456789abcdef.2"';
+		const gateway = {
+			authorize: async () => ({
+				ok: true as const,
+				ticket: { id: "mcp-tombstone-blob-ticket", expires_at: 1_000 },
+			}),
+			readText: async () => ({
+				ok: false as const,
+				failure: { kind: "not_implemented" as const },
+			}),
+			readBlobMetadata: async () => ({
+				ok: true as const,
+				body: {
+					path,
+					etag: currentEtag,
+					hash: "",
+					size: 0,
+					kind: "blob" as const,
+					deleted: true,
+					origin: "mcp-client",
+					updated_at: 2,
+					large: false,
+				},
+			}),
+			finishAdmission: async () => ({ ok: true as const }),
+		} as unknown as Parameters<typeof readMcpNote>[0];
+		const store: BlobContentStore = {
+			head: async () => undefined,
+			putVerified: async ({ payload_hash, size }) => ({
+				hash: payload_hash,
+				size,
+			}),
+			read: async () => {
+				throw new Error("Tombstone cannot read blob content");
+			},
+		};
+
+		for (const include of [undefined, false]) {
+			const outcome = await readMcpNote(
+				gateway,
+				identity,
+				{ path, etag: '"0123456789abcdef0123456789abcdef.1"' },
+				store,
+				undefined,
+				include,
+			);
+			expect(outcome).toMatchObject({
+				ok: true,
+				value: { path, etag: currentEtag, truncated: true },
+			});
+			if (outcome.ok) expect(outcome.value).not.toHaveProperty("obsidian_uri");
+		}
+	});
+
 	it("joins a started blob read before the shared read slot can be reused", async () => {
 		const started = barrier();
 		const cancelStarted = barrier();

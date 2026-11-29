@@ -52,7 +52,7 @@ describe("MCP read schemas", () => {
 	});
 
 	it("accepts optional native URI fields on note result paths", () => {
-		const uri = "obsidian://open?path=Agents%2FNote.md";
+		const uri = "obsidian://open?file=Agents%2FNote.md";
 		expect(
 			McpListNotesResultSchema.safeParse({
 				epoch: "0123456789abcdef0123456789abcdef",
@@ -105,7 +105,7 @@ describe("MCP read schemas", () => {
 					size: 1,
 					updated_at: 1,
 					large: false,
-					obsidian_uri: "obsidian://open?path=Data%2FIndex.base",
+					obsidian_uri: "obsidian://open?file=Data%2FIndex.base",
 				},
 			],
 		};
@@ -114,15 +114,20 @@ describe("MCP read schemas", () => {
 
 	it("formats one validated path without targeting ambiguous hash paths", () => {
 		expect(formatObsidianUri("Folder/Nested Note.md")).toBe(
-			"obsidian://open?path=Folder%2FNested%20Note.md",
+			"obsidian://open?file=Folder%2FNested%20Note.md",
 		);
 		expect(formatObsidianUri("Folder/a+b%20.md")).toBe(
-			"obsidian://open?path=Folder%2Fa%2Bb%2520.md",
+			"obsidian://open?file=Folder%2Fa%2Bb%2520.md",
 		);
 		expect(formatObsidianUri("Café.md")).toBe(
-			"obsidian://open?path=Caf%C3%A9.md",
+			"obsidian://open?file=Caf%C3%A9.md",
 		);
 		expect(formatObsidianUri("Folder/heading#part.md")).toBeUndefined();
+		expect(formatObsidianUri("Folder/\uD800.md")).toBeUndefined();
+		expect(formatObsidianUri("Folder/\uDC00.md")).toBeUndefined();
+		expect(formatObsidianUri("Folder/💖.md")).toBe(
+			"obsidian://open?file=Folder%2F%F0%9F%92%96.md",
+		);
 		expect(() => formatObsidianUri("../invalid.md")).toThrow();
 	});
 

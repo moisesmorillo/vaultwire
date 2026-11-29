@@ -750,7 +750,7 @@ describe("production MCP transport", () => {
 			expect.objectContaining({
 				path,
 				updated_at: expect.any(Number),
-				obsidian_uri: `obsidian://open?path=${encodeURIComponent(path)}`,
+				obsidian_uri: `obsidian://open?file=${encodeURIComponent(path)}`,
 			}),
 		]);
 		const legacyList = await postMcp(token, {
@@ -792,7 +792,7 @@ describe("production MCP transport", () => {
 		expect(linkedListResult.result?.structuredContent?.entries).toEqual([
 			expect.objectContaining({
 				path,
-				obsidian_uri: `obsidian://open?path=${encodeURIComponent(path)}`,
+				obsidian_uri: `obsidian://open?file=${encodeURIComponent(path)}`,
 			}),
 		]);
 		const largePath = "Agents/large.md";
@@ -882,8 +882,10 @@ describe("production MCP transport", () => {
 			result?: {
 				structuredContent?: {
 					epoch?: string;
+					etag?: string;
 					content?: string;
 					truncated?: boolean;
+					obsidian_uri?: string;
 				};
 			};
 		};
@@ -892,6 +894,39 @@ describe("production MCP transport", () => {
 		);
 		expect(largeResult.result?.structuredContent?.content).toBe("💖");
 		expect(largeResult.result?.structuredContent?.truncated).toBe(true);
+		expect(largeResult.result?.structuredContent?.obsidian_uri).toBe(
+			"obsidian://open?file=Agents%2Flarge.md",
+		);
+		const legacyBlobRead = await postMcp(token, {
+			jsonrpc: "2.0",
+			id: 44,
+			method: "tools/call",
+			params: {
+				name: "read_note",
+				arguments: {
+					path: largePath,
+					offset: 999_999,
+					length: 2,
+					include_obsidian_uri: false,
+				},
+			},
+		});
+		const legacyBlobResult = (await legacyBlobRead.json()) as {
+			result?: {
+				structuredContent?: {
+					etag?: string;
+					content?: string;
+					obsidian_uri?: string;
+				};
+			};
+		};
+		expect(legacyBlobResult.result?.structuredContent?.content).toBe("💖");
+		expect(legacyBlobResult.result?.structuredContent).not.toHaveProperty(
+			"obsidian_uri",
+		);
+		expect(legacyBlobResult.result?.structuredContent?.etag).toBe(
+			largeResult.result?.structuredContent?.etag,
+		);
 		const oversizedResult = await postMcp(token, {
 			jsonrpc: "2.0",
 			id: 32,
@@ -936,7 +971,7 @@ describe("production MCP transport", () => {
 			"Initial mcp",
 		);
 		expect(readResult.result?.structuredContent?.obsidian_uri).toBe(
-			`obsidian://open?path=${encodeURIComponent(path)}`,
+			`obsidian://open?file=${encodeURIComponent(path)}`,
 		);
 		const legacyRead = await postMcp(token, {
 			jsonrpc: "2.0",
@@ -975,7 +1010,7 @@ describe("production MCP transport", () => {
 		};
 		expect(linkedReadResult.result?.structuredContent?.etag).toBe(etag);
 		expect(linkedReadResult.result?.structuredContent?.obsidian_uri).toBe(
-			`obsidian://open?path=${encodeURIComponent(path)}`,
+			`obsidian://open?file=${encodeURIComponent(path)}`,
 		);
 		const current = await SELF.fetch("https://service.test/v1/vault", {
 			headers: auth,
@@ -1027,7 +1062,7 @@ describe("production MCP transport", () => {
 		);
 		expect(
 			searchResult.result?.structuredContent?.results?.[0]?.obsidian_uri,
-		).toBe(`obsidian://open?path=${encodeURIComponent(path)}`);
+		).toBe(`obsidian://open?file=${encodeURIComponent(path)}`);
 		const legacySearch = await postMcp(token, {
 			jsonrpc: "2.0",
 			id: 40,
@@ -1068,7 +1103,7 @@ describe("production MCP transport", () => {
 			linkedSearchResult.result?.structuredContent?.results?.[0],
 		).toMatchObject({
 			path,
-			obsidian_uri: `obsidian://open?path=${encodeURIComponent(path)}`,
+			obsidian_uri: `obsidian://open?file=${encodeURIComponent(path)}`,
 		});
 		expect(searchResult.result?.structuredContent?.indexed_files).toBe(257);
 		expect(searchResult.result?.structuredContent?.unindexed_large_files).toBe(

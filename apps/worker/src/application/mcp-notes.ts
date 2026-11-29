@@ -178,7 +178,12 @@ function createMcpReadOwner(
 	};
 }
 
-/** Traverse bounded manifest batches and bound only matching MCP result rows and bytes. */
+/**
+ * Traverse bounded manifest batches and bound matching MCP result rows and bytes.
+ *
+ * Include eligible URIs when the option is omitted or true. False omits the URI
+ * fields and preserves legacy output. Ambiguous `#` paths remain unlinked.
+ */
 export async function listMcpNotes(
 	gateway: McpNotesGateway,
 	identity: AuthorizationContext,
@@ -237,7 +242,12 @@ export async function listMcpNotes(
 	});
 }
 
-/** Read one selected revision and transfer its admission with the bounded fragment. */
+/**
+ * Read one selected revision and transfer its admission with the bounded fragment.
+ *
+ * Include eligible URIs when the option is omitted or true. False preserves the
+ * legacy fields. Stale ETag tombstone receipts stay successful and omit the URI.
+ */
 export async function readMcpNote(
 	gateway: Pick<
 		TextVaultGateway,
@@ -294,7 +304,10 @@ export async function readMcpNote(
 							path: input.path,
 							etag: blob.body.etag,
 							truncated: true,
-							...noteObsidianUri(input.path, includeObsidianUri),
+							...noteObsidianUri(
+								input.path,
+								includeObsidianUri && !blob.body.deleted,
+							),
 						},
 					};
 				if (blob.body.deleted)
@@ -311,7 +324,12 @@ export async function readMcpNote(
 					return {
 						ok: true,
 						epoch,
-						value: { path: input.path, etag: blob.body.etag, ...content },
+						value: {
+							path: input.path,
+							etag: blob.body.etag,
+							...content,
+							...noteObsidianUri(input.path, includeObsidianUri),
+						},
 					};
 				} catch (error) {
 					if (signal?.aborted)
@@ -334,7 +352,10 @@ export async function readMcpNote(
 						path: input.path,
 						etag: selected.body.etag,
 						truncated: selected.body.truncated,
-						...noteObsidianUri(input.path, includeObsidianUri),
+						...noteObsidianUri(
+							input.path,
+							includeObsidianUri && !selected.body.deleted,
+						),
 					},
 				};
 			if (selected.body.deleted)
@@ -425,7 +446,12 @@ async function readBlobTextFragment(
 	}
 }
 
-/** Search under existing read admission and transfer it to response production. */
+/**
+ * Search under existing read admission and transfer it to response production.
+ *
+ * Include eligible hit URIs when the option is omitted or true. False omits them
+ * and preserves legacy fields. Ambiguous `#` paths remain unlinked.
+ */
 export async function searchMcpNotes(
 	gateway: McpNotesGateway,
 	identity: AuthorizationContext,
