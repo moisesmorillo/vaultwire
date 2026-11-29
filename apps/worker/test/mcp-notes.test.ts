@@ -131,6 +131,63 @@ describe("MCP note read cancellation", () => {
 		expect(reads).toBe(0);
 	});
 
+	it("honors include_obsidian_uri:false from the direct read input", async () => {
+		const path = "Agents/direct-option.md";
+		const etag = '"0123456789abcdef0123456789abcdef.1"';
+		const content = "note";
+		const gateway = {
+			authorize: async () => ({
+				ok: true as const,
+				ticket: { id: "mcp-direct-option-ticket", expires_at: 1_000 },
+			}),
+			readText: async () => ({
+				ok: true as const,
+				body: {
+					path,
+					etag,
+					hash: "a".repeat(64),
+					size: content.length,
+					kind: "text" as const,
+					deleted: false,
+					origin: "mcp-client",
+					updated_at: 1,
+					content,
+					offset: 0,
+					length: content.length,
+					truncated: false,
+				},
+			}),
+			readBlobMetadata: async () => {
+				throw new Error("Unexpected blob metadata read");
+			},
+			finishAdmission: async () => ({ ok: true as const }),
+		} as unknown as Parameters<typeof readMcpNote>[0];
+		const store: BlobContentStore = {
+			head: async () => undefined,
+			putVerified: async ({ payload_hash, size }) => ({
+				hash: payload_hash,
+				size,
+			}),
+			read: async () => {
+				throw new Error("Unexpected blob content read");
+			},
+		};
+		const outcome = await readMcpNote(
+			gateway,
+			identity,
+			{
+				path,
+				include_obsidian_uri: false,
+			},
+			store,
+		);
+		expect(outcome).toMatchObject({
+			ok: true,
+			value: { path, etag, content, truncated: false },
+		});
+		if (outcome.ok) expect(outcome.value).not.toHaveProperty("obsidian_uri");
+	});
+
 	it("keeps stale tombstone ETag results without native links for inline reads", async () => {
 		const path = "Agents/gone.md";
 		const currentEtag = '"0123456789abcdef0123456789abcdef.2"';
@@ -176,10 +233,12 @@ describe("MCP note read cancellation", () => {
 			const outcome = await readMcpNote(
 				gateway,
 				identity,
-				{ path, etag: '"0123456789abcdef0123456789abcdef.1"' },
+				{
+					path,
+					etag: '"0123456789abcdef0123456789abcdef.1"',
+					include_obsidian_uri: include,
+				},
 				store,
-				undefined,
-				include,
 			);
 			expect(outcome).toMatchObject({
 				ok: true,
@@ -232,10 +291,12 @@ describe("MCP note read cancellation", () => {
 			const outcome = await readMcpNote(
 				gateway,
 				identity,
-				{ path, etag: '"0123456789abcdef0123456789abcdef.1"' },
+				{
+					path,
+					etag: '"0123456789abcdef0123456789abcdef.1"',
+					include_obsidian_uri: include,
+				},
 				store,
-				undefined,
-				include,
 			);
 			expect(outcome).toMatchObject({
 				ok: true,

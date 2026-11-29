@@ -257,8 +257,8 @@ export async function readMcpNote(
 	input: McpReadNoteInput,
 	store: BlobContentStore,
 	signal?: AbortSignal,
-	includeObsidianUri = true,
 ): Promise<McpReadOutcome<Omit<McpReadNoteResult, "epoch">>> {
+	const includeObsidianUri = input.include_obsidian_uri !== false;
 	const begun = await gateway.authorize(identity, {
 		op: "read",
 		paths: [input.path],

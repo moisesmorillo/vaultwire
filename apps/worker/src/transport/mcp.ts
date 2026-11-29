@@ -496,14 +496,7 @@ export function createMcpServer(
 			return toolOutcome(
 				gateway,
 				identity,
-				await readMcpNote(
-					gateway,
-					identity,
-					parsed,
-					store,
-					signal,
-					parsed.include_obsidian_uri !== false,
-				),
+				await readMcpNote(gateway, identity, parsed, store, signal),
 				reportBoundaryFailure,
 				adoptReadOwner,
 			);

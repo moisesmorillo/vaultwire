@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@pi'
 created_date: '2026-11-29T04:38:00Z'
-updated_date: '2026-11-29T05:10:00Z'
+updated_date: '2026-11-29T05:20:00Z'
 labels: []
 dependencies: []
 type: feature
@@ -41,4 +41,6 @@ RED/GREEN evidence: corrective RED tests failed on the wrong URI query key and f
 Validation: bun run docs:check passed. bun run check passed. Lint reported existing warnings and informational findings without errors. Type checks passed for tooling, protocol, plugin, and worker. Tests passed: tooling 108, protocol 347, plugin 921 with 1 skipped, worker 1,187. Builds passed for protocol, plugin, and Worker dry-run. No personal vault data or Cloudflare deployment was used.
 
 Parent review and publication remain pending. The plan records the exact native file query key and omission rules. The task and approved plan remain included in the change.
+
+Final branch review note 1: readMcpNote now derives the URI option from input.include_obsidian_uri; the public read_note transport passes the parsed input without a duplicate flag. A direct test with include_obsidian_uri:false first failed because it returned a URI, then passed after the change. readMcpBase supplies false in its input, and the MCP Base integration test still parses the read result against McpReadBaseResultSchema without a link field. Final branch review note 2: docs/spec.md now states stale ETag tombstone reads keep their successful current-ETag, no-content receipt and omit obsidian_uri. It includes a clickable Markdown link and the exact synthetic URI obsidian://open?file=Agents%2FExamples%2FRelease%20Plan.md. docs:check passed. bun run check passed with lint warnings and informational findings only, all type checks, tests, and builds passed.
 <!-- SECTION:NOTES:END -->
