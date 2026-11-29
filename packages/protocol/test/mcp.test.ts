@@ -1,8 +1,13 @@
 import {
+	formatObsidianUri,
 	McpHistoryResultSchema,
+	McpListBasesResultSchema,
 	McpListNotesInputSchema,
+	McpListNotesResultSchema,
 	McpReadNoteInputSchema,
+	McpReadNoteResultSchema,
 	McpSearchNotesInputSchema,
+	McpSearchNotesResultSchema,
 } from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
 
@@ -18,6 +23,107 @@ describe("MCP read schemas", () => {
 				length: 20,
 			}).success,
 		).toBe(true);
+	});
+
+	it("accepts the native URI option on note read requests", () => {
+		expect(
+			McpListNotesInputSchema.safeParse({ include_obsidian_uri: true }).success,
+		).toBe(true);
+		expect(
+			McpReadNoteInputSchema.safeParse({
+				path: "Agents/Note.md",
+				include_obsidian_uri: true,
+			}).success,
+		).toBe(true);
+		expect(
+			McpSearchNotesInputSchema.safeParse({
+				query: "agent",
+				include_obsidian_uri: true,
+			}).success,
+		).toBe(true);
+		expect(
+			McpListNotesInputSchema.safeParse({ include_obsidian_uri: false })
+				.success,
+		).toBe(true);
+		expect(
+			McpListNotesInputSchema.safeParse({ include_obsidian_uri: "yes" })
+				.success,
+		).toBe(false);
+	});
+
+	it("accepts optional native URI fields on note result paths", () => {
+		const uri = "obsidian://open?path=Agents%2FNote.md";
+		expect(
+			McpListNotesResultSchema.safeParse({
+				epoch: "0123456789abcdef0123456789abcdef",
+				entries: [
+					{
+						path: "Agents/Note.md",
+						etag: '"0123456789abcdef0123456789abcdef.1"',
+						size: 1,
+						updated_at: 1,
+						large: false,
+						obsidian_uri: uri,
+					},
+				],
+			}).success,
+		).toBe(true);
+		expect(
+			McpReadNoteResultSchema.safeParse({
+				epoch: "0123456789abcdef0123456789abcdef",
+				path: "Agents/Note.md",
+				etag: '"0123456789abcdef0123456789abcdef.1"',
+				truncated: false,
+				obsidian_uri: uri,
+			}).success,
+		).toBe(true);
+		expect(
+			McpSearchNotesResultSchema.safeParse({
+				epoch: "0123456789abcdef0123456789abcdef",
+				results: [
+					{
+						path: "Agents/Note.md",
+						etag: '"0123456789abcdef0123456789abcdef.1"',
+						snippet: "agent",
+						score: 1,
+						obsidian_uri: uri,
+					},
+				],
+				indexed_files: 1,
+				unindexed_large_files: 0,
+			}).success,
+		).toBe(true);
+	});
+
+	it("keeps Base result contracts separate from note URI fields", () => {
+		const baseResult = {
+			epoch: "0123456789abcdef0123456789abcdef",
+			entries: [
+				{
+					path: "Data/Index.base",
+					etag: '"0123456789abcdef0123456789abcdef.1"',
+					size: 1,
+					updated_at: 1,
+					large: false,
+					obsidian_uri: "obsidian://open?path=Data%2FIndex.base",
+				},
+			],
+		};
+		expect(McpListBasesResultSchema.safeParse(baseResult).success).toBe(false);
+	});
+
+	it("formats one validated path without targeting ambiguous hash paths", () => {
+		expect(formatObsidianUri("Folder/Nested Note.md")).toBe(
+			"obsidian://open?path=Folder%2FNested%20Note.md",
+		);
+		expect(formatObsidianUri("Folder/a+b%20.md")).toBe(
+			"obsidian://open?path=Folder%2Fa%2Bb%2520.md",
+		);
+		expect(formatObsidianUri("Café.md")).toBe(
+			"obsidian://open?path=Caf%C3%A9.md",
+		);
+		expect(formatObsidianUri("Folder/heading#part.md")).toBeUndefined();
+		expect(() => formatObsidianUri("../invalid.md")).toThrow();
 	});
 
 	it("rejects unknown fields and invalid search bounds", () => {

@@ -460,7 +460,8 @@ export function createMcpServer(
 	server.registerTool(
 		"list_notes",
 		{
-			description: "List live Markdown and Canvas notes.",
+			description:
+				"List live Markdown and Canvas notes. Results include native links by default. Ambiguous # paths omit links. Set include_obsidian_uri to false to keep the legacy fields.",
 			inputSchema: fromJsonSchema(McpListNotesToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(McpListNotesOutputSchema as JsonSchemaType),
 		},
@@ -475,6 +476,7 @@ export function createMcpServer(
 					parsed.prefix,
 					parsed.include_large,
 					signal,
+					parsed.include_obsidian_uri !== false,
 				),
 				reportBoundaryFailure,
 				adoptReadOwner,
@@ -484,7 +486,8 @@ export function createMcpServer(
 	server.registerTool(
 		"read_note",
 		{
-			description: "Read a note or a bounded UTF-16 fragment.",
+			description:
+				"Read a note or a bounded UTF-16 fragment. Results include a native link by default. Ambiguous # paths omit links. Set include_obsidian_uri to false to keep the legacy fields.",
 			inputSchema: fromJsonSchema(McpReadNoteToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(McpReadNoteOutputSchema as JsonSchemaType),
 		},
@@ -493,7 +496,14 @@ export function createMcpServer(
 			return toolOutcome(
 				gateway,
 				identity,
-				await readMcpNote(gateway, identity, parsed, store, signal),
+				await readMcpNote(
+					gateway,
+					identity,
+					parsed,
+					store,
+					signal,
+					parsed.include_obsidian_uri !== false,
+				),
 				reportBoundaryFailure,
 				adoptReadOwner,
 			);
@@ -502,7 +512,8 @@ export function createMcpServer(
 	server.registerTool(
 		"search_notes",
 		{
-			description: "Search note content using literal substring semantics.",
+			description:
+				"Search note content using literal substring semantics. Results include native links by default. Ambiguous # paths omit links. Set include_obsidian_uri to false to keep the legacy fields.",
 			inputSchema: fromJsonSchema(McpSearchNotesToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(
 				McpSearchNotesOutputSchema as JsonSchemaType,
@@ -520,6 +531,7 @@ export function createMcpServer(
 					parsed.query,
 					parsed.limit,
 					signal,
+					parsed.include_obsidian_uri !== false,
 				),
 				reportBoundaryFailure,
 				adoptReadOwner,

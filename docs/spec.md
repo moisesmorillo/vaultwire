@@ -545,9 +545,9 @@ Transport: Streamable HTTP at `/mcp`. Auth: Bearer token from §9; resource meta
 
 | Tool | Scope | Arguments | Returns |
 | --- | --- | --- | --- |
-| `list_notes` | read | `prefix?`, `include_large?` | paths with `etag, size, updated_at, large` |
-| `read_note` | read | `path`, `etag?`, `offset?`, `length?` | `content`, `etag`, `truncated`. A supplied `etag` that no longer matches current returns the current `etag` and no content, so fragments never mix revisions |
-| `search_notes` | read | `query`, `limit?` | `[{path, etag, snippet, score}]` (§10) |
+| `list_notes` | read | `prefix?`, `include_large?`, `include_obsidian_uri?` | paths with `etag, size, updated_at, large`, and `obsidian_uri` unless explicitly false |
+| `read_note` | read | `path`, `etag?`, `offset?`, `length?`, `include_obsidian_uri?` | `content`, `etag`, `truncated`, and `obsidian_uri` unless explicitly false. A supplied `etag` that no longer matches current returns the current `etag` and no content, so fragments never mix revisions |
+| `search_notes` | read | `query`, `limit?`, `include_obsidian_uri?` | `[{path, etag, snippet, score, obsidian_uri}]` unless explicitly false (§10) |
 | `create_note` | write | `path`, `content`, `epoch`, `idempotency_key?` | `etag`. Create-only; `409` if exists (includes existing `etag`); `409 epoch_mismatch` if `epoch` is stale |
 | `update_note` | write | `path`, `content`, `etag`, `idempotency_key?` | new `etag`. `412` with current `etag` (and content, since MCP agents hold `read`) on mismatch |
 | `append_to_note` | write | `path`, `text`, `epoch`, **`idempotency_key` (required)** | new `etag`. `409` on tombstone; `409 epoch_mismatch` if stale; `413` if result > 1 MB |
@@ -561,6 +561,8 @@ Transport: Streamable HTTP at `/mcp`. Auth: Bearer token from §9; resource meta
 | `update_base` | write | `path`, `content`, `etag`, `idempotency_key?` | new `etag`; exact-revision replacement |
 | `delete_base` | delete | `path`, `etag` | tombstone `etag`; requires explicit `vault:delete` |
 | `validate_base` | read | `content` | current `epoch`, structural-only validity, and bounded diagnostics |
+
+MCP note read, list, and search results include `obsidian_uri` by default. Set `include_obsidian_uri: false` to retain the exact legacy result fields. Setting it to true also includes links. Each URI uses the vault-relative path and does not name a vault. Clients can show the URI as a clickable native link and as copyable text. The link identifies a path, not an ETag or revision. A rename can make it point to no note. Literal `#` paths keep their original `path` and omit `obsidian_uri` because the target can be ambiguous. The list still allows at most 256 entries and 65,536 serialized bytes. If links exceed that budget, the tool returns `result_too_large` without a partial list. Retry with `include_obsidian_uri: false` to request the legacy bounded list. Base results, HTTP and sync contracts, and mutation receipts do not include these links.
 
 Base paths use the canonical vault path rules and must end in the final `.base` extension (ASCII case-insensitive). Create, update, and validate accept at most 65,536 UTF-8 bytes. Reads retain bounded fragment behavior and can read larger Base files. Create and update check write scope, revocation, and current epoch before bounded structure validation. Base writes preserve raw text, including comments, whitespace, unknown settings, formulas, and view fields. Formula and summary values stay YAML strings, as required by official Bases syntax. Validation checks bounded YAML syntax and known structure only. It does not evaluate filters or formulas, return parsed Base data, or change file properties. Parser limits are 65,536 bytes, 16,384 lexical tokens, 34 stack entries, 32 indicators per line, depth 32, 16,384 syntax nodes, and at most 8 diagnostics of 256 characters. Validation uses `vault:read`, the MCP read slot, and envelope reservation but no durable read admission. There is no `query_base` tool or query engine.
 

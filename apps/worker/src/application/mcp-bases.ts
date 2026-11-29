@@ -111,7 +111,7 @@ export function readMcpBase(
 			ok: false as const,
 			failure: { kind: "invalid_request" as const },
 		});
-	return readMcpNote(gateway, identity, input, store, signal);
+	return readMcpNote(gateway, identity, input, store, signal, false);
 }
 
 /** Create a Base only when its path is absent in the supplied vault epoch. */

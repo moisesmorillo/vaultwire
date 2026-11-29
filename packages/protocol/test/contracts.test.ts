@@ -29,6 +29,7 @@ describe("protocol contract modules", () => {
 
 	it("keeps codec modules limited to executable helpers", () => {
 		expect(Object.keys(pathCodecs).sort()).toEqual([
+			"formatObsidianUri",
 			"normalizePath",
 			"pathKey",
 		]);
@@ -61,6 +62,7 @@ describe("protocol contract modules", () => {
 		expect(protocol.ETagSchema).toBe(etagSchemas.ETagSchema);
 		expect(protocol.normalizePath).toBe(pathCodecs.normalizePath);
 		expect(protocol.pathKey).toBe(pathCodecs.pathKey);
+		expect(protocol.formatObsidianUri).toBe(pathCodecs.formatObsidianUri);
 		expect(protocol.formatETag).toBe(etagCodecs.formatETag);
 		expect(protocol.parseETag).toBe(etagCodecs.parseETag);
 	});

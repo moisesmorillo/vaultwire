@@ -96,6 +96,41 @@ describe("MCP list preparation cancellation", () => {
 });
 
 describe("MCP note read cancellation", () => {
+	it("does not return a native link when read authorization fails", async () => {
+		let reads = 0;
+		const gateway = {
+			authorize: async () => ({
+				ok: false as const,
+				failure: { kind: "forbidden_scope" as const },
+			}),
+			readText: async () => {
+				reads += 1;
+				throw new Error("Unauthorized read reached storage");
+			},
+		} as unknown as Parameters<typeof readMcpNote>[0];
+		const store: BlobContentStore = {
+			head: async () => undefined,
+			putVerified: async ({ payload_hash, size }) => ({
+				hash: payload_hash,
+				size,
+			}),
+			read: async () => {
+				throw new Error("Unauthorized read reached blob storage");
+			},
+		};
+		const outcome = await readMcpNote(
+			gateway,
+			{ ...identity, scopes: ["vault:write"] },
+			{ path: "Agents/private.md" },
+			store,
+		);
+		expect(outcome).toEqual({
+			ok: false,
+			failure: { kind: "forbidden_scope" },
+		});
+		expect(reads).toBe(0);
+	});
+
 	it("joins a started blob read before the shared read slot can be reused", async () => {
 		const started = barrier();
 		const cancelStarted = barrier();

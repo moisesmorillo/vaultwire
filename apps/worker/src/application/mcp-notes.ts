@@ -9,7 +9,11 @@ import type {
 	McpReadNoteResult,
 	McpSearchNotesResult,
 } from "@vaultwire/protocol";
-import { classifyFilePath, EMPTY_PAYLOAD_HASH } from "@vaultwire/protocol";
+import {
+	classifyFilePath,
+	EMPTY_PAYLOAD_HASH,
+	formatObsidianUri,
+} from "@vaultwire/protocol";
 import type { BlobContentStore } from "@worker/application/blobs";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import { McpListResultBudget } from "@worker/application/mcp-list-budget";
@@ -65,6 +69,16 @@ export type McpReadOutcome<T extends object> =
 export type McpEpochOutcome =
 	| { ok: true; epoch: string }
 	| { ok: false; failure: FileFailure };
+
+/** Add one native path URI only when the caller requests an unambiguous target. */
+function noteObsidianUri(
+	path: string,
+	include: boolean,
+): { obsidian_uri?: string } {
+	if (!include) return {};
+	const uri = formatObsidianUri(path);
+	return uri === undefined ? {} : { obsidian_uri: uri };
+}
 
 /** Check scope and authoritative revocation before returning the current epoch. */
 export async function currentMcpEpoch(
@@ -171,6 +185,7 @@ export async function listMcpNotes(
 	prefix?: string,
 	includeLarge = false,
 	signal?: AbortSignal,
+	includeObsidianUri = true,
 ): Promise<McpReadOutcome<Pick<McpListNotesResult, "entries">>> {
 	const opened = await openManifestRead(
 		gateway,
@@ -199,12 +214,16 @@ export async function listMcpNotes(
 					continue;
 				if (row.updated_at === undefined)
 					return { ok: false, failure: { kind: "internal_error" } };
+				const obsidianUri = includeObsidianUri
+					? formatObsidianUri(row.path)
+					: undefined;
 				const entry = {
 					path: row.path,
 					etag: row.etag,
 					size: row.size,
 					updated_at: row.updated_at,
 					large: row.large,
+					...(obsidianUri === undefined ? {} : { obsidian_uri: obsidianUri }),
 				};
 				if (!budget.add(entry))
 					return { ok: false, failure: { kind: "result_too_large" } };
@@ -228,6 +247,7 @@ export async function readMcpNote(
 	input: McpReadNoteInput,
 	store: BlobContentStore,
 	signal?: AbortSignal,
+	includeObsidianUri = true,
 ): Promise<McpReadOutcome<Omit<McpReadNoteResult, "epoch">>> {
 	const begun = await gateway.authorize(identity, {
 		op: "read",
@@ -270,7 +290,12 @@ export async function readMcpNote(
 					return {
 						ok: true,
 						epoch,
-						value: { path: input.path, etag: blob.body.etag, truncated: true },
+						value: {
+							path: input.path,
+							etag: blob.body.etag,
+							truncated: true,
+							...noteObsidianUri(input.path, includeObsidianUri),
+						},
 					};
 				if (blob.body.deleted)
 					return { ok: false, failure: { kind: "not_found" } };
@@ -309,6 +334,7 @@ export async function readMcpNote(
 						path: input.path,
 						etag: selected.body.etag,
 						truncated: selected.body.truncated,
+						...noteObsidianUri(input.path, includeObsidianUri),
 					},
 				};
 			if (selected.body.deleted)
@@ -321,6 +347,7 @@ export async function readMcpNote(
 					etag: selected.body.etag,
 					content: selected.body.content ?? "",
 					truncated: selected.body.truncated,
+					...noteObsidianUri(input.path, includeObsidianUri),
 				},
 			};
 		})();
@@ -405,6 +432,7 @@ export async function searchMcpNotes(
 	query: string,
 	limit?: number,
 	signal?: AbortSignal,
+	includeObsidianUri = true,
 ): Promise<McpReadOutcome<Omit<McpSearchNotesResult, "epoch">>> {
 	const result = await readSearch(
 		gateway,
@@ -428,7 +456,15 @@ export async function searchMcpNotes(
 	return {
 		ok: true,
 		epoch,
-		value,
+		value: includeObsidianUri
+			? {
+					...value,
+					results: value.results.map((hit) => ({
+						...hit,
+						...noteObsidianUri(hit.path, true),
+					})),
+				}
+			: value,
 		owner: createMcpReadOwner(
 			"settled",
 			async () => {},
