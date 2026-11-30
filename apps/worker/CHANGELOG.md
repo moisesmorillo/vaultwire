@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.0.0...worker-v2.1.0) (2026-11-30)
+
+
+### Features
+
+* **worker:** match the note bridge to the Vaultwire dashboard ([#188](https://github.com/moisesmorillo/vaultwire/issues/188)) ([c04c102](https://github.com/moisesmorillo/vaultwire/commit/c04c102fe467cfd0f8415aae85794c1a364ba23f))
+
 ## [2.0.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v1.2.0...worker-v2.0.0) (2026-11-30)
 
 
