@@ -14,11 +14,11 @@ export function pathKey(input: string): string {
  * Format a vault-relative path as `obsidian://open?file=` without a vault name.
  *
  * Validate and NFC-normalize the path before one encoding pass. Return no URI
- * for literal `#` or a lone surrogate that `encodeURIComponent` cannot encode.
+ * for literal `#`, encoded slash/dot/backslash markers, or an unpaired surrogate.
  */
 export function formatObsidianUri(input: string): string | undefined {
 	const path = PathSchema.parse(input);
-	if (path.includes("#")) return undefined;
+	if (path.includes("#") || /%(?:2f|5c|2e)/i.test(path)) return undefined;
 	try {
 		return `obsidian://open?file=${encodeURIComponent(path)}`;
 	} catch (error) {

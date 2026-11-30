@@ -4,6 +4,7 @@ import {
 	McpListBasesResultSchema,
 	McpListNotesInputSchema,
 	McpListNotesResultSchema,
+	McpNoteBridgeUrlSchema,
 	McpReadNoteInputSchema,
 	McpReadNoteResultSchema,
 	McpSearchNotesInputSchema,
@@ -123,12 +124,70 @@ describe("MCP read schemas", () => {
 		expect(McpListBasesResultSchema.safeParse(baseResult).success).toBe(false);
 	});
 
+	it("rejects invalid URL schemes and routes in every note result", () => {
+		const validUrl = "https://service.test/open#file=Agents%2FNote.md";
+		expect(McpNoteBridgeUrlSchema.safeParse(validUrl).success).toBe(true);
+		const invalidUrls = [
+			"obsidian://open?file=Agents%2FNote.md",
+			"http://service.test/open#file=Agents%2FNote.md",
+			"https://service.test/other#file=Agents%2FNote.md",
+			"https://service.test/open?file=Agents%2FNote.md",
+		];
+		for (const url of invalidUrls) {
+			expect(McpNoteBridgeUrlSchema.safeParse(url).success).toBe(false);
+			expect(
+				McpReadNoteResultSchema.safeParse({
+					epoch: "0123456789abcdef0123456789abcdef",
+					path: "Agents/Note.md",
+					etag: '"0123456789abcdef0123456789abcdef.1"',
+					truncated: false,
+					url,
+				}).success,
+			).toBe(false);
+			expect(
+				McpListNotesResultSchema.safeParse({
+					epoch: "0123456789abcdef0123456789abcdef",
+					entries: [
+						{
+							path: "Agents/Note.md",
+							etag: '"0123456789abcdef0123456789abcdef.1"',
+							size: 1,
+							updated_at: 1,
+							large: false,
+							url,
+						},
+					],
+				}).success,
+			).toBe(false);
+			expect(
+				McpSearchNotesResultSchema.safeParse({
+					epoch: "0123456789abcdef0123456789abcdef",
+					results: [
+						{
+							path: "Agents/Note.md",
+							etag: '"0123456789abcdef0123456789abcdef.1"',
+							snippet: "agent",
+							score: 1,
+							url,
+						},
+					],
+					indexed_files: 1,
+					unindexed_large_files: 0,
+				}).success,
+			).toBe(false);
+		}
+	});
+
 	it("formats one validated path without targeting ambiguous hash paths", () => {
 		expect(formatObsidianUri("Folder/Nested Note.md")).toBe(
 			"obsidian://open?file=Folder%2FNested%20Note.md",
 		);
 		expect(formatObsidianUri("Folder/a+b%20.md")).toBe(
 			"obsidian://open?file=Folder%2Fa%2Bb%2520.md",
+		);
+		expect(formatObsidianUri("Report%2Efinal.md")).toBeUndefined();
+		expect(formatObsidianUri("Report%25final.md")).toBe(
+			"obsidian://open?file=Report%2525final.md",
 		);
 		expect(formatObsidianUri("Café.md")).toBe(
 			"obsidian://open?file=Caf%C3%A9.md",

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@pi'
 created_date: '2026-11-30T13:34:00Z'
-updated_date: '2026-11-30T14:12:00Z'
+updated_date: '2026-11-30T14:36:00Z'
 labels: []
 dependencies: []
 ordinal: 111000
@@ -19,9 +19,9 @@ ChatGPT web and Mac omit native links. The owner wants to test an HTTPS page on 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The public /open page validates one file fragment, tracks hashchange updates, clears stale actions, and opens only the fixed Obsidian URI.
-- [ ] #2 MCP read_note, list_notes, and search_notes return one optional HTTPS url built from trusted SERVICE_ORIGIN and the canonical path. include_url:false omits it.
-- [ ] #3 Invalid targets fail closed. Existing authorization, ETag, blob, tombstone, Base, mutation receipt, and budget contracts stay intact.
+- [x] #1 The public /open page validates one file fragment, tracks hashchange updates, clears stale actions, and opens only the fixed Obsidian URI.
+- [x] #2 MCP read_note, list_notes, and search_notes return one optional HTTPS url built from trusted SERVICE_ORIGIN and the canonical path. include_url:false omits it.
+- [x] #3 Invalid targets fail closed. Existing authorization, ETag, blob, tombstone, Base, mutation receipt, and budget contracts stay intact.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -56,4 +56,15 @@ Corrective review dispositions:
 HTTPS MCP URL amendment: schemas and all three read tools use `url` and `include_url`; `include_obsidian_uri` is rejected. The application builds links only from configured `SERVICE_ORIGIN`, checks path eligibility, and counts emitted list rows with URLs in the existing byte budget. Base reads still omit URLs. F2 tests cover default, true, false, configured origin, tool descriptions, list budget behavior, read, and search.
 
 RED evidence: protocol schema tests failed on `include_url` and `url` before the schema and application changes. F2 read tests failed on the old native result, the new omission option, and related admission behavior before implementation. GREEN evidence: focused protocol tests passed 7/7; focused worker unit tests passed 28/28; F2 MCP read tests passed 18/18; `bun run docs:check` passed; `bun run check` passed. The full check passed all workspace tests: 2,584 passed and 1 skipped. It also passed typecheck and build. Biome reported existing warnings in unrelated files. No deployment, publication, live service, personal vault, or dependency change occurred.
+
+Final review findings and dispositions:
+- Finding 1 (MAJOR), bridge eligibility mismatch: fixed. `formatObsidianUri` rejects literal percent sequences encoding dot, slash, or backslash, as the shipped page does. The list retains the row and omits `url`. Protocol and MCP tests cover `Report%2Efinal.md`; the benign `%25` result URL is passed into the shipped page parser and opens the same path.
+- Finding 2 (MAJOR), stale target before `hashchange`: fixed. Automatic navigation, manual anchor activation, copy, and clipboard completion verify `location.hash` before acting. Tests change the fragment without dispatching the queued event and verify no action uses the previous note.
+- Finding 3 (MINOR), stale approved plan: fixed. The plan records the earlier native-result decision as superseded and states the same-PR HTTPS field decision. Device validation remains outside this offline scope.
+- Finding 4 (MINOR), missing-origin test masking: fixed. Opt-out and both stale-tombstone tests pass `https://service.test`; the direct read test also proves a live-note URL positive control.
+- Finding 5 (MINOR), broad output URL schema: fixed. One exported `McpNoteBridgeUrlSchema` validates HTTPS, `/open`, one canonical `file` fragment, and bridge-eligible paths. All three note result schemas reuse it. Tests reject native URI, HTTP, wrong route, and query-based shapes. The producer still uses only configured `SERVICE_ORIGIN`.
+
+Previous review dispositions: unsupported `/open` method fallthrough and clipboard fallback remain fixed. The prior missing-TSDoc finding remains rejected because the declaration contract exists.
+
+RED: protocol tests failed 2 cases for unsafe path eligibility and broad URL acceptance. Focused Worker tests failed 5 cases for stale target actions and emitted unsafe URLs. GREEN: protocol tests passed 8/8; Worker unit tests passed 35/35; F2 MCP tests passed 19/19. `bun run docs:check` passed. `bun run check` passed type checks, all workspace tests (2,593 passed, 1 skipped), and dry-run builds. Biome reported pre-existing warnings. Tests used only synthetic Worker test bindings. No live service, personal vault, deployment, or publication was used.
 <!-- SECTION:NOTES:END -->

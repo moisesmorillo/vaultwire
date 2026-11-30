@@ -2,159 +2,8 @@ import { env } from "cloudflare:test";
 import { createHash } from "node:crypto";
 import { formatObsidianUri } from "@vaultwire/protocol";
 import worker from "@worker/index";
-import { describe, expect, it, vi } from "vitest";
-
-/** Return the shipped inline script from the Worker response. */
-async function shippedScript(): Promise<string> {
-	const response = await worker.fetch(
-		new Request("https://worker.invalid/open"),
-	);
-	const html = await response.text();
-	const match = html.match(/<script>([\s\S]*?)<\/script>/);
-	if (!match)
-		throw new Error("Expected the shipped page to contain one inline script");
-	return match[1];
-}
-
-/** Run the shipped browser script with observable browser effects. */
-async function runPage(
-	hash: string,
-	options: {
-		clipboardAvailable?: boolean;
-		clipboardReject?: boolean;
-		clipboardPending?: boolean;
-		navigationBlocked?: boolean;
-	} = {},
-) {
-	const script = await shippedScript();
-	const elements = new Map<
-		string,
-		{
-			href: string;
-			textContent: string;
-			hidden: boolean;
-			disabled: boolean;
-			value: string;
-			ariaDisabled: string;
-			tabIndex: number;
-			onclick?: () => void | Promise<void>;
-			addEventListener: (
-				_name: string,
-				callback: () => void | Promise<void>,
-			) => void;
-			removeAttribute: (name: string) => void;
-			setAttribute: (name: string, value: string) => void;
-			focus: ReturnType<typeof vi.fn>;
-			select: ReturnType<typeof vi.fn>;
-		}
-	>();
-	for (const id of ["open", "copy", "status", "uri"]) {
-		elements.set(id, {
-			href: "",
-			textContent: "",
-			hidden: false,
-			disabled: false,
-			value: "",
-			ariaDisabled: "",
-			tabIndex: 0,
-			/** Capture the shipped click handler for direct behavior checks. */
-			addEventListener(_name: string, callback: () => void | Promise<void>) {
-				this.onclick = callback;
-			},
-			/** Remove stale link targets as a browser element does. */
-			removeAttribute(name: string) {
-				if (name === "href") this.href = "";
-				if (name === "aria-disabled") this.ariaDisabled = "";
-			},
-			/** Track disabled link semantics in the simulated DOM. */
-			setAttribute(name: string, value: string) {
-				if (name === "aria-disabled") this.ariaDisabled = value;
-			},
-			/** Record focus when clipboard fallback needs a manual selection. */
-			focus: vi.fn(),
-			/** Record text selection when clipboard fallback needs manual copy. */
-			select: vi.fn(),
-		});
-	}
-	const automaticTargets: string[] = [];
-	const location = {
-		hash,
-		/** Record every automatic native navigation from the shipped script. */
-		assign(value: string) {
-			if (options.navigationBlocked) throw new Error("Navigation blocked");
-			automaticTargets.push(value);
-		},
-	};
-	let resolveClipboard: (() => void) | undefined;
-	const clipboardPending = options.clipboardPending
-		? new Promise<void>((resolve) => {
-				resolveClipboard = resolve;
-			})
-		: undefined;
-	const writeText = vi.fn(async () => {
-		await clipboardPending;
-		if (options.clipboardReject) throw new Error("Clipboard denied");
-	});
-	const navigator =
-		options.clipboardAvailable === false ? {} : { clipboard: { writeText } };
-	const hashchangeListeners = new Map<string, () => void>();
-	const window = {
-		/** Register the shipped page's fragment-change callback. */
-		addEventListener(name: string, callback: () => void) {
-			hashchangeListeners.set(name, callback);
-		},
-	};
-	let timerId = 0;
-	const timers = new Map<number, () => void>();
-	const document = {
-		/** Resolve the page's shipped controls from the test document. */
-		getElementById(id: string) {
-			return elements.get(id) ?? null;
-		},
-	};
-	new Function(
-		"document",
-		"window",
-		"location",
-		"navigator",
-		"setTimeout",
-		"clearTimeout",
-		script,
-	)(
-		document,
-		window,
-		location,
-		navigator,
-		(callback: () => void) => {
-			const id = ++timerId;
-			timers.set(id, callback);
-			return id;
-		},
-		(id: number) => timers.delete(id),
-	);
-	return {
-		elements,
-		automaticTargets,
-		navigator,
-		writeText,
-		/** Resolve the pending clipboard write promise. */
-		resolveClipboard() {
-			resolveClipboard?.();
-		},
-		/** Set the fragment and dispatch the synthetic hashchange event. */
-		changeHash(nextHash: string) {
-			location.hash = nextHash;
-			hashchangeListeners.get("hashchange")?.();
-		},
-		/** Run each pending timer once in registration order. */
-		runTimers() {
-			for (const [id, callback] of timers) {
-				timers.delete(id);
-				callback();
-			}
-		},
-	};
-}
+import { runPage } from "@worker/test-fixtures/open-page";
+import { describe, expect, it } from "vitest";
 
 describe("public note open page", () => {
 	it("serves one static page for GET and headers only for HEAD", async () => {
@@ -191,6 +40,7 @@ describe("public note open page", () => {
 	it.each([
 		["#file=%ZZ", "malformed escape"],
 		["#file=Folder%252F..%252Fsecret.md", "double encoded traversal"],
+		["#file=Agents%2FReport%252Efinal.md", "encoded dot marker"],
 		["#file=Folder%2F..%2Fsecret.md", "traversal"],
 		["#file=Folder%2Fname%23heading.md", "fragment ambiguity"],
 		["#file=one.md&file=two.md", "duplicate key"],
@@ -223,6 +73,14 @@ describe("public note open page", () => {
 		expect(text).not.toContain("private.md");
 	});
 
+	it("accepts a benign percent path in an encoded bridge fragment", async () => {
+		const result = await runPage("#file=Agents%2FNote%2525Percent.md");
+		result.runTimers();
+		expect(result.automaticTargets).toEqual([
+			"obsidian://open?file=Agents%2FNote%2525Percent.md",
+		]);
+	});
+
 	it("copies the native URI when clipboard access works", async () => {
 		const result = await runPage("#file=Sync%20Test.md");
 		const copy = result.elements.get("copy");
@@ -248,6 +106,46 @@ describe("public note open page", () => {
 		);
 		expect(result.elements.get("uri")?.focus).toHaveBeenCalledOnce();
 		expect(result.elements.get("uri")?.select).toHaveBeenCalledOnce();
+	});
+
+	it("checks the live fragment before an old automatic handoff", async () => {
+		const result = await runPage("#file=First.md");
+		result.setHash("#file=Second.md");
+		result.runTimers();
+		expect(result.automaticTargets).not.toContain(
+			"obsidian://open?file=First.md",
+		);
+		expect(result.elements.get("open")?.href).toBe(
+			"obsidian://open?file=Second.md",
+		);
+		expect(result.automaticTargets).toEqual(["obsidian://open?file=Second.md"]);
+	});
+
+	it("blocks manual activation for a stale target before hashchange delivery", async () => {
+		const result = await runPage("#file=First.md");
+		result.setHash("#file=Second.md");
+		let prevented = false;
+		await result.elements.get("open")?.onclick?.({
+			/** Record cancellation of the stale anchor click. */
+			preventDefault() {
+				prevented = true;
+			},
+		});
+		expect(prevented).toBe(true);
+		expect(result.elements.get("open")?.href).toBe(
+			"obsidian://open?file=Second.md",
+		);
+		expect(result.automaticTargets).toEqual([]);
+	});
+
+	it("blocks copy for a stale target before hashchange delivery", async () => {
+		const result = await runPage("#file=First.md");
+		result.setHash("#file=Second.md");
+		await result.elements.get("copy")?.onclick?.();
+		expect(result.writeText).not.toHaveBeenCalled();
+		expect(result.elements.get("uri")?.value).toBe(
+			"obsidian://open?file=Second.md",
+		);
 	});
 
 	it("tracks target changes and cancels navigation for an old target", async () => {
@@ -289,6 +187,22 @@ describe("public note open page", () => {
 		expect(result.automaticTargets).toEqual([
 			"obsidian://open?file=Recovered%20Note.md",
 		]);
+	});
+
+	it("ignores clipboard completion for a changed live fragment before its event", async () => {
+		const result = await runPage("#file=First.md", {
+			clipboardPending: true,
+		});
+		const completion = result.elements.get("copy")?.onclick?.();
+		result.setHash("#file=Second.md");
+		result.resolveClipboard();
+		await completion;
+		expect(result.elements.get("status")?.textContent).toContain(
+			"If Obsidian is not ready",
+		);
+		expect(result.elements.get("uri")?.value).toBe(
+			"obsidian://open?file=Second.md",
+		);
 	});
 
 	it("does not show stale clipboard completion after a fragment change", async () => {

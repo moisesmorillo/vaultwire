@@ -3,6 +3,7 @@ import type { BlobContentStore } from "@worker/application/blobs";
 import { listMcpBases } from "@worker/application/mcp-bases";
 import { readMcpNote } from "@worker/application/mcp-notes";
 import { VaultOverloaded } from "@worker/application/vault-overload";
+import { runPage } from "@worker/test-fixtures/open-page";
 import { acquireTestReadSlot as tryAcquireReadSlot } from "@worker/test-fixtures/read-slot";
 import { describe, expect, it } from "vitest";
 
@@ -172,6 +173,21 @@ describe("MCP note read cancellation", () => {
 				throw new Error("Unexpected blob content read");
 			},
 		};
+		const linkedOutcome = await readMcpNote(
+			gateway,
+			identity,
+			{ path },
+			store,
+			undefined,
+			"https://service.test",
+		);
+		expect(linkedOutcome).toMatchObject({
+			ok: true,
+			value: {
+				path,
+				url: `https://service.test/open#file=${encodeURIComponent(path)}`,
+			},
+		});
 		const outcome = await readMcpNote(
 			gateway,
 			identity,
@@ -180,12 +196,87 @@ describe("MCP note read cancellation", () => {
 				include_url: false,
 			},
 			store,
+			undefined,
+			"https://service.test",
 		);
 		expect(outcome).toMatchObject({
 			ok: true,
 			value: { path, etag, content, truncated: false },
 		});
 		if (outcome.ok) expect(outcome.value).not.toHaveProperty("url");
+	});
+
+	it("omits bridge-rejected percent markers and preserves benign percent paths", async () => {
+		const etag = '"0123456789abcdef0123456789abcdef.1"';
+		const gateway = {
+			authorize: async () => ({
+				ok: true as const,
+				ticket: { id: "mcp-percent-path-ticket", expires_at: 1_000 },
+			}),
+			readText: async (_identity: unknown, input: { path: string }) => ({
+				ok: true as const,
+				body: {
+					path: input.path,
+					etag,
+					hash: "a".repeat(64),
+					size: 4,
+					kind: "text" as const,
+					deleted: false,
+					origin: "mcp-client",
+					updated_at: 1,
+					content: "note",
+					offset: 0,
+					length: 4,
+					truncated: false,
+				},
+			}),
+			finishAdmission: async () => ({ ok: true as const }),
+		} as unknown as Parameters<typeof readMcpNote>[0];
+		const store: BlobContentStore = {
+			head: async () => undefined,
+			putVerified: async ({ payload_hash, size }) => ({
+				hash: payload_hash,
+				size,
+			}),
+			read: async () => {
+				throw new Error("Unexpected blob content read");
+			},
+		};
+
+		for (const marker of ["%2E", "%2F", "%5C"]) {
+			const path = `Agents/Report${marker}final.md`;
+			const rejected = await readMcpNote(
+				gateway,
+				identity,
+				{ path },
+				store,
+				undefined,
+				"https://service.test",
+			);
+			if (!rejected.ok) throw new Error("Expected successful note read");
+			expect(rejected.value).not.toHaveProperty("url");
+			const page = await runPage(`#file=${encodeURIComponent(path)}`);
+			expect(page.elements.get("open")?.href).toBe("");
+		}
+
+		const benign = await readMcpNote(
+			gateway,
+			identity,
+			{ path: "Agents/Report%25final.md" },
+			store,
+			undefined,
+			"https://service.test",
+		);
+		if (!benign.ok || !benign.value.url)
+			throw new Error("Expected an eligible HTTPS note URL");
+		expect(benign.value.url).toBe(
+			"https://service.test/open#file=Agents%2FReport%2525final.md",
+		);
+		const page = await runPage(new URL(benign.value.url).hash);
+		page.runTimers();
+		expect(page.automaticTargets).toEqual([
+			"obsidian://open?file=Agents%2FReport%2525final.md",
+		]);
 	});
 
 	it("keeps stale tombstone ETag results without URLs for inline reads", async () => {
@@ -239,6 +330,8 @@ describe("MCP note read cancellation", () => {
 					include_url: include,
 				},
 				store,
+				undefined,
+				"https://service.test",
 			);
 			expect(outcome).toMatchObject({
 				ok: true,
@@ -297,6 +390,8 @@ describe("MCP note read cancellation", () => {
 					include_url: include,
 				},
 				store,
+				undefined,
+				"https://service.test",
 			);
 			expect(outcome).toMatchObject({
 				ok: true,

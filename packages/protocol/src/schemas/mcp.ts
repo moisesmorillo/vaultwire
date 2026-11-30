@@ -1,4 +1,5 @@
 import { classifyFilePath } from "@protocol/codecs/files";
+import { formatObsidianUri } from "@protocol/codecs/path";
 import { BaseValidationResultSchema } from "@protocol/schemas/bases";
 import { FullTextContentSchema } from "@protocol/schemas/content";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
@@ -251,6 +252,43 @@ export type McpRestoreNoteInput = z.infer<typeof McpRestoreNoteInputSchema>;
 export type McpMutationOutput = z.infer<typeof McpMutationOutputSchema>;
 
 /**
+ * Validate the public HTTPS bridge URL shape used by MCP note results.
+ *
+ * The producer supplies the trusted origin. This schema validates HTTPS, `/open`,
+ * and one canonically encoded, bridge-eligible `file` fragment.
+ */
+export const McpNoteBridgeUrlSchema = z
+	.string()
+	.url()
+	.refine((value) => {
+		try {
+			const url = new URL(value);
+			if (
+				url.protocol !== "https:" ||
+				url.pathname !== "/open" ||
+				url.search ||
+				url.username ||
+				url.password
+			)
+				return false;
+			const fragment = url.hash.slice(1);
+			if (!fragment.startsWith("file=") || fragment.includes("&")) return false;
+			const path = decodeURIComponent(fragment.slice("file=".length));
+			const canonicalPath = PathSchema.parse(path);
+			return (
+				canonicalPath === path &&
+				formatObsidianUri(canonicalPath) !== undefined &&
+				fragment === `file=${encodeURIComponent(canonicalPath)}`
+			);
+		} catch {
+			return false;
+		}
+	});
+
+/** Optional bridge URL for an eligible path under a trusted Worker origin. */
+const OptionalMcpNoteBridgeUrlSchema = McpNoteBridgeUrlSchema.optional();
+
+/**
  * MCP note-list result with canonical paths, current ETags, and optional HTTPS links.
  *
  * A URL is optional when no trusted Worker origin exists or a path is ambiguous.
@@ -267,7 +305,7 @@ export const McpListNotesResultSchema = z
 						size: z.number().int().nonnegative().safe(),
 						updated_at: z.number().int().safe(),
 						large: z.boolean(),
-						url: z.string().optional(),
+						url: OptionalMcpNoteBridgeUrlSchema,
 					})
 					.strict(),
 			)
@@ -287,7 +325,7 @@ export const McpReadNoteResultSchema = z
 		etag: ETagSchema,
 		content: z.string().optional(),
 		truncated: z.boolean(),
-		url: z.string().optional(),
+		url: OptionalMcpNoteBridgeUrlSchema,
 	})
 	.strict();
 
@@ -302,7 +340,7 @@ export const McpSearchNotesResultSchema = z
 		results: z
 			.array(
 				SearchHitSchema.extend({
-					url: z.string().optional(),
+					url: OptionalMcpNoteBridgeUrlSchema,
 				}).strict(),
 			)
 			.max(50),

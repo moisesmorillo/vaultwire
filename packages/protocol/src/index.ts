@@ -210,6 +210,7 @@ export {
 	McpListNotesToolSchema,
 	McpMutationOutputSchema,
 	McpMutationOutputToolSchema,
+	McpNoteBridgeUrlSchema,
 	McpReadBaseInputSchema,
 	McpReadBaseOutputSchema,
 	McpReadBaseResultSchema,

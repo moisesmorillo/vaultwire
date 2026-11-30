@@ -1965,4 +1965,61 @@ describe("production MCP transport", () => {
 		expect(response.headers.get("www-authenticate")).toContain("Bearer");
 		expect(await response.text()).not.toContain("epoch");
 	});
+
+	it("keeps a listed path when the bridge rejects its encoded marker", async () => {
+		const { token } = await issueToken("vault:read vault:write vault:delete");
+		const path = `Z-review/Report%2Efinal-${crypto.randomUUID()}.md`;
+		const auth = { authorization: `Bearer ${token}` };
+		const summary = await SELF.fetch("https://service.test/v1/vault", {
+			headers: auth,
+		});
+		const { epoch: initialEpoch } = (await summary.json()) as { epoch: string };
+		const created = await SELF.fetch(
+			`https://service.test/v1/files/${path.replaceAll("%", "%25")}`,
+			{
+				method: "PUT",
+				headers: {
+					...auth,
+					"If-None-Match": "*",
+					"X-Vault-Epoch": initialEpoch,
+				},
+				body: "report content",
+			},
+		);
+		expect(created.status).toBe(201);
+		const createdReceipt = (await created.json()) as { etag: string };
+
+		const response = await postMcp(token, {
+			jsonrpc: "2.0",
+			id: 1,
+			method: "tools/call",
+			params: { name: "list_notes", arguments: { prefix: path } },
+		});
+		const result = (await response.json()) as {
+			result?: {
+				structuredContent?: { entries?: { path: string; url?: string }[] };
+			};
+		};
+		const entry = result.result?.structuredContent?.entries?.[0];
+		expect(entry?.path).toBe(path);
+		expect(entry).not.toHaveProperty("url");
+
+		const current = await SELF.fetch("https://service.test/v1/vault", {
+			headers: auth,
+		});
+		const { epoch: currentEpoch } = (await current.json()) as { epoch: string };
+		const deleted = await SELF.fetch(
+			`https://service.test/v1/files/${path.replaceAll("%", "%25")}`,
+			{
+				method: "DELETE",
+				headers: {
+					...auth,
+					"If-Match": createdReceipt.etag,
+					"X-Vault-Epoch": currentEpoch,
+				},
+			},
+		);
+		expect(deleted.status).toBe(200);
+		await deleted.text();
+	});
 });

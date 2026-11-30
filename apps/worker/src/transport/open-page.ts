@@ -76,6 +76,7 @@ const OPEN_SCRIPT = String.raw`(() => {
 		if (attemptedTargets.has(nextUri)) return;
 		handoffTimer = setTimeout(() => {
 			handoffTimer = null;
+			if (!ensureCurrentTarget(nextUri)) return;
 			if (
 				scheduledGeneration !== generation ||
 				activeUri !== nextUri ||
@@ -85,24 +86,45 @@ const OPEN_SCRIPT = String.raw`(() => {
 			try {
 				location.assign(nextUri);
 			} catch {
-				if (scheduledGeneration === generation && activeUri === nextUri) {
+				if (ensureCurrentTarget(nextUri)) {
 					status.textContent = "Automatic open was blocked. Select Open note to try again.";
 				}
 			}
 		}, 150);
 	};
 
+	/** Refresh stale controls and report whether the expected target is live. */
+	const ensureCurrentTarget = (uri) => {
+		const liveUri = parseTarget(location.hash);
+		if (liveUri !== activeUri) updateTarget();
+		return liveUri === uri && activeUri === uri;
+	};
+
+	openLink.addEventListener("click", (event) => {
+		if (!activeUri || !ensureCurrentTarget(activeUri)) event.preventDefault();
+	});
+
 	copyButton.addEventListener("click", async () => {
 		const uri = activeUri;
 		const copyGeneration = generation;
-		if (!uri || copyButton.disabled) return;
+		if (!uri || copyButton.disabled || !ensureCurrentTarget(uri)) return;
 		try {
 			if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
 			await navigator.clipboard.writeText(uri);
-			if (copyGeneration !== generation || activeUri !== uri) return;
+			if (
+				copyGeneration !== generation ||
+				activeUri !== uri ||
+				!ensureCurrentTarget(uri)
+			)
+				return;
 			status.textContent = "Link copied. Paste it into Obsidian or select Open note.";
 		} catch {
-			if (copyGeneration !== generation || activeUri !== uri) return;
+			if (
+				copyGeneration !== generation ||
+				activeUri !== uri ||
+				!ensureCurrentTarget(uri)
+			)
+				return;
 			uriField.focus();
 			uriField.select();
 			status.textContent = "Copy is unavailable. Select and copy the link above.";
@@ -139,7 +161,7 @@ const PAGE = `<!doctype html>
 const PAGE_HEADERS = {
 	"content-type": "text/html; charset=utf-8",
 	"content-security-policy":
-		"default-src 'none'; script-src 'sha256-JnVgmYx6ksKJiA5xOF5A18CODuqJQFegaau0UpvTPJw='; style-src 'none'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+		"default-src 'none'; script-src 'sha256-G67vGedEaScwO0pdGhfWOnm321vLsGff8Wa+wmWbR0A='; style-src 'none'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 	"cache-control": "no-store",
 	"referrer-policy": "no-referrer",
 	"x-content-type-options": "nosniff",
