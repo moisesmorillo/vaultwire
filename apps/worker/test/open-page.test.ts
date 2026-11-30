@@ -27,6 +27,42 @@ describe("public note open page", () => {
 		).toBe(404);
 	});
 
+	it("uses the shared Vaultwire brand and compact action hierarchy", async () => {
+		const response = await worker.fetch(
+			new Request("https://worker.invalid/open"),
+		);
+		const page = await response.text();
+		expect(page).toContain("Vaultwire");
+		expect(page).toContain("Open in Obsidian");
+		expect(page).toContain("Copy link");
+		expect(page).toContain("brand-mark");
+		expect(page).not.toContain("Owner navigation");
+		expect(page).toContain("@media(max-width:480px)");
+		expect(page).toContain(":focus-visible{outline:3px solid var(--foam)");
+		expect(page).toContain("min-height:44px");
+	});
+
+	it("authorizes only the exact inline stylesheet by SHA-256", async () => {
+		const response = await worker.fetch(
+			new Request("https://worker.invalid/open"),
+		);
+		const page = await response.text();
+		const style = page.match(/<style>([\s\S]*?)<\/style>/)?.[1];
+		const script = page.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+		const policy = response.headers.get("content-security-policy") ?? "";
+		const styleHash = createHash("sha256")
+			.update(style ?? "")
+			.digest("base64");
+		expect(policy.split(";").map((directive) => directive.trim())).toContain(
+			`style-src 'sha256-${styleHash}'`,
+		);
+		expect(policy).toContain("script-src 'sha256-");
+		expect(policy).toContain("connect-src 'none'");
+		expect(policy).toContain("frame-ancestors 'none'");
+		expect(style).toBeTruthy();
+		expect(script).toBeTruthy();
+	});
+
 	it("opens a canonical nested path once and keeps the manual and copy targets", async () => {
 		const result = await runPage("#file=Folder%2FCaf%C3%A9%20%2525.md");
 		result.runTimers();

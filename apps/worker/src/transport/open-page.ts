@@ -1,3 +1,6 @@
+import { BRAND_MARK_SVG } from "@worker/transport/owner-pages/shell";
+import { BRIDGE_CARD_CSS } from "@worker/transport/owner-pages/tokens.css";
+
 /** Validate the URL fragment in the browser and expose only the fixed Obsidian action. */
 const OPEN_SCRIPT = String.raw`(() => {
 	const openLink = document.getElementById("open");
@@ -141,17 +144,22 @@ const PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Open a note in Obsidian</title>
+<title>Open a note in Obsidian · Vaultwire</title>
+<style>${BRIDGE_CARD_CSS}</style>
 </head>
 <body>
-<main>
-<h1>Open a note in Obsidian</h1>
+<main class="bridge-card">
+<div class="brand"><span class="brand-mark" aria-hidden="true">${BRAND_MARK_SVG}</span>Vaultwire</div>
+<h1>Open in Obsidian</h1>
+<p>If the note does not open, use the button below.</p>
+<div class="bridge-actions">
+<a id="open" class="button" aria-disabled="true" tabindex="-1">Open in Obsidian</a>
+<button id="copy" class="button-secondary" type="button" hidden disabled>Copy link</button>
+</div>
 <p id="status" role="status" aria-live="polite">Checking the note link.</p>
-<p><a id="open" aria-disabled="true" tabindex="-1">Open note</a></p>
-<label for="uri">Note link</label>
-<input id="uri" readonly>
-<button id="copy" type="button" hidden disabled>Copy link</button>
-<p>Sync the note first if Obsidian cannot find it. This page does not confirm that the note opened.</p>
+<label class="uri-label" for="uri">Note link</label>
+<input id="uri" readonly aria-label="Note link">
+<p class="bridge-help">This page does not confirm that Obsidian opened the note.</p>
 </main>
 <script>${OPEN_SCRIPT}</script>
 </body>
@@ -161,7 +169,7 @@ const PAGE = `<!doctype html>
 const PAGE_HEADERS = {
 	"content-type": "text/html; charset=utf-8",
 	"content-security-policy":
-		"default-src 'none'; script-src 'sha256-G67vGedEaScwO0pdGhfWOnm321vLsGff8Wa+wmWbR0A='; style-src 'none'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+		"default-src 'none'; script-src 'sha256-G67vGedEaScwO0pdGhfWOnm321vLsGff8Wa+wmWbR0A='; style-src 'sha256-f1ARwdz9yd8o33dbLxUlnKNDhLt96GPEOasUsgPtzzg='; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 	"cache-control": "no-store",
 	"referrer-policy": "no-referrer",
 	"x-content-type-options": "nosniff",
