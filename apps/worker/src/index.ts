@@ -241,6 +241,7 @@ const worker = {
 		if (url.pathname === "/open") {
 			const page = openPage(request.method);
 			if (page) return Promise.resolve(page);
+			// Unsupported methods continue through the configured Worker routing.
 		}
 		if (!env)
 			return Promise.resolve(new Response("Not found", { status: 404 }));

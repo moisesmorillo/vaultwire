@@ -25,34 +25,36 @@ describe("MCP read schemas", () => {
 		).toBe(true);
 	});
 
-	it("accepts the native URI option on note read requests", () => {
+	it("accepts the HTTPS URL option on note read requests", () => {
 		expect(
-			McpListNotesInputSchema.safeParse({ include_obsidian_uri: true }).success,
+			McpListNotesInputSchema.safeParse({ include_url: true }).success,
 		).toBe(true);
 		expect(
 			McpReadNoteInputSchema.safeParse({
 				path: "Agents/Note.md",
-				include_obsidian_uri: true,
+				include_url: true,
 			}).success,
 		).toBe(true);
 		expect(
 			McpSearchNotesInputSchema.safeParse({
 				query: "agent",
-				include_obsidian_uri: true,
+				include_url: true,
 			}).success,
 		).toBe(true);
 		expect(
-			McpListNotesInputSchema.safeParse({ include_obsidian_uri: false })
-				.success,
+			McpListNotesInputSchema.safeParse({ include_url: false }).success,
 		).toBe(true);
 		expect(
-			McpListNotesInputSchema.safeParse({ include_obsidian_uri: "yes" })
+			McpListNotesInputSchema.safeParse({ include_url: "yes" }).success,
+		).toBe(false);
+		expect(
+			McpListNotesInputSchema.safeParse({ include_obsidian_uri: false })
 				.success,
 		).toBe(false);
 	});
 
-	it("accepts optional native URI fields on note result paths", () => {
-		const uri = "obsidian://open?file=Agents%2FNote.md";
+	it("accepts optional HTTPS URL fields on note result paths", () => {
+		const url = "https://vaultwire.mmorillo.dev/open#file=Agents%2FNote.md";
 		expect(
 			McpListNotesResultSchema.safeParse({
 				epoch: "0123456789abcdef0123456789abcdef",
@@ -63,7 +65,7 @@ describe("MCP read schemas", () => {
 						size: 1,
 						updated_at: 1,
 						large: false,
-						obsidian_uri: uri,
+						url,
 					},
 				],
 			}).success,
@@ -74,7 +76,7 @@ describe("MCP read schemas", () => {
 				path: "Agents/Note.md",
 				etag: '"0123456789abcdef0123456789abcdef.1"',
 				truncated: false,
-				obsidian_uri: uri,
+				url,
 			}).success,
 		).toBe(true);
 		expect(
@@ -86,16 +88,25 @@ describe("MCP read schemas", () => {
 						etag: '"0123456789abcdef0123456789abcdef.1"',
 						snippet: "agent",
 						score: 1,
-						obsidian_uri: uri,
+						url,
 					},
 				],
 				indexed_files: 1,
 				unindexed_large_files: 0,
 			}).success,
 		).toBe(true);
+		expect(
+			McpReadNoteResultSchema.safeParse({
+				epoch: "0123456789abcdef0123456789abcdef",
+				path: "Agents/Note.md",
+				etag: '"0123456789abcdef0123456789abcdef.1"',
+				truncated: false,
+				obsidian_uri: "obsidian://open?file=Agents%2FNote.md",
+			}).success,
+		).toBe(false);
 	});
 
-	it("keeps Base result contracts separate from note URI fields", () => {
+	it("keeps Base result contracts separate from note URL fields", () => {
 		const baseResult = {
 			epoch: "0123456789abcdef0123456789abcdef",
 			entries: [
@@ -105,7 +116,7 @@ describe("MCP read schemas", () => {
 					size: 1,
 					updated_at: 1,
 					large: false,
-					obsidian_uri: "obsidian://open?file=Data%2FIndex.base",
+					url: "https://vaultwire.mmorillo.dev/open#file=Data%2FIndex.base",
 				},
 			],
 		};

@@ -96,7 +96,7 @@ describe("MCP list preparation cancellation", () => {
 });
 
 describe("MCP note read cancellation", () => {
-	it("does not return a native link when read authorization fails", async () => {
+	it("does not return an HTTPS link when read authorization fails", async () => {
 		let reads = 0;
 		const gateway = {
 			authorize: async () => ({
@@ -131,7 +131,7 @@ describe("MCP note read cancellation", () => {
 		expect(reads).toBe(0);
 	});
 
-	it("honors include_obsidian_uri:false from the direct read input", async () => {
+	it("honors include_url:false from the direct read input", async () => {
 		const path = "Agents/direct-option.md";
 		const etag = '"0123456789abcdef0123456789abcdef.1"';
 		const content = "note";
@@ -177,7 +177,7 @@ describe("MCP note read cancellation", () => {
 			identity,
 			{
 				path,
-				include_obsidian_uri: false,
+				include_url: false,
 			},
 			store,
 		);
@@ -185,10 +185,10 @@ describe("MCP note read cancellation", () => {
 			ok: true,
 			value: { path, etag, content, truncated: false },
 		});
-		if (outcome.ok) expect(outcome.value).not.toHaveProperty("obsidian_uri");
+		if (outcome.ok) expect(outcome.value).not.toHaveProperty("url");
 	});
 
-	it("keeps stale tombstone ETag results without native links for inline reads", async () => {
+	it("keeps stale tombstone ETag results without URLs for inline reads", async () => {
 		const path = "Agents/gone.md";
 		const currentEtag = '"0123456789abcdef0123456789abcdef.2"';
 		const gateway = {
@@ -236,7 +236,7 @@ describe("MCP note read cancellation", () => {
 				{
 					path,
 					etag: '"0123456789abcdef0123456789abcdef.1"',
-					include_obsidian_uri: include,
+					include_url: include,
 				},
 				store,
 			);
@@ -244,11 +244,11 @@ describe("MCP note read cancellation", () => {
 				ok: true,
 				value: { path, etag: currentEtag, truncated: false },
 			});
-			if (outcome.ok) expect(outcome.value).not.toHaveProperty("obsidian_uri");
+			if (outcome.ok) expect(outcome.value).not.toHaveProperty("url");
 		}
 	});
 
-	it("keeps stale tombstone ETag results without native links for blob metadata", async () => {
+	it("keeps stale tombstone ETag results without URLs for blob metadata", async () => {
 		const path = "Agents/gone-large.md";
 		const currentEtag = '"0123456789abcdef0123456789abcdef.2"';
 		const gateway = {
@@ -294,7 +294,7 @@ describe("MCP note read cancellation", () => {
 				{
 					path,
 					etag: '"0123456789abcdef0123456789abcdef.1"',
-					include_obsidian_uri: include,
+					include_url: include,
 				},
 				store,
 			);
@@ -302,7 +302,7 @@ describe("MCP note read cancellation", () => {
 				ok: true,
 				value: { path, etag: currentEtag, truncated: true },
 			});
-			if (outcome.ok) expect(outcome.value).not.toHaveProperty("obsidian_uri");
+			if (outcome.ok) expect(outcome.value).not.toHaveProperty("url");
 		}
 	});
 

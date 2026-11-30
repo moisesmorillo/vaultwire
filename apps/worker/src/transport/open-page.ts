@@ -6,56 +6,111 @@ const OPEN_SCRIPT = String.raw`(() => {
 	const status = document.getElementById("status");
 	if (!openLink || !copyButton || !uriField || !status) return;
 
-	const fail = () => {
-		status.textContent = "No valid note target was found. Check the link and try again.";
+	let activeUri;
+	let generation = 0;
+	let handoffTimer = null;
+	const attemptedTargets = new Set();
+
+	const clearActiveTarget = () => {
+		generation += 1;
+		if (handoffTimer !== null) {
+			clearTimeout(handoffTimer);
+			handoffTimer = null;
+		}
+		activeUri = null;
+		openLink.removeAttribute("href");
+		openLink.setAttribute("aria-disabled", "true");
+		openLink.tabIndex = -1;
+		copyButton.disabled = true;
 		copyButton.hidden = true;
+		uriField.value = "";
 	};
-	const fragment = location.hash.startsWith("#") ? location.hash.slice(1) : "";
-	const pairs = fragment ? fragment.split("&") : [];
-	if (pairs.length !== 1 || !pairs[0].startsWith("file=")) return fail();
 
-	let path;
-	try {
-		path = decodeURIComponent(pairs[0].slice(5)).normalize("NFC");
-	} catch {
-		return fail();
-	}
-	const encodedDanger = /%(?:2f|5c|2e)/i.test(path);
-	const segments = path.split("/");
-	const byteLength = new TextEncoder().encode(path).length;
-	if (
-		!path || path.startsWith("/") || path.includes("\\") || path.includes("#") ||
-		encodedDanger || /[\p{Cc}]/u.test(path) ||
-		segments.some((segment) => !segment || segment === "." || segment === "..") ||
-		segments.length > 32 || byteLength > 512
-	) return fail();
+	const parseTarget = (hash) => {
+		const fragment = hash.startsWith("#") ? hash.slice(1) : "";
+		const pairs = fragment ? fragment.split("&") : [];
+		if (pairs.length !== 1 || !pairs[0].startsWith("file=")) return null;
 
-	let uri;
-	try {
-		uri = "obsidian://open?file=" + encodeURIComponent(path);
-	} catch {
-		return fail();
-	}
-	openLink.href = uri;
-	uriField.value = uri;
-	copyButton.hidden = false;
-	status.textContent = "If Obsidian is not ready, sync the note and select Open note again.";
+		let path;
+		try {
+			path = decodeURIComponent(pairs[0].slice(5)).normalize("NFC");
+		} catch {
+			return null;
+		}
+		const encodedDanger = /%(?:2f|5c|2e)/i.test(path);
+		const segments = path.split("/");
+		const byteLength = new TextEncoder().encode(path).length;
+		if (
+			!path || path.startsWith("/") || path.includes("\\") || path.includes("#") ||
+			encodedDanger || /[\p{Cc}]/u.test(path) ||
+			segments.some((segment) => !segment || segment === "." || segment === "..") ||
+			segments.length > 32 || byteLength > 512
+		) return null;
+
+		try {
+			return "obsidian://open?file=" + encodeURIComponent(path);
+		} catch {
+			return null;
+		}
+	};
+
+	const updateTarget = () => {
+		const nextUri = parseTarget(location.hash);
+		if (activeUri !== undefined && nextUri === activeUri) return;
+		clearActiveTarget();
+		if (nextUri === null) {
+			status.textContent = "No valid note target was found. Check the link and try again.";
+			return;
+		}
+
+		activeUri = nextUri;
+		openLink.href = nextUri;
+		openLink.removeAttribute("aria-disabled");
+		openLink.tabIndex = 0;
+		copyButton.disabled = false;
+		copyButton.hidden = false;
+		uriField.value = nextUri;
+		status.textContent = "If Obsidian is not ready, sync the note and select Open note again.";
+
+		const scheduledGeneration = generation;
+		if (attemptedTargets.has(nextUri)) return;
+		handoffTimer = setTimeout(() => {
+			handoffTimer = null;
+			if (
+				scheduledGeneration !== generation ||
+				activeUri !== nextUri ||
+				attemptedTargets.has(nextUri)
+			) return;
+			attemptedTargets.add(nextUri);
+			try {
+				location.assign(nextUri);
+			} catch {
+				if (scheduledGeneration === generation && activeUri === nextUri) {
+					status.textContent = "Automatic open was blocked. Select Open note to try again.";
+				}
+			}
+		}, 150);
+	};
+
 	copyButton.addEventListener("click", async () => {
+		const uri = activeUri;
+		const copyGeneration = generation;
+		if (!uri || copyButton.disabled) return;
 		try {
 			if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
 			await navigator.clipboard.writeText(uri);
+			if (copyGeneration !== generation || activeUri !== uri) return;
 			status.textContent = "Link copied. Paste it into Obsidian or select Open note.";
 		} catch {
+			if (copyGeneration !== generation || activeUri !== uri) return;
 			uriField.focus();
 			uriField.select();
 			status.textContent = "Copy is unavailable. Select and copy the link above.";
 		}
 	});
-	setTimeout(() => {
-		try { location.assign(uri); } catch {
-			status.textContent = "Automatic open was blocked. Select Open note to try again.";
-		}
-	}, 150);
+
+	window.addEventListener("hashchange", updateTarget);
+	updateTarget();
 })();`;
 
 /** Static page markup with no path data until the browser validates the fragment. */
@@ -70,10 +125,10 @@ const PAGE = `<!doctype html>
 <main>
 <h1>Open a note in Obsidian</h1>
 <p id="status" role="status" aria-live="polite">Checking the note link.</p>
-<p><a id="open">Open note</a></p>
+<p><a id="open" aria-disabled="true" tabindex="-1">Open note</a></p>
 <label for="uri">Note link</label>
 <input id="uri" readonly>
-<button id="copy" type="button" hidden>Copy link</button>
+<button id="copy" type="button" hidden disabled>Copy link</button>
 <p>Sync the note first if Obsidian cannot find it. This page does not confirm that the note opened.</p>
 </main>
 <script>${OPEN_SCRIPT}</script>
@@ -84,7 +139,7 @@ const PAGE = `<!doctype html>
 const PAGE_HEADERS = {
 	"content-type": "text/html; charset=utf-8",
 	"content-security-policy":
-		"default-src 'none'; script-src 'sha256-uPoh7ZgNzfcGlG4XZGPXpB3zgywlxMrqvjAvfPT6ooM='; style-src 'none'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+		"default-src 'none'; script-src 'sha256-JnVgmYx6ksKJiA5xOF5A18CODuqJQFegaau0UpvTPJw='; style-src 'none'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 	"cache-control": "no-store",
 	"referrer-policy": "no-referrer",
 	"x-content-type-options": "nosniff",

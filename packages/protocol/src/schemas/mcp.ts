@@ -75,23 +75,23 @@ export const McpValidateBaseInputSchema = z
 	.strict();
 
 /**
- * Validate note-list filters and the optional native URI compatibility switch.
+ * Validate note-list filters and the optional HTTPS bridge URL switch.
  *
- * The MCP application includes eligible URIs when this field is absent or true.
- * False preserves the legacy result shape.
+ * The MCP application includes eligible URLs when this field is absent or true.
+ * False omits the URL field.
  */
 export const McpListNotesInputSchema = z
 	.object({
 		prefix: z.string().max(1024).optional(),
 		include_large: z.boolean().optional(),
-		include_obsidian_uri: z.boolean().optional(),
+		include_url: z.boolean().optional(),
 	})
 	.strict();
 
 /**
- * Validate one path, an optional revision-pinned UTF-16 fragment, and link policy.
+ * Validate one path, an optional revision-pinned UTF-16 fragment, and URL policy.
  *
- * The MCP application includes the path URI unless callers set the switch false.
+ * The MCP application includes the bridge URL unless callers set the switch false.
  */
 export const McpReadNoteInputSchema = z
 	.object({
@@ -99,20 +99,20 @@ export const McpReadNoteInputSchema = z
 		etag: ETagSchema.optional(),
 		offset: z.number().int().nonnegative().max(1_000_000).optional(),
 		length: z.number().int().positive().max(1_000_000).optional(),
-		include_obsidian_uri: z.boolean().optional(),
+		include_url: z.boolean().optional(),
 	})
 	.strict();
 
 /**
- * Validate literal search bounds and the optional native URI compatibility switch.
+ * Validate literal search bounds and the optional HTTPS bridge URL switch.
  *
- * The MCP application includes eligible URIs when this field is absent or true.
+ * The MCP application includes eligible URLs when this field is absent or true.
  */
 export const McpSearchNotesInputSchema = z
 	.object({
 		query: SearchQuerySchema,
 		limit: SearchLimitSchema.optional(),
-		include_obsidian_uri: z.boolean().optional(),
+		include_url: z.boolean().optional(),
 	})
 	.strict();
 
@@ -251,9 +251,9 @@ export type McpRestoreNoteInput = z.infer<typeof McpRestoreNoteInputSchema>;
 export type McpMutationOutput = z.infer<typeof McpMutationOutputSchema>;
 
 /**
- * MCP note-list result with canonical paths, current ETags, and optional path URIs.
+ * MCP note-list result with canonical paths, current ETags, and optional HTTPS links.
  *
- * Each URI is optional for legacy output and ambiguous literal `#` targets.
+ * A URL is optional when no trusted Worker origin exists or a path is ambiguous.
  */
 export const McpListNotesResultSchema = z
 	.object({
@@ -267,7 +267,7 @@ export const McpListNotesResultSchema = z
 						size: z.number().int().nonnegative().safe(),
 						updated_at: z.number().int().safe(),
 						large: z.boolean(),
-						obsidian_uri: z.string().optional(),
+						url: z.string().optional(),
 					})
 					.strict(),
 			)
@@ -278,7 +278,7 @@ export const McpListNotesResultSchema = z
 /**
  * MCP note-read result without a second text copy of note content.
  *
- * The optional URI identifies the path, not the ETag or selected revision.
+ * The optional URL identifies the path, not the ETag or selected revision.
  */
 export const McpReadNoteResultSchema = z
 	.object({
@@ -287,14 +287,14 @@ export const McpReadNoteResultSchema = z
 		etag: ETagSchema,
 		content: z.string().optional(),
 		truncated: z.boolean(),
-		obsidian_uri: z.string().optional(),
+		url: z.string().optional(),
 	})
 	.strict();
 
 /**
- * MCP search result with bounded hits, coverage counts, and optional path URIs.
+ * MCP search result with bounded hits, coverage counts, and optional HTTPS links.
  *
- * The URI identifies the path, not the hit's ETag or revision.
+ * Each URL identifies the path, not the hit's ETag or revision.
  */
 export const McpSearchNotesResultSchema = z
 	.object({
@@ -302,7 +302,7 @@ export const McpSearchNotesResultSchema = z
 		results: z
 			.array(
 				SearchHitSchema.extend({
-					obsidian_uri: z.string().optional(),
+					url: z.string().optional(),
 				}).strict(),
 			)
 			.max(50),
