@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v1.2.0...worker-v2.0.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **worker:** return HTTPS bridge links for MCP notes ([#186](https://github.com/moisesmorillo/vaultwire/issues/186))
+
+### Features
+
+* **worker:** return HTTPS bridge links for MCP notes ([#186](https://github.com/moisesmorillo/vaultwire/issues/186)) ([3dab26a](https://github.com/moisesmorillo/vaultwire/commit/3dab26aee410914ef743645a5bded5ac20c46f60))
+
 ## [1.2.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v1.1.0...worker-v1.2.0) (2026-11-30)
 
 
