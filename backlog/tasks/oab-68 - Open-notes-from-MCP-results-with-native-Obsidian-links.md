@@ -1,11 +1,11 @@
 ---
 id: OAB-68
 title: Open notes from MCP results with native Obsidian links
-status: In Progress
+status: Done
 assignee:
   - '@pi'
 created_date: '2026-11-29T04:38:00Z'
-updated_date: '2026-11-29T05:20:00Z'
+updated_date: '2026-11-30T12:40:00Z'
 labels: []
 dependencies: []
 type: feature
@@ -20,9 +20,9 @@ The owner confirmed the native briefing link works on Mac and iPhone. Callers ne
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Authorized callers receive native links by default for eligible live note reads, lists, and searches. Explicit true also includes links.
-- [ ] #2 Explicit include_obsidian_uri:false preserves legacy read, list, and search response fields. Mutation receipts and Base/HTTP contracts stay unchanged.
-- [ ] #3 Tests cover path encoding, ambiguous targets, denied access, unchanged ETags, and list byte-budget failures.
+- [x] #1 Authorized callers receive native links by default for eligible live note reads, lists, and searches. Explicit true also includes links.
+- [x] #2 Explicit include_obsidian_uri:false preserves legacy read, list, and search response fields. Mutation receipts and Base/HTTP contracts stay unchanged.
+- [x] #3 Tests cover path encoding, ambiguous targets, denied access, unchanged ETags, and list byte-budget failures.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -44,3 +44,9 @@ Parent review and publication remain pending. The plan records the exact native 
 
 Final branch review note 1: readMcpNote now derives the URI option from input.include_obsidian_uri; the public read_note transport passes the parsed input without a duplicate flag. A direct test with include_obsidian_uri:false first failed because it returned a URI, then passed after the change. readMcpBase supplies false in its input, and the MCP Base integration test still parses the read result against McpReadBaseResultSchema without a link field. Final branch review note 2: docs/spec.md now states stale ETag tombstone reads keep their successful current-ETag, no-content receipt and omit obsidian_uri. It includes a clickable Markdown link and the exact synthetic URI obsidian://open?file=Agents%2FExamples%2FRelease%20Plan.md. docs:check passed. bun run check passed with lint warnings and informational findings only, all type checks, tests, and builds passed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Eligible note tools return native Obsidian links by default. Explicit false keeps the legacy fields. The project check passed at 2987198. The final review confirmed both corrections. The owner approved the branch diff. Device evidence covers one link on Mac and iPhone.
+<!-- SECTION:FINAL_SUMMARY:END -->
