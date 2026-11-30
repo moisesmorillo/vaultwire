@@ -40,6 +40,17 @@ describe("public note open page", () => {
 		expect(page).toContain("@media(max-width:480px)");
 		expect(page).toContain(":focus-visible{outline:3px solid var(--foam)");
 		expect(page).toContain("min-height:44px");
+		expect(page).toContain("select Open in Obsidian again.");
+		expect(page).toContain(
+			"Automatic open was blocked. Select Open in Obsidian to try again.",
+		);
+		expect(page).toContain("select Open in Obsidian.");
+		expect(page).toContain("copy the Note link.");
+		expect(page).not.toContain("Open note");
+		expect(page).not.toContain("link above");
+		expect(page).toContain(
+			'<label class="uri-label" for="uri">Note link</label>',
+		);
 	});
 
 	it("authorizes only the exact inline stylesheet by SHA-256", async () => {
@@ -53,12 +64,12 @@ describe("public note open page", () => {
 		const styleHash = createHash("sha256")
 			.update(style ?? "")
 			.digest("base64");
-		expect(policy.split(";").map((directive) => directive.trim())).toContain(
-			`style-src 'sha256-${styleHash}'`,
+		const scriptHash = createHash("sha256")
+			.update(script ?? "")
+			.digest("base64");
+		expect(policy).toBe(
+			`default-src 'none'; script-src 'sha256-${scriptHash}'; style-src 'sha256-${styleHash}'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
 		);
-		expect(policy).toContain("script-src 'sha256-");
-		expect(policy).toContain("connect-src 'none'");
-		expect(policy).toContain("frame-ancestors 'none'");
 		expect(style).toBeTruthy();
 		expect(script).toBeTruthy();
 	});
@@ -71,6 +82,9 @@ describe("public note open page", () => {
 		expect(result.automaticTargets).toEqual([uri]);
 		expect(result.elements.get("open")?.href).toBe(uri);
 		expect(result.elements.get("copy")?.hidden).toBe(false);
+		expect(result.elements.get("status")?.textContent).toBe(
+			"If Obsidian is not ready, sync the note and select Open in Obsidian again.",
+		);
 	});
 
 	it.each([
@@ -102,7 +116,9 @@ describe("public note open page", () => {
 		const expectedHash = createHash("sha256")
 			.update(script ?? "")
 			.digest("base64");
-		expect(policy).toContain(`script-src 'sha256-${expectedHash}'`);
+		expect(policy.split(";").map((directive) => directive.trim())).toContain(
+			`script-src 'sha256-${expectedHash}'`,
+		);
 		expect(policy).toContain("default-src 'none'");
 		expect(response.headers.get("x-robots-tag")).toContain("noindex");
 		expect(response.headers.get("referrer-policy")).toBe("no-referrer");
@@ -126,6 +142,9 @@ describe("public note open page", () => {
 		expect(result.navigator.clipboard.writeText).toHaveBeenCalledWith(
 			"obsidian://open?file=Sync%20Test.md",
 		);
+		expect(result.elements.get("status")?.textContent).toBe(
+			"Link copied. Paste it into Obsidian or select Open in Obsidian.",
+		);
 	});
 
 	it("keeps a selectable manual URI when clipboard support is missing", async () => {
@@ -137,8 +156,8 @@ describe("public note open page", () => {
 		expect(result.elements.get("uri")?.value).toBe(
 			"obsidian://open?file=Sync%20Test.md",
 		);
-		expect(result.elements.get("status")?.textContent).toContain(
-			"Copy is unavailable",
+		expect(result.elements.get("status")?.textContent).toBe(
+			"Copy is unavailable. Select and copy the Note link.",
 		);
 		expect(result.elements.get("uri")?.focus).toHaveBeenCalledOnce();
 		expect(result.elements.get("uri")?.select).toHaveBeenCalledOnce();
@@ -278,8 +297,8 @@ describe("public note open page", () => {
 		expect(result.elements.get("open")?.href).toBe(
 			"obsidian://open?file=Sync%20Test.md",
 		);
-		expect(result.elements.get("status")?.textContent).toContain(
-			"Automatic open was blocked",
+		expect(result.elements.get("status")?.textContent).toBe(
+			"Automatic open was blocked. Select Open in Obsidian to try again.",
 		);
 	});
 

@@ -73,7 +73,7 @@ const OPEN_SCRIPT = String.raw`(() => {
 		copyButton.disabled = false;
 		copyButton.hidden = false;
 		uriField.value = nextUri;
-		status.textContent = "If Obsidian is not ready, sync the note and select Open note again.";
+		status.textContent = "If Obsidian is not ready, sync the note and select Open in Obsidian again.";
 
 		const scheduledGeneration = generation;
 		if (attemptedTargets.has(nextUri)) return;
@@ -90,7 +90,7 @@ const OPEN_SCRIPT = String.raw`(() => {
 				location.assign(nextUri);
 			} catch {
 				if (ensureCurrentTarget(nextUri)) {
-					status.textContent = "Automatic open was blocked. Select Open note to try again.";
+					status.textContent = "Automatic open was blocked. Select Open in Obsidian to try again.";
 				}
 			}
 		}, 150);
@@ -120,7 +120,7 @@ const OPEN_SCRIPT = String.raw`(() => {
 				!ensureCurrentTarget(uri)
 			)
 				return;
-			status.textContent = "Link copied. Paste it into Obsidian or select Open note.";
+			status.textContent = "Link copied. Paste it into Obsidian or select Open in Obsidian.";
 		} catch {
 			if (
 				copyGeneration !== generation ||
@@ -130,7 +130,7 @@ const OPEN_SCRIPT = String.raw`(() => {
 				return;
 			uriField.focus();
 			uriField.select();
-			status.textContent = "Copy is unavailable. Select and copy the link above.";
+			status.textContent = "Copy is unavailable. Select and copy the Note link.";
 		}
 	});
 
@@ -169,7 +169,7 @@ const PAGE = `<!doctype html>
 const PAGE_HEADERS = {
 	"content-type": "text/html; charset=utf-8",
 	"content-security-policy":
-		"default-src 'none'; script-src 'sha256-G67vGedEaScwO0pdGhfWOnm321vLsGff8Wa+wmWbR0A='; style-src 'sha256-f1ARwdz9yd8o33dbLxUlnKNDhLt96GPEOasUsgPtzzg='; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+		"default-src 'none'; script-src 'sha256-lTstigt3XbbZF7AERHHKi6w1gFCC2woESK0FzrzOU4c='; style-src 'sha256-f1ARwdz9yd8o33dbLxUlnKNDhLt96GPEOasUsgPtzzg='; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 	"cache-control": "no-store",
 	"referrer-policy": "no-referrer",
 	"x-content-type-options": "nosniff",
