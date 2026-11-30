@@ -1,11 +1,11 @@
 ---
 id: OAB-69
 title: Open a local note from an HTTPS Worker page
-status: In Progress
+status: Done
 assignee:
   - '@pi'
 created_date: '2026-11-30T13:34:00Z'
-updated_date: '2026-11-30T14:36:00Z'
+updated_date: '2026-11-30T16:14:00Z'
 labels: []
 dependencies: []
 ordinal: 111000
@@ -68,3 +68,9 @@ Previous review dispositions: unsupported `/open` method fallthrough and clipboa
 
 RED: protocol tests failed 2 cases for unsafe path eligibility and broad URL acceptance. Focused Worker tests failed 5 cases for stale target actions and emitted unsafe URLs. GREEN: protocol tests passed 8/8; Worker unit tests passed 35/35; F2 MCP tests passed 19/19. `bun run docs:check` passed. `bun run check` passed type checks, all workspace tests (2,593 passed, 1 skipped), and dry-run builds. Biome reported pre-existing warnings. Tests used only synthetic Worker test bindings. No live service, personal vault, deployment, or publication was used.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The Worker serves the note bridge. MCP note tools return one trusted HTTPS URL for eligible paths. The project check passed at e7a7d47. Independent review verified all five corrections. The owner approved the diff. Handoff on real devices remains unverified until deployment.
+<!-- SECTION:FINAL_SUMMARY:END -->
