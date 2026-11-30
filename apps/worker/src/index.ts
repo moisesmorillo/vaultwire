@@ -13,6 +13,7 @@ import {
 	readVerifiedAuthorization,
 } from "@worker/infrastructure/auth/oauth";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
+import { openPage } from "@worker/transport/open-page";
 import type {
 	OwnerBlobGcResolver,
 	OwnerExportResolver,
@@ -230,14 +231,19 @@ const worker = {
 		env?: Env,
 		context?: ExecutionContext,
 	): Promise<Response> {
-		if (!env)
-			return Promise.resolve(new Response("Not found", { status: 404 }));
 		if (
-			env.SERVICE_ORIGIN &&
+			env?.SERVICE_ORIGIN &&
 			new URL(request.url).origin !== env.SERVICE_ORIGIN
 		) {
 			return Promise.resolve(new Response("Not found", { status: 404 }));
 		}
+		const url = new URL(request.url);
+		if (url.pathname === "/open") {
+			const page = openPage(request.method);
+			if (page) return Promise.resolve(page);
+		}
+		if (!env)
+			return Promise.resolve(new Response("Not found", { status: 404 }));
 		if (!env.VAULT_OBJECT_NAME)
 			return Promise.resolve(
 				new Response("Vault object name is not configured", {

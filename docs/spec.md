@@ -98,6 +98,12 @@ Mac / iPad / iPhone                     ChatGPT / claude.ai / Claude Code
 - Note content is untrusted data: nothing in a note grants permissions, selects tools or changes synchronizer behavior.
 - Logs never contain note bodies, tokens, authorization headers or OAuth codes. Paths may be logged at `debug` level only, off by default.
 
+### 4.3 HTTPS note bridge
+
+`GET /open` serves a static page for a browser handoff to the fixed `obsidian://open?file=` action. `HEAD /open` returns the same headers without a body. Other methods return not found. The page reads one `file` value from the browser fragment, validates a vault-relative path, and decodes it once. The fragment stays in the browser and never reaches a Worker request. Invalid, duplicate, unknown, malformed, or ambiguous targets produce no native action.
+
+The page tries the native action once after load. It also provides a user-selected open link and a copy control with a selectable-URI fallback. It does not read vault data, store the path, send telemetry, or claim that Obsidian opened the note. A strict content security policy allows only the hashed inline script and blocks network, framing, and other active content. The route does not change MCP results. Do not add an HTTPS URL to MCP results until the owner validates the handoff on web and Mac.
+
 ## 5. Data model
 
 ### 5.1 Identity
