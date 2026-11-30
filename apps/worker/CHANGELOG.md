@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v1.1.0...worker-v1.2.0) (2026-11-30)
+
+
+### Features
+
+* **mcp:** return native Obsidian note links by default ([#183](https://github.com/moisesmorillo/vaultwire/issues/183)) ([6e9523c](https://github.com/moisesmorillo/vaultwire/commit/6e9523cff74aff834e4d875015fe911126bacaf0))
+
 ## [1.1.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v1.0.5...worker-v1.1.0) (2026-11-11)
 
 
