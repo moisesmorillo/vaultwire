@@ -74,27 +74,46 @@ export const McpValidateBaseInputSchema = z
 	.object({ content: McpBaseContentSchema })
 	.strict();
 
-/** Validate an optional path prefix without accepting tool-supplied identity. */
+/**
+ * Validate note-list filters and the optional native URI compatibility switch.
+ *
+ * The MCP application includes eligible URIs when this field is absent or true.
+ * False preserves the legacy result shape.
+ */
 export const McpListNotesInputSchema = z
 	.object({
 		prefix: z.string().max(1024).optional(),
 		include_large: z.boolean().optional(),
+		include_obsidian_uri: z.boolean().optional(),
 	})
 	.strict();
 
-/** Validate one path and an optional revision-pinned UTF-16 fragment. */
+/**
+ * Validate one path, an optional revision-pinned UTF-16 fragment, and link policy.
+ *
+ * The MCP application includes the path URI unless callers set the switch false.
+ */
 export const McpReadNoteInputSchema = z
 	.object({
 		path: PathSchema,
 		etag: ETagSchema.optional(),
 		offset: z.number().int().nonnegative().max(1_000_000).optional(),
 		length: z.number().int().positive().max(1_000_000).optional(),
+		include_obsidian_uri: z.boolean().optional(),
 	})
 	.strict();
 
-/** Validate a literal search request with the canonical query and result limits. */
+/**
+ * Validate literal search bounds and the optional native URI compatibility switch.
+ *
+ * The MCP application includes eligible URIs when this field is absent or true.
+ */
 export const McpSearchNotesInputSchema = z
-	.object({ query: SearchQuerySchema, limit: SearchLimitSchema.optional() })
+	.object({
+		query: SearchQuerySchema,
+		limit: SearchLimitSchema.optional(),
+		include_obsidian_uri: z.boolean().optional(),
+	})
 	.strict();
 
 /** Validate a history request for one canonical vault path. */
@@ -231,7 +250,11 @@ export type McpRestoreNoteInput = z.infer<typeof McpRestoreNoteInputSchema>;
 /** Epoch-bearing mutation receipt returned without duplicate note content. */
 export type McpMutationOutput = z.infer<typeof McpMutationOutputSchema>;
 
-/** Structured list result with an explicit bound and current epoch. */
+/**
+ * MCP note-list result with canonical paths, current ETags, and optional path URIs.
+ *
+ * Each URI is optional for legacy output and ambiguous literal `#` targets.
+ */
 export const McpListNotesResultSchema = z
 	.object({
 		epoch: EpochSchema,
@@ -244,6 +267,7 @@ export const McpListNotesResultSchema = z
 						size: z.number().int().nonnegative().safe(),
 						updated_at: z.number().int().safe(),
 						large: z.boolean(),
+						obsidian_uri: z.string().optional(),
 					})
 					.strict(),
 			)
@@ -251,7 +275,11 @@ export const McpListNotesResultSchema = z
 	})
 	.strict();
 
-/** Structured note result without a second text copy of note content. */
+/**
+ * MCP note-read result without a second text copy of note content.
+ *
+ * The optional URI identifies the path, not the ETag or selected revision.
+ */
 export const McpReadNoteResultSchema = z
 	.object({
 		epoch: EpochSchema,
@@ -259,14 +287,25 @@ export const McpReadNoteResultSchema = z
 		etag: ETagSchema,
 		content: z.string().optional(),
 		truncated: z.boolean(),
+		obsidian_uri: z.string().optional(),
 	})
 	.strict();
 
-/** Structured bounded search result with authoritative coverage counts. */
+/**
+ * MCP search result with bounded hits, coverage counts, and optional path URIs.
+ *
+ * The URI identifies the path, not the hit's ETag or revision.
+ */
 export const McpSearchNotesResultSchema = z
 	.object({
 		epoch: EpochSchema,
-		results: z.array(SearchHitSchema).max(50),
+		results: z
+			.array(
+				SearchHitSchema.extend({
+					obsidian_uri: z.string().optional(),
+				}).strict(),
+			)
+			.max(50),
 		indexed_files: z.number().int().nonnegative().safe(),
 		unindexed_large_files: z.number().int().nonnegative().safe(),
 	})
@@ -286,10 +325,35 @@ export const McpValidateBaseResultSchema = BaseValidationResultSchema.extend({
 }).strict();
 
 /** Canonical Base result metadata, bounded to one MCP list response. */
-export const McpListBasesResultSchema = McpListNotesResultSchema;
+export const McpListBasesResultSchema = z
+	.object({
+		epoch: EpochSchema,
+		entries: z
+			.array(
+				z
+					.object({
+						path: PathSchema,
+						etag: ETagSchema,
+						size: z.number().int().nonnegative().safe(),
+						updated_at: z.number().int().safe(),
+						large: z.boolean(),
+					})
+					.strict(),
+			)
+			.max(256),
+	})
+	.strict();
 
-/** Base read result uses the existing revision-pinned raw-text response shape. */
-export const McpReadBaseResultSchema = McpReadNoteResultSchema;
+/** Base read result keeps its revision-pinned raw-text response contract. */
+export const McpReadBaseResultSchema = z
+	.object({
+		epoch: EpochSchema,
+		path: PathSchema,
+		etag: ETagSchema,
+		content: z.string().optional(),
+		truncated: z.boolean(),
+	})
+	.strict();
 
 /** JSON Schema form of the bounded Base list output. */
 export const McpListBasesOutputSchema = z.toJSONSchema(

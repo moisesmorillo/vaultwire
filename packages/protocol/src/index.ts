@@ -5,7 +5,11 @@ export {
 	encodeFileFailure,
 	encodeFileFailureBodyChunks,
 } from "@protocol/codecs/files";
-export { normalizePath, pathKey } from "@protocol/codecs/path";
+export {
+	formatObsidianUri,
+	normalizePath,
+	pathKey,
+} from "@protocol/codecs/path";
 export { decodeReadCursor, encodeReadCursor } from "@protocol/codecs/reads";
 export {
 	AdmissionCompletionSchema,

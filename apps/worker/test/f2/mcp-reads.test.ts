@@ -747,7 +747,53 @@ describe("production MCP transport", () => {
 		};
 		expect(listed.result?.structuredContent?.epoch).toBe(epoch);
 		expect(listed.result?.structuredContent?.entries).toEqual([
+			expect.objectContaining({
+				path,
+				updated_at: expect.any(Number),
+				obsidian_uri: `obsidian://open?file=${encodeURIComponent(path)}`,
+			}),
+		]);
+		const legacyList = await postMcp(token, {
+			jsonrpc: "2.0",
+			id: 38,
+			method: "tools/call",
+			params: {
+				name: "list_notes",
+				arguments: { prefix: "Agents/", include_obsidian_uri: false },
+			},
+		});
+		const legacyListResult = (await legacyList.json()) as {
+			result?: {
+				structuredContent?: { entries?: { path: string }[] };
+			};
+		};
+		expect(legacyListResult.result?.structuredContent?.entries).toEqual([
 			expect.objectContaining({ path, updated_at: expect.any(Number) }),
+		]);
+		expect(
+			legacyListResult.result?.structuredContent?.entries?.[0],
+		).not.toHaveProperty("obsidian_uri");
+		const linkedList = await postMcp(token, {
+			jsonrpc: "2.0",
+			id: 35,
+			method: "tools/call",
+			params: {
+				name: "list_notes",
+				arguments: { prefix: "Agents/", include_obsidian_uri: true },
+			},
+		});
+		const linkedListResult = (await linkedList.json()) as {
+			result?: {
+				structuredContent?: {
+					entries?: { path: string; obsidian_uri?: string }[];
+				};
+			};
+		};
+		expect(linkedListResult.result?.structuredContent?.entries).toEqual([
+			expect.objectContaining({
+				path,
+				obsidian_uri: `obsidian://open?file=${encodeURIComponent(path)}`,
+			}),
 		]);
 		const largePath = "Agents/large.md";
 		const largeBytes = new TextEncoder().encode(`${"a".repeat(999_999)}💖note`);
@@ -836,8 +882,10 @@ describe("production MCP transport", () => {
 			result?: {
 				structuredContent?: {
 					epoch?: string;
+					etag?: string;
 					content?: string;
 					truncated?: boolean;
+					obsidian_uri?: string;
 				};
 			};
 		};
@@ -846,6 +894,39 @@ describe("production MCP transport", () => {
 		);
 		expect(largeResult.result?.structuredContent?.content).toBe("💖");
 		expect(largeResult.result?.structuredContent?.truncated).toBe(true);
+		expect(largeResult.result?.structuredContent?.obsidian_uri).toBe(
+			"obsidian://open?file=Agents%2Flarge.md",
+		);
+		const legacyBlobRead = await postMcp(token, {
+			jsonrpc: "2.0",
+			id: 44,
+			method: "tools/call",
+			params: {
+				name: "read_note",
+				arguments: {
+					path: largePath,
+					offset: 999_999,
+					length: 2,
+					include_obsidian_uri: false,
+				},
+			},
+		});
+		const legacyBlobResult = (await legacyBlobRead.json()) as {
+			result?: {
+				structuredContent?: {
+					etag?: string;
+					content?: string;
+					obsidian_uri?: string;
+				};
+			};
+		};
+		expect(legacyBlobResult.result?.structuredContent?.content).toBe("💖");
+		expect(legacyBlobResult.result?.structuredContent).not.toHaveProperty(
+			"obsidian_uri",
+		);
+		expect(legacyBlobResult.result?.structuredContent?.etag).toBe(
+			largeResult.result?.structuredContent?.etag,
+		);
 		const oversizedResult = await postMcp(token, {
 			jsonrpc: "2.0",
 			id: 32,
@@ -874,7 +955,12 @@ describe("production MCP transport", () => {
 		});
 		const readResult = (await read.json()) as {
 			result?: {
-				structuredContent?: { epoch?: string; etag?: string; content?: string };
+				structuredContent?: {
+					epoch?: string;
+					etag?: string;
+					content?: string;
+					obsidian_uri?: string;
+				};
 			};
 		};
 		expect(readResult.result?.structuredContent?.epoch).toMatch(
@@ -883,6 +969,48 @@ describe("production MCP transport", () => {
 		const etag = readResult.result?.structuredContent?.etag ?? "";
 		expect(readResult.result?.structuredContent?.content).toContain(
 			"Initial mcp",
+		);
+		expect(readResult.result?.structuredContent?.obsidian_uri).toBe(
+			`obsidian://open?file=${encodeURIComponent(path)}`,
+		);
+		const legacyRead = await postMcp(token, {
+			jsonrpc: "2.0",
+			id: 39,
+			method: "tools/call",
+			params: {
+				name: "read_note",
+				arguments: { path, include_obsidian_uri: false },
+			},
+		});
+		const legacyReadResult = (await legacyRead.json()) as {
+			result?: {
+				structuredContent?: { etag?: string; obsidian_uri?: string };
+			};
+		};
+		expect(legacyReadResult.result?.structuredContent?.etag).toBe(etag);
+		expect(legacyReadResult.result?.structuredContent).not.toHaveProperty(
+			"obsidian_uri",
+		);
+		const linkedRead = await postMcp(token, {
+			jsonrpc: "2.0",
+			id: 36,
+			method: "tools/call",
+			params: {
+				name: "read_note",
+				arguments: { path, include_obsidian_uri: true },
+			},
+		});
+		const linkedReadResult = (await linkedRead.json()) as {
+			result?: {
+				structuredContent?: {
+					etag?: string;
+					obsidian_uri?: string;
+				};
+			};
+		};
+		expect(linkedReadResult.result?.structuredContent?.etag).toBe(etag);
+		expect(linkedReadResult.result?.structuredContent?.obsidian_uri).toBe(
+			`obsidian://open?file=${encodeURIComponent(path)}`,
 		);
 		const current = await SELF.fetch("https://service.test/v1/vault", {
 			headers: auth,
@@ -920,7 +1048,7 @@ describe("production MCP transport", () => {
 			result?: {
 				structuredContent?: {
 					epoch?: string;
-					results?: { path: string }[];
+					results?: { path: string; obsidian_uri?: string }[];
 					indexed_files?: number;
 					unindexed_large_files?: number;
 				};
@@ -932,6 +1060,51 @@ describe("production MCP transport", () => {
 		expect(searchResult.result?.structuredContent?.results?.[0]?.path).toBe(
 			path,
 		);
+		expect(
+			searchResult.result?.structuredContent?.results?.[0]?.obsidian_uri,
+		).toBe(`obsidian://open?file=${encodeURIComponent(path)}`);
+		const legacySearch = await postMcp(token, {
+			jsonrpc: "2.0",
+			id: 40,
+			method: "tools/call",
+			params: {
+				name: "search_notes",
+				arguments: { query: "mcp", include_obsidian_uri: false },
+			},
+		});
+		const legacySearchResult = (await legacySearch.json()) as {
+			result?: {
+				structuredContent?: { results?: { path: string }[] };
+			};
+		};
+		expect(legacySearchResult.result?.structuredContent?.results?.[0]).toEqual(
+			expect.objectContaining({ path }),
+		);
+		expect(
+			legacySearchResult.result?.structuredContent?.results?.[0],
+		).not.toHaveProperty("obsidian_uri");
+		const linkedSearch = await postMcp(token, {
+			jsonrpc: "2.0",
+			id: 37,
+			method: "tools/call",
+			params: {
+				name: "search_notes",
+				arguments: { query: "mcp", include_obsidian_uri: true },
+			},
+		});
+		const linkedSearchResult = (await linkedSearch.json()) as {
+			result?: {
+				structuredContent?: {
+					results?: { path: string; obsidian_uri?: string }[];
+				};
+			};
+		};
+		expect(
+			linkedSearchResult.result?.structuredContent?.results?.[0],
+		).toMatchObject({
+			path,
+			obsidian_uri: `obsidian://open?file=${encodeURIComponent(path)}`,
+		});
 		expect(searchResult.result?.structuredContent?.indexed_files).toBe(257);
 		expect(searchResult.result?.structuredContent?.unindexed_large_files).toBe(
 			1,
@@ -1294,6 +1467,48 @@ describe("production MCP transport", () => {
 	}, 30_000);
 
 	// A 30,000 ms bound covers 256 serial writes and preserves hang detection.
+	it("rejects linked lists that exceed the byte budget and supports legacy retry", async () => {
+		const { token } = await issueToken();
+		const prefix = `Agents/${"long-directory-".repeat(5)}${crypto.randomUUID()}/`;
+		await seedMcpManifestRows(token, 256, prefix);
+		const legacyList = await postMcp(token, {
+			jsonrpc: "2.0",
+			id: 1,
+			method: "tools/call",
+			params: {
+				name: "list_notes",
+				arguments: { prefix, include_obsidian_uri: false },
+			},
+		});
+		const legacyResult = (await legacyList.json()) as {
+			result?: {
+				isError?: boolean;
+				structuredContent?: { entries?: unknown[] };
+			};
+		};
+		expect(legacyResult.result?.isError).not.toBe(true);
+		expect(legacyResult.result?.structuredContent?.entries).toHaveLength(256);
+
+		const linkedList = await postMcp(token, {
+			jsonrpc: "2.0",
+			id: 2,
+			method: "tools/call",
+			params: { name: "list_notes", arguments: { prefix } },
+		});
+		const linkedResult = (await linkedList.json()) as {
+			result?: {
+				isError?: boolean;
+				structuredContent?: { code?: string; entries?: unknown[] };
+			};
+		};
+		expect(linkedResult.result?.isError).toBe(true);
+		expect(linkedResult.result?.structuredContent?.code).toBe(
+			"result_too_large",
+		);
+		expect(linkedResult.result?.structuredContent?.entries).toBeUndefined();
+	}, 30_000);
+
+	// A 30,000 ms bound covers 256 serial writes and preserves hang detection.
 	it("rejects byte-heavy matching prefixes without partial rows", async () => {
 		const { token, clientId } = await issueToken();
 		const widePrefix = `MCP-wide-${crypto.randomUUID()}/${"w".repeat(420)}/`;
@@ -1409,7 +1624,10 @@ describe("production MCP transport", () => {
 						jsonrpc: "2.0",
 						id: 1,
 						method: "tools/call",
-						params: { name: "list_notes", arguments: { prefix } },
+						params: {
+							name: "list_notes",
+							arguments: { prefix, include_obsidian_uri: false },
+						},
 					}),
 				}),
 				env,

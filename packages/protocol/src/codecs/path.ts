@@ -9,3 +9,20 @@ export function normalizePath(input: string): string {
 export function pathKey(input: string): string {
 	return PathSchema.parse(input).toLowerCase();
 }
+
+/**
+ * Format a vault-relative path as `obsidian://open?file=` without a vault name.
+ *
+ * Validate and NFC-normalize the path before one encoding pass. Return no URI
+ * for literal `#` or a lone surrogate that `encodeURIComponent` cannot encode.
+ */
+export function formatObsidianUri(input: string): string | undefined {
+	const path = PathSchema.parse(input);
+	if (path.includes("#")) return undefined;
+	try {
+		return `obsidian://open?file=${encodeURIComponent(path)}`;
+	} catch (error) {
+		if (error instanceof URIError) return undefined;
+		throw error;
+	}
+}
