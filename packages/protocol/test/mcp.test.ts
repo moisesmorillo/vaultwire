@@ -4,6 +4,7 @@ import {
 	McpListBasesResultSchema,
 	McpListNotesInputSchema,
 	McpListNotesResultSchema,
+	McpNoteBridgeUrlSchema,
 	McpReadNoteInputSchema,
 	McpReadNoteResultSchema,
 	McpSearchNotesInputSchema,
@@ -25,34 +26,36 @@ describe("MCP read schemas", () => {
 		).toBe(true);
 	});
 
-	it("accepts the native URI option on note read requests", () => {
+	it("accepts the HTTPS URL option on note read requests", () => {
 		expect(
-			McpListNotesInputSchema.safeParse({ include_obsidian_uri: true }).success,
+			McpListNotesInputSchema.safeParse({ include_url: true }).success,
 		).toBe(true);
 		expect(
 			McpReadNoteInputSchema.safeParse({
 				path: "Agents/Note.md",
-				include_obsidian_uri: true,
+				include_url: true,
 			}).success,
 		).toBe(true);
 		expect(
 			McpSearchNotesInputSchema.safeParse({
 				query: "agent",
-				include_obsidian_uri: true,
+				include_url: true,
 			}).success,
 		).toBe(true);
 		expect(
-			McpListNotesInputSchema.safeParse({ include_obsidian_uri: false })
-				.success,
+			McpListNotesInputSchema.safeParse({ include_url: false }).success,
 		).toBe(true);
 		expect(
-			McpListNotesInputSchema.safeParse({ include_obsidian_uri: "yes" })
+			McpListNotesInputSchema.safeParse({ include_url: "yes" }).success,
+		).toBe(false);
+		expect(
+			McpListNotesInputSchema.safeParse({ include_obsidian_uri: false })
 				.success,
 		).toBe(false);
 	});
 
-	it("accepts optional native URI fields on note result paths", () => {
-		const uri = "obsidian://open?file=Agents%2FNote.md";
+	it("accepts optional HTTPS URL fields on note result paths", () => {
+		const url = "https://vaultwire.mmorillo.dev/open#file=Agents%2FNote.md";
 		expect(
 			McpListNotesResultSchema.safeParse({
 				epoch: "0123456789abcdef0123456789abcdef",
@@ -63,7 +66,7 @@ describe("MCP read schemas", () => {
 						size: 1,
 						updated_at: 1,
 						large: false,
-						obsidian_uri: uri,
+						url,
 					},
 				],
 			}).success,
@@ -74,7 +77,7 @@ describe("MCP read schemas", () => {
 				path: "Agents/Note.md",
 				etag: '"0123456789abcdef0123456789abcdef.1"',
 				truncated: false,
-				obsidian_uri: uri,
+				url,
 			}).success,
 		).toBe(true);
 		expect(
@@ -86,16 +89,25 @@ describe("MCP read schemas", () => {
 						etag: '"0123456789abcdef0123456789abcdef.1"',
 						snippet: "agent",
 						score: 1,
-						obsidian_uri: uri,
+						url,
 					},
 				],
 				indexed_files: 1,
 				unindexed_large_files: 0,
 			}).success,
 		).toBe(true);
+		expect(
+			McpReadNoteResultSchema.safeParse({
+				epoch: "0123456789abcdef0123456789abcdef",
+				path: "Agents/Note.md",
+				etag: '"0123456789abcdef0123456789abcdef.1"',
+				truncated: false,
+				obsidian_uri: "obsidian://open?file=Agents%2FNote.md",
+			}).success,
+		).toBe(false);
 	});
 
-	it("keeps Base result contracts separate from note URI fields", () => {
+	it("keeps Base result contracts separate from note URL fields", () => {
 		const baseResult = {
 			epoch: "0123456789abcdef0123456789abcdef",
 			entries: [
@@ -105,11 +117,65 @@ describe("MCP read schemas", () => {
 					size: 1,
 					updated_at: 1,
 					large: false,
-					obsidian_uri: "obsidian://open?file=Data%2FIndex.base",
+					url: "https://vaultwire.mmorillo.dev/open#file=Data%2FIndex.base",
 				},
 			],
 		};
 		expect(McpListBasesResultSchema.safeParse(baseResult).success).toBe(false);
+	});
+
+	it("rejects invalid URL schemes and routes in every note result", () => {
+		const validUrl = "https://service.test/open#file=Agents%2FNote.md";
+		expect(McpNoteBridgeUrlSchema.safeParse(validUrl).success).toBe(true);
+		const invalidUrls = [
+			"obsidian://open?file=Agents%2FNote.md",
+			"http://service.test/open#file=Agents%2FNote.md",
+			"https://service.test/other#file=Agents%2FNote.md",
+			"https://service.test/open?file=Agents%2FNote.md",
+		];
+		for (const url of invalidUrls) {
+			expect(McpNoteBridgeUrlSchema.safeParse(url).success).toBe(false);
+			expect(
+				McpReadNoteResultSchema.safeParse({
+					epoch: "0123456789abcdef0123456789abcdef",
+					path: "Agents/Note.md",
+					etag: '"0123456789abcdef0123456789abcdef.1"',
+					truncated: false,
+					url,
+				}).success,
+			).toBe(false);
+			expect(
+				McpListNotesResultSchema.safeParse({
+					epoch: "0123456789abcdef0123456789abcdef",
+					entries: [
+						{
+							path: "Agents/Note.md",
+							etag: '"0123456789abcdef0123456789abcdef.1"',
+							size: 1,
+							updated_at: 1,
+							large: false,
+							url,
+						},
+					],
+				}).success,
+			).toBe(false);
+			expect(
+				McpSearchNotesResultSchema.safeParse({
+					epoch: "0123456789abcdef0123456789abcdef",
+					results: [
+						{
+							path: "Agents/Note.md",
+							etag: '"0123456789abcdef0123456789abcdef.1"',
+							snippet: "agent",
+							score: 1,
+							url,
+						},
+					],
+					indexed_files: 1,
+					unindexed_large_files: 0,
+				}).success,
+			).toBe(false);
+		}
 	});
 
 	it("formats one validated path without targeting ambiguous hash paths", () => {
@@ -118,6 +184,10 @@ describe("MCP read schemas", () => {
 		);
 		expect(formatObsidianUri("Folder/a+b%20.md")).toBe(
 			"obsidian://open?file=Folder%2Fa%2Bb%2520.md",
+		);
+		expect(formatObsidianUri("Report%2Efinal.md")).toBeUndefined();
+		expect(formatObsidianUri("Report%25final.md")).toBe(
+			"obsidian://open?file=Report%2525final.md",
 		);
 		expect(formatObsidianUri("Café.md")).toBe(
 			"obsidian://open?file=Caf%C3%A9.md",

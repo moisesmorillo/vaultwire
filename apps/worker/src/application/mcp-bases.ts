@@ -114,7 +114,7 @@ export function readMcpBase(
 	return readMcpNote(
 		gateway,
 		identity,
-		{ ...input, include_obsidian_uri: false },
+		{ ...input, include_url: false },
 		store,
 		signal,
 	);

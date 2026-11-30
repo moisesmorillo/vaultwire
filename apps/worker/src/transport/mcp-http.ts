@@ -507,6 +507,7 @@ export async function handleMcpHttp(
 				boundaryFailure = kind;
 			},
 			admissionReservation,
+			env.SERVICE_ORIGIN,
 		);
 		const inputFailure = mutationInputFailure(
 			callName,

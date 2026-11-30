@@ -98,6 +98,12 @@ Mac / iPad / iPhone                     ChatGPT / claude.ai / Claude Code
 - Note content is untrusted data: nothing in a note grants permissions, selects tools or changes synchronizer behavior.
 - Logs never contain note bodies, tokens, authorization headers or OAuth codes. Paths may be logged at `debug` level only, off by default.
 
+### 4.3 HTTPS note bridge
+
+`GET /open` serves a static page for a browser handoff to the fixed `obsidian://open?file=` action. `HEAD /open` returns the same headers without a body. Other methods fall through to the existing Worker routing. The page reads one `file` value from the browser fragment, validates a vault-relative path, and decodes it once. The fragment stays in the browser and never reaches a Worker request. Invalid, duplicate, unknown, malformed, or ambiguous targets produce no native action. A valid fragment change updates the manual target, cancels pending old navigation, and schedules at most one automatic handoff per target. An invalid change clears the target and disables both controls.
+
+The page tries the native action once after load. It also provides a user-selected open link and a copy control with a selectable-URI fallback. It does not read vault data, store the path, send telemetry, or claim that Obsidian opened the note. A strict content security policy allows only the hashed inline script and blocks network, framing, and other active content. MCP note tools can return links to this page. The link keeps its target in the browser fragment, so the path never enters a Worker request.
+
 ## 5. Data model
 
 ### 5.1 Identity
@@ -545,9 +551,9 @@ Transport: Streamable HTTP at `/mcp`. Auth: Bearer token from §9; resource meta
 
 | Tool | Scope | Arguments | Returns |
 | --- | --- | --- | --- |
-| `list_notes` | read | `prefix?`, `include_large?`, `include_obsidian_uri?` | paths with `etag, size, updated_at, large`, and `obsidian_uri` unless explicitly false |
-| `read_note` | read | `path`, `etag?`, `offset?`, `length?`, `include_obsidian_uri?` | `content`, `etag`, `truncated`, and `obsidian_uri` unless explicitly false. A supplied `etag` that no longer matches current returns the current `etag` and no content, so fragments never mix revisions |
-| `search_notes` | read | `query`, `limit?`, `include_obsidian_uri?` | `[{path, etag, snippet, score, obsidian_uri}]` unless explicitly false (§10) |
+| `list_notes` | read | `prefix?`, `include_large?`, `include_url?` | paths with `etag, size, updated_at, large`, and `url` unless explicitly false |
+| `read_note` | read | `path`, `etag?`, `offset?`, `length?`, `include_url?` | `content`, `etag`, `truncated`, and `url` unless explicitly false. A supplied `etag` that no longer matches current returns the current `etag` and no content, so fragments never mix revisions |
+| `search_notes` | read | `query`, `limit?`, `include_url?` | `[{path, etag, snippet, score, url}]` unless explicitly false (§10) |
 | `create_note` | write | `path`, `content`, `epoch`, `idempotency_key?` | `etag`. Create-only; `409` if exists (includes existing `etag`); `409 epoch_mismatch` if `epoch` is stale |
 | `update_note` | write | `path`, `content`, `etag`, `idempotency_key?` | new `etag`. `412` with current `etag` (and content, since MCP agents hold `read`) on mismatch |
 | `append_to_note` | write | `path`, `text`, `epoch`, **`idempotency_key` (required)** | new `etag`. `409` on tombstone; `409 epoch_mismatch` if stale; `413` if result > 1 MB |
@@ -562,9 +568,9 @@ Transport: Streamable HTTP at `/mcp`. Auth: Bearer token from §9; resource meta
 | `delete_base` | delete | `path`, `etag` | tombstone `etag`; requires explicit `vault:delete` |
 | `validate_base` | read | `content` | current `epoch`, structural-only validity, and bounded diagnostics |
 
-MCP note read, list, and search results include `obsidian_uri` when `include_obsidian_uri` is omitted or true. Set it to false to omit URI fields and retain legacy result fields. The URI prefix is `obsidian://open?file=`. Its value is a vault-relative path and does not name a vault. Clients can show it as a clickable native link and copyable text. The link identifies a path, not an ETag or revision. A rename can make it point to no note. Literal `#` paths and paths with an unpaired UTF-16 surrogate keep their original `path` and omit `obsidian_uri`. A literal `#` can select an ambiguous target. The formatter does not replace invalid surrogate values.
+MCP note read, list, and search results include one optional `url` when `include_url` is omitted or true. Set `include_url` to false to omit the field. The URL format is `{SERVICE_ORIGIN}/open#file={encodeURIComponent(canonicalPath)}`. `SERVICE_ORIGIN` comes from trusted Worker configuration. The server never builds this URL from the request `Host` value. The fragment stays in the browser and does not enter a Worker request. The bridge alone contains the `obsidian://open?file=` action. A returned URL identifies a path, not an ETag or revision. A rename can make the URL point to no note.
 
-A stale ETag read of a tombstone keeps the existing successful receipt with its current ETag and no content. It omits `obsidian_uri` because the path has no live note. Example: [Open `Agents/Examples/Release Plan.md`](obsidian://open?file=Agents%2FExamples%2FRelease%20Plan.md). Copyable URI: `obsidian://open?file=Agents%2FExamples%2FRelease%20Plan.md`. The list still allows at most 256 entries and 65,536 serialized bytes. If links exceed that budget, the tool returns `result_too_large` without a partial list. Retry with `include_obsidian_uri: false` to request the legacy bounded list. Base results, HTTP and sync contracts, and mutation receipts do not include these links.
+The bridge and MCP tools use the same path eligibility rules. A path with a literal `#`, an unpaired UTF-16 surrogate, or a literal percent sequence encoding slash, dot, or backslash keeps its `path` but has no URL. A stale ETag read of a tombstone keeps the existing successful receipt with its current ETag and no content, and omits `url`. Example: `https://vaultwire.mmorillo.dev/open#file=Agents%2FExamples%2FRelease%20Plan.md`. The list still allows at most 256 entries and 65,536 serialized bytes. The budget counts each emitted row, including its URL. If links exceed that budget, the tool returns `result_too_large` without a partial list. Retry with `include_url: false` to request rows without URLs. Base results, HTTP and sync contracts, and mutation receipts do not include these links.
 
 Base paths use the canonical vault path rules and must end in the final `.base` extension (ASCII case-insensitive). Create, update, and validate accept at most 65,536 UTF-8 bytes. Reads retain bounded fragment behavior and can read larger Base files. Create and update check write scope, revocation, and current epoch before bounded structure validation. Base writes preserve raw text, including comments, whitespace, unknown settings, formulas, and view fields. Formula and summary values stay YAML strings, as required by official Bases syntax. Validation checks bounded YAML syntax and known structure only. It does not evaluate filters or formulas, return parsed Base data, or change file properties. Parser limits are 65,536 bytes, 16,384 lexical tokens, 34 stack entries, 32 indicators per line, depth 32, 16,384 syntax nodes, and at most 8 diagnostics of 256 characters. Validation uses `vault:read`, the MCP read slot, and envelope reservation but no durable read admission. There is no `query_base` tool or query engine.
 
