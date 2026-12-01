@@ -190,11 +190,6 @@ const PAGE_HEADERS = {
 	"x-robots-tag": "noindex, nofollow, noarchive",
 };
 
-/** Formats the production plugin action URI with one encoded, already-validated path. */
-export function formatPluginActionUri(path: string): string {
-	return `obsidian://${OBSIDIAN_OPEN_ACTION}?file=${encodeURIComponent(path)}`;
-}
-
 /** Serve a static page without receiving or retaining any fragment value. */
 export function openPage(method: string): Response | undefined {
 	if (method !== "GET" && method !== "HEAD") return undefined;

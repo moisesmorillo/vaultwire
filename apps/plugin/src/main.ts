@@ -1095,12 +1095,7 @@ export default class VaultwirePlugin extends Plugin {
 			return;
 		}
 		const parsedPath = PathSchema.safeParse(params.file);
-		if (
-			!parsedPath.success ||
-			parsedPath.data
-				.split("/")
-				.some((segment) => segment.toLowerCase() === ".obsidian")
-		) {
+		if (!parsedPath.success || this.isVaultConfigurationPath(parsedPath.data)) {
 			this.notice("Vaultwire could not open this note link");
 			return;
 		}
@@ -1138,6 +1133,7 @@ export default class VaultwirePlugin extends Plugin {
 		const refs: EventRef[] = [
 			this.app.vault.on("create", watch),
 			this.app.vault.on("modify", watch),
+			this.app.vault.on("rename", watch),
 		];
 		const priorCleanup = this.pendingOpenCleanup;
 		this.pendingOpenCleanup = () => {
@@ -1145,21 +1141,32 @@ export default class VaultwirePlugin extends Plugin {
 			for (const ref of refs) this.app.vault.offref(ref);
 		};
 		if (this.openPendingFile(path, request)) return;
+		const lifecycle = this.lifecycleGeneration;
 		this.runSyncAction(async () => {
 			const controller = this.desktopSync;
 			if (
 				request !== this.openRequestGeneration ||
+				lifecycle !== this.lifecycleGeneration ||
 				this.syncPaused ||
 				controller === null
 			)
 				return;
 			await controller.syncNow();
+			if (
+				request !== this.openRequestGeneration ||
+				lifecycle !== this.lifecycleGeneration ||
+				this.syncPaused ||
+				controller !== this.desktopSync
+			)
+				return;
+			this.openPendingFile(path, request);
 		});
 	}
 
 	/** Opens only the requested indexed file and settles its watcher once. */
 	private openPendingFile(path: string, request: number): boolean {
-		if (request !== this.openRequestGeneration) return false;
+		if (request !== this.openRequestGeneration || this.pendingOpenPath !== path)
+			return false;
 		const file = this.app.vault.getAbstractFileByPath(path);
 		if (!(file instanceof TFile)) return false;
 		const lifecycle = this.lifecycleGeneration;
@@ -1200,6 +1207,15 @@ export default class VaultwirePlugin extends Plugin {
 		this.pendingOpenPath = null;
 		this.pendingOpenCleanup?.();
 		this.pendingOpenCleanup = null;
+	}
+
+	/** Identifies the active vault configuration root and descendants by path boundary. */
+	private isVaultConfigurationPath(path: string): boolean {
+		const configPath = PathSchema.safeParse(this.app.vault.configDir);
+		if (!configPath.success) return true;
+		const targetKey = pathKey(path);
+		const configKey = pathKey(configPath.data);
+		return targetKey === configKey || targetKey.startsWith(`${configKey}/`);
 	}
 
 	/** Opens only an indexed file outside Obsidian configuration paths. */

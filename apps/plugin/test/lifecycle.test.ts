@@ -39,6 +39,10 @@ const host = vi.hoisted(() => ({
 	credentialValue: null as unknown,
 	connectAction: null as (() => Promise<void>) | null,
 	files: new Map<string, string>(),
+	/** Simulates Obsidian's active per-vault configuration root. */
+	configDir: ".obsidian",
+	pathLookups: [] as string[],
+	syncApply: null as (() => void) | null,
 	directories: new Set<string>([
 		".obsidian/plugins",
 		".obsidian/plugins/vaultwire",
@@ -127,8 +131,16 @@ vi.mock("obsidian", () => ({
 				}),
 			},
 			vault: {
-				getAbstractFileByPath: (path: string) =>
-					host.files.has(path) ? Object.assign(new TFile(), { path }) : null,
+				/** Exposes the test-selected active Obsidian configuration root. */
+				get configDir() {
+					return host.configDir;
+				},
+				getAbstractFileByPath: (path: string) => {
+					host.pathLookups.push(path);
+					return host.files.has(path)
+						? Object.assign(new TFile(), { path })
+						: null;
+				},
 				create: (..._args: unknown[]) => host.calls.push("vault.create"),
 				modify: (..._args: unknown[]) => host.calls.push("vault.modify"),
 				delete: (..._args: unknown[]) => host.calls.push("vault.delete"),
@@ -253,6 +265,11 @@ vi.mock("../src/sync/create-publication", () => ({
 				resume: async () => {
 					host.publicationStages.push("resume");
 					host.syncCycles += 1;
+					const apply = host.syncApply;
+					if (apply) {
+						host.syncApply = null;
+						apply();
+					}
 					const gate = host.cycleGate;
 					if (!gate) return;
 					host.cycleGate = null;
@@ -420,6 +437,9 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		host.credentialValue = null;
 		host.connectAction = null;
 		host.files.clear();
+		host.configDir = ".obsidian";
+		host.pathLookups.splice(0);
+		host.syncApply = null;
 		host.directories.clear();
 		host.directories.add(".obsidian/plugins");
 		host.directories.add(".obsidian/plugins/vaultwire");
@@ -1278,7 +1298,7 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		}
 	});
 
-	it("waits for workspace readiness and opens the exact note applied by sync", async () => {
+	it("opens the note applied during a cold-start request cycle once", async () => {
 		const plugin = await startConnectedPlugin();
 		const controller = Reflect.get(
 			plugin,
@@ -1287,26 +1307,132 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		if (!controller)
 			throw new Error("Connected sync controller is unavailable");
 		const syncNow = vi.spyOn(controller, "syncNow");
+		const target = "Folder/Café Note.md";
+		host.syncApply = () => {
+			host.files.set(target, "Applied by the requested sync cycle");
+			emitVaultEvent(
+				"rename",
+				Object.assign(new TFile(), { path: target }),
+				"old.md",
+			);
+		};
 		try {
 			expect(host.openActionHandler).not.toBeNull();
-			host.openActionHandler?.({
-				action: "vaultwire/open",
-				file: "Folder/Café Note.md",
-			});
+			host.openActionHandler?.({ action: "vaultwire/open", file: target });
 			expect(syncNow).not.toHaveBeenCalled();
 			host.layoutReady?.();
 			await controller.waitForIdle();
-			expect(syncNow).toHaveBeenCalledTimes(1);
-			host.files.set("Folder/Café Note.md", "Applied through sync");
-			emitVaultEvent(
-				"create",
-				Object.assign(new TFile(), { path: "Folder/Café Note.md" }),
-			);
 			await Promise.resolve();
-			expect(host.openedFiles).toEqual(["Folder/Café Note.md"]);
+			expect(syncNow).toHaveBeenCalledTimes(1);
+			expect(host.openedFiles).toEqual([target]);
+			expect(host.syncApply).toBeNull();
 		} finally {
 			plugin.onunload();
 			syncNow.mockRestore();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("opens a target when sync emits only its rename event", async () => {
+		const plugin = await startConnectedPlugin();
+		try {
+			host.layoutReady?.();
+			const target = "renamed/Note.md";
+			host.openActionHandler?.({ action: "vaultwire/open", file: target });
+			host.files.set(target, "Renamed note");
+			emitVaultEvent(
+				"rename",
+				Object.assign(new TFile(), { path: target }),
+				"source.md",
+			);
+			await Promise.resolve();
+			expect(host.openedFiles).toEqual([target]);
+		} finally {
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("rechecks the exact target when requested sync settles without an event", async () => {
+		const plugin = await startConnectedPlugin();
+		const controller = Reflect.get(
+			plugin,
+			"desktopSync",
+		) as DesktopSyncController | null;
+		if (!controller)
+			throw new Error("Connected sync controller is unavailable");
+		let releaseCycle: (() => void) | undefined;
+		let markCycleStarted: (() => void) | undefined;
+		const cycleStarted = new Promise<void>((resolve) => {
+			markCycleStarted = resolve;
+		});
+		host.cycleGate = {
+			started: () => markCycleStarted?.(),
+			wait: new Promise<void>((resolve) => {
+				releaseCycle = resolve;
+			}),
+		};
+		try {
+			host.layoutReady?.();
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "settled.md",
+			});
+			await cycleStarted;
+			host.files.set("settled.md", "Applied without a delivered event");
+			releaseCycle?.();
+			await controller.waitForIdle();
+			await Promise.resolve();
+			expect(host.openedFiles).toEqual(["settled.md"]);
+		} finally {
+			releaseCycle?.();
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("does not open a stale target when its shared sync cycle settles", async () => {
+		const plugin = await startConnectedPlugin();
+		const controller = Reflect.get(
+			plugin,
+			"desktopSync",
+		) as DesktopSyncController | null;
+		if (!controller)
+			throw new Error("Connected sync controller is unavailable");
+		let releaseCycle: (() => void) | undefined;
+		let markCycleStarted: (() => void) | undefined;
+		const cycleStarted = new Promise<void>((resolve) => {
+			markCycleStarted = resolve;
+		});
+		host.cycleGate = {
+			started: () => markCycleStarted?.(),
+			wait: new Promise<void>((resolve) => {
+				releaseCycle = resolve;
+			}),
+		};
+		try {
+			host.layoutReady?.();
+			host.openActionHandler?.({ action: "vaultwire/open", file: "stale.md" });
+			await cycleStarted;
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "current.md",
+			});
+			host.files.set("stale.md", "Stale target");
+			releaseCycle?.();
+			await controller.waitForIdle();
+			await Promise.resolve();
+			expect(host.openedFiles).toEqual([]);
+			expect(Reflect.get(plugin, "pendingOpenPath")).toBe("current.md");
+		} finally {
+			releaseCycle?.();
+			plugin.onunload();
 			vi.restoreAllMocks();
 			vi.unstubAllGlobals();
 			vi.useRealTimers();
@@ -1363,6 +1489,47 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 				"Vaultwire could not open this note link",
 			]);
 			expect(host.notices.join(" ")).not.toContain("private-token");
+		} finally {
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("rejects the active configuration root but allows a near-match folder", async () => {
+		const plugin = await startConnectedPlugin();
+		try {
+			host.configDir = "workspace-settings";
+			host.layoutReady?.();
+			host.pathLookups.splice(0);
+			host.files.set("workspace-settings/secret.md", "Private config");
+			host.files.set("workspace-settings-copy/Note.md", "Ordinary note");
+			const controller = Reflect.get(
+				plugin,
+				"desktopSync",
+			) as DesktopSyncController;
+			const syncNow = vi.spyOn(controller, "syncNow");
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "workspace-settings",
+			});
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "workspace-settings/secret.md",
+			});
+			expect(host.pathLookups).not.toContain("workspace-settings");
+			expect(host.pathLookups).not.toContain("workspace-settings/secret.md");
+			expect(syncNow).not.toHaveBeenCalled();
+			expect(host.openedFiles).toEqual([]);
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "workspace-settings-copy/Note.md",
+			});
+			await Promise.resolve();
+			expect(host.openedFiles).toEqual(["workspace-settings-copy/Note.md"]);
+			expect(syncNow).not.toHaveBeenCalled();
+			syncNow.mockRestore();
 		} finally {
 			plugin.onunload();
 			vi.restoreAllMocks();
