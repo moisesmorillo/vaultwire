@@ -10,7 +10,7 @@ const OPEN_SCRIPT = String.raw`(() => {
 	const status = document.getElementById("status");
 	if (!openLink || !copyButton || !uriField || !status) return;
 
-	const PLUGIN_ACTION_ENABLED = false;
+	const PLUGIN_ACTION_ENABLED = true;
 	let activeUri;
 	let nativeUri;
 	let generation = 0;
@@ -183,7 +183,7 @@ const PAGE = `<!doctype html>
 const PAGE_HEADERS = {
 	"content-type": "text/html; charset=utf-8",
 	"content-security-policy":
-		"default-src 'none'; script-src 'sha256-AWYb0V8QbW1wEGxpPOSDb0tgNYSUHjOv+CqepCFXbOE='; style-src 'sha256-f1ARwdz9yd8o33dbLxUlnKNDhLt96GPEOasUsgPtzzg='; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+		"default-src 'none'; script-src 'sha256-cSQe/Kv5TX1MJEg2DKvUsSe1fePIHU8CAVU2JHAg2a8='; style-src 'sha256-f1ARwdz9yd8o33dbLxUlnKNDhLt96GPEOasUsgPtzzg='; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 	"cache-control": "no-store",
 	"referrer-policy": "no-referrer",
 	"x-content-type-options": "nosniff",

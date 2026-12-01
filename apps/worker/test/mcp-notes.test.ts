@@ -1,4 +1,7 @@
-import type { AuthorizationContext } from "@vaultwire/protocol";
+import {
+	type AuthorizationContext,
+	OBSIDIAN_OPEN_ACTION,
+} from "@vaultwire/protocol";
 import type { BlobContentStore } from "@worker/application/blobs";
 import { listMcpBases } from "@worker/application/mcp-bases";
 import { readMcpNote } from "@worker/application/mcp-notes";
@@ -275,7 +278,7 @@ describe("MCP note read cancellation", () => {
 		const page = await runPage(new URL(benign.value.url).hash);
 		page.runTimers();
 		expect(page.automaticTargets).toEqual([
-			"obsidian://open?file=Agents%2FReport%2525final.md",
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Agents%2FReport%2525final.md`,
 		]);
 	});
 
