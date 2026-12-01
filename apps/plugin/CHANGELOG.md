@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.1.1...vaultwire-v1.2.0) (2026-12-01)
+
+
+### Features
+
+* **plugin:** ship an iPhone link probe through BRAT ([#191](https://github.com/moisesmorillo/vaultwire/issues/191)) ([cfe0498](https://github.com/moisesmorillo/vaultwire/commit/cfe049885fcf849658d63619f427ee9cbda4e5b6))
+
 ## [1.1.1](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.1.0...vaultwire-v1.1.1) (2026-11-11)
 
 
