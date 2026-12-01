@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { TFile } from "../src/obsidian-api";
 import type { PublicationEvent } from "../src/sync/publication";
 
 /** Sync commands captured from the plugin settings composition. */
@@ -25,6 +26,11 @@ const host = vi.hoisted(() => ({
 	protocolHandler: null as
 		| ((params: Record<string, string | "true">) => void)
 		| null,
+	diagnosticHandler: null as
+		| ((params: Record<string, string | "true">) => void)
+		| null,
+	layoutReady: null as (() => void) | null,
+	openedFiles: [] as string[],
 	settingsTab: null as unknown,
 	statusRefreshes: 0,
 	settingsData: null as unknown,
@@ -88,6 +94,7 @@ vi.mock("obsidian", () => ({
 			host.notices.push(message);
 		}
 	},
+	TFile: class {},
 	PluginSettingTab: class {},
 	Setting: class {},
 	requestUrl: () => {
@@ -101,14 +108,28 @@ vi.mock("obsidian", () => ({
 			handler: (params: Record<string, string | "true">) => void,
 		) => {
 			host.protocolAction = action;
-			host.protocolHandler = handler;
+			if (action === "vaultwire/callback") host.protocolHandler = handler;
+			if (action === "vaultwire/iphone-link-probe")
+				host.diagnosticHandler = handler;
 		};
 		/** Captures the settings tab registered by plugin composition. */
 		addSettingTab = (tab: unknown) => {
 			host.settingsTab = tab;
 		};
 		app = {
+			workspace: {
+				onLayoutReady: (callback: () => void) => {
+					host.layoutReady = callback;
+				},
+				getLeaf: () => ({
+					openFile: async (file: { path: string }) => {
+						host.openedFiles.push(file.path);
+					},
+				}),
+			},
 			vault: {
+				getAbstractFileByPath: (path: string) =>
+					host.files.has(path) ? Object.assign(new TFile(), { path }) : null,
 				create: (..._args: unknown[]) => host.calls.push("vault.create"),
 				modify: (..._args: unknown[]) => host.calls.push("vault.modify"),
 				delete: (..._args: unknown[]) => host.calls.push("vault.delete"),
@@ -389,6 +410,9 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		host.conflictNotice = null;
 		host.protocolAction = "";
 		host.protocolHandler = null;
+		host.diagnosticHandler = null;
+		host.layoutReady = null;
+		host.openedFiles.splice(0);
 		host.settingsTab = null;
 		host.statusRefreshes = 0;
 		host.settingsData = null;
@@ -1182,6 +1206,86 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		});
 		plugin.onunload();
 		callback.mockRestore();
+	});
+
+	it("receives the diagnostic action before restore and opens only its exact note after readiness", async () => {
+		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
+		const readStarted = Promise.withResolvers<void>();
+		const finishRead = Promise.withResolvers<unknown>();
+		host.loadState = () => {
+			readStarted.resolve();
+			return finishRead.promise;
+		};
+		host.files.set("Prueba Deep Link iPhone.md", "Existing fixture");
+		const opening = plugin.onload();
+		await readStarted.promise;
+
+		expect(host.diagnosticHandler).not.toBeNull();
+		host.diagnosticHandler?.({
+			action: "vaultwire/iphone-link-probe",
+			path: "outside.md",
+		});
+		host.diagnosticHandler?.({
+			action: "vaultwire/iphone-link-probe",
+			path: "outside.md",
+		});
+		expect(host.notices).toEqual(["Vaultwire iPhone link probe received"]);
+		expect(host.openedFiles).toEqual([]);
+		host.layoutReady?.();
+		await Promise.resolve();
+		expect(host.openedFiles).toEqual(["Prueba Deep Link iPhone.md"]);
+		expect(host.credentialReads).toBe(0);
+		finishRead.resolve(null);
+		await opening;
+		plugin.onunload();
+	});
+
+	it("ignores an obsolete action callback after plugin reload", async () => {
+		const first = new VaultwirePlugin({} as App, {} as PluginManifest);
+		host.files.set("Prueba Deep Link iPhone.md", "Existing fixture");
+		await first.onload();
+		const obsoleteHandler = host.diagnosticHandler;
+		first.onunload();
+
+		const second = new VaultwirePlugin({} as App, {} as PluginManifest);
+		await second.onload();
+		obsoleteHandler?.({ action: "vaultwire/iphone-link-probe" });
+		host.diagnosticHandler?.({ action: "vaultwire/iphone-link-probe" });
+		host.layoutReady?.();
+		await Promise.resolve();
+
+		expect(host.notices).toEqual(["Vaultwire iPhone link probe received"]);
+		expect(host.openedFiles).toEqual(["Prueba Deep Link iPhone.md"]);
+		second.onunload();
+	});
+
+	it("reports the missing exact diagnostic note and ignores external paths", async () => {
+		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
+		await plugin.onload();
+		host.diagnosticHandler?.({
+			action: "vaultwire/iphone-link-probe",
+			path: "outside.md",
+		});
+		host.layoutReady?.();
+		await Promise.resolve();
+
+		expect(host.notices).toContain(
+			"Vaultwire iPhone link probe note not found",
+		);
+		expect(host.openedFiles).toEqual([]);
+		plugin.onunload();
+	});
+
+	it("does not open the diagnostic note when unload occurs before workspace readiness", async () => {
+		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
+		host.files.set("Prueba Deep Link iPhone.md", "Existing fixture");
+		await plugin.onload();
+		host.diagnosticHandler?.({ action: "vaultwire/iphone-link-probe" });
+		plugin.onunload();
+		host.layoutReady?.();
+		await Promise.resolve();
+
+		expect(host.openedFiles).toEqual([]);
 	});
 
 	it("records a localStorage write failure as attention", async () => {

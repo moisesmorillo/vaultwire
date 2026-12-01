@@ -7,12 +7,12 @@ import { describe, expect, it } from "vitest";
 const outputDirectory = resolve(import.meta.dirname, "../dist");
 
 describe("production plugin artifact", () => {
-	it("emits the expected manifest beside a browser CommonJS bundle without builtin runtime imports", async () => {
+	it("emits the fixed iPhone action in the ordinary plugin package", async () => {
 		const result = await buildPlugin();
+		const bundle = readFileSync(resolve(outputDirectory, "main.js"), "utf8");
 		const manifest = JSON.parse(
 			readFileSync(resolve(outputDirectory, "manifest.json"), "utf8"),
 		);
-		const bundle = readFileSync(resolve(outputDirectory, "main.js"), "utf8");
 		const metafile = result.metafile;
 		if (!metafile)
 			throw new Error("esbuild did not return the requested metafile");
@@ -39,6 +39,8 @@ describe("production plugin artifact", () => {
 		) as { version: string };
 		expect(manifest.version).toBe(sourceManifest.version);
 		expect(bundle).toMatch(/module\.exports|exports\./);
+		expect(bundle).toContain("vaultwire/iphone-link-probe");
+		expect(bundle).toContain("Prueba Deep Link iPhone.md");
 
 		const runtimeImports = Object.values(metafile.outputs).flatMap(
 			(output) => output.imports,

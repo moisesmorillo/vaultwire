@@ -129,6 +129,31 @@ export default class VaultwirePlugin extends Plugin {
 	async onload(): Promise<void> {
 		const generation = ++this.lifecycleGeneration;
 		this.sessionRestoreComplete = false;
+		let handled = false;
+		this.registerObsidianProtocolHandler("vaultwire/iphone-link-probe", () => {
+			if (generation !== this.lifecycleGeneration || handled) return;
+			handled = true;
+			this.notice("Vaultwire iPhone link probe received");
+			this.app.workspace.onLayoutReady(() => {
+				if (generation !== this.lifecycleGeneration) return;
+				const file = this.app.vault.getAbstractFileByPath(
+					"Prueba Deep Link iPhone.md",
+				);
+				if (!(file instanceof TFile)) {
+					this.notice("Vaultwire iPhone link probe note not found");
+					return;
+				}
+				void this.app.workspace
+					.getLeaf(false)
+					.openFile(file)
+					.catch(() => {
+						if (generation === this.lifecycleGeneration)
+							this.notice(
+								"Vaultwire iPhone link probe could not open the note",
+							);
+					});
+			});
+		});
 		try {
 			const stored = await this.loadData();
 			if (stored && typeof stored === "object") {
