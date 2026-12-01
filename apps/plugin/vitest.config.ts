@@ -10,9 +10,6 @@ const aliases = readViteAliases(repositoryRoot, [
 ]);
 
 export default defineConfig({
-	define: {
-		__VAULTWIRE_IPHONE_LINK_PROBE__: "true",
-	},
 	resolve: {
 		alias: [
 			...aliases,

@@ -4,7 +4,7 @@ title: Probe iPhone Obsidian action link delivery
 status: In Progress
 assignee: []
 created_date: '2026-12-01T11:19:00Z'
-updated_date: '2026-12-01T11:30:00Z'
+updated_date: '2026-12-01T11:45:58Z'
 labels: []
 dependencies: []
 references:
@@ -16,34 +16,34 @@ ordinal: 113000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Measure whether Obsidian on iPhone delivers a Vaultwire diagnostic action after a cold start. Use the real plugin and open only the existing test note `Prueba Deep Link iPhone.md`. Do not use the personal vault, real credentials, or device writes. A cold-start conclusion needs owner evidence from a physical iPhone.
+Measure whether Obsidian on iPhone delivers the Vaultwire action after a cold start. Ship the narrow fixed-note probe through the ordinary plugin release and BRAT install path. Use only `Prueba Deep Link iPhone.md`. No personal vault, credentials, device writes, Worker changes, auth changes, or production-link changes. Owner device results remain pending and do not block this code task.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [x] #1 Default stable bundles do not include the diagnostic action probe.
-- [x] #2 The diagnostic action uses Obsidian's documented protocol action form and opens only the exact existing test note after the workspace is ready.
-- [x] #3 Tests cover action receipt, readiness, successful note open, missing note, and safe plugin unload without credentials or personal vault access.
-- [x] #4 A diagnostic ZIP contains the expected installable assets, and its checksum and local durable path are reported.
-- [x] #5 Validation reports actual build contents and does not claim cold-start success.
+- [x] #1 The ordinary plugin build includes the fixed iPhone action, with no opt-in flag or separate diagnostic build.
+- [x] #2 The action registers before async startup, displays a receipt, ignores external paths, and opens only the existing named note after workspace readiness.
+- [x] #3 Lifecycle tests cover readiness, successful and missing-note behavior, duplicate delivery, reload, and unload safety without credentials or vault access.
+- [x] #4 The standard plugin build emits main.js and manifest.json with the probe, for the normal Release Please and BRAT install path.
+- [x] #5 The task records physical-device testing as pending and non-blocking, and records a follow-up to retire the temporary probe.
 <!-- AC:END -->
 
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-1. Add a failing lifecycle test for Obsidian's documented protocol action form, register receipt before asynchronous session restoration, and cover readiness, open success, missing note, and unload behavior. 2. Implement a diagnostic-only build flag that defaults off, displays a receipt notice, ignores external paths, and opens only the exact existing test note after readiness. 3. Run focused tests, bun run docs:check, bun run check, build production and diagnostic artifacts, inspect ZIP contents, and run the required code review. 4. Create a separate installable ZIP outside the worktree, report its checksum, link, install and rollback instructions, and remote-delivery boundary. 5. Commit the scoped changes without push, release, deploy, PR, or merge.
+1. Change artifact tests to require the action in the ordinary plugin bundle and run them to record TDD RED. 2. Remove diagnostic-only build options and test defines. Keep the action registered before async startup, with the fixed existing-note target and lifecycle guards. 3. Verify the standard plugin build emits main.js and manifest.json with the action. Run bun run check and source review. 4. Record BRAT and standard Release Please delivery, pending owner device results, and a deferred follow-up to retire the temporary probe. 5. Commit on feature/iphone-link-probe without push, merge, release, deployment, or vault access.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-TDD RED: bun run --cwd apps/plugin test -- lifecycle.test.ts failed because the diagnostic action was not registered and missing-note behavior was absent. GREEN: focused artifact and lifecycle tests passed 63 tests, including receipt before asynchronous restore, readiness, exact-note open, missing-note notice, duplicate suppression, obsolete callback after reload, and unload fencing. bun run docs:check passed. bun run check passed: Biome, documentation, all workspace typechecks, 2,461 tests passed and 1 skipped, and all builds completed. Biome reported 16 pre-existing warnings and 3 informational diagnostics outside this change. The Worker build used Wrangler --dry-run only. The stable bundle contains no diagnostic action or target-note marker. Diagnostic bundle contains the action and exact target and includes only main.js and manifest.json. ZIP: ~/Downloads/vaultwire-iphone-link-probe/vaultwire-iphone-link-probe.zip. SHA-256: 48889cbb99f7a704493471556fa6ea738557788b5089c997a52d183d55ea9526. No personal vault, device, release, deployment, push, PR, or merge operation occurred. A remote owner download was not published. Parent must deliver the prepared ZIP through an approved separate channel and obtain physical-device results. Cold-start success is not claimed. Code review found no blockers. The required independent reviewer gate remains with the parent.
+Owner changed the delivery method to the normal plugin release path through BRAT. TDD RED: bun run --cwd apps/plugin test -- artifact.test.ts failed because the standard bundle lacked the probe action and fixed-note text. GREEN: the same artifact and lifecycle tests passed after the build became a single ordinary bundle. The prior diagnostic-only build code and ZIP were removed. Standard Release Please configuration releases the apps/plugin package. The existing release workflow runs bun run check and uploads exactly apps/plugin/dist/manifest.json and apps/plugin/dist/main.js. Physical testing remains pending and does not block this implementation. Deferred follow-up OAB-72 removes the temporary action after the owner records open-app and force-quit results. No vault or device access occurred.
 
-Correction: bun run check recorded 2,599 passed tests and 1 skipped test. This replaces the earlier total of 2,461.
+Validation on the updated branch: focused artifact and lifecycle tests passed 63/63. bun run check passed. It covered 108 tooling, 348 protocol, 925 plugin with 1 skipped, and 1,218 Worker tests. All workspace typechecks and builds passed. The standard bun run --cwd apps/plugin build emitted apps/plugin/dist/main.js and manifest.json. Inspection found the registered action and fixed note in main.js. The Release Please workflow uploads those exact files. The old ZIP and diagnostic output directory are absent. Physical device results remain pending and are not a completion gate. No release, deployment, push, merge, or vault access occurred.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Added a diagnostic-only Obsidian action probe with early registration, fixed-note open after workspace readiness, and unload/reload fencing. Stable bundles omit the probe. Full checks and real bundle inspection passed. Prepared a separate installable ZIP and recorded its checksum. Device cold-start results and remote owner delivery remain pending.
+Updated the probe for the ordinary plugin build and existing Release Please to BRAT asset path. Tests cover early action receipt, fixed-note opening, missing note, duplicate action, reload, and unload. Full checks and standard build passed. Physical results remain pending without blocking implementation. Deferred OAB-72 tracks removal after the owner records both device results.
 <!-- SECTION:FINAL_SUMMARY:END -->

@@ -5,8 +5,7 @@
 	"scripts": {
 		"test": "vitest run",
 		"typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tools.json",
-		"build": "bun run build.ts",
-		"build:iphone-link-probe": "bun run build.ts --iphone-link-probe"
+		"build": "bun run build.ts"
 	},
 	"dependencies": {
 		"@vaultwire/protocol": "workspace:*"
