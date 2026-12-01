@@ -7,8 +7,18 @@ import { describe, expect, it } from "vitest";
 const outputDirectory = resolve(import.meta.dirname, "../dist");
 
 describe("production plugin artifact", () => {
-	it("emits the expected manifest beside a browser CommonJS bundle without builtin runtime imports", async () => {
+	it("emits a stable bundle without the diagnostic action and a separate opt-in package", async () => {
 		const result = await buildPlugin();
+		const diagnosticDirectory = resolve(outputDirectory, "iphone-link-probe");
+		const diagnosticResult = await buildPlugin({ iphoneLinkProbe: true });
+		const stableBundle = readFileSync(
+			resolve(outputDirectory, "main.js"),
+			"utf8",
+		);
+		const diagnosticBundle = readFileSync(
+			resolve(diagnosticDirectory, "main.js"),
+			"utf8",
+		);
 		const manifest = JSON.parse(
 			readFileSync(resolve(outputDirectory, "manifest.json"), "utf8"),
 		);
@@ -39,6 +49,25 @@ describe("production plugin artifact", () => {
 		) as { version: string };
 		expect(manifest.version).toBe(sourceManifest.version);
 		expect(bundle).toMatch(/module\.exports|exports\./);
+		expect(stableBundle).not.toContain("vaultwire/iphone-link-probe");
+		expect(diagnosticBundle).toContain("vaultwire/iphone-link-probe");
+		expect(existsSync(resolve(diagnosticDirectory, "manifest.json"))).toBe(
+			true,
+		);
+		const diagnosticMetafile = diagnosticResult.metafile;
+		if (!diagnosticMetafile)
+			throw new Error("esbuild did not return the diagnostic metafile");
+		const diagnosticRuntimeImports = Object.values(
+			diagnosticMetafile.outputs,
+		).flatMap((output) => output.imports);
+		expect(
+			diagnosticRuntimeImports
+				.filter((item) => item.external)
+				.map((item) => item.path),
+		).toEqual(["obsidian", "obsidian"]);
+		expect(diagnosticRuntimeImports.some((item) => isBuiltin(item.path))).toBe(
+			false,
+		);
 
 		const runtimeImports = Object.values(metafile.outputs).flatMap(
 			(output) => output.imports,
