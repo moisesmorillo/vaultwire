@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.2](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.2.1...vaultwire-v1.2.2) (2026-12-01)
+
+
+### Bug Fixes
+
+* **plugin:** preserve explicit deletes during sync ([#200](https://github.com/moisesmorillo/vaultwire/issues/200)) ([820b68a](https://github.com/moisesmorillo/vaultwire/commit/820b68afa53f30f6fab84ef3065cb5db357a2f24))
+
 ## [1.2.1](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.2.0...vaultwire-v1.2.1) (2026-12-01)
 
 
