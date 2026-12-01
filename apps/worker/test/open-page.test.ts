@@ -27,22 +27,28 @@ describe("public note open page", () => {
 		).toBe(404);
 	});
 
-	it("keeps the plugin action dormant until an explicit bridge rollout", async () => {
+	it("automatically sends one plugin action and keeps the native manual fallback", async () => {
 		const response = await worker.fetch(
 			new Request("https://worker.invalid/open"),
 		);
 		const page = await response.text();
-		expect(page).toContain("const PLUGIN_ACTION_ENABLED = false;");
+		expect(page).toContain("const PLUGIN_ACTION_ENABLED = true;");
 		expect(page).toContain(
 			`actionUri: "obsidian://${OBSIDIAN_OPEN_ACTION}?file="`,
 		);
 		expect(page).toContain("openLink.href = nativeUri;");
+
+		const result = await runPage("#file=Folder%2FCaf%C3%A9%20Note.md");
+		result.runTimers();
+		const actionUri = `obsidian://${OBSIDIAN_OPEN_ACTION}?file=Folder%2FCaf%C3%A9%20Note.md`;
+		expect(result.automaticTargets).toEqual([actionUri]);
+		expect(result.elements.get("open")?.href).toBe(
+			"obsidian://open?file=Folder%2FCaf%C3%A9%20Note.md",
+		);
 	});
 
 	it("dispatches the served plugin action with an encoded target and native fallback", async () => {
-		const result = await runPage("#file=Folder%2FCaf%C3%A9%20Note.md", {
-			pluginActionEnabled: true,
-		});
+		const result = await runPage("#file=Folder%2FCaf%C3%A9%20Note.md");
 		result.runTimers();
 		const actionUri = `obsidian://${OBSIDIAN_OPEN_ACTION}?file=Folder%2FCaf%C3%A9%20Note.md`;
 		const nativeUri = "obsidian://open?file=Folder%2FCaf%C3%A9%20Note.md";
@@ -103,10 +109,14 @@ describe("public note open page", () => {
 	it("opens a canonical nested path once and keeps the manual and copy targets", async () => {
 		const result = await runPage("#file=Folder%2FCaf%C3%A9%20%2525.md");
 		result.runTimers();
-		const uri = "obsidian://open?file=Folder%2FCaf%C3%A9%20%2525.md";
-		expect(uri).toBe(formatObsidianUri("Folder/Café %25.md"));
+		const uri = `obsidian://${OBSIDIAN_OPEN_ACTION}?file=Folder%2FCaf%C3%A9%20%2525.md`;
+		expect(formatObsidianUri("Folder/Café %25.md")).toBe(
+			"obsidian://open?file=Folder%2FCaf%C3%A9%20%2525.md",
+		);
 		expect(result.automaticTargets).toEqual([uri]);
-		expect(result.elements.get("open")?.href).toBe(uri);
+		expect(result.elements.get("open")?.href).toBe(
+			"obsidian://open?file=Folder%2FCaf%C3%A9%20%2525.md",
+		);
 		expect(result.elements.get("copy")?.hidden).toBe(false);
 		expect(result.elements.get("status")?.textContent).toBe(
 			"If Obsidian is not ready, sync the note and select Open in Obsidian again.",
@@ -155,18 +165,18 @@ describe("public note open page", () => {
 		const result = await runPage("#file=Agents%2FNote%2525Percent.md");
 		result.runTimers();
 		expect(result.automaticTargets).toEqual([
-			"obsidian://open?file=Agents%2FNote%2525Percent.md",
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Agents%2FNote%2525Percent.md`,
 		]);
 	});
 
-	it("copies the native URI when clipboard access works", async () => {
+	it("copies the active plugin action when clipboard access works", async () => {
 		const result = await runPage("#file=Sync%20Test.md");
 		const copy = result.elements.get("copy");
 		await copy?.onclick?.();
 		if (!result.navigator.clipboard)
 			throw new Error("Expected clipboard support");
 		expect(result.navigator.clipboard.writeText).toHaveBeenCalledWith(
-			"obsidian://open?file=Sync%20Test.md",
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Sync%20Test.md`,
 		);
 		expect(result.elements.get("status")?.textContent).toBe(
 			"Link copied. Paste it into Obsidian or select Open in Obsidian.",
@@ -180,7 +190,7 @@ describe("public note open page", () => {
 		const copy = result.elements.get("copy");
 		await copy?.onclick?.();
 		expect(result.elements.get("uri")?.value).toBe(
-			"obsidian://open?file=Sync%20Test.md",
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Sync%20Test.md`,
 		);
 		expect(result.elements.get("status")?.textContent).toBe(
 			"Copy is unavailable. Select and copy the Note link.",
@@ -194,12 +204,14 @@ describe("public note open page", () => {
 		result.setHash("#file=Second.md");
 		result.runTimers();
 		expect(result.automaticTargets).not.toContain(
-			"obsidian://open?file=First.md",
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=First.md`,
 		);
 		expect(result.elements.get("open")?.href).toBe(
 			"obsidian://open?file=Second.md",
 		);
-		expect(result.automaticTargets).toEqual(["obsidian://open?file=Second.md"]);
+		expect(result.automaticTargets).toEqual([
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Second.md`,
+		]);
 	});
 
 	it("blocks manual activation for a stale target before hashchange delivery", async () => {
@@ -225,7 +237,7 @@ describe("public note open page", () => {
 		await result.elements.get("copy")?.onclick?.();
 		expect(result.writeText).not.toHaveBeenCalled();
 		expect(result.elements.get("uri")?.value).toBe(
-			"obsidian://open?file=Second.md",
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Second.md`,
 		);
 	});
 
@@ -236,10 +248,12 @@ describe("public note open page", () => {
 			"obsidian://open?file=Second.md",
 		);
 		expect(result.elements.get("uri")?.value).toBe(
-			"obsidian://open?file=Second.md",
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Second.md`,
 		);
 		result.runTimers();
-		expect(result.automaticTargets).toEqual(["obsidian://open?file=Second.md"]);
+		expect(result.automaticTargets).toEqual([
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Second.md`,
+		]);
 	});
 
 	it("clears stale controls and timers when a valid target becomes invalid", async () => {
@@ -262,11 +276,11 @@ describe("public note open page", () => {
 		const copy = result.elements.get("copy");
 		await copy?.onclick?.();
 		expect(result.writeText).toHaveBeenCalledWith(
-			"obsidian://open?file=Recovered%20Note.md",
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Recovered%20Note.md`,
 		);
 		result.runTimers();
 		expect(result.automaticTargets).toEqual([
-			"obsidian://open?file=Recovered%20Note.md",
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Recovered%20Note.md`,
 		]);
 	});
 
@@ -282,7 +296,7 @@ describe("public note open page", () => {
 			"If Obsidian is not ready",
 		);
 		expect(result.elements.get("uri")?.value).toBe(
-			"obsidian://open?file=Second.md",
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Second.md`,
 		);
 	});
 
@@ -298,7 +312,7 @@ describe("public note open page", () => {
 			"If Obsidian is not ready",
 		);
 		expect(result.elements.get("uri")?.value).toBe(
-			"obsidian://open?file=Second.md",
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Second.md`,
 		);
 	});
 
@@ -310,8 +324,8 @@ describe("public note open page", () => {
 		result.changeHash("#file=First.md");
 		result.runTimers();
 		expect(result.automaticTargets).toEqual([
-			"obsidian://open?file=First.md",
-			"obsidian://open?file=Second.md",
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=First.md`,
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Second.md`,
 		]);
 	});
 
