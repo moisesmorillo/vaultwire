@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.1.0...worker-v2.1.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **plugin:** open the requested note after sync ([#194](https://github.com/moisesmorillo/vaultwire/issues/194)) ([280d6ff](https://github.com/moisesmorillo/vaultwire/commit/280d6ff0e5a8389c361b97407f0bb51c363bb7db))
+
 ## [2.1.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.0.0...worker-v2.1.0) (2026-11-30)
 
 
