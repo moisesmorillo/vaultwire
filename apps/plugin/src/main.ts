@@ -43,8 +43,18 @@ import {
 	projectSyncStatus,
 	type SyncFailureDiagnostic,
 } from "@plugin/sync/sync-status";
-import { pathKey, type VaultReadResult } from "@vaultwire/protocol";
-import type { App, ObsidianProtocolData, PluginManifest } from "obsidian";
+import {
+	OBSIDIAN_OPEN_ACTION,
+	PathSchema,
+	pathKey,
+	type VaultReadResult,
+} from "@vaultwire/protocol";
+import type {
+	App,
+	EventRef,
+	ObsidianProtocolData,
+	PluginManifest,
+} from "obsidian";
 
 /** Default canonical HTTPS service origin stored as a non-secret plugin setting. */
 const DEFAULT_SERVER_URL = "https://vaultwire.mmorillo.dev";
@@ -101,6 +111,14 @@ export default class VaultwirePlugin extends Plugin {
 	private sessionStatus: DeviceSessionStatus = "disconnected";
 	/** Fences asynchronous journal opens when unload or a newer load occurs. */
 	private lifecycleGeneration = 0;
+	/** Tracks workspace readiness before any target lookup. */
+	private workspaceReady = false;
+	/** Fences open requests when a newer target, pause, or unload takes ownership. */
+	private openRequestGeneration = 0;
+	/** Removes the active target watcher and deadline timer. */
+	private pendingOpenCleanup: (() => void) | null = null;
+	/** Holds only the exact validated target owned by the current link request. */
+	private pendingOpenPath: string | null = null;
 	/** Orders non-secret settings saves and fences every older update callback. */
 	private settingsUpdateGeneration = 0;
 	/** Serializes settings writes so the latest accepted values persist last. */
@@ -129,30 +147,18 @@ export default class VaultwirePlugin extends Plugin {
 	async onload(): Promise<void> {
 		const generation = ++this.lifecycleGeneration;
 		this.sessionRestoreComplete = false;
-		let handled = false;
-		this.registerObsidianProtocolHandler("vaultwire/iphone-link-probe", () => {
-			if (generation !== this.lifecycleGeneration || handled) return;
-			handled = true;
-			this.notice("Vaultwire iPhone link probe received");
-			this.app.workspace.onLayoutReady(() => {
+		this.workspaceReady = false;
+		this.registerObsidianProtocolHandler(
+			OBSIDIAN_OPEN_ACTION,
+			(params: ObsidianProtocolData) => {
 				if (generation !== this.lifecycleGeneration) return;
-				const file = this.app.vault.getAbstractFileByPath(
-					"Prueba Deep Link iPhone.md",
-				);
-				if (!(file instanceof TFile)) {
-					this.notice("Vaultwire iPhone link probe note not found");
-					return;
-				}
-				void this.app.workspace
-					.getLeaf(false)
-					.openFile(file)
-					.catch(() => {
-						if (generation === this.lifecycleGeneration)
-							this.notice(
-								"Vaultwire iPhone link probe could not open the note",
-							);
-					});
-			});
+				this.requestOpenTarget(params);
+			},
+		);
+		this.app.workspace.onLayoutReady(() => {
+			if (generation !== this.lifecycleGeneration) return;
+			this.workspaceReady = true;
+			this.advanceOpenRequest(this.openRequestGeneration);
 		});
 		try {
 			const stored = await this.loadData();
@@ -189,6 +195,7 @@ export default class VaultwirePlugin extends Plugin {
 			}
 			this.sessionRestoreComplete = true;
 			if (this.sessionStatus === "connected") this.startSync();
+			this.advanceOpenRequest(this.openRequestGeneration);
 			this.registerObsidianProtocolHandler(
 				"vaultwire/callback",
 				(params: ObsidianProtocolData) => {
@@ -284,6 +291,7 @@ export default class VaultwirePlugin extends Plugin {
 						);
 					},
 					pause: () => {
+						this.cancelOpenRequest();
 						const controller = this.desktopSync;
 						this.pendingSettingsScopeResume = null;
 						this.syncPauseGeneration += 1;
@@ -351,6 +359,7 @@ export default class VaultwirePlugin extends Plugin {
 
 	/** Blocks session and journal actions immediately without deleting local data. */
 	onunload(): void {
+		this.cancelOpenRequest();
 		this.lifecycleGeneration += 1;
 		this.sessionRestoreComplete = false;
 		this.settingsUpdateGeneration += 1;
@@ -1072,6 +1081,125 @@ export default class VaultwirePlugin extends Plugin {
 		this.composition = null;
 		this.vaultSummary = null;
 		return controller;
+	}
+
+	/** Accepts one decoded, validated note target and supersedes any older request. */
+	private requestOpenTarget(params: ObsidianProtocolData): void {
+		this.cancelOpenRequest();
+		if (
+			params.action !== OBSIDIAN_OPEN_ACTION ||
+			Object.keys(params).some((key) => key !== "action" && key !== "file") ||
+			typeof params.file !== "string"
+		) {
+			this.notice("Vaultwire could not open this note link");
+			return;
+		}
+		const parsedPath = PathSchema.safeParse(params.file);
+		if (
+			!parsedPath.success ||
+			parsedPath.data
+				.split("/")
+				.some((segment) => segment.toLowerCase() === ".obsidian")
+		) {
+			this.notice("Vaultwire could not open this note link");
+			return;
+		}
+		const request = ++this.openRequestGeneration;
+		this.pendingOpenPath = parsedPath.data;
+		const lifecycle = this.lifecycleGeneration;
+		const timeout = globalThis.setTimeout(() => {
+			if (request !== this.openRequestGeneration) return;
+			this.cancelOpenRequest();
+			if (lifecycle === this.lifecycleGeneration)
+				this.notice("Vaultwire could not find the note after sync");
+		}, 30_000);
+		this.pendingOpenCleanup = () => globalThis.clearTimeout(timeout);
+		this.advanceOpenRequest(request);
+	}
+
+	/** Waits for workspace and session readiness before one exact-target sync request. */
+	private advanceOpenRequest(request: number): void {
+		const path = this.pendingOpenPath;
+		if (!path || request !== this.openRequestGeneration || !this.workspaceReady)
+			return;
+		if (this.openPendingFile(path, request)) return;
+		if (!this.sessionRestoreComplete) return;
+		if (
+			this.syncPaused ||
+			this.sessionStatus !== "connected" ||
+			!this.desktopSync
+		) {
+			this.cancelOpenRequest();
+			this.notice("Vaultwire cannot sync this note now");
+			return;
+		}
+		/** Rechecks only this request's exact path after a vault write event. */
+		const watch = () => this.openPendingFile(path, request);
+		const refs: EventRef[] = [
+			this.app.vault.on("create", watch),
+			this.app.vault.on("modify", watch),
+		];
+		const priorCleanup = this.pendingOpenCleanup;
+		this.pendingOpenCleanup = () => {
+			priorCleanup?.();
+			for (const ref of refs) this.app.vault.offref(ref);
+		};
+		if (this.openPendingFile(path, request)) return;
+		this.runSyncAction(async () => {
+			const controller = this.desktopSync;
+			if (
+				request !== this.openRequestGeneration ||
+				this.syncPaused ||
+				controller === null
+			)
+				return;
+			await controller.syncNow();
+		});
+	}
+
+	/** Opens only the requested indexed file and settles its watcher once. */
+	private openPendingFile(path: string, request: number): boolean {
+		if (request !== this.openRequestGeneration) return false;
+		const file = this.app.vault.getAbstractFileByPath(path);
+		if (!(file instanceof TFile)) return false;
+		const lifecycle = this.lifecycleGeneration;
+		this.pendingOpenPath = null;
+		this.pendingOpenCleanup?.();
+		this.pendingOpenCleanup = null;
+		try {
+			void this.app.workspace
+				.getLeaf(false)
+				.openFile(file)
+				.then(() => {
+					if (
+						lifecycle === this.lifecycleGeneration &&
+						request === this.openRequestGeneration
+					)
+						this.notice("Vaultwire opened the requested note");
+				})
+				.catch(() => {
+					if (
+						lifecycle === this.lifecycleGeneration &&
+						request === this.openRequestGeneration
+					)
+						this.notice("Vaultwire could not open the requested note");
+				});
+		} catch {
+			if (
+				lifecycle === this.lifecycleGeneration &&
+				request === this.openRequestGeneration
+			)
+				this.notice("Vaultwire could not open the requested note");
+		}
+		return true;
+	}
+
+	/** Invalidates the current request and removes its timeout and exact-path listeners. */
+	private cancelOpenRequest(): void {
+		this.openRequestGeneration += 1;
+		this.pendingOpenPath = null;
+		this.pendingOpenCleanup?.();
+		this.pendingOpenCleanup = null;
 	}
 
 	/** Opens only an indexed file outside Obsidian configuration paths. */

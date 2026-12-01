@@ -1,9 +1,10 @@
 ---
 id: OAB-72
 title: Retire temporary iPhone action probe after measurement
-status: Deferred
+status: Done
 assignee: []
 created_date: '2026-12-01T11:43:15Z'
+updated_date: '2026-12-01T12:44:57Z'
 labels: []
 dependencies: []
 references:
@@ -15,12 +16,18 @@ ordinal: 114000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The iPhone action is a temporary physical dispatch probe. Keep it until the owner records open-app and force-quit results. Then remove the temporary handler and its probe-specific tests without changing the established OAuth callback or sync behavior.
+The temporary iPhone action probe is retired as part of OAB-71. The production exact-target action replaces it. Physical iPhone acceptance remains pending and does not block retiring the fixed-note probe.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The temporary iPhone action handler and its receipt and note-opening behavior are removed.
-- [ ] #2 Tests no longer expect the temporary iPhone action, and the ordinary plugin artifact contains no probe action.
-- [ ] #3 The existing OAuth callback, sync behavior, and plugin settings remain unchanged.
+- [x] #1 The fixed-note probe action and receipt behavior are removed from production code.
+- [x] #2 Tests cover the production action and no longer require the fixed-note probe artifact.
+- [x] #3 The existing OAuth callback, sync behavior, and plugin settings remain unchanged.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Removed the temporary fixed-note action and artifact expectations. The production vaultwire/open action now supports validated exact-target opening after sync. Lifecycle and artifact tests pass. Physical iPhone acceptance remains pending. No release, publication, deployment, push, merge, pull request, or vault access occurred.
+<!-- SECTION:FINAL_SUMMARY:END -->

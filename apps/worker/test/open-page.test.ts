@@ -1,8 +1,9 @@
 import { env } from "cloudflare:test";
 import { createHash } from "node:crypto";
-import { formatObsidianUri } from "@vaultwire/protocol";
+import { formatObsidianUri, OBSIDIAN_OPEN_ACTION } from "@vaultwire/protocol";
 import worker from "@worker/index";
 import { runPage } from "@worker/test-fixtures/open-page";
+import { formatPluginActionUri } from "@worker/transport/open-page";
 import { describe, expect, it } from "vitest";
 
 describe("public note open page", () => {
@@ -25,6 +26,30 @@ describe("public note open page", () => {
 				)
 			).status,
 		).toBe(404);
+	});
+
+	it("keeps the plugin action dormant until an explicit bridge rollout", async () => {
+		const response = await worker.fetch(
+			new Request("https://worker.invalid/open"),
+		);
+		const page = await response.text();
+		expect(page).toContain("const PLUGIN_ACTION_ENABLED = false;");
+		expect(page).toContain(
+			`actionUri: "obsidian://${OBSIDIAN_OPEN_ACTION}?file="`,
+		);
+		expect(page).toContain("openLink.href = nativeUri;");
+	});
+
+	it("encodes the production action target for spaces and non-ASCII paths", () => {
+		const uri = formatPluginActionUri("Folder/Café Note.md");
+		const parsed = new URL(uri);
+		expect(parsed.protocol).toBe("obsidian:");
+		expect(parsed.hostname).toBe("vaultwire");
+		expect(parsed.pathname).toBe("/open");
+		expect(parsed.searchParams.get("file")).toBe("Folder/Café Note.md");
+		expect(uri).toBe(
+			`obsidian://${OBSIDIAN_OPEN_ACTION}?file=Folder%2FCaf%C3%A9%20Note.md`,
+		);
 	});
 
 	it("uses the shared Vaultwire brand and compact action hierarchy", async () => {
