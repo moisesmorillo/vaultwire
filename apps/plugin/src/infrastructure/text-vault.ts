@@ -7,7 +7,7 @@ import {
 	type SettingsSyncPolicy,
 	shouldTraverseSettingsDirectory,
 } from "@plugin/sync/enrollment-scope";
-import type { TextVault } from "@plugin/sync/text-apply";
+import type { CreateAdmissionGuard, TextVault } from "@plugin/sync/text-apply";
 import {
 	DevicePayloadHashSchema,
 	PathSchema,
@@ -70,6 +70,7 @@ export class ObsidianTextVault implements TextVault {
 		path: string,
 		bytes: Uint8Array,
 		onSettingsRace?: (observed: Uint8Array | null) => Promise<void>,
+		canCreate?: CreateAdmissionGuard,
 	): Promise<boolean> {
 		if (hasCanonicalSettingsRoot(path)) {
 			if (!this.isSettingsPath(path)) return false;
@@ -92,6 +93,14 @@ export class ObsidianTextVault implements TextVault {
 				await onSettingsRace?.(await this.readBinary(path));
 				return false;
 			}
+			const settingsPaths = await this.listSettingsPaths();
+			if (
+				settingsPaths.some(
+					(current) => current !== path && pathKey(current) === pathKey(path),
+				) ||
+				canCreate?.() === false
+			)
+				return false;
 			try {
 				await withPluginVaultMutation(
 					this.vault,
@@ -121,6 +130,12 @@ export class ObsidianTextVault implements TextVault {
 			return this.writeRecoveryCopy(path, bytes, false);
 		if (this.fileAt(path) || this.hasPathKeyCollision(path)) return false;
 		await this.ensureParent(path);
+		if (
+			this.fileAt(path) ||
+			this.hasPathKeyCollision(path) ||
+			canCreate?.() === false
+		)
+			return false;
 		const copy = bytes.slice();
 		try {
 			await withPluginVaultMutation(
@@ -271,9 +286,19 @@ export class ObsidianTextVault implements TextVault {
 	}
 
 	/** Creates a text file only when no exact or case-folded path-key collision exists. */
-	async create(path: string, text: string): Promise<boolean> {
+	async create(
+		path: string,
+		text: string,
+		canCreate?: CreateAdmissionGuard,
+	): Promise<boolean> {
 		if (this.fileAt(path) || this.hasPathKeyCollision(path)) return false;
 		await this.ensureParent(path);
+		if (
+			this.fileAt(path) ||
+			this.hasPathKeyCollision(path) ||
+			canCreate?.() === false
+		)
+			return false;
 		try {
 			await withPluginVaultMutation(
 				this.vault,

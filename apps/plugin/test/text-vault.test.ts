@@ -56,6 +56,17 @@ function makeHostVault() {
 		emit("create", created);
 		return created;
 	});
+	const createBinary = vi.fn(async (path: string, bytes: ArrayBuffer) => {
+		const copy = new Uint8Array(bytes.slice(0));
+		const created = Object.assign(new TFile(), {
+			path,
+			stat: { size: copy.byteLength },
+		});
+		files.push(created);
+		binaryContents.set(path, copy);
+		emit("create", created);
+		return created;
+	});
 	const trash = vi.fn(async (target: TFile, _system: boolean) => {
 		emit("delete", target);
 		contents.delete(target.path);
@@ -72,6 +83,10 @@ function makeHostVault() {
 		files.push(target);
 	});
 	const files = [file];
+	const directories = new Set<string>();
+	const createFolder = vi.fn(async (path: string) => {
+		directories.add(path);
+	});
 	const host = {
 		getFiles: () => files,
 		getAbstractFileByPath: (path: string) =>
@@ -95,9 +110,10 @@ function makeHostVault() {
 		},
 		process,
 		create,
+		createBinary,
+		createFolder,
 		trash,
 		rename,
-		createFolder: async () => undefined,
 		adapter: {
 			stat: async () => null,
 			list: async () => ({ files: [], folders: [] }),
@@ -111,6 +127,10 @@ function makeHostVault() {
 		process,
 		readBinary,
 		modifyBinary,
+		createBinary,
+		createFolder,
+		files,
+		directories,
 		trash,
 		rename,
 		file,
@@ -317,6 +337,58 @@ async function recoveryHash(bytes: Uint8Array): Promise<string> {
 }
 
 describe("ObsidianTextVault", () => {
+	it.each([
+		{ kind: "text", path: "prepared/note.md" },
+		{ kind: "binary", path: "prepared/image.png" },
+	] as const)(
+		"rechecks %s restore admission after parent preparation",
+		async ({ kind, path }) => {
+			const fake = makeHostVault();
+			const vault = new ObsidianTextVault(fake.host as unknown as Vault);
+			let releaseParent!: () => void;
+			let announceParent!: () => void;
+			const parentStarted = new Promise<void>((resolve) => {
+				announceParent = resolve;
+			});
+			const parentGate = new Promise<void>((resolve) => {
+				releaseParent = resolve;
+			});
+			fake.host.createFolder.mockImplementation(async (folder) => {
+				announceParent();
+				await parentGate;
+				fake.directories.add(folder);
+			});
+			let deleteReceived = false;
+			const bytes = new Uint8Array([1, 0, 255]);
+			const textCreate = vault.create.bind(vault) as (
+				path: string,
+				text: string,
+				canCreate: () => boolean,
+			) => Promise<boolean>;
+			const binaryCreate = vault.createBinary.bind(vault) as (
+				path: string,
+				bytes: Uint8Array,
+				onSettingsRace: undefined,
+				canCreate: () => boolean,
+			) => Promise<boolean>;
+			const pending =
+				kind === "text"
+					? textCreate(path, "remote bytes", () => !deleteReceived)
+					: binaryCreate(path, bytes, undefined, () => !deleteReceived);
+
+			await parentStarted;
+			deleteReceived = true;
+			releaseParent();
+
+			expect(await pending).toBe(false);
+			expect(fake.host.create).not.toHaveBeenCalled();
+			expect(fake.host.createBinary).not.toHaveBeenCalled();
+			expect(fake.contents.has(path)).toBe(false);
+			expect(fake.binaryContents.has(path)).toBe(false);
+			expect(fake.files.some((file) => file.path === path)).toBe(false);
+		},
+	);
+
 	it.each([
 		"before-create",
 		"after-create",

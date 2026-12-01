@@ -12,6 +12,7 @@ import type { SettingsSyncPolicy } from "../src/sync/enrollment-scope";
 import {
 	PublicationController,
 	type PublicationEvent,
+	PublicationEventAuthority,
 	type PublicationRead,
 	type PublicationReceipt,
 	type PublicationRemote,
@@ -74,6 +75,19 @@ class MemoryVault implements TextVault {
 	readonly creates: Array<{ path: string; text: string }> = [];
 	/** Records trash attempts so lifecycle tests can reject new destructive effects. */
 	readonly trashes: Array<{ path: string; expected: string }> = [];
+	/** Pauses parent preparation before a restore create checks event admission. */
+	beforeCreatePreparation: ((path: string) => Promise<void>) | null = null;
+	/** Pauses an already-admitted host create to test its non-cancellable outcome. */
+	beforeCreateEffect: ((path: string) => Promise<void>) | null = null;
+	/** Pauses parent preparation before a binary restore checks event admission. */
+	beforeBinaryCreatePreparation: ((path: string) => Promise<void>) | null =
+		null;
+	/** Pauses an already-admitted binary host create to test its outcome. */
+	beforeBinaryCreateEffect: ((path: string) => Promise<void>) | null = null;
+	/** Signals the start of one host create after its admission check. */
+	onCreateEffectStarted: ((path: string) => void) | null = null;
+	/** Signals the start of one binary host create after its admission check. */
+	onBinaryCreateEffectStarted: ((path: string) => void) | null = null;
 	/** Pauses one vault read to test disposal between observation and a later effect. */
 	beforeRead: ((path: string) => Promise<void>) | null = null;
 	afterTrash: (() => void) | null = null;
@@ -103,8 +117,17 @@ class MemoryVault implements TextVault {
 		const text = this.files.get(path);
 		return text === undefined ? null : new TextEncoder().encode(text);
 	}
-	/** Creates exact bytes only at an absent path. */
-	async createBinary(path: string, bytes: Uint8Array): Promise<boolean> {
+	/** Creates exact bytes only after preparation and a current admission check. */
+	async createBinary(
+		path: string,
+		bytes: Uint8Array,
+		_onSettingsRace?: (observed: Uint8Array | null) => Promise<void>,
+		canCreate?: () => boolean,
+	): Promise<boolean> {
+		await this.beforeBinaryCreatePreparation?.(path);
+		if (canCreate && !canCreate()) return false;
+		this.onBinaryCreateEffectStarted?.(path);
+		await this.beforeBinaryCreateEffect?.(path);
 		this.binaryCreates.push(path);
 		if (this.files.has(path) || this.binaryFiles.has(path)) return false;
 		this.binaryFiles.set(path, bytes.slice());
@@ -148,8 +171,16 @@ class MemoryVault implements TextVault {
 		this.files.set(path, next);
 		return true;
 	}
-	/** Creates text only when the exact path does not exist. */
-	async create(path: string, text: string): Promise<boolean> {
+	/** Creates text only after preparation and a current admission check. */
+	async create(
+		path: string,
+		text: string,
+		canCreate?: () => boolean,
+	): Promise<boolean> {
+		await this.beforeCreatePreparation?.(path);
+		if (canCreate && !canCreate()) return false;
+		this.onCreateEffectStarted?.(path);
+		await this.beforeCreateEffect?.(path);
 		this.creates.push({ path, text });
 		if (this.files.has(path) || this.binaryFiles.has(path)) return false;
 		this.files.set(path, text);
@@ -2222,6 +2253,11 @@ describe("PublicationController", () => {
 		expect(await vault.read(path)).toBe("remote exact bytes");
 		expect(remote.deletes).toEqual([]);
 		expect(journal.snapshot().pending_ops).toEqual([]);
+		expect(journal.snapshot().expected_writes).toEqual({});
+		expect(journal.snapshot().base[path]).toMatchObject({
+			deleted: false,
+			rev: 6,
+		});
 		expect(journal.snapshot().attention).toMatchObject([
 			{
 				path,
@@ -2344,8 +2380,250 @@ describe("PublicationController", () => {
 		publication.close();
 	});
 
-	it("stops waiting on plugin-origin proof when unload fences event drain", async () => {
-		const { controller: publication, journal, vault } = await openController();
+	it("keeps the event-time revision when composition replacement precedes drain", async () => {
+		const journal = await DeviceJournal.open(new MemoryStorage());
+		await journal.resetEpoch(epoch);
+		const remote = new MemoryRemote();
+		const vault = new MemoryVault();
+		const eventAuthority = new PublicationEventAuthority(journal);
+		const previous = new PublicationController(journal, vault, remote, {
+			applyEngine: createApplyEngine(journal, vault, remote),
+			now: () => 1_800_000_000_000,
+			recoverPrecondition: async () => undefined,
+			eventAuthority,
+		});
+		const path = "note.md";
+		await journal.setBase(path, {
+			deleted: false,
+			rev: 6,
+			hash: "b".repeat(64),
+		});
+		let current = previous;
+		let drainTimer: (() => void) | undefined;
+		const event: PublicationEvent = { type: "delete", path };
+		const desktop = new DesktopSyncController({
+			cycle: async () => undefined,
+			onEventReceived: (received, proof) =>
+				eventAuthority.record(received, proof),
+			onEventSettled: (received) => eventAuthority.settle(received),
+			onEvent: (received) => current.observe(received),
+			host: {
+				setTimeout: (callback) => {
+					drainTimer = callback;
+					return 1;
+				},
+				clearTimeout: () => undefined,
+				setInterval: () => 1,
+				clearInterval: () => undefined,
+			},
+		});
+
+		await desktop.observe(event);
+		const replacement = new PublicationController(journal, vault, remote, {
+			applyEngine: createApplyEngine(journal, vault, remote),
+			now: () => 1_800_000_000_000,
+			recoverPrecondition: async () => undefined,
+			eventAuthority,
+		});
+		previous.close();
+		await journal.setBase(path, {
+			deleted: false,
+			rev: 7,
+			hash: "c".repeat(64),
+		});
+		current = replacement;
+		drainTimer?.();
+		await desktop.waitForIdle();
+
+		expect(remote.deletes).toEqual([]);
+		expect(journal.snapshot().pending_ops).toEqual([]);
+		expect(journal.snapshot().base[path]).toMatchObject({
+			deleted: false,
+			rev: 7,
+		});
+		expect(journal.snapshot().expected_writes).toEqual({});
+		desktop.close();
+		replacement.close();
+	});
+
+	it.each([
+		{ kind: "text", path: "notes/restore.md" },
+		{ kind: "binary", path: "assets/restore.png" },
+	] as const)(
+		"blocks %s restore after parent preparation when a delete arrives",
+		async ({ kind, path }) => {
+			const {
+				controller: publication,
+				journal,
+				remote,
+				vault,
+			} = await openController();
+			const bytes = new Uint8Array([4, 5, 6]);
+			const text = "remote exact bytes";
+			const hash =
+				kind === "text"
+					? await digestText(text)
+					: await digestBytesForTest(bytes);
+			await journal.setBase(path, { deleted: false, rev: 6, hash });
+			if (kind === "binary") {
+				remote.readAuthority = async () => {
+					throw new UnsupportedRemoteTextError(path);
+				};
+				remote.readBlobAuthority = async (_path, requestEpoch) => ({
+					kind: "blob",
+					bytes: bytes.slice(),
+					epoch: requestEpoch,
+					rev: 6,
+					hash,
+				});
+			}
+			let releaseParent!: () => void;
+			let announceParent!: () => void;
+			const parentStarted = new Promise<void>((resolve) => {
+				announceParent = resolve;
+			});
+			const parentGate = new Promise<void>((resolve) => {
+				releaseParent = resolve;
+			});
+			/** Holds adapter parent preparation until the test delivers the delete event. */
+			const waitForParent = async () => {
+				announceParent();
+				await parentGate;
+			};
+			if (kind === "text") vault.beforeCreatePreparation = waitForParent;
+			else vault.beforeBinaryCreatePreparation = waitForParent;
+			const timeouts: Array<() => void> = [];
+			const desktop = makePublicationDesktopController(
+				publication,
+				async () => {
+					await publication.scan();
+					await publication.flush();
+				},
+				timeouts,
+			);
+
+			const cycle = desktop.syncNow();
+			await parentStarted;
+			await desktop.observe({ type: "delete", path });
+			releaseParent();
+			await cycle;
+			timeouts[0]?.();
+			await desktop.waitForIdle();
+
+			expect(
+				kind === "text" ? await vault.read(path) : await vault.readBinary(path),
+			).toBeNull();
+			expect(vault.creates).toEqual([]);
+			expect(vault.binaryCreates).toEqual([]);
+			expect(remote.deletes).toMatchObject([
+				{ path, precondition: { kind: "match", epoch, rev: 6 } },
+			]);
+			expect(journal.snapshot().base[path]).toMatchObject({
+				deleted: true,
+				rev: 7,
+			});
+			expect(journal.snapshot().expected_writes).toEqual({});
+			desktop.close();
+			publication.close();
+		},
+	);
+
+	it.each([
+		{ kind: "text", path: "notes/pending-create.md" },
+		{ kind: "binary", path: "assets/pending-create.png" },
+	] as const)(
+		"preserves local bytes and remote revision when %s host create is pending",
+		async ({ kind, path }) => {
+			const {
+				controller: publication,
+				journal,
+				remote,
+				vault,
+			} = await openController();
+			const bytes = new Uint8Array([4, 5, 6]);
+			const text = "remote exact bytes";
+			const hash =
+				kind === "text"
+					? await digestText(text)
+					: await digestBytesForTest(bytes);
+			await journal.setBase(path, { deleted: false, rev: 6, hash });
+			if (kind === "binary") {
+				remote.readAuthority = async () => {
+					throw new UnsupportedRemoteTextError(path);
+				};
+				remote.readBlobAuthority = async (_path, requestEpoch) => ({
+					kind: "blob",
+					bytes: bytes.slice(),
+					epoch: requestEpoch,
+					rev: 6,
+					hash,
+				});
+			}
+			let releaseCreate!: () => void;
+			let announceCreate!: () => void;
+			const createStarted = new Promise<void>((resolve) => {
+				announceCreate = resolve;
+			});
+			const createGate = new Promise<void>((resolve) => {
+				releaseCreate = resolve;
+			});
+			/** Holds an admitted host create until the test delivers the delete event. */
+			const waitForCreate = async () => {
+				announceCreate();
+				await createGate;
+			};
+			if (kind === "text") {
+				vault.onCreateEffectStarted = () => announceCreate();
+				vault.beforeCreateEffect = waitForCreate;
+			} else {
+				vault.onBinaryCreateEffectStarted = () => announceCreate();
+				vault.beforeBinaryCreateEffect = waitForCreate;
+			}
+			const timeouts: Array<() => void> = [];
+			const desktop = makePublicationDesktopController(
+				publication,
+				async () => {
+					await publication.scan();
+					await publication.flush();
+				},
+				timeouts,
+			);
+
+			const cycle = desktop.syncNow();
+			await createStarted;
+			await desktop.observe({ type: "delete", path });
+			releaseCreate();
+			await cycle;
+			timeouts[0]?.();
+			await desktop.waitForIdle();
+
+			if (kind === "text") expect(await vault.read(path)).toBe(text);
+			else expect(await vault.readBinary(path)).toEqual(bytes);
+			expect(remote.deletes).toEqual([]);
+			expect(journal.snapshot().base[path]).toMatchObject({
+				deleted: false,
+				rev: 6,
+			});
+			expect(journal.snapshot().expected_writes).toEqual({});
+			expect(journal.snapshot().attention).toMatchObject([
+				{
+					path,
+					reason:
+						"Live delete overlapped a pending restore. Local bytes and remote state were preserved.",
+				},
+			]);
+			desktop.close();
+			publication.close();
+		},
+	);
+
+	it("stops waiting for plugin origin only after the drain subscribes to proof", async () => {
+		const {
+			controller: publication,
+			journal,
+			remote,
+			vault,
+		} = await openController();
 		const path = "note.md";
 		await journal.setBase(path, {
 			deleted: false,
@@ -2358,15 +2636,27 @@ describe("PublicationController", () => {
 			() => publication.scan(),
 			timeouts,
 		);
+		let announceProofWait!: () => void;
+		const proofWaitStarted = new Promise<void>((resolve) => {
+			announceProofWait = resolve;
+		});
 		const unresolvedProof = new Promise<boolean>(() => {});
+		const nativeRace = Promise.race.bind(Promise);
+		const raceSpy = vi.spyOn(Promise, "race").mockImplementation((values) => {
+			announceProofWait();
+			return nativeRace(values);
+		});
 
 		await desktop.observe({ type: "delete", path }, unresolvedProof);
 		timeouts[0]?.();
-		expect(desktop.isBusy).toBe(true);
+		await proofWaitStarted;
+		expect(raceSpy).toHaveBeenCalledOnce();
+		raceSpy.mockRestore();
 		desktop.close();
 		await desktop.waitForIdle();
 		await publication.scan();
 
+		expect(remote.deletes).toEqual([]);
 		expect(await vault.read(path)).toBe("remote exact bytes");
 		expect(journal.snapshot().expected_writes).toEqual({});
 		publication.close();

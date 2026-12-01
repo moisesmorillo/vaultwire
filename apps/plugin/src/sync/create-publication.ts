@@ -7,7 +7,10 @@ import {
 	DEFAULT_SETTINGS_SYNC_POLICY,
 	type SettingsSyncPolicy,
 } from "@plugin/sync/enrollment-scope";
-import { PublicationController } from "@plugin/sync/publication";
+import {
+	PublicationController,
+	type PublicationEventAuthority,
+} from "@plugin/sync/publication";
 import { ReconciliationController } from "@plugin/sync/reconciliation";
 import type { DeleteResponseDiagnostic } from "@plugin/sync/remote-text";
 import { TextApplyEngine } from "@plugin/sync/text-apply";
@@ -28,6 +31,8 @@ export interface CreatePublicationOptions {
 	isEffectBlocked?(): boolean;
 	/** Shared per-device policy for all settings path admission sites. */
 	settingsPolicy?: SettingsSyncPolicy;
+	/** Queue-lifetime delete evidence retained across composition replacement. */
+	eventAuthority?: PublicationEventAuthority;
 	/** Presents the path of each newly created and verified conflict copy. */
 	onConflictCopy?(path: string): void;
 	/** Captures safe DELETE response classes, or clears stale metadata before a retry. */
@@ -85,6 +90,7 @@ export function createPublication(
 		onDeleteResponseDiagnostic: options.onDeleteResponseDiagnostic,
 		isEffectBlocked: options.isEffectBlocked,
 		settingsPolicy,
+		eventAuthority: options.eventAuthority,
 	});
 	const events = options.registerEvents
 		? new VaultEventAdapter(

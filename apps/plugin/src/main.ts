@@ -38,6 +38,7 @@ import {
 	DEFAULT_SETTINGS_SYNC_POLICY,
 	type SettingsSyncPolicy,
 } from "@plugin/sync/enrollment-scope";
+import { PublicationEventAuthority } from "@plugin/sync/publication";
 import type { DeleteResponseDiagnostic } from "@plugin/sync/remote-text";
 import {
 	projectSyncStatus,
@@ -73,6 +74,8 @@ export default class VaultwirePlugin extends Plugin {
 	private composition: PublicationComposition | null = null;
 	/** Sole timer and event admission owner for desktop synchronization. */
 	private desktopSync: DesktopSyncController | null = null;
+	/** Preserves delete authority while the retained event queue spans composition replacements. */
+	private publicationEventAuthority: PublicationEventAuthority | null = null;
 	/** Obsidian event listener owner; every event enters the serialized loop. */
 	private vaultEvents: VaultEventAdapter | null = null;
 	/** Captures destructive events and metadata-only placeholder state for this lifecycle. */
@@ -844,6 +847,9 @@ export default class VaultwirePlugin extends Plugin {
 	/** Creates one retained controller and starts recovery only when sync is not paused. */
 	private startSync(): void {
 		if (this.desktopSync || !this.journal || !this.session) return;
+		this.publicationEventAuthority ??= new PublicationEventAuthority(
+			this.journal,
+		);
 		this.composition = this.createSyncComposition();
 		this.coexistence = new CoexistenceController(
 			this.journal,
@@ -928,12 +934,12 @@ export default class VaultwirePlugin extends Plugin {
 			onCaptureEvent: (event) =>
 				this.coexistence?.observe(event) ?? Promise.resolve(false),
 			onEventReceived: (event, originProof) =>
-				this.composition?.publication?.recordEventReceived?.(
+				this.publicationEventAuthority?.record(
 					event,
 					originProof,
+					this.settingsValue.settingsSync,
 				),
-			onEventSettled: (event) =>
-				this.composition?.publication?.settleEventReceived?.(event),
+			onEventSettled: (event) => this.publicationEventAuthority?.settle(event),
 			settingsPolicy: this.settingsValue.settingsSync,
 			onEvent: async (event) => {
 				const composition = this.composition;
@@ -1019,6 +1025,7 @@ export default class VaultwirePlugin extends Plugin {
 				},
 				isEffectBlocked: () => this.isCoexistenceEffectBlocked(),
 				settingsPolicy: this.settingsValue.settingsSync,
+				eventAuthority: this.publicationEventAuthority ?? undefined,
 				onConflictCopy: (path) =>
 					this.notice(`Vaultwire kept your version as ${path}`),
 			},
@@ -1075,6 +1082,8 @@ export default class VaultwirePlugin extends Plugin {
 		this.pendingSettingsScopeResume = null;
 		const controller = this.desktopSync;
 		controller?.close();
+		this.publicationEventAuthority?.clear();
+		this.publicationEventAuthority = null;
 		this.vaultEvents?.dispose();
 		if (this.visibilityHandler) {
 			document.removeEventListener("visibilitychange", this.visibilityHandler);
