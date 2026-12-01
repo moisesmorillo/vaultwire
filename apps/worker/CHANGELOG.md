@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.1.1...worker-v2.2.0) (2026-12-01)
+
+
+### Features
+
+* **worker:** activate sync-aware note links ([#198](https://github.com/moisesmorillo/vaultwire/issues/198)) ([84e4504](https://github.com/moisesmorillo/vaultwire/commit/84e45048eaafd86501c04c10c5364cdc9a0a37ae))
+
 ## [2.1.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.1.0...worker-v2.1.1) (2026-12-01)
 
 
