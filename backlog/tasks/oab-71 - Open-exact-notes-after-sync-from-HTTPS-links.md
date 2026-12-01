@@ -4,7 +4,7 @@ title: Open exact notes after sync from HTTPS links
 status: Done
 assignee: []
 created_date: '2026-12-01T11:19:00Z'
-updated_date: '2026-12-01T12:52:53Z'
+updated_date: '2026-12-01T12:53:29Z'
 labels: []
 dependencies: []
 references:
@@ -59,6 +59,8 @@ The artifact excludes the fixed-note probe. The production action accepts only t
 `docs/open-after-sync-rollout.md` records the release-first, separately approved bridge activation and rollback. The Worker action flag remains false, so merge does not activate it. Physical iPhone acceptance remains pending. No vault access, release, publication, deployment, push, merge, or PR occurred.
 
 Final validation after the async session-readiness case was added: `bun run docs:check` passed. Final `bun run check` passed. Test totals were tooling 108, protocol 348, plugin 930 passed and 1 skipped, Worker unit 918, Worker HTTP 138, and Worker F2 164. Typechecks passed for all workspaces. Protocol and plugin builds passed. Wrangler Worker build passed in dry-run mode. `git diff --check` passed. No physical device, vault, release, publication, or deployment access occurred.
+
+Historical notes above record the earlier temporary probe phase. They do not describe the final production-action scope. The final validation and summary below record the completed scope and current results.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
