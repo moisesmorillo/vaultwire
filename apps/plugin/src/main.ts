@@ -927,6 +927,13 @@ export default class VaultwirePlugin extends Plugin {
 			isEffectBlocked: () => this.isCoexistenceEffectBlocked(),
 			onCaptureEvent: (event) =>
 				this.coexistence?.observe(event) ?? Promise.resolve(false),
+			onEventReceived: (event, originProof) =>
+				this.composition?.publication?.recordEventReceived?.(
+					event,
+					originProof,
+				),
+			onEventSettled: (event) =>
+				this.composition?.publication?.settleEventReceived?.(event),
 			settingsPolicy: this.settingsValue.settingsSync,
 			onEvent: async (event) => {
 				const composition = this.composition;

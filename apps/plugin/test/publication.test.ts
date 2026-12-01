@@ -11,6 +11,7 @@ import {
 import type { SettingsSyncPolicy } from "../src/sync/enrollment-scope";
 import {
 	PublicationController,
+	type PublicationEvent,
 	type PublicationRead,
 	type PublicationReceipt,
 	type PublicationRemote,
@@ -372,6 +373,32 @@ async function openController(
 		settingsPolicy,
 	});
 	return { controller, journal, remote, storage, vault };
+}
+
+/** Binds the real publication and desktop controllers to deterministic test timers. */
+function makePublicationDesktopController(
+	publication: PublicationController,
+	cycle: () => Promise<void>,
+	timeouts: Array<() => void>,
+	onCaptureEvent?: (event: PublicationEvent) => Promise<boolean>,
+): DesktopSyncController {
+	return new DesktopSyncController({
+		cycle,
+		onCaptureEvent,
+		onEventReceived: (event, proof) =>
+			publication.recordEventReceived(event, proof),
+		onEventSettled: (event) => publication.settleEventReceived(event),
+		onEvent: (event) => publication.observe(event),
+		host: {
+			setTimeout: (callback) => {
+				timeouts.push(callback);
+				return timeouts.length;
+			},
+			clearTimeout: () => undefined,
+			setInterval: () => 1,
+			clearInterval: () => undefined,
+		},
+	});
 }
 
 describe("PublicationController", () => {
@@ -1948,6 +1975,457 @@ describe("PublicationController", () => {
 		});
 		expect(journal.snapshot().expected_writes).toEqual({});
 		controller.close();
+	});
+
+	it("publishes a queued delete after an active cycle would restore the file", async () => {
+		const {
+			controller: publication,
+			journal,
+			remote,
+			vault,
+		} = await openController();
+		const path = "note.md";
+		await journal.setBase(path, {
+			deleted: false,
+			rev: 6,
+			hash: "b".repeat(64),
+		});
+		const remoteState = new Map([[path, { epoch, rev: 6, deleted: false }]]);
+		const deleteRemote = remote.delete.bind(remote);
+		remote.delete = async (deletePath, precondition, key) => {
+			const current = remoteState.get(deletePath);
+			if (
+				precondition.kind !== "match" ||
+				!current ||
+				current.epoch !== precondition.epoch ||
+				current.rev !== precondition.rev
+			)
+				throw new Error("Delete precondition does not match fake remote state");
+			const receipt = await deleteRemote(deletePath, precondition, key);
+			remoteState.set(deletePath, {
+				epoch: precondition.epoch,
+				rev: precondition.rev + 1,
+				deleted: true,
+			});
+			return receipt;
+		};
+		let releaseCycle!: () => void;
+		let cycleStarted!: () => void;
+		const cycleGate = new Promise<void>((resolve) => {
+			releaseCycle = resolve;
+		});
+		const started = new Promise<void>((resolve) => {
+			cycleStarted = resolve;
+		});
+		const timeouts: Array<() => void> = [];
+		const desktop = makePublicationDesktopController(
+			publication,
+			async () => {
+				cycleStarted();
+				await cycleGate;
+				await publication.scan();
+				await publication.flush();
+			},
+			timeouts,
+		);
+
+		const runningCycle = desktop.syncNow();
+		await started;
+		await desktop.observe({ type: "delete", path });
+		releaseCycle();
+		await runningCycle;
+		timeouts[0]?.();
+		await desktop.waitForIdle();
+
+		expect(await vault.read(path)).toBeNull();
+		expect(remote.deletes).toHaveLength(1);
+		expect(remote.deletes[0]).toMatchObject({
+			path,
+			precondition: { kind: "match", epoch, rev: 6 },
+		});
+		expect(remoteState.get(path)).toEqual({ epoch, rev: 7, deleted: true });
+		expect(journal.snapshot().attention).toEqual([]);
+		expect(journal.snapshot().base[path]).toMatchObject({
+			deleted: true,
+			rev: 7,
+		});
+		desktop.close();
+		publication.close();
+	});
+
+	it("admits an event-first delete before its following cycle scan", async () => {
+		const {
+			controller: publication,
+			journal,
+			remote,
+			vault,
+		} = await openController();
+		const path = "note.md";
+		await journal.setBase(path, {
+			deleted: false,
+			rev: 6,
+			hash: "b".repeat(64),
+		});
+		const timeouts: Array<() => void> = [];
+		const desktop = makePublicationDesktopController(
+			publication,
+			() => publication.scan(),
+			timeouts,
+		);
+
+		await desktop.observe({ type: "delete", path });
+		timeouts[0]?.();
+		await desktop.waitForIdle();
+
+		expect(vault.files.has(path)).toBe(false);
+		expect(remote.deletes).toEqual([]);
+		expect(journal.snapshot().pending_ops).toMatchObject([
+			{ op: "delete", path, precondition: { kind: "match", epoch, rev: 6 } },
+		]);
+		expect(journal.snapshot().attention).toEqual([]);
+		desktop.close();
+		publication.close();
+	});
+
+	it("preserves a recreated file when its delayed delete event drains", async () => {
+		const {
+			controller: publication,
+			journal,
+			remote,
+			vault,
+		} = await openController();
+		const path = "note.md";
+		await journal.setBase(path, {
+			deleted: false,
+			rev: 6,
+			hash: "b".repeat(64),
+		});
+		const timeouts: Array<() => void> = [];
+		const desktop = makePublicationDesktopController(
+			publication,
+			() => publication.scan(),
+			timeouts,
+		);
+
+		await desktop.observe({ type: "delete", path });
+		vault.files.set(path, "new local file");
+		timeouts[0]?.();
+		await desktop.waitForIdle();
+
+		expect(await vault.read(path)).toBe("new local file");
+		expect(remote.deletes).toEqual([]);
+		expect(journal.snapshot().pending_ops).toMatchObject([
+			{ op: "put", path, precondition: { kind: "match", epoch, rev: 6 } },
+		]);
+		expect(journal.snapshot().attention).toMatchObject([
+			{
+				path,
+				reason: "Live delete was superseded by newer local or remote state",
+			},
+		]);
+		desktop.close();
+		publication.close();
+	});
+
+	it("blocks a restore already waiting on pinned authority after a delete arrives", async () => {
+		const {
+			controller: publication,
+			journal,
+			remote,
+			vault,
+		} = await openController();
+		const path = "note.md";
+		await journal.setBase(path, {
+			deleted: false,
+			rev: 6,
+			hash: "b".repeat(64),
+		});
+		let finishRead!: (authority: PublicationRead) => void;
+		let announceRead!: () => void;
+		const readStarted = new Promise<void>((resolve) => {
+			announceRead = resolve;
+		});
+		const readGate = new Promise<PublicationRead>((resolve) => {
+			finishRead = resolve;
+		});
+		remote.readAuthority = async (_readPath, requestEpoch, rev) => {
+			announceRead();
+			const authority = await readGate;
+			expect(authority.epoch).toBe(requestEpoch);
+			expect(authority.rev).toBe(rev);
+			return authority;
+		};
+		const timeouts: Array<() => void> = [];
+		const desktop = makePublicationDesktopController(
+			publication,
+			async () => {
+				await publication.scan();
+				await publication.flush();
+			},
+			timeouts,
+		);
+
+		const runningCycle = desktop.syncNow();
+		await readStarted;
+		await desktop.observe({ type: "delete", path });
+		finishRead({
+			deleted: false,
+			text: "remote exact bytes",
+			epoch,
+			rev: 6,
+			hash: "b".repeat(64),
+		});
+		await runningCycle;
+
+		expect(await vault.read(path)).toBeNull();
+		timeouts[0]?.();
+		await desktop.waitForIdle();
+		expect(remote.deletes).toHaveLength(1);
+		expect(remote.deletes[0]).toMatchObject({
+			path,
+			precondition: { kind: "match", epoch, rev: 6 },
+		});
+		expect(journal.snapshot().base[path]).toMatchObject({
+			deleted: true,
+			rev: 7,
+		});
+		desktop.close();
+		publication.close();
+	});
+
+	it("preserves a same-byte recreation after a queued delete", async () => {
+		const {
+			controller: publication,
+			journal,
+			remote,
+			vault,
+		} = await openController();
+		const path = "note.md";
+		const text = "remote exact bytes";
+		await journal.setBase(path, {
+			deleted: false,
+			rev: 6,
+			hash: await digestText(text),
+		});
+		const timeouts: Array<() => void> = [];
+		const desktop = makePublicationDesktopController(
+			publication,
+			() => publication.scan(),
+			timeouts,
+		);
+
+		await desktop.observe({ type: "delete", path });
+		vault.files.set(path, text);
+		timeouts[0]?.();
+		await desktop.waitForIdle();
+
+		expect(await vault.read(path)).toBe("remote exact bytes");
+		expect(remote.deletes).toEqual([]);
+		expect(journal.snapshot().pending_ops).toEqual([]);
+		expect(journal.snapshot().attention).toMatchObject([
+			{
+				path,
+				reason: "Live delete was superseded by newer local or remote state",
+			},
+		]);
+		desktop.close();
+		publication.close();
+	});
+
+	it("does not apply a queued delete to a newer remote base", async () => {
+		const {
+			controller: publication,
+			journal,
+			remote,
+			vault,
+		} = await openController();
+		const path = "note.md";
+		await journal.setBase(path, {
+			deleted: false,
+			rev: 6,
+			hash: "b".repeat(64),
+		});
+		const timeouts: Array<() => void> = [];
+		const desktop = makePublicationDesktopController(
+			publication,
+			() => publication.scan(),
+			timeouts,
+		);
+
+		await desktop.observe({ type: "delete", path });
+		await journal.setBase(path, {
+			deleted: false,
+			rev: 7,
+			hash: "b".repeat(64),
+		});
+		timeouts[0]?.();
+		await desktop.waitForIdle();
+
+		expect(remote.deletes).toEqual([]);
+		expect(await vault.read(path)).toBe("remote exact bytes");
+		expect(journal.snapshot().base[path]).toMatchObject({
+			deleted: false,
+			rev: 7,
+		});
+		desktop.close();
+		publication.close();
+	});
+
+	it("does not publish a plugin-origin delete event", async () => {
+		const {
+			controller: publication,
+			journal,
+			remote,
+			vault,
+		} = await openController();
+		const path = "note.md";
+		await journal.setBase(path, {
+			deleted: false,
+			rev: 6,
+			hash: "b".repeat(64),
+		});
+		const timeouts: Array<() => void> = [];
+		const desktop = makePublicationDesktopController(
+			publication,
+			() => publication.scan(),
+			timeouts,
+		);
+
+		await desktop.observe({ type: "delete", path }, Promise.resolve(true));
+		timeouts[0]?.();
+		await desktop.waitForIdle();
+
+		expect(remote.deletes).toEqual([]);
+		expect(await vault.read(path)).toBe("remote exact bytes");
+		expect(journal.snapshot().base[path]).toMatchObject({
+			deleted: false,
+			rev: 6,
+		});
+		desktop.close();
+		publication.close();
+	});
+
+	it("releases a delete fence when unload interrupts event capture", async () => {
+		const { controller: publication, journal, vault } = await openController();
+		const path = "note.md";
+		await journal.setBase(path, {
+			deleted: false,
+			rev: 6,
+			hash: "b".repeat(64),
+		});
+		let failCapture!: (error: Error) => void;
+		let announceCapture!: () => void;
+		const captureStarted = new Promise<void>((resolve) => {
+			announceCapture = resolve;
+		});
+		const captureGate = new Promise<boolean>((_resolve, reject) => {
+			failCapture = reject;
+		});
+		const timeouts: Array<() => void> = [];
+		const desktop = makePublicationDesktopController(
+			publication,
+			() => publication.scan(),
+			timeouts,
+			async () => {
+				announceCapture();
+				return captureGate;
+			},
+		);
+
+		const pendingObservation = desktop.observe({ type: "delete", path });
+		await captureStarted;
+		desktop.close();
+		failCapture(new Error("capture stopped during unload"));
+		await pendingObservation;
+		await publication.scan();
+
+		expect(await vault.read(path)).toBe("remote exact bytes");
+		expect(journal.snapshot().expected_writes).toEqual({});
+		publication.close();
+	});
+
+	it("stops waiting on plugin-origin proof when unload fences event drain", async () => {
+		const { controller: publication, journal, vault } = await openController();
+		const path = "note.md";
+		await journal.setBase(path, {
+			deleted: false,
+			rev: 6,
+			hash: "b".repeat(64),
+		});
+		const timeouts: Array<() => void> = [];
+		const desktop = makePublicationDesktopController(
+			publication,
+			() => publication.scan(),
+			timeouts,
+		);
+		const unresolvedProof = new Promise<boolean>(() => {});
+
+		await desktop.observe({ type: "delete", path }, unresolvedProof);
+		timeouts[0]?.();
+		expect(desktop.isBusy).toBe(true);
+		desktop.close();
+		await desktop.waitForIdle();
+		await publication.scan();
+
+		expect(await vault.read(path)).toBe("remote exact bytes");
+		expect(journal.snapshot().expected_writes).toEqual({});
+		publication.close();
+	});
+
+	it("clears a failed in-flight restore before admitting its queued delete", async () => {
+		const {
+			controller: publication,
+			journal,
+			remote,
+			vault,
+		} = await openController();
+		const path = "note.md";
+		await journal.setBase(path, {
+			deleted: false,
+			rev: 6,
+			hash: "b".repeat(64),
+		});
+		const failure = new Error("fake pinned read failure");
+		let failRead!: (error: Error) => void;
+		let announceRead!: () => void;
+		const readStarted = new Promise<void>((resolve) => {
+			announceRead = resolve;
+		});
+		const readGate = new Promise<PublicationRead>((_resolve, reject) => {
+			failRead = reject;
+		});
+		remote.readAuthority = async () => {
+			announceRead();
+			return readGate;
+		};
+		const timeouts: Array<() => void> = [];
+		const desktop = makePublicationDesktopController(
+			publication,
+			async () => {
+				await publication.scan();
+				await publication.flush();
+			},
+			timeouts,
+		);
+
+		const runningCycle = desktop.syncNow();
+		await readStarted;
+		await desktop.observe({ type: "delete", path });
+		failRead(failure);
+		await expect(runningCycle).rejects.toBe(failure);
+		timeouts[0]?.();
+		await desktop.waitForIdle();
+
+		expect(await vault.read(path)).toBeNull();
+		expect(remote.deletes).toMatchObject([
+			{ path, precondition: { kind: "match", epoch, rev: 6 } },
+		]);
+		expect(journal.snapshot().base[path]).toMatchObject({
+			deleted: true,
+			rev: 7,
+		});
+		desktop.close();
+		publication.close();
 	});
 
 	it("restores text authority returned by the binary read fallback without a host event", async () => {

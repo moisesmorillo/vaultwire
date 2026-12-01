@@ -99,6 +99,24 @@ export type PublicationEvent =
 	| { type: "delete"; path: string }
 	| { type: "rename"; path: string; to: string };
 
+/** Event-time authority and temporary scan fence for one retained local delete. */
+interface ReceivedDeleteEvent {
+	/** Canonical path key used to match scans across path case variants. */
+	pathKey: string;
+	/** Base captured when the host first reported this explicit event. */
+	observedBase: DeviceBaseEntry | undefined;
+	/** Vault epoch captured with the event-time base. */
+	observedEpoch: string | undefined;
+	/** Exact plugin mutation proof carried by the host event adapter. */
+	originProof?: Promise<boolean>;
+	/** True only when the host proof confirms a plugin-origin mutation. */
+	pluginOrigin: boolean;
+	/** True while a user delete may still need admission. */
+	blocksRestore: boolean;
+	/** Number of retained deliveries that share this event object. */
+	deliveries: number;
+}
+
 /** Shared apply ownership, deterministic time, and conflict recovery for one controller lifetime. */
 export interface PublicationOptions {
 	/** Shares guarded local apply with reconciliation. Current observations never become receipt authority. */
@@ -121,6 +139,10 @@ export interface PublicationOptions {
 export class PublicationController {
 	private tail: Promise<void> = Promise.resolve();
 	private closed = false;
+	private readonly receivedDeletes = new Map<
+		PublicationEvent,
+		ReceivedDeleteEvent
+	>();
 
 	/** Binds shared journal, apply-capable vault, remote authority, and deterministic time. */
 	constructor(
@@ -148,6 +170,7 @@ export class PublicationController {
 				this.assertOpen();
 				if (this.isEffectBlocked()) return;
 				if (pendingRenameTargets.has(pathKey(path))) continue;
+				if (this.hasReceivedDelete(path)) continue;
 				if (await this.vault.isUnavailable?.(path)) {
 					await this.journal.markUnavailable(path);
 					continue;
@@ -177,8 +200,10 @@ export class PublicationController {
 					const hash = await digest(bytes);
 					this.assertOpen();
 					const base = state.base[path];
+					if (this.hasReceivedDelete(path)) continue;
 					if (base?.deleted === false && base.hash === hash) continue;
 					if (await this.hasPendingPut(path, hash)) continue;
+					if (this.hasReceivedDelete(path)) continue;
 					if (this.isEffectBlocked()) return;
 					await this.journal.enqueue(
 						{
@@ -208,6 +233,7 @@ export class PublicationController {
 				const hash = await digest(bytes);
 				this.assertOpen();
 				const base = state.base[path];
+				if (this.hasReceivedDelete(path)) continue;
 				if (base?.deleted === false && base.hash === hash) continue;
 				if (base && !state.epoch) {
 					this.assertOpen();
@@ -219,6 +245,7 @@ export class PublicationController {
 				}
 				if (await this.hasPendingPut(path, hash)) continue;
 				this.assertOpen();
+				if (this.hasReceivedDelete(path)) continue;
 				if (this.isEffectBlocked()) return;
 				await this.journal.enqueue(
 					{
@@ -259,20 +286,91 @@ export class PublicationController {
 				}
 				if (state.unavailable_paths.includes(path))
 					await this.journal.clearUnavailable(path);
+				if (this.hasReceivedDelete(path)) continue;
 				if (this.isEffectBlocked()) return;
 				await this.restoreMissing(path, base.rev);
 			}
 		});
 	}
 
+	/** Records event-time delete authority before a later cycle can restore the path. */
+	recordEventReceived(
+		event: PublicationEvent,
+		originProof?: Promise<boolean>,
+	): void {
+		if (event.type !== "delete") return;
+		let parsed: PublicationEvent;
+		try {
+			parsed = validateEvent(event);
+		} catch {
+			return;
+		}
+		if (
+			classifyEnrollmentPath(
+				parsed.path,
+				0,
+				this.options.settingsPolicy ?? DEFAULT_SETTINGS_SYNC_POLICY,
+			) === "excluded"
+		)
+			return;
+		const existing = this.receivedDeletes.get(event);
+		if (existing) {
+			existing.deliveries += 1;
+			return;
+		}
+		const state = this.journal.snapshot();
+		const receipt: ReceivedDeleteEvent = {
+			pathKey: pathKey(parsed.path),
+			observedBase: state.base[parsed.path],
+			observedEpoch: state.epoch,
+			originProof,
+			pluginOrigin: false,
+			blocksRestore: true,
+			deliveries: 1,
+		};
+		this.receivedDeletes.set(event, receipt);
+		if (originProof)
+			void originProof.then(
+				(pluginOrigin) => {
+					if (pluginOrigin) {
+						receipt.pluginOrigin = true;
+						receipt.blocksRestore = false;
+					}
+				},
+				() => undefined,
+			);
+	}
+
+	/** Releases one retained delete after event admission, capture, or controller close. */
+	settleEventReceived(event: PublicationEvent): void {
+		const receipt = this.receivedDeletes.get(event);
+		if (!receipt) return;
+		receipt.deliveries -= 1;
+		if (receipt.deliveries <= 0) this.receivedDeletes.delete(event);
+	}
+
 	/** Admits only explicit in-scope live create, modify, delete, and rename events. */
 	observe(event: PublicationEvent): Promise<void> {
 		const parsed = validateEvent(event);
+		const receipt = this.receivedDeletes.get(event);
 		const eventState = this.journal.snapshot();
-		const observedBase = eventState.base[parsed.path];
-		const observedEpoch = eventState.epoch;
+		const observedBase = receipt
+			? receipt.observedBase
+			: eventState.base[parsed.path];
+		const observedEpoch = receipt ? receipt.observedEpoch : eventState.epoch;
 		return this.serialize(async () => {
 			this.assertOpen();
+			if (receipt?.originProof) {
+				let pluginOrigin = false;
+				try {
+					pluginOrigin = await receipt.originProof;
+				} catch {
+					// Failed proof does not establish plugin origin.
+				}
+				this.assertOpen();
+				if (pluginOrigin) return;
+			}
+			if (receipt?.pluginOrigin) return;
 			if (this.isEffectBlocked()) return;
 			if (
 				classifyEnrollmentPath(
@@ -571,6 +669,7 @@ export class PublicationController {
 	/** Stops new event work and blocks later effects after awaits. It cannot cancel an effect already started. */
 	close(): void {
 		this.closed = true;
+		this.receivedDeletes.clear();
 	}
 
 	/** Applies current rename source state before settlement. Only receipt-produced state can authorize queued successors. */
@@ -1021,8 +1120,10 @@ export class PublicationController {
 		const state = this.journal.snapshot();
 		const base = state.base[path];
 		if (!base || base.deleted || !state.epoch || base.rev !== rev) return;
+		if (this.hasReceivedDelete(path)) return;
 		if ((await this.vault.size(path)) !== null) return;
 		this.assertOpen();
+		if (this.hasReceivedDelete(path)) return;
 		let remote: PublicationRead;
 		try {
 			remote = await this.remote.readAuthority(path, state.epoch, rev);
@@ -1034,17 +1135,27 @@ export class PublicationController {
 		this.assertOpen();
 		if (remote.deleted || remote.rev !== rev || remote.epoch !== state.epoch)
 			throw new Error("Startup restore revision is not authoritative");
+		if (this.hasReceivedDelete(path)) return;
 		if (!this.journal.matchesBase(path, base, state.epoch)) return;
 		this.assertOpen();
 		if ((await this.vault.size(path)) !== null) return;
 		this.assertOpen();
+		if (this.hasReceivedDelete(path)) return;
 		await this.journal.setExpectedWrite(path, remote.hash);
 		if (this.closed) {
 			await this.journal.clearExpectedWrite(path);
 			this.assertOpen();
 		}
+		if (this.hasReceivedDelete(path)) {
+			await this.journal.clearExpectedWrite(path);
+			return;
+		}
 		if (!(await this.admitLocalEffect(path, { path, hash: remote.hash })))
 			return;
+		if (this.hasReceivedDelete(path)) {
+			await this.journal.clearExpectedWrite(path);
+			return;
+		}
 		const created = await this.vault.create(path, remote.text);
 		if (this.closed) {
 			await this.journal.clearExpectedWrite(path);
@@ -1097,8 +1208,10 @@ export class PublicationController {
 		)
 			throw new Error("Text startup restore bytes do not match their hash");
 		if (!this.journal.matchesBase(path, base, epoch)) return;
+		if (this.hasReceivedDelete(path)) return;
 		if ((await this.vault.size(path)) !== null) return;
 		this.assertOpen();
+		if (this.hasReceivedDelete(path)) return;
 		if (this.isEffectBlocked()) return;
 		await this.journal.setExpectedWrite(path, expectedHash);
 		if (this.closed) {
@@ -1106,8 +1219,16 @@ export class PublicationController {
 			this.assertOpen();
 		}
 		this.assertOpen();
+		if (this.hasReceivedDelete(path)) {
+			await this.journal.clearExpectedWrite(path);
+			return;
+		}
 		if (!(await this.admitLocalEffect(path, { path, hash: expectedHash })))
 			return;
+		if (this.hasReceivedDelete(path)) {
+			await this.journal.clearExpectedWrite(path);
+			return;
+		}
 		let created = false;
 		if (current.kind === "blob") {
 			const createBinary = this.vault.createBinary;
@@ -1348,6 +1469,14 @@ export class PublicationController {
 			if ((await digest(saved)) === hash) return true;
 		}
 		return false;
+	}
+
+	/** Reports whether a retained user delete still owns restore admission for this path. */
+	private hasReceivedDelete(path: string): boolean {
+		const key = pathKey(path);
+		return [...this.receivedDeletes.values()].some(
+			(receipt) => receipt.blocksRestore && receipt.pathKey === key,
+		);
 	}
 
 	/** Serializes controller effects and leaves later calls usable after rejection. */
