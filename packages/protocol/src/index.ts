@@ -8,6 +8,7 @@ export {
 export {
 	formatObsidianUri,
 	normalizePath,
+	OBSIDIAN_OPEN_ACTION,
 	pathKey,
 } from "@protocol/codecs/path";
 export { decodeReadCursor, encodeReadCursor } from "@protocol/codecs/reads";

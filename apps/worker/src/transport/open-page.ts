@@ -1,3 +1,4 @@
+import { OBSIDIAN_OPEN_ACTION } from "@vaultwire/protocol";
 import { BRAND_MARK_SVG } from "@worker/transport/owner-pages/shell";
 import { BRIDGE_CARD_CSS } from "@worker/transport/owner-pages/tokens.css";
 
@@ -9,7 +10,9 @@ const OPEN_SCRIPT = String.raw`(() => {
 	const status = document.getElementById("status");
 	if (!openLink || !copyButton || !uriField || !status) return;
 
+	const PLUGIN_ACTION_ENABLED = false;
 	let activeUri;
+	let nativeUri;
 	let generation = 0;
 	let handoffTimer = null;
 	const attemptedTargets = new Set();
@@ -21,6 +24,7 @@ const OPEN_SCRIPT = String.raw`(() => {
 			handoffTimer = null;
 		}
 		activeUri = null;
+		nativeUri = null;
 		openLink.removeAttribute("href");
 		openLink.setAttribute("aria-disabled", "true");
 		openLink.tabIndex = -1;
@@ -51,45 +55,50 @@ const OPEN_SCRIPT = String.raw`(() => {
 		) return null;
 
 		try {
-			return "obsidian://open?file=" + encodeURIComponent(path);
+			const encodedPath = encodeURIComponent(path);
+			return {
+				actionUri: "obsidian://${OBSIDIAN_OPEN_ACTION}?file=" + encodedPath,
+				nativeUri: "obsidian://open?file=" + encodedPath,
+			};
 		} catch {
 			return null;
 		}
 	};
 
 	const updateTarget = () => {
-		const nextUri = parseTarget(location.hash);
-		if (activeUri !== undefined && nextUri === activeUri) return;
+		const target = parseTarget(location.hash);
+		if (activeUri !== undefined && target?.nativeUri === nativeUri) return;
 		clearActiveTarget();
-		if (nextUri === null) {
+		if (target === null) {
 			status.textContent = "No valid note target was found. Check the link and try again.";
 			return;
 		}
 
-		activeUri = nextUri;
-		openLink.href = nextUri;
+		nativeUri = target.nativeUri;
+		activeUri = PLUGIN_ACTION_ENABLED ? target.actionUri : target.nativeUri;
+		openLink.href = nativeUri;
 		openLink.removeAttribute("aria-disabled");
 		openLink.tabIndex = 0;
 		copyButton.disabled = false;
 		copyButton.hidden = false;
-		uriField.value = nextUri;
+		uriField.value = activeUri;
 		status.textContent = "If Obsidian is not ready, sync the note and select Open in Obsidian again.";
 
 		const scheduledGeneration = generation;
-		if (attemptedTargets.has(nextUri)) return;
+		if (attemptedTargets.has(activeUri)) return;
 		handoffTimer = setTimeout(() => {
 			handoffTimer = null;
-			if (!ensureCurrentTarget(nextUri)) return;
+			if (!ensureCurrentTarget(activeUri)) return;
 			if (
 				scheduledGeneration !== generation ||
-				activeUri !== nextUri ||
-				attemptedTargets.has(nextUri)
+				!activeUri ||
+				attemptedTargets.has(activeUri)
 			) return;
-			attemptedTargets.add(nextUri);
+			attemptedTargets.add(activeUri);
 			try {
-				location.assign(nextUri);
+				location.assign(activeUri);
 			} catch {
-				if (ensureCurrentTarget(nextUri)) {
+				if (ensureCurrentTarget(activeUri)) {
 					status.textContent = "Automatic open was blocked. Select Open in Obsidian to try again.";
 				}
 			}
@@ -98,8 +107,13 @@ const OPEN_SCRIPT = String.raw`(() => {
 
 	/** Refresh stale controls and report whether the expected target is live. */
 	const ensureCurrentTarget = (uri) => {
-		const liveUri = parseTarget(location.hash);
-		if (liveUri !== activeUri) updateTarget();
+		const liveTarget = parseTarget(location.hash);
+		const liveUri = liveTarget
+			? PLUGIN_ACTION_ENABLED
+				? liveTarget.actionUri
+				: liveTarget.nativeUri
+			: null;
+		if (liveTarget?.nativeUri !== nativeUri) updateTarget();
 		return liveUri === uri && activeUri === uri;
 	};
 
@@ -169,7 +183,7 @@ const PAGE = `<!doctype html>
 const PAGE_HEADERS = {
 	"content-type": "text/html; charset=utf-8",
 	"content-security-policy":
-		"default-src 'none'; script-src 'sha256-lTstigt3XbbZF7AERHHKi6w1gFCC2woESK0FzrzOU4c='; style-src 'sha256-f1ARwdz9yd8o33dbLxUlnKNDhLt96GPEOasUsgPtzzg='; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+		"default-src 'none'; script-src 'sha256-AWYb0V8QbW1wEGxpPOSDb0tgNYSUHjOv+CqepCFXbOE='; style-src 'sha256-f1ARwdz9yd8o33dbLxUlnKNDhLt96GPEOasUsgPtzzg='; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 	"cache-control": "no-store",
 	"referrer-policy": "no-referrer",
 	"x-content-type-options": "nosniff",

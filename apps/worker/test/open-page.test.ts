@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { createHash } from "node:crypto";
-import { formatObsidianUri } from "@vaultwire/protocol";
+import { formatObsidianUri, OBSIDIAN_OPEN_ACTION } from "@vaultwire/protocol";
 import worker from "@worker/index";
 import { runPage } from "@worker/test-fixtures/open-page";
 import { describe, expect, it } from "vitest";
@@ -25,6 +25,32 @@ describe("public note open page", () => {
 				)
 			).status,
 		).toBe(404);
+	});
+
+	it("keeps the plugin action dormant until an explicit bridge rollout", async () => {
+		const response = await worker.fetch(
+			new Request("https://worker.invalid/open"),
+		);
+		const page = await response.text();
+		expect(page).toContain("const PLUGIN_ACTION_ENABLED = false;");
+		expect(page).toContain(
+			`actionUri: "obsidian://${OBSIDIAN_OPEN_ACTION}?file="`,
+		);
+		expect(page).toContain("openLink.href = nativeUri;");
+	});
+
+	it("dispatches the served plugin action with an encoded target and native fallback", async () => {
+		const result = await runPage("#file=Folder%2FCaf%C3%A9%20Note.md", {
+			pluginActionEnabled: true,
+		});
+		result.runTimers();
+		const actionUri = `obsidian://${OBSIDIAN_OPEN_ACTION}?file=Folder%2FCaf%C3%A9%20Note.md`;
+		const nativeUri = "obsidian://open?file=Folder%2FCaf%C3%A9%20Note.md";
+		expect(result.automaticTargets).toEqual([actionUri]);
+		expect(result.elements.get("open")?.href).toBe(nativeUri);
+		expect(result.elements.get("uri")?.value).toBe(actionUri);
+		await result.elements.get("copy")?.onclick?.();
+		expect(result.writeText).toHaveBeenCalledWith(actionUri);
 	});
 
 	it("uses the shared Vaultwire brand and compact action hierarchy", async () => {

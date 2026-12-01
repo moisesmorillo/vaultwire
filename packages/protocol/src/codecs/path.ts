@@ -1,5 +1,8 @@
 import { PathSchema } from "@protocol/schemas/path";
 
+/** Obsidian plugin action registered by the Vaultwire client for exact note opening. */
+export const OBSIDIAN_OPEN_ACTION = "vaultwire/open";
+
 /** Normalizes a relative path; throws ZodError when it violates path constraints. */
 export function normalizePath(input: string): string {
 	return PathSchema.parse(input);

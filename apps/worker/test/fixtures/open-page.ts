@@ -8,7 +8,7 @@ export interface OpenPageClickEvent {
 }
 
 /** Return the shipped inline script from the Worker response. */
-async function shippedScript(): Promise<string> {
+async function shippedScript(pluginActionEnabled: boolean): Promise<string> {
 	const response = await worker.fetch(
 		new Request("https://worker.invalid/open"),
 	);
@@ -16,7 +16,17 @@ async function shippedScript(): Promise<string> {
 	const match = html.match(/<script>([\s\S]*?)<\/script>/);
 	if (!match)
 		throw new Error("Expected the shipped page to contain one inline script");
-	return match[1];
+	const script = match[1];
+	if (!pluginActionEnabled) return script;
+	const enabledScript = script.replace(
+		"const PLUGIN_ACTION_ENABLED = false;",
+		"const PLUGIN_ACTION_ENABLED = true;",
+	);
+	if (enabledScript === script)
+		throw new Error(
+			"Expected the shipped script to keep the disabled action flag",
+		);
+	return enabledScript;
 }
 
 /** Run the shipped browser script with observable browser effects. */
@@ -27,9 +37,10 @@ export async function runPage(
 		clipboardReject?: boolean;
 		clipboardPending?: boolean;
 		navigationBlocked?: boolean;
+		pluginActionEnabled?: boolean;
 	} = {},
 ) {
-	const script = await shippedScript();
+	const script = await shippedScript(options.pluginActionEnabled ?? false);
 	const elements = new Map<
 		string,
 		{

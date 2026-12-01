@@ -26,7 +26,7 @@ const host = vi.hoisted(() => ({
 	protocolHandler: null as
 		| ((params: Record<string, string | "true">) => void)
 		| null,
-	diagnosticHandler: null as
+	openActionHandler: null as
 		| ((params: Record<string, string | "true">) => void)
 		| null,
 	layoutReady: null as (() => void) | null,
@@ -39,6 +39,10 @@ const host = vi.hoisted(() => ({
 	credentialValue: null as unknown,
 	connectAction: null as (() => Promise<void>) | null,
 	files: new Map<string, string>(),
+	/** Simulates Obsidian's active per-vault configuration root. */
+	configDir: ".obsidian",
+	pathLookups: [] as string[],
+	syncApply: null as (() => void) | null,
 	directories: new Set<string>([
 		".obsidian/plugins",
 		".obsidian/plugins/vaultwire",
@@ -109,8 +113,7 @@ vi.mock("obsidian", () => ({
 		) => {
 			host.protocolAction = action;
 			if (action === "vaultwire/callback") host.protocolHandler = handler;
-			if (action === "vaultwire/iphone-link-probe")
-				host.diagnosticHandler = handler;
+			if (action === "vaultwire/open") host.openActionHandler = handler;
 		};
 		/** Captures the settings tab registered by plugin composition. */
 		addSettingTab = (tab: unknown) => {
@@ -128,8 +131,16 @@ vi.mock("obsidian", () => ({
 				}),
 			},
 			vault: {
-				getAbstractFileByPath: (path: string) =>
-					host.files.has(path) ? Object.assign(new TFile(), { path }) : null,
+				/** Exposes the test-selected active Obsidian configuration root. */
+				get configDir() {
+					return host.configDir;
+				},
+				getAbstractFileByPath: (path: string) => {
+					host.pathLookups.push(path);
+					return host.files.has(path)
+						? Object.assign(new TFile(), { path })
+						: null;
+				},
 				create: (..._args: unknown[]) => host.calls.push("vault.create"),
 				modify: (..._args: unknown[]) => host.calls.push("vault.modify"),
 				delete: (..._args: unknown[]) => host.calls.push("vault.delete"),
@@ -254,6 +265,11 @@ vi.mock("../src/sync/create-publication", () => ({
 				resume: async () => {
 					host.publicationStages.push("resume");
 					host.syncCycles += 1;
+					const apply = host.syncApply;
+					if (apply) {
+						host.syncApply = null;
+						apply();
+					}
 					const gate = host.cycleGate;
 					if (!gate) return;
 					host.cycleGate = null;
@@ -385,11 +401,12 @@ async function settleSyncEffects(plugin: VaultwirePlugin): Promise<void> {
 
 /** Sends one synthetic Obsidian callback through the registered production adapter. */
 function emitVaultEvent(event: string, ...args: unknown[]): void {
-	const listener = host.vaultListeners.find(
+	const listeners = host.vaultListeners.filter(
 		(candidate) => candidate.event === event,
 	);
-	if (!listener) throw new Error(`Vault ${event} listener is not registered`);
-	listener.callback(...args);
+	if (listeners.length === 0)
+		throw new Error(`Vault ${event} listener is not registered`);
+	for (const listener of listeners) listener.callback(...args);
 }
 
 /** Reads the status projection owned by the active plugin lifecycle. */
@@ -410,7 +427,6 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		host.conflictNotice = null;
 		host.protocolAction = "";
 		host.protocolHandler = null;
-		host.diagnosticHandler = null;
 		host.layoutReady = null;
 		host.openedFiles.splice(0);
 		host.settingsTab = null;
@@ -421,6 +437,9 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		host.credentialValue = null;
 		host.connectAction = null;
 		host.files.clear();
+		host.configDir = ".obsidian";
+		host.pathLookups.splice(0);
+		host.syncApply = null;
 		host.directories.clear();
 		host.directories.add(".obsidian/plugins");
 		host.directories.add(".obsidian/plugins/vaultwire");
@@ -1208,84 +1227,433 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		callback.mockRestore();
 	});
 
-	it("receives the diagnostic action before restore and opens only its exact note after readiness", async () => {
-		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
+	it("holds an early action until asynchronous session restore completes", async () => {
+		vi.useFakeTimers();
+		vi.stubGlobal("window", {
+			setTimeout: (callback: () => void, delay: number) =>
+				globalThis.setTimeout(callback, delay),
+			clearTimeout: (handle: number) => globalThis.clearTimeout(handle),
+			setInterval: (callback: () => void, delay: number) =>
+				globalThis.setInterval(callback, delay),
+			clearInterval: (handle: number) => globalThis.clearInterval(handle),
+			addEventListener: () => undefined,
+			removeEventListener: () => undefined,
+		});
+		vi.stubGlobal("document", {
+			visibilityState: "visible",
+			hasFocus: () => true,
+			addEventListener: () => undefined,
+			removeEventListener: () => undefined,
+		});
+		const syncNow = vi.spyOn(DesktopSyncController.prototype, "syncNow");
+		const restore = vi
+			.spyOn(DeviceSession.prototype, "restore")
+			.mockImplementation(async function (this: DeviceSession) {
+				const sessionHost = Reflect.get(this, "host") as DeviceSessionHost;
+				sessionHost.statusChanged("connected");
+			});
 		const readStarted = Promise.withResolvers<void>();
 		const finishRead = Promise.withResolvers<unknown>();
 		host.loadState = () => {
+			host.loadState = null;
 			readStarted.resolve();
 			return finishRead.promise;
 		};
-		host.files.set("Prueba Deep Link iPhone.md", "Existing fixture");
+		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
 		const opening = plugin.onload();
-		await readStarted.promise;
-
-		expect(host.diagnosticHandler).not.toBeNull();
-		host.diagnosticHandler?.({
-			action: "vaultwire/iphone-link-probe",
-			path: "outside.md",
-		});
-		host.diagnosticHandler?.({
-			action: "vaultwire/iphone-link-probe",
-			path: "outside.md",
-		});
-		expect(host.notices).toEqual(["Vaultwire iPhone link probe received"]);
-		expect(host.openedFiles).toEqual([]);
-		host.layoutReady?.();
-		await Promise.resolve();
-		expect(host.openedFiles).toEqual(["Prueba Deep Link iPhone.md"]);
-		expect(host.credentialReads).toBe(0);
-		finishRead.resolve(null);
-		await opening;
-		plugin.onunload();
+		try {
+			await readStarted.promise;
+			expect(host.openActionHandler).not.toBeNull();
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "early.md",
+			});
+			host.layoutReady?.();
+			expect(Reflect.get(plugin, "pendingOpenPath")).toBe("early.md");
+			finishRead.resolve(null);
+			await opening;
+			const controller = Reflect.get(
+				plugin,
+				"desktopSync",
+			) as DesktopSyncController | null;
+			if (!controller)
+				throw new Error("Connected sync controller is unavailable");
+			expect(syncNow).toHaveBeenCalledTimes(2);
+			host.files.set("early.md", "Applied after restore");
+			emitVaultEvent(
+				"create",
+				Object.assign(new TFile(), { path: "early.md" }),
+			);
+			await Promise.resolve();
+			expect(host.openedFiles).toEqual(["early.md"]);
+		} finally {
+			plugin.onunload();
+			finishRead.resolve(null);
+			await opening.catch(() => undefined);
+			restore.mockRestore();
+			syncNow.mockRestore();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
 	});
 
-	it("ignores an obsolete action callback after plugin reload", async () => {
-		const first = new VaultwirePlugin({} as App, {} as PluginManifest);
-		host.files.set("Prueba Deep Link iPhone.md", "Existing fixture");
-		await first.onload();
-		const obsoleteHandler = host.diagnosticHandler;
-		first.onunload();
-
-		const second = new VaultwirePlugin({} as App, {} as PluginManifest);
-		await second.onload();
-		obsoleteHandler?.({ action: "vaultwire/iphone-link-probe" });
-		host.diagnosticHandler?.({ action: "vaultwire/iphone-link-probe" });
-		host.layoutReady?.();
-		await Promise.resolve();
-
-		expect(host.notices).toEqual(["Vaultwire iPhone link probe received"]);
-		expect(host.openedFiles).toEqual(["Prueba Deep Link iPhone.md"]);
-		second.onunload();
+	it("opens the note applied during a cold-start request cycle once", async () => {
+		const plugin = await startConnectedPlugin();
+		const controller = Reflect.get(
+			plugin,
+			"desktopSync",
+		) as DesktopSyncController | null;
+		if (!controller)
+			throw new Error("Connected sync controller is unavailable");
+		const syncNow = vi.spyOn(controller, "syncNow");
+		const target = "Folder/Café Note.md";
+		host.syncApply = () => {
+			host.files.set(target, "Applied by the requested sync cycle");
+			emitVaultEvent(
+				"rename",
+				Object.assign(new TFile(), { path: target }),
+				"old.md",
+			);
+		};
+		try {
+			expect(host.openActionHandler).not.toBeNull();
+			host.openActionHandler?.({ action: "vaultwire/open", file: target });
+			expect(syncNow).not.toHaveBeenCalled();
+			host.layoutReady?.();
+			await controller.waitForIdle();
+			await Promise.resolve();
+			expect(syncNow).toHaveBeenCalledTimes(1);
+			expect(host.openedFiles).toEqual([target]);
+			expect(host.syncApply).toBeNull();
+		} finally {
+			plugin.onunload();
+			syncNow.mockRestore();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
 	});
 
-	it("reports the missing exact diagnostic note and ignores external paths", async () => {
-		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
-		await plugin.onload();
-		host.diagnosticHandler?.({
-			action: "vaultwire/iphone-link-probe",
-			path: "outside.md",
-		});
-		host.layoutReady?.();
-		await Promise.resolve();
+	it("opens a target when sync emits only its rename event", async () => {
+		const plugin = await startConnectedPlugin();
+		try {
+			host.layoutReady?.();
+			const target = "renamed/Note.md";
+			host.openActionHandler?.({ action: "vaultwire/open", file: target });
+			host.files.set(target, "Renamed note");
+			emitVaultEvent(
+				"rename",
+				Object.assign(new TFile(), { path: target }),
+				"source.md",
+			);
+			await Promise.resolve();
+			expect(host.openedFiles).toEqual([target]);
+		} finally {
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
 
-		expect(host.notices).toContain(
-			"Vaultwire iPhone link probe note not found",
+	it("rechecks the exact target when requested sync settles without an event", async () => {
+		const plugin = await startConnectedPlugin();
+		const controller = Reflect.get(
+			plugin,
+			"desktopSync",
+		) as DesktopSyncController | null;
+		if (!controller)
+			throw new Error("Connected sync controller is unavailable");
+		let releaseCycle: (() => void) | undefined;
+		let markCycleStarted: (() => void) | undefined;
+		const cycleStarted = new Promise<void>((resolve) => {
+			markCycleStarted = resolve;
+		});
+		host.cycleGate = {
+			started: () => markCycleStarted?.(),
+			wait: new Promise<void>((resolve) => {
+				releaseCycle = resolve;
+			}),
+		};
+		try {
+			host.layoutReady?.();
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "settled.md",
+			});
+			await cycleStarted;
+			host.files.set("settled.md", "Applied without a delivered event");
+			releaseCycle?.();
+			await controller.waitForIdle();
+			await Promise.resolve();
+			expect(host.openedFiles).toEqual(["settled.md"]);
+		} finally {
+			releaseCycle?.();
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("does not open a stale target when its shared sync cycle settles", async () => {
+		const plugin = await startConnectedPlugin();
+		const controller = Reflect.get(
+			plugin,
+			"desktopSync",
+		) as DesktopSyncController | null;
+		if (!controller)
+			throw new Error("Connected sync controller is unavailable");
+		let releaseCycle: (() => void) | undefined;
+		let markCycleStarted: (() => void) | undefined;
+		const cycleStarted = new Promise<void>((resolve) => {
+			markCycleStarted = resolve;
+		});
+		host.cycleGate = {
+			started: () => markCycleStarted?.(),
+			wait: new Promise<void>((resolve) => {
+				releaseCycle = resolve;
+			}),
+		};
+		try {
+			host.layoutReady?.();
+			host.openActionHandler?.({ action: "vaultwire/open", file: "stale.md" });
+			await cycleStarted;
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "current.md",
+			});
+			host.files.set("stale.md", "Stale target");
+			releaseCycle?.();
+			await controller.waitForIdle();
+			await Promise.resolve();
+			expect(host.openedFiles).toEqual([]);
+			expect(Reflect.get(plugin, "pendingOpenPath")).toBe("current.md");
+		} finally {
+			releaseCycle?.();
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("opens an indexed target without starting another sync", async () => {
+		const plugin = await startConnectedPlugin();
+		try {
+			host.layoutReady?.();
+			host.files.set("Folder/Existing Note.md", "Existing fixture");
+			const controller = Reflect.get(
+				plugin,
+				"desktopSync",
+			) as DesktopSyncController;
+			const syncNow = vi.spyOn(controller, "syncNow");
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "Folder/Existing Note.md",
+			});
+			await Promise.resolve();
+			expect(host.openedFiles).toEqual(["Folder/Existing Note.md"]);
+			expect(syncNow).not.toHaveBeenCalled();
+		} finally {
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("rejects configuration paths and extra URL credentials", async () => {
+		const plugin = await startConnectedPlugin();
+		try {
+			host.layoutReady?.();
+			const controller = Reflect.get(
+				plugin,
+				"desktopSync",
+			) as DesktopSyncController;
+			const syncNow = vi.spyOn(controller, "syncNow");
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: ".obsidian/plugins/secret.md",
+			});
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "notes/secret.md",
+				access_token: "private-token",
+			} as never);
+			expect(syncNow).not.toHaveBeenCalled();
+			expect(host.openedFiles).toEqual([]);
+			expect(host.notices).toEqual([
+				"Vaultwire could not open this note link",
+				"Vaultwire could not open this note link",
+			]);
+			expect(host.notices.join(" ")).not.toContain("private-token");
+		} finally {
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("rejects the active configuration root but allows a near-match folder", async () => {
+		const plugin = await startConnectedPlugin();
+		try {
+			host.configDir = "workspace-settings";
+			host.layoutReady?.();
+			host.pathLookups.splice(0);
+			host.files.set("workspace-settings/secret.md", "Private config");
+			host.files.set("workspace-settings-copy/Note.md", "Ordinary note");
+			const controller = Reflect.get(
+				plugin,
+				"desktopSync",
+			) as DesktopSyncController;
+			const syncNow = vi.spyOn(controller, "syncNow");
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "workspace-settings",
+			});
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "workspace-settings/secret.md",
+			});
+			expect(host.pathLookups).not.toContain("workspace-settings");
+			expect(host.pathLookups).not.toContain("workspace-settings/secret.md");
+			expect(syncNow).not.toHaveBeenCalled();
+			expect(host.openedFiles).toEqual([]);
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "workspace-settings-copy/Note.md",
+			});
+			await Promise.resolve();
+			expect(host.openedFiles).toEqual(["workspace-settings-copy/Note.md"]);
+			expect(syncNow).not.toHaveBeenCalled();
+			syncNow.mockRestore();
+		} finally {
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("reports an offline request without starting a sync", async () => {
+		const plugin = await startConnectedPlugin(false);
+		try {
+			host.layoutReady?.();
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "offline.md",
+			});
+			expect(host.notices).toContain("Vaultwire cannot sync this note now");
+			expect(Reflect.get(plugin, "pendingOpenPath")).toBeNull();
+			expect(host.openedFiles).toEqual([]);
+		} finally {
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("supersedes an exact-target waiter and opens only the latest path", async () => {
+		const plugin = await startConnectedPlugin();
+		try {
+			host.layoutReady?.();
+			host.openActionHandler?.({ action: "vaultwire/open", file: "old.md" });
+			host.openActionHandler?.({ action: "vaultwire/open", file: "new.md" });
+			host.files.set("old.md", "Old target");
+			emitVaultEvent("create", Object.assign(new TFile(), { path: "old.md" }));
+			expect(host.openedFiles).toEqual([]);
+			host.files.set("new.md", "New target");
+			emitVaultEvent("create", Object.assign(new TFile(), { path: "new.md" }));
+			await Promise.resolve();
+			expect(host.openedFiles).toEqual(["new.md"]);
+		} finally {
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("times out a missing target and removes its exact-path listeners", async () => {
+		const plugin = await startConnectedPlugin();
+		try {
+			host.layoutReady?.();
+			const listenersBefore = host.vaultListeners.filter(
+				(listener) =>
+					listener.event === "create" || listener.event === "modify",
+			).length;
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "folder/missing.md",
+			});
+			const listenersDuring = host.vaultListeners.filter(
+				(listener) =>
+					listener.event === "create" || listener.event === "modify",
+			).length;
+			expect(listenersDuring).toBe(listenersBefore + 2);
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(host.notices).toContain(
+				"Vaultwire could not find the note after sync",
+			);
+			expect(
+				host.vaultListeners.filter(
+					(listener) =>
+						listener.event === "create" || listener.event === "modify",
+				).length,
+			).toBe(listenersBefore);
+		} finally {
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("cancels pending note opens when sync pauses", async () => {
+		const plugin = await startConnectedPlugin();
+		try {
+			host.layoutReady?.();
+			host.openActionHandler?.({ action: "vaultwire/open", file: "paused.md" });
+			host.syncActions?.pause();
+			await settleSyncEffects(plugin);
+			host.files.set("paused.md", "Arrived while paused");
+			emitVaultEvent(
+				"create",
+				Object.assign(new TFile(), { path: "paused.md" }),
+			);
+			await Promise.resolve();
+			expect(host.openedFiles).toEqual([]);
+			const pendingPath = Reflect.get(plugin, "pendingOpenPath");
+			expect(pendingPath).toBeNull();
+		} finally {
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("cancels pending note opens when the plugin unloads", async () => {
+		const plugin = await startConnectedPlugin();
+		host.layoutReady?.();
+		host.openActionHandler?.({ action: "vaultwire/open", file: "unload.md" });
+		const staleWatcher = host.vaultListeners.find(
+			(listener) => listener.event === "create",
 		);
-		expect(host.openedFiles).toEqual([]);
+		if (!staleWatcher)
+			throw new Error("Open target watcher was not registered");
 		plugin.onunload();
-	});
-
-	it("does not open the diagnostic note when unload occurs before workspace readiness", async () => {
-		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
-		host.files.set("Prueba Deep Link iPhone.md", "Existing fixture");
-		await plugin.onload();
-		host.diagnosticHandler?.({ action: "vaultwire/iphone-link-probe" });
-		plugin.onunload();
-		host.layoutReady?.();
+		host.files.set("unload.md", "Arrived after unload");
+		staleWatcher.callback(Object.assign(new TFile(), { path: "unload.md" }));
 		await Promise.resolve();
-
 		expect(host.openedFiles).toEqual([]);
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
 	});
 
 	it("records a localStorage write failure as attention", async () => {

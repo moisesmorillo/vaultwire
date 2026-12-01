@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 const outputDirectory = resolve(import.meta.dirname, "../dist");
 
 describe("production plugin artifact", () => {
-	it("emits the fixed iPhone action in the ordinary plugin package", async () => {
+	it("emits the exact-target open action in the ordinary plugin package", async () => {
 		const result = await buildPlugin();
 		const bundle = readFileSync(resolve(outputDirectory, "main.js"), "utf8");
 		const manifest = JSON.parse(
@@ -39,8 +39,8 @@ describe("production plugin artifact", () => {
 		) as { version: string };
 		expect(manifest.version).toBe(sourceManifest.version);
 		expect(bundle).toMatch(/module\.exports|exports\./);
-		expect(bundle).toContain("vaultwire/iphone-link-probe");
-		expect(bundle).toContain("Prueba Deep Link iPhone.md");
+		expect(bundle).toContain("vaultwire/open");
+		expect(bundle).not.toContain("vaultwire/iphone-link-probe");
 
 		const runtimeImports = Object.values(metafile.outputs).flatMap(
 			(output) => output.imports,
