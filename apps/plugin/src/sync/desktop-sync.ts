@@ -36,12 +36,27 @@ export interface DesktopSyncHost {
 	isSuspended?(): boolean;
 }
 
+/** One event retained until capture and sync admission settle. */
+interface RetainedPublicationEvent {
+	/** Explicit host event with its original path and operation. */
+	event: PublicationEvent;
+	/** Proof that this event came from an accepted plugin mutation. */
+	originProof?: PluginOriginProof;
+}
+
 /** Serialized effect boundary shared by polling, explicit commands, and events. */
 export interface DesktopSyncOptions {
 	/** Runs shared recovery, scan, publication, and feed effects as one cycle. */
 	cycle(): Promise<void>;
 	/** Persists high-risk local intent before debounce or Pause can delay admission. */
 	onCaptureEvent?(event: PublicationEvent): Promise<boolean>;
+	/** Records event-time authority before capture or a cycle can yield and restore the path. */
+	onEventReceived?(
+		event: PublicationEvent,
+		originProof?: PluginOriginProof,
+	): void;
+	/** Releases event-time authority after admission, capture, or close settles the event. */
+	onEventSettled?(event: PublicationEvent): void;
 	/** Blocks cycle and event admission while captured intent awaits an owner decision. */
 	isEffectBlocked?(): boolean;
 	/** Admits explicit local event intent before the next full sync cycle. */
@@ -59,7 +74,7 @@ export interface DesktopSyncOptions {
 /** Owns one serialized sync loop and separates host suspension from user Pause. */
 export class DesktopSyncController {
 	private tail: Promise<void> = Promise.resolve();
-	private events: PublicationEvent[] = [];
+	private events: RetainedPublicationEvent[] = [];
 	private interval: number | null = null;
 	private debounce: number | null = null;
 	private closed = false;
@@ -76,6 +91,10 @@ export class DesktopSyncController {
 	private workActive = false;
 	private activityRevision = 0;
 	private lifecycleRevision = 0;
+	/** Ends a drain wait when the owning host lifecycle closes. */
+	private readonly closeSignal: Promise<void>;
+	/** Releases proof waits that must not outlive the host lifecycle. */
+	private resolveCloseSignal: () => void = () => undefined;
 
 	/** True while capture, cycle, debounce, or retained intent blocks settlement. Cadence-only proof does not block it. */
 	get isBusy(): boolean {
@@ -88,7 +107,11 @@ export class DesktopSyncController {
 	}
 
 	/** Binds effects to one host lifecycle; closing fences later work but cannot cancel started effects. */
-	constructor(private readonly options: DesktopSyncOptions) {}
+	constructor(private readonly options: DesktopSyncOptions) {
+		this.closeSignal = new Promise<void>((resolve) => {
+			this.resolveCloseSignal = resolve;
+		});
+	}
 
 	/** Installs polling on first start and requests immediate recovery. */
 	start(): Promise<void> {
@@ -149,13 +172,15 @@ export class DesktopSyncController {
 		originProof?: PluginOriginProof,
 	): Promise<void> {
 		if (this.closed) return;
+		this.options.onEventReceived?.(event, originProof);
 		this.workActive = true;
 		this.options.onStateChanged?.();
 		let captured = false;
 		try {
 			captured = (await this.options.onCaptureEvent?.(event)) ?? false;
 		} catch (error) {
-			this.events.push(event);
+			if (this.closed) this.options.onEventSettled?.(event);
+			else this.events.push({ event, originProof });
 			this.workActive = false;
 			this.options.onStateChanged?.();
 			this.options.onError?.(error);
@@ -169,6 +194,7 @@ export class DesktopSyncController {
 				this.options.settingsPolicy ?? DEFAULT_SETTINGS_SYNC_POLICY,
 			)
 		) {
+			this.options.onEventSettled?.(event);
 			this.workActive = false;
 			this.options.onStateChanged?.();
 			return;
@@ -179,11 +205,11 @@ export class DesktopSyncController {
 		const activityRevision = ++this.activityRevision;
 		const lifecycleRevision = this.lifecycleRevision;
 		if (this.paused || this.isSuspended()) {
-			this.events.push(event);
+			this.events.push({ event, originProof });
 		} else {
 			this.schedulePolling();
 			if (this.debounce !== null) this.options.host.clearTimeout(this.debounce);
-			this.events.push(event);
+			this.events.push({ event, originProof });
 			this.debounce = this.options.host.setTimeout(() => {
 				this.debounce = null;
 				this.options.onStateChanged?.();
@@ -256,7 +282,10 @@ export class DesktopSyncController {
 		if (this.closed) return;
 		this.closed = true;
 		this.lifecycleRevision += 1;
+		this.resolveCloseSignal();
 		this.clearTimers();
+		for (const retained of this.events)
+			this.options.onEventSettled?.(retained.event);
 	}
 
 	/** Routes retained events through the same queue as sync cycles. */
@@ -284,13 +313,20 @@ export class DesktopSyncController {
 							this.isEffectBlocked()
 						)
 							return;
-						const event = this.events[0];
-						if (!event) return;
+						const retained = this.events[0];
+						if (!retained) return;
+						const { event, originProof } = retained;
 						const captured =
 							(await this.options.onCaptureEvent?.(event)) ?? false;
 						if (this.closed || this.paused || this.isSuspended()) return;
+						const pluginHandled = await this.isPluginOriginDelete(
+							event,
+							originProof,
+						);
+						if (this.closed || this.paused || this.isSuspended()) return;
 						if (
 							!captured &&
+							!pluginHandled &&
 							!isTerminallyExcluded(
 								event,
 								this.options.settingsPolicy ?? DEFAULT_SETTINGS_SYNC_POLICY,
@@ -298,6 +334,7 @@ export class DesktopSyncController {
 						)
 							await this.options.onEvent?.(event);
 						this.events.shift();
+						this.options.onEventSettled?.(event);
 					}
 					if (
 						this.closed ||
@@ -328,6 +365,23 @@ export class DesktopSyncController {
 			this.options.onError?.(error);
 		});
 		return sharedDrain;
+	}
+
+	/** Proves delete origin, or stops waiting when the host lifecycle closes. */
+	private async isPluginOriginDelete(
+		event: PublicationEvent,
+		originProof?: PluginOriginProof,
+	): Promise<boolean> {
+		if (event.type !== "delete" || !originProof) return false;
+		return (
+			(await Promise.race([
+				originProof.then(
+					(result) => result,
+					() => false,
+				),
+				this.closeSignal.then(() => null),
+			])) ?? false
+		);
 	}
 
 	/** Chooses one poll interval from visibility and recent foreground activity. */

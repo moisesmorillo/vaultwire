@@ -21,6 +21,9 @@ import {
 	pathKey,
 } from "@vaultwire/protocol";
 
+/** Returns whether a restore still owns create admission after asynchronous host preparation. */
+export type CreateAdmissionGuard = () => boolean;
+
 /** Application-owned guarded text and byte effects without Obsidian SDK types. */
 export interface TextVault {
 	/** Reads current UTF-8 text, or null when the path is absent. */
@@ -29,11 +32,12 @@ export interface TextVault {
 	readBinary?(path: string): Promise<Uint8Array | null>;
 	/** Returns mtime and size from the host adapter for a binary race guard. */
 	stat?(path: string): Promise<{ mtime: number; size: number } | null>;
-	/** Guards byte creation against observed collisions. Settings adapters report races but cannot exclude unobserved writes. */
+	/** Guards byte creation and rechecks restore admission after parent preparation. Settings adapters cannot exclude unobserved writes. */
 	createBinary?(
 		path: string,
 		bytes: Uint8Array,
 		onSettingsRace?: (observed: Uint8Array | null) => Promise<void>,
+		canCreate?: CreateAdmissionGuard,
 	): Promise<boolean>;
 	/** Replaces current bytes after the caller completes its host stat guard. */
 	modifyBinary?(
@@ -58,8 +62,12 @@ export interface TextVault {
 		expected: string | null,
 		next: string,
 	): Promise<boolean>;
-	/** Creates text only at an absent exact path. */
-	create(path: string, text: string): Promise<boolean>;
+	/** Creates text only at an absent exact path after parent preparation and the caller's final admission check. */
+	create(
+		path: string,
+		text: string,
+		canCreate?: CreateAdmissionGuard,
+	): Promise<boolean>;
 	/** Moves a current file to Obsidian trash without permanent deletion. */
 	trash(path: string, expected: string): Promise<boolean>;
 	/** Removes ancestor folders of a vacated path while each one is empty on disk. */
