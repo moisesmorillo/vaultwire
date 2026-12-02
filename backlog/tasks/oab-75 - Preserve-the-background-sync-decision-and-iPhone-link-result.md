@@ -1,11 +1,11 @@
 ---
 id: OAB-75
 title: Preserve the background sync decision and iPhone link result
-status: In Progress
+status: Done
 assignee:
   - '@pi'
 created_date: '2026-12-02T00:28:07Z'
-updated_date: '2026-12-02T00:38:20Z'
+updated_date: '2026-12-02T01:53:33Z'
 labels: []
 dependencies: []
 documentation:
@@ -24,9 +24,9 @@ The two vault proposals will no longer serve as engineering references.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The repository distinguishes completed review from cancelled implementation.
-- [ ] #2 The rollout guide records the physical iPhone result and its limits.
-- [ ] #3 Current guidance needs neither private note.
+- [x] #1 The repository distinguishes completed review from cancelled implementation.
+- [x] #2 The rollout guide records the physical iPhone result and its limits.
+- [x] #3 Current guidance needs neither private note.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -50,3 +50,9 @@ The lifecycle tests cover opening once during a cold-start sync and rechecking t
 
 The four focused correction checks failed before the edit and passed after it. The nine original documentation checks, `bun run docs:check`, `bun run check`, and `git diff --check` passed. The project check passed 2,627 tests with 1 skipped.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The repository records the cancelled sync phases and the confirmed iPhone link result. The owner approved the branch review. The project check passed with 2,627 tests passed and one skipped. No new device test ran.
+<!-- SECTION:FINAL_SUMMARY:END -->
