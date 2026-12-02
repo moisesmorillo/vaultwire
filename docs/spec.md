@@ -469,6 +469,31 @@ Pull and push run from one serialized loop:
 
 Budget (*measure* in F4): three devices focused-active 8 h/day for 30 days → 3 × (8 × 3600 / 15) × 30 = 172,800 DO requests/month, 17% of the 1 M included. Realistic usage is far lower. Each poll is one `GET /v1/changes`.
 
+#### Background sync proposal decision (2026-12-01)
+
+The owner recorded two observations:
+
+- An awake Mac with Obsidian minimized received a new MCP note after 73 seconds.
+- An edit to an existing note appeared on the iPhone about one second after Obsidian resumed.
+
+Neither observation proves that sync runs while Obsidian is suspended. These timings do not set a sync deadline.
+
+The fresh-note failure was a link-opening race. OAB-71 fixed it in the plugin's `vaultwire/open` action.
+
+If the note is missing, the action waits for workspace and sync readiness, then requests a normal serialized sync cycle.
+It waits for the note at the exact requested path and opens it only if it appears before the request expires.
+
+See the [owner's physical iPhone acceptance result](open-after-sync-rollout.md#physical-iphone-result) for the deployed HTTPS link.
+
+The owner completed the proposal review and cancelled all four implementation phases under this proposal:
+
+- A: Desktop background sync changes.
+- B: Mobile lifecycle changes.
+- C: WebSocket notification.
+- D: Native research.
+
+No phase shipped under this proposal. The polling and resume policy above and the WebSocket deferral in §16 stay unchanged.
+
 ### 7.5 Applying a remote change (conditional apply, R1/R3)
 
 Entries are applied in `seq` order. **A `put`/`delete` entry whose `rev` is not greater than `base[path].rev` is ignored** (already applied or superseded: hydration may have applied a newer revision before the feed replays an older one). **A `rename` entry is resolved per side**: the source side (`from_path`, tombstone `from_rev`) is pending only if `base[from]` exists **and `base[from].rev < from_rev`** (a live or deleted base at a higher revision is newer than this rename and is left alone); the destination side (`path = to`, `to_rev`) is pending if `base[to]` is absent or has `rev < to_rev`. Hydration may have read `from` before the rename and `to` after it, leaving only the source side pending. Then:
