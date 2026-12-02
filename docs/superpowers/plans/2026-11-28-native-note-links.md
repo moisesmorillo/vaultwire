@@ -4,7 +4,7 @@
 
 **Baseline:** The owner confirmed the briefing link on Mac and iPhone. This observation does not establish support for every filename or chat renderer.
 
-**Spec:** `Personal/Development/Vaultwire - Deep Links Spec.md`, native contract and MCP integration. Use TypeScript, the existing Zod contracts, and the existing Worker tests.
+**Scope:** This plan records the earlier native-only design. For current behavior, see the [HTTPS note bridge](../../spec.md#43-https-note-bridge) and [MCP server](../../spec.md#8-mcp-server) sections of the specification. Use TypeScript, the existing Zod contracts, and the existing Worker tests for the work in this plan.
 
 ## Owner decisions
 
