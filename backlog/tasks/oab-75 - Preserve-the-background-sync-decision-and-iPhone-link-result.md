@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@pi'
 created_date: '2026-12-02T00:28:07Z'
-updated_date: '2026-12-02T00:32:40Z'
+updated_date: '2026-12-02T00:38:20Z'
 labels: []
 dependencies: []
 documentation:
@@ -43,4 +43,10 @@ Recorded the owner decision and device result from 2026-12-01. The polling polic
 The focused documentation checks failed as expected before edits: 6 failed and 3 passed. After edits all 9 passed, including 6 repository links and 3 PR references checked against Git history. `bun run docs:check`, `bun run check`, and `git diff --check` passed. The project check passed 2,627 tests with 1 skipped. The Worker build used dry-run mode.
 
 The physical result is owner evidence for one device, one version pair, and one new note. This task did not repeat the device test, access the personal vault, release, or deploy.
+
+Independent review finding fixed in specification section 7.4. OAB-71 and `advanceOpenRequest` in `apps/plugin/src/main.ts` confirm that the action requests a normal serialized sync cycle for a missing note. `openPendingFile` opens only the file at the requested path.
+
+The lifecycle tests cover opening once during a cold-start sync and rechecking the exact target after sync. The specification now describes this fix and links separately to the owner’s physical iPhone acceptance result.
+
+The four focused correction checks failed before the edit and passed after it. The nine original documentation checks, `bun run docs:check`, `bun run check`, and `git diff --check` passed. The project check passed 2,627 tests with 1 skipped.
 <!-- SECTION:NOTES:END -->

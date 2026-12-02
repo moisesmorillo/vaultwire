@@ -477,7 +477,13 @@ The owner recorded two observations:
 - An edit to an existing note appeared on the iPhone about one second after Obsidian resumed.
 
 Neither observation proves that sync runs while Obsidian is suspended. These timings do not set a sync deadline.
-The fresh-note failure was a link-opening race. See the [physical iPhone result](open-after-sync-rollout.md#physical-iphone-result) for the link fix.
+
+The fresh-note failure was a link-opening race. OAB-71 fixed it in the plugin's `vaultwire/open` action.
+
+If the note is missing, the action waits for workspace and sync readiness, then requests a normal serialized sync cycle.
+It waits for the note at the exact requested path and opens it only if it appears before the request expires.
+
+See the [owner's physical iPhone acceptance result](open-after-sync-rollout.md#physical-iphone-result) for the deployed HTTPS link.
 
 The owner completed the proposal review and cancelled all four implementation phases under this proposal:
 
