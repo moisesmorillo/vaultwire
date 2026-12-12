@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.3.0...worker-v2.3.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **worker:** complete revoke cleanup and derive client names at consent ([#213](https://github.com/moisesmorillo/vaultwire/issues/213)) ([b2d8108](https://github.com/moisesmorillo/vaultwire/commit/b2d810885babe7d5d6ecf6f73be95b387272ba33))
+
 ## [2.3.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.2.2...worker-v2.3.0) (2026-12-12)
 
 
