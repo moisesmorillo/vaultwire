@@ -22,25 +22,49 @@ const ORIGIN = "https://service.test";
  * `listed` is the stale listing snapshot. A deleted or expired name stays listed while
  * `get` returns `null` for it. With `failDelete`, every delete throws an error whose
  * message holds the key name. A test can then prove that the log omits the message.
+ *
+ * `list` honors `limit` (default 1000) and an opaque `cursor`. Workers KV can return
+ * fewer keys than `limit` before the end, so `pageSize` caps each page further.
+ * `list_complete` stays false until the last page. `onList` runs before list call
+ * number N (1-based) and can add a late key to the live set and the listing.
  */
 function staleListKv(options: {
 	live: string[];
 	listed: string[];
 	failDelete?: boolean;
+	pageSize?: number;
+	onList?: (call: number, addKey: (name: string) => void) => void;
 }) {
 	const live = new Set(options.live);
 	const listed = new Set(options.listed);
 	const calls = { list: 0, delete: 0, get: 0 };
+	/** Add a key that a client writes while the cleanup pass runs. */
+	const addKey = (name: string) => {
+		live.add(name);
+		listed.add(name);
+	};
 	const kv = {
-		/** Return keys from the stale listing snapshot, not the live set. */
-		async list(listOptions: { prefix: string; limit?: number }) {
+		/** Return one page of the stale listing snapshot, not the live set. */
+		async list(listOptions: {
+			prefix: string;
+			limit?: number;
+			cursor?: string;
+		}) {
 			calls.list += 1;
-			const keys = [...listed]
+			options.onList?.(calls.list, addKey);
+			const all = [...listed]
 				.filter((name) => name.startsWith(listOptions.prefix))
-				.sort()
-				.slice(0, listOptions.limit ?? 1000)
-				.map((name) => ({ name }));
-			return { keys, list_complete: true, cacheStatus: null };
+				.sort();
+			const start = listOptions.cursor ? Number(listOptions.cursor) : 0;
+			const size = Math.min(
+				listOptions.limit ?? 1000,
+				options.pageSize ?? Number.POSITIVE_INFINITY,
+			);
+			const end = Math.min(all.length, start + size);
+			const keys = all.slice(start, end).map((name) => ({ name }));
+			return end < all.length
+				? { keys, list_complete: false, cursor: String(end), cacheStatus: null }
+				: { keys, list_complete: true, cacheStatus: null };
 		},
 		/** Remove the live value only. The stale listing keeps the name. */
 		async delete(name: string) {
@@ -113,11 +137,55 @@ describe("provider grant cleanup under stale KV listing", () => {
 			`token:${opaque}:${GRANT}:access-a`,
 			`grant:${opaque}:${GRANT}`,
 		];
-		const { kv, live } = staleListKv({ live: keys, listed: keys });
+		const { kv, live, calls } = staleListKv({ live: keys, listed: keys });
 		const pending = [GRANT];
 		const result = await revokeOnce(kv, pending);
 		expect(result?.cleanup_pending).toBe(false);
 		expect({ pending, live: [...live] }).toEqual({ pending: [], live: [] });
+		// The stale second listing shows only the deleted name, so the pass ends.
+		expect(calls).toEqual({ list: 3, delete: 3, get: 0 });
+	});
+
+	it("follows list cursors across pages within one pass", async () => {
+		const opaque = await deriveProviderUserId(OWNER, ORIGIN);
+		const tokens = Array.from(
+			{ length: 5 },
+			(_unused, index) => `token:${opaque}:${GRANT}:access-${index}`,
+		);
+		const keys = [...tokens, `grant:${opaque}:${GRANT}`];
+		const { kv, live, calls } = staleListKv({
+			live: keys,
+			listed: keys,
+			pageSize: 2,
+		});
+		const pending = [GRANT];
+		const result = await revokeOnce(kv, pending);
+		expect(result?.cleanup_pending).toBe(false);
+		expect({ pending, live: [...live] }).toEqual({ pending: [], live: [] });
+		// Owner-subject prefix: 1 empty list. Opaque prefix: 3 pages that find 5 names,
+		// then 3 pages with no new name. Deletes: 5 tokens and 2 grant records.
+		expect(calls).toEqual({ list: 7, delete: 7, get: 0 });
+	});
+
+	it("deletes a key that appears only on the second listing of the same pass", async () => {
+		const opaque = await deriveProviderUserId(OWNER, ORIGIN);
+		const first = `token:${opaque}:${GRANT}:access-a`;
+		const late = `token:${opaque}:${GRANT}:access-late`;
+		const keys = [first, `grant:${opaque}:${GRANT}`];
+		const { kv, live, calls } = staleListKv({
+			live: keys,
+			listed: keys,
+			onList: (call, addKey) => {
+				if (call === 3) addKey(late);
+			},
+		});
+		const pending = [GRANT];
+		const result = await revokeOnce(kv, pending);
+		expect(result?.cleanup_pending).toBe(false);
+		expect({ pending, live: [...live] }).toEqual({ pending: [], live: [] });
+		// Lists: owner prefix, opaque first, opaque with the late key, opaque confirm.
+		// Deletes: the first token, the late token, and 2 grant records.
+		expect(calls).toEqual({ list: 4, delete: 4, get: 0 });
 	});
 
 	it("completes cleanup when an expired token key is listed but get returns null", async () => {

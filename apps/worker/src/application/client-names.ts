@@ -13,10 +13,10 @@ const NAME_SEPARATOR = " · ";
 const PLUGIN_BRAND = "Obsidian";
 
 /**
- * One web connector brand, matched only by an exact registered redirect URI.
+ * One web connector brand, matched only by a registered `https:` redirect URI.
  *
  * `host` is the exact URL host (a port makes it differ). `path` matches the exact path, or
- * `pathPrefix` matches a path that starts with it. Web connectors are account-wide, so the
+ * `pathPrefix` matches a documented path prefix. Web connectors are account-wide, so the
  * brand gets no platform suffix.
  */
 interface WebBrandRule {
@@ -33,8 +33,8 @@ interface WebBrandRule {
 /**
  * Web connector redirect URIs from public evidence (sources in Backlog task OAB-85).
  *
- * A client counts as web only when every registered redirect URI matches a rule of the
- * same brand.
+ * A client gets a web brand only when every registered redirect URI matches a rule of the
+ * same brand. Shared redirects, such as the Power Platform consent redirect, get no rule.
  */
 const WEB_BRAND_RULES: readonly WebBrandRule[] = [
 	{ brand: "Claude", host: "claude.ai", path: "/api/mcp/auth_callback" },
@@ -45,26 +45,18 @@ const WEB_BRAND_RULES: readonly WebBrandRule[] = [
 		path: "/connector_platform_oauth_redirect",
 	},
 	{ brand: "ChatGPT", host: "chatgpt.com", pathPrefix: "/connector/oauth/" },
-	{
-		brand: "Microsoft Copilot Studio",
-		host: "global.consent.azure-apim.net",
-		pathPrefix: "/redirect/",
-	},
 ];
 
 /**
- * One local client brand, matched by normalized `client_name` or a redirect URI prefix.
+ * One local client brand, matched by normalized `client_name`.
  *
- * `name` runs against the lowercased name with collapsed whitespace. `redirectPrefix`
- * matches when any registered redirect URI starts with it.
+ * `name` runs against the sanitized, lowercased name.
  */
 interface LocalBrandRule {
 	/** Display name stored before the platform suffix. */
 	brand: string;
 	/** Pattern for the normalized client name. */
 	name: RegExp;
-	/** Redirect URI prefix that identifies the brand, when set. */
-	redirectPrefix?: string;
 }
 
 /**
@@ -75,11 +67,7 @@ const LOCAL_BRAND_RULES: readonly LocalBrandRule[] = [
 	{ brand: "Claude Code", name: /^claude code(\s*\(.*\))?$/ },
 	{ brand: "Claude Desktop", name: /^claude desktop(\s*\(.*\))?$/ },
 	{ brand: "Codex", name: /^codex$/ },
-	{
-		brand: "Cursor",
-		name: /^cursor(\s*\(.*\))?$/,
-		redirectPrefix: "cursor://anysphere.cursor-mcp/",
-	},
+	{ brand: "Cursor", name: /^cursor(\s*\(.*\))?$/ },
 	{
 		brand: "VS Code",
 		name: /^(visual studio code( - insiders)?|code - oss)$/,
@@ -91,7 +79,6 @@ const LOCAL_BRAND_RULES: readonly LocalBrandRule[] = [
 	{ brand: "Cline", name: /^cline$/ },
 	{ brand: "Continue", name: /^continue( dev, inc)?$/ },
 	{ brand: "opencode", name: /^opencode$/ },
-	{ brand: "Windsurf", name: /^windsurf/ },
 ];
 
 /** Display platform names that a consent browser can report. */
@@ -125,8 +112,10 @@ export interface ClientNameSignals {
 /**
  * Make an untrusted name safe to store.
  *
- * The function removes control characters, collapses whitespace, and trims. It keeps at
- * most `maxLength` UTF-16 code units and never splits a surrogate pair.
+ * The function applies NFKC. It replaces control characters with spaces and removes
+ * format (bidi and zero-width), private-use, and unassigned code points. Then it
+ * collapses whitespace and trims. It keeps at most `maxLength` UTF-16 code units and
+ * never splits a surrogate pair.
  *
  * Returns an empty string for a missing or blank name. HTML escaping stays at render.
  */
@@ -136,6 +125,8 @@ export function sanitizeClientName(
 ): string {
 	if (value === undefined) return "";
 	const collapsed = value
+		.normalize("NFKC")
+		.replace(/[\p{Cf}\p{Co}\p{Cn}]/gu, "")
 		.replace(/\p{Cc}/gu, " ")
 		.replace(/\s+/g, " ")
 		.trim();
@@ -228,15 +219,20 @@ function webBrandOf(uri: string): string | null {
 	return rule?.brand ?? null;
 }
 
-/** True for a loopback `http:`/`https:` redirect or any custom-scheme redirect. */
-function isLocalRedirect(uri: string): boolean {
+/**
+ * True for a loopback `http:` or `https:` redirect.
+ *
+ * Registration accepts no custom scheme except the Obsidian callback, so a custom scheme
+ * is not local here.
+ */
+function isLoopbackRedirect(uri: string): boolean {
 	let url: URL;
 	try {
 		url = new URL(uri);
 	} catch {
 		return false;
 	}
-	if (url.protocol !== "http:" && url.protocol !== "https:") return true;
+	if (url.protocol !== "http:" && url.protocol !== "https:") return false;
 	return (
 		url.hostname === "localhost" ||
 		url.hostname === "[::1]" ||
@@ -244,10 +240,86 @@ function isLocalRedirect(uri: string): boolean {
 	);
 }
 
-/** True when a name equals a web brand, so it cannot claim that brand without its redirect. */
-function claimsWebBrand(name: string): boolean {
-	const lowered = name.toLowerCase();
-	return WEB_BRAND_RULES.some((rule) => rule.brand.toLowerCase() === lowered);
+/**
+ * Latin look-alikes of common Cyrillic and Greek lowercase letters.
+ *
+ * `skeleton` folds them so `Сlaude` (Cyrillic `С`) compares equal to `claude`.
+ */
+const CONFUSABLE_LATIN: Readonly<Record<string, string>> = {
+	а: "a",
+	в: "b",
+	е: "e",
+	ё: "e",
+	і: "i",
+	ј: "j",
+	к: "k",
+	м: "m",
+	н: "h",
+	о: "o",
+	р: "p",
+	с: "c",
+	ѕ: "s",
+	т: "t",
+	у: "y",
+	х: "x",
+	ԁ: "d",
+	ӏ: "l",
+	ԛ: "q",
+	ԝ: "w",
+	α: "a",
+	β: "b",
+	γ: "y",
+	ε: "e",
+	η: "n",
+	ι: "l",
+	κ: "k",
+	ν: "v",
+	ο: "o",
+	ρ: "p",
+	τ: "t",
+	υ: "u",
+	χ: "x",
+	ω: "w",
+	ϲ: "c",
+};
+
+/**
+ * Fold a name for brand comparison.
+ *
+ * The function lowercases, maps Cyrillic and Greek look-alikes to Latin, and keeps only
+ * letters and digits. A Greek capital iota lowercases to `ι` and folds to `l`, its
+ * uppercase look-alike.
+ */
+function skeleton(name: string): string {
+	return Array.from(name.normalize("NFKC").toLowerCase())
+		.map((character) => CONFUSABLE_LATIN[character] ?? character)
+		.join("")
+		.replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+/**
+ * Brand skeletons that an unverified name must not equal or start with.
+ *
+ * The module derives them from the web brand names with the same fold as `skeleton`.
+ */
+const WEB_BRAND_SKELETONS: readonly string[] = [
+	...new Set(WEB_BRAND_RULES.map((rule) => skeleton(rule.brand))),
+];
+
+/**
+ * True when an unverified name can pass for a web brand.
+ *
+ * That is a name whose skeleton equals or starts with a web brand skeleton, or a name
+ * that mixes Latin letters with Cyrillic or Greek letters.
+ */
+function impersonatesWebBrand(name: string): boolean {
+	if (
+		/\p{Script=Latin}/u.test(name) &&
+		/[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(name)
+	)
+		return true;
+	const folded = skeleton(name);
+	return WEB_BRAND_SKELETONS.some((brand) => folded.startsWith(brand));
 }
 
 /** Join a base name and optional suffix, shortening only the base to fit the bound. */
@@ -266,32 +338,31 @@ function withPrefix(prefix: string, name: string): string {
 /**
  * Derive the stored display name for a client at owner consent.
  *
- * Order: the Vaultwire plugin callback gives `Obsidian · <device name>`. A registration
- * whose every redirect URI matches one web brand gives that brand alone. A local
- * registration (any loopback or custom-scheme redirect) gives a known local brand or the
- * sanitized name. It adds ` · <platform>` when the browser reports a known platform.
- * Any other client keeps its sanitized name. A missing name, or a name equal to a web brand without its redirect,
- * becomes `OAuth client`. The result has no control characters and at most 80 code units.
+ * Every rule needs all registered redirect URIs to agree. Only the Vaultwire plugin
+ * callback gives `Obsidian · <device name>`. Redirects of one web brand give that brand
+ * alone. Only loopback redirects give a known local brand or the sanitized name, plus
+ * ` · <platform>` when the browser reports a known platform. Any other registration keeps
+ * its sanitized name with no suffix. A missing name, or a name that could pass for a web
+ * brand, becomes `OAuth client`. The result has no control or format characters and at
+ * most 80 code units.
  */
 export function deriveClientName(signals: ClientNameSignals): string {
 	const sanitized = sanitizeClientName(signals.clientName);
-	if (signals.redirectUris.includes(DEVICE_CALLBACK_URI))
+	const uris = signals.redirectUris;
+	if (uris.length > 0 && uris.every((uri) => uri === DEVICE_CALLBACK_URI))
 		return sanitized ? withPrefix(PLUGIN_BRAND, sanitized) : PLUGIN_BRAND;
-	const webBrands = signals.redirectUris.map(webBrandOf);
+	const webBrands = uris.map(webBrandOf);
 	const firstWebBrand = webBrands[0];
 	if (firstWebBrand && webBrands.every((brand) => brand === firstWebBrand))
 		return firstWebBrand;
 	const usable =
-		sanitized && !claimsWebBrand(sanitized) ? sanitized : DEFAULT_CLIENT_NAME;
-	if (!signals.redirectUris.some(isLocalRedirect)) return usable;
+		sanitized && !impersonatesWebBrand(sanitized)
+			? sanitized
+			: DEFAULT_CLIENT_NAME;
+	if (uris.length === 0 || !uris.every(isLoopbackRedirect)) return usable;
 	const normalized = sanitized.toLowerCase();
-	const localBrand = LOCAL_BRAND_RULES.find(
-		(rule) =>
-			rule.name.test(normalized) ||
-			(rule.redirectPrefix !== undefined &&
-				signals.redirectUris.some((uri) =>
-					uri.startsWith(rule.redirectPrefix ?? ""),
-				)),
+	const localBrand = LOCAL_BRAND_RULES.find((rule) =>
+		rule.name.test(normalized),
 	);
 	return withSuffix(
 		localBrand?.brand ?? usable,

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12T17:56:15Z'
-updated_date: '2026-12-12T18:09:29Z'
+updated_date: '2026-12-12T18:18:02Z'
 labels: []
 dependencies: []
 priority: medium
@@ -64,4 +64,13 @@ Implementation 2026-12-12:
 - bun run docs:check and bun run check exit 0.
 
 Redirect and client_name evidence (research 2026-12-12): Claude https://claude.com/docs/connectors/building/authentication.md and modelcontextprotocol/modelcontextprotocol#1674; ChatGPT https://developers.openai.com/plugins/build/auth.md and https://chatgpt.com/oauth/client.json; Claude Code https://claude.ai/oauth/claude-code-client-metadata and anthropics/claude-code#94630, #74768; Codex openai/codex codex-rs/rmcp-client/src/oauth_client_registration.rs; Cursor forum.cursor.com threads 158226 and 171867; VS Code microsoft/vscode src/vs/base/common/oauth.ts; Gemini CLI google-gemini/gemini-cli packages/core/src/mcp/oauth-provider.ts; Zed zed-industries/zed crates/context_server/src/oauth.rs; goose aaif-goose/goose crates/goose/src/oauth/mod.rs; MCP Inspector modelcontextprotocol/inspector core/auth/providers.ts; Cline cline/cline McpOAuthManager.ts; Continue continuedev/continue core/context/mcp/MCPOauth.ts; opencode anomalyco/opencode packages/core/src/mcp/oauth.ts; Copilot Studio learn.microsoft.com plugin-authentication-dynamic-client-registration. Windsurf name is unverified. Known limit: registration rejects custom schemes other than the Obsidian callback, so Cursor (which registers cursor://) cannot register today.
+
+Branch review fixes 2026-12-12:
+- M1: the Obsidian name needs every registered redirect to equal DEVICE_CALLBACK_URI; [obsidian callback, https://evil.test/cb] with 'MacBook Pro' stays 'MacBook Pro'.
+- M2: the sanitizer applies NFKC and removes Cf, Co and Cn code points before collapsing whitespace. The spoof guard compares a skeleton (lowercased, Cyrillic and Greek look-alikes folded to Latin, letters and digits only) and rejects a name that equals or starts with 'claude' or 'chatgpt', or that mixes Latin with Cyrillic or Greek letters; a rejected name counts as no usable name ('OAuth client'). Pure non-Latin names such as 'Мой ноутбук' stay as written.
+- m1: local brands and the OS suffix need every redirect to be loopback; a loopback plus remote mix is unknown web (sanitized name, no suffix).
+- m2: the dead cursor:// redirect rule is gone (registration accepts only http(s) and the Obsidian callback); the Cursor name rule stays. Spec §9 drops the custom-scheme wording and says 'an exact redirect URI or a documented path prefix'.
+- n2: the Windsurf rule is removed: no public evidence for its client_name. Windsurf names fall back to unknown local handling.
+- n3: the Microsoft Copilot Studio rule is removed: the global.consent.azure-apim.net /redirect/ URI may be shared by all Power Platform connectors, so it does not identify Copilot Studio. Such clients keep their sanitized name.
+- RED: 16 of 70 unit cases failed before the change; all 70 pass after it.
 <!-- SECTION:NOTES:END -->

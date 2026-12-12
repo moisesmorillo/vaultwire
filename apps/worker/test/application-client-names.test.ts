@@ -13,6 +13,15 @@ const MAC_HINT = { secChUaPlatform: '"macOS"', userAgent: null };
 /** Consent browser that sends no usable platform signal. */
 const NO_HINT = { secChUaPlatform: null, userAgent: null };
 
+/** Derive the name of a loopback-only client on macOS. */
+function localName(clientName: string | undefined): string {
+	return deriveClientName({
+		redirectUris: [LOOPBACK],
+		clientName,
+		platform: MAC_HINT,
+	});
+}
+
 describe("deriveClientName web brands", () => {
 	it.each([
 		[["https://claude.ai/api/mcp/auth_callback"], "Claude"],
@@ -26,10 +35,6 @@ describe("deriveClientName web brands", () => {
 		],
 		[["https://chatgpt.com/connector_platform_oauth_redirect"], "ChatGPT"],
 		[["https://chatgpt.com/connector/oauth/abc123"], "ChatGPT"],
-		[
-			["https://global.consent.azure-apim.net/redirect/some-connector"],
-			"Microsoft Copilot Studio",
-		],
 	])("maps %j to %s without a platform suffix", (redirectUris, expected) => {
 		expect(
 			deriveClientName({
@@ -50,7 +55,7 @@ describe("deriveClientName web brands", () => {
 		).toBe("Some web app");
 	});
 
-	it("rejects a web brand host on another port or scheme", () => {
+	it("rejects a web brand host on another port", () => {
 		expect(
 			deriveClientName({
 				redirectUris: ["https://claude.ai:8443/api/mcp/auth_callback"],
@@ -60,7 +65,19 @@ describe("deriveClientName web brands", () => {
 		).toBe("Port app");
 	});
 
-	it("treats a mixed web and loopback registration as local", () => {
+	it("gives a shared Power Platform redirect no brand", () => {
+		expect(
+			deriveClientName({
+				redirectUris: [
+					"https://global.consent.azure-apim.net/redirect/some-connector",
+				],
+				clientName: "Copilot connector",
+				platform: MAC_HINT,
+			}),
+		).toBe("Copilot connector");
+	});
+
+	it("treats a mixed loopback and remote registration as unknown web", () => {
 		expect(
 			deriveClientName({
 				redirectUris: [
@@ -70,17 +87,14 @@ describe("deriveClientName web brands", () => {
 				clientName: "Visual Studio Code",
 				platform: MAC_HINT,
 			}),
-		).toBe("VS Code · macOS");
+		).toBe("Visual Studio Code");
 		expect(
 			deriveClientName({
-				redirectUris: [
-					"https://claude.ai/api/mcp/auth_callback",
-					"cursor://anysphere.cursor-mcp/oauth/callback",
-				],
+				redirectUris: ["https://claude.ai/api/mcp/auth_callback", LOOPBACK],
 				clientName: "Cursor",
 				platform: MAC_HINT,
 			}),
-		).toBe("Cursor · macOS");
+		).toBe("Cursor");
 	});
 
 	it("never grants a web brand from client_name alone", () => {
@@ -90,21 +104,49 @@ describe("deriveClientName web brands", () => {
 				clientName: "Claude",
 				platform: NO_HINT,
 			}),
-		).not.toBe("Claude");
+		).toBe("OAuth client");
 		expect(
 			deriveClientName({
 				redirectUris: ["https://evil.test/callback"],
 				clientName: "ChatGPT",
 				platform: NO_HINT,
 			}),
-		).not.toBe("ChatGPT");
+		).toBe("OAuth client");
+		expect(localName("claude")).toBe("OAuth client · macOS");
+	});
+
+	it.each([
+		["Claude​"],
+		["Claude⁠"],
+		["Сlaude"],
+		["Clаude"],
+		["CΙaude"],
+		["Claude (connector)"],
+		["ChatGPT Plus"],
+		["ｃｌａｕｄｅ"],
+	])("rejects the web brand look-alike %j", (clientName) => {
+		expect(localName(clientName)).toBe("OAuth client · macOS");
 		expect(
 			deriveClientName({
-				redirectUris: [LOOPBACK],
-				clientName: "claude",
-				platform: MAC_HINT,
+				redirectUris: ["https://evil.test/callback"],
+				clientName,
+				platform: NO_HINT,
 			}),
-		).toBe("OAuth client · macOS");
+		).toBe("OAuth client");
+	});
+
+	it("rejects a name that mixes Latin with Cyrillic or Greek letters", () => {
+		expect(localName("Laptop мой")).toBe("OAuth client · macOS");
+		expect(localName("Laptop α")).toBe("OAuth client · macOS");
+	});
+
+	it("strips a bidi override so a reversed name shows as written", () => {
+		expect(localName("‮edualc")).toBe("edualc · macOS");
+	});
+
+	it("keeps a legitimate non-Latin name as written", () => {
+		expect(localName("Мой ноутбук")).toBe("Мой ноутбук · macOS");
+		expect(localName("Παλιό λάπτοπ")).toBe("Παλιό λάπτοπ · macOS");
 	});
 });
 
@@ -127,34 +169,17 @@ describe("deriveClientName local brands", () => {
 		["Continue", "Continue"],
 		["Continue Dev, Inc", "Continue"],
 		["opencode", "opencode"],
-		["Windsurf Editor", "Windsurf"],
 		["  CLAUDE \t  CODE  ", "Claude Code"],
 	])("maps local client_name %j to %s", (clientName, brand) => {
-		expect(
-			deriveClientName({
-				redirectUris: [LOOPBACK],
-				clientName,
-				platform: MAC_HINT,
-			}),
-		).toBe(`${brand} · macOS`);
+		expect(localName(clientName)).toBe(`${brand} · macOS`);
 	});
 
-	it("recognizes Cursor by its custom-scheme redirect", () => {
-		expect(
-			deriveClientName({
-				redirectUris: ["cursor://anysphere.cursor-mcp/oauth/callback"],
-				clientName: "my server",
-				platform: MAC_HINT,
-			}),
-		).toBe("Cursor · macOS");
+	it("keeps Windsurf as an unknown local name", () => {
+		expect(localName("Windsurf Editor")).toBe("Windsurf Editor · macOS");
 	});
 
-	it("treats localhost, IPv6 loopback, and custom schemes as local", () => {
-		for (const redirect of [
-			"http://localhost:8080/cb",
-			"http://[::1]:9000/cb",
-			"com.example.app:/oauth",
-		])
+	it("treats localhost and IPv6 loopback as local", () => {
+		for (const redirect of ["http://localhost:8080/cb", "http://[::1]:9000/cb"])
 			expect(
 				deriveClientName({
 					redirectUris: [redirect],
@@ -164,21 +189,19 @@ describe("deriveClientName local brands", () => {
 			).toBe("Codex · macOS");
 	});
 
+	it("does not treat a custom-scheme redirect as local", () => {
+		expect(
+			deriveClientName({
+				redirectUris: ["cursor://anysphere.cursor-mcp/oauth/callback"],
+				clientName: "my server",
+				platform: MAC_HINT,
+			}),
+		).toBe("my server");
+	});
+
 	it("keeps an unknown or generic local name with the platform suffix", () => {
-		expect(
-			deriveClientName({
-				redirectUris: [LOOPBACK],
-				clientName: "My Agent",
-				platform: MAC_HINT,
-			}),
-		).toBe("My Agent · macOS");
-		expect(
-			deriveClientName({
-				redirectUris: [LOOPBACK],
-				clientName: "MCP CLI Client",
-				platform: MAC_HINT,
-			}),
-		).toBe("MCP CLI Client · macOS");
+		expect(localName("My Agent")).toBe("My Agent · macOS");
+		expect(localName("MCP CLI Client")).toBe("MCP CLI Client · macOS");
 	});
 
 	it("leaves out the suffix when the platform is unknown", () => {
@@ -233,13 +256,19 @@ describe("deriveClientName fallbacks", () => {
 		).toBe("Obsidian");
 	});
 
+	it("gives the plugin name only when every redirect is the plugin callback", () => {
+		expect(
+			deriveClientName({
+				redirectUris: [DEVICE_CALLBACK_URI, "https://evil.test/cb"],
+				clientName: "MacBook Pro",
+				platform: MAC_HINT,
+			}),
+		).toBe("MacBook Pro");
+	});
+
 	it("bounds a composed name to 80 UTF-16 code units", () => {
 		const long = "x".repeat(200);
-		const local = deriveClientName({
-			redirectUris: [LOOPBACK],
-			clientName: long,
-			platform: MAC_HINT,
-		});
+		const local = localName(long);
 		expect(local.length).toBeLessThanOrEqual(80);
 		expect(local.endsWith(" · macOS")).toBe(true);
 		const plugin = deriveClientName({
@@ -257,6 +286,13 @@ describe("sanitizeClientName", () => {
 		expect(sanitizeClientName("\u0000 a\n\tb\u007f  c ")).toBe("a b c");
 		expect(sanitizeClientName("y".repeat(81))).toHaveLength(80);
 		expect(sanitizeClientName(undefined)).toBe("");
+	});
+
+	it("applies NFKC and removes format, private-use, and unassigned code points", () => {
+		expect(sanitizeClientName("ｆｕｌｌ width")).toBe("full width");
+		expect(sanitizeClientName("a​b⁠c‮")).toBe("abc");
+		expect(sanitizeClientName("xy\u{10fffd}z")).toBe("xyz");
+		expect(sanitizeClientName("p͸q")).toBe("pq");
 	});
 
 	it("does not cut a surrogate pair at the bound", () => {

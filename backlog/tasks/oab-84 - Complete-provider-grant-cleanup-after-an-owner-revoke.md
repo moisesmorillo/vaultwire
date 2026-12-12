@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12T17:48:04Z'
-updated_date: '2026-12-12T18:02:23Z'
+updated_date: '2026-12-12T18:17:51Z'
 labels: []
 dependencies: []
 priority: medium
@@ -37,7 +37,7 @@ KV list returning deleted keys (eventual consistency), a key layout that differs
 - [ ] #1 A failing test reproduces the stuck cleanup before the fix.
 - [ ] #2 After one or more owner revokes, a revoked client with tokens in OAUTH_KV reaches cleanup complete and the Remove action is enabled.
 - [ ] #3 A cleanup failure is not silent: the Worker logs a sanitized failure class without tokens, grant IDs or owner data.
-- [ ] #4 Revocation still invalidates tokens at once, and no token or grant record stays in OAUTH_KV after cleanup completes.
+- [ ] #4 Revocation still invalidates tokens at once. After cleanup completes, both grant records are gone, and any access token that a stale listing did not show stays unusable through revoked_grants until its TTL ends.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -57,8 +57,13 @@ Diagnosis 2026-12-12: cleanupStep (oauth.ts:427-443) completes only after an emp
 
 Implementation 2026-12-12:
 - RED: apps/worker/test/provider-grant-cleanup-stale-list.test.ts (renamed from oab-84-stale-list.test.ts) failed 4/4 before the fix: stale-listed deleted token and expired listed token (get null) left the grant pending with grant:oab1_...:<grant> in KV; budget-exhaustion and thrown-error cases logged nothing.
-- GREEN: infrastructure/auth/oauth.ts cleanupStep now runs one pass per request: per user ID it lists the token prefix (follows cursors), deletes each listed name once per call, re-lists until a listing has no new name, then deletes both grant records. The token phase keeps 2 calls for the grant deletes and returns false when the budget ends (resumable on the next revoke). application/clients.ts revokeClient runs one pass per grant via cleanupGrant, reserves 1 call for markGrantCleanupComplete during the pass, and logs console.warn('provider grant cleanup incomplete', { reason }) once per unfinished grant with reason exception:<Error.name> | budget_exhausted | no_progress. Application already logs sanitized events (application/export.ts, reads.ts), so no layer change.
+- GREEN: infrastructure/auth/oauth.ts cleanupStep now runs one pass per request: per user ID it lists the token prefix (follows cursors), deletes each listed name once per call, re-lists until a listing has no new name, then deletes both grant records. The token phase keeps 2 calls for the grant deletes and returns false when the budget ends (a later revoke starts a new pass). application/clients.ts revokeClient runs one pass per grant via cleanupGrant, reserves 1 call for markGrantCleanupComplete during the pass, and logs console.warn('provider grant cleanup incomplete', { reason }) once per unfinished grant with reason exception:<Error.name> | budget_exhausted | no_progress. Application already logs sanitized events (application/export.ts, reads.ts), so no layer change.
 - test/f2/oauth.test.ts: seeds 50 opaque tokens (was 25) so the first request is still budget-bounded; first request list 27->3, delete 16->40, total 45 unchanged; interrupted request list 6->2, total 11->7; recovery <= 48, end state and immediate 401 unchanged. application-clients-cleanup.test.ts asserts budget_exhausted and no_progress logs.
 - bun run docs:check and bun run check exit 0. docs/spec.md does not describe the cleanup algorithm; no spec change.
 - Risk: under long stale listings with more tokens than one request budget, each request re-deletes stale names first; revoked_grants and access-token TTL keep them unusable.
+
+Branch review fixes 2026-12-12:
+- AC #4 reworded: both grant records are gone after cleanup; a token that a stale listing did not show stays unusable through revoked_grants until its TTL ends.
+- The stale-list fake KV now honors limit and cursor (list_complete false until the last page; pageSize models KV returning fewer keys than limit). New tests: cursor paging across 3 pages (7 lists, 7 deletes) and a key that appears only on the second listing of the same pass (4 lists, 4 deletes). Both passed against the existing code; mutation checks (ignore cursor, drop the deleted-name set) made them fail.
+- Accepted risk (m4): if a stale listing holds more names than one request budget, each revoke re-spends calls on stale names and may never finish until KV converges; revoked_grants and the access-token TTL keep those tokens unusable meanwhile.
 <!-- SECTION:NOTES:END -->
