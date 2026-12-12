@@ -102,14 +102,20 @@ export interface ResolvedDeviceName {
 	created: boolean;
 }
 
-/** Matches C0 and C1 control characters. */
+/** Matches C0 and C1 control characters. They become a space. */
 const CONTROL_CHARACTERS = /\p{Cc}/gu;
+/**
+ * Matches format, private-use, and unassigned code points, as the Worker client name rule does.
+ * They are removed, so a bidi override cannot change how a conflict copy name looks.
+ */
+const INVISIBLE_CHARACTERS = /[\p{Cf}\p{Co}\p{Cn}]/gu;
 /** Matches characters that are not safe in a conflict copy file name or an Obsidian link. */
 const PATH_UNSAFE_CHARACTERS = /[/\\:*?"<>|#^[\]]/g;
 
 /**
  * Makes a value safe as a device name.
- * It removes control characters and replaces path-unsafe characters with "-".
+ * It removes format, private-use, and unassigned code points.
+ * It turns control characters into spaces and replaces path-unsafe characters with "-".
  * It collapses white space and keeps at most 80 UTF-16 code units.
  * It never splits a surrogate pair.
  * Returns null for a non-string value or a value that becomes empty.
@@ -117,6 +123,7 @@ const PATH_UNSAFE_CHARACTERS = /[/\\:*?"<>|#^[\]]/g;
 export function sanitizeDeviceName(value: unknown): string | null {
 	if (typeof value !== "string") return null;
 	const cleaned = value
+		.replace(INVISIBLE_CHARACTERS, "")
 		.replace(CONTROL_CHARACTERS, " ")
 		.replace(PATH_UNSAFE_CHARACTERS, "-")
 		.replace(/\s+/gu, " ")

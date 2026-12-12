@@ -23,6 +23,10 @@ describe("sanitizeDeviceName", () => {
 		expect(sanitizeDeviceName("  Work\u0000 \t Mac\u007f\n ")).toBe("Work Mac");
 	});
 
+	it("removes format and private-use characters such as bidi overrides", () => {
+		expect(sanitizeDeviceName("Mac‮fdp.exe​")).toBe("Macfdp.exe");
+	});
+
 	it("replaces characters that are not safe in conflict copy file names", () => {
 		expect(sanitizeDeviceName('a/b\\c:d*e?f"g<h>i|j#k^l[m]n')).toBe(
 			"a-b-c-d-e-f-g-h-i-j-k-l-m-n",
