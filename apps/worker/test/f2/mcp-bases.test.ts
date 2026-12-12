@@ -32,6 +32,7 @@ async function structured(response: Response) {
 	if (typeof payload !== "object" || payload === null)
 		throw new Error("Expected structured tool content");
 	return {
+		content: message.result.content,
 		isError: message.result.isError,
 		structuredContent: Object.fromEntries(Object.entries(payload)),
 	};
@@ -259,15 +260,15 @@ describe("production MCP Base tools", () => {
 		expect(bases.entries.every((entry) => entry.path.endsWith(".base"))).toBe(
 			true,
 		);
+		const validated = await structured(
+			await call(token, "tools/call", {
+				name: "validate_base",
+				arguments: { content: next },
+			}),
+		);
+		expect(validated.content).toEqual([]);
 		const validation = McpValidateBaseResultSchema.parse(
-			(
-				await structured(
-					await call(token, "tools/call", {
-						name: "validate_base",
-						arguments: { content: next },
-					}),
-				)
-			).structuredContent,
+			validated.structuredContent,
 		);
 		expect(validation).toMatchObject({
 			epoch,

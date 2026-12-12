@@ -39,9 +39,7 @@ import { VaultOverloaded } from "@worker/application/vault-overload";
 import type { Env } from "@worker/env";
 import {
 	createMcpServer,
-	inputPath,
 	logToolError,
-	type McpToolErrorContext,
 	mcpMutationScope,
 	mutationInputFailure,
 	toolErrorText,
@@ -224,11 +222,24 @@ function encodedResponse(
 	);
 }
 
+/**
+ * Tell SDK argument validation apart from thrown handler errors. Both reach the wire as an
+ * `isError` result without `structuredContent`; only validation text starts with this prefix.
+ */
+function isSdkInputValidationError(message: JSONRPCMessage): boolean {
+	if (!isJSONRPCResultResponse(message) || !isCallToolResult(message.result))
+		return false;
+	const [block] = message.result.content;
+	return (
+		block?.type === "text" && block.text.startsWith("Input validation error")
+	);
+}
+
 /** Add the authorized epoch and preserve missing-key failures across SDK argument validation. */
 function withAuthorizedEpoch(
 	message: JSONRPCMessage,
 	epoch: string,
-	context: McpToolErrorContext,
+	tool: string,
 	inputFailure?: FileFailure,
 ): JSONRPCMessage {
 	if (isJSONRPCErrorResponse(message)) {
@@ -250,7 +261,8 @@ function withAuthorizedEpoch(
 		code: inputFailure?.kind ?? "invalid_request",
 		message: "Tool input failed canonical schema validation.",
 	});
-	logToolError(structuredContent.code, context);
+	if (inputFailure !== undefined || isSdkInputValidationError(message))
+		logToolError(structuredContent.code, tool);
 	return {
 		jsonrpc: "2.0",
 		id: message.id,
@@ -273,7 +285,7 @@ class McpJsonTransport implements Transport {
 	/** Keep the checked epoch for SDK validation errors before tool callbacks. */
 	constructor(
 		private readonly epoch: string,
-		private readonly context: McpToolErrorContext,
+		private readonly tool: string,
 		private readonly inputFailure?: FileFailure,
 	) {}
 
@@ -283,7 +295,7 @@ class McpJsonTransport implements Transport {
 	/** Deliver an SDK response through the owning HTTP response stream. */
 	async send(message: JSONRPCMessage): Promise<void> {
 		this.resolveMessage?.(
-			withAuthorizedEpoch(message, this.epoch, this.context, this.inputFailure),
+			withAuthorizedEpoch(message, this.epoch, this.tool, this.inputFailure),
 		);
 	}
 
@@ -523,10 +535,7 @@ export async function handleMcpHttp(
 		);
 		const transport = new McpJsonTransport(
 			epoch.epoch,
-			{
-				tool: typeof callName === "string" ? callName : "unknown",
-				path: inputPath(message.params?.arguments),
-			},
+			typeof callName === "string" ? callName : "unknown",
 			inputFailure,
 		);
 		closeServer = () => server.close();

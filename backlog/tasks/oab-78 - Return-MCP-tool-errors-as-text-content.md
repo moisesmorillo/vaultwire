@@ -4,7 +4,7 @@ title: Return MCP tool errors as text content
 status: In Progress
 assignee: []
 created_date: '2026-12-11T22:59:59Z'
-updated_date: '2026-12-12T01:04:05Z'
+updated_date: '2026-12-12T01:11:30Z'
 labels: []
 dependencies: []
 documentation:
@@ -67,4 +67,6 @@ Failure path: `apps/worker/src/infrastructure/sqlite/history.ts` returns `{ kind
 Owner approved the plan on 2026-12-11 with D1 (text for errors and mutation receipts only) and D2 (exact heading match, then one retry without a leading Markdown heading marker).
 
 Implemented. RED: new/updated tests failed with 'expected [] to have a length of 1' (content was empty) before the fix. Changes: toolFailure() and the mcp-http SDK-validation error path return one text block (<code>: <message> then the structuredContent JSON); mutation receipts carry their JSON as one text block; read/list/search/history/validate keep empty content (D1). D2: appendTextUnderHeading (application/text-files.ts) tries exact match first, then one retry without ^#{1,6}\s+; tool description and spec.md section 8 updated. One console.warn JSON line per tool error (event mcp_tool_error, code, tool, path) in transport; test proves no note content is logged. Exception: no failing-first unit test for the log inside mcp-http validation path beyond the existing invalid_request assertion. AC6 (manual Claude Code call) stays open until deploy.
+
+Review round 1. F1 closed: log has event, code, tool only; path removed from log, helper and spec; test asserts no path and no content. F2 closed: invalid_request is logged only for inputFailure or SDK text starting 'Input validation error'; thrown errors log nothing; client output unchanged. The thrown-error test passed before the fix too (weak control); it guards the behavior but did not fail first. F3 closed: text block omits note content and adds content_omitted true; structuredContent unchanged; 412 test added. F4 closed: spec states the rule covers REST heading append; REST test added. F5 closed: finally restore, negative and duplicate cases, empty content asserted for search, history, validate_base. F6 closed: toolErrorText takes McpToolError, no fallback.
 <!-- SECTION:NOTES:END -->

@@ -1055,6 +1055,7 @@ describe("production MCP transport", () => {
 		});
 		const searchResult = (await search.json()) as {
 			result?: {
+				content?: unknown[];
 				structuredContent?: {
 					epoch?: string;
 					results?: { path: string; url?: string }[];
@@ -1063,6 +1064,7 @@ describe("production MCP transport", () => {
 				};
 			};
 		};
+		expect(searchResult.result?.content).toEqual([]);
 		expect(searchResult.result?.structuredContent?.epoch).toMatch(
 			/^[0-9a-f]{32}$/,
 		);
@@ -1150,12 +1152,14 @@ describe("production MCP transport", () => {
 		});
 		const historyResult = (await history.json()) as {
 			result?: {
+				content?: unknown[];
 				structuredContent?: { epoch?: string; entries?: unknown[] };
 			};
 		};
 		expect(historyResult.result?.structuredContent?.epoch).toMatch(
 			/^[0-9a-f]{32}$/,
 		);
+		expect(historyResult.result?.content).toEqual([]);
 		expect(historyResult.result?.structuredContent?.entries).toHaveLength(2);
 		const missing = await postMcp(token, {
 			jsonrpc: "2.0",

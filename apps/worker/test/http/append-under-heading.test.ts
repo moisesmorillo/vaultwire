@@ -75,6 +75,19 @@ describe("append under a heading HTTP mutation", () => {
 		expect(published.changes[1]).toMatchObject({ op: "put", rev: 2 });
 	});
 
+	it("retries once without a leading heading marker like the MCP tool", async () => {
+		await seed(path, "# Tasks\nbody\n");
+		const response = await submit("## Tasks", "added");
+		expect(response.status).toBe(200);
+		const stub = env.VAULTS.get(env.VAULTS.idFromName("worker.invalid"));
+		const rows = await runInDurableObject(stub, (_instance, state) =>
+			state.storage.sql
+				.exec("SELECT content FROM revisions WHERE path = ? ORDER BY rev", path)
+				.toArray(),
+		);
+		expect(rows.at(-1)).toEqual({ content: "# Tasks\nbody\nadded" });
+	});
+
 	it("returns a typed missing-heading failure without publishing a revision", async () => {
 		await seed(path, "# Tasks\nbody\n");
 		const before = await snapshot();
