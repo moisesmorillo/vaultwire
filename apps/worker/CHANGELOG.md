@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.2.2...worker-v2.3.0) (2026-12-12)
+
+
+### Features
+
+* **worker:** advertise Vaultwire branding to MCP clients ([#211](https://github.com/moisesmorillo/vaultwire/issues/211)) ([b2bc6e9](https://github.com/moisesmorillo/vaultwire/commit/b2bc6e90ce2eb08cc42303df9422283abac1f645))
+
 ## [2.2.2](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.2.1...worker-v2.2.2) (2026-12-12)
 
 
