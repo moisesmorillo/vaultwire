@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.2.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.2.0...worker-v2.2.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **worker:** log sanitized invalid_target token requests ([#206](https://github.com/moisesmorillo/vaultwire/issues/206)) ([2bc817f](https://github.com/moisesmorillo/vaultwire/commit/2bc817f3287178adb04787b6a2f1e92bb2031478))
+* **worker:** return MCP tool errors as text content ([#207](https://github.com/moisesmorillo/vaultwire/issues/207)) ([4fb3257](https://github.com/moisesmorillo/vaultwire/commit/4fb32579b0c998b56ea4ea368fe608a82cfaf8c6))
+
 ## [2.2.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.1.1...worker-v2.2.0) (2026-12-01)
 
 
