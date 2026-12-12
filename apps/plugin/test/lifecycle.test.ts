@@ -35,6 +35,12 @@ const host = vi.hoisted(() => ({
 	statusRefreshes: 0,
 	settingsData: null as unknown,
 	localSettings: null as unknown,
+	/** Device-local name record stored under the device-name key. */
+	deviceNameRecord: null as unknown,
+	/** Error message thrown by the next device-name record writes, when set. */
+	failDeviceNameSave: null as string | null,
+	/** Obsidian Sync device name exposed through the internal plugin path. */
+	syncDeviceName: "Lifecycle desktop",
 	credentialReads: 0,
 	credentialValue: null as unknown,
 	connectAction: null as (() => Promise<void>) | null,
@@ -197,7 +203,20 @@ vi.mock("obsidian", () => ({
 					},
 				},
 			},
+			internalPlugins: {
+				plugins: {
+					sync: {
+						instance: {
+							/** Reports the test-selected Obsidian Sync device name. */
+							get deviceName() {
+								return host.syncDeviceName;
+							},
+						},
+					},
+				},
+			},
 			loadLocalStorage: (key: string) => {
+				if (key.includes(":device-name:")) return host.deviceNameRecord;
 				if (key.includes(":credential:")) {
 					host.credentialReads += 1;
 					return host.credentialValue;
@@ -207,6 +226,11 @@ vi.mock("obsidian", () => ({
 				return host.loadState ? host.loadState() : host.state;
 			},
 			saveLocalStorage: (_key: string, value: unknown) => {
+				if (_key.includes(":device-name:")) {
+					if (host.failDeviceNameSave) throw new Error(host.failDeviceNameSave);
+					host.deviceNameRecord = structuredClone(value);
+					return;
+				}
 				if (_key.includes(":credential:")) {
 					host.credentialValue = structuredClone(value);
 					return host.credentialValue;
@@ -295,11 +319,6 @@ vi.mock("../src/sync/create-publication", () => ({
 }));
 
 vi.mock("../src/settings", () => ({
-	/** Resolves invalid saved names to the test host desktop default. */
-	resolveDeviceName: (savedName: unknown) =>
-		typeof savedName === "string" && savedName.trim() && savedName.length <= 80
-			? savedName
-			: "Obsidian desktop",
 	/** Captures settings callbacks without rendering Obsidian controls. */
 	VaultwireSettingTab: class {
 		/** Captures server, device-name, and sync callbacks from plugin composition. */
@@ -432,6 +451,9 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		host.settingsTab = null;
 		host.statusRefreshes = 0;
 		host.settingsData = null;
+		host.deviceNameRecord = null;
+		host.failDeviceNameSave = null;
+		host.syncDeviceName = "Lifecycle desktop";
 		host.localSettings = null;
 		host.credentialReads = 0;
 		host.credentialValue = null;
@@ -1873,9 +1895,7 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 			await Promise.resolve();
 		}
 		expect(Reflect.get(controller, "paused")).toBe(true);
-		host.saveDataAction = async () => {
-			throw new Error("newer settings write failed");
-		};
+		host.failDeviceNameSave = "newer settings write failed";
 		const newer = update("newer device name");
 		releaseWork?.();
 		await cycle;
@@ -1887,7 +1907,7 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		expect(Reflect.get(controller, "closed")).toBe(false);
 		expect(Reflect.get(controller, "paused")).toBe(false);
 		expect(Reflect.get(plugin, "settingsValue")).toMatchObject({
-			deviceName: "Obsidian desktop",
+			deviceName: "Lifecycle desktop",
 		});
 		expect(host.compositionDisposals).toContain("older device name");
 		expect(host.compositionDisposals).toContain("newer device name");
@@ -1904,9 +1924,7 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 			"desktopSync",
 		) as DesktopSyncController;
 		const initialCompositionCount = host.compositionNames.length;
-		host.saveDataAction = async () => {
-			throw new Error("settings write failed");
-		};
+		host.failDeviceNameSave = "settings write failed";
 		const update = host.deviceNameChange;
 		if (!update) throw new Error("Device name callback was not registered");
 
@@ -1917,7 +1935,7 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		expect(Reflect.get(controller, "paused")).toBe(false);
 		expect(Reflect.get(controller, "closed")).toBe(false);
 		expect(Reflect.get(plugin, "settingsValue")).toMatchObject({
-			deviceName: "Obsidian desktop",
+			deviceName: "Lifecycle desktop",
 		});
 		expect(host.compositionNames).toHaveLength(initialCompositionCount + 1);
 		expect(host.compositionDisposals).toContain("unsaved device name");
@@ -2460,7 +2478,7 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		plugin.onunload();
 	});
 
-	it("persists the local device name with existing non-secret settings", async () => {
+	it("saves an edited device name only in device-local storage", async () => {
 		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
 		await plugin.onload();
 		const saved: unknown[] = [];
@@ -2470,13 +2488,14 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		const update = host.deviceNameChange;
 		if (!update) throw new Error("Device name callback was not registered");
 		await update("oab-8.8 dev-1");
-		expect(saved).toEqual([
-			{
-				serverUrl: "https://vaultwire.mmorillo.dev",
-				deviceName: "oab-8.8 dev-1",
-				coexistenceMode: false,
-			},
-		]);
+		expect(saved).toEqual([]);
+		expect(host.deviceNameRecord).toEqual({
+			name: "oab-8.8 dev-1",
+			source: "edited",
+		});
+		await expect(update("bad\u0000name")).rejects.toThrow(
+			"Device name is invalid",
+		);
 		expect(Reflect.get(plugin, "settingsValue")).toEqual({
 			serverUrl: "https://vaultwire.mmorillo.dev",
 			deviceName: "oab-8.8 dev-1",
@@ -2491,7 +2510,31 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		plugin.onunload();
 	});
 
-	it("loads an existing local device name from plugin settings", async () => {
+	it("computes and stores a device name on first load", async () => {
+		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
+		await plugin.onload();
+		expect(host.deviceNameRecord).toEqual({
+			name: "Lifecycle desktop",
+			source: "computed",
+		});
+		expect(Reflect.get(plugin, "settingsValue")).toMatchObject({
+			deviceName: "Lifecycle desktop",
+		});
+		plugin.onunload();
+	});
+
+	it("keeps a stored device name when the computed sources change", async () => {
+		host.deviceNameRecord = { name: "Kept name", source: "computed" };
+		host.syncDeviceName = "New sync name";
+		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
+		await plugin.onload();
+		expect(Reflect.get(plugin, "settingsValue")).toMatchObject({
+			deviceName: "Kept name",
+		});
+		plugin.onunload();
+	});
+
+	it("ignores a shared data.json device name and leaves it in the file", async () => {
 		host.settingsData = {
 			serverUrl: "https://saved-service.test",
 			deviceName: "oab-8.8 dev-2",
@@ -2502,7 +2545,7 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		await plugin.onload();
 		expect(Reflect.get(plugin, "settingsValue")).toEqual({
 			serverUrl: "https://saved-service.test",
-			deviceName: "oab-8.8 dev-2",
+			deviceName: "Lifecycle desktop",
 			coexistenceMode: false,
 			settingsSync: {
 				enabled: false,
@@ -2511,6 +2554,22 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 				communityPlugins: true,
 			},
 		});
+		expect(host.deviceNameRecord).toEqual({
+			name: "Lifecycle desktop",
+			source: "computed",
+		});
+		const saved: unknown[] = [];
+		host.saveDataAction = async (data) => {
+			saved.push(structuredClone(data));
+		};
+		await host.serverUrlChange?.("https://next-service.test");
+		expect(saved).toEqual([
+			{
+				serverUrl: "https://next-service.test",
+				deviceName: "oab-8.8 dev-2",
+				coexistenceMode: false,
+			},
+		]);
 		expect(Reflect.get(plugin, "syncPaused")).toBe(false);
 		plugin.onunload();
 	});

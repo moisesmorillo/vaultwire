@@ -7,6 +7,8 @@ import { projectSyncStatus } from "../src/sync/sync-status";
 interface CapturedText {
 	value: string;
 	placeholder: string;
+	disabled: boolean;
+	focused: number;
 	blur: (() => Promise<void>) | null;
 }
 
@@ -146,12 +148,25 @@ vi.mock("obsidian", () => ({
 
 		/** Captures input values and the blur handler. */
 		addText(callback: (text: CapturedTextControl) => void): this {
-			const captured: CapturedText = { value: "", placeholder: "", blur: null };
+			const captured: CapturedText = {
+				value: "",
+				placeholder: "",
+				disabled: false,
+				focused: 0,
+				blur: null,
+			};
 			const control: CapturedTextControl = {
 				inputEl: {
 					addEventListener: (event, listener) => {
 						if (event === "blur") captured.blur = listener;
 					},
+					focus: () => {
+						captured.focused += 1;
+					},
+				},
+				setDisabled: (disabled) => {
+					captured.disabled = disabled;
+					return control;
 				},
 				setPlaceholder: (value) => {
 					captured.placeholder = value;
@@ -227,7 +242,11 @@ interface CapturedTextControl {
 	inputEl: {
 		/** Stores the blur callback that controls server URL persistence. */
 		addEventListener(event: string, listener: () => Promise<void>): void;
+		/** Counts focus requests from the Edit name action. */
+		focus(): void;
 	};
+	/** Sets the synthetic disabled state. */
+	setDisabled(disabled: boolean): CapturedTextControl;
 	/** Sets the example HTTPS service origin. */
 	setPlaceholder(value: string): CapturedTextControl;
 	/** Sets the current value shown in the synthetic input. */
@@ -260,7 +279,7 @@ import type { App, Plugin } from "obsidian";
 import type { DeviceSession } from "../src/auth/device-session";
 import type { CredentialStorage } from "../src/infrastructure/credential-storage";
 import {
-	resolveDeviceName,
+	normalizeServerUrlInput,
 	type VaultwireSettings,
 	VaultwireSettingTab,
 } from "../src/settings";
@@ -272,7 +291,7 @@ function createTab() {
 	host.isMobile = true;
 	const settings: VaultwireSettings = {
 		serverUrl: "https://service.test",
-		deviceName: "Obsidian desktop",
+		deviceName: "Studio Mac",
 		coexistenceMode: false,
 		settingsSync: {
 			enabled: false,
@@ -368,17 +387,25 @@ function createTab() {
 	};
 }
 
-describe("resolveDeviceName", () => {
-	it("uses platform defaults only when the saved name is invalid", () => {
-		host.isMobile = true;
-		expect(resolveDeviceName(undefined)).toBe("Obsidian mobile");
-		expect(resolveDeviceName("  ")).toBe("Obsidian mobile");
-		expect(resolveDeviceName("x".repeat(81))).toBe("Obsidian mobile");
-		expect(resolveDeviceName("Obsidian desktop")).toBe("Obsidian desktop");
-		expect(resolveDeviceName("  iPad  ")).toBe("  iPad  ");
-		host.isMobile = false;
-		expect(resolveDeviceName(null)).toBe("Obsidian desktop");
-		expect(resolveDeviceName("Saved mobile")).toBe("Saved mobile");
+describe("normalizeServerUrlInput", () => {
+	it("accepts an origin with or without /v1 and a trailing slash", () => {
+		for (const input of [
+			"https://service.test",
+			"  https://service.test/  ",
+			"https://service.test/v1",
+			"https://service.test/v1/",
+			"https://service.test//v1//",
+		])
+			expect(normalizeServerUrlInput(input)).toBe("https://service.test");
+	});
+
+	it("keeps other paths so origin validation still rejects them", () => {
+		expect(normalizeServerUrlInput("https://service.test/v2")).toBe(
+			"https://service.test/v2",
+		);
+		expect(normalizeServerUrlInput("https://service.test/api/v1")).toBe(
+			"https://service.test/api",
+		);
 	});
 });
 
@@ -468,12 +495,32 @@ describe("VaultwireSettingTab", () => {
 		expect(test.settings.settingsSync.enabled).toBe(false);
 	});
 
-	it("renders a device name field for distinct device identity", () => {
+	it("renders the device name read-only with an Edit name action", () => {
 		createTab();
 		const deviceName = host.controls.find((row) => row.name === "Device name");
-		expect(deviceName?.text).not.toBeNull();
-		expect(deviceName?.text?.placeholder).toBe("Obsidian mobile");
-		expect(deviceName?.text?.value).toBe("Obsidian desktop");
+		expect(deviceName?.text?.value).toBe("Studio Mac");
+		expect(deviceName?.text?.disabled).toBe(true);
+		expect(deviceName?.buttons.map((button) => button.label)).toEqual([
+			"Edit name",
+		]);
+	});
+
+	it("ignores a blur while the device name is read-only", async () => {
+		const test = createTab();
+		const input = host.controls[1]?.text;
+		if (!input?.blur)
+			throw new Error("Device name blur handler was not attached");
+		input.value = "unexpected";
+		await input.blur();
+		expect(test.deviceNameUpdates).toEqual([]);
+		expect(test.settings.deviceName).toBe("Studio Mac");
+	});
+
+	it("shows the Server URL with the /v1 path", () => {
+		createTab();
+		const server = host.controls.find((row) => row.name === "Server URL");
+		expect(server?.text?.value).toBe("https://service.test/v1");
+		expect(server?.description).toContain("/v1");
 	});
 
 	it("renders safe status and connect and cancel actions", async () => {
@@ -683,19 +730,28 @@ describe("VaultwireSettingTab", () => {
 		).not.toContain("provider body");
 	});
 
-	it("saves a distinct device name and restores the prior value on failure", async () => {
+	it("saves an edited device name and restores the prior value on failure", async () => {
 		const test = createTab();
-		const input = host.controls[1]?.text;
-		if (!input?.blur)
-			throw new Error("Device name blur handler was not attached");
-		input.value = "  oab-8.8 dev-1  ";
+		const row = host.controls[1];
+		const input = row?.text;
+		const edit = row?.buttons[0];
+		if (!input?.blur || !edit?.onClick)
+			throw new Error("Device name controls were not attached");
+		await edit.onClick();
+		expect(input.disabled).toBe(false);
+		expect(input.focused).toBe(1);
+		input.value = "  oab-8.8\u0000 dev/1  ";
 		await input.blur();
 		expect(test.deviceNameUpdates).toEqual(["oab-8.8 dev-1"]);
 		expect(test.settings.deviceName).toBe("oab-8.8 dev-1");
+		expect(input.value).toBe("oab-8.8 dev-1");
+		expect(input.disabled).toBe(true);
 		test.setRejectDeviceNameUpdate(true);
+		await edit.onClick();
 		input.value = "failed device name";
 		await input.blur();
 		expect(input.value).toBe("oab-8.8 dev-1");
+		expect(input.disabled).toBe(true);
 		expect(test.deviceNameUpdates).toEqual([
 			"oab-8.8 dev-1",
 			"failed device name",
@@ -707,14 +763,18 @@ describe("VaultwireSettingTab", () => {
 		const input = host.controls[0]?.text;
 		if (!input?.blur)
 			throw new Error("Server URL blur handler was not attached");
-		input.value = "  https://next-service.test  ";
+		input.value = "  https://next-service.test/v1/  ";
 		await input.blur();
 		expect(test.updates).toEqual(["https://next-service.test"]);
 		expect(test.settings.serverUrl).toBe("https://next-service.test");
+		expect(input.value).toBe("https://next-service.test/v1");
+		input.value = "https://next-service.test/v1";
+		await input.blur();
+		expect(test.updates).toEqual(["https://next-service.test"]);
 		test.setRejectUpdate(true);
 		input.value = "https://failed-service.test";
 		await input.blur();
-		expect(input.value).toBe("https://next-service.test");
+		expect(input.value).toBe("https://next-service.test/v1");
 		expect(test.updates).toEqual([
 			"https://next-service.test",
 			"https://failed-service.test",

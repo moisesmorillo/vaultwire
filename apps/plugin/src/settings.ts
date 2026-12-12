@@ -2,17 +2,25 @@ import type {
 	DeviceSession,
 	DeviceSessionStatus,
 } from "@plugin/auth/device-session";
+import { sanitizeDeviceName } from "@plugin/device-name";
 import type { CredentialStorage } from "@plugin/infrastructure/credential-storage";
 import { PluginSettingTab, Setting } from "@plugin/obsidian-api";
 import { type SyncStatusActions, SyncStatusPanel } from "@plugin/status-panel";
 import type { SettingsSyncPolicy } from "@plugin/sync/enrollment-scope";
 import type { SyncStatusProjection } from "@plugin/sync/sync-status";
-import { type App, Platform, type Plugin } from "obsidian";
+import { type App, Platform, type Plugin, type TextComponent } from "obsidian";
 
-/** Non-secret user settings for the desktop enrollment endpoint. */
+/** API path that the plugin adds to the stored service origin for each request. */
+const API_PATH = "/v1";
+
+/** User settings for the enrollment endpoint and this device. */
 export interface VaultwireSettings {
+	/** Canonical HTTPS service origin, without a path. The OAuth resource is this origin. */
 	serverUrl: string;
-	/** Local label used to distinguish this device's conflict copies. */
+	/**
+	 * Device-local name. It is the OAuth client name at registration and the label in conflict copies.
+	 * It is stored in vault local storage, never in data.json.
+	 */
 	deviceName: string;
 	/** Explicit F4 switch; absent old settings values default to false. */
 	coexistenceMode: boolean;
@@ -20,17 +28,22 @@ export interface VaultwireSettings {
 	settingsSync: SettingsSyncPolicy;
 }
 
-/** Accepts a nonblank string up to 80 characters and preserves it exactly.
- * Otherwise, it selects `Obsidian mobile` on mobile and `Obsidian desktop` elsewhere.
+/**
+ * Turns Server URL input into the service origin candidate.
+ * It trims the value and removes trailing slashes, then one trailing "/v1", then trailing slashes again.
+ * Other paths stay, so the origin validation of the caller rejects them.
  */
-export function resolveDeviceName(savedName: unknown): string {
-	if (
-		typeof savedName === "string" &&
-		savedName.trim().length > 0 &&
-		savedName.length <= 80
-	)
-		return savedName;
-	return Platform?.isMobile ? "Obsidian mobile" : "Obsidian desktop";
+export function normalizeServerUrlInput(value: string): string {
+	const withoutSlash = value.trim().replace(/\/+$/, "");
+	const withoutApiPath = withoutSlash.endsWith(API_PATH)
+		? withoutSlash.slice(0, -API_PATH.length)
+		: withoutSlash;
+	return withoutApiPath.replace(/\/+$/, "");
+}
+
+/** Returns the URL that the Server URL field shows: the origin plus "/v1". */
+function serverUrlDisplay(origin: string): string {
+	return `${origin}${API_PATH}`;
 }
 
 /** Settings page for enrollment controls and safe connection status. */
@@ -75,40 +88,29 @@ export class VaultwireSettingTab extends PluginSettingTab {
 		containerEl.createEl("h2", { text: "Vaultwire" });
 		new Setting(containerEl)
 			.setName("Server URL")
-			.setDesc("HTTPS service origin used for enrollment and requests.")
+			.setDesc(
+				"HTTPS service URL that ends with /v1. Vaultwire saves the origin and adds /v1 to each request.",
+			)
 			.addText((text) => {
 				text
-					.setPlaceholder("https://vaultwire.mmorillo.dev")
-					.setValue(this.settings.serverUrl);
+					.setPlaceholder(serverUrlDisplay("https://vaultwire.mmorillo.dev"))
+					.setValue(serverUrlDisplay(this.settings.serverUrl));
 				text.inputEl.addEventListener("blur", async () => {
-					const nextUrl = text.getValue().trim();
-					if (!nextUrl || nextUrl === this.settings.serverUrl) return;
+					const nextUrl = normalizeServerUrlInput(text.getValue());
+					if (!nextUrl || nextUrl === this.settings.serverUrl) {
+						text.setValue(serverUrlDisplay(this.settings.serverUrl));
+						return;
+					}
 					try {
 						await this.onServerUrlChange(nextUrl);
 						this.settings.serverUrl = nextUrl;
 					} catch {
-						text.setValue(this.settings.serverUrl);
+						// The previous origin stays. The field shows it again below.
 					}
+					text.setValue(serverUrlDisplay(this.settings.serverUrl));
 				});
 			});
-		new Setting(containerEl)
-			.setName("Device name")
-			.setDesc("Name used in conflict copies for this device.")
-			.addText((text) => {
-				text
-					.setPlaceholder(resolveDeviceName(undefined))
-					.setValue(this.settings.deviceName);
-				text.inputEl.addEventListener("blur", async () => {
-					const nextName = text.getValue().trim();
-					if (!nextName || nextName === this.settings.deviceName) return;
-					try {
-						await this.onDeviceNameChange(nextName);
-						this.settings.deviceName = nextName;
-					} catch {
-						text.setValue(this.settings.deviceName);
-					}
-				});
-			});
+		this.renderDeviceNameControl(containerEl);
 		new Setting(containerEl)
 			.setName("Coexistence mode")
 			.setDesc("Require confirmation before local deletes and renames.")
@@ -152,6 +154,47 @@ export class VaultwireSettingTab extends PluginSettingTab {
 		this.renderSyncStatus();
 		if (this.credentials.warning)
 			containerEl.createEl("p", { text: this.credentials.warning });
+	}
+
+	/**
+	 * Renders the device name read-only, with an "Edit name" action that enables the field.
+	 * A blur while the field is read-only does nothing. A blur after Edit name saves a sanitized name.
+	 * After the save, or after a failure, the field shows the saved name and is read-only again.
+	 */
+	private renderDeviceNameControl(containerEl: HTMLElement): void {
+		let editing = false;
+		let field: TextComponent | null = null;
+		new Setting(containerEl)
+			.setName("Device name")
+			.setDesc(
+				"Name of this device in the owner console and in conflict copies. Vaultwire computes it once on this device.",
+			)
+			.addText((text) => {
+				field = text;
+				text.setValue(this.settings.deviceName).setDisabled(true);
+				text.inputEl.addEventListener("blur", async () => {
+					if (!editing) return;
+					editing = false;
+					const nextName = sanitizeDeviceName(text.getValue());
+					if (nextName && nextName !== this.settings.deviceName) {
+						try {
+							await this.onDeviceNameChange(nextName);
+							this.settings.deviceName = nextName;
+						} catch {
+							// The previous name stays. The field shows it again below.
+						}
+					}
+					text.setValue(this.settings.deviceName).setDisabled(true);
+				});
+			})
+			.addButton((button) =>
+				button.setButtonText("Edit name").onClick(() => {
+					if (!field) return;
+					editing = true;
+					field.setDisabled(false);
+					field.inputEl.focus();
+				}),
+			);
 	}
 
 	/** Renders the master opt-in and category switches with persisted failure rollback. */
