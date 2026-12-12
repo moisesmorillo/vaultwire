@@ -84,7 +84,13 @@ const SCHEMA_8 = [
 	...OWNER_REGISTRY_SCHEMA_7,
 ].join("\n");
 
-/** Exact schema-9 catalog before the client kind column. */
+/**
+ * Exact schema-9 catalog before the client kind column.
+ * It is built from the live relational DDL (`RELATIONAL_SCHEMA_STATEMENTS`), which equals
+ * the schema-9 relational set only while no later relational migration exists. The next
+ * relational migration must freeze it by excluding the new objects, as `RELATIONAL_SCHEMA_7`
+ * excludes the packed-export and blob-GC objects.
+ */
 const SCHEMA_9 = [
 	...RELATIONAL_SCHEMA_STATEMENTS,
 	FTS_SCHEMA,

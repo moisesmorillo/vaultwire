@@ -1,6 +1,7 @@
 import { env, SELF } from "cloudflare:test";
 import productionWorker from "@worker/index";
 import { issueToken, postMcp } from "@worker/test-fixtures/f2-mcp";
+import bundledIco from "@worker/transport/assets/vaultwire-icon.ico";
 import { describe, expect, it } from "vitest";
 
 /** Configured public origin of the F2 Worker test configuration. */
@@ -127,6 +128,7 @@ describe("public brand assets", () => {
 		expect(get.headers.get("content-type")).toBe("image/x-icon");
 		const bytes = new Uint8Array(await get.arrayBuffer());
 		expect(get.headers.get("content-length")).toBe(String(bytes.byteLength));
+		expect([...bytes]).toEqual([...new Uint8Array(bundledIco)]);
 		const frames = icoFrames(bytes);
 		expect(frames.map(({ width, height }) => [width, height])).toEqual([
 			[16, 16],

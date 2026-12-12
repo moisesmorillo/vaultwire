@@ -101,8 +101,10 @@ export type OwnerBlobGcResolver = (
 /**
  * Escaped display label of a stored client kind: the kind value itself, or `Unknown` for a
  * mixed, unclassified, or pre-kind registration and for a client missing from the listing.
+ * The result is HTML-escaped, so a value that bypassed the kind schema cannot inject markup.
+ * Exported only for unit tests; the owner routes are its only production callers.
  */
-function clientKindLabel(kind: ClientKind | null | undefined): string {
+export function clientKindLabel(kind: ClientKind | null | undefined): string {
 	return escapeHtml(kind ?? "Unknown");
 }
 

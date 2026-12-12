@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12T19:07:28Z'
-updated_date: '2026-12-12T19:18:27Z'
+updated_date: '2026-12-12T19:29:44Z'
 labels: []
 dependencies: []
 priority: medium
@@ -51,4 +51,10 @@ Implementation (2026-12-12):
 RED evidence: application-client-names.test.ts 17 failed (deriveClientKind/deriveClientIdentity not exported); f2 registry kind test and the two schema-9 upgrade tests failed before the migration; owner-pages Kind column test failed (<td>Unknown</td> hard-coded) and f2/owner.test.ts expected <td>device</td>; consent e2e with the kind argument reverted failed "expected null to be 'agent'".
 Validation: bun run docs:check exit 0; bun run check exit 0 (worker 1025 + 139 + 210, protocol 349, plugin 951, tooling 111); apps/worker bun run preflight exit 0.
 Risk: a Worker rollback below this version rejects a schema-10 store (Unsupported vault schema version), as for earlier schema bumps.
+
+Review fixes (2026-12-12):
+- clientKindLabel in transport/owner.ts is exported for a direct unit test (test/owner-client-kind.test.ts): each kind, null and undefined to Unknown, and HTML escaping. RED: 5 failed before the export; with escapeHtml removed, the escaping test failed.
+- Spec: after schema 10 deploys, an older Worker rejects the store, so the only recovery is roll forward. Section 9.2: the kind is a display hint from registered redirects, never authority; any client can register the plugin callback.
+- schema.ts: the SCHEMA_9 TSDoc says it is built from the live relational DDL and the next relational migration must freeze it. Not frozen now: RELATIONAL_SCHEMA_7 is also derived from the live list by excluding named prefixes, so a true freeze is a separate change.
+- Validation: bun run docs:check exit 0; bun run check exit 0; apps/worker bun run preflight exit 0.
 <!-- SECTION:NOTES:END -->

@@ -131,6 +131,9 @@ describe("Worker brand assets", () => {
 			expect(header?.type).toBe("IHDR");
 			expect(header?.data.readUInt32BE(0)).toBe(entry.width);
 			expect(header?.data.readUInt32BE(4)).toBe(entry.height);
+			// Bit depth 8 and color type 6 (RGBA) match the declared 32 bits per pixel.
+			expect(header?.data.readUInt8(8)).toBe(8);
+			expect(header?.data.readUInt8(9)).toBe(6);
 			expect(chunks.at(-1)?.type).toBe("IEND");
 			expect(
 				chunks
