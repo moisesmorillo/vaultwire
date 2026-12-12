@@ -12,7 +12,7 @@ import {
 	LocalAuthConfigurationSchema,
 	VaultScopeSchema,
 } from "@vaultwire/protocol";
-import { deriveClientName } from "@worker/application/client-names";
+import { deriveClientIdentity } from "@worker/application/client-names";
 import type {
 	OwnerCleanupExternalCallBudget,
 	ProviderGrantCleanup,
@@ -374,7 +374,7 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 			if (!selectedScopes.includes("vault:read"))
 				return context.text("Invalid consent scopes", 400);
 			const registered = await api.lookupClient(consent.request.clientId);
-			const name = deriveClientName({
+			const { name, kind } = deriveClientIdentity({
 				redirectUris: registered?.redirectUris ?? [],
 				clientName: registered?.clientName,
 				platform: {
@@ -389,6 +389,7 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 				owner.subject,
 				consent.request.clientId,
 				name,
+				kind,
 			);
 			const ownerIdentity = await deriveProviderUserId(
 				owner.subject,

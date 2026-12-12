@@ -1,3 +1,4 @@
+import type { ClientKind } from "@vaultwire/protocol";
 import { DEVICE_CALLBACK_URI } from "@vaultwire/protocol";
 
 /** Maximum stored client name length in UTF-16 code units, matching the owner schema. */
@@ -330,6 +331,56 @@ function impersonatesWebBrand(name: string): boolean {
 	return WEB_BRAND_SKELETONS.some((brand) => folded.startsWith(brand));
 }
 
+/**
+ * Redirect class of one registered URI: the plugin callback, a loopback `http:` or
+ * `https:` URI, a remote `https:` URI, or anything else (plain remote `http:`, another
+ * custom scheme, or an unparsable value).
+ */
+type RedirectClass = "plugin" | "loopback" | "remote" | "other";
+
+/** Kind given by a registration whose every redirect has the same class. */
+const KIND_BY_REDIRECT_CLASS: Readonly<
+	Record<RedirectClass, ClientKind | null>
+> = { plugin: "device", loopback: "agent", remote: "app", other: null };
+
+/** Classify one registered redirect URI for the client kind. */
+function redirectClassOf(uri: string): RedirectClass {
+	if (uri === DEVICE_CALLBACK_URI) return "plugin";
+	if (isLoopbackRedirect(uri)) return "loopback";
+	let url: URL;
+	try {
+		url = new URL(uri);
+	} catch {
+		return "other";
+	}
+	return url.protocol === "https:" ? "remote" : "other";
+}
+
+/**
+ * Derive the client kind from registered redirect URIs, with the same agreement rule as
+ * the name.
+ *
+ * Every redirect equal to the plugin callback gives `device`. Every redirect on loopback
+ * gives `agent`. Every redirect on a remote `https:` origin, which includes every web
+ * brand, gives `app`. No redirect, a mix of classes, or any other redirect gives `null`.
+ */
+export function deriveClientKind(
+	redirectUris: readonly string[],
+): ClientKind | null {
+	const classes = new Set(redirectUris.map(redirectClassOf));
+	const [only] = classes;
+	if (classes.size !== 1 || only === undefined) return null;
+	return KIND_BY_REDIRECT_CLASS[only];
+}
+
+/** Display name and kind that owner consent stores for one client. */
+export interface ClientIdentity {
+	/** Derived display name; see {@link deriveClientName}. */
+	name: string;
+	/** Derived kind; see {@link deriveClientKind}. `null` shows as Unknown. */
+	kind: ClientKind | null;
+}
+
 /** Join a base name and optional suffix, shortening only the base to fit the bound. */
 function withSuffix(base: string, suffix: string | null): string {
 	if (!suffix) return truncate(base, MAX_CLIENT_NAME_LENGTH);
@@ -376,4 +427,19 @@ export function deriveClientName(signals: ClientNameSignals): string {
 		localBrand?.brand ?? usable,
 		parseClientPlatform(signals.platform),
 	);
+}
+
+/**
+ * Derive the stored name and kind of one client at owner consent.
+ *
+ * Both come from the same registration facts, so a plugin name always has kind `device`,
+ * a local brand kind `agent`, and a web brand kind `app`.
+ */
+export function deriveClientIdentity(
+	signals: ClientNameSignals,
+): ClientIdentity {
+	return {
+		name: deriveClientName(signals),
+		kind: deriveClientKind(signals.redirectUris),
+	};
 }

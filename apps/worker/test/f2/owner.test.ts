@@ -43,6 +43,7 @@ describe("production owner console", () => {
 			"synthetic-owner",
 			clientId,
 			"<script>unsafe()</script>",
+			null,
 		);
 		const grantId = `grant-${crypto.randomUUID()}`;
 		expect(
@@ -60,6 +61,7 @@ describe("production owner console", () => {
 			"synthetic-owner",
 			mixedClientId,
 			"Mixed history client",
+			"agent",
 		);
 		await stub.registerClientGrant({
 			owner_subject: "synthetic-owner",
@@ -73,6 +75,7 @@ describe("production owner console", () => {
 			"synthetic-owner",
 			mixedClientId,
 			"Mixed history client",
+			"device",
 		);
 		await stub.registerClientGrant({
 			owner_subject: "synthetic-owner",
@@ -86,6 +89,7 @@ describe("production owner console", () => {
 			"synthetic-owner",
 			ungrantedClientId,
 			"No grant client",
+			null,
 		);
 		/** Sign an Access assertion to test owner and non-owner subjects against the same key. */
 		const signAccessAssertion = (subject: string) =>
@@ -454,6 +458,18 @@ describe("production owner console", () => {
 		);
 		expect(grantHtml).toContain('Kind</p><p class="stat-value">Unknown');
 		expect(grantHtml).not.toContain("synthetic-owner");
+		expect(html).toContain("<td>device</td>");
+		expect(html).toContain("<td>Unknown</td>");
+		expect(html).not.toContain("<td>agent</td>");
+		const mixedGrantHtml = await (
+			await SELF.fetch(
+				`https://service.test/owner/clients/${encodeURIComponent(mixedClientId)}/grants`,
+				{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+			)
+		).text();
+		expect(mixedGrantHtml).toContain(
+			'Kind</p><p class="stat-value kind-device">device</p>',
+		);
 		const oversized = await SELF.fetch(
 			"https://service.test/owner/clients/unused/rename",
 			{

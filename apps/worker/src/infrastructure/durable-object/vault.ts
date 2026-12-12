@@ -6,6 +6,7 @@ import type {
 	AuthorizationContext,
 	BlobGcPreview,
 	BlobGcStatus,
+	ClientKind,
 	CurrentEpochOperation,
 	CurrentEpochResult,
 	ExportOperationResult,
@@ -291,16 +292,26 @@ export class Vault extends DurableObject<Env> {
 		);
 	}
 
-	/** Persist a pending owner consent fence for the supplied client. */
-	beginClientConsent(ownerSubject: string, clientId: string, name: string) {
+	/**
+	 * Persist a pending owner consent fence for the supplied client and store its derived
+	 * name and kind. An unknown kind value fails validation before any write.
+	 */
+	beginClientConsent(
+		ownerSubject: string,
+		clientId: string,
+		name: string,
+		kind: ClientKind | null,
+	) {
 		const request = BeginClientConsentRequestSchema.parse({
 			owner_subject: ownerSubject,
 			client_id: clientId,
+			kind,
 		});
 		return this.clientRegistry.beginClientConsent(
 			request.owner_subject,
 			request.client_id,
 			name,
+			request.kind,
 		);
 	}
 

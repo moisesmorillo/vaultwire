@@ -1,5 +1,7 @@
 import { DEVICE_CALLBACK_URI } from "@vaultwire/protocol";
 import {
+	deriveClientIdentity,
+	deriveClientKind,
 	deriveClientName,
 	parseClientPlatform,
 	sanitizeClientName,
@@ -374,5 +376,103 @@ describe("parseClientPlatform", () => {
 			}),
 		).toBeNull();
 		expect(parseClientPlatform(NO_HINT)).toBeNull();
+	});
+});
+
+describe("deriveClientKind", () => {
+	it.each([
+		["the plugin callback only", [DEVICE_CALLBACK_URI], "device"],
+		[
+			"the plugin callback registered twice",
+			[DEVICE_CALLBACK_URI, DEVICE_CALLBACK_URI],
+			"device",
+		],
+		["one IPv4 loopback redirect", [LOOPBACK], "agent"],
+		[
+			"localhost, IPv6 and https loopback redirects",
+			[
+				"http://localhost:8080/cb",
+				"http://[::1]:9000/cb",
+				"https://127.0.0.1/cb",
+			],
+			"agent",
+		],
+		[
+			"a Claude web redirect",
+			["https://claude.ai/api/mcp/auth_callback"],
+			"app",
+		],
+		[
+			"a ChatGPT prefix redirect",
+			["https://chatgpt.com/connector/oauth/abc123"],
+			"app",
+		],
+		[
+			"an unbranded remote https redirect",
+			["https://copilotstudio.microsoft.com/redirect"],
+			"app",
+		],
+		[
+			"two different web brands",
+			[
+				"https://claude.ai/api/mcp/auth_callback",
+				"https://chatgpt.com/connector_platform_oauth_redirect",
+			],
+			"app",
+		],
+	])("classifies %s", (_case, redirectUris, expected) => {
+		expect(deriveClientKind(redirectUris)).toBe(expected);
+	});
+
+	it.each([
+		["no redirect", []],
+		["loopback mixed with remote", [LOOPBACK, "https://vscode.dev/redirect"]],
+		[
+			"plugin callback mixed with remote",
+			[DEVICE_CALLBACK_URI, "https://evil.test/cb"],
+		],
+		["plugin callback mixed with loopback", [DEVICE_CALLBACK_URI, LOOPBACK]],
+		[
+			"a web brand mixed with loopback",
+			["https://claude.ai/api/mcp/auth_callback", LOOPBACK],
+		],
+		["a remote plain http redirect", ["http://example.test/cb"]],
+		["a custom scheme other than the plugin", ["cursor://anysphere/cb"]],
+		["an unparsable redirect", ["not a url"]],
+	])("returns null for %s", (_case, redirectUris) => {
+		expect(deriveClientKind(redirectUris)).toBeNull();
+	});
+});
+
+describe("deriveClientIdentity", () => {
+	it("returns the derived name with the kind of the same registration", () => {
+		expect(
+			deriveClientIdentity({
+				redirectUris: [DEVICE_CALLBACK_URI],
+				clientName: "Mac",
+				platform: MAC_HINT,
+			}),
+		).toEqual({ name: "Obsidian · Mac", kind: "device" });
+		expect(
+			deriveClientIdentity({
+				redirectUris: [LOOPBACK],
+				clientName: "claude code",
+				platform: MAC_HINT,
+			}),
+		).toEqual({ name: "Claude Code · macOS", kind: "agent" });
+		expect(
+			deriveClientIdentity({
+				redirectUris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+				clientName: "anything",
+				platform: MAC_HINT,
+			}),
+		).toEqual({ name: "ChatGPT", kind: "app" });
+		expect(
+			deriveClientIdentity({
+				redirectUris: ["https://vscode.dev/redirect", LOOPBACK],
+				clientName: "Visual Studio Code",
+				platform: MAC_HINT,
+			}),
+		).toEqual({ name: "Visual Studio Code", kind: null });
 	});
 });

@@ -1,15 +1,20 @@
 import type {
+	ClientKind,
 	ListClientGrantsResult,
 	ListClientsResult,
 } from "@vaultwire/protocol";
 
 /** Application capability for one selected vault's durable owner registry. */
 export interface ClientRegistryGateway {
-	/** Persist consent generation and opaque identity before the provider issues a code. */
+	/**
+	 * Persist consent generation and opaque identity before the provider issues a code.
+	 * The derived name and kind replace the stored ones; a `null` kind clears it.
+	 */
 	beginClientConsent(
 		ownerSubject: string,
 		clientId: string,
 		name: string,
+		kind: ClientKind | null,
 	): Promise<{ generation: number; consent_id: string }>;
 	/** Accept only callback grants whose owner and consent generation remain current. */
 	registerClientGrant(input: {
@@ -90,14 +95,18 @@ export interface ProviderGrantCleanup {
 	): Promise<boolean>;
 }
 
-/** Persist an owner-authorized consent fence before the provider issues authorization code. */
+/**
+ * Persist an owner-authorized consent fence before the provider issues authorization code.
+ * The registry stores the derived name and kind with the fence.
+ */
 export async function beginClientConsent(
 	registry: ClientRegistryGateway,
 	ownerSubject: string,
 	clientId: string,
 	name: string,
+	kind: ClientKind | null,
 ): Promise<{ generation: number; consent_id: string }> {
-	return registry.beginClientConsent(ownerSubject, clientId, name);
+	return registry.beginClientConsent(ownerSubject, clientId, name, kind);
 }
 
 /** Persist one browser-bound state through the selected vault registry. */

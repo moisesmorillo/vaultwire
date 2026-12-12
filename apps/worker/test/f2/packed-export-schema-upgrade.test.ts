@@ -253,6 +253,7 @@ describe("schema-7 packed-export upgrade", () => {
 			storage.sql.exec("DROP TABLE IF EXISTS packed_export_chunks");
 			storage.sql.exec("DROP TABLE IF EXISTS packed_export_files");
 			storage.sql.exec("DROP TABLE IF EXISTS packed_exports");
+			storage.sql.exec("ALTER TABLE client_generations DROP COLUMN kind");
 			storage.sql.exec(
 				"UPDATE meta SET value = '7' WHERE key = 'schema_version'",
 			);
@@ -269,7 +270,7 @@ describe("schema-7 packed-export upgrade", () => {
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'schema_version'")
 					.toArray()[0]?.value,
-			).toBe("9");
+			).toBe("10");
 			expect(
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'epoch'")

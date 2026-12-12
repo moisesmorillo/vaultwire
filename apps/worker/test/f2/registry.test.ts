@@ -8,13 +8,52 @@ import {
 import { describe, expect, it } from "vitest";
 
 describe("durable client registry", () => {
+	it("stores the consent kind, updates it on re-consent, and reads null as unknown", async () => {
+		const ownerSubject = "synthetic-owner";
+		const stub = env.VAULTS.get(
+			env.VAULTS.idFromName(`kind-${crypto.randomUUID()}`),
+		);
+		await stub.beginClientConsent(ownerSubject, "kind-a", "Agent", "agent");
+		await stub.beginClientConsent(ownerSubject, "kind-b", "Unknown", null);
+		/** Read the listed kind of every client in this test vault, keyed by client id. */
+		const kinds = async () =>
+			Object.fromEntries(
+				(await stub.listClients(ownerSubject)).clients.map((client) => [
+					client.client_id,
+					client.kind,
+				]),
+			);
+		expect(await kinds()).toEqual({ "kind-a": "agent", "kind-b": null });
+		await stub.beginClientConsent(ownerSubject, "kind-a", "Agent", "app");
+		await stub.beginClientConsent(ownerSubject, "kind-b", "Device", "device");
+		expect(await kinds()).toEqual({ "kind-a": "app", "kind-b": "device" });
+		await stub.beginClientConsent(ownerSubject, "kind-a", "Agent", null);
+		expect(await kinds()).toMatchObject({ "kind-a": null });
+		await runInDurableObject(stub, (instance) => {
+			expect(() =>
+				instance.beginClientConsent(
+					ownerSubject,
+					"kind-c",
+					"Bad",
+					"Unknown" as unknown as null,
+				),
+			).toThrow();
+		});
+		expect(await kinds()).not.toHaveProperty("kind-c");
+	});
+
 	it("does not infer active authority from a registered client without grants", async () => {
 		const clientId = `ungranted-${crypto.randomUUID()}`;
 		const ownerSubject = "synthetic-owner";
 		const stub = env.VAULTS.get(
 			env.VAULTS.idFromName(`ungranted-${crypto.randomUUID()}`),
 		);
-		await stub.beginClientConsent(ownerSubject, clientId, "No grant client");
+		await stub.beginClientConsent(
+			ownerSubject,
+			clientId,
+			"No grant client",
+			null,
+		);
 		expect(await stub.listClients(ownerSubject)).toMatchObject({
 			clients: [{ client_id: clientId, grant_count: 0, active_grant_count: 0 }],
 		});
@@ -30,6 +69,7 @@ describe("durable client registry", () => {
 			ownerSubject,
 			clientId,
 			"First name",
+			null,
 		);
 		const callbackBeforeRevoke = {
 			owner_subject: ownerSubject,
@@ -108,6 +148,7 @@ describe("durable client registry", () => {
 			ownerSubject,
 			clientId,
 			"Reconnected name",
+			null,
 		);
 		expect(second.generation).toBe(revoked?.generation ?? 0);
 		const freshGrant = {
@@ -218,6 +259,7 @@ describe("durable client registry", () => {
 				ownerSubject,
 				clientId,
 				"Cleanup client",
+				null,
 			);
 			generation = consent.generation;
 			expect(
@@ -263,6 +305,7 @@ describe("durable client registry", () => {
 			ownerSubject,
 			clientId,
 			"Near-cap client",
+			null,
 		);
 		await runInDurableObject(stub, (_instance, state) => {
 			for (let offset = 0; offset < MAX_OAUTH_GRANTS; offset += 512) {
