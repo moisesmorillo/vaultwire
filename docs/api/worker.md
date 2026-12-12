@@ -16,7 +16,9 @@ Public routes need no authentication. They answer only on `SERVICE_ORIGIN` and o
 
 `apps/worker/src/transport/home-page.ts` renders the home page. It uses `effectiveMcpBranding` from `apps/worker/src/transport/mcp.ts`, so the page and `serverInfo` always show the same text. The `http` to `https` redirect is a zone rule outside the Worker.
 
-The MCP transport writes one `console.info` line with `event` `mcp_initialize` for each authorized `initialize` request. It holds the negotiated and requested protocol versions and the sanitized `clientInfo.name` and `clientInfo.version` only (spec §8). Use it to see which protocol version a client negotiates.
+`/mcp` serves two MCP protocol eras (spec §8). A request without the per-request `_meta` envelope claim is 2025-era traffic (`initialize`, versions 2025-11-25, 2025-06-18, 2025-03-26, and older) and keeps its earlier behavior. A request with the claim is 2026-07-28 traffic: `apps/worker/src/transport/mcp-http.ts` routes it with the SDK `classifyInboundRequest` and serves it through the SDK `createMcpHandler` in `legacy: "reject"` mode. The Worker keeps its own gates, epoch rewrite, and response ownership for both eras. The 2026 path answers `server/discover`, refuses header mismatches with `400` and `-32020`, unsupported revisions with `400` and `-32022`, and unknown methods and `subscriptions/listen` with `404` and `-32601`.
+
+The MCP transport writes one `console.info` line with `event` `mcp_initialize` for each authorized `initialize` request. It holds the negotiated and requested protocol versions and the sanitized `clientInfo.name` and `clientInfo.version` only (spec §8). Use it to see which protocol version a client negotiates. For each authorized 2026-07-28 `server/discover` request, it writes one `mcp_discover` line with the same fields, read from the request `_meta` envelope.
 
 The plugin uses `obsidian://vaultwire/callback` for device authorization. The Worker accepts that private redirect URI for public-client registration.
 

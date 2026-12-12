@@ -1,4 +1,9 @@
-import { logMcpInitialize, mcpInitializeEvent } from "@worker/transport/mcp";
+import {
+	logMcpDiscover,
+	logMcpInitialize,
+	mcpDiscoverEvent,
+	mcpInitializeEvent,
+} from "@worker/transport/mcp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(() => {
@@ -99,6 +104,81 @@ describe("MCP initialize log event", () => {
 			requested_protocol_version: "2025-03-26",
 			client_name: "a",
 			client_version: "b",
+		});
+	});
+});
+
+describe("MCP discover log event", () => {
+	it("reads the client name, version, and protocol version from the envelope only", () => {
+		expect(
+			mcpDiscoverEvent(
+				{
+					protocolVersion: "ignored",
+					clientInfo: { name: "ignored", version: "ignored" },
+					_meta: {
+						"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+						"io.modelcontextprotocol/clientInfo": {
+							name: "openai-mcp",
+							version: "1.0.0",
+							title: "ChatGPT",
+						},
+						"io.modelcontextprotocol/clientCapabilities": { secret: true },
+					},
+				},
+				"2026-07-28",
+			),
+		).toEqual({
+			event: "mcp_discover",
+			protocol_version: "2026-07-28",
+			requested_protocol_version: "2026-07-28",
+			client_name: "openai-mcp",
+			client_version: "1.0.0",
+		});
+	});
+
+	it.each([
+		["missing params", undefined],
+		["missing envelope", {}],
+		["non-object envelope", { _meta: "meta" }],
+		[
+			"non-string fields",
+			{
+				_meta: {
+					"io.modelcontextprotocol/protocolVersion": 20260728,
+					"io.modelcontextprotocol/clientInfo": { name: 1, version: null },
+				},
+			},
+		],
+	])("reports null for %s", (_label, params) => {
+		expect(mcpDiscoverEvent(params, "2026-07-28")).toEqual({
+			event: "mcp_discover",
+			protocol_version: "2026-07-28",
+			requested_protocol_version: null,
+			client_name: null,
+			client_version: null,
+		});
+	});
+
+	it("applies the initialize sanitizing and writes one JSON line", () => {
+		const info = vi.spyOn(console, "info").mockImplementation(() => {});
+		logMcpDiscover(
+			{
+				_meta: {
+					"io.modelcontextprotocol/clientInfo": {
+						name: " claude\u0000\n",
+						version: "v".repeat(81),
+					},
+				},
+			},
+			"2026-07-28",
+		);
+		expect(info).toHaveBeenCalledTimes(1);
+		expect(JSON.parse(String(info.mock.calls[0]?.[0]))).toEqual({
+			event: "mcp_discover",
+			protocol_version: "2026-07-28",
+			requested_protocol_version: null,
+			client_name: "claude",
+			client_version: "v".repeat(80),
 		});
 	});
 });

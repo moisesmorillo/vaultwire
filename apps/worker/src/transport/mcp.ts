@@ -1,9 +1,13 @@
 import {
+	CLIENT_INFO_META_KEY,
 	fromJsonSchema,
 	type Implementation,
 	type JsonSchemaType,
 	LATEST_PROTOCOL_VERSION,
 	McpServer,
+	type McpServerOptions,
+	PROTOCOL_VERSION_META_KEY,
+	SUPPORTED_PROTOCOL_VERSIONS,
 } from "@modelcontextprotocol/server";
 import type {
 	AuthorizationContext,
@@ -102,7 +106,7 @@ import {
 	BRAND_ICON_VERSION,
 } from "@worker/transport/brand-assets";
 
-/** Preserve section 8 vault conventions in each stateless initialize exchange. */
+/** Preserve section 8 vault conventions in each `initialize` and `server/discover` answer. */
 const MCP_INSTRUCTIONS = [
 	"Use Agents/ for agent notes and Agents/Log/YYYY-MM-DD.md for daily logs.",
 	"New notes need frontmatter with created and source fields.",
@@ -174,6 +178,41 @@ export function effectiveMcpBranding(
 			DEFAULT_MCP_SERVER_DESCRIPTION,
 			MAX_MCP_SERVER_DESCRIPTION_LENGTH,
 		),
+	};
+}
+
+/**
+ * First protocol revision that uses per-request `_meta` and `server/discover` instead of
+ * `initialize`. Requests that claim it take the modern path in `mcp-http.ts`.
+ */
+export const MODERN_PROTOCOL_VERSION = "2026-07-28";
+
+/**
+ * Return true when a protocol version belongs to the modern era (2026-07-28 or later).
+ * Protocol versions are ISO dates, so string order is date order.
+ */
+export function isModernProtocolVersion(protocolVersion: string): boolean {
+	return protocolVersion >= MODERN_PROTOCOL_VERSION;
+}
+
+/**
+ * Build the `McpServer` options for one negotiated protocol version.
+ * A 2025-era server gets exactly the options it had before 2026-07-28 support, so its
+ * `initialize` answer does not change. A modern server also lists 2026-07-28 in its
+ * supported versions, which makes the SDK answer `server/discover`. It advertises
+ * `tools.listChanged: false`, because the tool list is fixed for one deployment and
+ * `/mcp` does not serve `subscriptions/listen`.
+ */
+function mcpServerOptions(protocolVersion: string): McpServerOptions {
+	if (!isModernProtocolVersion(protocolVersion))
+		return { instructions: MCP_INSTRUCTIONS };
+	return {
+		instructions: MCP_INSTRUCTIONS,
+		capabilities: { tools: { listChanged: false } },
+		supportedProtocolVersions: [
+			...SUPPORTED_PROTOCOL_VERSIONS,
+			MODERN_PROTOCOL_VERSION,
+		],
 	};
 }
 
@@ -340,6 +379,56 @@ export function logMcpInitialize(
 }
 
 /**
+ * Structured `mcp_discover` log record for one 2026-07-28 `server/discover` request.
+ * It has the same fields and the same sanitizing as `McpInitializeEvent`. The client values
+ * come from the per-request `_meta` envelope instead of the `initialize` parameters.
+ */
+export interface McpDiscoverEvent extends Omit<McpInitializeEvent, "event"> {
+	/** Fixed event name. */
+	event: "mcp_discover";
+}
+
+/**
+ * Build the log record for one `server/discover` request from its untrusted `params`.
+ * The function reads only the envelope keys for the protocol version and `clientInfo`
+ * (`name` and `version`) in `params._meta`. It never throws for a malformed shape.
+ */
+export function mcpDiscoverEvent(
+	params: unknown,
+	negotiatedProtocolVersion: string,
+): McpDiscoverEvent {
+	const fields =
+		typeof params === "object" && params !== null
+			? (params as Record<string, unknown>)
+			: {};
+	const meta =
+		typeof fields._meta === "object" && fields._meta !== null
+			? (fields._meta as Record<string, unknown>)
+			: {};
+	const { event: _initialize, ...rest } = mcpInitializeEvent(
+		{
+			protocolVersion: meta[PROTOCOL_VERSION_META_KEY],
+			clientInfo: meta[CLIENT_INFO_META_KEY],
+		},
+		negotiatedProtocolVersion,
+	);
+	return { event: "mcp_discover", ...rest };
+}
+
+/**
+ * Write one `console.info` JSON line for a 2026-07-28 `server/discover` request.
+ * Operators use it as the modern counterpart of `mcp_initialize`. See `mcpDiscoverEvent`.
+ */
+export function logMcpDiscover(
+	params: unknown,
+	negotiatedProtocolVersion: string,
+): void {
+	console.info(
+		JSON.stringify(mcpDiscoverEvent(params, negotiatedProtocolVersion)),
+	);
+}
+
+/**
  * Write one structured warning for a tool error. It carries only the event name, code, and tool
  * name. It never carries a path, note content, or failure details (spec 4.2).
  */
@@ -457,7 +546,12 @@ async function toolOutcome<T extends object>(
 	return toolFailure(outcome.failure, current.epoch, tool);
 }
 
-/** Build the MCP server and transfer each read owner to response production. */
+/**
+ * Build the MCP server and transfer each read owner to response production.
+ * `protocolVersion` selects the `serverInfo` fields and the server options. A modern version
+ * (2026-07-28 or later) gives a server that answers `server/discover`. Omitted, it is the
+ * latest 2025-era version.
+ */
 export function createMcpServer(
 	identity: AuthorizationContext,
 	gateway: McpNotesGateway,
@@ -474,9 +568,7 @@ export function createMcpServer(
 ): McpServer {
 	const server = new McpServer(
 		mcpServerInfo(publicWorkerOrigin, branding, protocolVersion),
-		{
-			instructions: MCP_INSTRUCTIONS,
-		},
+		mcpServerOptions(protocolVersion ?? LATEST_PROTOCOL_VERSION),
 	);
 	const mutationGateway: McpMutationGateway = gateway;
 	/** Transfer one mutation owner and encode its authorized receipt or failure. */

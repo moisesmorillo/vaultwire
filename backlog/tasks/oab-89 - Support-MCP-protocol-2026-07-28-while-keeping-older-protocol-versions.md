@@ -1,9 +1,10 @@
 ---
 id: OAB-89
 title: Support MCP protocol 2026-07-28 while keeping older protocol versions
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-12T21:44:17Z'
+updated_date: '2026-12-12T21:54:57Z'
 labels:
   - worker
   - mcp
@@ -28,3 +29,16 @@ MCP 2026-07-28 removes initialize and protocol sessions and requires server/disc
 - [ ] #5 Spec section 8 and docs/api/worker.md describe both protocol eras. bun run check exits 0, and a dependency bump, if any, is stated in the task notes with the reason.
 - [ ] #6 After deploy, wrangler tail shows Claude and ChatGPT use 2026-07-28 or still fall back cleanly, Claude Code and the Obsidian plugin keep working, and the task notes record the result.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Characterization tests pin today's 2025-11-25, 2025-06-18 and 2025-03-26 behavior on /mcp (green before and after).
+2. RED tests for 2026-07-28: server/discover, tools without initialize, -32020, -32022, 404 -32601, auth, scopes, read slots, mcp_discover log, subscriptions/listen.
+3. handleMcpHttp: after the bounded body read, route with classifyInboundRequest. Legacy route keeps the current code. Reject route returns the SDK ladder error. Modern route serves through createMcpHandler(legacy: reject) with the same Worker gates, epoch rewrite and response ownership.
+4. Docs: spec section 8 and docs/api/worker.md describe both eras.
+5. docs:check, check, code-review (TypeScript), PR. No deploy.
+Owner decisions D1-D5 in the plan presented in the conversation.
+
+Owner decisions (supervisor approval 2026-12-12): D1 stay on @modelcontextprotocol/server 2.4.0, no lockfile change. D2 one mcp_discover log line per authorized server/discover with the mcp_initialize sanitizing. D3 the modern instance advertises tools.listChanged false, and subscriptions/listen gets 404 with -32601. D4 a claim-less request with an unknown header keeps 400 {"error":"unsupported_protocol_version"}; a modern claim gets the SDK -32022; a claim-less request with header 2026-07-28 gets the SDK 400 -32602. D5 keep the SDK cache defaults ttlMs 0 and cacheScope private.
+<!-- SECTION:PLAN:END -->
