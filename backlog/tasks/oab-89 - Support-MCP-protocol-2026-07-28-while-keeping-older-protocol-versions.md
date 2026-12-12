@@ -1,10 +1,10 @@
 ---
 id: OAB-89
 title: Support MCP protocol 2026-07-28 while keeping older protocol versions
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T21:44:17Z'
-updated_date: '2026-12-12T22:07:45Z'
+updated_date: '2026-12-12T22:34:30Z'
 labels:
   - worker
   - mcp
@@ -27,7 +27,7 @@ MCP 2026-07-28 removes initialize and protocol sessions and requires server/disc
 - [x] #3 Auth, epoch, scope checks, read slots, mutation scopes, tool error text and the mcp_initialize log (or an equivalent per-request log for 2026-07-28 with the same sanitizing) keep working for both protocol eras. Bearer token rules and 401 challenges do not change.
 - [x] #4 Header rules follow the 2026-07-28 transport: Mcp-Method and Mcp-Name validation with -32020 HeaderMismatch, -32022 for an unsupported version with supported versions in data, and the documented status codes for GET, DELETE and unknown methods.
 - [x] #5 Spec section 8 and docs/api/worker.md describe both protocol eras. bun run check exits 0, and a dependency bump, if any, is stated in the task notes with the reason.
-- [ ] #6 After deploy, wrangler tail shows Claude and ChatGPT use 2026-07-28 or still fall back cleanly, Claude Code and the Obsidian plugin keep working, and the task notes record the result.
+- [x] #6 After deploy, wrangler tail shows Claude and ChatGPT use 2026-07-28 or still fall back cleanly, Claude Code and the Obsidian plugin keep working, and the task notes record the result.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -68,4 +68,12 @@ Validation after fixes: bun run docs:check exit 0. bun run check exit 0 (tooling
 Known differences for 2025-era traffic: a claim-less request with an unknown header now has its body read first, so an oversized or invalid body gets 413 or 400 invalid_json instead of 400 unsupported_protocol_version. A claim-less request with header 2026-07-28 gets the SDK 400 -32602 body (D4). Bundle grows from 2414 to 2497 KiB (476 to 494 KiB gzip).
 
 AC #6 stays open: it needs a deploy and wrangler tail by the owner.
+
+AC 6 proof 2026-12-12 (worker 2.6.0, wrangler tail): ChatGPT (openai-mcp) and Claude web (Anthropic/ClaudeAI through the Claude-User backend) call server/discover with 2026-07-28 and get 200, then tools/list and tools/call 200, with no initialize. mcp_discover lines name both clients. The Claude Code CLI kept working on 2025-11-25 (one 200 at 22:21 UTC), which proves the legacy path after deploy. After the owner moved Claude Code to the claude.ai connector, a new Claude Code process used 2026-07-28 through the connector. An Obsidian plugin re-registered (register 201, token 200) and synced /v1 with 200 and expected 410 tombstones.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+/mcp serves MCP 2026-07-28 (server/discover, per-request _meta envelope, Mcp-Method and Mcp-Name header checks, resultType and serverInfo in _meta) next to the 2025 versions, which keep their exact behavior under characterization tests. Both eras pass the same auth, epoch, scope and read slot gates. The modern instance advertises tools.listChanged false and refuses subscriptions/listen. Shipped in PR #221 (worker 2.6.0, SDK 2.4.0 unchanged). In production, Claude and ChatGPT moved from a 400 probe plus initialize fallback to 2026-07-28, and 2025 clients and the plugin keep working. Risk: a future tool that streams SSE gets 500 on the modern path.
+<!-- SECTION:FINAL_SUMMARY:END -->
