@@ -39,8 +39,10 @@ import { VaultOverloaded } from "@worker/application/vault-overload";
 import type { Env } from "@worker/env";
 import {
 	createMcpServer,
+	logToolError,
 	mcpMutationScope,
 	mutationInputFailure,
+	toolErrorText,
 } from "@worker/transport/mcp";
 import {
 	encodeJsonChunks,
@@ -220,10 +222,24 @@ function encodedResponse(
 	);
 }
 
+/**
+ * Tell SDK argument validation apart from thrown handler errors. Both reach the wire as an
+ * `isError` result without `structuredContent`; only validation text starts with this prefix.
+ */
+function isSdkInputValidationError(message: JSONRPCMessage): boolean {
+	if (!isJSONRPCResultResponse(message) || !isCallToolResult(message.result))
+		return false;
+	const [block] = message.result.content;
+	return (
+		block?.type === "text" && block.text.startsWith("Input validation error")
+	);
+}
+
 /** Add the authorized epoch and preserve missing-key failures across SDK argument validation. */
 function withAuthorizedEpoch(
 	message: JSONRPCMessage,
 	epoch: string,
+	tool: string,
 	inputFailure?: FileFailure,
 ): JSONRPCMessage {
 	if (isJSONRPCErrorResponse(message)) {
@@ -240,17 +256,20 @@ function withAuthorizedEpoch(
 	)
 		return message;
 	if (message.id === undefined || message.id === null) return message;
+	const structuredContent = McpToolErrorSchema.parse({
+		epoch,
+		code: inputFailure?.kind ?? "invalid_request",
+		message: "Tool input failed canonical schema validation.",
+	});
+	if (inputFailure !== undefined || isSdkInputValidationError(message))
+		logToolError(structuredContent.code, tool);
 	return {
 		jsonrpc: "2.0",
 		id: message.id,
 		result: {
-			content: [],
+			content: [{ type: "text", text: toolErrorText(structuredContent) }],
 			isError: true,
-			structuredContent: McpToolErrorSchema.parse({
-				epoch,
-				code: inputFailure?.kind ?? "invalid_request",
-				message: "Tool input failed canonical schema validation.",
-			}),
+			structuredContent,
 		},
 	};
 }
@@ -266,6 +285,7 @@ class McpJsonTransport implements Transport {
 	/** Keep the checked epoch for SDK validation errors before tool callbacks. */
 	constructor(
 		private readonly epoch: string,
+		private readonly tool: string,
 		private readonly inputFailure?: FileFailure,
 	) {}
 
@@ -275,7 +295,7 @@ class McpJsonTransport implements Transport {
 	/** Deliver an SDK response through the owning HTTP response stream. */
 	async send(message: JSONRPCMessage): Promise<void> {
 		this.resolveMessage?.(
-			withAuthorizedEpoch(message, this.epoch, this.inputFailure),
+			withAuthorizedEpoch(message, this.epoch, this.tool, this.inputFailure),
 		);
 	}
 
@@ -513,7 +533,11 @@ export async function handleMcpHttp(
 			callName,
 			message.params?.arguments,
 		);
-		const transport = new McpJsonTransport(epoch.epoch, inputFailure);
+		const transport = new McpJsonTransport(
+			epoch.epoch,
+			typeof callName === "string" ? callName : "unknown",
+			inputFailure,
+		);
 		closeServer = () => server.close();
 		const processing = (async () => {
 			await server.connect(transport);

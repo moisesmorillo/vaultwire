@@ -79,16 +79,18 @@ type MarkdownSourceLine = Readonly<{
 type MarkdownHeading = Readonly<{ level: number; text: string }>;
 
 /**
- * Insert text at the end of the first exact heading section without normalizing source bytes.
- * Returns undefined when no matching ATX heading exists outside fenced code.
+ * Insert text at the end of the first matching heading section without normalizing source bytes.
+ * The trimmed heading must match an ATX heading outside fenced code exactly. When none matches
+ * and the request starts with one to six `#` and whitespace, the lookup retries once without
+ * that prefix. Returns undefined when neither lookup matches.
  */
 export function appendTextUnderHeading(
 	content: string,
 	heading: string,
 	text: string,
 ): string | undefined {
-	const wanted = heading.trim();
-	if (!wanted) return undefined;
+	const requested = heading.trim();
+	if (!requested) return undefined;
 	const lines: MarkdownSourceLine[] = [];
 	let offset = 0;
 	while (offset < content.length) {
@@ -130,7 +132,12 @@ export function appendTextUnderHeading(
 		const value = (match[2] ?? "").replace(/[ \t]+#+[ \t]*$/, "").trim();
 		headings.push({ level: match[1]?.length ?? 1, text: value });
 	}
-	const first = headings.findIndex((item) => item?.text === wanted);
+	let first = headings.findIndex((item) => item?.text === requested);
+	if (first < 0) {
+		const stripped = requested.replace(/^#{1,6}\s+/, "");
+		if (stripped === requested || !stripped) return undefined;
+		first = headings.findIndex((item) => item?.text === stripped);
+	}
 	if (first < 0) return undefined;
 	let insertion = content.length;
 	for (let index = first + 1; index < headings.length; index += 1) {

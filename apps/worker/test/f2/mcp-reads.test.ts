@@ -1055,6 +1055,7 @@ describe("production MCP transport", () => {
 		});
 		const searchResult = (await search.json()) as {
 			result?: {
+				content?: unknown[];
 				structuredContent?: {
 					epoch?: string;
 					results?: { path: string; url?: string }[];
@@ -1063,6 +1064,7 @@ describe("production MCP transport", () => {
 				};
 			};
 		};
+		expect(searchResult.result?.content).toEqual([]);
 		expect(searchResult.result?.structuredContent?.epoch).toMatch(
 			/^[0-9a-f]{32}$/,
 		);
@@ -1150,12 +1152,14 @@ describe("production MCP transport", () => {
 		});
 		const historyResult = (await history.json()) as {
 			result?: {
+				content?: unknown[];
 				structuredContent?: { epoch?: string; entries?: unknown[] };
 			};
 		};
 		expect(historyResult.result?.structuredContent?.epoch).toMatch(
 			/^[0-9a-f]{32}$/,
 		);
+		expect(historyResult.result?.content).toEqual([]);
 		expect(historyResult.result?.structuredContent?.entries).toHaveLength(2);
 		const missing = await postMcp(token, {
 			jsonrpc: "2.0",
@@ -1165,12 +1169,19 @@ describe("production MCP transport", () => {
 		});
 		const missingResult = (await missing.json()) as {
 			result?: {
+				content?: unknown[];
 				isError?: boolean;
 				structuredContent?: { epoch?: string; code?: string };
 			};
 		};
 		expect(missingResult.result?.isError).toBe(true);
 		expect(missingResult.result?.structuredContent?.code).toBe("not_found");
+		expect(missingResult.result?.content).toEqual([
+			expect.objectContaining({
+				type: "text",
+				text: expect.stringMatching(/^not_found: /),
+			}),
+		]);
 		expect(missingResult.result?.structuredContent?.epoch).toMatch(
 			/^[0-9a-f]{32}$/,
 		);
@@ -1370,7 +1381,12 @@ describe("production MCP transport", () => {
 			};
 		};
 		expect(invalidToolResult.result?.isError).toBe(true);
-		expect(invalidToolResult.result?.content).toEqual([]);
+		expect(invalidToolResult.result?.content).toEqual([
+			expect.objectContaining({
+				type: "text",
+				text: expect.stringMatching(/^invalid_request: /),
+			}),
+		]);
 		expect(invalidToolResult.result?.structuredContent?.code).toBe(
 			"invalid_request",
 		);
@@ -1532,12 +1548,19 @@ describe("production MCP transport", () => {
 		// already be settled here. Producer EOF does not prove client receipt (spec 6.5).
 		const wideResult = (await wideList.json()) as {
 			result?: {
+				content?: unknown[];
 				isError?: boolean;
 				structuredContent?: { code?: string; entries?: unknown[] };
 			};
 		};
 		expect(wideResult.result?.isError).toBe(true);
 		expect(wideResult.result?.structuredContent?.code).toBe("result_too_large");
+		expect(wideResult.result?.content).toEqual([
+			expect.objectContaining({
+				type: "text",
+				text: expect.stringMatching(/^result_too_large: /),
+			}),
+		]);
 		expect(wideResult.result?.structuredContent?.entries).toBeUndefined();
 		expect(await activeAdmissionStates(clientId)).toEqual([]);
 	}, 30_000);

@@ -582,7 +582,7 @@ Transport: Streamable HTTP at `/mcp`. Auth: Bearer token from §9; resource meta
 | `create_note` | write | `path`, `content`, `epoch`, `idempotency_key?` | `etag`. Create-only; `409` if exists (includes existing `etag`); `409 epoch_mismatch` if `epoch` is stale |
 | `update_note` | write | `path`, `content`, `etag`, `idempotency_key?` | new `etag`. `412` with current `etag` (and content, since MCP agents hold `read`) on mismatch |
 | `append_to_note` | write | `path`, `text`, `epoch`, **`idempotency_key` (required)** | new `etag`. `409` on tombstone; `409 epoch_mismatch` if stale; `413` if result > 1 MB |
-| `append_under_heading` | write | `path`, `heading`, `text`, exact `etag`, **`idempotency_key` (required)** | new `etag`. First trimmed, case-sensitive heading match outside fenced code; missing heading refuses without a revision |
+| `append_under_heading` | write | `path`, `heading`, `text`, exact `etag`, **`idempotency_key` (required)** | new `etag`. First trimmed, case-sensitive heading match outside fenced code. `heading` is the heading text without `#` markers. If no heading matches exactly and the text starts with one to six `#` and whitespace, the lookup retries once without that prefix; an exact match always wins. The same rule applies to the REST `:append-under-heading` route, which shares the application function. Missing heading refuses with `heading_not_found` and no revision |
 | `delete_note` | delete | `path`, `etag` | tombstone `etag` |
 | `get_history` | read | `path` | retained revisions |
 | `restore_note` | write | `path`, `source_etag`, `current_etag`, `as_conflict_copy?` | new `etag`. `412` if `current_etag` is stale |
@@ -592,6 +592,8 @@ Transport: Streamable HTTP at `/mcp`. Auth: Bearer token from §9; resource meta
 | `update_base` | write | `path`, `content`, `etag`, `idempotency_key?` | new `etag`; exact-revision replacement |
 | `delete_base` | delete | `path`, `etag` | tombstone `etag`; requires explicit `vault:delete` |
 | `validate_base` | read | `content` | current `epoch`, structural-only validity, and bounded diagnostics |
+
+Tool results: `structuredContent` is the canonical payload. A tool error (`isError: true`) also returns one text block: first line `<code>: <message>`, then the `structuredContent` JSON without its note `content` member (`"content_omitted": true` marks the omission, so a `precondition_failed` text never repeats up to 1 MB of note body), because some clients show only `content` for errors. Mutation receipts (`{epoch, etag}`) also carry their JSON as one text block. Read, list, search, history, and Base validation results keep empty `content` to respect the read byte budgets. Each tool error writes one `console.warn` JSON line with `event`, `code`, and `tool` only. It never includes a path or note content (§4.2). Thrown handler errors are not classified and write no line.
 
 MCP note read, list, and search results include one optional `url` when `include_url` is omitted or true. Set `include_url` to false to omit the field. The URL format is `{SERVICE_ORIGIN}/open#file={encodeURIComponent(canonicalPath)}`. `SERVICE_ORIGIN` comes from trusted Worker configuration. The server never builds this URL from the request `Host` value. The fragment stays in the browser and does not enter a Worker request. The bridge alone contains the `obsidian://open?file=` action. A returned URL identifies a path, not an ETag or revision. A rename can make the URL point to no note.
 
