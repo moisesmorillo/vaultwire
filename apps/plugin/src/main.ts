@@ -3,7 +3,12 @@ import {
 	DeviceSessionNetworkError,
 	type DeviceSessionStatus,
 } from "@plugin/auth/device-session";
+import { sanitizeDeviceName } from "@plugin/device-name";
 import { ObsidianCredentialStorage } from "@plugin/infrastructure/credential-storage";
+import {
+	loadDeviceName,
+	saveDeviceNameRecord,
+} from "@plugin/infrastructure/device-name-source";
 import { ObsidianDeviceStorage } from "@plugin/infrastructure/device-storage";
 import { ObsidianOAuthTransport } from "@plugin/infrastructure/oauth-transport";
 import {
@@ -14,11 +19,7 @@ import { SyncTransportError } from "@plugin/infrastructure/sync-transport";
 import { ObsidianTextVault } from "@plugin/infrastructure/text-vault";
 import { VaultEventAdapter } from "@plugin/infrastructure/vault-events";
 import { Notice, Platform, Plugin, TFile } from "@plugin/obsidian-api";
-import {
-	resolveDeviceName,
-	type VaultwireSettings,
-	VaultwireSettingTab,
-} from "@plugin/settings";
+import { type VaultwireSettings, VaultwireSettingTab } from "@plugin/settings";
 import { CoexistenceController } from "@plugin/sync/coexistence";
 import {
 	CoexistenceEffectBlockedError,
@@ -99,13 +100,22 @@ export default class VaultwirePlugin extends Plugin {
 	/** Safe metadata from the latest DELETE response, retained across pause. */
 	private deleteResponseDiagnostic: DeleteResponseDiagnostic | null = null;
 	private vaultSummary: VaultReadResult | null = null;
-	/** Non-secret server and local device labels persisted in this plugin's settings. */
+	/**
+	 * Non-secret settings for this plugin lifecycle.
+	 * The server URL and coexistence flag persist in data.json. The device name persists in vault local storage.
+	 * The device name placeholder below is replaced during onload, before any session exists.
+	 */
 	private settingsValue: VaultwireSettings = {
 		serverUrl: DEFAULT_SERVER_URL,
-		deviceName: resolveDeviceName(undefined),
+		deviceName: "Obsidian",
 		coexistenceMode: false,
 		settingsSync: { ...DEFAULT_SETTINGS_SYNC_POLICY },
 	};
+	/**
+	 * Old shared `deviceName` value from data.json, or null.
+	 * This version never uses it. Shared saves write it back unchanged, so older plugin versions keep their name.
+	 */
+	private legacySharedDeviceName: string | null = null;
 	/** Durable full-manifest duty. Only completed hydration can clear this flag. */
 	private settingsHydrationPending = false;
 	/** Device-local storage adapter for the journal lifecycle. */
@@ -169,8 +179,10 @@ export default class VaultwirePlugin extends Plugin {
 				if (typeof stored.serverUrl === "string")
 					this.settingsValue.serverUrl = stored.serverUrl;
 				this.settingsValue.coexistenceMode = stored.coexistenceMode === true;
-				this.settingsValue.deviceName = resolveDeviceName(stored.deviceName);
+				this.legacySharedDeviceName =
+					typeof stored.deviceName === "string" ? stored.deviceName : null;
 			}
+			this.settingsValue.deviceName = await loadDeviceName(this.app, Platform);
 			const localSettings = readSettingsSyncConfiguration(this.app);
 			Object.assign(this.settingsValue.settingsSync, localSettings.policy);
 			this.settingsHydrationPending = localSettings.hydrationPending;
@@ -255,14 +267,14 @@ export default class VaultwirePlugin extends Plugin {
 					const save = this.settingsSaveTail.then(async () => {
 						if (!this.ownsSettingsUpdate(generation, update))
 							throw new Error("Device name update is stale");
-						if (!name.trim() || name.length > 80)
+						if (sanitizeDeviceName(name) !== name)
 							throw new Error("Device name is invalid");
 						const nextComposition =
 							this.desktopSync && !this.syncRevoked
 								? this.createSyncComposition(name)
 								: null;
 						try {
-							await this.saveSharedSettings({ deviceName: name });
+							await saveDeviceNameRecord(this.app, { name, source: "edited" });
 						} catch (error) {
 							nextComposition?.dispose();
 							throw error;
@@ -594,12 +606,25 @@ export default class VaultwirePlugin extends Plugin {
 		});
 	}
 
-	/** Saves only shared non-secret settings. Device consent never enters data.json. */
+	/**
+	 * Saves only shared non-secret settings.
+	 * Device consent and the device name never enter data.json. An old shared device name is written back unchanged.
+	 */
 	private saveSharedSettings(
-		next: Partial<Omit<VaultwireSettings, "settingsSync">>,
+		next: Partial<Omit<VaultwireSettings, "settingsSync" | "deviceName">>,
 	): Promise<void> {
-		const { settingsSync: _localPolicy, ...shared } = this.settingsValue;
-		return this.saveData({ ...shared, ...next });
+		const {
+			settingsSync: _localPolicy,
+			deviceName: _localName,
+			...shared
+		} = this.settingsValue;
+		return this.saveData({
+			...shared,
+			...(this.legacySharedDeviceName === null
+				? {}
+				: { deviceName: this.legacySharedDeviceName }),
+			...next,
+		});
 	}
 
 	/** Clears the durable duty only after full hydration completes under the same effect owner. */
