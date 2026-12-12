@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.4.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.3.1...worker-v2.4.0) (2026-12-12)
+
+
+### Features
+
+* **worker:** store the client kind and serve /favicon.ico ([#215](https://github.com/moisesmorillo/vaultwire/issues/215)) ([5321a02](https://github.com/moisesmorillo/vaultwire/commit/5321a024afd927be7f9beb3d651937e6c6a9e7c5))
+
 ## [2.3.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.3.0...worker-v2.3.1) (2026-12-12)
 
 
