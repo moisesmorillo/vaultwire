@@ -1,4 +1,7 @@
 import {
+	classifyInboundRequest,
+	createMcpHandler,
+	type Implementation,
 	INVALID_PARAMS,
 	isCallToolResult,
 	isJSONRPCErrorResponse,
@@ -7,6 +10,10 @@ import {
 	isJSONRPCResultResponse,
 	type JSONRPCMessage,
 	LATEST_PROTOCOL_VERSION,
+	type McpServer,
+	METHOD_NOT_FOUND,
+	PROTOCOL_VERSION_META_KEY,
+	SERVER_INFO_META_KEY,
 	SUPPORTED_PROTOCOL_VERSIONS,
 	type Transport,
 } from "@modelcontextprotocol/server";
@@ -40,9 +47,12 @@ import { VaultOverloaded } from "@worker/application/vault-overload";
 import type { Env } from "@worker/env";
 import {
 	createMcpServer,
+	logMcpDiscover,
 	logMcpInitialize,
 	logToolError,
+	MODERN_PROTOCOL_VERSION,
 	mcpMutationScope,
+	mcpServerInfo,
 	mutationInputFailure,
 	toolErrorText,
 } from "@worker/transport/mcp";
@@ -237,12 +247,19 @@ function isSdkInputValidationError(message: JSONRPCMessage): boolean {
 	);
 }
 
-/** Add the authorized epoch and preserve missing-key failures across SDK argument validation. */
+/**
+ * Add the authorized epoch and preserve missing-key failures across SDK argument validation.
+ * `modernServerInfo` is set only for a 2026-07-28 exchange. The rewritten result then keeps the
+ * `resultType` and `_meta` members that the 2026-07-28 wire needs, and gets
+ * `resultType: "complete"` and the server identity when the SDK answer was an error response.
+ * A 2025-era rewrite has the same members as before 2026-07-28 support.
+ */
 function withAuthorizedEpoch(
 	message: JSONRPCMessage,
 	epoch: string,
 	tool: string,
 	inputFailure?: FileFailure,
+	modernServerInfo?: Implementation,
 ): JSONRPCMessage {
 	if (isJSONRPCErrorResponse(message)) {
 		if (
@@ -265,13 +282,22 @@ function withAuthorizedEpoch(
 	});
 	if (inputFailure !== undefined || isSdkInputValidationError(message))
 		logToolError(structuredContent.code, tool);
+	const sdkMeta = isJSONRPCResultResponse(message)
+		? message.result._meta
+		: undefined;
 	return {
 		jsonrpc: "2.0",
 		id: message.id,
 		result: {
+			...(modernServerInfo === undefined ? {} : { resultType: "complete" }),
 			content: [{ type: "text", text: toolErrorText(structuredContent) }],
 			isError: true,
 			structuredContent,
+			...(modernServerInfo === undefined
+				? {}
+				: {
+						_meta: sdkMeta ?? { [SERVER_INFO_META_KEY]: modernServerInfo },
+					}),
 		},
 	};
 }
@@ -318,6 +344,74 @@ class McpJsonTransport implements Transport {
 		this.onmessage?.(message);
 		return this.pending;
 	}
+}
+
+/**
+ * Return true when the message carries the 2026-07-28 per-request envelope claim, that is a
+ * protocol version key in `params._meta`. A message without it is 2025-era traffic, so an
+ * unknown `MCP-Protocol-Version` header on it keeps the earlier
+ * `400 {"error":"unsupported_protocol_version"}` answer.
+ */
+function claimsModernEnvelope(message: JSONRPCMessage): boolean {
+	if (!("params" in message)) return false;
+	const meta: unknown = message.params?._meta;
+	return (
+		typeof meta === "object" &&
+		meta !== null &&
+		PROTOCOL_VERSION_META_KEY in meta
+	);
+}
+
+/**
+ * The SDK answer to one exchange in either era: the JSON-RPC message, or null for `202`.
+ * The 2025-era transport always reports status 200. The 2026-07-28 path reports the SDK status.
+ */
+interface ModernExchange {
+	/** Rewritten JSON-RPC response, or null when the SDK accepted a notification. */
+	message: JSONRPCMessage | null;
+	/** HTTP status that the SDK chose, for example 400 for -32020 or 404 for -32601. */
+	status: number;
+}
+
+/**
+ * Serve one 2026-07-28 message through the public SDK entry point.
+ * `createMcpHandler` binds the server to the claimed revision and checks the `Mcp-Method`
+ * and `Mcp-Name` headers (-32020), the revision (-32022), and unknown methods (404, -32601).
+ * The handler answers this one request only, so it holds no state between requests. The
+ * body is already read, so the SDK gets the parsed message and never reads the request body.
+ * A JSON answer gets the same epoch rewrite as the 2025-era transport. Any other answer
+ * throws, and the caller turns it into `500 internal_error`.
+ */
+async function serveModernExchange(
+	server: McpServer,
+	request: Request,
+	message: JSONRPCMessage,
+	epoch: string,
+	tool: string,
+	inputFailure: FileFailure | undefined,
+	serverInfo: Implementation,
+): Promise<ModernExchange> {
+	const handler = createMcpHandler(() => server, { legacy: "reject" });
+	const response = await handler.fetch(request, { parsedBody: message });
+	if (response.status === 202) {
+		await response.body?.cancel();
+		return { message: null, status: 202 };
+	}
+	const contentType = (response.headers.get("content-type") ?? "")
+		.split(";", 1)[0]
+		.trim()
+		.toLowerCase();
+	if (contentType !== "application/json") {
+		await response.body?.cancel();
+		throw new Error("MCP SDK answered without a JSON body");
+	}
+	const answer: unknown = JSON.parse(await response.text());
+	if (!isJSONRPCResultResponse(answer) && !isJSONRPCErrorResponse(answer))
+		throw new Error("MCP SDK answered without a JSON-RPC response");
+	return {
+		message: withAuthorizedEpoch(answer, epoch, tool, inputFailure, serverInfo),
+		status: response.status,
+	};
 }
 
 /**
@@ -483,16 +577,6 @@ export async function handleMcpHttp(
 				env.SERVICE_ORIGIN,
 			);
 		const protocolVersion = request.headers.get("mcp-protocol-version");
-		if (
-			protocolVersion !== null &&
-			!SUPPORTED_PROTOCOL_VERSIONS.includes(protocolVersion)
-		)
-			return ownedHttpFailure(
-				400,
-				"unsupported_protocol_version",
-				release,
-				request.signal,
-			);
 		const body = await readEnvelope(request);
 		checkEnvelopeStructure(body);
 		const parsedMessage: unknown = JSON.parse(body);
@@ -502,6 +586,61 @@ export async function handleMcpHttp(
 		)
 			return ownedHttpFailure(400, "invalid_request", release, request.signal);
 		const message: JSONRPCMessage = parsedMessage;
+		if (
+			protocolVersion !== null &&
+			!SUPPORTED_PROTOCOL_VERSIONS.includes(protocolVersion) &&
+			protocolVersion !== MODERN_PROTOCOL_VERSION &&
+			!claimsModernEnvelope(message)
+		)
+			return ownedHttpFailure(
+				400,
+				"unsupported_protocol_version",
+				release,
+				request.signal,
+			);
+		// A request without the per-request `_meta` claim is 2025-era traffic and keeps the
+		// earlier behavior. A claim selects the 2026-07-28 path or an SDK ladder refusal.
+		const route = classifyInboundRequest({
+			httpMethod: "POST",
+			protocolVersionHeader: protocolVersion ?? undefined,
+			mcpMethodHeader: request.headers.get("mcp-method") ?? undefined,
+			mcpNameHeader: request.headers.get("mcp-name") ?? undefined,
+			body: message,
+		});
+		if (route.kind === "reject")
+			return encodedResponse(
+				{
+					jsonrpc: "2.0",
+					id: isJSONRPCRequest(message) ? message.id : undefined,
+					error: {
+						code: route.code,
+						message: route.message,
+						...(route.data === undefined ? {} : { data: route.data }),
+					},
+				},
+				release,
+				request.signal,
+				undefined,
+				route.httpStatus,
+			);
+		// The route kind selects the era. A modern route without a revision still takes the
+		// SDK path, which refuses it with -32022.
+		const modernRevision =
+			route.kind === "modern"
+				? (route.classification.revision ?? MODERN_PROTOCOL_VERSION)
+				: undefined;
+		if (route.kind === "modern" && message.method === "subscriptions/listen")
+			return encodedResponse(
+				{
+					jsonrpc: "2.0",
+					id: isJSONRPCRequest(message) ? message.id : undefined,
+					error: { code: METHOD_NOT_FOUND, message: "Method not found" },
+				},
+				release,
+				request.signal,
+				undefined,
+				404,
+			);
 		const callName =
 			"method" in message && message.method === "tools/call"
 				? message.params?.name
@@ -546,12 +685,14 @@ export async function handleMcpHttp(
 		const responseProduction = new Promise<void>((resolve) => {
 			resolveResponseProduction = resolve;
 		});
-		const negotiatedVersion = negotiatedProtocolVersion(
-			message,
-			protocolVersion,
-		);
-		if ("method" in message && message.method === "initialize")
+		const negotiatedVersion =
+			modernRevision ?? negotiatedProtocolVersion(message, protocolVersion);
+		if (modernRevision === undefined && message.method === "initialize")
 			logMcpInitialize(message.params, negotiatedVersion);
+		const branding = {
+			title: env.MCP_SERVER_TITLE,
+			description: env.MCP_SERVER_DESCRIPTION,
+		};
 		const server = createMcpServer(
 			identity,
 			gateway,
@@ -567,26 +708,35 @@ export async function handleMcpHttp(
 			},
 			admissionReservation,
 			env.SERVICE_ORIGIN,
-			{
-				title: env.MCP_SERVER_TITLE,
-				description: env.MCP_SERVER_DESCRIPTION,
-			},
+			branding,
 			negotiatedVersion,
 		);
 		const inputFailure = mutationInputFailure(
 			callName,
 			message.params?.arguments,
 		);
-		const transport = new McpJsonTransport(
-			epoch.epoch,
-			typeof callName === "string" ? callName : "unknown",
-			inputFailure,
-		);
+		const toolName = typeof callName === "string" ? callName : "unknown";
 		closeServer = () => server.close();
-		const processing = (async () => {
-			await server.connect(transport);
-			return transport.receive(message);
-		})();
+		const processing: Promise<ModernExchange> =
+			modernRevision === undefined
+				? (async () => {
+						const transport = new McpJsonTransport(
+							epoch.epoch,
+							toolName,
+							inputFailure,
+						);
+						await server.connect(transport);
+						return { message: await transport.receive(message), status: 200 };
+					})()
+				: serveModernExchange(
+						server,
+						request,
+						message,
+						epoch.epoch,
+						toolName,
+						inputFailure,
+						mcpServerInfo(env.SERVICE_ORIGIN, branding, modernRevision),
+					);
 		const processed = deadlineLease
 			? await waitForReadSlotWork(deadlineLease, processing)
 			: { kind: "completed" as const, value: await processing };
@@ -606,7 +756,17 @@ export async function handleMcpHttp(
 			void processing.then(discard, discard).catch(() => undefined);
 			return httpFailure(500, "internal_error", false, env.SERVICE_ORIGIN);
 		}
-		const response = processed.value;
+		const { message: response, status: sdkStatus } = processed.value;
+		// Log only a discover that the SDK answered, so a refused probe never reports a
+		// protocol version that was not negotiated.
+		if (
+			modernRevision !== undefined &&
+			message.method === "server/discover" &&
+			sdkStatus === 200 &&
+			response !== null &&
+			isJSONRPCResultResponse(response)
+		)
+			logMcpDiscover(message.params, negotiatedVersion);
 		if (readOwner?.sourceComplete) {
 			releaseRead?.();
 			releaseRead = undefined;
@@ -639,9 +799,13 @@ export async function handleMcpHttp(
 			release,
 			request.signal,
 			readOwner,
-			inputFailure?.kind === "idempotency_key_required"
+			// The missing-key status applies to the rewritten tool result only. An SDK refusal
+			// such as -32020 keeps the status that the SDK chose.
+			inputFailure?.kind === "idempotency_key_required" &&
+				sdkStatus === 200 &&
+				isJSONRPCResultResponse(response)
 				? encodeFileFailure(inputFailure).status
-				: 200,
+				: sdkStatus,
 			deadlineLease,
 		);
 	} catch (error) {

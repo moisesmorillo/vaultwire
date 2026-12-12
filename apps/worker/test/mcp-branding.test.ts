@@ -88,5 +88,8 @@ describe("MCP server branding", () => {
 			title: "Team",
 		});
 		expect(mcpServerInfo(origin, {}, "2025-11-25")).toHaveProperty("icons");
+		expect(mcpServerInfo(origin, {}, "2026-07-28")).toEqual(
+			mcpServerInfo(origin, {}, "2025-11-25"),
+		);
 	});
 });
