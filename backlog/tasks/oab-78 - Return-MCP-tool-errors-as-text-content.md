@@ -1,10 +1,10 @@
 ---
 id: OAB-78
 title: Return MCP tool errors as text content
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-11T22:59:59Z'
-updated_date: '2026-12-12T18:09:42Z'
+updated_date: '2026-12-12T21:34:43Z'
 labels: []
 dependencies: []
 documentation:
@@ -47,7 +47,7 @@ Failure path: `apps/worker/src/infrastructure/sqlite/history.ts` returns `{ kind
 - [x] #3 Mutation receipts still pass McpMutationOutputSchema and also carry the serialized JSON in content. Read, list, and search results keep empty content (owner decision D1, 2026-12-11).
 - [x] #4 The append_under_heading description states the heading format, and docs/spec.md records any leading-hash normalization.
 - [x] #5 Each tool error writes one structured log line with the event, code, and tool, and no note path or note content (path removed after review finding F1).
-- [ ] #6 A manual Claude Code call with an absent heading shows heading_not_found instead of Unknown error.
+- [x] #6 A manual Claude Code call with an absent heading shows heading_not_found instead of Unknown error.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -71,4 +71,12 @@ Implemented. RED: new/updated tests failed with 'expected [] to have a length of
 Review round 1. F1 closed: log has event, code, tool only; path removed from log, helper and spec; test asserts no path and no content. F2 closed: invalid_request is logged only for inputFailure or SDK text starting 'Input validation error'; thrown errors log nothing; client output unchanged. The thrown-error test passed before the fix too (weak control); it guards the behavior but did not fail first. F3 closed: text block omits note content and adds content_omitted true; structuredContent unchanged; 412 test added. F4 closed: spec states the rule covers REST heading append; REST test added. F5 closed: finally restore, negative and duplicate cases, empty content asserted for search, history, validate_base. F6 closed: toolErrorText takes McpToolError, no fallback.
 
 Reconciled 2026-12-12: PR #207 merged and released in worker 2.2.1. AC 1-5 verified by tests in apps/worker/test/f2/mcp-mutations.test.ts and the mcp_tool_error log in apps/worker/src/transport/mcp.ts. AC 5 text updated to match review finding F1. AC 6 stays open: it needs an owner-requested Claude Code call to a vault note. The last local Unknown error (2026-12-12 00:10 UTC) came before the 2.2.1 deploy (02:11 UTC).
+
+AC 6 proof 2026-12-12 (worker 2.5.0, owner-authorized call): Claude Code called append_under_heading on an existing agent log note with an absent heading. The tool returned heading_not_found with the structured error JSON, not Unknown error. The note ETag and size did not change.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+MCP tool errors now return one text block with the error code, message and structured JSON, so clients such as Claude Code show heading_not_found and similar codes instead of Unknown error. Mutation receipts also carry their JSON as text, and read results keep empty content (owner decision D1). append_under_heading tolerates one leading Markdown heading marker (D2). Each tool error writes one mcp_tool_error log line with the event, code and tool only. Shipped in PR #207 (worker 2.2.1) and proven with a real Claude Code call on 2026-12-12.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: OAB-87
 title: Serve /favicon.ico for clients that use the domain favicon
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-12T19:07:30Z'
-updated_date: '2026-12-12T20:49:31Z'
+updated_date: '2026-12-12T21:44:17Z'
 labels: []
 dependencies: []
 priority: low
@@ -31,7 +31,7 @@ ChatGPT showed a placeholder icon after the OAB-80 deploy, although initialize r
 <!-- AC:BEGIN -->
 - [x] #1 GET and HEAD /favicon.ico return 200 image/x-icon with a valid ICO header and the expected frames; other methods and path variants stay closed.
 - [x] #2 The drift or generation test fails if the ICO does not match the documented generation from the source PNG.
-- [ ] #3 After deploy, curl shows the ICO, and the task notes record whether ChatGPT then shows the icon.
+- [x] #3 After deploy, curl shows the ICO, and the task notes record whether ChatGPT then shows the icon.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -55,4 +55,12 @@ Review fixes (2026-12-12):
 - Validation: bun run docs:check exit 0; bun run check exit 0 (tooling 112, protocol 349, plugin 951, worker 1030 + 139 + 212); apps/worker bun run preflight exit 0.
 
 Production result 2026-12-12 (worker 2.4.0): GET /favicon.ico returns 200 image/x-icon, 4232 bytes, equal to the repo file. After reconnecting, ChatGPT still shows its generic placeholder icon, category Other and website Not available. Research: OpenAI documents only the app Manage menu logo control (when available) and dashboard submission metadata (logo, category, website) as icon sources. A developer-mode refresh pulls only tools, descriptions and server instructions. No source shows that ChatGPT reads serverInfo.icons, websiteUrl or the domain favicon. Category is not an MCP field (not in Implementation or registry server.json). AC #3 stays open until the follow-up task records the Claude result.
+
+AC 3 result 2026-12-12 (worker 2.5.0): mcp_initialize logs show ChatGPT (clientInfo openai-mcp 1.0.0) negotiates 2025-11-25, so it receives serverInfo.icons, and /favicon.ico serves the ICO. ChatGPT still shows its placeholder icon. This is a ChatGPT limitation for developer-mode apps. OpenAI documents only the app Manage menu logo control and dashboard submission metadata.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The Worker serves /favicon.ico (16, 32 and 48 px PNG frames generated from the brand PNG) for GET and HEAD, with a drift test against docs/assets. Shipped in PR #215 (worker 2.4.0). ChatGPT negotiates 2025-11-25 and receives serverInfo.icons, but still shows a placeholder icon for developer-mode apps. That is a client limitation, not a server defect.
+<!-- SECTION:FINAL_SUMMARY:END -->
