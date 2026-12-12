@@ -175,12 +175,19 @@ describe("MCP server branding", () => {
 		});
 	});
 
-	it("sends full branding when an unknown client version negotiates 2025-11-25", async () => {
-		const result = await initialize("2099-01-01");
-		expect(result.protocolVersion).toBe("2025-11-25");
-		expect(result.serverInfo).toHaveProperty("icons");
-		expect(result.serverInfo).toHaveProperty("websiteUrl", ORIGIN);
-	});
+	// "2024-01-01" sorts below every gate, so a raw passthrough of the requested
+	// version would drop all branding there while the SDK still answers 2025-11-25.
+	it.each(["2099-01-01", "2024-01-01"])(
+		"sends full branding when unsupported version %s negotiates 2025-11-25",
+		async (requested) => {
+			const result = await initialize(requested);
+			expect(result.protocolVersion).toBe("2025-11-25");
+			expect(result.serverInfo).toHaveProperty("title", "Vaultwire");
+			expect(result.serverInfo).toHaveProperty("description");
+			expect(result.serverInfo).toHaveProperty("icons");
+			expect(result.serverInfo).toHaveProperty("websiteUrl", ORIGIN);
+		},
+	);
 
 	it("completes a 2025-06-18 handshake with the name, version, and title only", async () => {
 		const result = await initialize("2025-06-18");

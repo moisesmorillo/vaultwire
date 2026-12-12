@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11T23:00:03Z'
-updated_date: '2026-12-12T16:20:54Z'
+updated_date: '2026-12-12T16:24:47Z'
 labels: []
 dependencies: []
 documentation:
@@ -60,6 +60,8 @@ MCP 2025-11-25 (SEP-973) allows `serverInfo.icons` in `initialize`, together wit
 6. After deploy: curl the assets, MCP Inspector initialize, then Claude web, mobile and ChatGPT with existing and new connectors. Record the result or the client limitation in the notes.
 
 7. Owner change 2026-12-12: optional vars MCP_SERVER_TITLE and MCP_SERVER_DESCRIPTION, with defaults in code. An empty or too-long value uses the default. websiteUrl and icons come from SERVICE_ORIGIN. A deployer replaces the bundled icon file to change the icon.
+
+8. Review change 2026-12-12: branding follows the negotiated protocol version. 2025-03-26 and older get name and version. 2025-06-18 adds title. 2025-11-25 adds description, websiteUrl and icons (?v=1). Rollback for a client defect is a revert of this PR.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
