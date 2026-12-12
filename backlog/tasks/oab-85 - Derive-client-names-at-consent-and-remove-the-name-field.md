@@ -1,0 +1,65 @@
+---
+id: OAB-85
+title: Derive client names at consent and remove the name field
+status: In Progress
+assignee:
+  - '@claude'
+created_date: '2026-12-12T17:56:15Z'
+updated_date: '2026-12-12T18:09:05Z'
+labels: []
+dependencies: []
+priority: medium
+type: feature
+ordinal: 127000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+### Need
+
+The consent page asks the owner for a client name in an empty field. An empty field stores "OAuth client". The client already sends client_name at registration, and the page shows it. The owner wants a consent page with only Approve and Deny, and specific names in /owner/clients, such as "Claude", "ChatGPT", "Claude Code · macOS" or "Obsidian · Mac".
+
+### Contract
+
+- Remove the client_name input from the consent page. The consent POST ignores any client_name form field.
+- The Worker derives the stored name from three signals: the registered redirect_uri host, the registered client_name, and the platform of the owner's consent browser (Sec-CH-UA-Platform, else User-Agent).
+- Brand detection uses a fixed list. A web brand matches by its exact redirect host (for example claude.ai -> Claude, chatgpt.com -> ChatGPT). A local client (loopback, localhost, or a custom scheme) matches by a normalized client_name pattern (for example Claude Code, Codex, Cursor, VS Code, Windsurf, Gemini CLI, MCP Inspector).
+- Web connectors are account-wide and get no platform suffix. Local clients get " · <platform>" (macOS, iOS, iPadOS, Android, Windows, Linux, ChromeOS), and the suffix is left out when the platform is unknown.
+- The Vaultwire plugin redirect gives "Obsidian · <client_name>".
+- An unknown client keeps its sanitized client_name, with the platform suffix if it is local. With no usable name, the default is "OAuth client".
+- Sanitize every name: remove control characters, collapse spaces, trim, and limit to 80 characters. HTML escaping stays at render time.
+- Existing client names do not change. Rename in the console stays.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 The consent page has no client name field and only Approve and Deny buttons, plus the existing scope checkboxes.
+- [ ] #2 Tests cover each listed brand, an unknown local client, an unknown web client, a missing client_name, the plugin redirect, and each platform signal, including an unknown platform.
+- [ ] #3 A client cannot get a web brand name through client_name alone. Web brands need the exact registered redirect host.
+- [ ] #4 Stored names have no control characters, are at most 80 characters, and render escaped in the consent page and the console.
+- [ ] #5 Spec section 9 and the owner console documentation describe the derived names.
+<!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Research: for each popular MCP client (Claude, ChatGPT, Claude Code, Codex, Cursor, VS Code, Windsurf, Gemini CLI, Zed, Goose, LM Studio, Raycast, Mistral Le Chat, Perplexity, MCP Inspector), find the DCR client_name and redirect_uri from public docs, source code or issues. Keep only entries with evidence. Record the sources in the task notes.
+2. RED: unit tests for a pure deriveClientName(redirectUri, clientName, platformSignals) in the application layer, plus consent page and consent POST tests (no input, form client_name ignored, stored name).
+3. GREEN: brand table as data, platform parser, sanitizer. The consent handler reads the registered client (redirect_uri, client_name) and the request headers and passes the derived name to beginClientConsent.
+4. Spec section 9 and console docs.
+5. Commit after OAB-84 in the same branch. One PR for both tasks.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implementation 2026-12-12:
+- RED: apps/worker/test/application-client-names.test.ts failed to import the missing module; consent-page.test.ts failed (page still had client_name); test/f2/oauth.test.ts 'stores a derived client name and ignores a submitted client_name' failed with 'Named client' instead of 'Claude Code · macOS', and the escaped-facts test failed on name="client_name".
+- GREEN: new pure apps/worker/src/application/client-names.ts (deriveClientName, parseClientPlatform, sanitizeClientName; brand tables as data). The consent POST in infrastructure/auth/oauth.ts reads the registered client via api.lookupClient (redirectUris, clientName) plus Sec-CH-UA-Platform and User-Agent, and passes the derived name to beginClientConsent. The form field is gone from transport/owner-pages/consent.ts; the POST ignores client_name.
+- Rules: plugin DEVICE_CALLBACK_URI -> 'Obsidian · <device name>'. Web brand only when every registered redirect matches the same rule: Claude https://claude.ai|claude.com/api/mcp/auth_callback; ChatGPT https://chatgpt.com/connector_platform_oauth_redirect or /connector/oauth/ prefix; Microsoft Copilot Studio global.consent.azure-apim.net /redirect/ prefix. Local (loopback or custom scheme) -> brand by normalized client_name (Claude Code, Claude Desktop, Codex, Cursor incl. cursor://anysphere.cursor-mcp/, VS Code, Gemini CLI, Zed, goose, MCP Inspector, Cline, Continue, opencode, Windsurf) or own name, plus ' · <platform>'. A name equal to a web brand without its redirect, or no name, becomes 'OAuth client' (spoof guard). Names sanitized to <= 80 UTF-16 units, no control characters.
+- CIMD: @cloudflare/workers-oauth-provider 1.2.4 supports CIMD (clientIdMetadataDocumentEnabled), but this Worker sets it to false (oauth.ts createAuthorizationServerOptions), so no CIMD path was built. If CIMD is enabled later, the brand table must gain exact client_id rules: Claude Code https://claude.ai/oauth/claude-code-client-metadata, ChatGPT https://chatgpt.com/oauth/client.json, Codex https://chatgpt.com/oauth/codex/client.json, goose https://goose-docs.ai/oauth/client-metadata.json.
+- Redirect and client_name evidence came from the coordinator's public research of 2026-12-12; that brief named no other source URLs.
+- Docs: docs/spec.md §9 consent paragraph and docs/api/worker.md Authorization.
+- bun run docs:check and bun run check exit 0.
+<!-- SECTION:NOTES:END -->

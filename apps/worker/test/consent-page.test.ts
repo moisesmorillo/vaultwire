@@ -88,9 +88,8 @@ describe("consent page rendering", () => {
 		expect(html).toContain(
 			'<input type="hidden" name="handle" value="consent-handle">',
 		);
-		expect(html).toContain(
-			'<label>Client name <input name="client_name" maxlength="80"></label>',
-		);
+		expect(html).not.toContain("client_name");
+		expect(html).not.toContain("Client name");
 		expect(html).toContain(
 			'<button name="decision" value="approve">Approve access</button>',
 		);

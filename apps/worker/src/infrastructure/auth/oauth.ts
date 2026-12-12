@@ -12,6 +12,7 @@ import {
 	LocalAuthConfigurationSchema,
 	VaultScopeSchema,
 } from "@vaultwire/protocol";
+import { deriveClientName } from "@worker/application/client-names";
 import type {
 	OwnerCleanupExternalCallBudget,
 	ProviderGrantCleanup,
@@ -264,7 +265,13 @@ export function createAuthorizationServerOptions(
 	};
 }
 
-/** Render Access-protected consent and complete or decline the provider request. */
+/**
+ * Render Access-protected consent and complete or decline the provider request.
+ *
+ * The consent form has no name field, and the POST ignores any `client_name` form field.
+ * On approval, the Worker derives the stored client name from the registered client
+ * (redirect URIs and `client_name`) and the browser's platform headers.
+ */
 export function createAuthorizeHandler(): ExportedHandler<Env> {
 	const app = new Hono<{ Bindings: Env }>();
 	app.get("/authorize", async (context) => {
@@ -366,16 +373,22 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 			}
 			if (!selectedScopes.includes("vault:read"))
 				return context.text("Invalid consent scopes", 400);
-			const name = String(form.get("client_name") ?? "")
-				.trim()
-				.slice(0, 80);
+			const registered = await api.lookupClient(consent.request.clientId);
+			const name = deriveClientName({
+				redirectUris: registered?.redirectUris ?? [],
+				clientName: registered?.clientName,
+				platform: {
+					secChUaPlatform: context.req.header("sec-ch-ua-platform") ?? null,
+					userAgent: context.req.header("user-agent") ?? null,
+				},
+			});
 			const registry = context.env.VAULTS.get(
 				context.env.VAULTS.idFromName(context.env.VAULT_OBJECT_NAME),
 			);
 			const fence = await registry.beginClientConsent(
 				owner.subject,
 				consent.request.clientId,
-				name || "OAuth client",
+				name,
 			);
 			const ownerIdentity = await deriveProviderUserId(
 				owner.subject,

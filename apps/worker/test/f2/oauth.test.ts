@@ -82,7 +82,9 @@ function requireValue<T>(value: T | null | undefined, label: string): T {
  * Create one authorization request and exchange its code using the real entry point.
  * `resource` names the RFC 8707 indicator sent on both requests. The parameter default is
  * the origin resource that the plugin sends. `null` omits the indicator, so the server
- * `defaultResource` applies, which is `<origin>/mcp`.
+ * `defaultResource` applies, which is `<origin>/mcp`. `consentHeaders` adds browser
+ * headers, such as platform hints, to the consent POST only. The consent form always
+ * submits a `client_name` field, which the Worker must ignore.
  */
 async function issueAccessToken(
 	clientId: string,
@@ -91,6 +93,7 @@ async function issueAccessToken(
 	redirectUri = "https://flow.test/callback",
 	selectedScopes = scope.split(" "),
 	resource: string | null = "https://service.test",
+	consentHeaders: Record<string, string> = {},
 ): Promise<{
 	access_token: string;
 	refresh_token: string;
@@ -126,6 +129,7 @@ async function issueAccessToken(
 		method: "POST",
 		redirect: "manual",
 		headers: {
+			...consentHeaders,
 			"content-type": "application/x-www-form-urlencoded",
 			cookie,
 			"Cf-Access-Jwt-Assertion": assertion,
@@ -1287,6 +1291,66 @@ describe("production OAuth entry", () => {
 		).toBe(400);
 	});
 
+	it("stores a derived client name and ignores a submitted client_name", async () => {
+		const assertion = await ownerAssertion();
+		const loopback = "http://127.0.0.1:33418/callback";
+		const cases: {
+			redirect: string;
+			name: string;
+			headers: Record<string, string>;
+			expected: string;
+		}[] = [
+			{
+				redirect: loopback,
+				name: "Claude Code",
+				headers: { "sec-ch-ua-platform": '"macOS"' },
+				expected: "Claude Code · macOS",
+			},
+			{
+				redirect: loopback,
+				name: "Claude",
+				headers: {
+					"user-agent":
+						"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+				},
+				expected: "OAuth client · Windows",
+			},
+			{
+				redirect: "https://flow.test/callback",
+				name: "Synthetic\u0007 flow   client",
+				headers: { "sec-ch-ua-platform": '"macOS"' },
+				expected: "Synthetic flow client",
+			},
+			{
+				redirect: DEVICE_CALLBACK_URI,
+				name: "Mac",
+				headers: { "sec-ch-ua-platform": '"macOS"' },
+				expected: "Obsidian · Mac",
+			},
+		];
+		const vault = env.VAULTS.get(
+			env.VAULTS.idFromName(
+				requireValue(env.VAULT_OBJECT_NAME, "vault object name"),
+			),
+		);
+		for (const item of cases) {
+			const client = await registerPublicClient(item.redirect, item.name);
+			await issueAccessToken(
+				client.client_id,
+				assertion,
+				"vault:read",
+				item.redirect,
+				["vault:read"],
+				"https://service.test",
+				item.headers,
+			);
+			const listed = (await vault.listClients("synthetic-owner")).clients.find(
+				(entry) => entry.client_id === client.client_id,
+			);
+			expect(listed?.name).toBe(item.expected);
+		}
+	});
+
 	it("registers public clients through production OAuth", async () => {
 		const client = await registerPublicClient();
 		expect(client.client_id).toEqual(expect.any(String));
@@ -1345,7 +1409,7 @@ describe("production OAuth entry", () => {
 		expect(html).toContain("&lt;script&gt;");
 		expect(html).toContain("https://client.test/callback?value=a&amp;next=b");
 		expect(html).toContain("vault:read");
-		expect(html).toContain('name="client_name"');
+		expect(html).not.toContain('name="client_name"');
 	});
 
 	it.each([
