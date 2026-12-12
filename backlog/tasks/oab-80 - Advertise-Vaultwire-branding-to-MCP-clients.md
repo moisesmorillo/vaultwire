@@ -1,11 +1,11 @@
 ---
 id: OAB-80
 title: Advertise Vaultwire branding to MCP clients
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-11T23:00:03Z'
-updated_date: '2026-12-12T21:44:17Z'
+updated_date: '2026-12-12T22:32:37Z'
 labels: []
 dependencies: []
 documentation:
@@ -45,7 +45,7 @@ MCP 2025-11-25 (SEP-973) allows `serverInfo.icons` in `initialize`, together wit
 - [x] #1 MCP Inspector shows serverInfo title, description, and icons in the format of the negotiated version.
 - [x] #2 The icon PNG returns HTTP 200 without authentication, with the correct MIME type and dimensions.
 - [x] #3 Route tests show that only the intended static assets are public and that /mcp, /owner/*, and vault data stay closed to anonymous requests. OAuth, reads, and writes keep working.
-- [ ] #4 New and existing connectors work. The task notes record the icon result in Claude web and mobile and in ChatGPT, cache behavior, any reconnection, and any client limitation.
+- [x] #4 New and existing connectors work. The task notes record the icon result in Claude web and mobile and in ChatGPT, cache behavior, any reconnection, and any client limitation.
 - [x] #5 The branding uses the configured service origin, stays portable to other deployments, and publishes no secrets.
 <!-- AC:END -->
 
@@ -83,4 +83,12 @@ Post-deploy evidence 2026-12-12 (worker 2.3.0, version 9816b27f): curl GET/HEAD 
 Client result 2026-12-12: ChatGPT shows title, description and version 1.0.0 from serverInfo, but not the icon or websiteUrl (see OAB-87 notes). Claude custom connectors do not read serverInfo.icons (anthropics/claude-ai-mcp#152). Public reports in that issue say Claude uses the Google favicon service for the connector domain. A probe of that service returns 404 for this deployment origin and 200 for mcp.linear.app. The deployment returns 404 for GET / and for plain http requests, so the favicon crawler finds no icon. A follow-up task covers a public home page with icon links and an http to https redirect. AC #4 stays open until that result.
 
 ChatGPT result 2026-12-12: mcp_initialize logs show openai-mcp 1.0.0 negotiates 2025-11-25 and gets title, description, websiteUrl and icons. ChatGPT shows the description and version, not the icon. The Claude connector backend (User-Agent Claude-User) also negotiates 2025-11-25 after a 2026-07-28 server/discover probe gets 400. AC 4 waits for the Claude icon result after the Google favicon service picks up the OAB-88 home page.
+
+Owner decision 2026-12-12: stop the icon work and accept the client limitations. Result: Claude Code, Claude web and mobile, and ChatGPT work after re-registration. ChatGPT ignores serverInfo.icons. Claude does not read serverInfo.icons, and the Google favicon service still returned 404 for the deployment at 22:21 UTC after the OAB-88 home page. If the owner reconnects Claude later and the favicon service returns 200 by then, Claude may show the icon.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+initialize returns title, description, websiteUrl and icons per negotiated protocol version, with optional env overrides for self-hosters, and the Worker serves the brand icons publicly. Shipped in PR #211 (worker 2.3.0). Clients show the title and description. Neither Claude nor ChatGPT shows the icon from serverInfo, a client limitation that the owner accepted on 2026-12-12.
+<!-- SECTION:FINAL_SUMMARY:END -->

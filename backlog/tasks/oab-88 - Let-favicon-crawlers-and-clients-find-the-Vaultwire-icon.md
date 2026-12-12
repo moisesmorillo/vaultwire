@@ -1,10 +1,10 @@
 ---
 id: OAB-88
 title: Let favicon crawlers and clients find the Vaultwire icon
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T20:59:55Z'
-updated_date: '2026-12-12T21:05:46Z'
+updated_date: '2026-12-12T22:32:37Z'
 labels:
   - worker
   - branding
@@ -22,11 +22,11 @@ Claude custom connectors do not read MCP serverInfo.icons. Public reports in ant
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 GET and HEAD / on the configured service origin return 200 text/html with the service title, description and link rel=icon tags for /favicon.ico, /favicon.png and /favicon.svg. The page sets no cookies, loads no script, holds no vault or owner data, and sends a restrictive CSP.
-- [ ] #2 Other methods on / and any other unknown path keep their current responses. /mcp, /owner/* and OAuth routes do not change.
-- [ ] #3 The Worker logs each MCP initialize with the negotiated protocol version and a sanitized client name and version, without tokens, grant IDs, client IDs or vault data.
-- [ ] #4 Spec and API docs describe the home page and the initialize log.
-- [ ] #5 After deploy, curl shows the home page, http requests redirect to https through the zone rule, and the task notes record the Google favicon service result and the Claude and ChatGPT icon result.
+- [x] #1 GET and HEAD / on the configured service origin return 200 text/html with the service title, description and link rel=icon tags for /favicon.ico, /favicon.png and /favicon.svg. The page sets no cookies, loads no script, holds no vault or owner data, and sends a restrictive CSP.
+- [x] #2 Other methods on / and any other unknown path keep their current responses. /mcp, /owner/* and OAuth routes do not change.
+- [x] #3 The Worker logs each MCP initialize with the negotiated protocol version and a sanitized client name and version, without tokens, grant IDs, client IDs or vault data.
+- [x] #4 Spec and API docs describe the home page and the initialize log.
+- [x] #5 After deploy, curl shows the home page, http requests redirect to https through the zone rule, and the task notes record the Google favicon service result and the Claude and ChatGPT icon result.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,4 +51,12 @@ Commands: bun run docs:check exit 0; bun run check exit 0 (worker 1040 + 139 + 2
 Risks: the log runs before the SDK processes initialize, so a request that the SDK later rejects is still logged. The page also shows a 64 px SVG mark. AC #5 (deploy, zone redirect, favicon service and client icon results) stays open.
 
 Review 2026-12-12 (96822d7, inline review on Opus because code-review-sol is not available in Claude Code): no correctness or security findings. Nit fixed: spec §8 now says the Claude favicon behavior comes from public reports. Zone rule: cloudflare-infra PR #38 added a 301 rule for vaultwire.mmorillo.dev over http with GET or HEAD to the same https path with the query string. OpenTofu plan showed 1 update (cloudflare_ruleset.mmorillo_dev_redirect) and the apply after merge succeeded. Live curl: http GET and HEAD return 301 to https, http POST returns 404.
+
+Production proof 2026-12-12 (worker 2.5.0): GET / returns 200 text/html with the title, icon links, CSP and no cookie. http GET and HEAD return 301 to https (cloudflare-infra PR #38), http POST returns 404, /mcp returns 401 and /owner/clients returns 302. The mcp_initialize log showed Claude Code, Claude web (backend) and ChatGPT negotiate 2025-11-25. The Google favicon service still returned 404 at 22:21 UTC, and the owner chose to stop the icon work. Claude and ChatGPT show no Vaultwire icon.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The Worker serves a public home page at / with the serverInfo title, description and icon links, so serverInfo.websiteUrl no longer points to a 404 and favicon crawlers can find the icon. A zone rule redirects http GET and HEAD to https. Each authorized initialize writes a sanitized mcp_initialize log line. Shipped in PR #218 (worker 2.5.0) and cloudflare-infra PR #38. The log showed which protocol each client negotiates and led to OAB-89. The Google favicon service had not picked up the icon when the owner stopped the icon work.
+<!-- SECTION:FINAL_SUMMARY:END -->

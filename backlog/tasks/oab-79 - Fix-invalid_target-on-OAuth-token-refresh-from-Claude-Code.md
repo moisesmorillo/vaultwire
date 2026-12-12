@@ -1,10 +1,10 @@
 ---
 id: OAB-79
 title: Fix invalid_target on OAuth token refresh from Claude Code
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-11T23:00:01Z'
-updated_date: '2026-12-12T21:35:19Z'
+updated_date: '2026-12-12T22:32:36Z'
 labels: []
 dependencies: []
 documentation:
@@ -49,8 +49,8 @@ Other causes to exclude: a repeated `resource` with different values, a value wi
 <!-- AC:BEGIN -->
 - [x] #1 A temporary sanitized log identifies the grant_type and resource values that Claude Code sends, and the task notes record them.
 - [x] #2 Tests in apps/worker/test show that a refresh with the canonical resource succeeds, an unknown resource fails with invalid_target, and a grant bound to the origin resource that refreshes for <origin>/mcp fails with invalid_target (resource_grant_mismatch), so each MCP connector reconnects once by hand (owner decision D4 revised 2026-12-11, option 1).
-- [ ] #3 In wrangler tail, Claude Code token calls return 200 during a session longer than one hour.
-- [ ] #4 After the access token expires, Claude Code keeps using the connector without a manual authentication.
+- [x] #3 In wrangler tail, Claude Code token calls return 200 during a session longer than one hour.
+- [x] #4 After the access token expires, Claude Code keeps using the connector without a manual authentication.
 - [x] #5 Claude web and mobile and ChatGPT still connect, and the task notes record any reconnection that the change needs.
 - [x] #6 No log contains tokens, authorization codes, verifiers, or vault content.
 <!-- AC:END -->
@@ -87,4 +87,12 @@ Reconciled 2026-12-12: PRs #206 and #209 merged, worker 2.2.2 deployed. AC 2 ver
 Reconciled 2026-12-12 (worker 2.5.0). AC 1: the Phase 1 evidence above records grant_type refresh_token and resource <origin>/mcp from Claude Code. AC 6: every Worker log statement (scheduled_export_skipped, READ_SETTLEMENT_*, packed export events, provider grant cleanup incomplete, mcp_tool_error, mcp_initialize) carries only event names, codes, reasons, IDs of export work and protocol versions. A wrangler tail sample of the live Worker had no bearer token, JWT, code_verifier or refresh token value. AC 5: Claude web and ChatGPT connected again after the owner re-registered every client on worker 2.4.0; mobile still needs a check. AC 3 and 4: an 80-minute POST tail started at 21:32 UTC after a Claude Code re-authentication at 21:30 UTC.
 
 AC 5 proof 2026-12-12: the owner confirmed Claude mobile and ChatGPT answered vault questions after re-registration. The tail showed ChatGPT (openai-mcp/1.0.0) and the Claude connector backend (Claude-User) calling /mcp with 200. The only reconnection was the planned re-registration of every client.
+
+AC 3 and 4 proof 2026-12-12 (worker 2.6.0, wrangler tail): at 22:29:43 UTC the claude.ai connector backend refreshed its token at /oauth/token with 200, about one hour after the owner reconnected Claude. At 22:31 UTC a new Claude Code process used the connector without manual authentication (server/discover, tools/list and tools/call 200). ChatGPT also refreshed with 200 at 22:19 UTC. Owner change on 2026-12-12: Claude Code now reaches Vaultwire only through the claude.ai connector. The local CLI entry was removed and its grant revoked, and the next CLI call got 401 as expected. So the CLI-owned refresh path no longer exists, and the connector refresh is the Claude Code refresh path.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Token refresh for MCP clients works. Vaultwire serves two protected resources: the origin for /v1 (plugin) and <origin>/mcp for MCP clients. A refresh with resource <origin>/mcp no longer fails with invalid_target. Shipped in PRs #206 and #209 (worker 2.2.2). Each MCP connector reconnected once. Production proof on 2026-12-12: connector token refreshes for Claude and ChatGPT returned 200, and Claude Code kept working without manual authentication. Logs hold no tokens, codes or vault content.
+<!-- SECTION:FINAL_SUMMARY:END -->
