@@ -2871,4 +2871,114 @@ describe("production OAuth entry", () => {
 		);
 		expect(token.scope).toBe("vault:read");
 	});
+
+	describe("invalid_target diagnostic", () => {
+		const verifier = "sentinel-verifier-3";
+		const bearer = "Bearer sentinel-bearer-5";
+
+		/**
+		 * Post a form token request with an unknown resource and capture console output.
+		 * The grant factory receives a freshly registered client id so refresh grants can be real.
+		 */
+		async function postUnknownResource(
+			makeGrant: (clientId: string) => Promise<Record<string, string>>,
+			resources: string[],
+		): Promise<{
+			response: Response;
+			body: string;
+			warnings: string[];
+			all: string;
+			sentSecrets: string[];
+			clientId: string;
+		}> {
+			const client = await registerPublicClient();
+			const grant = await makeGrant(client.client_id);
+			const spies = (["warn", "log", "info", "error"] as const).map((name) =>
+				vi.spyOn(console, name).mockImplementation(() => undefined),
+			);
+			try {
+				const form = new URLSearchParams({
+					...grant,
+					client_id: client.client_id,
+					code_verifier: verifier,
+				});
+				for (const resource of resources) form.append("resource", resource);
+				const response = await SELF.fetch("https://service.test/oauth/token", {
+					method: "POST",
+					headers: {
+						"content-type": "application/x-www-form-urlencoded",
+						authorization: bearer,
+					},
+					body: form,
+				});
+				const body = await response.text();
+				const lines = spies.map((spy) =>
+					spy.mock.calls.map((call) => call.map(String).join(" ")),
+				);
+				return {
+					response,
+					body,
+					warnings: (lines[0] ?? []).filter((line) =>
+						line.includes("oauth_invalid_target"),
+					),
+					all: lines.flat().join("\n"),
+					sentSecrets: [
+						verifier,
+						bearer,
+						...Object.entries(grant)
+							.filter(([key]) => key === "code" || key === "refresh_token")
+							.map(([, value]) => value),
+					],
+					clientId: client.client_id,
+				};
+			} finally {
+				vi.restoreAllMocks();
+			}
+		}
+
+		it.each([
+			[
+				"refresh_token",
+				async (clientId: string) => {
+					const token = await issueAccessToken(
+						clientId,
+						await ownerAssertion(),
+						"vault:read",
+					);
+					return {
+						grant_type: "refresh_token",
+						refresh_token: token.refresh_token,
+					};
+				},
+			],
+			[
+				"authorization_code",
+				async () => ({
+					grant_type: "authorization_code",
+					code: "sentinel-code-1",
+					redirect_uri: "https://flow.test/callback",
+				}),
+			],
+		])(
+			"logs one sanitized warning for a %s grant",
+			async (grantType, makeGrant) => {
+				const long = `https://service.test/${"a".repeat(400)}`;
+				const result = await postUnknownResource(makeGrant, [
+					"https://service.test/mcp",
+					long,
+				]);
+				expect(result.response.status).toBe(400);
+				expect(JSON.parse(result.body).error).toBe("invalid_target");
+				expect(result.warnings).toHaveLength(1);
+				expect(JSON.parse(result.warnings[0] ?? "{}")).toEqual({
+					event: "oauth_invalid_target",
+					grant_type: grantType,
+					client_id: result.clientId,
+					resource: ["https://service.test/mcp", long.slice(0, 256)],
+				});
+				for (const secret of result.sentSecrets)
+					expect(result.all).not.toContain(secret);
+			},
+		);
+	});
 });

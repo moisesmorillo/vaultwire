@@ -13,6 +13,7 @@ import {
 	readVerifiedAuthorization,
 } from "@worker/infrastructure/auth/oauth";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
+import { observeInvalidTarget } from "@worker/transport/oauth-diagnostics";
 import { openPage } from "@worker/transport/open-page";
 import type {
 	OwnerBlobGcResolver,
@@ -266,7 +267,9 @@ const worker = {
 		);
 		const provider = createOAuthWorker(env, api, createLocalAuthHandler());
 		return provider
-			? provider.fetch(request, env, executionContext)
+			? observeInvalidTarget(request, (forwarded) =>
+					provider.fetch(forwarded, env, executionContext),
+				)
 			: Promise.resolve(
 					new Response("OAuth is not configured", {
 						status: 503,

@@ -1,9 +1,10 @@
 ---
 id: OAB-79
 title: Fix invalid_target on OAuth token refresh from Claude Code
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-11T23:00:01Z'
+updated_date: '2026-12-12T01:03:46Z'
 labels: []
 dependencies: []
 documentation:
@@ -53,3 +54,21 @@ Other causes to exclude: a repeated `resource` with different values, a value wi
 - [ ] #5 Claude web and mobile and ChatGPT still connect, and the task notes record any reconnection that the change needs.
 - [ ] #6 No log contains tokens, authorization codes, verifiers, or vault content.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Phase 1 (PR A, diagnostic):
+1. RED: a test sends POST /oauth/token with an unknown resource and expects one oauth_invalid_target warning with grant_type, client_id, and resource values cut to 256 characters, and no code, refresh_token, code_verifier, client_secret, or Authorization value.
+2. GREEN: in the Worker fetch (apps/worker/src/index.ts) copy the form body before the provider reads it. Log only when the response is 400 invalid_target. The provider response does not change.
+3. PR A. Owner merge deploys it. Read wrangler tail during a Claude Code session and record the value in the notes.
+Phase 2 (PR B, fix): owner picks A (canonical /mcp), B (upstream alias), or C (second resource server) after the value is known. Tests: canonical resource succeeds, unknown resource gets invalid_target, old grant gets invalid_grant. Remove the log or keep reason only.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Owner approved on 2026-12-11: D3 authorizes the production deploy of the diagnostic PR A and a wrangler tail read during a Claude Code session. D4: the owner picks the phase 2 option after the real resource value is known. Research: workers-oauth-provider 1.2.4 does not put the resource value in onError internal detail, and onError gets the request only for CIMD failures.
+
+Phase 1 implemented (branch fix/oab-79-oauth-invalid-target). Helper observeInvalidTarget in apps/worker/src/transport/oauth-diagnostics.ts wraps provider.fetch in apps/worker/src/index.ts. It logs one console.warn JSON line {event:oauth_invalid_target, grant_type, client_id, resource:[<=4 values, 256 chars each]} for form POST /oauth/token answered 400 invalid_target. Body read is capped at 8 KiB. No token, code, verifier, secret, or header is logged. Tests: apps/worker/test/f2/oauth.test.ts 'invalid_target diagnostic' (real refresh grant and authorization_code grant; sentinel secrets absent from console). client_secret is not covered by a sentinel because the provider rejects it for public clients before the resource check. Phase 2 and tail read still open. Remove or reduce the log in phase 2.
+<!-- SECTION:NOTES:END -->
