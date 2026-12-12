@@ -1,11 +1,11 @@
 ---
 id: OAB-85
 title: Derive client names at consent and remove the name field
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-12T17:56:15Z'
-updated_date: '2026-12-12T18:23:07Z'
+updated_date: '2026-12-12T20:47:40Z'
 labels: []
 dependencies: []
 priority: medium
@@ -34,11 +34,11 @@ The consent page asks the owner for a client name in an empty field. An empty fi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The consent page has no client name field and only Approve and Deny buttons, plus the existing scope checkboxes.
-- [ ] #2 Tests cover each listed brand, an unknown local client, an unknown web client, a missing client_name, the plugin redirect, and each platform signal, including an unknown platform.
-- [ ] #3 A client cannot get a web brand name through client_name alone. Web brands need the exact registered redirect host.
-- [ ] #4 Stored names have no control characters, are at most 80 characters, and render escaped in the consent page and the console.
-- [ ] #5 Spec section 9 and the owner console documentation describe the derived names.
+- [x] #1 The consent page has no client name field and only Approve and Deny buttons, plus the existing scope checkboxes.
+- [x] #2 Tests cover each listed brand, an unknown local client, an unknown web client, a missing client_name, the plugin redirect, and each platform signal, including an unknown platform.
+- [x] #3 A client cannot get a web brand name through client_name alone. Web brands need the exact registered redirect host.
+- [x] #4 Stored names have no control characters, are at most 80 characters, and render escaped in the consent page and the console.
+- [x] #5 Spec section 9 and the owner console documentation describe the derived names.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -77,4 +77,12 @@ Branch review fixes 2026-12-12:
 Re-review fixes 2026-12-12:
 - skeleton folds I, 1 and | to l and 0 to o before lowercasing, so CIaude and C1aude are rejected. The mixed-script rule now rejects Latin plus any letter outside the Latin, Common or Inherited scripts (Unicode script property escapes), so Armenian 'Claսde' and Cherokee 'ᏟIaude' are rejected. RED: those 4 look-alike cases failed before the change (4 of 74); all 74 pass after it. Test strings use \uXXXX escapes for invisible and look-alike characters.
 - Accepted trade-offs: removing Cf characters splits ZWJ emoji sequences and removes ZWJ/ZWNJ from Indic and Persian names. Some legitimate mixed-script names (for example 'μTorrent') become 'OAuth client'. The owner can rename a client in the console.
+
+Production proof 2026-12-12 (worker 2.4.0): the owner re-registered the clients with Approve only. The consent page showed no name field, and the console showed the derived names.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The consent page no longer asks for a client name. The Worker derives the name from a fixed brand list, the registered redirect URIs and the platform signal, with an Obsidian device name for the plugin and a default for unknown clients. Web brands need the exact registered redirect, and a spoof guard (NFKC, control removal, look-alike folding, mixed-script rejection) keeps client_name from claiming a brand. Shipped in PR #213 (worker 2.3.1) and confirmed by the owner after re-registration on worker 2.4.0.
+<!-- SECTION:FINAL_SUMMARY:END -->

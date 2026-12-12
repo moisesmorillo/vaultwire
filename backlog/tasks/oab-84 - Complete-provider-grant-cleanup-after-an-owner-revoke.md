@@ -1,11 +1,11 @@
 ---
 id: OAB-84
 title: Complete provider grant cleanup after an owner revoke
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-12T17:48:04Z'
-updated_date: '2026-12-12T18:17:51Z'
+updated_date: '2026-12-12T20:47:40Z'
 labels: []
 dependencies: []
 priority: medium
@@ -34,10 +34,10 @@ KV list returning deleted keys (eventual consistency), a key layout that differs
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A failing test reproduces the stuck cleanup before the fix.
-- [ ] #2 After one or more owner revokes, a revoked client with tokens in OAUTH_KV reaches cleanup complete and the Remove action is enabled.
-- [ ] #3 A cleanup failure is not silent: the Worker logs a sanitized failure class without tokens, grant IDs or owner data.
-- [ ] #4 Revocation still invalidates tokens at once. After cleanup completes, both grant records are gone, and any access token that a stale listing did not show stays unusable through revoked_grants until its TTL ends.
+- [x] #1 A failing test reproduces the stuck cleanup before the fix.
+- [x] #2 After one or more owner revokes, a revoked client with tokens in OAUTH_KV reaches cleanup complete and the Remove action is enabled.
+- [x] #3 A cleanup failure is not silent: the Worker logs a sanitized failure class without tokens, grant IDs or owner data.
+- [x] #4 Revocation still invalidates tokens at once. After cleanup completes, both grant records are gone, and any access token that a stale listing did not show stays unusable through revoked_grants until its TTL ends.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -66,4 +66,12 @@ Branch review fixes 2026-12-12:
 - AC #4 reworded: both grant records are gone after cleanup; a token that a stale listing did not show stays unusable through revoked_grants until its TTL ends.
 - The stale-list fake KV now honors limit and cursor (list_complete false until the last page; pageSize models KV returning fewer keys than limit). New tests: cursor paging across 3 pages (7 lists, 7 deletes) and a key that appears only on the second listing of the same pass (4 lists, 4 deletes). Both passed against the existing code; mutation checks (ignore cursor, drop the deleted-name set) made them fail.
 - Accepted risk (m4): if a stale listing holds more names than one request budget, each revoke re-spends calls on stale names and may never finish until KV converges; revoked_grants and the access-token TTL keep those tokens unusable meanwhile.
+
+Production proof 2026-12-12 (worker 2.3.1): one Revoke click on the MCP Inspector client brought Cleanup pending to 0, Remove became enabled, and the client was removed. Later the owner revoked and removed every client on worker 2.4.0 with no stuck cleanup.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Revoke cleanup no longer waits for an empty KV listing. cleanupStep deletes each listed token name once per pass, follows cursors, then deletes both grant records, so eventually consistent KV listings cannot keep a grant pending. Unfinished cleanup logs a sanitized reason (budget_exhausted, no_progress, exception:<Name>). Shipped in PR #213, released as worker 2.3.1 (#214), and proven in production with one Revoke click and a successful Remove. Accepted risk: a stale listing larger than one request budget can need more revokes; revoked_grants and the token TTL keep those tokens unusable.
+<!-- SECTION:FINAL_SUMMARY:END -->
