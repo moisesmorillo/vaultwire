@@ -147,6 +147,36 @@ function brandingText(
 	return trimmed;
 }
 
+/** Title and description that a deployment shows in `serverInfo` and on the public home page. */
+export interface EffectiveMcpBranding {
+	/** Trimmed configured title, or the Vaultwire default. Never empty. */
+	title: string;
+	/** Trimmed configured description, or the Vaultwire default. Never empty. */
+	description: string;
+}
+
+/**
+ * Resolve the title and description that every public surface shows.
+ * A configured value applies only when it is non-blank and within its length bound; otherwise the
+ * default applies. The result is plain text and is not HTML-escaped.
+ */
+export function effectiveMcpBranding(
+	branding: McpServerBranding = {},
+): EffectiveMcpBranding {
+	return {
+		title: brandingText(
+			branding.title,
+			DEFAULT_MCP_SERVER_TITLE,
+			MAX_MCP_SERVER_TITLE_LENGTH,
+		),
+		description: brandingText(
+			branding.description,
+			DEFAULT_MCP_SERVER_DESCRIPTION,
+			MAX_MCP_SERVER_DESCRIPTION_LENGTH,
+		),
+	};
+}
+
 /** First protocol version whose `Implementation` defines `title`. */
 const TITLE_PROTOCOL_VERSION = "2025-06-18";
 
@@ -174,21 +204,9 @@ export function mcpServerInfo(
 		version: "1.0.0",
 	};
 	if (protocolVersion < TITLE_PROTOCOL_VERSION) return identity;
-	const title = brandingText(
-		branding.title,
-		DEFAULT_MCP_SERVER_TITLE,
-		MAX_MCP_SERVER_TITLE_LENGTH,
-	);
+	const { title, description } = effectiveMcpBranding(branding);
 	if (protocolVersion < ICONS_PROTOCOL_VERSION) return { ...identity, title };
-	const described = {
-		...identity,
-		title,
-		description: brandingText(
-			branding.description,
-			DEFAULT_MCP_SERVER_DESCRIPTION,
-			MAX_MCP_SERVER_DESCRIPTION_LENGTH,
-		),
-	};
+	const described = { ...identity, title, description };
 	if (!publicWorkerOrigin) return described;
 	return {
 		...described,
@@ -237,6 +255,88 @@ export function toolErrorText(structured: McpToolError) {
 	const summary =
 		content === undefined ? rest : { ...rest, content_omitted: true };
 	return `${structured.code}: ${structured.message}\n${JSON.stringify(summary)}`;
+}
+
+/** Longest logged client-supplied string, in Unicode code points after sanitizing. */
+const MAX_LOGGED_CLIENT_TEXT = 80;
+
+/**
+ * Control, format, and line or paragraph separator characters.
+ * They are removed from logged client text, so a client cannot forge log lines or hide text.
+ */
+const UNSAFE_LOG_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/**
+ * Return client-supplied text that is safe to log, or null.
+ * Non-string values are null. The function removes unsafe characters, trims, and keeps at most
+ * `MAX_LOGGED_CLIENT_TEXT` code points, so it never splits a surrogate pair. An empty result is null.
+ */
+function loggedClientText(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	const cleaned = value.replace(UNSAFE_LOG_CHARACTERS, "").trim();
+	const capped = Array.from(cleaned)
+		.slice(0, MAX_LOGGED_CLIENT_TEXT)
+		.join("")
+		.trim();
+	return capped === "" ? null : capped;
+}
+
+/**
+ * Structured `mcp_initialize` log record.
+ * It holds only protocol versions and the client's self-reported name and version. It never holds
+ * a token, grant ID, client ID, user ID, IP address, or vault data.
+ */
+export interface McpInitializeEvent {
+	/** Fixed event name. */
+	event: "mcp_initialize";
+	/** Protocol version that the server answers with. */
+	protocol_version: string;
+	/** Sanitized version that the client requested, or null when absent or not a string. */
+	requested_protocol_version: string | null;
+	/** Sanitized `clientInfo.name`, or null when absent, not a string, or empty after sanitizing. */
+	client_name: string | null;
+	/** Sanitized `clientInfo.version`, or null when absent, not a string, or empty after sanitizing. */
+	client_version: string | null;
+}
+
+/**
+ * Build the log record for one `initialize` request from its untrusted `params`.
+ * The function reads only `protocolVersion`, `clientInfo.name`, and `clientInfo.version` and
+ * ignores every other field. It never throws for a malformed shape.
+ */
+export function mcpInitializeEvent(
+	params: unknown,
+	negotiatedProtocolVersion: string,
+): McpInitializeEvent {
+	const fields =
+		typeof params === "object" && params !== null
+			? (params as Record<string, unknown>)
+			: {};
+	const clientInfo =
+		typeof fields.clientInfo === "object" && fields.clientInfo !== null
+			? (fields.clientInfo as Record<string, unknown>)
+			: {};
+	return {
+		event: "mcp_initialize",
+		protocol_version: negotiatedProtocolVersion,
+		requested_protocol_version: loggedClientText(fields.protocolVersion),
+		client_name: loggedClientText(clientInfo.name),
+		client_version: loggedClientText(clientInfo.version),
+	};
+}
+
+/**
+ * Write one `console.info` JSON line for an `initialize` request.
+ * Operators use it to see which protocol version each client negotiates. See `mcpInitializeEvent`
+ * for the fields and the sanitizing.
+ */
+export function logMcpInitialize(
+	params: unknown,
+	negotiatedProtocolVersion: string,
+): void {
+	console.info(
+		JSON.stringify(mcpInitializeEvent(params, negotiatedProtocolVersion)),
+	);
 }
 
 /**
