@@ -89,7 +89,10 @@ describe("Vaultwire product labels and package names", () => {
 		expect(ownerShell).toContain(">Vaultwire</div>");
 		expect(consent).toContain("· Vaultwire</title>");
 		expect(consent).toContain("<strong>Vaultwire</strong>");
-		expect(mcp).toContain('name: "vaultwire",');
+		expect(mcp).toMatch(
+			/const identity: Implementation = \{\s*name: "vaultwire",\s*version: "1\.0\.0",?\s*\};/,
+		);
+		expect(mcp).toMatch(/new McpServer\(\s*mcpServerInfo\(/);
 		expect(mcp).toContain('DEFAULT_MCP_SERVER_TITLE = "Vaultwire";');
 		expect(oauth).toContain('resource_name: "Vaultwire"');
 		expect(readme).toContain("# Vaultwire");

@@ -14,12 +14,12 @@ describe("MCP server branding", () => {
 			websiteUrl: "https://vault.example",
 			icons: [
 				{
-					src: "https://vault.example/favicon.png",
+					src: "https://vault.example/favicon.png?v=1",
 					mimeType: "image/png",
 					sizes: ["512x512"],
 				},
 				{
-					src: "https://vault.example/favicon.svg",
+					src: "https://vault.example/favicon.svg?v=1",
 					mimeType: "image/svg+xml",
 					sizes: ["any"],
 				},
@@ -70,5 +70,23 @@ describe("MCP server branding", () => {
 		});
 		expect(info.title).toBe("T".repeat(100));
 		expect(info.description).toBe("D".repeat(500));
+	});
+
+	it("sends only fields that the negotiated protocol version defines", () => {
+		const origin = "https://vault.example";
+		expect(mcpServerInfo(origin, {}, "2025-03-26")).toEqual({
+			name: "vaultwire",
+			version: "1.0.0",
+		});
+		expect(mcpServerInfo(origin, {}, "2024-11-05")).toEqual({
+			name: "vaultwire",
+			version: "1.0.0",
+		});
+		expect(mcpServerInfo(origin, { title: "Team" }, "2025-06-18")).toEqual({
+			name: "vaultwire",
+			version: "1.0.0",
+			title: "Team",
+		});
+		expect(mcpServerInfo(origin, {}, "2025-11-25")).toHaveProperty("icons");
 	});
 });

@@ -2,6 +2,7 @@ import {
 	fromJsonSchema,
 	type Implementation,
 	type JsonSchemaType,
+	LATEST_PROTOCOL_VERSION,
 	McpServer,
 } from "@modelcontextprotocol/server";
 import type {
@@ -98,6 +99,7 @@ import {
 import {
 	BRAND_ICON_PNG_PATH,
 	BRAND_ICON_SVG_PATH,
+	BRAND_ICON_VERSION,
 } from "@worker/transport/brand-assets";
 
 /** Preserve section 8 vault conventions in each stateless initialize exchange. */
@@ -145,43 +147,60 @@ function brandingText(
 	return trimmed;
 }
 
+/** First protocol version whose `Implementation` defines `title`. */
+const TITLE_PROTOCOL_VERSION = "2025-06-18";
+
+/** First protocol version whose `Implementation` defines `description`, `websiteUrl`, and `icons`. */
+const ICONS_PROTOCOL_VERSION = "2025-11-25";
+
 /**
- * Build the `initialize` server identity.
- * `name` stays `vaultwire` for existing connectors. `title` and `description` are always present,
- * from the optional deployment branding or the defaults. `websiteUrl` and `icons` come only from the
- * trusted configured public origin, never from the request Host. Without that origin they are
- * omitted. Clients may ignore icons.
+ * Build the `initialize` server identity for one negotiated protocol version.
+ * `name` stays `vaultwire` and `version` stays `1.0.0` for existing connectors.
+ * The identity includes only the fields that the negotiated version defines, so an older client never
+ * sees an unknown field: `title` from 2025-06-18, and `description`, `websiteUrl`, and `icons` from
+ * 2025-11-25. Protocol versions are ISO dates, so string order is date order. `title` and
+ * `description` come from the optional deployment branding or the defaults. `websiteUrl` and
+ * `icons` come only from the trusted configured public origin, never from the request Host.
+ * Without that origin they are omitted. Each icon URL carries the `BRAND_ICON_VERSION` cache
+ * version. Clients may ignore icons.
  */
 export function mcpServerInfo(
 	publicWorkerOrigin: string | undefined,
 	branding: McpServerBranding = {},
+	protocolVersion: string = LATEST_PROTOCOL_VERSION,
 ): Implementation {
 	const identity: Implementation = {
 		name: "vaultwire",
 		version: "1.0.0",
-		title: brandingText(
-			branding.title,
-			DEFAULT_MCP_SERVER_TITLE,
-			MAX_MCP_SERVER_TITLE_LENGTH,
-		),
+	};
+	if (protocolVersion < TITLE_PROTOCOL_VERSION) return identity;
+	const title = brandingText(
+		branding.title,
+		DEFAULT_MCP_SERVER_TITLE,
+		MAX_MCP_SERVER_TITLE_LENGTH,
+	);
+	if (protocolVersion < ICONS_PROTOCOL_VERSION) return { ...identity, title };
+	const described = {
+		...identity,
+		title,
 		description: brandingText(
 			branding.description,
 			DEFAULT_MCP_SERVER_DESCRIPTION,
 			MAX_MCP_SERVER_DESCRIPTION_LENGTH,
 		),
 	};
-	if (!publicWorkerOrigin) return identity;
+	if (!publicWorkerOrigin) return described;
 	return {
-		...identity,
+		...described,
 		websiteUrl: publicWorkerOrigin,
 		icons: [
 			{
-				src: `${publicWorkerOrigin}${BRAND_ICON_PNG_PATH}`,
+				src: `${publicWorkerOrigin}${BRAND_ICON_PNG_PATH}?v=${BRAND_ICON_VERSION}`,
 				mimeType: "image/png",
 				sizes: ["512x512"],
 			},
 			{
-				src: `${publicWorkerOrigin}${BRAND_ICON_SVG_PATH}`,
+				src: `${publicWorkerOrigin}${BRAND_ICON_SVG_PATH}?v=${BRAND_ICON_VERSION}`,
 				mimeType: "image/svg+xml",
 				sizes: ["any"],
 			},
@@ -351,10 +370,14 @@ export function createMcpServer(
 	admissionReservation?: AdmissionByteReservation,
 	publicWorkerOrigin?: string,
 	branding?: McpServerBranding,
+	protocolVersion?: string,
 ): McpServer {
-	const server = new McpServer(mcpServerInfo(publicWorkerOrigin, branding), {
-		instructions: MCP_INSTRUCTIONS,
-	});
+	const server = new McpServer(
+		mcpServerInfo(publicWorkerOrigin, branding, protocolVersion),
+		{
+			instructions: MCP_INSTRUCTIONS,
+		},
+	);
 	const mutationGateway: McpMutationGateway = gateway;
 	/** Transfer one mutation owner and encode its authorized receipt or failure. */
 	const mutationResult = async (

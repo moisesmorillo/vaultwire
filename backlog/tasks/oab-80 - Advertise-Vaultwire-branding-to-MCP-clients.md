@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11T23:00:03Z'
-updated_date: '2026-12-12T16:12:36Z'
+updated_date: '2026-12-12T16:20:54Z'
 labels: []
 dependencies: []
 documentation:
@@ -73,4 +73,6 @@ Implementation (branch feat/oab-80-mcp-branding):
 - Optional Worker vars MCP_SERVER_TITLE (max 100) and MCP_SERVER_DESCRIPTION (max 500): trimmed, blank or over-long values use the defaults, never logged. Not set in production.
 - Docs: spec section 8 branding paragraph, docs/api/worker.md deployer note.
 - bun run check green; bun run preflight green. Pending: post-deploy curl, MCP Inspector and client icon results (AC 1, 4).
+
+Review fixes (second commit): serverInfo fields now follow the negotiated protocol version: 2025-03-26 and older get name and version only, 2025-06-18 adds title, 2025-11-25 and later add description, websiteUrl, icons. mcp-http.ts predicts the SDK negotiation from the initialize protocolVersion (same rule as the SDK). F2 handshakes at 2025-03-26, 2025-06-18, 2025-11-25 and an unknown version pass. Icon URLs carry ?v=1 (BRAND_ICON_VERSION). SVG has a sandbox CSP. Both assets send content-length on GET and HEAD. A tooling drift test pins the bundled PNG and SVG to docs/assets. Negative controls pinned to 404 text/plain. RED first: PNG/SVG header tests, versioned-icon and 2025-06-18/2025-03-26 initialize tests, the unit version-gating test, and the product-labels identity regex. bun run check and bun run preflight green.
 <!-- SECTION:NOTES:END -->

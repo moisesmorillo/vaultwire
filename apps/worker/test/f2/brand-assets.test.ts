@@ -16,6 +16,37 @@ function pngDimensions(bytes: Uint8Array): { width: number; height: number } {
 	return { width: view.getUint32(16), height: view.getUint32(20) };
 }
 
+/** Content Security Policy that keeps the public SVG inert when opened directly. */
+const SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+/** Owner-approved default MCP server description. */
+const DESCRIPTION =
+	"Your Obsidian vault as long-term memory for AI agents. Search, read, and write notes with revision-safe edits, history, and restore. Agents keep their memory and daily logs under Agents/.";
+
+/** Send one authenticated initialize request at the given client protocol version. */
+async function initialize(
+	protocolVersion: string,
+): Promise<{ protocolVersion?: string; serverInfo?: Record<string, unknown> }> {
+	const { token } = await issueToken("vault:read");
+	const response = await postMcp(token, {
+		jsonrpc: "2.0",
+		id: 1,
+		method: "initialize",
+		params: {
+			protocolVersion,
+			capabilities: {},
+			clientInfo: { name: "branding-test", version: "1" },
+		},
+	});
+	expect(response.status).toBe(200);
+	const body = (await response.json()) as {
+		result?: { protocolVersion?: string; serverInfo?: Record<string, unknown> };
+		error?: unknown;
+	};
+	expect(body.error).toBeUndefined();
+	return body.result ?? {};
+}
+
 /** Assert the shared public static asset headers on one response. */
 function expectPublicAssetHeaders(response: Response): void {
 	expect(response.status).toBe(200);
@@ -31,11 +62,13 @@ describe("public brand assets", () => {
 		expect(get.headers.get("content-type")).toBe("image/png");
 		const bytes = new Uint8Array(await get.arrayBuffer());
 		expect([...bytes.subarray(0, 8)]).toEqual(PNG_SIGNATURE);
+		expect(get.headers.get("content-length")).toBe(String(bytes.byteLength));
 		expect(pngDimensions(bytes)).toEqual({ width: 512, height: 512 });
 
 		const head = await SELF.fetch(`${ORIGIN}/favicon.png`, { method: "HEAD" });
 		expectPublicAssetHeaders(head);
 		expect(head.headers.get("content-type")).toBe("image/png");
+		expect(head.headers.get("content-length")).toBe(String(bytes.byteLength));
 		expect(await head.text()).toBe("");
 	});
 
@@ -43,12 +76,19 @@ describe("public brand assets", () => {
 		const get = await SELF.fetch(`${ORIGIN}/favicon.svg`);
 		expectPublicAssetHeaders(get);
 		expect(get.headers.get("content-type")).toMatch(/^image\/svg\+xml\b/);
-		const svg = await get.text();
+		expect(get.headers.get("content-security-policy")).toBe(SVG_CSP);
+		const svgBytes = new Uint8Array(await get.arrayBuffer());
+		const svg = new TextDecoder().decode(svgBytes);
 		expect(svg.startsWith("<svg")).toBe(true);
 		expect(svg).toContain('aria-label="Vaultwire"');
+		expect(get.headers.get("content-length")).toBe(String(svgBytes.byteLength));
 
 		const head = await SELF.fetch(`${ORIGIN}/favicon.svg`, { method: "HEAD" });
 		expectPublicAssetHeaders(head);
+		expect(head.headers.get("content-security-policy")).toBe(SVG_CSP);
+		expect(head.headers.get("content-length")).toBe(
+			String(svgBytes.byteLength),
+		);
 		expect(await head.text()).toBe("");
 	});
 
@@ -64,9 +104,9 @@ describe("public brand assets", () => {
 		async (method) => {
 			for (const path of ["/favicon.png", "/favicon.svg"]) {
 				const response = await SELF.fetch(`${ORIGIN}${path}`, { method });
-				expect(response.status).not.toBe(200);
-				expect(response.headers.get("content-type") ?? "").not.toMatch(
-					/^image\//,
+				expect(response.status).toBe(404);
+				expect(response.headers.get("content-type")).toBe(
+					"text/plain; charset=UTF-8",
 				);
 				await response.body?.cancel();
 			}
@@ -82,8 +122,10 @@ describe("public brand assets", () => {
 		"/assets/favicon.png",
 	])("does not serve %s as a public asset", async (path) => {
 		const response = await SELF.fetch(`${ORIGIN}${path}`);
-		expect(response.status).not.toBe(200);
-		expect(response.headers.get("content-type") ?? "").not.toMatch(/^image\//);
+		expect(response.status).toBe(404);
+		expect(response.headers.get("content-type")).toBe(
+			"text/plain; charset=UTF-8",
+		);
 		await response.body?.cancel();
 	});
 
@@ -109,46 +151,51 @@ describe("public brand assets", () => {
 });
 
 describe("MCP server branding", () => {
-	it("advertises title, description, website, and icons from the service origin", async () => {
-		const { token } = await issueToken("vault:read");
-		const response = await postMcp(token, {
-			jsonrpc: "2.0",
-			id: 1,
-			method: "initialize",
-			params: {
-				protocolVersion: "2025-11-25",
-				capabilities: {},
-				clientInfo: { name: "branding-test", version: "1" },
-			},
-		});
-		expect(response.status).toBe(200);
-		const body = (await response.json()) as {
-			result?: {
-				protocolVersion?: string;
-				serverInfo?: Record<string, unknown>;
-			};
-		};
-		expect(body.result?.protocolVersion).toBe("2025-11-25");
-		expect(body.result?.serverInfo).toMatchObject({
+	it("advertises title, description, website, and versioned icons at 2025-11-25", async () => {
+		const result = await initialize("2025-11-25");
+		expect(result.protocolVersion).toBe("2025-11-25");
+		expect(result.serverInfo).toEqual({
 			name: "vaultwire",
+			version: "1.0.0",
 			title: "Vaultwire",
+			description: DESCRIPTION,
 			websiteUrl: ORIGIN,
 			icons: [
 				{
-					src: `${ORIGIN}/favicon.png`,
+					src: `${ORIGIN}/favicon.png?v=1`,
 					mimeType: "image/png",
 					sizes: ["512x512"],
 				},
 				{
-					src: `${ORIGIN}/favicon.svg`,
+					src: `${ORIGIN}/favicon.svg?v=1`,
 					mimeType: "image/svg+xml",
 					sizes: ["any"],
 				},
 			],
 		});
-		expect(body.result?.serverInfo?.description).toBe(
-			"Your Obsidian vault as long-term memory for AI agents. Search, read, and write notes with revision-safe edits, history, and restore. Agents keep their memory and daily logs under Agents/.",
-		);
+	});
+
+	it("sends full branding when an unknown client version negotiates 2025-11-25", async () => {
+		const result = await initialize("2099-01-01");
+		expect(result.protocolVersion).toBe("2025-11-25");
+		expect(result.serverInfo).toHaveProperty("icons");
+		expect(result.serverInfo).toHaveProperty("websiteUrl", ORIGIN);
+	});
+
+	it("completes a 2025-06-18 handshake with the name, version, and title only", async () => {
+		const result = await initialize("2025-06-18");
+		expect(result.protocolVersion).toBe("2025-06-18");
+		expect(result.serverInfo).toEqual({
+			name: "vaultwire",
+			version: "1.0.0",
+			title: "Vaultwire",
+		});
+	});
+
+	it("completes a 2025-03-26 handshake with the name and version only", async () => {
+		const result = await initialize("2025-03-26");
+		expect(result.protocolVersion).toBe("2025-03-26");
+		expect(result.serverInfo).toEqual({ name: "vaultwire", version: "1.0.0" });
 	});
 
 	it("advertises the configured title and description and keeps the name", async () => {
