@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.5.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.4.0...worker-v2.5.0) (2026-12-12)
+
+
+### Features
+
+* **worker:** serve a public home page and log MCP initialize ([#218](https://github.com/moisesmorillo/vaultwire/issues/218)) ([8cc6237](https://github.com/moisesmorillo/vaultwire/commit/8cc62370e71f20b611be7984b541e09134d8b646))
+
 ## [2.4.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.3.1...worker-v2.4.0) (2026-12-12)
 
 
