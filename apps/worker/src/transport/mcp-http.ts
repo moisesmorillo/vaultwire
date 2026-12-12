@@ -40,6 +40,7 @@ import { VaultOverloaded } from "@worker/application/vault-overload";
 import type { Env } from "@worker/env";
 import {
 	createMcpServer,
+	logMcpInitialize,
 	logToolError,
 	mcpMutationScope,
 	mutationInputFailure,
@@ -545,6 +546,12 @@ export async function handleMcpHttp(
 		const responseProduction = new Promise<void>((resolve) => {
 			resolveResponseProduction = resolve;
 		});
+		const negotiatedVersion = negotiatedProtocolVersion(
+			message,
+			protocolVersion,
+		);
+		if ("method" in message && message.method === "initialize")
+			logMcpInitialize(message.params, negotiatedVersion);
 		const server = createMcpServer(
 			identity,
 			gateway,
@@ -564,7 +571,7 @@ export async function handleMcpHttp(
 				title: env.MCP_SERVER_TITLE,
 				description: env.MCP_SERVER_DESCRIPTION,
 			},
-			negotiatedProtocolVersion(message, protocolVersion),
+			negotiatedVersion,
 		);
 		const inputFailure = mutationInputFailure(
 			callName,

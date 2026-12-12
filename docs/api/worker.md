@@ -6,6 +6,18 @@ This guide describes the current Worker API and its repository configuration. Th
 
 The Worker exposes the versioned vault API under `/v1`, the MCP server at `/mcp`, OAuth discovery and consent routes, and Access-protected owner pages. `apps/worker/src/index.ts` composes the routes. The protocol schemas in `packages/protocol` define request and response shapes.
 
+Public routes need no authentication. They answer only on `SERVICE_ORIGIN` and only to `GET` and `HEAD`. Other methods continue through normal routing.
+
+| Path | Response |
+| --- | --- |
+| `/` | Home page: `text/html` with the `serverInfo` title and description and icon links, for favicon services and `serverInfo.websiteUrl` (spec §8) |
+| `/favicon.ico`, `/favicon.png`, `/favicon.svg` | Brand icons (spec §8) |
+| `/open` | Obsidian bridge page for MCP note links |
+
+`apps/worker/src/transport/home-page.ts` renders the home page. It uses `effectiveMcpBranding` from `apps/worker/src/transport/mcp.ts`, so the page and `serverInfo` always show the same text. The `http` to `https` redirect is a zone rule outside the Worker.
+
+The MCP transport writes one `console.info` line with `event` `mcp_initialize` for each authorized `initialize` request. It holds the negotiated and requested protocol versions and the sanitized `clientInfo.name` and `clientInfo.version` only (spec §8). Use it to see which protocol version a client negotiates.
+
 The plugin uses `obsidian://vaultwire/callback` for device authorization. The Worker accepts that private redirect URI for public-client registration.
 
 ## Authorization

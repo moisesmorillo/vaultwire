@@ -14,6 +14,7 @@ import {
 } from "@worker/infrastructure/auth/oauth";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { brandAsset } from "@worker/transport/brand-assets";
+import { homePage } from "@worker/transport/home-page";
 import { openPage } from "@worker/transport/open-page";
 import type {
 	OwnerBlobGcResolver,
@@ -241,6 +242,11 @@ const worker = {
 		const url = new URL(request.url);
 		const asset = brandAsset(request.method, url.pathname);
 		if (asset) return Promise.resolve(asset);
+		const home = homePage(request.method, url.pathname, {
+			title: env?.MCP_SERVER_TITLE,
+			description: env?.MCP_SERVER_DESCRIPTION,
+		});
+		if (home) return Promise.resolve(home);
 		if (url.pathname === "/open") {
 			const page = openPage(request.method);
 			if (page) return Promise.resolve(page);
