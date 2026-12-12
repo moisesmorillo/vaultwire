@@ -121,13 +121,59 @@ export function mcpMutationScope(name: unknown) {
 	return typeof name === "string" ? MCP_MUTATION_SCOPES.get(name) : undefined;
 }
 
-/** Preserve canonical authorized failure details without another text representation. */
+/** Tool name and optional vault path that identify one failing call in the error log. */
+export interface McpToolErrorContext {
+	/** Registered MCP tool name. */
+	tool: string;
+	/** Caller-supplied vault path; never note content. Absent for tools without a path. */
+	path?: string | undefined;
+}
+
+/** Read a string `path` member from untrusted tool input for logging only. */
+export function inputPath(input: unknown): string | undefined {
+	return typeof input === "object" &&
+		input !== null &&
+		"path" in input &&
+		typeof input.path === "string"
+		? input.path
+		: undefined;
+}
+
+/**
+ * Build the text that repeats a failure for clients that show only `content`.
+ * The first line is `<code>: <message>`; the rest is the exact `structuredContent` JSON.
+ */
+export function toolErrorText(structured: { code: string; message?: string }) {
+	return `${structured.code}: ${structured.message ?? structured.code}\n${JSON.stringify(structured)}`;
+}
+
+/**
+ * Write one structured warning for a tool error. It carries only the event name, code, tool
+ * name, and caller-supplied path, so no note content or failure details reach the log.
+ */
+export function logToolError(code: string, context: McpToolErrorContext) {
+	console.warn(
+		JSON.stringify({
+			event: "mcp_tool_error",
+			code,
+			tool: context.tool,
+			path: context.path,
+		}),
+	);
+}
+
+/**
+ * Preserve canonical authorized failure details and repeat them as one text block.
+ * `structuredContent` is the canonical payload; the text block exists because some clients show
+ * only `content` when `isError` is true. Logs one warning per call.
+ */
 function toolFailure(
 	failure:
 		| FileFailure
 		| { kind: "result_too_large" }
 		| { kind: "internal_error" },
 	epoch: string,
+	context: McpToolErrorContext,
 	createOnly = false,
 ) {
 	const body =
@@ -139,20 +185,24 @@ function toolFailure(
 			: encodeFileFailure(failure).body;
 	const { error, ...details } = body;
 	const occupied = createOnly && error === "precondition_failed";
+	const structuredContent = McpToolErrorSchema.parse({
+		epoch,
+		...details,
+		...(occupied
+			? {
+					content: undefined,
+					message: encodeFileFailure({ kind: "path_occupied" }).body.message,
+				}
+			: {}),
+		code: occupied ? "path_occupied" : error,
+	});
+	logToolError(structuredContent.code, context);
 	return {
-		content: [],
+		content: [
+			{ type: "text" as const, text: toolErrorText(structuredContent) },
+		],
 		isError: true,
-		structuredContent: McpToolErrorSchema.parse({
-			epoch,
-			...details,
-			...(occupied
-				? {
-						content: undefined,
-						message: encodeFileFailure({ kind: "path_occupied" }).body.message,
-					}
-				: {}),
-			code: occupied ? "path_occupied" : error,
-		}),
+		structuredContent,
 	};
 }
 
@@ -202,6 +252,7 @@ async function toolOutcome<T extends object>(
 	outcome: McpReadOutcome<T>,
 	reportBoundaryFailure: (kind: string) => void,
 	adoptReadOwner: (owner: McpReadOwner) => void,
+	context: McpToolErrorContext,
 ) {
 	if (!identity.scopes.includes("vault:read")) {
 		reportBoundaryFailure("forbidden_scope");
@@ -218,7 +269,7 @@ async function toolOutcome<T extends object>(
 		reportBoundaryFailure(current.failure.kind);
 		throw new Error(current.failure.kind);
 	}
-	return toolFailure(outcome.failure, current.epoch);
+	return toolFailure(outcome.failure, current.epoch, context);
 }
 
 /** Build the MCP server and transfer each read owner to response production. */
@@ -243,6 +294,7 @@ export function createMcpServer(
 	const mutationResult = async (
 		outcome: McpMutationOutcome,
 		createOnly: boolean,
+		context: McpToolErrorContext,
 	) => {
 		adoptReadOwner({
 			...outcome.owner,
@@ -254,11 +306,15 @@ export function createMcpServer(
 				}
 			},
 		});
-		if (outcome.ok)
+		if (outcome.ok) {
+			const structuredContent = { epoch: outcome.epoch, etag: outcome.etag };
 			return {
-				content: [],
-				structuredContent: { epoch: outcome.epoch, etag: outcome.etag },
+				content: [
+					{ type: "text" as const, text: JSON.stringify(structuredContent) },
+				],
+				structuredContent,
 			};
+		}
 		if (
 			outcome.failure.kind === "forbidden_scope" ||
 			outcome.failure.kind === "revoked"
@@ -270,7 +326,7 @@ export function createMcpServer(
 			reportBoundaryFailure(outcome.failure.kind);
 			throw new Error(outcome.failure.kind);
 		}
-		return toolFailure(outcome.failure, outcome.epoch, createOnly);
+		return toolFailure(outcome.failure, outcome.epoch, context, createOnly);
 	};
 	/** Enforce the tool scope in Worker before calling the durable application path. */
 	const mutationCall = async (
@@ -278,7 +334,9 @@ export function createMcpServer(
 		run: () => Promise<McpMutationOutcome>,
 		createOnly = false,
 		noteInput?: unknown,
+		pathInput: unknown = noteInput,
 	) => {
+		const context = { tool: name, path: inputPath(pathInput) };
 		const scope = mcpMutationScope(name);
 		if (scope === undefined || !identity.scopes.includes(scope)) {
 			reportBoundaryFailure("forbidden_scope");
@@ -307,9 +365,13 @@ export function createMcpServer(
 				throw new Error(current.failure.kind);
 			}
 			resolveResponseProduction();
-			return toolFailure({ kind: "invalid_request" }, current.current_epoch);
+			return toolFailure(
+				{ kind: "invalid_request" },
+				current.current_epoch,
+				context,
+			);
 		}
-		return mutationResult(await run(), createOnly);
+		return mutationResult(await run(), createOnly, context);
 	};
 	server.registerTool(
 		"create_note",
@@ -387,7 +449,7 @@ export function createMcpServer(
 		"append_under_heading",
 		{
 			description:
-				"Append UTF-8 text under the first exact heading at the supplied ETag. Reuse its key only to retry the same request.",
+				"Append UTF-8 text under the first matching heading at the supplied ETag. `heading` is the heading text without `#` markers; one leading marker such as `## ` is tolerated when no heading matches exactly. Reuse its key only to retry the same request.",
 			inputSchema: fromJsonSchema(
 				AppendUnderHeadingToolSchema as JsonSchemaType,
 			),
@@ -482,6 +544,7 @@ export function createMcpServer(
 				),
 				reportBoundaryFailure,
 				adoptReadOwner,
+				{ tool: "list_notes" },
 			);
 		},
 	);
@@ -508,6 +571,7 @@ export function createMcpServer(
 				),
 				reportBoundaryFailure,
 				adoptReadOwner,
+				{ tool: "read_note", path: parsed.path },
 			);
 		},
 	);
@@ -538,6 +602,7 @@ export function createMcpServer(
 				),
 				reportBoundaryFailure,
 				adoptReadOwner,
+				{ tool: "search_notes" },
 			);
 		},
 	);
@@ -556,6 +621,7 @@ export function createMcpServer(
 				await historyMcpNote(gateway, identity, parsed.path, signal),
 				reportBoundaryFailure,
 				adoptReadOwner,
+				{ tool: "get_history", path: parsed.path },
 			);
 		},
 	);
@@ -580,6 +646,7 @@ export function createMcpServer(
 				),
 				reportBoundaryFailure,
 				adoptReadOwner,
+				{ tool: "list_bases" },
 			);
 		},
 	);
@@ -599,6 +666,7 @@ export function createMcpServer(
 				await readMcpBase(gateway, identity, parsed, store, signal),
 				reportBoundaryFailure,
 				adoptReadOwner,
+				{ tool: "read_base", path: parsed.path },
 			);
 		},
 	);
@@ -624,6 +692,8 @@ export function createMcpServer(
 						admissionReservation,
 					),
 				true,
+				undefined,
+				input,
 			),
 	);
 	server.registerTool(
@@ -636,14 +706,19 @@ export function createMcpServer(
 			),
 		},
 		async (input: unknown) =>
-			mutationCall("update_base", () =>
-				updateMcpBase(
-					mutationGateway,
-					identity,
-					McpUpdateBaseInputSchema.parse(input),
-					responseProduction,
-					admissionReservation,
-				),
+			mutationCall(
+				"update_base",
+				() =>
+					updateMcpBase(
+						mutationGateway,
+						identity,
+						McpUpdateBaseInputSchema.parse(input),
+						responseProduction,
+						admissionReservation,
+					),
+				false,
+				undefined,
+				input,
 			),
 	);
 	server.registerTool(
@@ -657,13 +732,18 @@ export function createMcpServer(
 			),
 		},
 		async (input: unknown) =>
-			mutationCall("delete_base", () =>
-				deleteMcpBase(
-					mutationGateway,
-					identity,
-					McpDeleteBaseInputSchema.parse(input),
-					responseProduction,
-				),
+			mutationCall(
+				"delete_base",
+				() =>
+					deleteMcpBase(
+						mutationGateway,
+						identity,
+						McpDeleteBaseInputSchema.parse(input),
+						responseProduction,
+					),
+				false,
+				undefined,
+				input,
 			),
 	);
 	server.registerTool(
@@ -685,6 +765,7 @@ export function createMcpServer(
 				await validateMcpBase(gateway, identity, parsed, signal),
 				reportBoundaryFailure,
 				adoptReadOwner,
+				{ tool: "validate_base", path: inputPath(parsed) },
 			);
 		},
 	);

@@ -39,8 +39,12 @@ import { VaultOverloaded } from "@worker/application/vault-overload";
 import type { Env } from "@worker/env";
 import {
 	createMcpServer,
+	inputPath,
+	logToolError,
+	type McpToolErrorContext,
 	mcpMutationScope,
 	mutationInputFailure,
+	toolErrorText,
 } from "@worker/transport/mcp";
 import {
 	encodeJsonChunks,
@@ -224,6 +228,7 @@ function encodedResponse(
 function withAuthorizedEpoch(
 	message: JSONRPCMessage,
 	epoch: string,
+	context: McpToolErrorContext,
 	inputFailure?: FileFailure,
 ): JSONRPCMessage {
 	if (isJSONRPCErrorResponse(message)) {
@@ -240,17 +245,19 @@ function withAuthorizedEpoch(
 	)
 		return message;
 	if (message.id === undefined || message.id === null) return message;
+	const structuredContent = McpToolErrorSchema.parse({
+		epoch,
+		code: inputFailure?.kind ?? "invalid_request",
+		message: "Tool input failed canonical schema validation.",
+	});
+	logToolError(structuredContent.code, context);
 	return {
 		jsonrpc: "2.0",
 		id: message.id,
 		result: {
-			content: [],
+			content: [{ type: "text", text: toolErrorText(structuredContent) }],
 			isError: true,
-			structuredContent: McpToolErrorSchema.parse({
-				epoch,
-				code: inputFailure?.kind ?? "invalid_request",
-				message: "Tool input failed canonical schema validation.",
-			}),
+			structuredContent,
 		},
 	};
 }
@@ -266,6 +273,7 @@ class McpJsonTransport implements Transport {
 	/** Keep the checked epoch for SDK validation errors before tool callbacks. */
 	constructor(
 		private readonly epoch: string,
+		private readonly context: McpToolErrorContext,
 		private readonly inputFailure?: FileFailure,
 	) {}
 
@@ -275,7 +283,7 @@ class McpJsonTransport implements Transport {
 	/** Deliver an SDK response through the owning HTTP response stream. */
 	async send(message: JSONRPCMessage): Promise<void> {
 		this.resolveMessage?.(
-			withAuthorizedEpoch(message, this.epoch, this.inputFailure),
+			withAuthorizedEpoch(message, this.epoch, this.context, this.inputFailure),
 		);
 	}
 
@@ -513,7 +521,14 @@ export async function handleMcpHttp(
 			callName,
 			message.params?.arguments,
 		);
-		const transport = new McpJsonTransport(epoch.epoch, inputFailure);
+		const transport = new McpJsonTransport(
+			epoch.epoch,
+			{
+				tool: typeof callName === "string" ? callName : "unknown",
+				path: inputPath(message.params?.arguments),
+			},
+			inputFailure,
+		);
 		closeServer = () => server.close();
 		const processing = (async () => {
 			await server.connect(transport);

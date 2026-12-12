@@ -49,8 +49,23 @@ async function toolResult(response: Response) {
 	const message: unknown = await response.json();
 	if (!isJSONRPCResultResponse(message) || !isCallToolResult(message.result))
 		throw new Error(`Expected tool result: ${JSON.stringify(message)}`);
-	expect(message.result.content).toEqual([]);
 	return message.result;
+}
+
+/** Assert the one text block that carries a mutation receipt or tool error JSON. */
+function textBlock(result: { content: readonly unknown[] }) {
+	expect(result.content).toHaveLength(1);
+	const [block] = result.content;
+	if (
+		typeof block !== "object" ||
+		block === null ||
+		!("type" in block) ||
+		block.type !== "text" ||
+		!("text" in block) ||
+		typeof block.text !== "string"
+	)
+		throw new Error(`Expected one text block: ${JSON.stringify(block)}`);
+	return block.text;
 }
 
 /** Validate a successful mutation receipt with the public canonical schema. */
@@ -58,12 +73,14 @@ async function receipt(response: Response) {
 	expect(response.status).toBe(200);
 	const result = await toolResult(response);
 	expect(result.isError).not.toBe(true);
+	expect(JSON.parse(textBlock(result))).toEqual(result.structuredContent);
 	return McpMutationOutputSchema.parse(result.structuredContent);
 }
 
 /** Read current epoch through an authenticated public note-list request. */
 async function epochFor(token: string): Promise<string> {
 	const result = await toolResult(await call(token, "list_notes", {}));
+	expect(result.content).toEqual([]);
 	return McpListNotesResultSchema.parse(result.structuredContent).epoch;
 }
 
@@ -78,23 +95,29 @@ async function hashContent(content: string): Promise<string> {
 	).join("");
 }
 
-/** Assert canonical failure identity, current epoch, and no second content representation. */
+/** Assert canonical failure identity, current epoch, and a text block that repeats it. */
 async function failure(response: Response, epoch: string, code: string) {
 	const result = await toolResult(response);
 	expect(result.isError).toBe(true);
 	expect(result.structuredContent).toMatchObject({ epoch, code });
+	const text = textBlock(result);
+	const [firstLine, ...rest] = text.split("\n");
+	expect(firstLine).toMatch(new RegExp(`^${code}: .+`));
+	expect(JSON.parse(rest.join("\n"))).toEqual(result.structuredContent);
 	return McpToolErrorSchema.parse(result.structuredContent);
 }
 
 /** Read exact current Base bytes and revision through the production MCP path. */
 async function base(token: string, path: string) {
 	const result = await toolResult(await call(token, "read_base", { path }));
+	expect(result.content).toEqual([]);
 	return McpReadBaseResultSchema.parse(result.structuredContent);
 }
 
 /** Read exact current content through the production MCP path. */
 async function note(token: string, path: string) {
 	const result = await toolResult(await call(token, "read_note", { path }));
+	expect(result.content).toEqual([]);
 	return McpReadNoteResultSchema.parse(result.structuredContent);
 }
 
@@ -504,6 +527,120 @@ describe("production MCP mutation safety", () => {
 		expect(denied.status).toBe(403);
 		expect(await denied.text()).toContain("forbidden_scope");
 		expect(await published(path)).toEqual(afterAppend);
+	});
+
+	it("returns heading_not_found as text and logs one warning without note content", async () => {
+		const { token } = await issueToken();
+		const epoch = await epochFor(token);
+		const path = `Agents/absent-heading-${crypto.randomUUID()}.md`;
+		const secret = `secret-body-${crypto.randomUUID()}`;
+		const created = await receipt(
+			await call(token, "create_note", {
+				path,
+				epoch,
+				content: `# Other\n${secret}\n`,
+			}),
+		);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const response = await call(token, "append_under_heading", {
+			path,
+			heading: "Absent",
+			text: "never appended",
+			etag: created.etag,
+			idempotency_key: "absent-heading-key",
+		});
+		const result = await toolResult(response);
+		expect(result.isError).toBe(true);
+		expect(result.structuredContent).toMatchObject({
+			code: "heading_not_found",
+		});
+		expect(textBlock(result)).toContain("heading_not_found");
+		await failure(
+			await call(token, "append_under_heading", {
+				path,
+				heading: "Absent",
+				text: "never appended",
+				etag: created.etag,
+				idempotency_key: "absent-heading-key-2",
+			}),
+			epoch,
+			"heading_not_found",
+		);
+		const events = warn.mock.calls.filter(
+			([line]) => typeof line === "string" && line.includes("mcp_tool_error"),
+		);
+		expect(events).toHaveLength(2);
+		expect(JSON.parse(String(events[0]?.[0]))).toEqual({
+			event: "mcp_tool_error",
+			code: "heading_not_found",
+			tool: "append_under_heading",
+			path,
+		});
+		const logged = JSON.stringify(warn.mock.calls);
+		expect(logged).not.toContain(secret);
+		expect(logged).not.toContain("never appended");
+		warn.mockRestore();
+	});
+
+	it("returns not_found text for a mutation on an absent note", async () => {
+		const { token } = await issueToken();
+		const epoch = await epochFor(token);
+		await failure(
+			await call(token, "append_to_note", {
+				path: `Agents/absent-${crypto.randomUUID()}.md`,
+				epoch,
+				text: "x",
+				idempotency_key: "absent-append-key",
+			}),
+			epoch,
+			"not_found",
+		);
+	});
+
+	it("tolerates one leading heading marker and prefers an exact heading", async () => {
+		const { token } = await issueToken();
+		const epoch = await epochFor(token);
+		const path = `Agents/marker-${crypto.randomUUID()}.md`;
+		const created = await receipt(
+			await call(token, "create_note", {
+				path,
+				epoch,
+				content: "# Heading\nold\n# Other\n",
+			}),
+		);
+		const first = await receipt(
+			await call(token, "append_under_heading", {
+				path,
+				heading: "## Heading",
+				text: "viaMarker",
+				etag: created.etag,
+				idempotency_key: "marker-key-1",
+			}),
+		);
+		expect((await note(token, path)).content).toBe(
+			"# Heading\nold\nviaMarker\n# Other\n",
+		);
+		const literalPath = `Agents/literal-${crypto.randomUUID()}.md`;
+		const literal = await receipt(
+			await call(token, "create_note", {
+				path: literalPath,
+				epoch,
+				content: "# Heading\nplain\n## ## Heading\nliteral\n",
+			}),
+		);
+		await receipt(
+			await call(token, "append_under_heading", {
+				path: literalPath,
+				heading: "## Heading",
+				text: "exact",
+				etag: literal.etag,
+				idempotency_key: "marker-key-2",
+			}),
+		);
+		expect((await note(token, literalPath)).content).toBe(
+			"# Heading\nplain\n## ## Heading\nliteral\nexact",
+		);
+		expect(first.etag).not.toBe(created.etag);
 	});
 
 	it("returns scoped current details for a stale read-write heading append", async () => {

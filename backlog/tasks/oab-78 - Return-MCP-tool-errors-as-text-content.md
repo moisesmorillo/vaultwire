@@ -1,9 +1,10 @@
 ---
 id: OAB-78
 title: Return MCP tool errors as text content
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-11T22:59:59Z'
+updated_date: '2026-12-12T01:04:05Z'
 labels: []
 dependencies: []
 documentation:
@@ -43,8 +44,27 @@ Failure path: `apps/worker/src/infrastructure/sqlite/history.ts` returns `{ kind
 <!-- AC:BEGIN -->
 - [ ] #1 A test in apps/worker/test/f2/mcp-mutations.test.ts calls append_under_heading with an absent heading and gets isError true, structuredContent.code heading_not_found, and a text block in content that contains heading_not_found.
 - [ ] #2 One test per error family (precondition_failed, not_found, result_too_large) shows that content is not empty.
-- [ ] #3 Success results still pass McpMutationOutputSchema and also carry the serialized JSON in content.
+- [ ] #3 Mutation receipts still pass McpMutationOutputSchema and also carry the serialized JSON in content. Read, list, and search results keep empty content (owner decision D1, 2026-12-11).
 - [ ] #4 The append_under_heading description states the heading format, and docs/spec.md records any leading-hash normalization.
 - [ ] #5 Each tool error writes one structured log line with code, tool, and path and no note content.
 - [ ] #6 A manual Claude Code call with an absent heading shows heading_not_found instead of Unknown error.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. RED: tests in apps/worker/test/f2/mcp-mutations.test.ts for heading_not_found text content, and one test each for precondition_failed, not_found, result_too_large.
+2. GREEN: toolFailure() in apps/worker/src/transport/mcp.ts returns one text block: first line `code: message`, then the JSON of structuredContent. structuredContent does not change.
+3. Mutation receipts also carry their JSON as text (D1). Reads, lists, searches keep empty content because of the read byte budgets (OAB-58/62).
+4. append_under_heading heading match (D2): exact match first. If no match and the text starts with #{1,6} and whitespace, retry once without that prefix. Update the tool description and docs/spec.md section 8.
+5. One console.warn per tool error with code, tool, path. Test that no note content is logged.
+6. Correct the toolFailure TSDoc. bun run check, independent review, code-review skill, PR.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Owner approved the plan on 2026-12-11 with D1 (text for errors and mutation receipts only) and D2 (exact heading match, then one retry without a leading Markdown heading marker).
+
+Implemented. RED: new/updated tests failed with 'expected [] to have a length of 1' (content was empty) before the fix. Changes: toolFailure() and the mcp-http SDK-validation error path return one text block (<code>: <message> then the structuredContent JSON); mutation receipts carry their JSON as one text block; read/list/search/history/validate keep empty content (D1). D2: appendTextUnderHeading (application/text-files.ts) tries exact match first, then one retry without ^#{1,6}\s+; tool description and spec.md section 8 updated. One console.warn JSON line per tool error (event mcp_tool_error, code, tool, path) in transport; test proves no note content is logged. Exception: no failing-first unit test for the log inside mcp-http validation path beyond the existing invalid_request assertion. AC6 (manual Claude Code call) stays open until deploy.
+<!-- SECTION:NOTES:END -->
