@@ -3,7 +3,9 @@
 	"compatibility_date": "2025-07-12",
 	"compatibility_flags": ["unhandled_rejection_after_microtask_checkpoint"],
 	"main": "src/index.ts",
-	"rules": [{ "type": "Data", "globs": ["**/*.png"], "fallthrough": false }],
+	"rules": [
+		{ "type": "Data", "globs": ["**/*.png", "**/*.ico"], "fallthrough": false }
+	],
 	"vars": { "VAULT_OBJECT_NAME": "vaultwire-development" },
 	"triggers": { "crons": ["0 * * * *"] },
 	"durable_objects": {

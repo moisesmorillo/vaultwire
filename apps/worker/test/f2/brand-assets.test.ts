@@ -16,6 +16,35 @@ function pngDimensions(bytes: Uint8Array): { width: number; height: number } {
 	return { width: view.getUint32(16), height: view.getUint32(20) };
 }
 
+/** One ICONDIRENTRY: frame size in pixels and the PNG payload it points to. */
+interface IcoFrame {
+	width: number;
+	height: number;
+	png: Uint8Array;
+}
+
+/**
+ * Parse an ICO container (ICONDIR, then one 16-byte ICONDIRENTRY per frame) and return each
+ * frame's declared size and payload bytes. A width or height byte of 0 means 256 pixels.
+ */
+function icoFrames(bytes: Uint8Array): IcoFrame[] {
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	expect(view.getUint16(0, true)).toBe(0);
+	expect(view.getUint16(2, true)).toBe(1);
+	const count = view.getUint16(4, true);
+	return Array.from({ length: count }, (_, index) => {
+		const entry = 6 + index * 16;
+		const length = view.getUint32(entry + 8, true);
+		const offset = view.getUint32(entry + 12, true);
+		expect(offset + length).toBeLessThanOrEqual(bytes.byteLength);
+		return {
+			width: view.getUint8(entry) || 256,
+			height: view.getUint8(entry + 1) || 256,
+			png: bytes.subarray(offset, offset + length),
+		};
+	});
+}
+
 /** Content Security Policy that keeps the public SVG inert when opened directly. */
 const SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
@@ -92,17 +121,48 @@ describe("public brand assets", () => {
 		expect(await head.text()).toBe("");
 	});
 
+	it("serves the ICO icon without authentication for GET and headers only for HEAD", async () => {
+		const get = await SELF.fetch(`${ORIGIN}/favicon.ico`);
+		expectPublicAssetHeaders(get);
+		expect(get.headers.get("content-type")).toBe("image/x-icon");
+		const bytes = new Uint8Array(await get.arrayBuffer());
+		expect(get.headers.get("content-length")).toBe(String(bytes.byteLength));
+		const frames = icoFrames(bytes);
+		expect(frames.map(({ width, height }) => [width, height])).toEqual([
+			[16, 16],
+			[32, 32],
+			[48, 48],
+		]);
+		for (const frame of frames) {
+			expect([...frame.png.subarray(0, 8)]).toEqual(PNG_SIGNATURE);
+			expect(pngDimensions(frame.png)).toEqual({
+				width: frame.width,
+				height: frame.height,
+			});
+		}
+
+		const head = await SELF.fetch(`${ORIGIN}/favicon.ico`, { method: "HEAD" });
+		expectPublicAssetHeaders(head);
+		expect(head.headers.get("content-type")).toBe("image/x-icon");
+		expect(head.headers.get("content-length")).toBe(String(bytes.byteLength));
+		expect(await head.text()).toBe("");
+	});
+
 	it("ignores the query string and keeps an exact path match", async () => {
 		const response = await SELF.fetch(`${ORIGIN}/favicon.png?v=1`);
 		expectPublicAssetHeaders(response);
 		expect(response.headers.get("content-type")).toBe("image/png");
 		await response.body?.cancel();
+		const ico = await SELF.fetch(`${ORIGIN}/favicon.ico?v=1`);
+		expectPublicAssetHeaders(ico);
+		expect(ico.headers.get("content-type")).toBe("image/x-icon");
+		await ico.body?.cancel();
 	});
 
 	it.each(["POST", "PUT", "DELETE", "PATCH"])(
 		"does not serve an asset for %s",
 		async (method) => {
-			for (const path of ["/favicon.png", "/favicon.svg"]) {
+			for (const path of ["/favicon.png", "/favicon.svg", "/favicon.ico"]) {
 				const response = await SELF.fetch(`${ORIGIN}${path}`, { method });
 				expect(response.status).toBe(404);
 				expect(response.headers.get("content-type")).toBe(
@@ -114,7 +174,8 @@ describe("public brand assets", () => {
 	);
 
 	it.each([
-		"/favicon.ico",
+		"/favicon.ICO",
+		"/favicon.ico/",
 		"/favicon.png/",
 		"/favicon",
 		"/FAVICON.PNG",
@@ -130,7 +191,7 @@ describe("public brand assets", () => {
 	});
 
 	it("returns 404 for a request whose origin differs from the service origin", async () => {
-		for (const path of ["/favicon.png", "/favicon.svg"]) {
+		for (const path of ["/favicon.png", "/favicon.svg", "/favicon.ico"]) {
 			const response = await SELF.fetch(`https://other.test${path}`);
 			expect(response.status).toBe(404);
 			await response.body?.cancel();

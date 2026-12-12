@@ -4,7 +4,9 @@
 	"compatibility_date": "2025-07-12",
 	"compatibility_flags": ["unhandled_rejection_after_microtask_checkpoint"],
 	"main": "src/index.ts",
-	"rules": [{ "type": "Data", "globs": ["**/*.png"], "fallthrough": false }],
+	"rules": [
+		{ "type": "Data", "globs": ["**/*.png", "**/*.ico"], "fallthrough": false }
+	],
 	"observability": { "enabled": true, "head_sampling_rate": 1 },
 	"limits": { "cpu_ms": 30000 },
 	"workers_dev": false,

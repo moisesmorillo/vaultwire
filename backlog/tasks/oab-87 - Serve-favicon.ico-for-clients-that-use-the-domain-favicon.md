@@ -1,0 +1,42 @@
+---
+id: OAB-87
+title: Serve /favicon.ico for clients that use the domain favicon
+status: In Progress
+assignee:
+  - '@claude'
+created_date: '2026-12-12T19:07:30Z'
+updated_date: '2026-12-12T19:22:57Z'
+labels: []
+dependencies: []
+priority: low
+type: feature
+ordinal: 129000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+### Need
+
+ChatGPT showed a placeholder icon after the OAB-80 deploy, although initialize returned serverInfo.icons (it displayed serverInfo.version 1.0.0). Some clients use the domain favicon instead of protocol icons. /favicon.ico returns 404.
+
+### Contract
+
+- Serve a real ICO at the exact path /favicon.ico to anonymous GET and HEAD, with the same rules as /favicon.png: after the SERVICE_ORIGIN check, before OAuth, image/x-icon, content-length, nosniff, public max-age=86400, no cookies.
+- Build the ICO from docs/assets/vaultwire-icon.png with no new dependency (for example sips resize to 16, 32 and 48 px PNG frames packed in an ICO container by a small checked-in tooling script). Commit the generated asset and record the command.
+- Extend the drift guard so the ICO stays derived from the source PNG.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 GET and HEAD /favicon.ico return 200 image/x-icon with a valid ICO header and the expected frames; other methods and path variants stay closed.
+- [ ] #2 The drift or generation test fails if the ICO does not match the documented generation from the source PNG.
+- [ ] #3 After deploy, curl shows the ICO, and the task notes record whether ChatGPT then shows the icon.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implementation (2026-12-12):
+- Generation command (macOS, from apps/worker): `bun run favicon:generate` = `bun tooling/generate-favicon-ico.ts`. It runs `sips -z <n> <n> ../../docs/assets/vaultwire-icon.png --out <tmp>/<n>.png` for n = 16, 32, 48, inserts a tEXt chunk "Source SHA-256" = sha256 of the source PNG before IEND in each frame, packs ICONDIR + 3 ICONDIRENTRY (planes 1, 32 bpp) + PNG payloads, and writes apps/worker/src/transport/assets/vaultwire-icon.ico (4232 bytes, sha256 39ae43941e1efe29b05d2a19c9dc28c5f5de283c3d4eae273b8bc765c22b2194). `bun tooling/generate-favicon-ico.ts --check` regenerates and compares bytes (exit 0 now).\n- Determinism: two sips runs on this macOS gave identical frames, so generation is byte-stable here. Another macOS version may resample differently, so the cross-platform drift test (tooling/test/brand-assets-drift.test.ts) does not compare bytes. It checks the ICONDIR/ICONDIRENTRY fields, contiguous offsets, 16/32/48 frames, each payload a CRC-valid PNG whose IHDR matches the entry and ends with IEND, and the recorded source digest equal to sha256(docs/assets/vaultwire-icon.png). A changed source PNG without regeneration fails the test.\n- Worker: /favicon.ico in brand-assets.ts with image/x-icon, content-length, nosniff, public max-age=86400, no cookie; same exact-path, GET/HEAD-only routing after the SERVICE_ORIGIN check and before OAuth. Not added to serverInfo.icons. Data rule glob "**/*.ico" in wrangler.jsonc, wrangler.f2.jsonc, wrangler.production.jsonc; `*.ico` module declaration in assets.d.ts.\n- Tests: f2/brand-assets.test.ts GET/HEAD 200 with headers and frames, ?v=1, POST/PUT/DELETE/PATCH 404 text/plain, /favicon.ICO and /favicon.ico/ 404 text/plain, other origin 404; /favicon.ico removed from the not-served list.\n- Docs: spec §8 branding paragraph and docs/api/worker.md (regenerate with the script after replacing the PNG).\n\nRED evidence: drift test failed with ENOENT for vaultwire-icon.ico; f2 brand-assets "serves the ICO icon ..." failed (404) before the route.\nValidation: bun run docs:check exit 0; bun run check exit 0 (tooling 112, protocol 349, plugin 951, worker 1025 + 139 + 212); apps/worker bun run preflight exit 0; wrangler dry-run bundles the .ico.\nAC #3 (post-deploy curl and whether ChatGPT shows the icon) is open: no deploy in this session.
+<!-- SECTION:NOTES:END -->
