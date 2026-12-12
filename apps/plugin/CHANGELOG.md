@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.2.2...vaultwire-v1.3.0) (2026-12-12)
+
+
+### Features
+
+* **plugin:** compute a device-local name and show the Server URL with /v1 ([#224](https://github.com/moisesmorillo/vaultwire/issues/224)) ([1ab9f12](https://github.com/moisesmorillo/vaultwire/commit/1ab9f12e2cf10493f9d01782bb5e1b9074c4e8ab))
+
 ## [1.2.2](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.2.1...vaultwire-v1.2.2) (2026-12-01)
 
 
