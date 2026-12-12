@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.2](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.2.1...worker-v2.2.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* **worker:** make /mcp a canonical OAuth resource ([#209](https://github.com/moisesmorillo/vaultwire/issues/209)) ([d9762a2](https://github.com/moisesmorillo/vaultwire/commit/d9762a239ca94b59abba32e4556c087383d82283))
+
 ## [2.2.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.2.0...worker-v2.2.1) (2026-12-12)
 
 
