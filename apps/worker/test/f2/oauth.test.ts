@@ -80,8 +80,9 @@ function requireValue<T>(value: T | null | undefined, label: string): T {
 
 /**
  * Create one authorization request and exchange its code using the real entry point.
- * `resource` names the RFC 8707 indicator sent on both requests; `null` omits it so the
- * server default applies. The default is the origin resource that the plugin sends.
+ * `resource` names the RFC 8707 indicator sent on both requests. The parameter default is
+ * the origin resource that the plugin sends. `null` omits the indicator, so the server
+ * `defaultResource` applies, which is `<origin>/mcp`.
  */
 async function issueAccessToken(
 	clientId: string,
@@ -3134,6 +3135,61 @@ describe("production OAuth entry", () => {
 			const vault = await vaultRequest(String(refreshed.body.access_token));
 			expect(vault.status).toBe(200);
 			await vault.text();
+		});
+
+		it.each([
+			["/mcpx", 404, null],
+			["/v1x", 404, null],
+			["/mcp/", 401, "/.well-known/oauth-protected-resource/mcp"],
+			["/mcp/x", 401, "/.well-known/oauth-protected-resource/mcp"],
+			["/v1/", 401, "/.well-known/oauth-protected-resource"],
+		])(
+			"routes %s by path-segment boundary",
+			async (path, status, metadataPath) => {
+				const response = await SELF.fetch(`https://service.test${path}`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: "{}",
+				});
+				expect(response.status).toBe(status);
+				const challenge = response.headers.get("www-authenticate");
+				if (metadataPath === null) expect(challenge).toBeNull();
+				else
+					expect(challenge).toContain(
+						`resource_metadata="https://service.test${metadataPath}"`,
+					);
+				await response.body?.cancel();
+			},
+		);
+
+		it("serves the /mcp metadata only at its exact path", async () => {
+			const response = await SELF.fetch(
+				"https://service.test/.well-known/oauth-protected-resource/mcp/x",
+			);
+			expect(response.status).toBe(404);
+			await response.body?.cancel();
+		});
+
+		it("refuses an origin token below /mcp", async () => {
+			const client = await registerPublicClient();
+			const token = await issueAccessToken(
+				client.client_id,
+				await ownerAssertion(),
+				"vault:read",
+			);
+			const response = await SELF.fetch("https://service.test/mcp/x", {
+				method: "POST",
+				headers: {
+					authorization: `Bearer ${token.access_token}`,
+					"content-type": "application/json",
+				},
+				body: "{}",
+			});
+			expect(response.status).toBe(401);
+			expect(response.headers.get("www-authenticate")).toContain(
+				'error="invalid_token"',
+			);
+			await response.body?.cancel();
 		});
 
 		it("selects the /mcp resource for an authorization request without one", async () => {

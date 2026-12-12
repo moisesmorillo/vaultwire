@@ -42,12 +42,25 @@ const SYNC_API_PATH = "/v1";
 const PROTECTED_RESOURCE_METADATA_PATH =
 	"/.well-known/oauth-protected-resource";
 
-/** Authorization-server paths that the library serves from `OAuthAuthorizationServer.fetch`. */
-const AUTHORIZATION_SERVER_PATHS: readonly string[] = [
-	"/.well-known/oauth-authorization-server",
-	"/oauth/token",
-	"/oauth/register",
-];
+/** RFC 8414 metadata path for an issuer without a path, served by the authorization server. */
+const AUTHORIZATION_SERVER_METADATA_PATH =
+	"/.well-known/oauth-authorization-server";
+
+/**
+ * Paths that `OAuthAuthorizationServer.fetch` serves: its metadata, and the token and
+ * registration endpoints taken from the same options, so routing cannot drift from them.
+ */
+function authorizationServerPaths(
+	options: OAuthAuthorizationServerOptions<Env>,
+): string[] {
+	return [
+		AUTHORIZATION_SERVER_METADATA_PATH,
+		options.tokenEndpoint,
+		options.clientRegistrationEndpoint,
+	].flatMap((endpoint) =>
+		endpoint === undefined ? [] : [new URL(endpoint, options.issuer).pathname],
+	);
+}
 
 /** Whether `pathname` is `base` or a descendant of it at a path-segment boundary. */
 function isPathWithin(pathname: string, base: string): boolean {
@@ -461,7 +474,9 @@ export interface OAuthWorker {
  * Compose the authorization server and its two protected resources in one Worker.
  *
  * Routing is by path, not by token: `/mcp` and its metadata go only to the `<origin>/mcp`
- * resource, and `/v1` and the root metadata go only to the origin resource. The origin
+ * resource, and `/v1` and the root metadata go only to the origin resource. Every other
+ * path under the protected-resource metadata prefix also goes to the origin resource,
+ * which answers `404`. The origin
  * resource would cover `/mcp` by path descent, so this routing is what keeps an origin
  * token out of MCP. Each resource asks the authorization server to validate the token for
  * its own resource, and the library refuses a token bound to the other one with `401`.
@@ -529,6 +544,7 @@ export function createOAuthWorker(
 	if (!options) return null;
 	const server = new OAuthAuthorizationServer(options);
 	const origin = options.issuer;
+	const serverPaths = authorizationServerPaths(options);
 	/** Validate a bearer token for the asking resource through the local authorization server. */
 	const validateToken = (bindings: Env) => (resource: string, token: string) =>
 		server.validateToken(resource, token, bindings);
@@ -566,7 +582,7 @@ export function createOAuthWorker(
 				isPathWithin(pathname, PROTECTED_RESOURCE_METADATA_PATH)
 			)
 				return vault.fetch(request, bindings, context);
-			if (AUTHORIZATION_SERVER_PATHS.includes(pathname))
+			if (serverPaths.includes(pathname))
 				return server.fetch(request, bindings, context);
 			const fallback = defaultHandler.fetch;
 			if (!fallback) return new Response("Not found", { status: 404 });
