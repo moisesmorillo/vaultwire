@@ -13,6 +13,7 @@ import {
 	readVerifiedAuthorization,
 } from "@worker/infrastructure/auth/oauth";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
+import { brandAsset } from "@worker/transport/brand-assets";
 import { openPage } from "@worker/transport/open-page";
 import type {
 	OwnerBlobGcResolver,
@@ -238,6 +239,8 @@ const worker = {
 			return Promise.resolve(new Response("Not found", { status: 404 }));
 		}
 		const url = new URL(request.url);
+		const asset = brandAsset(request.method, url.pathname);
+		if (asset) return Promise.resolve(asset);
 		if (url.pathname === "/open") {
 			const page = openPage(request.method);
 			if (page) return Promise.resolve(page);

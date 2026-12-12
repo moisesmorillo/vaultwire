@@ -1,9 +1,11 @@
 ---
 id: OAB-80
 title: Advertise Vaultwire branding to MCP clients
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-12-11T23:00:03Z'
+updated_date: '2026-12-12T16:24:47Z'
 labels: []
 dependencies: []
 documentation:
@@ -46,3 +48,33 @@ MCP 2025-11-25 (SEP-973) allows `serverInfo.icons` in `initialize`, together wit
 - [ ] #4 New and existing connectors work. The task notes record the icon result in Claude web and mobile and in ChatGPT, cache behavior, any reconnection, and any client limitation.
 - [ ] #5 The branding uses the configured service origin, stays portable to other deployments, and publishes no secrets.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. RED: entry tests: GET and HEAD /favicon.png and /favicon.svg return 200 anonymously with image/png (512x512 IHDR) or image/svg+xml, Cache-Control public max-age=86400, X-Content-Type-Options nosniff, no Set-Cookie. Other methods, /favicon.png?x, /favicon.ico, foreign origin stay closed. /mcp, /owner/*, /v1/* stay 401/Access for anonymous requests.
+2. RED: MCP initialize test: serverInfo has name vaultwire (unchanged), title Vaultwire, description, websiteUrl = SERVICE_ORIGIN, icons [{src: <origin>/favicon.png, mimeType image/png, sizes [512x512]}, {src: <origin>/favicon.svg, mimeType image/svg+xml, sizes [any]}]. Without SERVICE_ORIGIN the server sends title and description only.
+3. GREEN: new transport module brand-assets.ts serves the exact paths before OAuth, like /open. PNG from docs/assets/vaultwire-icon.png (6.5 KB, 512x512) as a bundled Data module through a wrangler rule, SVG as a text constant. createMcpServer gets the branding from the public origin it already receives.
+4. Spec §8: one paragraph on serverInfo branding and the two public asset paths.
+5. bun run check, code-review skill with the TypeScript profile, branch review, PR. Deploy happens on merge (owner).
+6. After deploy: curl the assets, MCP Inspector initialize, then Claude web, mobile and ChatGPT with existing and new connectors. Record the result or the client limitation in the notes.
+
+7. Owner change 2026-12-12: optional vars MCP_SERVER_TITLE and MCP_SERVER_DESCRIPTION, with defaults in code. An empty or too-long value uses the default. websiteUrl and icons come from SERVICE_ORIGIN. A deployer replaces the bundled icon file to change the icon.
+
+8. Review change 2026-12-12: branding follows the negotiated protocol version. 2025-03-26 and older get name and version. 2025-06-18 adds title. 2025-11-25 adds description, websiteUrl and icons (?v=1). Rollback for a client defect is a revert of this PR.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implementation (branch feat/oab-80-mcp-branding):
+- RED first: test/f2/brand-assets.test.ts failed on 'serves the PNG icon ...', 'serves the SVG icon ...', 'ignores the query string ...' (404 instead of 200) and 'advertises title, description, website, and icons ...' (serverInfo had only name and version). test/mcp-branding.test.ts failed with 'mcpServerInfo is not a function'. After the owner scope change, 'uses trimmed custom title and description ...', 'accepts values at the length bounds' and the f2 'advertises the configured title and description ...' failed before the env vars existed.
+- GREEN: transport/brand-assets.ts serves exact paths /favicon.png and /favicon.svg for GET and HEAD before OAuth, right after the SERVICE_ORIGIN check. Case-sensitive path match, query ignored, other methods fall through like /open. Cache-Control public, max-age=86400, nosniff, no cookie.
+- PNG copied to apps/worker/src/transport/assets/vaultwire-icon.png and bundled with a Wrangler Data module rule in wrangler.jsonc, wrangler.f2.jsonc and wrangler.production.jsonc. The Workers vitest pool, the dry-run build and the no-bundle deploy preflight load it. SVG markup is a constant equal to docs/assets/vaultwire-icon.svg.
+- mcpServerInfo builds serverInfo: name vaultwire, title, description (SDK 2.4.0 Implementation supports description), websiteUrl and icons from SERVICE_ORIGIN only.
+- Optional Worker vars MCP_SERVER_TITLE (max 100) and MCP_SERVER_DESCRIPTION (max 500): trimmed, blank or over-long values use the defaults, never logged. Not set in production.
+- Docs: spec section 8 branding paragraph, docs/api/worker.md deployer note.
+- bun run check green; bun run preflight green. Pending: post-deploy curl, MCP Inspector and client icon results (AC 1, 4).
+
+Review fixes (second commit): serverInfo fields now follow the negotiated protocol version: 2025-03-26 and older get name and version only, 2025-06-18 adds title, 2025-11-25 and later add description, websiteUrl, icons. mcp-http.ts predicts the SDK negotiation from the initialize protocolVersion (same rule as the SDK). F2 handshakes at 2025-03-26, 2025-06-18, 2025-11-25 and an unknown version pass. Icon URLs carry ?v=1 (BRAND_ICON_VERSION). SVG has a sandbox CSP. Both assets send content-length on GET and HEAD. A tooling drift test pins the bundled PNG and SVG to docs/assets. Negative controls pinned to 404 text/plain. RED first: PNG/SVG header tests, versioned-icon and 2025-06-18/2025-03-26 initialize tests, the unit version-gating test, and the product-labels identity regex. bun run check and bun run preflight green.
+<!-- SECTION:NOTES:END -->

@@ -6,6 +6,7 @@ import {
 	isJSONRPCRequest,
 	isJSONRPCResultResponse,
 	type JSONRPCMessage,
+	LATEST_PROTOCOL_VERSION,
 	SUPPORTED_PROTOCOL_VERSIONS,
 	type Transport,
 } from "@modelcontextprotocol/server";
@@ -386,6 +387,27 @@ function ownedHttpFailure(
 	);
 }
 
+/**
+ * Predict the protocol version that the SDK negotiates for this request.
+ * For `initialize`, the SDK keeps a supported requested version and otherwise answers with the
+ * latest version. Other requests carry the version in the `MCP-Protocol-Version` header, which
+ * the caller has already checked. Without either value, the result is the latest version.
+ * Only `initialize` sends `serverInfo`, so this value gates the branding fields.
+ */
+function negotiatedProtocolVersion(
+	message: JSONRPCMessage,
+	headerVersion: string | null,
+): string {
+	if ("method" in message && message.method === "initialize") {
+		const requested = message.params?.protocolVersion;
+		return typeof requested === "string" &&
+			SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
+			? requested
+			: LATEST_PROTOCOL_VERSION;
+	}
+	return headerVersion ?? LATEST_PROTOCOL_VERSION;
+}
+
 /** Handle one authenticated stateless Streamable HTTP MCP request. */
 export async function handleMcpHttp(
 	request: Request,
@@ -538,6 +560,11 @@ export async function handleMcpHttp(
 			},
 			admissionReservation,
 			env.SERVICE_ORIGIN,
+			{
+				title: env.MCP_SERVER_TITLE,
+				description: env.MCP_SERVER_DESCRIPTION,
+			},
+			negotiatedProtocolVersion(message, protocolVersion),
 		);
 		const inputFailure = mutationInputFailure(
 			callName,
