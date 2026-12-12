@@ -4,7 +4,7 @@ title: Return MCP tool errors as text content
 status: In Progress
 assignee: []
 created_date: '2026-12-11T22:59:59Z'
-updated_date: '2026-12-12T01:11:30Z'
+updated_date: '2026-12-12T18:09:42Z'
 labels: []
 dependencies: []
 documentation:
@@ -42,11 +42,11 @@ Failure path: `apps/worker/src/infrastructure/sqlite/history.ts` returns `{ kind
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A test in apps/worker/test/f2/mcp-mutations.test.ts calls append_under_heading with an absent heading and gets isError true, structuredContent.code heading_not_found, and a text block in content that contains heading_not_found.
-- [ ] #2 One test per error family (precondition_failed, not_found, result_too_large) shows that content is not empty.
-- [ ] #3 Mutation receipts still pass McpMutationOutputSchema and also carry the serialized JSON in content. Read, list, and search results keep empty content (owner decision D1, 2026-12-11).
-- [ ] #4 The append_under_heading description states the heading format, and docs/spec.md records any leading-hash normalization.
-- [ ] #5 Each tool error writes one structured log line with code, tool, and path and no note content.
+- [x] #1 A test in apps/worker/test/f2/mcp-mutations.test.ts calls append_under_heading with an absent heading and gets isError true, structuredContent.code heading_not_found, and a text block in content that contains heading_not_found.
+- [x] #2 One test per error family (precondition_failed, not_found, result_too_large) shows that content is not empty.
+- [x] #3 Mutation receipts still pass McpMutationOutputSchema and also carry the serialized JSON in content. Read, list, and search results keep empty content (owner decision D1, 2026-12-11).
+- [x] #4 The append_under_heading description states the heading format, and docs/spec.md records any leading-hash normalization.
+- [x] #5 Each tool error writes one structured log line with the event, code, and tool, and no note path or note content (path removed after review finding F1).
 - [ ] #6 A manual Claude Code call with an absent heading shows heading_not_found instead of Unknown error.
 <!-- AC:END -->
 
@@ -69,4 +69,6 @@ Owner approved the plan on 2026-12-11 with D1 (text for errors and mutation rece
 Implemented. RED: new/updated tests failed with 'expected [] to have a length of 1' (content was empty) before the fix. Changes: toolFailure() and the mcp-http SDK-validation error path return one text block (<code>: <message> then the structuredContent JSON); mutation receipts carry their JSON as one text block; read/list/search/history/validate keep empty content (D1). D2: appendTextUnderHeading (application/text-files.ts) tries exact match first, then one retry without ^#{1,6}\s+; tool description and spec.md section 8 updated. One console.warn JSON line per tool error (event mcp_tool_error, code, tool, path) in transport; test proves no note content is logged. Exception: no failing-first unit test for the log inside mcp-http validation path beyond the existing invalid_request assertion. AC6 (manual Claude Code call) stays open until deploy.
 
 Review round 1. F1 closed: log has event, code, tool only; path removed from log, helper and spec; test asserts no path and no content. F2 closed: invalid_request is logged only for inputFailure or SDK text starting 'Input validation error'; thrown errors log nothing; client output unchanged. The thrown-error test passed before the fix too (weak control); it guards the behavior but did not fail first. F3 closed: text block omits note content and adds content_omitted true; structuredContent unchanged; 412 test added. F4 closed: spec states the rule covers REST heading append; REST test added. F5 closed: finally restore, negative and duplicate cases, empty content asserted for search, history, validate_base. F6 closed: toolErrorText takes McpToolError, no fallback.
+
+Reconciled 2026-12-12: PR #207 merged and released in worker 2.2.1. AC 1-5 verified by tests in apps/worker/test/f2/mcp-mutations.test.ts and the mcp_tool_error log in apps/worker/src/transport/mcp.ts. AC 5 text updated to match review finding F1. AC 6 stays open: it needs an owner-requested Claude Code call to a vault note. The last local Unknown error (2026-12-12 00:10 UTC) came before the 2.2.1 deploy (02:11 UTC).
 <!-- SECTION:NOTES:END -->

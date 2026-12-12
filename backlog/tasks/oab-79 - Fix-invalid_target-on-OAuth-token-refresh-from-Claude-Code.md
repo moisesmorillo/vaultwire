@@ -4,7 +4,7 @@ title: Fix invalid_target on OAuth token refresh from Claude Code
 status: In Progress
 assignee: []
 created_date: '2026-12-11T23:00:01Z'
-updated_date: '2026-12-12T02:44:07Z'
+updated_date: '2026-12-12T18:09:58Z'
 labels: []
 dependencies: []
 documentation:
@@ -48,7 +48,7 @@ Other causes to exclude: a repeated `resource` with different values, a value wi
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 A temporary sanitized log identifies the grant_type and resource values that Claude Code sends, and the task notes record them.
-- [ ] #2 Tests in apps/worker/test show that a refresh with the canonical resource succeeds, an unknown resource fails with invalid_target, and a grant bound to the origin resource that refreshes for <origin>/mcp fails with invalid_target (resource_grant_mismatch), so each MCP connector reconnects once by hand (owner decision D4 revised 2026-12-11, option 1).
+- [x] #2 Tests in apps/worker/test show that a refresh with the canonical resource succeeds, an unknown resource fails with invalid_target, and a grant bound to the origin resource that refreshes for <origin>/mcp fails with invalid_target (resource_grant_mismatch), so each MCP connector reconnects once by hand (owner decision D4 revised 2026-12-11, option 1).
 - [ ] #3 In wrangler tail, Claude Code token calls return 200 during a session longer than one hour.
 - [ ] #4 After the access token expires, Claude Code keeps using the connector without a manual authentication.
 - [ ] #5 Claude web and mobile and ChatGPT still connect, and the task notes record any reconnection that the change needs.
@@ -81,4 +81,6 @@ Phase 2 (owner decision D4 revised 2026-12-11: option 1, two resources). Single-
 Library behavior recorded in tests (apps/worker/test/f2/oauth.test.ts, describe canonical MCP resource): an origin-bound grant refreshed with resource=<origin>/mcp gets 400 invalid_target "The requested resource does not match the authorization grant" (resolveTokenResource, reason resource_grant_mismatch), not invalid_grant, because the origin is still a configured resource. An origin token at /mcp gets 401 invalid_token with the /mcp challenge, and an /mcp token at /v1 gets 401 (validateAccessToken compares the stored audience exactly). The origin resource covers /mcp by path descent in OAuthResourceServer, so path routing sends /mcp only to the /mcp resource server. A grant without a stored resource refreshes to the origin, and a refresh of it for /mcp gets invalid_target. Effect: each MCP connector (Claude Code, Claude web and mobile, ChatGPT) must reconnect once after deploy. The plugin needs no reconnection.
 
 AC #2 amended on 2026-12-11. The original AC expected invalid_grant for an old grant. With option 1 (owner decision D4 revised 2026-12-11: two resources, origin for /v1 and <origin>/mcp for /mcp), the origin is still a configured resource. So the library answers invalid_target (resource_grant_mismatch) for an origin grant that refreshes for /mcp, not invalid_grant. The owner accepted this result and a one-time manual reconnect of each MCP connector.
+
+Reconciled 2026-12-12: PRs #206 and #209 merged, worker 2.2.2 deployed. AC 2 verified by apps/worker/test/f2/oauth.test.ts describe canonical MCP resource. AC 1, 3, 4, 5 and 6 need production observation (wrangler tail, a Claude Code session longer than one hour, other clients) and stay open.
 <!-- SECTION:NOTES:END -->

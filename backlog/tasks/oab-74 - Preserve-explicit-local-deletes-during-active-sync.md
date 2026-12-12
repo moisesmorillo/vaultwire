@@ -1,10 +1,10 @@
 ---
 id: OAB-74
 title: Preserve explicit local deletes during active sync
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-01T16:17:53Z'
-updated_date: '2026-12-01T17:12:22Z'
+updated_date: '2026-12-12T18:09:30Z'
 labels:
   - plugin
   - sync
@@ -53,6 +53,8 @@ Review follow-up disposition:
 Validation: bun run check passed. Plugin tests passed 951 tests with 1 skipped. Worker tests passed 1,220 tests. Protocol tests passed 348 tests. Tooling tests passed 108 tests. bun run docs:check, the plugin build, changed-file Biome checks, and git diff --check passed. Repository lint reported 16 existing warnings and 3 infos. The task remains In Progress for independent parent review.
 
 Limits: fake fixtures prove controller behavior, not device event order. Device-level confirmation needs an authorized runtime trace.
+
+Reconciled 2026-12-12: merged in PR #200 and released in plugin 1.2.2 (#201).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
