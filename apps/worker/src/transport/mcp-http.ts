@@ -538,6 +538,10 @@ export async function handleMcpHttp(
 			},
 			admissionReservation,
 			env.SERVICE_ORIGIN,
+			{
+				title: env.MCP_SERVER_TITLE,
+				description: env.MCP_SERVER_DESCRIPTION,
+			},
 		);
 		const inputFailure = mutationInputFailure(
 			callName,

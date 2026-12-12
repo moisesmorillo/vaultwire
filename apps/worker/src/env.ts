@@ -12,6 +12,16 @@ interface WorkerBindings {
 	ACCESS_TEAM_DOMAIN?: string;
 	ACCESS_AUDIENCE?: string;
 	OWNER_SUBJECT?: string;
+	/**
+	 * Optional MCP `serverInfo.title` for this deployment. Trimmed. Empty, whitespace-only, or
+	 * longer than 100 characters means the default "Vaultwire".
+	 */
+	MCP_SERVER_TITLE?: string;
+	/**
+	 * Optional MCP `serverInfo.description` for this deployment. Trimmed. Empty, whitespace-only,
+	 * or longer than 500 characters means the built-in default description.
+	 */
+	MCP_SERVER_DESCRIPTION?: string;
 }
 
 /** Explicit environment contract consumed by the Vault adapter, not a runtime validation schema. */

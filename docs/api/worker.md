@@ -50,6 +50,8 @@ There is no `query_base` tool or query engine. Base validation proves bounded st
 
 `apps/worker/wrangler.production.jsonc` sets the Worker name and `VAULT_OBJECT_NAME` to `vaultwire`. It binds the `Vault` Durable Object, OAuth KV, blob storage, and backup storage. Its released `vaultwire-transfer-v1` migration remains in the configuration history. This migration records the prior namespace transfer. The `vaultwire` object key selects a new, empty registry. Old revision history and export lists remain in the old object.
 
+Two optional Worker vars set the MCP `serverInfo` branding for a deployment: `MCP_SERVER_TITLE` (at most 100 characters) and `MCP_SERVER_DESCRIPTION` (at most 500 characters). Production does not set them, so it uses the defaults "Vaultwire" and the default description in `docs/spec.md` §8. An empty, whitespace-only, or over-long value uses the default. `websiteUrl` and the icon URLs always come from `SERVICE_ORIGIN`. To change the icon, replace `apps/worker/src/transport/assets/vaultwire-icon.png` and the SVG markup in `apps/worker/src/transport/brand-assets.ts`.
+
 The deployment workflow keeps its repository-owner actor checks, Worker preflight, deployment-token check, owner-subject check, and public resource-metadata check. It does not use a cutover-secret guard.
 
 ## Local checks

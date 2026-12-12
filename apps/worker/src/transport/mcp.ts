@@ -1,5 +1,6 @@
 import {
 	fromJsonSchema,
+	type Implementation,
 	type JsonSchemaType,
 	McpServer,
 } from "@modelcontextprotocol/server";
@@ -94,6 +95,10 @@ import {
 	readMcpNote,
 	searchMcpNotes,
 } from "@worker/application/mcp-notes";
+import {
+	BRAND_ICON_PNG_PATH,
+	BRAND_ICON_SVG_PATH,
+} from "@worker/transport/brand-assets";
 
 /** Preserve section 8 vault conventions in each stateless initialize exchange. */
 const MCP_INSTRUCTIONS = [
@@ -103,6 +108,86 @@ const MCP_INSTRUCTIONS = [
 	"Pass the exact ETag from read_note to update_note and append_under_heading.",
 	"Always generate a fresh idempotency key for each append. Reuse that key only to retry the same append with the same text. Receipts last 30 days. A retry after receipt expiry can append the text again.",
 ].join(" ");
+
+/** Default `serverInfo.title` when the deployment sets no valid `MCP_SERVER_TITLE`. */
+const DEFAULT_MCP_SERVER_TITLE = "Vaultwire";
+
+/** Default `serverInfo.description` when the deployment sets no valid `MCP_SERVER_DESCRIPTION`. */
+const DEFAULT_MCP_SERVER_DESCRIPTION =
+	"Your Obsidian vault as long-term memory for AI agents. Search, read, and write notes with revision-safe edits, history, and restore. Agents keep their memory and daily logs under Agents/.";
+
+/** Longest accepted configured title, in UTF-16 code units after trimming. */
+const MAX_MCP_SERVER_TITLE_LENGTH = 100;
+
+/** Longest accepted configured description, in UTF-16 code units after trimming. */
+const MAX_MCP_SERVER_DESCRIPTION_LENGTH = 500;
+
+/** Optional deployment branding text read from trusted Worker configuration. */
+export interface McpServerBranding {
+	/** Raw `MCP_SERVER_TITLE` value, or undefined when unset. */
+	title?: string;
+	/** Raw `MCP_SERVER_DESCRIPTION` value, or undefined when unset. */
+	description?: string;
+}
+
+/**
+ * Return the trimmed configured text, or the fallback when the value is unset, blank, or too long.
+ * An invalid value never fails the request, because branding must not block `/mcp`.
+ * The value is never logged.
+ */
+function brandingText(
+	value: string | undefined,
+	fallback: string,
+	maxLength: number,
+): string {
+	const trimmed = value?.trim();
+	if (!trimmed || trimmed.length > maxLength) return fallback;
+	return trimmed;
+}
+
+/**
+ * Build the `initialize` server identity.
+ * `name` stays `vaultwire` for existing connectors. `title` and `description` are always present,
+ * from the optional deployment branding or the defaults. `websiteUrl` and `icons` come only from the
+ * trusted configured public origin, never from the request Host. Without that origin they are
+ * omitted. Clients may ignore icons.
+ */
+export function mcpServerInfo(
+	publicWorkerOrigin: string | undefined,
+	branding: McpServerBranding = {},
+): Implementation {
+	const identity: Implementation = {
+		name: "vaultwire",
+		version: "1.0.0",
+		title: brandingText(
+			branding.title,
+			DEFAULT_MCP_SERVER_TITLE,
+			MAX_MCP_SERVER_TITLE_LENGTH,
+		),
+		description: brandingText(
+			branding.description,
+			DEFAULT_MCP_SERVER_DESCRIPTION,
+			MAX_MCP_SERVER_DESCRIPTION_LENGTH,
+		),
+	};
+	if (!publicWorkerOrigin) return identity;
+	return {
+		...identity,
+		websiteUrl: publicWorkerOrigin,
+		icons: [
+			{
+				src: `${publicWorkerOrigin}${BRAND_ICON_PNG_PATH}`,
+				mimeType: "image/png",
+				sizes: ["512x512"],
+			},
+			{
+				src: `${publicWorkerOrigin}${BRAND_ICON_SVG_PATH}`,
+				mimeType: "image/svg+xml",
+				sizes: ["any"],
+			},
+		],
+	};
+}
 
 /** One Worker scope policy for mutation dispatch and invalid-input refusals. */
 const MCP_MUTATION_SCOPES = new Map<string, "vault:write" | "vault:delete">([
@@ -265,11 +350,11 @@ export function createMcpServer(
 	reportBoundaryFailure: (kind: string) => void = () => {},
 	admissionReservation?: AdmissionByteReservation,
 	publicWorkerOrigin?: string,
+	branding?: McpServerBranding,
 ): McpServer {
-	const server = new McpServer(
-		{ name: "vaultwire", version: "1.0.0" },
-		{ instructions: MCP_INSTRUCTIONS },
-	);
+	const server = new McpServer(mcpServerInfo(publicWorkerOrigin, branding), {
+		instructions: MCP_INSTRUCTIONS,
+	});
 	const mutationGateway: McpMutationGateway = gateway;
 	/** Transfer one mutation owner and encode its authorized receipt or failure. */
 	const mutationResult = async (
