@@ -3,7 +3,7 @@ import {
 	type ProviderGrantCleanup,
 	revokeClient,
 } from "@worker/application/clients";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 /** Build a registry stub with pending grants that cleanup can retire across requests. */
 function cleanupRegistry(
@@ -78,8 +78,13 @@ function cleanupProvider(calls: string[]): ProviderGrantCleanup {
 	};
 }
 
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
 describe("client revocation cleanup call reservation", () => {
 	it("keeps cleanup pending when only four calls remain", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		const calls: string[] = [];
 		const budget = { remainingCalls: 5 };
 		const result = await revokeClient(
@@ -92,9 +97,13 @@ describe("client revocation cleanup call reservation", () => {
 		expect(calls).toEqual(["deny"]);
 		expect(result?.cleanup_pending).toBe(true);
 		expect(budget.remainingCalls).toBe(4);
+		expect(warn.mock.calls).toEqual([
+			["provider grant cleanup incomplete", { reason: "budget_exhausted" }],
+		]);
 	});
 
 	it("stops when an incomplete cleanup step makes no budget progress", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		const calls: string[] = [];
 		const provider: ProviderGrantCleanup = {
 			minimumStepCalls: 4,
@@ -115,9 +124,13 @@ describe("client revocation cleanup call reservation", () => {
 		expect(calls).toEqual(["deny", "step"]);
 		expect(result?.cleanup_pending).toBe(true);
 		expect(budget.remainingCalls).toBe(5);
+		expect(warn.mock.calls).toEqual([
+			["provider grant cleanup incomplete", { reason: "no_progress" }],
+		]);
 	});
 
 	it("resumes more than nine empty grants within each request budget", async () => {
+		vi.spyOn(console, "warn").mockImplementation(() => {});
 		const calls: string[] = [];
 		const pendingGrants = Array.from(
 			{ length: 11 },

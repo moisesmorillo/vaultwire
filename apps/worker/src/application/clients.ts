@@ -75,9 +75,14 @@ export interface OwnerCleanupExternalCallBudget {
 
 /** Provider cleanup step that spends external KV calls from the owner request budget. */
 export interface ProviderGrantCleanup {
-	/** Minimum counted external calls needed to start one cleanup step. */
+	/** Minimum counted external calls needed to start one cleanup step, not counting durable completion. */
 	minimumStepCalls: number;
-	/** Delete one page item or the empty grant records, returning true only after full removal. */
+	/**
+	 * Run one bounded cleanup pass for a grant and return true only after full removal.
+	 *
+	 * The step spends calls from `budget`. It returns false when the budget ends first,
+	 * and a later owner revoke runs a new pass. It may throw on a storage error.
+	 */
 	cleanupStep(
 		grantId: string,
 		ownerSubject: string,
@@ -160,7 +165,13 @@ export async function renameClient(
 	return registry.renameClient(ownerSubject, clientId, name);
 }
 
-/** Commit atomic denial first, then spend the remaining external-call budget on provider cleanup. */
+/**
+ * Commit atomic denial first, then spend the remaining external-call budget on provider cleanup.
+ *
+ * Each pending grant gets at most one provider pass. A grant that does not finish keeps
+ * `cleanup_pending` true and logs one `console.warn` with a sanitized reason only.
+ * Throws when the budget cannot cover the durable denial RPC.
+ */
 export async function revokeClient(
 	registry: ClientRegistryGateway,
 	provider: ProviderGrantCleanup,
@@ -175,39 +186,79 @@ export async function revokeClient(
 	if (!durable) return null;
 	let cleanupPending = durable.cleanup_pending;
 	for (const grantId of durable.grants) {
-		let grantCleanupComplete = false;
-		try {
-			while (budget.remainingCalls >= provider.minimumStepCalls + 1) {
-				const callsBeforeStep = budget.remainingCalls;
-				const complete = await provider.cleanupStep(
-					grantId,
-					ownerSubject,
-					budget,
-				);
-				if (!complete) {
-					if (budget.remainingCalls >= callsBeforeStep) {
-						cleanupPending = true;
-						break;
-					}
-					continue;
-				}
-				if (budget.remainingCalls < 1) {
-					cleanupPending = true;
-					break;
-				}
-				budget.remainingCalls -= 1;
-				await registry.markGrantCleanupComplete(clientId, grantId);
-				grantCleanupComplete = true;
-				break;
-			}
-			if (
-				!grantCleanupComplete &&
-				budget.remainingCalls < provider.minimumStepCalls + 1
-			)
-				cleanupPending = true;
-		} catch {
-			cleanupPending = true;
-		}
+		const reason = await cleanupGrant(
+			registry,
+			provider,
+			ownerSubject,
+			clientId,
+			grantId,
+			budget,
+		);
+		if (reason === null) continue;
+		cleanupPending = true;
+		console.warn("provider grant cleanup incomplete", { reason });
 	}
 	return { generation: durable.generation, cleanup_pending: cleanupPending };
+}
+
+/**
+ * Sanitized class of one unfinished grant cleanup, safe to log.
+ *
+ * `exception:<Error.name>` names only the thrown error class. `budget_exhausted` means the
+ * request budget ended before or during the pass. `no_progress` means the step returned
+ * incomplete without spending a call. No value holds a message, key, grant ID, owner
+ * subject or client ID.
+ */
+type GrantCleanupIncompleteReason =
+	| `exception:${string}`
+	| "budget_exhausted"
+	| "no_progress";
+
+/**
+ * Run one provider cleanup pass for a grant and record durable completion.
+ *
+ * One call stays reserved during the pass for `markGrantCleanupComplete`. Returns
+ * `null` after the registry records completion, otherwise the sanitized reason. Never
+ * throws: a provider or registry error becomes an `exception:` reason.
+ */
+async function cleanupGrant(
+	registry: ClientRegistryGateway,
+	provider: ProviderGrantCleanup,
+	ownerSubject: string,
+	clientId: string,
+	grantId: string,
+	budget: OwnerCleanupExternalCallBudget,
+): Promise<GrantCleanupIncompleteReason | null> {
+	if (budget.remainingCalls < provider.minimumStepCalls + 1)
+		return "budget_exhausted";
+	try {
+		const callsBeforeStep = budget.remainingCalls;
+		budget.remainingCalls -= 1;
+		let complete: boolean;
+		try {
+			complete = await provider.cleanupStep(grantId, ownerSubject, budget);
+		} finally {
+			budget.remainingCalls += 1;
+		}
+		if (!complete)
+			return budget.remainingCalls >= callsBeforeStep
+				? "no_progress"
+				: "budget_exhausted";
+		if (budget.remainingCalls < 1) return "budget_exhausted";
+		budget.remainingCalls -= 1;
+		await registry.markGrantCleanupComplete(clientId, grantId);
+		return null;
+	} catch (error) {
+		return `exception:${errorClassName(error)}`;
+	}
+}
+
+/** Return a thrown value's class name when it is a plain identifier, otherwise `unknown`. */
+function errorClassName(error: unknown): string {
+	if (
+		error instanceof Error &&
+		/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(error.name)
+	)
+		return error.name;
+	return "unknown";
 }

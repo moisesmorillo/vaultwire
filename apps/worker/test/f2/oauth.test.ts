@@ -1999,7 +1999,7 @@ describe("production OAuth entry", () => {
 		);
 		const prefix = `token:${opaqueIdentity}:${grant}:`;
 		const legacyPrefix = `token:synthetic-owner:${grant}:`;
-		for (let index = 0; index < 25; index += 1) {
+		for (let index = 0; index < 50; index += 1) {
 			await kv.put(
 				`${prefix}page-test-${String(index).padStart(2, "0")}`,
 				"{}",
@@ -2114,8 +2114,8 @@ describe("production OAuth entry", () => {
 		const firstResponse = await revokeWith(first.bindings);
 		expect(firstResponse.status).toBe(303);
 		expect(first.counts.registry).toBe(2);
-		expect(first.counts.list).toBe(27);
-		expect(first.counts.delete).toBe(16);
+		expect(first.counts.list).toBe(3);
+		expect(first.counts.delete).toBe(40);
 		expect(first.counts.get).toBe(0);
 		expect(first.counts.registry + first.counts.kv).toBe(45);
 		const denied = await SELF.fetch("https://service.test/v1/vault", {
@@ -2127,9 +2127,9 @@ describe("production OAuth entry", () => {
 		const interruptedResponse = await revokeWith(interrupted.bindings);
 		expect(interruptedResponse.status).toBe(303);
 		expect(interrupted.counts.registry).toBe(2);
-		expect(interrupted.counts.list).toBe(6);
+		expect(interrupted.counts.list).toBe(2);
 		expect(interrupted.counts.delete).toBe(3);
-		expect(interrupted.counts.registry + interrupted.counts.kv).toBe(11);
+		expect(interrupted.counts.registry + interrupted.counts.kv).toBe(7);
 
 		const recovery = createTrackedEnv();
 		const recovered = await revokeWith(recovery.bindings);

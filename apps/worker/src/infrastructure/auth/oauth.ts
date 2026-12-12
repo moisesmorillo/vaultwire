@@ -408,13 +408,37 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 	return app;
 }
 
-/** Adapt provider KV token cleanup to one bounded list/delete step per budget allowance. */
+/** Calls kept back during the token phase so both grant-record deletes always fit. */
+const GRANT_RECORD_DELETE_CALLS = 2;
+
+/**
+ * Adapt provider KV token cleanup to one bounded pass per owner request.
+ *
+ * Workers KV `list` is eventually consistent. A deleted or expired token key can stay
+ * listed for a long time after `delete`. So one pass deletes each listed name once.
+ * A listing of only names that the pass deleted counts as empty. Leftover or
+ * late tokens stay unusable: durable `revoked_grants` denies them, and access tokens
+ * expire by their KV TTL.
+ *
+ * Throws when `env.OAUTH_KV` is missing.
+ */
 export function createProviderGrantCleanup(env: Env): ProviderGrantCleanup {
 	const kv = env.OAUTH_KV;
 	if (!kv) throw new Error("OAuth KV is not configured");
 	return {
 		minimumStepCalls: 4,
-		/** Remove one token per namespace step, then both grant records. */
+		/**
+		 * Delete every listed token of both provider user IDs, then both grant records.
+		 *
+		 * The pass covers two user IDs: the raw owner subject and the opaque `oab1_` ID.
+		 * For each, it lists `token:<userId>:<grantId>:` page by page. It deletes each
+		 * name that this call has not deleted yet. It lists again until a full listing
+		 * holds no new name. Then it deletes `grant:<userId>:<grantId>` for both IDs.
+		 *
+		 * Each list and delete spends one call. The token phase stops when only two calls
+		 * remain, and the step returns false without completion. A later revoke starts a
+		 * new pass. KV and origin errors propagate to the caller.
+		 */
 		async cleanupStep(
 			grantId: string,
 			ownerSubject: string,
@@ -424,17 +448,31 @@ export function createProviderGrantCleanup(env: Env): ProviderGrantCleanup {
 			const origin = env.SERVICE_ORIGIN;
 			if (!origin) throw new Error("OAuth service origin is not configured");
 			const opaqueUserId = await deriveProviderUserId(ownerSubject, origin);
-			for (const userId of [ownerSubject, opaqueUserId]) {
+			const deleted = new Set<string>();
+			/** Spend one call only while the grant-record deletes still fit after it. */
+			const spendTokenPhaseCall = (): boolean => {
+				if (budget.remainingCalls <= GRANT_RECORD_DELETE_CALLS) return false;
 				budget.remainingCalls -= 1;
-				const tokens = await kv.list({
-					prefix: `token:${userId}:${grantId}:`,
-					limit: 1,
-				});
-				const token = tokens.keys[0];
-				if (token) {
-					budget.remainingCalls -= 1;
-					await kv.delete(token.name);
-					return false;
+				return true;
+			};
+			for (const userId of [ownerSubject, opaqueUserId]) {
+				const prefix = `token:${userId}:${grantId}:`;
+				let foundNewName = true;
+				while (foundNewName) {
+					foundNewName = false;
+					let cursor: string | undefined;
+					do {
+						if (!spendTokenPhaseCall()) return false;
+						const page = await kv.list({ prefix, cursor });
+						for (const { name } of page.keys) {
+							if (deleted.has(name)) continue;
+							if (!spendTokenPhaseCall()) return false;
+							await kv.delete(name);
+							deleted.add(name);
+							foundNewName = true;
+						}
+						cursor = page.list_complete ? undefined : page.cursor;
+					} while (cursor);
 				}
 			}
 			for (const userId of [ownerSubject, opaqueUserId]) {
