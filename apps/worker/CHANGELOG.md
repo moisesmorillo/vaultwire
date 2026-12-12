@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.6.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.5.0...worker-v2.6.0) (2026-12-12)
+
+
+### Features
+
+* **worker:** serve MCP 2026-07-28 next to the 2025 protocol era ([#221](https://github.com/moisesmorillo/vaultwire/issues/221)) ([b0ceba1](https://github.com/moisesmorillo/vaultwire/commit/b0ceba1aac8622f123f3b4106e8f9a6e607de663))
+
 ## [2.5.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.4.0...worker-v2.5.0) (2026-12-12)
 
 
