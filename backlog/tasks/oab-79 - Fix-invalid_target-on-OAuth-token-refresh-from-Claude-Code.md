@@ -4,7 +4,7 @@ title: Fix invalid_target on OAuth token refresh from Claude Code
 status: In Progress
 assignee: []
 created_date: '2026-12-11T23:00:01Z'
-updated_date: '2026-12-12T01:03:46Z'
+updated_date: '2026-12-12T01:08:27Z'
 labels: []
 dependencies: []
 documentation:
@@ -71,4 +71,6 @@ Phase 2 (PR B, fix): owner picks A (canonical /mcp), B (upstream alias), or C (s
 Owner approved on 2026-12-11: D3 authorizes the production deploy of the diagnostic PR A and a wrangler tail read during a Claude Code session. D4: the owner picks the phase 2 option after the real resource value is known. Research: workers-oauth-provider 1.2.4 does not put the resource value in onError internal detail, and onError gets the request only for CIMD failures.
 
 Phase 1 implemented (branch fix/oab-79-oauth-invalid-target). Helper observeInvalidTarget in apps/worker/src/transport/oauth-diagnostics.ts wraps provider.fetch in apps/worker/src/index.ts. It logs one console.warn JSON line {event:oauth_invalid_target, grant_type, client_id, resource:[<=4 values, 256 chars each]} for form POST /oauth/token answered 400 invalid_target. Body read is capped at 8 KiB. No token, code, verifier, secret, or header is logged. Tests: apps/worker/test/f2/oauth.test.ts 'invalid_target diagnostic' (real refresh grant and authorization_code grant; sentinel secrets absent from console). client_secret is not covered by a sentinel because the provider rejects it for public clients before the resource check. Phase 2 and tail read still open. Remove or reduce the log in phase 2.
+
+Phase 1 review (approve with findings), closed in a follow-up commit. F1: observation now needs Content-Length <= 8 KiB; the unread clone is cancelled in finally on every path, including a thrown handler; unit tests count clone and cancel calls. F2: added negative tests (200 refresh, invalid_grant, non-form and other path, body above 8 KiB) and a byte-for-byte comparison with a direct provider instance. F3: client_secret and client_assertion sentinels cannot be added; the provider rejects them for a public client (invalid_client, or invalid_request when only one assertion field is sent) before the resource check, so no invalid_target and no log occur. F4: readBoundedText has an explicit return type and exact TSDoc; isInvalidTarget and observeInvalidTarget TSDoc updated. S1: content type now matches the provider rule (part before ;, trimmed, lowercase, whole-value compare).
 <!-- SECTION:NOTES:END -->

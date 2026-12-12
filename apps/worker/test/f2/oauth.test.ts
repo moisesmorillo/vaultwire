@@ -8,6 +8,7 @@ import {
 	createOAuthOptions,
 } from "@worker/infrastructure/auth/oauth";
 import { deriveProviderUserId } from "@worker/infrastructure/auth/provider-identity";
+import { observeInvalidTarget } from "@worker/transport/oauth-diagnostics";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -2980,5 +2981,207 @@ describe("production OAuth entry", () => {
 					expect(result.all).not.toContain(secret);
 			},
 		);
+
+		/** Send one raw token-endpoint request and capture only the diagnostic warnings. */
+		async function sendRaw(
+			url: string,
+			init: RequestInit,
+		): Promise<{ response: Response; text: string; warnings: string[] }> {
+			const warn = vi
+				.spyOn(console, "warn")
+				.mockImplementation(() => undefined);
+			try {
+				const response = await SELF.fetch(url, init);
+				const text = await response.text();
+				return {
+					response,
+					text,
+					warnings: warn.mock.calls
+						.map((call) => call.map(String).join(" "))
+						.filter((line) => line.includes("oauth_invalid_target")),
+				};
+			} finally {
+				vi.restoreAllMocks();
+			}
+		}
+
+		const formHeaders = { "content-type": "application/x-www-form-urlencoded" };
+
+		it("matches the provider response byte for byte when it logs", async () => {
+			const client = await registerPublicClient();
+			const body = new URLSearchParams({
+				grant_type: "authorization_code",
+				client_id: client.client_id,
+				code: "sentinel-code-1",
+				redirect_uri: "https://flow.test/callback",
+				code_verifier: verifier,
+				resource: "https://service.test/mcp",
+			}).toString();
+			const handler = createAuthorizeHandler();
+			const options = requireValue(
+				createOAuthOptions(env, handler, handler),
+				"provider options",
+			);
+			const direct = await new OAuthProvider(options).fetch(
+				new Request("https://service.test/oauth/token", {
+					method: "POST",
+					headers: formHeaders,
+					body,
+				}),
+				env,
+				{} as ExecutionContext,
+			);
+			const directText = await direct.text();
+			const observed = await sendRaw("https://service.test/oauth/token", {
+				method: "POST",
+				headers: formHeaders,
+				body,
+			});
+			expect(observed.warnings).toHaveLength(1);
+			expect(observed.response.status).toBe(direct.status);
+			expect(observed.text).toBe(directText);
+			for (const name of ["content-type", "cache-control"])
+				expect(observed.response.headers.get(name)).toBe(
+					direct.headers.get(name),
+				);
+		});
+
+		it("does not log for a successful refresh", async () => {
+			const client = await registerPublicClient();
+			const token = await issueAccessToken(
+				client.client_id,
+				await ownerAssertion(),
+				"vault:read",
+			);
+			const observed = await sendRaw("https://service.test/oauth/token", {
+				method: "POST",
+				headers: formHeaders,
+				body: new URLSearchParams({
+					grant_type: "refresh_token",
+					client_id: client.client_id,
+					refresh_token: token.refresh_token,
+					resource: "https://service.test",
+				}),
+			});
+			expect(observed.response.status).toBe(200);
+			expect(observed.warnings).toHaveLength(0);
+		});
+
+		it("does not log for another 400 error", async () => {
+			const client = await registerPublicClient();
+			const observed = await sendRaw("https://service.test/oauth/token", {
+				method: "POST",
+				headers: formHeaders,
+				body: new URLSearchParams({
+					grant_type: "refresh_token",
+					client_id: client.client_id,
+					refresh_token: "sentinel-refresh-2",
+					resource: "https://service.test",
+				}),
+			});
+			expect(observed.response.status).toBe(400);
+			expect(JSON.parse(observed.text).error).toBe("invalid_grant");
+			expect(observed.warnings).toHaveLength(0);
+		});
+
+		it("does not log for a non-form request or another path", async () => {
+			const client = await registerPublicClient();
+			const body = new URLSearchParams({
+				grant_type: "authorization_code",
+				client_id: client.client_id,
+				code: "sentinel-code-1",
+				resource: "https://service.test/mcp",
+			}).toString();
+			const json = await sendRaw("https://service.test/oauth/token", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body,
+			});
+			const other = await sendRaw("https://service.test/oauth/register", {
+				method: "POST",
+				headers: formHeaders,
+				body,
+			});
+			expect(json.warnings).toHaveLength(0);
+			expect(other.warnings).toHaveLength(0);
+		});
+
+		it("skips a body above 8 KiB and keeps the provider response", async () => {
+			const client = await registerPublicClient();
+			const big = new URLSearchParams({
+				grant_type: "authorization_code",
+				client_id: client.client_id,
+				code: "sentinel-code-1",
+				resource: "https://service.test/mcp",
+				padding: "p".repeat(9000),
+			}).toString();
+			const observed = await sendRaw("https://service.test/oauth/token", {
+				method: "POST",
+				headers: formHeaders,
+				body: big,
+			});
+			expect(observed.warnings).toHaveLength(0);
+			expect(observed.response.status).toBeGreaterThanOrEqual(400);
+			expect(typeof JSON.parse(observed.text).error).toBe("string");
+		});
+
+		/** Build a fake token request whose cloned body records cancellation. */
+		function fakeRequest(contentLength: string | null) {
+			const state = { cloned: 0, cancelled: 0 };
+			const headers = new Headers({
+				"content-type": "application/x-www-form-urlencoded; charset=UTF-8",
+			});
+			if (contentLength !== null) headers.set("content-length", contentLength);
+			const request = {
+				method: "POST",
+				url: "https://service.test/oauth/token",
+				headers,
+				clone: () => {
+					state.cloned += 1;
+					return {
+						body: new ReadableStream<Uint8Array>({
+							cancel: () => {
+								state.cancelled += 1;
+							},
+						}),
+					};
+				},
+			} as unknown as Request;
+			return { request, state };
+		}
+
+		it("cancels the cloned body when the response is not invalid_target", async () => {
+			const { request, state } = fakeRequest("10");
+			const response = await observeInvalidTarget(request, async () =>
+				Response.json({ ok: true }),
+			);
+			expect(response.status).toBe(200);
+			expect(state.cancelled).toBe(1);
+		});
+
+		it("cancels the cloned body on a non-JSON 400 and a thrown handler", async () => {
+			const first = fakeRequest("10");
+			const text = await observeInvalidTarget(
+				first.request,
+				async () => new Response("bad", { status: 400 }),
+			);
+			expect(text.status).toBe(400);
+			expect(first.state.cancelled).toBe(1);
+			const second = fakeRequest("10");
+			await expect(
+				observeInvalidTarget(second.request, async () => {
+					throw new Error("provider failed");
+				}),
+			).rejects.toThrow("provider failed");
+			expect(second.state.cancelled).toBe(1);
+		});
+
+		it("does not clone without a small Content-Length", async () => {
+			for (const length of [null, "9000"]) {
+				const { request, state } = fakeRequest(length);
+				await observeInvalidTarget(request, async () => Response.json({}));
+				expect(state.cloned).toBe(0);
+			}
+		});
 	});
 });
