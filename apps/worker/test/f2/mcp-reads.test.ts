@@ -167,10 +167,11 @@ describe("production MCP transport", () => {
 	});
 
 	it("streams a worst-case escaped note with bounded chunks and JSON-RPC framing", async () => {
-		const { token } = await issueToken();
+		const { token, restToken } = await issueToken();
 		const auth = { authorization: `Bearer ${token}` };
+		const restAuth = { authorization: `Bearer ${restToken}` };
 		const summary = await SELF.fetch("https://service.test/v1/vault", {
-			headers: auth,
+			headers: restAuth,
 		});
 		const { epoch } = (await summary.json()) as { epoch: string };
 		const path = `Escaped/escaped-${crypto.randomUUID()}.canvas`;
@@ -180,7 +181,7 @@ describe("production MCP transport", () => {
 			{
 				method: "PUT",
 				headers: {
-					...auth,
+					...restAuth,
 					"If-None-Match": "*",
 					"X-Vault-Epoch": epoch,
 				},
@@ -233,10 +234,11 @@ describe("production MCP transport", () => {
 	});
 
 	it("runs worst-case MCP output with gated REST bodies and slow REST responses", async () => {
-		const { token, clientId } = await issueToken();
+		const { token, restToken, clientId } = await issueToken();
 		const auth = { authorization: `Bearer ${token}` };
+		const restAuth = { authorization: `Bearer ${restToken}` };
 		const summary = await SELF.fetch("https://service.test/v1/vault", {
-			headers: auth,
+			headers: restAuth,
 		});
 		const { epoch } = (await summary.json()) as { epoch: string };
 		const escapedPath = `Escaped/aggregate-${crypto.randomUUID()}.canvas`;
@@ -246,7 +248,7 @@ describe("production MCP transport", () => {
 			{
 				method: "PUT",
 				headers: {
-					...auth,
+					...restAuth,
 					"If-None-Match": "*",
 					"X-Vault-Epoch": epoch,
 				},
@@ -265,7 +267,7 @@ describe("production MCP transport", () => {
 			const slowRest = await productionWorker.fetch(
 				new Request(
 					`https://service.test/v1/files/${encodeURIComponent(escapedPath)}`,
-					{ headers: auth },
+					{ headers: restAuth },
 				),
 				env,
 			);
@@ -274,7 +276,7 @@ describe("production MCP transport", () => {
 				restReads.push(
 					await productionWorker.fetch(
 						new Request("https://service.test/v1/manifest", {
-							headers: auth,
+							headers: restAuth,
 						}),
 						env,
 					),
@@ -319,7 +321,7 @@ describe("production MCP transport", () => {
 			expect(await activeAdmissionStates(clientId)).toHaveLength(5);
 			expect(restReads[0]?.bodyUsed).toBe(false);
 			const competingRest = await productionWorker.fetch(
-				new Request("https://service.test/v1/vault", { headers: auth }),
+				new Request("https://service.test/v1/vault", { headers: restAuth }),
 				env,
 			);
 			expect(competingRest.status).toBe(429);
@@ -361,7 +363,7 @@ describe("production MCP transport", () => {
 							{
 								method: "PUT",
 								headers: {
-									...auth,
+									...restAuth,
 									"If-None-Match": "*",
 									"X-Vault-Epoch": epoch,
 									"Content-Length": String(gate.bytes),
@@ -623,22 +625,23 @@ describe("production MCP transport", () => {
 		});
 		expect(response.status).toBe(401);
 		expect(response.headers.get("www-authenticate")).toBe(
-			'Bearer realm="OAuth", resource_metadata="https://service.test/.well-known/oauth-protected-resource", scope="vault:read vault:write vault:delete"',
+			'Bearer realm="OAuth", resource_metadata="https://service.test/.well-known/oauth-protected-resource/mcp", scope="vault:read vault:write vault:delete"',
 		);
 	});
 
 	// A 30,000 ms bound covers 256 serial production writes and preserves hang detection.
 	it("serves MCP initialization, discovery, and read operations through real OAuth and DO state", async () => {
-		const { token, clientId } = await issueToken();
+		const { token, restToken, clientId } = await issueToken();
 		const auth = { authorization: `Bearer ${token}` };
+		const restAuth = { authorization: `Bearer ${restToken}` };
 		const summary = await SELF.fetch("https://service.test/v1/vault", {
-			headers: auth,
+			headers: restAuth,
 		});
 		const epoch = ((await summary.json()) as { epoch: string }).epoch;
 		const path = "Agents/Log/2026-10-24.md";
 		const created = await SELF.fetch(`https://service.test/v1/files/${path}`, {
 			method: "PUT",
-			headers: { ...auth, "If-None-Match": "*", "X-Vault-Epoch": epoch },
+			headers: { ...restAuth, "If-None-Match": "*", "X-Vault-Epoch": epoch },
 			body: "created: 2026-10-24\nsource: mcp-test\n\nInitial mcp note content.",
 		});
 		expect(created.status).toBe(201);
@@ -735,7 +738,7 @@ describe("production MCP transport", () => {
 		}
 		const manifestResponse = await SELF.fetch(
 			"https://service.test/v1/manifest",
-			{ headers: auth },
+			{ headers: restAuth },
 		);
 		const manifestBody: unknown = await manifestResponse.json();
 		expect(manifestBody).toHaveProperty("entries.0.path", path);
@@ -807,7 +810,7 @@ describe("production MCP transport", () => {
 		const largePath = "Agents/large.md";
 		const largeBytes = new TextEncoder().encode(`${"a".repeat(999_999)}💖note`);
 		const largeCurrent = await SELF.fetch("https://service.test/v1/vault", {
-			headers: auth,
+			headers: restAuth,
 		});
 		const largeEpoch = ((await largeCurrent.json()) as { epoch: string }).epoch;
 		const largePut = await SELF.fetch(
@@ -815,7 +818,7 @@ describe("production MCP transport", () => {
 			{
 				method: "PUT",
 				headers: {
-					...auth,
+					...restAuth,
 					"If-None-Match": "*",
 					"X-Vault-Epoch": largeEpoch,
 					"X-Content-SHA256": await digestHex(largeBytes),
@@ -851,7 +854,7 @@ describe("production MCP transport", () => {
 		expect(includeLargeRows.result?.structuredContent?.entries).toEqual([
 			expect.objectContaining({ path: largePath }),
 		]);
-		await seedMcpManifestRows(token, 256);
+		await seedMcpManifestRows(restToken, 256);
 		const oversizedList = await postMcp(token, {
 			jsonrpc: "2.0",
 			id: 16,
@@ -1022,12 +1025,12 @@ describe("production MCP transport", () => {
 			`https://service.test/open#file=${encodeURIComponent(path)}`,
 		);
 		const current = await SELF.fetch("https://service.test/v1/vault", {
-			headers: auth,
+			headers: restAuth,
 		});
 		const currentEpoch = ((await current.json()) as { epoch: string }).epoch;
 		const updated = await SELF.fetch(`https://service.test/v1/files/${path}`, {
 			method: "PUT",
-			headers: { ...auth, "If-Match": etag, "X-Vault-Epoch": currentEpoch },
+			headers: { ...restAuth, "If-Match": etag, "X-Vault-Epoch": currentEpoch },
 			body: 'created: 2026-10-24\nsource: mcp-test\n\nChanged mcp AND "quoted" café note content.',
 		});
 		expect(updated.status).toBe(200);
@@ -1187,12 +1190,14 @@ describe("production MCP transport", () => {
 		);
 		const deleteEpochResponse = await SELF.fetch(
 			"https://service.test/v1/vault",
-			{ headers: auth },
+			{ headers: restAuth },
 		);
 		const deleteEpoch = (
 			(await deleteEpochResponse.json()) as { epoch: string }
 		).epoch;
-		const { token: deleteToken } = await issueToken("vault:read vault:delete");
+		const { restToken: deleteToken } = await issueToken(
+			"vault:read vault:delete",
+		);
 		const deleted = await SELF.fetch(`https://service.test/v1/files/${path}`, {
 			method: "DELETE",
 			headers: {
@@ -1466,10 +1471,14 @@ describe("production MCP transport", () => {
 
 	// A 30,000 ms bound covers 258 serial writes and preserves hang detection.
 	it("filters late prefix matches across metadata pages", async () => {
-		const { token } = await issueToken();
+		const { token, restToken } = await issueToken();
 		const prefix = `Z-mcp-late-${crypto.randomUUID()}/`;
-		await seedMcpManifestRows(token, 256, `A-mcp-scan-${crypto.randomUUID()}/`);
-		await seedMcpManifestRows(token, 2, prefix);
+		await seedMcpManifestRows(
+			restToken,
+			256,
+			`A-mcp-scan-${crypto.randomUUID()}/`,
+		);
+		await seedMcpManifestRows(restToken, 2, prefix);
 		const listed = await postMcp(token, {
 			jsonrpc: "2.0",
 			id: 1,
@@ -1493,9 +1502,9 @@ describe("production MCP transport", () => {
 
 	// A 30,000 ms bound covers 256 serial writes and preserves hang detection.
 	it("rejects linked lists that exceed the byte budget and supports legacy retry", async () => {
-		const { token } = await issueToken();
+		const { token, restToken } = await issueToken();
 		const prefix = `Agents/${"long-directory-".repeat(5)}${crypto.randomUUID()}/`;
-		await seedMcpManifestRows(token, 256, prefix);
+		await seedMcpManifestRows(restToken, 256, prefix);
 		const legacyList = await postMcp(token, {
 			jsonrpc: "2.0",
 			id: 1,
@@ -1535,9 +1544,9 @@ describe("production MCP transport", () => {
 
 	// A 30,000 ms bound covers 256 serial writes and preserves hang detection.
 	it("rejects byte-heavy matching prefixes without partial rows", async () => {
-		const { token, clientId } = await issueToken();
+		const { token, restToken, clientId } = await issueToken();
 		const widePrefix = `MCP-wide-${crypto.randomUUID()}/${"w".repeat(420)}/`;
-		await seedMcpManifestRows(token, 256, widePrefix);
+		await seedMcpManifestRows(restToken, 256, widePrefix);
 		const wideList = await postMcp(token, {
 			jsonrpc: "2.0",
 			id: 2,
@@ -1567,10 +1576,11 @@ describe("production MCP transport", () => {
 
 	// A 30,000 ms bound covers 256 serial writes and preserves hang detection.
 	it("returns MCP read capacity promptly after a client cancels a read_note response", async () => {
-		const { token, clientId } = await issueToken();
+		const { token, restToken, clientId } = await issueToken();
 		const auth = { authorization: `Bearer ${token}` };
+		const restAuth = { authorization: `Bearer ${restToken}` };
 		const summary = await SELF.fetch("https://service.test/v1/vault", {
-			headers: auth,
+			headers: restAuth,
 		});
 		const { epoch } = (await summary.json()) as { epoch: string };
 		const path = `Cancelled/cancelled-${crypto.randomUUID()}.md`;
@@ -1578,7 +1588,7 @@ describe("production MCP transport", () => {
 			`https://service.test/v1/files/${encodeURIComponent(path)}`,
 			{
 				method: "PUT",
-				headers: { ...auth, "If-None-Match": "*", "X-Vault-Epoch": epoch },
+				headers: { ...restAuth, "If-None-Match": "*", "X-Vault-Epoch": epoch },
 				body: "x".repeat(1_000_000),
 			},
 		);
@@ -1636,9 +1646,9 @@ describe("production MCP transport", () => {
 	});
 
 	it("keeps real durable admission until MCP response EOF and cancellation", async () => {
-		const { token, clientId } = await issueToken();
+		const { token, restToken, clientId } = await issueToken();
 		const prefix = `MCP-lifecycle-${crypto.randomUUID()}/`;
-		await seedMcpManifestRows(token, 256, prefix);
+		await seedMcpManifestRows(restToken, 256, prefix);
 		/**
 		 * Start a production list request without consuming its response body. The prefix keeps the
 		 * result to the seeded rows, so earlier tests in this file cannot turn it into a short error.
@@ -1704,9 +1714,10 @@ describe("production MCP transport", () => {
 	}, 30_000);
 
 	it("reuses read capacity before delayed durable cleanup", async () => {
-		const { token, clientId } = await issueToken();
+		const { token, restToken, clientId } = await issueToken();
 		const cleanup = holdReadCleanup(env);
 		const auth = { authorization: `Bearer ${token}` };
+		const restAuth = { authorization: `Bearer ${restToken}` };
 		const restResponses: Response[] = [];
 		let mcpResponse: Response | undefined;
 		let cancelMcp: Promise<void> | undefined;
@@ -1715,7 +1726,7 @@ describe("production MCP transport", () => {
 				restResponses.push(
 					await productionWorker.fetch(
 						new Request("https://service.test/v1/manifest", {
-							headers: auth,
+							headers: restAuth,
 						}),
 						cleanup.environment,
 					),
@@ -1747,7 +1758,7 @@ describe("production MCP transport", () => {
 			await cleanup.reached;
 			expect(await activeAdmissionStates(clientId)).toHaveLength(4);
 			const competingRest = await productionWorker.fetch(
-				new Request("https://service.test/v1/vault", { headers: auth }),
+				new Request("https://service.test/v1/vault", { headers: restAuth }),
 				cleanup.environment,
 			);
 			expect(competingRest.status).toBe(200);
@@ -1761,7 +1772,7 @@ describe("production MCP transport", () => {
 				{ timeout: 5_000 },
 			);
 			const reusedRest = await productionWorker.fetch(
-				new Request("https://service.test/v1/vault", { headers: auth }),
+				new Request("https://service.test/v1/vault", { headers: restAuth }),
 				cleanup.environment,
 			);
 			expect(reusedRest.status).toBe(200);
@@ -1795,9 +1806,14 @@ describe("production MCP transport", () => {
 
 	// A 30,000 ms bound covers 256 serial writes and preserves hang detection.
 	it("keeps four REST reads available while the MCP read pool stays separate", async () => {
-		const { token } = await issueToken();
-		await seedMcpManifestRows(token, 256, `MCP-shared-${crypto.randomUUID()}/`);
+		const { token, restToken } = await issueToken();
+		await seedMcpManifestRows(
+			restToken,
+			256,
+			`MCP-shared-${crypto.randomUUID()}/`,
+		);
 		const auth = { authorization: `Bearer ${token}` };
+		const restAuth = { authorization: `Bearer ${restToken}` };
 		const restResponses: Response[] = [];
 		let mcpResponse: Response | undefined;
 		try {
@@ -1805,7 +1821,7 @@ describe("production MCP transport", () => {
 				restResponses.push(
 					await productionWorker.fetch(
 						new Request("https://service.test/v1/manifest", {
-							headers: auth,
+							headers: restAuth,
 						}),
 						env,
 					),
@@ -1832,13 +1848,13 @@ describe("production MCP transport", () => {
 			);
 			expect(mcpResponse.status).toBe(200);
 			const limited = await productionWorker.fetch(
-				new Request("https://service.test/v1/vault", { headers: auth }),
+				new Request("https://service.test/v1/vault", { headers: restAuth }),
 				env,
 			);
 			expect(limited.status).toBe(429);
 			await restResponses[0].body?.cancel();
 			const available = await productionWorker.fetch(
-				new Request("https://service.test/v1/vault", { headers: auth }),
+				new Request("https://service.test/v1/vault", { headers: restAuth }),
 				env,
 			);
 			expect(available.status).toBe(200);
@@ -1851,10 +1867,12 @@ describe("production MCP transport", () => {
 	}, 30_000);
 
 	it("runs all five conditional mutation tools through OAuth and the production DO", async () => {
-		const { token } = await issueToken("vault:read vault:write vault:delete");
-		const auth = { authorization: `Bearer ${token}` };
+		const { token, restToken } = await issueToken(
+			"vault:read vault:write vault:delete",
+		);
+		const restAuth = { authorization: `Bearer ${restToken}` };
 		const summary = await SELF.fetch("https://service.test/v1/vault", {
-			headers: auth,
+			headers: restAuth,
 		});
 		const { epoch } = (await summary.json()) as { epoch: string };
 		const path = "Agents/mcp-mutation-cycle.md";
@@ -1985,16 +2003,20 @@ describe("production MCP transport", () => {
 			},
 		});
 		expect(response.status).toBe(403);
-		expect(response.headers.get("www-authenticate")).toContain("Bearer");
+		expect(response.headers.get("www-authenticate")).toBe(
+			'Bearer resource_metadata="https://service.test/.well-known/oauth-protected-resource/mcp"',
+		);
 		expect(await response.text()).not.toContain("epoch");
 	});
 
 	it("keeps a listed path when the bridge rejects its encoded marker", async () => {
-		const { token } = await issueToken("vault:read vault:write vault:delete");
+		const { token, restToken } = await issueToken(
+			"vault:read vault:write vault:delete",
+		);
 		const path = `Z-review/Report%2Efinal-${crypto.randomUUID()}.md`;
-		const auth = { authorization: `Bearer ${token}` };
+		const restAuth = { authorization: `Bearer ${restToken}` };
 		const summary = await SELF.fetch("https://service.test/v1/vault", {
-			headers: auth,
+			headers: restAuth,
 		});
 		const { epoch: initialEpoch } = (await summary.json()) as { epoch: string };
 		const created = await SELF.fetch(
@@ -2002,7 +2024,7 @@ describe("production MCP transport", () => {
 			{
 				method: "PUT",
 				headers: {
-					...auth,
+					...restAuth,
 					"If-None-Match": "*",
 					"X-Vault-Epoch": initialEpoch,
 				},
@@ -2028,7 +2050,7 @@ describe("production MCP transport", () => {
 		expect(entry).not.toHaveProperty("url");
 
 		const current = await SELF.fetch("https://service.test/v1/vault", {
-			headers: auth,
+			headers: restAuth,
 		});
 		const { epoch: currentEpoch } = (await current.json()) as { epoch: string };
 		const deleted = await SELF.fetch(
@@ -2036,7 +2058,7 @@ describe("production MCP transport", () => {
 			{
 				method: "DELETE",
 				headers: {
-					...auth,
+					...restAuth,
 					"If-Match": createdReceipt.etag,
 					"X-Vault-Epoch": currentEpoch,
 				},

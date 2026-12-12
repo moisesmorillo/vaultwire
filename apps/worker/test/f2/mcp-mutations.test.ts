@@ -1203,7 +1203,7 @@ describe("production MCP mutation safety", () => {
 		).toEqual([1, 2, 3, 4, 5].map((rev) => ({ epoch, rev })));
 		const response = await SELF.fetch(
 			`https://service.test/v1/changes?epoch=${epoch}&since=0`,
-			{ headers: { authorization: `Bearer ${reader.token}` } },
+			{ headers: { authorization: `Bearer ${reader.restToken}` } },
 		);
 		expect(response.status).toBe(200);
 		const feed = ChangesPageSchema.parse(await response.json());

@@ -318,7 +318,17 @@ class McpJsonTransport implements Transport {
 	}
 }
 
-/** Build no-store headers and an optional OAuth resource challenge. */
+/**
+ * RFC 9728 metadata path of the `<origin>/mcp` protected resource. The well-known prefix
+ * comes first and the resource path follows it. Keep it equal to the resource that
+ * `infrastructure/auth/oauth.ts` declares for `/mcp`.
+ */
+const MCP_RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource/mcp";
+
+/**
+ * Build no-store headers and an optional OAuth resource challenge.
+ * The challenge names the `/mcp` resource metadata, never the origin resource used by `/v1`.
+ */
 function httpFailureHeaders(
 	challenge: boolean,
 	serviceOrigin?: string,
@@ -327,7 +337,7 @@ function httpFailureHeaders(
 	if (challenge && serviceOrigin)
 		headers.set(
 			"www-authenticate",
-			`Bearer resource_metadata="${serviceOrigin}/.well-known/oauth-protected-resource"`,
+			`Bearer resource_metadata="${serviceOrigin}${MCP_RESOURCE_METADATA_PATH}"`,
 		);
 	return headers;
 }
