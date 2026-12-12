@@ -572,7 +572,7 @@ A setting the owner turns on while iCloud still syncs the same live vault and th
 
 ## 8. MCP server
 
-Transport: Streamable HTTP at `/mcp`. Auth: Bearer token from §9; resource metadata (RFC 9728) and authorization server metadata (RFC 8414) published. Every tool result includes the current `epoch`; `create_note` and `append_to_note` require it as an argument because they carry no `etag`. `append_under_heading` requires the exact `etag` from the observed note revision. Server `instructions` (sent in `initialize`) describe the vault conventions: default folder `Agents/`, daily log path, frontmatter minimum (`created`, `source`), "search before create", "pass `etag` from `read_note` to `update_note` and `append_under_heading`", "always generate a fresh `idempotency_key` (any unique string) for each append and reuse that key only when retrying the same request".
+Transport: Streamable HTTP at `/mcp`. Auth: Bearer token from §9 for the protected resource `<SERVICE_ORIGIN>/mcp` (§9.1). The resource metadata (RFC 9728) for `/mcp` is at `/.well-known/oauth-protected-resource/mcp`. A token-validation `401` from `/mcp` names that URL in `WWW-Authenticate`. A `401` for a revoked or unregistered grant has no challenge. The authorization server metadata (RFC 8414) is also published. Every tool result includes the current `epoch`; `create_note` and `append_to_note` require it as an argument because they carry no `etag`. `append_under_heading` requires the exact `etag` from the observed note revision. Server `instructions` (sent in `initialize`) describe the vault conventions: default folder `Agents/`, daily log path, frontmatter minimum (`created`, `source`), "search before create", "pass `etag` from `read_note` to `update_note` and `append_under_heading`", "always generate a fresh `idempotency_key` (any unique string) for each append and reuse that key only when retrying the same request".
 
 | Tool | Scope | Arguments | Returns |
 | --- | --- | --- | --- |
@@ -608,6 +608,17 @@ All tools call the same DO operations as `/v1`. A successful mutation enters the
 ### 9.1 Flows
 
 OAuth 2.1 authorization code with PKCE, implemented by `@cloudflare/workers-oauth-provider`. Dynamic Client Registration (RFC 7591) enabled so ChatGPT, Claude and Claude Code register themselves; pre-registered client ids also accepted. No client-credentials grant. Refresh tokens rotate.
+
+The authorization server issues tokens for two protected resources (RFC 8707, RFC 9728):
+
+| Resource | Routes | Client | Metadata |
+| --- | --- | --- | --- |
+| `<SERVICE_ORIGIN>` | `/v1` | Obsidian plugin | `/.well-known/oauth-protected-resource` |
+| `<SERVICE_ORIGIN>/mcp` | `/mcp` | MCP clients: Claude Code, Claude web and mobile, ChatGPT | `/.well-known/oauth-protected-resource/mcp` |
+
+The plugin sends `resource=<SERVICE_ORIGIN>` in the authorization request, the code exchange, and the refresh. MCP clients send `resource=<SERVICE_ORIGIN>/mcp`, the canonical URI of the MCP server. Each token is bound to one resource. The other resource refuses it with `401 invalid_token`. A grant keeps its resource for its lifetime. A refresh that names the other resource fails with `400 invalid_target`. A resource with another path also fails with `400 invalid_target`. An authorization request without `resource` gets `<SERVICE_ORIGIN>/mcp`, because the plugin always sends its resource. A grant stored without a resource is bound to `<SERVICE_ORIGIN>`.
+
+One-time migration (OAB-79): before this change, every grant was bound to `<SERVICE_ORIGIN>`. The plugin is not affected. An MCP connector that authorized before the change keeps an origin grant. `/mcp` refuses its access token with `401`. Its refresh with `resource=<SERVICE_ORIGIN>/mcp` fails with `400 invalid_target`, not `invalid_grant`, because the origin resource still exists. So the owner must reconnect each MCP connector one time: Claude Code, Claude web and mobile, and ChatGPT. After the reconnection, the refresh works without manual steps.
 
 ### 9.2 Owner authentication
 

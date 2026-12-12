@@ -4,10 +4,14 @@ import { expect, vi } from "vitest";
 
 let ownerKeys: Awaited<ReturnType<typeof generateKeyPair>> | undefined;
 
-/** Issue one provider token through the real Access consent and OAuth code flow. */
-export async function issueToken(
-	scope = "vault:read vault:write",
-): Promise<{ token: string; clientId: string }> {
+/** Canonical protected resource of the MCP transport (`<origin>/mcp`). */
+export const MCP_RESOURCE = "https://service.test/mcp";
+
+/** Origin protected resource of the plugin sync API at `/v1`. */
+export const REST_RESOURCE = "https://service.test";
+
+/** Sign one owner Access assertion and stub its JWKS fetch. */
+async function ownerAssertion(): Promise<string> {
 	ownerKeys ??= await generateKeyPair("RS256");
 	const jwk = await exportJWK(ownerKeys.publicKey);
 	vi.stubGlobal(
@@ -18,7 +22,7 @@ export async function issueToken(
 			}),
 		),
 	);
-	const assertion = await new SignJWT({})
+	return new SignJWT({})
 		.setProtectedHeader({ alg: "RS256", kid: "mcp-owner" })
 		.setIssuer("https://team.test")
 		.setAudience("synthetic-access-app")
@@ -26,27 +30,18 @@ export async function issueToken(
 		.setIssuedAt()
 		.setExpirationTime("1h")
 		.sign(ownerKeys.privateKey);
-	const registration = await SELF.fetch("https://service.test/oauth/register", {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify({
-			client_name: "MCP test",
-			redirect_uris: ["https://mcp.test/callback"],
-			grant_types: ["authorization_code", "refresh_token"],
-			response_types: ["code"],
-			token_endpoint_auth_method: "none",
-		}),
-	});
-	expect(registration.status).toBe(201);
-	const registered: unknown = await registration.json();
-	if (
-		typeof registered !== "object" ||
-		registered === null ||
-		!("client_id" in registered) ||
-		typeof registered.client_id !== "string"
-	)
-		throw new Error("Expected provider client identity");
-	const clientId = registered.client_id;
+}
+
+/**
+ * Run one Access consent and authorization-code exchange for a registered client.
+ * `resource` is sent on both requests, so the token is valid only at that resource.
+ */
+async function authorizeClient(
+	clientId: string,
+	assertion: string,
+	scope: string,
+	resource: string,
+): Promise<string> {
 	const verifier =
 		"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-._~";
 	const digest = await crypto.subtle.digest(
@@ -65,7 +60,7 @@ export async function issueToken(
 		state: "mcp-test",
 		code_challenge: challenge,
 		code_challenge_method: "S256",
-		resource: "https://service.test",
+		resource,
 	});
 	const consent = await SELF.fetch(`https://service.test/authorize?${query}`, {
 		headers: { "Cf-Access-Jwt-Assertion": assertion },
@@ -100,7 +95,7 @@ export async function issueToken(
 			code,
 			redirect_uri: "https://mcp.test/callback",
 			code_verifier: verifier,
-			resource: "https://service.test",
+			resource,
 		}),
 	});
 	expect(token.status).toBe(200);
@@ -112,7 +107,47 @@ export async function issueToken(
 		typeof issued.access_token !== "string"
 	)
 		throw new Error("Expected provider access token");
-	return { token: issued.access_token, clientId };
+	return issued.access_token;
+}
+
+/**
+ * Register one client and issue two tokens through the real Access consent and code flow.
+ * `token` is bound to the `/mcp` resource and works only at `/mcp`. `restToken` is a
+ * second grant of the same client bound to the origin resource and works only at `/v1`.
+ */
+export async function issueToken(
+	scope = "vault:read vault:write",
+): Promise<{ token: string; restToken: string; clientId: string }> {
+	const assertion = await ownerAssertion();
+	const registration = await SELF.fetch("https://service.test/oauth/register", {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({
+			client_name: "MCP test",
+			redirect_uris: ["https://mcp.test/callback"],
+			grant_types: ["authorization_code", "refresh_token"],
+			response_types: ["code"],
+			token_endpoint_auth_method: "none",
+		}),
+	});
+	expect(registration.status).toBe(201);
+	const registered: unknown = await registration.json();
+	if (
+		typeof registered !== "object" ||
+		registered === null ||
+		!("client_id" in registered) ||
+		typeof registered.client_id !== "string"
+	)
+		throw new Error("Expected provider client identity");
+	const clientId = registered.client_id;
+	const token = await authorizeClient(clientId, assertion, scope, MCP_RESOURCE);
+	const restToken = await authorizeClient(
+		clientId,
+		assertion,
+		scope,
+		REST_RESOURCE,
+	);
+	return { token, restToken, clientId };
 }
 
 /** Read active durable admission states for one real OAuth client. */

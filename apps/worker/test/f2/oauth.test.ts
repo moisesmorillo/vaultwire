@@ -1,14 +1,13 @@
 import { env, SELF } from "cloudflare:test";
-import { getOAuthApi, OAuthProvider } from "@cloudflare/workers-oauth-provider";
+import { OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
 import { DEVICE_CALLBACK_URI, VaultScopeSchema } from "@vaultwire/protocol";
 import type { Env } from "@worker/env";
 import productionWorker from "@worker/index";
 import {
+	createAuthorizationServerOptions,
 	createAuthorizeHandler,
-	createOAuthOptions,
 } from "@worker/infrastructure/auth/oauth";
 import { deriveProviderUserId } from "@worker/infrastructure/auth/provider-identity";
-import { observeInvalidTarget } from "@worker/transport/oauth-diagnostics";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -79,17 +78,24 @@ function requireValue<T>(value: T | null | undefined, label: string): T {
 	return value;
 }
 
-/** Create one authorization request and exchange its code using the real entry point. */
+/**
+ * Create one authorization request and exchange its code using the real entry point.
+ * `resource` names the RFC 8707 indicator sent on both requests. The parameter default is
+ * the origin resource that the plugin sends. `null` omits the indicator, so the server
+ * `defaultResource` applies, which is `<origin>/mcp`.
+ */
 async function issueAccessToken(
 	clientId: string,
 	assertion: string,
 	scope: string,
 	redirectUri = "https://flow.test/callback",
 	selectedScopes = scope.split(" "),
+	resource: string | null = "https://service.test",
 ): Promise<{
 	access_token: string;
 	refresh_token: string;
 	scope: string;
+	resource: string;
 	authorization_code: string;
 }> {
 	const { verifier, challenge } = createPkce();
@@ -101,7 +107,7 @@ async function issueAccessToken(
 		state: "synthetic-state",
 		code_challenge: await challenge,
 		code_challenge_method: "S256",
-		resource: "https://service.test",
+		...(resource === null ? {} : { resource }),
 	});
 	const consent = await SELF.fetch(`https://service.test/authorize?${query}`, {
 		headers: { "Cf-Access-Jwt-Assertion": assertion },
@@ -145,7 +151,7 @@ async function issueAccessToken(
 			code,
 			redirect_uri: redirectUri,
 			code_verifier: verifier,
-			resource: "https://service.test",
+			...(resource === null ? {} : { resource }),
 		}),
 	});
 	expect(response.status).toBe(200);
@@ -154,6 +160,7 @@ async function issueAccessToken(
 			access_token: string;
 			refresh_token: string;
 			scope: string;
+			resource: string;
 		}),
 		authorization_code: code,
 	};
@@ -340,10 +347,10 @@ async function createLegacyAuthorizationCode(
 		resource: "https://service.test",
 	});
 	const options = requireValue(
-		createOAuthOptions(env, createAuthorizeHandler(), createAuthorizeHandler()),
+		createAuthorizationServerOptions(env),
 		"provider options",
 	);
-	const api = getOAuthApi(options, env);
+	const api = new OAuthAuthorizationServer(options).getOAuthApi(env);
 	const authRequest = await api.parseAuthRequest(
 		new Request(`https://service.test/authorize?${query}`),
 	);
@@ -710,9 +717,10 @@ describe("production OAuth entry", () => {
 
 	it("uses protected-resource scopes for a real OAuth token and MCP initialize", async () => {
 		const resource = await SELF.fetch(
-			"https://service.test/.well-known/oauth-protected-resource",
+			"https://service.test/.well-known/oauth-protected-resource/mcp",
 		);
 		const metadata = (await resource.json()) as {
+			resource: string;
 			scopes_supported: string[];
 		};
 		const scopes = metadata.scopes_supported.join(" ");
@@ -721,6 +729,9 @@ describe("production OAuth entry", () => {
 			client.client_id,
 			await ownerAssertion(),
 			scopes,
+			undefined,
+			undefined,
+			metadata.resource,
 		);
 		const opaqueIdentity = await deriveProviderUserId(
 			"synthetic-owner",
@@ -784,11 +795,7 @@ describe("production OAuth entry", () => {
 			},
 		}) as Env;
 		const options = requireValue(
-			createOAuthOptions(
-				oldEnv,
-				createAuthorizeHandler(),
-				createAuthorizeHandler(),
-			),
+			createAuthorizationServerOptions(oldEnv),
 			"old provider options",
 		);
 		const oldRegistry = env.VAULTS.get(env.VAULTS.idFromName(oldObjectName));
@@ -824,7 +831,7 @@ describe("production OAuth entry", () => {
 				accessTokenScope: requestedScope,
 			};
 		};
-		const api = getOAuthApi(options, oldEnv);
+		const api = new OAuthAuthorizationServer(options).getOAuthApi(oldEnv);
 		const { verifier, challenge } = createPkce();
 		const authorization = new URLSearchParams({
 			response_type: "code",
@@ -862,7 +869,7 @@ describe("production OAuth entry", () => {
 			new URL(completed.redirectTo).searchParams.get("code"),
 			"old-identity authorization code",
 		);
-		const issued = await new OAuthProvider(options).fetch(
+		const issued = await new OAuthAuthorizationServer(options).fetch(
 			new Request("https://service.test/oauth/token", {
 				method: "POST",
 				headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -990,11 +997,7 @@ describe("production OAuth entry", () => {
 			},
 		}) as Env;
 		const options = requireValue(
-			createOAuthOptions(
-				env,
-				createAuthorizeHandler(),
-				createAuthorizeHandler(),
-			),
+			createAuthorizationServerOptions(env),
 			"provider options",
 		);
 		const callback = requireValue(
@@ -1076,7 +1079,7 @@ describe("production OAuth entry", () => {
 		expect(registrations).toBe(0);
 		expect(namespaceSelections).toBe(0);
 		expect(
-			createOAuthOptions(
+			createAuthorizationServerOptions(
 				new Proxy(env, {
 					/** Hide the required object-name binding for configuration validation. */
 					get(target, property) {
@@ -1085,8 +1088,6 @@ describe("production OAuth entry", () => {
 							: Reflect.get(target, property, target);
 					},
 				}) as Env,
-				createAuthorizeHandler(),
-				createAuthorizeHandler(),
 			),
 		).toBeNull();
 	});
@@ -1256,15 +1257,10 @@ describe("production OAuth entry", () => {
 			});
 			expect(rejected.status).toBe(400);
 		}
-		const options = createOAuthOptions(
-			env,
-			createAuthorizeHandler(),
-			createAuthorizeHandler(),
-		);
-		const providerApi = getOAuthApi(
+		const options = createAuthorizationServerOptions(env);
+		const providerApi = new OAuthAuthorizationServer(
 			requireValue(options, "OAuth provider options"),
-			env,
-		);
+		).getOAuthApi(env);
 		const preRegistered = await providerApi.createClient({
 			redirectUris: ["otherapp://callback"],
 			grantTypes: ["authorization_code", "refresh_token"],
@@ -1855,15 +1851,10 @@ describe("production OAuth entry", () => {
 			"https://flow.test/callback",
 			"Dynamic integration client",
 		);
-		const preRegisteredOptions = createOAuthOptions(
-			env,
-			createAuthorizeHandler(),
-			createAuthorizeHandler(),
-		);
-		const api = getOAuthApi(
+		const preRegisteredOptions = createAuthorizationServerOptions(env);
+		const api = new OAuthAuthorizationServer(
 			requireValue(preRegisteredOptions, "provider options"),
-			env,
-		);
+		).getOAuthApi(env);
 		const preRegistered = await api.createClient({
 			redirectUris: ["https://registered.test/callback"],
 			grantTypes: ["authorization_code", "refresh_token"],
@@ -1879,6 +1870,14 @@ describe("production OAuth entry", () => {
 				assertion,
 				"vault:read vault:write",
 				redirectUri,
+			);
+			const mcpToken = await issueAccessToken(
+				clientId,
+				assertion,
+				"vault:read vault:write",
+				redirectUri,
+				undefined,
+				"https://service.test/mcp",
 			);
 			const summary = await SELF.fetch("https://service.test/v1/vault", {
 				headers: { authorization: `Bearer ${token.access_token}` },
@@ -1906,7 +1905,7 @@ describe("production OAuth entry", () => {
 			const read = await SELF.fetch(`https://service.test/mcp`, {
 				method: "POST",
 				headers: {
-					authorization: `Bearer ${token.access_token}`,
+					authorization: `Bearer ${mcpToken.access_token}`,
 					"content-type": "application/json",
 					accept: "application/json, text/event-stream",
 				},
@@ -1924,7 +1923,7 @@ describe("production OAuth entry", () => {
 			const updated = await SELF.fetch("https://service.test/mcp", {
 				method: "POST",
 				headers: {
-					authorization: `Bearer ${token.access_token}`,
+					authorization: `Bearer ${mcpToken.access_token}`,
 					"content-type": "application/json",
 					accept: "application/json, text/event-stream",
 				},
@@ -2263,6 +2262,14 @@ describe("production OAuth entry", () => {
 			assertion,
 			"vault:read vault:write",
 		);
+		const mcpToken = await issueAccessToken(
+			client.client_id,
+			assertion,
+			"vault:read",
+			undefined,
+			undefined,
+			"https://service.test/mcp",
+		);
 		const summary = await SELF.fetch("https://service.test/v1/vault", {
 			headers: { authorization: `Bearer ${token.access_token}` },
 		});
@@ -2347,7 +2354,7 @@ describe("production OAuth entry", () => {
 		const mcp = await SELF.fetch("https://service.test/mcp", {
 			method: "POST",
 			headers: {
-				authorization: `Bearer ${token.access_token}`,
+				authorization: `Bearer ${mcpToken.access_token}`,
 				"content-type": "application/json",
 				accept: "application/json, text/event-stream",
 			},
@@ -2852,12 +2859,10 @@ describe("production OAuth entry", () => {
 	});
 
 	it("supports pre-registered public clients through the production flow", async () => {
-		const options = createOAuthOptions(
-			env,
-			createAuthorizeHandler(),
-			createAuthorizeHandler(),
-		);
-		const api = getOAuthApi(requireValue(options, "provider options"), env);
+		const options = createAuthorizationServerOptions(env);
+		const api = new OAuthAuthorizationServer(
+			requireValue(options, "provider options"),
+		).getOAuthApi(env);
 		const client = await api.createClient({
 			redirectUris: ["https://registered.test/callback"],
 			grantTypes: ["authorization_code", "refresh_token"],
@@ -2873,315 +2878,334 @@ describe("production OAuth entry", () => {
 		expect(token.scope).toBe("vault:read");
 	});
 
-	describe("invalid_target diagnostic", () => {
-		const verifier = "sentinel-verifier-3";
-		const bearer = "Bearer sentinel-bearer-5";
+	describe("canonical MCP resource", () => {
+		const origin = "https://service.test";
+		const mcpResource = "https://service.test/mcp";
 
-		/**
-		 * Post a form token request with an unknown resource and capture console output.
-		 * The grant factory receives a freshly registered client id so refresh grants can be real.
-		 */
-		async function postUnknownResource(
-			makeGrant: (clientId: string) => Promise<Record<string, string>>,
-			resources: string[],
-		): Promise<{
-			response: Response;
-			body: string;
-			warnings: string[];
-			all: string;
-			sentSecrets: string[];
-			clientId: string;
-		}> {
-			const client = await registerPublicClient();
-			const grant = await makeGrant(client.client_id);
-			const spies = (["warn", "log", "info", "error"] as const).map((name) =>
-				vi.spyOn(console, name).mockImplementation(() => undefined),
-			);
-			try {
-				const form = new URLSearchParams({
-					...grant,
-					client_id: client.client_id,
-					code_verifier: verifier,
-				});
-				for (const resource of resources) form.append("resource", resource);
-				const response = await SELF.fetch("https://service.test/oauth/token", {
-					method: "POST",
-					headers: {
-						"content-type": "application/x-www-form-urlencoded",
-						authorization: bearer,
-					},
-					body: form,
-				});
-				const body = await response.text();
-				const lines = spies.map((spy) =>
-					spy.mock.calls.map((call) => call.map(String).join(" ")),
-				);
-				return {
-					response,
-					body,
-					warnings: (lines[0] ?? []).filter((line) =>
-						line.includes("oauth_invalid_target"),
-					),
-					all: lines.flat().join("\n"),
-					sentSecrets: [
-						verifier,
-						bearer,
-						...Object.entries(grant)
-							.filter(([key]) => key === "code" || key === "refresh_token")
-							.map(([, value]) => value),
-					],
-					clientId: client.client_id,
-				};
-			} finally {
-				vi.restoreAllMocks();
-			}
-		}
-
-		it.each([
-			[
-				"refresh_token",
-				async (clientId: string) => {
-					const token = await issueAccessToken(
-						clientId,
-						await ownerAssertion(),
-						"vault:read",
-					);
-					return {
-						grant_type: "refresh_token",
-						refresh_token: token.refresh_token,
-					};
-				},
-			],
-			[
-				"authorization_code",
-				async () => ({
-					grant_type: "authorization_code",
-					code: "sentinel-code-1",
-					redirect_uri: "https://flow.test/callback",
-				}),
-			],
-		])(
-			"logs one sanitized warning for a %s grant",
-			async (grantType, makeGrant) => {
-				const long = `https://service.test/${"a".repeat(400)}`;
-				const result = await postUnknownResource(makeGrant, [
-					"https://service.test/mcp",
-					long,
-				]);
-				expect(result.response.status).toBe(400);
-				expect(JSON.parse(result.body).error).toBe("invalid_target");
-				expect(result.warnings).toHaveLength(1);
-				expect(JSON.parse(result.warnings[0] ?? "{}")).toEqual({
-					event: "oauth_invalid_target",
-					grant_type: grantType,
-					client_id: result.clientId,
-					resource: ["https://service.test/mcp", long.slice(0, 256)],
-				});
-				for (const secret of result.sentSecrets)
-					expect(result.all).not.toContain(secret);
-			},
-		);
-
-		/** Send one raw token-endpoint request and capture only the diagnostic warnings. */
-		async function sendRaw(
-			url: string,
-			init: RequestInit,
-		): Promise<{ response: Response; text: string; warnings: string[] }> {
-			const warn = vi
-				.spyOn(console, "warn")
-				.mockImplementation(() => undefined);
-			try {
-				const response = await SELF.fetch(url, init);
-				const text = await response.text();
-				return {
-					response,
-					text,
-					warnings: warn.mock.calls
-						.map((call) => call.map(String).join(" "))
-						.filter((line) => line.includes("oauth_invalid_target")),
-				};
-			} finally {
-				vi.restoreAllMocks();
-			}
-		}
-
-		const formHeaders = { "content-type": "application/x-www-form-urlencoded" };
-
-		it("matches the provider response byte for byte when it logs", async () => {
-			const client = await registerPublicClient();
-			const body = new URLSearchParams({
-				grant_type: "authorization_code",
-				client_id: client.client_id,
-				code: "sentinel-code-1",
-				redirect_uri: "https://flow.test/callback",
-				code_verifier: verifier,
-				resource: "https://service.test/mcp",
-			}).toString();
-			const handler = createAuthorizeHandler();
-			const options = requireValue(
-				createOAuthOptions(env, handler, handler),
-				"provider options",
-			);
-			const direct = await new OAuthProvider(options).fetch(
-				new Request("https://service.test/oauth/token", {
-					method: "POST",
-					headers: formHeaders,
-					body,
-				}),
-				env,
-				{} as ExecutionContext,
-			);
-			const directText = await direct.text();
-			const observed = await sendRaw("https://service.test/oauth/token", {
+		/** Post one form token request to the production Worker and parse its JSON body. */
+		async function tokenRequest(
+			fields: Record<string, string>,
+		): Promise<{ status: number; body: Record<string, unknown> }> {
+			const response = await SELF.fetch("https://service.test/oauth/token", {
 				method: "POST",
-				headers: formHeaders,
-				body,
+				headers: { "content-type": "application/x-www-form-urlencoded" },
+				body: new URLSearchParams(fields),
 			});
-			expect(observed.warnings).toHaveLength(1);
-			expect(observed.response.status).toBe(direct.status);
-			expect(observed.text).toBe(directText);
-			for (const name of ["content-type", "cache-control"])
-				expect(observed.response.headers.get(name)).toBe(
-					direct.headers.get(name),
-				);
+			return {
+				status: response.status,
+				body: (await response.json()) as Record<string, unknown>,
+			};
+		}
+
+		/** Refresh one grant, optionally naming a resource indicator. */
+		async function refresh(
+			clientId: string,
+			refreshToken: string,
+			resource?: string,
+		): Promise<{ status: number; body: Record<string, unknown> }> {
+			return tokenRequest({
+				grant_type: "refresh_token",
+				client_id: clientId,
+				refresh_token: refreshToken,
+				...(resource === undefined ? {} : { resource }),
+			});
+		}
+
+		/** Send one MCP initialize request with a bearer token and return the raw response. */
+		async function mcpInitialize(accessToken?: string): Promise<Response> {
+			return SELF.fetch("https://service.test/mcp", {
+				method: "POST",
+				headers: {
+					...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+					"content-type": "application/json",
+					accept: "application/json, text/event-stream",
+				},
+				body: JSON.stringify({
+					jsonrpc: "2.0",
+					id: 1,
+					method: "initialize",
+					params: {
+						protocolVersion: "2025-03-26",
+						capabilities: {},
+						clientInfo: { name: "canonical-resource-test", version: "1" },
+					},
+				}),
+			});
+		}
+
+		/** Call the plugin vault route with a bearer token and return the raw response. */
+		async function vaultRequest(accessToken?: string): Promise<Response> {
+			return SELF.fetch("https://service.test/v1/vault", {
+				headers: accessToken ? { authorization: `Bearer ${accessToken}` } : {},
+			});
+		}
+
+		it("publishes one metadata document for each protected resource", async () => {
+			const root = await SELF.fetch(
+				"https://service.test/.well-known/oauth-protected-resource",
+			);
+			expect(root.status).toBe(200);
+			expect(await root.json()).toMatchObject({
+				resource: origin,
+				authorization_servers: [origin],
+				scopes_supported: VaultScopeSchema.options,
+			});
+			const mcp = await SELF.fetch(
+				"https://service.test/.well-known/oauth-protected-resource/mcp",
+			);
+			expect(mcp.status).toBe(200);
+			expect(await mcp.json()).toMatchObject({
+				resource: mcpResource,
+				authorization_servers: [origin],
+				scopes_supported: VaultScopeSchema.options,
+			});
+			const other = await SELF.fetch(
+				"https://service.test/.well-known/oauth-protected-resource/v1",
+			);
+			expect(other.status).toBe(404);
+			await other.body?.cancel();
 		});
 
-		it("does not log for a successful refresh", async () => {
+		it("points each unauthenticated challenge at its own metadata document", async () => {
+			const mcp = await mcpInitialize();
+			expect(mcp.status).toBe(401);
+			expect(mcp.headers.get("www-authenticate")).toContain(
+				'resource_metadata="https://service.test/.well-known/oauth-protected-resource/mcp"',
+			);
+			await mcp.body?.cancel();
+			const vault = await vaultRequest();
+			expect(vault.status).toBe(401);
+			expect(vault.headers.get("www-authenticate")).toContain(
+				'resource_metadata="https://service.test/.well-known/oauth-protected-resource"',
+			);
+			await vault.body?.cancel();
+		});
+
+		it("issues and refreshes /mcp tokens that MCP accepts and /v1 refuses", async () => {
+			const client = await registerPublicClient();
+			const token = await issueAccessToken(
+				client.client_id,
+				await ownerAssertion(),
+				"vault:read",
+				undefined,
+				undefined,
+				mcpResource,
+			);
+			expect(token.resource).toBe(mcpResource);
+			const initialized = await mcpInitialize(token.access_token);
+			expect(initialized.status).toBe(200);
+			await initialized.text();
+			const refused = await vaultRequest(token.access_token);
+			expect(refused.status).toBe(401);
+			await refused.body?.cancel();
+
+			const refreshed = await refresh(
+				client.client_id,
+				token.refresh_token,
+				mcpResource,
+			);
+			expect(refreshed.status).toBe(200);
+			expect(refreshed.body.resource).toBe(mcpResource);
+			const again = await mcpInitialize(String(refreshed.body.access_token));
+			expect(again.status).toBe(200);
+			await again.text();
+
+			const implicit = await refresh(
+				client.client_id,
+				String(refreshed.body.refresh_token),
+			);
+			expect(implicit.status).toBe(200);
+			expect(implicit.body.resource).toBe(mcpResource);
+		});
+
+		it("keeps the plugin origin flow for /v1 and refuses its tokens at /mcp", async () => {
 			const client = await registerPublicClient();
 			const token = await issueAccessToken(
 				client.client_id,
 				await ownerAssertion(),
 				"vault:read",
 			);
-			const observed = await sendRaw("https://service.test/oauth/token", {
-				method: "POST",
-				headers: formHeaders,
-				body: new URLSearchParams({
-					grant_type: "refresh_token",
-					client_id: client.client_id,
-					refresh_token: token.refresh_token,
-					resource: "https://service.test",
-				}),
-			});
-			expect(observed.response.status).toBe(200);
-			expect(observed.warnings).toHaveLength(0);
+			expect(token.resource).toBe(origin);
+			const vault = await vaultRequest(token.access_token);
+			expect(vault.status).toBe(200);
+			await vault.text();
+			const mcp = await mcpInitialize(token.access_token);
+			expect(mcp.status).toBe(401);
+			expect(mcp.headers.get("www-authenticate")).toContain(
+				'resource_metadata="https://service.test/.well-known/oauth-protected-resource/mcp"',
+			);
+			expect(mcp.headers.get("www-authenticate")).toContain(
+				'error="invalid_token"',
+			);
+			await mcp.body?.cancel();
+
+			const refreshed = await refresh(
+				client.client_id,
+				token.refresh_token,
+				origin,
+			);
+			expect(refreshed.status).toBe(200);
+			expect(refreshed.body.resource).toBe(origin);
+			const after = await vaultRequest(String(refreshed.body.access_token));
+			expect(after.status).toBe(200);
+			await after.text();
 		});
 
-		it("does not log for another 400 error", async () => {
+		it("answers an origin-bound grant refreshed for /mcp with invalid_target", async () => {
 			const client = await registerPublicClient();
-			const observed = await sendRaw("https://service.test/oauth/token", {
-				method: "POST",
-				headers: formHeaders,
-				body: new URLSearchParams({
-					grant_type: "refresh_token",
-					client_id: client.client_id,
-					refresh_token: "sentinel-refresh-2",
-					resource: "https://service.test",
-				}),
+			const token = await issueAccessToken(
+				client.client_id,
+				await ownerAssertion(),
+				"vault:read",
+			);
+			const refreshed = await refresh(
+				client.client_id,
+				token.refresh_token,
+				mcpResource,
+			);
+			expect(refreshed.status).toBe(400);
+			expect(refreshed.body).toEqual({
+				error: "invalid_target",
+				error_description:
+					"The requested resource does not match the authorization grant",
 			});
-			expect(observed.response.status).toBe(400);
-			expect(JSON.parse(observed.text).error).toBe("invalid_grant");
-			expect(observed.warnings).toHaveLength(0);
 		});
 
-		it("does not log for a non-form request or another path", async () => {
+		it("refuses a resource with another path", async () => {
 			const client = await registerPublicClient();
-			const body = new URLSearchParams({
+			const token = await issueAccessToken(
+				client.client_id,
+				await ownerAssertion(),
+				"vault:read",
+				undefined,
+				undefined,
+				mcpResource,
+			);
+			const refreshed = await refresh(
+				client.client_id,
+				token.refresh_token,
+				"https://service.test/mcp/other",
+			);
+			expect(refreshed.status).toBe(400);
+			expect(refreshed.body.error).toBe("invalid_target");
+			const code = await createAuthorizationCode(
+				client.client_id,
+				await ownerAssertion(),
+			);
+			const exchanged = await tokenRequest({
 				grant_type: "authorization_code",
 				client_id: client.client_id,
-				code: "sentinel-code-1",
-				resource: "https://service.test/mcp",
-			}).toString();
-			const json = await sendRaw("https://service.test/oauth/token", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body,
+				code: code.code,
+				redirect_uri: "https://flow.test/callback",
+				code_verifier: code.verifier,
+				resource: "https://service.test/v1",
 			});
-			const other = await sendRaw("https://service.test/oauth/register", {
-				method: "POST",
-				headers: formHeaders,
-				body,
-			});
-			expect(json.warnings).toHaveLength(0);
-			expect(other.warnings).toHaveLength(0);
+			expect(exchanged.status).toBe(400);
+			expect(exchanged.body.error).toBe("invalid_target");
 		});
 
-		it("skips a body above 8 KiB and keeps the provider response", async () => {
+		it("binds a grant stored without a resource to the origin", async () => {
 			const client = await registerPublicClient();
-			const big = new URLSearchParams({
-				grant_type: "authorization_code",
-				client_id: client.client_id,
-				code: "sentinel-code-1",
-				resource: "https://service.test/mcp",
-				padding: "p".repeat(9000),
-			}).toString();
-			const observed = await sendRaw("https://service.test/oauth/token", {
-				method: "POST",
-				headers: formHeaders,
-				body: big,
-			});
-			expect(observed.warnings).toHaveLength(0);
-			expect(observed.response.status).toBeGreaterThanOrEqual(400);
-			expect(typeof JSON.parse(observed.text).error).toBe("string");
+			const token = await issueAccessToken(
+				client.client_id,
+				await ownerAssertion(),
+				"vault:read",
+			);
+			const [userId, grantId] = token.refresh_token.split(":");
+			const kv = requireValue(env.OAUTH_KV, "OAuth KV binding");
+			const grantKey = `grant:${userId}:${grantId}`;
+			const grant = requireValue(
+				await kv.get<Record<string, unknown>>(grantKey, { type: "json" }),
+				"stored grant",
+			);
+			expect(grant.resource).toBe(origin);
+			delete grant.resource;
+			await kv.put(grantKey, JSON.stringify(grant));
+
+			const mismatched = await refresh(
+				client.client_id,
+				token.refresh_token,
+				mcpResource,
+			);
+			expect(mismatched.status).toBe(400);
+			expect(mismatched.body.error).toBe("invalid_target");
+			const refreshed = await refresh(client.client_id, token.refresh_token);
+			expect(refreshed.status).toBe(200);
+			expect(refreshed.body.resource).toBe(origin);
+			const vault = await vaultRequest(String(refreshed.body.access_token));
+			expect(vault.status).toBe(200);
+			await vault.text();
 		});
 
-		/** Build a fake token request whose cloned body records cancellation. */
-		function fakeRequest(contentLength: string | null) {
-			const state = { cloned: 0, cancelled: 0 };
-			const headers = new Headers({
-				"content-type": "application/x-www-form-urlencoded; charset=UTF-8",
-			});
-			if (contentLength !== null) headers.set("content-length", contentLength);
-			const request = {
+		it.each([
+			["/mcpx", 404, null],
+			["/v1x", 404, null],
+			["/mcp/", 401, "/.well-known/oauth-protected-resource/mcp"],
+			["/mcp/x", 401, "/.well-known/oauth-protected-resource/mcp"],
+			["/v1/", 401, "/.well-known/oauth-protected-resource"],
+		])(
+			"routes %s by path-segment boundary",
+			async (path, status, metadataPath) => {
+				const response = await SELF.fetch(`https://service.test${path}`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: "{}",
+				});
+				expect(response.status).toBe(status);
+				const challenge = response.headers.get("www-authenticate");
+				if (metadataPath === null) expect(challenge).toBeNull();
+				else
+					expect(challenge).toContain(
+						`resource_metadata="https://service.test${metadataPath}"`,
+					);
+				await response.body?.cancel();
+			},
+		);
+
+		it("serves the /mcp metadata only at its exact path", async () => {
+			const response = await SELF.fetch(
+				"https://service.test/.well-known/oauth-protected-resource/mcp/x",
+			);
+			expect(response.status).toBe(404);
+			await response.body?.cancel();
+		});
+
+		it("refuses an origin token below /mcp", async () => {
+			const client = await registerPublicClient();
+			const token = await issueAccessToken(
+				client.client_id,
+				await ownerAssertion(),
+				"vault:read",
+			);
+			const response = await SELF.fetch("https://service.test/mcp/x", {
 				method: "POST",
-				url: "https://service.test/oauth/token",
-				headers,
-				clone: () => {
-					state.cloned += 1;
-					return {
-						body: new ReadableStream<Uint8Array>({
-							cancel: () => {
-								state.cancelled += 1;
-							},
-						}),
-					};
+				headers: {
+					authorization: `Bearer ${token.access_token}`,
+					"content-type": "application/json",
 				},
-			} as unknown as Request;
-			return { request, state };
-		}
-
-		it("cancels the cloned body when the response is not invalid_target", async () => {
-			const { request, state } = fakeRequest("10");
-			const response = await observeInvalidTarget(request, async () =>
-				Response.json({ ok: true }),
+				body: "{}",
+			});
+			expect(response.status).toBe(401);
+			expect(response.headers.get("www-authenticate")).toContain(
+				'error="invalid_token"',
 			);
-			expect(response.status).toBe(200);
-			expect(state.cancelled).toBe(1);
+			await response.body?.cancel();
 		});
 
-		it("cancels the cloned body on a non-JSON 400 and a thrown handler", async () => {
-			const first = fakeRequest("10");
-			const text = await observeInvalidTarget(
-				first.request,
-				async () => new Response("bad", { status: 400 }),
+		it("selects the /mcp resource for an authorization request without one", async () => {
+			const client = await registerPublicClient();
+			const token = await issueAccessToken(
+				client.client_id,
+				await ownerAssertion(),
+				"vault:read",
+				undefined,
+				undefined,
+				null,
 			);
-			expect(text.status).toBe(400);
-			expect(first.state.cancelled).toBe(1);
-			const second = fakeRequest("10");
-			await expect(
-				observeInvalidTarget(second.request, async () => {
-					throw new Error("provider failed");
-				}),
-			).rejects.toThrow("provider failed");
-			expect(second.state.cancelled).toBe(1);
-		});
-
-		it("does not clone without a small Content-Length", async () => {
-			for (const length of [null, "9000"]) {
-				const { request, state } = fakeRequest(length);
-				await observeInvalidTarget(request, async () => Response.json({}));
-				expect(state.cloned).toBe(0);
-			}
+			expect(token.resource).toBe(mcpResource);
+			const initialized = await mcpInitialize(token.access_token);
+			expect(initialized.status).toBe(200);
+			await initialized.text();
 		});
 	});
 });

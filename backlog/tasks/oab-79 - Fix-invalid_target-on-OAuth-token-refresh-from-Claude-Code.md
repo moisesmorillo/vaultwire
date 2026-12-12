@@ -4,7 +4,7 @@ title: Fix invalid_target on OAuth token refresh from Claude Code
 status: In Progress
 assignee: []
 created_date: '2026-12-11T23:00:01Z'
-updated_date: '2026-12-12T01:08:27Z'
+updated_date: '2026-12-12T02:44:07Z'
 labels: []
 dependencies: []
 documentation:
@@ -48,7 +48,7 @@ Other causes to exclude: a repeated `resource` with different values, a value wi
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 A temporary sanitized log identifies the grant_type and resource values that Claude Code sends, and the task notes record them.
-- [ ] #2 Tests in apps/worker/test show that a refresh with the canonical resource succeeds, an unknown resource fails with invalid_target, and a grant bound to an old resource fails with invalid_grant.
+- [ ] #2 Tests in apps/worker/test show that a refresh with the canonical resource succeeds, an unknown resource fails with invalid_target, and a grant bound to the origin resource that refreshes for <origin>/mcp fails with invalid_target (resource_grant_mismatch), so each MCP connector reconnects once by hand (owner decision D4 revised 2026-12-11, option 1).
 - [ ] #3 In wrangler tail, Claude Code token calls return 200 during a session longer than one hour.
 - [ ] #4 After the access token expires, Claude Code keeps using the connector without a manual authentication.
 - [ ] #5 Claude web and mobile and ChatGPT still connect, and the task notes record any reconnection that the change needs.
@@ -73,4 +73,12 @@ Owner approved on 2026-12-11: D3 authorizes the production deploy of the diagnos
 Phase 1 implemented (branch fix/oab-79-oauth-invalid-target). Helper observeInvalidTarget in apps/worker/src/transport/oauth-diagnostics.ts wraps provider.fetch in apps/worker/src/index.ts. It logs one console.warn JSON line {event:oauth_invalid_target, grant_type, client_id, resource:[<=4 values, 256 chars each]} for form POST /oauth/token answered 400 invalid_target. Body read is capped at 8 KiB. No token, code, verifier, secret, or header is logged. Tests: apps/worker/test/f2/oauth.test.ts 'invalid_target diagnostic' (real refresh grant and authorization_code grant; sentinel secrets absent from console). client_secret is not covered by a sentinel because the provider rejects it for public clients before the resource check. Phase 2 and tail read still open. Remove or reduce the log in phase 2.
 
 Phase 1 review (approve with findings), closed in a follow-up commit. F1: observation now needs Content-Length <= 8 KiB; the unread clone is cancelled in finally on every path, including a thrown handler; unit tests count clone and cancel calls. F2: added negative tests (200 refresh, invalid_grant, non-form and other path, body above 8 KiB) and a byte-for-byte comparison with a direct provider instance. F3: client_secret and client_assertion sentinels cannot be added; the provider rejects them for a public client (invalid_client, or invalid_request when only one assertion field is sent) before the resource check, so no invalid_target and no log occur. F4: readBoundedText has an explicit return type and exact TSDoc; isInvalidTarget and observeInvalidTarget TSDoc updated. S1: content type now matches the provider rule (part before ;, trimmed, lowercase, whole-value compare).
+
+Phase 1 evidence (2026-12-11, worker 2.2.1, wrangler tail): two lines {"event":"oauth_invalid_target","grant_type":"refresh_token","client_id":"EJwxqVpLbbnbJmEe","resource":["https://vaultwire.mmorillo.dev/mcp"]}. Hypothesis confirmed: Claude Code sends <origin>/mcp on refresh, and the Worker advertises only <origin>. Owner decision D4 (2026-12-11): option A, make <origin>/mcp the canonical resource.
+
+Phase 2 (owner decision D4 revised 2026-12-11: option 1, two resources). Single-resource option A was not possible: OAuthProvider 1.2.4 throws at construction when apiRoute /v1 is not under resourceMetadata.resource (assertRouteCoveredByResource), and the plugin sends resource=<origin> for /v1. Implementation: one OAuthAuthorizationServer (issuer = origin, resources [origin, origin/mcp], legacyGrantResource = origin, defaultResource = origin/mcp) and two OAuthResourceServer instances in the same Worker (origin for /v1 and root metadata, origin/mcp for /mcp and /.well-known/oauth-protected-resource/mcp), routed by path in createOAuthWorker. defaultResource is origin/mcp, not origin: the plugin always sends resource, so a request without resource comes from an MCP client, and an origin token is refused at /mcp. mcp-http challenge now names the /mcp metadata URL. Phase 1 diagnostic removed (oauth-diagnostics.ts, index.ts wrapper, tests).
+
+Library behavior recorded in tests (apps/worker/test/f2/oauth.test.ts, describe canonical MCP resource): an origin-bound grant refreshed with resource=<origin>/mcp gets 400 invalid_target "The requested resource does not match the authorization grant" (resolveTokenResource, reason resource_grant_mismatch), not invalid_grant, because the origin is still a configured resource. An origin token at /mcp gets 401 invalid_token with the /mcp challenge, and an /mcp token at /v1 gets 401 (validateAccessToken compares the stored audience exactly). The origin resource covers /mcp by path descent in OAuthResourceServer, so path routing sends /mcp only to the /mcp resource server. A grant without a stored resource refreshes to the origin, and a refresh of it for /mcp gets invalid_target. Effect: each MCP connector (Claude Code, Claude web and mobile, ChatGPT) must reconnect once after deploy. The plugin needs no reconnection.
+
+AC #2 amended on 2026-12-11. The original AC expected invalid_grant for an old grant. With option 1 (owner decision D4 revised 2026-12-11: two resources, origin for /v1 and <origin>/mcp for /mcp), the origin is still a configured resource. So the library answers invalid_target (resource_grant_mismatch) for an origin grant that refreshes for /mcp, not invalid_grant. The owner accepted this result and a one-time manual reconnect of each MCP connector.
 <!-- SECTION:NOTES:END -->

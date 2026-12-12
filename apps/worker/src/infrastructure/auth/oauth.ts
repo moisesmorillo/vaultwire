@@ -1,8 +1,9 @@
 import {
-	getOAuthApi,
+	OAuthAuthorizationServer,
+	type OAuthAuthorizationServerOptions,
 	OAuthError,
-	OAuthProvider,
-	type OAuthProviderOptions,
+	type OAuthResourceHandler,
+	OAuthResourceServer,
 } from "@cloudflare/workers-oauth-provider";
 import {
 	type AuthorizationContext,
@@ -26,6 +27,45 @@ const SCOPES = VaultScopeSchema.options;
 
 /** Internal request field added only after provider token validation. */
 const CONTEXT_HEADER = "X-OAB-Verified-Authorization";
+
+/**
+ * Path of the MCP protected resource below the service origin. A token for
+ * `<origin>/mcp` is valid only on `/mcp`, and an origin token is valid only on `/v1`.
+ * Keep it equal to the challenge path in `transport/mcp-http.ts`.
+ */
+const MCP_RESOURCE_PATH = "/mcp";
+
+/** Path prefix of the plugin sync API, protected by the origin resource. */
+const SYNC_API_PATH = "/v1";
+
+/** RFC 9728 well-known prefix. The origin resource serves it exactly; `/mcp` appends its path. */
+const PROTECTED_RESOURCE_METADATA_PATH =
+	"/.well-known/oauth-protected-resource";
+
+/** RFC 8414 metadata path for an issuer without a path, served by the authorization server. */
+const AUTHORIZATION_SERVER_METADATA_PATH =
+	"/.well-known/oauth-authorization-server";
+
+/**
+ * Paths that `OAuthAuthorizationServer.fetch` serves: its metadata, and the token and
+ * registration endpoints taken from the same options, so routing cannot drift from them.
+ */
+function authorizationServerPaths(
+	options: OAuthAuthorizationServerOptions<Env>,
+): string[] {
+	return [
+		AUTHORIZATION_SERVER_METADATA_PATH,
+		options.tokenEndpoint,
+		options.clientRegistrationEndpoint,
+	].flatMap((endpoint) =>
+		endpoint === undefined ? [] : [new URL(endpoint, options.issuer).pathname],
+	);
+}
+
+/** Whether `pathname` is `base` or a descendant of it at a path-segment boundary. */
+function isPathWithin(pathname: string, base: string): boolean {
+	return pathname === base || pathname.startsWith(`${base}/`);
+}
 
 /** Escape untrusted OAuth metadata before placing it in consent markup. */
 function escapeHtml(value: string): string {
@@ -59,12 +99,27 @@ function hasUnapprovedPrivateRedirectUri(value: unknown): boolean {
 	});
 }
 
-/** Build fixed-origin provider options with strict grants and validated scopes. */
-export function createOAuthOptions(
+/**
+ * Build fixed-origin authorization-server options with strict grants and validated scopes.
+ *
+ * The server issues tokens for two protected resources. The origin resource covers the
+ * plugin sync API at `/v1`, because the plugin sends `resource=<origin>`. The
+ * `<origin>/mcp` resource covers the MCP transport, because MCP clients send the canonical
+ * URI of the MCP server. A grant keeps its resource for its lifetime, so a grant bound to
+ * one resource cannot refresh for the other (`invalid_target`).
+ *
+ * `legacyGrantResource` is the origin: a grant stored without a resource predates resource
+ * binding and came from the origin-only configuration, so it stays valid where it was valid
+ * for the plugin. `defaultResource` is `<origin>/mcp`: only an authorization request without
+ * `resource` uses it. The plugin always sends the origin, so such a request comes from an
+ * MCP client, and an origin token would be refused at `/mcp`.
+ *
+ * Returns `null` when the service origin, owner, KV, or object name is not configured, or
+ * when the origin is not a bare HTTPS origin.
+ */
+export function createAuthorizationServerOptions(
 	env: Env,
-	apiHandler: ExportedHandler<Env>,
-	defaultHandler: ExportedHandler<Env>,
-): OAuthProviderOptions<Env> | null {
+): OAuthAuthorizationServerOptions<Env> | null {
 	const config = LocalAuthConfigurationSchema.safeParse({
 		SERVICE_ORIGIN: env.SERVICE_ORIGIN,
 		ACCESS_TEAM_DOMAIN: env.ACCESS_TEAM_DOMAIN,
@@ -96,9 +151,10 @@ export function createOAuthOptions(
 		return null;
 	}
 	return {
-		apiRoute: ["/v1", "/mcp"],
-		apiHandler,
-		defaultHandler,
+		issuer: serviceOrigin,
+		resources: [serviceOrigin, `${serviceOrigin}${MCP_RESOURCE_PATH}`],
+		defaultResource: `${serviceOrigin}${MCP_RESOURCE_PATH}`,
+		legacyGrantResource: serviceOrigin,
 		authorizeEndpoint: `${serviceOrigin}/authorize`,
 		tokenEndpoint: `${serviceOrigin}/oauth/token`,
 		clientRegistrationEndpoint: `${serviceOrigin}/oauth/register`,
@@ -129,11 +185,6 @@ export function createOAuthOptions(
 				};
 		},
 		scopesSupported: [...SCOPES],
-		requiredScopes: [...SCOPES],
-		resourceMetadata: {
-			resource: serviceOrigin,
-			resource_name: "Vaultwire",
-		},
 		accessTokenTTL: 3600,
 		refreshTokenTTL: 2_592_000,
 		cookiePrefix: "__Host-oab-",
@@ -226,14 +277,12 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 		) {
 			return context.text("Unauthorized", 401);
 		}
-		const options = createOAuthOptions(
-			context.env,
-			{ fetch: async () => new Response(null, { status: 401 }) },
-			app,
-		);
+		const options = createAuthorizationServerOptions(context.env);
 		if (!options) return context.text("OAuth is not configured", 503);
 		try {
-			const api = getOAuthApi(options, context.env);
+			const api = new OAuthAuthorizationServer(options).getOAuthApi(
+				context.env,
+			);
 			const authRequest = await api.parseAuthRequest(context.req.raw);
 			if (
 				hasUnapprovedPrivateRedirectUri([authRequest.redirectUri]) ||
@@ -275,11 +324,7 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 		) {
 			return context.text("Unauthorized", 401);
 		}
-		const options = createOAuthOptions(
-			context.env,
-			{ fetch: async () => new Response(null, { status: 401 }) },
-			app,
-		);
+		const options = createAuthorizationServerOptions(context.env);
 		if (!options) return context.text("OAuth is not configured", 503);
 		try {
 			const browserRequest = new Request(context.req.raw.url, {
@@ -296,7 +341,9 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 				return context.text("Invalid consent decision", 400);
 			const decision = decisions[0];
 			const handle = String(form.get("handle") ?? "");
-			const api = getOAuthApi(options, context.env);
+			const api = new OAuthAuthorizationServer(options).getOAuthApi(
+				context.env,
+			);
 			if (decision === "deny") {
 				const denied = await api.denyConsent(browserRequest, handle);
 				return new Response(null, {
@@ -413,13 +460,39 @@ export function readVerifiedAuthorization(
 	}
 }
 
-/** Create the provider wrapper that injects verified token properties into REST requests. */
+/** Fetch entry of the composed OAuth Worker: one request in, one response out. */
+export interface OAuthWorker {
+	/** Route one same-origin request to the authorization server, a resource, or the default handler. */
+	fetch(
+		request: Request,
+		env: Env,
+		context: ExecutionContext,
+	): Promise<Response>;
+}
+
+/**
+ * Compose the authorization server and its two protected resources in one Worker.
+ *
+ * Routing is by path, not by token: `/mcp` and its metadata go only to the `<origin>/mcp`
+ * resource, and `/v1` and the root metadata go only to the origin resource. Every other
+ * path under the protected-resource metadata prefix also goes to the origin resource,
+ * which answers `404`. The origin
+ * resource would cover `/mcp` by path descent, so this routing is what keeps an origin
+ * token out of MCP. Each resource asks the authorization server to validate the token for
+ * its own resource, and the library refuses a token bound to the other one with `401`.
+ * Token, registration, and authorization-server metadata go to the authorization server.
+ * Every other path goes to `defaultHandler`. A validated request reaches `api` with the
+ * verified context header only after the durable registry confirms the grant.
+ *
+ * Returns `null` when the authorization server options cannot be built.
+ */
 export function createOAuthWorker(
 	env: Env,
 	api: ExportedHandler<Env>,
 	defaultHandler: ExportedHandler<Env>,
-): OAuthProvider<Env> | null {
-	const apiHandler: ExportedHandler<Env> = {
+): OAuthWorker | null {
+	/** Confirm the durable grant and hand the verified context to the REST and MCP routes. */
+	const apiHandler: OAuthResourceHandler<Env, unknown> = {
 		fetch: async (request, bindings, context) => {
 			const enriched = context as ExecutionContext & {
 				props?: unknown;
@@ -467,6 +540,57 @@ export function createOAuthWorker(
 			);
 		},
 	};
-	const options = createOAuthOptions(env, apiHandler, defaultHandler);
-	return options ? new OAuthProvider(options) : null;
+	const options = createAuthorizationServerOptions(env);
+	if (!options) return null;
+	const server = new OAuthAuthorizationServer(options);
+	const origin = options.issuer;
+	const serverPaths = authorizationServerPaths(options);
+	/** Validate a bearer token for the asking resource through the local authorization server. */
+	const validateToken = (bindings: Env) => (resource: string, token: string) =>
+		server.validateToken(resource, token, bindings);
+	const vault = new OAuthResourceServer<Env>({
+		resourceMetadata: {
+			resource: origin,
+			authorization_servers: [origin],
+			resource_name: "Vaultwire",
+		},
+		requiredScopes: [...SCOPES],
+		validateToken,
+		handler: apiHandler,
+	});
+	const mcp = new OAuthResourceServer<Env>({
+		resourceMetadata: {
+			resource: `${origin}${MCP_RESOURCE_PATH}`,
+			authorization_servers: [origin],
+			resource_name: "Vaultwire MCP",
+		},
+		requiredScopes: [...SCOPES],
+		validateToken,
+		handler: apiHandler,
+	});
+	return {
+		/** Dispatch by path so each resource sees only its own routes and metadata. */
+		async fetch(request, bindings, context) {
+			const { pathname } = new URL(request.url);
+			if (
+				isPathWithin(pathname, MCP_RESOURCE_PATH) ||
+				pathname === `${PROTECTED_RESOURCE_METADATA_PATH}${MCP_RESOURCE_PATH}`
+			)
+				return mcp.fetch(request, bindings, context);
+			if (
+				isPathWithin(pathname, SYNC_API_PATH) ||
+				isPathWithin(pathname, PROTECTED_RESOURCE_METADATA_PATH)
+			)
+				return vault.fetch(request, bindings, context);
+			if (serverPaths.includes(pathname))
+				return server.fetch(request, bindings, context);
+			const fallback = defaultHandler.fetch;
+			if (!fallback) return new Response("Not found", { status: 404 });
+			return fallback(
+				request as Parameters<typeof fallback>[0],
+				bindings,
+				context,
+			);
+		},
+	};
 }
