@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12T17:56:15Z'
-updated_date: '2026-12-12T18:09:05Z'
+updated_date: '2026-12-12T18:09:29Z'
 labels: []
 dependencies: []
 priority: medium
@@ -62,4 +62,6 @@ Implementation 2026-12-12:
 - Redirect and client_name evidence came from the coordinator's public research of 2026-12-12; that brief named no other source URLs.
 - Docs: docs/spec.md §9 consent paragraph and docs/api/worker.md Authorization.
 - bun run docs:check and bun run check exit 0.
+
+Redirect and client_name evidence (research 2026-12-12): Claude https://claude.com/docs/connectors/building/authentication.md and modelcontextprotocol/modelcontextprotocol#1674; ChatGPT https://developers.openai.com/plugins/build/auth.md and https://chatgpt.com/oauth/client.json; Claude Code https://claude.ai/oauth/claude-code-client-metadata and anthropics/claude-code#94630, #74768; Codex openai/codex codex-rs/rmcp-client/src/oauth_client_registration.rs; Cursor forum.cursor.com threads 158226 and 171867; VS Code microsoft/vscode src/vs/base/common/oauth.ts; Gemini CLI google-gemini/gemini-cli packages/core/src/mcp/oauth-provider.ts; Zed zed-industries/zed crates/context_server/src/oauth.rs; goose aaif-goose/goose crates/goose/src/oauth/mod.rs; MCP Inspector modelcontextprotocol/inspector core/auth/providers.ts; Cline cline/cline McpOAuthManager.ts; Continue continuedev/continue core/context/mcp/MCPOauth.ts; opencode anomalyco/opencode packages/core/src/mcp/oauth.ts; Copilot Studio learn.microsoft.com plugin-authentication-dynamic-client-registration. Windsurf name is unverified. Known limit: registration rejects custom schemes other than the Obsidian callback, so Cursor (which registers cursor://) cannot register today.
 <!-- SECTION:NOTES:END -->

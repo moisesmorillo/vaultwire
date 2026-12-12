@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11T23:00:03Z'
-updated_date: '2026-12-12T16:24:47Z'
+updated_date: '2026-12-12T18:09:58Z'
 labels: []
 dependencies: []
 documentation:
@@ -42,11 +42,11 @@ MCP 2025-11-25 (SEP-973) allows `serverInfo.icons` in `initialize`, together wit
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 MCP Inspector shows serverInfo title, description, and icons in the format of the negotiated version.
-- [ ] #2 The icon PNG returns HTTP 200 without authentication, with the correct MIME type and dimensions.
-- [ ] #3 Route tests show that only the intended static assets are public and that /mcp, /owner/*, and vault data stay closed to anonymous requests. OAuth, reads, and writes keep working.
+- [x] #1 MCP Inspector shows serverInfo title, description, and icons in the format of the negotiated version.
+- [x] #2 The icon PNG returns HTTP 200 without authentication, with the correct MIME type and dimensions.
+- [x] #3 Route tests show that only the intended static assets are public and that /mcp, /owner/*, and vault data stay closed to anonymous requests. OAuth, reads, and writes keep working.
 - [ ] #4 New and existing connectors work. The task notes record the icon result in Claude web and mobile and in ChatGPT, cache behavior, any reconnection, and any client limitation.
-- [ ] #5 The branding uses the configured service origin, stays portable to other deployments, and publishes no secrets.
+- [x] #5 The branding uses the configured service origin, stays portable to other deployments, and publishes no secrets.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -77,4 +77,6 @@ Implementation (branch feat/oab-80-mcp-branding):
 - bun run check green; bun run preflight green. Pending: post-deploy curl, MCP Inspector and client icon results (AC 1, 4).
 
 Review fixes (second commit): serverInfo fields now follow the negotiated protocol version: 2025-03-26 and older get name and version only, 2025-06-18 adds title, 2025-11-25 and later add description, websiteUrl, icons. mcp-http.ts predicts the SDK negotiation from the initialize protocolVersion (same rule as the SDK). F2 handshakes at 2025-03-26, 2025-06-18, 2025-11-25 and an unknown version pass. Icon URLs carry ?v=1 (BRAND_ICON_VERSION). SVG has a sandbox CSP. Both assets send content-length on GET and HEAD. A tooling drift test pins the bundled PNG and SVG to docs/assets. Negative controls pinned to 404 text/plain. RED first: PNG/SVG header tests, versioned-icon and 2025-06-18/2025-03-26 initialize tests, the unit version-gating test, and the product-labels identity regex. bun run check and bun run preflight green.
+
+Post-deploy evidence 2026-12-12 (worker 2.3.0, version 9816b27f): curl GET/HEAD /favicon.png 200 image/png 512x512 content-length 6458, /favicon.svg 200 image/svg+xml with CSP, nosniff and public max-age=86400 on both, no Set-Cookie. /favicon.ico, /FAVICON.PNG and POST /favicon.png 404, anonymous /mcp 401, /owner/clients 302 to Access. MCP Inspector 2.19.0 CLI initialize at protocol 2025-11-25 returned name vaultwire, title, description, websiteUrl and both versioned icons. The Inspector client was revoked afterwards. AC 4 waits for the owner client check after the OAB-85 re-registration.
 <!-- SECTION:NOTES:END -->
