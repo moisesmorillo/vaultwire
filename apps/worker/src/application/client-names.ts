@@ -286,12 +286,17 @@ const CONFUSABLE_LATIN: Readonly<Record<string, string>> = {
 /**
  * Fold a name for brand comparison.
  *
- * The function lowercases, maps Cyrillic and Greek look-alikes to Latin, and keeps only
- * letters and digits. A Greek capital iota lowercases to `ι` and folds to `l`, its
- * uppercase look-alike.
+ * Before it lowercases, the function folds `I`, `1` and `|` to `l` and `0` to `o`, so
+ * `CIaude` and `C1aude` compare equal to `claude`. Then it lowercases, maps Cyrillic and
+ * Greek look-alikes to Latin, and keeps only letters and digits. A Greek capital iota
+ * lowercases to `ι` and folds to `l`, its uppercase look-alike.
  */
 function skeleton(name: string): string {
-	return Array.from(name.normalize("NFKC").toLowerCase())
+	const folded = name
+		.normalize("NFKC")
+		.replace(/[I1|]/g, "l")
+		.replace(/0/g, "o");
+	return Array.from(folded.toLowerCase())
 		.map((character) => CONFUSABLE_LATIN[character] ?? character)
 		.join("")
 		.replace(/[^\p{L}\p{N}]/gu, "");
@@ -306,17 +311,20 @@ const WEB_BRAND_SKELETONS: readonly string[] = [
 	...new Set(WEB_BRAND_RULES.map((rule) => skeleton(rule.brand))),
 ];
 
+/** A letter outside the Latin, Common and Inherited scripts. */
+const NON_LATIN_LETTER =
+	/(?=\p{L})[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u;
+
 /**
  * True when an unverified name can pass for a web brand.
  *
  * That is a name whose skeleton equals or starts with a web brand skeleton, or a name
- * that mixes Latin letters with Cyrillic or Greek letters.
+ * that mixes Latin letters with a letter of any script other than Latin, Common or
+ * Inherited (for example Cyrillic, Greek, Armenian or Cherokee). Some legitimate
+ * mixed-script names, such as `μTorrent`, fall under this rule too.
  */
 function impersonatesWebBrand(name: string): boolean {
-	if (
-		/\p{Script=Latin}/u.test(name) &&
-		/[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(name)
-	)
+	if (/\p{Script=Latin}/u.test(name) && NON_LATIN_LETTER.test(name))
 		return true;
 	const folded = skeleton(name);
 	return WEB_BRAND_SKELETONS.some((brand) => folded.startsWith(brand));

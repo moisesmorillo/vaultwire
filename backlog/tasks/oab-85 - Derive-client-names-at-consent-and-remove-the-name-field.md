@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12T17:56:15Z'
-updated_date: '2026-12-12T18:18:02Z'
+updated_date: '2026-12-12T18:23:07Z'
 labels: []
 dependencies: []
 priority: medium
@@ -73,4 +73,8 @@ Branch review fixes 2026-12-12:
 - n2: the Windsurf rule is removed: no public evidence for its client_name. Windsurf names fall back to unknown local handling.
 - n3: the Microsoft Copilot Studio rule is removed: the global.consent.azure-apim.net /redirect/ URI may be shared by all Power Platform connectors, so it does not identify Copilot Studio. Such clients keep their sanitized name.
 - RED: 16 of 70 unit cases failed before the change; all 70 pass after it.
+
+Re-review fixes 2026-12-12:
+- skeleton folds I, 1 and | to l and 0 to o before lowercasing, so CIaude and C1aude are rejected. The mixed-script rule now rejects Latin plus any letter outside the Latin, Common or Inherited scripts (Unicode script property escapes), so Armenian 'Claսde' and Cherokee 'ᏟIaude' are rejected. RED: those 4 look-alike cases failed before the change (4 of 74); all 74 pass after it. Test strings use \uXXXX escapes for invisible and look-alike characters.
+- Accepted trade-offs: removing Cf characters splits ZWJ emoji sequences and removes ZWJ/ZWNJ from Indic and Persian names. Some legitimate mixed-script names (for example 'μTorrent') become 'OAuth client'. The owner can rename a client in the console.
 <!-- SECTION:NOTES:END -->

@@ -116,14 +116,18 @@ describe("deriveClientName web brands", () => {
 	});
 
 	it.each([
-		["Claude​"],
-		["Claude⁠"],
-		["Сlaude"],
-		["Clаude"],
-		["CΙaude"],
+		["Claude\u200b"],
+		["Claude\u2060"],
+		["\u0421laude"],
+		["Cl\u0430ude"],
+		["C\u0399aude"],
 		["Claude (connector)"],
 		["ChatGPT Plus"],
-		["ｃｌａｕｄｅ"],
+		["\uff43\uff4c\uff41\uff55\uff44\uff45"],
+		["CIaude"],
+		["C1aude"],
+		["Cla\u057dde"],
+		["\u13dfIaude"],
 	])("rejects the web brand look-alike %j", (clientName) => {
 		expect(localName(clientName)).toBe("OAuth client · macOS");
 		expect(
@@ -136,12 +140,12 @@ describe("deriveClientName web brands", () => {
 	});
 
 	it("rejects a name that mixes Latin with Cyrillic or Greek letters", () => {
-		expect(localName("Laptop мой")).toBe("OAuth client · macOS");
-		expect(localName("Laptop α")).toBe("OAuth client · macOS");
+		expect(localName("Laptop \u043c\u043e\u0439")).toBe("OAuth client · macOS");
+		expect(localName("Laptop \u03b1")).toBe("OAuth client · macOS");
 	});
 
 	it("strips a bidi override so a reversed name shows as written", () => {
-		expect(localName("‮edualc")).toBe("edualc · macOS");
+		expect(localName("\u202eedualc")).toBe("edualc · macOS");
 	});
 
 	it("keeps a legitimate non-Latin name as written", () => {
@@ -289,10 +293,12 @@ describe("sanitizeClientName", () => {
 	});
 
 	it("applies NFKC and removes format, private-use, and unassigned code points", () => {
-		expect(sanitizeClientName("ｆｕｌｌ width")).toBe("full width");
-		expect(sanitizeClientName("a​b⁠c‮")).toBe("abc");
-		expect(sanitizeClientName("xy\u{10fffd}z")).toBe("xyz");
-		expect(sanitizeClientName("p͸q")).toBe("pq");
+		expect(sanitizeClientName("\uff46\uff55\uff4c\uff4c\u00a0width")).toBe(
+			"full width",
+		);
+		expect(sanitizeClientName("a\u200bb\u2060c\u202e")).toBe("abc");
+		expect(sanitizeClientName("x\ue000y\u{10fffd}z")).toBe("xyz");
+		expect(sanitizeClientName("p\u0378q")).toBe("pq");
 	});
 
 	it("does not cut a surrogate pair at the bound", () => {
