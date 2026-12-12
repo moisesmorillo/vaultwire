@@ -1,12 +1,12 @@
 # Agent rules
 
-Sources of truth: `docs/spec.md` says what the product does; `Backlog.md` says what is in progress and what is deferred. There is no roadmap, no milestone marker, no qualification report. This file is read natively by Claude Code and by pi; there is no `CLAUDE.md`.
+Sources of truth: `docs/spec.md` says what the product does; the Vaultwire task notes say what is in progress and what is deferred (see Task tracking). There is no roadmap, no milestone marker, no qualification report. This file is read natively by Claude Code and by pi; there is no `CLAUDE.md`.
 
-Per task: pick a Backlog.md task; write the failing test first; implement; run `bun run check`; run the code-review skill; close the task. Evidence is a passing test, not a document. If an implementation arrives green without an earlier failing test, keep it. Add the missing test and record the exception in the task notes. Do not delete and rebuild. Do not commit evidence, progress, or review-record documents; a passing test and the pull request are the record.
+Per task: pick a Vaultwire task note; write the failing test first; implement; run `bun run check`; run the code-review skill; close the task. Evidence is a passing test, not a document. If an implementation arrives green without an earlier failing test, keep it. Add the missing test and record the exception in the task notes. Do not delete and rebuild. Do not commit evidence, progress, or review-record documents; a passing test and the pull request are the record.
 
 Invariants no change may break: every mutation is conditional on the exact observed revision; absence never deletes; an obsolete revision never overwrites; every collision leaves two visible files or revisions.
 
-Personal vault: default to no access. Outside the exception below, allow scoped MCP reads only when the owner explicitly requests each read in the current conversation. A delegate request alone grants no authority. Outside the diagnostic exception, use metadata only for existence checks. Allow creating or editing tasks and specifications only when the owner explicitly requests each operation in the current conversation, and only within its scope. Before each edit, check the observed ETag and preserve concurrent changes. Create only at an absent path under the current epoch. Delete a task or specification only when the owner explicitly requests the deletion in the current conversation and names the target. Do not write to other notes or use the personal vault for automated tests.
+Personal vault: default to no access. Task tracking exception: agents may list, read, create and edit the notes in the Vaultwire project folder (the folder of its index note) without a per-operation request, and may read the task-model guide and the shared task Base that the index links. Edit that guide, Base or the shared task dashboard only when the owner asks. Delete a note in the project folder only when the owner names it. Outside these exceptions, allow scoped MCP reads only when the owner explicitly requests each read in the current conversation. A delegate request alone grants no authority. Outside the diagnostic exception, use metadata only for existence checks. Allow creating or editing tasks and specifications only when the owner explicitly requests each operation in the current conversation, and only within its scope. Before each edit, check the observed ETag and preserve concurrent changes. Create only at an absent path under the current epoch. Delete a task or specification only when the owner explicitly requests the deletion in the current conversation and names the target. Do not write to other notes or use the personal vault for automated tests.
 
 For one agent-run diagnostic sync test, the owner may explicitly authorize one exact note path, the purpose, and each allowed operation in the current conversation. One approval may cover one bounded, foreground sequence. It may create the note through MCP only when absent under the current epoch, edit only with the observed ETag, and observe only that note locally. Stop on a path collision or ETag conflict. Delete only when the owner explicitly approves deletion of that exact path in the current conversation. Do not read unrelated note content. This exception allows only an authorized, agent-run diagnostic. It does not allow automated test suites, CI, background processes, or unattended agents to access the personal vault. Approval ends when the test ends or the owner revokes it. No wildcard or standing approval applies. For all other access, keep the ban. This exception does not change the task and specification rules above. Enrolled test vaults must not create, change, rename, or delete service files. Never: deploy, modify or delete Cloudflare resources without explicit authorization in the current conversation; change git identity; add a dependency without stating why in the task; create demos, labs or parallel plugins. If something cannot be tested in the real code, add a deferred task with a trigger.
 
@@ -21,9 +21,9 @@ Maintainability and documentation rules:
 
 ## Session start
 
-Run `backlog instructions overview`. Find the gate task with status In Progress. Run `backlog task list --plain --ready -p <gate>` and take the first subtask. Read the gate task notes. They hold the standing authorizations for the phase. Read the notes of the previous subtask. Read the spec sections and the acceptance cases that the subtask names. Update `main` before you create the worktree.
+Read the Vaultwire project index (Task tracking). Take the task the owner names. Otherwise, if a parent task is `in-progress`, take its first ready `todo` subtask and read the parent notes: they hold the standing authorizations for the phase. Otherwise take the first `todo` task without the `deferred` label, in priority order. Read the notes of the previous subtask. Read the spec sections and the acceptance cases that the task names. Update `main` before you create the worktree.
 
-Create the worktree with the harness command when one exists: `orca worktree create` inside Orca, `herdr worktree create` inside Herdr, `git worktree add` elsewhere. Set the subtask In Progress with the CLI. Write one plan and open it for review. Implement after the approval. Open the branch review, open the pull request, remove the worktree, report, and stop. The owner merges. A kickoff of one line is enough: "Pick the next ready subtask of the In Progress gate and do it."
+Create the worktree with the harness command when one exists: `orca worktree create` inside Orca, `herdr worktree create` inside Herdr, `git worktree add` elsewhere. Set the task `status: in-progress` with one `update_note` at the observed ETag. Write one plan and open it for review. Implement after the approval. Open the branch review, open the pull request, remove the worktree, report, and stop. The owner merges. A kickoff of one line is enough: "Pick the next Vaultwire task and do it."
 
 Inside Orca, the built-in browser automates OAuth consent against the deployed service. Load the `harness-browser` skill. Owner-manual steps are the Access PIN login and the ChatGPT account.
 
@@ -87,30 +87,18 @@ Keep one writer per worktree. Preserve failing evidence and all mandatory checks
 
 Stop and report agent-launch or runtime failures. Do not switch execution modes or models without approval, except the escalation that the global instructions pre-authorize. Mandatory human review and deployment restrictions remain in force.
 
-<!-- BACKLOG.MD GUIDELINES START -->
-<!-- backlog.md-instructions-version: 1.53.0 -->
-<CRITICAL_INSTRUCTION>
+## Task tracking
 
-## Backlog.md Workflow
+Tasks live as notes in the owner's Obsidian vault, synced by the Vaultwire plugin. Agents read and change them only through the Vaultwire MCP tools. Backlog.md is retired. The old task files stay in the `backlog-archive` git tag.
 
-This project uses Backlog.md for task and project management.
-
-**At the beginning of each conversation in this project, run `backlog instructions overview` before answering or taking action. Re-read it only if you have not read it yet in the current conversation.**
-
-Use the overview to decide whether to search, read, create, or update Backlog tasks.
-
-Before task lifecycle actions, read the matching detailed guide:
-- `backlog instructions task-creation` before creating or splitting tasks
-- `backlog instructions task-execution` before planning, changing status or assignee, adding a plan or implementation notes, or implementing task work
-- `backlog instructions task-finalization` before checking acceptance criteria, writing final summaries, or moving tasks to terminal statuses
-
-Use `backlog <command> --help` before running unfamiliar commands. Help shows options, fields, and examples.
-
-Do not edit Backlog task, draft, document, decision, or milestone markdown files directly. Use the `backlog` CLI so metadata, relationships, and history stay consistent.
-
-</CRITICAL_INSTRUCTION>
-<!-- BACKLOG.MD GUIDELINES END -->
+- Find the project index with `search_notes` for `type: local-project-index` and open the result with `project: vaultwire`. The index links the task-model guide and the task view. Read the guide and the index agent rules before you create or close a task.
+- One task is one note with `type: task`, `project: vaultwire`, and a `task_id` of `OAB-N` (subtasks `OAB-N.M`). The frontmatter holds the state: `status` (`todo`, `in-progress`, `done`, `canceled`), `priority`, `labels`, `parent`, `dependencies`, and `completed`. A deferred task is `todo` with the `deferred` label and a trigger in its description.
+- Create a task at the next free `OAB-N` with `create_note`. The call fails when the path exists, so two agents cannot take one ID.
+- Change a task with one `update_note` at the exact observed ETag. On a conflict, read again and reconcile. Never force. Verify each write with `get_history` or a new read.
+- Body sections: Descripción, Criterios de aceptación (`☐` and `☑`), Plan, Notas de implementación, Resumen final, Contexto, Comentarios. Task text stays in English.
+- Close a task (`status: done` and `completed: YYYY-MM-DD`) after its pull request merges.
+- The repository is public. Do not copy vault paths, note content, or usage data from task notes into the repository, commits, or pull requests.
 
 ## Subagent execution
 
-The worker owns the whole task: failing test, implementation, `bun run check`, and the commit. The parent does not approve each step and does not re-run the worker's tests between steps. The parent reviews once per task with one reviewer subagent and once per branch before the pull request. Escalate to the owner only a real blocker, a scope change, or a decision the plan does not settle. Do not write a workflow controller inside a product task. Use the native `subagent` async run plus one reviewer. If a scripted workflow fails, add a deferred Backlog task.
+The worker owns the whole task: failing test, implementation, `bun run check`, and the commit. The parent does not approve each step and does not re-run the worker's tests between steps. The parent reviews once per task with one reviewer subagent and once per branch before the pull request. Escalate to the owner only a real blocker, a scope change, or a decision the plan does not settle. Do not write a workflow controller inside a product task. Use the native `subagent` async run plus one reviewer. If a scripted workflow fails, add a deferred task.
