@@ -1,11 +1,11 @@
 ---
 id: OAB-86
 title: Store and show the client kind in the owner console
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-12T19:07:28Z'
-updated_date: '2026-12-12T19:29:44Z'
+updated_date: '2026-12-12T20:47:40Z'
 labels: []
 dependencies: []
 priority: medium
@@ -30,10 +30,10 @@ The owner console Kind column shows Unknown for every client. The Worker writes 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 deriveClientName (or a sibling pure function) returns the kind with the name, and unit tests cover device, agent, app and unknown, including mixed redirects.
-- [ ] #2 A forward migration adds the kind to the registry, existing rows read as unknown, and the migration chain test passes.
-- [ ] #3 The consent POST stores the kind, and the clients table and grants page show it escaped, with Unknown for null.
-- [ ] #4 Spec and console docs describe the kind values and rules.
+- [x] #1 deriveClientName (or a sibling pure function) returns the kind with the name, and unit tests cover device, agent, app and unknown, including mixed redirects.
+- [x] #2 A forward migration adds the kind to the registry, existing rows read as unknown, and the migration chain test passes.
+- [x] #3 The consent POST stores the kind, and the clients table and grants page show it escaped, with Unknown for null.
+- [x] #4 Spec and console docs describe the kind values and rules.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -57,4 +57,12 @@ Review fixes (2026-12-12):
 - Spec: after schema 10 deploys, an older Worker rejects the store, so the only recovery is roll forward. Section 9.2: the kind is a display hint from registered redirects, never authority; any client can register the plugin callback.
 - schema.ts: the SCHEMA_9 TSDoc says it is built from the live relational DDL and the next relational migration must freeze it. Not frozen now: RELATIONAL_SCHEMA_7 is also derived from the live list by excluding named prefixes, so a true freeze is a separate change.
 - Validation: bun run docs:check exit 0; bun run check exit 0; apps/worker bun run preflight exit 0.
+
+Production proof 2026-12-12 (worker 2.4.0): the console loaded after the schema 10 upgrade. A client registered before 2.4.0 showed Unknown as expected. After re-registration the owner confirmed the kinds in the console.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The registry stores a client kind (device, agent, app, or null) derived at consent from the redirect URIs, and the clients and grants pages show it escaped, with Unknown for null. Schema 9 to 10 adds a nullable checked column, so existing rows read as Unknown and the deploy is roll-forward only. Shipped in PR #215, released as worker 2.4.0 (#216), and confirmed by the owner after re-registration.
+<!-- SECTION:FINAL_SUMMARY:END -->

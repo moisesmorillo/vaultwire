@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-12T19:07:30Z'
-updated_date: '2026-12-12T19:29:44Z'
+updated_date: '2026-12-12T20:49:31Z'
 labels: []
 dependencies: []
 priority: low
@@ -29,8 +29,8 @@ ChatGPT showed a placeholder icon after the OAB-80 deploy, although initialize r
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 GET and HEAD /favicon.ico return 200 image/x-icon with a valid ICO header and the expected frames; other methods and path variants stay closed.
-- [ ] #2 The drift or generation test fails if the ICO does not match the documented generation from the source PNG.
+- [x] #1 GET and HEAD /favicon.ico return 200 image/x-icon with a valid ICO header and the expected frames; other methods and path variants stay closed.
+- [x] #2 The drift or generation test fails if the ICO does not match the documented generation from the source PNG.
 - [ ] #3 After deploy, curl shows the ICO, and the task notes record whether ChatGPT then shows the icon.
 <!-- AC:END -->
 
@@ -53,4 +53,6 @@ Review fixes (2026-12-12):
 - f2 brand-assets test compares the served /favicon.ico body byte for byte with the bundled vaultwire-icon.ico.
 - docs/api/worker.md says the byte-level --check is a manual macOS step that bun run check does not run.
 - Validation: bun run docs:check exit 0; bun run check exit 0 (tooling 112, protocol 349, plugin 951, worker 1030 + 139 + 212); apps/worker bun run preflight exit 0.
+
+Production result 2026-12-12 (worker 2.4.0): GET /favicon.ico returns 200 image/x-icon, 4232 bytes, equal to the repo file. After reconnecting, ChatGPT still shows its generic placeholder icon, category Other and website Not available. Research: OpenAI documents only the app Manage menu logo control (when available) and dashboard submission metadata (logo, category, website) as icon sources. A developer-mode refresh pulls only tools, descriptions and server instructions. No source shows that ChatGPT reads serverInfo.icons, websiteUrl or the domain favicon. Category is not an MCP field (not in Implementation or registry server.json). AC #3 stays open until the follow-up task records the Claude result.
 <!-- SECTION:NOTES:END -->

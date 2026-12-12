@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-11T23:00:03Z'
-updated_date: '2026-12-12T18:09:58Z'
+updated_date: '2026-12-12T20:49:31Z'
 labels: []
 dependencies: []
 documentation:
@@ -79,4 +79,6 @@ Implementation (branch feat/oab-80-mcp-branding):
 Review fixes (second commit): serverInfo fields now follow the negotiated protocol version: 2025-03-26 and older get name and version only, 2025-06-18 adds title, 2025-11-25 and later add description, websiteUrl, icons. mcp-http.ts predicts the SDK negotiation from the initialize protocolVersion (same rule as the SDK). F2 handshakes at 2025-03-26, 2025-06-18, 2025-11-25 and an unknown version pass. Icon URLs carry ?v=1 (BRAND_ICON_VERSION). SVG has a sandbox CSP. Both assets send content-length on GET and HEAD. A tooling drift test pins the bundled PNG and SVG to docs/assets. Negative controls pinned to 404 text/plain. RED first: PNG/SVG header tests, versioned-icon and 2025-06-18/2025-03-26 initialize tests, the unit version-gating test, and the product-labels identity regex. bun run check and bun run preflight green.
 
 Post-deploy evidence 2026-12-12 (worker 2.3.0, version 9816b27f): curl GET/HEAD /favicon.png 200 image/png 512x512 content-length 6458, /favicon.svg 200 image/svg+xml with CSP, nosniff and public max-age=86400 on both, no Set-Cookie. /favicon.ico, /FAVICON.PNG and POST /favicon.png 404, anonymous /mcp 401, /owner/clients 302 to Access. MCP Inspector 2.19.0 CLI initialize at protocol 2025-11-25 returned name vaultwire, title, description, websiteUrl and both versioned icons. The Inspector client was revoked afterwards. AC 4 waits for the owner client check after the OAB-85 re-registration.
+
+Client result 2026-12-12: ChatGPT shows title, description and version 1.0.0 from serverInfo, but not the icon or websiteUrl (see OAB-87 notes). Claude custom connectors do not read serverInfo.icons (anthropics/claude-ai-mcp#152). Public reports in that issue say Claude uses the Google favicon service for the connector domain. A probe of that service returns 404 for this deployment origin and 200 for mcp.linear.app. The deployment returns 404 for GET / and for plain http requests, so the favicon crawler finds no icon. A follow-up task covers a public home page with icon links and an http to https redirect. AC #4 stays open until that result.
 <!-- SECTION:NOTES:END -->
