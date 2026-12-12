@@ -565,6 +565,26 @@ describe("2026-07-28 MCP traffic", () => {
 		expect(modernBody.result?.structuredContent?.code).toBe(
 			"idempotency_key_required",
 		);
+		expect(modernBody.result?.resultType).toBe("complete");
+		expect(
+			modernBody.result?._meta?.["io.modelcontextprotocol/serverInfo"],
+		).toEqual(FULL_SERVER_INFO);
+	});
+
+	it("keeps the -32020 status for an append without a key and a wrong Mcp-Name", async () => {
+		const { token, restToken } = await issueToken();
+		const epoch = await currentEpoch(restToken);
+		const response = await postModern(
+			token,
+			"tools/call",
+			{
+				name: "append_to_note",
+				arguments: { path: "Agents/eras/append-key.md", text: " x", epoch },
+			},
+			{ "mcp-name": "read_note" },
+		);
+		expect(response.status).toBe(400);
+		expect(((await response.json()) as RpcBody).error?.code).toBe(-32020);
 	});
 
 	it.each([
@@ -581,6 +601,12 @@ describe("2026-07-28 MCP traffic", () => {
 			{ "mcp-name": "read_note" },
 		],
 		["a missing Mcp-Method", "tools/list", {}, { "mcp-method": "" }],
+		[
+			"a missing MCP-Protocol-Version",
+			"tools/list",
+			{},
+			{ "mcp-protocol-version": "" },
+		],
 	])(
 		"refuses %s with 400 and -32020",
 		async (_label, method, params, headers) => {
@@ -685,6 +711,28 @@ describe("2026-07-28 MCP traffic", () => {
 		} finally {
 			for (const lease of leases) lease();
 		}
+	});
+
+	it("writes no mcp_discover line for a refused discover probe", async () => {
+		const { token } = await issueToken();
+		const info = vi.spyOn(console, "info").mockImplementation(() => {});
+		const mismatch = await postModern(
+			token,
+			"server/discover",
+			{},
+			{ "mcp-method": "tools/list" },
+		);
+		expect(mismatch.status).toBe(400);
+		const unsupported = await postModern(
+			token,
+			"server/discover",
+			{},
+			{},
+			env,
+			"2099-01-01",
+		);
+		expect(unsupported.status).toBe(400);
+		expect(info).not.toHaveBeenCalled();
 	});
 
 	it("writes one sanitized mcp_discover line and no initialize line", async () => {

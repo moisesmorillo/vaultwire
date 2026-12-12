@@ -191,7 +191,7 @@ export const MODERN_PROTOCOL_VERSION = "2026-07-28";
  * Return true when a protocol version belongs to the modern era (2026-07-28 or later).
  * Protocol versions are ISO dates, so string order is date order.
  */
-export function isModernProtocolVersion(protocolVersion: string): boolean {
+function isModernProtocolVersion(protocolVersion: string): boolean {
 	return protocolVersion >= MODERN_PROTOCOL_VERSION;
 }
 

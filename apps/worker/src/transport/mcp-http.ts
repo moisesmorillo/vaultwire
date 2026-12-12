@@ -362,7 +362,10 @@ function claimsModernEnvelope(message: JSONRPCMessage): boolean {
 	);
 }
 
-/** The SDK answer to one 2026-07-28 exchange: the JSON-RPC message, or null for `202`. */
+/**
+ * The SDK answer to one exchange in either era: the JSON-RPC message, or null for `202`.
+ * The 2025-era transport always reports status 200. The 2026-07-28 path reports the SDK status.
+ */
 interface ModernExchange {
 	/** Rewritten JSON-RPC response, or null when the SDK accepted a notification. */
 	message: JSONRPCMessage | null;
@@ -620,8 +623,12 @@ export async function handleMcpHttp(
 				undefined,
 				route.httpStatus,
 			);
+		// The route kind selects the era. A modern route without a revision still takes the
+		// SDK path, which refuses it with -32022.
 		const modernRevision =
-			route.kind === "modern" ? route.classification.revision : undefined;
+			route.kind === "modern"
+				? (route.classification.revision ?? MODERN_PROTOCOL_VERSION)
+				: undefined;
 		if (route.kind === "modern" && message.method === "subscriptions/listen")
 			return encodedResponse(
 				{
@@ -682,8 +689,6 @@ export async function handleMcpHttp(
 			modernRevision ?? negotiatedProtocolVersion(message, protocolVersion);
 		if (modernRevision === undefined && message.method === "initialize")
 			logMcpInitialize(message.params, negotiatedVersion);
-		if (modernRevision !== undefined && message.method === "server/discover")
-			logMcpDiscover(message.params, negotiatedVersion);
 		const branding = {
 			title: env.MCP_SERVER_TITLE,
 			description: env.MCP_SERVER_DESCRIPTION,
@@ -752,6 +757,16 @@ export async function handleMcpHttp(
 			return httpFailure(500, "internal_error", false, env.SERVICE_ORIGIN);
 		}
 		const { message: response, status: sdkStatus } = processed.value;
+		// Log only a discover that the SDK answered, so a refused probe never reports a
+		// protocol version that was not negotiated.
+		if (
+			modernRevision !== undefined &&
+			message.method === "server/discover" &&
+			sdkStatus === 200 &&
+			response !== null &&
+			isJSONRPCResultResponse(response)
+		)
+			logMcpDiscover(message.params, negotiatedVersion);
 		if (readOwner?.sourceComplete) {
 			releaseRead?.();
 			releaseRead = undefined;
@@ -784,7 +799,11 @@ export async function handleMcpHttp(
 			release,
 			request.signal,
 			readOwner,
-			inputFailure?.kind === "idempotency_key_required"
+			// The missing-key status applies to the rewritten tool result only. An SDK refusal
+			// such as -32020 keeps the status that the SDK chose.
+			inputFailure?.kind === "idempotency_key_required" &&
+				sdkStatus === 200 &&
+				isJSONRPCResultResponse(response)
 				? encodeFileFailure(inputFailure).status
 				: sdkStatus,
 			deadlineLease,
