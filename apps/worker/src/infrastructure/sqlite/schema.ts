@@ -8,20 +8,46 @@ import {
 	drizzle,
 } from "drizzle-orm/durable-sqlite";
 
-/** Persisted schema version; version 9 adds GC marks, run IDs, delete claims, and typed outcome state. */
-export const SCHEMA_VERSION = 9;
+/** Persisted schema version; version 10 adds the nullable client kind to `client_generations`. */
+export const SCHEMA_VERSION = 10;
 
 /** Narrow FTS5 DDL unsupported by the relational model and kept at its engine-specific seam. */
 const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
  path UNINDEXED, content, tokenize = 'trigram case_sensitive 0 remove_diacritics 1'
 );`;
 
-/** Schema-7 owner registry DDL. These tables are additive and migrate schema 6 in one transaction. */
-const OWNER_REGISTRY_SCHEMA = [
-	`CREATE TABLE client_generations (client_id TEXT PRIMARY KEY NOT NULL, owner_subject TEXT NOT NULL, generation INTEGER NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen_at INTEGER);`,
+/**
+ * Schema-10 column definition for the client kind derived at consent. `NULL` means unknown:
+ * a mixed or unclassified registration, or a row written before schema 10.
+ */
+const CLIENT_KIND_COLUMN = `kind TEXT CHECK (kind IN ('device','agent','app'))`;
+
+/** Schema-7 through schema-9 client table, frozen to validate older upgrade sources. */
+const CLIENT_GENERATIONS_SCHEMA_7 = `CREATE TABLE client_generations (client_id TEXT PRIMARY KEY NOT NULL, owner_subject TEXT NOT NULL, generation INTEGER NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen_at INTEGER);`;
+
+/**
+ * Current client table. SQLite stores `ALTER TABLE ... ADD COLUMN` by appending the column
+ * definition to the original text, so this exact spelling equals an upgraded schema-9 catalog.
+ */
+const CLIENT_GENERATIONS_SCHEMA = `CREATE TABLE client_generations (client_id TEXT PRIMARY KEY NOT NULL, owner_subject TEXT NOT NULL, generation INTEGER NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen_at INTEGER, ${CLIENT_KIND_COLUMN});`;
+
+/** Owner registry tables other than `client_generations`; unchanged since schema 7. */
+const OWNER_REGISTRY_TABLES = [
 	`CREATE TABLE client_consents (consent_id TEXT PRIMARY KEY NOT NULL, client_id TEXT NOT NULL, owner_subject TEXT NOT NULL, generation INTEGER NOT NULL, created_at INTEGER NOT NULL);`,
 	`CREATE TABLE client_grants (client_id TEXT NOT NULL, grant_id TEXT NOT NULL UNIQUE, owner_subject TEXT NOT NULL, generation INTEGER NOT NULL, consent_id TEXT NOT NULL, created_at INTEGER NOT NULL, cleanup_pending INTEGER NOT NULL, PRIMARY KEY(client_id, grant_id));`,
 	`CREATE TABLE owner_csrf_states (state TEXT PRIMARY KEY NOT NULL, owner_subject TEXT NOT NULL, browser_id TEXT NOT NULL, expires_at INTEGER NOT NULL);`,
+] as const;
+
+/** Frozen schema-7 owner registry DDL. Schema 6 gains exactly these tables in one transaction. */
+const OWNER_REGISTRY_SCHEMA_7 = [
+	CLIENT_GENERATIONS_SCHEMA_7,
+	...OWNER_REGISTRY_TABLES,
+] as const;
+
+/** Current owner registry DDL for fresh vaults and catalog validation. */
+const OWNER_REGISTRY_SCHEMA = [
+	CLIENT_GENERATIONS_SCHEMA,
+	...OWNER_REGISTRY_TABLES,
 ] as const;
 
 /** Relational DDL introduced only by schema 8. */
@@ -47,7 +73,7 @@ const RELATIONAL_SCHEMA_7 = RELATIONAL_SCHEMA_STATEMENTS.filter(
 const SCHEMA_7 = [
 	...RELATIONAL_SCHEMA_7,
 	FTS_SCHEMA,
-	...OWNER_REGISTRY_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA_7,
 ].join("\n");
 
 /** Exact schema-8 catalog before the additive blob-GC table. */
@@ -55,7 +81,20 @@ const SCHEMA_8 = [
 	...RELATIONAL_SCHEMA_7,
 	...PACKED_EXPORT_SCHEMA,
 	FTS_SCHEMA,
-	...OWNER_REGISTRY_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA_7,
+].join("\n");
+
+/**
+ * Exact schema-9 catalog before the client kind column.
+ * It is built from the live relational DDL (`RELATIONAL_SCHEMA_STATEMENTS`), which equals
+ * the schema-9 relational set only while no later relational migration exists. The next
+ * relational migration must freeze it by excluding the new objects, as `RELATIONAL_SCHEMA_7`
+ * excludes the packed-export and blob-GC objects.
+ */
+const SCHEMA_9 = [
+	...RELATIONAL_SCHEMA_STATEMENTS,
+	FTS_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA_7,
 ].join("\n");
 
 /** Frozen schema-6 DDL used only to validate an exact supported upgrade source. */
@@ -156,7 +195,7 @@ function isCanonicalSafeInteger(value: string, nonNegative: boolean): boolean {
 }
 
 /**
- * Creates a fresh schema-9 vault, upgrades exact schema-6 through schema-8 stores, or validates schema 9.
+ * Creates a fresh schema-10 vault, upgrades exact schema-6 through schema-9 stores, or validates schema 10.
  * Older and unsupported stores fail without repair, replacement, or epoch changes.
  * All DDL and initial metadata writes run synchronously in one Durable SQLite transaction.
  * @param storage - The native storage belonging to this vault Durable Object.
@@ -210,6 +249,8 @@ export function initializeVaultStorage(
 			upgradeSchema7(tx);
 			validateCurrentSchema(tx, SCHEMA_8, "8");
 			upgradeSchema8(tx);
+			validateCurrentSchema(tx, SCHEMA_9, "9");
+			upgradeSchema9(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -220,6 +261,8 @@ export function initializeVaultStorage(
 			upgradeSchema7(tx);
 			validateCurrentSchema(tx, SCHEMA_8, "8");
 			upgradeSchema8(tx);
+			validateCurrentSchema(tx, SCHEMA_9, "9");
+			upgradeSchema9(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -228,6 +271,16 @@ export function initializeVaultStorage(
 			readAndValidateMetadata(tx, "8");
 			validateExpectedObjects(actualObjects, SCHEMA_8);
 			upgradeSchema8(tx);
+			validateCurrentSchema(tx, SCHEMA_9, "9");
+			upgradeSchema9(tx);
+			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
+			return;
+		}
+		if (version === "9") {
+			rejectUnexpectedCatalogObjects(catalogObjects, tableKinds, SCHEMA_9);
+			readAndValidateMetadata(tx, "9");
+			validateExpectedObjects(actualObjects, SCHEMA_9);
+			upgradeSchema9(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -332,7 +385,7 @@ function readSchemaVersion(tx: VaultTransaction): string {
 
 /** Upgrade one exact schema-6 store without changing its epoch or existing rows. */
 function upgradeSchema6(tx: VaultTransaction): void {
-	for (const statement of OWNER_REGISTRY_SCHEMA) tx.run(sql.raw(statement));
+	for (const statement of OWNER_REGISTRY_SCHEMA_7) tx.run(sql.raw(statement));
 	tx.run(sql`UPDATE meta SET value = '7' WHERE key = 'schema_version'`);
 }
 
@@ -357,6 +410,17 @@ function upgradeSchema8(tx: VaultTransaction): void {
 		])
 		.run();
 	tx.run(sql`UPDATE meta SET value = '9' WHERE key = 'schema_version'`);
+}
+
+/**
+ * Add the nullable client kind to one exact schema-9 vault. Existing rows read `NULL`
+ * (unknown) until their next consent; no row, epoch, or other metadata changes.
+ */
+function upgradeSchema9(tx: VaultTransaction): void {
+	tx.run(
+		sql.raw(`ALTER TABLE client_generations ADD COLUMN ${CLIENT_KIND_COLUMN}`),
+	);
+	tx.run(sql`UPDATE meta SET value = '10' WHERE key = 'schema_version'`);
 }
 
 /** Validate catalog objects and metadata after one atomic version upgrade. */
@@ -474,7 +538,7 @@ function readAndValidateMetadata(tx: VaultTransaction, version: string): void {
 		throw new Error("Invalid logical history metadata");
 	if (!isCanonicalSafeInteger(metadata.get("created_at") ?? "", false))
 		throw new Error("Invalid vault creation time");
-	if (version === String(SCHEMA_VERSION)) validateBlobGcMetadata(metadata);
+	if (Number(version) >= 9) validateBlobGcMetadata(metadata);
 }
 
 /** Validate GC phase, cursor, and delete ownership/outcome without repairing persisted state. */

@@ -1,4 +1,8 @@
-import { OwnerClientSchema, OwnerGrantSchema } from "@vaultwire/protocol";
+import {
+	ClientKindSchema,
+	OwnerClientSchema,
+	OwnerGrantSchema,
+} from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
 
 describe("owner client authority schemas", () => {
@@ -7,6 +11,7 @@ describe("owner client authority schemas", () => {
 			OwnerClientSchema.parse({
 				client_id: "client-1",
 				name: "Client",
+				kind: "agent",
 				generation: 1,
 				created_at: 1,
 				last_seen_at: 2,
@@ -31,6 +36,7 @@ describe("owner client authority schemas", () => {
 		const client = {
 			client_id: "client-1",
 			name: "Client",
+			kind: null,
 			generation: 1,
 			created_at: 1,
 			last_seen_at: null,
@@ -56,5 +62,30 @@ describe("owner client authority schemas", () => {
 				cleanup_pending: false,
 			}).success,
 		).toBe(false);
+	});
+
+	it("accepts only the three client kinds or null", () => {
+		const client = {
+			client_id: "client-1",
+			name: "Client",
+			kind: null,
+			generation: 0,
+			created_at: 1,
+			last_seen_at: null,
+			grant_count: 0,
+			active_grant_count: 0,
+			cleanup_pending_count: 0,
+			grants: [],
+			grants_cursor: null,
+		};
+		for (const kind of ["device", "agent", "app", null])
+			expect(OwnerClientSchema.safeParse({ ...client, kind }).success).toBe(
+				true,
+			);
+		for (const kind of ["Unknown", "", "DEVICE", undefined])
+			expect(OwnerClientSchema.safeParse({ ...client, kind }).success).toBe(
+				false,
+			);
+		expect(ClientKindSchema.options).toEqual(["device", "agent", "app"]);
 	});
 });

@@ -371,6 +371,7 @@ async function createLegacyAuthorizationCode(
 		"synthetic-owner",
 		clientId,
 		"Pinned legacy fixture",
+		null,
 	);
 	const legacyCode = await api.completeAuthorization({
 		request: approved.request,
@@ -807,6 +808,7 @@ describe("production OAuth entry", () => {
 			"synthetic-owner",
 			client.client_id,
 			"Released client",
+			null,
 		);
 		options.tokenExchangeCallback = async ({
 			clientId,
@@ -1291,7 +1293,7 @@ describe("production OAuth entry", () => {
 		).toBe(400);
 	});
 
-	it("stores a derived client name and ignores a submitted client_name", async () => {
+	it("stores a derived client name and kind and ignores a submitted client_name", async () => {
 		const assertion = await ownerAssertion();
 		const loopback = "http://127.0.0.1:33418/callback";
 		const cases: {
@@ -1299,12 +1301,14 @@ describe("production OAuth entry", () => {
 			name: string;
 			headers: Record<string, string>;
 			expected: string;
+			kind: "device" | "agent" | "app";
 		}[] = [
 			{
 				redirect: loopback,
 				name: "Claude Code",
 				headers: { "sec-ch-ua-platform": '"macOS"' },
 				expected: "Claude Code · macOS",
+				kind: "agent",
 			},
 			{
 				redirect: loopback,
@@ -1314,18 +1318,21 @@ describe("production OAuth entry", () => {
 						"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
 				},
 				expected: "OAuth client · Windows",
+				kind: "agent",
 			},
 			{
 				redirect: "https://flow.test/callback",
 				name: "Synthetic\u0007 flow   client",
 				headers: { "sec-ch-ua-platform": '"macOS"' },
 				expected: "Synthetic flow client",
+				kind: "app",
 			},
 			{
 				redirect: DEVICE_CALLBACK_URI,
 				name: "Mac",
 				headers: { "sec-ch-ua-platform": '"macOS"' },
 				expected: "Obsidian · Mac",
+				kind: "device",
 			},
 		];
 		const vault = env.VAULTS.get(
@@ -1348,6 +1355,7 @@ describe("production OAuth entry", () => {
 				(entry) => entry.client_id === client.client_id,
 			);
 			expect(listed?.name).toBe(item.expected);
+			expect(listed?.kind).toBe(item.kind);
 		}
 	});
 

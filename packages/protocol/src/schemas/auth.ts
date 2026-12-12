@@ -55,12 +55,27 @@ export const ConsentIdSchema = z.string().uuid();
 /** Monotonic fencing number for one client within its vault registry. */
 export const ClientGenerationSchema = z.number().int().nonnegative().safe();
 
+/**
+ * Client kind derived at owner consent from the registered redirect URIs: `device` for the
+ * Vaultwire plugin callback, `agent` for loopback-only local clients, and `app` for
+ * remote `https:` web clients. The registry stores `null` (shown as Unknown) for a mixed or
+ * unclassified registration and for rows written before the kind existed.
+ */
+export const ClientKindSchema = z.enum(["device", "agent", "app"]);
+
 /** Cursor used to read a finite owner-console page. */
 export const ClientPageCursorSchema = z.string().min(1).max(4096);
 
-/** Starts owner consent for one provider client at its current generation. */
+/**
+ * Starts owner consent for one provider client at its current generation. `kind` is the
+ * kind derived at this consent; it replaces the stored kind, and `null` clears it.
+ */
 export const BeginClientConsentRequestSchema = z
-	.object({ owner_subject: OwnerSubjectSchema, client_id: ClientIdSchema })
+	.object({
+		owner_subject: OwnerSubjectSchema,
+		client_id: ClientIdSchema,
+		kind: ClientKindSchema.nullable(),
+	})
 	.strict();
 
 /** Consent fence stored before the provider issues an authorization code. */
@@ -104,6 +119,8 @@ export const OwnerClientSchema = z
 	.object({
 		client_id: ClientIdSchema,
 		name: z.string().max(80),
+		/** Kind derived at the latest consent; `null` means unknown or never derived. */
+		kind: ClientKindSchema.nullable(),
 		generation: ClientGenerationSchema,
 		created_at: z.number().int().nonnegative().safe(),
 		last_seen_at: z.number().int().nonnegative().safe().nullable(),
@@ -200,6 +217,8 @@ export const OwnerCsrfConsumeRequestSchema = z
 	})
 	.strict();
 
+/** Derived client kind stored by the owner registry. */
+export type ClientKind = z.infer<typeof ClientKindSchema>;
 /** Derived input for the provider's consent and registry boundaries. */
 export type BeginClientConsentRequest = z.infer<
 	typeof BeginClientConsentRequestSchema

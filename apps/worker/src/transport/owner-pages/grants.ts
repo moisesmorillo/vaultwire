@@ -9,6 +9,7 @@ import { renderOwnerShell } from "@worker/transport/owner-pages/shell";
 export interface GrantsPageViewModel {
 	clientId: string;
 	clientName: string;
+	/** Escaped kind label: `device`, `agent`, `app`, or `Unknown`; known kinds get a style class. */
 	clientKind: string;
 	activeGrantCount: number | null;
 	cleanupPendingCount: number | null;

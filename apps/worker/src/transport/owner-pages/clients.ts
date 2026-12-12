@@ -12,6 +12,8 @@ export interface ClientsPageViewModel {
 		clientId: string;
 		encodedId: string;
 		name: string;
+		/** Escaped kind label: `device`, `agent`, `app`, or `Unknown`. */
+		kind: string;
 		generation: number;
 		grantCount: number;
 		activeGrantCount: number;
@@ -41,7 +43,7 @@ export function renderClientsPage(view: ClientsPageViewModel): string {
 				client.generation > 0 && client.activeGrantCount === 0
 					? `<div class="danger-zone"><form method="post" action="/owner/clients/${client.encodedId}/remove"><input type="hidden" name="csrf" value="${view.csrf}"><button class="button-danger"${client.cleanupPendingCount > 0 ? " disabled" : ""}>Remove</button></form>${client.cleanupPendingCount > 0 ? "<p>Complete provider cleanup before removal.</p>" : ""}</div>`
 					: "";
-			return `<tr><td><span class="client-name">${client.name || client.clientId}</span><span class="client-id">${client.clientId}</span></td><td>Unknown</td><td><span>${formatCount(client.activeGrantCount)}</span> <a class="button-secondary button-small" href="/owner/clients/${client.encodedId}/grants">View</a></td><td><span class="status-cell"><span class="status-dot${active ? " status-dot-copper" : ""}" aria-hidden="true"></span>${noGrants ? "No grants" : active ? "Active" : "Revoked"}</span></td><td><div class="client-actions"><details><summary>Rename</summary><form class="rename-form" method="post" action="/owner/clients/${client.encodedId}/rename"><input type="hidden" name="csrf" value="${view.csrf}"><label class="muted">Name <input name="name" maxlength="80" value="${client.name}"></label><button>Rename</button></form></details><form method="post" action="/owner/clients/${client.encodedId}/revoke"><input type="hidden" name="csrf" value="${view.csrf}"><button class="button-danger">Revoke</button></form>${remove}</div></td></tr>`;
+			return `<tr><td><span class="client-name">${client.name || client.clientId}</span><span class="client-id">${client.clientId}</span></td><td>${client.kind}</td><td><span>${formatCount(client.activeGrantCount)}</span> <a class="button-secondary button-small" href="/owner/clients/${client.encodedId}/grants">View</a></td><td><span class="status-cell"><span class="status-dot${active ? " status-dot-copper" : ""}" aria-hidden="true"></span>${noGrants ? "No grants" : active ? "Active" : "Revoked"}</span></td><td><div class="client-actions"><details><summary>Rename</summary><form class="rename-form" method="post" action="/owner/clients/${client.encodedId}/rename"><input type="hidden" name="csrf" value="${view.csrf}"><label class="muted">Name <input name="name" maxlength="80" value="${client.name}"></label><button>Rename</button></form></details><form method="post" action="/owner/clients/${client.encodedId}/revoke"><input type="hidden" name="csrf" value="${view.csrf}"><button class="button-danger">Revoke</button></form>${remove}</div></td></tr>`;
 		})
 		.join("");
 	const next = view.nextCursor

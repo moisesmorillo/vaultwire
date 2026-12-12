@@ -178,6 +178,7 @@ describe("owner page rendering", () => {
 						clientId: "id&lt;&amp;",
 						encodedId: "id%3C%26",
 						name: "&lt;script&gt;",
+						kind: "Unknown",
 						generation: 1,
 						grantCount: 2,
 						activeGrantCount: 0,
@@ -257,6 +258,7 @@ describe("owner page rendering", () => {
 						clientId: "client-1",
 						encodedId: "client-1",
 						name: "Client",
+						kind: "Unknown",
 						generation: row.generation,
 						grantCount: row.grantCount,
 						activeGrantCount: row.activeGrantCount,
@@ -288,6 +290,31 @@ describe("owner page rendering", () => {
 				expect(html).toContain(`${removeForm} disabled>Remove</button></form>`);
 			expect(html.match(/name="csrf" value="csrf-test"/g)).toHaveLength(
 				row.remove === "absent" ? 2 : 3,
+			);
+		}
+	});
+
+	it("renders the escaped client kind label in the Kind column", () => {
+		for (const kind of ["device", "agent", "app", "Unknown", "&lt;b&gt;"]) {
+			const html = renderClientsPage({
+				csrf: "csrf-kind",
+				nextCursor: null,
+				encodedCursor: null,
+				clients: [
+					{
+						clientId: "client-1",
+						encodedId: "client-1",
+						name: "Client",
+						kind,
+						generation: 0,
+						grantCount: 0,
+						activeGrantCount: 0,
+						cleanupPendingCount: 0,
+					},
+				],
+			});
+			expect(html).toContain(
+				`<span class="client-id">client-1</span></td><td>${kind}</td>`,
 			);
 		}
 	});

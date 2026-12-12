@@ -117,7 +117,7 @@ describe("schema-6 owner registry upgrade", () => {
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'schema_version'")
 					.toArray()[0]?.value,
-			).toBe("9");
+			).toBe("10");
 			expect(
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'epoch'")
@@ -127,7 +127,7 @@ describe("schema-6 owner registry upgrade", () => {
 				...before,
 				metadata: [
 					...before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "9" } : row,
+						row.key === "schema_version" ? { ...row, value: "10" } : row,
 					),
 					{ key: "blob_gc_cursor", value: "" },
 					{ key: "blob_gc_delete_owner", value: "" },
@@ -379,4 +379,121 @@ describe("schema-6 owner registry upgrade", () => {
 			});
 		},
 	);
+});
+
+/** Exact schema-9 `client_generations` DDL, before the nullable kind column. */
+const CLIENT_GENERATIONS_SCHEMA_9 =
+	"CREATE TABLE client_generations (client_id TEXT PRIMARY KEY NOT NULL, owner_subject TEXT NOT NULL, generation INTEGER NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen_at INTEGER)";
+
+/** Recreate the exact schema-9 client table with its rows to form a schema-9 upgrade fixture. */
+function downgradeToSchema9(storage: DurableObjectStorage): void {
+	storage.sql.exec("ALTER TABLE client_generations RENAME TO client_kind_old");
+	storage.sql.exec(CLIENT_GENERATIONS_SCHEMA_9);
+	storage.sql.exec(
+		"INSERT INTO client_generations SELECT client_id, owner_subject, generation, name, created_at, last_seen_at FROM client_kind_old",
+	);
+	storage.sql.exec("DROP TABLE client_kind_old");
+	storage.sql.exec("UPDATE meta SET value = '9' WHERE key = 'schema_version'");
+}
+
+/** Read the stored catalog DDL of the client registry table. */
+function clientGenerationsSql(storage: DurableObjectStorage): unknown {
+	return storage.sql
+		.exec("SELECT sql FROM sqlite_master WHERE name = 'client_generations'")
+		.toArray()[0]?.sql;
+}
+
+describe("schema-9 client kind upgrade", () => {
+	it("adds a nullable kind column, keeps rows, and matches the fresh catalog", async () => {
+		const fresh = env.VAULTS.get(
+			env.VAULTS.idFromName(`schema-kind-fresh-${crypto.randomUUID()}`),
+		);
+		const freshSql = await runInDurableObject(fresh, (_instance, state) =>
+			clientGenerationsSql(state.storage),
+		);
+		const stub = env.VAULTS.get(
+			env.VAULTS.idFromName(`schema-kind-${crypto.randomUUID()}`),
+		);
+		await runInDurableObject(stub, (_instance, state) => {
+			const storage = state.storage;
+			storage.sql.exec(
+				"INSERT INTO client_generations (client_id, owner_subject, generation, name, created_at, last_seen_at) VALUES ('old-client', 'owner', 2, 'Old name', 10, 20)",
+			);
+			downgradeToSchema9(storage);
+			const epoch = storage.sql
+				.exec("SELECT value FROM meta WHERE key = 'epoch'")
+				.toArray()[0]?.value;
+			initializeVaultStorage(
+				storage,
+				() => {
+					throw new Error("upgrade must not replace epoch");
+				},
+				() => {
+					throw new Error("upgrade must not reset creation time");
+				},
+			);
+			expect(
+				storage.sql
+					.exec(
+						"SELECT value FROM meta WHERE key IN ('schema_version', 'epoch') ORDER BY key",
+					)
+					.toArray(),
+			).toEqual([{ value: epoch }, { value: "10" }]);
+			expect(
+				storage.sql.exec("SELECT * FROM client_generations").toArray(),
+			).toEqual([
+				{
+					client_id: "old-client",
+					owner_subject: "owner",
+					generation: 2,
+					name: "Old name",
+					created_at: 10,
+					last_seen_at: 20,
+					kind: null,
+				},
+			]);
+			expect(clientGenerationsSql(storage)).toBe(freshSql);
+			expect(() =>
+				storage.sql.exec(
+					"UPDATE client_generations SET kind = 'Unknown' WHERE client_id = 'old-client'",
+				),
+			).toThrow(/CHECK constraint/);
+		});
+	});
+
+	it("rolls back the kind column when the schema-9 upgrade fails", async () => {
+		const stub = env.VAULTS.get(
+			env.VAULTS.idFromName(`schema-kind-rollback-${crypto.randomUUID()}`),
+		);
+		await runInDurableObject(stub, (_instance, state) => {
+			const storage = state.storage;
+			downgradeToSchema9(storage);
+			const execute = storage.sql.exec.bind(storage.sql);
+			const failOnVersion = vi
+				.spyOn(storage.sql, "exec")
+				.mockImplementation((statement, ...parameters) => {
+					if (statement.includes("SET value = '10'"))
+						throw new Error("synthetic migration interruption");
+					return execute(statement, ...parameters);
+				});
+			try {
+				expect(() =>
+					initializeVaultStorage(
+						storage,
+						() => TEST_EPOCH,
+						() => 1,
+					),
+				).toThrow();
+				expect(failOnVersion).toHaveBeenCalled();
+			} finally {
+				failOnVersion.mockRestore();
+			}
+			expect(
+				storage.sql
+					.exec("SELECT value FROM meta WHERE key = 'schema_version'")
+					.toArray()[0]?.value,
+			).toBe("9");
+			expect(clientGenerationsSql(storage)).toBe(CLIENT_GENERATIONS_SCHEMA_9);
+		});
+	});
 });

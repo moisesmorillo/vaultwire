@@ -45,6 +45,7 @@ export {
 export type {
 	BeginClientConsentRequest,
 	BeginClientConsentResult,
+	ClientKind,
 	ListClientGrantsResult,
 	ListClientsResult,
 	LocalAuthConfiguration,
@@ -57,6 +58,7 @@ export {
 	BeginClientConsentResultSchema,
 	ClientGenerationSchema,
 	ClientIdSchema,
+	ClientKindSchema,
 	ConsentIdSchema,
 	ListClientGrantsRequestSchema,
 	ListClientGrantsResultSchema,

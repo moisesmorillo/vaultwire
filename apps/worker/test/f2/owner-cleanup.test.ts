@@ -15,7 +15,12 @@ const DAY = 24 * 60 * 60 * 1_000;
 
 /** Create an accepted grant through the real consent fence. */
 async function acceptGrant(stub: DurableObjectStub<Vault>, clientId: string) {
-	const consent = await stub.beginClientConsent(OWNER, clientId, clientId);
+	const consent = await stub.beginClientConsent(
+		OWNER,
+		clientId,
+		clientId,
+		null,
+	);
 	const grant = {
 		owner_subject: OWNER,
 		client_id: clientId,
@@ -158,7 +163,12 @@ describe("owner client cleanup", () => {
 			).toHaveLength(1);
 		});
 		expect(await stub.registerClientGrant(grant)).toBe(false);
-		await stub.beginClientConsent(OWNER, grant.client_id, "Fresh consent");
+		await stub.beginClientConsent(
+			OWNER,
+			grant.client_id,
+			"Fresh consent",
+			null,
+		);
 		expect(await stub.registerClientGrant(grant)).toBe(false);
 		expect(
 			await stub.getCurrentEpoch(
@@ -186,7 +196,7 @@ describe("owner client cleanup", () => {
 		});
 		await stub.markGrantCleanupComplete(grant.client_id, grant.grant_id);
 		await acceptGrant(stub, grant.client_id);
-		await stub.beginClientConsent(OWNER, "never-revoked", "Pending");
+		await stub.beginClientConsent(OWNER, "never-revoked", "Pending", null);
 		await runInDurableObject(stub, (_instance, state) => {
 			const registry = new SqliteClientRegistry(state.storage, Date.now);
 			expect(registry.removeClient(OWNER, grant.client_id)).toBe(false);
@@ -198,7 +208,7 @@ describe("owner client cleanup", () => {
 
 	it("sweeps only old ungranted registrations without current consent", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.idFromName(crypto.randomUUID()));
-		await stub.beginClientConsent(OWNER, "initialize", "Initialize");
+		await stub.beginClientConsent(OWNER, "initialize", "Initialize", null);
 		await runInDurableObject(stub, (_instance, state) => {
 			const now = Date.now();
 			const registry = new SqliteClientRegistry(state.storage, () => now);
@@ -215,6 +225,7 @@ describe("owner client cleanup", () => {
 					id === "foreign" ? "other-owner" : OWNER,
 					id,
 					id,
+					null,
 				);
 				if (id === "accepted" || id === "revoked") {
 					expect(
@@ -275,7 +286,7 @@ describe("owner client cleanup", () => {
 
 	it("orders active clients before revoked clients across page boundaries", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.idFromName(crypto.randomUUID()));
-		await stub.beginClientConsent(OWNER, "initialize", "Initialize");
+		await stub.beginClientConsent(OWNER, "initialize", "Initialize", null);
 		await runInDurableObject(stub, (_instance, state) => {
 			const registry = new SqliteClientRegistry(state.storage, Date.now);
 			for (let index = 0; index < 34; index += 1) {
@@ -283,7 +294,7 @@ describe("owner client cleanup", () => {
 					index === 0
 						? "a-revoked"
 						: `z-active-${String(index).padStart(2, "0")}`;
-				const consent = registry.beginClientConsent(OWNER, id, id);
+				const consent = registry.beginClientConsent(OWNER, id, id, null);
 				registry.registerClientGrant({
 					owner_subject: OWNER,
 					client_id: id,
@@ -341,7 +352,12 @@ describe("owner client cleanup", () => {
 		await stub.revokeClient(OWNER, revoked.client_id);
 		await stub.markGrantCleanupComplete(revoked.client_id, revoked.grant_id);
 		await acceptGrant(stub, "z-active");
-		await stub.beginClientConsent(OWNER, "stale-console", "Stale console");
+		await stub.beginClientConsent(
+			OWNER,
+			"stale-console",
+			"Stale console",
+			null,
+		);
 		await runInDurableObject(stub, (_instance, state) => {
 			state.storage.sql.exec(
 				"UPDATE client_generations SET created_at = ? WHERE client_id = 'stale-console'",

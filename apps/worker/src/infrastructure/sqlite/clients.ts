@@ -1,5 +1,6 @@
 import type {
 	BeginClientConsentResult,
+	ClientKind,
 	ListClientGrantsResult,
 	ListClientsResult,
 	RegisterClientGrantRequest,
@@ -39,6 +40,8 @@ type ClientRow = {
 	name: string;
 	created_at: number;
 	last_seen_at: number | null;
+	/** Kind from the latest consent; `NULL` for unknown and for rows older than schema 10. */
+	kind: ClientKind | null;
 };
 /** SQLite grant row used only inside the registry adapter. */
 type GrantRow = {
@@ -62,11 +65,16 @@ export class SqliteClientRegistry {
 		this.db = drizzle(storage, { schema: vaultSchema });
 	}
 
-	/** Store one pending consent at the current client generation. */
+	/**
+	 * Store one pending consent at the current client generation.
+	 * The consent's derived name and kind replace the stored values, so a re-consent updates
+	 * both; a `null` kind stores unknown.
+	 */
 	beginClientConsent(
 		ownerSubject: string,
 		clientId: string,
 		name: string,
+		kind: ClientKind | null,
 	): BeginClientConsentResult {
 		return this.db.transaction((tx) => {
 			let client = tx.all<ClientRow>(
@@ -80,7 +88,7 @@ export class SqliteClientRegistry {
 				if (count >= MAX_OAUTH_CLIENTS)
 					throw new Error("Client registry is full");
 				tx.run(
-					sql`INSERT INTO client_generations (client_id, owner_subject, generation, name, created_at, last_seen_at) VALUES (${clientId}, ${ownerSubject}, 0, ${name}, ${this.now()}, NULL)`,
+					sql`INSERT INTO client_generations (client_id, owner_subject, generation, name, created_at, last_seen_at, kind) VALUES (${clientId}, ${ownerSubject}, 0, ${name}, ${this.now()}, NULL, ${kind})`,
 				);
 				client = tx.all<ClientRow>(
 					sql`SELECT * FROM client_generations WHERE client_id = ${clientId}`,
@@ -89,7 +97,7 @@ export class SqliteClientRegistry {
 			if (!client || client.owner_subject !== ownerSubject)
 				throw new Error("Client owner does not match");
 			tx.run(
-				sql`UPDATE client_generations SET name = ${name} WHERE client_id = ${clientId}`,
+				sql`UPDATE client_generations SET name = ${name}, kind = ${kind} WHERE client_id = ${clientId}`,
 			);
 			tx.run(
 				sql`DELETE FROM client_consents WHERE created_at <= ${this.now() - CONSENT_TTL_MS}`,
@@ -208,6 +216,7 @@ export class SqliteClientRegistry {
 				return {
 					client_id: client.client_id,
 					name: client.name,
+					kind: client.kind,
 					generation: client.generation,
 					created_at: client.created_at,
 					last_seen_at: client.last_seen_at,

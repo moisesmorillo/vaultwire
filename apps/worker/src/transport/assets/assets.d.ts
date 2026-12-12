@@ -7,3 +7,13 @@ declare module "*.png" {
 	const bytes: ArrayBuffer;
 	export default bytes;
 }
+
+/**
+ * ICO container bundled by the same Wrangler `Data` module rule.
+ * The default export holds the raw file bytes.
+ */
+declare module "*.ico" {
+	/** Raw ICO bytes of the bundled file. */
+	const bytes: ArrayBuffer;
+	export default bytes;
+}

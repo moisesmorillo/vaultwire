@@ -1,6 +1,7 @@
 import type {
 	BlobGcPreview,
 	BlobGcStatus,
+	ClientKind,
 	ExportOperationResult,
 	ExportSnapshot,
 	MeasurementResponse,
@@ -96,6 +97,16 @@ export type OwnerBlobGcResolver = (
 	/** Start or advance one bounded confirmed collection batch. */
 	collect(ownerSubject: string): Promise<BlobGcStatus | null>;
 };
+
+/**
+ * Escaped display label of a stored client kind: the kind value itself, or `Unknown` for a
+ * mixed, unclassified, or pre-kind registration and for a client missing from the listing.
+ * The result is HTML-escaped, so a value that bypassed the kind schema cannot inject markup.
+ * Exported only for unit tests; the owner routes are its only production callers.
+ */
+export function clientKindLabel(kind: ClientKind | null | undefined): string {
+	return escapeHtml(kind ?? "Unknown");
+}
 
 /** Escape provider-controlled and owner-controlled strings before HTML rendering. */
 function escapeHtml(value: string): string {
@@ -293,6 +304,7 @@ export function createOwnerHandler(
 				clientId: escapeHtml(client.client_id),
 				encodedId: encodeURIComponent(client.client_id),
 				name: escapeHtml(client.name),
+				kind: clientKindLabel(client.kind),
 				generation: client.generation,
 				grantCount: client.grant_count,
 				activeGrantCount: client.active_grant_count,
@@ -622,7 +634,7 @@ export function createOwnerHandler(
 			service: ownerServiceMetadata(context.env),
 			clientId: escapeHtml(clientId),
 			clientName: escapeHtml(listedClient?.name ?? "Unknown client"),
-			clientKind: "Unknown",
+			clientKind: clientKindLabel(listedClient?.kind),
 			activeGrantCount: listedClient?.active_grant_count ?? null,
 			cleanupPendingCount: listedClient?.cleanup_pending_count ?? null,
 			encodedClientId: encodeURIComponent(clientId),
