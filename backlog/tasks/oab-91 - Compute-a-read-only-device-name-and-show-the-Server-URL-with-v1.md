@@ -1,11 +1,11 @@
 ---
 id: OAB-91
 title: Compute a read-only device name and show the Server URL with /v1
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-12T22:46:46Z'
-updated_date: '2026-12-12T22:57:36Z'
+updated_date: '2026-12-12T23:25:16Z'
 labels:
   - plugin
 dependencies: []
@@ -86,6 +86,8 @@ Branch review (code-review skill, TypeScript profile, self-review by the impleme
 - Structural candidates: device-name.ts (pure resolution policy, cohesive), device-name-source.ts (host adapters and the local record, cohesive). Dependency direction: settings.ts and main.ts import the pure module. Only infrastructure touches undocumented host APIs.
 - Documentation: TSDoc on every new declaration was checked against the behavior. Spec §7 now has a guarded host-name exception to "No Node or Electron APIs" (the owner asked for os.hostname()).
 - Limits: no real-device run. Capacitor, internalPlugins and window.require are verified only with test doubles.
+
+Device proof 2026-12-12: plugin 1.3.0 (PR #224, release #225) installed through BRAT. The owner confirmed that the computed device names and the Server URL field with /v1 work as expected on the devices.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
