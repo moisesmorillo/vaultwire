@@ -3,7 +3,7 @@ import { rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { flushStaged } from "@memory-core/flush";
+import { flushStaged, settlePendingFlush } from "@memory-core/flush";
 import { proposeCandidate } from "@memory-core/propose";
 import { automaticRecall } from "@memory-core/recall";
 import { listStaged, listUnresolved } from "@memory-core/staging";
@@ -268,6 +268,10 @@ describe("flushStaged", () => {
 		expect(report.pending.deferred).toBe(1);
 	});
 
+	it("returns true at once from settlePendingFlush when no flush runs", async () => {
+		expect(await settlePendingFlush(0)).toBe(true);
+	});
+
 	it("reports uncertain and deferred entries separately", async () => {
 		const { runtime, context } = await stagedOne(() => ({
 			status: 429,
@@ -291,7 +295,11 @@ describe("flushStaged", () => {
 		});
 		lock = join(runtime.directories.state, "staging", "claude-1.json.lock");
 		const report = await flushStaged(runtime, context, { budgetMs: 400 });
-		await rm(lock, { force: true });
+		const started = performance.now();
+		expect(await settlePendingFlush(1_000)).toBe(true);
+		expect(performance.now() - started).toBeLessThan(200);
+		await rm(lock);
+		expect(await listStaged(runtime, "claude-1")).toHaveLength(1);
 		expect(report.acknowledged.created).toBe(1);
 		expect(report.acknowledged_not_deleted).toBe(1);
 		expect(report.pending).toEqual({ uncertain: 0, deferred: 0 });

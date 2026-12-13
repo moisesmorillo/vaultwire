@@ -14,6 +14,7 @@ export {
 	FLUSH_BUDGET_MS,
 	type FlushReport,
 	flushStaged,
+	settlePendingFlush,
 } from "@memory-core/flush";
 export { main } from "@memory-core/main";
 export { settlePendingRefresh } from "@memory-core/oauth";

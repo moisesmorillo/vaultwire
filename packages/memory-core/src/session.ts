@@ -211,18 +211,24 @@ export async function currentSession(
 /**
  * Change the stored state of `sessionKey` only when it belongs to `hostSessionId`. Unlike
  * {@link updateSession}, it never starts a fresh state, so a late call for an old session
- * cannot erase the state of a newer session under the same key.
+ * cannot erase the state of a newer session under the same key. When `signal` aborts, the
+ * lock wait stops with an error and nothing is written.
  */
 export async function patchSession(
 	runtime: MemoryRuntime,
 	sessionKey: string,
 	hostSessionId: string,
 	change: (state: SessionState) => SessionState,
+	signal?: AbortSignal,
 ): Promise<void> {
 	const path = sessionPath(runtime, sessionKey);
-	await withFileLock(`${path}.lock`, async () => {
-		const stored = await readPrivateJson(path, SessionSchema);
-		if (stored?.host_session_id !== hostSessionId) return;
-		await writePrivateJson(path, SessionSchema.parse(change(stored)));
-	});
+	await withFileLock(
+		`${path}.lock`,
+		async () => {
+			const stored = await readPrivateJson(path, SessionSchema);
+			if (stored?.host_session_id !== hostSessionId) return;
+			await writePrivateJson(path, SessionSchema.parse(change(stored)));
+		},
+		{ signal },
+	);
 }

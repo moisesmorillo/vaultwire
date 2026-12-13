@@ -149,18 +149,57 @@ function reportMessage(
 		: undefined;
 }
 
-/** Replace one staged entry in place, matched by its staging ID. */
+/**
+ * Replace one staged entry in place, matched by its staging ID. When `signal` aborts, the lock
+ * wait stops with an error and the entry stays as it is.
+ */
 async function replaceEntry(
 	runtime: MemoryRuntime,
 	entry: StagedEntry,
 	next: StagedEntry | null,
+	signal: AbortSignal,
 ): Promise<void> {
-	await updateStaged(runtime, entry.session_key, (entries) => ({
-		entries: entries.flatMap((item) =>
-			item.staging_id !== entry.staging_id ? [item] : next ? [next] : [],
-		),
-		result: undefined,
-	}));
+	await updateStaged(
+		runtime,
+		entry.session_key,
+		(entries) => ({
+			entries: entries.flatMap((item) =>
+				item.staging_id !== entry.staging_id ? [item] : next ? [next] : [],
+			),
+			result: undefined,
+		}),
+		signal,
+	);
+}
+
+/**
+ * Bodies of flushes that are still running in this process. A flush returns at its deadline,
+ * and its body can then still finish one local write. {@link settlePendingFlush} waits for it.
+ */
+const pendingFlushes = new Set<Promise<unknown>>();
+
+/**
+ * Wait until the work of every flush of this process settles, or until `maxMs` pass. Returns
+ * `true` when none is left, `false` at the time limit. After the deadline, every lock wait of
+ * a flush stops, so the rest is at most one local write. A host wrapper calls it after it
+ * gives the flush report to the host and before its process ends. It never throws.
+ *
+ * @param maxMs - Longest wait in milliseconds.
+ */
+export async function settlePendingFlush(maxMs: number): Promise<boolean> {
+	if (pendingFlushes.size === 0) return true;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const limit = new Promise<false>((resolve) => {
+		timer = setTimeout(() => resolve(false), Math.max(0, maxMs));
+	});
+	try {
+		return await Promise.race([
+			Promise.allSettled([...pendingFlushes]).then(() => true),
+			limit,
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /** Counts of one flush while it runs, so the deadline can report a consistent snapshot. */
@@ -209,7 +248,8 @@ function snapshot(progress: FlushProgress): FlushReport {
  * Send the staged entries of the session key of `context`, oldest first, inside `budgetMs`.
  *
  * - The budget is hard. At the deadline the flush aborts every wait (token refresh lock,
- *   refresh, handshake and capture) and returns a snapshot at once. The entry on the wire
+ *   refresh, handshake, capture and local store locks) and returns a snapshot at once. A local
+ *   write that already started can still finish: {@link settlePendingFlush} waits for it. The entry on the wire
  *   counts as uncertain and keeps its key. The other open entries count as deferred.
  * - Each entry uses the grant of its own binding, never the binding of the current directory.
  * - Before the first send, the entry gets its epoch from a handshake and is written back, so
@@ -248,9 +288,22 @@ export async function flushStaged(
 			resolve(snapshot(progress));
 		}, budgetMs);
 	});
+	const work = flushWithin(
+		runtime,
+		context,
+		budgetMs,
+		progress,
+		controller.signal,
+	);
+	pendingFlushes.add(work);
+	work
+		.catch(() => {})
+		.finally(() => {
+			pendingFlushes.delete(work);
+		});
 	try {
 		return await Promise.race([
-			flushWithin(runtime, context, budgetMs, progress, controller.signal).then(
+			work.then(
 				() => snapshot(progress),
 				() => snapshot(progress),
 			),
@@ -304,7 +357,7 @@ async function flushWithin(
 			entry = { ...entry, epoch: shake.value.epoch };
 		}
 		entry = { ...entry, attempts: entry.attempts + 1 };
-		await replaceEntry(runtime, item, entry);
+		await replaceEntry(runtime, item, entry, signal);
 		if (signal.aborted) return;
 		progress.current = { kind: "sending" };
 		const reply = await capture(runtime, {
@@ -317,7 +370,7 @@ async function flushWithin(
 		const fate = fateOf(reply);
 		progress.current = fate;
 		if (fate.kind === "acknowledged") {
-			await replaceEntry(runtime, entry, null);
+			await replaceEntry(runtime, entry, null, signal);
 			if (reply.kind === "reply" && reply.status === 409)
 				await patchSession(
 					runtime,
@@ -327,13 +380,16 @@ async function flushWithin(
 						current.identity?.binding_id === entry.binding_id
 							? { ...current, identity: null }
 							: current,
+					signal,
 				);
 			report.acknowledged[fate.result] += 1;
 		} else if (fate.kind === "unresolved") {
-			await addUnresolved(runtime, [
-				{ entry, reason: "operation_expired", at: runtime.now() },
-			]);
-			await replaceEntry(runtime, entry, null);
+			await addUnresolved(
+				runtime,
+				[{ entry, reason: "operation_expired", at: runtime.now() }],
+				signal,
+			);
+			await replaceEntry(runtime, entry, null, signal);
 			report.unresolved += 1;
 		} else report.pending[fate.result] += 1;
 		progress.current = null;

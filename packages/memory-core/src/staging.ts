@@ -127,24 +127,30 @@ export async function listUnresolved(
 /**
  * Change the staged entries of one session key under its lock. `change` receives the entries
  * and returns the new list and a result. The file is replaced in one step, and the staging
- * counts stay as they are.
+ * counts stay as they are. When `signal` aborts, the lock wait stops with an error and nothing
+ * is written.
  */
 export async function updateStaged<T>(
 	runtime: MemoryRuntime,
 	sessionKey: string,
 	change: (entries: StagedEntry[]) => { entries: StagedEntry[]; result: T },
+	signal?: AbortSignal,
 ): Promise<T> {
 	const path = stagingPath(runtime, sessionKey);
-	return withFileLock(`${path}.lock`, async () => {
-		const current = await readPrivateJson(path, StagingFileSchema);
-		const { entries, result } = change(current?.entries ?? []);
-		await writePrivateJson(path, {
-			version: 1,
-			entries,
-			staged_totals: current?.staged_totals ?? {},
-		});
-		return result;
-	});
+	return withFileLock(
+		`${path}.lock`,
+		async () => {
+			const current = await readPrivateJson(path, StagingFileSchema);
+			const { entries, result } = change(current?.entries ?? []);
+			await writePrivateJson(path, {
+				version: 1,
+				entries,
+				staged_totals: current?.staged_totals ?? {},
+			});
+			return result;
+		},
+		{ signal },
+	);
 }
 
 /**
@@ -182,18 +188,29 @@ export async function stageEntry(
 	});
 }
 
-/** Add `items` to the owner list of unresolved entries. */
+/**
+ * Add `items` to the owner list of unresolved entries. When `signal` aborts, the lock wait
+ * stops with an error and nothing is written.
+ */
 export async function addUnresolved(
 	runtime: MemoryRuntime,
 	items: UnresolvedEntry[],
+	signal?: AbortSignal,
 ): Promise<void> {
 	if (items.length === 0) return;
 	const path = unresolvedPath(runtime);
-	await withFileLock(`${path}.lock`, async () => {
-		const current =
-			(await readPrivateJson(path, UnresolvedFileSchema))?.items ?? [];
-		await writePrivateJson(path, { version: 1, items: [...current, ...items] });
-	});
+	await withFileLock(
+		`${path}.lock`,
+		async () => {
+			const current =
+				(await readPrivateJson(path, UnresolvedFileSchema))?.items ?? [];
+			await writePrivateJson(path, {
+				version: 1,
+				items: [...current, ...items],
+			});
+		},
+		{ signal },
+	);
 }
 
 /** List the session keys that have a staging file. */
