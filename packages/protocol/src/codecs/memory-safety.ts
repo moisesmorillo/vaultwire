@@ -52,9 +52,10 @@ const BASE64_KEY = /(?<![A-Za-z0-9/+=])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/g;
 
 /**
  * A URL whose user information holds a password: `scheme://user:password@host`, also with an
- * empty user name such as `postgres://:password@host`.
+ * empty user name such as `postgres://:password@host`. The scheme holds at most 64 characters, so
+ * a long run of scheme characters without `://` costs linear time, not quadratic time.
  */
-const URL_CREDENTIALS = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@/;
+const URL_CREDENTIALS = /[A-Za-z][A-Za-z0-9+.-]{0,63}:\/\/[^\s/@:]*:[^\s/@]+@/;
 
 /** A secret-like name followed by `:` or `=` and a value of at least six characters. */
 const SECRET_ASSIGNMENT =

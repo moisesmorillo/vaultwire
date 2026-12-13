@@ -82,6 +82,11 @@ describe("findMemoryTextHazard", () => {
 			"https://user:pw@example.com/repo",
 			"url_credentials",
 		],
+		[
+			"a URL with credentials whose scheme follows a digit",
+			"1https://user:pw@example.com/repo",
+			"url_credentials",
+		],
 		["a long mixed token", fake("", 40), "high_entropy"],
 		[
 			"an injection that overrides instructions",
@@ -120,5 +125,12 @@ describe("findMemoryTextHazard", () => {
 		const started = performance.now();
 		findMemoryTextHazard(text.slice(0, 4096));
 		expect(performance.now() - started).toBeLessThan(50);
+	});
+
+	it("checks 64 KiB of one scheme character in linear time", () => {
+		const text = "a".repeat(65_536);
+		const started = performance.now();
+		expect(findMemoryTextHazard(text)).toBeNull();
+		expect(performance.now() - started).toBeLessThan(200);
 	});
 });
