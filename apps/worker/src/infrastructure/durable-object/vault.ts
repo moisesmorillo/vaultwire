@@ -74,6 +74,7 @@ import type {
 	MemoryOwnerActionOutcome,
 } from "@worker/application/memory-owner";
 import type { Env } from "@worker/env";
+import { isMemoryEnabled } from "@worker/infrastructure/auth/oauth";
 import { R2BlobGcStore } from "@worker/infrastructure/r2/blob-gc";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { R2PackedArchiveStore } from "@worker/infrastructure/r2/packed-export";
@@ -122,6 +123,23 @@ function nextRetentionNightly(now: number): number {
 	next.setUTCHours(RETENTION_NIGHTLY_HOUR_UTC, 0, 0, 0);
 	if (next.getTime() <= now) next.setUTCDate(next.getUTCDate() + 1);
 	return next.getTime();
+}
+
+/**
+ * Build the memory projection of one Vault from its deployment variables. It is active only when
+ * `MEMORY_ENABLED` is exactly `"true"`, the same rule as the memory OAuth resource. Otherwise
+ * ordinary writes under the pilot root write no memory row, issue or outbox entry. The vector
+ * environment is `SERVICE_ORIGIN`, or `""` when it is unset (local runs only).
+ */
+export function createVaultMemoryProjection(
+	env: Pick<Env, "MEMORY_ENABLED" | "SERVICE_ORIGIN">,
+): MemoryProjection {
+	return new MemoryProjection({
+		enabled: isMemoryEnabled(env),
+		environment: env.SERVICE_ORIGIN ?? "",
+		now: Date.now,
+		newIssueId: () => crypto.randomUUID(),
+	});
 }
 
 /** SQLite-backed authority and alarm owner for one isolated vault id. */
@@ -190,11 +208,7 @@ export class Vault extends DurableObject<Env> {
 			this.admissionAuthority,
 			{
 				now: Date.now,
-				memory: new MemoryProjection({
-					environment: env.SERVICE_ORIGIN ?? "",
-					now: Date.now,
-					newIssueId: () => crypto.randomUUID(),
-				}),
+				memory: createVaultMemoryProjection(env),
 			},
 		);
 		this.readStore = new SqliteReadStore(ctx.storage, this.admissionAuthority, {

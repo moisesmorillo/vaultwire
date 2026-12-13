@@ -38,11 +38,16 @@ export const TEXT_FIXTURE_MEMORY_ENVIRONMENT = "https://service.test";
 
 /**
  * Memory projection for native tests: the fixture environment, the given clock, and issue IDs
- * `issue-0001`, `issue-0002`, and so on, so creation order is also ID order.
+ * `issue-0001`, `issue-0002`, and so on, so creation order is also ID order. `enabled` is the
+ * `MEMORY_ENABLED` state that the projection follows. It is on by default.
  */
-export function testMemoryProjection(now: () => number): MemoryProjection {
+export function testMemoryProjection(
+	now: () => number,
+	enabled = true,
+): MemoryProjection {
 	let issue = 0;
 	return new MemoryProjection({
+		enabled,
 		environment: TEXT_FIXTURE_MEMORY_ENVIRONMENT,
 		now,
 		newIssueId: () => `issue-${String(++issue).padStart(4, "0")}`,
@@ -166,12 +171,16 @@ export async function createEvictableTextVault(
 	return Object.freeze({ stub, evict: () => evictDurableObject(stub) });
 }
 
-/** Create a real SQLite vault and all Task 3 collaborators inside a disposable Durable Object. */
+/**
+ * Create a real SQLite vault and all Task 3 collaborators inside a disposable Durable Object.
+ * `memoryEnabled` sets the `MEMORY_ENABLED` state of the memory projection (default on).
+ */
 export async function withTextStore(
 	assert: (fixture: TextStoreFixture) => Promise<void>,
 	logger?: Logger,
 	blobStore?: BlobStore,
 	capacityLimits?: SqliteCapacityLimits,
+	memoryEnabled = true,
 ): Promise<void> {
 	const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 	await runInDurableObject(stub, async (_instance, state) => {
@@ -190,7 +199,7 @@ export async function withTextStore(
 			newTicketId: () => (++sequence).toString(16).padStart(32, "0"),
 			logger,
 		});
-		const projection = testMemoryProjection(() => now);
+		const projection = testMemoryProjection(() => now, memoryEnabled);
 		const coordinator = new SqliteMutationCoordinator(
 			storage,
 			admissions,

@@ -80,11 +80,13 @@ export type MemoryFileChange =
 	| { op: "rename"; from: string; to: string };
 
 /**
- * Injected values of the projection. `environment` is the service origin, part of every vector
- * ID. `now` gives Unix milliseconds for row timestamps. `newIssueId` returns a fresh unique issue
+ * Injected values of the projection. `enabled` is the `MEMORY_ENABLED` state of the deployment:
+ * when it is `false`, the projection returns before any query and writes no memory row, issue or
+ * outbox entry. `environment` is the service origin, part of every vector ID. `now` gives Unix milliseconds for row timestamps. `newIssueId` returns a fresh unique issue
  * ID. A reused ID fails the insert.
  */
 export type MemoryProjectionPorts = Readonly<{
+	enabled: boolean;
 	environment: string;
 	now: () => number;
 	newIssueId: () => string;
@@ -113,12 +115,13 @@ export class MemoryProjection {
 	constructor(private readonly ports: MemoryProjectionPorts) {}
 
 	/**
-	 * Project one committed file change inside the open coordinator transaction. A change whose
-	 * paths are all outside the pilot root returns before any query. The function never fails a
+	 * Project one committed file change inside the open coordinator transaction. A disabled
+	 * projection, or a change whose paths are all outside the pilot root, returns before any query. The function never fails a
 	 * valid ordinary write for a memory reason: it parses totally and checks the unique indexes
 	 * before it writes. Real SQL errors still throw and roll back the whole mutation.
 	 */
 	afterFileChange(tx: VaultTransaction, change: MemoryFileChange): void {
+		if (!this.ports.enabled) return;
 		if (change.op === "rename") {
 			const fromInside = isUnderMemoryPilotRoot(change.from);
 			const toInside = isUnderMemoryPilotRoot(change.to);

@@ -15,6 +15,7 @@ import {
 	serializeMemoryNote,
 } from "@worker/application/memory-notes";
 import { prepareTextPayload } from "@worker/application/text-payload";
+import { createVaultMemoryProjection } from "@worker/infrastructure/durable-object/vault";
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import {
 	MEMORY_PUBLICATION_OPEN_MAX,
@@ -858,5 +859,72 @@ describe("memory projection on ordinary writes", () => {
 			inTransaction(fixture, (tx) => fixture.projection.rebuild(tx, PROJECT));
 			expect(registry(fixture)).toEqual(incremental);
 		});
+	});
+});
+
+describe("memory projection with MEMORY_ENABLED unset", () => {
+	/** Pilot-root changes of every kind that an enabled projection must query for. */
+	const PILOT_CHANGES = [
+		{ op: "put", path: HEAD },
+		{ op: "delete", path: HEAD },
+		{ op: "rename", from: HEAD, to: HEAD2 },
+		{ op: "rename", from: "notes/a.md", to: HEAD2 },
+	] as const;
+
+	it("builds a projection that touches no transaction unless the flag is exactly true", () => {
+		const forbidden = new Proxy({} as VaultTransaction, {
+			/** Fail on any property read: a query would need one. */
+			get() {
+				throw new Error("the projection used the transaction");
+			},
+		});
+		for (const flag of [undefined, "", "false", "TRUE", "1"]) {
+			const projection = createVaultMemoryProjection({
+				MEMORY_ENABLED: flag,
+				SERVICE_ORIGIN: TEXT_FIXTURE_MEMORY_ENVIRONMENT,
+			});
+			for (const change of PILOT_CHANGES)
+				projection.afterFileChange(forbidden, change);
+		}
+		const enabled = createVaultMemoryProjection({
+			MEMORY_ENABLED: "true",
+			SERVICE_ORIGIN: TEXT_FIXTURE_MEMORY_ENVIRONMENT,
+		});
+		expect(() =>
+			enabled.afterFileChange(forbidden, { op: "put", path: HEAD }),
+		).toThrow("the projection used the transaction");
+	});
+
+	it("writes no memory row, issue or outbox entry for pilot writes", async () => {
+		await withTextStore(
+			async (fixture) => {
+				seedProjects(fixture);
+				seedLedger(fixture, { memoryId: ID, path: HEAD });
+				const before = ledger(fixture, ID);
+				await put(fixture, HEAD, noteText());
+				await put(fixture, HEAD, noteText({ status: "retired" }));
+				await put(fixture, HEAD2, noteText({ memoryId: ID2 }));
+				await put(fixture, `${PROJECT_DIR}${ID3}.md`, "not a memory note");
+				await remove(fixture, HEAD);
+				expect(isLive(fixture, HEAD)).toBe(false);
+				expect(isLive(fixture, HEAD2)).toBe(true);
+				expect(ledger(fixture, ID)).toEqual(before);
+				expect(registry(fixture)).toEqual([]);
+				expect(
+					fixture.storage.sql
+						.exec("SELECT COUNT(*) AS n FROM memory_vector_state")
+						.one().n,
+				).toBe(0);
+				expect(
+					fixture.storage.sql
+						.exec("SELECT COUNT(*) AS n FROM memory_issues")
+						.one().n,
+				).toBe(0);
+			},
+			undefined,
+			undefined,
+			undefined,
+			false,
+		);
 	});
 });
