@@ -442,7 +442,8 @@ export class Vault extends DurableObject<Env> {
 	 * Record a memory grant at token exchange: the client grant and its link to the memory
 	 * enrollment, in one transaction. It checks the enrollment before any write, so a refused
 	 * link leaves no client grant. Returns `false` when either record refuses the grant. A new
-	 * live grant shows in the owner state, so it adds 1 to the owner revision.
+	 * live grant shows in the owner state, so the first exchange adds 1 to the owner revision.
+	 * A refresh finds the grant already linked and leaves the revision as it is.
 	 *
 	 * @param clientInput - The client grant request of {@link registerClientGrant}.
 	 * @param role - Issuance-matrix role of the granted memory scopes.
@@ -455,13 +456,16 @@ export class Vault extends DurableObject<Env> {
 			consent_id: client.consent_id,
 			role,
 		});
-		return this.ctx.storage.transactionSync(() =>
-			this.bumpOwnerRevisionIf(
-				this.memoryAuthority.canRegisterGrant(memory) &&
-					this.clientRegistry.registerClientGrant(client) &&
-					this.memoryAuthority.registerGrant(memory),
-			),
-		);
+		return this.ctx.storage.transactionSync(() => {
+			if (
+				!this.memoryAuthority.canRegisterGrant(memory) ||
+				!this.clientRegistry.registerClientGrant(client)
+			)
+				return false;
+			const registration = this.memoryAuthority.registerGrant(memory);
+			this.bumpOwnerRevisionIf(registration === "inserted");
+			return registration !== false;
+		});
 	}
 
 	/**
@@ -703,7 +707,8 @@ export class Vault extends DurableObject<Env> {
 	/**
 	 * Remove revoked registry records while preserving grant denials and vault history. In the
 	 * same transaction, a removal deletes the kill switches and the owner grant record of the
-	 * removed grants, and adds 1 to the owner revision.
+	 * removed grants. It adds 1 to the owner revision only when the client held a memory grant
+	 * or an owner grant, so a vault-only client leaves the revision as it is.
 	 */
 	removeClient(ownerSubject: string, clientId: string): boolean {
 		const request = RevokeClientRequestSchema.parse({
@@ -711,15 +716,15 @@ export class Vault extends DurableObject<Env> {
 			client_id: clientId,
 		});
 		return this.ctx.storage.transactionSync(() => {
+			const memoryClient = this.memoryOwner.holdsMemoryGrant(request.client_id);
 			if (
-				!this.bumpOwnerRevisionIf(
-					this.clientRegistry.removeClient(
-						request.owner_subject,
-						request.client_id,
-					),
+				!this.clientRegistry.removeClient(
+					request.owner_subject,
+					request.client_id,
 				)
 			)
 				return false;
+			this.bumpOwnerRevisionIf(memoryClient);
 			this.memoryOwner.pruneDetachedRows();
 			return true;
 		});
@@ -748,8 +753,9 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Close the current generation and insert all grant denials in one transaction. A revocation
-	 * can stop memory grants, so it adds 1 to the owner revision in the same transaction.
+	 * Close the current generation and insert all grant denials in one transaction. When the
+	 * client holds a memory grant or an owner grant, it adds 1 to the owner revision in the same
+	 * transaction. A vault-only client leaves the revision as it is.
 	 */
 	revokeClient(ownerSubject: string, clientId: string) {
 		const request = RevokeClientRequestSchema.parse({
@@ -757,11 +763,12 @@ export class Vault extends DurableObject<Env> {
 			client_id: clientId,
 		});
 		return this.ctx.storage.transactionSync(() => {
+			const memoryClient = this.memoryOwner.holdsMemoryGrant(request.client_id);
 			const revoked = this.clientRegistry.revokeClient(
 				request.owner_subject,
 				request.client_id,
 			);
-			this.bumpOwnerRevisionIf(revoked !== null);
+			this.bumpOwnerRevisionIf(revoked !== null && memoryClient);
 			return revoked;
 		});
 	}

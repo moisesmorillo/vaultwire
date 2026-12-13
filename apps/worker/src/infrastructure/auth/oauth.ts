@@ -91,6 +91,15 @@ function isOwnerScope(scope: string): boolean {
 	return (OWNER_SCOPES as readonly string[]).includes(scope);
 }
 
+/**
+ * The requested scopes without the owner console scope. A vault or memory resource request can
+ * carry `owner:memory`, for example from a client that asks for every advertised scope. The
+ * consent shows and grants the other scopes only.
+ */
+function withoutOwnerScope(scope: readonly string[]): string[] {
+	return scope.filter((item) => !isOwnerScope(item));
+}
+
 /** Whether `scope` is exactly the one owner console scope, alone. */
 function isOwnerScopeSet(scope: readonly string[]): boolean {
 	return scope.length === 1 && scope[0] === "owner:memory";
@@ -652,7 +661,8 @@ function consentHtml(
 /**
  * Render the memory consent page for one parsed request to `<origin>/memory`.
  *
- * The scopes must form one row of the issuance matrix, else `400`. A recall or adapter request
+ * The scopes other than `owner:memory` must form one row of the issuance matrix, else `400`.
+ * The page does not show `owner:memory`, and the grant does not get it. A recall or adapter request
  * must carry exactly one `vaultwire_remote` that normalizes. Otherwise the page shows the
  * refusal with no form and status `400`, and no provider consent starts. The hidden remote
  * field holds the credential-free `https://<display>` form, never the raw remote.
@@ -666,7 +676,8 @@ async function memoryConsentResponse(
 	description: ConsentDescription,
 	api: OAuthConsentApi,
 ): Promise<Response> {
-	const role = memoryRoleForScopes(authRequest.scope);
+	const requested = withoutOwnerScope(authRequest.scope);
+	const role = memoryRoleForScopes(requested);
 	if (role === null)
 		return new Response("Invalid authorization request", { status: 400 });
 	const base = {
@@ -674,7 +685,7 @@ async function memoryConsentResponse(
 		host: escapeHtml(new URL(configuration.origin).host),
 		redirectUri: escapeHtml(description.redirectUri),
 		role,
-		scopes: authRequest.scope.map(escapeHtml),
+		scopes: requested.map(escapeHtml),
 		aliasProject: null,
 		projects: [],
 	};
@@ -743,8 +754,8 @@ async function memoryConsentResponse(
 }
 
 /**
- * Complete one approved memory consent. The scopes come from the request, not from the form,
- * because a role is one fixed row of the issuance matrix. The form carries the remote and the
+ * Complete one approved memory consent. The scopes come from the request without
+ * `owner:memory`, not from the form, because a role is one fixed row of the issuance matrix. The form carries the remote and the
  * project choice (`new` or a project ID) for project roles, and neither for the importer.
  * The Vault writes the enrollment before the provider issues a code. A refusal returns `400`
  * and issues nothing.
@@ -758,7 +769,8 @@ async function approveMemoryConsent(
 	form: FormData,
 	api: OAuthConsentApi,
 ): Promise<Response> {
-	const role = memoryRoleForScopes(consent.request.scope);
+	const granted = withoutOwnerScope(consent.request.scope);
+	const role = memoryRoleForScopes(granted);
 	const remotes = form.getAll("memory_remote");
 	const projects = form.getAll("memory_project");
 	if (
@@ -823,7 +835,7 @@ async function approveMemoryConsent(
 		userId: ownerIdentity,
 		metadata: { client_name: name },
 		revokeExistingGrants: false,
-		scope: consent.request.scope,
+		scope: granted,
 		props: {
 			client_id: consent.request.clientId,
 			generation: fence.generation,

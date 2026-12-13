@@ -190,6 +190,24 @@ export class SqliteMemoryOwner {
 	}
 
 	/**
+	 * Whether `clientId` holds a memory grant link (in any state) or an owner console grant
+	 * record. The Vault reads it before a client revocation or removal, so only a change that
+	 * can touch the owner state adds 1 to the owner revision.
+	 */
+	holdsMemoryGrant(clientId: string): boolean {
+		return (
+			this.storage.sql
+				.exec(
+					`SELECT 1 WHERE EXISTS (SELECT 1 FROM memory_grants WHERE client_id = ?)
+					OR EXISTS (SELECT 1 FROM memory_owner_grants WHERE client_id = ?)`,
+					clientId,
+					clientId,
+				)
+				.toArray().length > 0
+		);
+	}
+
+	/**
 	 * Delete the owner control rows whose grant is gone: kill switches without a client grant
 	 * record or a memory grant link, and owner grant records without their client grant record.
 	 * Run it in the transaction that removes a client or a project. Both tables are bounded by
