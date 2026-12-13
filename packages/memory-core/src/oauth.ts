@@ -191,46 +191,87 @@ export function exchangeCode(
 }
 
 /**
+ * Longest time of one refresh request, in milliseconds. A refresh runs to its end under the
+ * lock even when the caller stops waiting, so a rotated refresh token is never lost.
+ */
+const REFRESH_TIMEOUT_MS = 10_000;
+
+/**
+ * Settle with the value of `work`, or with `null` as soon as `signal` aborts. The work goes on
+ * after an abort, and its result is then dropped.
+ */
+function untilAborted<T>(
+	work: Promise<T>,
+	signal: AbortSignal | undefined,
+): Promise<T | null> {
+	if (!signal) return work;
+	if (signal.aborted) return Promise.resolve(null);
+	return new Promise((resolve, reject) => {
+		/** Settle with `null` at the abort. */
+		const onAbort = () => resolve(null);
+		signal.addEventListener("abort", onAbort, { once: true });
+		work.then(resolve, reject).finally(() => {
+			signal.removeEventListener("abort", onAbort);
+		});
+	});
+}
+
+/**
  * Return a usable access token for `binding`, or `null`. Refreshes under a per-binding lock
  * when the token expires within 30 seconds. After the lock, it reads the tokens again, so two
  * processes never spend one refresh token twice. A refused refresh keeps the old secret and
  * returns `null`, so the owner sees the grant in `status` and can disconnect it.
+ *
+ * `signal` bounds the wait of the caller: the lock wait stops when it aborts, and the call
+ * then returns `null` at once. A refresh request that already started is not aborted. It
+ * finishes under the lock within 10 seconds and stores the new tokens, because the server can
+ * rotate the refresh token. The function never throws.
  */
 export async function accessToken(
 	runtime: MemoryRuntime,
 	binding: RepositoryBinding,
 	signal?: AbortSignal,
 ): Promise<string | null> {
-	const current = await readTokens(runtime, binding.binding_id);
-	if (!current) return null;
-	if (current.expires_at - REFRESH_MARGIN_MS > runtime.now())
-		return current.access_token;
-	const lock = join(
-		runtime.directories.state,
-		"locks",
-		`${binding.binding_id}.refresh.lock`,
-	);
-	return withFileLock(lock, async () => {
-		const latest = await readTokens(runtime, binding.binding_id);
-		if (!latest) return null;
-		if (latest.expires_at - REFRESH_MARGIN_MS > runtime.now())
-			return latest.access_token;
-		const refreshed = await requestTokens(
-			runtime,
-			binding.origin,
-			{
-				grant_type: "refresh_token",
-				refresh_token: latest.refresh_token,
-				client_id: latest.client_id,
-				resource: latest.resource,
-			},
-			latest.client_id,
-			signal,
+	try {
+		const current = await readTokens(runtime, binding.binding_id);
+		if (!current || signal?.aborted) return null;
+		if (current.expires_at - REFRESH_MARGIN_MS > runtime.now())
+			return current.access_token;
+		const lock = join(
+			runtime.directories.state,
+			"locks",
+			`${binding.binding_id}.refresh.lock`,
 		);
-		if (typeof refreshed === "string") return null;
-		await saveTokens(runtime, binding.binding_id, refreshed);
-		return refreshed.access_token;
-	});
+		const refresh = withFileLock(
+			lock,
+			async () => {
+				const latest = await readTokens(runtime, binding.binding_id);
+				if (!latest) return null;
+				if (latest.expires_at - REFRESH_MARGIN_MS > runtime.now())
+					return latest.access_token;
+				const refreshed = await requestTokens(
+					runtime,
+					binding.origin,
+					{
+						grant_type: "refresh_token",
+						refresh_token: latest.refresh_token,
+						client_id: latest.client_id,
+						resource: latest.resource,
+					},
+					latest.client_id,
+					AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+				);
+				if (typeof refreshed === "string") return null;
+				await saveTokens(runtime, binding.binding_id, refreshed);
+				return refreshed.access_token;
+			},
+			{ signal },
+		);
+		refresh.catch(() => {});
+		return await untilAborted(refresh, signal);
+	} catch {
+		return null;
+	}
 }
 
 /**

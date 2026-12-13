@@ -41,10 +41,11 @@ export interface RecallTurn extends SessionContext {
 	/** Prompt text. The adapter keeps only filtered terms and never stores the prompt. */
 	prompt: string;
 	/**
-	 * Hook start on the runtime's monotonic clock. The default is 0, the process start, which
-	 * is right for a hook process that the host starts per event.
+	 * Hook start on the runtime's monotonic clock (`runtime.monotonic`, else
+	 * `performance.now`). Required, because a long-lived process has no safe default: its
+	 * process start can be long past, and the deadline would then be over at once.
 	 */
-	startedAt?: number;
+	startedAt: number;
 }
 
 /** Output of one automatic recall. Both fields are absent when the hook injects nothing. */
@@ -85,7 +86,7 @@ export async function automaticRecall(
 	turn: RecallTurn,
 ): Promise<RecallOutcome> {
 	const clock = runtime.monotonic ?? (() => performance.now());
-	const deadline = (turn.startedAt ?? 0) + RECALL_DEADLINE_MS;
+	const deadline = turn.startedAt + RECALL_DEADLINE_MS;
 	/** Milliseconds left until the hook deadline. Negative after it. */
 	const remaining = () => deadline - clock();
 	const controller = new AbortController();
@@ -193,11 +194,15 @@ export type DeliberateOutcome =
  * Run one deliberate recall for the memory tool. Allows two per turn, filters `query` with the
  * same local rules, and keeps the recalled IDs for `memory_propose`. The token never reaches
  * the model. Returns a reference block or a short "no match" text.
+ *
+ * `options.timeoutMs` (default 3,000) bounds the whole call: the handshake, the token refresh
+ * wait and the recall stop at the same deadline, and the call then refuses with `unavailable`.
  */
 export async function deliberateRecall(
 	runtime: MemoryRuntime,
 	context: SessionContext,
 	query: string,
+	options: { timeoutMs?: number } = {},
 ): Promise<DeliberateOutcome> {
 	const terms = extractQueryTerms(query);
 	if (terms === null) return { status: "refused", reason: "no_terms" };
@@ -223,25 +228,34 @@ export async function deliberateRecall(
 		return { ...current, deliberate: current.deliberate + 1 };
 	});
 	if (refusal) return refusal;
+	const timeoutMs = options.timeoutMs ?? DELIBERATE_TIMEOUT_MS;
+	const signal = AbortSignal.timeout(timeoutMs);
 	const identity = await sessionIdentity(
 		runtime,
 		context,
 		active.binding,
-		DELIBERATE_TIMEOUT_MS,
+		timeoutMs,
+		signal,
 	);
-	const token = identity ? await accessToken(runtime, active.binding) : null;
-	if (token === null) return { status: "refused", reason: "unavailable" };
+	const token =
+		identity && !signal.aborted
+			? await accessToken(runtime, active.binding, signal)
+			: null;
+	if (token === null || signal.aborted)
+		return { status: "refused", reason: "unavailable" };
 	const result = await recall(runtime, {
 		origin: active.binding.origin,
 		token,
-		timeoutMs: DELIBERATE_TIMEOUT_MS,
+		timeoutMs,
+		signal,
 		request: {
 			query: terms,
 			session: context.hostSessionId,
 			turn: state.turn?.index ?? 1,
 		},
 	});
-	if (!result.ok) return { status: "refused", reason: "unavailable" };
+	if (!result.ok || signal.aborted)
+		return { status: "refused", reason: "unavailable" };
 	await updateSession(runtime, context, (current) => ({
 		...current,
 		recalled: mergeRecalled(current.recalled, result.value.snippets),

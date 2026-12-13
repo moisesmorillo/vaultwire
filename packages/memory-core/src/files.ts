@@ -14,7 +14,9 @@ import {
 	rename,
 	stat,
 	unlink,
+	utimes,
 } from "node:fs/promises";
+import { hostname } from "node:os";
 import { dirname } from "node:path";
 import type { z } from "zod";
 
@@ -126,20 +128,122 @@ export async function removeFile(path: string): Promise<boolean> {
 	}
 }
 
-/** Options of {@link withFileLock}, in milliseconds. */
+/** Options of {@link withFileLock}. Times are in milliseconds. */
 export interface FileLockOptions {
 	/** Longest wait for the lock before {@link MemoryStoreError}. Default 2,000. */
 	timeoutMs?: number;
-	/** Age after which a left-over lock file counts as stale and is removed. Default 10,000. */
+	/**
+	 * Age after which a lock file without a heartbeat counts as stale. Default 10,000. A holder
+	 * refreshes the file time at a third of this age, so a live holder never looks stale.
+	 */
 	staleMs?: number;
+	/** Stops the wait with {@link MemoryStoreError} when it aborts, for example a hook deadline. */
+	signal?: AbortSignal;
+}
+
+/** Content of one lock file: the holder's process, host and random owner token. */
+interface LockOwner {
+	/** Process ID of the holder. */
+	pid: number;
+	/** Host name of the holder. A process check works only on the same host. */
+	host: string;
+	/** Random token of this hold. Only the holder with this token deletes the file. */
+	token: string;
+}
+
+/** Age after which a left-over break file counts as abandoned, in milliseconds. */
+const BREAK_STALE_MS = 1_000;
+
+/** Read and parse one lock file. Returns `undefined` when it is absent or not a lock owner. */
+async function readOwner(lockPath: string): Promise<LockOwner | undefined> {
+	try {
+		const value: unknown = JSON.parse(await readFile(lockPath, "utf8"));
+		if (
+			typeof value === "object" &&
+			value !== null &&
+			typeof (value as LockOwner).pid === "number" &&
+			typeof (value as LockOwner).host === "string" &&
+			typeof (value as LockOwner).token === "string"
+		)
+			return value as LockOwner;
+	} catch {
+		// An absent, partly written or foreign file has no owner.
+	}
+	return undefined;
 }
 
 /**
- * Run `action` while this process holds the lock file `lockPath`. The lock is an exclusive
- * create, so it works across the hook processes and the stdio server of one host. A lock file
- * older than `staleMs` belongs to a crashed process and is removed. After `timeoutMs` the call
- * fails with {@link MemoryStoreError} and does not run `action`. The lock file is removed
- * after `action` settles, also when it throws.
+ * Whether process `pid` runs on this host. `EPERM` means that it runs under another user, so
+ * it counts as running.
+ */
+function processRuns(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return errorCode(error) === "EPERM";
+	}
+}
+
+/**
+ * Whether the lock at `lockPath` is stale: its holder process on this host does not run, or
+ * the file had no heartbeat for `staleMs`. A file without a readable owner, for example one
+ * that its holder is still writing, is stale by age only.
+ */
+async function isStale(
+	lockPath: string,
+	owner: LockOwner | undefined,
+	staleMs: number,
+): Promise<boolean> {
+	if (owner && owner.host === hostname() && !processRuns(owner.pid))
+		return true;
+	const info = await stat(lockPath).catch(() => undefined);
+	return info !== undefined && Date.now() - info.mtimeMs > staleMs;
+}
+
+/**
+ * Delete the stale lock at `lockPath` under the break file `<lockPath>.break`. Inside the
+ * break file, it reads the lock again and deletes it only when the same stale owner still
+ * holds it. So two waiters never delete a lock that a third process took in between.
+ * Returns without a change when another waiter holds the break file.
+ */
+async function breakStaleLock(
+	lockPath: string,
+	staleMs: number,
+): Promise<void> {
+	const breakPath = `${lockPath}.break`;
+	try {
+		await (await open(breakPath, "wx", 0o600)).close();
+	} catch (error) {
+		if (errorCode(error) !== "EEXIST") throw error;
+		const info = await stat(breakPath).catch(() => undefined);
+		if (info && Date.now() - info.mtimeMs > BREAK_STALE_MS)
+			await removeFile(breakPath);
+		return;
+	}
+	try {
+		const owner = await readOwner(lockPath);
+		if (await isStale(lockPath, owner, staleMs)) {
+			const again = await readOwner(lockPath);
+			if (again?.token === owner?.token) await removeFile(lockPath);
+		}
+	} finally {
+		await removeFile(breakPath);
+	}
+}
+
+/**
+ * Run `action` while this process holds the lock file `lockPath`.
+ *
+ * - The lock is an exclusive create, so it works across the hook processes and the stdio
+ *   server of one host. The file holds the process ID, the host and a random owner token.
+ * - While `action` runs, a heartbeat refreshes the file time at a third of `staleMs`.
+ * - A waiter breaks a stale lock at once when its holder process does not run, and otherwise
+ *   after `staleMs` without a heartbeat. A killed hook so never blocks the next hooks.
+ * - After `timeoutMs`, or when `signal` aborts, the call fails with {@link MemoryStoreError}
+ *   and does not run `action`.
+ * - After `action` settles, also when it throws, the holder deletes the file only when it
+ *   still holds its own token. It never deletes a lock of another holder.
  */
 export async function withFileLock<T>(
 	lockPath: string,
@@ -149,27 +253,49 @@ export async function withFileLock<T>(
 	const timeoutMs = options.timeoutMs ?? 2_000;
 	const staleMs = options.staleMs ?? 10_000;
 	await ensurePrivateDirectory(dirname(lockPath));
+	const owner: LockOwner = {
+		pid: process.pid,
+		host: hostname(),
+		token: randomBytes(16).toString("hex"),
+	};
 	const deadline = Date.now() + timeoutMs;
 	for (;;) {
+		if (options.signal?.aborted)
+			throw new MemoryStoreError(`Lock wait stopped: ${lockPath}`);
 		try {
 			const handle = await open(lockPath, "wx", 0o600);
-			await handle.close();
+			try {
+				await handle.writeFile(JSON.stringify(owner), "utf8");
+			} finally {
+				await handle.close();
+			}
 			break;
 		} catch (error) {
 			if (errorCode(error) !== "EEXIST") throw error;
-			const info = await stat(lockPath).catch(() => undefined);
-			if (info && Date.now() - info.mtimeMs > staleMs) {
-				await removeFile(lockPath);
-				continue;
-			}
+			const stale = await isStale(lockPath, await readOwner(lockPath), staleMs);
+			if (stale) await breakStaleLock(lockPath, staleMs);
 			if (Date.now() >= deadline)
 				throw new MemoryStoreError(`Store is locked: ${lockPath}`);
-			await new Promise((resolve) => setTimeout(resolve, 5));
+			if (!stale) await new Promise((resolve) => setTimeout(resolve, 5));
 		}
 	}
+	const heartbeat = setInterval(
+		() => {
+			const now = new Date();
+			void readOwner(lockPath).then((current) =>
+				current?.token === owner.token
+					? utimes(lockPath, now, now).catch(() => {})
+					: undefined,
+			);
+		},
+		Math.max(10, Math.floor(staleMs / 3)),
+	);
+	heartbeat.unref();
 	try {
 		return await action();
 	} finally {
-		await removeFile(lockPath);
+		clearInterval(heartbeat);
+		if ((await readOwner(lockPath))?.token === owner.token)
+			await removeFile(lockPath);
 	}
 }

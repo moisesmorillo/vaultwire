@@ -1,8 +1,13 @@
+import { spawnSync } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
+import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { automaticRecall, deliberateRecall } from "@memory-core/recall";
 import {
 	enrolledService,
 	FIXTURE_ACCESS,
+	FIXTURE_REFRESH,
 	MEMORY_A,
 	makeRepository,
 	recallReply,
@@ -227,7 +232,60 @@ describe("automaticRecall", () => {
 	});
 });
 
+describe("session locks", () => {
+	it("does not let the session lock of a killed hook block the next hook", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([SNIPPET]),
+		});
+		const sessions = join(runtime.directories.state, "sessions");
+		await mkdir(sessions, { recursive: true });
+		const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+		await writeFile(
+			join(sessions, "claude-1.json.lock"),
+			JSON.stringify({ pid: dead, host: hostname(), token: "killed" }),
+		);
+		const result = await automaticRecall(
+			runtime,
+			turn(repository.path, "normalizeGitRemote"),
+		);
+		expect(result.context).toContain(SNIPPET.conclusion);
+	});
+});
+
 describe("deliberateRecall", () => {
+	it("ends within its timeout when the token endpoint hangs during a refresh", async () => {
+		const { runtime, repository } = await enrolledService(
+			{
+				"POST /memory/v1/recall": () => recallReply([SNIPPET]),
+				"POST /oauth/token": (request) =>
+					(request.body as { grant_type?: string }).grant_type ===
+					"refresh_token"
+						? { hang: true }
+						: {
+								status: 200,
+								body: {
+									access_token: FIXTURE_ACCESS,
+									refresh_token: FIXTURE_REFRESH,
+									token_type: "bearer",
+									expires_in: 1,
+									scope: "memory:recall memory:capture",
+								},
+							},
+			},
+			{ expiresIn: 1 },
+		);
+		const context = turn(repository.path, "parseRemote");
+		await automaticRecall(runtime, context);
+		const later = { ...runtime, now: () => runtime.now() + 60_000 };
+		const started = performance.now();
+		expect(
+			await deliberateRecall(later, context, "normalizeGitRemote", {
+				timeoutMs: 300,
+			}),
+		).toEqual({ status: "refused", reason: "unavailable" });
+		expect(performance.now() - started).toBeLessThan(500);
+	});
+
 	it("allows two deliberate recalls per turn and refuses the third", async () => {
 		const { runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([SNIPPET]),

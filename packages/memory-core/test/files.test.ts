@@ -1,4 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import {
 	ensurePrivateDirectory,
@@ -101,5 +103,69 @@ describe("private files", () => {
 		await expect(
 			withFileLock(lock, async () => 6, { timeoutMs: 50 }),
 		).rejects.toBeInstanceOf(MemoryStoreError);
+	});
+
+	it("breaks the lock of a process that no longer runs at once", async () => {
+		const root = await tempDir();
+		const lock = join(root, "store.lock");
+		const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+		await writeFile(
+			lock,
+			JSON.stringify({ pid: dead, host: hostname(), token: "killed-hook" }),
+		);
+		const started = performance.now();
+		expect(await withFileLock(lock, async () => 7, { timeoutMs: 200 })).toBe(7);
+		expect(performance.now() - started).toBeLessThan(150);
+	});
+
+	it("never deletes a lock that another holder took", async () => {
+		const root = await tempDir();
+		const lock = join(root, "store.lock");
+		const other = JSON.stringify({
+			pid: process.pid,
+			host: hostname(),
+			token: "other-holder",
+		});
+		await withFileLock(lock, async () => {
+			await writeFile(lock, other);
+		});
+		expect(await readFile(lock, "utf8")).toBe(other);
+	});
+
+	it("keeps a held lock fresh, so a long holder is never broken as stale", async () => {
+		const root = await tempDir();
+		const lock = join(root, "store.lock");
+		const order: string[] = [];
+		await Promise.all(
+			["a", "b"].map((name) =>
+				withFileLock(
+					lock,
+					async () => {
+						order.push(`${name}:start`);
+						await new Promise((resolve) => setTimeout(resolve, 250));
+						order.push(`${name}:end`);
+					},
+					{ staleMs: 80, timeoutMs: 2_000 },
+				),
+			),
+		);
+		expect(order[0]?.split(":")[0]).toBe(order[1]?.split(":")[0]);
+	});
+
+	it("stops the wait when the signal aborts", async () => {
+		const root = await tempDir();
+		const lock = join(root, "store.lock");
+		await writeFile(
+			lock,
+			JSON.stringify({ pid: process.pid, host: hostname(), token: "live" }),
+		);
+		const started = performance.now();
+		await expect(
+			withFileLock(lock, async () => 8, {
+				timeoutMs: 5_000,
+				signal: AbortSignal.timeout(50),
+			}),
+		).rejects.toBeInstanceOf(MemoryStoreError);
+		expect(performance.now() - started).toBeLessThan(300);
 	});
 });

@@ -1,3 +1,6 @@
+import { writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
+import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { flushStaged } from "@memory-core/flush";
 import { proposeCandidate } from "@memory-core/propose";
@@ -6,8 +9,10 @@ import { listStaged, listUnresolved } from "@memory-core/staging";
 import {
 	EPOCH,
 	enrolledService,
+	type FakeHandler,
 	type FakeReply,
 	FIXTURE_ACCESS,
+	FIXTURE_REFRESH,
 	MEMORY_A,
 	MEMORY_B,
 	recallReply,
@@ -19,12 +24,23 @@ function session(cwd: string) {
 	return { sessionKey: "claude-1", hostSessionId: "session-0001", cwd };
 }
 
-/** Enroll, run one recall turn, and stage one candidate. The capture route answers `reply`. */
-async function stagedOne(reply: () => FakeReply) {
-	const fixture = await enrolledService({
-		"POST /memory/v1/recall": () => recallReply([]),
-		"POST /memory/v1/capture": reply,
-	});
+/**
+ * Enroll, run one recall turn, and stage one candidate. The capture route answers `reply`.
+ * `routes` adds or replaces fake service routes, and `expiresIn` sets the token lifetime.
+ */
+async function stagedOne(
+	reply: () => FakeReply,
+	routes: Record<string, FakeHandler> = {},
+	expiresIn?: number,
+) {
+	const fixture = await enrolledService(
+		{
+			"POST /memory/v1/recall": () => recallReply([]),
+			"POST /memory/v1/capture": reply,
+			...routes,
+		},
+		{ expiresIn },
+	);
 	const context = session(fixture.repository.path);
 	await automaticRecall(fixture.runtime, {
 		...context,
@@ -178,7 +194,7 @@ describe("flushStaged", () => {
 		const first = await flushStaged(runtime, context, { budgetMs: 300 });
 		expect(performance.now() - started).toBeLessThan(600);
 		expect(first.pending.uncertain).toBe(1);
-		expect(first.message).toBe("Vaultwire memory: 1 pending.");
+		expect(first.message).toBe("Vaultwire memory: 1 uncertain.");
 		const second = await flushStaged(runtime, context, { budgetMs: 1_000 });
 		expect(second.acknowledged.created).toBe(1);
 		const keys = service.seen
@@ -196,5 +212,67 @@ describe("flushStaged", () => {
 		await flushStaged(runtime, context);
 		const report = await flushStaged(runtime, context);
 		expect(report.message).toBeUndefined();
+	});
+
+	it("ends within its budget when the token endpoint hangs during a refresh", async () => {
+		const { runtime, context } = await stagedOne(
+			() => ({ status: 200, body: { result: "retired" } }),
+			{
+				"POST /oauth/token": (request) =>
+					(request.body as { grant_type?: string }).grant_type ===
+					"refresh_token"
+						? { hang: true }
+						: {
+								status: 200,
+								body: {
+									access_token: FIXTURE_ACCESS,
+									refresh_token: FIXTURE_REFRESH,
+									token_type: "bearer",
+									expires_in: 1,
+									scope: "memory:recall memory:capture",
+								},
+							},
+			},
+			1,
+		);
+		const later = { ...runtime, now: () => runtime.now() + 60_000 };
+		const started = performance.now();
+		const report = await flushStaged(later, context, { budgetMs: 300 });
+		expect(performance.now() - started).toBeLessThan(500);
+		expect(report.pending.deferred).toBe(1);
+		expect(report.message).toBe("Vaultwire memory: 1 deferred.");
+		expect(await listStaged(runtime, "claude-1")).toHaveLength(1);
+	});
+
+	it("ends within its budget while another process holds the refresh lock", async () => {
+		const { runtime, context } = await stagedOne(
+			() => ({ status: 200, body: { result: "retired" } }),
+			{},
+			1,
+		);
+		const [entry] = await listStaged(runtime, "claude-1");
+		const lock = join(
+			runtime.directories.state,
+			"locks",
+			`${entry?.binding_id}.refresh.lock`,
+		);
+		await writeFile(
+			lock,
+			JSON.stringify({ pid: process.pid, host: hostname(), token: "other" }),
+		);
+		const later = { ...runtime, now: () => runtime.now() + 60_000 };
+		const started = performance.now();
+		const report = await flushStaged(later, context, { budgetMs: 300 });
+		expect(performance.now() - started).toBeLessThan(500);
+		expect(report.pending.deferred).toBe(1);
+	});
+
+	it("reports uncertain and deferred entries separately", async () => {
+		const { runtime, context } = await stagedOne(() => ({
+			status: 429,
+			body: { error: "conflict_capacity", message: "x" },
+		}));
+		const deferred = await flushStaged(runtime, context);
+		expect(deferred.message).toBe("Vaultwire memory: 1 deferred.");
 	});
 });
