@@ -735,7 +735,10 @@ describe("aggregate body ownership", () => {
 			const fifth = requests[8];
 			if (!fifth) throw new Error("Expected fifth request");
 			const denied = await executeTextMutation(
-				env.VAULTS.get(env.VAULTS.idFromName(hosts[8] ?? "")),
+				bindVaultRoute(
+					env.VAULTS.get(env.VAULTS.idFromName(hosts[8] ?? "")),
+					"rest",
+				),
 				{
 					client_id: "rpc-fifth",
 					grant_id: "rpc-fifth-grant",

@@ -28,6 +28,7 @@ import {
 } from "@vaultwire/protocol";
 import type { AttachmentTransferGateway } from "@worker/application/attachment-transfers";
 import type { BlobContentStore } from "@worker/application/blobs";
+import { requestsGuideToken } from "@worker/application/folder-guides";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import {
 	bodyReadWindow,
@@ -354,6 +355,10 @@ export async function listMcpNotes(
  * `body_offset`; a frontmatter past the first 65,536 UTF-16 units fails with
  * `frontmatter_too_large`. A stale ETag result is unchanged, so its `truncated` keeps the plain
  * rule of the requested window, and it has no `body_offset`.
+ *
+ * Every read asks the Vault for the guide chain of the path and returns it as `guide`. Only a
+ * token tool (`read_note` and `read_notes` items, `tokenTool` true) asks for a `guide_token`,
+ * and only for a whole-note selection (see `requestsGuideToken`).
  */
 export async function readMcpNote(
 	gateway: Pick<
@@ -365,8 +370,13 @@ export async function readMcpNote(
 	store: BlobContentStore,
 	signal?: AbortSignal,
 	publicWorkerOrigin?: string,
+	tokenTool = false,
 ): Promise<McpReadOutcome<Omit<McpReadNoteResult, "epoch">>> {
 	const includeUrl = input.include_url !== false;
+	const guide = {
+		token: tokenTool && requestsGuideToken(input),
+		...(input.etag === undefined ? {} : { etag: input.etag }),
+	};
 	const begun = await gateway.authorize(identity, {
 		op: "read",
 		paths: [input.path],
@@ -392,6 +402,7 @@ export async function readMcpNote(
 					...(excludeFrontmatter ? { exclude_frontmatter: true } : {}),
 				},
 				begun.ticket.id,
+				guide,
 			);
 			completion = "settled";
 			if (signal?.aborted)
@@ -404,6 +415,7 @@ export async function readMcpNote(
 					identity,
 					{ path: input.path },
 					begun.ticket.id,
+					guide,
 				);
 				completion = "settled";
 				if (signal?.aborted)
@@ -423,6 +435,7 @@ export async function readMcpNote(
 								publicWorkerOrigin,
 								includeUrl && !blob.body.deleted,
 							),
+							...(blob.guide === undefined ? {} : { guide: blob.guide }),
 						},
 					};
 				if (blob.body.deleted)
@@ -448,6 +461,7 @@ export async function readMcpNote(
 							...content,
 							...noteBridgeUrl(input.path, publicWorkerOrigin, includeUrl),
 							...(excludeFrontmatter ? { body_offset } : {}),
+							...(blob.guide === undefined ? {} : { guide: blob.guide }),
 						},
 					};
 				} catch (error) {
@@ -476,6 +490,7 @@ export async function readMcpNote(
 							publicWorkerOrigin,
 							includeUrl && !selected.body.deleted,
 						),
+						...(selected.guide === undefined ? {} : { guide: selected.guide }),
 					},
 				};
 			if (selected.body.deleted)
@@ -502,6 +517,10 @@ export async function readMcpNote(
 					...(excludeFrontmatter && typeof bodyOffset === "number"
 						? { body_offset: bodyOffset }
 						: {}),
+					...(selected.guide === undefined ? {} : { guide: selected.guide }),
+					...(selected.guide_token === undefined
+						? {}
+						: { guide_token: selected.guide_token }),
 				},
 			};
 		})();
@@ -565,6 +584,7 @@ export async function readSectionMcpNote(
 			content: content.slice(section.offset, section.offset + section.length),
 			range: { offset: section.offset, length: section.length },
 			...(read.value.url === undefined ? {} : { url: read.value.url }),
+			...(read.value.guide === undefined ? {} : { guide: read.value.guide }),
 		},
 	};
 }
@@ -1030,6 +1050,7 @@ export async function readNotesMcp(
 				store,
 				signal,
 				publicWorkerOrigin,
+				true,
 			);
 		} catch (error) {
 			stopped = true;

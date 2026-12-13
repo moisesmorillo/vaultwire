@@ -218,6 +218,14 @@ export {
 	TextReadResultSchema,
 } from "@protocol/schemas/files";
 export {
+	FOLDER_GUIDE_LIMITS,
+	FolderGuideProblemReasonSchema,
+	FolderGuideProblemSchema,
+	FolderGuideSchema,
+	GuideReadOptionsSchema,
+	GuideTokenSchema,
+} from "@protocol/schemas/guides";
+export {
 	FileCommandSchema,
 	HistoryEntrySchema,
 	HistoryRequestSchema,
@@ -551,6 +559,13 @@ export type {
 	TextReadResponse,
 	TextReadResult,
 } from "@protocol/types/files";
+export type {
+	FolderGuide,
+	FolderGuideProblem,
+	FolderGuideProblemReason,
+	GuideReadOptions,
+	GuideToken,
+} from "@protocol/types/guides";
 export type {
 	FileCommand,
 	HistoryEntry,

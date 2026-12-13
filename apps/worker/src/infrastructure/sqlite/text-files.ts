@@ -39,6 +39,15 @@ import type {
 	BlobStore,
 } from "@worker/application/blobs";
 import { FileOperationDenied } from "@worker/application/files";
+import {
+	describeGuideChain,
+	type GuideDelivery,
+	type GuideReadSelection,
+	isGuidePath,
+	isUsableGuideSize,
+	requestsGuideToken,
+} from "@worker/application/folder-guides";
+import type { DeliveredRead } from "@worker/application/guide-tokens";
 import type { ImmutableFileCommand } from "@worker/application/history";
 import {
 	bodyReadWindow,
@@ -57,6 +66,10 @@ import {
 	changeLogicalPayloadBytes,
 	revisionLogicalPayloadBytes,
 } from "@worker/infrastructure/sqlite/capacity";
+import {
+	ensureGuideTokenKey,
+	readGuideChain,
+} from "@worker/infrastructure/sqlite/folder-guides";
 import { SqliteHistoryStore } from "@worker/infrastructure/sqlite/history";
 import type { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import {
@@ -347,11 +360,17 @@ export class SqliteTextStore {
 		return this.history.readHistory(context, request);
 	}
 
-	/** Select blob metadata under current policy. A supplied response ticket also fences selection in the same transaction. */
+	/**
+	 * Select blob metadata under current policy. A supplied response ticket also fences selection
+	 * in the same transaction. With `guide`, the same transaction also looks up the guide chain of
+	 * the path and returns it as `guide` when it is not empty. A blob read never records a guide
+	 * delivery.
+	 */
 	async readBlobMetadata(
 		context: AuthorizationContext,
 		request: TextReadRequest,
 		admissionId?: string,
+		guide?: GuideReadSelection,
 	): Promise<BlobMetadataReadResult> {
 		const parsed = TextReadRequestSchema.safeParse(request);
 		if (!parsed.success)
@@ -429,7 +448,13 @@ export class SqliteTextStore {
 							classifyFilePath(row.path ?? "") === "canvas") &&
 						row.size > 1_000_000,
 				});
-				return { ok: true, body };
+				const chain =
+					guide === undefined
+						? undefined
+						: describeGuideChain(readGuideChain(tx, value.path, guide.config));
+				return chain === undefined
+					? { ok: true, body }
+					: { ok: true, body, guide: chain };
 			});
 		} catch (error) {
 			if (error instanceof AdmissionDenied)
@@ -444,12 +469,21 @@ export class SqliteTextStore {
 	 * body part of the window, with `body_offset`. A frontmatter that does not end in the first 65,536 UTF-16
 	 * units gives `body_offset: null` and an empty fragment. Tombstones carry no `body_offset`.
 	 * `truncated` keeps the plain rule of the requested window, and `body_truncated` follows the body window.
+	 *
+	 * With `guide`, the same transaction looks up the guide chain of the path and returns it as
+	 * `guide` when it is not empty. It also records `delivery` from the selected row when
+	 * `guide.token` is true and the read is a full read of a usable guide: a current, live, inline
+	 * row whose name is the guide name, at most 65,536 UTF-8 bytes, read with no offset or length,
+	 * and with no `guide.etag` or a matching one. The record needs the guide token key. The first
+	 * such read creates it. A stored key that does not decode fails the read with
+	 * `guide_config_invalid`. The caller signs the record after the transaction commits.
 	 */
 	async readText(
 		context: AuthorizationContext,
 		request: TextReadRequest,
 		admissionId?: string,
-	): Promise<TextReadResult> {
+		guide?: GuideReadSelection,
+	): Promise<DeliveredRead<TextReadResult>> {
 		const parsed = TextReadRequestSchema.safeParse(request);
 		if (!parsed.success)
 			return { ok: false, failure: { kind: "invalid_request" } };
@@ -612,7 +646,35 @@ export class SqliteTextStore {
 					truncated:
 						!deleted && (offset !== 0 || selected.length !== fullText.length),
 				});
-				return { ok: true as const, body };
+				if (guide === undefined) return { ok: true as const, body };
+				const chain = describeGuideChain(
+					readGuideChain(tx, value.path, guide.config),
+				);
+				let delivery: GuideDelivery | undefined;
+				if (
+					guide.token &&
+					revision === undefined &&
+					!deleted &&
+					!body.truncated &&
+					requestsGuideToken(value) &&
+					(guide.etag === undefined || guide.etag === body.etag) &&
+					isGuidePath(body.path, guide.config) &&
+					isUsableGuideSize(row.size)
+				) {
+					const key = ensureGuideTokenKey(tx);
+					if (key === undefined)
+						return {
+							ok: false as const,
+							failure: { kind: "guide_config_invalid" as const },
+						};
+					delivery = { record: { epoch, path: body.path, rev: row.rev }, key };
+				}
+				return {
+					ok: true as const,
+					body,
+					...(chain === undefined ? {} : { guide: chain }),
+					...(delivery === undefined ? {} : { delivery }),
+				};
 			});
 			return result;
 		} catch (error) {

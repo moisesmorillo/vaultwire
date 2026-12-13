@@ -1185,6 +1185,7 @@ export function createMcpServer(
 					store,
 					signal,
 					publicWorkerOrigin,
+					true,
 				),
 				reportBoundaryFailure,
 				adoptReadOwner,

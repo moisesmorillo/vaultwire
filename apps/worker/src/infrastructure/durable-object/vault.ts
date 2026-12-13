@@ -12,6 +12,7 @@ import type {
 	CurrentEpochResult,
 	ExportOperationResult,
 	FileFailure,
+	GuideReadOptions,
 	HistoryRequest,
 	HistoryUpperResponse,
 	IdempotencyKey,
@@ -42,6 +43,7 @@ import type {
 import {
 	BeginClientConsentRequestSchema,
 	FeedPreparationObservationSchema,
+	GuideReadOptionsSchema,
 	ListClientGrantsRequestSchema,
 	ListClientGrantsResultSchema,
 	ListClientsRequestSchema,
@@ -69,6 +71,15 @@ import { AdmissionDenied } from "@worker/application/admission";
 import { BlobGcService } from "@worker/application/blob-gc";
 import { PackedExportService } from "@worker/application/export";
 import { FileOperationDenied } from "@worker/application/files";
+import {
+	type FolderGuideConfig,
+	type GuideReadSelection,
+	parseFolderGuideConfig,
+} from "@worker/application/folder-guides";
+import {
+	deliverGuideToken,
+	GuideTokenKeyCache,
+} from "@worker/application/guide-tokens";
 import type { ImmutableFileCommand } from "@worker/application/history";
 import {
 	createMeasurementGateway,
@@ -155,6 +166,19 @@ export function createVaultMemoryProjection(
 	});
 }
 
+/**
+ * Parse `MCP_FOLDER_GUIDE_NAME` once for one Vault instance. An invalid value writes one
+ * content-free `guide_config_invalid` line to `console.error` and never logs the value itself.
+ */
+export function createFolderGuideConfig(
+	env: Pick<Env, "MCP_FOLDER_GUIDE_NAME">,
+): FolderGuideConfig {
+	const config = parseFolderGuideConfig(env.MCP_FOLDER_GUIDE_NAME);
+	if (config.kind === "invalid")
+		console.error(JSON.stringify({ event: "guide_config_invalid" }));
+	return config;
+}
+
 /** SQLite-backed authority and alarm owner for one isolated vault id. */
 export class Vault extends DurableObject<Env> {
 	/** Blocks request dispatch until fresh native alarm scheduling completes. */
@@ -183,15 +207,21 @@ export class Vault extends DurableObject<Env> {
 	private readonly blobGcService: BlobGcService;
 	/** Signed one-use attachment transfer grants (schema 14), keyed by token hash. */
 	private readonly transferGrants: SqliteTransferGrants;
+	/** Folder-guide configuration, parsed once from `MCP_FOLDER_GUIDE_NAME` at construction. */
+	private readonly folderGuides: FolderGuideConfig;
+	/** Imported guide token key of this instance, cached by its stored text value. */
+	private readonly guideTokenKeys = new GuideTokenKeyCache();
 
 	/**
 	 * The constructor creates fresh storage or validates existing storage synchronously in one transaction.
 	 * It throws on incompatible state without repair or identity replacement.
 	 *
-	 * It then wires shared admission, mutation coordination, and inline text operations.
+	 * It then wires shared admission, mutation coordination, and inline text operations. It parses
+	 * the folder-guide configuration once and logs an invalid one (see {@link createFolderGuideConfig}).
 	 */
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
+		this.folderGuides = createFolderGuideConfig(env);
 		initializeVaultStorage(
 			ctx.storage,
 			() =>
@@ -219,9 +249,9 @@ export class Vault extends DurableObject<Env> {
 				Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
 					byte.toString(16).padStart(2, "0"),
 				).join(""),
-			// Folder guides stay off in this build: legacy admissions keep working. The folder-guide
-			// configuration change wires `MCP_FOLDER_GUIDE_NAME` here.
-			guidesEnabled: () => false,
+			// An invalid configuration counts as on, so a legacy admission without a route fails
+			// closed instead of passing a gate that it never met.
+			guidesEnabled: () => this.folderGuides.kind !== "off",
 		});
 		const memoryProjection = createVaultMemoryProjection(env);
 		this.mutationCoordinator = new SqliteMutationCoordinator(
@@ -1161,32 +1191,71 @@ export class Vault extends DurableObject<Env> {
 
 	/**
 	 * Select blob metadata under current policy and the optional response ticket. Public HTTP reads
-	 * always supply that ticket. `_route` is the caller's authenticated Worker route. The
-	 * selection does not depend on it in this build; the Worker binds it on every read so that
-	 * route-specific read fields need no new RPC shape.
+	 * always supply that ticket. `route` is the caller's authenticated Worker route. On `mcp` with
+	 * the folder-guide feature on and `guide` options, the result also carries the guide chain of
+	 * the path. It never carries a guide token.
 	 */
 	readBlobMetadata(
 		context: AuthorizationContext,
 		request: TextReadRequest,
-		_route: AdmissionRoute,
+		route: AdmissionRoute,
 		admissionId?: string,
+		guide?: GuideReadOptions,
 	) {
-		return this.textStore.readBlobMetadata(context, request, admissionId);
+		return this.textStore.readBlobMetadata(
+			context,
+			request,
+			admissionId,
+			this.guideSelection(route, guide),
+		);
 	}
 
 	/**
 	 * Select inline text under current policy and the optional response ticket. Public HTTP reads
-	 * always supply that ticket. `_route` is the caller's authenticated Worker route. The
-	 * selection does not depend on it in this build; the Worker binds it on every read so that
-	 * route-specific read fields need no new RPC shape.
+	 * always supply that ticket. `route` is the caller's authenticated Worker route. On `mcp` with
+	 * the folder-guide feature on and `guide` options, the result also carries the guide chain of
+	 * the path and, for a full read of a usable guide with `guide.token`, a `guide_token`. The
+	 * token signs the delivery record that the read transaction selected, for the caller grant,
+	 * after that transaction commits.
 	 */
-	readText(
+	async readText(
 		context: AuthorizationContext,
 		request: TextReadRequest,
-		_route: AdmissionRoute,
+		route: AdmissionRoute,
 		admissionId?: string,
+		guide?: GuideReadOptions,
 	): Promise<TextReadResult> {
-		return this.textStore.readText(context, request, admissionId);
+		const result = await this.textStore.readText(
+			context,
+			request,
+			admissionId,
+			this.guideSelection(route, guide),
+		);
+		return deliverGuideToken(result, context.grant_id, this.guideTokenKeys);
+	}
+
+	/**
+	 * Guide work for one content read: none unless the route is `mcp`, the configuration is `on`,
+	 * and the caller sent valid guide options. The REST route never gets guide fields, and an
+	 * invalid configuration omits them.
+	 */
+	private guideSelection(
+		route: AdmissionRoute,
+		guide: GuideReadOptions | undefined,
+	): GuideReadSelection | undefined {
+		if (
+			route !== "mcp" ||
+			guide === undefined ||
+			this.folderGuides.kind !== "on"
+		)
+			return undefined;
+		const options = GuideReadOptionsSchema.safeParse(guide);
+		if (!options.success) return undefined;
+		return {
+			config: this.folderGuides,
+			token: options.data.token,
+			...(options.data.etag === undefined ? {} : { etag: options.data.etag }),
+		};
 	}
 
 	/** Close an owned admission after a known or uncertain operation outcome. */

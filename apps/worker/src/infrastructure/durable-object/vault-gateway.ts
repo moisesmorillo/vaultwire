@@ -41,12 +41,12 @@ export function bindVaultRoute(
 			await stub.authorizeBlob(context, intent, admissionId, route, key),
 		commitBlob: async (context, intent, ticketId, key) =>
 			await stub.commitBlob(context, intent, ticketId, route, key),
-		readBlobMetadata: async (context, request, admissionId) =>
-			await stub.readBlobMetadata(context, request, route, admissionId),
+		readBlobMetadata: async (context, request, admissionId, guide) =>
+			await stub.readBlobMetadata(context, request, route, admissionId, guide),
 		finishAdmission: async (...args: Parameters<typeof stub.finishAdmission>) =>
 			await stub.finishAdmission(...args),
-		readText: async (context, request, admissionId) =>
-			await stub.readText(context, request, route, admissionId),
+		readText: async (context, request, admissionId, guide) =>
+			await stub.readText(context, request, route, admissionId, guide),
 		beginRenameSource: async (context, reservation, key) =>
 			await stub.beginRenameSource(context, reservation, route, key),
 		authorizeRenameSource: async (context, intent, admissionId, key) =>

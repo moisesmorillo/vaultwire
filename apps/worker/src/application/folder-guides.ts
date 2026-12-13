@@ -1,0 +1,142 @@
+import {
+	FOLDER_GUIDE_LIMITS,
+	type FolderGuide,
+	type FolderGuideProblem,
+	PathSchema,
+	pathKey,
+} from "@vaultwire/protocol";
+
+/**
+ * Folder-guide configuration of one deployment, parsed from `MCP_FOLDER_GUIDE_NAME`.
+ * `off`: the variable is unset or empty, so reads carry no guide fields and no gate runs.
+ * `on`: `name` is the NFC guide file name and `nameKey` its protocol path key.
+ * `invalid`: the variable is set but not a valid guide name. It fails closed: reads omit guide
+ * fields, legacy admissions cannot activate, and MCP mutations refuse with `guide_config_invalid`.
+ */
+export type FolderGuideConfig =
+	| { kind: "off" }
+	| { kind: "on"; name: string; nameKey: string }
+	| { kind: "invalid" };
+
+/** A configuration with a valid guide name, the only one that looks up chains. */
+export type ActiveFolderGuideConfig = Extract<
+	FolderGuideConfig,
+	{ kind: "on" }
+>;
+
+/**
+ * The spec §7.6 conflict copy name: `<stem> (conflict <device-name> <YYYY-MM-DD HHmm> r<R>).<ext>`.
+ * The stem and the device name can be empty. The match ignores case, because guides match by
+ * path key.
+ */
+const CONFLICT_COPY_NAME =
+	/ \(conflict .* [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{4} r[0-9]+\)\.[^./]+$/iu;
+
+/**
+ * Parse the guide file name once. Unset or empty is `off`. A valid name is one protocol path
+ * segment after NFC normalization, with no separator, that ends in `.md` (any case, as the
+ * Markdown classifier reads it) and does not match the conflict copy name format. Any other
+ * value is `invalid`. The result never echoes an invalid value.
+ */
+export function parseFolderGuideConfig(
+	value: string | undefined,
+): FolderGuideConfig {
+	if (value === undefined || value === "") return { kind: "off" };
+	const parsed = PathSchema.safeParse(value);
+	if (!parsed.success) return { kind: "invalid" };
+	const name = parsed.data;
+	if (
+		name.includes("/") ||
+		!name.toLowerCase().endsWith(".md") ||
+		CONFLICT_COPY_NAME.test(name)
+	)
+		return { kind: "invalid" };
+	return { kind: "on", name, nameKey: pathKey(name) };
+}
+
+/**
+ * Whether `path` is a guide path: its last segment has the configured name key. Liveness does
+ * not matter. `false` when the feature is off or invalid, or when `path` is not a valid
+ * protocol path.
+ */
+export function isGuidePath(path: string, config: FolderGuideConfig): boolean {
+	if (config.kind !== "on") return false;
+	const parsed = PathSchema.safeParse(path);
+	if (!parsed.success) return false;
+	const last = parsed.data.slice(parsed.data.lastIndexOf("/") + 1);
+	return pathKey(last) === config.nameKey;
+}
+
+/**
+ * Whether an MCP read selection may receive a guide token: the read must ask for the whole note.
+ * This is the single place that decides it. A future body-only read option joins this test.
+ */
+export function requestsGuideToken(selection: {
+	offset?: number;
+	length?: number;
+}): boolean {
+	return selection.offset === undefined && selection.length === undefined;
+}
+
+/**
+ * Whether a selected live inline row is usable as a guide by its stored UTF-8 size. Blob rows
+ * and tombstones are never usable. Callers check those first.
+ */
+export function isUsableGuideSize(size: number): boolean {
+	return size <= FOLDER_GUIDE_LIMITS.maxGuideBytes;
+}
+
+/** One live guide of a chain, with the revision that the lookup selected. */
+export type GuideChainEntry = {
+	path: string;
+	rev: number;
+	usable: boolean;
+	/** Present only when `usable` is false. */
+	reason?: "too_large" | "blob";
+};
+
+/**
+ * Guide chain of one path, as one transaction selected it. `guides` holds at most
+ * `FOLDER_GUIDE_LIMITS.maxChain` live guides, nearest the root first. `problems` lists the
+ * unusable guides in order, then `chain_too_long` with the first guide that did not fit.
+ */
+export type GuideChain = {
+	guides: GuideChainEntry[];
+	problems: FolderGuideProblem[];
+};
+
+/** Project a chain to the public `guide` read field, or `undefined` when it is empty. */
+export function describeGuideChain(chain: GuideChain): FolderGuide | undefined {
+	if (chain.guides.length === 0 && chain.problems.length === 0)
+		return undefined;
+	return {
+		chain: chain.guides.map((guide) => guide.path),
+		...(chain.problems.length === 0 ? {} : { problems: chain.problems }),
+	};
+}
+
+/**
+ * Immutable delivery record of one full guide read: the vault epoch, the canonical guide path,
+ * and the revision that the read selected with the content. A guide token signs exactly this.
+ */
+export type GuideDeliveryRecord = {
+	epoch: string;
+	path: string;
+	rev: number;
+};
+
+/**
+ * Guide work that the Vault asks of one content read on the MCP route with the feature on.
+ * `token` asks for a delivery record. `etag` is the caller ETag. A mismatch records none.
+ */
+export type GuideReadSelection = {
+	config: ActiveFolderGuideConfig;
+	token: boolean;
+	etag?: string;
+};
+
+/** A delivery record and the stored key text that must sign it after the read commits. */
+export type GuideDelivery = {
+	record: GuideDeliveryRecord;
+	key: string;
+};

@@ -7,6 +7,7 @@ import type {
 	CurrentEpochOperation,
 	CurrentEpochResult,
 	EditChanges,
+	GuideReadOptions,
 	IdempotencyKey,
 	OperationDescriptor,
 	OperationIntent,
@@ -67,11 +68,15 @@ export interface TextVaultGateway extends BlobVaultGateway {
 		ticketId: string,
 		completion: AdmissionCompletion,
 	): Promise<AdmissionFinishResult>;
-	/** Select current or retained text under the active response ticket and current read policy. */
+	/**
+	 * Select current or retained text under the active response ticket and current read policy.
+	 * `guide` comes only from MCP reads. It asks for the guide chain and, when allowed, a token.
+	 */
 	readText(
 		context: AuthorizationContext,
 		request: TextReadRequest,
 		admissionId: string,
+		guide?: GuideReadOptions,
 	): Promise<TextReadResult>;
 }
 

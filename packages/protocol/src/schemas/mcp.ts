@@ -15,6 +15,7 @@ import {
 } from "@protocol/schemas/edits";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { FileHttpFailureSchema } from "@protocol/schemas/files";
+import { FolderGuideSchema, GuideTokenSchema } from "@protocol/schemas/guides";
 import { IdempotencyKeySchema } from "@protocol/schemas/idempotency";
 import { PathSchema } from "@protocol/schemas/path";
 import { HistoryPageEntrySchema } from "@protocol/schemas/reads";
@@ -630,6 +631,7 @@ export const McpListNotesResultSchema = z
  * The optional URL identifies the path, not the ETag or selected revision.
  * `body_offset` is present only for an `exclude_frontmatter` read with content: the UTF-16 body
  * start in the full note. The ETag stays the full-note ETag.
+ * `guide` lists the folder guides of the path. `guide_token` proves a full read of a usable guide.
  */
 export const McpReadNoteResultSchema = z
 	.object({
@@ -640,6 +642,8 @@ export const McpReadNoteResultSchema = z
 		truncated: z.boolean(),
 		url: OptionalMcpNoteBridgeUrlSchema,
 		body_offset: z.number().int().nonnegative().safe().optional(),
+		guide: FolderGuideSchema.optional(),
+		guide_token: GuideTokenSchema.optional(),
 	})
 	.strict();
 
@@ -647,6 +651,7 @@ export const McpReadNoteResultSchema = z
  * MCP heading-section result from one note revision.
  * `content` starts at the heading line. `range` is in UTF-16 code units, the unit of `read_note`
  * `offset` and `length`, so a `read_note` with that range at the same ETag returns the same text.
+ * `guide` as in `read_note`. A section read never carries a guide token.
  */
 export const McpReadSectionResultSchema = z
 	.object({
@@ -662,6 +667,7 @@ export const McpReadSectionResultSchema = z
 			})
 			.strict(),
 		url: OptionalMcpNoteBridgeUrlSchema,
+		guide: FolderGuideSchema.optional(),
 	})
 	.strict()
 	.superRefine((result, ctx) => {
@@ -727,7 +733,7 @@ export const McpListBasesResultSchema = z
 	})
 	.strict();
 
-/** Base read result keeps its revision-pinned raw-text response contract. */
+/** Base read result keeps its revision-pinned raw-text response contract. `guide` as in `read_note`. */
 export const McpReadBaseResultSchema = z
 	.object({
 		epoch: EpochSchema,
@@ -735,6 +741,7 @@ export const McpReadBaseResultSchema = z
 		etag: ETagSchema,
 		content: z.string().optional(),
 		truncated: z.boolean(),
+		guide: FolderGuideSchema.optional(),
 	})
 	.strict();
 

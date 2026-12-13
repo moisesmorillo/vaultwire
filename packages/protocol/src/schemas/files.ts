@@ -6,6 +6,7 @@ import { BlobGcFailureSchema } from "@protocol/schemas/blob-gc";
 import { FullTextContentSchema } from "@protocol/schemas/content";
 import { EditChangesSchema } from "@protocol/schemas/edits";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
+import { FolderGuideSchema, GuideTokenSchema } from "@protocol/schemas/guides";
 import { PathSchema } from "@protocol/schemas/path";
 import { VaultIdSchema } from "@protocol/schemas/vault";
 import { z } from "zod";
@@ -99,6 +100,7 @@ export const FileFailureSchema = z.union([
 			})
 			.strict(),
 		z.object({ kind: z.literal("task_unchanged") }).strict(),
+		z.object({ kind: z.literal("guide_config_invalid") }).strict(),
 	]),
 ]);
 
@@ -165,6 +167,7 @@ export const FileHttpErrorSchema = z.enum([
 	"internal_error",
 	"importing",
 	"vault_retired",
+	"guide_config_invalid",
 ]);
 
 /** Fixed safe messages for implemented domain and transport failures. */
@@ -209,6 +212,7 @@ export const FILE_HTTP_MESSAGES = Object.freeze({
 	internal_error: "The service cannot complete the request.",
 	importing: "The vault is still importing.",
 	vault_retired: "The vault has moved to a new identity.",
+	guide_config_invalid: "The folder guide configuration is not valid.",
 } as const) satisfies Readonly<
 	Record<z.infer<typeof FileHttpErrorSchema>, string>
 >;
@@ -274,6 +278,7 @@ export const FILE_HTTP_STATUSES = Object.freeze({
 	internal_error: 500,
 	importing: 503,
 	vault_retired: 410,
+	guide_config_invalid: 503,
 } as const) satisfies Readonly<
 	Record<
 		z.infer<typeof FileHttpErrorSchema>,
@@ -634,8 +639,19 @@ export const TextReadResponseSchema = z
 		}
 	});
 
-/** Result of reading an authorized inline text revision. */
+/**
+ * Result of reading an authorized inline text revision. `guide` and `guide_token` appear only on
+ * an MCP-route read with the folder-guide feature on: the guide chain of the path, and a token
+ * for a full read of a usable guide. REST results never carry them.
+ */
 export const TextReadResultSchema = z.discriminatedUnion("ok", [
-	z.object({ ok: z.literal(true), body: TextReadResponseSchema }).strict(),
+	z
+		.object({
+			ok: z.literal(true),
+			body: TextReadResponseSchema,
+			guide: FolderGuideSchema.optional(),
+			guide_token: GuideTokenSchema.optional(),
+		})
+		.strict(),
 	z.object({ ok: z.literal(false), failure: FileFailureSchema }).strict(),
 ]);

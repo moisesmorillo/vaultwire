@@ -27,6 +27,15 @@ interface WorkerBindings {
 	 * Any other value, or absence, keeps every memory route, its metadata and its scopes absent.
 	 */
 	MEMORY_ENABLED?: string;
+	/**
+	 * Optional MCP folder-guide file name, such as `AGENTS.md`. Unset or empty turns folder guides
+	 * off. A valid value is one path segment that ends in `.md` and is not a conflict copy name.
+	 * Every live note with that name, by path key, is a guide for its folder and the folders below.
+	 * Any other value fails closed: MCP reads omit guide fields and the Vault logs
+	 * `guide_config_invalid`. The owner sets it as a deployment variable, never in a committed
+	 * wrangler file. Set it only after the longest admission deadline after the deploy.
+	 */
+	MCP_FOLDER_GUIDE_NAME?: string;
 }
 
 /** Explicit environment contract consumed by the Vault adapter, not a runtime validation schema. */

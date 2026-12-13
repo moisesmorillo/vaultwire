@@ -73,15 +73,23 @@ describe("admission route binding", () => {
 	it("binds the route into every admission and content-read call", async () => {
 		const { stub, calls } = recordingStub();
 		const gateway = bindVaultRoute(stub, "mcp");
-		const [c, i, d, r, k, t] = ["c", "i", "d", "r", "k", "t"] as never[];
+		const [c, i, d, r, k, t, g] = [
+			"c",
+			"i",
+			"d",
+			"r",
+			"k",
+			"t",
+			"g",
+		] as never[];
 		await gateway.beginMutation(c, d, k);
 		await gateway.authorize(c, i, "admission");
 		await gateway.authorize(c, i);
 		await gateway.commitText(c, i, t, "content", k);
 		await gateway.authorizeBlob(c, i, "admission", k);
 		await gateway.commitBlob(c, i, t, k);
-		await gateway.readBlobMetadata(c, r, "admission");
-		await gateway.readText(c, r, "admission");
+		await gateway.readBlobMetadata(c, r, "admission", g);
+		await gateway.readText(c, r, "admission", g);
 		await gateway.beginRenameSource(c, r, k);
 		await gateway.authorizeRenameSource(c, i, "admission", k);
 		await gateway.commitFileCommand(c, i, t, d, k);
@@ -94,8 +102,8 @@ describe("admission route binding", () => {
 			{ method: "commitText", args: [c, i, t, "content", "mcp", k] },
 			{ method: "authorizeBlob", args: [c, i, "admission", "mcp", k] },
 			{ method: "commitBlob", args: [c, i, t, "mcp", k] },
-			{ method: "readBlobMetadata", args: [c, r, "mcp", "admission"] },
-			{ method: "readText", args: [c, r, "mcp", "admission"] },
+			{ method: "readBlobMetadata", args: [c, r, "mcp", "admission", g] },
+			{ method: "readText", args: [c, r, "mcp", "admission", g] },
 			{ method: "beginRenameSource", args: [c, r, "mcp", k] },
 			{
 				method: "authorizeRenameSource",
