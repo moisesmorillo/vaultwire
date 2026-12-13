@@ -117,6 +117,58 @@ describe("confirmSearchMatch", () => {
 		).toBe("match");
 	});
 
+	it("keeps a body-scope snippet out of the frontmatter", () => {
+		const note =
+			"---\nid: 9f1c1036-2b7e-4a4d-8103-aa55e0c3b710\n---\nIssue 103 is open.\n";
+		const found = confirmSearchMatch(note, "103", {
+			...options,
+			wholeWord: true,
+			scope: "body",
+		});
+		expect(found).toEqual({
+			status: "match",
+			snippet: "…Issue 103 is open.\n",
+		});
+	});
+
+	it("keeps a frontmatter-scope snippet out of the body", () => {
+		const note = "---\nticket: 103\n---\nBody text 103 here.\n";
+		const found = confirmSearchMatch(note, "103", {
+			...options,
+			scope: "frontmatter",
+		});
+		expect(found).toEqual({
+			status: "match",
+			snippet: "---\nticket: 103\n---\n…",
+		});
+	});
+
+	it.each([
+		["body", "Issue 103 here\n", "Issue 103 here\n"],
+		["body", "---\r\nt: x\r\n---\r\nbody 103\r\n", "…body 103\r\n"],
+		[
+			"frontmatter",
+			"---\r\nt: 103\r\n---\r\nbody\r\n",
+			"---\r\nt: 103\r\n---\r\n…",
+		],
+		["frontmatter", "---\nt: 103\n...\nbody\n", "---\nt: 103\n...\n…"],
+		["frontmatter", "---\nt: 103\n---", "---\nt: 103\n---"],
+	] as const)(
+		"bounds a %s snippet at the scope edge of %j",
+		(scope, note, snippet) => {
+			expect(confirmSearchMatch(note, "103", { ...options, scope })).toEqual({
+				status: "match",
+				snippet,
+			});
+		},
+	);
+
+	it("keeps the whole-note snippet for scope all", () => {
+		const note = "---\nticket: 103\n---\nBody text here.\n";
+		const found = confirmSearchMatch(note, "103", options);
+		expect(found).toEqual({ status: "match", snippet: note });
+	});
+
 	it("reports the nearest preceding body heading when asked", () => {
 		const note = "intro 103\n# One\n## Two\ntext 777\n";
 		expect(

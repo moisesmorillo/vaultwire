@@ -37,7 +37,10 @@ export type SearchMatchOptions = Readonly<{
 export type SearchMatch =
 	| {
 			status: "match";
-			/** Source text around the match, with `…` where the window cuts the note. */
+			/**
+			 * Source text around the match, taken only from the requested scope, with `…` where the
+			 * window cuts the note.
+			 */
 			snippet: string;
 			/** Nearest preceding body heading text, present only when the options ask for it. */
 			heading?: string | null;
@@ -180,13 +183,24 @@ function frontmatterEnd(content: string): number {
 
 /**
  * Cut a window of whole code points around a source range and mark cut edges with `…`.
- * The result holds at most 1,024 code points.
+ * The window takes text only from the region `[regionStart, regionEnd)`, so a scoped match never
+ * shows text from outside its scope. A `…` marks each edge where the window cuts the note,
+ * including an edge at the region bound. All offsets are UTF-16 offsets into `content`, and the
+ * match range must lie in the region. The result holds at most 1,024 code points.
  */
-function snippetAround(content: string, start: number, end: number): string {
+function snippetAround(
+	content: string,
+	start: number,
+	end: number,
+	regionStart: number,
+	regionEnd: number,
+): string {
 	const before = Array.from(
-		content.slice(Math.max(0, start - SNIPPET_RADIUS * 2), start),
+		content.slice(Math.max(regionStart, start - SNIPPET_RADIUS * 2), start),
 	);
-	const after = Array.from(content.slice(end, end + SNIPPET_RADIUS * 2));
+	const after = Array.from(
+		content.slice(end, Math.min(regionEnd, end + SNIPPET_RADIUS * 2)),
+	);
 	const head = before.slice(-SNIPPET_RADIUS).join("");
 	const tail = after.slice(0, SNIPPET_RADIUS).join("");
 	const window = `${start - head.length > 0 ? "…" : ""}${head}${content.slice(start, end)}${tail}${end + tail.length < content.length ? "…" : ""}`;
@@ -200,6 +214,8 @@ function snippetAround(content: string, start: number, end: number): string {
  * Confirm the first qualifying literal match of `query` in one FTS candidate note.
  * Matching folds case and diacritics. A match qualifies when it passes the whole-word rule and
  * lies entirely in the requested scope. The snippet and heading describe that first match.
+ * The snippet holds text only from the requested scope: `body` starts after the leading
+ * frontmatter block, `frontmatter` ends after its closing `---` or `...` line, and `all` uses the note.
  * The result is `rejected` only when the fold finds occurrences and each one fails a rule.
  * When the fold finds no occurrence, the result is `undecided`.
  */
@@ -215,6 +231,8 @@ export function confirmSearchMatch(
 	if (at < 0) return { status: "undecided" };
 	const sources = foldSources(content);
 	const boundary = options.scope === "all" ? 0 : frontmatterEnd(content);
+	const regionStart = options.scope === "body" ? boundary : 0;
+	const regionEnd = options.scope === "frontmatter" ? boundary : content.length;
 	for (; at >= 0; at = folded.indexOf(needle, at + 1)) {
 		const end = at + needle.length;
 		if (
@@ -227,7 +245,7 @@ export function confirmSearchMatch(
 		const stop = sources[end] ?? content.length;
 		if (options.scope === "body" && start < boundary) continue;
 		if (options.scope === "frontmatter" && stop > boundary) continue;
-		const snippet = snippetAround(content, start, stop);
+		const snippet = snippetAround(content, start, stop, regionStart, regionEnd);
 		return options.includeHeading
 			? { status: "match", snippet, heading: headingBefore(content, start) }
 			: { status: "match", snippet };
