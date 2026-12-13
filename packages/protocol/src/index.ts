@@ -285,21 +285,29 @@ export {
 	RequestObservationSchema,
 } from "@protocol/schemas/measurements";
 export {
+	MEMORY_PROJECT_LIST_MAX,
 	MEMORY_QUERY_MAX_BYTES,
 	MEMORY_RECALL_MAX_SNIPPETS,
 	MEMORY_RECALLED_IDS_MAX,
 	MEMORY_SNIPPET_MAX_BYTES,
+	MemoryAliasSummarySchema,
 	MemoryAuthorizationContextSchema,
+	MemoryBindingChoicesSchema,
 	MemoryCandidatePlaceholderSchema,
 	MemoryCaptureKeySchema,
 	MemoryCaptureOutcomeSchema,
 	MemoryCaptureRequestSchema,
+	MemoryEnrollmentRequestSchema,
+	MemoryEnrollmentResultSchema,
 	MemoryErrorCodeSchema,
 	MemoryErrorSchema,
 	MemoryHandshakeRequestSchema,
 	MemoryHandshakeResultSchema,
 	MemoryIdSchema,
+	MemoryOwnerOverviewSchema,
+	MemoryProjectChoiceSchema,
 	MemoryProjectIdSchema,
+	MemoryProjectSummarySchema,
 	MemoryRecallRequestSchema,
 	MemoryRecallResultSchema,
 	MemoryRemoteSchema,
@@ -308,6 +316,7 @@ export {
 	MemoryScopeSchema,
 	MemorySessionIdSchema,
 	MemorySnippetSchema,
+	RegisterMemoryGrantRequestSchema,
 } from "@protocol/schemas/memory";
 export { PathSchema } from "@protocol/schemas/path";
 export {
@@ -464,14 +473,21 @@ export type {
 } from "@protocol/types/mcp";
 export type {
 	GitRemoteRefusal,
+	MemoryAliasSummary,
 	MemoryAuthorizationContext,
+	MemoryBindingChoices,
 	MemoryCandidatePlaceholder,
 	MemoryCaptureOutcome,
 	MemoryCaptureRequest,
+	MemoryEnrollmentRequest,
+	MemoryEnrollmentResult,
 	MemoryError,
 	MemoryErrorCode,
 	MemoryHandshakeRequest,
 	MemoryHandshakeResult,
+	MemoryOwnerOverview,
+	MemoryProjectChoice,
+	MemoryProjectSummary,
 	MemoryRecallRequest,
 	MemoryRecallResult,
 	MemoryRole,
@@ -479,6 +495,7 @@ export type {
 	MemorySnippet,
 	NormalizedGitRemote,
 	NormalizedGitRemoteResult,
+	RegisterMemoryGrantRequest,
 } from "@protocol/types/memory";
 export type { Path } from "@protocol/types/path";
 export type {

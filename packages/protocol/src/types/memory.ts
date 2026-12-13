@@ -1,17 +1,25 @@
 import type {
+	MemoryAliasSummarySchema,
 	MemoryAuthorizationContextSchema,
+	MemoryBindingChoicesSchema,
 	MemoryCandidatePlaceholderSchema,
 	MemoryCaptureOutcomeSchema,
 	MemoryCaptureRequestSchema,
+	MemoryEnrollmentRequestSchema,
+	MemoryEnrollmentResultSchema,
 	MemoryErrorCodeSchema,
 	MemoryErrorSchema,
 	MemoryHandshakeRequestSchema,
 	MemoryHandshakeResultSchema,
+	MemoryOwnerOverviewSchema,
+	MemoryProjectChoiceSchema,
+	MemoryProjectSummarySchema,
 	MemoryRecallRequestSchema,
 	MemoryRecallResultSchema,
 	MemoryRoleSchema,
 	MemoryScopeSchema,
 	MemorySnippetSchema,
+	RegisterMemoryGrantRequestSchema,
 } from "@protocol/schemas/memory";
 import type { z } from "zod";
 
@@ -47,6 +55,28 @@ export type MemoryCaptureOutcome = z.infer<typeof MemoryCaptureOutcomeSchema>;
 export type MemoryErrorCode = z.infer<typeof MemoryErrorCodeSchema>;
 /** Memory error body. */
 export type MemoryError = z.infer<typeof MemoryErrorSchema>;
+/** One project with its stable display folder and state. */
+export type MemoryProjectSummary = z.infer<typeof MemoryProjectSummarySchema>;
+/** Consent-page binding choices for one normalized remote. */
+export type MemoryBindingChoices = z.infer<typeof MemoryBindingChoicesSchema>;
+/** The owner's project choice at consent. */
+export type MemoryProjectChoice = z.infer<typeof MemoryProjectChoiceSchema>;
+/** Owner-approved enrollment written at consent. */
+export type MemoryEnrollmentRequest = z.infer<
+	typeof MemoryEnrollmentRequestSchema
+>;
+/** Enrollment result or refusal reason. */
+export type MemoryEnrollmentResult = z.infer<
+	typeof MemoryEnrollmentResultSchema
+>;
+/** Grant-to-enrollment link written at token exchange. */
+export type RegisterMemoryGrantRequest = z.infer<
+	typeof RegisterMemoryGrantRequestSchema
+>;
+/** One alias in the owner overview. */
+export type MemoryAliasSummary = z.infer<typeof MemoryAliasSummarySchema>;
+/** Owner overview of memory bindings. */
+export type MemoryOwnerOverview = z.infer<typeof MemoryOwnerOverviewSchema>;
 
 /** One normalized repository identity. `key` binds; `display` labels the stable folder. */
 export interface NormalizedGitRemote {

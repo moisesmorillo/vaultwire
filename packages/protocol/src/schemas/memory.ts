@@ -4,6 +4,11 @@
  * A memory scope never parses as a vault scope. No memory request names a vault path.
  * @packageDocumentation
  */
+import {
+	ClientIdSchema,
+	ConsentIdSchema,
+	OwnerSubjectSchema,
+} from "@protocol/schemas/auth";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { z } from "zod";
 
@@ -236,6 +241,7 @@ export const MemoryCaptureOutcomeSchema = z.discriminatedUnion("result", [
 /**
  * Memory refusal codes other than `conflict`. Denials carry no project, path, or content
  * detail. HTTP status of each code:
+ * - 401: `revoked`. 501: `not_implemented` (an operation that a later task adds).
  * - 403: `unbound`, `binding_mismatch`, `forbidden_scope`.
  * - 400: `invalid_request`.
  * - 422: `remote_invalid`, `invalid_candidate`, `idempotency_mismatch`.
@@ -244,6 +250,8 @@ export const MemoryCaptureOutcomeSchema = z.discriminatedUnion("result", [
  * - 507: `memory_capacity`. 404: `memory_disabled`.
  */
 export const MemoryErrorCodeSchema = z.enum([
+	"revoked",
+	"not_implemented",
 	"unbound",
 	"binding_mismatch",
 	"remote_invalid",
@@ -281,3 +289,117 @@ export const MemoryErrorSchema = z.union([
 		})
 		.strict(),
 ]);
+
+/** Most projects that one owner listing returns. The pilot admits two. */
+export const MEMORY_PROJECT_LIST_MAX = 64;
+
+/** One project as the owner sees it: opaque ID, stable display folder and state. */
+export const MemoryProjectSummarySchema = z
+	.object({
+		project_id: MemoryProjectIdSchema,
+		display_path: MemoryScopeLabelSchema,
+		state: z.enum(["active", "suspended"]),
+	})
+	.strict();
+
+/**
+ * Binding choices for one normalized remote on the consent page. `alias` is the project that
+ * already has an active alias for the remote, else `null`. `projects` lists every project.
+ */
+export const MemoryBindingChoicesSchema = z
+	.object({
+		alias: MemoryProjectSummarySchema.nullable(),
+		projects: z.array(MemoryProjectSummarySchema).max(MEMORY_PROJECT_LIST_MAX),
+	})
+	.strict();
+
+/** The owner's project choice at consent: create one, or bind to an existing project. */
+export const MemoryProjectChoiceSchema = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("new") }).strict(),
+	z
+		.object({ kind: z.literal("existing"), project_id: MemoryProjectIdSchema })
+		.strict(),
+]);
+
+/**
+ * Owner-approved memory enrollment, written at consent before the code is issued. The recall
+ * and adapter roles name the raw remote and a project choice. The importer role names neither.
+ */
+export const MemoryEnrollmentRequestSchema = z
+	.object({
+		owner_subject: OwnerSubjectSchema,
+		client_id: ClientIdSchema,
+		consent_id: ConsentIdSchema,
+		role: MemoryRoleSchema,
+		remote: MemoryRemoteSchema.optional(),
+		project: MemoryProjectChoiceSchema.optional(),
+	})
+	.strict()
+	.refine((request) =>
+		request.role === "importer"
+			? request.remote === undefined && request.project === undefined
+			: request.remote !== undefined && request.project !== undefined,
+	);
+
+/**
+ * Enrollment result. Refusals: `remote_invalid` (the remote does not normalize),
+ * `alias_conflict` (the remote is an active alias of another project), `project_unknown`
+ * (the chosen project is absent or suspended), `project_limit` (the pilot holds two projects),
+ * `display_path_taken` (both folder labels exist), and `forbidden` (not the configured owner).
+ */
+export const MemoryEnrollmentResultSchema = z.discriminatedUnion("ok", [
+	z
+		.object({
+			ok: z.literal(true),
+			project_id: MemoryProjectIdSchema.nullable(),
+		})
+		.strict(),
+	z
+		.object({
+			ok: z.literal(false),
+			reason: z.enum([
+				"remote_invalid",
+				"alias_conflict",
+				"project_unknown",
+				"project_limit",
+				"display_path_taken",
+				"forbidden",
+			]),
+		})
+		.strict(),
+]);
+
+/** Link one provider grant to its consent-time enrollment. The role must match the enrollment. */
+export const RegisterMemoryGrantRequestSchema = z
+	.object({
+		client_id: ClientIdSchema,
+		grant_id: z.string().min(1).max(2048),
+		consent_id: ConsentIdSchema,
+		role: MemoryRoleSchema,
+	})
+	.strict();
+
+/** One remote alias in the owner overview. */
+export const MemoryAliasSummarySchema = z
+	.object({
+		remote_key: MemoryScopeLabelSchema,
+		display: MemoryScopeLabelSchema,
+		state: z.enum(["active", "withdrawn"]),
+	})
+	.strict();
+
+/** Owner overview of memory bindings: projects, their aliases and their grant counts. */
+export const MemoryOwnerOverviewSchema = z
+	.object({
+		projects: z
+			.array(
+				MemoryProjectSummarySchema.safeExtend({
+					aliases: z
+						.array(MemoryAliasSummarySchema)
+						.max(MEMORY_PROJECT_LIST_MAX),
+					grants: z.number().int().nonnegative().safe(),
+				}),
+			)
+			.max(MEMORY_PROJECT_LIST_MAX),
+	})
+	.strict();
