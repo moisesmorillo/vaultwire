@@ -9,7 +9,7 @@ The core gives:
 - `proposeCandidate` and `observeTest` for the local staging-only tool `memory_propose`.
 - `flushStaged` for the turn-end flush.
 - `enroll`, `disconnect` and the `vaultwire-memory` program (`enroll`, `status`, `disconnect`, `flush`).
-- `settlePendingRefresh` for the hook exit contract below.
+- `settlePendingFlush` and `settlePendingRefresh` for the hook exit contract below.
 
 ## Hook exit contract
 
@@ -20,16 +20,22 @@ steps in this order:
 1. Await the core result, for example `await automaticRecall(...)` or `await flushStaged(...)`.
    The core keeps its own time budget, 700 ms for recall and 1,500 ms for the flush.
 2. Write the result to the host, for example the hook JSON on standard output.
-3. Await `settlePendingRefresh(10_000)`. A token refresh can outlive the call that started it,
-   because the call stops waiting at its deadline. The refresh then finishes under its lock
-   and stores the new tokens. This step ends when no refresh is left, or after 10 seconds.
+3. Await `settlePendingFlush(10_000)`, then `settlePendingRefresh(10_000)`. Work can outlive
+   the call that started it, because the call returns at its deadline:
+   - A flush stops each lock wait at its deadline, but a local write that already started can
+     still finish.
+   - A token refresh finishes under its lock and stores the new tokens.
+
+   Each wait ends when no work is left, or after 10 seconds.
 4. End the process. The wrapper can call `process.exit` here, or let the process end by itself.
 
 The core never calls `process.exit`. A wrapper that ends the process before step 3 can lose a
-rotated refresh token, and the repository then needs a new `enroll`.
+rotated refresh token, and the repository then needs a new `enroll`. It can also stop a local
+write of the flush. The staging store then keeps the entry, and the next flush sends it again
+with the same key.
 
-The `vaultwire-memory` program follows the same contract: `main` waits for
-`settlePendingRefresh(10_000)` before it returns the exit code.
+The `vaultwire-memory` program follows the same contract: `main` does step 3 before it returns
+the exit code.
 
 ## Program in a checkout
 
