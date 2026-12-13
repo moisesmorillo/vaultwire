@@ -1,4 +1,5 @@
 import type {
+	AdmissionRoute,
 	AuthorizationContext,
 	EditChanges,
 	FileFailure,
@@ -89,12 +90,13 @@ export class SqliteHistoryStore {
 		this.db = drizzle(storage, { schema: vaultSchema, logger: ports.logger });
 	}
 
-	/** Commit one validated command through the shared ticket and receipt transaction. */
+	/** Commit one validated command through the shared ticket and receipt transaction, under the ticket on `route`. */
 	async commitFileCommand(
 		context: AuthorizationContext,
 		intent: OperationIntent,
 		ticketId: string,
 		command: ImmutableFileCommand,
+		route: AdmissionRoute,
 		key?: string,
 	): Promise<TextMutationResult> {
 		const parsed = FileCommandSchema.safeParse(command);
@@ -115,6 +117,7 @@ export class SqliteHistoryStore {
 				return this.commitAppend(
 					context,
 					ticketId,
+					route,
 					prepared.command,
 					prepared.operation,
 				);
@@ -123,6 +126,7 @@ export class SqliteHistoryStore {
 				return this.commitEdit(
 					context,
 					ticketId,
+					route,
 					prepared.command,
 					prepared.operation,
 				);
@@ -135,6 +139,7 @@ export class SqliteHistoryStore {
 					context,
 					prepared.operation,
 					ticketId,
+					route,
 					receiptKey,
 					(tx) => publishRename(tx, context, command, now),
 				);
@@ -143,6 +148,7 @@ export class SqliteHistoryStore {
 					context,
 					prepared.operation,
 					ticketId,
+					route,
 					receiptKey,
 					(tx) => publishRestore(tx, context, command, now),
 				);
@@ -209,6 +215,7 @@ export class SqliteHistoryStore {
 	private commitAppend(
 		context: AuthorizationContext,
 		ticketId: string,
+		route: AdmissionRoute,
 		command: AppendCommand,
 		operation: PreparedHistoryOperation,
 	): Promise<TextMutationResult> {
@@ -216,6 +223,7 @@ export class SqliteHistoryStore {
 		return this.commitComputedText(
 			context,
 			ticketId,
+			route,
 			command.key,
 			command.intent.paths[0],
 			operation,
@@ -243,6 +251,7 @@ export class SqliteHistoryStore {
 	private commitEdit(
 		context: AuthorizationContext,
 		ticketId: string,
+		route: AdmissionRoute,
 		command: EditCommand,
 		operation: PreparedHistoryOperation,
 	): Promise<TextMutationResult> {
@@ -250,6 +259,7 @@ export class SqliteHistoryStore {
 		return this.commitComputedText(
 			context,
 			ticketId,
+			route,
 			command.key,
 			command.intent.paths[0],
 			operation,
@@ -271,6 +281,7 @@ export class SqliteHistoryStore {
 	private async commitComputedText(
 		context: AuthorizationContext,
 		ticketId: string,
+		route: AdmissionRoute,
 		key: string,
 		path: string | undefined,
 		operation: PreparedHistoryOperation,
@@ -302,6 +313,7 @@ export class SqliteHistoryStore {
 						context,
 						operation,
 						ticketId,
+						route,
 						key,
 					);
 					this.coordinator.assertPreconditionsInTransaction(
@@ -350,6 +362,7 @@ export class SqliteHistoryStore {
 					context,
 					operation,
 					ticketId,
+					route,
 					key,
 					(tx) => {
 						const current = tx

@@ -13,6 +13,7 @@ import { prepareTextPayload } from "@worker/application/text-payload";
 import type { TextStoreFixture } from "@worker/test-fixtures/text-files";
 import {
 	captureTextStoreState,
+	fixtureHistoryGateway,
 	seedLiveTextState,
 	TEXT_FIXTURE_CONTEXT,
 	TEXT_FIXTURE_EPOCH,
@@ -89,6 +90,7 @@ async function authorizeAppend(
 			paths: command.intent.paths,
 			precondition: command.intent.precondition,
 		},
+		"rest",
 		command.key,
 	);
 	if (!reservation.ok)
@@ -96,6 +98,7 @@ async function authorizeAppend(
 	const admission = await fixture.admissions.authorize(
 		TEXT_FIXTURE_CONTEXT,
 		command.intent,
+		"rest",
 		reservation.lease.admission_id,
 	);
 	if (!admission.ok)
@@ -131,6 +134,7 @@ async function authorizePutForRace(
 			paths: intent.paths,
 			precondition: intent.precondition,
 		},
+		"rest",
 		key,
 	);
 	if (!reservation.ok)
@@ -138,6 +142,7 @@ async function authorizePutForRace(
 	const admission = await fixture.admissions.authorize(
 		TEXT_FIXTURE_CONTEXT,
 		intent,
+		"rest",
 		reservation.lease.admission_id,
 	);
 	if (!admission.ok)
@@ -191,6 +196,7 @@ describe("native append commands", () => {
 						first.intent,
 						firstTicket,
 						first,
+						"rest",
 						first.key,
 					),
 					fixture.store.commitFileCommand(
@@ -198,6 +204,7 @@ describe("native append commands", () => {
 						second.intent,
 						secondTicket,
 						second,
+						"rest",
 						second.key,
 					),
 				]);
@@ -261,6 +268,7 @@ describe("native append commands", () => {
 						first.intent,
 						firstTicket,
 						first,
+						"rest",
 						first.key,
 					),
 					fixture.store.commitFileCommand(
@@ -268,6 +276,7 @@ describe("native append commands", () => {
 						second.intent,
 						secondTicket,
 						second,
+						"rest",
 						second.key,
 					),
 				]);
@@ -296,17 +305,7 @@ describe("native append commands", () => {
 			const readCommand = vi.fn(async () => {
 				throw new Error("body must not be read");
 			});
-			const gateway = {
-				beginMutation: fixture.store.beginMutation.bind(fixture.store),
-				beginRenameSource: fixture.store.beginRenameSource.bind(fixture.store),
-				authorize: fixture.admissions.authorize.bind(fixture.admissions),
-				authorizeRenameSource: fixture.admissions.authorizeRenameSource.bind(
-					fixture.admissions,
-				),
-				commitFileCommand: fixture.store.commitFileCommand.bind(fixture.store),
-				finishAdmission: fixture.admissions.finish.bind(fixture.admissions),
-				readHistory: fixture.store.readHistory.bind(fixture.store),
-			};
+			const gateway = fixtureHistoryGateway(fixture);
 			const descriptor = {
 				op: "append" as const,
 				epoch: TEXT_FIXTURE_EPOCH,
@@ -314,7 +313,11 @@ describe("native append commands", () => {
 				precondition: { kind: "none" as const },
 			};
 			expect(
-				await fixture.store.beginMutation(TEXT_FIXTURE_CONTEXT, descriptor),
+				await fixture.store.beginMutation(
+					TEXT_FIXTURE_CONTEXT,
+					descriptor,
+					"rest",
+				),
 			).toEqual({ ok: false, failure: { kind: "idempotency_key_required" } });
 			const result = await executeFileCommand(
 				gateway,
@@ -337,17 +340,10 @@ describe("native append commands", () => {
 			await seedLiveTextState(fixture.storage, { path, content: "base" });
 			const command = await appendCommand(path, "x", "append-uncertain-key");
 			const gateway = {
-				beginMutation: fixture.store.beginMutation.bind(fixture.store),
-				beginRenameSource: fixture.store.beginRenameSource.bind(fixture.store),
-				authorize: fixture.admissions.authorize.bind(fixture.admissions),
-				authorizeRenameSource: fixture.admissions.authorizeRenameSource.bind(
-					fixture.admissions,
-				),
+				...fixtureHistoryGateway(fixture),
 				commitFileCommand: async () => {
 					throw new Error("unknown commit RPC result");
 				},
-				finishAdmission: fixture.admissions.finish.bind(fixture.admissions),
-				readHistory: fixture.store.readHistory.bind(fixture.store),
 			};
 			await expect(
 				executeFileCommand(
@@ -409,6 +405,7 @@ describe("native append commands", () => {
 			const reservation = await fixture.coordinator.beginMutation(
 				TEXT_FIXTURE_CONTEXT,
 				descriptor,
+				"rest",
 				key,
 			);
 			if (!reservation.ok)
@@ -416,6 +413,7 @@ describe("native append commands", () => {
 			const admission = await fixture.admissions.authorize(
 				TEXT_FIXTURE_CONTEXT,
 				command.intent,
+				"rest",
 				reservation.lease.admission_id,
 			);
 			if (!admission.ok)
@@ -425,12 +423,14 @@ describe("native append commands", () => {
 				command.intent,
 				admission.ticket.id,
 				command,
+				"rest",
 			);
 			const replay = await fixture.store.commitFileCommand(
 				TEXT_FIXTURE_CONTEXT,
 				command.intent,
 				admission.ticket.id,
 				command,
+				"rest",
 			);
 			expect(replay).toEqual({ ...first, replayed: true });
 			expect(
@@ -463,6 +463,7 @@ describe("native append commands", () => {
 				command.intent,
 				ticket,
 				command,
+				"rest",
 				command.key,
 			);
 			expect(result).toMatchObject({
@@ -494,6 +495,7 @@ describe("native append commands", () => {
 					command.intent,
 					ticket,
 					command,
+					"rest",
 					command.key,
 				),
 			).toMatchObject({
@@ -532,6 +534,7 @@ describe("native append commands", () => {
 				command.intent,
 				ticket,
 				command,
+				"rest",
 				command.key,
 			);
 			expect(result).toEqual({
@@ -567,6 +570,7 @@ describe("native append commands", () => {
 								putIntent,
 								putTicket,
 								"changed",
+								"rest",
 								IdempotencyKeySchema.parse("append-put-race-put-key"),
 							),
 						).toMatchObject({ ok: true });
@@ -580,6 +584,7 @@ describe("native append commands", () => {
 						append.intent,
 						appendTicket,
 						append,
+						"rest",
 						append.key,
 					),
 				).toMatchObject({ ok: true });
@@ -618,6 +623,7 @@ describe("native append commands", () => {
 						command.intent,
 						ticket,
 						command,
+						"rest",
 						command.key,
 					),
 				).toEqual({ ok: false, failure: { kind: "invalid_ticket" } });
@@ -656,6 +662,7 @@ describe("native append commands", () => {
 						command.intent,
 						ticket,
 						command,
+						"rest",
 						command.key,
 					),
 				).toEqual({ ok: false, failure: { kind: "revoked" } });
@@ -695,6 +702,7 @@ describe("native append commands", () => {
 						command.intent,
 						ticket,
 						command,
+						"rest",
 						command.key,
 					),
 				).toEqual({
@@ -738,12 +746,14 @@ describe("native append commands", () => {
 					paths: [path],
 					precondition: deleteIntent.precondition,
 				},
+				"rest",
 				deleteKey,
 			);
 			if (!deleteLease.ok) throw new Error("DELETE reservation failed");
 			const deleteAdmission = await fixture.admissions.authorize(
 				TEXT_FIXTURE_CONTEXT,
 				deleteIntent,
+				"rest",
 				deleteLease.lease.admission_id,
 			);
 			if (!deleteAdmission.ok) throw new Error("DELETE authorization failed");
@@ -760,6 +770,7 @@ describe("native append commands", () => {
 								deleteIntent,
 								deleteAdmission.ticket.id,
 								undefined,
+								"rest",
 								deleteKey,
 							),
 						).toMatchObject({ ok: true });
@@ -773,6 +784,7 @@ describe("native append commands", () => {
 						append.intent,
 						appendTicket,
 						append,
+						"rest",
 						append.key,
 					),
 				).toEqual({ ok: false, failure: { kind: "tombstone" } });
@@ -814,6 +826,7 @@ describe("native append commands", () => {
 					path,
 					if_match: formatETag(TEXT_FIXTURE_EPOCH, 1),
 				}),
+				"rest",
 				renameKey,
 			);
 			if (!renameLease.ok) throw new Error("Rename reservation failed");
@@ -821,6 +834,7 @@ describe("native append commands", () => {
 				TEXT_FIXTURE_CONTEXT,
 				renameIntent,
 				renameLease.lease.admission_id,
+				"rest",
 				renameKey,
 			);
 			if (!renameAdmission.ok) throw new Error("Rename authorization failed");
@@ -843,6 +857,7 @@ describe("native append commands", () => {
 								renameIntent,
 								renameAdmission.ticket.id,
 								renameCommand,
+								"rest",
 								renameKey,
 							),
 						).toMatchObject({ ok: true });
@@ -856,6 +871,7 @@ describe("native append commands", () => {
 						append.intent,
 						appendTicket,
 						append,
+						"rest",
 						append.key,
 					),
 				).toEqual({ ok: false, failure: { kind: "tombstone" } });
@@ -906,6 +922,7 @@ describe("native append commands", () => {
 					command.intent,
 					ticket,
 					command,
+					"rest",
 					command.key,
 				);
 				expect(result).toEqual({ ok: false, failure: { kind: "tombstone" } });
@@ -940,6 +957,7 @@ describe("native append commands", () => {
 					command.intent,
 					ticket,
 					command,
+					"rest",
 					command.key,
 				);
 				expect(result).toEqual({
@@ -978,6 +996,7 @@ describe("native append commands", () => {
 						paths: [path],
 						precondition: { kind: "none" },
 					},
+					"rest",
 					key,
 				);
 				if (!reservation.ok)
@@ -985,6 +1004,7 @@ describe("native append commands", () => {
 				const admission = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					command.intent,
+					"rest",
 					reservation.lease.admission_id,
 				);
 				if (!admission.ok)
@@ -995,6 +1015,7 @@ describe("native append commands", () => {
 					command.intent,
 					admission.ticket.id,
 					command,
+					"rest",
 				);
 				expect(result).toEqual({ ok: false, failure: { kind: "not_found" } });
 				expect(captureTextStoreState(fixture.storage)).toEqual(before);

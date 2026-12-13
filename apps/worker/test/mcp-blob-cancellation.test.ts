@@ -4,6 +4,7 @@ import { pathKey } from "@vaultwire/protocol";
 import { admissionByteSnapshot } from "@worker/application/admission-budget";
 import type { BlobContentStore } from "@worker/application/blobs";
 import { readSlotCapacitySnapshot } from "@worker/application/read-budget";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { clearTestVault } from "@worker/test-fixtures/admission";
 import { TEXT_FIXTURE_EPOCH } from "@worker/test-fixtures/text-files";
@@ -53,7 +54,7 @@ async function fixture(store: BlobContentStore, completions: unknown[]) {
 			grant_id: "blob-grant",
 			scopes: ["vault:read"],
 		}),
-		() => gateway,
+		(_env, _request, route) => bindVaultRoute(gateway, route),
 		() => store,
 	);
 	return { worker, stub };

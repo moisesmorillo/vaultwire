@@ -3,6 +3,7 @@ import {
 	AdmissionFailureSchema,
 	AdmissionFinishResultSchema,
 	AdmissionResultSchema,
+	AdmissionRouteSchema,
 	AuthorizationContextSchema,
 	DescriptorPreparationSchema,
 	OperationDescriptorSchema,
@@ -13,6 +14,7 @@ import {
 	RequestAdmissionResultSchema,
 } from "@protocol/schemas/admission";
 import { MAX_APPEND_UNDER_HEADING_ENCODED_BYTES } from "@protocol/schemas/limits";
+import { AdmissionRouteSchema as PublicAdmissionRouteSchema } from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
 
 const epoch = "0000000000000000000000000000000a";
@@ -706,6 +708,18 @@ describe("admission contracts", () => {
 			);
 		},
 	);
+	it.each(["mcp", "rest"] as const)("accepts admission route %s", (route) => {
+		expect(AdmissionRouteSchema.parse(route)).toBe(route);
+	});
+	it.each(["MCP", "plugin", "", null])(
+		"rejects admission route %s",
+		(route) => {
+			expect(AdmissionRouteSchema.safeParse(route).success).toBe(false);
+		},
+	);
+	it("exports the admission route schema from the package root", () => {
+		expect(PublicAdmissionRouteSchema).toBe(AdmissionRouteSchema);
+	});
 	it("rejects unknown completion states", () => {
 		expect(AdmissionCompletionSchema.safeParse("unknown").success).toBe(false);
 	});

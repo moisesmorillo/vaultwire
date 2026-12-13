@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { admissionByteSnapshot } from "@worker/application/admission-budget";
 import { tryAcquireReadSlot } from "@worker/application/read-budget";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { clearTestVault } from "@worker/test-fixtures/admission";
@@ -39,7 +40,7 @@ async function fixture() {
 			grant_id: "admission-grant",
 			scopes: ["vault:read"],
 		}),
-		() => stub,
+		(_env, _request, route) => bindVaultRoute(stub, route),
 		() => new R2BlobStore(env.R2_BUCKET),
 	);
 }

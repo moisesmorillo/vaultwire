@@ -348,13 +348,17 @@ describe("real HTTP recovery and server acceptance", () => {
 	});
 	it("fences current and exact native content selection with the active path ticket", async () => {
 		await put("ticket.md", "content");
-		const begun = await vault().authorize(identity, {
-			op: "read",
-			paths: ["ticket.md"],
-			precondition: { kind: "none" },
-			payload_hash: EMPTY_PAYLOAD_HASH,
-			size: 0,
-		});
+		const begun = await vault().authorize(
+			identity,
+			{
+				op: "read",
+				paths: ["ticket.md"],
+				precondition: { kind: "none" },
+				payload_hash: EMPTY_PAYLOAD_HASH,
+				size: 0,
+			},
+			"rest",
+		);
 		expect(begun.ok).toBe(true);
 		if (!begun.ok) return;
 		const ticket = begun.ticket.id;
@@ -362,16 +366,16 @@ describe("real HTTP recovery and server acceptance", () => {
 			{ path: "ticket.md" },
 			{ path: "ticket.md", epoch, rev: 1 },
 		]) {
-			expect(await vault().readText(identity, selection, ticket)).toMatchObject(
-				{ ok: true, body: { etag: formatETag(epoch, 1) } },
-			);
+			expect(
+				await vault().readText(identity, selection, "rest", ticket),
+			).toMatchObject({ ok: true, body: { etag: formatETag(epoch, 1) } });
 		}
 		expect(
-			await vault().readText(identity, { path: "another.md" }, ticket),
+			await vault().readText(identity, { path: "another.md" }, "rest", ticket),
 		).toMatchObject({ ok: false, failure: { kind: "invalid_ticket" } });
 		await vault().finishAdmission(identity, ticket, "settled");
 		expect(
-			await vault().readText(identity, { path: "ticket.md" }, ticket),
+			await vault().readText(identity, { path: "ticket.md" }, "rest", ticket),
 		).toMatchObject({ ok: false, failure: { kind: "invalid_ticket" } });
 	});
 	it("streams inline control characters with UTF-16 range semantics and bounded encoded chunks", async () => {
@@ -404,13 +408,17 @@ describe("real HTTP recovery and server acceptance", () => {
 	it("keeps native content and blob tickets bound to path, grant, deadline, and current policy", async () => {
 		await put("native.md", "content");
 		for (const mode of ["blob", "expired", "revoked", "grant"] as const) {
-			const begun = await vault().authorize(identity, {
-				op: "read",
-				paths: ["native.md"],
-				precondition: { kind: "none" },
-				payload_hash: EMPTY_PAYLOAD_HASH,
-				size: 0,
-			});
+			const begun = await vault().authorize(
+				identity,
+				{
+					op: "read",
+					paths: ["native.md"],
+					precondition: { kind: "none" },
+					payload_hash: EMPTY_PAYLOAD_HASH,
+					size: 0,
+				},
+				"rest",
+			);
 			if (!begun.ok) throw new Error("Read admission denied");
 			const ticket = begun.ticket.id;
 			if (mode === "expired")
@@ -439,6 +447,7 @@ describe("real HTTP recovery and server acceptance", () => {
 					await vault().readBlobMetadata(
 						identity,
 						{ path: "native.md" },
+						"rest",
 						ticket,
 					),
 				).toMatchObject({ ok: true, body: { kind: "blob" } });
@@ -447,6 +456,7 @@ describe("real HTTP recovery and server acceptance", () => {
 					await vault().readBlobMetadata(
 						identity,
 						{ path: "native.md" },
+						"rest",
 						ticket,
 					),
 				).toMatchObject({ ok: false, failure: { kind: "invalid_ticket" } });
@@ -457,7 +467,7 @@ describe("real HTTP recovery and server acceptance", () => {
 						...(exact ? { epoch, rev: 1 } : {}),
 					};
 					expect(
-						await vault().readText(selectedIdentity, selection, ticket),
+						await vault().readText(selectedIdentity, selection, "rest", ticket),
 					).toMatchObject({
 						ok: false,
 						failure: {
@@ -465,7 +475,12 @@ describe("real HTTP recovery and server acceptance", () => {
 						},
 					});
 					expect(
-						await vault().readBlobMetadata(selectedIdentity, selection, ticket),
+						await vault().readBlobMetadata(
+							selectedIdentity,
+							selection,
+							"rest",
+							ticket,
+						),
 					).toMatchObject({
 						ok: false,
 						failure: {
@@ -619,13 +634,17 @@ describe("real HTTP recovery and server acceptance", () => {
 	});
 	it("reports the current epoch when authority changes after content admission", async () => {
 		await put("restored.md", "old epoch");
-		const begun = await vault().authorize(identity, {
-			op: "read",
-			paths: ["restored.md"],
-			precondition: { kind: "none" },
-			payload_hash: EMPTY_PAYLOAD_HASH,
-			size: 0,
-		});
+		const begun = await vault().authorize(
+			identity,
+			{
+				op: "read",
+				paths: ["restored.md"],
+				precondition: { kind: "none" },
+				payload_hash: EMPTY_PAYLOAD_HASH,
+				size: 0,
+			},
+			"rest",
+		);
 		if (!begun.ok) throw new Error("Read admission denied");
 		const currentEpoch = "b".repeat(32);
 		await runInDurableObject(vault(), async (_instance, state) => {
@@ -638,6 +657,7 @@ describe("real HTTP recovery and server acceptance", () => {
 			const result = await vault()[method](
 				identity,
 				{ path: "restored.md", epoch, rev: 1 },
+				"rest",
 				begun.ticket.id,
 			);
 			expect(result).toMatchObject({

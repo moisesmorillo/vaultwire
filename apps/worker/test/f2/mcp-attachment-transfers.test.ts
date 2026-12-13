@@ -7,6 +7,7 @@ import {
 	McpUploadAttachmentResultSchema,
 } from "@vaultwire/protocol";
 import productionWorker from "@worker/index";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { issueToken } from "@worker/test-fixtures/f2-mcp";
 import {
@@ -157,7 +158,7 @@ async function directCall(
 		}),
 		env,
 		async () => context,
-		() => vault(),
+		() => bindVaultRoute(vault(), "mcp"),
 		() => new R2BlobStore(env.R2_BUCKET),
 	);
 	return new Response(await response.text(), {

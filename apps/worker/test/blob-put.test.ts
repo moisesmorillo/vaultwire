@@ -12,6 +12,7 @@ import {
 } from "@worker/application/blobs";
 import { tryAcquireBodySlot } from "@worker/application/body-budget";
 import { FileOperationDenied } from "@worker/application/files";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { clearTestVault } from "@worker/test-fixtures/admission";
@@ -33,9 +34,11 @@ const stub = env.VAULTS.get(
 /** Forward only the authority calls the application upload needs. */
 function gateway(overrides: Partial<BlobPutGateway> = {}): BlobPutGateway {
 	return {
-		beginMutation: (...args) => stub.beginMutation(...args),
-		authorizeBlob: (...args) => stub.authorizeBlob(...args),
-		commitBlob: (...args) => stub.commitBlob(...args),
+		beginMutation: (...args) =>
+			bindVaultRoute(stub, "rest").beginMutation(...args),
+		authorizeBlob: (...args) =>
+			bindVaultRoute(stub, "rest").authorizeBlob(...args),
+		commitBlob: (...args) => bindVaultRoute(stub, "rest").commitBlob(...args),
 		finishAdmission: (...args) => stub.finishAdmission(...args),
 		...overrides,
 	};
@@ -153,7 +156,7 @@ describe("executeBlobPut", () => {
 				authorizeBlob: async (...args) => {
 					entered.release();
 					await resume.promise;
-					return stub.authorizeBlob(...args);
+					return bindVaultRoute(stub, "rest").authorizeBlob(...args);
 				},
 			}),
 			port,
@@ -276,7 +279,9 @@ describe("executeBlobPut", () => {
 					};
 					const authority = gateway({
 						authorizeBlob: async (...args) => {
-							const result = await stub.authorizeBlob(...args);
+							const result = await bindVaultRoute(stub, "rest").authorizeBlob(
+								...args,
+							);
 							if (stage === "authorize") {
 								entered.release();
 								await resume.promise;
@@ -288,7 +293,7 @@ describe("executeBlobPut", () => {
 								entered.release();
 								await resume.promise;
 							}
-							return stub.commitBlob(...args);
+							return bindVaultRoute(stub, "rest").commitBlob(...args);
 						},
 					});
 					const upload = executeBlobPut(
@@ -439,7 +444,7 @@ describe("executeBlobPut", () => {
 		const declared = await declaration();
 		const authority = gateway({
 			commitBlob: async (...args) => {
-				const result = await stub.commitBlob(...args);
+				const result = await bindVaultRoute(stub, "rest").commitBlob(...args);
 				expect(result.ok).toBe(true);
 				throw new Error("Lost committed result");
 			},
@@ -504,7 +509,9 @@ describe("executeBlobPut", () => {
 			};
 			const authority = gateway({
 				authorizeBlob: async (...args) => {
-					const result = await stub.authorizeBlob(...args);
+					const result = await bindVaultRoute(stub, "rest").authorizeBlob(
+						...args,
+					);
 					if (stage === "authorize") {
 						entered.release();
 						await resume.promise;
@@ -516,7 +523,7 @@ describe("executeBlobPut", () => {
 						entered.release();
 						await resume.promise;
 					}
-					return stub.commitBlob(...args);
+					return bindVaultRoute(stub, "rest").commitBlob(...args);
 				},
 				finishAdmission: async (...args) => {
 					if (stage === "finish") {
@@ -577,16 +584,16 @@ describe("executeBlobPut", () => {
 		const authority = gateway({
 			beginMutation: async (...args) => {
 				calls++;
-				return stub.beginMutation(...args);
+				return bindVaultRoute(stub, "rest").beginMutation(...args);
 			},
 			authorizeBlob: async (...args) => {
 				calls++;
-				return stub.authorizeBlob(...args);
+				return bindVaultRoute(stub, "rest").authorizeBlob(...args);
 			},
 
 			commitBlob: async (...args) => {
 				calls++;
-				return stub.commitBlob(...args);
+				return bindVaultRoute(stub, "rest").commitBlob(...args);
 			},
 			finishAdmission: async (...args) => {
 				calls++;
@@ -739,7 +746,7 @@ describe("executeBlobPut", () => {
 			};
 			const authority = gateway({
 				beginMutation: (context, descriptor) =>
-					stub.beginMutation(context, descriptor, "actual-owner-key"),
+					stub.beginMutation(context, descriptor, "rest", "actual-owner-key"),
 			});
 			const result = await executeBlobPut(
 				authority,

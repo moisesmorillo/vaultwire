@@ -191,6 +191,7 @@ function admissionRows(storage: DurableObjectStorage) {
 			admitted_at: number;
 			expires_at: number;
 			state: string;
+			route: string | null;
 		}>("SELECT * FROM operation_admissions ORDER BY id")
 		.toArray();
 }
@@ -245,7 +246,7 @@ function receiptRows(storage: DurableObjectStorage) {
 /** Authorize and prepare an independently usable active ticket for commit tests. */
 async function activeOperation(admissions: SqliteAdmissionAuthority) {
 	const prepared = await prepareOperation(context, intent);
-	const authorized = await admissions.authorize(context, intent);
+	const authorized = await admissions.authorize(context, intent, "rest");
 	return { prepared, authorized };
 }
 
@@ -316,11 +317,11 @@ function publishMetadata(tx: VaultTransaction) {
 }
 
 describe("vault mutation claim bootstrap", () => {
-	it("uses schema version 14", () => {
-		expect(SCHEMA_VERSION).toBe(14);
+	it("uses schema version 15", () => {
+		expect(SCHEMA_VERSION).toBe(15);
 	});
 
-	it("stores schema version 14 on fresh native storage", async () => {
+	it("stores schema version 15 on fresh native storage", async () => {
 		await withNativeStorage((storage) => {
 			clearTestVault(storage);
 			initializeVaultStorage(
@@ -334,7 +335,7 @@ describe("vault mutation claim bootstrap", () => {
 						"SELECT value FROM meta WHERE key = 'schema_version'",
 					)
 					.toArray(),
-			).toEqual([{ value: "14" }]);
+			).toEqual([{ value: "15" }]);
 		});
 	});
 
@@ -480,7 +481,11 @@ describe("native admission settlement behavior", () => {
 				precondition: { kind: "match", etag: formatETag(epoch, 1) },
 			};
 			const prepared = await prepareOperation(context, staleIntent);
-			const authorized = await admissions.authorize(context, staleIntent);
+			const authorized = await admissions.authorize(
+				context,
+				staleIntent,
+				"rest",
+			);
 			expectTicket(authorized);
 			const unrelatedIntent: OperationIntent = {
 				...staleIntent,
@@ -489,6 +494,7 @@ describe("native admission settlement behavior", () => {
 			const unrelatedTicket = await admissions.authorize(
 				context,
 				unrelatedIntent,
+				"rest",
 			);
 			expectTicket(unrelatedTicket);
 			seedClaim(
@@ -605,11 +611,11 @@ describe("native mutation claim lifecycle", () => {
 	it("creates one claim for a new key and no claim for unkeyed work", async () => {
 		await withMutationStore(async ({ storage, coordinator }) => {
 			const keyed = await captureOutcome(() =>
-				coordinator.beginMutation(context, descriptor, idempotencyKey),
+				coordinator.beginMutation(context, descriptor, "rest", idempotencyKey),
 			);
 			const keyedClaims = claimRows(storage);
 			const unkeyed = await captureOutcome(() =>
-				coordinator.beginMutation(context, descriptor),
+				coordinator.beginMutation(context, descriptor, "rest"),
 			);
 			expect.soft(keyed).toHaveProperty("value", {
 				ok: true,
@@ -630,7 +636,7 @@ describe("native mutation claim lifecycle", () => {
 
 	it("isolates client keys and reports a matching live claim as in progress", async () => {
 		await withMutationStore(async ({ storage, admissions, coordinator }) => {
-			const first = await admissions.reserve(context, descriptor);
+			const first = await admissions.reserve(context, descriptor, "rest");
 			expect(first.ok).toBe(true);
 			if (!first.ok) return;
 			seedClaim(
@@ -642,7 +648,7 @@ describe("native mutation claim lifecycle", () => {
 			const firstAdmission = admissionRows(storage);
 			const firstClaim = claimRows(storage);
 			const sameClient = await captureOutcome(() =>
-				coordinator.beginMutation(context, descriptor, idempotencyKey),
+				coordinator.beginMutation(context, descriptor, "rest", idempotencyKey),
 			);
 			expect
 				.soft(sameClient)
@@ -653,6 +659,7 @@ describe("native mutation claim lifecycle", () => {
 				coordinator.beginMutation(
 					{ ...context, client_id: "another-client" },
 					descriptor,
+					"rest",
 					idempotencyKey,
 				),
 			);
@@ -692,7 +699,7 @@ describe("native mutation claim lifecycle", () => {
 		await withMutationStore(
 			async ({ storage, admissions, coordinator, setNow }) => {
 				const prepared = await prepareOperation(context, intent);
-				const reserved = await admissions.reserve(context, descriptor);
+				const reserved = await admissions.reserve(context, descriptor, "rest");
 				expect(reserved.ok).toBe(true);
 				if (!reserved.ok) return;
 				const ticketId = reserved.lease.admission_id;
@@ -709,7 +716,12 @@ describe("native mutation claim lifecycle", () => {
 					state: "reserved",
 				});
 				setNow(20_000);
-				const active = await admissions.authorize(context, intent, ticketId);
+				const active = await admissions.authorize(
+					context,
+					intent,
+					"rest",
+					ticketId,
+				);
 				expectTicket(active);
 				const activeSnapshot = admissionRows(storage);
 				const claimSnapshot = claimRows(storage);
@@ -723,6 +735,7 @@ describe("native mutation claim lifecycle", () => {
 					admitted_at: 10_000,
 					expires_at: 70_000,
 					state: "active",
+					route: "rest",
 				});
 				expect(claimSnapshot).toEqual([
 					{
@@ -738,6 +751,7 @@ describe("native mutation claim lifecycle", () => {
 						context,
 						prepared,
 						active.ticket.id,
+						"rest",
 						idempotencyKey,
 						() => {
 							callbacks += 1;
@@ -760,7 +774,7 @@ describe("native mutation claim lifecycle", () => {
 describe("native admission finish characterization", () => {
 	it("retains claims through uncertain finish and removes them on settled finish", async () => {
 		await withMutationStore(async ({ storage, admissions }) => {
-			const begun = await admissions.reserve(context, descriptor);
+			const begun = await admissions.reserve(context, descriptor, "rest");
 			expect(begun.ok).toBe(true);
 			if (!begun.ok) return;
 			const ticket = begun.lease.admission_id;
@@ -808,7 +822,7 @@ describe("native mutation claim lifecycle", () => {
 				"2".padStart(32, "0"),
 			);
 			const preparedDescriptor = await prepareDescriptor(context, descriptor);
-			const original = await admissions.reserve(context, descriptor);
+			const original = await admissions.reserve(context, descriptor, "rest");
 			expect(original.ok).toBe(true);
 			if (!original.ok) return;
 			const originalId = original.lease.admission_id;
@@ -826,6 +840,7 @@ describe("native mutation claim lifecycle", () => {
 					admitted_at: 10_000,
 					expires_at: 70_000,
 					state: "reserved",
+					route: "rest",
 				},
 			]);
 			expect(originalClaim).toEqual([
@@ -838,7 +853,7 @@ describe("native mutation claim lifecycle", () => {
 
 			now = 70_000;
 			const replacement = await captureOutcome(() =>
-				coordinator.beginMutation(context, descriptor, idempotencyKey),
+				coordinator.beginMutation(context, descriptor, "rest", idempotencyKey),
 			);
 			expect.soft(replacement).toHaveProperty("value", {
 				ok: true,
@@ -859,6 +874,7 @@ describe("native mutation claim lifecycle", () => {
 				admitted_at: 70_000,
 				expires_at: 130_000,
 				state: "reserved",
+				route: "rest",
 			};
 			const replacementClaim = {
 				client_id: context.client_id,
@@ -892,6 +908,7 @@ describe("native mutation claim lifecycle", () => {
 						coordinator.beginMutation(
 							context,
 							{ ...descriptor, paths: [`cycle-${cycle}-${index}.md`] },
+							"rest",
 							IdempotencyKeySchema.parse(`cycle-${cycle}-key-${index}`),
 						),
 					);
@@ -901,6 +918,7 @@ describe("native mutation claim lifecycle", () => {
 					coordinator.beginMutation(
 						context,
 						{ ...descriptor, paths: [`cycle-${cycle}-overflow.md`] },
+						"rest",
 						IdempotencyKeySchema.parse(`cycle-${cycle}-overflow`),
 					),
 				);
@@ -936,6 +954,7 @@ describe("native mutation claim lifecycle", () => {
 						coordinator.beginMutation(
 							overflowContext,
 							descriptor,
+							"rest",
 							IdempotencyKeySchema.parse(`global-overflow-${cycle}`),
 						),
 					);
@@ -962,10 +981,14 @@ describe("native mutation claim lifecycle", () => {
 					for (let refill = 0; refill < 16; refill += 1) {
 						const beforeAdmissions = admissionRows(storage);
 						const beforeClaims = claimRows(storage);
-						const result = await admissions.reserve(cleanupContext, {
-							...descriptor,
-							paths: [`cleanup-${cycle}-${refill}.md`],
-						});
+						const result = await admissions.reserve(
+							cleanupContext,
+							{
+								...descriptor,
+								paths: [`cleanup-${cycle}-${refill}.md`],
+							},
+							"rest",
+						);
 						expect(result.ok).toBe(true);
 						if (!result.ok) return;
 						const newAdmissionId = result.lease.admission_id;
@@ -1049,6 +1072,7 @@ describe("native mutation coordinator", () => {
 					context,
 					prepared,
 					authorized.ticket.id,
+					"rest",
 					idempotencyKey,
 					(tx) => {
 						callbacks += 1;
@@ -1061,6 +1085,7 @@ describe("native mutation coordinator", () => {
 					context,
 					prepared,
 					authorized.ticket.id,
+					"rest",
 					idempotencyKey,
 					(tx) => {
 						callbacks += 1;
@@ -1110,13 +1135,18 @@ describe("native mutation coordinator", () => {
 			/** Authorize one path request and capture its result without publishing on refusal. */
 			const attempt = async (operationIntent: OperationIntent) => {
 				const prepared = await prepareOperation(context, operationIntent);
-				const authorized = await admissions.authorize(context, operationIntent);
+				const authorized = await admissions.authorize(
+					context,
+					operationIntent,
+					"rest",
+				);
 				expectTicket(authorized);
 				return captureOutcome(() =>
 					coordinator.commit(
 						context,
 						prepared,
 						authorized.ticket.id,
+						"rest",
 						undefined,
 						() => {
 							callbacks += 1;
@@ -1179,6 +1209,7 @@ describe("native mutation coordinator", () => {
 				const authorized = await admissions.authorize(
 					operationContext,
 					staleIntent,
+					"rest",
 				);
 				expectTicket(authorized);
 				return captureOutcome(() =>
@@ -1186,6 +1217,7 @@ describe("native mutation coordinator", () => {
 						operationContext,
 						prepared,
 						authorized.ticket.id,
+						"rest",
 						undefined,
 						() => {
 							callbacks += 1;
@@ -1236,6 +1268,7 @@ describe("native mutation coordinator", () => {
 					context,
 					different,
 					authorized.ticket.id,
+					"rest",
 					idempotencyKey,
 					() => {
 						callbacks += 1;
@@ -1265,7 +1298,11 @@ describe("native mutation coordinator", () => {
 				size: bodyPayload.size,
 			};
 			const different = await prepareOperation(context, differentIntent);
-			const second = await admissions.authorize(context, differentIntent);
+			const second = await admissions.authorize(
+				context,
+				differentIntent,
+				"rest",
+			);
 			expectTicket(second);
 			seedClaim(
 				storage,
@@ -1282,6 +1319,7 @@ describe("native mutation coordinator", () => {
 					context,
 					different,
 					firstTicket.ticket.id,
+					"rest",
 					idempotencyKey,
 					() => {
 						callbacks += 1;
@@ -1308,7 +1346,11 @@ describe("native mutation coordinator", () => {
 				size: bodyPayload.size,
 			};
 			const different = await prepareOperation(context, differentIntent);
-			const authorized = await admissions.authorize(context, differentIntent);
+			const authorized = await admissions.authorize(
+				context,
+				differentIntent,
+				"rest",
+			);
 			expectTicket(authorized);
 			seedClaim(
 				storage,
@@ -1334,6 +1376,7 @@ describe("native mutation coordinator", () => {
 					context,
 					different,
 					authorized.ticket.id,
+					"rest",
 					idempotencyKey,
 					() => {
 						callbacks += 1;
@@ -1359,7 +1402,11 @@ describe("native mutation coordinator", () => {
 					precondition: { kind: "match", etag: formatETag(epoch, 1) },
 				};
 				const prepared = await prepareOperation(context, staleIntent);
-				const authorized = await admissions.authorize(context, staleIntent);
+				const authorized = await admissions.authorize(
+					context,
+					staleIntent,
+					"rest",
+				);
 				expectTicket(authorized);
 				const newerPayload = await prepareTextPayload(
 					new TextEncoder().encode("newer"),
@@ -1390,6 +1437,7 @@ describe("native mutation coordinator", () => {
 						context,
 						prepared,
 						authorized.ticket.id,
+						"rest",
 						oldKey,
 						() => {
 							callbacks += 1;
@@ -1428,6 +1476,7 @@ describe("native mutation coordinator", () => {
 					context,
 					prepared,
 					authorized.ticket.id,
+					"rest",
 					idempotencyKey,
 					() => {
 						callbacks += 1;
@@ -1445,10 +1494,14 @@ describe("native mutation coordinator", () => {
 	it("rejects a claim bound to another admission without changing either owner", async () => {
 		await withMutationStore(async ({ storage, admissions, coordinator }) => {
 			const first = await activeOperation(admissions);
-			const second = await admissions.authorize(context, {
-				...intent,
-				paths: ["second.md"],
-			});
+			const second = await admissions.authorize(
+				context,
+				{
+					...intent,
+					paths: ["second.md"],
+				},
+				"rest",
+			);
 			const firstTicket = first.authorized;
 			expectTicket(firstTicket);
 			expectTicket(second);
@@ -1460,6 +1513,7 @@ describe("native mutation coordinator", () => {
 					context,
 					first.prepared,
 					firstTicket.ticket.id,
+					"rest",
 					idempotencyKey,
 					() => receipt,
 				),
@@ -1493,6 +1547,7 @@ describe("native mutation coordinator", () => {
 					context,
 					prepared,
 					authorized.ticket.id,
+					"rest",
 					idempotencyKey,
 					() => {
 						callbacks += 1;
@@ -1511,6 +1566,7 @@ describe("native mutation coordinator", () => {
 					{ ...context, grant_id: "other-grant", scopes: [] },
 					prepared,
 					authorized.ticket.id,
+					"rest",
 					idempotencyKey,
 					() => {
 						callbacks += 1;
@@ -1537,6 +1593,7 @@ describe("native mutation coordinator", () => {
 					context,
 					prepared,
 					authorized.ticket.id,
+					"rest",
 					idempotencyKey,
 					() => {
 						callbacks += 1;
@@ -1555,6 +1612,7 @@ describe("native mutation coordinator", () => {
 					{ ...context, grant_id: "other-grant", scopes: [] },
 					prepared,
 					authorized.ticket.id,
+					"rest",
 					idempotencyKey,
 					() => {
 						callbacks += 1;
@@ -1575,10 +1633,14 @@ describe("native mutation coordinator", () => {
 	it("does not settle a different operation when a retry ticket is unrelated", async () => {
 		await withMutationStore(async ({ storage, admissions, coordinator }) => {
 			const first = await activeOperation(admissions);
-			const second = await admissions.authorize(context, {
-				...intent,
-				paths: ["other.md"],
-			});
+			const second = await admissions.authorize(
+				context,
+				{
+					...intent,
+					paths: ["other.md"],
+				},
+				"rest",
+			);
 			expectTicket(first.authorized);
 			expectTicket(second);
 			seedClaim(
@@ -1595,6 +1657,7 @@ describe("native mutation coordinator", () => {
 					context,
 					first.prepared,
 					second.ticket.id,
+					"rest",
 					IdempotencyKeySchema.parse("other-key-0001"),
 					() => {
 						callbacks += 1;
@@ -1637,6 +1700,7 @@ describe("native mutation coordinator", () => {
 					context,
 					prepared,
 					authorized.ticket.id,
+					"rest",
 					idempotencyKey,
 					(tx) => {
 						publisherCallbacks += 1;
@@ -1673,6 +1737,7 @@ describe("native mutation coordinator", () => {
 					context,
 					prepared,
 					authorized.ticket.id,
+					"rest",
 					idempotencyKey,
 					(tx) => {
 						typedDenialCallbacks += 1;
@@ -1715,6 +1780,7 @@ describe("native mutation coordinator", () => {
 			const receiptAuthorized = await admissions.authorize(
 				context,
 				receiptIntent,
+				"rest",
 			);
 			expectTicket(receiptAuthorized);
 			seedClaim(
@@ -1739,6 +1805,7 @@ describe("native mutation coordinator", () => {
 					context,
 					receiptPrepared,
 					receiptAuthorized.ticket.id,
+					"rest",
 					receiptKey,
 					(tx) => {
 						receiptCallbacks += 1;

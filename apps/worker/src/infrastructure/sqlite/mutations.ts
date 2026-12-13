@@ -1,4 +1,5 @@
 import type {
+	AdmissionRoute,
 	AuthorizationContext,
 	BlobAuthorizationResult,
 	IdempotencyKey,
@@ -77,13 +78,15 @@ export class SqliteMutationCoordinator {
 	/** Set after a committed write whose memory projection threw. Cleared by the Vault. */
 	private memoryRepairRequested = false;
 
-	/** Validate a descriptor and reserve its admission with an optional durable key claim. */
+	/** Validate a descriptor and reserve its admission on `route` with an optional durable key claim. */
 	async beginMutation(
 		context: AuthorizationContext,
 		descriptor: OperationDescriptor,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationBeginResult> {
-		if (key === undefined) return this.admissions.reserve(context, descriptor);
+		if (key === undefined)
+			return this.admissions.reserve(context, descriptor, route);
 		if (!IdempotencyKeySchema.safeParse(key).success)
 			return { ok: false, failure: { kind: "invalid_request" } };
 
@@ -165,6 +168,7 @@ export class SqliteMutationCoordinator {
 					tx,
 					context,
 					prepared,
+					route,
 				);
 				if (!reservation.ok) return reservation;
 				tx.insert(mutationClaims)
@@ -183,10 +187,11 @@ export class SqliteMutationCoordinator {
 		}
 	}
 
-	/** Reserve a source-only rename lease and optional key claim before reading the destination body. */
+	/** Reserve a source-only rename lease on `route` and an optional key claim before reading the destination body. */
 	async beginRenameSource(
 		context: AuthorizationContext,
 		reservation: RenameReservation,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationBeginResult> {
 		let prepared: PreparedRenameSourceReservation;
@@ -198,7 +203,7 @@ export class SqliteMutationCoordinator {
 			throw error;
 		}
 		if (key === undefined)
-			return this.admissions.reserveRenameSource(context, prepared);
+			return this.admissions.reserveRenameSource(context, prepared, route);
 		if (!IdempotencyKeySchema.safeParse(key).success)
 			return { ok: false, failure: { kind: "invalid_request" } };
 		return this.db.transaction((tx) => {
@@ -261,6 +266,7 @@ export class SqliteMutationCoordinator {
 				tx,
 				context,
 				prepared,
+				route,
 				priorReceipt !== undefined,
 			);
 			if (!result.ok) return result;
@@ -275,11 +281,12 @@ export class SqliteMutationCoordinator {
 		});
 	}
 
-	/** Bind the upload ticket and check receipts in one RPC, before external content effects. */
+	/** Bind the upload ticket on `route` and check receipts in one RPC, before external content effects. */
 	async authorizeBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		admissionId: string,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<BlobAuthorizationResult> {
 		if (intent.op !== "put")
@@ -287,13 +294,14 @@ export class SqliteMutationCoordinator {
 		const authorized = await this.admissions.authorize(
 			context,
 			intent,
+			route,
 			admissionId,
 		);
 		if (!authorized.ok) return authorized;
 		try {
 			const operation = await prepareOperation(context, intent);
 			return (
-				this.preflight(context, operation, authorized.ticket.id, key) ??
+				this.preflight(context, operation, authorized.ticket.id, route, key) ??
 				authorized
 			);
 		} catch (error) {
@@ -374,19 +382,21 @@ export class SqliteMutationCoordinator {
 		return { ok: true, response, replayed: true };
 	}
 
-	/** Recheck active ticket and key ownership before a bounded append reads current text. */
+	/** Recheck active ticket, route, and key ownership before a bounded append reads current text. */
 	assertActiveTicketInTransaction(
 		tx: VaultTransaction,
 		context: AuthorizationContext,
 		operation: PreparedOperation,
 		ticketId: string,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): void {
-		this.admissions.assertActiveTicketInTransaction(
+		this.admissions.assertMutationTicketInTransaction(
 			tx,
 			context,
 			operation,
 			ticketId,
+			route,
 			key,
 		);
 	}
@@ -400,11 +410,12 @@ export class SqliteMutationCoordinator {
 		this.admissions.assertPreconditionsInTransaction(tx, context, operation);
 	}
 
-	/** Recheck current policy and active ticket before a blob adapter performs asynchronous metadata I/O. */
+	/** Recheck current policy, active ticket, and route before a blob adapter performs asynchronous metadata I/O. */
 	preflight(
 		context: AuthorizationContext,
 		operation: PreparedOperation,
 		ticketId: string,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): TextMutationResult | undefined {
 		return this.db.transaction((tx) => {
@@ -426,11 +437,12 @@ export class SqliteMutationCoordinator {
 				if (replay) return replay;
 			}
 			try {
-				this.admissions.assertActiveTicketInTransaction(
+				this.admissions.assertMutationTicketInTransaction(
 					tx,
 					context,
 					operation,
 					ticketId,
+					route,
 					key,
 				);
 			} catch (error) {
@@ -533,11 +545,15 @@ export class SqliteMutationCoordinator {
 		);
 	}
 
-	/** Check policy, replay receipts, and atomically consume, publish, and store successful results. */
+	/**
+	 * Check policy, replay receipts, and atomically consume, publish, and store successful
+	 * results. A replay returns before the ticket checks; the ticket must then carry `route`.
+	 */
 	commit(
 		context: AuthorizationContext,
 		operation: PreparedOperation,
 		ticketId: string,
+		route: AdmissionRoute,
 		key: IdempotencyKey | undefined,
 		publish: (tx: VaultTransaction) => MutationReceipt,
 	): TextMutationResult {
@@ -601,11 +617,12 @@ export class SqliteMutationCoordinator {
 			}
 
 			try {
-				this.admissions.assertActiveTicketInTransaction(
+				this.admissions.assertMutationTicketInTransaction(
 					tx,
 					context,
 					operation,
 					ticketId,
+					route,
 					key,
 				);
 				this.admissions.assertPreconditionsInTransaction(
@@ -614,7 +631,13 @@ export class SqliteMutationCoordinator {
 					operation,
 				);
 				this.capacity.assertCanPublish(tx, operation.descriptor);
-				this.admissions.consumeInTransaction(tx, context, operation, ticketId);
+				this.admissions.consumeInTransaction(
+					tx,
+					context,
+					operation,
+					ticketId,
+					route,
+				);
 			} catch (error) {
 				if (
 					error instanceof AdmissionDenied ||

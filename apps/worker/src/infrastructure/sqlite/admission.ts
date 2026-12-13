@@ -3,6 +3,7 @@ import type {
 	AdmissionFailure,
 	AdmissionFinishResult,
 	AdmissionResult,
+	AdmissionRoute,
 	AuthorizationContext,
 	CurrentEpochOperation,
 	CurrentEpochResult,
@@ -64,13 +65,19 @@ const MAX_VAULT_ADMISSIONS = 1_024;
 export class SqliteAdmissionAuthority {
 	private readonly db;
 
-	/** Create a Drizzle session over native storage and retain the authority's clock and ticket-ID ports. Schema bootstrap stays separate. */
+	/**
+	 * Create a Drizzle session over native storage and retain the authority's clock and ticket-ID
+	 * ports. Schema bootstrap stays separate. `guidesEnabled` reports whether the folder-guide
+	 * feature is on. It decides whether a legacy admission without a stored route may still
+	 * activate or publish; absent, the feature is off.
+	 */
 	constructor(
 		storage: DurableObjectStorage,
 		private readonly ports: {
 			now: () => number;
 			newTicketId: () => string;
 			logger?: Logger;
+			guidesEnabled?: () => boolean;
 		},
 	) {
 		this.db = drizzle(storage, { schema: vaultSchema, logger: ports.logger });
@@ -114,10 +121,11 @@ export class SqliteAdmissionAuthority {
 		}
 	}
 
-	/** Validate policy and reserve one durable client slot before body processing. */
+	/** Validate policy and reserve one durable client slot, stored with its route, before body processing. */
 	async reserve(
 		context: AuthorizationContext,
 		descriptor: OperationDescriptor,
+		route: AdmissionRoute,
 	): Promise<RequestAdmissionResult> {
 		let prepared: PreparedDescriptor;
 		try {
@@ -128,7 +136,7 @@ export class SqliteAdmissionAuthority {
 		}
 		try {
 			return this.db.transaction((tx) =>
-				this.reserveInTransaction(tx, context, prepared),
+				this.reserveInTransaction(tx, context, prepared, route),
 			);
 		} catch (error) {
 			if (error instanceof AdmissionDenied) return denied(error.failure);
@@ -136,13 +144,14 @@ export class SqliteAdmissionAuthority {
 		}
 	}
 
-	/** Reserve a validated source-only rename lease through the shared native limits. */
+	/** Reserve a validated source-only rename lease, stored with its route, through the shared native limits. */
 	reserveRenameSource(
 		context: AuthorizationContext,
 		prepared: PreparedRenameSourceReservation,
+		route: AdmissionRoute,
 	): RequestAdmissionResult {
 		return this.db.transaction((tx) =>
-			this.reserveRenameSourceInTransaction(tx, context, prepared),
+			this.reserveRenameSourceInTransaction(tx, context, prepared, route),
 		);
 	}
 
@@ -182,11 +191,12 @@ export class SqliteAdmissionAuthority {
 		return identity.data;
 	}
 
-	/** Reserve a source lease in the caller transaction without treating it as a complete descriptor. */
+	/** Reserve a source lease with its route in the caller transaction without treating it as a complete descriptor. */
 	reserveRenameSourceInTransaction(
 		tx: VaultTransaction,
 		context: AuthorizationContext,
 		prepared: PreparedRenameSourceReservation,
+		route: AdmissionRoute,
 		allowStaleSource = false,
 	): RequestAdmissionResult {
 		let identity: AuthorizationContext;
@@ -254,16 +264,18 @@ export class SqliteAdmissionAuthority {
 				admittedAt: now,
 				expiresAt,
 				state: "reserved",
+				route,
 			})
 			.run();
 		return { ok: true, lease: { admission_id: id, expires_at: expiresAt } };
 	}
 
-	/** Reserve one prepared descriptor inside the caller's transaction using the existing policy and limits. */
+	/** Reserve one prepared descriptor with its route inside the caller's transaction using the existing policy and limits. */
 	reserveInTransaction(
 		tx: VaultTransaction,
 		context: AuthorizationContext,
 		prepared: PreparedDescriptor,
+		route: AdmissionRoute,
 	): RequestAdmissionResult {
 		const currentEpoch = assertPolicyInTransaction(tx, context, prepared);
 		const now = this.ports.now();
@@ -287,6 +299,7 @@ export class SqliteAdmissionAuthority {
 				admittedAt: now,
 				expiresAt,
 				state: "reserved",
+				route,
 			})
 			.run();
 		return { ok: true, lease: { admission_id: id, expires_at: expiresAt } };
@@ -382,11 +395,15 @@ export class SqliteAdmissionAuthority {
 		});
 	}
 
-	/** Bind a complete rename to its source lease and retain the original deadline. */
+	/**
+	 * Bind a complete rename to its source lease and retain the original deadline. The lease must
+	 * carry the caller's route; see {@link SqliteAdmissionAuthority.routeFailure}.
+	 */
 	async authorizeRenameSource(
 		context: AuthorizationContext,
 		intent: OperationIntent,
 		admissionId: string,
+		route: AdmissionRoute,
 		key?: string,
 	): Promise<AdmissionResult> {
 		let prepared: PreparedOperation;
@@ -448,6 +465,8 @@ export class SqliteAdmissionAuthority {
 				reserved.expiresAt <= now
 			)
 				return denied({ kind: "invalid_ticket" });
+			const leaseRouteFailure = this.routeFailure(reserved, route, now);
+			if (leaseRouteFailure) return denied(leaseRouteFailure);
 			tx.update(operationAdmissions)
 				.set({ state: "active", fingerprint: prepared.fingerprint })
 				.where(
@@ -483,10 +502,15 @@ export class SqliteAdmissionAuthority {
 		});
 	}
 
-	/** Authorize full intent, binding its reservation or charging one active slot. */
+	/**
+	 * Authorize full intent, binding its reservation or charging one active slot stored with
+	 * `route`. A bound reservation must carry the caller's route; see
+	 * {@link SqliteAdmissionAuthority.routeFailure}.
+	 */
 	async authorize(
 		context: AuthorizationContext,
 		intent: OperationIntent,
+		route: AdmissionRoute,
 		admissionId?: string,
 	): Promise<AdmissionResult> {
 		let prepared: PreparedOperation;
@@ -518,6 +542,8 @@ export class SqliteAdmissionAuthority {
 						reserved.expiresAt <= now
 					)
 						return denied({ kind: "invalid_ticket" });
+					const reservedRouteFailure = this.routeFailure(reserved, route, now);
+					if (reservedRouteFailure) return denied(reservedRouteFailure);
 					tx.update(operationAdmissions)
 						.set({ state: "active", fingerprint: prepared.fingerprint })
 						.where(
@@ -571,6 +597,7 @@ export class SqliteAdmissionAuthority {
 						admittedAt: now,
 						expiresAt,
 						state: "active",
+						route,
 					})
 					.run();
 				return { ok: true, ticket: { id, expires_at: expiresAt } };
@@ -589,6 +616,44 @@ export class SqliteAdmissionAuthority {
 		ticketId: string,
 		key?: string,
 	): void {
+		this.activeTicketInTransaction(tx, context, operation, ticketId, key);
+	}
+
+	/**
+	 * Check an active mutation ticket as {@link SqliteAdmissionAuthority.assertActiveTicketInTransaction}
+	 * does, then check that the ticket carries the caller's route. Publication paths use it
+	 * before they read or change file state.
+	 *
+	 * @throws AdmissionDenied with `invalid_ticket` for another stored route, or with
+	 * `admission_limited` for a legacy row while folder guides are on.
+	 */
+	assertMutationTicketInTransaction(
+		tx: VaultTransaction,
+		context: AuthorizationContext,
+		operation: PreparedOperation,
+		ticketId: string,
+		route: AdmissionRoute,
+		key?: string,
+	): void {
+		const observed = this.activeTicketInTransaction(
+			tx,
+			context,
+			operation,
+			ticketId,
+			key,
+		);
+		const failure = this.routeFailure(observed, route, this.ports.now());
+		if (failure) throw new AdmissionDenied(failure);
+	}
+
+	/** Check native policy, ticket identity, deadline, and key ownership, then return the observed row. */
+	private activeTicketInTransaction(
+		tx: VaultTransaction,
+		context: AuthorizationContext,
+		operation: PreparedOperation,
+		ticketId: string,
+		key?: string,
+	): AdmissionRow {
 		const currentEpoch = assertPolicyInTransaction(tx, context, operation);
 		const now = this.ports.now();
 		const observed = tx
@@ -620,6 +685,30 @@ export class SqliteAdmissionAuthority {
 				: claim?.clientId !== context.client_id || claim.key !== key
 		)
 			throw new AdmissionDenied({ kind: "invalid_ticket" });
+		return observed;
+	}
+
+	/**
+	 * Compare the caller's route with the route stored on an admission row. A matching route
+	 * passes. Another stored route returns `invalid_ticket`. A legacy row (`NULL`, created before
+	 * schema 13) passes while folder guides are off. While they are on it returns
+	 * `admission_limited`, retryable after the time left until the row deadline (at least one
+	 * second). The row and its claim stay; they expire at their normal deadline.
+	 *
+	 * @param now - Current time in Unix milliseconds.
+	 */
+	private routeFailure(
+		row: AdmissionRow,
+		route: AdmissionRoute,
+		now: number,
+	): AdmissionFailure | undefined {
+		if (row.route === route) return undefined;
+		if (row.route !== null) return { kind: "invalid_ticket" };
+		if (!(this.ports.guidesEnabled?.() ?? false)) return undefined;
+		return {
+			kind: "admission_limited",
+			retry_after_seconds: Math.max(1, Math.ceil((row.expiresAt - now) / 1000)),
+		};
 	}
 
 	/** Check the authoritative file precondition without consuming its ticket. */
@@ -722,12 +811,17 @@ export class SqliteAdmissionAuthority {
 		}
 	}
 
-	/** Check policy, ticket ownership, expiry, fingerprint, and file preconditions in the caller transaction. */
+	/**
+	 * Check policy, ticket ownership, route, expiry, fingerprint, and file preconditions in the
+	 * caller transaction, then delete the ticket. The route check is the one of
+	 * {@link SqliteAdmissionAuthority.routeFailure}.
+	 */
 	consumeInTransaction(
 		tx: VaultTransaction,
 		context: AuthorizationContext,
 		operation: PreparedOperation,
 		ticketId: string,
+		route: AdmissionRoute,
 	): void {
 		const currentEpoch = assertPolicyInTransaction(tx, context, operation);
 		if (operation.intent.op === "read")
@@ -750,6 +844,8 @@ export class SqliteAdmissionAuthority {
 			observed.expiresAt <= now
 		)
 			throw new AdmissionDenied({ kind: "invalid_ticket" });
+		const routeFailure = this.routeFailure(observed, route, now);
+		if (routeFailure) throw new AdmissionDenied(routeFailure);
 
 		this.assertPreconditionsInTransaction(tx, context, operation);
 

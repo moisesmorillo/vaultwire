@@ -1,4 +1,5 @@
 import type {
+	AdmissionRoute,
 	AuthorizationContext,
 	HistoryRequest,
 	IdempotencyKey,
@@ -92,10 +93,11 @@ export class SqliteTextStore {
 		this.history = new SqliteHistoryStore(storage, coordinator, ports);
 	}
 
-	/** Reserve a ticket and optional idempotency claim for a text mutation. */
+	/** Reserve a ticket on `route` and an optional idempotency claim for a text mutation. */
 	async beginMutation(
 		context: AuthorizationContext,
 		descriptor: OperationDescriptor,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationBeginResult> {
 		const parsed = OperationDescriptorSchema.safeParse(descriptor);
@@ -109,10 +111,10 @@ export class SqliteTextStore {
 				return { ok: false, failure: { kind: "invalid_request" } };
 			if (key === undefined)
 				return { ok: false, failure: { kind: "idempotency_key_required" } };
-			return this.coordinator.beginMutation(context, parsed.data, key);
+			return this.coordinator.beginMutation(context, parsed.data, route, key);
 		}
 		if (parsed.data.op === "restore")
-			return this.coordinator.beginMutation(context, parsed.data, key);
+			return this.coordinator.beginMutation(context, parsed.data, route, key);
 		const textDescriptor = TextMutationDescriptorSchema.safeParse(parsed.data);
 		if (!textDescriptor.success)
 			return { ok: false, failure: { kind: "invalid_request" } };
@@ -122,15 +124,21 @@ export class SqliteTextStore {
 			parsed.data.op !== "delete"
 		)
 			return { ok: false, failure: { kind: "not_implemented" } };
-		return this.coordinator.beginMutation(context, textDescriptor.data, key);
+		return this.coordinator.beginMutation(
+			context,
+			textDescriptor.data,
+			route,
+			key,
+		);
 	}
 
-	/** Recompute payload identity, consume the ticket, and publish text plus receipt atomically. */
+	/** Recompute payload identity, consume the ticket on `route`, and publish text plus receipt atomically. */
 	async commitText(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
 		content: string | undefined,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationResult> {
 		const parsed = TextMutationIntentSchema.safeParse(intent);
@@ -180,8 +188,13 @@ export class SqliteTextStore {
 		if (!Number.isSafeInteger(now))
 			return { ok: false, failure: { kind: "invalid_request" } };
 		try {
-			return this.coordinator.commit(context, operation, ticketId, key, (tx) =>
-				publishText(tx, context, operationIntent, content, now),
+			return this.coordinator.commit(
+				context,
+				operation,
+				ticketId,
+				route,
+				key,
+				(tx) => publishText(tx, context, operationIntent, content, now),
 			);
 		} catch (error) {
 			if (error instanceof FileOperationDenied)
@@ -190,11 +203,12 @@ export class SqliteTextStore {
 		}
 	}
 
-	/** Verify immutable R2 evidence, then atomically publish one blob reference. */
+	/** Verify immutable R2 evidence, then atomically publish one blob reference under the ticket on `route`. */
 	async commitBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationResult> {
 		const parsed = TextMutationIntentSchema.safeParse(intent);
@@ -221,6 +235,7 @@ export class SqliteTextStore {
 			context,
 			operation,
 			ticketId,
+			route,
 			key,
 		);
 		if (preflight) return preflight;
@@ -261,6 +276,7 @@ export class SqliteTextStore {
 				context,
 				operation,
 				ticketId,
+				route,
 				key,
 				(tx) => {
 					assertBlobGcPublicationFence(
@@ -297,21 +313,23 @@ export class SqliteTextStore {
 		});
 	}
 
-	/** Reserve rename source capacity before the body reveals its destination. */
+	/** Reserve rename source capacity on `route` before the body reveals its destination. */
 	beginRenameSource(
 		context: AuthorizationContext,
 		reservation: RenameReservation,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	) {
-		return this.coordinator.beginRenameSource(context, reservation, key);
+		return this.coordinator.beginRenameSource(context, reservation, route, key);
 	}
 
-	/** Commit one native history command through the shared admission coordinator. */
+	/** Commit one native history command through the shared admission coordinator, under the ticket on `route`. */
 	commitFileCommand(
 		context: AuthorizationContext,
 		intent: OperationIntent,
 		ticketId: string,
 		command: ImmutableFileCommand,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationResult> {
 		return this.history.commitFileCommand(
@@ -319,6 +337,7 @@ export class SqliteTextStore {
 			intent,
 			ticketId,
 			command,
+			route,
 			key,
 		);
 	}

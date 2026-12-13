@@ -50,14 +50,33 @@ const createEpoch = () =>
 
 describe("Vault SQLite persistence", () => {
 	it("uses generated relational DDL and keeps engine-specific FTS DDL separate", () => {
-		const relationalDdl = RELATIONAL_SCHEMA_STATEMENTS.join("\n");
+		const routeStatement =
+			"ALTER TABLE `operation_admissions` ADD `route` text;";
+		const created = RELATIONAL_SCHEMA_STATEMENTS.filter(
+			(statement) => statement !== routeStatement,
+		);
+		const admissions = created.find((statement) =>
+			statement.startsWith("CREATE TABLE `operation_admissions`"),
+		);
+		if (admissions === undefined)
+			throw new Error("Generated admission table is missing");
+		const relationalDdl = created
+			.join("\n")
+			.replace(
+				admissions,
+				admissions.replace(
+					"`state` text NOT NULL,\n",
+					"`state` text NOT NULL, route TEXT CHECK (route IN ('mcp','rest')),\n",
+				),
+			);
 		expect(SCHEMA.startsWith(relationalDdl)).toBe(true);
 		const ftsDdl = SCHEMA.slice(relationalDdl.length).trim();
 		expect(ftsDdl).toMatch(/^CREATE VIRTUAL TABLE files_fts USING fts5\(/);
 		expect(ftsDdl).toContain(
 			"tokenize = 'trigram case_sensitive 0 remove_diacritics 1'",
 		);
-		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(55);
+		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(56);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-1)).toBe(routeStatement);
 	});
 
 	it("initializes the frozen schema and canonical metadata", async () => {

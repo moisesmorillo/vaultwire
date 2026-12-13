@@ -50,12 +50,17 @@ describe("native publication query budgets", () => {
 					payload_hash: hash,
 					size: 1_500_000,
 				};
-				const lease = await store.beginMutation(TEXT_FIXTURE_CONTEXT, intent);
+				const lease = await store.beginMutation(
+					TEXT_FIXTURE_CONTEXT,
+					intent,
+					"rest",
+				);
 				if (!lease.ok)
 					throw new Error(`Reservation failed: ${lease.failure.kind}`);
 				const ticket = await admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!ticket.ok)
@@ -65,6 +70,7 @@ describe("native publication query budgets", () => {
 					TEXT_FIXTURE_CONTEXT,
 					intent,
 					ticket.ticket.id,
+					"rest",
 				);
 				expect(result).toMatchObject({ ok: true });
 				const queries = observer.queries.slice(start);
@@ -168,6 +174,7 @@ describe("native publication query budgets", () => {
 					path: source,
 					if_match: renameIntent.precondition.etag,
 				}),
+				"rest",
 				renameKey,
 			);
 			if (!lease.ok)
@@ -176,6 +183,7 @@ describe("native publication query budgets", () => {
 				TEXT_FIXTURE_CONTEXT,
 				renameIntent,
 				lease.lease.admission_id,
+				"rest",
 				renameKey,
 			);
 			if (!renameTicket.ok)
@@ -193,6 +201,7 @@ describe("native publication query budgets", () => {
 						body: renameBody,
 						key: renameKey,
 					},
+					"rest",
 					renameKey,
 				),
 			);
@@ -225,6 +234,7 @@ describe("native publication query budgets", () => {
 			const appendLease = await coordinator.beginMutation(
 				TEXT_FIXTURE_CONTEXT,
 				appendDescriptor,
+				"rest",
 				appendKey,
 			);
 			if (!appendLease.ok)
@@ -232,6 +242,7 @@ describe("native publication query budgets", () => {
 			const appendTicket = await admissions.authorize(
 				TEXT_FIXTURE_CONTEXT,
 				appendIntent,
+				"rest",
 				appendLease.lease.admission_id,
 			);
 			if (!appendTicket.ok)
@@ -244,6 +255,7 @@ describe("native publication query budgets", () => {
 					appendIntent,
 					appendTicket.ticket.id,
 					appendCommand,
+					"rest",
 					appendKey,
 				),
 			);
@@ -278,6 +290,7 @@ describe("native publication query budgets", () => {
 					paths: [destination],
 					precondition: restoreIntent.precondition,
 				},
+				"rest",
 				restoreKey,
 			);
 			if (!restoreLease.ok)
@@ -285,6 +298,7 @@ describe("native publication query budgets", () => {
 			const restoreTicket = await admissions.authorize(
 				TEXT_FIXTURE_CONTEXT,
 				restoreIntent,
+				"rest",
 				restoreLease.lease.admission_id,
 			);
 			if (!restoreTicket.ok)
@@ -297,6 +311,7 @@ describe("native publication query budgets", () => {
 					restoreIntent,
 					restoreTicket.ticket.id,
 					restoreCommand,
+					"rest",
 					restoreKey,
 				),
 			);
@@ -315,17 +330,22 @@ describe("native publication query budgets", () => {
 				const path = "notes/fts-dispatch-count.md";
 				const content = "measured Markdown FTS dispatch";
 				const intent = await createIntent(path, content);
-				const begin = await store.beginMutation(TEXT_FIXTURE_CONTEXT, {
-					op: intent.op,
-					epoch: intent.epoch,
-					paths: intent.paths,
-					precondition: intent.precondition,
-				});
+				const begin = await store.beginMutation(
+					TEXT_FIXTURE_CONTEXT,
+					{
+						op: intent.op,
+						epoch: intent.epoch,
+						paths: intent.paths,
+						precondition: intent.precondition,
+					},
+					"rest",
+				);
 				if (!begin.ok)
 					throw new Error("Markdown publication reservation failed");
 				const authorized = await admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					begin.lease.admission_id,
 				);
 				if (!authorized.ok)
@@ -337,6 +357,7 @@ describe("native publication query budgets", () => {
 						intent,
 						authorized.ticket.id,
 						content,
+						"rest",
 					),
 				);
 				expect(result).toMatchObject({ ok: true });
@@ -358,17 +379,22 @@ describe("native publication query budgets", () => {
 			const path = "notes/budget.md";
 			const content = "measured native publication";
 			const intent = await createIntent(path, content);
-			const begin = await store.beginMutation(TEXT_FIXTURE_CONTEXT, {
-				op: intent.op,
-				epoch: intent.epoch,
-				paths: intent.paths,
-				precondition: intent.precondition,
-			});
+			const begin = await store.beginMutation(
+				TEXT_FIXTURE_CONTEXT,
+				{
+					op: intent.op,
+					epoch: intent.epoch,
+					paths: intent.paths,
+					precondition: intent.precondition,
+				},
+				"rest",
+			);
 			expect(begin.ok).toBe(true);
 			if (!begin.ok) return;
 			const authorized = await admissions.authorize(
 				TEXT_FIXTURE_CONTEXT,
 				intent,
+				"rest",
 				begin.lease.admission_id,
 			);
 			expect(authorized.ok).toBe(true);
@@ -378,6 +404,7 @@ describe("native publication query budgets", () => {
 				intent,
 				authorized.ticket.id,
 				content,
+				"rest",
 			);
 			expect(result).toMatchObject({ ok: true, response: { status: 201 } });
 			expect(
@@ -534,6 +561,7 @@ describe("maximum native publication workloads", () => {
 									paths: intent.paths,
 									precondition: intent.precondition,
 								},
+								"rest",
 								key,
 							),
 					);
@@ -543,7 +571,12 @@ describe("maximum native publication workloads", () => {
 						observer,
 						`${extension}/${label}/authorization`,
 						() =>
-							admissions.authorize(context, intent, begin.lease.admission_id),
+							admissions.authorize(
+								context,
+								intent,
+								"rest",
+								begin.lease.admission_id,
+							),
 					);
 					expect(authorized.ok).toBe(true);
 					if (!authorized.ok) throw new Error("Native authorization failed");
@@ -575,6 +608,7 @@ describe("maximum native publication workloads", () => {
 							createdIntent,
 							create.ticket,
 							content,
+							"rest",
 							create.key,
 						),
 				);
@@ -619,6 +653,7 @@ describe("maximum native publication workloads", () => {
 							updateIntent,
 							update.ticket,
 							updateContent,
+							"rest",
 							update.key,
 						),
 				);
@@ -657,6 +692,7 @@ describe("maximum native publication workloads", () => {
 							updateIntent,
 							replay.ticket,
 							updateContent,
+							"rest",
 							replay.key,
 						),
 				);
@@ -674,6 +710,7 @@ describe("maximum native publication workloads", () => {
 							updateIntent,
 							rejection.ticket,
 							updateContent,
+							"rest",
 							rejection.key,
 						),
 				);
@@ -704,6 +741,7 @@ describe("maximum native publication workloads", () => {
 							deleteIntent,
 							deletion.ticket,
 							undefined,
+							"rest",
 							deletion.key,
 						),
 				);

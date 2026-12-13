@@ -68,3 +68,11 @@ export function captureVaultState(storage: DurableObjectStorage) {
 		files: storage.sql.exec("SELECT * FROM files ORDER BY path").toArray(),
 	};
 }
+
+/**
+ * Remove the schema-15 admission route column from an initialized vault, so a test can form an
+ * exact schema-14 or older upgrade fixture. SQLite restores the pre-15 catalog text exactly.
+ */
+export function dropAdmissionRoute(storage: DurableObjectStorage): void {
+	storage.sql.exec("ALTER TABLE operation_admissions DROP COLUMN route");
+}

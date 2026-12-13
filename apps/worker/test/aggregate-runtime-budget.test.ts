@@ -8,6 +8,7 @@ import {
 import { admissionByteSnapshot } from "@worker/application/admission-budget";
 import { tryAcquireBodySlot } from "@worker/application/body-budget";
 import { tryAcquireReadSlot } from "@worker/application/read-budget";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { clearTestVault } from "@worker/test-fixtures/admission";
@@ -116,6 +117,7 @@ describe("aggregate runtime budgets", () => {
 								payload_hash: EMPTY_PAYLOAD_HASH,
 								size: 0,
 							},
+					"rest",
 				),
 			),
 		);
@@ -126,12 +128,12 @@ describe("aggregate runtime budgets", () => {
 
 		const firstRouter = createWorker(
 			requestIdentity,
-			() => stub,
+			(_bindings, _request, route) => bindVaultRoute(stub, route),
 			(bindings) => new R2BlobStore(bindings.R2_BUCKET),
 		);
 		const secondRouter = createWorker(
 			requestIdentity,
-			() => stub,
+			(_bindings, _request, route) => bindVaultRoute(stub, route),
 			(bindings) => new R2BlobStore(bindings.R2_BUCKET),
 		);
 		const refused = await firstRouter.fetch(

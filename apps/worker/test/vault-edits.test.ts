@@ -61,12 +61,14 @@ describe("native server-computed edits", () => {
 					paths: command.intent.paths,
 					precondition: command.intent.precondition,
 				},
+				"rest",
 				command.key,
 			);
 			if (!reservation.ok) throw new Error(reservation.failure.kind);
 			const admission = await fixture.admissions.authorize(
 				TEXT_FIXTURE_CONTEXT,
 				command.intent,
+				"rest",
 				reservation.lease.admission_id,
 			);
 			if (!admission.ok) throw new Error(admission.failure.kind);
@@ -77,6 +79,7 @@ describe("native server-computed edits", () => {
 					command.intent,
 					admission.ticket.id,
 					command,
+					"rest",
 					command.key,
 				),
 			).toEqual({ ok: false, failure: { kind: "unsupported_append_kind" } });

@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
+import { dropAdmissionRoute } from "@worker/test-fixtures/admission";
 import { describe, expect, it, vi } from "vitest";
 
 /** Every catalog table that schema 11 adds for agent memory, in name order. */
@@ -57,8 +58,9 @@ function metaValue(storage: DurableObjectStorage, key: string): unknown {
 		.toArray()[0]?.value;
 }
 
-/** Turn an initialized vault into an exact schema-10 store by removing every memory object. */
+/** Turn an initialized vault into an exact schema-10 store by removing every memory object and the schema-15 route column. */
 function downgradeToSchema10(storage: DurableObjectStorage): void {
+	dropAdmissionRoute(storage);
 	for (const table of [
 		...MEMORY_TABLES,
 		...OWNER_MEMORY_TABLES,
@@ -87,9 +89,9 @@ function freshVault(label: string) {
 }
 
 describe("schema-11 memory tables", () => {
-	it("creates a fresh vault at schema 14 with every memory table", async () => {
+	it("creates a fresh vault at schema 15 with every memory table", async () => {
 		await runInDurableObject(freshVault("memory-fresh"), (_instance, state) => {
-			expect(metaValue(state.storage, "schema_version")).toBe("14");
+			expect(metaValue(state.storage, "schema_version")).toBe("15");
 			expect(memoryTables(state.storage)).toEqual(
 				[
 					...MEMORY_TABLES,
@@ -122,14 +124,14 @@ describe("schema-11 memory tables", () => {
 						.toArray(),
 				};
 				initializeVaultStorage(storage, ...keepIdentity);
-				expect(metaValue(storage, "schema_version")).toBe("14");
+				expect(metaValue(storage, "schema_version")).toBe("15");
 				expect(
 					storage.sql
 						.exec("SELECT key, value FROM meta ORDER BY key")
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "14" } : row,
+						row.key === "schema_version" ? { ...row, value: "15" } : row,
 					),
 				);
 				expect(

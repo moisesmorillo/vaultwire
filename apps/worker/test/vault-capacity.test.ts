@@ -39,6 +39,7 @@ async function commitCommand(
 			paths: command.intent.paths,
 			precondition: command.intent.precondition,
 		},
+		"rest",
 		key,
 	);
 	if (!reservation.ok)
@@ -46,6 +47,7 @@ async function commitCommand(
 	const admission = await fixture.admissions.authorize(
 		TEXT_FIXTURE_CONTEXT,
 		command.intent,
+		"rest",
 		reservation.lease.admission_id,
 	);
 	if (!admission.ok)
@@ -55,6 +57,7 @@ async function commitCommand(
 		command.intent,
 		admission.ticket.id,
 		command,
+		"rest",
 		key,
 	);
 }
@@ -278,17 +281,22 @@ describe("SQLite capacity observations", () => {
 						payload_hash: payload.payload_hash,
 						size: payload.size,
 					});
-					const lease = await fixture.coordinator.beginMutation(context, {
-						op: "put",
-						epoch: TEXT_FIXTURE_EPOCH,
-						paths: [path],
-						precondition: intent.precondition,
-					});
+					const lease = await fixture.coordinator.beginMutation(
+						context,
+						{
+							op: "put",
+							epoch: TEXT_FIXTURE_EPOCH,
+							paths: [path],
+							precondition: intent.precondition,
+						},
+						"rest",
+					);
 					expect(lease.ok).toBe(true);
 					if (!lease.ok) return;
 					const admission = await fixture.admissions.authorize(
 						context,
 						intent,
+						"rest",
 						lease.lease.admission_id,
 					);
 					expect(admission.ok).toBe(true);
@@ -299,6 +307,7 @@ describe("SQLite capacity observations", () => {
 						intent,
 						admission.ticket.id,
 						payload.content,
+						"rest",
 					);
 					expect(result).toMatchObject({
 						ok: false,
@@ -351,12 +360,14 @@ describe("SQLite capacity observations", () => {
 						paths: [path],
 						precondition: intent.precondition,
 					},
+					"rest",
 					key,
 				);
 				if (!lease.ok) throw new Error(lease.failure.kind);
 				const admission = await fixture.admissions.authorize(
 					context,
 					intent,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!admission.ok) throw new Error(admission.failure.kind);
@@ -365,6 +376,7 @@ describe("SQLite capacity observations", () => {
 					intent,
 					admission.ticket.id,
 					payload.content,
+					"rest",
 					key,
 				);
 				expect(first.ok).toBe(true);
@@ -374,6 +386,7 @@ describe("SQLite capacity observations", () => {
 					intent,
 					admission.ticket.id,
 					payload.content,
+					"rest",
 					key,
 				);
 				expect(replay).toEqual({ ...first, replayed: true });
@@ -418,16 +431,21 @@ describe("SQLite capacity observations", () => {
 						payload_hash: payload.payload_hash,
 						size: payload.size,
 					});
-					const lease = await fixture.coordinator.beginMutation(context, {
-						op: "put",
-						epoch: TEXT_FIXTURE_EPOCH,
-						paths: [path],
-						precondition: intent.precondition,
-					});
+					const lease = await fixture.coordinator.beginMutation(
+						context,
+						{
+							op: "put",
+							epoch: TEXT_FIXTURE_EPOCH,
+							paths: [path],
+							precondition: intent.precondition,
+						},
+						"rest",
+					);
 					if (!lease.ok) throw new Error(lease.failure.kind);
 					const admission = await fixture.admissions.authorize(
 						context,
 						intent,
+						"rest",
 						lease.lease.admission_id,
 					);
 					if (!admission.ok) throw new Error(admission.failure.kind);
@@ -437,6 +455,7 @@ describe("SQLite capacity observations", () => {
 						intent,
 						admission.ticket.id,
 						payload.content,
+						"rest",
 					);
 					expect(result).toMatchObject({
 						ok: false,
@@ -504,12 +523,14 @@ describe("SQLite capacity observations", () => {
 						paths: blobIntent.paths,
 						precondition: blobIntent.precondition,
 					},
+					"rest",
 				);
 				if (!blobLease.ok)
 					throw new Error(`Blob reservation failed: ${blobLease.failure.kind}`);
 				const blobAdmission = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					blobIntent,
+					"rest",
 					blobLease.lease.admission_id,
 				);
 				if (!blobAdmission.ok)
@@ -521,6 +542,7 @@ describe("SQLite capacity observations", () => {
 						TEXT_FIXTURE_CONTEXT,
 						blobIntent,
 						blobAdmission.ticket.id,
+						"rest",
 					),
 				).toEqual({ ok: false, failure: { kind: "capacity_exceeded" } });
 

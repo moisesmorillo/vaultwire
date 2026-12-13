@@ -1,4 +1,4 @@
-import type { AuthorizationContext } from "@vaultwire/protocol";
+import type { AdmissionRoute, AuthorizationContext } from "@vaultwire/protocol";
 import type { AttachmentTransferGateway } from "@worker/application/attachment-transfers";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import type { NoteQueryVaultGateway } from "@worker/application/note-query";
@@ -6,6 +6,7 @@ import type { ReadVaultGateway } from "@worker/application/reads";
 import type { SearchVaultGateway } from "@worker/application/search";
 import type { TextVaultGateway } from "@worker/application/text-files";
 import type { Env } from "@worker/env";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { createWorker } from "@worker/transport/worker";
 
@@ -59,6 +60,7 @@ const worker = createWorker(
 	(
 		env: Env,
 		request: Request,
+		route: AdmissionRoute,
 	): TextVaultGateway &
 		HistoryVaultGateway &
 		ReadVaultGateway &
@@ -68,6 +70,7 @@ const worker = createWorker(
 		const stub = env.VAULTS.get(
 			env.VAULTS.idFromName(new URL(request.url).host),
 		);
+		const vault = bindVaultRoute(stub, route);
 		return {
 			getCurrentEpoch: async (
 				...args: Parameters<typeof stub.getCurrentEpoch>
@@ -78,20 +81,25 @@ const worker = createWorker(
 				return result;
 			},
 			beginMutation: async (...args) => {
-				const result = await stub.beginMutation(...args);
+				const result = await vault.beginMutation(...args);
 				if (shouldFailAfter(request, "beginMutation"))
 					throw new Error("Simulated RPC response loss");
 				return result;
 			},
 			authorize: async (context, intent, admissionId?: string) => {
-				const result = await stub.authorize(context, intent, admissionId);
+				const result = await stub.authorize(
+					context,
+					intent,
+					"rest",
+					admissionId,
+				);
 				if (shouldFailAfter(request, "authorize"))
 					throw new Error("Simulated RPC response loss");
 				return result;
 			},
 			/** Simulate a lost RPC response after a successful durable commit. */
 			commitText: async (...args) => {
-				const result = await stub.commitText(...args);
+				const result = await vault.commitText(...args);
 				if (
 					(shouldFailAfter(request, "commitText") ||
 						request.headers.get("X-Test-Lose-Commit-Response") === "true") &&
@@ -100,10 +108,10 @@ const worker = createWorker(
 					throw new Error("Simulated committed response loss");
 				return result;
 			},
-			authorizeBlob: async (...args) => await stub.authorizeBlob(...args),
+			authorizeBlob: async (...args) => await vault.authorizeBlob(...args),
 			/** Lose only a confirmed blob result so exact receipt retries exercise the HTTP boundary. */
 			commitBlob: async (...args) => {
-				const result = await stub.commitBlob(...args);
+				const result = await vault.commitBlob(...args);
 				if (
 					(shouldFailAfter(request, "commitBlob") ||
 						request.headers.get("X-Test-Lose-Commit-Response") === "true") &&
@@ -112,7 +120,8 @@ const worker = createWorker(
 					throw new Error("Simulated committed response loss");
 				return result;
 			},
-			readBlobMetadata: async (...args) => await stub.readBlobMetadata(...args),
+			readBlobMetadata: async (...args) =>
+				await vault.readBlobMetadata(...args),
 			finishAdmission: async (...args) => {
 				const result = await stub.finishAdmission(...args);
 				if (shouldFailAfter(request, "finishAdmission"))
@@ -120,17 +129,17 @@ const worker = createWorker(
 				return result;
 			},
 			readText: async (...args) => {
-				const result = await stub.readText(...args);
+				const result = await vault.readText(...args);
 				if (shouldFailAfter(request, "readText"))
 					throw new Error("Simulated RPC response loss");
 				return result;
 			},
 			beginRenameSource: async (...args) =>
-				await stub.beginRenameSource(...args),
+				await vault.beginRenameSource(...args),
 			authorizeRenameSource: async (...args) =>
-				await stub.authorizeRenameSource(...args),
+				await vault.authorizeRenameSource(...args),
 			commitFileCommand: async (...args) => {
-				const result = await stub.commitFileCommand(...args);
+				const result = await vault.commitFileCommand(...args);
 				if (
 					(shouldFailAfter(request, "commitFileCommand") ||
 						request.headers.get("X-Test-Lose-Commit-Response") === "true") &&

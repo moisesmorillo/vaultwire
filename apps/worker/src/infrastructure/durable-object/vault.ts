@@ -3,6 +3,7 @@ import type {
 	AdmissionCompletion,
 	AdmissionFinishResult,
 	AdmissionResult,
+	AdmissionRoute,
 	AuthorizationContext,
 	BlobGcPreview,
 	BlobGcStatus,
@@ -218,6 +219,9 @@ export class Vault extends DurableObject<Env> {
 				Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
 					byte.toString(16).padStart(2, "0"),
 				).join(""),
+			// Folder guides stay off in this build: legacy admissions keep working. The folder-guide
+			// configuration change wires `MCP_FOLDER_GUIDE_NAME` here.
+			guidesEnabled: () => false,
 		});
 		const memoryProjection = createVaultMemoryProjection(env);
 		this.mutationCoordinator = new SqliteMutationCoordinator(
@@ -969,34 +973,40 @@ export class Vault extends DurableObject<Env> {
 		return this.admissionAuthority.getCurrentEpoch(context, operation);
 	}
 
-	/** Start a keyed or unkeyed text mutation admission. */
+	/**
+	 * Start a keyed or unkeyed text mutation admission stored with `route`, the authenticated
+	 * Worker route of the caller.
+	 */
 	beginMutation(
 		context: AuthorizationContext,
 		descriptor: OperationDescriptor,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationBeginResult> {
-		return this.textStore.beginMutation(context, descriptor, key);
+		return this.textStore.beginMutation(context, descriptor, route, key);
 	}
 
-	/** Reserve source capacity before a rename body reveals its destination. */
+	/** Reserve source capacity on `route` before a rename body reveals its destination. */
 	beginRenameSource(
 		context: AuthorizationContext,
 		reservation: RenameReservation,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationBeginResult> {
-		return this.textStore.beginRenameSource(context, reservation, key);
+		return this.textStore.beginRenameSource(context, reservation, route, key);
 	}
 
-	/** Publish validated inline text through the atomic SQLite coordinator. */
+	/** Publish validated inline text through the atomic SQLite coordinator, under the ticket on `route`. */
 	commitText(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
 		content: string | undefined,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationResult> {
 		return this.withMemoryRepair(
-			this.textStore.commitText(context, intent, ticketId, content, key),
+			this.textStore.commitText(context, intent, ticketId, content, route, key),
 		);
 	}
 
@@ -1011,16 +1021,24 @@ export class Vault extends DurableObject<Env> {
 		return result;
 	}
 
-	/** Commit a native rename, append, or restore command through the SQLite history owner. */
+	/** Commit a native rename, append, or restore command through the SQLite history owner, under the ticket on `route`. */
 	commitFileCommand(
 		context: AuthorizationContext,
 		intent: OperationIntent,
 		ticketId: string,
 		command: ImmutableFileCommand,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationResult> {
 		return this.withMemoryRepair(
-			this.textStore.commitFileCommand(context, intent, ticketId, command, key),
+			this.textStore.commitFileCommand(
+				context,
+				intent,
+				ticketId,
+				command,
+				route,
+				key,
+			),
 		);
 	}
 
@@ -1111,46 +1129,61 @@ export class Vault extends DurableObject<Env> {
 		return this.textStore.readHistory(context, request);
 	}
 
-	/** Authorize declared bytes or replay a matching current-policy receipt in one authority call. */
+	/** Authorize declared bytes on `route` or replay a matching current-policy receipt in one authority call. */
 	authorizeBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		admissionId: string,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	) {
 		return this.mutationCoordinator.authorizeBlob(
 			context,
 			intent,
 			admissionId,
+			route,
 			key,
 		);
 	}
 
-	/** Verify storage evidence and atomically publish a blob reference. */
+	/** Verify storage evidence and atomically publish a blob reference, under the ticket on `route`. */
 	commitBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationResult> {
 		return this.withMemoryRepair(
-			this.textStore.commitBlob(context, intent, ticketId, key),
+			this.textStore.commitBlob(context, intent, ticketId, route, key),
 		);
 	}
 
-	/** Select blob metadata under current policy and the optional response ticket. Public HTTP reads always supply that ticket. */
+	/**
+	 * Select blob metadata under current policy and the optional response ticket. Public HTTP reads
+	 * always supply that ticket. `_route` is the caller's authenticated Worker route. The
+	 * selection does not depend on it in this build; the Worker binds it on every read so that
+	 * route-specific read fields need no new RPC shape.
+	 */
 	readBlobMetadata(
 		context: AuthorizationContext,
 		request: TextReadRequest,
+		_route: AdmissionRoute,
 		admissionId?: string,
 	) {
 		return this.textStore.readBlobMetadata(context, request, admissionId);
 	}
 
-	/** Select inline text under current policy and the optional response ticket. Public HTTP reads always supply that ticket. */
+	/**
+	 * Select inline text under current policy and the optional response ticket. Public HTTP reads
+	 * always supply that ticket. `_route` is the caller's authenticated Worker route. The
+	 * selection does not depend on it in this build; the Worker binds it on every read so that
+	 * route-specific read fields need no new RPC shape.
+	 */
 	readText(
 		context: AuthorizationContext,
 		request: TextReadRequest,
+		_route: AdmissionRoute,
 		admissionId?: string,
 	): Promise<TextReadResult> {
 		return this.textStore.readText(context, request, admissionId);
@@ -1165,17 +1198,19 @@ export class Vault extends DurableObject<Env> {
 		return this.admissionAuthority.finish(context, ticketId, completion);
 	}
 
-	/** Bind a complete rename command to its source-only capacity lease. */
+	/** Bind a complete rename command to its source-only capacity lease, which must carry `route`. */
 	authorizeRenameSource(
 		context: AuthorizationContext,
 		intent: OperationIntent,
 		admissionId: string,
+		route: AdmissionRoute,
 		key?: string,
 	): Promise<AdmissionResult> {
 		return this.admissionAuthority.authorizeRenameSource(
 			context,
 			intent,
 			admissionId,
+			route,
 			key,
 		);
 	}
@@ -1214,12 +1249,21 @@ export class Vault extends DurableObject<Env> {
 		return this.transferGrants.markUsed(tokenHash, kind, etag);
 	}
 
-	/** Authorize a complete bounded intent, optionally binding a prior reservation. */
+	/**
+	 * Authorize a complete bounded intent on `route`, optionally binding a prior reservation that
+	 * must carry the same route. A direct admission, including every read admission, stores it.
+	 */
 	authorize(
 		context: AuthorizationContext,
 		intent: OperationIntent,
+		route: AdmissionRoute,
 		admissionId?: string,
 	): Promise<AdmissionResult> {
-		return this.admissionAuthority.authorize(context, intent, admissionId);
+		return this.admissionAuthority.authorize(
+			context,
+			intent,
+			route,
+			admissionId,
+		);
 	}
 }

@@ -96,7 +96,7 @@ describe("durable client registry", () => {
 			paths: ["reserved.md"],
 			precondition: { kind: "absent" as const },
 		};
-		const reservation = await stub.beginMutation(context, descriptor);
+		const reservation = await stub.beginMutation(context, descriptor, "rest");
 		if (!reservation.ok)
 			throw new Error("Mutation reservation failed before revocation");
 		const revoked = await stub.revokeClient(ownerSubject, clientId);
@@ -135,6 +135,7 @@ describe("durable client registry", () => {
 			stub.authorize(
 				context,
 				{ ...descriptor, payload_hash: "a".repeat(64), size: 1 },
+				"rest",
 				reservation.lease.admission_id,
 			),
 		).resolves.toEqual({ ok: false, failure: { kind: "revoked" } });

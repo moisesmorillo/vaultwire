@@ -5,6 +5,7 @@ import type { AuthorizationContext } from "@vaultwire/protocol";
 import failuresText from "@worker/../skills/vaultwire/references/failures.md";
 import skillText from "@worker/../skills/vaultwire/SKILL.md";
 import productionWorker from "@worker/index";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { clearTestVault } from "@worker/test-fixtures/admission";
@@ -170,7 +171,7 @@ async function direct(
 		request,
 		env,
 		async () => identity,
-		() => stub,
+		() => bindVaultRoute(stub, "mcp"),
 		() => new R2BlobStore(env.R2_BUCKET),
 		resolveSkills,
 	);

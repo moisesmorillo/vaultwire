@@ -527,13 +527,17 @@ describe.runIf(BENCH)("structured query benchmark (VAULTWIRE_BENCH=1)", () => {
 			const queryTimes: number[] = [];
 			for (let sample = 0; sample < 30; sample += 1) {
 				const authorizeStart = performance.now();
-				const ticket = await stub.authorize(context, {
-					op: "read",
-					paths: [],
-					precondition: { kind: "none" },
-					payload_hash: EMPTY_PAYLOAD_HASH,
-					size: 0,
-				});
+				const ticket = await stub.authorize(
+					context,
+					{
+						op: "read",
+						paths: [],
+						precondition: { kind: "none" },
+						payload_hash: EMPTY_PAYLOAD_HASH,
+						size: 0,
+					},
+					"rest",
+				);
 				authorizeTimes.push(performance.now() - authorizeStart);
 				if (!ticket.ok) throw new Error(ticket.failure.kind);
 				const queryStart = performance.now();

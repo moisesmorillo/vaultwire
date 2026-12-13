@@ -4,6 +4,7 @@ import {
 	refuseVaultOverload,
 	VaultOverloaded,
 } from "@worker/application/vault-overload";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { clearTestVault } from "@worker/test-fixtures/admission";
@@ -73,7 +74,7 @@ function overloadWorker(method: string, failure: "overloaded" | "unknown") {
 			grant_id: "overload-grant",
 			scopes: ["vault:read", "vault:write", "vault:delete"],
 		}),
-		() => gateway,
+		(_env, _request, route) => bindVaultRoute(gateway, route),
 		() => new R2BlobStore(env.R2_BUCKET),
 	);
 }

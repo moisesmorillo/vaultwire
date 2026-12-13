@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { admissionByteSnapshot } from "@worker/application/admission-budget";
 import { FileOperationDenied } from "@worker/application/files";
 import { readSlotCapacitySnapshot } from "@worker/application/read-budget";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { clearTestVault } from "@worker/test-fixtures/admission";
@@ -489,8 +490,11 @@ describe("declared blob HTTP", () => {
 				grant_id: "http-revoked-grant",
 				scopes: ["vault:write", "vault:read"],
 			}),
-			(bindings) =>
-				bindings.VAULTS.get(bindings.VAULTS.idFromName("blob.invalid")),
+			(bindings, _request, route) =>
+				bindVaultRoute(
+					bindings.VAULTS.get(bindings.VAULTS.idFromName("blob.invalid")),
+					route,
+				),
 			() => ({
 				head: async (...args) => {
 					operations++;
@@ -544,8 +548,11 @@ describe("declared blob HTTP", () => {
 				grant_id: "throttled-grant",
 				scopes: ["vault:write"],
 			}),
-			(bindings) =>
-				bindings.VAULTS.get(bindings.VAULTS.idFromName("blob.invalid")),
+			(bindings, _request, route) =>
+				bindVaultRoute(
+					bindings.VAULTS.get(bindings.VAULTS.idFromName("blob.invalid")),
+					route,
+				),
 			() => ({
 				head: (...args) => native.head(...args),
 				read: (...args) => native.read(...args),

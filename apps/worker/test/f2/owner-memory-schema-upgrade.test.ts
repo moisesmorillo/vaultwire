@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
+import { dropAdmissionRoute } from "@worker/test-fixtures/admission";
 import { describe, expect, it, vi } from "vitest";
 
 /** Catalog tables that schema 12 adds for owner memory controls, in name order. */
@@ -36,8 +37,9 @@ function metaValue(storage: DurableObjectStorage, key: string): unknown {
 		.toArray()[0]?.value;
 }
 
-/** Turn an initialized vault into an exact schema-11 store by removing the schema-12, 13, and 14 tables. */
+/** Turn an initialized vault into an exact schema-11 store by removing the schema-12, 13, and 14 tables and the schema-15 route column. */
 function downgradeToSchema11(storage: DurableObjectStorage): void {
+	dropAdmissionRoute(storage);
 	for (const table of [
 		...OWNER_MEMORY_TABLES,
 		"memory_capture_sessions",
@@ -91,7 +93,7 @@ describe("schema-12 owner memory tables", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "14" } : row,
+						row.key === "schema_version" ? { ...row, value: "15" } : row,
 					),
 				);
 				expect(

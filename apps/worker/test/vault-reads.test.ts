@@ -19,13 +19,17 @@ const context: AuthorizationContext = {
 describe("native authoritative reads", () => {
 	it("returns aggregate empty counts and published limits", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
-		const authorized = await stub.authorize(context, {
-			op: "read",
-			paths: [],
-			precondition: { kind: "none" },
-			payload_hash: EMPTY_PAYLOAD_HASH,
-			size: 0,
-		});
+		const authorized = await stub.authorize(
+			context,
+			{
+				op: "read",
+				paths: [],
+				precondition: { kind: "none" },
+				payload_hash: EMPTY_PAYLOAD_HASH,
+				size: 0,
+			},
+			"rest",
+		);
 		expect(authorized.ok).toBe(true);
 		if (!authorized.ok) return;
 		const result = await stub.readVault(context, authorized.ticket.id);
@@ -115,13 +119,17 @@ describe("native authoritative reads", () => {
 				"UPDATE meta SET value = '68' WHERE key = 'head_seq'",
 			);
 		});
-		const authorized = await stub.authorize(context, {
-			op: "read",
-			paths: [],
-			precondition: { kind: "none" },
-			payload_hash: EMPTY_PAYLOAD_HASH,
-			size: 0,
-		});
+		const authorized = await stub.authorize(
+			context,
+			{
+				op: "read",
+				paths: [],
+				precondition: { kind: "none" },
+				payload_hash: EMPTY_PAYLOAD_HASH,
+				size: 0,
+			},
+			"rest",
+		);
 		expect(authorized.ok).toBe(true);
 		if (!authorized.ok) return;
 		const summary = await stub.readVault(context, authorized.ticket.id);
@@ -209,13 +217,17 @@ describe("native authoritative reads", () => {
 
 	it("preserves canonical policy failures across the Durable Object read boundary", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
-		const authorized = await stub.authorize(context, {
-			op: "read",
-			paths: [],
-			precondition: { kind: "none" },
-			payload_hash: EMPTY_PAYLOAD_HASH,
-			size: 0,
-		});
+		const authorized = await stub.authorize(
+			context,
+			{
+				op: "read",
+				paths: [],
+				precondition: { kind: "none" },
+				payload_hash: EMPTY_PAYLOAD_HASH,
+				size: 0,
+			},
+			"rest",
+		);
 		expect(authorized.ok).toBe(true);
 		if (!authorized.ok) return;
 		const result = await stub.readBatch(

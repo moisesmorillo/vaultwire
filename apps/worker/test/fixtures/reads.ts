@@ -66,13 +66,17 @@ export async function withNativeReadFixture(
 			context = NATIVE_READ_CONTEXT,
 			paths: string[] = [],
 		) => {
-			const result = await admissions.authorize(context, {
-				op: "read",
-				paths,
-				precondition: { kind: "none" },
-				payload_hash: EMPTY_PAYLOAD_HASH,
-				size: 0,
-			});
+			const result = await admissions.authorize(
+				context,
+				{
+					op: "read",
+					paths,
+					precondition: { kind: "none" },
+					payload_hash: EMPTY_PAYLOAD_HASH,
+					size: 0,
+				},
+				"rest",
+			);
 			if (!result.ok)
 				throw new Error(`Read authorization failed: ${result.failure.kind}`);
 			return result.ticket.id;

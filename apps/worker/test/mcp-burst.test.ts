@@ -15,6 +15,7 @@ import {
 } from "@worker/application/admission-budget";
 import { tryAcquireBodySlot } from "@worker/application/body-budget";
 import { readSlotCapacitySnapshot } from "@worker/application/read-budget";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { clearTestVault } from "@worker/test-fixtures/admission";
@@ -74,54 +75,9 @@ async function fixture() {
 			() => Date.now(),
 		);
 	});
-	const gateway = {
-		getCurrentEpoch: (...args: Parameters<typeof stub.getCurrentEpoch>) =>
-			stub.getCurrentEpoch(...args),
-		beginMutation: (...args: Parameters<typeof stub.beginMutation>) =>
-			stub.beginMutation(...args),
-		authorize: (...args: Parameters<typeof stub.authorize>) =>
-			stub.authorize(...args),
-		commitText: (...args: Parameters<typeof stub.commitText>) =>
-			stub.commitText(...args),
-		authorizeBlob: (...args: Parameters<typeof stub.authorizeBlob>) =>
-			stub.authorizeBlob(...args),
-		commitBlob: (...args: Parameters<typeof stub.commitBlob>) =>
-			stub.commitBlob(...args),
-		readBlobMetadata: (...args: Parameters<typeof stub.readBlobMetadata>) =>
-			stub.readBlobMetadata(...args),
-		finishAdmission: (...args: Parameters<typeof stub.finishAdmission>) =>
-			stub.finishAdmission(...args),
-		readText: (...args: Parameters<typeof stub.readText>) =>
-			stub.readText(...args),
-		beginRenameSource: (...args: Parameters<typeof stub.beginRenameSource>) =>
-			stub.beginRenameSource(...args),
-		authorizeRenameSource: (
-			...args: Parameters<typeof stub.authorizeRenameSource>
-		) => stub.authorizeRenameSource(...args),
-		commitFileCommand: (...args: Parameters<typeof stub.commitFileCommand>) =>
-			stub.commitFileCommand(...args),
-		readHistory: (...args: Parameters<typeof stub.readHistory>) =>
-			stub.readHistory(...args),
-		readVault: (...args: Parameters<typeof stub.readVault>) =>
-			stub.readVault(...args),
-		readHistoryUpper: (...args: Parameters<typeof stub.readHistoryUpper>) =>
-			stub.readHistoryUpper(...args),
-		readBatch: (...args: Parameters<typeof stub.readBatch>) =>
-			stub.readBatch(...args),
-		search: (...args: Parameters<typeof stub.search>) => stub.search(...args),
-		queryNotes: (...args: Parameters<typeof stub.queryNotes>) =>
-			stub.queryNotes(...args),
-		issueTransferGrant: (...args: Parameters<typeof stub.issueTransferGrant>) =>
-			stub.issueTransferGrant(...args),
-		findTransferGrant: (...args: Parameters<typeof stub.findTransferGrant>) =>
-			stub.findTransferGrant(...args),
-		markTransferGrantUsed: (
-			...args: Parameters<typeof stub.markTransferGrantUsed>
-		) => stub.markTransferGrantUsed(...args),
-	};
 	const worker = createWorker(
 		identity,
-		() => gateway,
+		(_env, _request, route) => bindVaultRoute(stub, route),
 		() => new R2BlobStore(env.R2_BUCKET),
 	);
 	return { worker, stub };

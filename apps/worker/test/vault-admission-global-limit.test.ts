@@ -263,8 +263,8 @@ async function runInsertion(
 ): Promise<AdmissionResultForKind> {
 	const epoch = currentEpoch(storage);
 	return kind === "reserve"
-		? authority.reserve(context, descriptorFor(epoch))
-		: authority.authorize(context, intentFor(epoch));
+		? authority.reserve(context, descriptorFor(epoch), "rest")
+		: authority.authorize(context, intentFor(epoch), "rest");
 }
 
 /** Normalize successful lease and ticket results for shared row assertions. */
@@ -453,12 +453,12 @@ describe("vault aggregate admission limit", () => {
 			const results = await Promise.all(
 				kind === "beginMutation"
 					? [
-							firstStub.beginMutation(left, descriptorFor(epoch)),
-							secondStub.beginMutation(right, descriptorFor(epoch)),
+							firstStub.beginMutation(left, descriptorFor(epoch), "rest"),
+							secondStub.beginMutation(right, descriptorFor(epoch), "rest"),
 						]
 					: [
-							firstStub.authorize(left, intentFor(epoch)),
-							secondStub.authorize(right, intentFor(epoch)),
+							firstStub.authorize(left, intentFor(epoch), "rest"),
+							secondStub.authorize(right, intentFor(epoch), "rest"),
 						],
 			);
 			const successes = results.filter((result) => result.ok);
@@ -509,8 +509,8 @@ describe("vault aggregate admission limit", () => {
 			const fresh = contextFor("fresh-global-client", "fresh-global-grant");
 			const freshResult =
 				kind === "beginMutation"
-					? await firstStub.beginMutation(fresh, descriptorFor(epoch))
-					: await firstStub.authorize(fresh, intentFor(epoch));
+					? await firstStub.beginMutation(fresh, descriptorFor(epoch), "rest")
+					: await firstStub.authorize(fresh, intentFor(epoch), "rest");
 			expect.soft(freshResult).toMatchObject({
 				ok: false,
 				failure: {
@@ -635,7 +635,11 @@ describe("vault aggregate admission limit", () => {
 				nextId += 1;
 				return id;
 			});
-			const lease = await authority.reserve(caller, descriptorFor(epoch));
+			const lease = await authority.reserve(
+				caller,
+				descriptorFor(epoch),
+				"rest",
+			);
 			expect(lease.ok).toBe(true);
 			if (!lease.ok) return;
 			await seedAdmissions(state.storage, {
@@ -652,6 +656,7 @@ describe("vault aggregate admission limit", () => {
 			const result = await authority.authorize(
 				caller,
 				intentFor(epoch),
+				"rest",
 				lease.lease.admission_id,
 			);
 			expect(result).toMatchObject({
@@ -700,7 +705,11 @@ describe("vault aggregate admission limit", () => {
 			const authority = createAuthority(state.storage, now, () =>
 				"f".repeat(32),
 			);
-			const lease = await authority.reserve(caller, descriptorFor(epoch));
+			const lease = await authority.reserve(
+				caller,
+				descriptorFor(epoch),
+				"rest",
+			);
 			expect(lease.ok).toBe(true);
 			if (!lease.ok) return;
 			await seedAdmissions(state.storage, {
@@ -727,6 +736,7 @@ describe("vault aggregate admission limit", () => {
 			const binding = await authority.authorize(
 				caller,
 				intentFor(epoch),
+				"rest",
 				lease.lease.admission_id,
 			);
 			expect(binding).toEqual({
@@ -749,7 +759,7 @@ describe("vault aggregate admission limit", () => {
 				nextId += 1;
 				return id;
 			});
-			const ticket = await authority.authorize(owner, intentFor(epoch));
+			const ticket = await authority.authorize(owner, intentFor(epoch), "rest");
 			expect(ticket.ok).toBe(true);
 			if (!ticket.ok) return;
 			await seedAdmissions(state.storage, {
@@ -773,6 +783,7 @@ describe("vault aggregate admission limit", () => {
 			const admitted = await authority.reserve(
 				replacement,
 				descriptorFor(epoch),
+				"rest",
 			);
 			expect(admitted.ok).toBe(true);
 			expect(admissionSnapshot(state.storage)).toHaveLength(1_024);

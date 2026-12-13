@@ -2,6 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import type { AuthorizationContext } from "@vaultwire/protocol";
 import { admissionByteSnapshot } from "@worker/application/admission-budget";
 import { readSlotCapacitySnapshot } from "@worker/application/read-budget";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { clearTestVault } from "@worker/test-fixtures/admission";
@@ -83,7 +84,7 @@ describe("read preparation expiry ownership", () => {
 			});
 			const worker = createWorker(
 				async () => identity,
-				() => gateway,
+				(_env, _request, route) => bindVaultRoute(gateway, route),
 				() => new R2BlobStore(env.R2_BUCKET),
 			);
 			vi.useFakeTimers();
@@ -174,7 +175,7 @@ describe("unsettled REST read reclaim", () => {
 		});
 		const worker = createWorker(
 			async () => identity,
-			() => gateway,
+			(_env, _request, route) => bindVaultRoute(gateway, route),
 			() => new R2BlobStore(env.R2_BUCKET),
 		);
 		vi.useFakeTimers();
@@ -261,7 +262,7 @@ describe("unsettled MCP read reclaim", () => {
 		});
 		const worker = createWorker(
 			async () => identity,
-			() => gateway,
+			(_env, _request, route) => bindVaultRoute(gateway, route),
 			() => new R2BlobStore(env.R2_BUCKET),
 		);
 		/** Build one MCP read_note request with an exact Content-Length. */
@@ -370,7 +371,7 @@ describe("shared pool reclaim for device writes", () => {
 		});
 		const worker = createWorker(
 			async () => identity,
-			() => gateway,
+			(_env, _request, route) => bindVaultRoute(gateway, route),
 			() => new R2BlobStore(env.R2_BUCKET),
 		);
 		/** Build one padded MCP read_note request whose envelope reserves about 7.4 MB. */

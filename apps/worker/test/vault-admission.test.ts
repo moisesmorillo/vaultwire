@@ -65,8 +65,8 @@ function runAuthorityOperation(
 	storage: DurableObjectStorage,
 ): Promise<RequestAdmissionResult | AdmissionResult> {
 	return kind === "reserve"
-		? authority.reserve(context, liveWriteDescriptor(storage))
-		: authority.authorize(context, liveWriteIntent(storage));
+		? authority.reserve(context, liveWriteDescriptor(storage), "rest")
+		: authority.authorize(context, liveWriteIntent(storage), "rest");
 }
 
 /** Rebuild the canonical test descriptor with the current stored vault epoch. */
@@ -156,8 +156,8 @@ function contentState(storage: DurableObjectStorage) {
 }
 
 describe("Vault durable admission", () => {
-	it("uses canonical schema version 14", () => {
-		expect(SCHEMA_VERSION).toBe(14);
+	it("uses canonical schema version 15", () => {
+		expect(SCHEMA_VERSION).toBe(15);
 	});
 
 	it("creates an admission table in native storage", async () => {
@@ -179,10 +179,14 @@ describe("Vault durable admission", () => {
 		await runInDurableObject(stub, (_instance, state) => {
 			liveEpoch = currentEpoch(state.storage);
 		});
-		const result = await stub.beginMutation(authorized, {
-			...writeDescriptor,
-			epoch: liveEpoch,
-		});
+		const result = await stub.beginMutation(
+			authorized,
+			{
+				...writeDescriptor,
+				epoch: liveEpoch,
+			},
+			"rest",
+		);
 		expect(result).toMatchObject({
 			ok: true,
 			lease: { expires_at: expect.any(Number) },
@@ -207,6 +211,7 @@ describe("Vault durable admission", () => {
 				(index % 2 === 0 ? firstStub : secondStub).beginMutation(
 					{ ...authorized, grant_id: `grant-${index}` },
 					descriptor,
+					"rest",
 				),
 			),
 		);
@@ -217,6 +222,7 @@ describe("Vault durable admission", () => {
 				firstStub.beginMutation(
 					{ ...authorized, client_id: "client-two" },
 					descriptor,
+					"rest",
 				),
 			),
 		);
@@ -295,6 +301,7 @@ describe("Vault durable admission", () => {
 			const result = await createAuthority(state.storage).authorize(
 				authorized,
 				writeIntent,
+				"rest",
 			);
 			expect(result).toEqual({ ok: false, failure: { kind: "revoked" } });
 			expect(admissionRows(state.storage)).toHaveLength(0);
@@ -329,6 +336,7 @@ describe("Vault durable admission", () => {
 			const result = await createAuthority(state.storage).reserve(
 				authorized,
 				read,
+				"rest",
 			);
 			expect(result).toEqual({
 				ok: false,
@@ -350,6 +358,7 @@ describe("Vault durable admission", () => {
 			const result = await createAuthority(state.storage).reserve(
 				authorized,
 				stale,
+				"rest",
 			);
 			expect(result).toEqual({
 				ok: false,
@@ -371,6 +380,7 @@ describe("Vault durable admission", () => {
 			const result = await createAuthority(state.storage).reserve(
 				authorized,
 				invalid,
+				"rest",
 			);
 			expect(result).toEqual({
 				ok: false,
@@ -389,6 +399,7 @@ describe("Vault durable admission", () => {
 			const result = await createAuthority(state.storage).authorize(
 				authorized,
 				intent,
+				"rest",
 			);
 			const rows = admissionRows(state.storage);
 			expect.soft(result).toMatchObject({
@@ -408,7 +419,7 @@ describe("Vault durable admission", () => {
 			const intent = liveWriteIntent(state.storage);
 			let clock = now;
 			const authority = createAuthority(state.storage, () => clock);
-			const lease = await authority.reserve(authorized, descriptor);
+			const lease = await authority.reserve(authorized, descriptor, "rest");
 			const beforeContent = contentState(state.storage);
 			if (!lease.ok) {
 				expect.soft(lease.ok).toBe(true);
@@ -425,6 +436,7 @@ describe("Vault durable admission", () => {
 			const result = await authority.authorize(
 				authorized,
 				intent,
+				"rest",
 				lease.lease.admission_id,
 			);
 			const rows = admissionRows(state.storage);
@@ -467,7 +479,7 @@ describe("Vault durable admission", () => {
 			);
 			const leases = await Promise.all(
 				Array.from({ length: 16 }, () =>
-					authority.reserve(authorized, descriptor),
+					authority.reserve(authorized, descriptor, "rest"),
 				),
 			);
 			const before = admissionRows(state.storage);
@@ -482,6 +494,7 @@ describe("Vault durable admission", () => {
 			const result = await authority.authorize(
 				authorized,
 				intent,
+				"rest",
 				held.lease.admission_id,
 			);
 			const after = admissionRows(state.storage);
@@ -529,6 +542,7 @@ describe("Vault durable admission", () => {
 			const repeated = await createAuthority(state.storage).authorize(
 				authorized,
 				intent,
+				"rest",
 				id,
 			);
 			expect.soft(repeated).toEqual({
@@ -545,7 +559,7 @@ describe("Vault durable admission", () => {
 			const descriptor = liveWriteDescriptor(state.storage);
 			const intent = liveWriteIntent(state.storage);
 			const authority = createAuthority(state.storage);
-			const lease = await authority.reserve(authorized, descriptor);
+			const lease = await authority.reserve(authorized, descriptor, "rest");
 			if (!lease.ok) {
 				expect.soft(lease.ok).toBe(true);
 				return;
@@ -554,16 +568,19 @@ describe("Vault durable admission", () => {
 			const altered = await authority.authorize(
 				authorized,
 				{ ...intent, paths: ["other.md"] },
+				"rest",
 				lease.lease.admission_id,
 			);
 			const foreignClient = await authority.authorize(
 				{ ...authorized, client_id: "foreign-client" },
 				intent,
+				"rest",
 				lease.lease.admission_id,
 			);
 			const foreignGrant = await authority.authorize(
 				{ ...authorized, grant_id: "foreign-grant" },
 				intent,
+				"rest",
 				lease.lease.admission_id,
 			);
 			expect.soft(altered).toEqual({
@@ -632,10 +649,16 @@ describe("Vault durable admission", () => {
 				}),
 			);
 			const authority = createAuthority(state.storage, 60_000);
-			const expired = await authority.authorize(authorized, intent, expiredId);
+			const expired = await authority.authorize(
+				authorized,
+				intent,
+				"rest",
+				expiredId,
+			);
 			const uncertain = await authority.authorize(
 				authorized,
 				intent,
+				"rest",
 				uncertainId,
 			);
 			expect.soft(expired).toEqual({
@@ -742,7 +765,7 @@ describe("Vault durable admission", () => {
 		const retained = await runInDurableObject(stub, (_instance, state) =>
 			admissionRows(state.storage),
 		);
-		const bind = await stub.authorize(authorized, intent, leaseId);
+		const bind = await stub.authorize(authorized, intent, "rest", leaseId);
 		expect.soft(uncertain).toEqual({ ok: true });
 		expect.soft(retained).toHaveLength(1);
 		expect.soft(retained[0]).toMatchObject({
@@ -962,6 +985,7 @@ describe("Vault durable admission", () => {
 				createAuthority(state.storage, 60_999).authorize(
 					authorized,
 					liveWriteIntent(state.storage),
+					"rest",
 					acceptedId,
 				),
 		);
@@ -971,6 +995,7 @@ describe("Vault durable admission", () => {
 				createAuthority(state.storage, 61_000).authorize(
 					authorized,
 					liveWriteIntent(state.storage),
+					"rest",
 					expiredId,
 				),
 		);
@@ -1009,10 +1034,12 @@ describe("Vault durable admission", () => {
 			const reserveResult = await createAuthority(state.storage).reserve(
 				{ ...authorized, grant_id: "new-reserve-grant" },
 				liveWriteDescriptor(state.storage),
+				"rest",
 			);
 			const authorizeResult = await createAuthority(state.storage).authorize(
 				{ ...authorized, grant_id: "new-authorize-grant" },
 				intent,
+				"rest",
 			);
 			expect.soft(reserveResult).toEqual({
 				ok: false,
@@ -1483,8 +1510,8 @@ describe("Vault durable admission", () => {
 					});
 					const result =
 						operationKind === "reserve"
-							? await authority.reserve(context, descriptor)
-							: await authority.authorize(context, intent);
+							? await authority.reserve(context, descriptor, "rest")
+							: await authority.authorize(context, intent, "rest");
 					const expectedFailure =
 						policy === "revoked"
 							? { kind: "revoked" }
@@ -1759,6 +1786,7 @@ describe("Vault durable admission", () => {
 			const result = await createAuthority(state.storage).authorize(
 				authorized,
 				oversized,
+				"rest",
 			);
 			expect(result).toEqual({
 				ok: false,
