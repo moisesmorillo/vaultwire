@@ -24,6 +24,13 @@ import {
 } from "@memory-core/test-fixtures/service";
 import { describe, expect, it } from "vitest";
 
+/**
+ * Timeout in milliseconds for tests that stage 31 or more candidates in sequence. Each
+ * proposal does a locked file-system write. These tests take under 1 s locally but
+ * exceeded the 5 s vitest default on hosted ubuntu-latest runners.
+ */
+const STAGING_LOOP_TIMEOUT_MS = 30_000;
+
 /** Recalled fixture snippet. */
 const SNIPPET = {
 	memory_id: MEMORY_A,
@@ -207,27 +214,31 @@ describe("proposeCandidate", () => {
 		expect(await listStaged(runtime, "claude-1")).toHaveLength(0);
 	});
 
-	it("stages at most 32 candidates per session", async () => {
-		const { runtime, repository } = await recalledTurn();
-		for (let index = 0; index < 32; index += 1)
+	it(
+		"stages at most 32 candidates per session",
+		async () => {
+			const { runtime, repository } = await recalledTurn();
+			for (let index = 0; index < 32; index += 1)
+				expect(
+					await proposeCandidate(
+						runtime,
+						session(repository.path),
+						candidate({ learning: `Fact number ${index}.` }),
+					),
+				).toMatchObject({ status: "staged" });
+			expect(
+				await proposeCandidate(runtime, session(repository.path), candidate()),
+			).toEqual({ status: "rejected", reason: "staging_full" });
 			expect(
 				await proposeCandidate(
 					runtime,
-					session(repository.path),
-					candidate({ learning: `Fact number ${index}.` }),
+					session(repository.path, "claude-2", "session-0002"),
+					candidate(),
 				),
-			).toMatchObject({ status: "staged" });
-		expect(
-			await proposeCandidate(runtime, session(repository.path), candidate()),
-		).toEqual({ status: "rejected", reason: "staging_full" });
-		expect(
-			await proposeCandidate(
-				runtime,
-				session(repository.path, "claude-2", "session-0002"),
-				candidate(),
-			),
-		).toEqual({ status: "rejected", reason: "no_turn" });
-	});
+			).toEqual({ status: "rejected", reason: "no_turn" });
+		},
+		STAGING_LOOP_TIMEOUT_MS,
+	);
 
 	it("refuses when the repository is not bound", async () => {
 		const { path } = await makeRepository();
@@ -299,82 +310,94 @@ describe("proposeCandidate provenance and limits", () => {
 		},
 	);
 
-	it("counts every candidate that the session staged, also after a flush", async () => {
-		const fixture = await enrolledService({
-			"POST /memory/v1/recall": () => recallReply([]),
-			"POST /memory/v1/capture": () => ({
-				status: 200,
-				body: { result: "created", memory_id: MEMORY_A, etag: `"${EPOCH}.1"` },
-			}),
-		});
-		const context = session(fixture.repository.path);
-		await automaticRecall(fixture.runtime, {
-			...context,
-			turnId: "turn-1",
-			prompt: "check normalizeGitRemote",
-			startedAt: performance.now(),
-		});
-		for (let index = 0; index < 32; index += 1)
+	it(
+		"counts every candidate that the session staged, also after a flush",
+		async () => {
+			const fixture = await enrolledService({
+				"POST /memory/v1/recall": () => recallReply([]),
+				"POST /memory/v1/capture": () => ({
+					status: 200,
+					body: {
+						result: "created",
+						memory_id: MEMORY_A,
+						etag: `"${EPOCH}.1"`,
+					},
+				}),
+			});
+			const context = session(fixture.repository.path);
+			await automaticRecall(fixture.runtime, {
+				...context,
+				turnId: "turn-1",
+				prompt: "check normalizeGitRemote",
+				startedAt: performance.now(),
+			});
+			for (let index = 0; index < 32; index += 1)
+				expect(
+					await proposeCandidate(
+						fixture.runtime,
+						context,
+						candidate({ learning: `Fact number ${index}.` }),
+					),
+				).toMatchObject({ status: "staged" });
+			const report = await flushStaged(fixture.runtime, context, {
+				budgetMs: 10_000,
+			});
+			expect(report.acknowledged.created).toBe(32);
+			expect(await listStaged(fixture.runtime, "claude-1")).toHaveLength(0);
 			expect(
-				await proposeCandidate(
-					fixture.runtime,
-					context,
-					candidate({ learning: `Fact number ${index}.` }),
-				),
-			).toMatchObject({ status: "staged" });
-		const report = await flushStaged(fixture.runtime, context, {
-			budgetMs: 10_000,
-		});
-		expect(report.acknowledged.created).toBe(32);
-		expect(await listStaged(fixture.runtime, "claude-1")).toHaveLength(0);
-		expect(
-			await proposeCandidate(fixture.runtime, context, candidate()),
-		).toEqual({ status: "rejected", reason: "staging_full" });
-	});
+				await proposeCandidate(fixture.runtime, context, candidate()),
+			).toEqual({ status: "rejected", reason: "staging_full" });
+		},
+		STAGING_LOOP_TIMEOUT_MS,
+	);
 });
 
 describe("proposeCandidate staging failure", () => {
-	it("refuses without a slot when the staging write fails", async () => {
-		const { runtime, repository } = await recalledTurn();
-		const context = session(repository.path);
-		for (let index = 0; index < 31; index += 1)
+	it(
+		"refuses without a slot when the staging write fails",
+		async () => {
+			const { runtime, repository } = await recalledTurn();
+			const context = session(repository.path);
+			for (let index = 0; index < 31; index += 1)
+				expect(
+					await proposeCandidate(
+						runtime,
+						context,
+						candidate({ learning: `Fact number ${index}.` }),
+					),
+				).toMatchObject({ status: "staged" });
+			const file = join(runtime.directories.state, "staging", "claude-1.json");
+			const saved = await readFile(file, "utf8");
+			const copy = `${file}.copy`;
+			await writeFile(copy, saved);
+			await rm(file);
+			await symlink(copy, file);
 			expect(
 				await proposeCandidate(
 					runtime,
 					context,
-					candidate({ learning: `Fact number ${index}.` }),
+					candidate({ learning: "Late." }),
+				),
+			).toEqual({ status: "rejected", reason: "staging_failed" });
+			await rm(file);
+			await writeFile(file, saved, { mode: 0o600 });
+			expect(
+				await proposeCandidate(
+					runtime,
+					context,
+					candidate({ learning: "Last." }),
 				),
 			).toMatchObject({ status: "staged" });
-		const file = join(runtime.directories.state, "staging", "claude-1.json");
-		const saved = await readFile(file, "utf8");
-		const copy = `${file}.copy`;
-		await writeFile(copy, saved);
-		await rm(file);
-		await symlink(copy, file);
-		expect(
-			await proposeCandidate(
-				runtime,
-				context,
-				candidate({ learning: "Late." }),
-			),
-		).toEqual({ status: "rejected", reason: "staging_failed" });
-		await rm(file);
-		await writeFile(file, saved, { mode: 0o600 });
-		expect(
-			await proposeCandidate(
-				runtime,
-				context,
-				candidate({ learning: "Last." }),
-			),
-		).toMatchObject({ status: "staged" });
-		expect(
-			await proposeCandidate(
-				runtime,
-				context,
-				candidate({ learning: "Over." }),
-			),
-		).toEqual({ status: "rejected", reason: "staging_full" });
-	});
+			expect(
+				await proposeCandidate(
+					runtime,
+					context,
+					candidate({ learning: "Over." }),
+				),
+			).toEqual({ status: "rejected", reason: "staging_full" });
+		},
+		STAGING_LOOP_TIMEOUT_MS,
+	);
 });
 
 describe("observeTest", () => {
