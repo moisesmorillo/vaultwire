@@ -1,5 +1,5 @@
 /**
- * Remove every memory table of schemas 11 and 12 (and with it its indexes) from an initialized
+ * Remove every memory table of schemas 11, 12 and 13 (and with it its indexes) from an initialized
  * vault, so a test can form an exact schema-10 or older upgrade fixture.
  */
 export function dropMemoryTables(storage: DurableObjectStorage): void {

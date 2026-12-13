@@ -11,9 +11,10 @@ import {
 /**
  * Persisted schema version. Version 10 adds the nullable client kind to `client_generations`.
  * Version 11 adds the agent-memory tables (`memory_*`). Version 12 adds the owner memory
- * controls: owner state, grant kill switches, owner grants and deletion receipts.
+ * controls: owner state, grant kill switches, owner grants and deletion receipts. Version 13
+ * adds the capture session counts (`memory_capture_sessions`).
  */
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 /** Narrow FTS5 DDL unsupported by the relational model and kept at its engine-specific seam. */
 const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
@@ -73,21 +74,31 @@ const OWNER_MEMORY_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
 	),
 );
 
+/** Relational DDL introduced by schema 13 for capture session counts. */
+const CAPTURE_SESSION_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter(
+	(statement) =>
+		/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_capture_sessions/.test(
+			statement,
+		),
+);
+
 /**
  * Relational DDL introduced by schema 11 for agent memory: every `memory_*` table and index
- * except the schema-12 owner memory objects.
+ * except the schema-12 owner memory objects and the schema-13 capture session objects.
  */
 const MEMORY_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter(
 	(statement) =>
 		/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_/.test(statement) &&
-		!OWNER_MEMORY_SCHEMA.includes(statement),
+		!OWNER_MEMORY_SCHEMA.includes(statement) &&
+		!CAPTURE_SESSION_SCHEMA.includes(statement),
 );
 
 /** Relational DDL of schemas 9 and 10: every relational object except the memory objects. */
 const RELATIONAL_SCHEMA_10 = RELATIONAL_SCHEMA_STATEMENTS.filter(
 	(statement) =>
 		!MEMORY_SCHEMA.includes(statement) &&
-		!OWNER_MEMORY_SCHEMA.includes(statement),
+		!OWNER_MEMORY_SCHEMA.includes(statement) &&
+		!CAPTURE_SESSION_SCHEMA.includes(statement),
 );
 
 /** Schema-7 DDL excludes the later packed-export, blob-GC, and memory objects. */
@@ -134,6 +145,15 @@ const SCHEMA_10 = [
 const SCHEMA_11 = [
 	...RELATIONAL_SCHEMA_10,
 	...MEMORY_SCHEMA,
+	FTS_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA,
+].join("\n");
+
+/** Exact schema-12 catalog before the capture session counts. */
+const SCHEMA_12 = [
+	...RELATIONAL_SCHEMA_10,
+	...MEMORY_SCHEMA,
+	...OWNER_MEMORY_SCHEMA,
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");
@@ -296,6 +316,8 @@ export function initializeVaultStorage(
 			upgradeSchema10(tx);
 			validateCurrentSchema(tx, SCHEMA_11, "11");
 			upgradeSchema11(tx);
+			validateCurrentSchema(tx, SCHEMA_12, "12");
+			upgradeSchema12(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -312,6 +334,8 @@ export function initializeVaultStorage(
 			upgradeSchema10(tx);
 			validateCurrentSchema(tx, SCHEMA_11, "11");
 			upgradeSchema11(tx);
+			validateCurrentSchema(tx, SCHEMA_12, "12");
+			upgradeSchema12(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -326,6 +350,8 @@ export function initializeVaultStorage(
 			upgradeSchema10(tx);
 			validateCurrentSchema(tx, SCHEMA_11, "11");
 			upgradeSchema11(tx);
+			validateCurrentSchema(tx, SCHEMA_12, "12");
+			upgradeSchema12(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -338,6 +364,8 @@ export function initializeVaultStorage(
 			upgradeSchema10(tx);
 			validateCurrentSchema(tx, SCHEMA_11, "11");
 			upgradeSchema11(tx);
+			validateCurrentSchema(tx, SCHEMA_12, "12");
+			upgradeSchema12(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -348,6 +376,8 @@ export function initializeVaultStorage(
 			upgradeSchema10(tx);
 			validateCurrentSchema(tx, SCHEMA_11, "11");
 			upgradeSchema11(tx);
+			validateCurrentSchema(tx, SCHEMA_12, "12");
+			upgradeSchema12(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -356,6 +386,16 @@ export function initializeVaultStorage(
 			readAndValidateMetadata(tx, "11");
 			validateExpectedObjects(actualObjects, SCHEMA_11);
 			upgradeSchema11(tx);
+			validateCurrentSchema(tx, SCHEMA_12, "12");
+			upgradeSchema12(tx);
+			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
+			return;
+		}
+		if (version === "12") {
+			rejectUnexpectedCatalogObjects(catalogObjects, tableKinds, SCHEMA_12);
+			readAndValidateMetadata(tx, "12");
+			validateExpectedObjects(actualObjects, SCHEMA_12);
+			upgradeSchema12(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -515,6 +555,16 @@ function upgradeSchema10(tx: VaultTransaction): void {
 function upgradeSchema11(tx: VaultTransaction): void {
 	for (const statement of OWNER_MEMORY_SCHEMA) tx.run(sql.raw(statement));
 	tx.run(sql`UPDATE meta SET value = '12' WHERE key = 'schema_version'`);
+}
+
+/**
+ * Add the schema-13 capture session table and index to an exact schema-12 store, in the
+ * caller's transaction. No existing row changes. A Worker built before schema 13 rejects the
+ * upgraded store, so recovery rolls forward.
+ */
+function upgradeSchema12(tx: VaultTransaction): void {
+	for (const statement of CAPTURE_SESSION_SCHEMA) tx.run(sql.raw(statement));
+	tx.run(sql`UPDATE meta SET value = '13' WHERE key = 'schema_version'`);
 }
 
 /** Validate catalog objects and metadata after one atomic version upgrade. */

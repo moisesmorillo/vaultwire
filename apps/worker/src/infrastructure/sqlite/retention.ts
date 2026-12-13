@@ -10,6 +10,7 @@ import {
 import {
 	changes,
 	exportPins,
+	memoryCaptureSessions,
 	memoryIssues,
 	memoryReceipts,
 	meta,
@@ -151,7 +152,18 @@ export class SqliteRetentionStore {
 				cutoff30,
 				BATCH_SIZE - selected.length - memory,
 			);
-			if (selected.length === 0 && memory === 0 && issues === 0) return null;
+			const sessions = deleteCaptureSessionRows(
+				tx,
+				cutoff30,
+				BATCH_SIZE - selected.length - memory - issues,
+			);
+			if (
+				selected.length === 0 &&
+				memory === 0 &&
+				issues === 0 &&
+				sessions === 0
+			)
+				return null;
 			let bytes = 0;
 			for (const row of selected) {
 				tx.delete(receipts)
@@ -311,6 +323,44 @@ export class SqliteRetentionStore {
 				.run();
 		return selected.length;
 	}
+}
+
+/**
+ * Delete at most `limit` capture session counts not updated since the 30-day cutoff, oldest
+ * first by the `memory_capture_sessions_updated` index. A session older than its receipts has
+ * nothing left to replay, so its count no longer guards anything. Returns the count of deleted
+ * rows.
+ */
+function deleteCaptureSessionRows(
+	tx: VaultTransaction,
+	cutoff: number,
+	limit: number,
+): number {
+	if (limit <= 0) return 0;
+	const selected = tx
+		.select({
+			grantId: memoryCaptureSessions.grantId,
+			sessionId: memoryCaptureSessions.sessionId,
+		})
+		.from(memoryCaptureSessions)
+		.where(lt(memoryCaptureSessions.updatedAt, cutoff))
+		.orderBy(
+			asc(memoryCaptureSessions.updatedAt),
+			asc(memoryCaptureSessions.grantId),
+			asc(memoryCaptureSessions.sessionId),
+		)
+		.limit(limit)
+		.all();
+	for (const row of selected)
+		tx.delete(memoryCaptureSessions)
+			.where(
+				and(
+					eq(memoryCaptureSessions.grantId, row.grantId),
+					eq(memoryCaptureSessions.sessionId, row.sessionId),
+				),
+			)
+			.run();
+	return selected.length;
 }
 
 /** SQL condition: a `resolved` memory issue created and resolved before `cutoff`. */

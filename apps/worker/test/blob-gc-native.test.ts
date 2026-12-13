@@ -31,7 +31,7 @@ describe("native blob-GC authority", () => {
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key='schema_version'")
 					.toArray(),
-			).toEqual([{ value: "12" }]);
+			).toEqual([{ value: "13" }]);
 			expect(
 				storage.sql.exec("SELECT value FROM meta WHERE key='epoch'").toArray(),
 			).toEqual([{ value: epoch }]);

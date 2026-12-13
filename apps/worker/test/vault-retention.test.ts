@@ -296,6 +296,38 @@ describe("SQLite bounded durable retention", () => {
 		});
 	});
 
+	it("removes capture session counts after 30 days and keeps younger ones", async () => {
+		await withTextStore(async (fixture) => {
+			for (const [session, age] of [
+				["session-day-29", 29 * DAY],
+				["session-day-30", 30 * DAY],
+				["session-day-31", 31 * DAY],
+			] as const)
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_capture_sessions (grant_id, session_id, admitted, updated_at) VALUES ('memory-grant', ?, 3, ?)",
+					session,
+					NOW - age,
+				);
+			fixture.storage.sql.exec(
+				"UPDATE meta SET value = 'receipts' WHERE key = 'retention_category'",
+			);
+			const retention = new SqliteRetentionStore(fixture.storage);
+			let result = retention.runBatch(NOW);
+			for (let batch = 0; result.more && batch < 8; batch += 1)
+				result = retention.runBatch(NOW);
+			expect(
+				fixture.storage.sql
+					.exec(
+						"SELECT session_id FROM memory_capture_sessions ORDER BY session_id",
+					)
+					.toArray(),
+			).toEqual([
+				{ session_id: "session-day-29" },
+				{ session_id: "session-day-30" },
+			]);
+		});
+	});
+
 	it("shares the 49-row receipt budget between ordinary and memory receipts", async () => {
 		await withTextStore(async (fixture) => {
 			const at = NOW - 31 * DAY;

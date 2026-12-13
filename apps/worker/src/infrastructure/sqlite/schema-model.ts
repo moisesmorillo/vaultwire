@@ -593,6 +593,29 @@ export const memoryVectorState = sqliteTable(
 );
 
 /**
+ * Admitted capture operations per memory grant and host session (schema 13). `admitted` counts
+ * the operations that stored a receipt. A replay and a refusal do not count. The server refuses
+ * a new operation of a session at 32. Retention deletes rows older than 30 days by `updated_at`.
+ */
+export const memoryCaptureSessions = sqliteTable(
+	"memory_capture_sessions",
+	{
+		grantId: text("grant_id").notNull(),
+		sessionId: text("session_id").notNull(),
+		admitted: integer("admitted").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.grantId, table.sessionId] }),
+		check(
+			"memory_capture_sessions_admitted_check",
+			sql`${table.admitted} >= 0`,
+		),
+		index("memory_capture_sessions_updated").on(table.updatedAt),
+	],
+);
+
+/**
  * Owner state of memory (schema 12): one row, `singleton` = 1. `owner_revision` covers
  * projects, aliases, grant controls and the semantic budget. Every owner change adds 1 to it in
  * the same transaction. The budget counts recalls per UTC day and month. `0` means no semantic
@@ -696,4 +719,5 @@ export const vaultSchema = {
 	memoryGrantControls,
 	memoryOwnerGrants,
 	memoryDeletionReceipts,
+	memoryCaptureSessions,
 };

@@ -50,4 +50,6 @@ export const RELATIONAL_SCHEMA_STATEMENTS = [
 	"CREATE TABLE `memory_owner_grants` (\n\t`client_id` text PRIMARY KEY NOT NULL,\n\t`grant_id` text NOT NULL,\n\t`created_at` integer NOT NULL\n);",
 	"CREATE UNIQUE INDEX `memory_owner_grants_grant` ON `memory_owner_grants` (`grant_id`);",
 	'CREATE TABLE `memory_owner_state` (\n\t`singleton` integer PRIMARY KEY NOT NULL,\n\t`owner_revision` integer NOT NULL,\n\t`daily_recalls` integer NOT NULL,\n\t`monthly_recalls` integer NOT NULL,\n\t`updated_at` integer NOT NULL,\n\tCONSTRAINT "memory_owner_state_singleton_check" CHECK("memory_owner_state"."singleton" = 1),\n\tCONSTRAINT "memory_owner_state_budget_check" CHECK("memory_owner_state"."daily_recalls" >= 0 AND "memory_owner_state"."daily_recalls" <= "memory_owner_state"."monthly_recalls")\n);',
+	'CREATE TABLE `memory_capture_sessions` (\n\t`grant_id` text NOT NULL,\n\t`session_id` text NOT NULL,\n\t`admitted` integer NOT NULL,\n\t`updated_at` integer NOT NULL,\n\tPRIMARY KEY(`grant_id`, `session_id`),\n\tCONSTRAINT "memory_capture_sessions_admitted_check" CHECK("memory_capture_sessions"."admitted" >= 0)\n);',
+	"CREATE INDEX `memory_capture_sessions_updated` ON `memory_capture_sessions` (`updated_at`);",
 ] as const;
