@@ -66,6 +66,7 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
  * - `pilotFiles`: live files under the pilot root.
  * - `liveFileLimit`: the vault live file limit. Capture keeps `freeFiles` of it free.
  * - `databaseLimitBytes`: the database byte limit.
+ * - `noteBytes`: the UTF-8 bytes of one serialized note.
  */
 export type MemoryCaptureLimits = Readonly<{
 	sessionMax: number;
@@ -77,6 +78,7 @@ export type MemoryCaptureLimits = Readonly<{
 	liveFileLimit: number;
 	freeFiles: number;
 	databaseLimitBytes: number;
+	noteBytes: number;
 }>;
 
 /** Pilot limits of the agent-memory spec, "Resource and release gates". */
@@ -90,10 +92,17 @@ export const MEMORY_CAPTURE_LIMITS: MemoryCaptureLimits = Object.freeze({
 	liveFileLimit: SQLITE_CAPACITY_LIMITS.liveFileLimit,
 	freeFiles: 1_000,
 	databaseLimitBytes: SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
+	noteBytes: MEMORY_NOTE_MAX_BYTES,
 });
 
 /** The reply of one capture, the same shape that the receipt stores. */
 export type MemoryCaptureReply = MemoryReply;
+
+/** Seconds that a `memory_unavailable` reply asks the adapter to wait: the reconcile delay. */
+const RECONCILE_RETRY_SECONDS = 60;
+
+/** One ledger row of a replacement prior, read before admission. */
+type PriorHead = Readonly<{ memoryId: string; path: string; state: string }>;
 
 /** Length of the rate window of a grant, in milliseconds. */
 const GRANT_WINDOW_MS = 60_000;
@@ -127,6 +136,8 @@ class CaptureProjectionMismatch extends Error {}
 export class SqliteMemoryCapture {
 	private readonly db;
 	private readonly limits: MemoryCaptureLimits;
+	/** Set when a capture found the ledger out of step with the files. See `takeReconcileRequest`. */
+	private reconcileRequested = false;
 
 	/**
 	 * Bind the capture path to the Vault storage. It writes nothing at construction.
@@ -177,6 +188,16 @@ export class SqliteMemoryCapture {
 				this.recordCapacityIssue(capacity.projectId, capacity.limit);
 			return error.reply;
 		}
+	}
+
+	/**
+	 * Return whether a capture since the last call found a current head without its file, and
+	 * clear the flag. The Vault then requests a reconcile alarm within 60 seconds.
+	 */
+	takeReconcileRequest(): boolean {
+		const requested = this.reconcileRequested;
+		this.reconcileRequested = false;
+		return requested;
 	}
 
 	/**
@@ -252,7 +273,9 @@ export class SqliteMemoryCapture {
 			return memoryFailureReply("invalid_candidate");
 		const rate = this.rateRefusal(tx, context, request.session, now);
 		if (rate) return rate;
+		let prior: PriorHead | null = null;
 		if (request.intent === "replace") {
+			prior = this.priorHead(tx, projectId, request.prior.memory_id);
 			if (this.openConflicts(tx, projectId) >= this.limits.openConflicts)
 				return memoryFailureReply("conflict_capacity");
 			if (this.archived(tx, projectId) >= this.limits.archivePerProject)
@@ -260,23 +283,86 @@ export class SqliteMemoryCapture {
 		}
 		const capacity = this.fileCapacityLimit(tx);
 		if (capacity) throw capacityRefusal(projectId, capacity);
-		const reply = this.transition(tx, context, request, projectId, epoch, now);
+		const reply = this.transition(
+			tx,
+			context,
+			request,
+			{ projectId, epoch, now },
+			prior,
+		);
+		if (reply.status === 503) return reply;
 		this.storeReceipt(tx, context, request, fingerprint, reply, now);
+		this.ports.projection.resolveCapacityRefusals(tx, projectId);
+		if (this.storage.sql.databaseSize > this.limits.databaseLimitBytes)
+			throw capacityRefusal(projectId, "database");
 		return reply;
+	}
+
+	/**
+	 * Read the ledger row of a replacement prior in the bound project. Throws a refusal that
+	 * writes nothing: `403 forbidden_scope` for a general-memory prior, `422 invalid_candidate`
+	 * for an unknown ID. Two point reads at most.
+	 */
+	private priorHead(
+		tx: VaultTransaction,
+		projectId: string,
+		memoryId: string,
+	): PriorHead {
+		const row = tx
+			.select({
+				memoryId: memoryLedger.memoryId,
+				path: memoryLedger.path,
+				state: memoryLedger.state,
+			})
+			.from(memoryLedger)
+			.where(
+				and(
+					eq(memoryLedger.scope, projectId),
+					eq(memoryLedger.memoryId, memoryId),
+				),
+			)
+			.all()[0];
+		if (row) return row;
+		const general = tx
+			.select({ memoryId: memoryLedger.memoryId })
+			.from(memoryLedger)
+			.where(
+				and(
+					eq(memoryLedger.scope, MEMORY_GENERAL_SCOPE),
+					eq(memoryLedger.memoryId, memoryId),
+				),
+			)
+			.all()[0];
+		throw new CaptureRefusal(
+			memoryFailureReply(general ? "forbidden_scope" : "invalid_candidate"),
+		);
+	}
+
+	/**
+	 * Refuse with `503 memory_unavailable` when a current head has no live file. The ledger is
+	 * out of step with the files, so neither `retired` nor a second head is safe. It deletes the
+	 * projection marker and flags a reconcile request. It stores no receipt.
+	 */
+	private unavailable(tx: VaultTransaction): MemoryCaptureReply {
+		this.ports.projection.invalidate(tx);
+		this.reconcileRequested = true;
+		return memoryFailureReply("memory_unavailable", RECONCILE_RETRY_SECONDS);
 	}
 
 	/**
 	 * Apply the transition table. A `create` that would add a head checks the active entry limit
 	 * first. Refusals inside the table throw {@link CaptureRefusal}, so nothing stays written.
+	 * A stale prior, or a prior whose archive path holds a live file, gets the conflict path.
+	 * A current head without a live file gets {@link unavailable}.
 	 */
 	private transition(
 		tx: VaultTransaction,
 		context: MemoryAuthorizationContext,
 		request: MemoryCaptureRequest,
-		projectId: string,
-		epoch: string,
-		now: number,
+		at: Readonly<{ projectId: string; epoch: string; now: number }>,
+		priorRow: PriorHead | null,
 	): MemoryCaptureReply {
+		const { projectId, epoch, now } = at;
 		const candidate = {
 			...request.candidate,
 			condition: request.candidate.condition.trim(),
@@ -305,42 +391,22 @@ export class SqliteMemoryCapture {
 		const display = this.displayPath(tx, projectId);
 		const folder = `${MEMORY_PILOT_ROOT}repos/${display}/`;
 		let prior: { memoryId: string; path: string } | null = null;
-		if (request.intent === "replace") {
-			const row = tx
-				.select()
-				.from(memoryLedger)
-				.where(
-					and(
-						eq(memoryLedger.scope, projectId),
-						eq(memoryLedger.memoryId, request.prior.memory_id),
-					),
-				)
-				.all()[0];
-			if (!row) {
-				const general = tx
-					.select({ memoryId: memoryLedger.memoryId })
-					.from(memoryLedger)
-					.where(
-						and(
-							eq(memoryLedger.scope, MEMORY_GENERAL_SCOPE),
-							eq(memoryLedger.memoryId, request.prior.memory_id),
-						),
-					)
-					.all()[0];
-				throw new CaptureRefusal(
-					memoryFailureReply(general ? "forbidden_scope" : "invalid_candidate"),
-				);
-			}
+		if (request.intent === "replace" && priorRow) {
 			const observed = parseETag(request.prior.etag);
-			const live = this.liveRevision(tx, row.path);
+			const live = this.liveRevision(tx, priorRow.path);
+			if (priorRow.state === "current" && live === null)
+				return this.unavailable(tx);
+			const archiveTaken =
+				this.liveRevision(tx, `${folder}archive/${priorRow.memoryId}.md`) !==
+				null;
 			if (
-				row.state !== "current" ||
+				priorRow.state !== "current" ||
 				observed.epoch !== epoch ||
-				live === null ||
-				observed.rev !== live
+				observed.rev !== live ||
+				archiveTaken
 			)
 				return this.conflict(tx, context, request, projectId, folder, now);
-			prior = { memoryId: row.memoryId, path: row.path };
+			prior = { memoryId: priorRow.memoryId, path: priorRow.path };
 		}
 		const state = captureFingerprintState(matches.map((row) => row.state));
 		if (state === "current") {
@@ -348,13 +414,12 @@ export class SqliteMemoryCapture {
 				(row) => row.state === "current" || row.state === "suppressed",
 			);
 			const rev = current ? this.liveRevision(tx, current.path) : null;
-			if (current && rev !== null)
-				return ok({
-					result: "duplicate",
-					memory_id: current.memoryId,
-					etag: formatETag(epoch, rev),
-				});
-			return ok({ result: "retired" });
+			if (!current || rev === null) return this.unavailable(tx);
+			return ok({
+				result: "duplicate",
+				memory_id: current.memoryId,
+				etag: formatETag(epoch, rev),
+			});
 		}
 		if (state === "retired" || (state === "superseded" && !prior))
 			return ok({ result: "retired" });
@@ -376,7 +441,7 @@ export class SqliteMemoryCapture {
 			learning: candidate.learning,
 			evidence: captureEvidenceMarkdown(candidate.evidence),
 		});
-		if (!note.ok || utf8Length(note.text) > MEMORY_NOTE_MAX_BYTES)
+		if (!note.ok || utf8Length(note.text) > this.limits.noteBytes)
 			throw new CaptureRefusal(memoryFailureReply("invalid_candidate"));
 		if (this.liveRevision(tx, path) !== null)
 			throw new Error("Memory note path is taken");

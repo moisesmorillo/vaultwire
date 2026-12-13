@@ -205,6 +205,10 @@ export const MEMORY_FAILURES: Readonly<
 		message: "The memory capacity is reached.",
 	},
 	memory_disabled: { status: 404, message: "Memory is not enabled." },
+	memory_unavailable: {
+		status: 503,
+		message: "Memory is out of step with the vault. Try again later.",
+	},
 };
 
 /**

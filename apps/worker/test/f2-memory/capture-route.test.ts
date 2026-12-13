@@ -8,6 +8,7 @@ import {
 	issueVaultToken,
 	memoryEnv as memoryEnvOf,
 	ORIGIN,
+	postOwnerMemory,
 	projectIdOf,
 	registerClient,
 	SESSION,
@@ -216,5 +217,98 @@ describe("owner memory reconcile alarm", () => {
 		expect(alarm ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(
 			Date.now() + 60_000,
 		);
+	});
+
+	it("requests an alarm within 60 s after an owner page project deletion", async () => {
+		const bindings = memoryEnv();
+		await approveMemoryConsent(bindings, await registerClient(bindings), {
+			scope: "memory:recall",
+			remote: "git@github.com:org/repo.git",
+			project: "new",
+		});
+		const vault = vaultOf(bindings);
+		const projectId = await projectIdOf(bindings, "github.com/org/repo");
+		await runInDurableObject(vault, (_instance, state) =>
+			state.storage.setAlarm(Date.now() + 3_600_000),
+		);
+		expect(
+			(
+				await postOwnerMemory(
+					bindings,
+					`/owner/memory/projects/${projectId}/delete`,
+					{},
+				)
+			).status,
+		).toBe(303);
+		const alarm = await runInDurableObject(vault, (_instance, state) =>
+			state.storage.getAlarm(),
+		);
+		expect(alarm ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(
+			Date.now() + 60_000,
+		);
+	});
+
+	it("reports a committed console action even when the alarm request fails", async () => {
+		const bindings = memoryEnv();
+		await approveMemoryConsent(bindings, await registerClient(bindings), {
+			scope: "memory:recall",
+			remote: "git@github.com:org/repo.git",
+			project: "new",
+		});
+		const vault = vaultOf(bindings);
+		const projectId = await projectIdOf(bindings, "github.com/org/repo");
+		const current = await vault.readMemoryOwnerState("synthetic-owner");
+		const outcome = await runInDurableObject(vault, async (instance, state) => {
+			vi.spyOn(state.storage, "getAlarm").mockRejectedValue(
+				new Error("synthetic alarm failure"),
+			);
+			vi.spyOn(console, "warn").mockImplementation(() => undefined);
+			return instance.applyMemoryOwnerAction("synthetic-owner", {
+				action: "delete_project",
+				project_id: projectId,
+				expected_owner_revision: current?.owner_revision ?? 0,
+			});
+		});
+		expect(outcome.ok).toBe(true);
+		const after = await vault.readMemoryOwnerState("synthetic-owner");
+		expect(after?.projects ?? []).toEqual([]);
+	});
+});
+
+describe("memory capture route authority pre-check", () => {
+	it("refuses a revoked or recall-only token before it reads the body", async () => {
+		const bindings = memoryEnv();
+		const remote = "git@github.com:org/repo.git";
+		const recall = await issueMemoryToken(
+			bindings,
+			await registerClient(bindings),
+			{ scope: "memory:recall", remote, project: "new" },
+		);
+		const recallReply = await captureCall(bindings, recall.access_token, "{");
+		expect(recallReply.status).toBe(403);
+		expect(((await recallReply.json()) as { error: string }).error).toBe(
+			"forbidden_scope",
+		);
+		const adapter = await issueMemoryToken(
+			bindings,
+			await registerClient(bindings),
+			{
+				scope: "memory:recall memory:capture",
+				remote,
+				project: await projectIdOf(bindings, "github.com/org/repo"),
+			},
+		);
+		await runInDurableObject(vaultOf(bindings), (_instance, state) => {
+			for (const { grant_id } of state.storage.sql
+				.exec<{ grant_id: string }>("SELECT grant_id FROM memory_grants")
+				.toArray())
+				state.storage.sql.exec(
+					"INSERT INTO revoked_grants VALUES (?, 1)",
+					grant_id,
+				);
+		});
+		const revoked = await captureCall(bindings, adapter.access_token, "{");
+		expect(revoked.status).toBe(401);
+		expect(((await revoked.json()) as { error: string }).error).toBe("revoked");
 	});
 });

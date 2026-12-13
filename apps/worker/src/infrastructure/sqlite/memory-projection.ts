@@ -288,15 +288,33 @@ export class MemoryProjection {
 	}
 
 	/**
-	 * Open one owner-visible `capacity` issue for a refused capture, unless one is open for the
-	 * same limit. `limit` names the limit only, never content.
+	 * Open one owner-visible `capacity` issue for a refused capture, with the subject
+	 * `<scope>:<limit>`, unless one is open for that project and limit. `limit` names the limit
+	 * only, never content.
 	 */
 	recordCapacityRefusal(
 		tx: VaultTransaction,
 		scope: string,
 		limit: string,
 	): void {
-		this.openIssue(tx, "capacity", scope, limit);
+		this.openIssue(tx, "capacity", scope, `${scope}:${limit}`);
+	}
+
+	/**
+	 * Resolve every open `capacity` issue of one project, in the open transaction. A capture of
+	 * the project that passes admission calls it.
+	 */
+	resolveCapacityRefusals(tx: VaultTransaction, scope: string): void {
+		tx.update(memoryIssues)
+			.set({ state: "resolved", resolvedAt: this.ports.now() })
+			.where(
+				and(
+					eq(memoryIssues.state, "open"),
+					eq(memoryIssues.kind, "capacity"),
+					eq(memoryIssues.scope, scope),
+				),
+			)
+			.run();
 	}
 
 	/**

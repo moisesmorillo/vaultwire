@@ -13,7 +13,9 @@ import {
 	memoryEnv as memoryEnvOf,
 	ORIGIN,
 	openConsent,
+	openOwnerMemory,
 	ownerAssertion,
+	postOwnerMemory,
 	projectIdOf,
 	refreshMemory,
 	registerClient,
@@ -721,44 +723,6 @@ describe("memory project binding", () => {
 		expect(((await denied.json()) as { error: string }).error).toBe("unbound");
 	});
 });
-
-/** Open the owner memory page and return its body, CSRF value and browser cookie. */
-async function openOwnerMemory(
-	bindings: Env,
-	assertion: string,
-): Promise<{ response: Response; html: string; csrf: string; cookie: string }> {
-	const response = await call(bindings, "/owner/memory", {
-		headers: { "Cf-Access-Jwt-Assertion": assertion },
-	});
-	const html = await response.text();
-	return {
-		response,
-		html,
-		csrf: html.match(/name="csrf" value="([^"]+)"/)?.[1] ?? "",
-		cookie: response.headers.get("set-cookie")?.split(";")[0] ?? "",
-	};
-}
-
-/** Post one owner memory form with a fresh CSRF value and the same-origin header. */
-async function postOwnerMemory(
-	bindings: Env,
-	path: string,
-	fields: Record<string, string>,
-): Promise<Response> {
-	const assertion = await ownerAssertion();
-	const page = await openOwnerMemory(bindings, assertion);
-	return call(bindings, path, {
-		method: "POST",
-		redirect: "manual",
-		headers: {
-			"content-type": "application/x-www-form-urlencoded",
-			origin: ORIGIN,
-			cookie: page.cookie,
-			"Cf-Access-Jwt-Assertion": assertion,
-		},
-		body: new URLSearchParams({ csrf: page.csrf, ...fields }),
-	});
-}
 
 describe("owner memory page", () => {
 	it("lists projects and aliases escaped, and needs Access", async () => {

@@ -11,18 +11,22 @@ import {
 	MEMORY_PILOT_ROOT,
 	memoryFingerprint,
 } from "@worker/application/memory-notes";
+import { sha256Sync } from "@worker/application/sha256";
 import {
 	type MemoryCaptureLimits,
 	type MemoryCaptureReply,
 	SqliteMemoryCapture,
 } from "@worker/infrastructure/sqlite/memory-capture";
 import type { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
+import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
+import { publishTextAt } from "@worker/infrastructure/sqlite/text-publication";
 import {
 	TEXT_FIXTURE_EPOCH,
 	type TextStoreFixture,
 	testMemoryProjection,
 	withTextStore,
 } from "@worker/test-fixtures/text-files";
+import { drizzle } from "drizzle-orm/durable-sqlite";
 import { describe, expect, it } from "vitest";
 
 /** Fixed server clock of the tests: 2026-12-13 12:00 UTC. */
@@ -157,9 +161,10 @@ function captureStore(
 		limits?: Partial<MemoryCaptureLimits>;
 		now?: () => number;
 		projection?: MemoryProjection;
+		idBase?: number;
 	} = {},
 ): SqliteMemoryCapture {
-	let id = 0;
+	let id = options.idBase ?? 0;
 	const now = options.now ?? (() => NOW);
 	return new SqliteMemoryCapture(fixture.storage, {
 		projection: options.projection ?? fixture.projection,
@@ -794,6 +799,380 @@ describe("memory capture without a projection", () => {
 				body: { error: "memory_disabled" },
 			});
 			expect(pilotFiles(fixture)).toEqual([]);
+		});
+	});
+});
+
+/** Publish one live text file at `path` outside the capture path, as another writer would. */
+function writeFile(fixture: TextStoreFixture, path: string, text: string) {
+	const bytes = new TextEncoder().encode(text);
+	const hash = Array.from(sha256Sync(bytes), (byte) =>
+		byte.toString(16).padStart(2, "0"),
+	).join("");
+	drizzle(fixture.storage, { schema: vaultSchema }).transaction((tx) =>
+		publishTextAt(
+			tx,
+			{ client_id: "other-writer" },
+			path,
+			text,
+			hash,
+			bytes.byteLength,
+			NOW,
+		),
+	);
+}
+
+/**
+ * Wrap native storage so `sql.databaseSize` reads 1 MB more after its first read. A capture
+ * then passes the size check before the write and crosses the limit after it.
+ */
+function growingStorage(storage: DurableObjectStorage): DurableObjectStorage {
+	let reads = 0;
+	const sql = new Proxy(storage.sql, {
+		/** Grow `databaseSize` after its first read. Bind every other member to the target. */
+		get(target, key) {
+			if (key === "databaseSize") {
+				reads += 1;
+				return target.databaseSize + (reads > 1 ? 1_000_000 : 0);
+			}
+			const value = Reflect.get(target, key, target);
+			return typeof value === "function" ? value.bind(target) : value;
+		},
+	});
+	return new Proxy(storage, {
+		/** Serve the wrapped `sql`. Bind every other member to the target. */
+		get(target, key) {
+			if (key === "sql") return sql;
+			const value = Reflect.get(target, key, target);
+			return typeof value === "function" ? value.bind(target) : value;
+		},
+	});
+}
+
+/** Mark the file at `path` deleted without the projection, so the ledger keeps its head. */
+function dropFileBehindLedger(fixture: TextStoreFixture, path: string): void {
+	fixture.storage.sql.exec("UPDATE files SET deleted = 1 WHERE path = ?", path);
+}
+
+/** Count open `capacity` issues with `subject`. */
+function openCapacityIssues(fixture: TextStoreFixture, subject: string) {
+	return rows(
+		fixture,
+		"memory_issues",
+		`kind = 'capacity' AND state = 'open' AND subject = '${subject}'`,
+	);
+}
+
+/** Assert that nothing of a refused capture stays: no file, ledger row, receipt or count. */
+function expectNothingWritten(fixture: TextStoreFixture): void {
+	expect(pilotFiles(fixture)).toEqual([]);
+	expect(rows(fixture, "memory_ledger")).toBe(0);
+	expect(rows(fixture, "memory_receipts")).toBe(0);
+	expect(rows(fixture, "memory_capture_sessions")).toBe(0);
+}
+
+describe("memory capture capacity issues", () => {
+	it("keeps one issue per project and limit and resolves it on the next admitted capture", async () => {
+		await withCapture((fixture) => {
+			const tight = captureStore(fixture, { limits: { activePerScope: 1 } });
+			outcome(tight.capture(ADAPTER, createRequest(), true));
+			for (const learning of ["Second fact.", "Third fact."])
+				expect(
+					tight.capture(ADAPTER, createRequest({}, { learning }), true),
+				).toMatchObject({ status: 507 });
+			expect(openCapacityIssues(fixture, `${PROJECT}:active_entries`)).toBe(1);
+			const wide = captureStore(fixture, { idBase: 0xe00000 });
+			outcome(
+				wide.capture(ADAPTER, createRequest({}, { learning: "Fourth." }), true),
+			);
+			expect(openCapacityIssues(fixture, `${PROJECT}:active_entries`)).toBe(0);
+			expect(
+				rows(
+					fixture,
+					"memory_issues",
+					"kind = 'capacity' AND state = 'resolved'",
+				),
+			).toBe(1);
+		});
+	});
+});
+
+describe("memory capture rollback", () => {
+	it("refuses a note over the note byte limit and writes nothing", async () => {
+		await withCapture((fixture) => {
+			const store = captureStore(fixture, { limits: { noteBytes: 256 } });
+			expect(store.capture(ADAPTER, createRequest(), true)).toMatchObject({
+				status: 422,
+				body: { error: "invalid_candidate" },
+			});
+			expectNothingWritten(fixture);
+		});
+	});
+
+	it("rolls back when the projection leaves the new head not current", async () => {
+		await withCapture((fixture) => {
+			const projection = testMemoryProjection(() => NOW);
+			const original = projection.afterFileChange.bind(projection);
+			projection.afterFileChange = (tx, change) => {
+				original(tx, change);
+				fixture.storage.sql.exec(
+					"UPDATE memory_ledger SET state = 'suppressed'",
+				);
+			};
+			const store = captureStore(fixture, { projection });
+			expect(() => store.capture(ADAPTER, createRequest(), true)).toThrow(
+				/projection did not make/,
+			);
+			expectNothingWritten(fixture);
+		});
+	});
+
+	it("refuses at the database byte limit before and after the write", async () => {
+		await withCapture((fixture) => {
+			const size = fixture.storage.sql.databaseSize;
+			const full = captureStore(fixture, {
+				limits: { databaseLimitBytes: size },
+			});
+			expect(full.capture(ADAPTER, createRequest(), true)).toMatchObject({
+				status: 507,
+				body: { error: "memory_capacity" },
+			});
+			const growing = new SqliteMemoryCapture(growingStorage(fixture.storage), {
+				projection: fixture.projection,
+				now: () => NOW,
+				newMemoryId: () => uuidV7(NOW, 0xd00001),
+				limits: { databaseLimitBytes: size + 1 },
+			});
+			expect(growing.capture(ADAPTER, createRequest(), true)).toMatchObject({
+				status: 507,
+				body: { error: "memory_capacity" },
+			});
+			expectNothingWritten(fixture);
+			expect(openCapacityIssues(fixture, `${PROJECT}:database`)).toBe(1);
+		});
+	});
+});
+
+describe("memory capture ledger drift", () => {
+	it("asks for a reconcile instead of retired for a current head without a file", async () => {
+		await withCapture((fixture) => {
+			const store = captureStore(fixture);
+			const first = outcome(store.capture(ADAPTER, createRequest(), true));
+			dropFileBehindLedger(fixture, `${PROJECT_DIR}${first.memory_id}.md`);
+			store.takeReconcileRequest();
+			const create = store.capture(ADAPTER, createRequest(), true);
+			const replace = store.capture(
+				ADAPTER,
+				replaceRequest(first.memory_id, 1, "Replacement."),
+				true,
+			);
+			for (const reply of [create, replace])
+				expect(reply).toEqual({
+					status: 503,
+					body: {
+						error: "memory_unavailable",
+						message: expect.any(String),
+						retry_after: 60,
+					},
+				});
+			expect(store.takeReconcileRequest()).toBe(true);
+			expect(store.takeReconcileRequest()).toBe(false);
+			expect(rows(fixture, "memory_ledger")).toBe(1);
+			expect(rows(fixture, "memory_receipts")).toBe(1);
+			expect(rows(fixture, "memory_conflicts")).toBe(0);
+			expect(rows(fixture, "meta", "key = 'memory_projection'")).toBe(0);
+		});
+	});
+});
+
+describe("memory capture replace preconditions", () => {
+	it("writes a conflict when the archive path of the prior already holds a file", async () => {
+		await withCapture((fixture) => {
+			const store = captureStore(fixture);
+			const old = outcome(store.capture(ADAPTER, createRequest(), true));
+			writeFile(
+				fixture,
+				`${PROJECT_DIR}archive/${old.memory_id}.md`,
+				"Another writer.",
+			);
+			const reply = store.capture(
+				ADAPTER,
+				replaceRequest(old.memory_id, 1, "Replacement."),
+				true,
+			);
+			expect(reply).toMatchObject({ status: 412, body: { error: "conflict" } });
+			expect(rows(fixture, "memory_conflicts", "state = 'open'")).toBe(1);
+			expect(
+				rows(
+					fixture,
+					"memory_ledger",
+					`state = 'current' AND memory_id = '${old.memory_id}'`,
+				),
+			).toBe(1);
+		});
+	});
+
+	it("refuses an unknown or general prior before capacity admission", async () => {
+		await withCapture((fixture) => {
+			const store = captureStore(fixture, { limits: { pilotFiles: 1 } });
+			outcome(store.capture(ADAPTER, createRequest(), true));
+			const general = uuidV7(NOW - DAY, 9);
+			fixture.storage.sql.exec(
+				"INSERT INTO memory_ledger VALUES ('general', ?, ?, 1, 'current', NULL, 'f', 1, 1, 1)",
+				general,
+				`${MEMORY_PILOT_ROOT}general/${general}.md`,
+			);
+			expect(
+				store.capture(
+					ADAPTER,
+					replaceRequest(uuidV7(NOW - DAY, 8), 1, "Replacement."),
+					true,
+				),
+			).toMatchObject({ status: 422, body: { error: "invalid_candidate" } });
+			expect(
+				store.capture(
+					ADAPTER,
+					replaceRequest(general, 1, "Replacement."),
+					true,
+				),
+			).toMatchObject({ status: 403, body: { error: "forbidden_scope" } });
+			expect(rows(fixture, "memory_issues", "kind = 'capacity'")).toBe(0);
+		});
+	});
+
+	it("creates no conflict for a stale replace that authority refuses", async () => {
+		await withCapture((fixture) => {
+			const store = captureStore(fixture);
+			const old = outcome(store.capture(ADAPTER, createRequest(), true));
+			expect(
+				store.capture(
+					ADAPTER,
+					replaceRequest(old.memory_id, 7, "Replacement."),
+					false,
+				),
+			).toMatchObject({ status: 403, body: { error: "grant_disabled" } });
+			expect(rows(fixture, "memory_conflicts")).toBe(0);
+			expect(rows(fixture, "memory_receipts")).toBe(1);
+		});
+	});
+});
+
+describe("memory capture server-side text checks", () => {
+	/** A request whose field the schema would accept but the server hazard check refuses. */
+	const hazard = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+	it.each([
+		[
+			"source",
+			(request: MemoryCaptureRequest) => ({
+				...request,
+				candidate: { ...request.candidate, source: `src/${hazard}.ts` },
+			}),
+		],
+		[
+			"an evidence command",
+			(request: MemoryCaptureRequest) => ({
+				...request,
+				candidate: {
+					...request.candidate,
+					evidence: [
+						{
+							type: "test" as const,
+							command: `bun run ${hazard}`,
+							outcome: "pass" as const,
+							observation: "Ran it.",
+						},
+					],
+				},
+				attestation: [{ type: "test" as const, observed_turn: "turn-0001" }],
+			}),
+		],
+		[
+			"an evidence observation",
+			(request: MemoryCaptureRequest) => ({
+				...request,
+				candidate: {
+					...request.candidate,
+					evidence: [
+						{ type: "user_statement" as const, observation: `Use ${hazard}.` },
+					],
+				},
+			}),
+		],
+	])("refuses a hazard in %s", async (_name, change) => {
+		await withCapture((fixture) => {
+			const reply = captureStore(fixture).capture(
+				ADAPTER,
+				change(createRequest()) as MemoryCaptureRequest,
+				true,
+			);
+			expect(reply).toMatchObject({
+				status: 422,
+				body: { error: "invalid_candidate" },
+			});
+			expectNothingWritten(fixture);
+		});
+	});
+});
+
+describe("memory capture replays and refusals", () => {
+	it("replays duplicate and retired results without a new write", async () => {
+		await withCapture((fixture) => {
+			const store = captureStore(fixture);
+			outcome(store.capture(ADAPTER, createRequest(), true));
+			const duplicate = createRequest();
+			const first = store.capture(ADAPTER, duplicate, true);
+			expect(outcome(first).result).toBe("duplicate");
+			expect(store.capture(ADAPTER, duplicate, true)).toEqual(first);
+			const fingerprint = memoryFingerprint(
+				PROJECT,
+				"convention",
+				"When a protocol shape changes",
+				"A retired fact.",
+			);
+			fixture.storage.sql.exec(
+				"INSERT INTO memory_ledger VALUES (?, ?, ?, 1, 'retired', NULL, ?, 1, 1, 1)",
+				PROJECT,
+				uuidV7(NOW - DAY, 3),
+				`${PROJECT_DIR}${uuidV7(NOW - DAY, 3)}.md`,
+				fingerprint,
+			);
+			const retired = createRequest({}, { learning: "A retired fact." });
+			const once = store.capture(ADAPTER, retired, true);
+			expect(once).toEqual({ status: 200, body: { result: "retired" } });
+			expect(store.capture(ADAPTER, retired, true)).toEqual(once);
+			expect(rows(fixture, "memory_receipts")).toBe(3);
+			expect(pilotFiles(fixture)).toHaveLength(1);
+			expect(
+				fixture.storage.sql
+					.exec<{ admitted: number }>(
+						"SELECT admitted FROM memory_capture_sessions",
+					)
+					.one().admitted,
+			).toBe(3);
+		});
+	});
+
+	it("writes nothing for a session cap refusal", async () => {
+		await withCapture((fixture) => {
+			const store = captureStore(fixture, {
+				limits: { grantPerMinute: 1000, sessionMax: 2 },
+			});
+			for (const learning of ["One.", "Two."])
+				outcome(store.capture(ADAPTER, createRequest({}, { learning }), true));
+			const files = pilotFiles(fixture);
+			expect(
+				store.capture(ADAPTER, createRequest({}, { learning: "Three." }), true),
+			).toMatchObject({ status: 429, body: { error: "capped" } });
+			expect(pilotFiles(fixture)).toEqual(files);
+			expect(rows(fixture, "memory_receipts")).toBe(2);
+			expect(rows(fixture, "memory_ledger")).toBe(2);
+			expect(
+				fixture.storage.sql
+					.exec<{ admitted: number }>(
+						"SELECT admitted FROM memory_capture_sessions",
+					)
+					.one().admitted,
+			).toBe(2);
 		});
 	});
 });

@@ -106,6 +106,8 @@ async function readBoundedJson(
  * - `POST /memory/v1/handshake`: checks grant, enrollment, project and pinned remote in the
  *   Vault and returns `{epoch, project_id, scope_label}`.
  * - `POST /memory/v1/capture`: one capture of the trusted adapter, at most 16 KiB of JSON. A
+ *   revoked grant gets `401` and a token without `memory:capture` gets `403` before the body is
+ *   read. The Vault checks the rest of the authority again in its transaction. A
  *   malformed envelope gets `400 invalid_request`, and a failing candidate or attestation gets
  *   `422 invalid_candidate`. The Vault runs every other check in one transaction. A failed
  *   write returns a plain `500`, so the adapter reports the operation as uncertain.
@@ -143,6 +145,11 @@ export function createMemoryWorker(
 	app.post("/memory/v1/capture", async (context) => {
 		const identity = await resolveIdentity(context.req.raw);
 		if (identity === null) return unauthorized();
+		const gateway = resolveMemory(context.env, context.req.raw);
+		if (await gateway.memoryGrantRevoked(identity))
+			return memoryFailure("revoked");
+		if (!identity.scopes.includes("memory:capture"))
+			return memoryFailure("forbidden_scope");
 		const parsed = MemoryCaptureRequestSchema.safeParse(
 			await readBoundedJson(context.req.raw, MEMORY_CAPTURE_BODY_LIMIT),
 		);
@@ -156,12 +163,7 @@ export function createMemoryWorker(
 					: "invalid_request",
 			);
 		try {
-			return memoryJson(
-				await resolveMemory(context.env, context.req.raw).memoryCapture(
-					identity,
-					parsed.data,
-				),
-			);
+			return memoryJson(await gateway.memoryCapture(identity, parsed.data));
 		} catch {
 			return new Response("Internal error", {
 				status: 500,

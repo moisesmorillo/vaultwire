@@ -366,27 +366,30 @@ These routes exist only when `MEMORY_ENABLED` is `true`. Otherwise they return `
 | Method | Path | Scope | Purpose |
 | --- | --- | --- | --- |
 | `POST` | `/memory/v1/handshake` | `memory:recall` | Body `{remote, session}`. Checks revocation, the grant's enrollment, the project state and the pinned remote. Returns `{epoch, project_id, scope_label}` |
-| `POST` | `/memory/v1/capture` | `memory:capture` | Body: one v1 capture request, at most 16 KiB of JSON (`MemoryCaptureRequestSchema`). Writes one memory note under the bound project folder through the ordinary write path. Returns `{result: "created" \| "replaced" \| "duplicate" \| "retired", ...}` or a refusal |
+| `POST` | `/memory/v1/capture` | `memory:capture` | Body: one v1 capture request, at most 16 KiB of JSON (`MemoryCaptureRequestSchema`). Writes one memory note under the bound project folder. It uses the text publication and the memory projection of ordinary writes, but not the mutation coordinator, so it has its own admission and size checks. Returns `{result: "created" \| "replaced" \| "duplicate" \| "retired", ...}` or a refusal |
 | `POST` | `/memory/mcp` | `memory:recall` | Model-facing MCP endpoint. A token with `memory:capture` or `memory:import` gets `403 forbidden_scope`. A recall token gets `501 not_implemented` until `memory_recall` exists (OAB-76.4) |
 
 Handshake failures: `revoked` (401), `grant_disabled` (403, the owner turned recall off for the grant), `unbound` (403, no enrollment or the project is suspended), `binding_mismatch` (403, the remote is not the pinned alias of the project, or the alias is withdrawn), `forbidden_scope` (403, the importer role), `remote_invalid` (422), `invalid_request` (400). A failure never names another project.
 
 The owner controls capture and recall per grant with two server-side kill switches (§6.1.2). A grant without stored switches has both on. Recall off refuses the handshake with `grant_disabled` before any other check, except revocation. The Vault exposes `memoryCaptureEnabled(context)` for the capture path. Capture refuses with `403 grant_disabled` when it returns `false`.
 
-Capture (OAB-76.2). One capture runs in one Vault transaction, in this order:
+Capture (OAB-76.2). Before it reads the body, the route refuses a revoked grant (`401 revoked`) and a token without `memory:capture` (`403 forbidden_scope`). Then one capture runs in one Vault transaction, in this order:
 
 1. Authority: `revoked` (401), `unbound` (403, no enrollment), `forbidden_scope` (403, no `memory:capture` or not the adapter role), `grant_disabled` (403, the owner turned capture off), `unbound` (403, the project is suspended), `binding_mismatch` (403, the pinned alias is withdrawn).
 2. Receipt: the receipt of `(client_id, key)` replays its stored reply. Another grant or another request fingerprint gets `422 idempotency_mismatch`.
 3. Key window: a key whose UUIDv7 time is more than 25 days old or more than 5 minutes ahead gets `409 operation_expired`. The epoch must be current (`409 epoch_mismatch`).
 4. Content: the memory-safety checks, the attestation of each evidence item, injected facts and recalled-only evidence (`422 invalid_candidate`).
-5. Admission: 32 operations per grant and session, and 32 per grant in 60 seconds (`429 capped`, the grant limit with `retry_after`). A replacement also needs a free conflict slot (`429 conflict_capacity`) and a free archive slot. The file and byte limits follow. A limit refusal is `507 memory_capacity` and records one owner `capacity` issue.
-6. The transition table of the memory spec. A stale replacement writes one conflict note under `conflicts/` and gets `412 conflict`.
+5. Admission: 32 operations per grant and session, and 32 per grant in 60 seconds (`429 capped`, the grant limit with `retry_after`). A replacement then reads its prior. A general-memory prior gets `403 forbidden_scope`, and an unknown prior gets `422 invalid_candidate`. A replacement also needs a free conflict slot (`429 conflict_capacity`) and a free archive slot. The file and byte limits follow. A limit refusal is `507 memory_capacity` and opens one owner `capacity` issue per project and limit (subject `<project_id>:<limit>`). The next capture of the project that passes admission resolves it.
+6. The transition table of the memory spec. A stale replacement writes one conflict note under `conflicts/` and gets `412 conflict`. A replacement whose `archive/<prior>.md` path holds a live file also gets the conflict path.
+7. After the write and its projection, the capture checks the database size again. Above the limit, it rolls back and returns `507 memory_capacity`.
+
+A current head without a live file means that the ledger is out of step with the files. The capture then returns `503 memory_unavailable` with `retry_after: 60`, never `retired` and never a second head. It stores no receipt, deletes the projection marker and requests a reconcile alarm at the earlier of the pending alarm and 60 seconds from now.
 
 A `200` or `412` reply is stored as the receipt. Every other refusal writes nothing except the `capacity` issue. A failed write or projection rolls back the whole capture and returns a plain `500`. The adapter then treats the operation as uncertain. A replacement supersedes the old head, renames its note to `archive/<memory_id>.md`, and writes the new head. Capture refuses with `404 memory_disabled` when the Vault has no memory projection (`MEMORY_ENABLED` or `SERVICE_ORIGIN` missing in the Vault).
 
 The server attests evidence only by its shape. A `user_statement` must name the request turn. A `test` or `commit` item must have a matching attestation entry. The server cannot run the test or read the commit, so the adapter's host observation stays the source of that evidence.
 
-A committed owner console resume or project deletion requests a memory reconcile alarm at the earlier of the pending alarm and 60 seconds from now, when reconcile has work.
+A committed owner console resume or project deletion requests a memory reconcile alarm at the earlier of the pending alarm and 60 seconds from now, when reconcile has work. The request runs after the commit. A failure of it is logged and never changes the reply of the committed action.
 
 ### 6.1.2 Owner console endpoints
 

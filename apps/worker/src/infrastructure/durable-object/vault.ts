@@ -579,15 +579,22 @@ export class Vault extends DurableObject<Env> {
 	 * Run one memory capture in one transaction and return its reply (see
 	 * `SqliteMemoryCapture.capture`). The owner capture switch of the grant is read in the same
 	 * synchronous call. Throws after a full rollback when the write or its projection fails.
+	 * A `503 memory_unavailable` reply also requests a reconcile alarm within 60 seconds.
 	 */
-	memoryCapture(context: unknown, request: unknown): MemoryReply {
+	async memoryCapture(
+		context: unknown,
+		request: unknown,
+	): Promise<MemoryReply> {
 		const identity = MemoryAuthorizationContextSchema.parse(context);
 		const parsed = MemoryCaptureRequestSchema.parse(request);
-		return this.memoryCaptureStore.capture(
+		const reply = this.memoryCaptureStore.capture(
 			identity,
 			parsed,
 			this.memoryOwner.controls(identity.grant_id).capture_enabled,
 		);
+		if (this.memoryCaptureStore.takeReconcileRequest())
+			await this.requestMemoryReconcileAlarm();
+		return reply;
 	}
 
 	/** Owner state: binding overview, live grants, budget and owner revision. `null` for another caller. */
@@ -758,11 +765,16 @@ export class Vault extends DurableObject<Env> {
 
 	/**
 	 * Request a memory reconcile alarm when reconcile has work: `min(pending alarm, now + 60 s)`,
-	 * so an earlier alarm never moves later.
+	 * so an earlier alarm never moves later. It runs after a commit, so it never throws. A read or
+	 * alarm failure is logged, and the next write or alarm requests the reconcile again.
 	 */
 	private async requestMemoryReconcileAlarm(): Promise<void> {
-		if (!this.mutationCoordinator.memoryReconcilePending()) return;
-		await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
+		try {
+			if (!this.mutationCoordinator.memoryReconcilePending()) return;
+			await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
+		} catch {
+			console.warn("memory reconcile alarm request failed");
+		}
 	}
 
 	/** Set the alarm to `min(pending alarm, now + delayMs)`. */
