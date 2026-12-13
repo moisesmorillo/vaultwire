@@ -366,6 +366,11 @@ export const memoryAliases = sqliteTable(
 		projectId: text("project_id").notNull(),
 		display: text("display").notNull(),
 		state: text("state").notNull(),
+		/**
+		 * Withdrawal generation. Each withdrawal adds 1. An enrollment keeps the generation it
+		 * saw, so a grant from before a withdrawal never works again, even after re-approval.
+		 */
+		generation: integer("generation").notNull(),
 		approvedAt: integer("approved_at").notNull(),
 		withdrawnAt: integer("withdrawn_at"),
 	},
@@ -391,12 +396,14 @@ export const memoryEnrollments = sqliteTable(
 		role: text("role").notNull(),
 		projectId: text("project_id"),
 		remoteKey: text("remote_key"),
+		/** Alias withdrawal generation at enrollment. It must equal the alias generation now. */
+		aliasGeneration: integer("alias_generation"),
 		createdAt: integer("created_at").notNull(),
 	},
 	(table) => [
 		check(
 			"memory_enrollments_role_check",
-			sql`(${table.role} = 'importer' AND ${table.projectId} IS NULL AND ${table.remoteKey} IS NULL) OR (${table.role} IN ('recall', 'adapter') AND ${table.projectId} IS NOT NULL AND ${table.remoteKey} IS NOT NULL)`,
+			sql`(${table.role} = 'importer' AND ${table.projectId} IS NULL AND ${table.remoteKey} IS NULL AND ${table.aliasGeneration} IS NULL) OR (${table.role} IN ('recall', 'adapter') AND ${table.projectId} IS NOT NULL AND ${table.remoteKey} IS NOT NULL AND ${table.aliasGeneration} IS NOT NULL)`,
 		),
 	],
 );

@@ -46,8 +46,8 @@ import {
 	MemoryHandshakeRequestSchema,
 	MemoryProjectIdSchema,
 	MemoryProjectSummarySchema,
+	MemoryRemoteKeySchema,
 	MemoryRemoteSchema,
-	MemoryScopeLabelSchema,
 	normalizeGitRemote,
 	OwnerCsrfConsumeRequestSchema,
 	OwnerMeasurementsRequestSchema,
@@ -75,7 +75,10 @@ import { SqliteAdmissionAuthority } from "@worker/infrastructure/sqlite/admissio
 import { SqliteBlobGcStore } from "@worker/infrastructure/sqlite/blob-gc";
 import { SqliteClientRegistry } from "@worker/infrastructure/sqlite/clients";
 import { SqliteMeasurementsStore } from "@worker/infrastructure/sqlite/measurements";
-import { SqliteMemoryAuthority } from "@worker/infrastructure/sqlite/memory";
+import {
+	type MemoryProjectDeletion,
+	SqliteMemoryAuthority,
+} from "@worker/infrastructure/sqlite/memory";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { SqliteNoteQueryStore } from "@worker/infrastructure/sqlite/note-query";
 import { SqlitePackedExportStore } from "@worker/infrastructure/sqlite/packed-exports";
@@ -383,10 +386,27 @@ export class Vault extends DurableObject<Env> {
 		return this.memoryAuthority.enroll(request);
 	}
 
-	/** Link a provider grant to its memory enrollment at token exchange. */
-	registerMemoryGrant(input: unknown): boolean {
-		return this.memoryAuthority.registerGrant(
-			RegisterMemoryGrantRequestSchema.parse(input),
+	/**
+	 * Record a memory grant at token exchange: the client grant and its link to the memory
+	 * enrollment, in one transaction. It checks the enrollment before any write, so a refused
+	 * link leaves no client grant. Returns `false` when either record refuses the grant.
+	 *
+	 * @param clientInput - The client grant request of {@link registerClientGrant}.
+	 * @param role - Issuance-matrix role of the granted memory scopes.
+	 */
+	registerMemoryClientGrant(clientInput: unknown, role: unknown): boolean {
+		const client = RegisterClientGrantRequestSchema.parse(clientInput);
+		const memory = RegisterMemoryGrantRequestSchema.parse({
+			client_id: client.client_id,
+			grant_id: client.grant_id,
+			consent_id: client.consent_id,
+			role,
+		});
+		return this.ctx.storage.transactionSync(
+			() =>
+				this.memoryAuthority.canRegisterGrant(memory) &&
+				this.clientRegistry.registerClientGrant(client) &&
+				this.memoryAuthority.registerGrant(memory),
 		);
 	}
 
@@ -420,7 +440,7 @@ export class Vault extends DurableObject<Env> {
 	 * key, or no active alias.
 	 */
 	withdrawMemoryAlias(ownerSubject: string, remoteKey: string): boolean {
-		const key = MemoryScopeLabelSchema.safeParse(remoteKey);
+		const key = MemoryRemoteKeySchema.safeParse(remoteKey);
 		return (
 			this.isConfiguredOwner(ownerSubject) &&
 			key.success &&
@@ -445,6 +465,19 @@ export class Vault extends DurableObject<Env> {
 			next.success &&
 			this.memoryAuthority.setProjectState(id.data, next.data)
 		);
+	}
+
+	/**
+	 * Delete one memory project that holds no live grant and no memory record, for the owner.
+	 * `absent` for another caller, a malformed ID, or no project. `in_use` when it holds anything.
+	 */
+	deleteMemoryProject(
+		ownerSubject: string,
+		projectId: string,
+	): MemoryProjectDeletion {
+		const id = MemoryProjectIdSchema.safeParse(projectId);
+		if (!this.isConfiguredOwner(ownerSubject) || !id.success) return "absent";
+		return this.memoryAuthority.deleteProject(id.data);
 	}
 
 	/** Return a bounded page of clients for the configured owner. */

@@ -1,7 +1,7 @@
 {
 	"version": "6",
 	"dialect": "sqlite",
-	"id": "72586ced-4dfe-4205-90eb-784ceeb8c2c8",
+	"id": "b6a9633d-eddc-482d-b587-aca2799387e0",
 	"prevId": "86226eec-f713-4c43-baae-e7c4bd8bb4d4",
 	"tables": {
 		"blob_gc": {
@@ -453,6 +453,13 @@
 					"notNull": true,
 					"autoincrement": false
 				},
+				"generation": {
+					"name": "generation",
+					"type": "integer",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false
+				},
 				"approved_at": {
 					"name": "approved_at",
 					"type": "integer",
@@ -650,6 +657,13 @@
 					"notNull": false,
 					"autoincrement": false
 				},
+				"alias_generation": {
+					"name": "alias_generation",
+					"type": "integer",
+					"primaryKey": false,
+					"notNull": false,
+					"autoincrement": false
+				},
 				"created_at": {
 					"name": "created_at",
 					"type": "integer",
@@ -665,7 +679,7 @@
 			"checkConstraints": {
 				"memory_enrollments_role_check": {
 					"name": "memory_enrollments_role_check",
-					"value": "(\"memory_enrollments\".\"role\" = 'importer' AND \"memory_enrollments\".\"project_id\" IS NULL AND \"memory_enrollments\".\"remote_key\" IS NULL) OR (\"memory_enrollments\".\"role\" IN ('recall', 'adapter') AND \"memory_enrollments\".\"project_id\" IS NOT NULL AND \"memory_enrollments\".\"remote_key\" IS NOT NULL)"
+					"value": "(\"memory_enrollments\".\"role\" = 'importer' AND \"memory_enrollments\".\"project_id\" IS NULL AND \"memory_enrollments\".\"remote_key\" IS NULL AND \"memory_enrollments\".\"alias_generation\" IS NULL) OR (\"memory_enrollments\".\"role\" IN ('recall', 'adapter') AND \"memory_enrollments\".\"project_id\" IS NOT NULL AND \"memory_enrollments\".\"remote_key\" IS NOT NULL AND \"memory_enrollments\".\"alias_generation\" IS NOT NULL)"
 				}
 			}
 		},

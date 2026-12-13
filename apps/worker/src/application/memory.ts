@@ -34,6 +34,10 @@ export interface MemoryGrantSnapshot {
 	aliasState: "active" | "withdrawn" | null;
 	/** Project that the alias of the pinned remote names now. */
 	aliasProjectId: string | null;
+	/** Withdrawal generation of the alias now, `null` when the row is absent. */
+	aliasGeneration: number | null;
+	/** Alias withdrawal generation that the enrollment saw, `null` for an importer. */
+	enrollmentAliasGeneration: number | null;
 }
 
 /** Handshake decision: the bound project, or one refusal code without detail. */
@@ -55,12 +59,14 @@ export type MemoryHandshakeDecision =
  * Decide one handshake. Authority checks run before the function reads the presented remote.
  * So an unbound or revoked caller learns nothing about remotes or projects. Order:
  * 1. A revoked grant gets `revoked`.
- * 2. A grant without enrollment, or with a project that is not `active`, gets `unbound`.
+ * 2. A grant without enrollment gets `unbound`.
  * 3. A token without `memory:recall`, or an importer, gets `forbidden_scope`.
- * 4. A remote that does not normalize gets `remote_invalid`.
- * 5. A remote other than the pinned remote, or a pinned alias that is withdrawn or names
- *    another project, gets `binding_mismatch`. Another alias of the same project also fails:
- *    a changed remote fails closed until a new enrollment.
+ * 4. A project that is absent or not `active` gets `unbound`.
+ * 5. A remote that does not normalize gets `remote_invalid`.
+ * 6. A remote other than the pinned remote gets `binding_mismatch`. So does a pinned alias
+ *    that is withdrawn, names another project, or has a withdrawal generation other than the
+ *    one the enrollment saw. Another alias of the same project also fails: a changed remote
+ *    fails closed until a new enrollment.
  */
 export function decideMemoryHandshake(input: {
 	revoked: boolean;
@@ -80,7 +86,9 @@ export function decideMemoryHandshake(input: {
 	if (
 		normalized.remote.key !== grant.remoteKey ||
 		grant.aliasState !== "active" ||
-		grant.aliasProjectId !== grant.projectId
+		grant.aliasProjectId !== grant.projectId ||
+		grant.aliasGeneration === null ||
+		grant.aliasGeneration !== grant.enrollmentAliasGeneration
 	)
 		return { ok: false, code: "binding_mismatch" };
 	return { ok: true, projectId: grant.projectId };

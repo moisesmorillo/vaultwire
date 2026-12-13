@@ -3,6 +3,7 @@ CREATE TABLE `memory_aliases` (
 	`project_id` text NOT NULL,
 	`display` text NOT NULL,
 	`state` text NOT NULL,
+	`generation` integer NOT NULL,
 	`approved_at` integer NOT NULL,
 	`withdrawn_at` integer,
 	CONSTRAINT "memory_aliases_state_check" CHECK("memory_aliases"."state" IN ('active', 'withdrawn'))
@@ -37,8 +38,9 @@ CREATE TABLE `memory_enrollments` (
 	`role` text NOT NULL,
 	`project_id` text,
 	`remote_key` text,
+	`alias_generation` integer,
 	`created_at` integer NOT NULL,
-	CONSTRAINT "memory_enrollments_role_check" CHECK(("memory_enrollments"."role" = 'importer' AND "memory_enrollments"."project_id" IS NULL AND "memory_enrollments"."remote_key" IS NULL) OR ("memory_enrollments"."role" IN ('recall', 'adapter') AND "memory_enrollments"."project_id" IS NOT NULL AND "memory_enrollments"."remote_key" IS NOT NULL))
+	CONSTRAINT "memory_enrollments_role_check" CHECK(("memory_enrollments"."role" = 'importer' AND "memory_enrollments"."project_id" IS NULL AND "memory_enrollments"."remote_key" IS NULL AND "memory_enrollments"."alias_generation" IS NULL) OR ("memory_enrollments"."role" IN ('recall', 'adapter') AND "memory_enrollments"."project_id" IS NOT NULL AND "memory_enrollments"."remote_key" IS NOT NULL AND "memory_enrollments"."alias_generation" IS NOT NULL))
 );
 --> statement-breakpoint
 CREATE TABLE `memory_grants` (

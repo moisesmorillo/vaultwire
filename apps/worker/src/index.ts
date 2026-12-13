@@ -235,6 +235,8 @@ function resolveMemoryOwner(
 			await stub.withdrawMemoryAlias(ownerSubject, remoteKey),
 		setMemoryProjectState: async (ownerSubject, projectId, state) =>
 			await stub.setMemoryProjectState(ownerSubject, projectId, state),
+		deleteMemoryProject: async (ownerSubject, projectId) =>
+			await stub.deleteMemoryProject(ownerSubject, projectId),
 	};
 }
 

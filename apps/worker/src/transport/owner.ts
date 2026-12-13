@@ -73,6 +73,14 @@ export type OwnerMemoryResolver = (
 		ownerSubject: string,
 		remoteKey: string,
 	): Promise<boolean>;
+	/**
+	 * Delete one project that holds no live grant and no memory record. `in_use` when it holds
+	 * anything, `absent` for another subject or an absent project.
+	 */
+	deleteMemoryProject(
+		ownerSubject: string,
+		projectId: string,
+	): Promise<"deleted" | "absent" | "in_use">;
 	/** Suspend or resume one project. `false` for another subject or an absent project. */
 	setMemoryProjectState(
 		ownerSubject: string,
@@ -381,6 +389,21 @@ export function createOwnerHandler(
 			))
 		)
 			return noStoreText("Alias not found", 404);
+		return Response.redirect(`${context.env.SERVICE_ORIGIN}/owner/memory`, 303);
+	});
+	app.post("/owner/memory/projects/:projectId/delete", async (context) => {
+		const accepted = await acceptMemoryForm(context.req.raw, context.env, []);
+		if (accepted instanceof Response) return accepted;
+		const result = await accepted.memory.deleteMemoryProject(
+			accepted.owner.subject,
+			context.req.param("projectId"),
+		);
+		if (result === "absent") return noStoreText("Project not found", 404);
+		if (result === "in_use")
+			return noStoreText(
+				"The project has a live grant or memory records. Revoke its clients first.",
+				409,
+			);
 		return Response.redirect(`${context.env.SERVICE_ORIGIN}/owner/memory`, 303);
 	});
 	app.post("/owner/memory/projects/:projectId/state", async (context) => {

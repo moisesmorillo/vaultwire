@@ -251,13 +251,11 @@ export function createAuthorizationServerOptions(
 			if (scope.some((item) => !issuableScopes(env).includes(item))) {
 				throw new Error("Unknown scope");
 			}
-			const memoryRole =
-				memoryEnabled && resource === memoryResource
-					? memoryRoleForScopes(scope)
-					: null;
+			const isMemoryResource = memoryEnabled && resource === memoryResource;
+			const memoryRole = isMemoryResource ? memoryRoleForScopes(scope) : null;
 			if (
-				memoryEnabled && resource === memoryResource
-					? memoryRole === null
+				isMemoryResource
+					? memoryRole === null || memoryRoleForScopes(requestedScope) === null
 					: scope.some(isMemoryScope)
 			)
 				throw new OAuthError("invalid_grant", {
@@ -298,26 +296,18 @@ export function createAuthorizationServerOptions(
 			const registry = callbackEnv.VAULTS.get(
 				callbackEnv.VAULTS.idFromName(objectName),
 			);
-			const accepted = await registry.registerClientGrant({
+			const clientGrant = {
 				owner_subject: ownerSubject,
 				client_id: clientId,
 				grant_id: grantId,
 				generation,
 				consent_id: consentId,
-			});
+			};
+			const accepted =
+				memoryRole === null
+					? await registry.registerClientGrant(clientGrant)
+					: await registry.registerMemoryClientGrant(clientGrant, memoryRole);
 			if (!accepted)
-				throw new OAuthError("invalid_grant", {
-					description: "Client consent is no longer current",
-				});
-			if (
-				memoryRole !== null &&
-				!(await registry.registerMemoryGrant({
-					client_id: clientId,
-					grant_id: grantId,
-					consent_id: consentId,
-					role: memoryRole,
-				}))
-			)
 				throw new OAuthError("invalid_grant", {
 					description: "Client consent is no longer current",
 				});
@@ -1023,7 +1013,10 @@ export function createOAuthWorker(
 						authorization_servers: [origin],
 						resource_name: "Vaultwire Memory",
 					},
-					requiredScopes: ["memory:recall"],
+					// The provider only advertises these scopes, in the metadata and the 401
+					// challenge. It does not enforce them. So an adapter can ask for both, and the
+					// memory routes still require `memory:recall` themselves.
+					requiredScopes: ["memory:recall", "memory:capture"],
 					validateToken,
 					handler: memoryHandler,
 				})

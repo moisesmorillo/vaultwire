@@ -16,6 +16,8 @@ const BOUND: MemoryGrantSnapshot = {
 	projectState: "active",
 	aliasState: "active",
 	aliasProjectId: PROJECT,
+	aliasGeneration: 1,
+	enrollmentAliasGeneration: 1,
 };
 
 /** Decide one handshake with defaults for a valid adapter request. */
@@ -32,6 +34,13 @@ function decide(
 }
 
 describe("decideMemoryHandshake", () => {
+	it("refuses a grant from before an alias withdrawal, even after re-approval", () => {
+		expect(decide({ grant: { ...BOUND, aliasGeneration: 2 } })).toEqual({
+			ok: false,
+			code: "binding_mismatch",
+		});
+	});
+
 	it("accepts any spelling of the pinned remote", () => {
 		expect(decide()).toEqual({ ok: true, projectId: PROJECT });
 		expect(decide({ remote: "https://github.com/org/repo" })).toEqual({

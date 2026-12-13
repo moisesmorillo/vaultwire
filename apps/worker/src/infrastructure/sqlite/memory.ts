@@ -39,7 +39,19 @@ type GrantRow = {
 	project_state: MemoryGrantSnapshot["projectState"];
 	alias_state: MemoryGrantSnapshot["aliasState"];
 	alias_project_id: string | null;
+	alias_generation: number | null;
+	enrollment_alias_generation: number | null;
 };
+
+/**
+ * SQL condition on a `memory_grants` row `g`: the grant is live. Its client grant record still
+ * exists, so the owner did not remove the client, and the Vault holds no revocation for it.
+ */
+const LIVE_GRANT = `EXISTS (SELECT 1 FROM client_grants c WHERE c.grant_id = g.grant_id)
+	AND NOT EXISTS (SELECT 1 FROM revoked_grants r WHERE r.grant_id = g.grant_id)`;
+
+/** Result of an owner request to delete one project. */
+export type MemoryProjectDeletion = "deleted" | "absent" | "in_use";
 
 /** Memory enrollment, grant linking, handshake authority, and owner binding changes. */
 export class SqliteMemoryAuthority {
@@ -159,20 +171,27 @@ export class SqliteMemoryAuthority {
 				);
 			}
 			this.storage.sql.exec(
-				"INSERT INTO memory_aliases (remote_key, project_id, display, state, approved_at, withdrawn_at) VALUES (?, ?, ?, 'active', ?, NULL) ON CONFLICT(remote_key) DO UPDATE SET project_id = excluded.project_id, display = excluded.display, state = 'active', approved_at = excluded.approved_at, withdrawn_at = NULL",
+				"INSERT INTO memory_aliases (remote_key, project_id, display, state, generation, approved_at, withdrawn_at) VALUES (?, ?, ?, 'active', 0, ?, NULL) ON CONFLICT(remote_key) DO UPDATE SET project_id = excluded.project_id, display = excluded.display, state = 'active', approved_at = excluded.approved_at, withdrawn_at = NULL",
 				key,
 				projectId,
 				display,
 				at,
 			);
+			const generation = this.storage.sql
+				.exec<{ generation: number }>(
+					"SELECT generation FROM memory_aliases WHERE remote_key = ?",
+					key,
+				)
+				.one().generation;
 			this.storage.sql.exec(
-				"INSERT INTO memory_enrollments (consent_id, client_id, owner_subject, role, project_id, remote_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+				"INSERT INTO memory_enrollments (consent_id, client_id, owner_subject, role, project_id, remote_key, alias_generation, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
 				request.consent_id,
 				request.client_id,
 				request.owner_subject,
 				request.role,
 				projectId,
 				key,
+				generation,
 				at,
 			);
 			return { ok: true, project_id: projectId };
@@ -180,30 +199,46 @@ export class SqliteMemoryAuthority {
 	}
 
 	/**
-	 * Link one provider grant to its enrollment. The enrollment must exist for the same client
-	 * and role. A repeated call for the same grant and consent returns `true` (refresh). A grant
-	 * already linked to another consent returns `false`.
+	 * Whether {@link registerGrant} would accept the request. It reads only. The enrollment must
+	 * exist for the same client and role, and the grant must be unlinked or linked to the same
+	 * consent. The caller uses it before any other write of the token exchange.
+	 */
+	canRegisterGrant(request: RegisterMemoryGrantRequest): boolean {
+		const enrollment = this.storage.sql
+			.exec<{ client_id: string; role: string }>(
+				"SELECT client_id, role FROM memory_enrollments WHERE consent_id = ?",
+				request.consent_id,
+			)
+			.toArray()[0];
+		if (
+			enrollment?.client_id !== request.client_id ||
+			enrollment.role !== request.role
+		)
+			return false;
+		const existing = this.storage.sql
+			.exec<{ consent_id: string }>(
+				"SELECT consent_id FROM memory_grants WHERE grant_id = ?",
+				request.grant_id,
+			)
+			.toArray()[0];
+		return existing === undefined || existing.consent_id === request.consent_id;
+	}
+
+	/**
+	 * Link one provider grant to its enrollment, when {@link canRegisterGrant} accepts it. A
+	 * repeated call for the same grant and consent returns `true` (refresh) and writes nothing.
 	 */
 	registerGrant(request: RegisterMemoryGrantRequest): boolean {
 		return this.storage.transactionSync(() => {
-			const enrollment = this.storage.sql
-				.exec<{ client_id: string; role: string }>(
-					"SELECT client_id, role FROM memory_enrollments WHERE consent_id = ?",
-					request.consent_id,
-				)
-				.toArray()[0];
-			if (
-				enrollment?.client_id !== request.client_id ||
-				enrollment.role !== request.role
-			)
-				return false;
-			const existing = this.storage.sql
-				.exec<{ consent_id: string }>(
-					"SELECT consent_id FROM memory_grants WHERE grant_id = ?",
-					request.grant_id,
-				)
-				.toArray()[0];
-			if (existing) return existing.consent_id === request.consent_id;
+			if (!this.canRegisterGrant(request)) return false;
+			const linked =
+				this.storage.sql
+					.exec(
+						"SELECT 1 FROM memory_grants WHERE grant_id = ?",
+						request.grant_id,
+					)
+					.toArray().length > 0;
+			if (linked) return true;
 			this.storage.sql.exec(
 				"INSERT INTO memory_grants (grant_id, client_id, consent_id, created_at, last_used_at) VALUES (?, ?, ?, ?, NULL)",
 				request.grant_id,
@@ -228,7 +263,9 @@ export class SqliteMemoryAuthority {
 		const row = this.storage.sql
 			.exec<GrantRow>(
 				`SELECT e.role, e.project_id, e.remote_key, p.state AS project_state,
-					a.state AS alias_state, a.project_id AS alias_project_id
+					a.state AS alias_state, a.project_id AS alias_project_id,
+					a.generation AS alias_generation,
+					e.alias_generation AS enrollment_alias_generation
 				FROM memory_grants g
 				JOIN memory_enrollments e ON e.consent_id = g.consent_id AND e.client_id = g.client_id
 				LEFT JOIN memory_projects p ON p.project_id = e.project_id
@@ -248,6 +285,8 @@ export class SqliteMemoryAuthority {
 						projectState: row.project_state,
 						aliasState: row.alias_state,
 						aliasProjectId: row.alias_project_id,
+						aliasGeneration: row.alias_generation,
+						enrollmentAliasGeneration: row.enrollment_alias_generation,
 					}
 				: null,
 			tokenScopes: context.scopes,
@@ -285,7 +324,7 @@ export class SqliteMemoryAuthority {
 		);
 	}
 
-	/** Owner overview: projects with their aliases and linked grant counts. */
+	/** Owner overview: projects with their aliases and their counts of live grants. */
 	overview(): MemoryOwnerOverview {
 		return {
 			projects: this.projects().map((project) => ({
@@ -305,7 +344,7 @@ export class SqliteMemoryAuthority {
 				grants:
 					this.storage.sql
 						.exec<{ count: number }>(
-							"SELECT COUNT(*) AS count FROM memory_grants g JOIN memory_enrollments e ON e.consent_id = g.consent_id WHERE e.project_id = ?",
+							`SELECT COUNT(*) AS count FROM memory_grants g JOIN memory_enrollments e ON e.consent_id = g.consent_id WHERE e.project_id = ? AND ${LIVE_GRANT}`,
 							project.project_id,
 						)
 						.toArray()[0]?.count ?? 0,
@@ -314,13 +353,14 @@ export class SqliteMemoryAuthority {
 	}
 
 	/**
-	 * Withdraw one active alias. Grants pinned to it then fail with `binding_mismatch`. The row
-	 * stays, so the key binds again only through a new owner approval. Returns `false` when no
-	 * active alias has the key.
+	 * Withdraw one active alias and add 1 to its withdrawal generation. Grants pinned to it then
+	 * fail with `binding_mismatch`, also after a later re-approval, because their enrollment
+	 * keeps the old generation. The row stays, so the key binds again only through a new owner
+	 * approval. Returns `false` when no active alias has the key.
 	 */
 	withdrawAlias(remoteKey: string): boolean {
 		const changed = this.storage.sql.exec(
-			"UPDATE memory_aliases SET state = 'withdrawn', withdrawn_at = ? WHERE remote_key = ? AND state = 'active'",
+			"UPDATE memory_aliases SET state = 'withdrawn', generation = generation + 1, withdrawn_at = ? WHERE remote_key = ? AND state = 'active'",
 			this.now(),
 			remoteKey,
 		).rowsWritten;
@@ -337,5 +377,50 @@ export class SqliteMemoryAuthority {
 				projectId,
 			).rowsWritten > 0
 		);
+	}
+
+	/**
+	 * Delete one project that holds nothing: no live grant and no ledger, registry, conflict or
+	 * archive row. It removes the project, its aliases, its enrollments and the links of its
+	 * revoked or removed grants in one transaction. So an abandoned consent no longer holds a
+	 * pilot slot. Returns `in_use` and writes nothing when the project holds anything.
+	 */
+	deleteProject(projectId: string): MemoryProjectDeletion {
+		return this.storage.transactionSync((): MemoryProjectDeletion => {
+			const exists =
+				this.storage.sql
+					.exec("SELECT 1 FROM memory_projects WHERE project_id = ?", projectId)
+					.toArray().length > 0;
+			if (!exists) return "absent";
+			const held = this.storage.sql
+				.exec<{ held: number }>(
+					`SELECT
+						EXISTS (SELECT 1 FROM memory_grants g JOIN memory_enrollments e ON e.consent_id = g.consent_id WHERE e.project_id = ?1 AND ${LIVE_GRANT})
+						OR EXISTS (SELECT 1 FROM memory_ledger WHERE scope = ?1)
+						OR EXISTS (SELECT 1 FROM memory_registry WHERE scope = ?1)
+						OR EXISTS (SELECT 1 FROM memory_conflicts WHERE project_id = ?1)
+						OR EXISTS (SELECT 1 FROM memory_archive WHERE project_id = ?1) AS held`,
+					projectId,
+				)
+				.one().held;
+			if (held) return "in_use";
+			this.storage.sql.exec(
+				"DELETE FROM memory_grants WHERE consent_id IN (SELECT consent_id FROM memory_enrollments WHERE project_id = ?)",
+				projectId,
+			);
+			this.storage.sql.exec(
+				"DELETE FROM memory_enrollments WHERE project_id = ?",
+				projectId,
+			);
+			this.storage.sql.exec(
+				"DELETE FROM memory_aliases WHERE project_id = ?",
+				projectId,
+			);
+			this.storage.sql.exec(
+				"DELETE FROM memory_projects WHERE project_id = ?",
+				projectId,
+			);
+			return "deleted";
+		});
 	}
 }

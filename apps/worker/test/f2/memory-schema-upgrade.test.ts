@@ -198,12 +198,17 @@ describe("schema-11 memory tables", () => {
 				).toThrow(/CHECK constraint/);
 				expect(() =>
 					storage.sql.exec(
-						"INSERT INTO memory_enrollments VALUES ('c1', 'client', 'owner', 'recall', NULL, NULL, 1)",
+						"INSERT INTO memory_enrollments VALUES ('c1', 'client', 'owner', 'recall', NULL, NULL, NULL, 1)",
 					),
 				).toThrow(/CHECK constraint/);
 				expect(() =>
 					storage.sql.exec(
-						"INSERT INTO memory_enrollments VALUES ('c2', 'client', 'owner', 'importer', 'p', 'k', 1)",
+						"INSERT INTO memory_enrollments VALUES ('c2', 'client', 'owner', 'importer', 'p', 'k', NULL, 1)",
+					),
+				).toThrow(/CHECK constraint/);
+				expect(() =>
+					storage.sql.exec(
+						"INSERT INTO memory_enrollments VALUES ('c3', 'client', 'owner', 'recall', 'p', 'k', NULL, 1)",
 					),
 				).toThrow(/CHECK constraint/);
 				storage.sql.exec(

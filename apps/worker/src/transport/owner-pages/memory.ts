@@ -13,7 +13,7 @@ export interface MemoryPageViewModel {
 		displayPath: string;
 		/** `active` or `suspended`. */
 		state: string;
-		/** Number of provider grants linked to the project. */
+		/** Number of live provider grants of the project: not revoked and not removed. */
 		grants: number;
 		aliases: readonly {
 			/** Normalized remote key, escaped for text and attribute contexts. */
@@ -46,7 +46,11 @@ export function renderMemoryPage(view: MemoryPageViewModel): string {
 						}</li>`,
 				)
 				.join("");
-			return `<tr><td><span class="client-name">${project.displayPath}</span><span class="client-id">${project.projectId}</span></td><td>${project.state}</td><td>${project.grants}</td><td><ul class="failed-list">${aliases}</ul></td><td><form method="post" action="/owner/memory/projects/${project.projectId}/state">${csrf}<input type="hidden" name="project_state" value="${next}"><button class="button-secondary button-small">${label}</button></form></td></tr>`;
+			return `<tr><td><span class="client-name">${project.displayPath}</span><span class="client-id">${project.projectId}</span></td><td>${project.state}</td><td>${project.grants}</td><td><ul class="failed-list">${aliases}</ul></td><td><form method="post" action="/owner/memory/projects/${project.projectId}/state">${csrf}<input type="hidden" name="project_state" value="${next}"><button class="button-secondary button-small">${label}</button></form>${
+				project.grants === 0
+					? `<form method="post" action="/owner/memory/projects/${project.projectId}/delete">${csrf}<button class="button-danger button-small">Delete</button></form>`
+					: ""
+			}</td></tr>`;
 		})
 		.join("");
 	return renderOwnerShell(
