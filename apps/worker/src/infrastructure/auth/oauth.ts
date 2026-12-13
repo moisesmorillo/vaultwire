@@ -10,6 +10,11 @@ import {
 	AuthorizationContextSchema,
 	DEVICE_CALLBACK_URI,
 	LocalAuthConfigurationSchema,
+	type MemoryAuthorizationContext,
+	MemoryAuthorizationContextSchema,
+	MemoryScopeSchema,
+	memoryRoleForScopes,
+	normalizeGitRemote,
 	VaultScopeSchema,
 } from "@vaultwire/protocol";
 import { deriveClientIdentity } from "@worker/application/client-names";
@@ -20,14 +25,47 @@ import type {
 import type { Env } from "@worker/env";
 import { verifyOwnerAccess } from "@worker/infrastructure/auth/access";
 import { deriveProviderUserId } from "@worker/infrastructure/auth/provider-identity";
-import { renderConsentPage } from "@worker/transport/owner-pages/consent";
+import {
+	renderConsentPage,
+	renderMemoryConsentPage,
+} from "@worker/transport/owner-pages/consent";
 import { Hono } from "hono";
 
-/** OAuth scope vocabulary accepted by this resource. */
+/** Vault OAuth scope vocabulary of the origin and `/mcp` resources. */
 const SCOPES = VaultScopeSchema.options;
+
+/** Memory OAuth scope vocabulary of the `/memory` resource only. */
+const MEMORY_SCOPES = MemoryScopeSchema.options;
 
 /** Internal request field added only after provider token validation. */
 const CONTEXT_HEADER = "X-OAB-Verified-Authorization";
+
+/** Internal request field added only after memory-resource token validation. */
+const MEMORY_CONTEXT_HEADER = "X-OAB-Verified-Memory-Authorization";
+
+/**
+ * Path of the memory protected resource below the service origin. Its routes are
+ * `/memory/mcp` and `/memory/v1/`. A memory token is valid only below this path.
+ */
+const MEMORY_RESOURCE_PATH = "/memory";
+
+/** Authorization query parameter that carries the repository remote of a memory enrollment. */
+const MEMORY_REMOTE_PARAMETER = "vaultwire_remote";
+
+/** Whether this deployment enables the memory resource: only the exact value `"true"`. */
+export function isMemoryEnabled(env: Pick<Env, "MEMORY_ENABLED">): boolean {
+	return env.MEMORY_ENABLED === "true";
+}
+
+/** Every scope this deployment can issue: vault scopes, plus memory scopes when enabled. */
+function issuableScopes(env: Pick<Env, "MEMORY_ENABLED">): readonly string[] {
+	return isMemoryEnabled(env) ? [...SCOPES, ...MEMORY_SCOPES] : SCOPES;
+}
+
+/** Whether `scope` belongs to the memory vocabulary. */
+function isMemoryScope(scope: string): boolean {
+	return (MEMORY_SCOPES as readonly string[]).includes(scope);
+}
 
 /**
  * Path of the MCP protected resource below the service origin. A token for
@@ -151,9 +189,15 @@ export function createAuthorizationServerOptions(
 	} catch {
 		return null;
 	}
+	const memoryEnabled = isMemoryEnabled(env);
+	const memoryResource = `${serviceOrigin}${MEMORY_RESOURCE_PATH}`;
 	return {
 		issuer: serviceOrigin,
-		resources: [serviceOrigin, `${serviceOrigin}${MCP_RESOURCE_PATH}`],
+		resources: [
+			serviceOrigin,
+			`${serviceOrigin}${MCP_RESOURCE_PATH}`,
+			...(memoryEnabled ? [memoryResource] : []),
+		],
 		defaultResource: `${serviceOrigin}${MCP_RESOURCE_PATH}`,
 		legacyGrantResource: serviceOrigin,
 		authorizeEndpoint: `${serviceOrigin}/authorize`,
@@ -185,7 +229,7 @@ export function createAuthorizationServerOptions(
 					description: "Only code and refresh grants are supported",
 				};
 		},
-		scopesSupported: [...SCOPES],
+		scopesSupported: [...issuableScopes(env)],
 		accessTokenTTL: 3600,
 		refreshTokenTTL: 2_592_000,
 		cookiePrefix: "__Host-oab-",
@@ -197,14 +241,27 @@ export function createAuthorizationServerOptions(
 			requestedScope,
 			userId,
 			props,
+			resource,
 			env: callbackEnv,
 		}) => {
 			if (grantType !== "authorization_code" && grantType !== "refresh_token") {
 				throw new Error("Unsupported grant type");
 			}
-			if (scope.some((item) => !(SCOPES as readonly string[]).includes(item))) {
+			if (scope.some((item) => !issuableScopes(env).includes(item))) {
 				throw new Error("Unknown scope");
 			}
+			const memoryRole =
+				memoryEnabled && resource === memoryResource
+					? memoryRoleForScopes(scope)
+					: null;
+			if (
+				memoryEnabled && resource === memoryResource
+					? memoryRole === null
+					: scope.some(isMemoryScope)
+			)
+				throw new OAuthError("invalid_grant", {
+					description: "Client consent is no longer current",
+				});
 			const callbackConfig = LocalAuthConfigurationSchema.safeParse({
 				SERVICE_ORIGIN: callbackEnv.SERVICE_ORIGIN,
 				ACCESS_TEAM_DOMAIN: callbackEnv.ACCESS_TEAM_DOMAIN,
@@ -248,6 +305,18 @@ export function createAuthorizationServerOptions(
 				consent_id: consentId,
 			});
 			if (!accepted)
+				throw new OAuthError("invalid_grant", {
+					description: "Client consent is no longer current",
+				});
+			if (
+				memoryRole !== null &&
+				!(await registry.registerMemoryGrant({
+					client_id: clientId,
+					grant_id: grantId,
+					consent_id: consentId,
+					role: memoryRole,
+				}))
+			)
 				throw new OAuthError("invalid_grant", {
 					description: "Client consent is no longer current",
 				});
@@ -296,18 +365,37 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 				authRequest.codeChallengeMethod !== "S256" ||
 				!authRequest.codeChallenge ||
 				authRequest.scope.some(
-					(scope) => !(SCOPES as readonly string[]).includes(scope),
+					(scope) => !issuableScopes(context.env).includes(scope),
 				)
 			)
 				return context.text("Invalid authorization request", 400);
 			const description = await api.describeConsent(authRequest);
+			if (
+				isMemoryEnabled(context.env) &&
+				authRequest.resource ===
+					`${context.env.SERVICE_ORIGIN}${MEMORY_RESOURCE_PATH}`
+			)
+				return await memoryConsentResponse(
+					context.env,
+					{
+						origin: context.env.SERVICE_ORIGIN,
+						objectName: context.env.VAULT_OBJECT_NAME,
+					},
+					owner.subject,
+					context.req.raw,
+					authRequest,
+					description,
+					api,
+				);
 			const consent = await api.beginConsent(authRequest);
 			const html = renderConsentPage({
 				clientName: escapeHtml(description.clientName),
 				host: escapeHtml(new URL(context.env.SERVICE_ORIGIN).host),
 				redirectUri: escapeHtml(description.redirectUri),
 				requestedOn: null,
-				scopes: description.scope.map(escapeHtml),
+				scopes: description.scope
+					.filter((scope) => !isMemoryScope(scope))
+					.map(escapeHtml),
 				handle: escapeHtml(consent.handle),
 			});
 			return new Response(html, {
@@ -359,6 +447,23 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 				});
 			}
 			const consent = await api.approveConsent(browserRequest, handle);
+			if (
+				isMemoryEnabled(context.env) &&
+				consent.request.resource ===
+					`${context.env.SERVICE_ORIGIN}${MEMORY_RESOURCE_PATH}`
+			)
+				return await approveMemoryConsent(
+					context.env,
+					{
+						origin: context.env.SERVICE_ORIGIN,
+						objectName: context.env.VAULT_OBJECT_NAME,
+					},
+					owner.subject,
+					context.req.raw,
+					consent,
+					form,
+					api,
+				);
 			const selectedValues = form.getAll("scope");
 			const selectedScopes: string[] = [];
 			for (const scope of selectedValues) {
@@ -420,6 +525,236 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 		}
 	});
 	return app;
+}
+
+/** Functional provider API used by the consent routes. */
+type OAuthConsentApi = ReturnType<OAuthAuthorizationServer<Env>["getOAuthApi"]>;
+
+/** One parsed provider authorization request. */
+type ParsedAuthRequest = Awaited<
+	ReturnType<OAuthConsentApi["parseAuthRequest"]>
+>;
+
+/** Provider description of one authorization request for the consent page. */
+type ConsentDescription = Awaited<
+	ReturnType<OAuthConsentApi["describeConsent"]>
+>;
+
+/** One approved provider consent, before authorization completes. */
+type ApprovedConsent = Awaited<ReturnType<OAuthConsentApi["approveConsent"]>>;
+
+/** Service origin and Vault object name, both checked present by the consent route. */
+interface ConsentConfiguration {
+	/** Canonical service origin, without a trailing slash. */
+	origin: string;
+	/** Configured name of the one Vault object, the only memory authority. */
+	objectName: string;
+}
+
+/** Return the Vault stub of the configured object name. */
+function configuredVault(env: Env, configuration: ConsentConfiguration) {
+	return env.VAULTS.get(env.VAULTS.idFromName(configuration.objectName));
+}
+
+/** Return an HTML consent page with `no-store` and any provider consent headers. */
+function consentHtml(
+	html: string,
+	status: number,
+	headers: Iterable<[string, string]> = [],
+): Response {
+	return new Response(html, {
+		status,
+		headers: new Headers([
+			["content-type", "text/html; charset=utf-8"],
+			["cache-control", "no-store"],
+			...headers,
+		]),
+	});
+}
+
+/**
+ * Render the memory consent page for one parsed request to `<origin>/memory`.
+ *
+ * The scopes must form one row of the issuance matrix, else `400`. A recall or adapter request
+ * must carry exactly one `vaultwire_remote` that normalizes. Otherwise the page shows the
+ * refusal with no form and status `400`, and no provider consent starts. The hidden remote
+ * field holds the credential-free `https://<display>` form, never the raw remote.
+ */
+async function memoryConsentResponse(
+	env: Env,
+	configuration: ConsentConfiguration,
+	ownerSubject: string,
+	request: Request,
+	authRequest: ParsedAuthRequest,
+	description: ConsentDescription,
+	api: OAuthConsentApi,
+): Promise<Response> {
+	const role = memoryRoleForScopes(authRequest.scope);
+	if (role === null)
+		return new Response("Invalid authorization request", { status: 400 });
+	const base = {
+		clientName: escapeHtml(description.clientName),
+		host: escapeHtml(new URL(configuration.origin).host),
+		redirectUri: escapeHtml(description.redirectUri),
+		role,
+		scopes: authRequest.scope.map(escapeHtml),
+		aliasProject: null,
+		projects: [],
+	};
+	if (role === "importer") {
+		const consent = await api.beginConsent(authRequest);
+		return consentHtml(
+			renderMemoryConsentPage({
+				...base,
+				remoteDisplay: null,
+				remote: null,
+				handle: escapeHtml(consent.handle),
+				error: null,
+			}),
+			200,
+			consent.headers,
+		);
+	}
+	const remotes = new URL(request.url).searchParams.getAll(
+		MEMORY_REMOTE_PARAMETER,
+	);
+	const normalized =
+		remotes.length === 1 ? normalizeGitRemote(remotes[0] ?? "") : null;
+	const registry = configuredVault(env, configuration);
+	const choices =
+		normalized?.ok === true
+			? await registry.memoryBindingChoices(ownerSubject, remotes[0] ?? "")
+			: null;
+	if (normalized?.ok !== true || choices === null)
+		return consentHtml(
+			renderMemoryConsentPage({
+				...base,
+				remoteDisplay: null,
+				remote: null,
+				handle: null,
+				error:
+					normalized === null
+						? "The request must name exactly one repository remote."
+						: "The repository remote is not supported. Memory stays off for this repository.",
+			}),
+			400,
+		);
+	const consent = await api.beginConsent(authRequest);
+	return consentHtml(
+		renderMemoryConsentPage({
+			...base,
+			remoteDisplay: escapeHtml(normalized.remote.display),
+			remote: escapeHtml(`https://${normalized.remote.display}`),
+			aliasProject: choices.alias
+				? {
+						projectId: escapeHtml(choices.alias.project_id),
+						displayPath: escapeHtml(choices.alias.display_path),
+					}
+				: null,
+			projects: choices.projects
+				.filter((project) => project.state === "active")
+				.map((project) => ({
+					projectId: escapeHtml(project.project_id),
+					displayPath: escapeHtml(project.display_path),
+				})),
+			handle: escapeHtml(consent.handle),
+			error: null,
+		}),
+		200,
+		consent.headers,
+	);
+}
+
+/**
+ * Complete one approved memory consent. The scopes come from the request, not from the form,
+ * because a role is one fixed row of the issuance matrix. The form carries the remote and the
+ * project choice (`new` or a project ID) for project roles, and neither for the importer.
+ * The Vault writes the enrollment before the provider issues a code. A refusal returns `400`
+ * and issues nothing.
+ */
+async function approveMemoryConsent(
+	env: Env,
+	configuration: ConsentConfiguration,
+	ownerSubject: string,
+	request: Request,
+	consent: ApprovedConsent,
+	form: FormData,
+	api: OAuthConsentApi,
+): Promise<Response> {
+	const role = memoryRoleForScopes(consent.request.scope);
+	const remotes = form.getAll("memory_remote");
+	const projects = form.getAll("memory_project");
+	if (
+		role === null ||
+		(role === "importer"
+			? remotes.length !== 0 || projects.length !== 0
+			: remotes.length !== 1 ||
+				projects.length !== 1 ||
+				typeof remotes[0] !== "string" ||
+				typeof projects[0] !== "string")
+	)
+		return new Response("Invalid consent", { status: 400 });
+	const registered = await api.lookupClient(consent.request.clientId);
+	const { name, kind } = deriveClientIdentity({
+		redirectUris: registered?.redirectUris ?? [],
+		clientName: registered?.clientName,
+		platform: {
+			secChUaPlatform: request.headers.get("sec-ch-ua-platform"),
+			userAgent: request.headers.get("user-agent"),
+		},
+	});
+	const registry = configuredVault(env, configuration);
+	const fence = await registry.beginClientConsent(
+		ownerSubject,
+		consent.request.clientId,
+		name,
+		kind,
+	);
+	const project = projects[0];
+	const enrollment = await registry.enrollMemoryClient({
+		owner_subject: ownerSubject,
+		client_id: consent.request.clientId,
+		consent_id: fence.consent_id,
+		role,
+		...(role === "importer"
+			? {}
+			: {
+					remote: remotes[0],
+					project:
+						project === "new"
+							? { kind: "new" }
+							: { kind: "existing", project_id: project },
+				}),
+	});
+	if (!enrollment.ok)
+		return new Response(`Memory binding refused: ${enrollment.reason}`, {
+			status: 400,
+			headers: { "cache-control": "no-store" },
+		});
+	const ownerIdentity = await deriveProviderUserId(
+		ownerSubject,
+		configuration.origin,
+	);
+	const result = await api.completeAuthorization({
+		request: consent.request,
+		userId: ownerIdentity,
+		metadata: { client_name: name },
+		revokeExistingGrants: false,
+		scope: consent.request.scope,
+		props: {
+			client_id: consent.request.clientId,
+			generation: fence.generation,
+			consent_id: fence.consent_id,
+		},
+	});
+	return new Response(null, {
+		status: 302,
+		headers: new Headers([
+			["location", result.redirectTo],
+			["cache-control", "no-store"],
+			...consent.headers,
+		]),
+	});
 }
 
 /** Calls kept back during the token phase so both grant-record deletes always fit. */
@@ -512,6 +847,20 @@ export function readVerifiedAuthorization(
 	}
 }
 
+/** Read the memory context added only by the memory resource's validated handler. */
+export function readVerifiedMemoryAuthorization(
+	request: Request,
+): MemoryAuthorizationContext | null {
+	const serialized = request.headers.get(MEMORY_CONTEXT_HEADER);
+	if (!serialized) return null;
+	try {
+		const parsed: unknown = JSON.parse(serialized);
+		return MemoryAuthorizationContextSchema.safeParse(parsed).data ?? null;
+	} catch {
+		return null;
+	}
+}
+
 /** Fetch entry of the composed OAuth Worker: one request in, one response out. */
 export interface OAuthWorker {
 	/** Route one same-origin request to the authorization server, a resource, or the default handler. */
@@ -523,7 +872,12 @@ export interface OAuthWorker {
 }
 
 /**
- * Compose the authorization server and its two protected resources in one Worker.
+ * Compose the authorization server and its protected resources in one Worker.
+ *
+ * With memory enabled and `memoryApi` given, a third resource `<origin>/memory` serves
+ * `/memory` and its metadata. Its handler builds a memory context, which never parses as a
+ * vault context, and reaches only `memoryApi`. Without it, those paths take the existing
+ * routes, which answer `404`.
  *
  * Routing is by path, not by token: `/mcp` and its metadata go only to the `<origin>/mcp`
  * resource, and `/v1` and the root metadata go only to the origin resource. Every other
@@ -542,6 +896,7 @@ export function createOAuthWorker(
 	env: Env,
 	api: ExportedHandler<Env>,
 	defaultHandler: ExportedHandler<Env>,
+	memoryApi?: ExportedHandler<Env>,
 ): OAuthWorker | null {
 	/** Confirm the durable grant and hand the verified context to the REST and MCP routes. */
 	const apiHandler: OAuthResourceHandler<Env, unknown> = {
@@ -610,6 +965,62 @@ export function createOAuthWorker(
 		validateToken,
 		handler: apiHandler,
 	});
+	/** Confirm the durable grant and hand only a memory context to the memory routes. */
+	const memoryHandler: OAuthResourceHandler<Env, unknown> = {
+		fetch: async (request, bindings, context) => {
+			const enriched = context as ExecutionContext & {
+				props?: unknown;
+				auth?: unknown;
+			};
+			const props = enriched.props as
+				| { client_id?: unknown; grant_id?: unknown }
+				| undefined;
+			const auth = enriched.auth as
+				| { clientId?: unknown; scope?: unknown }
+				| undefined;
+			const identity = MemoryAuthorizationContextSchema.safeParse({
+				client_id: props?.client_id ?? auth?.clientId,
+				grant_id: props?.grant_id,
+				scopes: Array.isArray(auth?.scope) ? auth.scope : [],
+			});
+			const objectName = bindings.VAULT_OBJECT_NAME;
+			const handler = memoryApi?.fetch;
+			if (!identity.success || !objectName || !handler)
+				return new Response("Unauthorized", { status: 401 });
+			const registry = bindings.VAULTS.get(
+				bindings.VAULTS.idFromName(objectName),
+			);
+			if (
+				!(await registry.hasRegisteredGrant(
+					identity.data.client_id,
+					identity.data.grant_id,
+				))
+			)
+				return new Response("Unauthorized", { status: 401 });
+			const headers = new Headers(request.headers);
+			headers.delete(CONTEXT_HEADER);
+			headers.set(MEMORY_CONTEXT_HEADER, JSON.stringify(identity.data));
+			const trustedRequest = new Request(request, { headers } as RequestInit);
+			return handler(
+				trustedRequest as Parameters<typeof handler>[0],
+				bindings,
+				context,
+			);
+		},
+	};
+	const memory =
+		isMemoryEnabled(env) && memoryApi
+			? new OAuthResourceServer<Env>({
+					resourceMetadata: {
+						resource: `${origin}${MEMORY_RESOURCE_PATH}`,
+						authorization_servers: [origin],
+						resource_name: "Vaultwire Memory",
+					},
+					requiredScopes: ["memory:recall"],
+					validateToken,
+					handler: memoryHandler,
+				})
+			: null;
 	const mcp = new OAuthResourceServer<Env>({
 		resourceMetadata: {
 			resource: `${origin}${MCP_RESOURCE_PATH}`,
@@ -624,6 +1035,13 @@ export function createOAuthWorker(
 		/** Dispatch by path so each resource sees only its own routes and metadata. */
 		async fetch(request, bindings, context) {
 			const { pathname } = new URL(request.url);
+			if (
+				memory &&
+				(isPathWithin(pathname, MEMORY_RESOURCE_PATH) ||
+					pathname ===
+						`${PROTECTED_RESOURCE_METADATA_PATH}${MEMORY_RESOURCE_PATH}`)
+			)
+				return memory.fetch(request, bindings, context);
 			if (
 				isPathWithin(pathname, MCP_RESOURCE_PATH) ||
 				pathname === `${PROTECTED_RESOURCE_METADATA_PATH}${MCP_RESOURCE_PATH}`

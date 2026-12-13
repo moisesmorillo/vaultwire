@@ -5,6 +5,7 @@ import type {
 	ExportOperationResult,
 	ExportSnapshot,
 	MeasurementResponse,
+	MemoryOwnerOverview,
 } from "@vaultwire/protocol";
 import {
 	BlobGcOperationFailureSchema,
@@ -37,6 +38,7 @@ import { renderClientsPage } from "@worker/transport/owner-pages/clients";
 import { renderExportsPage } from "@worker/transport/owner-pages/exports";
 import { renderGrantsPage } from "@worker/transport/owner-pages/grants";
 import { renderMeasurementsPage } from "@worker/transport/owner-pages/measurements";
+import { renderMemoryPage } from "@worker/transport/owner-pages/memory";
 import type { OwnerServiceMetadata } from "@worker/transport/owner-pages/shell";
 import { WORKER_VERSION } from "@worker/transport/owner-pages/version";
 import { Hono } from "hono";
@@ -55,6 +57,29 @@ export type OwnerRegistryResolver = (
 	env: Env,
 	request: Request,
 ) => ClientRegistryGateway;
+
+/**
+ * Resolve the owner memory operations of the configured Vault. Each one checks the owner
+ * subject again in the Vault. `null` when the deployment disables memory.
+ */
+export type OwnerMemoryResolver = (
+	env: Env,
+	request: Request,
+) => {
+	/** Read projects, aliases and grant counts. `null` when the subject is not the owner. */
+	readMemoryOverview(ownerSubject: string): Promise<MemoryOwnerOverview | null>;
+	/** Withdraw one active alias. `false` for another subject or an absent alias. */
+	withdrawMemoryAlias(
+		ownerSubject: string,
+		remoteKey: string,
+	): Promise<boolean>;
+	/** Suspend or resume one project. `false` for another subject or an absent project. */
+	setMemoryProjectState(
+		ownerSubject: string,
+		projectId: string,
+		state: "active" | "suspended",
+	): Promise<boolean>;
+} | null;
 
 /** Resolve owner-only measurements from the host-selected Vault. */
 export type OwnerMeasurementResolver = (
@@ -269,8 +294,117 @@ export function createOwnerHandler(
 	resolveMeasurements?: OwnerMeasurementResolver,
 	resolveExports?: OwnerExportResolver,
 	resolveBlobGc?: OwnerBlobGcResolver,
+	resolveMemoryOwner?: OwnerMemoryResolver,
 ): ExportedHandler<Env> {
 	const app = new Hono<{ Bindings: Env }>();
+	app.get("/owner/memory", async (context) => {
+		const owner = await verifyOwnerAccess(context.req.raw, context.env);
+		if (!owner) return context.text("Unauthorized", 401);
+		const memory = resolveMemoryOwner?.(context.env, context.req.raw) ?? null;
+		if (!memory || !isCanonicalOwnerOrigin(context.req.raw, context.env))
+			return noStoreText("Not found", 404);
+		const browserId =
+			readCookie(context.req.raw, OWNER_BROWSER_COOKIE) ?? crypto.randomUUID();
+		if (!isUuid(browserId)) return context.text("Unauthorized", 401);
+		const state = crypto.randomUUID();
+		const registry = resolveRegistry(context.env, context.req.raw);
+		await storeOwnerCsrf(registry, {
+			owner_subject: owner.subject,
+			browser_id: browserId,
+			state,
+			expires_at: Date.now() + OWNER_STATE_TTL_MS,
+		});
+		const overview = await memory.readMemoryOverview(owner.subject);
+		if (!overview) return context.text("Unauthorized", 401);
+		const html = renderMemoryPage({
+			service: ownerServiceMetadata(context.env),
+			csrf: state,
+			projects: overview.projects.map((project) => ({
+				projectId: escapeHtml(project.project_id),
+				displayPath: escapeHtml(project.display_path),
+				state: project.state,
+				grants: project.grants,
+				aliases: project.aliases.map((alias) => ({
+					remoteKey: escapeHtml(alias.remote_key),
+					display: escapeHtml(alias.display),
+					state: alias.state,
+				})),
+			})),
+		});
+		return new Response(html, {
+			headers: {
+				"content-type": "text/html; charset=utf-8",
+				"cache-control": "no-store",
+				"set-cookie": `${OWNER_BROWSER_COOKIE}=${browserId}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=600`,
+			},
+		});
+	});
+	/**
+	 * Check origin, Access, memory availability, one bounded form and its single-use CSRF value
+	 * for one owner memory change. Returns the owner, the form fields and the memory operations,
+	 * or the refusal response.
+	 */
+	const acceptMemoryForm = async (
+		request: Request,
+		env: Env,
+		fields: readonly string[],
+	) => {
+		if (!isSameOrigin(request, env)) return noStoreText("Forbidden", 403);
+		const owner = await verifyOwnerAccess(request, env);
+		if (!owner) return noStoreText("Unauthorized", 401);
+		const memory = resolveMemoryOwner?.(env, request) ?? null;
+		if (!memory) return noStoreText("Not found", 404);
+		const form = await readForm(request, fields);
+		const browserId = readCookie(request, OWNER_BROWSER_COOKIE);
+		if (!form || !browserId || !isUuid(browserId) || !isUuid(form.state))
+			return noStoreText("Invalid owner form", 400);
+		const accepted = await consumeOwnerCsrf(resolveRegistry(env, request), {
+			owner_subject: owner.subject,
+			browser_id: browserId,
+			state: form.state,
+			now: Date.now(),
+		});
+		if (!accepted) return noStoreText("Invalid owner form", 403);
+		return { owner, form, memory };
+	};
+	app.post("/owner/memory/aliases/withdraw", async (context) => {
+		const accepted = await acceptMemoryForm(context.req.raw, context.env, [
+			"remote_key",
+		]);
+		if (accepted instanceof Response) return accepted;
+		const remoteKey = accepted.form.fields.remote_key;
+		if (
+			!remoteKey ||
+			!(await accepted.memory.withdrawMemoryAlias(
+				accepted.owner.subject,
+				remoteKey,
+			))
+		)
+			return noStoreText("Alias not found", 404);
+		return Response.redirect(`${context.env.SERVICE_ORIGIN}/owner/memory`, 303);
+	});
+	app.post("/owner/memory/projects/:projectId/state", async (context) => {
+		const accepted = await acceptMemoryForm(context.req.raw, context.env, [
+			"project_state",
+		]);
+		if (accepted instanceof Response) return accepted;
+		const state = accepted.form.fields.project_state;
+		const projectId = context.req.param("projectId");
+		if (
+			(state !== "active" && state !== "suspended") ||
+			!/^[0-9a-f]{32}$/.test(projectId)
+		)
+			return noStoreText("Invalid owner form", 400);
+		if (
+			!(await accepted.memory.setMemoryProjectState(
+				accepted.owner.subject,
+				projectId,
+				state,
+			))
+		)
+			return noStoreText("Project not found", 404);
+		return Response.redirect(`${context.env.SERVICE_ORIGIN}/owner/memory`, 303);
+	});
 	app.get("/owner/clients", async (context) => {
 		const owner = await verifyOwnerAccess(context.req.raw, context.env);
 		if (!owner) return context.text("Unauthorized", 401);
@@ -796,10 +930,18 @@ function isSameOrigin(request: Request, env: Env): boolean {
 	}
 }
 
-/** Read one bounded URL-encoded form and reject duplicate CSRF or name fields. */
+/**
+ * Read one bounded URL-encoded form. Rejects duplicate CSRF or name fields, and any duplicate
+ * of a requested extra field. Each requested extra field that is present appears in `fields`.
+ */
 async function readForm(
 	request: Request,
-): Promise<{ state: string; name?: string } | null> {
+	extraFields: readonly string[] = [],
+): Promise<{
+	state: string;
+	name?: string;
+	fields: Partial<Record<string, string>>;
+} | null> {
 	if (
 		request.headers.get("content-type")?.split(";", 1)[0] !==
 		"application/x-www-form-urlencoded"
@@ -837,7 +979,13 @@ async function readForm(
 		const states = form.getAll("csrf");
 		const names = form.getAll("name");
 		if (states.length !== 1 || names.length > 1) return null;
-		return { state: states[0] ?? "", name: names[0] };
+		const fields: Partial<Record<string, string>> = {};
+		for (const field of extraFields) {
+			const values = form.getAll(field);
+			if (values.length > 1) return null;
+			if (values[0] !== undefined) fields[field] = values[0];
+		}
+		return { state: states[0] ?? "", name: names[0], fields };
 	} catch {
 		return null;
 	} finally {

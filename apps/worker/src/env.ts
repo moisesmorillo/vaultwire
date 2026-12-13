@@ -22,6 +22,11 @@ interface WorkerBindings {
 	 * or longer than 500 UTF-16 code units after trimming means the built-in default description.
 	 */
 	MCP_SERVER_DESCRIPTION?: string;
+	/**
+	 * Enables the agent-memory resource `<SERVICE_ORIGIN>/memory` only when it equals `"true"`.
+	 * Any other value, or absence, keeps every memory route, its metadata and its scopes absent.
+	 */
+	MEMORY_ENABLED?: string;
 }
 
 /** Explicit environment contract consumed by the Vault adapter, not a runtime validation schema. */

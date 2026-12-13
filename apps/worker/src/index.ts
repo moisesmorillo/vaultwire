@@ -3,6 +3,7 @@ import { AuthorizationContextSchema } from "@vaultwire/protocol";
 import type { ClientRegistryGateway } from "@worker/application/clients";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import type { MeasurementGateway } from "@worker/application/measurements";
+import type { MemoryVaultGateway } from "@worker/application/memory";
 import type { NoteQueryVaultGateway } from "@worker/application/note-query";
 import type { ReadVaultGateway } from "@worker/application/reads";
 import type { SearchVaultGateway } from "@worker/application/search";
@@ -11,17 +12,21 @@ import type { Env } from "@worker/env";
 import {
 	createAuthorizeHandler,
 	createOAuthWorker,
+	isMemoryEnabled,
 	readVerifiedAuthorization,
+	readVerifiedMemoryAuthorization,
 } from "@worker/infrastructure/auth/oauth";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { brandAsset } from "@worker/transport/brand-assets";
 import { homePage } from "@worker/transport/home-page";
+import { createMemoryWorker } from "@worker/transport/memory";
 import { openPage } from "@worker/transport/open-page";
-import type {
-	OwnerBlobGcResolver,
-	OwnerExportResolver,
+import {
+	createOwnerHandler,
+	type OwnerBlobGcResolver,
+	type OwnerExportResolver,
+	type OwnerMemoryResolver,
 } from "@worker/transport/owner";
-import { createOwnerHandler } from "@worker/transport/owner";
 import { createWorker } from "@worker/transport/worker";
 
 /** Read the provider-validated client, grant, and token scopes for each REST request. */
@@ -93,6 +98,21 @@ function resolveVault(
 			await stub.search(...args),
 		queryNotes: async (...args: Parameters<typeof stub.queryNotes>) =>
 			await stub.queryNotes(...args),
+	};
+}
+
+/** Read the provider-validated memory context, which carries memory scopes only. */
+async function resolveMemoryIdentity(request: Request) {
+	return readVerifiedMemoryAuthorization(request);
+}
+
+/** Select only the memory operations of the configured Vault object. */
+function resolveMemory(env: Env, _request: Request): MemoryVaultGateway {
+	const stub = env.VAULTS.get(
+		env.VAULTS.idFromName(configuredVaultObjectName(env)),
+	);
+	return {
+		memoryHandshake: async (...args) => await stub.memoryHandshake(...args),
 	};
 }
 
@@ -197,6 +217,25 @@ function resolveBlobGc(
 	};
 }
 
+/** Select the owner memory operations of the configured Vault, or `null` when memory is off. */
+function resolveMemoryOwner(
+	env: Env,
+	_request: Request,
+): ReturnType<OwnerMemoryResolver> {
+	if (!isMemoryEnabled(env)) return null;
+	const stub = env.VAULTS.get(
+		env.VAULTS.idFromName(configuredVaultObjectName(env)),
+	);
+	return {
+		readMemoryOverview: async (ownerSubject) =>
+			await stub.readMemoryOverview(ownerSubject),
+		withdrawMemoryAlias: async (ownerSubject, remoteKey) =>
+			await stub.withdrawMemoryAlias(ownerSubject, remoteKey),
+		setMemoryProjectState: async (ownerSubject, projectId, state) =>
+			await stub.setMemoryProjectState(ownerSubject, projectId, state),
+	};
+}
+
 /** Route Access-protected owner pages and provider consent through one default handler. */
 function createLocalAuthHandler(): ExportedHandler<Env> {
 	const consent = createAuthorizeHandler();
@@ -213,6 +252,7 @@ function createLocalAuthHandler(): ExportedHandler<Env> {
 		},
 		resolveExports,
 		resolveBlobGc,
+		resolveMemoryOwner,
 	);
 	return {
 		/** Route owner pages to verified Access handlers and all other local auth paths to consent. */
@@ -277,7 +317,12 @@ const worker = {
 			(bindings) => new R2BlobStore(bindings.R2_BUCKET),
 			resolveMeasurements,
 		);
-		const provider = createOAuthWorker(env, api, createLocalAuthHandler());
+		const provider = createOAuthWorker(
+			env,
+			api,
+			createLocalAuthHandler(),
+			createMemoryWorker(resolveMemoryIdentity, resolveMemory),
+		);
 		return provider
 			? provider.fetch(request, env, executionContext)
 			: Promise.resolve(

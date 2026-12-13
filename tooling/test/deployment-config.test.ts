@@ -25,8 +25,8 @@ describe("production Worker configuration", () => {
 			),
 			"utf8",
 		);
-		expect(entry.split("idFromName(")).toHaveLength(8);
-		expect(oauth.split("idFromName(")).toHaveLength(4);
+		expect(entry.split("idFromName(")).toHaveLength(10);
+		expect(oauth.split("idFromName(")).toHaveLength(6);
 		expect(entry).not.toContain("idFromName(new URL");
 		expect(oauth).not.toContain("idFromName(new URL");
 		expect(entry).not.toContain("idFromName(env.SERVICE_ORIGIN");

@@ -14,6 +14,9 @@ import type {
 	HistoryRequest,
 	HistoryUpperResponse,
 	IdempotencyKey,
+	MemoryBindingChoices,
+	MemoryEnrollmentResult,
+	MemoryOwnerOverview,
 	MetadataBatchRequest,
 	MetadataBatchResponse,
 	NoteQueryRequest,
@@ -38,9 +41,18 @@ import {
 	ListClientsRequestSchema,
 	ListClientsResultSchema,
 	MeasurementResponseSchema,
+	MemoryAuthorizationContextSchema,
+	MemoryEnrollmentRequestSchema,
+	MemoryHandshakeRequestSchema,
+	MemoryProjectIdSchema,
+	MemoryProjectSummarySchema,
+	MemoryRemoteSchema,
+	MemoryScopeLabelSchema,
+	normalizeGitRemote,
 	OwnerCsrfConsumeRequestSchema,
 	OwnerMeasurementsRequestSchema,
 	RegisterClientGrantRequestSchema,
+	RegisterMemoryGrantRequestSchema,
 	RenameClientRequestSchema,
 	RequestObservationSchema,
 	RevokeClientRequestSchema,
@@ -54,6 +66,7 @@ import {
 	createMeasurementGateway,
 	type MeasurementGateway,
 } from "@worker/application/measurements";
+import type { MemoryHandshakeOutcome } from "@worker/application/memory";
 import type { Env } from "@worker/env";
 import { R2BlobGcStore } from "@worker/infrastructure/r2/blob-gc";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
@@ -62,6 +75,7 @@ import { SqliteAdmissionAuthority } from "@worker/infrastructure/sqlite/admissio
 import { SqliteBlobGcStore } from "@worker/infrastructure/sqlite/blob-gc";
 import { SqliteClientRegistry } from "@worker/infrastructure/sqlite/clients";
 import { SqliteMeasurementsStore } from "@worker/infrastructure/sqlite/measurements";
+import { SqliteMemoryAuthority } from "@worker/infrastructure/sqlite/memory";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { SqliteNoteQueryStore } from "@worker/infrastructure/sqlite/note-query";
 import { SqlitePackedExportStore } from "@worker/infrastructure/sqlite/packed-exports";
@@ -105,6 +119,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly initialization: Promise<void>;
 	private readonly admissionAuthority: SqliteAdmissionAuthority;
 	private readonly clientRegistry: SqliteClientRegistry;
+	/** Memory enrollment, project binding and handshake authority (schema 11). */
+	private readonly memoryAuthority: SqliteMemoryAuthority;
 	private readonly mutationCoordinator: SqliteMutationCoordinator;
 	private readonly textStore: SqliteTextStore;
 	private readonly measurementStore: SqliteMeasurementsStore;
@@ -138,6 +154,14 @@ export class Vault extends DurableObject<Env> {
 			Date.now,
 		);
 		this.clientRegistry = new SqliteClientRegistry(ctx.storage, Date.now);
+		this.memoryAuthority = new SqliteMemoryAuthority(
+			ctx.storage,
+			Date.now,
+			() =>
+				Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+					byte.toString(16).padStart(2, "0"),
+				).join(""),
+		);
 		this.measurementStore = new SqliteMeasurementsStore(ctx.storage);
 		this.measurementGateway = createMeasurementGateway(this.measurementStore);
 		this.admissionAuthority = new SqliteAdmissionAuthority(ctx.storage, {
@@ -333,6 +357,76 @@ export class Vault extends DurableObject<Env> {
 	/** Check that the selected Vault retains one provider grant record. */
 	hasRegisteredGrant(clientId: string, grantId: string): boolean {
 		return this.clientRegistry.hasRegisteredGrant(clientId, grantId);
+	}
+
+	/**
+	 * Return the consent-page binding choices for one raw remote. `null` when the caller is not
+	 * the configured owner or the remote does not normalize.
+	 */
+	memoryBindingChoices(
+		ownerSubject: string,
+		remote: string,
+	): MemoryBindingChoices | null {
+		if (!this.isConfiguredOwner(ownerSubject)) return null;
+		const normalized = normalizeGitRemote(MemoryRemoteSchema.parse(remote));
+		return normalized.ok
+			? this.memoryAuthority.bindingChoices(normalized.remote.key)
+			: null;
+	}
+
+	/** Write one owner-approved memory enrollment at consent. Refuses a caller that is not the owner. */
+	enrollMemoryClient(input: unknown): MemoryEnrollmentResult {
+		const request = MemoryEnrollmentRequestSchema.parse(input);
+		if (!this.isConfiguredOwner(request.owner_subject))
+			return { ok: false, reason: "forbidden" };
+		return this.memoryAuthority.enroll(request);
+	}
+
+	/** Link a provider grant to its memory enrollment at token exchange. */
+	registerMemoryGrant(input: unknown): boolean {
+		return this.memoryAuthority.registerGrant(
+			RegisterMemoryGrantRequestSchema.parse(input),
+		);
+	}
+
+	/** Check memory authority and the pinned remote, then return the epoch and bound project. */
+	memoryHandshake(context: unknown, request: unknown): MemoryHandshakeOutcome {
+		return this.memoryAuthority.handshake(
+			MemoryAuthorizationContextSchema.parse(context),
+			MemoryHandshakeRequestSchema.parse(request),
+		);
+	}
+
+	/** Owner overview of memory projects, aliases and grants. `null` for another caller. */
+	readMemoryOverview(ownerSubject: string): MemoryOwnerOverview | null {
+		return this.isConfiguredOwner(ownerSubject)
+			? this.memoryAuthority.overview()
+			: null;
+	}
+
+	/** Withdraw one active remote alias for the owner. `false` for another caller or no alias. */
+	withdrawMemoryAlias(ownerSubject: string, remoteKey: string): boolean {
+		return (
+			this.isConfiguredOwner(ownerSubject) &&
+			this.memoryAuthority.withdrawAlias(
+				MemoryScopeLabelSchema.parse(remoteKey),
+			)
+		);
+	}
+
+	/** Suspend or resume one memory project for the owner. `false` for another caller or no project. */
+	setMemoryProjectState(
+		ownerSubject: string,
+		projectId: string,
+		state: "active" | "suspended",
+	): boolean {
+		return (
+			this.isConfiguredOwner(ownerSubject) &&
+			this.memoryAuthority.setProjectState(
+				MemoryProjectIdSchema.parse(projectId),
+				MemoryProjectSummarySchema.shape.state.parse(state),
+			)
+		);
 	}
 
 	/** Return a bounded page of clients for the configured owner. */
