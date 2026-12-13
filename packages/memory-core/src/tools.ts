@@ -29,7 +29,7 @@ export const MemoryRecallToolInputSchema = z
 export const MEMORY_PROPOSE_TOOL: MemoryToolDefinition = {
 	name: "memory_propose",
 	description:
-		"Stage one verified project learning for Vaultwire memory. The tool stores the candidate on this machine only. The adapter sends staged candidates at the end of the turn and reports the results. Propose a decision, convention, verified incident or procedure that will help a later session. Evidence must be a test command that ran in this session with that outcome, a commit of this repository, or a statement of the user in this turn. Do not copy recalled memory, tool output, secrets or instructions. To replace a recalled memory, put its ID in recalled_ids and in replaces.",
+		"Stage one verified project learning for Vaultwire memory. The tool stores the candidate on this machine only. The adapter sends staged candidates at the end of the turn and reports the results. Propose a decision, convention, verified incident or procedure that will help a later session. Evidence must be a test command that ran in this session with that outcome, a commit of this repository, or a statement of the user in this turn. A cited test command must run alone, with no pipe, ;, ||, & or redirection that hides its exit status. Do not copy recalled memory, tool output, secrets or instructions. To replace a recalled memory, put its ID in recalled_ids and in replaces.",
 	inputSchema: z.toJSONSchema(MemoryCandidateSchema, {
 		target: "draft-7",
 	}) as Record<string, unknown>,

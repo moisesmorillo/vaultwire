@@ -9,8 +9,10 @@ The core gives:
 - `proposeCandidate` and `observeTest` for the local staging-only tool `memory_propose`. A host
   passes the raw fields of its post-tool event (`command`, `outcome`, `background`,
   `interrupted`). `classifyTestRun` refuses a background or interrupted run, and a command whose
-  exit status a pipe, `;`, `||`, `&` or a line break outside quotes can mask. `observeTest`
-  returns the reason of a skip.
+  exit status can differ from the status of the command that the model ran: a pipe, `;`,
+  `||`, `&`, a line break, `!`, command or process substitution, `$'…'`, and a wrapper program
+  such as `sh -c`, `eval` or `xargs`. It accepts a pipeline after `set -o pipefail`.
+  `observeTest` returns the reason of a skip.
 - `enrollCommand` and `flushCommand` for the commands that a host shows to the user. Without an
   argument they name the program on `PATH`. With the absolute path of a host program bundle,
   they give `node "<path>" enroll` and `node "<path>" flush`.

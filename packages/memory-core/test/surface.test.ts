@@ -103,6 +103,9 @@ describe("tool definitions", () => {
 		const recall = MEMORY_RECALL_TOOL.inputSchema as { required: string[] };
 		expect(recall.required).toEqual(["query"]);
 		expect(MEMORY_PROPOSE_TOOL.description).not.toMatch(/saved/i);
+		expect(MEMORY_PROPOSE_TOOL.description).toContain(
+			"A cited test command must run alone, with no pipe, ;, ||, & or redirection that hides its exit status.",
+		);
 	});
 });
 
