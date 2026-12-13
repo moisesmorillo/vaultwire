@@ -253,13 +253,15 @@ export function createAuthorizationServerOptions(
 			}
 			const isMemoryResource = memoryEnabled && resource === memoryResource;
 			const memoryRole = isMemoryResource ? memoryRoleForScopes(scope) : null;
-			if (
-				isMemoryResource
-					? memoryRole === null || memoryRoleForScopes(requestedScope) === null
-					: scope.some(isMemoryScope)
-			)
+			if (isMemoryResource ? memoryRole === null : scope.some(isMemoryScope))
 				throw new OAuthError("invalid_grant", {
 					description: "Client consent is no longer current",
+				});
+			// A downscope outside the issuance matrix is a bad request, not a bad grant. The
+			// provider revokes the whole grant on `invalid_grant`, so this uses `invalid_scope`.
+			if (isMemoryResource && memoryRoleForScopes(requestedScope) === null)
+				throw new OAuthError("invalid_scope", {
+					description: "The requested scopes are not one memory role",
 				});
 			const callbackConfig = LocalAuthConfigurationSchema.safeParse({
 				SERVICE_ORIGIN: callbackEnv.SERVICE_ORIGIN,

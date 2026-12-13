@@ -381,9 +381,11 @@ export class SqliteMemoryAuthority {
 
 	/**
 	 * Delete one project that holds nothing: no live grant and no ledger, registry, conflict or
-	 * archive row. It removes the project, its aliases, its enrollments and the links of its
-	 * revoked or removed grants in one transaction. So an abandoned consent no longer holds a
-	 * pilot slot. Returns `in_use` and writes nothing when the project holds anything.
+	 * archive row. It removes the project, its enrollments and the links of its revoked or
+	 * removed grants in one transaction. So an abandoned consent no longer holds a pilot slot.
+	 * Alias rows stay as withdrawn tombstones, and an active alias gets a new generation. A key
+	 * never loses its withdrawal generation, so an old grant never matches a later binding.
+	 * Returns `in_use` and writes nothing when the project holds anything.
 	 */
 	deleteProject(projectId: string): MemoryProjectDeletion {
 		return this.storage.transactionSync((): MemoryProjectDeletion => {
@@ -413,7 +415,8 @@ export class SqliteMemoryAuthority {
 				projectId,
 			);
 			this.storage.sql.exec(
-				"DELETE FROM memory_aliases WHERE project_id = ?",
+				"UPDATE memory_aliases SET state = 'withdrawn', generation = generation + 1, withdrawn_at = ? WHERE project_id = ? AND state = 'active'",
+				this.now(),
 				projectId,
 			);
 			this.storage.sql.exec(

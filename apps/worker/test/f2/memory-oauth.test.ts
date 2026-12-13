@@ -1190,6 +1190,27 @@ describe("owner memory page", () => {
 	});
 });
 
+/** Refresh one memory grant, asking for `scope` when it is given. */
+function refreshMemory(
+	bindings: Env,
+	clientId: string,
+	refreshToken: string,
+	scope?: string,
+): Promise<Response> {
+	const body = new URLSearchParams({
+		grant_type: "refresh_token",
+		client_id: clientId,
+		refresh_token: refreshToken,
+		resource: MEMORY_RESOURCE,
+	});
+	if (scope !== undefined) body.set("scope", scope);
+	return call(bindings, "/oauth/token", {
+		method: "POST",
+		headers: { "content-type": "application/x-www-form-urlencoded" },
+		body,
+	});
+}
+
 /** Return the Vault stub of one test environment. */
 function vaultOf(bindings: Env) {
 	return bindings.VAULTS.get(
@@ -1197,15 +1218,21 @@ function vaultOf(bindings: Env) {
 	);
 }
 
-/** Return the ID of the project whose display folder is `displayPath`. */
+/**
+ * Return the ID of the project whose display folder is `displayPath`, or, with `prefix`,
+ * starts with it.
+ */
 async function projectIdOf(
 	bindings: Env,
 	displayPath: string,
+	prefix = false,
 ): Promise<string> {
 	const overview =
 		await vaultOf(bindings).readMemoryOverview("synthetic-owner");
-	const project = overview?.projects.find(
-		(item) => item.display_path === displayPath,
+	const project = overview?.projects.find((item) =>
+		prefix
+			? item.display_path.startsWith(displayPath)
+			: item.display_path === displayPath,
 	);
 	if (!project) throw new Error(`no project ${displayPath}`);
 	return project.project_id;
@@ -1295,7 +1322,7 @@ describe("memory binding durability", () => {
 		).toBe(false);
 	});
 
-	it("keeps the role of an adapter grant across refresh", async () => {
+	it("refuses a capture-only refresh with invalid_scope and keeps the grant", async () => {
 		const bindings = memoryEnv();
 		const clientId = await registerClient(bindings);
 		const adapter = await issueMemoryToken(bindings, clientId, {
@@ -1303,33 +1330,108 @@ describe("memory binding durability", () => {
 			remote: "git@github.com:org/repo.git",
 			project: "new",
 		});
-		/** Refresh the memory grant with `refreshToken`, asking for `scope`. */
-		const refresh = (refreshToken: string, scope: string) =>
-			call(bindings, "/oauth/token", {
-				method: "POST",
-				headers: { "content-type": "application/x-www-form-urlencoded" },
-				body: new URLSearchParams({
-					grant_type: "refresh_token",
-					client_id: clientId,
-					refresh_token: refreshToken,
-					resource: MEMORY_RESOURCE,
-					scope,
-				}),
-			});
-		const kept = await call(bindings, "/oauth/token", {
-			method: "POST",
-			headers: { "content-type": "application/x-www-form-urlencoded" },
-			body: new URLSearchParams({
-				grant_type: "refresh_token",
-				client_id: clientId,
-				refresh_token: adapter.refresh_token,
-				resource: MEMORY_RESOURCE,
-			}),
+		const narrowed = await refreshMemory(
+			bindings,
+			clientId,
+			adapter.refresh_token,
+			"memory:capture",
+		);
+		expect(narrowed.status).toBe(400);
+		expect(((await narrowed.json()) as { error: string }).error).toBe(
+			"invalid_scope",
+		);
+		expect(
+			(await refreshMemory(bindings, clientId, adapter.refresh_token)).status,
+		).toBe(200);
+	});
+
+	it("narrows an adapter grant to recall on refresh", async () => {
+		const bindings = memoryEnv();
+		const clientId = await registerClient(bindings);
+		const remote = "git@github.com:org/repo.git";
+		const adapter = await issueMemoryToken(bindings, clientId, {
+			scope: "memory:recall memory:capture",
+			remote,
+			project: "new",
 		});
-		expect(kept.status).toBe(200);
-		const rotated = (await kept.json()) as IssuedTokens;
-		for (const scope of ["memory:capture", "memory:recall"])
-			expect((await refresh(rotated.refresh_token, scope)).status).toBe(400);
+		const narrowed = await refreshMemory(
+			bindings,
+			clientId,
+			adapter.refresh_token,
+			"memory:recall",
+		);
+		expect(narrowed.status).toBe(200);
+		const recall = (await narrowed.json()) as IssuedTokens & { scope: string };
+		expect(recall.scope).toBe("memory:recall");
+		expect(
+			(
+				await handshake(bindings, recall.access_token, {
+					remote,
+					session: SESSION,
+				})
+			).status,
+		).toBe(200);
+		expect(
+			(await mcp(bindings, "/memory/mcp", recall.access_token, "tools/list"))
+				.status,
+		).toBe(501);
+	});
+
+	it("keeps a withdrawal generation after the project of a rebound alias is deleted", async () => {
+		const bindings = memoryEnv();
+		const remote = "git@github.com:org/repo.git";
+		const key = "github.com/org/repo";
+		const old = await issueMemoryToken(
+			bindings,
+			await registerClient(bindings),
+			{
+				scope: "memory:recall",
+				remote,
+				project: "new",
+			},
+		);
+		const first = await projectIdOf(bindings, key);
+		expect(
+			await vaultOf(bindings).withdrawMemoryAlias("synthetic-owner", key),
+		).toBe(true);
+		const reboundClient = await registerClient(bindings);
+		await issueMemoryToken(bindings, reboundClient, {
+			scope: "memory:recall",
+			remote,
+			project: "new",
+		});
+		const second = await projectIdOf(bindings, `${key}-`, true);
+		await vaultOf(bindings).revokeClient("synthetic-owner", reboundClient);
+		expect(
+			(
+				await postOwnerMemory(
+					bindings,
+					`/owner/memory/projects/${second}/delete`,
+					{},
+				)
+			).status,
+		).toBe(303);
+		const renewed = await issueMemoryToken(
+			bindings,
+			await registerClient(bindings),
+			{ scope: "memory:recall", remote, project: first },
+		);
+		const denied = await handshake(bindings, old.access_token, {
+			remote,
+			session: SESSION,
+		});
+		expect(denied.status).toBe(403);
+		expect(((await denied.json()) as { error: string }).error).toBe(
+			"binding_mismatch",
+		);
+		expect(
+			(
+				await handshake(bindings, renewed.access_token, {
+					remote,
+					session: SESSION,
+				})
+			).status,
+		).toBe(200);
 	});
 });
 
