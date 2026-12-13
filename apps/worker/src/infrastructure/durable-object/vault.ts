@@ -890,7 +890,24 @@ export class Vault extends DurableObject<Env> {
 		content: string | undefined,
 		key?: IdempotencyKey,
 	): Promise<TextMutationResult> {
-		return this.textStore.commitText(context, intent, ticketId, content, key);
+		return this.withMemoryRepair(
+			this.textStore.commitText(context, intent, ticketId, content, key),
+		);
+	}
+
+	/**
+	 * Wait for one committed write, then request a memory repair alarm when its projection
+	 * threw. The alarm is `min(pending alarm, now + 60 s)`, so an earlier alarm never moves later.
+	 */
+	private async withMemoryRepair<T>(work: Promise<T>): Promise<T> {
+		const result = await work;
+		if (this.mutationCoordinator.takeMemoryRepairRequest()) {
+			const target = Date.now() + RETENTION_CONTINUATION_MS;
+			const pending = await this.ctx.storage.getAlarm();
+			if (pending === null || pending > target)
+				await this.ctx.storage.setAlarm(target);
+		}
+		return result;
 	}
 
 	/** Commit a native rename, append, or restore command through the SQLite history owner. */
@@ -901,12 +918,8 @@ export class Vault extends DurableObject<Env> {
 		command: ImmutableFileCommand,
 		key?: IdempotencyKey,
 	): Promise<TextMutationResult> {
-		return this.textStore.commitFileCommand(
-			context,
-			intent,
-			ticketId,
-			command,
-			key,
+		return this.withMemoryRepair(
+			this.textStore.commitFileCommand(context, intent, ticketId, command, key),
 		);
 	}
 
@@ -1016,7 +1029,9 @@ export class Vault extends DurableObject<Env> {
 		ticketId: string,
 		key?: IdempotencyKey,
 	): Promise<TextMutationResult> {
-		return this.textStore.commitBlob(context, intent, ticketId, key);
+		return this.withMemoryRepair(
+			this.textStore.commitBlob(context, intent, ticketId, key),
+		);
 	}
 
 	/** Select blob metadata under current policy and the optional response ticket. Public HTTP reads always supply that ticket. */

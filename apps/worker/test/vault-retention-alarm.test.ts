@@ -153,6 +153,45 @@ describe("Vault retention alarm lifecycle", () => {
 		});
 	});
 
+	it.each([
+		["a later nightly alarm", 24 * 60 * 60 * 1000, true, "repair"],
+		["an earlier pending alarm", 1_000, true, "kept"],
+		["no repair request", 24 * 60 * 60 * 1000, false, "kept"],
+	])(
+		"requests a memory repair alarm after a committed write with %s",
+		async (_case, pendingDelay, repair, expected) => {
+			const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+			await runInDurableObject(stub, async (instance, state) => {
+				const pending = Date.now() + pendingDelay;
+				await state.storage.setAlarm(pending);
+				Reflect.set(instance, "textStore", {
+					commitText: async () => ({ ok: true }),
+				});
+				let requests = repair ? 1 : 0;
+				Reflect.set(instance, "mutationCoordinator", {
+					takeMemoryRepairRequest: () => {
+						requests -= 1;
+						return requests >= 0;
+					},
+				});
+				const before = Date.now();
+				await Reflect.apply(instance.commitText, instance, [
+					{},
+					{},
+					"ticket",
+					"text",
+				]);
+				const after = Date.now();
+				const alarm = await state.storage.getAlarm();
+				if (expected === "kept") expect(alarm).toBe(pending);
+				else {
+					expect(alarm).toBeGreaterThanOrEqual(before + 60_000);
+					expect(alarm).toBeLessThanOrEqual(after + 60_000);
+				}
+			});
+		},
+	);
+
 	it("keeps the nightly alarm when no export, retention, or GC work remains", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 		await runInDurableObject(stub, async (instance, state) => {

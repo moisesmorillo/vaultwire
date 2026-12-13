@@ -93,13 +93,15 @@ const PILOT_ROOT_END = `${MEMORY_PILOT_ROOT.slice(0, -1)}0`;
  * Projection marker in `meta`. `epoch` and `version` name the state that the last complete
  * reconcile matched. `cursor` is `null` when reconcile is complete, or the last evaluated path
  * (`""` before the first page) while it runs. `seq` is the watermark: the highest `files.seq`
- * under the pilot root that the projection covered.
+ * under the pilot root that the projection covered. `failed` is true when a path of the running
+ * pass recorded a `projection_error`, so the pass restarts instead of completing.
  */
 type ProjectionMarker = {
 	epoch: string;
 	version: number;
 	cursor: string | null;
 	seq: number;
+	failed?: boolean;
 };
 
 /**
@@ -190,6 +192,17 @@ const HEAD_STATES = ["current", "suppressed"];
 
 /** Map ordinary file mutations to memory registry, ledger state, outbox and issue rows. */
 export class MemoryProjection {
+	/**
+	 * Whether this instance knows that the marker watermark covers every pilot write. It becomes
+	 * true after one range scan finds no newer pilot file, or after this instance completes a
+	 * reconcile pass. Then `advanceWatermark` sets the watermark to each projected write's own
+	 * sequence, and `needsReconcile` does no more scans. This is safe for three reasons. Within one
+	 * instance the flag and the code version do not change. Every skipped or failed projection
+	 * deletes the marker. A flag change or a rollback to an older Worker starts a new instance,
+	 * which scans again.
+	 */
+	private watermarkVerified = false;
+
 	/** @param ports - Flag, vector environment, clock and issue ID source. */
 	constructor(private readonly ports: MemoryProjectionPorts) {}
 
@@ -254,19 +267,24 @@ export class MemoryProjection {
 	/**
 	 * Whether reconcile has work: the projection is enabled with a vector environment, and the
 	 * marker is missing, unfinished, names another epoch or version, or has a watermark below the
-	 * highest file sequence under the pilot root. The last check is one primary-key range read.
+	 * highest file sequence under the pilot root. The last check is one primary-key range read,
+	 * and it runs only until this instance verified the watermark (see `watermarkVerified`).
 	 */
 	needsReconcile(tx: VaultTransaction): boolean {
 		if (!this.ports.enabled || this.ports.environment === undefined)
 			return false;
 		const marker = this.readMarker(tx);
-		return !(
-			marker &&
-			marker.epoch === this.epoch(tx) &&
-			marker.version === MEMORY_PROJECTION_VERSION &&
-			marker.cursor === null &&
-			marker.seq >= this.pilotSeq(tx, [])
-		);
+		if (
+			!marker ||
+			marker.epoch !== this.epoch(tx) ||
+			marker.version !== MEMORY_PROJECTION_VERSION ||
+			marker.cursor !== null
+		)
+			return true;
+		if (this.watermarkVerified) return false;
+		if (marker.seq < this.pilotSeq(tx, [])) return true;
+		this.watermarkVerified = true;
+		return false;
 	}
 
 	/**
@@ -276,9 +294,10 @@ export class MemoryProjection {
 	 * evaluates the next 16 paths (files under the root, also deleted ones, and every ledger path)
 	 * in UTF-8 path order, with the rules of {@link afterFileChange}. A rename tombstone replays
 	 * its move first. Each path runs in a savepoint. A path that throws gets a `projection_error`
-	 * issue and the cursor moves on. A path whose rows cross the byte budget rolls back and stops
-	 * the batch before it, and the batch returns `false`. The cursor moves only when the batch
-	 * commits.
+	 * issue and the cursor moves on. The pass then cannot complete: its last batch starts a new
+	 * pass at cursor `""` and returns `false`, so the next scheduled alarm retries. A path whose
+	 * rows cross the byte budget rolls back and stops the batch before it, and the batch returns
+	 * `false`. The cursor moves only when the batch commits.
 	 */
 	reconcileBatch(tx: VaultTransaction, budget: MemoryBudget): boolean {
 		if (!this.needsReconcile(tx)) return false;
@@ -306,38 +325,50 @@ export class MemoryProjection {
 		const page = this.reconcilePage(tx, marker.cursor ?? "");
 		let cursor = marker.cursor ?? "";
 		let stopped = false;
+		let failed = marker.failed === true;
 		for (const path of page) {
-			if (!this.reconcilePath(tx, path, budget)) {
+			const outcome = this.reconcilePath(tx, path, budget);
+			if (outcome === "budget") {
 				stopped = true;
 				break;
 			}
+			if (outcome === "error") failed = true;
 			cursor = path;
 		}
-		const done = !stopped && page.length < MEMORY_RECONCILE_PAGE;
 		this.settleOverflow(tx);
-		this.writeMarker(tx, { ...marker, cursor: done ? null : cursor });
+		const done = !stopped && page.length < MEMORY_RECONCILE_PAGE;
+		if (done && failed) {
+			this.writeMarker(tx, { ...marker, cursor: "", failed: false });
+			return false;
+		}
+		this.writeMarker(tx, {
+			...marker,
+			cursor: done ? null : cursor,
+			failed: !done && failed,
+		});
+		if (done) this.watermarkVerified = true;
 		return !done && !stopped;
 	}
 
 	/**
-	 * Evaluate one reconcile path in a savepoint. Returns `false` only when its rows cross the
-	 * byte budget, after the savepoint rolled back. A throw rolls back the savepoint and records
-	 * a `projection_error` issue for the path, when it fits.
+	 * Evaluate one reconcile path in a savepoint. Returns `budget` when its rows cross the byte
+	 * budget, after the savepoint rolled back. A throw rolls back the savepoint, records a
+	 * `projection_error` issue for the path when it fits, and returns `error`.
 	 */
 	private reconcilePath(
 		tx: VaultTransaction,
 		path: string,
 		budget: MemoryBudget,
-	): boolean {
+	): "ok" | "error" | "budget" {
 		try {
 			tx.transaction((savepoint) => {
 				this.replayRename(savepoint, path);
 				this.reprojectPath(savepoint, path);
 				if (!budget.keepsMemoryRows()) throw new MemoryBudgetExceeded();
 			});
-			return true;
+			return "ok";
 		} catch (error) {
-			if (error instanceof MemoryBudgetExceeded) return false;
+			if (error instanceof MemoryBudgetExceeded) return "budget";
 		}
 		try {
 			tx.transaction((savepoint) => {
@@ -347,7 +378,7 @@ export class MemoryProjection {
 		} catch {
 			// The issue does not fit or cannot be written. The cursor still moves on.
 		}
-		return true;
+		return "error";
 	}
 
 	/**
@@ -368,22 +399,33 @@ export class MemoryProjection {
 	}
 
 	/**
-	 * Move the marker watermark to the highest pilot file sequence after a projected change.
-	 * It moves only when no other pilot path has a sequence above the stored watermark, because
-	 * such a path changed while the projection did not run. A marker of another epoch or version
-	 * stays as it is.
+	 * Move the marker watermark to the sequence of this projected write, with point reads of the
+	 * changed paths and no range scan. It runs only after this instance verified the watermark,
+	 * and only for a marker of the current epoch and version.
 	 */
 	private advanceWatermark(tx: VaultTransaction, paths: string[]): void {
+		if (!this.watermarkVerified) return;
 		const marker = this.readMarker(tx);
 		if (
 			!marker ||
 			marker.epoch !== this.epoch(tx) ||
-			marker.version !== MEMORY_PROJECTION_VERSION ||
-			this.pilotSeq(tx, paths) > marker.seq
+			marker.version !== MEMORY_PROJECTION_VERSION
 		)
 			return;
-		const seq = this.pilotSeq(tx, []);
+		const seq = Math.max(
+			0,
+			...paths.map((path) => this.fileSeq(tx, path) ?? 0),
+		);
 		if (seq > marker.seq) this.writeMarker(tx, { ...marker, seq });
+	}
+
+	/** The `files.seq` of one path, or undefined. One primary-key point read. */
+	private fileSeq(tx: VaultTransaction, path: string): number | undefined {
+		return tx
+			.select({ seq: files.seq })
+			.from(files)
+			.where(eq(files.path, path))
+			.all()[0]?.seq;
 	}
 
 	/**
@@ -1075,6 +1117,7 @@ export class MemoryProjection {
 					version: parsed.version,
 					cursor: parsed.cursor,
 					seq: parsed.seq,
+					failed: "failed" in parsed && parsed.failed === true,
 				};
 		} catch {
 			return null;

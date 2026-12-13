@@ -74,6 +74,8 @@ export class SqliteMutationCoordinator {
 
 	private readonly db;
 	private readonly capacity: SqliteCapacityPolicy;
+	/** Set after a committed write whose memory projection threw. Cleared by the Vault. */
+	private memoryRepairRequested = false;
 
 	/** Validate a descriptor and reserve its admission with an optional durable key claim. */
 	async beginMutation(
@@ -446,23 +448,29 @@ export class SqliteMutationCoordinator {
 	 * projection that throws, or whose rows cross the limit, rolls back only that savepoint. A
 	 * thrown error then records one `projection_error` issue in a second savepoint, when it fits.
 	 * Each skip or rollback also deletes the projection marker, so a reconcile repairs the path.
-	 * The vault write commits in every case.
+	 * The vault write commits in every case. Returns whether the projection threw, so the caller
+	 * requests a repair alarm after the commit.
 	 */
-	private projectMemory(tx: VaultTransaction, change: MemoryFileChange): void {
+	private projectMemory(
+		tx: VaultTransaction,
+		change: MemoryFileChange,
+	): boolean {
 		const memory = this.ports.memory;
-		if (!memory.isRelevant(change)) return;
+		if (!memory.isRelevant(change)) return false;
 		if (!this.capacity.hasMemoryRoom()) {
 			this.invalidateMemory(tx);
-			return;
+			return false;
 		}
+		let thrown = false;
 		try {
 			tx.transaction((savepoint) => {
 				memory.afterFileChange(savepoint, change);
 				if (!this.capacity.keepsMemoryRows()) throw new MemoryBudgetExceeded();
 			});
-			return;
+			return false;
 		} catch (error) {
-			if (!(error instanceof MemoryBudgetExceeded))
+			thrown = !(error instanceof MemoryBudgetExceeded);
+			if (thrown)
 				this.inSavepoint(tx, (savepoint) => {
 					memory.recordProjectionError(savepoint, change);
 					if (!this.capacity.keepsMemoryRows())
@@ -470,6 +478,17 @@ export class SqliteMutationCoordinator {
 				});
 		}
 		this.invalidateMemory(tx);
+		return thrown;
+	}
+
+	/**
+	 * Return and clear the memory repair request. A committed write sets it when its projection
+	 * threw, never for a capacity skip. The Vault then asks for an alarm within 60 seconds.
+	 */
+	takeMemoryRepairRequest(): boolean {
+		const requested = this.memoryRepairRequested;
+		this.memoryRepairRequested = false;
+		return requested;
 	}
 
 	/** Delete the memory projection marker in a savepoint. A failure never fails the vault write. */
@@ -518,7 +537,8 @@ export class SqliteMutationCoordinator {
 		key: IdempotencyKey | undefined,
 		publish: (tx: VaultTransaction) => MutationReceipt,
 	): TextMutationResult {
-		return this.db.transaction((tx) => {
+		let repair = false;
+		const result: TextMutationResult = this.db.transaction((tx) => {
 			let currentEpoch: string;
 			try {
 				currentEpoch = assertPolicyInTransaction(tx, context, operation);
@@ -626,9 +646,11 @@ export class SqliteMutationCoordinator {
 				);
 			}
 			this.capacity.assertPublishedSize(tx, operation.descriptor);
-			this.projectMemory(tx, fileChangeOf(operation));
+			repair = this.projectMemory(tx, fileChangeOf(operation));
 			return { ok: true, response };
 		});
+		if (repair) this.memoryRepairRequested = true;
+		return result;
 	}
 }
 

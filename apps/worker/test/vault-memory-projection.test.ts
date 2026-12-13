@@ -24,7 +24,7 @@ import {
 	MEMORY_ISSUES_OPEN_MAX,
 	MEMORY_PROJECTION_VERSION,
 	MEMORY_PUBLICATION_OPEN_MAX,
-	type MemoryProjection,
+	MemoryProjection,
 } from "@worker/infrastructure/sqlite/memory-projection";
 import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
 import type { TextStoreFixture } from "@worker/test-fixtures/text-files";
@@ -417,6 +417,22 @@ function reconcileAll(fixture: TextStoreFixture): void {
 	for (let page = 0; page < 64; page += 1)
 		if (!fixture.coordinator.reconcileMemoryBatch()) return;
 	throw new Error("reconcile did not finish");
+}
+
+/**
+ * Give the coordinator a new projection, as a new Durable Object instance would get after a flag
+ * change or a deployment. Its issue IDs start at `restart-`.
+ */
+function restartProjection(fixture: TextStoreFixture): void {
+	let issue = 0;
+	const fresh = new MemoryProjection({
+		enabled: true,
+		environment: TEXT_FIXTURE_MEMORY_ENVIRONMENT,
+		now: () => 30_000,
+		newIssueId: () => `restart-${String(++issue).padStart(4, "0")}`,
+	});
+	Reflect.set(Reflect.get(fixture.coordinator, "ports"), "memory", fresh);
+	Reflect.set(fixture, "projection", fresh);
 }
 
 /** The stored projection marker, or undefined when it is missing. */
@@ -1434,6 +1450,7 @@ describe("memory projection repair", () => {
 				await put(fixture, HEAD, noteText({ learning: "Edited." }));
 				await remove(fixture, HEAD2);
 				enabled = true;
+				restartProjection(fixture);
 				expect(fixture.coordinator.memoryReconcilePending()).toBe(true);
 				reconcileAll(fixture);
 				expect(fixture.coordinator.memoryReconcilePending()).toBe(false);
@@ -1449,7 +1466,7 @@ describe("memory projection repair", () => {
 		);
 	});
 
-	it("records a projection error for one bad path and finishes the reconcile", async () => {
+	it("records a projection error for one bad path and retries the reconcile later", async () => {
 		await withTextStore(async (fixture) => {
 			seedProjects(fixture);
 			const paths = [ID, ID2, ID3].map((id) => `${PROJECT_DIR}${id}.md`);
@@ -1465,10 +1482,19 @@ describe("memory projection repair", () => {
 				},
 			);
 			reconcileAll(fixture);
-			expect(marker(fixture)?.cursor).toBeNull();
+			expect(marker(fixture)?.cursor).not.toBeNull();
+			expect(fixture.coordinator.memoryReconcilePending()).toBe(true);
 			expect(openIssues(fixture)).toEqual([
 				["unbound", PROJECT, paths[0]],
 				["projection_error", null, paths[1]],
+				["unbound", PROJECT, paths[2]],
+			]);
+			Reflect.set(fixture.projection, "reprojectPath", original);
+			reconcileAll(fixture);
+			expect(marker(fixture)?.cursor).toBeNull();
+			expect([...openIssues(fixture)].sort()).toEqual([
+				["unbound", PROJECT, paths[0]],
+				["unbound", PROJECT, paths[1]],
 				["unbound", PROJECT, paths[2]],
 			]);
 		});
@@ -1565,5 +1591,90 @@ describe("memory projection repair", () => {
 				openIssues(fixture).filter(([kind]) => kind === "issue_overflow"),
 			).toEqual([]);
 		});
+	});
+});
+
+describe("memory projection repair requests and watermark cost", () => {
+	it("requests a repair after a projection throw but not after a capacity skip", async () => {
+		let fail = true;
+		let size = 0;
+		await withTextStore(
+			async (fixture) => {
+				seedProjects(fixture);
+				await put(fixture, HEAD, "unbound");
+				expect(fixture.coordinator.takeMemoryRepairRequest()).toBe(true);
+				expect(fixture.coordinator.takeMemoryRepairRequest()).toBe(false);
+				fail = false;
+				await put(fixture, HEAD2, "unbound");
+				expect(fixture.coordinator.takeMemoryRepairRequest()).toBe(false);
+				size = LIMITS.databaseLimitBytes;
+				await remove(fixture, HEAD2);
+				expect(isLive(fixture, HEAD2)).toBe(false);
+				expect(fixture.coordinator.takeMemoryRepairRequest()).toBe(false);
+			},
+			undefined,
+			undefined,
+			LIMITS,
+			{
+				wrapStorage: (storage) => withDatabaseSize(storage, () => size),
+				projection: (now) => {
+					const projection = testMemoryProjection(now);
+					const original = projection.afterFileChange.bind(projection);
+					projection.afterFileChange = (tx, change) => {
+						original(tx, change);
+						if (fail) throw new Error("injected projection failure");
+					};
+					return projection;
+				},
+			},
+		);
+	});
+
+	it("moves the watermark to the write sequence without a range scan after the first check", async () => {
+		const queries: string[] = [];
+		const logger: Logger = { logQuery: (query) => queries.push(query) };
+		await withTextStore(async (fixture) => {
+			seedProjects(fixture);
+			reconcileAll(fixture);
+			expect(fixture.coordinator.memoryReconcilePending()).toBe(false);
+			queries.length = 0;
+			await put(fixture, HEAD, "unbound");
+			await put(fixture, `${MEMORY_PILOT_ROOT}notes/n.md`, "x");
+			expect(queries.filter((query) => /max\(/i.test(query))).toEqual([]);
+			const seq = fixture.storage.sql
+				.exec<{ seq: number }>(
+					"SELECT seq FROM files WHERE path = ?",
+					`${MEMORY_PILOT_ROOT}notes/n.md`,
+				)
+				.one().seq;
+			expect(marker(fixture)?.seq).toBe(seq);
+			expect(fixture.coordinator.memoryReconcilePending()).toBe(false);
+		}, logger);
+	});
+
+	it("keeps a stale watermark found by the first check until reconcile finishes", async () => {
+		let enabled = true;
+		await withTextStore(
+			async (fixture) => {
+				seedProjects(fixture);
+				reconcileAll(fixture);
+				enabled = false;
+				await put(fixture, HEAD, "unbound while off");
+				enabled = true;
+				restartProjection(fixture);
+				expect(fixture.coordinator.memoryReconcilePending()).toBe(true);
+				await put(fixture, HEAD2, "unbound");
+				expect(fixture.coordinator.memoryReconcilePending()).toBe(true);
+				reconcileAll(fixture);
+				expect([...openIssues(fixture)].sort()).toEqual([
+					["unbound", PROJECT, HEAD],
+					["unbound", PROJECT, HEAD2],
+				]);
+			},
+			undefined,
+			undefined,
+			undefined,
+			{ projection: (now) => testMemoryProjection(now, () => enabled) },
+		);
 	});
 });
