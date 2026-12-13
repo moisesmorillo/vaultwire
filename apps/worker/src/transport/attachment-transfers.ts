@@ -57,7 +57,8 @@ function encodeAttrChars(name: string): string {
  * Build the handler of the two capability routes, which carry no bearer token: the token in the
  * URL is the only credential. `PUT /v1/uploads/<token>` runs the one upload of an upload grant.
  * `GET /v1/downloads/<token>` streams the bound revision once. Another method gets `405` with
- * `Allow`. A malformed, unknown, expired, used, or other-kind token gets one `404 not_found`.
+ * `Allow`. A malformed, unknown, expired, or other-kind token, and a used download token, get one
+ * `404 not_found`. A used upload token replays its stored receipt until it expires.
  * A revoked issuing grant gets `401 revoked` and a missing route scope `403 forbidden_scope`, both
  * before any storage access. The handler never logs or echoes the token. The caller must strip
  * provider identity headers, because this handler acts only as the grant's issuing client.
@@ -216,5 +217,12 @@ async function handleDownload(
 	response.headers.set("Content-Type", contentType);
 	response.headers.set("Content-Disposition", disposition);
 	response.headers.set("Cache-Control", "no-store, no-transform");
+	// The service origin also serves OAuth consent and the owner console. An SVG, HTML-like text,
+	// or JSON file must never render or run there, even when a browser ignores the disposition.
+	response.headers.set("X-Content-Type-Options", "nosniff");
+	response.headers.set(
+		"Content-Security-Policy",
+		"default-src 'none'; sandbox",
+	);
 	return response;
 }

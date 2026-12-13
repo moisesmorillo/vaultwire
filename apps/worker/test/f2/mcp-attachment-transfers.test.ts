@@ -230,6 +230,10 @@ describe("attachment transfer URLs", () => {
 		expect(downloaded.headers.get("content-disposition")).toBe(
 			"attachment; filename*=UTF-8''scan%20%C3%A9%20%281%29.pdf",
 		);
+		expect(downloaded.headers.get("x-content-type-options")).toBe("nosniff");
+		expect(downloaded.headers.get("content-security-policy")).toBe(
+			"default-src 'none'; sandbox",
+		);
 
 		const again = await production(link.download_url);
 		expect(again.status).toBe(404);
@@ -484,6 +488,43 @@ describe("attachment transfer URLs", () => {
 		expect(occupied.etag).toBe(created.etag);
 	});
 
+	it("serves a download URL to only one of two concurrent requests", async () => {
+		const { token } = await issueToken();
+		const epoch = await currentEpoch(token);
+		const { path, bytes, grant } = await grantFor(token, epoch);
+		expect((await putUpload(grant, bytes)).status).toBe(201);
+		const link = await downloadUrl(token, path);
+		const results = await Promise.all([
+			production(link.download_url),
+			production(link.download_url),
+		]);
+		expect(results.map((result) => result.status).sort()).toEqual([200, 404]);
+		const served = results.find((result) => result.status === 200);
+		expect(served?.bytes).toEqual(bytes);
+	});
+
+	it("refuses a download grant for a note path at the Vault authority", async () => {
+		const refused = await vault().issueTransferGrant(
+			{
+				client_id: "transfer-agent",
+				grant_id: `transfer-grant-${crypto.randomUUID()}`,
+				scopes: ["vault:read"],
+			},
+			{
+				kind: "download",
+				token_hash: "f".repeat(64),
+				path: "Agents/Transfers/note.md",
+				etag: `"${"0".repeat(32)}.1"`,
+				hash: "a".repeat(64),
+				size: 1,
+			},
+		);
+		expect(refused).toEqual({
+			ok: false,
+			failure: { kind: "invalid_request" },
+		});
+	});
+
 	it("refuses a download URL after the file changes", async () => {
 		const { token, restToken } = await issueToken(
 			"vault:read vault:write vault:delete",
@@ -603,12 +644,19 @@ describe("attachment transfer URLs", () => {
 			}),
 		});
 		expect(uploaded.status).toBe(201);
-		const owner = await runInDurableObject(vault(), (_instance, state) =>
-			state.storage.sql
-				.exec("SELECT client_id FROM transfer_grants WHERE path = ?", path)
+		const origins = await runInDurableObject(vault(), (_instance, state) => ({
+			file: state.storage.sql
+				.exec("SELECT origin FROM files WHERE path = ?", path)
 				.toArray(),
-		);
-		expect(owner).toEqual([{ client_id: clientId }]);
+			revisions: state.storage.sql
+				.exec("SELECT origin FROM revisions WHERE path = ?", path)
+				.toArray(),
+		}));
+		expect(clientId).not.toBe(other.clientId);
+		expect(origins).toEqual({
+			file: [{ origin: clientId }],
+			revisions: [{ origin: clientId }],
+		});
 		const secret = grant.upload_url.slice(
 			grant.upload_url.lastIndexOf("/") + 1,
 		);

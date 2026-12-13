@@ -10,6 +10,7 @@ import type {
 } from "@vaultwire/protocol";
 import {
 	AuthorizationContextSchema,
+	classifyFilePath,
 	EMPTY_PAYLOAD_HASH,
 	formatETag,
 	parseETag,
@@ -61,9 +62,11 @@ export class SqliteTransferGrants {
 	/**
 	 * Store one grant for `context` under the token hash. Invalid input returns `invalid_request`.
 	 * An upload grant passes the same policy and absent-path check as a create-only put, so a live
-	 * path returns `precondition_failed` or `path_collision`. A download grant needs the exact
-	 * current, live ETag and digest of a blob, else `precondition_failed`. The transaction first
-	 * deletes expired rows, then refuses a client that holds `MAX_OPEN_TRANSFER_GRANTS` open
+	 * path returns `precondition_failed` or `path_collision`. A download grant needs an attachment
+	 * path (not Markdown, Canvas, or Base), else `invalid_request`, and the exact current, live
+	 * ETag and digest of a blob, else `precondition_failed`. The transaction first
+	 * deletes expired rows. This is the only pruning step, so dead rows stay until the next issue;
+	 * the per-client cap bounds the open rows. It then refuses a client that holds `MAX_OPEN_TRANSFER_GRANTS` open
 	 * grants with `admission_limited` until its first grant expires.
 	 */
 	async issue(
@@ -75,6 +78,8 @@ export class SqliteTransferGrants {
 		if (!identity.success || !request.success)
 			return { ok: false, failure: { kind: "invalid_request" } };
 		const grant = request.data;
+		if (classifyFilePath(grant.path) !== "other")
+			return { ok: false, failure: { kind: "invalid_request" } };
 		let prepared: PreparedOperation;
 		try {
 			prepared = await prepareOperation(
