@@ -27,14 +27,14 @@ import type {
 	OperationDescriptor,
 	OperationIntent,
 	RenameReservation,
-	SearchRequest,
-	SearchResponse,
 	TextMutationBeginResult,
 	TextMutationIntent,
 	TextMutationResult,
 	TextReadRequest,
 	TextReadResult,
 	VaultReadResponse,
+	VaultSearchRequest,
+	VaultSearchResponse,
 } from "@vaultwire/protocol";
 import {
 	BeginClientConsentRequestSchema,
@@ -1061,12 +1061,15 @@ export class Vault extends DurableObject<Env> {
 		}
 	}
 
-	/** Run literal Markdown search and return canonical policy failures across RPC. */
+	/**
+	 * Run literal Markdown search for one query or a query list and return canonical policy
+	 * failures across RPC.
+	 */
 	async search(
 		context: AuthorizationContext,
-		request: SearchRequest,
+		request: VaultSearchRequest,
 		admissionId: string,
-	): Promise<SearchResponse> {
+	): Promise<VaultSearchResponse> {
 		try {
 			return {
 				ok: true,

@@ -143,6 +143,63 @@ describe("search response ownership", () => {
 		expect(await response.json()).toMatchObject({ error: "invalid_request" });
 		expect(finished).toEqual(["settled"]);
 	});
+	it("refuses a /v1 result that carries matched_query and settles its admission", async () => {
+		const finished: AdmissionCompletion[] = [];
+		const requests: unknown[] = [];
+		const epoch = "a".repeat(32);
+		const gateway: SearchVaultGateway = {
+			authorize: async (): Promise<AdmissionResult> => ({
+				ok: true,
+				ticket: { id: "1".repeat(32), expires_at: 60_000 },
+			}),
+			search: async (_identity, request) => {
+				requests.push(request);
+				return {
+					ok: true,
+					body: {
+						epoch,
+						results: [
+							{
+								path: "Notes/a.md",
+								etag: `"${epoch}.1"`,
+								snippet: "abc",
+								score: -1,
+								matched_query: "abc",
+							},
+						],
+						indexed_files: 1,
+						unindexed_large_files: 0,
+					},
+				};
+			},
+			finishAdmission: async (_identity, _ticket, completion) => {
+				finished.push(completion);
+				return { ok: true };
+			},
+		};
+		const worker = new Hono<{ Bindings: Env }>().route(
+			"/",
+			createSearchRouter(
+				async () => ({
+					client_id: "search",
+					grant_id: "grant",
+					scopes: ["vault:read"],
+				}),
+				() => gateway,
+			),
+		);
+		const response = await worker.fetch(
+			new Request("https://search.invalid/search?q=abc"),
+			{} as Env,
+		);
+		expect(response.status).toBe(500);
+		expect(await response.json()).toMatchObject({ error: "internal_error" });
+		expect(requests).toEqual([{ query: "abc", limit: 20 }]);
+		expect(finished).toEqual(["settled"]);
+		const available = tryAcquireReadSlot();
+		expect(available).toBeTypeOf("function");
+		available?.();
+	});
 	it("keeps the slot after the data chunk until the consumer requests EOF", async () => {
 		const release = vi.fn();
 		const finish = vi.fn(async () => ({ ok: true as const }));

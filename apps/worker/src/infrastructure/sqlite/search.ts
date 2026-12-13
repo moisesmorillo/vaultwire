@@ -1,17 +1,17 @@
 import type {
 	AuthorizationContext,
-	SearchRequest,
-	SearchResult,
+	VaultSearchRequest,
+	VaultSearchResult,
 } from "@vaultwire/protocol";
 import {
 	EMPTY_PAYLOAD_HASH,
 	formatETag,
-	SearchRequestSchema,
-	SearchResultSchema,
+	VaultSearchRequestSchema,
+	VaultSearchResultSchema,
 } from "@vaultwire/protocol";
 import { prepareOperation } from "@worker/application/admission";
 import {
-	confirmSearchMatch,
+	confirmSearchMatches,
 	isFilteredSearch,
 	SEARCH_SCAN_BYTE_LIMIT,
 	SEARCH_SCAN_CANDIDATE_LIMIT,
@@ -41,6 +41,23 @@ export type SearchScanLimits = Readonly<{
 	byteLimit: number;
 }>;
 
+/**
+ * Distinct literal terms of a search request in first-seen order: the scalar query as one term,
+ * or the query list without exact duplicate strings.
+ */
+function searchTerms(query: VaultSearchRequest["query"]): string[] {
+	return typeof query === "string" ? [query] : [...new Set(query)];
+}
+
+/**
+ * Build one FTS5 expression from literal terms. Each term becomes one phrase with its internal
+ * `"` doubled, and the server joins the phrases with ` OR `. A term therefore cannot add an FTS
+ * operator, and a single term gives the exact phrase of the scalar search.
+ */
+function ftsExpression(terms: readonly string[]): string {
+	return terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(" OR ");
+}
+
 /** Select literal FTS results and matching coverage in one synchronous SQLite transaction. */
 export class SqliteSearchStore {
 	private readonly db;
@@ -63,10 +80,12 @@ export class SqliteSearchStore {
 	/** Return ranked bounded results after current policy and ticket checks. */
 	async search(
 		context: AuthorizationContext,
-		request: SearchRequest,
+		request: VaultSearchRequest,
 		admissionId: string,
-	): Promise<SearchResult> {
-		const parsed = SearchRequestSchema.parse(request);
+	): Promise<VaultSearchResult> {
+		const parsed = VaultSearchRequestSchema.parse(request);
+		const terms = searchTerms(parsed.query);
+		const list = typeof parsed.query !== "string";
 		const operation = await prepareOperation(context, {
 			op: "read",
 			paths: [],
@@ -96,10 +115,10 @@ export class SqliteSearchStore {
 				.where(eq(meta.key, "epoch"))
 				.all()[0]?.value;
 			if (!epoch) throw new Error("Missing vault epoch");
-			const phrase = `"${parsed.query.replaceAll('"', '""')}"`;
+			const phrase = ftsExpression(terms);
 			const filtered = isFilteredSearch(parsed);
 			const confirmed = filtered
-				? this.confirmCandidates(tx, parsed, phrase, epoch)
+				? this.confirmCandidates(tx, parsed, terms, list, phrase, epoch)
 				: undefined;
 			// SQLite lower folds ASCII extension letters to match the protocol classifier.
 			const rows = confirmed
@@ -150,7 +169,7 @@ export class SqliteSearchStore {
 						),
 					)
 					.all()[0]?.count ?? 0;
-			return SearchResultSchema.parse({
+			return VaultSearchResultSchema.parse({
 				epoch,
 				results:
 					confirmed?.results ??
@@ -159,6 +178,7 @@ export class SqliteSearchStore {
 						etag: formatETag(epoch, row.rev),
 						snippet: row.snippet,
 						score: row.score,
+						...(list ? { matched_query: null } : {}),
 					})),
 				indexed_files: indexed,
 				unindexed_large_files: large,
@@ -169,15 +189,23 @@ export class SqliteSearchStore {
 
 	/**
 	 * Confirm FTS candidates in bm25 order, one body at a time, until the result is full.
-	 * The FTS phrase and the path prefixes select candidates. Each body then passes the
-	 * whole-word and scope checks in JavaScript. Only a rejection of found occurrences drops a
-	 * candidate. A candidate where the fold finds no occurrence stays, with the FTS snippet and,
-	 * when asked, a null heading. The scan stops at the candidate or byte budget and then reports
-	 * `scanLimited`, because unread candidates can still match.
+	 * The FTS expression of all terms and the path prefixes select one ranked candidate stream.
+	 * With two or more terms, one membership statement per term finds which of the first
+	 * `candidateLimit` candidates the term matches in FTS; a term that is not a member of a
+	 * candidate is absent there and never reaches the fold. The member terms, in input order, then
+	 * pass the whole-word and scope checks in one JavaScript fold of the body. The first confirmed
+	 * term gives the hit, its snippet, its heading, and, for a list, `matched_query`. With no
+	 * confirmed term, an undecided member term keeps the candidate with the FTS snippet of the
+	 * combined expression and, when asked, a null heading; for a list `matched_query` is null.
+	 * A candidate whose terms are all rejected or absent drops. All terms share the candidate and
+	 * byte budget. The scan stops at either budget and then reports `scanLimited`, because unread
+	 * candidates can still match.
 	 */
 	private confirmCandidates(
 		tx: Parameters<Parameters<typeof this.db.transaction>[0]>[0],
-		request: SearchRequest,
+		request: VaultSearchRequest,
+		terms: readonly string[],
+		list: boolean,
 		phrase: string,
 		epoch: string,
 	) {
@@ -186,6 +214,7 @@ export class SqliteSearchStore {
 		);
 		const candidates = tx
 			.select({
+				rowid: sql<number>`${filesFts}.rowid`,
 				path: files.path,
 				rev: files.rev,
 				size: files.size,
@@ -205,12 +234,19 @@ export class SqliteSearchStore {
 			.orderBy(sql`bm25(${filesFts})`, sql`${files.path} COLLATE BINARY`)
 			.limit(this.limits.candidateLimit + 1)
 			.all();
+		const members = this.termMembers(
+			tx,
+			terms,
+			candidates
+				.slice(0, this.limits.candidateLimit)
+				.map((candidate) => candidate.rowid),
+		);
 		const options = {
 			wholeWord: request.whole_word === true,
 			scope: request.scope ?? "all",
 			includeHeading: request.include_heading === true,
 		};
-		const results: SearchResult["results"] = [];
+		const results: VaultSearchResult["results"] = [];
 		let scannedBytes = 0;
 		for (const [index, candidate] of candidates.entries()) {
 			if (results.length >= request.limit) break;
@@ -228,30 +264,66 @@ export class SqliteSearchStore {
 				.where(eq(files.path, path))
 				.all()[0]?.content;
 			if (content === null || content === undefined) continue;
-			const match = confirmSearchMatch(content, request.query, options);
-			if (match.status === "rejected") continue;
+			const memberTerms =
+				members === undefined
+					? terms
+					: terms.filter((term) => members.get(term)?.has(candidate.rowid));
+			const matches = confirmSearchMatches(content, memberTerms, options);
 			const hit = {
 				path,
 				etag: formatETag(epoch, candidate.rev),
 				score: candidate.score,
 			};
-			if (match.status === "match") {
+			const confirmedIndex = matches.findIndex(
+				(match) => match.status === "match",
+			);
+			const match = matches[confirmedIndex];
+			if (match?.status === "match") {
 				const { status: _status, ...confirmed } = match;
-				results.push({ ...hit, ...confirmed });
+				results.push({
+					...hit,
+					...confirmed,
+					...(list ? { matched_query: memberTerms[confirmedIndex] } : {}),
+				});
 				continue;
 			}
-			// The JavaScript fold found no occurrence, so it cannot judge this FTS hit. Keep it
-			// with the FTS snippet, and with a null heading because no match offset is known.
+			if (!matches.some((outcome) => outcome.status === "undecided")) continue;
+			// The JavaScript fold found no occurrence of a member term, so it cannot judge this FTS
+			// hit. Keep it with the FTS snippet, and with a null heading because no match offset is
+			// known.
 			results.push({
 				...hit,
 				snippet: this.ftsSnippet(tx, phrase, path),
 				...(options.includeHeading ? { heading: null } : {}),
+				...(list ? { matched_query: null } : {}),
 			});
 		}
 		return { results, scanLimited: false };
 	}
 
-	/** Return the bounded FTS snippet of one candidate path for the current phrase. */
+	/**
+	 * Return, for each term, the FTS rowids among `rowids` that the term matches, with one
+	 * two-parameter statement per term in the caller's transaction. Return undefined for a single
+	 * term, because every candidate of the stream is then a member and no statement is needed.
+	 */
+	private termMembers(
+		tx: Parameters<Parameters<typeof this.db.transaction>[0]>[0],
+		terms: readonly string[],
+		rowids: readonly number[],
+	): ReadonlyMap<string, ReadonlySet<number>> | undefined {
+		if (terms.length < 2) return undefined;
+		const candidates = JSON.stringify(rowids);
+		const members = new Map<string, ReadonlySet<number>>();
+		for (const term of terms) {
+			const rows = tx.all<{ rowid: number }>(
+				sql`SELECT rowid FROM files_fts WHERE files_fts MATCH ${ftsExpression([term])} AND rowid IN (SELECT value FROM json_each(${candidates}))`,
+			);
+			members.set(term, new Set(rows.map((row) => row.rowid)));
+		}
+		return members;
+	}
+
+	/** Return the bounded FTS snippet of one candidate path for the current FTS expression. */
 	private ftsSnippet(
 		tx: Parameters<Parameters<typeof this.db.transaction>[0]>[0],
 		phrase: string,

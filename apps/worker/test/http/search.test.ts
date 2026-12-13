@@ -572,4 +572,19 @@ describe("literal search HTTP route", () => {
 		);
 		expect(admissions).toEqual([]);
 	});
+
+	it("keeps /v1/search scalar: a repeated or bracketed q is not a query list", async () => {
+		for (const query of [
+			"q=invoice&q=factura",
+			"q[]=invoice&q[]=factura",
+			"q[0]=invoice",
+			`q=${encodeURIComponent('["invoice","factura"]')}&q=abc`,
+		]) {
+			const response = await SELF.fetch(
+				`https://worker.invalid/v1/search?${query}`,
+			);
+			expect(response.status, query).toBe(400);
+			expect(await response.json()).toMatchObject({ error: "invalid_request" });
+		}
+	});
 });

@@ -1,5 +1,6 @@
 import {
 	confirmSearchMatch,
+	confirmSearchMatches,
 	isFilteredSearch,
 } from "@worker/application/search-filters";
 import { describe, expect, it } from "vitest";
@@ -207,5 +208,36 @@ describe("confirmSearchMatch", () => {
 		expect(found.status === "match" && found.snippet).toBe(
 			"Ⅰ ﬁ café ΛΟΓΟΣ 103 end",
 		);
+	});
+});
+
+describe("confirmSearchMatches", () => {
+	const options = {
+		wholeWord: true,
+		scope: "body" as const,
+		includeHeading: true,
+	};
+
+	it("returns one outcome per query in input order, equal to the one-query check", () => {
+		const note =
+			"---\nticket: 103\n---\n# Board\nid x103y and the ёлка tree\n## Open\nab\ufffecd 103 café\n";
+		const queries = ["103", "елка", "ab\ufffdcd", "x103", "CAFE", "zzz"];
+		const outcomes = confirmSearchMatches(note, queries, options);
+		expect(outcomes).toEqual(
+			queries.map((query) => confirmSearchMatch(note, query, options)),
+		);
+		expect(outcomes.map((outcome) => outcome.status)).toEqual([
+			"match",
+			"match",
+			"undecided",
+			"rejected",
+			"match",
+			"undecided",
+		]);
+		expect(outcomes[0]).toMatchObject({ heading: "Open" });
+	});
+
+	it("returns no outcome for no queries", () => {
+		expect(confirmSearchMatches("body 103", [], options)).toEqual([]);
 	});
 });

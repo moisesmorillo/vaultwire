@@ -456,16 +456,22 @@ export {
 } from "@protocol/schemas/reads";
 export {
 	MAX_SEARCH_PREFIXES,
+	MAX_SEARCH_QUERIES,
 	SearchHitSchema,
 	SearchLimitSchema,
 	SearchPrefixSchema,
 	SearchQueryFailureSchema,
+	SearchQueryListSchema,
 	SearchQuerySchema,
 	SearchRequestSchema,
 	SearchResponseSchema,
 	SearchResultSchema,
 	SearchScopeSchema,
 	searchQueryFailure,
+	VaultSearchHitSchema,
+	VaultSearchRequestSchema,
+	VaultSearchResponseSchema,
+	VaultSearchResultSchema,
 } from "@protocol/schemas/search";
 export { VaultIdSchema } from "@protocol/schemas/vault";
 export type {
@@ -659,4 +665,8 @@ export type {
 	SearchRequest,
 	SearchResponse,
 	SearchResult,
+	VaultSearchHit,
+	VaultSearchRequest,
+	VaultSearchResponse,
+	VaultSearchResult,
 } from "@protocol/types/search";

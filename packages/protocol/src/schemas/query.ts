@@ -387,6 +387,7 @@ export const McpReadNotesItemSchema = z
 		etag: ETagSchema.optional(),
 		offset: z.number().int().nonnegative().max(1_000_000).optional(),
 		length: z.number().int().positive().max(1_000_000).optional(),
+		exclude_frontmatter: z.boolean().optional(),
 	})
 	.strict();
 
@@ -433,6 +434,7 @@ export const McpReadNotesItemResultSchema = z.union([
 			content: z.string().optional(),
 			truncated: z.boolean(),
 			url: McpNoteBridgeUrlSchema.optional(),
+			body_offset: z.number().int().nonnegative().safe().optional(),
 		})
 		.strict(),
 	z

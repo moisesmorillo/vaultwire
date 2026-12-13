@@ -28,7 +28,13 @@ import {
 } from "@vaultwire/protocol";
 import type { BlobContentStore } from "@worker/application/blobs";
 import type { HistoryVaultGateway } from "@worker/application/history";
-import { findMarkdownSection } from "@worker/application/markdown-sections";
+import {
+	bodyReadWindow,
+	FRONTMATTER_LOOKAHEAD_UNITS,
+	FRONTMATTER_PREFIX_UNITS,
+	findMarkdownSection,
+	frontmatterBodyOffset,
+} from "@worker/application/markdown-sections";
 import { McpListResultBudget } from "@worker/application/mcp-list-budget";
 import {
 	jsonStringBytes,
@@ -78,7 +84,11 @@ export interface McpReadOwner {
 	finish(completion: AdmissionCompletion): Promise<AdmissionFinishResult>;
 }
 
-/** One bounded MCP read result or canonical application failure with optional authority. */
+/**
+ * One bounded MCP read result or canonical application failure with optional authority.
+ * `frontmatter_too_large`: an `exclude_frontmatter` read whose frontmatter does not end in the
+ * first 65,536 UTF-16 units.
+ */
 export type McpReadOutcome<T extends object> =
 	| { ok: true; epoch: string; value: T; owner?: McpReadOwner }
 	| {
@@ -86,6 +96,7 @@ export type McpReadOutcome<T extends object> =
 			failure:
 				| FileFailure
 				| { kind: "result_too_large" }
+				| { kind: "frontmatter_too_large" }
 				| { kind: "internal_error" };
 			owner?: McpReadOwner;
 	  };
@@ -334,6 +345,10 @@ export async function listMcpNotes(
  *
  * Include an HTTPS URL when requested and the configured origin is trusted.
  * Stale ETag tombstone receipts stay successful and omit the URL.
+ * With `exclude_frontmatter`, a current read returns only body text of the window and adds
+ * `body_offset`; a frontmatter past the first 65,536 UTF-16 units fails with
+ * `frontmatter_too_large`. A stale ETag result is unchanged, so its `truncated` keeps the plain
+ * rule of the requested window, and it has no `body_offset`.
  */
 export async function readMcpNote(
 	gateway: Pick<
@@ -362,9 +377,15 @@ export async function readMcpNote(
 			if (signal?.aborted)
 				return { ok: false, failure: { kind: "invalid_request" } };
 			completion = "uncertain";
+			const excludeFrontmatter = input.exclude_frontmatter === true;
 			const selected = await gateway.readText(
 				identity,
-				{ path: input.path, offset: input.offset, length: input.length },
+				{
+					path: input.path,
+					offset: input.offset,
+					length: input.length,
+					...(excludeFrontmatter ? { exclude_frontmatter: true } : {}),
+				},
 				begun.ticket.id,
 			);
 			completion = "settled";
@@ -402,14 +423,17 @@ export async function readMcpNote(
 				if (blob.body.deleted)
 					return { ok: false, failure: { kind: "not_found" } };
 				try {
-					const content = await readBlobTextFragment(
+					const { body_offset, ...content } = await readBlobTextFragment(
 						store,
 						blob.body.hash,
 						blob.body.size,
 						input.offset ?? 0,
 						input.length ?? 1_000_000,
 						signal,
+						excludeFrontmatter,
 					);
+					if (body_offset === null)
+						return { ok: false, failure: { kind: "frontmatter_too_large" } };
 					return {
 						ok: true,
 						epoch,
@@ -418,6 +442,7 @@ export async function readMcpNote(
 							etag: blob.body.etag,
 							...content,
 							...noteBridgeUrl(input.path, publicWorkerOrigin, includeUrl),
+							...(excludeFrontmatter ? { body_offset } : {}),
 						},
 					};
 				} catch (error) {
@@ -450,6 +475,14 @@ export async function readMcpNote(
 				};
 			if (selected.body.deleted)
 				return { ok: false, failure: { kind: "not_found" } };
+			const bodyOffset = selected.body.body_offset;
+			if (excludeFrontmatter && bodyOffset === null)
+				return { ok: false, failure: { kind: "frontmatter_too_large" } };
+			if (
+				excludeFrontmatter &&
+				(bodyOffset === undefined || selected.body.body_truncated === undefined)
+			)
+				return { ok: false, failure: { kind: "internal_error" } };
 			return {
 				ok: true,
 				epoch,
@@ -457,8 +490,13 @@ export async function readMcpNote(
 					path: input.path,
 					etag: selected.body.etag,
 					content: selected.body.content ?? "",
-					truncated: selected.body.truncated,
+					truncated: excludeFrontmatter
+						? selected.body.body_truncated === true
+						: selected.body.truncated,
 					...noteBridgeUrl(input.path, publicWorkerOrigin, includeUrl),
+					...(excludeFrontmatter && typeof bodyOffset === "number"
+						? { body_offset: bodyOffset }
+						: {}),
 				},
 			};
 		})();
@@ -529,6 +567,13 @@ export async function readSectionMcpNote(
 /**
  * Stream immutable UTF-8 bytes and retain only one bounded UTF-16 fragment.
  * Join the first native cancellation before response ownership can transfer.
+ *
+ * With `excludeFrontmatter`, the reader buffers decoded text only until it holds the first
+ * 65,538 UTF-16 units (or the stream ends), finds the body start there, and then selects
+ * `[max(offset, body_offset), offset + length)` as the stream continues. `body_offset` is null,
+ * with empty content and no further reads, when the frontmatter does not end in the prefix.
+ * Without it, `body_offset` is 0 and the fragment and `truncated` keep the plain window rule.
+ * Throws `RangeError` when the fragment encodes to more than 1,000,000 UTF-8 bytes.
  */
 async function readBlobTextFragment(
 	store: BlobContentStore,
@@ -537,19 +582,61 @@ async function readBlobTextFragment(
 	offset: number,
 	length: number,
 	signal?: AbortSignal,
-): Promise<{ content: string; truncated: boolean }> {
+	excludeFrontmatter = false,
+): Promise<{
+	content: string;
+	truncated: boolean;
+	body_offset: number | null;
+}> {
 	const stream = await store.read(hash, size);
 	const reader = stream.getReader();
 	const decoder = new TextDecoder("utf-8", { fatal: true });
 	const encoder = new TextEncoder();
 	const end = offset + length;
+	const prefixUnits = FRONTMATTER_PREFIX_UNITS + FRONTMATTER_LOOKAHEAD_UNITS;
 	let total = 0;
 	let selected = "";
+	let start = offset;
+	let bodyOffset = (excludeFrontmatter ? undefined : 0) as
+		| number
+		| null
+		| undefined;
+	let pending = "";
 	let cancellation: Promise<void> | undefined;
 	/** Retain the first native cancellation promise until blob cleanup settles. */
 	const abortRead = () => {
 		cancellation ??= reader.cancel(signal?.reason);
 		void cancellation.catch(() => undefined);
+	};
+	/** Keep the part of one decoded text inside `[start, end)` and advance the unit count. */
+	const take = (text: string) => {
+		const from = Math.max(start - total, 0);
+		const to = Math.min(end - total, text.length);
+		if (to > from) selected += text.slice(from, to);
+		total += text.length;
+	};
+	/**
+	 * Find the body start in the buffered prefix, release the buffer to selection, and return the
+	 * body start, or null for a frontmatter that does not end in the prefix.
+	 */
+	const resolveBoundary = (complete: boolean): number | null => {
+		const found = frontmatterBodyOffset(
+			pending.slice(0, prefixUnits),
+			complete,
+		);
+		bodyOffset = found;
+		if (found === null) return null;
+		start = Math.max(offset, found);
+		const buffered = pending;
+		pending = "";
+		take(buffered);
+		return found;
+	};
+	/** Buffer decoded text until the boundary is known, then select it directly. */
+	const feed = (text: string) => {
+		if (bodyOffset !== undefined) return take(text);
+		pending += text;
+		if (pending.length >= prefixUnits) resolveBoundary(false);
 	};
 	if (signal?.aborted) abortRead();
 	else signal?.addEventListener("abort", abortRead, { once: true });
@@ -561,20 +648,20 @@ async function readBlobTextFragment(
 			if (signal?.aborted)
 				throw new DOMException("Request aborted", "AbortError");
 			if (item.done) break;
-			const text = decoder.decode(item.value, { stream: true });
-			const start = Math.max(offset - total, 0);
-			const stop = Math.min(end - total, text.length);
-			if (stop > start) selected += text.slice(start, stop);
-			total += text.length;
+			feed(decoder.decode(item.value, { stream: true }));
+			if (bodyOffset === null)
+				return { content: "", truncated: true, body_offset: null };
 		}
-		const tail = decoder.decode();
-		const start = Math.max(offset - total, 0);
-		const stop = Math.min(end - total, tail.length);
-		if (stop > start) selected += tail.slice(start, stop);
-		total += tail.length;
+		feed(decoder.decode());
+		if (bodyOffset === undefined) bodyOffset = resolveBoundary(true);
+		if (bodyOffset === null)
+			return { content: "", truncated: true, body_offset: null };
 		if (encoder.encode(selected).byteLength > 1_000_000)
 			throw new RangeError("MCP note fragment exceeds its output limit");
-		return { content: selected, truncated: offset > 0 || end < total };
+		const truncated = excludeFrontmatter
+			? bodyReadWindow(total, bodyOffset, offset, length).truncated
+			: offset > 0 || end < total;
+		return { content: selected, truncated, body_offset: bodyOffset };
 	} finally {
 		signal?.removeEventListener("abort", abortRead);
 		abortRead();
@@ -598,6 +685,7 @@ export type McpSearchFilters = Readonly<{
 /**
  * Search under existing read admission and transfer it to response production.
  *
+ * `query` is one string or a list of 1 to 5; a list adds `matched_query` to each hit.
  * Include eligible hit URLs when the option is omitted or true. False omits them.
  * Paths without a trusted origin or with ambiguous `#` stay unlinked. Filters pass to the
  * Durable Object only when present, so a call without filters runs the unfiltered query.
@@ -605,7 +693,7 @@ export type McpSearchFilters = Readonly<{
 export async function searchMcpNotes(
 	gateway: McpNotesGateway,
 	identity: AuthorizationContext,
-	query: string,
+	query: string | readonly string[],
 	limit?: number,
 	signal?: AbortSignal,
 	includeUrl = true,
@@ -618,7 +706,7 @@ export async function searchMcpNotes(
 		gateway,
 		identity,
 		{
-			query,
+			query: typeof query === "string" ? query : [...query],
 			limit: limit ?? 20,
 			...(prefix === undefined ? {} : { prefix: [...prefix] }),
 			...(filters.whole_word === undefined
@@ -763,7 +851,11 @@ function batchItemFailure(
 	path: string,
 	failure: Extract<McpReadOutcome<object>, { ok: false }>["failure"],
 ): McpReadNotesItemResult {
-	if (failure.kind === "result_too_large" || failure.kind === "internal_error")
+	if (
+		failure.kind === "result_too_large" ||
+		failure.kind === "frontmatter_too_large" ||
+		failure.kind === "internal_error"
+	)
 		return { index, path, ok: false, code: failure.kind };
 	const body = encodeFileFailure(failure).body;
 	return {
@@ -795,7 +887,8 @@ type BatchRead = McpReadOutcome<Omit<McpReadNoteResult, "epoch">>;
 /**
  * Read up to 25 notes with the `read_note` contract and return them in input order.
  *
- * Each distinct item (same path, ETag, offset, and length) runs once through `readMcpNote`, so it
+ * Each distinct item (same path, ETag, offset, length, and `exclude_frontmatter`, where absent and
+ * false are the same value) runs once through `readMcpNote`, so it
  * gets the `read_note` admission, epoch, ETag, tombstone, blob, and fragment rules. An equal later
  * item returns `duplicate_of`. A read starts only inside a window of four distinct items after the
  * first item that is not yet accounted, so at most four reads run and at most four finished
@@ -829,6 +922,7 @@ export async function readNotesMcp(
 			item.etag ?? null,
 			item.offset ?? null,
 			item.length ?? null,
+			item.exclude_frontmatter === true,
 		]);
 		const first = firstOf.get(key);
 		if (first === undefined) firstOf.set(key, index);

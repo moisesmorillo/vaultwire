@@ -96,6 +96,7 @@ import {
 } from "@vaultwire/protocol";
 import type { AdmissionByteReservation } from "@worker/application/admission-budget";
 import type { BlobContentStore } from "@worker/application/blobs";
+import { FRONTMATTER_PREFIX_UNITS } from "@worker/application/markdown-sections";
 import {
 	isMcpImageContentType,
 	listMcpAttachments,
@@ -584,6 +585,7 @@ function toolFailure(
 	failure:
 		| FileFailure
 		| { kind: "result_too_large" }
+		| { kind: "frontmatter_too_large" }
 		| { kind: "internal_error" },
 	epoch: string,
 	tool: string,
@@ -595,7 +597,12 @@ function toolFailure(
 					error: failure.kind,
 					message: "Narrow the request to reduce the result size.",
 				}
-			: encodeFileFailure(failure).body;
+			: failure.kind === "frontmatter_too_large"
+				? {
+						error: failure.kind,
+						message: `The frontmatter does not end in the first ${FRONTMATTER_PREFIX_UNITS.toLocaleString("en-US")} UTF-16 code units. Read the note without exclude_frontmatter.`,
+					}
+				: encodeFileFailure(failure).body;
 	const { error, ...details } = body;
 	const occupied = createOnly && error === "precondition_failed";
 	const structuredContent = McpToolErrorSchema.parse({
@@ -1092,7 +1099,7 @@ export function createMcpServer(
 		"read_note",
 		{
 			description:
-				"Read a note or a bounded UTF-16 fragment. Results include an HTTPS open URL when the configured origin and path support the bridge. Set include_url to false to omit the URL.",
+				"Read a note or a bounded UTF-16 fragment. Results include an HTTPS open URL when the configured origin and path support the bridge. Set include_url to false to omit the URL. Set exclude_frontmatter to true to read only the body; the result adds body_offset, and offset and length stay full-note offsets. Never build an update_note from body-only content.",
 			inputSchema: fromJsonSchema(McpReadNoteToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(McpReadNoteOutputSchema as JsonSchemaType),
 		},
@@ -1149,7 +1156,7 @@ export function createMcpServer(
 		"search_notes",
 		{
 			description:
-				"Search note content using literal substring semantics. Results include HTTPS open URLs when the configured origin and path support the bridge. Set include_url to false to omit URLs. Optional filters: prefix (one folder prefix or a list), whole_word (no letter, digit, or _ around the match, so 103 does not match inside an ID), scope (body skips YAML frontmatter, frontmatter searches only it), and include_heading (adds the nearest heading). With a filter, scan_limited true means more notes may match; narrow the prefix.",
+				"Search note content using literal substring semantics. query is one string or a list of up to 5; a list matches any of them and each hit has matched_query (the first term confirmed in the note, or null when none was confirmed). Results include HTTPS open URLs when the configured origin and path support the bridge. Set include_url to false to omit URLs. Optional filters: prefix (one folder prefix or a list), whole_word (no letter, digit, or _ around the match, so 103 does not match inside an ID), scope (body skips YAML frontmatter, frontmatter searches only it), and include_heading (adds the nearest heading). Use whole_word true for a word, so ebook does not match Facebook. Use scope body to skip YAML frontmatter. With a filter, scan_limited true means more notes may match; narrow the prefix.",
 			inputSchema: fromJsonSchema(McpSearchNotesToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(
 				McpSearchNotesOutputSchema as JsonSchemaType,
@@ -1223,7 +1230,7 @@ export function createMcpServer(
 		"read_notes",
 		{
 			description:
-				"Read up to 25 notes in one call. Each item is {path, etag?, offset?, length?} with the read_note rules, and the result keeps input order. An equal later item returns duplicate_of with the index of the first one. A failed item returns ok false with its code, such as not_found; other items still return. The serialized items stop at 3,500,000 bytes in total: the first item past that budget and all later items return batch_budget_exceeded, so read them in a new call. After an uncertain read or an overload, items that did not start return batch_stopped; retry them later. Items include an HTTPS open URL unless include_url is false.",
+				"Read up to 25 notes in one call. Each item is {path, etag?, offset?, length?, exclude_frontmatter?} with the read_note rules, and the result keeps input order. A body-only item adds body_offset; never build an update_note from body-only content. An equal later item returns duplicate_of with the index of the first one. A failed item returns ok false with its code, such as not_found; other items still return. The serialized items stop at 3,500,000 bytes in total: the first item past that budget and all later items return batch_budget_exceeded, so read them in a new call. After an uncertain read or an overload, items that did not start return batch_stopped; retry them later. Items include an HTTPS open URL unless include_url is false.",
 			inputSchema: fromJsonSchema(McpReadNotesToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(McpReadNotesOutputSchema as JsonSchemaType),
 		},

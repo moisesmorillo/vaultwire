@@ -224,3 +224,89 @@ export function frontmatterLineCount(
 	);
 	return close < 0 ? 0 : close + 1;
 }
+
+/**
+ * UTF-16 code units of the note prefix that may hold a frontmatter block for a body-only read.
+ * A longer frontmatter makes `exclude_frontmatter` fail with `frontmatter_too_large`.
+ * `query_notes` reads frontmatter through its own 65,540-character window (`note-query.ts`) and
+ * also reports `frontmatter_too_large`. The two windows differ on purpose: change them together
+ * only with a contract change.
+ */
+export const FRONTMATTER_PREFIX_UNITS = 65_536;
+
+/**
+ * Units after the prefix that a reader passes too, so a CRLF whose CR is the last prefix unit
+ * stays one terminator.
+ */
+export const FRONTMATTER_LOOKAHEAD_UNITS = 2;
+
+/**
+ * Find the UTF-16 offset where the note body starts, from a bounded note prefix.
+ *
+ * `prefix` is the first `FRONTMATTER_PREFIX_UNITS + FRONTMATTER_LOOKAHEAD_UNITS` units of the
+ * note, or the whole note when it is shorter. `complete` is true when the note ends inside
+ * `prefix`. A note of at most `FRONTMATTER_PREFIX_UNITS` units uses the full-note rule of
+ * {@link frontmatterLineCount}, so an unclosed block is no frontmatter. In a longer note a line
+ * counts only when its terminator starts before unit `FRONTMATTER_PREFIX_UNITS`, so a line that
+ * the window cuts is never a false opening or closing line.
+ *
+ * Returns 0 when the note has no frontmatter, the offset after the closing line terminator
+ * otherwise, and null when the note continues past the prefix with an opening line but without
+ * a counted closing line (`frontmatter_too_large`). A surrogate pair cut at the window edge only
+ * changes the last line text, which can then match no delimiter.
+ */
+export function frontmatterBodyOffset(
+	prefix: string,
+	complete: boolean,
+): number | null {
+	const lines = splitMarkdownLines(prefix);
+	if (complete && prefix.length <= FRONTMATTER_PREFIX_UNITS) {
+		const count = frontmatterLineCount(lines);
+		return count === 0 ? 0 : (lines[count]?.start ?? prefix.length);
+	}
+	/** True when the line terminator exists and starts inside the prefix. */
+	const counted = (line: MarkdownSourceLine) =>
+		line.ending !== "" &&
+		line.start + line.text.length < FRONTMATTER_PREFIX_UNITS;
+	const [first] = lines;
+	if (first === undefined || first.text.trimEnd() !== "---") return 0;
+	if (!counted(first)) return null;
+	const close = lines.find(
+		(line, index) =>
+			index > 0 &&
+			counted(line) &&
+			(line.text.trimEnd() === "---" || line.text.trimEnd() === "..."),
+	);
+	return close === undefined
+		? null
+		: close.start + close.text.length + close.ending.length;
+}
+
+/** UTF-16 window of one body-only read in full-note coordinates. */
+export type BodyReadWindow = Readonly<{
+	/** First selected unit, from `bodyOffset` to the note length. */
+	start: number;
+	/** End of the selection, exclusive, from `start` to the note length. */
+	end: number;
+	/** True when body text exists before `start` or after `end`. */
+	truncated: boolean;
+}>;
+
+/**
+ * Select the body window `[max(offset, bodyOffset), offset + length)` cut to the note length.
+ * An absent `length` reads to the note end. A window before the body or past the note end is
+ * empty. A full body read with no `offset` is not truncated.
+ */
+export function bodyReadWindow(
+	noteLength: number,
+	bodyOffset: number,
+	offset: number,
+	length: number | undefined,
+): BodyReadWindow {
+	const start = Math.min(Math.max(offset, bodyOffset), noteLength);
+	const end = Math.max(
+		start,
+		Math.min(length === undefined ? noteLength : offset + length, noteLength),
+	);
+	return { start, end, truncated: start > bodyOffset || end < noteLength };
+}

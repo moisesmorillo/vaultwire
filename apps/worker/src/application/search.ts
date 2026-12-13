@@ -1,32 +1,35 @@
 import type {
 	AuthorizationContext,
-	SearchRequest,
-	SearchResponse,
-	SearchResult,
+	VaultSearchRequest,
+	VaultSearchResponse,
+	VaultSearchResult,
 } from "@vaultwire/protocol";
-import { SearchRequestSchema } from "@vaultwire/protocol";
+import { VaultSearchRequestSchema } from "@vaultwire/protocol";
 import type { ReadOutcome, ReadVaultGateway } from "@worker/application/reads";
 import { readWithBodyFreeTicket } from "@worker/application/reads";
 
 /** Native search gateway operations that extend the shared read authority. */
 export interface SearchVaultGateway
 	extends Pick<ReadVaultGateway, "authorize" | "finishAdmission"> {
-	/** Select bounded literal search results under the active read ticket. */
+	/** Select bounded literal search results for one query or a query list under the active read ticket. */
 	search(
 		context: AuthorizationContext,
-		request: SearchRequest,
+		request: VaultSearchRequest,
 		admissionId: string,
-	): Promise<SearchResponse>;
+	): Promise<VaultSearchResponse>;
 }
 
-/** Authorize search with a body-free read ticket and return response ownership. */
+/**
+ * Authorize search with a body-free read ticket and return response ownership.
+ * Both `/v1/search` and MCP use it; only MCP sends a query list.
+ */
 export async function readSearch(
 	gateway: SearchVaultGateway,
 	context: AuthorizationContext,
-	request: SearchRequest,
+	request: VaultSearchRequest,
 	signal?: AbortSignal,
-): Promise<ReadOutcome<SearchResult>> {
-	const parsed = SearchRequestSchema.parse(request);
+): Promise<ReadOutcome<VaultSearchResult>> {
+	const parsed = VaultSearchRequestSchema.parse(request);
 	return readWithBodyFreeTicket(gateway, context, signal, (ticketId) =>
 		gateway.search(context, parsed, ticketId),
 	);
