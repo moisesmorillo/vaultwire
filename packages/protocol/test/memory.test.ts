@@ -13,6 +13,7 @@ import {
 	MemoryHandshakeResultSchema,
 	MemoryRecallRequestSchema,
 	MemoryRecallResultSchema,
+	MemoryRemoteKeySchema,
 	MemoryScopeSchema,
 } from "@protocol/schemas/memory";
 import { describe, expect, it } from "vitest";
@@ -331,5 +332,36 @@ describe("memory wire schemas", () => {
 				conflict_id: uuidV7At(NOW),
 			}).success,
 		).toBe(false);
+	});
+});
+
+describe("MemoryRemoteKeySchema", () => {
+	it("accepts every key that normalizeGitRemote produces", () => {
+		for (const remote of [
+			"git@github.com:Org/Repo.git",
+			"https://github.com/my-org/my.repo_1",
+			"ssh://git@github.com/Org/Repo.git",
+		]) {
+			const normalized = normalizeGitRemote(remote);
+			expect(normalized.ok).toBe(true);
+			if (normalized.ok)
+				expect(
+					MemoryRemoteKeySchema.safeParse(normalized.remote.key).success,
+				).toBe(true);
+		}
+	});
+
+	it("rejects a value that is not a normalized remote key", () => {
+		for (const value of [
+			"github.com/Org/Repo",
+			"github.com/org",
+			"github.com/org/repo/extra",
+			"github.com/../repo",
+			"github.com/org/.",
+			"github.com/org repo/x",
+			`github.com/org/${"r".repeat(600)}`,
+			"",
+		])
+			expect(MemoryRemoteKeySchema.safeParse(value).success).toBe(false);
 	});
 });

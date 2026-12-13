@@ -83,6 +83,22 @@ export const MemoryRemoteSchema = z
 	.min(1)
 	.refine((value) => utf8Bytes(value) <= 2048);
 
+/**
+ * Normalized Git remote key: lowercase `<host>/<owner>/<repo>`, as `normalizeGitRemote` makes
+ * it. Each owner and repository segment uses GitHub name characters and is never `.` or `..`.
+ * At most 512 bytes.
+ */
+export const MemoryRemoteKeySchema = z
+	.string()
+	.max(512)
+	.regex(/^[a-z0-9.-]+\/[a-z0-9._-]+\/[a-z0-9._-]+$/)
+	.refine((value) =>
+		value
+			.split("/")
+			.slice(1)
+			.every((segment) => segment !== "." && segment !== ".."),
+	);
+
 /** Display label of a scope: `<host>/<org>/<repo>` for a project, `general` otherwise. */
 export const MemoryScopeLabelSchema = z
 	.string()
@@ -382,7 +398,7 @@ export const RegisterMemoryGrantRequestSchema = z
 /** One remote alias in the owner overview. */
 export const MemoryAliasSummarySchema = z
 	.object({
-		remote_key: MemoryScopeLabelSchema,
+		remote_key: MemoryRemoteKeySchema,
 		display: MemoryScopeLabelSchema,
 		state: z.enum(["active", "withdrawn"]),
 	})

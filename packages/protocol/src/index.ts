@@ -310,6 +310,7 @@ export {
 	MemoryProjectSummarySchema,
 	MemoryRecallRequestSchema,
 	MemoryRecallResultSchema,
+	MemoryRemoteKeySchema,
 	MemoryRemoteSchema,
 	MemoryRoleSchema,
 	MemoryScopeLabelSchema,
