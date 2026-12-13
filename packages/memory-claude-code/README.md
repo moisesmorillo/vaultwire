@@ -94,6 +94,7 @@ pipeline counts only after `set -o pipefail &&` (or `set -euo pipefail &&`,
 | `hooks/hooks.json` needs the top-level `hooks` key. `timeout` is in seconds. | Docs |
 | Plugin MCP servers get `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA` and `CLAUDE_PROJECT_DIR`. | Docs |
 | Hook processes get `CLAUDE_PID`, the PID of their Claude Code process. In a nested session (`claude -p` in a Bash tool), hooks get the inner PID. | Probe |
+| On Linux, Node 24 renames its main thread to `MainThread`, so `ps` shows a Claude Code process that runs on Node under that name. Hooks then find it through `CLAUDE_PID`, and the MCP server through the session state file of an ancestor. | Linux container probe |
 | The plugin MCP server is a direct child of Claude Code. It gets no `CLAUDE_PID` of its own, and in a nested session it inherits the outer value. | Probe |
 
 Hooks use `CLAUDE_PID` only when the process table shows that PID above them.
