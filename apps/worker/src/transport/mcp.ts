@@ -9,6 +9,7 @@ import {
 	PROTOCOL_VERSION_META_KEY,
 	SUPPORTED_PROTOCOL_VERSIONS,
 } from "@modelcontextprotocol/server";
+import type { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import type {
 	AuthorizationContext,
 	FileFailure,
@@ -127,6 +128,7 @@ import {
 	BRAND_ICON_SVG_PATH,
 	BRAND_ICON_VERSION,
 } from "@worker/transport/brand-assets";
+import { logMcpSkillsUnavailable } from "@worker/transport/mcp-skills";
 
 /**
  * General vault usage rules that every client gets in each `initialize` and `server/discover`
@@ -687,11 +689,47 @@ async function toolOutcome<T extends object>(
 	return toolFailure(outcome.failure, current.epoch, tool);
 }
 
+/** Skills extensions whose `attach` threw once. The isolate serves tools only with them. */
+const failedSkillsExtensions = new WeakSet<SkillsExtension>();
+
+/**
+ * Build one MCP server and attach the optional skills extension before any tool registration.
+ * The extension declares `resources` and `capabilities.extensions`, and serves `skills/list`,
+ * `skills/get`, `resources/list`, `resources/read`, `resources/templates/list`, and
+ * `resources/directory/read`. `resources.listChanged` is then false, because the skill list is
+ * fixed for one deployment and `/mcp` does not serve `subscriptions/listen`.
+ * Skills are optional, so this fails open: when `attach` or the capability update throws, it
+ * writes one content-free `mcp_skills_unavailable` line, discards the partly changed server, and
+ * returns a fresh server from `build` without skills. It remembers that extension for the isolate
+ * life, so later requests skip it without a second log line.
+ */
+function mcpServerWithOptionalSkills(
+	build: () => McpServer,
+	skills: SkillsExtension | undefined,
+): McpServer {
+	const server = build();
+	if (skills === undefined || failedSkillsExtensions.has(skills)) return server;
+	try {
+		skills.attach(server);
+		server.server.registerCapabilities({ resources: { listChanged: false } });
+		return server;
+	} catch {
+		failedSkillsExtensions.add(skills);
+		logMcpSkillsUnavailable();
+		return build();
+	}
+}
+
 /**
  * Build the MCP server and transfer each read owner to response production.
  * `protocolVersion` selects the `serverInfo` fields and the server options. A modern version
  * (2026-07-28 or later) gives a server that answers `server/discover`. Omitted, it is the
  * latest 2025-era version.
+ * `skills` is the optional SEP-2640 skills extension. It attaches only to a modern server,
+ * because `capabilities.extensions` exists only in 2026-07-28, so a 2025-era server keeps
+ * exactly its tool capabilities. When attached, it serves `skills/list`, `skills/get`,
+ * `resources/list`, `resources/read`, `resources/templates/list`, and `resources/directory/read`
+ * (see `mcpServerWithOptionalSkills`). Undefined, or an attach that throws, serves tools only.
  */
 export function createMcpServer(
 	identity: AuthorizationContext,
@@ -706,10 +744,16 @@ export function createMcpServer(
 	publicWorkerOrigin?: string,
 	branding?: McpServerBranding,
 	protocolVersion?: string,
+	skills?: SkillsExtension,
 ): McpServer {
-	const server = new McpServer(
-		mcpServerInfo(publicWorkerOrigin, branding, protocolVersion),
-		mcpServerOptions(protocolVersion ?? LATEST_PROTOCOL_VERSION),
+	const negotiated = protocolVersion ?? LATEST_PROTOCOL_VERSION;
+	const server = mcpServerWithOptionalSkills(
+		() =>
+			new McpServer(
+				mcpServerInfo(publicWorkerOrigin, branding, protocolVersion),
+				mcpServerOptions(negotiated),
+			),
+		isModernProtocolVersion(negotiated) ? skills : undefined,
 	);
 	const mutationGateway: McpMutationGateway = gateway;
 	/** Transfer one mutation owner and encode its authorized receipt or failure. */
