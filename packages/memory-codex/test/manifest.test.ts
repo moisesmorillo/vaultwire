@@ -74,6 +74,17 @@ describe("Codex plugin manifests", () => {
 		});
 	});
 
+	it("ships a local marketplace that lists this package as the plugin", () => {
+		const marketplace = readJson(".agents/plugins/marketplace.json");
+		expect(marketplace.name).toBe("vaultwire-local");
+		expect(marketplace.plugins).toEqual([
+			expect.objectContaining({
+				name: plugin.name,
+				source: { source: "local", path: "./" },
+			}),
+		]);
+	});
+
 	it("builds each bundle from a source entry that exists", () => {
 		for (const bundle of Object.values(BUNDLES)) {
 			expect(existsSync(packagePath(bundle.entry))).toBe(true);

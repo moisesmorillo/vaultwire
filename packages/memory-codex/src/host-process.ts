@@ -1,28 +1,26 @@
 /**
- * Session key of the Codex plugin: `codex-<PID of the nearest Codex process>`. The hook
- * processes and the plugin MCP server of one Codex process find the same ancestor, so they
- * share one core session state and one staging store.
+ * Codex process lookup and session keys of the Codex plugin.
  *
- * Codex 0.175.0 sets no process ID variable for its children (probe, 2026-12-13). The parent of
- * a hook command and of the MCP server is the `codex` process, or a shell between them. So both
- * walk the process table up to the nearest process named `codex`. The MCP server also checks
- * that a hook wrote the state of that key after the process started, against PID reuse.
+ * One Codex process can run many threads at once, for example the app server or a session with
+ * subagents. So the key holds the thread too: `codex-<PID>-<hash>`, where the hash is the first
+ * 16 hex digits of the SHA-256 of the session ID. Codex 0.175.0 sets no process ID variable for its children (probe with
+ * `codex exec`, 2026-12-13). A hook command runs below the `codex` process, at times with a
+ * shell between them. So the lookup walks up the parents to the nearest process named `codex`.
+ * It reads one `ps` row per step, only for the ancestors.
  * @packageDocumentation
  */
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { basename } from "node:path";
 
 /** Name of the Codex executable in the process table. */
 const CODEX_PROCESS_NAME = "codex";
 
 /** Most parent steps that the walk takes, against a broken table. */
-const MAX_DEPTH = 64;
+const MAX_DEPTH = 32;
 
-/** Longest wait for the process table, in milliseconds. It counts against the hook budget. */
-const PROCESS_TABLE_TIMEOUT_MS = 500;
-
-/** Slack for the start time of a process, which `ps` gives to the second. */
-const START_TIME_SLACK_MS = 1_000;
+/** Longest wait for one `ps` row, in milliseconds. */
+const ROW_TIMEOUT_MS = 300;
 
 /** One process row: parent PID, executable base name and start time. */
 export interface ProcessRow {
@@ -30,28 +28,20 @@ export interface ProcessRow {
 	ppid: number;
 	/** Base name of the executable path, which can hold spaces. */
 	name: string;
-	/** Start time in epoch milliseconds, to the second. Absent without an elapsed time column. */
+	/** Start time in epoch milliseconds, to the second. Absent without an elapsed time. */
 	startedAt?: number;
 }
 
-/** Process table by PID. */
-export type ProcessTable = ReadonlyMap<number, ProcessRow>;
+/** Reader of the row of one PID, or `undefined` when the process is gone or `ps` fails. */
+export type ProcessRowReader = (pid: number) => Promise<ProcessRow | undefined>;
 
-/** Reader of the process table text, or `undefined` when it cannot read it. */
-export type ProcessTableReader = () => Promise<string | undefined>;
-
-/** Session key, or why the process has none. Without a key, memory is off. */
-export type SessionKeyResult =
-	| { ok: true; key: string }
-	| {
-			ok: false;
-			/**
-			 * `process_table`: `ps` failed twice. `codex_process`: no Codex process is above
-			 * this process. `session_file`: the MCP server found no state that a hook of this
-			 * Codex process wrote.
-			 */
-			reason: "process_table" | "codex_process" | "session_file";
-	  };
+/** The Codex process above a process: its PID and its start time when known. */
+export interface CodexProcess {
+	/** Codex process ID. */
+	pid: number;
+	/** Start time in epoch milliseconds, to the second. */
+	startedAt?: number;
+}
 
 /** Milliseconds in the elapsed time `[[dd-]hh:]mm:ss` of `ps`, or `undefined`. */
 function elapsedMs(text: string): number | undefined {
@@ -66,113 +56,75 @@ function elapsedMs(text: string): number | undefined {
 }
 
 /**
- * Parse the output of `ps -A -o pid=,ppid=,etime=,comm=`. The command is the rest of the line,
- * so a path with spaces stays whole. Lines that are not a row are skipped.
+ * Parse the output of `ps -o ppid=,etime=,comm= -p <pid>`, or give `undefined` for text that
+ * is not one row.
  *
- * @param now - Time of the read in epoch milliseconds, for the start times.
+ * @param now - Time of the read in epoch milliseconds, for the start time.
  */
-export function parseProcessTable(
+export function parseProcessRow(
 	text: string,
 	now: number = Date.now(),
-): Map<number, ProcessRow> {
-	const table = new Map<number, ProcessRow>();
-	for (const line of text.split("\n")) {
-		const match =
-			/^\s*(\d+)\s+(\d+)\s+(?:((?:\d+-)?(?:\d+:)?\d+:\d+)\s+)?(.+?)\s*$/.exec(
-				line,
-			);
-		if (!match?.[1] || !match[2] || !match[4]) continue;
-		const elapsed = match[3] === undefined ? undefined : elapsedMs(match[3]);
-		table.set(Number(match[1]), {
-			ppid: Number(match[2]),
-			name: basename(match[4]),
-			...(elapsed === undefined ? {} : { startedAt: now - elapsed }),
-		});
-	}
-	return table;
+): ProcessRow | undefined {
+	const match = /^\s*(\d+)\s+((?:\d+-)?(?:\d+:)?\d+:\d+)\s+(.+?)\s*$/.exec(
+		text.trim(),
+	);
+	if (!match?.[1] || !match[2] || !match[3]) return undefined;
+	const elapsed = elapsedMs(match[2]);
+	return {
+		ppid: Number(match[1]),
+		name: basename(match[3]),
+		...(elapsed === undefined ? {} : { startedAt: now - elapsed }),
+	};
+}
+
+/** Read the row of `pid` with `ps`, or `undefined` on any failure or after the timeout. */
+export function readProcessRow(pid: number): Promise<ProcessRow | undefined> {
+	return new Promise((resolve) => {
+		execFile(
+			"ps",
+			["-o", "ppid=,etime=,comm=", "-p", String(pid)],
+			{ timeout: ROW_TIMEOUT_MS },
+			(error, stdout) =>
+				resolve(error ? undefined : parseProcessRow(stdout, Date.now())),
+		);
+	});
 }
 
 /**
- * PID of the nearest ancestor of `pid` whose executable is `codex`, or `undefined`. The process
- * itself never counts. The walk stops at PID 1, at an unknown PID, on a cycle or after
+ * The nearest ancestor of `pid` whose executable is `codex`, or `undefined`. The process itself
+ * never counts. The walk stops at PID 1, at a failed read, on a cycle or after
  * {@link MAX_DEPTH} steps.
  */
-export function codexAncestor(
-	table: ProcessTable,
+export async function findCodexProcess(
 	pid: number,
-): number | undefined {
-	let current = table.get(pid)?.ppid;
+	read: ProcessRowReader = readProcessRow,
+): Promise<CodexProcess | undefined> {
+	const seen = new Set<number>();
+	let current = (await read(pid))?.ppid;
 	for (let step = 0; step < MAX_DEPTH && current !== undefined; step += 1) {
-		if (current <= 1) return undefined;
-		const row = table.get(current);
+		if (current <= 1 || seen.has(current)) return undefined;
+		seen.add(current);
+		const row = await read(current);
 		if (row === undefined) return undefined;
-		if (row.name === CODEX_PROCESS_NAME) return current;
+		if (row.name === CODEX_PROCESS_NAME)
+			return row.startedAt === undefined
+				? { pid: current }
+				: { pid: current, startedAt: row.startedAt };
 		current = row.ppid;
 	}
 	return undefined;
 }
 
-/** Read the process table with `ps`, or `undefined` on any failure or after the timeout. */
-export function readProcessTable(): Promise<string | undefined> {
-	return new Promise((resolve) => {
-		execFile(
-			"ps",
-			["-A", "-o", "pid=,ppid=,etime=,comm="],
-			{ timeout: PROCESS_TABLE_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 },
-			(error, stdout) => resolve(error ? undefined : stdout),
-		);
-	});
+/** Session key of one Codex thread: the Codex PID and a hash of the session ID. */
+export function threadSessionKey(codexPid: number, sessionId: string): string {
+	const hash = createHash("sha256")
+		.update(sessionId, "utf8")
+		.digest("hex")
+		.slice(0, 16);
+	return `codex-${codexPid}-${hash}`;
 }
 
-/** Read the process table, and read it once more after a failure. */
-async function readTwice(
-	read: ProcessTableReader,
-	now: number,
-): Promise<ProcessTable | undefined> {
-	const text = (await read()) ?? (await read());
-	return text === undefined ? undefined : parseProcessTable(text, now);
-}
-
-/** Session key of a hook process: the key of the nearest Codex process above `pid`. */
-export async function hookSessionKey(
-	pid: number = process.pid,
-	read: ProcessTableReader = readProcessTable,
-): Promise<SessionKeyResult> {
-	const table = await readTwice(read, Date.now());
-	if (table === undefined) return { ok: false, reason: "process_table" };
-	const ancestor = codexAncestor(table, pid);
-	return ancestor === undefined
-		? { ok: false, reason: "codex_process" }
-		: { ok: true, key: `codex-${ancestor}` };
-}
-
-/** Last write time of the session state of one key in epoch milliseconds, or `undefined`. */
-export type SessionFileTime = (key: string) => Promise<number | undefined>;
-
-/**
- * Session key of the plugin MCP server. It takes the key of the nearest Codex process above
- * `pid` only when a hook wrote the state of that key after that process started. An older
- * state belongs to an earlier process with the same PID, so it gives `session_file`.
- *
- * @param now - Time of the read in epoch milliseconds, for the start times.
- */
-export async function serverSessionKey(
-	pid: number,
-	read: ProcessTableReader,
-	fileTime: SessionFileTime,
-	now: number = Date.now(),
-): Promise<SessionKeyResult> {
-	const table = await readTwice(read, now);
-	if (table === undefined) return { ok: false, reason: "process_table" };
-	const ancestor = codexAncestor(table, pid);
-	if (ancestor === undefined) return { ok: false, reason: "codex_process" };
-	const key = `codex-${ancestor}`;
-	const written = await fileTime(key).catch(() => undefined);
-	const startedAt = table.get(ancestor)?.startedAt;
-	if (
-		written !== undefined &&
-		(startedAt === undefined || written >= startedAt - START_TIME_SLACK_MS)
-	)
-		return { ok: true, key };
-	return { ok: false, reason: "session_file" };
+/** Key prefix of every thread of one Codex process. */
+export function processKeyPrefix(codexPid: number): string {
+	return `codex-${codexPid}-`;
 }

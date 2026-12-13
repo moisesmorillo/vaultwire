@@ -15,6 +15,8 @@ const CommonSchema = z.object({
 	session_id: z.string().min(1),
 	turn_id: z.string().min(1),
 	cwd: z.string().min(1),
+	/** Rollout file. Absent for an ephemeral session, which has no rollout. */
+	transcript_path: z.string().min(1).optional(),
 });
 
 /** `UserPromptSubmit` input: the prompt of the user turn. */
@@ -39,7 +41,6 @@ const PostToolUseSchema = CommonSchema.extend({
 	tool_name: z.string(),
 	tool_input: z.unknown(),
 	tool_use_id: z.string().min(1),
-	transcript_path: z.string().min(1),
 });
 
 /** One Codex hook input of an event that the memory package handles. */
@@ -60,6 +61,8 @@ interface HookBase {
 	turnId: string;
 	/** Working directory of the Codex session. */
 	cwd: string;
+	/** Codex rollout file of the session. `undefined` for an ephemeral session. */
+	transcriptPath: string | undefined;
 }
 
 /** Parsed Codex hook input, one variant for each handled event. */
@@ -72,8 +75,6 @@ export type CodexHookInput =
 			/** Command text for the shell tool. `undefined` for any other tool. */
 			command: string | undefined;
 			toolUseId: string;
-			/** Codex rollout file of the session. */
-			transcriptPath: string;
 	  });
 
 /**
@@ -98,6 +99,7 @@ export function parseHookInput(raw: string): CodexHookInput | undefined {
 		sessionId: input.session_id,
 		turnId: input.turn_id,
 		cwd: input.cwd,
+		transcriptPath: input.transcript_path,
 	};
 	switch (input.hook_event_name) {
 		case "UserPromptSubmit":
@@ -119,7 +121,6 @@ export function parseHookInput(raw: string): CodexHookInput | undefined {
 				toolName: input.tool_name,
 				command: shell?.success ? shell.data.command : undefined,
 				toolUseId: input.tool_use_id,
-				transcriptPath: input.transcript_path,
 			};
 		}
 	}

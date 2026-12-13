@@ -3,8 +3,10 @@
  * table shows as `codex`. Argument: a JSON plan `{ steps: [{ args, input?, lines?, responses? }] }`.
  * Each step starts `node <args>` through `/bin/sh -c`, as Codex starts a hook command. It
  * writes `input` (then closes standard input) or `lines`, and waits for the exit, or for
- * `responses` JSON-RPC responses and then stops the child. Output: JSON
- * `{ results: [{ status, stdout }] }` on standard output.
+ * `responses` JSON-RPC responses and then stops the child. An item of `lines` can also be
+ * `{ awaitResponses: n }`, which waits for `n` responses, or `{ step }`, which runs one nested
+ * step to its end while the child runs. Output: JSON `{ results: [{ status, stdout, nested? }] }`
+ * on standard output.
  */
 import { spawn } from "node:child_process";
 
@@ -25,21 +27,36 @@ function runStep(step) {
 			},
 		);
 		let stdout = "";
+		const nested = [];
+		const waiters = [];
 		const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
+		/** Number of JSON-RPC responses so far. */
+		const answered = () =>
+			stdout.split("\n").filter((line) => line.includes('"id"')).length;
 		child.stdout.on("data", (chunk) => {
 			stdout += chunk.toString("utf8");
-			const answered = stdout
-				.split("\n")
-				.filter((line) => line.includes('"id"')).length;
-			if (step.responses !== undefined && answered >= step.responses)
+			for (const waiter of waiters.splice(0)) waiter();
+			if (step.responses !== undefined && answered() >= step.responses)
 				child.kill("SIGTERM");
 		});
 		child.on("close", (status) => {
 			clearTimeout(timer);
-			resolve({ status, stdout });
+			resolve(
+				nested.length > 0 ? { status, stdout, nested } : { status, stdout },
+			);
 		});
-		if (step.lines !== undefined)
-			for (const line of step.lines) child.stdin.write(`${line}\n`);
+		if (step.lines !== undefined) void writeLines(step.lines);
 		else child.stdin.end(step.input ?? "");
+
+		/** Write `lines` in order, with the waits and nested steps that they name. */
+		async function writeLines(lines) {
+			for (const line of lines) {
+				if (typeof line === "string") child.stdin.write(`${line}\n`);
+				else if (line.step !== undefined) nested.push(await runStep(line.step));
+				else
+					while (answered() < line.awaitResponses)
+						await new Promise((wake) => waiters.push(wake));
+			}
+		}
 	});
 }

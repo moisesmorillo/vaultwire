@@ -1,54 +1,81 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { handleHook } from "@memory-codex/hooks";
-import { createMemoryMcpServer } from "@memory-codex/mcp";
+import { createMemoryMcpServer, resolveThreadKey } from "@memory-codex/mcp";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
+	type MemoryRuntime,
 } from "@vaultwire/memory-core";
 import {
 	enrolledService,
 	MEMORY_A,
-	makeRepository,
 	recallReply,
+	tempDir,
 	testRuntime,
 } from "@vaultwire/memory-core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 
-/** Codex session ID of the fixture session. */
-const SESSION_ID = "01a27070-89f7-7832-a0d6-6b45c63c89dd";
+/** Codex session ID of the first fixture thread. */
+const SID_A = "01a27070-89f7-7832-a0d6-6b45c63c89dd";
 
-/** Codex session ID of a newer session in the same Codex process. */
-const NEWER_SESSION = "01a27070-89f7-7832-a0d6-6b45c63c8fff";
+/** Codex session ID of a second thread of the same Codex process. */
+const SID_B = "01a27070-89f7-7832-a0d6-6b45c63cbbbb";
 
-/** Session key of the fixture Codex process. */
-const KEY = "codex-4242";
+/** PID of the fixture Codex process. */
+const CODEX_PID = 4242;
 
-/** Fixture runtime type. */
-type Runtime = Awaited<ReturnType<typeof testRuntime>>;
+/** Codex home with a fresh rollout for each fixture thread, and a forked one for `forked`. */
+async function codexHome(forked: string[] = []) {
+	const home = await tempDir();
+	const directory = join(home, "sessions", "2026", "12", "13");
+	await mkdir(directory, { recursive: true });
+	/** Rollout path of `sessionId`. */
+	const transcript = (sessionId: string) =>
+		join(directory, `rollout-2026-12-13T12-25-54-${sessionId}.jsonl`);
+	for (const sessionId of [SID_A, SID_B])
+		await writeFile(
+			transcript(sessionId),
+			`${JSON.stringify({
+				type: "session_meta",
+				payload: {
+					id: sessionId,
+					...(forked.includes(sessionId)
+						? { forked_from_id: "01a270e7-9402-7812-85d1-99c1da3d94be" }
+						: {}),
+				},
+			})}\n`,
+		);
+	return { home, transcript };
+}
 
-/** Run one UserPromptSubmit hook that stores the state of `sessionId` under {@link KEY}. */
-async function startSession(
-	runtime: Runtime,
+/** Run one UserPromptSubmit hook of `sessionId` in `cwd` under the fixture Codex process. */
+async function startThread(
+	runtime: MemoryRuntime,
 	cwd: string,
-	sessionId: string = SESSION_ID,
+	codex: Awaited<ReturnType<typeof codexHome>>,
+	sessionId: string = SID_A,
 ) {
 	await handleHook(
 		"UserPromptSubmit",
 		JSON.stringify({
 			session_id: sessionId,
 			turn_id: "01a27070-8f51-7021-993c-f5daccfde345",
-			transcript_path: "/nowhere/rollout.jsonl",
+			transcript_path: codex.transcript(sessionId),
 			cwd,
 			hook_event_name: "UserPromptSubmit",
 			prompt: "add the hook wrapper",
 		}),
 		{
 			runtime,
-			session: { ok: true, key: KEY },
+			codex: { pid: CODEX_PID },
 			startedAt: performance.now(),
 			enrollCommand: "vaultwire-memory enroll",
 			flushCommand: "vaultwire-memory flush",
+			codexHome: codex.home,
+			alive: () => true,
 		},
 	);
 }
@@ -70,8 +97,11 @@ afterEach(async () => {
 	for (const pipe of open.splice(0)) await pipe.close();
 });
 
-/** Start the server with `runtime` and `key`, and initialize it as Codex 0.175.0 does. */
-async function start(runtime: Runtime, key: string | undefined = KEY) {
+/**
+ * Start the server for the fixture Codex process, as if it started at `startedAt`, and
+ * initialize it as Codex 0.175.0 does.
+ */
+async function start(runtime: MemoryRuntime, startedAt = 0) {
 	const input = new PassThrough();
 	const output = new PassThrough();
 	const waiters = new Map<number, (value: Record<string, unknown>) => void>();
@@ -89,7 +119,8 @@ async function start(runtime: Runtime, key: string | undefined = KEY) {
 	});
 	const server = createMemoryMcpServer({
 		runtime,
-		resolveSessionKey: async () => key,
+		resolveSessionKey: () =>
+			resolveThreadKey(runtime, { pid: CODEX_PID }, startedAt),
 	});
 	await server.connect(new StdioServerTransport(input, output));
 	let next = 1;
@@ -130,6 +161,11 @@ function replyText(reply: Record<string, unknown>): string {
 	return result.content[0]?.text ?? "";
 }
 
+/** Parsed JSON of the first text block of a `tools/call` reply. */
+function replyJson(reply: Record<string, unknown>): unknown {
+	return JSON.parse(replyText(reply));
+}
+
 /** Candidate that cites the user statement of the current turn. */
 const CANDIDATE = {
 	schema_version: 1,
@@ -143,118 +179,129 @@ const CANDIDATE = {
 	recalled_ids: [],
 };
 
+/** Service with one recalled memory. */
+function recallService() {
+	return enrolledService({
+		"POST /memory/v1/recall": () =>
+			recallReply([
+				{
+					memory_id: MEMORY_A,
+					condition: "When parseRemote fails",
+					conclusion: "Check the insteadOf rule.",
+				},
+			]),
+	});
+}
+
 describe("createMemoryMcpServer", () => {
 	it("answers the Codex discover request and lists the two core tools", async () => {
 		const pipe = await start(await testRuntime());
 		expect((await pipe.call("server/discover")).jsonrpc).toBe("2.0");
 		const tools = (
 			(await pipe.call("tools/list")).result as {
-				tools: Array<{ name: string; description: string }>;
+				tools: Array<{
+					name: string;
+					description: string;
+					annotations?: { readOnlyHint?: boolean };
+				}>;
 			}
 		).tools;
-		expect(tools.map((tool) => tool.name).sort()).toEqual([
-			"memory_propose",
-			"memory_recall",
-		]);
-		expect(
-			tools.find((tool) => tool.name === "memory_propose")?.description,
-		).toBe(MEMORY_PROPOSE_TOOL.description);
-		expect(
-			tools.find((tool) => tool.name === "memory_recall")?.description,
-		).toBe(MEMORY_RECALL_TOOL.description);
+		const propose = tools.find((tool) => tool.name === "memory_propose");
+		const recall = tools.find((tool) => tool.name === "memory_recall");
+		expect(propose?.description).toBe(MEMORY_PROPOSE_TOOL.description);
+		expect(recall?.description).toBe(MEMORY_RECALL_TOOL.description);
+		expect(recall?.annotations?.readOnlyHint).toBe(true);
+		expect(propose?.annotations?.readOnlyHint).not.toBe(true);
 	});
 
-	it("refuses with session_not_started before a hook stored the session", async () => {
-		const runtime = await testRuntime();
-		const pipe = await start(runtime);
+	it("refuses with session_not_started before a hook stored a thread", async () => {
+		const pipe = await start(await testRuntime());
 		const reply = await pipe.call("tools/call", {
 			name: "memory_propose",
 			arguments: CANDIDATE,
 		});
 		expect(reply.result).toMatchObject({ isError: true });
-		expect(JSON.parse(replyText(reply))).toEqual({
+		expect(replyJson(reply)).toEqual({
 			status: "rejected",
-			reason: "session_not_started",
-		});
-		const none = await start(runtime, undefined);
-		const recall = await none.call("tools/call", {
-			name: "memory_recall",
-			arguments: { query: "parseRemote" },
-		});
-		expect(JSON.parse(replyText(recall))).toEqual({
-			status: "refused",
 			reason: "session_not_started",
 		});
 	});
 
 	it("stages a candidate in the project directory that the hook recorded", async () => {
-		const { runtime, repository } = await enrolledService({
-			"POST /memory/v1/recall": () => recallReply([]),
-		});
-		await startSession(runtime, repository.path);
+		const { runtime, repository } = await recallService();
+		const codex = await codexHome();
+		await startThread(runtime, repository.path, codex);
 		const pipe = await start(runtime);
 		const reply = await pipe.call("tools/call", {
 			name: "memory_propose",
 			arguments: CANDIDATE,
 		});
-		expect(JSON.parse(replyText(reply)).status).toBe("staged");
+		expect((replyJson(reply) as { status: string }).status).toBe("staged");
 	});
 
-	it("follows a newer session of the same Codex process", async () => {
-		const { runtime, repository } = await enrolledService({
-			"POST /memory/v1/recall": () =>
-				recallReply([
-					{
-						memory_id: MEMORY_A,
-						condition: "When parseRemote fails",
-						conclusion: "Check the insteadOf rule.",
-					},
-				]),
-		});
-		await startSession(runtime, repository.path);
+	it("refuses with session_ambiguous when two threads of the process wrote since the start", async () => {
+		const { runtime, repository } = await recallService();
+		const codex = await codexHome();
+		await startThread(runtime, repository.path, codex, SID_A);
+		await startThread(runtime, repository.path, codex, SID_B);
 		const pipe = await start(runtime);
-		const other = await makeRepository();
-		await startSession(runtime, other.path, NEWER_SESSION);
+		for (const name of ["memory_propose", "memory_recall"]) {
+			const reply = await pipe.call("tools/call", {
+				name,
+				arguments: name === "memory_propose" ? CANDIDATE : { query: "x" },
+			});
+			expect((replyJson(reply) as { reason: string }).reason).toBe(
+				"session_ambiguous",
+			);
+			expect(replyText(reply)).not.toContain("Check the insteadOf rule.");
+		}
+	});
+
+	it("ignores a thread that wrote its record before the server started", async () => {
+		const { runtime, repository } = await recallService();
+		const codex = await codexHome();
+		await startThread(runtime, repository.path, codex, SID_B);
+		const pipe = await start(runtime, Date.now() + 5_000);
 		const reply = await pipe.call("tools/call", {
 			name: "memory_recall",
 			arguments: { query: "parseRemote" },
 		});
-		expect(reply.result).toMatchObject({ isError: true });
-		expect(replyText(reply)).not.toContain("Check the insteadOf rule.");
+		expect((replyJson(reply) as { reason: string }).reason).toBe(
+			"session_not_started",
+		);
 	});
 
-	it("returns a recall reference block for a bound session", async () => {
-		const { runtime, repository } = await enrolledService({
-			"POST /memory/v1/recall": () =>
-				recallReply([
-					{
-						memory_id: MEMORY_A,
-						condition: "When parseRemote fails",
-						conclusion: "Check the insteadOf rule.",
-					},
-				]),
-		});
-		await startSession(runtime, repository.path);
+	it("refuses memory_propose with session_inherited in a forked thread, and still recalls", async () => {
+		const { runtime, repository } = await recallService();
+		const codex = await codexHome([SID_A]);
+		await startThread(runtime, repository.path, codex);
 		const pipe = await start(runtime);
-		const reply = await pipe.call("tools/call", {
+		const propose = await pipe.call("tools/call", {
+			name: "memory_propose",
+			arguments: CANDIDATE,
+		});
+		expect(replyJson(propose)).toEqual({
+			status: "rejected",
+			reason: "session_inherited",
+		});
+		const recall = await pipe.call("tools/call", {
 			name: "memory_recall",
 			arguments: { query: "parseRemote" },
 		});
-		expect(replyText(reply)).toContain("Check the insteadOf rule.");
+		expect(replyText(recall)).toContain("Check the insteadOf rule.");
 	});
 
 	it("gives the core refusal for bad recall input and keeps serving after a malformed line", async () => {
-		const { runtime, repository } = await enrolledService({
-			"POST /memory/v1/recall": () => recallReply([]),
-		});
-		await startSession(runtime, repository.path);
+		const { runtime, repository } = await recallService();
+		const codex = await codexHome();
+		await startThread(runtime, repository.path, codex);
 		const pipe = await start(runtime);
 		pipe.sendRaw("{not json");
 		const reply = await pipe.call("tools/call", {
 			name: "memory_recall",
 			arguments: { query: 42 },
 		});
-		expect(JSON.parse(replyText(reply))).toEqual({
+		expect(replyJson(reply)).toEqual({
 			status: "refused",
 			reason: "invalid_input",
 		});

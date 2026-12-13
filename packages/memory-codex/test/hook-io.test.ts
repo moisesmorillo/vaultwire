@@ -17,6 +17,7 @@ describe("parseHookInput", () => {
 			sessionId: "01a27070-89f7-7832-a0d6-6b45c63c89dd",
 			turnId: "01a27070-8f51-7021-993c-f5daccfde345",
 			cwd: "/work/repo",
+			transcriptPath: probe.userPromptSubmit?.transcript_path,
 			prompt: probe.userPromptSubmit?.prompt,
 		});
 	});
@@ -27,6 +28,7 @@ describe("parseHookInput", () => {
 			sessionId: "01a27070-89f7-7832-a0d6-6b45c63c89dd",
 			turnId: "01a27070-8f51-7021-993c-f5daccfde345",
 			cwd: "/work/repo",
+			transcriptPath: probe.stop?.transcript_path,
 			stopHookActive: false,
 		});
 	});
@@ -47,6 +49,15 @@ describe("parseHookInput", () => {
 				transcriptPath: probe[fixture]?.transcript_path,
 			});
 		}
+	});
+
+	it("parses an ephemeral PostToolUse without transcript_path", () => {
+		const { transcript_path: _omitted, ...input } = probe.postToolUsePass ?? {};
+		expect(parseHookInput(JSON.stringify(input))).toMatchObject({
+			event: "PostToolUse",
+			command: "true",
+			transcriptPath: undefined,
+		});
 	});
 
 	it("accepts unknown extra fields", () => {

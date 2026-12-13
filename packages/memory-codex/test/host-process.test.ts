@@ -1,112 +1,79 @@
+import { createHash } from "node:crypto";
 import {
-	codexAncestor,
-	hookSessionKey,
-	parseProcessTable,
-	serverSessionKey,
+	findCodexProcess,
+	type ProcessRow,
+	type ProcessRowReader,
+	parseProcessRow,
+	readProcessRow,
+	threadSessionKey,
 } from "@memory-codex/host-process";
+import { isSessionKey } from "@vaultwire/memory-core";
 import { describe, expect, it } from "vitest";
 
-/** Process table text: the Codex process 500, a shell 600 and a hook or server 700. */
-const TABLE = [
-	"  1     0 10-00:00:00 /sbin/launchd",
-	"400     1    01:00:00 /bin/zsh",
-	"500   400       10:00 /opt/homebrew/bin/codex",
-	"600   500       00:05 /bin/sh",
-	"700   600       00:01 /usr/local/bin/node",
-	"800   500       09:00 /usr/local/bin/node",
-].join("\n");
+/** Fixture process tree: Codex 500 above a shell 600 above a hook 700. */
+const ROWS: Record<number, ProcessRow> = {
+	400: { ppid: 1, name: "zsh" },
+	500: { ppid: 400, name: "codex", startedAt: 1_000 },
+	600: { ppid: 500, name: "sh" },
+	700: { ppid: 600, name: "node" },
+	10: { ppid: 11, name: "a" },
+	11: { ppid: 10, name: "b" },
+};
 
-/** Reader that returns `TABLE`. */
-const read = async () => TABLE;
+/** Reader over {@link ROWS} that records each PID that it reads. */
+function reader(seen: number[] = []): ProcessRowReader {
+	return async (pid) => {
+		seen.push(pid);
+		return ROWS[pid];
+	};
+}
 
-describe("parseProcessTable", () => {
+describe("parseProcessRow", () => {
 	it("keeps the parent, the base name and the start time", () => {
-		const table = parseProcessTable(TABLE, 1_000_000);
-		expect(table.get(500)).toEqual({
-			ppid: 400,
-			name: "codex",
-			startedAt: 1_000_000 - 600_000,
-		});
-		expect(table.get(1)?.name).toBe("launchd");
-	});
-});
-
-describe("codexAncestor", () => {
-	it("finds the nearest codex process above a hook, past the shell", () => {
-		expect(codexAncestor(parseProcessTable(TABLE), 700)).toBe(500);
-		expect(codexAncestor(parseProcessTable(TABLE), 800)).toBe(500);
-	});
-
-	it("gives undefined without a codex ancestor or on a cycle", () => {
-		expect(codexAncestor(parseProcessTable(TABLE), 400)).toBeUndefined();
-		const cycle = parseProcessTable("10 11 00:01 a\n11 10 00:01 b");
-		expect(codexAncestor(cycle, 10)).toBeUndefined();
-	});
-});
-
-describe("hookSessionKey", () => {
-	it("gives codex-<PID> of the nearest codex process", async () => {
-		expect(await hookSessionKey(700, read)).toEqual({
-			ok: true,
-			key: "codex-500",
-		});
-	});
-
-	it("reads the table twice, then gives process_table", async () => {
-		let calls = 0;
-		/** Reader that always fails and counts its calls. */
-		const failing = async () => {
-			calls += 1;
-			return undefined;
-		};
-		expect(await hookSessionKey(700, failing)).toEqual({
-			ok: false,
-			reason: "process_table",
-		});
-		expect(calls).toBe(2);
-	});
-
-	it("gives codex_process without a codex ancestor", async () => {
-		expect(await hookSessionKey(400, read)).toEqual({
-			ok: false,
-			reason: "codex_process",
-		});
-	});
-});
-
-describe("serverSessionKey", () => {
-	const now = 1_000_000;
-
-	it("takes the codex parent when a hook wrote its state after the process started", async () => {
-		const result = await serverSessionKey(
-			800,
-			read,
-			async (key) => (key === "codex-500" ? now - 1_000 : undefined),
-			now,
-		);
-		expect(result).toEqual({ ok: true, key: "codex-500" });
-	});
-
-	it("refuses a state file older than the codex process (PID reuse)", async () => {
-		const result = await serverSessionKey(
-			800,
-			read,
-			async () => now - 3_600_000,
-			now,
-		);
-		expect(result).toEqual({ ok: false, reason: "session_file" });
-	});
-
-	it("gives session_file when no hook wrote a state yet", async () => {
 		expect(
-			await serverSessionKey(800, read, async () => undefined, now),
-		).toEqual({ ok: false, reason: "session_file" });
+			parseProcessRow("  400     10:00 /opt/homebrew/bin/codex\n", 1_000_000),
+		).toEqual({ ppid: 400, name: "codex", startedAt: 1_000_000 - 600_000 });
+		expect(parseProcessRow("400 1-02:00:00 /bin/zsh", 0)?.startedAt).toBe(
+			-(26 * 3_600_000),
+		);
+		expect(parseProcessRow("", 0)).toBeUndefined();
+	});
+});
+
+describe("findCodexProcess", () => {
+	it("walks only the ancestors up to the nearest codex process", async () => {
+		const seen: number[] = [];
+		expect(await findCodexProcess(700, reader(seen))).toEqual({
+			pid: 500,
+			startedAt: 1_000,
+		});
+		expect(seen).toEqual([700, 600, 500]);
 	});
 
-	it("gives codex_process without a codex ancestor", async () => {
-		expect(await serverSessionKey(400, read, async () => now, now)).toEqual({
-			ok: false,
-			reason: "codex_process",
-		});
+	it("gives undefined without a codex ancestor, on a cycle or on a failed read", async () => {
+		expect(await findCodexProcess(400, reader())).toBeUndefined();
+		expect(await findCodexProcess(10, reader())).toBeUndefined();
+		expect(await findCodexProcess(700, async () => undefined)).toBeUndefined();
+	});
+
+	it("reads a real row of this process", async () => {
+		const row = await readProcessRow(process.pid);
+		expect(row?.ppid).toBe(process.ppid);
+	});
+});
+
+describe("threadSessionKey", () => {
+	it("joins the Codex PID and 16 hex digits of the session ID hash", () => {
+		const sessionId = "01a27070-89f7-7832-a0d6-6b45c63c89dd";
+		const hash = createHash("sha256")
+			.update(sessionId)
+			.digest("hex")
+			.slice(0, 16);
+		const key = threadSessionKey(500, sessionId);
+		expect(key).toBe(`codex-500-${hash}`);
+		expect(isSessionKey(key)).toBe(true);
+		expect(
+			threadSessionKey(500, "01a27070-0000-7000-8000-000000000000"),
+		).not.toBe(key);
 	});
 });

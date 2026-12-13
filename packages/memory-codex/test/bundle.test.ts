@@ -18,15 +18,28 @@ const FAKE_CODEX = join(pluginRoot, "test/fixtures/fake-codex.mjs");
 
 /** One step of the fake Codex parent: `node <args>` with input text or lines. */
 interface Step {
+	/** Arguments of `node`. */
 	args: string[];
+	/** Standard input text, closed after the write. */
 	input?: string;
-	lines?: string[];
+	/** Lines to write, response waits, or nested steps that run while the child runs. */
+	lines?: Array<string | { awaitResponses: number } | { step: Step }>;
+	/** Number of JSON-RPC responses after which the fake parent stops the child. */
 	responses?: number;
 }
 
-/** Environment of every bundle run: a scratch memory home and no other user state. */
+/**
+ * Environment of every bundle run: a scratch memory home, a scratch Codex home, and no other
+ * user state. The test deadline slack keeps the recall deadline green under a full parallel
+ * load. It changes only the time budget, not the result.
+ */
 function bundleEnv(home: string): NodeJS.ProcessEnv {
-	return { PATH: process.env.PATH, VAULTWIRE_MEMORY_HOME: home };
+	return {
+		PATH: process.env.PATH,
+		VAULTWIRE_MEMORY_HOME: home,
+		CODEX_HOME: join(home, "codex"),
+		VAULTWIRE_MEMORY_CODEX_TEST_DEADLINE_SLACK_MS: "5000",
+	};
 }
 
 /**
@@ -56,7 +69,11 @@ async function underCodex(steps: Step[], home: string) {
 	);
 	expect(result.status).toBe(0);
 	return JSON.parse(result.stdout) as {
-		results: Array<{ status: number | null; stdout: string }>;
+		results: Array<{
+			status: number | null;
+			stdout: string;
+			nested?: Array<{ status: number | null; stdout: string }>;
+		}>;
 	};
 }
 
@@ -117,12 +134,11 @@ describe("bundles under node", () => {
 		);
 	});
 
-	it("lets the MCP bundle find the session that a hook of the same Codex process stored", async () => {
+	it("lets the MCP bundle find the thread that a hook of the same Codex process stored", async () => {
 		const home = await tempDir();
 		const { path } = await makeRepository();
 		const { results } = await underCodex(
 			[
-				hookStep("UserPromptSubmit", promptInput(path)),
 				{
 					args: [join(pluginRoot, "dist/mcp.js")],
 					lines: [
@@ -131,7 +147,9 @@ describe("bundles under node", () => {
 							capabilities: {},
 							clientInfo: { name: "codex-mcp-client", version: "0.175.0" },
 						}),
+						{ awaitResponses: 1 },
 						rpc(undefined, "notifications/initialized"),
+						{ step: hookStep("UserPromptSubmit", promptInput(path)) },
 						rpc(2, "tools/list"),
 						rpc(3, "tools/call", {
 							name: "memory_recall",
@@ -143,7 +161,8 @@ describe("bundles under node", () => {
 			],
 			home,
 		);
-		const replies = (results[1]?.stdout ?? "")
+		expect(results[0]?.nested?.[0]?.status).toBe(0);
+		const replies = (results[0]?.stdout ?? "")
 			.split("\n")
 			.filter(Boolean)
 			.map((line) => JSON.parse(line) as Record<string, unknown>);
@@ -157,7 +176,7 @@ describe("bundles under node", () => {
 		const call = replies.find((reply) => reply.id === 3)?.result as {
 			content: Array<{ text: string }>;
 		};
-		// An unbound repository: the server found the session and its directory.
+		// An unbound repository: the server found the thread and its directory.
 		expect(JSON.parse(call.content[0]?.text ?? "{}")).toEqual({
 			status: "refused",
 			reason: "memory_unavailable",

@@ -4,12 +4,18 @@
  * local adapter. It uses the stored grant and never shows a token to the model. It never
  * registers the remote Vaultwire MCP endpoints.
  *
- * Codex starts the server in the plugin directory. So the server takes the host session ID from
- * the core state (`hostSessionOf`) and the project directory from the record of the
- * `UserPromptSubmit` hook of that session.
+ * Codex starts the server in the plugin directory, and one Codex process can run many threads.
+ * The server gets no thread from Codex. So on each call it looks for the thread records of its
+ * Codex process that a `UserPromptSubmit` hook wrote after the server started. Exactly one such
+ * record gives the thread. Two or more give the fixed `session_ambiguous` refusal.
  * @packageDocumentation
  */
-import { readProjectDirectory } from "@memory-codex/project-directory";
+import type { CodexProcess } from "@memory-codex/host-process";
+import {
+	listProcessRecords,
+	type ProjectRecord,
+	readProjectRecord,
+} from "@memory-codex/project-directory";
 import {
 	type CallToolResult,
 	fromJsonSchema,
@@ -40,10 +46,50 @@ const SERVER_INFO = { name: "vaultwire-memory", version: "0.0.0" };
 const SETTLE_MS = 10_000;
 
 /**
- * Refusal when no hook of this Codex session stored its state and project directory yet, or
- * when the session changed during the call. The next prompt fixes it.
+ * Refusal when no hook of a thread of this Codex process wrote its record since the server
+ * started, or when the thread changed during the call. The next prompt fixes it.
  */
 const SESSION_NOT_STARTED = { reason: "session_not_started" } as const;
+
+/**
+ * Refusal when two or more threads of the Codex process wrote a record since the server
+ * started. The server cannot know which thread calls, so it gives no memory to any of them.
+ */
+const SESSION_AMBIGUOUS = { reason: "session_ambiguous" } as const;
+
+/**
+ * Refusal of `memory_propose` in a thread that held turns before this Codex process saw it: a
+ * fork, a resume in a new process, or a session without a rollout. The evidence of the
+ * candidate can come from turns that the hooks never saw.
+ */
+const SESSION_INHERITED = { reason: "session_inherited" } as const;
+
+/** Result of one thread key resolution. */
+export type ThreadKeyResult =
+	| { status: "found"; key: string }
+	| { status: "none" }
+	| { status: "ambiguous" };
+
+/**
+ * Resolve the thread of a tool call: the one record of `codex` that a hook wrote at or after
+ * `serverStartedAt` (epoch milliseconds). No record gives `none`, and two or more give
+ * `ambiguous`. A record of an earlier process with the same PID is older than the server, so
+ * it never counts.
+ */
+export async function resolveThreadKey(
+	runtime: MemoryRuntime,
+	codex: CodexProcess,
+	serverStartedAt: number,
+): Promise<ThreadKeyResult> {
+	const records = (await listProcessRecords(runtime, codex.pid)).filter(
+		(record) => record.writtenAt >= serverStartedAt,
+	);
+	if (records.length > 1) return { status: "ambiguous" };
+	const [record] = records;
+	return record === undefined
+		? { status: "none" }
+		: { status: "found", key: record.key };
+}
 
 /**
  * Validator that accepts every argument value. The SDK lists the JSON Schema of each tool, but
@@ -66,10 +112,10 @@ export interface MemoryMcpOptions {
 	/** Core runtime. */
 	runtime: MemoryRuntime;
 	/**
-	 * Resolve the session key of the nearest Codex process, or `undefined`. The server calls it
-	 * on each tool call until it returns a key, then keeps that key.
+	 * Resolve the thread of a tool call. The server calls it on each tool call and keeps no
+	 * result, because the calling thread can change between calls.
 	 */
-	resolveSessionKey: () => Promise<string | undefined>;
+	resolveSessionKey: () => Promise<ThreadKeyResult>;
 }
 
 /** Result of one tool call: one text block, with `isError` for a refusal or a failure. */
@@ -83,23 +129,40 @@ function textResult(value: unknown, failed: boolean): ToolResult {
 	};
 }
 
+/** Context of one tool call: the core session context and the thread record. */
+interface ToolContext {
+	/** Core session context. It attaches to the stored state and never resets it. */
+	session: SessionContext;
+	/** Record that the hook of the thread wrote. */
+	record: ProjectRecord;
+}
+
 /**
- * Session context of one tool call, or `undefined` when memory is off or no hook stored a state
- * and project directory yet. It reads the host session ID again for each call, so the tools
- * follow a new session of the same Codex process. The context attaches to that state, so a
- * call never resets the state of a newer session.
+ * Context of one tool call, or the fixed refusal reason when the server cannot name one
+ * thread. The record must belong to the host session that the core state holds now.
  */
 async function toolContext(
 	runtime: MemoryRuntime,
-	sessionKey: () => Promise<string | undefined>,
-): Promise<SessionContext | undefined> {
-	const key = await sessionKey();
-	if (key === undefined) return undefined;
-	const hostSessionId = await hostSessionOf(runtime, key);
-	if (hostSessionId === undefined) return undefined;
-	const cwd = await readProjectDirectory(runtime, key, hostSessionId);
-	if (cwd === undefined) return undefined;
-	return { sessionKey: key, hostSessionId, cwd, attach: true };
+	resolve: () => Promise<ThreadKeyResult>,
+): Promise<
+	ToolContext | typeof SESSION_NOT_STARTED | typeof SESSION_AMBIGUOUS
+> {
+	const found = await resolve();
+	if (found.status === "ambiguous") return SESSION_AMBIGUOUS;
+	if (found.status === "none") return SESSION_NOT_STARTED;
+	const hostSessionId = await hostSessionOf(runtime, found.key);
+	if (hostSessionId === undefined) return SESSION_NOT_STARTED;
+	const record = await readProjectRecord(runtime, found.key, hostSessionId);
+	if (record === undefined) return SESSION_NOT_STARTED;
+	return {
+		session: {
+			sessionKey: found.key,
+			hostSessionId,
+			cwd: record.cwd,
+			attach: true,
+		},
+		record,
+	};
 }
 
 /**
@@ -118,14 +181,16 @@ async function settled<T>(work: () => Promise<T>): Promise<T> {
 /** Body of `memory_propose`: the core result, or a refusal with a fixed reason. */
 async function propose(
 	runtime: MemoryRuntime,
-	sessionKey: () => Promise<string | undefined>,
+	resolve: () => Promise<ThreadKeyResult>,
 	input: unknown,
 ) {
 	try {
-		const context = await toolContext(runtime, sessionKey);
-		if (context === undefined)
-			return textResult({ status: "rejected", ...SESSION_NOT_STARTED }, true);
-		const result = await proposeCandidate(runtime, context, input);
+		const context = await toolContext(runtime, resolve);
+		if (!("session" in context))
+			return textResult({ status: "rejected", ...context }, true);
+		if (context.record.inherited)
+			return textResult({ status: "rejected", ...SESSION_INHERITED }, true);
+		const result = await proposeCandidate(runtime, context.session, input);
 		return textResult(result, result.status !== "staged");
 	} catch (error) {
 		return error instanceof SessionNotFoundError
@@ -137,17 +202,21 @@ async function propose(
 /** Body of `memory_recall`: the reference block, or a refusal with a fixed reason. */
 async function recall(
 	runtime: MemoryRuntime,
-	sessionKey: () => Promise<string | undefined>,
+	resolve: () => Promise<ThreadKeyResult>,
 	input: unknown,
 ) {
 	try {
-		const context = await toolContext(runtime, sessionKey);
-		if (context === undefined)
-			return textResult({ status: "refused", ...SESSION_NOT_STARTED }, true);
+		const context = await toolContext(runtime, resolve);
+		if (!("session" in context))
+			return textResult({ status: "refused", ...context }, true);
 		const parsed = MemoryRecallToolInputSchema.safeParse(input);
 		if (!parsed.success)
 			return textResult({ status: "refused", reason: "invalid_input" }, true);
-		const outcome = await deliberateRecall(runtime, context, parsed.data.query);
+		const outcome = await deliberateRecall(
+			runtime,
+			context.session,
+			parsed.data.query,
+		);
 		return outcome.status === "ok"
 			? ({
 					content: [{ type: "text", text: outcome.text }],
@@ -160,16 +229,23 @@ async function recall(
 	}
 }
 
-/** Register one core tool definition on `server` with the always-valid argument check. */
+/**
+ * Register one core tool definition on `server` with the always-valid argument check.
+ *
+ * @param readOnly - Mark the tool with the MCP `readOnlyHint` annotation. A client can use the
+ * hint in its approval policy.
+ */
 function register(
 	server: McpServer,
 	definition: MemoryToolDefinition,
 	body: (input: unknown) => Promise<ToolResult>,
+	readOnly: boolean,
 ): void {
 	server.registerTool(
 		definition.name,
 		{
 			description: definition.description,
+			...(readOnly ? { annotations: { readOnlyHint: true } } : {}),
 			inputSchema: fromJsonSchema(
 				definition.inputSchema as JsonSchemaType,
 				CORE_VALIDATES,
@@ -185,17 +261,17 @@ function register(
  */
 export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
 	const server = new McpServer(SERVER_INFO);
-	let found: string | undefined;
-	/** Session key: the kept key, else a new resolution. A failure is never kept. */
-	const sessionKey = async () => {
-		found ??= await options.resolveSessionKey();
-		return found;
-	};
-	register(server, MEMORY_PROPOSE_TOOL, (input) =>
-		propose(options.runtime, sessionKey, input),
+	register(
+		server,
+		MEMORY_PROPOSE_TOOL,
+		(input) => propose(options.runtime, options.resolveSessionKey, input),
+		false,
 	);
-	register(server, MEMORY_RECALL_TOOL, (input) =>
-		recall(options.runtime, sessionKey, input),
+	register(
+		server,
+		MEMORY_RECALL_TOOL,
+		(input) => recall(options.runtime, options.resolveSessionKey, input),
+		true,
 	);
 	return server;
 }
