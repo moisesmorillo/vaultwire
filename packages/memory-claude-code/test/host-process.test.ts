@@ -100,17 +100,35 @@ describe("hookSessionKey", () => {
 });
 
 describe("serverSessionKey", () => {
-	it("uses the nearest claude process and ignores CLAUDE_PID", async () => {
-		expect(await serverSessionKey(810, async () => TABLE)).toEqual({
+	/** Session file check that knows only the keys in `keys`. */
+	const files =
+		(...keys: string[]) =>
+		async (key: string) =>
+			keys.includes(key);
+
+	it("takes the nearest ancestor that has a session state file", async () => {
+		expect(
+			await serverSessionKey(810, async () => TABLE, files("claude-500")),
+		).toEqual({ ok: true, key: "claude-500" });
+		expect(
+			await serverSessionKey(
+				810,
+				async () => TABLE,
+				files("claude-500", "claude-800"),
+			),
+		).toEqual({ ok: true, key: "claude-800" });
+	});
+
+	it("falls back to the nearest claude process, and ignores CLAUDE_PID", async () => {
+		expect(await serverSessionKey(810, async () => TABLE, files())).toEqual({
 			ok: true,
 			key: "claude-600",
 		});
 	});
 
 	it("names a missing process table", async () => {
-		expect(await serverSessionKey(810, async () => undefined)).toEqual({
-			ok: false,
-			reason: "process_table",
-		});
+		expect(await serverSessionKey(810, async () => undefined, files())).toEqual(
+			{ ok: false, reason: "process_table" },
+		);
 	});
 });

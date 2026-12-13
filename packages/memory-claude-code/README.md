@@ -53,15 +53,17 @@ The hooks and the MCP server share one state through the session key
 
 - A hook uses `CLAUDE_PID` when that PID is one of its ancestors in the process table. Else it
   walks up its parents to the nearest process with the executable name `claude`.
-- The MCP server always walks up to the nearest `claude` process, because it gets no
-  `CLAUDE_PID` of its own. It resolves the key again on each tool call until it finds one, then
-  keeps it.
+- The MCP server gets no `CLAUDE_PID` of its own. It walks up its parents and takes the
+  nearest one that has a session state file `claude-<PID>`, which a hook wrote. Without one,
+  it takes the nearest `claude` process. It resolves the key again on each tool call until it
+  finds one, then keeps it.
 
 Each process reads the process table with `ps` (0.5 s at most), and once more after a failure.
 A failed `ps` turns memory off for that one hook and shows nothing. When the table shows no
 Claude Code process, the first prompt of the session shows one notice, "Vaultwire memory is
-off: host session not found". The plugin records each shown notice in a marker file, and
-removes markers older than 30 days, at most 32 per hook run.
+off: host session not found". The plugin records each shown notice in a marker file. The
+notice and `Stop` hooks remove markers older than 30 days. Each run checks at most 32 markers
+and goes on from where the last run stopped.
 
 The MCP tools refuse with `session_not_started` until a hook of the session stored its state.
 The MCP server never gets `session_id`. For each tool call, it reads the host session ID that
@@ -73,8 +75,10 @@ resets the state of a newer session after a `/clear`.
 The observer passes the raw fields of each Bash call to `observeTest` of the core: the command,
 the outcome, the background flag (`run_in_background`, or a `backgroundTaskId` in the response)
 and the interrupt flag. The core classifier `classifyTestRun` decides. It skips a background or
-interrupted run, and a command whose exit status can differ from the status of the command
-that the model ran, for example with a pipe, `;`, `||`, `&`, `!`, a substitution or `sh -c`.
+interrupted run, a command whose exit status can differ from the status of the command that
+the model ran (a pipe, `;`, `||`, `&`, `!` or a substitution), and a command that does not
+start with a known test runner such as `bun`, `npm`, `pytest`, `go test` or `cargo test`. A
+pipeline counts only after `set -o pipefail &&`, with `tail`, `tee` or `cat` after the runner.
 
 ## Host facts (Claude Code 2.1.346)
 
@@ -100,19 +104,19 @@ before it exits. The core program waits 10 s each. A token refresh that runs lon
 in a hook can lose its rotated token. The repository then needs a new enroll. The MCP server
 waits 10 s each after each tool call.
 
-Worst case of each hook before exit, against its timeout in `hooks/hooks.json`:
+Worst case of each hook before exit, against its timeout in `hooks/hooks.json`. The recall
+deadline (700 ms) starts when the hook process starts, before `ps` runs. So `ps` and the recall
+share that time: when `ps` is slow, the recall gets less time or none. The recall never
+extends past the end of `ps` and its own deadline, whichever comes last.
 
-| Hook | Process table | Core call | Settle | Worst case | Timeout |
+| Hook | `ps` (two reads) | Core call | Settle waits | Worst case | Timeout |
 |---|---|---|---|---|---|
-| `UserPromptSubmit` | 1 s | recall 0.7 s | 10 s | 11.7 s | 15 s |
-| `Stop` | 1 s | flush 1.5 s | 10 s | 12.5 s | 20 s |
+| `UserPromptSubmit` | 1 s, overlaps the recall | recall ends by max(1 s, 0.7 s) | 10 s | 11 s | 15 s |
+| `Stop` | 1 s | flush 1.5 s, then marker pruning | 10 s | 12.5 s | 20 s |
 | `PostToolUse`, `PostToolUseFailure` | 1 s | state lock wait 2 s | 10 s | 13 s | 15 s |
 
-The process table column is two `ps` reads of 0.5 s at most. The first read counts against
-the 700 ms recall deadline, so a slow `ps` shortens the recall.
-
-Node start and the local file writes take the rest of each margin. In normal use, the settle
-waits end at once.
+Node start, local file writes and marker pruning (32 file checks at most) take the rest of each
+margin. In normal use, `ps` takes some milliseconds and the settle waits end at once.
 
 ## Remove
 

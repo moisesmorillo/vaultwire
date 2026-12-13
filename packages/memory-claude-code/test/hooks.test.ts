@@ -179,6 +179,55 @@ describe("host notice markers", () => {
 	});
 });
 
+describe("notice marker pruning", () => {
+	/** Make `count` markers older than the age limit in the notices folder of `runtime`. */
+	async function oldMarkers(
+		runtime: Awaited<ReturnType<typeof testRuntime>>,
+		count: number,
+	) {
+		const directory = join(runtime.directories.state, "claude-code", "notices");
+		await mkdir(directory, { recursive: true });
+		const old = new Date(runtime.now() - NOTICE_TTL_MS - 60_000);
+		for (let index = 0; index < count; index += 1) {
+			const file = join(
+				directory,
+				`old-session-${String(index).padStart(4, "0")}`,
+			);
+			await writeFile(file, "");
+			await utimes(file, old, old);
+		}
+		return directory;
+	}
+
+	it("reaches every old marker over runs, also past the first 32", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		const directory = await oldMarkers(runtime, MAX_PRUNED_NOTICES * 3);
+		for (let run = 0; run < 4; run += 1)
+			await handleHook(
+				"Stop",
+				payload("Stop", path, { stop_hook_active: false }),
+				environment(runtime),
+			);
+		const left = await readdir(directory);
+		expect(left.filter((name) => name.startsWith("old-"))).toEqual([]);
+	});
+
+	it("prunes on the Stop path too", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		const directory = await oldMarkers(runtime, 3);
+		await handleHook(
+			"Stop",
+			payload("Stop", path, { stop_hook_active: false }),
+			environment(runtime),
+		);
+		expect(
+			(await readdir(directory)).filter((name) => name.startsWith("old-")),
+		).toEqual([]);
+	});
+});
+
 describe("pluginEnrollCommand", () => {
 	it("names the program bundle, or a fixed text for a path that needs an escape", () => {
 		expect(pluginEnrollCommand("/opt/plugin/dist/cli.js")).toBe(

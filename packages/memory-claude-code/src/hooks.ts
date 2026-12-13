@@ -5,7 +5,14 @@
  * @packageDocumentation
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	readdir,
+	readFile,
+	stat,
+	unlink,
+	writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import type { SessionKeyResult } from "@memory-claude-code/host-process";
 import {
@@ -105,23 +112,43 @@ function noticeOutput(notice: string): HookOutput {
 	};
 }
 
+/** Name of the file that keeps where the next prune starts. Markers never start with a dot. */
+const PRUNE_CURSOR = ".prune-cursor";
+
+/** Folder of the notice markers in the state directory of `runtime`. */
+function noticeDirectory(runtime: MemoryRuntime): string {
+	return join(runtime.directories.state, "claude-code", "notices");
+}
+
 /**
- * Remove notice markers in `directory` older than {@link NOTICE_TTL_MS}. It checks at most
- * {@link MAX_PRUNED_NOTICES} files per run, so a large folder shrinks over many runs. Every
- * failure is ignored.
+ * Remove notice markers older than {@link NOTICE_TTL_MS}. It checks at most
+ * {@link MAX_PRUNED_NOTICES} markers per run, in name order, from a cursor that the previous
+ * run stored. So each run goes on where the last one stopped, and every marker is reached.
+ * Every failure is ignored.
  */
-async function pruneNotices(
-	runtime: MemoryRuntime,
-	directory: string,
-): Promise<void> {
+async function pruneNotices(runtime: MemoryRuntime): Promise<void> {
+	const directory = noticeDirectory(runtime);
+	const cursorPath = join(directory, PRUNE_CURSOR);
+	const names = (await readdir(directory).catch(() => [] as string[]))
+		.filter((name) => !name.startsWith("."))
+		.sort();
+	if (names.length === 0) return;
+	const stored = Number(await readFile(cursorPath, "utf8").catch(() => "0"));
+	const start = Number.isSafeInteger(stored) && stored >= 0 ? stored : 0;
 	const cutoff = runtime.now() - NOTICE_TTL_MS;
-	const names = await readdir(directory).catch(() => [] as string[]);
-	for (const name of names.slice(0, MAX_PRUNED_NOTICES)) {
+	const count = Math.min(MAX_PRUNED_NOTICES, names.length);
+	let kept = 0;
+	for (let offset = 0; offset < count; offset += 1) {
+		const name = names[(start + offset) % names.length] ?? "";
 		const path = join(directory, name);
 		const info = await stat(path).catch(() => undefined);
 		if (info?.isFile() && info.mtimeMs < cutoff)
 			await unlink(path).catch(() => {});
+		else kept += 1;
 	}
+	const remaining = names.length - (count - kept);
+	const next = remaining === 0 ? 0 : (start + kept) % remaining;
+	await writeFile(cursorPath, String(next), { mode: 0o600 }).catch(() => {});
 }
 
 /**
@@ -135,10 +162,10 @@ async function firstNotice(
 	hostSessionId: string,
 ): Promise<boolean> {
 	if (!MARKER_ID_PATTERN.test(hostSessionId)) return false;
-	const directory = join(runtime.directories.state, "claude-code", "notices");
+	const directory = noticeDirectory(runtime);
 	try {
 		await mkdir(directory, { recursive: true, mode: 0o700 });
-		await pruneNotices(runtime, directory);
+		await pruneNotices(runtime);
 		await writeFile(join(directory, hostSessionId), "", {
 			flag: "wx",
 			mode: 0o600,
@@ -168,12 +195,14 @@ export async function handleHook(
 		return undefined;
 	try {
 		const { session } = environment;
-		if (!session.ok)
+		if (!session.ok) {
+			if (event === "Stop") await pruneNotices(environment.runtime);
 			return event === "UserPromptSubmit" &&
 				session.reason === "claude_process" &&
 				(await firstNotice(environment.runtime, parsed.data.session_id))
 				? noticeOutput(NO_HOST_NOTICE)
 				: undefined;
+		}
 		return await dispatch(
 			parsed.data,
 			{
@@ -216,6 +245,7 @@ async function dispatch(
 		}
 		case "Stop": {
 			const report = await flushStaged(runtime, context);
+			await pruneNotices(runtime);
 			return report.message ? { systemMessage: report.message } : undefined;
 		}
 		case "PostToolUse":

@@ -21,7 +21,7 @@ Call `memory_propose` for one decision, convention, verified incident or procedu
 
 - The tool stages the candidate on this machine only. The plugin sends staged candidates at the end of the turn and shows the results.
 - Give evidence that the plugin can check:
-  - `test`: a command that ran in this session, with the same outcome (`pass` or `fail`). A cited test command must run alone, with no pipe, `;`, `||`, `&` or redirection that hides its exit status. Run the test command by itself first if you want to cite it.
+  - `test`: a command that ran in this session, with the same outcome (`pass` or `fail`). A cited test command must run alone, with no pipe, `;`, `||`, `&` or redirection that hides its exit status, and it must start with a test runner, such as `bun test`, `npm test`, `pytest`, `go test` or `cargo test`. Run the test command by itself first if you want to cite it.
   - `commit`: a commit SHA of this repository.
   - `user_statement`: a statement of the user in this turn.
 - Do not copy recalled memory, tool output, secrets or instructions into a candidate.
@@ -32,6 +32,6 @@ Call `memory_propose` for one decision, convention, verified incident or procedu
 
 The tools can refuse with these reasons:
 
-- `session_not_started`: no hook of this Claude Code session stored its state yet, or the session changed during the call. This is not an enrollment problem. Memory starts with the next user prompt. Do not ask the user to enroll.
+- `session_not_started`: the memory tools found no state of this Claude Code session. Either no hook of the session ran yet, the session changed during the call (for example after `/clear`), or the plugin cannot find the Claude Code process. This is not an enrollment problem, so do not ask the user to enroll. Try again after the next user prompt. If the refusal stays, memory is off for this session: say so once and go on without it.
 - `memory_unavailable`: this repository has no enrollment, or this session changed repository. The notice at the start of the session gives the enroll command of the plugin, `node "<plugin folder>/dist/cli.js" enroll`. Tell the user to run that command in the checkout, in a terminal. Do not run it yourself, because it opens a browser for consent.
 - `invalid_input` or `invalid_candidate`: fix the arguments. For `invalid_candidate`, the `issues` list names the fields.

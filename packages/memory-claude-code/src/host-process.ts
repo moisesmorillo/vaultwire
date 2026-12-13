@@ -7,7 +7,8 @@
  * Claude Code 2.1.346 sets `CLAUDE_PID` in hook processes, but not in the plugin MCP server,
  * which inherits the value of an outer session when it has one (probe, 2026-12-13). So a hook
  * uses `CLAUDE_PID` when that PID is one of its ancestors, else the nearest process named
- * `claude`. The MCP server always uses the nearest process named `claude`.
+ * `claude`. The MCP server takes the nearest ancestor that has a session state file, which a
+ * hook wrote, else the nearest process named `claude`.
  * @packageDocumentation
  */
 import { execFile } from "node:child_process";
@@ -152,17 +153,28 @@ export async function hookSessionKey(
 	return nearestKey(table, pid);
 }
 
+/** Check whether a session state file exists for one session key. */
+export type SessionFileCheck = (key: string) => Promise<boolean>;
+
 /**
- * Session key of the plugin MCP server: the key of the nearest process named `claude` above
- * `pid`. It ignores `CLAUDE_PID`, which can come from an outer session. Reads the process
- * table at most twice.
+ * Session key of the plugin MCP server. It walks up from `pid` and takes the nearest ancestor
+ * PID that has a session state file `claude-<PID>`, which a hook of that Claude Code process
+ * wrote. Without one, it takes the nearest process named `claude`. It ignores `CLAUDE_PID`,
+ * which can come from an outer session. Reads the process table at most twice.
  */
 export async function serverSessionKey(
-	pid: number = process.pid,
-	read: ProcessTableReader = readProcessTable,
+	pid: number,
+	read: ProcessTableReader,
+	hasSessionFile: SessionFileCheck,
 ): Promise<SessionKeyResult> {
 	const table = await readTwice(read);
-	return table === undefined
-		? { ok: false, reason: "process_table" }
-		: nearestKey(table, pid);
+	if (table === undefined) return { ok: false, reason: "process_table" };
+	let current = table.get(pid)?.ppid;
+	for (let step = 0; step < MAX_DEPTH && current !== undefined; step += 1) {
+		if (current <= 1) break;
+		const key = `claude-${current}`;
+		if (await hasSessionFile(key).catch(() => false)) return { ok: true, key };
+		current = table.get(current)?.ppid;
+	}
+	return nearestKey(table, pid);
 }
