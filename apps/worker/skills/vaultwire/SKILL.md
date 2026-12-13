@@ -5,7 +5,7 @@ description: Use this skill when you search, read, create, or change notes in an
 
 # Vaultwire: use an Obsidian vault safely
 
-Vaultwire gives you an Obsidian vault through MCP tools. Each change makes a new revision, and the owner sees it on each device. The server instructions give the general rules. This skill adds the tool map and the workflows. For error codes and recovery, read `references/failures.md`.
+Vaultwire gives you an Obsidian vault through MCP tools. Each change makes a new revision, and the owner sees it on each device. The server instructions give the general rules. This skill adds the tool map and the workflows. For error codes and recovery, read [references/failures.md](references/failures.md).
 
 ## Core rules
 
