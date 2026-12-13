@@ -1,0 +1,268 @@
+/**
+ * Claude Code hook handlers. Each handler maps one hook payload to one core call and to the
+ * hook JSON output. A handler never blocks the host: it gives no `decision`, and every
+ * failure gives no output.
+ * @packageDocumentation
+ */
+import { randomUUID } from "node:crypto";
+import {
+	mkdir,
+	readdir,
+	readFile,
+	stat,
+	unlink,
+	writeFile,
+} from "node:fs/promises";
+import { join } from "node:path";
+import type { SessionKeyResult } from "@memory-claude-code/host-process";
+import {
+	bashRun,
+	type HookEventName,
+	type HookPayload,
+	HookPayloadSchema,
+} from "@memory-claude-code/payloads";
+import {
+	automaticRecall,
+	enrollCommand,
+	flushStaged,
+	type MemoryRuntime,
+	observeTest,
+	type SessionContext,
+} from "@vaultwire/memory-core";
+
+/** Notice when no Claude Code process is found above the hook process. */
+export const NO_HOST_NOTICE =
+	"Vaultwire memory is off: host session not found. The plugin found no Claude Code process above its hook, so it cannot share state with its memory tools.";
+
+/** Host session IDs that can name a notice marker file. */
+const MARKER_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
+
+/** Age after which a notice marker is removed, in milliseconds: 30 days. */
+export const NOTICE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Most notice markers that one hook run checks for removal, so a hook stays fast. */
+export const MAX_PRUNED_NOTICES = 32;
+
+/** Enroll command text when the program path needs a shell escape. */
+const FALLBACK_ENROLL_COMMAND = 'node "<plugin folder>/dist/cli.js" enroll';
+
+/**
+ * Enroll command of the plugin program bundle at `programPath`, built with the core
+ * `enrollCommand`. A path that the core refuses, such as one with a `"`, gives a fixed text
+ * with a placeholder, so the hook never fails for an unusual plugin folder.
+ */
+export function pluginEnrollCommand(programPath: string): string {
+	try {
+		return enrollCommand(programPath);
+	} catch {
+		return FALLBACK_ENROLL_COMMAND;
+	}
+}
+
+/** Hook JSON output that Claude Code reads from standard output on exit 0. */
+export interface HookOutput {
+	/** Warning text that Claude Code shows to the user. */
+	systemMessage?: string;
+	/** Context for the model, only for `UserPromptSubmit`. */
+	hookSpecificOutput?: {
+		hookEventName: "UserPromptSubmit";
+		additionalContext: string;
+	};
+}
+
+/** Side effects and host values of one hook process. */
+export interface HookEnvironment {
+	/** Core runtime. */
+	runtime: MemoryRuntime;
+	/** Session key of this Claude Code process, or why it has none. Without a key, memory is off. */
+	session: SessionKeyResult;
+	/** Process entry on the runtime's monotonic clock, the start of the recall deadline. */
+	startedAt: number;
+	/** Enroll command of this plugin, which the enroll notice names. */
+	enrollCommand: string;
+	/** Turn ID when the payload has no `prompt_id`. Defaults to a random UUID. */
+	turnId?: () => string;
+}
+
+/** Hook events that this plugin handles. */
+const HANDLED_EVENTS: ReadonlySet<string> = new Set<HookEventName>([
+	"UserPromptSubmit",
+	"Stop",
+	"PostToolUse",
+	"PostToolUseFailure",
+]);
+
+/** Parse `input` as JSON, or `undefined` for malformed text. */
+function parseJson(input: string): unknown {
+	try {
+		return JSON.parse(input);
+	} catch {
+		return undefined;
+	}
+}
+
+/** Output that shows `notice` to the user and gives it to the model as context. */
+function noticeOutput(notice: string): HookOutput {
+	return {
+		systemMessage: notice,
+		hookSpecificOutput: {
+			hookEventName: "UserPromptSubmit",
+			additionalContext: notice,
+		},
+	};
+}
+
+/** Name of the file that keeps where the next prune starts. Markers never start with a dot. */
+const PRUNE_CURSOR = ".prune-cursor";
+
+/** Folder of the notice markers in the state directory of `runtime`. */
+function noticeDirectory(runtime: MemoryRuntime): string {
+	return join(runtime.directories.state, "claude-code", "notices");
+}
+
+/**
+ * Remove notice markers older than {@link NOTICE_TTL_MS}. It checks at most
+ * {@link MAX_PRUNED_NOTICES} markers per run, in name order, from a cursor that the previous
+ * run stored. So each run goes on where the last one stopped, and every marker is reached.
+ * Every failure is ignored.
+ */
+async function pruneNotices(runtime: MemoryRuntime): Promise<void> {
+	const directory = noticeDirectory(runtime);
+	const cursorPath = join(directory, PRUNE_CURSOR);
+	const names = (await readdir(directory).catch(() => [] as string[]))
+		.filter((name) => !name.startsWith("."))
+		.sort();
+	if (names.length === 0) return;
+	const stored = Number(await readFile(cursorPath, "utf8").catch(() => "0"));
+	const start = Number.isSafeInteger(stored) && stored >= 0 ? stored : 0;
+	const cutoff = runtime.now() - NOTICE_TTL_MS;
+	const count = Math.min(MAX_PRUNED_NOTICES, names.length);
+	let kept = 0;
+	for (let offset = 0; offset < count; offset += 1) {
+		const name = names[(start + offset) % names.length] ?? "";
+		const path = join(directory, name);
+		const info = await stat(path).catch(() => undefined);
+		if (info?.isFile() && info.mtimeMs < cutoff)
+			await unlink(path).catch(() => {});
+		else kept += 1;
+	}
+	const remaining = names.length - (count - kept);
+	const next = remaining === 0 ? 0 : (start + kept) % remaining;
+	await writeFile(cursorPath, String(next), { mode: 0o600 }).catch(() => {});
+}
+
+/**
+ * True the first time that it runs for `hostSessionId`. A `0600` marker file in
+ * `<state>/claude-code/notices` records the notice, created with the exclusive flag, so two
+ * hooks cannot both show it. An ID that cannot name a file, or a write failure, gives false.
+ * Each call also removes old markers ({@link pruneNotices}).
+ */
+async function firstNotice(
+	runtime: MemoryRuntime,
+	hostSessionId: string,
+): Promise<boolean> {
+	if (!MARKER_ID_PATTERN.test(hostSessionId)) return false;
+	const directory = noticeDirectory(runtime);
+	try {
+		await mkdir(directory, { recursive: true, mode: 0o700 });
+		await pruneNotices(runtime);
+		await writeFile(join(directory, hostSessionId), "", {
+			flag: "wx",
+			mode: 0o600,
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Handle one hook event. `event` is the event name from the hook command line. The payload
+ * `hook_event_name` must be the same, so a wrong hook entry does nothing. Returns the hook
+ * output, or `undefined` for no output. It never throws: malformed input, an unknown event or a
+ * core failure give `undefined`. Without a session key, other events do nothing, and
+ * `UserPromptSubmit` shows {@link NO_HOST_NOTICE} once per host session only when the process
+ * table shows no Claude Code process. A failed `ps` shows nothing and keeps the notice for later.
+ */
+export async function handleHook(
+	event: string,
+	input: string,
+	environment: HookEnvironment,
+): Promise<HookOutput | undefined> {
+	if (!HANDLED_EVENTS.has(event)) return undefined;
+	const parsed = HookPayloadSchema.safeParse(parseJson(input));
+	if (!parsed.success || parsed.data.hook_event_name !== event)
+		return undefined;
+	try {
+		const { session } = environment;
+		if (!session.ok) {
+			if (event === "Stop") await pruneNotices(environment.runtime);
+			return event === "UserPromptSubmit" &&
+				session.reason === "claude_process" &&
+				(await firstNotice(environment.runtime, parsed.data.session_id))
+				? noticeOutput(NO_HOST_NOTICE)
+				: undefined;
+		}
+		return await dispatch(
+			parsed.data,
+			{
+				sessionKey: session.key,
+				hostSessionId: parsed.data.session_id,
+				cwd: parsed.data.cwd,
+			},
+			environment,
+		);
+	} catch {
+		return undefined;
+	}
+}
+
+/** Run the core call of one parsed payload and build its output. */
+async function dispatch(
+	payload: HookPayload,
+	context: SessionContext,
+	environment: HookEnvironment,
+): Promise<HookOutput | undefined> {
+	const { runtime } = environment;
+	switch (payload.hook_event_name) {
+		case "UserPromptSubmit": {
+			const outcome = await automaticRecall(runtime, {
+				...context,
+				turnId: payload.prompt_id ?? (environment.turnId ?? randomUUID)(),
+				prompt: payload.prompt,
+				startedAt: environment.startedAt,
+				enrollCommand: environment.enrollCommand,
+			});
+			if (outcome.notice) return noticeOutput(outcome.notice);
+			return outcome.context
+				? {
+						hookSpecificOutput: {
+							hookEventName: "UserPromptSubmit",
+							additionalContext: outcome.context,
+						},
+					}
+				: undefined;
+		}
+		case "Stop": {
+			const report = await flushStaged(runtime, context);
+			await pruneNotices(runtime);
+			return report.message ? { systemMessage: report.message } : undefined;
+		}
+		case "PostToolUse":
+		case "PostToolUseFailure": {
+			const failure = payload.hook_event_name === "PostToolUseFailure";
+			const run = bashRun(
+				payload.tool_name,
+				payload.tool_input,
+				failure ? undefined : payload.tool_response,
+				failure ? payload.is_interrupt : undefined,
+			);
+			if (run !== undefined)
+				await observeTest(runtime, context, {
+					...run,
+					outcome: failure ? "fail" : "pass",
+				});
+			return undefined;
+		}
+	}
+}

@@ -6,6 +6,11 @@
  */
 
 import { activeBinding } from "@memory-core/binding";
+import {
+	classifyTestRun,
+	type TestRun,
+	type TestRunRefusal,
+} from "@memory-core/commands";
 import { randomHexId, uuidV7 } from "@memory-core/ids";
 import { commitExists } from "@memory-core/repository";
 import type { MemoryRuntime } from "@memory-core/runtime";
@@ -226,31 +231,33 @@ export async function proposeCandidate(
 		: { status: "staged", staging_id: entry.staging_id };
 }
 
+/** Result of {@link observeTest}: recorded, or skipped with the reason. */
+export type ObserveResult =
+	| { status: "observed" }
+	| { status: "skipped"; reason: TestRunRefusal };
+
 /**
- * Record one test command and its outcome from the host post-tool event. Keeps only those two
- * values and the turn ID, never tool output. Skips a command longer than 256 UTF-8 bytes or
- * one that fails the safety check, because no candidate could cite it. Keeps the newest 64.
+ * Record one test run from the host post-tool event. The host passes the raw fields, and
+ * {@link classifyTestRun} decides. A refused run is skipped with its reason. A recorded run keeps
+ * only the command, the outcome and the turn ID, never tool output. Keeps the newest 64.
  */
 export async function observeTest(
 	runtime: MemoryRuntime,
 	context: SessionContext,
-	test: { command: string; outcome: "pass" | "fail" },
-): Promise<void> {
-	if (
-		test.command === "" ||
-		new TextEncoder().encode(test.command).byteLength > 256 ||
-		findMemoryTextHazard(test.command) !== null
-	)
-		return;
+	run: TestRun,
+): Promise<ObserveResult> {
+	const refusal = classifyTestRun(run);
+	if (refusal !== null) return { status: "skipped", reason: refusal };
 	await updateSession(runtime, context, (current) => ({
 		...current,
 		tests: [
 			...current.tests,
 			{
-				command: test.command,
-				outcome: test.outcome,
+				command: run.command,
+				outcome: run.outcome,
 				turn: current.turn?.id ?? null,
 			},
 		].slice(-MAX_OBSERVED_TESTS),
 	}));
+	return { status: "observed" };
 }

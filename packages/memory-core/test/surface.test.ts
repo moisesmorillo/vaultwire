@@ -103,6 +103,9 @@ describe("tool definitions", () => {
 		const recall = MEMORY_RECALL_TOOL.inputSchema as { required: string[] };
 		expect(recall.required).toEqual(["query"]);
 		expect(MEMORY_PROPOSE_TOOL.description).not.toMatch(/saved/i);
+		expect(MEMORY_PROPOSE_TOOL.description).toContain(
+			"The only accepted pipe form is set -o pipefail && <runner> | tail, tee or cat",
+		);
 	});
 });
 

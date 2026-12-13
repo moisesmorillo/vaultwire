@@ -1,0 +1,202 @@
+/**
+ * Plugin stdio MCP server with the two local memory tools: the staging-only `memory_propose`
+ * and the deliberate `memory_recall`. The server runs inside the local adapter. It uses the
+ * stored grant and never shows a token to the model. It never registers the remote Vaultwire
+ * MCP endpoints.
+ * @packageDocumentation
+ */
+import {
+	fromJsonSchema,
+	type JsonSchemaType,
+	type JsonSchemaValidator,
+	type jsonSchemaValidator,
+	McpServer,
+} from "@modelcontextprotocol/server";
+import {
+	deliberateRecall,
+	hostSessionOf,
+	MEMORY_PROPOSE_TOOL,
+	MEMORY_RECALL_TOOL,
+	MemoryRecallToolInputSchema,
+	type MemoryRuntime,
+	proposeCandidate,
+	type SessionContext,
+	SessionNotFoundError,
+	settlePendingFlush,
+	settlePendingRefresh,
+} from "@vaultwire/memory-core";
+
+/** Name and version that the server reports in `initialize`. */
+const SERVER_INFO = { name: "vaultwire-memory", version: "0.0.0" };
+
+/** Longest wait for core work after a tool call, in milliseconds, per the core exit contract. */
+const SETTLE_MS = 10_000;
+
+/**
+ * Refusal when no hook of this Claude Code session stored its state yet, or when the session
+ * changed during the call. It is not an enrollment problem: the next prompt fixes it.
+ */
+const SESSION_NOT_STARTED = { reason: "session_not_started" } as const;
+
+/**
+ * Validator that accepts every argument value. The SDK lists the JSON Schema of each tool, but
+ * the core checks the arguments itself, so a bad value gets the core rejection JSON instead of
+ * an SDK validation text.
+ */
+const CORE_VALIDATES: jsonSchemaValidator = {
+	/** Return a validator that accepts `input` as it is. */
+	getValidator<T>(): JsonSchemaValidator<T> {
+		return (input) => ({
+			valid: true,
+			data: input as T,
+			errorMessage: undefined,
+		});
+	},
+};
+
+/** Values of one MCP server process. */
+export interface MemoryMcpOptions {
+	/** Core runtime. */
+	runtime: MemoryRuntime;
+	/**
+	 * Resolve the session key of the nearest Claude Code process, or `undefined`. The server
+	 * calls it on each tool call until it returns a key, then keeps that key.
+	 */
+	resolveSessionKey: () => Promise<string | undefined>;
+	/** Repository directory: `CLAUDE_PROJECT_DIR`, else the process working directory. */
+	cwd: string;
+	/**
+	 * Test seam: runs after each host session lookup, before the core call. Tests use it to
+	 * start a newer session at that point. Production leaves it out.
+	 */
+	afterHostSession?: () => Promise<void>;
+}
+
+/** Text result of one tool call: the JSON of `value`, marked as an error when `failed`. */
+function textResult(value: unknown, failed: boolean) {
+	return {
+		content: [{ type: "text" as const, text: JSON.stringify(value) }],
+		isError: failed,
+	};
+}
+
+/**
+ * Session context of one tool call, or `undefined` when memory is off or no hook stored a
+ * state yet. The host session ID is the one that the last hook stored under the session key.
+ * It is read again for each call, so after a `/clear` the tools follow the new session. The
+ * context attaches to that state, so a call never resets the state of a newer session.
+ */
+async function toolContext(
+	options: MemoryMcpOptions,
+	sessionKey: () => Promise<string | undefined>,
+): Promise<SessionContext | undefined> {
+	const key = await sessionKey();
+	if (key === undefined) return undefined;
+	const hostSessionId = await hostSessionOf(options.runtime, key);
+	if (hostSessionId === undefined) return undefined;
+	await options.afterHostSession?.();
+	return {
+		sessionKey: key,
+		hostSessionId,
+		cwd: options.cwd,
+		attach: true,
+	};
+}
+
+/**
+ * Run one tool body, then wait for core work that outlives it, such as a token refresh that
+ * must store the rotated token. The host can stop the server at any time after the reply.
+ */
+async function settled<T>(work: () => Promise<T>): Promise<T> {
+	try {
+		return await work();
+	} finally {
+		await settlePendingFlush(SETTLE_MS);
+		await settlePendingRefresh(SETTLE_MS);
+	}
+}
+
+/** Body of `memory_propose`: the core result, or a refusal with a fixed reason. */
+async function propose(
+	options: MemoryMcpOptions,
+	sessionKey: () => Promise<string | undefined>,
+	input: unknown,
+) {
+	try {
+		const context = await toolContext(options, sessionKey);
+		if (context === undefined)
+			return textResult({ status: "rejected", ...SESSION_NOT_STARTED }, true);
+		const result = await proposeCandidate(options.runtime, context, input);
+		return textResult(result, result.status !== "staged");
+	} catch (error) {
+		return error instanceof SessionNotFoundError
+			? textResult({ status: "rejected", ...SESSION_NOT_STARTED }, true)
+			: textResult({ status: "rejected", reason: "staging_failed" }, true);
+	}
+}
+
+/** Body of `memory_recall`: the reference block, or a refusal with a fixed reason. */
+async function recall(
+	options: MemoryMcpOptions,
+	sessionKey: () => Promise<string | undefined>,
+	input: unknown,
+) {
+	try {
+		const context = await toolContext(options, sessionKey);
+		if (context === undefined)
+			return textResult({ status: "refused", ...SESSION_NOT_STARTED }, true);
+		const parsed = MemoryRecallToolInputSchema.safeParse(input);
+		if (!parsed.success)
+			return textResult({ status: "refused", reason: "invalid_input" }, true);
+		const outcome = await deliberateRecall(
+			options.runtime,
+			context,
+			parsed.data.query,
+		);
+		return outcome.status === "ok"
+			? { content: [{ type: "text" as const, text: outcome.text }] }
+			: textResult(outcome, true);
+	} catch (error) {
+		return error instanceof SessionNotFoundError
+			? textResult({ status: "refused", ...SESSION_NOT_STARTED }, true)
+			: textResult({ status: "refused", reason: "unavailable" }, true);
+	}
+}
+
+/**
+ * Build the memory MCP server with its two tools. The caller connects a transport. Tool
+ * failures return a result with `isError`, never a protocol error, and never throw.
+ */
+export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
+	const server = new McpServer(SERVER_INFO);
+	let found: string | undefined;
+	/** Session key: the kept key, else a new resolution. A failure is never kept. */
+	const sessionKey = async () => {
+		found ??= await options.resolveSessionKey();
+		return found;
+	};
+	server.registerTool(
+		MEMORY_PROPOSE_TOOL.name,
+		{
+			description: MEMORY_PROPOSE_TOOL.description,
+			inputSchema: fromJsonSchema(
+				MEMORY_PROPOSE_TOOL.inputSchema as JsonSchemaType,
+				CORE_VALIDATES,
+			),
+		},
+		async (input: unknown) =>
+			settled(() => propose(options, sessionKey, input)),
+	);
+	server.registerTool(
+		MEMORY_RECALL_TOOL.name,
+		{
+			description: MEMORY_RECALL_TOOL.description,
+			inputSchema: fromJsonSchema(
+				MEMORY_RECALL_TOOL.inputSchema as JsonSchemaType,
+				CORE_VALIDATES,
+			),
+		},
+		async (input: unknown) => settled(() => recall(options, sessionKey, input)),
+	);
+	return server;
+}

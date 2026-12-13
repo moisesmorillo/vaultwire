@@ -6,10 +6,30 @@ import it through the `@vaultwire/memory-core` export only.
 The core gives:
 
 - `automaticRecall` and `deliberateRecall` for recall before a user turn and from the memory tool.
-- `proposeCandidate` and `observeTest` for the local staging-only tool `memory_propose`.
+- `proposeCandidate` and `observeTest` for the local staging-only tool `memory_propose`. A host
+  passes the raw fields of its post-tool event (`command`, `outcome`, `background`,
+  `interrupted`). `classifyTestRun` refuses a background or interrupted run, and a command whose
+  exit status can differ from the status of the command that the model ran: a pipe, `;`,
+  `||`, `&`, a line break, `!`, command or process substitution and `$'…'`. A pipeline counts
+  only after `set -o pipefail &&`, `set -euo pipefail &&` or `set -o errexit -o pipefail &&`,
+  with `tail`, `tee` or `cat` after the runner. The command must also start with a known test
+  runner (`not_a_test_runner` otherwise), after assignments, one `cd <dir> &&` and `env` with
+  assignments. A runner path counts only in a `node_modules/.bin` folder. Runner arguments
+  may not hold shell text. See `TEST_RUNNERS` in `src/commands.ts`.
+- `sessionWrittenAt` gives the last write time of a session state, so a host can reject a
+  state file from an earlier process with the same PID.
+  `observeTest` returns the reason of a skip.
+- `enrollCommand` and `flushCommand` for the commands that a host shows to the user. Without an
+  argument they name the program on `PATH`. With the absolute path of a host program bundle,
+  they give `node "<path>" enroll` and `node "<path>" flush`.
 - `flushStaged` for the turn-end flush.
 - `enroll`, `disconnect` and the `vaultwire-memory` program (`enroll`, `status`, `disconnect`, `flush`).
 - `settlePendingFlush` and `settlePendingRefresh` for the hook exit contract below.
+  `settlePendingFlush` also waits for the local state writes of an automatic recall.
+- `hostSessionOf` for a process that shares the session key with the hooks but never sees the
+  host session ID, for example a plugin MCP server. That process sets `attach` in its session
+  context, so it never resets a newer session and gets `SessionNotFoundError` instead.
+- `enrollCommand` in the recall turn, so the enroll notice names the command of the host package.
 
 ## Hook exit contract
 
@@ -36,6 +56,14 @@ with the same key.
 
 The `vaultwire-memory` program follows the same contract: `main` does step 3 before it returns
 the exit code.
+
+## Test export
+
+`@vaultwire/memory-core/testing` gives the fake memory service, `testRuntime`,
+`enrolledService` and the repository helpers to the tests of host packages. It imports `vitest`
+and starts loopback servers, so production source never imports it. Like the main export, it is
+TypeScript source: a consumer test config resolves the `@memory-core/*` alias with
+`readViteAliases`, as Worker tests do for `@protocol/*`.
 
 ## Program in a checkout
 

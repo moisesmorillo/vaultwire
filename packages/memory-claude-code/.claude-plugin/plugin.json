@@ -1,0 +1,5 @@
+{
+	"name": "vaultwire-memory",
+	"version": "0.0.0",
+	"description": "Vaultwire project memory for Claude Code: recall before each prompt, staged candidates sent at turn end."
+}
