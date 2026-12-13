@@ -1,12 +1,13 @@
 import type {
 	AuthorizationContext,
 	FileHttpFailureInput,
-	SearchResult,
+	VaultSearchResult,
 } from "@vaultwire/protocol";
 import {
 	encodeFileFailure,
 	SearchLimitSchema,
 	SearchRequestSchema,
+	SearchResultSchema,
 	searchQueryFailure,
 } from "@vaultwire/protocol";
 import { LOCAL_ADMISSION_RETRY_SECONDS } from "@worker/application/admission-budget";
@@ -31,7 +32,11 @@ import {
 } from "@worker/transport/read-response";
 import { Hono } from "hono";
 
-/** Register strict literal search and retain the shared read slot while source work remains active. */
+/**
+ * Register strict literal search and retain the shared read slot while source work remains active.
+ * The route sends one scalar query and answers only with a body that passes the `/v1`
+ * `SearchResultSchema`; any other body becomes `internal_error` after the admission settles.
+ */
 export function createSearchRouter(
 	resolveIdentity: (request: Request) => Promise<AuthorizationContext | null>,
 	resolveVault: (env: Env, request: Request) => SearchVaultGateway,
@@ -50,7 +55,7 @@ export function createSearchRouter(
 				kind: "admission_limited",
 				retry_after_seconds: LOCAL_ADMISSION_RETRY_SECONDS,
 			});
-		let outcome: ReadOutcome<SearchResult>;
+		let outcome: ReadOutcome<VaultSearchResult>;
 		try {
 			const result = await waitForReadSlotWork(
 				release,
@@ -86,8 +91,20 @@ export function createSearchRouter(
 			}
 			return failureResponse(outcome.failure);
 		}
+		const body = SearchResultSchema.safeParse(outcome.body);
+		if (!body.success) {
+			release();
+			release.complete();
+			const session = outcome;
+			try {
+				await settleReadAdmission(() => session.finish("settled"));
+			} catch {
+				// The response is already the internal error; the ticket expires at its deadline.
+			}
+			return failureResponse({ kind: "internal_error" });
+		}
 		return ownedReadResponse(
-			jsonReadSource(encodeJsonChunks(outcome.body)),
+			jsonReadSource(encodeJsonChunks(body.data)),
 			outcome,
 			release,
 			{ headers: jsonReadHeaders({ "Content-Type": "application/json" }) },

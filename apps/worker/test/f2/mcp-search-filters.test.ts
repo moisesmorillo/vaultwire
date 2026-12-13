@@ -68,4 +68,60 @@ describe("search_notes filters", () => {
 			expect.arrayContaining([`${folder}uuid.md`, `${folder}issue.md`]),
 		);
 	});
+
+	it("accepts a query list, returns matched_query, and rejects six items or a short item", async () => {
+		const { token } = await issueToken();
+		const epoch = await currentEpoch(token);
+		const folder = `Lists/${crypto.randomUUID()}/`;
+		const notes: [string, string][] = [
+			[`${folder}en.md`, "# Bills\nThe invoice is due.\n"],
+			[`${folder}es.md`, "# Cuentas\nLa factura vence.\n"],
+		];
+		for (const [path, content] of notes)
+			await mutationReceipt(
+				await callTool(token, "create_note", { path, epoch, content }),
+			);
+		const filtered = await searchNotes(token, {
+			query: ["invoice", "factura"],
+			prefix: folder,
+			whole_word: true,
+			include_url: false,
+		});
+		expect(
+			filtered.results
+				.map(({ path, matched_query }) => ({ path, matched_query }))
+				.sort((left, right) => left.path.localeCompare(right.path)),
+		).toEqual([
+			{ path: `${folder}en.md`, matched_query: "invoice" },
+			{ path: `${folder}es.md`, matched_query: "factura" },
+		]);
+		const plain = await searchNotes(token, {
+			query: ["invoice", "factura"],
+			include_url: false,
+			limit: 50,
+		});
+		expect(
+			plain.results.filter((hit) => hit.path.startsWith(folder)),
+		).toHaveLength(2);
+		expect(plain.results.every((hit) => hit.matched_query === null)).toBe(true);
+		const scalar = await searchNotes(token, {
+			query: "invoice",
+			prefix: folder,
+			whole_word: true,
+			include_url: false,
+		});
+		expect(scalar.results[0]).not.toHaveProperty("matched_query");
+		for (const query of [
+			["invoice", "factura", "rechnung", "fattura", "facture", "fatura"],
+			["invoice", "ab"],
+			[],
+		]) {
+			const message: unknown = await (
+				await callTool(token, "search_notes", { query, include_url: false })
+			).json();
+			expect(JSON.stringify(message), JSON.stringify(query)).toMatch(
+				/"isError":true|"error":\{/,
+			);
+		}
+	});
 });

@@ -1,10 +1,17 @@
 import {
 	encodeFileFailure,
 	FileFailureSchema,
+	MAX_SEARCH_QUERIES,
+	McpSearchNotesInputSchema,
+	McpSearchNotesResultSchema,
+	SearchHitSchema,
 	SearchRequestSchema,
 	SearchResponseSchema,
 	SearchResultSchema,
 	searchQueryFailure,
+	VaultSearchRequestSchema,
+	VaultSearchResponseSchema,
+	VaultSearchResultSchema,
 } from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
 
@@ -99,5 +106,79 @@ describe("search protocol", () => {
 				extra: true,
 			}).success,
 		).toBe(false);
+	});
+
+	it("accepts a list of 1 to 5 queries only on the Durable Object and MCP schemas", () => {
+		const list = ["invoice", "factura", "rechnung", "fattura", "facture"];
+		expect(MAX_SEARCH_QUERIES).toBe(5);
+		expect(VaultSearchRequestSchema.parse({ query: list }).query).toEqual(list);
+		expect(VaultSearchRequestSchema.parse({ query: "abc" }).query).toBe("abc");
+		for (const query of [
+			[],
+			[...list, "sixth"],
+			["abc", "ab"],
+			["a".repeat(201)],
+		])
+			expect(VaultSearchRequestSchema.safeParse({ query }).success).toBe(false);
+		expect(McpSearchNotesInputSchema.parse({ query: list }).query).toEqual(
+			list,
+		);
+		expect(
+			McpSearchNotesInputSchema.safeParse({ query: [...list, "sixth"] })
+				.success,
+		).toBe(false);
+		expect(
+			McpSearchNotesInputSchema.safeParse({ query: ["abc", "ab"] }).success,
+		).toBe(false);
+	});
+
+	it("keeps the /v1 request and result schemas scalar and without matched_query", () => {
+		expect(SearchRequestSchema.safeParse({ query: ["abc"] }).success).toBe(
+			false,
+		);
+		expect(
+			SearchRequestSchema.safeParse({ query: ["abc", "def"] }).success,
+		).toBe(false);
+		const epoch = `a${"0".repeat(31)}`;
+		const hit = {
+			path: "Notes/test.md",
+			etag: `"${epoch}.1"`,
+			snippet: "matched text",
+			score: -0.1,
+			matched_query: "abc",
+		};
+		expect(SearchHitSchema.safeParse(hit).success).toBe(false);
+		const result = {
+			epoch,
+			results: [hit],
+			indexed_files: 1,
+			unindexed_large_files: 0,
+		};
+		expect(SearchResultSchema.safeParse(result).success).toBe(false);
+		expect(
+			SearchResponseSchema.safeParse({ ok: true, body: result }).success,
+		).toBe(false);
+		expect(VaultSearchResultSchema.parse(result)).toEqual(result);
+		expect(
+			VaultSearchResultSchema.parse({
+				...result,
+				results: [{ ...hit, matched_query: null }],
+			}).results[0]?.matched_query,
+		).toBeNull();
+		expect(
+			VaultSearchResultSchema.safeParse({
+				...result,
+				results: [{ ...hit, etag: `"b${"0".repeat(31)}.1"` }],
+			}).success,
+		).toBe(false);
+		expect(
+			VaultSearchResponseSchema.safeParse({ ok: true, body: result }).success,
+		).toBe(true);
+		expect(
+			McpSearchNotesResultSchema.safeParse({
+				...result,
+				results: [hit],
+			}).success,
+		).toBe(true);
 	});
 });

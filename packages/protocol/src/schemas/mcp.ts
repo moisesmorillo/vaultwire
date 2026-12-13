@@ -18,11 +18,12 @@ import { PathSchema } from "@protocol/schemas/path";
 import { HistoryPageEntrySchema } from "@protocol/schemas/reads";
 import {
 	MAX_SEARCH_PREFIXES,
-	SearchHitSchema,
 	SearchLimitSchema,
 	SearchPrefixSchema,
+	SearchQueryListSchema,
 	SearchQuerySchema,
 	SearchScopeSchema,
+	VaultSearchHitSchema,
 } from "@protocol/schemas/search";
 import { z } from "zod";
 
@@ -138,11 +139,12 @@ export const McpReadNoteInputSchema = z
  * Validate literal search bounds, the optional filters, and the HTTPS bridge URL switch.
  *
  * The MCP application includes eligible URLs when this field is absent or true.
+ * `query` is one string or a list of 1 to 5; a list matches any of them.
  * `prefix` is one path prefix or a list of 1 to 16. Without any filter the result is unchanged.
  */
 export const McpSearchNotesInputSchema = z
 	.object({
-		query: SearchQuerySchema,
+		query: z.union([SearchQuerySchema, SearchQueryListSchema]),
 		limit: SearchLimitSchema.optional(),
 		include_url: z.boolean().optional(),
 		prefix: z
@@ -599,14 +601,14 @@ export const McpReadSectionResultSchema = z
  * MCP search result with bounded hits, coverage counts, and optional HTTPS links.
  *
  * Each URL identifies the path, not the hit's ETag or revision. `scan_limited` appears only for
- * a filtered search.
+ * a filtered search. `matched_query` appears only for a query list.
  */
 export const McpSearchNotesResultSchema = z
 	.object({
 		epoch: EpochSchema,
 		results: z
 			.array(
-				SearchHitSchema.extend({
+				VaultSearchHitSchema.extend({
 					url: OptionalMcpNoteBridgeUrlSchema,
 				}).strict(),
 			)

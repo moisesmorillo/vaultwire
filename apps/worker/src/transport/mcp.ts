@@ -1149,7 +1149,7 @@ export function createMcpServer(
 		"search_notes",
 		{
 			description:
-				"Search note content using literal substring semantics. Results include HTTPS open URLs when the configured origin and path support the bridge. Set include_url to false to omit URLs. Optional filters: prefix (one folder prefix or a list), whole_word (no letter, digit, or _ around the match, so 103 does not match inside an ID), scope (body skips YAML frontmatter, frontmatter searches only it), and include_heading (adds the nearest heading). With a filter, scan_limited true means more notes may match; narrow the prefix.",
+				"Search note content using literal substring semantics. query is one string or a list of up to 5; a list matches any of them and each hit has matched_query (the first term confirmed in the note, or null when none was confirmed). Results include HTTPS open URLs when the configured origin and path support the bridge. Set include_url to false to omit URLs. Optional filters: prefix (one folder prefix or a list), whole_word (no letter, digit, or _ around the match, so 103 does not match inside an ID), scope (body skips YAML frontmatter, frontmatter searches only it), and include_heading (adds the nearest heading). Use whole_word true for a word, so ebook does not match Facebook. Use scope body to skip YAML frontmatter. With a filter, scan_limited true means more notes may match; narrow the prefix.",
 			inputSchema: fromJsonSchema(McpSearchNotesToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(
 				McpSearchNotesOutputSchema as JsonSchemaType,

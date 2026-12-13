@@ -598,6 +598,7 @@ export type McpSearchFilters = Readonly<{
 /**
  * Search under existing read admission and transfer it to response production.
  *
+ * `query` is one string or a list of 1 to 5; a list adds `matched_query` to each hit.
  * Include eligible hit URLs when the option is omitted or true. False omits them.
  * Paths without a trusted origin or with ambiguous `#` stay unlinked. Filters pass to the
  * Durable Object only when present, so a call without filters runs the unfiltered query.
@@ -605,7 +606,7 @@ export type McpSearchFilters = Readonly<{
 export async function searchMcpNotes(
 	gateway: McpNotesGateway,
 	identity: AuthorizationContext,
-	query: string,
+	query: string | readonly string[],
 	limit?: number,
 	signal?: AbortSignal,
 	includeUrl = true,
@@ -618,7 +619,7 @@ export async function searchMcpNotes(
 		gateway,
 		identity,
 		{
-			query,
+			query: typeof query === "string" ? query : [...query],
 			limit: limit ?? 20,
 			...(prefix === undefined ? {} : { prefix: [...prefix] }),
 			...(filters.whole_word === undefined

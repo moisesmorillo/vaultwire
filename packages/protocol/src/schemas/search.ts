@@ -32,6 +32,18 @@ export function searchQueryFailure(query: string) {
 	return failure.success ? failure.data : undefined;
 }
 
+/** Most query strings that one Durable Object or MCP search accepts in a query list. */
+export const MAX_SEARCH_QUERIES = 5;
+
+/**
+ * List of 1 to 5 literal queries, each with the 3–200 code-point bounds. A note matches when it
+ * matches any of them. Only the Durable Object RPC and MCP accept a list; `/v1/search` does not.
+ */
+export const SearchQueryListSchema = z
+	.array(SearchQuerySchema)
+	.min(1)
+	.max(MAX_SEARCH_QUERIES);
+
 /** One literal path prefix for a filtered search. It is compared with exact code units. */
 export const SearchPrefixSchema = z.string().min(1).max(1024);
 
@@ -81,6 +93,33 @@ export const SearchHitSchema = z
 	.strict();
 
 /**
+ * Report each hit whose ETag belongs to another epoch than the result, or whose snippet holds
+ * more than 1,024 code points. Both search result schemas share this check.
+ */
+function checkSearchHits(
+	result: Readonly<{
+		epoch: string;
+		results: readonly Readonly<{ etag: string; snippet: string }>[];
+	}>,
+	ctx: z.RefinementCtx,
+): void {
+	for (const hit of result.results) {
+		if (!hit.etag.startsWith(`"${result.epoch}.`)) {
+			ctx.addIssue({
+				code: "custom",
+				message: "result ETag epoch does not match response",
+			});
+		}
+		if (Array.from(hit.snippet).length > 1024) {
+			ctx.addIssue({
+				code: "custom",
+				message: "snippet exceeds code-point limit",
+			});
+		}
+	}
+}
+
+/**
  * Successful public response with consistent indexed-file coverage.
  * `scan_limited` appears only in a filtered search. True means the confirmation scan stopped at
  * its candidate or byte budget, so more matching notes can exist.
@@ -94,25 +133,50 @@ export const SearchResultSchema = z
 		scan_limited: z.boolean().optional(),
 	})
 	.strict()
-	.superRefine((result, ctx) => {
-		for (const hit of result.results) {
-			if (!hit.etag.startsWith(`"${result.epoch}.`)) {
-				ctx.addIssue({
-					code: "custom",
-					message: "result ETag epoch does not match response",
-				});
-			}
-			if (Array.from(hit.snippet).length > 1024) {
-				ctx.addIssue({
-					code: "custom",
-					message: "snippet exceeds code-point limit",
-				});
-			}
-		}
-	});
+	.superRefine(checkSearchHits);
 
 /** Search RPC response with a canonical policy failure or complete result. */
 export const SearchResponseSchema = z.discriminatedUnion("ok", [
 	z.object({ ok: z.literal(true), body: SearchResultSchema }).strict(),
+	z.object({ ok: z.literal(false), failure: FileFailureSchema }).strict(),
+]);
+
+/**
+ * Durable Object and MCP search request: the `/v1` request whose `query` is one string or a
+ * list of 1 to 5 strings. Exact duplicate strings in a list count once, in first-seen order.
+ * A list alone is not a filter, so it keeps the unfiltered query when no filter is set.
+ */
+export const VaultSearchRequestSchema = SearchRequestSchema.extend({
+	query: z.union([SearchQuerySchema, SearchQueryListSchema]),
+}).strict();
+
+/**
+ * Durable Object and MCP search hit. `matched_query` appears only when the request `query` is a
+ * list: the first term in input order that the literal confirmation found in the note, or null
+ * when no term was confirmed (an unfiltered search, or a filtered hit that the fold could not
+ * place).
+ */
+export const VaultSearchHitSchema = SearchHitSchema.extend({
+	matched_query: z.string().nullable().optional(),
+}).strict();
+
+/**
+ * Durable Object and MCP search result. It is the `/v1` result with `VaultSearchHitSchema` hits
+ * and the same epoch and snippet checks.
+ */
+export const VaultSearchResultSchema = z
+	.object({
+		epoch: EpochSchema,
+		results: z.array(VaultSearchHitSchema).max(50),
+		indexed_files: z.number().int().nonnegative(),
+		unindexed_large_files: z.number().int().nonnegative(),
+		scan_limited: z.boolean().optional(),
+	})
+	.strict()
+	.superRefine(checkSearchHits);
+
+/** Durable Object search RPC response with a canonical policy failure or a complete result. */
+export const VaultSearchResponseSchema = z.discriminatedUnion("ok", [
+	z.object({ ok: z.literal(true), body: VaultSearchResultSchema }).strict(),
 	z.object({ ok: z.literal(false), failure: FileFailureSchema }).strict(),
 ]);

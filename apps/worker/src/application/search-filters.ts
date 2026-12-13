@@ -1,4 +1,4 @@
-import type { SearchRequest } from "@vaultwire/protocol";
+import type { VaultSearchRequest } from "@vaultwire/protocol";
 import {
 	frontmatterLineCount,
 	outlineMarkdown,
@@ -53,7 +53,7 @@ export type SearchMatch =
  * Absent options and their default values (`whole_word: false`, `scope: "all"`,
  * `include_heading: false`) keep the unfiltered search and its exact result shape.
  */
-export function isFilteredSearch(request: SearchRequest): boolean {
+export function isFilteredSearch(request: VaultSearchRequest): boolean {
 	return (
 		request.prefix !== undefined ||
 		request.whole_word === true ||
@@ -224,13 +224,72 @@ export function confirmSearchMatch(
 	query: string,
 	options: SearchMatchOptions,
 ): SearchMatch {
-	const needle = foldText(query);
-	if (needle.length === 0) return { status: "undecided" };
-	const folded = foldText(content);
-	let at = folded.indexOf(needle);
-	if (at < 0) return { status: "undecided" };
-	const sources = foldSources(content);
-	const boundary = options.scope === "all" ? 0 : frontmatterEnd(content);
+	return (
+		confirmSearchMatches(content, [query], options)[0] ?? {
+			status: "undecided",
+		}
+	);
+}
+
+/**
+ * Confirm each query of a list in one FTS candidate note, with one fold of the note.
+ * The result holds one outcome per query, in input order, and each outcome equals what
+ * `confirmSearchMatch` returns for that query alone. The note, its offset map, and its
+ * frontmatter bound are each computed at most once for the whole list.
+ */
+export function confirmSearchMatches(
+	content: string,
+	queries: readonly string[],
+	options: SearchMatchOptions,
+): SearchMatch[] {
+	let folded: string | undefined;
+	let sources: readonly number[] | undefined;
+	let boundary: number | undefined;
+	const outcomes: SearchMatch[] = [];
+	for (const query of queries) {
+		const needle = foldText(query);
+		if (needle.length === 0) {
+			outcomes.push({ status: "undecided" });
+			continue;
+		}
+		folded ??= foldText(content);
+		const at = folded.indexOf(needle);
+		if (at < 0) {
+			outcomes.push({ status: "undecided" });
+			continue;
+		}
+		sources ??= foldSources(content);
+		boundary ??= options.scope === "all" ? 0 : frontmatterEnd(content);
+		outcomes.push(
+			firstQualifyingMatch(
+				content,
+				folded,
+				sources,
+				boundary,
+				needle,
+				at,
+				options,
+			),
+		);
+	}
+	return outcomes;
+}
+
+/**
+ * Walk the folded occurrences of `needle` from offset `at` and return the first one that passes
+ * the whole-word and scope rules, as a `match` with its snippet and optional heading. Return
+ * `rejected` when every occurrence fails a rule. `folded` and `sources` are the fold and offset
+ * map of `content`; `boundary` is the UTF-16 end of its frontmatter, or 0 for scope `all`.
+ */
+function firstQualifyingMatch(
+	content: string,
+	folded: string,
+	sources: readonly number[],
+	boundary: number,
+	needle: string,
+	at: number,
+	options: SearchMatchOptions,
+): SearchMatch {
 	const regionStart = options.scope === "body" ? boundary : 0;
 	const regionEnd = options.scope === "frontmatter" ? boundary : content.length;
 	for (; at >= 0; at = folded.indexOf(needle, at + 1)) {
