@@ -430,7 +430,7 @@ export class SqliteTextStore {
 				if (operation !== undefined && admissionId !== undefined) {
 					if (!this.ports.admissions)
 						throw new Error("Content read admission authority is absent");
-					this.ports.admissions.assertActiveTicketInTransaction(
+					this.ports.admissions.assertReadTicketInTransaction(
 						tx,
 						context,
 						operation,
@@ -543,7 +543,7 @@ export class SqliteTextStore {
 				if (operation !== undefined && admissionId !== undefined) {
 					if (!this.ports.admissions)
 						throw new Error("Content read admission authority is absent");
-					this.ports.admissions.assertActiveTicketInTransaction(
+					this.ports.admissions.assertReadTicketInTransaction(
 						tx,
 						context,
 						operation,

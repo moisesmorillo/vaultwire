@@ -117,8 +117,8 @@ describe("guide chain lookup", () => {
 			const { chain } = chainOf(storage, "PROJECTS/Alpha/note.md");
 			expect(chain).toEqual({
 				guides: [
-					{ path: "AGENTS.md", rev: 1, usable: true },
-					{ path: "Projects/agents.MD", rev: 4, usable: true },
+					{ path: "AGENTS.md", rev: 1 },
+					{ path: "Projects/agents.MD", rev: 4 },
 				],
 				problems: [],
 			});
@@ -129,9 +129,7 @@ describe("guide chain lookup", () => {
 		await withTextStore(async ({ storage }) => {
 			await putFile(storage, "Docs/GUÍA.md", "rules");
 			const { chain } = chainOf(storage, "Docs/x.md", activeConfig("Guía.md"));
-			expect(chain.guides).toEqual([
-				{ path: "Docs/GUÍA.md", rev: 1, usable: true },
-			]);
+			expect(chain.guides).toEqual([{ path: "Docs/GUÍA.md", rev: 1 }]);
 		});
 	});
 
@@ -140,7 +138,7 @@ describe("guide chain lookup", () => {
 			await putFile(storage, "AGENTS.md", "", { deleted: true, rev: 3 });
 			await putFile(storage, "a/AGENTS.md", "rules");
 			expect(chainOf(storage, "a/b/note.md").chain).toEqual({
-				guides: [{ path: "a/AGENTS.md", rev: 1, usable: true }],
+				guides: [{ path: "a/AGENTS.md", rev: 1 }],
 				problems: [],
 			});
 		});
@@ -150,7 +148,7 @@ describe("guide chain lookup", () => {
 		await withTextStore(async ({ storage }) => {
 			await putFile(storage, "a/AGENTS.md", "rules");
 			expect(chainOf(storage, "a/AGENTS.md").chain.guides).toEqual([
-				{ path: "a/AGENTS.md", rev: 1, usable: true },
+				{ path: "a/AGENTS.md", rev: 1 },
 			]);
 		});
 	});
@@ -171,13 +169,8 @@ describe("guide chain lookup", () => {
 			await putFile(storage, "a/AGENTS.md", "x".repeat(65_537));
 			expect(chainOf(storage, "a/note.md").chain).toEqual({
 				guides: [
-					{ path: "AGENTS.md", rev: 1, usable: true },
-					{
-						path: "a/AGENTS.md",
-						rev: 1,
-						usable: false,
-						reason: "too_large",
-					},
+					{ path: "AGENTS.md", rev: 1 },
+					{ path: "a/AGENTS.md", rev: 1 },
 				],
 				problems: [{ path: "a/AGENTS.md", reason: "too_large" }],
 			});
@@ -188,7 +181,7 @@ describe("guide chain lookup", () => {
 		await withTextStore(async ({ storage }) => {
 			await putFile(storage, "AGENTS.md", "rules", { kind: "blob" });
 			expect(chainOf(storage, "note.md").chain).toEqual({
-				guides: [{ path: "AGENTS.md", rev: 1, usable: false, reason: "blob" }],
+				guides: [{ path: "AGENTS.md", rev: 1 }],
 				problems: [{ path: "AGENTS.md", reason: "blob" }],
 			});
 		});

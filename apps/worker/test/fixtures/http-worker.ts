@@ -87,12 +87,7 @@ const worker = createWorker(
 				return result;
 			},
 			authorize: async (context, intent, admissionId?: string) => {
-				const result = await stub.authorize(
-					context,
-					intent,
-					"rest",
-					admissionId,
-				);
+				const result = await vault.authorize(context, intent, admissionId);
 				if (shouldFailAfter(request, "authorize"))
 					throw new Error("Simulated RPC response loss");
 				return result;

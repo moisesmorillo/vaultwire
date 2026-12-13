@@ -1062,9 +1062,9 @@ export class Vault extends DurableObject<Env> {
 	 * the `rest` route or while the feature is off, so `guideTokens` are ignored there. An invalid
 	 * configuration gives an `invalid` gate. Otherwise the Vault reads or creates the token key in a
 	 * short transaction (a bad stored key also gives an `invalid` gate), then verifies each token
-	 * for the caller grant with Web Crypto. Tokens that are not 8 strings of at most 1,024
-	 * characters fail with `invalid_request`. The gate itself runs later, inside the transactions,
-	 * after any receipt replay.
+	 * for the caller grant with Web Crypto. More than 8 tokens, or a token longer than 1,024
+	 * characters, fails with `invalid_request` (before any replay). The gate itself runs later,
+	 * inside the transactions, after any receipt replay.
 	 */
 	private async guideWriteGate(
 		context: AuthorizationContext,

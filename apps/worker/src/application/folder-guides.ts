@@ -93,13 +93,13 @@ export function isUsableGuideSize(size: number): boolean {
 	return size <= FOLDER_GUIDE_LIMITS.maxGuideBytes;
 }
 
-/** One live guide of a chain, with the revision that the lookup selected. */
+/**
+ * One live guide of a chain, with the revision that the lookup selected. An unusable guide
+ * also appears in {@link GuideChain.problems} with its reason.
+ */
 export type GuideChainEntry = {
 	path: string;
 	rev: number;
-	usable: boolean;
-	/** Present only when `usable` is false. */
-	reason?: "too_large" | "blob";
 };
 
 /**

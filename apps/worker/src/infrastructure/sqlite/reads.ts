@@ -59,7 +59,7 @@ export class SqliteReadStore {
 			readIntent([], undefined),
 		);
 		return this.db.transaction((tx) => {
-			this.admissions.assertActiveTicketInTransaction(
+			this.admissions.assertReadTicketInTransaction(
 				tx,
 				context,
 				operation,
@@ -101,7 +101,7 @@ export class SqliteReadStore {
 			readIntent([path], undefined),
 		);
 		return this.db.transaction((tx) => {
-			this.admissions.assertActiveTicketInTransaction(
+			this.admissions.assertReadTicketInTransaction(
 				tx,
 				context,
 				operation,
@@ -140,7 +140,7 @@ export class SqliteReadStore {
 				parsed.epoch,
 				parsed.collection === "history" ? parsed.path : undefined,
 			);
-			this.admissions.assertActiveTicketInTransaction(
+			this.admissions.assertReadTicketInTransaction(
 				tx,
 				context,
 				operation,

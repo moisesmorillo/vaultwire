@@ -1058,6 +1058,133 @@ describe("idempotency claims after a gate refusal", () => {
 		});
 	});
 
+	/** One definitive refusal: seed the vault, then run the refused tool under `key`. */
+	type ClaimRefusalCase = readonly [
+		name: string,
+		kind: "guide_required" | "guide_protected" | "guide_unusable",
+		setup: (fixture: GateFixture) => Promise<void>,
+		run: (fixture: GateFixture, key: string) => Promise<McpMutationOutcome>,
+	];
+
+	/**
+	 * One case per definitive refusal path that the `create_note` claim test does not cover: a
+	 * computed tool refused in its snapshot transaction, a protected guide, and an unusable guide.
+	 */
+	const CLAIM_REFUSALS: readonly ClaimRefusalCase[] = [
+		[
+			"append_to_note without tokens (refused in the snapshot transaction)",
+			"guide_required",
+			async (fixture) => {
+				await seed(fixture, "a/AGENTS.md", "folder rules");
+				await seed(fixture, "a/note.md", "body\n");
+			},
+			(fixture, key) =>
+				appendMcpNote(
+					fixture.mcp,
+					CALLER,
+					{
+						path: "a/note.md",
+						text: "tail\n",
+						epoch: EPOCH,
+						idempotency_key: key,
+					},
+					DONE,
+				),
+		],
+		[
+			"append_to_note at a guide",
+			"guide_protected",
+			async (fixture) => {
+				await seed(fixture, "a/AGENTS.md", "folder rules");
+			},
+			async (fixture, key) =>
+				appendMcpNote(
+					fixture.mcp,
+					CALLER,
+					{
+						path: "a/AGENTS.md",
+						text: "tail\n",
+						epoch: EPOCH,
+						idempotency_key: key,
+						guide_tokens: [await tokenOf(fixture, "a/AGENTS.md")],
+					},
+					DONE,
+				),
+		],
+		[
+			"create_note below a too-large guide",
+			"guide_unusable",
+			async (fixture) => {
+				await putRaw(fixture.storage, "a/AGENTS.md", "x".repeat(65_537));
+			},
+			(fixture, key) =>
+				createMcpNote(
+					fixture.mcp,
+					CALLER,
+					{
+						path: "a/x.md",
+						content: "x",
+						epoch: EPOCH,
+						idempotency_key: key,
+					},
+					DONE,
+				),
+		],
+	];
+
+	it.each(CLAIM_REFUSALS)(
+		"deletes the claim after the %s refusal, so a same-key retry is refused again at once",
+		async (_name, kind, setup, run) => {
+			await withGateVault("AGENTS.md", async (fixture) => {
+				await setup(fixture);
+				const key = freshKey();
+				const refused = await run(fixture, key);
+				expect(refused).toMatchObject({ ok: false, failure: { kind } });
+				expect(claimCount(fixture.storage, key)).toBe(0);
+				// The first admission is still unsettled; a kept claim would answer idempotency_in_progress.
+				const retried = await run(fixture, key);
+				expect(retried).toMatchObject({ ok: false, failure: { kind } });
+				expect(claimCount(fixture.storage, key)).toBe(0);
+				await settle(refused);
+				await settle(retried);
+				expect(claimCount(fixture.storage, key)).toBe(0);
+			});
+		},
+	);
+
+	it.each([
+		["9 tokens", Array.from({ length: 9 }, () => "t")],
+		["a token of 1,025 characters", ["t".repeat(1_025)]],
+	])(
+		"refuses %s with invalid_request before a stored receipt replays",
+		async (_case, tokens) => {
+			await withGateVault("AGENTS.md", async (fixture) => {
+				const key = freshKey();
+				/** Create `x.md` under the fixed key with `guide_tokens`, and settle the outcome. */
+				const create = (guideTokens: string[]) =>
+					createMcpNote(
+						fixture.mcp,
+						CALLER,
+						{
+							path: "x.md",
+							content: "x",
+							epoch: EPOCH,
+							idempotency_key: key,
+							guide_tokens: guideTokens,
+						},
+						DONE,
+					).then(settle);
+				await seed(fixture, "AGENTS.md", "root rules");
+				const created = await create([await tokenOf(fixture, "AGENTS.md")]);
+				expect(created.ok).toBe(true);
+				expect(await create(tokens)).toMatchObject({
+					ok: false,
+					failure: { kind: "invalid_request" },
+				});
+			});
+		},
+	);
+
 	it("keeps the claim of a guide_config_invalid refusal until settlement", async () => {
 		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 		try {

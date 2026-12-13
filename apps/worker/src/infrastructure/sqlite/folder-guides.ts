@@ -73,17 +73,8 @@ export function readGuideChain(
 				: isUsableGuideSize(row.size)
 					? undefined
 					: ("too_large" as const);
-		if (reason === undefined)
-			chain.guides.push({ path: row.path, rev: row.rev, usable: true });
-		else {
-			chain.guides.push({
-				path: row.path,
-				rev: row.rev,
-				usable: false,
-				reason,
-			});
-			chain.problems.push({ path: row.path, reason });
-		}
+		chain.guides.push({ path: row.path, rev: row.rev });
+		if (reason !== undefined) chain.problems.push({ path: row.path, reason });
 	}
 	return chain;
 }

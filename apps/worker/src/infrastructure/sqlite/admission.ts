@@ -608,8 +608,12 @@ export class SqliteAdmissionAuthority {
 		}
 	}
 
-	/** Check native policy, ticket identity, deadline, and key ownership without consuming the ticket. */
-	assertActiveTicketInTransaction(
+	/**
+	 * Check native policy, ticket identity, deadline, and key ownership of a read ticket without
+	 * consuming it. Read tickets only; no route check, because reads are never published.
+	 * Publication paths use {@link SqliteAdmissionAuthority.assertMutationTicketInTransaction}.
+	 */
+	assertReadTicketInTransaction(
 		tx: VaultTransaction,
 		context: AuthorizationContext,
 		operation: PreparedOperation,
@@ -620,8 +624,8 @@ export class SqliteAdmissionAuthority {
 	}
 
 	/**
-	 * Check an active mutation ticket as {@link SqliteAdmissionAuthority.assertActiveTicketInTransaction}
-	 * does, then check that the ticket carries the caller's route. Publication paths use it
+	 * Check an active mutation ticket for native policy, ticket identity, deadline, and key
+	 * ownership, then check that the ticket carries the caller's route. Publication paths use it
 	 * before they read or change file state.
 	 *
 	 * @throws AdmissionDenied with `invalid_ticket` for another stored route, or with

@@ -134,7 +134,7 @@ export class SqliteNoteQueryStore {
 				? undefined
 				: decodeQueryCursor(parsed.cursor);
 		return this.db.transaction((tx) => {
-			this.admissions.assertActiveTicketInTransaction(
+			this.admissions.assertReadTicketInTransaction(
 				tx,
 				context,
 				operation,

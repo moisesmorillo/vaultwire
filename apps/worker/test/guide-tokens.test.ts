@@ -99,6 +99,22 @@ describe("guide token codec", () => {
 		expect(await verifyGuideToken(key, token, GRANT)).toEqual(RECORD);
 	});
 
+	it("signs the known-answer vector of the spec MAC layout", async () => {
+		// Computed outside the implementation: HMAC-SHA256 with key bytes 0..31 over
+		// "vaultwire-guide-token-v1", 0x00, payload, u16be grant length, grant UTF-8.
+		const key = await fixedKey();
+		expect(await signGuideToken(key, RECORD, GRANT)).toBe(
+			"gt1.ASNFZ4mrze8BI0VniavN7wAAAAAAAAAHABhQcm9qZWN0cy9BbHBoYS9BR0VOVFMubWQ.hzwU-LRQEcZFRdFHgc2c6fIYcsKQhLGAsINlvZMm8_s",
+		);
+	});
+
+	it("computes the same MAC with the test helper as the signer (positive control)", async () => {
+		const key = await fixedKey();
+		const token = await signGuideToken(key, RECORD, GRANT);
+		const [, payload, mac] = token.split(".") as [string, string, string];
+		expect(await macFor(key, bytesOf(payload), GRANT)).toBe(mac);
+	});
+
 	it("signs the longest path within the token length bound", async () => {
 		const key = await fixedKey();
 		const path = `${"a".repeat(250)}/${"b".repeat(251)}/AGENTS.md`;
