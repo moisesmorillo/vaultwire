@@ -47,8 +47,17 @@ export interface PiSessionEntry {
 	type: string;
 	/** Extension message type of a `custom_message` entry. */
 	customType?: string;
-	/** Text, or text and image blocks, of a message entry. */
+	/** Text, or text and image blocks, of a `custom_message` entry. */
 	content?: unknown;
+	/** Message of a `message` entry, for example a tool result. */
+	message?: {
+		/** Message role, for example `toolResult`. */
+		role?: string;
+		/** Tool name of a `toolResult` message. */
+		toolName?: string;
+		/** Text, or text and image blocks. */
+		content?: unknown;
+	};
 }
 
 /** `input`: user input arrives, before skill and template expansion. */
@@ -91,7 +100,7 @@ export interface PiAgentSettledEvent {
 
 /**
  * `tool_result`: one tool call finished. For `bash`, `input.command` is the command. Pi 1.8
- * gives no `details` for `bash`.
+ * sets `details` for `bash` only when it truncated the output. The extension does not read it.
  */
 export interface PiToolResultEvent {
 	/** Tool name, for example `bash`. */

@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import { processAlive } from "@memory-pi/live";
 import type { MemoryCore } from "@memory-pi/register";
 import {
 	automaticRecall,
@@ -15,8 +16,10 @@ import {
 	flushStaged,
 	observeTest,
 	proposeCandidate,
+	sessionWrittenAt,
 	settlePendingFlush,
 	settlePendingRefresh,
+	stagedSessionKeys,
 } from "@vaultwire/memory-core";
 
 /**
@@ -60,4 +63,8 @@ export const defaultCore: MemoryCore = {
 	observeTest,
 	settlePendingFlush,
 	settlePendingRefresh,
+	stagedSessionKeys,
+	sessionWrittenAt,
+	pid: process.pid,
+	isAlive: processAlive,
 };

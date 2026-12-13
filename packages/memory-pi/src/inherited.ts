@@ -4,27 +4,17 @@
  * core injected-fact check then cannot see those blocks, so the extension checks them here.
  * @packageDocumentation
  */
-import type { PiContext } from "@memory-pi/pi-api";
+import type { PiContext, PiSessionEntry } from "@memory-pi/pi-api";
+import {
+	MEMORY_RECALL_TOOL,
+	referenceFingerprints,
+	textFingerprint,
+} from "@vaultwire/memory-core";
 
 /** Pi message type of the injected recall block. */
 export const RECALL_MESSAGE_TYPE = "vaultwire-memory";
 
-/**
- * One entry of a core reference block: its header line, then `condition:` and `learning:`. The
- * text of each field runs to the next entry header or to the closing tag.
- */
-const BLOCK_ENTRY =
-	/^\[\d+\] [^\n]*\ncondition: ([\s\S]*?)\nlearning: ([\s\S]*?)(?=\n\[\d+\] |\n<\/vaultwire-memory-reference>)/gm;
-
-/**
- * Comparable form of one text, the same rule as the core fingerprint: NFC, collapsed white
- * space, trimmed and in lower case.
- */
-function comparable(text: string): string {
-	return text.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
-}
-
-/** Text of one message entry content: a string, or the joined text blocks. */
+/** Text of one message content: a string, or the joined text blocks. */
 function contentText(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return "";
@@ -41,31 +31,46 @@ function contentText(content: unknown): string {
 }
 
 /**
- * Comparable conditions and learnings of every recall block in the current branch, the
- * blocks copied from a parent session included.
+ * Text of one entry that can hold recall blocks: an automatic recall message
+ * (`custom_message` of {@link RECALL_MESSAGE_TYPE}) or a `memory_recall` tool result. Any other
+ * entry gives `undefined`.
  */
-export function branchRecalledTexts(ctx: PiContext): Set<string> {
-	const texts = new Set<string>();
-	for (const entry of ctx.sessionManager.getBranch()) {
-		if (
-			entry.type !== "custom_message" ||
-			entry.customType !== RECALL_MESSAGE_TYPE
-		)
-			continue;
-		for (const match of contentText(entry.content).matchAll(BLOCK_ENTRY))
-			for (const text of [match[1], match[2]])
-				if (text) texts.add(comparable(text));
-	}
-	return texts;
+function recallText(entry: PiSessionEntry): string | undefined {
+	if (entry.type === "custom_message")
+		return entry.customType === RECALL_MESSAGE_TYPE
+			? contentText(entry.content)
+			: undefined;
+	if (
+		entry.type === "message" &&
+		entry.message?.role === "toolResult" &&
+		entry.message.toolName === MEMORY_RECALL_TOOL.name
+	)
+		return contentText(entry.message.content);
+	return undefined;
 }
 
 /**
- * Whether candidate `input` has a `learning` equal to a condition or learning of a recall
- * block in the current branch. Input without a string `learning` gives `false`, and the core
- * schema check then refuses it.
+ * Core fingerprints of every condition and learning in the recall blocks of the current
+ * branch, the blocks copied from a parent session included.
+ */
+export function branchRecallFingerprints(ctx: PiContext): Set<string> {
+	const fingerprints = new Set<string>();
+	for (const entry of ctx.sessionManager.getBranch()) {
+		const text = recallText(entry);
+		if (text !== undefined)
+			for (const fingerprint of referenceFingerprints(text))
+				fingerprints.add(fingerprint);
+	}
+	return fingerprints;
+}
+
+/**
+ * Whether candidate `input` has a `learning` equal, by core fingerprint, to a condition or
+ * learning of a recall block in the current branch. Input without a string `learning` gives
+ * `false`, and the core schema check then refuses it.
  */
 export function copiesBranchRecall(ctx: PiContext, input: unknown): boolean {
 	const learning = (input as { learning?: unknown } | null)?.learning;
 	if (typeof learning !== "string") return false;
-	return branchRecalledTexts(ctx).has(comparable(learning));
+	return branchRecallFingerprints(ctx).has(textFingerprint(learning));
 }

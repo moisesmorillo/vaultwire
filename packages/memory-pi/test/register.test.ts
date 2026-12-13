@@ -1,4 +1,4 @@
-import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sessionContext, sessionKeyOf } from "@memory-pi/context";
@@ -9,7 +9,15 @@ import {
 } from "@memory-pi/register";
 import { fakeContext, fakePi } from "@memory-pi/test-fixtures/fake-pi";
 import type { FlushReport, MemoryRuntime } from "@vaultwire/memory-core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 
 /** Session ID of the fixture Pi session, a UUIDv7 like Pi gives. */
 const SESSION = "01a27073-fa9b-771d-95ac-4b0cda3ac6b7";
@@ -19,6 +27,23 @@ const NOW = 1_800_000_000_000;
 
 /** Temporary folders that each test removes after it ends. */
 const cleanup: string[] = [];
+
+/** Process ID of the fake core: a fixed number, never the test process. */
+const OWN_PID = 4242;
+
+/** Process ID of another live Pi process in the fake core. */
+const LIVE_PID = 5151;
+
+/** Memory home of the fake runtime, one per file. */
+let home: string;
+
+beforeAll(async () => {
+	home = await mkdtemp(join(tmpdir(), "vw-memory-pi-home-"));
+});
+
+afterAll(async () => {
+	await rm(home, { recursive: true, force: true });
+});
 
 afterEach(async () => {
 	for (const path of cleanup.splice(0))
@@ -46,7 +71,7 @@ function emptyReport(message?: string): FlushReport {
 /** Make a fake core whose functions are spies with safe defaults. */
 function fakeCore(overrides: Partial<MemoryCore> = {}): MemoryCore {
 	const runtime = {
-		directories: { config: "/c", state: "/s" },
+		directories: { config: join(home, "config"), state: join(home, "state") },
 	} as MemoryRuntime;
 	let turn = 0;
 	return {
@@ -69,6 +94,10 @@ function fakeCore(overrides: Partial<MemoryCore> = {}): MemoryCore {
 		observeTest: vi.fn(async () => ({ status: "observed" as const })),
 		settlePendingFlush: vi.fn(async () => true),
 		settlePendingRefresh: vi.fn(async () => true),
+		stagedSessionKeys: vi.fn(async () => []),
+		sessionWrittenAt: vi.fn(async () => undefined),
+		pid: OWN_PID,
+		isAlive: vi.fn((pid: number) => pid === LIVE_PID || pid === OWN_PID),
 		...overrides,
 	};
 }
@@ -85,19 +114,21 @@ function recallBlock(condition: string, learning: string): string {
 	].join("\n");
 }
 
-/** Write one Pi session file with a header line and set its change time. */
-async function sessionFile(
-	folder: string,
-	id: string,
-	mtime: number,
-): Promise<string> {
-	const path = join(folder, `${id}.jsonl`);
+/** Write one Pi session file with its header line. */
+async function sessionFile(folder: string, id: string): Promise<string> {
+	const path = join(folder, `2026-12-13T00-00-00-000Z_${id}.jsonl`);
 	await writeFile(
 		path,
 		`${JSON.stringify({ type: "session", version: 3, id, cwd: "/w" })}\n{"type":"message"}\n`,
 	);
-	await utimes(path, mtime / 1000, mtime / 1000);
 	return path;
+}
+
+/** Write the liveness file of `key` with `pid`, as a Pi process at its session start. */
+async function liveFile(key: string, pid: number): Promise<void> {
+	const folder = join(home, "state", "pi-live");
+	await mkdir(folder, { recursive: true });
+	await writeFile(join(folder, `${key}.pid`), `${pid}\n`);
 }
 
 describe("registerMemoryExtension", () => {
@@ -272,22 +303,42 @@ describe("registerMemoryExtension", () => {
 		]);
 	});
 
-	it("flushes the stranded entries of earlier sessions at session start, oldest first", async () => {
+	it("flushes stranded keys oldest first, skips live and recent ones, and includes ephemeral ones", async () => {
 		const folder = await mkdtemp(join(tmpdir(), "vw-memory-pi-sessions-"));
 		cleanup.push(folder);
-		const current = await sessionFile(folder, SESSION, NOW);
-		await sessionFile(folder, "old-session-1", NOW - 3_600_000);
-		await sessionFile(folder, "old-session-2", NOW - 600_000);
-		await sessionFile(folder, "live-session", NOW - 60_000);
-		const previous = await sessionFile(folder, "just-left", NOW - 1_000);
-		await writeFile(join(folder, "broken.jsonl"), "not json\n");
-		await utimes(
-			join(folder, "broken.jsonl"),
-			(NOW - 3_600_000) / 1000,
-			(NOW - 3_600_000) / 1000,
-		);
+		const previous = await sessionFile(folder, "just-left");
+		const old = sessionKeyOf("old-session");
+		const ephemeral = sessionKeyOf("ephemeral-session");
+		const liveParent = sessionKeyOf("live-parent");
+		const recent = sessionKeyOf("recent-session");
+		const ended = sessionKeyOf("ended-in-this-process");
+		await liveFile(liveParent, LIVE_PID);
+		await liveFile(ended, OWN_PID);
+		await liveFile(old, 9999);
+		const writtenAt: Record<string, number> = {
+			[old]: NOW - 3_600_000,
+			[ephemeral]: NOW - 600_000,
+			[liveParent]: NOW - 3_600_000,
+			[recent]: NOW - 60_000,
+			[ended]: NOW - 1_200_000,
+			[sessionKeyOf("just-left")]: NOW - 1_000,
+		};
 		const pi = fakePi();
-		const core = fakeCore();
+		const core = fakeCore({
+			stagedSessionKeys: vi.fn(async () =>
+				[
+					old,
+					ephemeral,
+					liveParent,
+					recent,
+					ended,
+					sessionKeyOf(SESSION),
+					sessionKeyOf("just-left"),
+					"claude-1234",
+				].sort(),
+			),
+			sessionWrittenAt: vi.fn(async (_runtime, key: string) => writtenAt[key]),
+		});
 		vi.mocked(core.flushStaged)
 			.mockResolvedValueOnce(emptyReport("Vaultwire memory: 1 created."))
 			.mockResolvedValueOnce({
@@ -295,10 +346,7 @@ describe("registerMemoryExtension", () => {
 				pending: { uncertain: 0, deferred: 1 },
 			});
 		registerMemoryExtension(pi, core);
-		const ctx = fakeContext(SESSION, {
-			sessionDir: folder,
-			sessionFile: current,
-		});
+		const ctx = fakeContext(SESSION, { sessionDir: folder });
 		await pi.emit(
 			"session_start",
 			{ reason: "new", previousSessionFile: previous },
@@ -306,8 +354,9 @@ describe("registerMemoryExtension", () => {
 		);
 		const calls = vi.mocked(core.flushStaged).mock.calls;
 		expect(calls.map((call) => call[1].sessionKey)).toEqual([
-			sessionKeyOf("old-session-1"),
-			sessionKeyOf("old-session-2"),
+			old,
+			ended,
+			ephemeral,
 			sessionKeyOf("just-left"),
 		]);
 		for (const call of calls) {
@@ -322,32 +371,33 @@ describe("registerMemoryExtension", () => {
 				level: "info",
 			},
 		]);
+		expect(
+			(await readdir(join(home, "state", "pi-live"))).includes(
+				`${sessionKeyOf(SESSION)}.pid`,
+			),
+		).toBe(true);
 	});
 
 	it("stops the stranded flush at the budget", async () => {
-		const folder = await mkdtemp(join(tmpdir(), "vw-memory-pi-sessions-"));
-		cleanup.push(folder);
-		await sessionFile(folder, "old-session-1", NOW - 3_600_000);
-		await sessionFile(folder, "old-session-2", NOW - 600_000);
 		let clock = 0;
 		const pi = fakePi();
 		const core = fakeCore({
 			clock: vi.fn(() => clock),
+			stagedSessionKeys: vi.fn(async () => [
+				sessionKeyOf("old-1"),
+				sessionKeyOf("old-2"),
+			]),
 			flushStaged: vi.fn(async () => {
 				clock += 1_500;
 				return emptyReport();
 			}),
 		});
 		registerMemoryExtension(pi, core);
-		await pi.emit(
-			"session_start",
-			{ reason: "startup" },
-			fakeContext(SESSION, { sessionDir: folder }),
-		);
+		await pi.emit("session_start", { reason: "startup" }, fakeContext(SESSION));
 		expect(core.flushStaged).toHaveBeenCalledTimes(1);
 	});
 
-	it("never flushes at session start without a session folder", async () => {
+	it("flushes nothing at session start when no key holds entries", async () => {
 		const pi = fakePi();
 		const core = fakeCore();
 		registerMemoryExtension(pi, core);
@@ -536,14 +586,27 @@ describe("registerMemoryExtension", () => {
 					),
 				},
 				{
-					type: "custom_message",
-					customType: RECALL_MESSAGE_TYPE,
-					content: [
-						{
-							type: "text",
-							text: recallBlock("When tests hang", "Set a timeout."),
-						},
-					],
+					type: "message",
+					message: {
+						role: "toolResult",
+						toolName: "memory_recall",
+						content: [
+							{
+								type: "text",
+								text: recallBlock("When tests hang", "Set a timeout."),
+							},
+						],
+					},
+				},
+				{
+					type: "message",
+					message: {
+						role: "toolResult",
+						toolName: "bash",
+						content: [
+							{ type: "text", text: recallBlock("Bash said", "Not memory.") },
+						],
+					},
 				},
 			],
 		});
@@ -570,9 +633,9 @@ describe("registerMemoryExtension", () => {
 				isError: true,
 			});
 		}
-		for (const learning of ["Not a block.", "Read CLAUDE_PID"])
+		for (const learning of ["Not a block.", "Read CLAUDE_PID", "Not memory."])
 			await propose?.execute("c", { learning }, undefined, undefined, ctx);
-		expect(core.proposeCandidate).toHaveBeenCalledTimes(2);
+		expect(core.proposeCandidate).toHaveBeenCalledTimes(3);
 	});
 
 	it("returns the core recall shapes, with isError on a refusal", async () => {
@@ -668,12 +731,15 @@ describe("registerMemoryExtension", () => {
 		);
 	});
 
-	it("settles at shutdown in order and sends nothing", async () => {
-		const pi = fakePi();
+	it("settles only at quit, within one shared budget, and sends nothing", async () => {
+		let clock = 0;
 		const order: string[] = [];
+		const pi = fakePi();
 		const core = fakeCore({
+			clock: vi.fn(() => clock),
 			settlePendingFlush: vi.fn(async (ms: number) => {
 				order.push(`flush:${ms}`);
+				clock += 4_000;
 				return true;
 			}),
 			settlePendingRefresh: vi.fn(async (ms: number) => {
@@ -683,15 +749,20 @@ describe("registerMemoryExtension", () => {
 		});
 		registerMemoryExtension(pi, core);
 		const ctx = fakeContext(SESSION);
+		await pi.emit("session_start", { reason: "startup" }, ctx);
+		const live = join(home, "state", "pi-live", `${sessionKeyOf(SESSION)}.pid`);
+		await expect(readdir(join(home, "state", "pi-live"))).resolves.toContain(
+			`${sessionKeyOf(SESSION)}.pid`,
+		);
+		for (const reason of ["reload", "new", "resume", "fork"] as const)
+			await pi.emit("session_shutdown", { reason }, ctx);
+		expect(order).toEqual([]);
 		await pi.emit("session_shutdown", { reason: "quit" }, ctx);
-		await pi.emit("session_shutdown", { reason: "quit" }, ctx);
-		expect(order).toEqual([
-			"flush:10000",
-			"refresh:10000",
-			"flush:10000",
-			"refresh:10000",
-		]);
+		expect(order).toEqual(["flush:10000", "refresh:6000"]);
 		expect(core.flushStaged).not.toHaveBeenCalled();
+		await expect(
+			readdir(join(home, "state", "pi-live")),
+		).resolves.not.toContain(live.split("/").pop());
 	});
 
 	it("makes each handler a no-op when the runtime build fails, and retries later", async () => {

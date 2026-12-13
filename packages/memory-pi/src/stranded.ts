@@ -1,28 +1,48 @@
 /**
- * Find the session keys of earlier Pi sessions of the same working directory, so their staged
- * entries do not stay in the store after `/new`, `/resume`, `/fork` or an exit.
+ * Find the Pi session keys whose staged entries an ended session left behind, so they do not
+ * stay in the store after `/new`, `/resume`, `/fork`, an exit or an ephemeral session.
  * @packageDocumentation
  */
-import { open, readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { open } from "node:fs/promises";
 import { sessionKeyOf } from "@memory-pi/context";
-import type { PiContext } from "@memory-pi/pi-api";
-
-/** Most other session files that one scan reads, the newest ones. */
-export const MAX_SCANNED_SESSIONS = 64;
+import { livePid } from "@memory-pi/live";
+import type { MemoryRuntime } from "@vaultwire/memory-core";
 
 /**
- * A session file that changed within this many milliseconds can belong to a live Pi process,
- * so the scan skips it. The session before a replacement in this process is always included.
+ * A key whose core session state changed within this many milliseconds can belong to a live
+ * Pi process without a liveness file, so the scan skips it. The session that this process just
+ * left is the only exception.
  */
 export const QUIET_SESSION_MS = 5 * 60_000;
 
 /** Bytes of a session file that the scan reads to find its header line. */
 const HEADER_BYTES = 4096;
 
+/** Inputs of {@link strandedSessionKeys}. */
+export interface StrandedScan {
+	/** Memory runtime, for the core state and the liveness files. */
+	runtime: MemoryRuntime;
+	/** Key of the current session. The scan never returns it. */
+	currentKey: string;
+	/** Session file that this process just left, or `undefined`. */
+	previousSessionFile: string | undefined;
+	/** Every session key with staged entries, from the core `stagedSessionKeys`. */
+	stagedKeys: readonly string[];
+	/** Time of the last core state write of one key, from the core `sessionWrittenAt`. */
+	writtenAt: (key: string) => Promise<number | undefined>;
+	/** Process ID of this process. */
+	pid: number;
+	/** Whether a process exists. */
+	isAlive: (pid: number) => boolean;
+	/** Wall clock in Unix milliseconds. */
+	now: number;
+	/** Whether the flush budget is over. The scan then stops and returns what it has. */
+	expired: () => boolean;
+}
+
 /**
  * Read the session ID from the header line of one session file, or `undefined` when the first
- * line is not a session header. The scan reads no other entry.
+ * line is not a session header. It reads no other entry.
  */
 async function sessionIdOf(path: string): Promise<string | undefined> {
 	const handle = await open(path, "r");
@@ -42,44 +62,34 @@ async function sessionIdOf(path: string): Promise<string | undefined> {
 }
 
 /**
- * Session keys of earlier sessions of this working directory, oldest first, without the current
- * session. It includes `previousSessionFile`, the session that this process just left, and
- * the {@link MAX_SCANNED_SESSIONS} newest other session files that did not change in the last
- * {@link QUIET_SESSION_MS}. A read failure skips that file. A missing folder gives no key.
+ * Pi session keys with staged entries that ended sessions left, oldest core state first. The
+ * source is the core list of staged keys, so a session without a session file (`--no-session`)
+ * counts too. Keys of other hosts (no `pi-` prefix) and the current key never count. The scan
+ * skips a key:
  *
- * @param now - Wall clock in Unix milliseconds.
+ * - whose liveness file names another process that exists, or
+ * - whose core state changed within {@link QUIET_SESSION_MS}, except the key of
+ *   `previousSessionFile`, which this process just left.
+ *
+ * A liveness file with this process ID belongs to a session that this process ended. The scan
+ * stops when `expired` returns `true`.
  */
 export async function strandedSessionKeys(
-	ctx: PiContext,
-	previousSessionFile: string | undefined,
-	now: number,
+	scan: StrandedScan,
 ): Promise<string[]> {
-	const current = ctx.sessionManager.getSessionFile();
-	const files: { path: string; mtime: number }[] = [];
-	try {
-		const folder = ctx.sessionManager.getSessionDir();
-		for (const name of await readdir(folder)) {
-			if (!name.endsWith(".jsonl")) continue;
-			const path = join(folder, name);
-			if (path === current || path === previousSessionFile) continue;
-			const info = await stat(path).catch(() => undefined);
-			if (info && now - info.mtimeMs >= QUIET_SESSION_MS)
-				files.push({ path, mtime: info.mtimeMs });
-		}
-	} catch {
-		// No session folder: only the previous session can hold entries.
+	const previousId = scan.previousSessionFile
+		? await sessionIdOf(scan.previousSessionFile).catch(() => undefined)
+		: undefined;
+	const previousKey = previousId ? sessionKeyOf(previousId) : undefined;
+	const found: { key: string; at: number }[] = [];
+	for (const key of scan.stagedKeys) {
+		if (scan.expired()) break;
+		if (!/^pi-[0-9a-f]{32}$/.test(key) || key === scan.currentKey) continue;
+		const pid = await livePid(scan.runtime, key);
+		if (pid !== undefined && pid !== scan.pid && scan.isAlive(pid)) continue;
+		const at = (await scan.writtenAt(key)) ?? 0;
+		if (key !== previousKey && scan.now - at < QUIET_SESSION_MS) continue;
+		found.push({ key, at });
 	}
-	files.sort((a, b) => a.mtime - b.mtime);
-	const paths = files.slice(-MAX_SCANNED_SESSIONS).map((file) => file.path);
-	if (previousSessionFile && previousSessionFile !== current)
-		paths.push(previousSessionFile);
-	const currentKey = sessionKeyOf(ctx.sessionManager.getSessionId());
-	const keys: string[] = [];
-	for (const path of paths) {
-		const id = await sessionIdOf(path).catch(() => undefined);
-		if (id === undefined) continue;
-		const key = sessionKeyOf(id);
-		if (key !== currentKey && !keys.includes(key)) keys.push(key);
-	}
-	return keys;
+	return found.sort((a, b) => a.at - b.at).map((item) => item.key);
 }

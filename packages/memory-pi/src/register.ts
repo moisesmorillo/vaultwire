@@ -8,6 +8,7 @@
 import { untilAborted } from "@memory-pi/abort";
 import { sessionContext } from "@memory-pi/context";
 import { copiesBranchRecall, RECALL_MESSAGE_TYPE } from "@memory-pi/inherited";
+import { clearLive, markLive } from "@memory-pi/live";
 import type {
 	PiContext,
 	PiExtensionApi,
@@ -30,15 +31,17 @@ import {
 	type observeTest,
 	type ProposeResult,
 	type proposeCandidate,
+	type sessionWrittenAt,
 	type settlePendingFlush,
 	type settlePendingRefresh,
+	type stagedSessionKeys,
 	type TestRun,
 } from "@vaultwire/memory-core";
 
 /**
- * Most milliseconds that `session_shutdown` waits for each kind of pending core work: first the
- * local writes of a flush, then a token refresh. The value comes from the core README contract.
- * Each wait returns at once when no work is pending.
+ * Most milliseconds that `session_shutdown` waits in total at quit for pending core work: first
+ * the local writes of a flush, then a token refresh in the time that is left. The value comes
+ * from the core README contract. Each wait returns at once when no work is pending.
  */
 export const SHUTDOWN_SETTLE_MS = 10_000;
 
@@ -75,6 +78,14 @@ export interface MemoryCore {
 	settlePendingFlush: typeof settlePendingFlush;
 	/** Wait for a token refresh that outlived its call. */
 	settlePendingRefresh: typeof settlePendingRefresh;
+	/** Session keys with staged entries. */
+	stagedSessionKeys: typeof stagedSessionKeys;
+	/** Time of the last core state write of one session key. */
+	sessionWrittenAt: typeof sessionWrittenAt;
+	/** Process ID of this Pi process, for its liveness file. */
+	pid: number;
+	/** Whether a process exists. */
+	isAlive: (pid: number) => boolean;
 }
 
 /**
@@ -107,13 +118,14 @@ function recallResult(outcome: DeliberateOutcome): PiToolResult {
  * - `before_agent_start`, user prompts only: automatic recall within the core deadline. A
  *   prompt from another extension starts no turn, no recall and no user statement. A context
  *   becomes one hidden message. A notice goes to the user only, and no handler opens a browser.
- * - `session_start`: flush the entries that earlier sessions of this working directory left
- *   staged, oldest first, within one flush budget.
+ * - `session_start`: write the liveness file of this session, then flush the entries that
+ *   ended Pi sessions left staged, oldest first, within one flush budget.
  * - `agent_settled`: flush within the core budget, also after an abort, because the staged
  *   entries belong to the finished turn. The user sees only the line that the core reports.
  * - `tool_result`: pass the raw fields of each `bash` call to the core, which decides whether
  *   the run is test evidence. The tool result does not change.
- * - `session_shutdown`: send nothing, and wait for pending flush writes and token refreshes.
+ * - `session_shutdown`: send nothing and remove the liveness file. At quit only, wait for
+ *   pending flush writes and token refreshes within one shared budget.
  * - Tools `memory_propose` and `memory_recall`: local staging and deliberate recall, with the
  *   core result shapes. A refusal is an error result for the model.
  *
@@ -184,12 +196,20 @@ export function registerMemoryExtension(
 		try {
 			const memory = await runtime();
 			if (!memory) return undefined;
+			const currentKey = sessionContext(ctx).sessionKey;
+			await markLive(memory, currentKey, core.pid).catch(() => {});
 			const deadline = core.clock() + FLUSH_BUDGET_MS;
-			const keys = await strandedSessionKeys(
-				ctx,
-				event.previousSessionFile,
-				core.now(),
-			);
+			const keys = await strandedSessionKeys({
+				runtime: memory,
+				currentKey,
+				previousSessionFile: event.previousSessionFile,
+				stagedKeys: await core.stagedSessionKeys(memory),
+				writtenAt: (key) => core.sessionWrittenAt(memory, key),
+				pid: core.pid,
+				isAlive: core.isAlive,
+				now: core.now(),
+				expired: () => core.clock() >= deadline,
+			});
 			for (const key of keys) {
 				const budgetMs = Math.floor(deadline - core.clock());
 				if (budgetMs <= 0) break;
@@ -243,10 +263,20 @@ export function registerMemoryExtension(
 		return undefined;
 	});
 
-	pi.on("session_shutdown", async () => {
+	pi.on("session_shutdown", async (event, ctx) => {
 		try {
+			const memory = await runtime();
+			if (memory) await clearLive(memory, sessionContext(ctx).sessionKey);
+		} catch {
+			// A stale liveness file names this process, which then counts as ended.
+		}
+		if (event.reason !== "quit") return undefined;
+		try {
+			const deadline = core.clock() + SHUTDOWN_SETTLE_MS;
 			await core.settlePendingFlush(SHUTDOWN_SETTLE_MS);
-			await core.settlePendingRefresh(SHUTDOWN_SETTLE_MS);
+			await core.settlePendingRefresh(
+				Math.max(0, Math.floor(deadline - core.clock())),
+			);
 		} catch {
 			// Shutdown continues. A lost refresh token needs a new enroll.
 		}

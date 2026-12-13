@@ -38,14 +38,22 @@ extension never opens a browser.
 |---|---|
 | `input` | Keeps the source of the latest input. |
 | `before_agent_start`, `messageType: "user"` | Automatic recall within 700 ms. A prompt that another extension sent (`input` source `extension`) starts no turn and no recall. A match becomes one hidden message for the model. A notice goes to the user only. Esc stops the wait. |
-| `session_start` | Flushes the entries that earlier sessions of this working directory left staged, oldest first, within one 1,500 ms budget. |
+| `session_start` | Writes the liveness file of this session. Flushes the entries that ended Pi sessions left staged, oldest first, within one 1,500 ms budget. See "Earlier sessions". |
 | `agent_settled` | Flushes the staged candidates of this session within 1,500 ms, also after an abort. The user sees only acknowledged results and the pending counts. |
-| `tool_result`, tool `bash` | Passes the raw fields to the core `observeTest`, whose `classifyTestRun` decides whether the run is test evidence. The outcome comes from `structuredContent.exit_code`. A run without an exit code (abort, timeout) or one that Esc stopped is `interrupted`, so the core records nothing. Never records output and never changes the result. |
-| `session_shutdown` | Sends nothing. Waits up to 10 seconds for pending flush writes, then up to 10 seconds for a token refresh. |
+| `tool_result`, tool `bash` | Passes the raw fields to the core `observeTest`, whose `classifyTestRun` decides whether the run is test evidence. The outcome comes from `structuredContent.exit_code`. A run without an exit code (abort, timeout) or one that Esc stopped is `interrupted`, so the core records nothing. Never records output and never changes the result. See "Extension load order". |
+| `session_shutdown` | Sends nothing and removes the liveness file. At quit only, waits for pending flush writes and then a token refresh, within one shared budget of 10 seconds. |
 | Tool `memory_propose` | Stages one candidate on this machine. Returns the core result as JSON. A rejection is an error result. |
 | Tool `memory_recall` | Deliberate recall, two calls in each turn. Returns the reference block, or the core refusal as JSON with an error result. Esc stops the wait. The token never reaches the model. |
 
 The skill `memory-recall` tells the model when to call the two tools.
+
+## Extension load order
+
+Pi runs `tool_result` handlers in extension load order, and each handler sees the result that
+earlier handlers returned. An extension that loads before this one can rewrite a `bash` result.
+If it removes `structuredContent` or its `exit_code`, this extension sees an interrupted run and
+records nothing. If it changes `exit_code`, this extension records the changed outcome. Load
+no extension that rewrites `bash` results before this one, or accept that its results decide.
 
 ## Session identity
 
@@ -59,19 +67,30 @@ The skill `memory-recall` tells the model when to call the two tools.
 
 ## Earlier sessions
 
-At each `session_start`, the extension sends the entries that earlier sessions left staged.
-It reads only the header line of each session file in the session folder of this working
-directory. It takes the session that this process just left, and the 64 newest other session
-files that did not change in the last 5 minutes. A newer file can belong to a live Pi process,
-so the extension leaves it to that process. Entries that stay staged go at a later session
-start, or with the flush command, which the core `flushCommand` builds. When entries stay
-staged, the notice names it:
+At each `session_start`, the extension writes a liveness file for its session key, then sends
+the entries that ended Pi sessions left staged, oldest first, within one 1,500 ms budget.
+
+- The source is the core `stagedSessionKeys`, so a session without a session file
+  (`--no-session`) counts too. Only `pi-` keys count. The extension does not scan the Pi
+  session folder. It reads only the header line of `previousSessionFile`.
+- The liveness file holds the process ID, under `<memory state>/pi-live/`. Pi removes it at
+  `session_shutdown`. A key whose liveness file names another process that exists stays with
+  that process.
+- A key whose core state changed in the last 5 minutes can belong to a live process without a
+  liveness file, so the extension skips it. The session that this process just left is the
+  only exception. An ephemeral session that this process just left has no session file, so
+  its entries wait 5 minutes.
+- The flush sends the entries of any `pi-` key, also one of another repository. Each entry
+  uses the grant of its own binding.
+
+Entries that stay staged go at a later session start, or with the flush command, which the
+core `flushCommand` builds. When entries stay staged, the notice names it:
 
 ```sh
 node "<package folder>/dist/cli.js" flush
 ```
 
- The extension never sends at `session_shutdown`.
+The extension never sends at `session_shutdown`.
 
 ## Recall blocks in the session history
 
@@ -81,15 +100,18 @@ keeps it, and the model sees it again on later requests of the same session.
 
 - A forked session copies the recall blocks of its parent, but its key starts with no recalled
   texts. Before the core check, `memory_propose` refuses with `injected_fact` a learning equal
-  to a condition or learning of any recall block in the current branch.
+  to a condition or learning of any recall block in the current branch. It reads the automatic
+  recall messages and the `memory_recall` tool results, with the core `referenceFingerprints`.
 - `/export` and `/share` include extension messages (Pi docs, "Export or share a session"). So
   an exported or shared session contains the recall blocks. Review a session before you share it.
 
 ## In-process exit contract
 
 Pi runs the extension in its own long-lived process. The extension never calls `process.exit`.
-Work that outlives its call, such as a token refresh, finishes in the background. The
-`session_shutdown` handler does step 3 of the core hook exit contract before Pi exits. A
+Work that outlives its call, such as a token refresh, finishes in the background. At quit,
+the `session_shutdown` handler does step 3 of the core hook exit contract before Pi exits,
+within one shared budget of 10 seconds. At a reload or a session replacement, the process
+continues, so the handler does not wait. A
 deliberate or automatic recall that Esc stops also continues in the background inside its own
 deadline. A propose is never stopped early, because the core can already stage the entry.
 
@@ -104,7 +126,7 @@ three model calls.
 |---|---|
 | Session ID | A UUID, also with `--no-session`. |
 | `before_agent_start` | Fields `messageType`, `prompt`, `images`, `systemPrompt`, `systemPromptOptions`. A returned hidden message reached the model. |
-| `tool_result` for `bash` | `input.command` is the command. `isError` is `false` for exit 0 and `true` for exit 3. `details` is absent. |
+| `tool_result` for `bash` | `input.command` is the command. `isError` is `false` for exit 0 and `true` for exit 3. `details` was absent for these short outputs. |
 | `agent_settled` | Pi awaits the handler. The next `before_agent_start` started after it ended. |
 | `session_shutdown` | Pi awaits the handler (`reason: "quit"`) before it exits. |
 | `ctx.ui.notify` | Does not throw in print mode, where `ctx.hasUI` is `false`. |
@@ -115,6 +137,7 @@ three model calls.
 |---|---|
 | A `bash` call that ends sets `structuredContent.exit_code` to the exit code, also for a non-zero code. | Bash tool `execute` |
 | An abort (`Command aborted`), a timeout (`Command timed out after N seconds`) or an end without an exit code throws, so the result has no `exit_code`. | Bash tool `execute` |
+| `details` is set only when Pi truncated the output. The extension does not read it. | Bash tool `execute` |
 
 ### Taken from the Pi docs, not probed
 
