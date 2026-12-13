@@ -7,6 +7,7 @@
  */
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { recordPendingRevocation } from "@memory-core/disconnect";
 import { base64Url, pkcePair, randomHexId } from "@memory-core/ids";
 import {
 	authorizeUrl,
@@ -21,6 +22,9 @@ import {
 	deleteTokens,
 	ensureConfig,
 	findBinding,
+	type RepositoryBinding,
+	readTokens,
+	type StoredTokens,
 	saveBinding,
 	saveOrigin,
 	saveTokens,
@@ -29,10 +33,29 @@ import {
 /** Default wait for the owner's browser approval, in milliseconds. */
 export const ENROLL_TIMEOUT_MS = 5 * 60_000;
 
-/** Outcome of one enrollment. A refusal stores nothing. */
+/**
+ * What happened to a grant that the enrollment gave up: `revoked` when the token endpoint
+ * accepted the RFC 7009 revocation, `revocation_pending` when it did not. A pending grant
+ * also gets a non-secret reference in `pending-revocations.json` for the owner.
+ */
+export type GrantRevocation = "revoked" | "revocation_pending";
+
+/**
+ * Outcome of one enrollment. A refusal stores no binding and no token.
+ *
+ * - `previous_grant` tells what happened to the grant of an earlier binding of the same
+ *   repository: `none` when there was no earlier binding.
+ * - `new_grant` is present when the server issued a grant that the adapter could not keep,
+ *   for example because the secret store failed.
+ */
 export type EnrollResult =
-	| { status: "enrolled"; binding_id: string; scope_label: string }
-	| { status: "refused"; reason: string };
+	| {
+			status: "enrolled";
+			binding_id: string;
+			scope_label: string;
+			previous_grant: "none" | GrantRevocation;
+	  }
+	| { status: "refused"; reason: string; new_grant?: GrantRevocation };
 
 /** Page that the browser shows after the redirect. It holds no data. */
 const DONE_PAGE =
@@ -59,14 +82,18 @@ export function normalizeOrigin(origin: string): string | null {
 
 /**
  * One-shot loopback listener on `127.0.0.1` with a random port. `wait` resolves with the query
- * of the first request to `/callback`, or `null` at the timeout. Other paths get `404`.
+ * of the first request to `/callback` that carries the expected `state`, or `null` at the
+ * timeout. A callback with another state, or one before `wait`, gets `400` and is ignored, so
+ * a forged callback cannot end the enrollment early. Other paths get `404`.
  */
 async function loopbackListener(): Promise<{
 	redirectUri: string;
-	wait: (timeoutMs: number) => Promise<URLSearchParams | null>;
+	wait: (state: string, timeoutMs: number) => Promise<URLSearchParams | null>;
 	close: () => void;
 }> {
-	/** Resolves `received` with the query of the first callback request. */
+	/** State that a callback must carry. `undefined` until `wait` sets it. */
+	let expected: string | undefined;
+	/** Resolves `received` with the query of the first matching callback request. */
 	let deliver: (params: URLSearchParams) => void = () => {};
 	const received = new Promise<URLSearchParams>((resolve) => {
 		deliver = resolve;
@@ -75,6 +102,10 @@ async function loopbackListener(): Promise<{
 		const url = new URL(request.url ?? "/", "http://127.0.0.1");
 		if (url.pathname !== "/callback") {
 			response.writeHead(404).end();
+			return;
+		}
+		if (expected === undefined || url.searchParams.get("state") !== expected) {
+			response.writeHead(400, { "cache-control": "no-store" }).end();
 			return;
 		}
 		response
@@ -89,13 +120,15 @@ async function loopbackListener(): Promise<{
 	const { port } = server.address() as AddressInfo;
 	return {
 		redirectUri: `http://127.0.0.1:${port}/callback`,
-		wait: (timeoutMs) =>
-			Promise.race([
+		wait: (state, timeoutMs) => {
+			expected = state;
+			return Promise.race([
 				received,
 				new Promise<null>((resolve) =>
 					setTimeout(() => resolve(null), timeoutMs).unref(),
 				),
-			]),
+			]);
+		},
 		close: () => {
 			server.closeAllConnections();
 			server.close();
@@ -104,12 +137,38 @@ async function loopbackListener(): Promise<{
 }
 
 /**
+ * Revoke the grant of `tokens` (RFC 7009) and record a pending reference for `binding` when the
+ * token endpoint does not accept it within 10 seconds. Never throws.
+ */
+async function giveUpGrant(
+	runtime: MemoryRuntime,
+	binding: RepositoryBinding,
+	tokens: StoredTokens | undefined,
+): Promise<GrantRevocation> {
+	const revoked = tokens
+		? await revokeGrant(
+				runtime,
+				binding.origin,
+				tokens,
+				AbortSignal.timeout(10_000),
+			).catch(() => false)
+		: false;
+	if (revoked) return "revoked";
+	await recordPendingRevocation(runtime, binding).catch(() => {});
+	return "revocation_pending";
+}
+
+/**
  * Enroll the repository of `cwd` with the adapter role.
  *
  * Refusal reasons: a repository reason (`not_a_repository`, `no_origin`, `ambiguous_remote`,
  * `remote_refused`), `origin_missing`, `origin_invalid`, `registration_failed`,
- * `authorization_failed` (denied, wrong state, or timeout), `scope_mismatch`, `token_failed`,
- * a handshake error code such as `binding_mismatch`, or `handshake_failed`.
+ * `authorization_failed` (denied, or no callback with the right state before the timeout),
+ * `scope_mismatch`, `token_failed`, a handshake error code such as `binding_mismatch`,
+ * `handshake_failed`, or `token_store_failed` (the secret store or the bindings file failed:
+ * the adapter then revokes the new grant).
+ *
+ * A new enrollment of a bound repository replaces the binding and revokes the old grant.
  *
  * `options.origin` defaults to the origin of the last enrollment. `options.onAuthorizeUrl`
  * receives the consent URL, so a command can print it.
@@ -151,10 +210,14 @@ export async function enroll(
 			remote: repository.rawRemote,
 		});
 		options.onAuthorizeUrl?.(url);
+		const callback = listener.wait(
+			state,
+			options.timeoutMs ?? ENROLL_TIMEOUT_MS,
+		);
 		await runtime.openBrowser(url);
-		const params = await listener.wait(options.timeoutMs ?? ENROLL_TIMEOUT_MS);
+		const params = await callback;
 		const code = params?.get("code");
-		if (!params || params.get("state") !== state || !code)
+		if (!params || !code)
 			return { status: "refused", reason: "authorization_failed" };
 		const tokens = await exchangeCode(runtime, origin, {
 			clientId,
@@ -179,9 +242,7 @@ export async function enroll(
 			const reason = shake.error?.error;
 			return { status: "refused", reason: reason ?? "handshake_failed" };
 		}
-		const previous = await findBinding(runtime, repository.commonDir);
-		await saveTokens(runtime, bindingId, tokens);
-		await saveBinding(runtime, {
+		const binding: RepositoryBinding = {
 			binding_id: bindingId,
 			origin,
 			common_dir: repository.commonDir,
@@ -191,13 +252,33 @@ export async function enroll(
 			client_id: clientId,
 			scope_label: shake.value.scope_label,
 			created_at: runtime.now(),
-		});
-		if (previous) await deleteTokens(runtime, previous.binding_id);
+		};
+		const previous = await findBinding(runtime, repository.commonDir);
+		const previousTokens = previous
+			? await readTokens(runtime, previous.binding_id)
+			: undefined;
+		try {
+			await saveTokens(runtime, bindingId, tokens);
+			await saveBinding(runtime, binding);
+		} catch {
+			await deleteTokens(runtime, bindingId).catch(() => false);
+			return {
+				status: "refused",
+				reason: "token_store_failed",
+				new_grant: await giveUpGrant(runtime, binding, tokens),
+			};
+		}
+		let previousGrant: "none" | GrantRevocation = "none";
+		if (previous) {
+			previousGrant = await giveUpGrant(runtime, previous, previousTokens);
+			await deleteTokens(runtime, previous.binding_id);
+		}
 		await saveOrigin(runtime, origin);
 		return {
 			status: "enrolled",
 			binding_id: bindingId,
 			scope_label: shake.value.scope_label,
+			previous_grant: previousGrant,
 		};
 	} finally {
 		listener.close();

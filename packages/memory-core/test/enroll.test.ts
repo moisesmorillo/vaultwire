@@ -48,13 +48,30 @@ async function setup(options: {
 	scope?: string;
 	handshake?: FakeReply;
 	state?: string;
+	forgedFirst?: boolean;
 }) {
+	let issued = 0;
 	const service = await startFakeService({
 		"POST /oauth/register": () => ({
 			status: 201,
 			body: { client_id: "client1" },
 		}),
-		"POST /oauth/token": () => tokenReply(options.scope),
+		"POST /oauth/token": (request) => {
+			const body = request.body as Record<string, string>;
+			if (body.token !== undefined) return { status: 200 };
+			issued += 1;
+			const reply = tokenReply(options.scope);
+			if (issued === 1 || !("body" in reply)) return reply;
+			const tokens = reply.body as Record<string, unknown>;
+			return {
+				...reply,
+				body: {
+					...tokens,
+					access_token: `${ACCESS}${issued}`,
+					refresh_token: `${REFRESH}${issued}`,
+				},
+			};
+		},
 		"POST /memory/v1/handshake": () => options.handshake ?? handshakeReply(),
 	});
 	const authorizeUrls: URL[] = [];
@@ -64,6 +81,12 @@ async function setup(options: {
 			authorizeUrls.push(parsed);
 			const redirect = new URL(parsed.searchParams.get("redirect_uri") ?? "");
 			redirect.searchParams.set("code", "code1");
+			if (options.forgedFirst) {
+				const forged = new URL(redirect);
+				forged.searchParams.set("state", "forged");
+				forged.searchParams.set("code", "stolen");
+				await fetch(forged).catch(() => {});
+			}
 			redirect.searchParams.set(
 				"state",
 				options.state ?? parsed.searchParams.get("state") ?? "",
@@ -178,6 +201,90 @@ describe("enroll", () => {
 		expect(
 			service.seen.some((request) => request.path === "/oauth/token"),
 		).toBe(false);
+	});
+
+	it("ignores a callback with a wrong state and waits for the right one", async () => {
+		const { path } = await makeRepository();
+		const { service, runtime } = await setup({ forgedFirst: true });
+		expect(
+			await enroll(runtime, {
+				cwd: path,
+				origin: service.origin,
+				timeoutMs: 5_000,
+			}),
+		).toMatchObject({ status: "enrolled" });
+		const exchanges = service.seen.filter(
+			(request) =>
+				(request.body as Record<string, string> | undefined)?.grant_type ===
+				"authorization_code",
+		);
+		expect(
+			exchanges.map((request) => (request.body as { code: string }).code),
+		).toEqual(["code1"]);
+	});
+
+	it("revokes the replaced grant when the repository enrolls again", async () => {
+		const { path } = await makeRepository();
+		const { service, runtime } = await setup({});
+		await enroll(runtime, {
+			cwd: path,
+			origin: service.origin,
+			timeoutMs: 5_000,
+		});
+		service.seen.length = 0;
+		const again = await enroll(runtime, {
+			cwd: path,
+			origin: service.origin,
+			timeoutMs: 5_000,
+		});
+		expect(again).toMatchObject({
+			status: "enrolled",
+			previous_grant: "revoked",
+		});
+		const revocation = service.seen.find(
+			(request) =>
+				(request.body as Record<string, string> | undefined)?.token !==
+				undefined,
+		);
+		expect(revocation?.body).toEqual({
+			token: REFRESH,
+			token_type_hint: "refresh_token",
+			client_id: "client1",
+		});
+		expect(runtime.secrets.secrets.size).toBe(1);
+		expect([...runtime.secrets.secrets.values()].join()).toContain(
+			`${REFRESH}2`,
+		);
+	});
+
+	it("revokes the new grant and reports it when the secret store fails", async () => {
+		const { path } = await makeRepository();
+		const { service, runtime } = await setup({});
+		runtime.secrets.set = async () => {
+			throw new Error("keychain locked");
+		};
+		expect(
+			await enroll(runtime, {
+				cwd: path,
+				origin: service.origin,
+				timeoutMs: 5_000,
+			}),
+		).toEqual({
+			status: "refused",
+			reason: "token_store_failed",
+			new_grant: "revoked",
+		});
+		const revocation = service.seen.find(
+			(request) =>
+				(request.body as Record<string, string> | undefined)?.token !==
+				undefined,
+		);
+		expect((revocation?.body as { token: string }).token).toBe(REFRESH);
+		const bindings = await readFile(
+			join(runtime.directories.config, "bindings.json"),
+			"utf8",
+		).catch(() => "");
+		expect(bindings).toBe("");
 	});
 
 	it("removes the grant when the handshake refuses it", async () => {

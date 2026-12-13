@@ -56,9 +56,17 @@ export async function runCli(
 				output.print(
 					`Enrolled ${result.scope_label}. Memory hooks are active.`,
 				);
+				if (result.previous_grant === "revocation_pending")
+					output.print(
+						"The old grant is not revoked. Revoke it in the owner console.",
+					);
 				return 0;
 			}
 			output.print(`Enrollment refused: ${result.reason}.`);
+			if (result.new_grant === "revocation_pending")
+				output.print(
+					"The new grant is not revoked. Revoke it in the owner console.",
+				);
 			return 1;
 		}
 		case "status": {
