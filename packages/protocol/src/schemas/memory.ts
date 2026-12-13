@@ -238,6 +238,7 @@ export const MemoryErrorCodeSchema = z.enum([
 	"admission_limited",
 	"memory_capacity",
 	"memory_disabled",
+	"memory_unavailable",
 ]);
 
 /**
