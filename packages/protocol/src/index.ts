@@ -144,6 +144,18 @@ export {
 	PendingOperationSchema,
 	ReconciliationCheckpointSchema,
 } from "@protocol/schemas/device-state";
+export type { NoteEdit } from "@protocol/schemas/edits";
+export {
+	MAX_NOTE_EDIT_IDENTITY_BYTES,
+	MAX_NOTE_REPLACEMENTS,
+	NoteEditSchema,
+	NoteReplacementSchema,
+	noteEditIdentityBytes,
+	TaskBlockIdSchema,
+	TaskDateSchema,
+	TaskSelectorSchema,
+	TaskTextSchema,
+} from "@protocol/schemas/edits";
 export { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 export type {
 	ExportFailure,
@@ -189,6 +201,7 @@ export {
 export { IdempotencyKeySchema } from "@protocol/schemas/idempotency";
 export { MAX_APPEND_UNDER_HEADING_ENCODED_BYTES } from "@protocol/schemas/limits";
 export {
+	MAX_GLOB_WILDCARDS,
 	McpAppendToNoteInputSchema,
 	McpAppendToNoteToolSchema,
 	McpCreateBaseInputSchema,
@@ -207,6 +220,7 @@ export {
 	McpListBasesOutputSchema,
 	McpListBasesResultSchema,
 	McpListBasesToolSchema,
+	McpListGlobSchema,
 	McpListNotesInputSchema,
 	McpListNotesOutputSchema,
 	McpListNotesResultSchema,
@@ -222,12 +236,20 @@ export {
 	McpReadNoteOutputSchema,
 	McpReadNoteResultSchema,
 	McpReadNoteToolSchema,
+	McpReadSectionInputSchema,
+	McpReadSectionOutputSchema,
+	McpReadSectionResultSchema,
+	McpReadSectionToolSchema,
+	McpReplaceInNoteInputSchema,
+	McpReplaceInNoteToolSchema,
 	McpRestoreNoteInputSchema,
 	McpRestoreNoteToolSchema,
 	McpSearchNotesInputSchema,
 	McpSearchNotesOutputSchema,
 	McpSearchNotesResultSchema,
 	McpSearchNotesToolSchema,
+	McpSetTaskInputSchema,
+	McpSetTaskToolSchema,
 	McpToolErrorSchema,
 	McpUpdateBaseInputSchema,
 	McpUpdateBaseToolSchema,
@@ -279,13 +301,16 @@ export {
 	VaultReadResultSchema,
 } from "@protocol/schemas/reads";
 export {
+	MAX_SEARCH_PREFIXES,
 	SearchHitSchema,
 	SearchLimitSchema,
+	SearchPrefixSchema,
 	SearchQueryFailureSchema,
 	SearchQuerySchema,
 	SearchRequestSchema,
 	SearchResponseSchema,
 	SearchResultSchema,
+	SearchScopeSchema,
 	searchQueryFailure,
 } from "@protocol/schemas/search";
 export { VaultIdSchema } from "@protocol/schemas/vault";
@@ -361,9 +386,13 @@ export type {
 	McpReadBaseResult,
 	McpReadNoteInput,
 	McpReadNoteResult,
+	McpReadSectionInput,
+	McpReadSectionResult,
+	McpReplaceInNoteInput,
 	McpRestoreNoteInput,
 	McpSearchNotesInput,
 	McpSearchNotesResult,
+	McpSetTaskInput,
 	McpToolError,
 	McpUpdateBaseInput,
 	McpUpdateNoteInput,

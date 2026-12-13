@@ -32,28 +32,66 @@ export function searchQueryFailure(query: string) {
 	return failure.success ? failure.data : undefined;
 }
 
-/** Request for literal Markdown search with the canonical query and limit rules. */
+/** One literal path prefix for a filtered search. It is compared with exact code units. */
+export const SearchPrefixSchema = z.string().min(1).max(1024);
+
+/** Most path prefixes that one filtered search accepts. A note matches when any prefix matches. */
+export const MAX_SEARCH_PREFIXES = 16;
+
+/**
+ * Part of a Markdown note that a filtered search confirms a match in.
+ * `frontmatter` is the leading YAML block between `---` lines. `body` is the rest. `all` is both.
+ */
+export const SearchScopeSchema = z.enum(["all", "body", "frontmatter"]);
+
+/**
+ * Request for literal Markdown search with the canonical query and limit rules.
+ * The optional filters are Durable Object request members only. When none of them asks for
+ * filtering (`prefix` absent, `whole_word` not true, `scope` absent or `all`, `include_heading`
+ * not true), the search runs the unfiltered query and returns the unfiltered result shape.
+ */
 export const SearchRequestSchema = z
-	.object({ query: SearchQuerySchema, limit: SearchLimitSchema })
+	.object({
+		query: SearchQuerySchema,
+		limit: SearchLimitSchema,
+		prefix: z
+			.array(SearchPrefixSchema)
+			.min(1)
+			.max(MAX_SEARCH_PREFIXES)
+			.optional(),
+		whole_word: z.boolean().optional(),
+		scope: SearchScopeSchema.optional(),
+		include_heading: z.boolean().optional(),
+	})
 	.strict();
 
-/** One ranked result with an ETag from the response epoch. */
+/**
+ * One ranked result with an ETag from the response epoch.
+ * `heading` appears only when a filtered search asks for it: the nearest preceding ATX heading
+ * text of the first qualifying match, or null when no heading precedes it.
+ */
 export const SearchHitSchema = z
 	.object({
 		path: PathSchema,
 		etag: ETagSchema,
 		snippet: z.string(),
 		score: z.number().finite(),
+		heading: z.string().nullable().optional(),
 	})
 	.strict();
 
-/** Successful public response with consistent indexed-file coverage. */
+/**
+ * Successful public response with consistent indexed-file coverage.
+ * `scan_limited` appears only in a filtered search. True means the confirmation scan stopped at
+ * its candidate or byte budget, so more matching notes can exist.
+ */
 export const SearchResultSchema = z
 	.object({
 		epoch: EpochSchema,
 		results: z.array(SearchHitSchema).max(50),
 		indexed_files: z.number().int().nonnegative(),
 		unindexed_large_files: z.number().int().nonnegative(),
+		scan_limited: z.boolean().optional(),
 	})
 	.strict()
 	.superRefine((result, ctx) => {

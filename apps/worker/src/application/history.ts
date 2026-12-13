@@ -10,6 +10,8 @@ import {
 	type HistoryRequest,
 	type HistoryResult,
 	MAX_APPEND_UNDER_HEADING_ENCODED_BYTES,
+	type NoteEdit,
+	noteEditIdentityBytes,
 	type OperationDescriptor,
 	OperationDescriptorSchema,
 	type OperationIntent,
@@ -256,7 +258,10 @@ async function executeFileCommandWithSlot(
 	}
 }
 
-/** Validate one source-only rename lease or complete file-operation reservation. */
+/**
+ * Validate one source-only rename lease or complete file-operation reservation.
+ * Append and edit reservations need a key and an explicit epoch.
+ */
 function validateMutationReservation(
 	descriptor: OperationDescriptor | RenameReservation,
 	key: string | undefined,
@@ -276,12 +281,15 @@ function validateMutationReservation(
 	if (
 		normalDescriptor &&
 		normalDescriptor.op !== "append" &&
+		normalDescriptor.op !== "edit" &&
 		normalDescriptor.op !== "restore"
 	)
 		return { ok: false, failure: { kind: "invalid_request" } };
-	if (normalDescriptor?.op === "append" && key === undefined)
+	const keyed =
+		normalDescriptor?.op === "append" || normalDescriptor?.op === "edit";
+	if (keyed && key === undefined)
 		return { ok: false, failure: { kind: "idempotency_key_required" } };
-	if (normalDescriptor?.op === "append" && normalDescriptor.epoch === undefined)
+	if (keyed && normalDescriptor?.epoch === undefined)
 		return { ok: false, failure: { kind: "invalid_request" } };
 	if (renameReservation)
 		return {
@@ -360,8 +368,14 @@ function deepFreeze<T>(value: T): DeepReadonly<T> {
 	return value as DeepReadonly<T>;
 }
 
-/** Returns exact canonical command bytes or exact UTF-8 append input bytes. */
+/**
+ * Returns exact canonical command bytes: UTF-8 append input, the canonical edit identity, or the
+ * canonical rename or restore body. These bytes bind the payload hash and the admission size.
+ */
 function commandBytes(command: DeepReadonly<FileCommand>): Uint8Array {
+	if (command.op === "edit")
+		// The identity encoder only reads the frozen edit, so the readonly view is safe to pass.
+		return noteEditIdentityBytes(command.edit as NoteEdit);
 	if (command.op === "append")
 		return command.heading === undefined
 			? new TextEncoder().encode(command.content)

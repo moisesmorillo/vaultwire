@@ -4,11 +4,16 @@ import {
 	type AuthorizationContext,
 	type FileCommand,
 	type FileFailure,
+	MAX_NOTE_EDIT_IDENTITY_BYTES,
 	type McpAppendToNoteInput,
 	type McpCreateNoteInput,
 	type McpDeleteNoteInput,
+	type McpReplaceInNoteInput,
 	type McpRestoreNoteInput,
+	type McpSetTaskInput,
 	type McpUpdateNoteInput,
+	type NoteEdit,
+	noteEditIdentityBytes,
 	OperationDescriptorSchema,
 	parseETag,
 	TextMutationDescriptorSchema,
@@ -56,7 +61,7 @@ async function runMutation(
 	gateway: McpMutationGateway,
 	identity: AuthorizationContext,
 	scope: "vault:write" | "vault:delete",
-	op: "put" | "delete" | "append" | "restore",
+	op: "put" | "delete" | "append" | "restore" | "edit",
 	expectedEpoch: string,
 	_operationProduction: Promise<void>,
 	operation: (
@@ -246,6 +251,125 @@ export function appendUnderHeadingMcpNote(
 				byteReservation,
 			);
 		},
+	);
+}
+
+/**
+ * Publish one server-computed edit at the exact ETag under its required receipt key.
+ * The Durable Object reads the current text, applies the edit, and publishes an ordinary `put`
+ * revision. Only the edit crosses the Worker boundary, never the full note text. An edit identity
+ * above `MAX_NOTE_EDIT_IDENTITY_BYTES` returns `text_too_large` before any reservation.
+ */
+function editMcpNote(
+	gateway: McpMutationGateway,
+	identity: AuthorizationContext,
+	path: string,
+	etag: string,
+	edit: NoteEdit,
+	key: string,
+	responseProduction: Promise<void>,
+	byteReservation?: AdmissionByteReservation,
+) {
+	const epoch = parseETag(etag).epoch;
+	const descriptor = OperationDescriptorSchema.parse({
+		op: "edit",
+		paths: [path],
+		precondition: { kind: "match", etag },
+		epoch,
+	});
+	return runMutation(
+		gateway,
+		identity,
+		"vault:write",
+		"edit",
+		epoch,
+		responseProduction,
+		async (ownedGateway) => {
+			const identityBytes = noteEditIdentityBytes(edit);
+			if (identityBytes.byteLength > MAX_NOTE_EDIT_IDENTITY_BYTES)
+				return { ok: false, failure: { kind: "text_too_large" } };
+			const prepared = await prepareTextPayload(identityBytes);
+			const command: FileCommand = {
+				op: "edit",
+				intent: {
+					op: "edit",
+					epoch,
+					paths: [path],
+					precondition: { kind: "match", etag },
+					payload_hash: prepared.payload_hash,
+					size: identityBytes.byteLength,
+				},
+				edit,
+				key,
+			};
+			return executeFileCommand(
+				ownedGateway,
+				identity,
+				descriptor,
+				key,
+				async () => command,
+				responseProduction,
+				byteReservation,
+			);
+		},
+	);
+}
+
+/** Replace exact text at the observed ETag. The single form becomes a one-item replacement list. */
+export function replaceInMcpNote(
+	gateway: McpMutationGateway,
+	identity: AuthorizationContext,
+	input: McpReplaceInNoteInput,
+	responseProduction: Promise<void>,
+	byteReservation?: AdmissionByteReservation,
+) {
+	const replacements = input.edits ?? [
+		{
+			old_string: input.old_string ?? "",
+			new_string: input.new_string ?? "",
+			...(input.replace_all === undefined
+				? {}
+				: { replace_all: input.replace_all }),
+		},
+	];
+	return editMcpNote(
+		gateway,
+		identity,
+		input.path,
+		input.etag,
+		{ kind: "replace", replacements },
+		input.idempotency_key,
+		responseProduction,
+		byteReservation,
+	);
+}
+
+/** Set one task checkbox at the observed ETag, selected by exact text or by block id. */
+export function setTaskMcpNote(
+	gateway: McpMutationGateway,
+	identity: AuthorizationContext,
+	input: McpSetTaskInput,
+	responseProduction: Promise<void>,
+	byteReservation?: AdmissionByteReservation,
+) {
+	const selector =
+		input.block_id === undefined
+			? { text: input.task ?? "" }
+			: { block_id: input.block_id };
+	return editMcpNote(
+		gateway,
+		identity,
+		input.path,
+		input.etag,
+		{
+			kind: "set_task",
+			selector,
+			done: input.done,
+			...(input.date === undefined ? {} : { date: input.date }),
+		},
+		input.idempotency_key,
+		responseProduction,
+		byteReservation,
 	);
 }
 

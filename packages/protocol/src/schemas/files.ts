@@ -22,6 +22,12 @@ const StrictAdmissionFailureSchema = z.intersection(
 	]),
 );
 
+/** Zero-based position of the failed item in an ordered replacement list. */
+const EditIndexSchema = z.number().int().nonnegative().max(49);
+
+/** Number of candidate matches that made a selector ambiguous; always at least two. */
+const MatchCountSchema = z.number().int().min(2).safe();
+
 /** Canonical failure details returned by file and idempotency policies. */
 export const FileFailureSchema = z.union([
 	StrictAdmissionFailureSchema,
@@ -65,6 +71,33 @@ export const FileFailureSchema = z.union([
 		z.object({ kind: z.literal("idempotency_key_required") }).strict(),
 		z.object({ kind: z.literal("unsupported_append_kind") }).strict(),
 		z.object({ kind: z.literal("heading_not_found") }).strict(),
+		z
+			.object({
+				kind: z.literal("heading_not_unique"),
+				match_count: MatchCountSchema,
+			})
+			.strict(),
+		z
+			.object({
+				kind: z.literal("match_not_found"),
+				edit_index: EditIndexSchema,
+			})
+			.strict(),
+		z
+			.object({
+				kind: z.literal("match_not_unique"),
+				edit_index: EditIndexSchema,
+				match_count: MatchCountSchema,
+			})
+			.strict(),
+		z.object({ kind: z.literal("task_not_found") }).strict(),
+		z
+			.object({
+				kind: z.literal("task_not_unique"),
+				match_count: MatchCountSchema,
+			})
+			.strict(),
+		z.object({ kind: z.literal("task_unchanged") }).strict(),
 	]),
 ]);
 
@@ -76,6 +109,7 @@ export const CurrentEpochOperationSchema = z.enum([
 	"rename",
 	"append",
 	"restore",
+	"edit",
 ]);
 
 /** Authorized metadata request for the current epoch and operation scope. */
@@ -120,6 +154,12 @@ export const FileHttpErrorSchema = z.enum([
 	"idempotency_key_required",
 	"unsupported_append_kind",
 	"heading_not_found",
+	"heading_not_unique",
+	"match_not_found",
+	"match_not_unique",
+	"task_not_found",
+	"task_not_unique",
+	"task_unchanged",
 	"unauthorized",
 	"internal_error",
 	"importing",
@@ -157,6 +197,13 @@ export const FILE_HTTP_MESSAGES = Object.freeze({
 	idempotency_key_required: "The idempotency key is required.",
 	unsupported_append_kind: "The file kind does not support append.",
 	heading_not_found: "The requested heading does not exist in the note.",
+	heading_not_unique: "More than one heading matches the request.",
+	match_not_found: "The text to replace does not exist in the note.",
+	match_not_unique:
+		"The text to replace occurs more than once. Add context or set replace_all.",
+	task_not_found: "No task matches the selector.",
+	task_not_unique: "More than one task matches the selector.",
+	task_unchanged: "The task is already in the requested state.",
 	unauthorized: "Authentication is not valid.",
 	internal_error: "The service cannot complete the request.",
 	importing: "The vault is still importing.",
@@ -216,6 +263,12 @@ export const FILE_HTTP_STATUSES = Object.freeze({
 	idempotency_key_required: 428,
 	unsupported_append_kind: 415,
 	heading_not_found: 404,
+	heading_not_unique: 409,
+	match_not_found: 404,
+	match_not_unique: 409,
+	task_not_found: 404,
+	task_not_unique: 409,
+	task_unchanged: 409,
 	unauthorized: 401,
 	internal_error: 500,
 	importing: 503,
@@ -243,9 +296,29 @@ const FileHttpFailureBodySchema = z
 		existing_path: PathSchema.optional(),
 		renamed_to: PathSchema.optional(),
 		new_vault_id: VaultIdSchema.optional(),
+		edit_index: EditIndexSchema.optional(),
+		match_count: MatchCountSchema.optional(),
 	})
 	.strict()
 	.superRefine((body, ctx) => {
+		const indexed =
+			body.error === "match_not_found" || body.error === "match_not_unique";
+		if (indexed !== (body.edit_index !== undefined)) {
+			ctx.addIssue({
+				code: "custom",
+				message: "edit index is missing or not valid here",
+			});
+		}
+		const counted =
+			body.error === "match_not_unique" ||
+			body.error === "task_not_unique" ||
+			body.error === "heading_not_unique";
+		if (counted !== (body.match_count !== undefined)) {
+			ctx.addIssue({
+				code: "custom",
+				message: "match count is missing or not valid here",
+			});
+		}
 		if (body.message !== FILE_HTTP_MESSAGES[body.error]) {
 			ctx.addIssue({
 				code: "custom",

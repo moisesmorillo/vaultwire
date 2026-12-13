@@ -1,8 +1,10 @@
 import {
 	logMcpDiscover,
 	logMcpInitialize,
+	logMcpWrite,
 	mcpDiscoverEvent,
 	mcpInitializeEvent,
+	mcpWriteEvent,
 } from "@worker/transport/mcp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -179,6 +181,37 @@ describe("MCP discover log event", () => {
 			requested_protocol_version: null,
 			client_name: "claude",
 			client_version: "v".repeat(80),
+		});
+	});
+});
+
+describe("MCP write log event", () => {
+	it("records the tool and the UTF-8 size of its arguments only", () => {
+		const args = {
+			path: "Private/secret.md",
+			etag: '"0123456789abcdef0123456789abcdef.1"',
+			old_string: "é",
+			new_string: "e",
+			idempotency_key: "write-log-key-01",
+		};
+		const event = mcpWriteEvent("replace_in_note", args);
+		expect(event).toEqual({
+			event: "mcp_write",
+			tool: "replace_in_note",
+			input_bytes: new TextEncoder().encode(JSON.stringify(args)).byteLength,
+		});
+		expect(JSON.stringify(event)).not.toContain("secret");
+		expect(mcpWriteEvent("update_note", undefined).input_bytes).toBe(0);
+	});
+
+	it("writes one console.info JSON line", () => {
+		const info = vi.spyOn(console, "info").mockImplementation(() => {});
+		logMcpWrite("set_task", { task: "x" });
+		expect(info).toHaveBeenCalledTimes(1);
+		expect(JSON.parse(String(info.mock.calls[0]?.[0]))).toEqual({
+			event: "mcp_write",
+			tool: "set_task",
+			input_bytes: 12,
 		});
 	});
 });

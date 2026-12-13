@@ -1,6 +1,8 @@
 import type {
 	AuthorizationContext,
+	FileFailure,
 	HistoryRequest,
+	NoteEdit,
 	OperationIntent,
 	TextMutationResult,
 } from "@vaultwire/protocol";
@@ -20,6 +22,7 @@ import {
 	type ImmutableFileCommand,
 	prepareHistoryCommand,
 } from "@worker/application/history";
+import { applyNoteEdit } from "@worker/application/note-edits";
 import { appendTextUnderHeading } from "@worker/application/text-files";
 import {
 	assertPolicyInTransaction,
@@ -46,6 +49,20 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
 type ReadonlyCommand = ImmutableFileCommand;
 /** Append command whose input bytes bind its canonical fingerprint. */
 type AppendCommand = Extract<ReadonlyCommand, { readonly op: "append" }>;
+/** Prepared admission operation that binds a history command's fingerprint. */
+type PreparedHistoryOperation = Awaited<
+	ReturnType<typeof prepareHistoryCommand>
+>["operation"];
+/** Server-computed edit command bound to the exact observed ETag. */
+type EditCommand = Extract<ReadonlyCommand, { readonly op: "edit" }>;
+
+/**
+ * Pure text transform for a computed publication. It reads the current text snapshot and returns
+ * the new text, or a typed failure that publishes nothing.
+ */
+type ComputeText = (
+	current: string,
+) => { ok: true; content: string } | { ok: false; failure: FileFailure };
 /** Rename command with a complete source and destination descriptor. */
 type RenameCommand = Extract<ReadonlyCommand, { readonly op: "rename" }>;
 /** Restore command with an exact retained revision and destination precondition. */
@@ -94,6 +111,13 @@ export class SqliteHistoryStore {
 					prepared.operation,
 				);
 			}
+			if (prepared.command.op === "edit")
+				return this.commitEdit(
+					context,
+					ticketId,
+					prepared.command,
+					prepared.operation,
+				);
 			const now = this.ports.now();
 			if (!Number.isSafeInteger(now))
 				return { ok: false, failure: { kind: "invalid_request" } };
@@ -174,19 +198,77 @@ export class SqliteHistoryStore {
 	}
 
 	/** Prepare append bytes against current text and retry when an intervening commit changes it. */
-	private async commitAppend(
+	private commitAppend(
 		context: AuthorizationContext,
 		ticketId: string,
 		command: AppendCommand,
-		operation: Awaited<ReturnType<typeof prepareHistoryCommand>>["operation"],
+		operation: PreparedHistoryOperation,
 	): Promise<TextMutationResult> {
-		const path = command.intent.paths[0];
+		const heading = command.heading;
+		return this.commitComputedText(
+			context,
+			ticketId,
+			command.key,
+			command.intent.paths[0],
+			operation,
+			(current) => {
+				const content =
+					heading === undefined
+						? current + command.content
+						: appendTextUnderHeading(current, heading, command.content);
+				return content === undefined
+					? { ok: false, failure: { kind: "heading_not_found" } }
+					: { ok: true, content };
+			},
+		);
+	}
+
+	/**
+	 * Apply a server-computed edit to the text at the exact observed ETag.
+	 * The edit never applies to a newer revision: a row that changes before publication fails the
+	 * exact-ETag precondition with the coordinator's `precondition_failed` and current-row details. A `set_task` edit without a date uses the
+	 * UTC date of this commit.
+	 */
+	private commitEdit(
+		context: AuthorizationContext,
+		ticketId: string,
+		command: EditCommand,
+		operation: PreparedHistoryOperation,
+	): Promise<TextMutationResult> {
+		const today = new Date(this.ports.now()).toISOString().slice(0, 10);
+		return this.commitComputedText(
+			context,
+			ticketId,
+			command.key,
+			command.intent.paths[0],
+			operation,
+			// The transform only reads the frozen edit, so the readonly view is safe to pass.
+			(current) => applyNoteEdit(current, command.edit as NoteEdit, today),
+		);
+	}
+
+	/**
+	 * Publish text computed from the current text row in four steps: replay a matching receipt, read
+	 * a snapshot under the active ticket and preconditions, compute the new text, and publish it only
+	 * when the row still equals the snapshot. A changed row restarts the loop, and the next pass checks
+	 * the preconditions again. So an append retries on the new text, and an exact-ETag edit fails
+	 * there with the coordinator's `precondition_failed` details instead of a bare failure.
+	 * Only live text rows qualify. Blob rows return `unsupported_append_kind`.
+	 */
+	private async commitComputedText(
+		context: AuthorizationContext,
+		ticketId: string,
+		key: string,
+		path: string | undefined,
+		operation: PreparedHistoryOperation,
+		compute: ComputeText,
+	): Promise<TextMutationResult> {
 		if (!path) return { ok: false, failure: { kind: "invalid_request" } };
 		const replay = this.coordinator.replayIfPresent(
 			context,
 			operation,
 			ticketId,
-			command.key,
+			key,
 		);
 		if (replay) return replay;
 		for (;;) {
@@ -207,7 +289,7 @@ export class SqliteHistoryStore {
 						context,
 						operation,
 						ticketId,
-						command.key,
+						key,
 					);
 					this.coordinator.assertPreconditionsInTransaction(
 						tx,
@@ -240,16 +322,9 @@ export class SqliteHistoryStore {
 				return { ok: false, failure: { kind: "tombstone" } };
 			if (snapshot.kind !== "text" || snapshot.content === null)
 				return { ok: false, failure: { kind: "unsupported_append_kind" } };
-			const content =
-				command.heading === undefined
-					? snapshot.content + command.content
-					: appendTextUnderHeading(
-							snapshot.content,
-							command.heading,
-							command.content,
-						);
-			if (content === undefined)
-				return { ok: false, failure: { kind: "heading_not_found" } };
+			const computed = compute(snapshot.content);
+			if (!computed.ok) return computed;
+			const content = computed.content;
 			const bytes = new TextEncoder().encode(content);
 			if (bytes.byteLength > 1_000_000)
 				return { ok: false, failure: { kind: "text_too_large" } };
@@ -262,7 +337,7 @@ export class SqliteHistoryStore {
 					context,
 					operation,
 					ticketId,
-					command.key,
+					key,
 					(tx) => {
 						const current = tx
 							.select()
@@ -303,7 +378,7 @@ export class SqliteHistoryStore {
 	}
 }
 
-/** Marks an append candidate whose observed current row changed before publication. */
+/** Marks a computed publication whose observed current row changed before publication. */
 class RetryAppend extends Error {}
 
 /** Publish rename source tombstone and destination head in one feed transaction. */

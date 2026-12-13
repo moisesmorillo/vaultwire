@@ -51,6 +51,7 @@ export function requiredScope(op: OperationIntent["op"]): VaultScope {
 		case "rename":
 		case "append":
 		case "restore":
+		case "edit":
 			return "vault:write";
 		default:
 			return assertNever(op);

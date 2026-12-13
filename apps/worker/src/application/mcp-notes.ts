@@ -7,7 +7,10 @@ import type {
 	McpListNotesResult,
 	McpReadNoteInput,
 	McpReadNoteResult,
+	McpReadSectionInput,
+	McpReadSectionResult,
 	McpSearchNotesResult,
+	SearchRequest,
 } from "@vaultwire/protocol";
 import {
 	classifyFilePath,
@@ -17,7 +20,9 @@ import {
 } from "@vaultwire/protocol";
 import type { BlobContentStore } from "@worker/application/blobs";
 import type { HistoryVaultGateway } from "@worker/application/history";
+import { findMarkdownSection } from "@worker/application/markdown-sections";
 import { McpListResultBudget } from "@worker/application/mcp-list-budget";
+import { compilePathGlob } from "@worker/application/path-glob";
 import { ReadAborted } from "@worker/application/read-demand";
 import type { LazyReadSession } from "@worker/application/reads";
 import {
@@ -201,6 +206,8 @@ function createMcpReadOwner(
  *
  * Include eligible HTTPS links when the option is omitted or true. False omits
  * the URL field. Paths without a trusted origin or with ambiguous `#` stay unlinked.
+ * An optional full-path `glob` combines with `prefix` by AND. The result budget counts only
+ * matching rows.
  */
 export async function listMcpNotes(
 	gateway: McpNotesGateway,
@@ -210,7 +217,9 @@ export async function listMcpNotes(
 	signal?: AbortSignal,
 	includeUrl = true,
 	publicWorkerOrigin?: string,
+	glob?: string,
 ): Promise<McpReadOutcome<Pick<McpListNotesResult, "entries">>> {
+	const matcher = glob === undefined ? undefined : compilePathGlob(glob);
 	const opened = await openManifestRead(
 		gateway,
 		identity,
@@ -233,7 +242,8 @@ export async function listMcpNotes(
 					(classifyFilePath(row.path) !== "markdown" &&
 						classifyFilePath(row.path) !== "canvas") ||
 					(!includeLarge && row.large) ||
-					(prefix !== undefined && !row.path.startsWith(prefix))
+					(prefix !== undefined && !row.path.startsWith(prefix)) ||
+					(matcher !== undefined && !matcher.matches(row.path))
 				)
 					continue;
 				if (row.updated_at === undefined)
@@ -414,6 +424,57 @@ export async function readMcpNote(
 }
 
 /**
+ * Read one heading section of the current note revision under the `read_note` admission.
+ * The note read and its response ownership are the `read_note` ones. `result_too_large` has
+ * two sources. The `read_note` path returns it for a blob-stored note whose first 1,000,000
+ * UTF-16 units encode to more than 1,000,000 UTF-8 bytes. This function returns it for a
+ * truncated read (more than 1,000,000 UTF-16 units) or a read without text, because a partial
+ * text cannot prove where a section ends. Heading failures are `heading_not_found` and
+ * `heading_not_unique`.
+ */
+export async function readSectionMcpNote(
+	gateway: Parameters<typeof readMcpNote>[0],
+	identity: AuthorizationContext,
+	input: McpReadSectionInput,
+	store: BlobContentStore,
+	signal?: AbortSignal,
+	publicWorkerOrigin?: string,
+): Promise<McpReadOutcome<Omit<McpReadSectionResult, "epoch">>> {
+	const read = await readMcpNote(
+		gateway,
+		identity,
+		{ path: input.path, include_url: input.include_url },
+		store,
+		signal,
+		publicWorkerOrigin,
+	);
+	if (!read.ok) return read;
+	const { owner } = read;
+	if (read.value.truncated || read.value.content === undefined)
+		return { ok: false, failure: { kind: "result_too_large" }, owner };
+	const content = read.value.content;
+	const section = findMarkdownSection(
+		content,
+		input.heading,
+		input.include_subheadings !== false,
+	);
+	if (!section.ok) return { ok: false, failure: section.failure, owner };
+	return {
+		ok: true,
+		epoch: read.epoch,
+		owner,
+		value: {
+			path: read.value.path,
+			etag: read.value.etag,
+			heading: section.heading,
+			content: content.slice(section.offset, section.offset + section.length),
+			range: { offset: section.offset, length: section.length },
+			...(read.value.url === undefined ? {} : { url: read.value.url }),
+		},
+	};
+}
+
+/**
  * Stream immutable UTF-8 bytes and retain only one bounded UTF-16 fragment.
  * Join the first native cancellation before response ownership can transfer.
  */
@@ -470,11 +531,24 @@ async function readBlobTextFragment(
 	}
 }
 
+/** Optional MCP search filters. Absent members keep the unfiltered search. */
+export type McpSearchFilters = Readonly<{
+	/** One path prefix or a list of prefixes. A note matches when any prefix matches. */
+	prefix?: string | readonly string[];
+	/** Require the match to stand alone between non-word characters. */
+	whole_word?: boolean;
+	/** Note part that must hold the match. */
+	scope?: SearchRequest["scope"];
+	/** Add the nearest preceding heading to each hit. */
+	include_heading?: boolean;
+}>;
+
 /**
  * Search under existing read admission and transfer it to response production.
  *
  * Include eligible hit URLs when the option is omitted or true. False omits them.
- * Paths without a trusted origin or with ambiguous `#` stay unlinked.
+ * Paths without a trusted origin or with ambiguous `#` stay unlinked. Filters pass to the
+ * Durable Object only when present, so a call without filters runs the unfiltered query.
  */
 export async function searchMcpNotes(
 	gateway: McpNotesGateway,
@@ -484,11 +558,25 @@ export async function searchMcpNotes(
 	signal?: AbortSignal,
 	includeUrl = true,
 	publicWorkerOrigin?: string,
+	filters: McpSearchFilters = {},
 ): Promise<McpReadOutcome<Omit<McpSearchNotesResult, "epoch">>> {
+	const prefix =
+		typeof filters.prefix === "string" ? [filters.prefix] : filters.prefix;
 	const result = await readSearch(
 		gateway,
 		identity,
-		{ query, limit: limit ?? 20 },
+		{
+			query,
+			limit: limit ?? 20,
+			...(prefix === undefined ? {} : { prefix: [...prefix] }),
+			...(filters.whole_word === undefined
+				? {}
+				: { whole_word: filters.whole_word }),
+			...(filters.scope === undefined ? {} : { scope: filters.scope }),
+			...(filters.include_heading === undefined
+				? {}
+				: { include_heading: filters.include_heading }),
+		},
 		signal,
 	);
 	if (!result.ok)

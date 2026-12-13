@@ -15,9 +15,13 @@ import type {
 	McpReadBaseResultSchema,
 	McpReadNoteInputSchema,
 	McpReadNoteResultSchema,
+	McpReadSectionInputSchema,
+	McpReadSectionResultSchema,
+	McpReplaceInNoteInputSchema,
 	McpRestoreNoteInputSchema,
 	McpSearchNotesInputSchema,
 	McpSearchNotesResultSchema,
+	McpSetTaskInputSchema,
 	McpToolErrorSchema,
 	McpUpdateBaseInputSchema,
 	McpUpdateNoteInputSchema,
@@ -51,6 +55,10 @@ export type McpCreateNoteInput = z.infer<typeof McpCreateNoteInputSchema>;
 export type McpUpdateNoteInput = z.infer<typeof McpUpdateNoteInputSchema>;
 /** Validated append request with a required client-scoped receipt key. */
 export type McpAppendToNoteInput = z.infer<typeof McpAppendToNoteInputSchema>;
+/** Validated server-computed replacement request in its single or list form. */
+export type McpReplaceInNoteInput = z.infer<typeof McpReplaceInNoteInputSchema>;
+/** Validated task toggle request with exactly one selector. */
+export type McpSetTaskInput = z.infer<typeof McpSetTaskInputSchema>;
 /** Validated exact-revision delete request. */
 export type McpDeleteNoteInput = z.infer<typeof McpDeleteNoteInputSchema>;
 /** Validated restore request with exact source and current ETags. */
@@ -66,7 +74,11 @@ export type McpListNotesResult = z.infer<typeof McpListNotesResultSchema>;
 export type McpReadNoteInput = z.infer<typeof McpReadNoteInputSchema>;
 /** Epoch-bearing current note content or an ETag-only mismatch response. */
 export type McpReadNoteResult = z.infer<typeof McpReadNoteResultSchema>;
-/** Validated literal query and bounded result limit for search_notes. */
+/** Validated path, heading and subheading switch for read_section. */
+export type McpReadSectionInput = z.infer<typeof McpReadSectionInputSchema>;
+/** Epoch-bearing heading section text and its UTF-16 range in the note revision. */
+export type McpReadSectionResult = z.infer<typeof McpReadSectionResultSchema>;
+/** Validated literal query, bounded result limit, and optional filters for search_notes. */
 export type McpSearchNotesInput = z.infer<typeof McpSearchNotesInputSchema>;
 /** Epoch-bearing bounded search hits and index coverage counts. */
 export type McpSearchNotesResult = z.infer<typeof McpSearchNotesResultSchema>;

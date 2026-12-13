@@ -43,6 +43,17 @@ export function encodeFileFailure(
 			if (failure.renamed_to !== undefined)
 				body.renamed_to = failure.renamed_to;
 			break;
+		case "match_not_found":
+			body.edit_index = failure.edit_index;
+			break;
+		case "match_not_unique":
+			body.edit_index = failure.edit_index;
+			body.match_count = failure.match_count;
+			break;
+		case "task_not_unique":
+		case "heading_not_unique":
+			body.match_count = failure.match_count;
+			break;
 		default:
 			break;
 	}

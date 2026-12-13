@@ -1,5 +1,6 @@
 import { parseETag } from "@protocol/codecs/etag";
 import { FullTextContentSchema } from "@protocol/schemas/content";
+import { MAX_NOTE_EDIT_IDENTITY_BYTES } from "@protocol/schemas/edits";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { MAX_APPEND_UNDER_HEADING_ENCODED_BYTES } from "@protocol/schemas/limits";
 import { PathSchema } from "@protocol/schemas/path";
@@ -30,10 +31,21 @@ export const AuthorizationContextSchema = z.object({
 		.transform((scopes) => [...scopes].sort()),
 });
 
-/** Operation metadata validated before body reads; append supports legacy unconditioned and exact-ETag modes. */
+/**
+ * Operation metadata validated before body reads. Append supports unconditioned and exact-ETag modes.
+ * A server-computed `edit` always needs the exact observed ETag and an explicit epoch.
+ */
 export const OperationDescriptorSchema = z
 	.object({
-		op: z.enum(["read", "put", "delete", "rename", "append", "restore"]),
+		op: z.enum([
+			"read",
+			"put",
+			"delete",
+			"rename",
+			"append",
+			"restore",
+			"edit",
+		]),
 		epoch: EpochSchema.optional(),
 		paths: z.array(PathSchema),
 		precondition: z.discriminatedUnion("kind", [
@@ -59,6 +71,7 @@ export const OperationDescriptorSchema = z
 			rename: ["match"],
 			append: ["none", "match"],
 			restore: ["match"],
+			edit: ["match"],
 		};
 		if (!preconditions[descriptor.op].includes(descriptor.precondition.kind)) {
 			ctx.addIssue({
@@ -67,7 +80,9 @@ export const OperationDescriptorSchema = z
 			});
 		}
 		if (
-			(descriptor.op === "put" || descriptor.op === "append") &&
+			(descriptor.op === "put" ||
+				descriptor.op === "append" ||
+				descriptor.op === "edit") &&
 			descriptor.epoch === undefined
 		) {
 			ctx.addIssue({ code: "custom", message: "explicit epoch missing" });
@@ -115,6 +130,15 @@ export const OperationIntentSchema = OperationDescriptorSchema.safeExtend({
 					message: "append input too large",
 				});
 			}
+		}
+		if (intent.op === "edit" && intent.size > MAX_NOTE_EDIT_IDENTITY_BYTES) {
+			ctx.addIssue({
+				code: "custom",
+				params: {
+					admissionFailure: AdmissionSizeFailureKindSchema.enum.text_too_large,
+				},
+				message: "edit input too large",
+			});
 		}
 		if (intent.op === "put" && intent.size > 25_000_000) {
 			ctx.addIssue({

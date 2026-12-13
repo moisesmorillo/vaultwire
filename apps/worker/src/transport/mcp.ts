@@ -17,6 +17,7 @@ import type {
 	McpListNotesInput,
 	McpReadBaseInput,
 	McpReadNoteInput,
+	McpReadSectionInput,
 	McpSearchNotesInput,
 	McpValidateBaseInput,
 } from "@vaultwire/protocol";
@@ -51,11 +52,18 @@ import {
 	McpReadNoteInputSchema,
 	McpReadNoteOutputSchema,
 	McpReadNoteToolSchema,
+	McpReadSectionInputSchema,
+	McpReadSectionOutputSchema,
+	McpReadSectionToolSchema,
+	McpReplaceInNoteInputSchema,
+	McpReplaceInNoteToolSchema,
 	McpRestoreNoteInputSchema,
 	McpRestoreNoteToolSchema,
 	McpSearchNotesInputSchema,
 	McpSearchNotesOutputSchema,
 	McpSearchNotesToolSchema,
+	McpSetTaskInputSchema,
+	McpSetTaskToolSchema,
 	type McpToolError,
 	McpToolErrorSchema,
 	McpUpdateBaseInputSchema,
@@ -85,7 +93,9 @@ import {
 	appendUnderHeadingMcpNote,
 	createMcpNote,
 	deleteMcpNote,
+	replaceInMcpNote,
 	restoreMcpNote,
+	setTaskMcpNote,
 	updateMcpNote,
 } from "@worker/application/mcp-mutations";
 import type {
@@ -98,6 +108,7 @@ import {
 	historyMcpNote,
 	listMcpNotes,
 	readMcpNote,
+	readSectionMcpNote,
 	searchMcpNotes,
 } from "@worker/application/mcp-notes";
 import {
@@ -271,6 +282,8 @@ const MCP_MUTATION_SCOPES = new Map<string, "vault:write" | "vault:delete">([
 	["update_note", "vault:write"],
 	["append_to_note", "vault:write"],
 	["append_under_heading", "vault:write"],
+	["replace_in_note", "vault:write"],
+	["set_task", "vault:write"],
 	["delete_note", "vault:delete"],
 	["restore_note", "vault:write"],
 	["create_base", "vault:write"],
@@ -429,6 +442,38 @@ export function logMcpDiscover(
 }
 
 /**
+ * Structured `mcp_write` log record for one write tool call.
+ * It holds the tool name and the UTF-8 byte size of the JSON tool arguments only. It never holds a
+ * path, note content, ETag, key, or identity (spec 4.2).
+ */
+export interface McpWriteEvent {
+	/** Fixed event name. */
+	event: "mcp_write";
+	/** Write tool name from the server's fixed tool list. */
+	tool: string;
+	/** UTF-8 length of the JSON-serialized arguments; 0 when the call has no arguments. */
+	input_bytes: number;
+}
+
+/** Build the `mcp_write` record from untrusted tool arguments without reading their members. */
+export function mcpWriteEvent(tool: string, args: unknown): McpWriteEvent {
+	const serialized = args === undefined ? "" : JSON.stringify(args);
+	return {
+		event: "mcp_write",
+		tool,
+		input_bytes: new TextEncoder().encode(serialized ?? "").byteLength,
+	};
+}
+
+/**
+ * Write one `console.info` JSON line for a write tool call that passed the scope check.
+ * Operators use `input_bytes` to compare the argument size of full rewrites and partial edits.
+ */
+export function logMcpWrite(tool: string, args: unknown): void {
+	console.info(JSON.stringify(mcpWriteEvent(tool, args)));
+}
+
+/**
  * Write one structured warning for a tool error. It carries only the event name, code, and tool
  * name. It never carries a path, note content, or failure details (spec 4.2).
  */
@@ -480,30 +525,52 @@ function toolFailure(
 	};
 }
 
+/** The part of a canonical Zod input schema that input classification reads. */
+interface McpInputSchema {
+	/** Validate without throwing. Custom issues may carry a `failure` parameter. */
+	safeParse(input: unknown):
+		| { success: true }
+		| {
+				success: false;
+				error: {
+					issues: readonly { code: string; params?: Record<string, unknown> }[];
+				};
+		  };
+}
+
+/** Canonical input schema of each mutation tool whose invalid input can map to a public condition. */
+const MCP_MUTATION_INPUT_SCHEMAS = new Map<string, McpInputSchema>([
+	["create_base", McpCreateBaseInputSchema],
+	["update_base", McpUpdateBaseInputSchema],
+	["create_note", McpCreateNoteInputSchema],
+	["update_note", McpUpdateNoteInputSchema],
+	["append_to_note", McpAppendToNoteInputSchema],
+	["append_under_heading", AppendUnderHeadingRequestSchema],
+	["replace_in_note", McpReplaceInNoteInputSchema],
+	["set_task", McpSetTaskInputSchema],
+]);
+
+/** Mutation tools whose input schema requires `idempotency_key`. A missing key is a 428 condition. */
+const MCP_KEYED_MUTATIONS = new Set([
+	"append_to_note",
+	"append_under_heading",
+	"replace_in_note",
+	"set_task",
+]);
+
 /** Classify canonical mutation validation failures that need a specific public condition. */
 export function mutationInputFailure(
 	name: unknown,
 	input: unknown,
 ): FileFailure | undefined {
 	const schema =
-		name === "create_base"
-			? McpCreateBaseInputSchema
-			: name === "update_base"
-				? McpUpdateBaseInputSchema
-				: name === "create_note"
-					? McpCreateNoteInputSchema
-					: name === "update_note"
-						? McpUpdateNoteInputSchema
-						: name === "append_to_note"
-							? McpAppendToNoteInputSchema
-							: name === "append_under_heading"
-								? AppendUnderHeadingRequestSchema
-								: undefined;
+		typeof name === "string" ? MCP_MUTATION_INPUT_SCHEMAS.get(name) : undefined;
 	if (!schema) return undefined;
 	const parsed = schema.safeParse(input);
 	if (parsed.success) return undefined;
 	if (
-		(name === "append_to_note" || name === "append_under_heading") &&
+		typeof name === "string" &&
+		MCP_KEYED_MUTATIONS.has(name) &&
 		(typeof input !== "object" ||
 			input === null ||
 			!("idempotency_key" in input))
@@ -752,6 +819,56 @@ export function createMcpServer(
 			),
 	);
 	server.registerTool(
+		"replace_in_note",
+		{
+			description:
+				"Replace exact text in a note at its exact current ETag without sending the whole note. Use old_string with new_string (set replace_all to change every match), or edits for an ordered list applied all or nothing. Matching is exact and case-sensitive; old_string must occur once unless replace_all is true. Returns only epoch and etag. Use a fresh idempotency_key and reuse it only to retry the same request.",
+			inputSchema: fromJsonSchema(McpReplaceInNoteToolSchema as JsonSchemaType),
+			outputSchema: fromJsonSchema(
+				McpMutationOutputToolSchema as JsonSchemaType,
+			),
+		},
+		async (input: unknown) =>
+			mutationCall(
+				"replace_in_note",
+				() =>
+					replaceInMcpNote(
+						mutationGateway,
+						identity,
+						McpReplaceInNoteInputSchema.parse(input),
+						responseProduction,
+						admissionReservation,
+					),
+				false,
+				input,
+			),
+	);
+	server.registerTool(
+		"set_task",
+		{
+			description:
+				"Check or uncheck one Markdown task at its exact current ETag. Select it with task (the exact task text without the checkbox, done date, or block id) or block_id (without ^). done true writes [x] and a done date such as ✅ 2026-01-31; done false writes [ ] and removes the date. Pass date as the user's local YYYY-MM-DD when the local date matters; without it the server uses the UTC date. Use a fresh idempotency_key and reuse it only to retry the same request.",
+			inputSchema: fromJsonSchema(McpSetTaskToolSchema as JsonSchemaType),
+			outputSchema: fromJsonSchema(
+				McpMutationOutputToolSchema as JsonSchemaType,
+			),
+		},
+		async (input: unknown) =>
+			mutationCall(
+				"set_task",
+				() =>
+					setTaskMcpNote(
+						mutationGateway,
+						identity,
+						McpSetTaskInputSchema.parse(input),
+						responseProduction,
+						admissionReservation,
+					),
+				false,
+				input,
+			),
+	);
+	server.registerTool(
 		"delete_note",
 		{
 			description: "Delete a note at its exact current ETag.",
@@ -803,7 +920,7 @@ export function createMcpServer(
 		"list_notes",
 		{
 			description:
-				"List live Markdown and Canvas notes. Results include an HTTPS open URL when the configured origin and path support the bridge. Set include_url to false to omit URLs.",
+				"List live Markdown and Canvas notes. Results include an HTTPS open URL when the configured origin and path support the bridge. Set include_url to false to omit URLs. Optional glob matches the full path: * stays inside one folder, ** crosses folders, and ? is one character. It combines with prefix.",
 			inputSchema: fromJsonSchema(McpListNotesToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(McpListNotesOutputSchema as JsonSchemaType),
 		},
@@ -820,6 +937,7 @@ export function createMcpServer(
 					signal,
 					parsed.include_url !== false,
 					publicWorkerOrigin,
+					parsed.glob,
 				),
 				reportBoundaryFailure,
 				adoptReadOwner,
@@ -855,10 +973,40 @@ export function createMcpServer(
 		},
 	);
 	server.registerTool(
+		"read_section",
+		{
+			description:
+				"Read one Markdown heading section of a note with its etag and UTF-16 range. heading is the heading text without # markers and must match one heading. include_subheadings (default true) keeps nested headings in the section. Use the etag with replace_in_note or set_task. Results include an HTTPS open URL when the configured origin and path support the bridge. Set include_url to false to omit the URL.",
+			inputSchema: fromJsonSchema(McpReadSectionToolSchema as JsonSchemaType),
+			outputSchema: fromJsonSchema(
+				McpReadSectionOutputSchema as JsonSchemaType,
+			),
+		},
+		async (input: unknown) => {
+			const parsed: McpReadSectionInput =
+				McpReadSectionInputSchema.parse(input);
+			return toolOutcome(
+				gateway,
+				identity,
+				await readSectionMcpNote(
+					gateway,
+					identity,
+					parsed,
+					store,
+					signal,
+					publicWorkerOrigin,
+				),
+				reportBoundaryFailure,
+				adoptReadOwner,
+				"read_section",
+			);
+		},
+	);
+	server.registerTool(
 		"search_notes",
 		{
 			description:
-				"Search note content using literal substring semantics. Results include HTTPS open URLs when the configured origin and path support the bridge. Set include_url to false to omit URLs.",
+				"Search note content using literal substring semantics. Results include HTTPS open URLs when the configured origin and path support the bridge. Set include_url to false to omit URLs. Optional filters: prefix (one folder prefix or a list), whole_word (no letter, digit, or _ around the match, so 103 does not match inside an ID), scope (body skips YAML frontmatter, frontmatter searches only it), and include_heading (adds the nearest heading). With a filter, scan_limited true means more notes may match; narrow the prefix.",
 			inputSchema: fromJsonSchema(McpSearchNotesToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(
 				McpSearchNotesOutputSchema as JsonSchemaType,
@@ -878,6 +1026,12 @@ export function createMcpServer(
 					signal,
 					parsed.include_url !== false,
 					publicWorkerOrigin,
+					{
+						prefix: parsed.prefix,
+						whole_word: parsed.whole_word,
+						scope: parsed.scope,
+						include_heading: parsed.include_heading,
+					},
 				),
 				reportBoundaryFailure,
 				adoptReadOwner,
