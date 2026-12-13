@@ -18,5 +18,7 @@ jobs:
         with:
           version: 2026.10.8
       - run: bun install --frozen-lockfile
+      - name: Check bun.lock matches workspace manifests
+        run: bun install --lockfile-only --ignore-scripts && git diff --exit-code -- bun.lock
       - run: bun run --filter '@vaultwire/worker' preflight
       - run: bun run check

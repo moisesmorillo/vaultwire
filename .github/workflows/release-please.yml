@@ -24,6 +24,66 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
+  # Release Please cannot update the workspace versions in bun.lock (JSONC). This job runs Bun
+  # on each release branch that this run created or updated, and pushes the lockfile change.
+  # Pushes with GITHUB_TOKEN start no workflow. Release PRs have no checks to wait for.
+  sync-release-lockfile:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.pull-requests != '' && needs.release-please.outputs.pull-requests != '[]' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: true
+      - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+        with:
+          version: 2026.10.8
+      - name: Sync bun.lock on release PR branches
+        shell: bash
+        env:
+          RELEASE_PRS: ${{ needs.release-please.outputs.pull-requests }}
+        run: |
+          set -euo pipefail
+          jq -r '(. // [])[] | .headBranchName' <<<"${RELEASE_PRS:-[]}" | while IFS= read -r branch; do
+            synced=false
+            for attempt in 1 2 3; do
+              status=0
+              git ls-remote --exit-code --heads origin "refs/heads/${branch}" >/dev/null || status=$?
+              if [ "$status" -eq 2 ]; then
+                echo "::warning::Release branch ${branch} is gone. Check that bun.lock on main matches the released versions."
+                synced=true
+                break
+              fi
+              [ "$status" -eq 0 ] || exit "$status"
+              if ! git fetch --quiet --depth=1 origin "+refs/heads/${branch}:refs/remotes/origin/${branch}"; then
+                echo "::warning::Fetch of ${branch} failed on attempt ${attempt}."
+                continue
+              fi
+              git switch --quiet --detach "refs/remotes/origin/${branch}"
+              head="$(git rev-parse HEAD)"
+              bun install --lockfile-only --ignore-scripts
+              if git diff --quiet -- bun.lock; then
+                synced=true
+                break
+              fi
+              git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit --quiet -m "build: sync workspace versions in bun.lock" -- bun.lock
+              # The lease rejects the push if the branch moved or was deleted after the fetch.
+              if git push --quiet --force-with-lease="refs/heads/${branch}:${head}" origin "HEAD:refs/heads/${branch}"; then
+                synced=true
+                break
+              fi
+              echo "::warning::Push to ${branch} failed on attempt ${attempt}."
+            done
+            if [ "$synced" != true ]; then
+              echo "::error::Could not sync bun.lock on ${branch}."
+              exit 1
+            fi
+          done
+
   release-plugin:
     needs: release-please
     if: ${{ needs.release-please.outputs.plugin-created == 'true' }}
