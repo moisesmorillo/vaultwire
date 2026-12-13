@@ -45,17 +45,35 @@ export function splitMarkdownLines(content: string): MarkdownSourceLine[] {
 	return lines;
 }
 
+/** Options of one Markdown outline scan. */
+export type MarkdownOutlineOptions = Readonly<{
+	/**
+	 * Start the scan after a leading YAML frontmatter block. Frontmatter lines then hold no
+	 * heading and no fence. `append_under_heading` keeps the default (false) for compatibility.
+	 */
+	skipFrontmatter?: boolean;
+}>;
+
 /**
  * Scan lines for ATX headings outside backtick or tilde fenced code.
  * A fence closes on a line with the same marker, at least the same length, and no info text.
  * An unclosed fence runs to the end of the source. Setext headings are not headings here.
  */
-export function outlineMarkdown(content: string): MarkdownOutline {
+export function outlineMarkdown(
+	content: string,
+	options: MarkdownOutlineOptions = {},
+): MarkdownOutline {
 	const lines = splitMarkdownLines(content);
 	const headings: (MarkdownHeading | undefined)[] = [];
 	const fenced: boolean[] = [];
+	const bodyStart = options.skipFrontmatter ? frontmatterLineCount(lines) : 0;
 	let fence: { marker: "`" | "~"; length: number } | undefined;
-	for (const line of lines) {
+	for (const [index, line] of lines.entries()) {
+		if (index < bodyStart) {
+			headings.push(undefined);
+			fenced.push(false);
+			continue;
+		}
 		const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.text);
 		if (fence !== undefined) {
 			if (
@@ -154,7 +172,8 @@ export type MarkdownSectionResult =
 	  };
 
 /**
- * Locate one heading section with the `append_under_heading` matching rule.
+ * Locate one body heading section with the `append_under_heading` matching rule.
+ * The outline starts after YAML frontmatter, so frontmatter lines never match or open a fence.
  * More than one matching heading is `heading_not_unique` with the count, because a read must
  * name one section. The range starts at the heading line and uses UTF-16 code units.
  */
@@ -163,7 +182,7 @@ export function findMarkdownSection(
 	heading: string,
 	includeSubheadings: boolean,
 ): MarkdownSectionResult {
-	const outline = outlineMarkdown(content);
+	const outline = outlineMarkdown(content, { skipFrontmatter: true });
 	const matches = matchingHeadingLines(outline, heading);
 	const [first] = matches;
 	if (first === undefined)

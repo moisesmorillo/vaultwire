@@ -71,4 +71,18 @@ describe("findMarkdownSection", () => {
 			"## Next 🙂\nend",
 		);
 	});
+
+	it("starts the outline after YAML frontmatter", () => {
+		const note = "---\n# Tasks\nnote: |\n  ```\n---\n# Tasks\n- [ ] ship it\n";
+		const body = note.lastIndexOf("# Tasks");
+		expect(findMarkdownSection(note, "Tasks", true)).toEqual({
+			ok: true,
+			heading: "Tasks",
+			offset: body,
+			length: note.length - body,
+		});
+		expect(
+			findMarkdownSection("---\n# Only\n---\ntext\n", "Only", true),
+		).toEqual({ ok: false, failure: { kind: "heading_not_found" } });
+	});
 });

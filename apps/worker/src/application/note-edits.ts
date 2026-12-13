@@ -132,7 +132,7 @@ type ParsedTask = Readonly<{
 
 /**
  * Set one task's checkbox and its Tasks-plugin done date.
- * The scan skips tasks in YAML frontmatter and fenced code.
+ * The scan skips tasks in YAML frontmatter and fenced code. Fences start only after frontmatter.
  * A text selector must equal the trimmed description. The description excludes the marker,
  * the checkbox, a trailing done date, and a trailing block id.
  * `done: true` writes `[x]` and puts ` ✅ <date>` before a trailing block id. `done: false` writes
@@ -144,7 +144,7 @@ export function setTask(
 	done: boolean,
 	date: string,
 ): NoteEditResult {
-	const outline = outlineMarkdown(content);
+	const outline = outlineMarkdown(content, { skipFrontmatter: true });
 	const frontmatterEnd = frontmatterLineCount(outline.lines);
 	const matches = outline.lines.flatMap((line, index) => {
 		if (index < frontmatterEnd || outline.fenced[index]) return [];

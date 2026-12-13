@@ -117,7 +117,7 @@ describe("confirmSearchMatch", () => {
 		).toBe("match");
 	});
 
-	it("reports the nearest preceding heading when asked", () => {
+	it("reports the nearest preceding body heading when asked", () => {
 		const note = "intro 103\n# One\n## Two\ntext 777\n";
 		expect(
 			confirmSearchMatch(note, "777", { ...options, includeHeading: true }),
@@ -128,6 +128,12 @@ describe("confirmSearchMatch", () => {
 		expect(confirmSearchMatch(note, "777", options)).not.toHaveProperty(
 			"heading",
 		);
+		expect(
+			confirmSearchMatch("---\n# owner comment\n---\nbody 103\n", "103", {
+				...options,
+				includeHeading: true,
+			}),
+		).toMatchObject({ heading: null });
 	});
 
 	it("bounds the snippet to 1,024 code points around the first qualifying match", () => {

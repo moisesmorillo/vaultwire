@@ -23,7 +23,7 @@ export type SearchMatchOptions = Readonly<{
 	wholeWord: boolean;
 	/** Part of the note that must hold the whole match. */
 	scope: "all" | "body" | "frontmatter";
-	/** Add the nearest preceding ATX heading text, or null, to the confirmation. */
+	/** Add the nearest preceding body ATX heading text, or null, to the confirmation. */
 	includeHeading: boolean;
 }>;
 
@@ -235,9 +235,12 @@ export function confirmSearchMatch(
 	return { status: "rejected" };
 }
 
-/** Return the text of the last ATX heading that starts at or before an offset, or null. */
+/**
+ * Return the text of the last body ATX heading that starts at or before an offset, or null.
+ * Frontmatter lines are never headings or fences here.
+ */
 function headingBefore(content: string, offset: number): string | null {
-	const outline = outlineMarkdown(content);
+	const outline = outlineMarkdown(content, { skipFrontmatter: true });
 	let heading: string | null = null;
 	for (const [index, line] of outline.lines.entries()) {
 		if (line.start > offset) break;

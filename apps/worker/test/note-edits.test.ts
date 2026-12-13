@@ -148,6 +148,15 @@ describe("setTask", () => {
 		).toEqual({ ok: true, content: note });
 	});
 
+	it("finds a body task when frontmatter holds a fence opener", () => {
+		const fenced =
+			"---\n# Tasks\nnote: |\n  ```\n---\n# Tasks\n- [ ] ship it\n";
+		expect(setTask(fenced, { text: "ship it" }, true, "2026-12-12")).toEqual({
+			ok: true,
+			content: fenced.replace("- [ ] ship it", "- [x] ship it ✅ 2026-12-12"),
+		});
+	});
+
 	it("reports an unchanged task without content", () => {
 		expect(
 			setTask(note, { text: "Other numbered" }, true, "2026-12-12"),
