@@ -691,7 +691,7 @@ export class SqliteAdmissionAuthority {
 	/**
 	 * Compare the caller's route with the route stored on an admission row. A matching route
 	 * passes. Another stored route returns `invalid_ticket`. A legacy row (`NULL`, created before
-	 * schema 13) passes while folder guides are off. While they are on it returns
+	 * schema 15) passes while folder guides are off. While they are on it returns
 	 * `admission_limited`, retryable after the time left until the row deadline (at least one
 	 * second). The row and its claim stay; they expire at their normal deadline.
 	 *

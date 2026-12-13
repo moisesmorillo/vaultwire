@@ -736,6 +736,70 @@ describe("MCP write gate chain", () => {
 		});
 	});
 
+	it("returns no edit changes when the gate refuses a partial edit at snapshot or publication", async () => {
+		await withGateVault("AGENTS.md", async (fixture) => {
+			await seed(fixture, "a/AGENTS.md", "folder rules");
+			await seed(fixture, "a/note.md", "one body\n");
+			/** Replace one word of `a/note.md` at its current ETag with `tokens`, and settle it. */
+			const replace = async (
+				oldString: string,
+				newString: string,
+				tokens?: string[],
+			) =>
+				settle(
+					await replaceInMcpNote(
+						fixture.mcp,
+						CALLER,
+						{
+							path: "a/note.md",
+							etag: etagOf(fixture.storage, "a/note.md"),
+							old_string: oldString,
+							new_string: newString,
+							idempotency_key: freshKey(),
+							...(tokens === undefined ? {} : { guide_tokens: tokens }),
+						},
+						DONE,
+					),
+				);
+			const atSnapshot = await replace("one", "two");
+			expect(atSnapshot).toMatchObject({
+				ok: false,
+				failure: { kind: "guide_required" },
+			});
+			expect(atSnapshot).not.toHaveProperty("changes");
+			const token = await tokenOf(fixture, "a/AGENTS.md");
+			const control = await replace("one", "two", [token]);
+			expect(control).toMatchObject({ ok: true });
+			expect(control).toHaveProperty("changes");
+			const coordinator = Reflect.get(fixture.vault, "mutationCoordinator") as {
+				commit: (...args: unknown[]) => unknown;
+			};
+			const commit = coordinator.commit;
+			const spy = vi
+				.spyOn(coordinator, "commit")
+				.mockImplementationOnce(function (this: unknown, ...args: unknown[]) {
+					fixture.storage.sql.exec(
+						"UPDATE files SET rev = rev + 1 WHERE path = 'a/AGENTS.md'",
+					);
+					return commit.apply(this, args);
+				});
+			const atPublication = await replace("two", "three", [token]);
+			spy.mockRestore();
+			expect(atPublication).toMatchObject({
+				ok: false,
+				failure: { kind: "guide_required", missing: ["a/AGENTS.md"] },
+			});
+			expect(atPublication).not.toHaveProperty("changes");
+			expect(
+				fixture.storage.sql
+					.exec<{ content: string }>(
+						"SELECT content FROM files WHERE path = 'a/note.md'",
+					)
+					.one().content,
+			).toBe("two body\n");
+		});
+	});
+
 	it("replays a committed write after a guide change", async () => {
 		await withGateVault("AGENTS.md", async (fixture) => {
 			await seed(fixture, "a/AGENTS.md", "folder rules");
