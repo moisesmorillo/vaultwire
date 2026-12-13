@@ -242,6 +242,60 @@ describe("SQLite bounded durable retention", () => {
 		},
 		60_000,
 	);
+	it("removes memory receipts after 30 days and keeps younger ones", async () => {
+		await withTextStore(async (fixture) => {
+			const ages = [
+				["memory-day-29", 29 * DAY],
+				["memory-day-30", 30 * DAY],
+				["memory-day-31", 31 * DAY],
+				["memory-day-45", 45 * DAY],
+			] as const;
+			for (const [key, age] of ages)
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_receipts (client_id, key, grant_id, fingerprint, status, body, at) VALUES ('memory-client', ?, 'memory-grant', 'fingerprint', 201, '{}', ?)",
+					key,
+					NOW - age,
+				);
+			for (let index = 0; index < 60; index += 1)
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_receipts (client_id, key, grant_id, fingerprint, status, body, at) VALUES ('memory-client', ?, 'memory-grant', 'fingerprint', 201, '{}', ?)",
+					`memory-old-${String(index).padStart(3, "0")}`,
+					NOW - 40 * DAY,
+				);
+			const before = counter(fixture, "history_pressure_bytes");
+			const mainCursors = [
+				"changes",
+				"receipts",
+				"ordinary_revisions",
+				"pressure_revisions",
+			];
+			/** Read the stored retention category cursor. */
+			const cursor = () =>
+				fixture.storage.sql
+					.exec<{ value: string }>(
+						"SELECT value FROM meta WHERE key = 'retention_category'",
+					)
+					.one().value;
+			const retention = new SqliteRetentionStore(fixture.storage);
+			let result = retention.runBatch(NOW);
+			expect(mainCursors).toContain(cursor());
+			let batches = 1;
+			while (result.more && batches < 8) {
+				result = retention.runBatch(NOW);
+				expect(mainCursors).toContain(cursor());
+				batches += 1;
+			}
+			expect(batches).toBeGreaterThan(1);
+			expect(result).toEqual({ more: false, historyReduced: false });
+			expect(
+				fixture.storage.sql
+					.exec("SELECT key FROM memory_receipts ORDER BY key")
+					.toArray(),
+			).toEqual([{ key: "memory-day-29" }, { key: "memory-day-30" }]);
+			expect(counter(fixture, "history_pressure_bytes")).toBe(before);
+		});
+	});
+
 	it("keeps rows exactly at 30 days and removes rows older than the cutoff", async () => {
 		await withTextStore(async (fixture) => {
 			const cutoff = NOW - 30 * DAY;

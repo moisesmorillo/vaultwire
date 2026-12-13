@@ -10,6 +10,7 @@ import {
 import {
 	changes,
 	exportPins,
+	memoryReceipts,
 	meta,
 	receipts,
 	revisions,
@@ -139,7 +140,12 @@ export class SqliteRetentionStore {
 				.orderBy(asc(receipts.at), asc(receipts.clientId), asc(receipts.key))
 				.limit(BATCH_SIZE)
 				.all();
-			if (selected.length === 0) return null;
+			const memory = this.deleteMemoryReceipts(
+				tx,
+				cutoff30,
+				BATCH_SIZE - selected.length,
+			);
+			if (selected.length === 0 && memory === 0) return null;
 			let bytes = 0;
 			for (const row of selected) {
 				tx.delete(receipts)
@@ -157,7 +163,7 @@ export class SqliteRetentionStore {
 				});
 			}
 			subtractLogicalPayload(tx, "receipts", bytes);
-			return selected.length;
+			return selected.length + memory;
 		}
 		const pressure = category === "pressure_revisions";
 		const ageCutoff = pressure ? now - 7 * DAY_MS : cutoff30;
@@ -238,6 +244,41 @@ export class SqliteRetentionStore {
 				.run();
 		return deleted;
 	}
+
+	/**
+	 * Delete at most `limit` memory capture receipts older than the 30-day cutoff, oldest first by
+	 * the `memory_receipts_at` index. They run inside the `receipts` category step, so the stored
+	 * category cursor keeps the values that older Workers accept. Memory receipts have no logical
+	 * history byte counter, so no counter changes. Returns the count of deleted rows.
+	 */
+	private deleteMemoryReceipts(
+		tx: VaultTransaction,
+		cutoff: number,
+		limit: number,
+	): number {
+		if (limit <= 0) return 0;
+		const selected = tx
+			.select({ clientId: memoryReceipts.clientId, key: memoryReceipts.key })
+			.from(memoryReceipts)
+			.where(lt(memoryReceipts.at, cutoff))
+			.orderBy(
+				asc(memoryReceipts.at),
+				asc(memoryReceipts.clientId),
+				asc(memoryReceipts.key),
+			)
+			.limit(limit)
+			.all();
+		for (const row of selected)
+			tx.delete(memoryReceipts)
+				.where(
+					and(
+						eq(memoryReceipts.clientId, row.clientId),
+						eq(memoryReceipts.key, row.key),
+					),
+				)
+				.run();
+		return selected.length;
+	}
 }
 
 /** Order categories from the durable cursor, then wrap to find work left by interruption. */
@@ -278,6 +319,12 @@ function hasEligibleRows(
 				.select({ key: receipts.key })
 				.from(receipts)
 				.where(lt(receipts.at, cutoff30))
+				.limit(1)
+				.all().length > 0 ||
+			tx
+				.select({ key: memoryReceipts.key })
+				.from(memoryReceipts)
+				.where(lt(memoryReceipts.at, cutoff30))
 				.limit(1)
 				.all().length > 0
 		);
