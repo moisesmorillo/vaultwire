@@ -51,6 +51,43 @@ type GrantRow = {
 export const LIVE_GRANT = `EXISTS (SELECT 1 FROM client_grants c WHERE c.grant_id = g.grant_id)
 	AND NOT EXISTS (SELECT 1 FROM revoked_grants r WHERE r.grant_id = g.grant_id)`;
 
+/**
+ * Durable authority of one memory grant from the grant, enrollment, project and alias rows,
+ * or `null` when the grant has no enrollment for this client.
+ */
+export function readMemoryGrantSnapshot(
+	storage: DurableObjectStorage,
+	context: MemoryAuthorizationContext,
+): MemoryGrantSnapshot | null {
+	const row = storage.sql
+		.exec<GrantRow>(
+			`SELECT e.role, e.project_id, e.remote_key, p.state AS project_state,
+				a.state AS alias_state, a.project_id AS alias_project_id,
+				a.generation AS alias_generation,
+				e.alias_generation AS enrollment_alias_generation
+			FROM memory_grants g
+			JOIN memory_enrollments e ON e.consent_id = g.consent_id AND e.client_id = g.client_id
+			LEFT JOIN memory_projects p ON p.project_id = e.project_id
+			LEFT JOIN memory_aliases a ON a.remote_key = e.remote_key
+			WHERE g.grant_id = ? AND g.client_id = ?`,
+			context.grant_id,
+			context.client_id,
+		)
+		.toArray()[0];
+	return row
+		? {
+				role: row.role,
+				projectId: row.project_id,
+				remoteKey: row.remote_key,
+				projectState: row.project_state,
+				aliasState: row.alias_state,
+				aliasProjectId: row.alias_project_id,
+				aliasGeneration: row.alias_generation,
+				enrollmentAliasGeneration: row.enrollment_alias_generation,
+			}
+		: null;
+}
+
 /** Result of an owner request to delete one project. */
 export type MemoryProjectDeletion = "deleted" | "absent" | "in_use";
 
@@ -266,36 +303,9 @@ export class SqliteMemoryAuthority {
 		context: MemoryAuthorizationContext,
 		request: MemoryHandshakeRequest,
 	): MemoryHandshakeOutcome {
-		const revoked = this.isRevoked(context.grant_id);
-		const row = this.storage.sql
-			.exec<GrantRow>(
-				`SELECT e.role, e.project_id, e.remote_key, p.state AS project_state,
-					a.state AS alias_state, a.project_id AS alias_project_id,
-					a.generation AS alias_generation,
-					e.alias_generation AS enrollment_alias_generation
-				FROM memory_grants g
-				JOIN memory_enrollments e ON e.consent_id = g.consent_id AND e.client_id = g.client_id
-				LEFT JOIN memory_projects p ON p.project_id = e.project_id
-				LEFT JOIN memory_aliases a ON a.remote_key = e.remote_key
-				WHERE g.grant_id = ? AND g.client_id = ?`,
-				context.grant_id,
-				context.client_id,
-			)
-			.toArray()[0];
 		const decision = decideMemoryHandshake({
-			revoked,
-			grant: row
-				? {
-						role: row.role,
-						projectId: row.project_id,
-						remoteKey: row.remote_key,
-						projectState: row.project_state,
-						aliasState: row.alias_state,
-						aliasProjectId: row.alias_project_id,
-						aliasGeneration: row.alias_generation,
-						enrollmentAliasGeneration: row.enrollment_alias_generation,
-					}
-				: null,
+			revoked: this.isRevoked(context.grant_id),
+			grant: this.grantSnapshot(context),
 			tokenScopes: context.scopes,
 			remote: request.remote,
 		});
@@ -320,6 +330,13 @@ export class SqliteMemoryAuthority {
 			ok: true,
 			result: { epoch, project_id: decision.projectId, scope_label: label },
 		};
+	}
+
+	/** Durable authority of one memory grant. See {@link readMemoryGrantSnapshot}. */
+	grantSnapshot(
+		context: MemoryAuthorizationContext,
+	): MemoryGrantSnapshot | null {
+		return readMemoryGrantSnapshot(this.storage, context);
 	}
 
 	/** Whether the Vault holds a revocation row for the grant. */

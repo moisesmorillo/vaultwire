@@ -6,6 +6,9 @@
  */
 import {
 	type MemoryAuthorizationContext,
+	type MemoryCaptureOutcome,
+	type MemoryCaptureRequest,
+	type MemoryError,
 	type MemoryErrorCode,
 	type MemoryHandshakeRequest,
 	type MemoryHandshakeResult,
@@ -83,15 +86,153 @@ export function decideMemoryHandshake(input: {
 		return { ok: false, code: "unbound" };
 	const normalized = normalizeGitRemote(input.remote);
 	if (!normalized.ok) return { ok: false, code: "remote_invalid" };
-	if (
-		normalized.remote.key !== grant.remoteKey ||
-		grant.aliasState !== "active" ||
-		grant.aliasProjectId !== grant.projectId ||
-		grant.aliasGeneration === null ||
-		grant.aliasGeneration !== grant.enrollmentAliasGeneration
-	)
+	if (normalized.remote.key !== grant.remoteKey || !hasPinnedAlias(grant))
 		return { ok: false, code: "binding_mismatch" };
 	return { ok: true, projectId: grant.projectId };
+}
+
+/**
+ * Whether the pinned alias of a grant still binds its project: the alias is `active`, names the
+ * enrolled project, and has the withdrawal generation that the enrollment saw.
+ */
+function hasPinnedAlias(grant: MemoryGrantSnapshot): boolean {
+	return (
+		grant.aliasState === "active" &&
+		grant.aliasProjectId === grant.projectId &&
+		grant.aliasGeneration !== null &&
+		grant.aliasGeneration === grant.enrollmentAliasGeneration
+	);
+}
+
+/** Capture authority decision: the bound project, or one refusal code without detail. */
+export type MemoryCaptureAuthority =
+	| { ok: true; projectId: string }
+	| {
+			ok: false;
+			code: Extract<
+				MemoryErrorCode,
+				| "revoked"
+				| "unbound"
+				| "forbidden_scope"
+				| "grant_disabled"
+				| "binding_mismatch"
+			>;
+	  };
+
+/**
+ * Decide the authority of one capture. The capture request carries no remote, so the pinned
+ * alias of the enrollment decides the binding. Order:
+ * 1. A revoked grant gets `revoked`. A grant without enrollment gets `unbound`.
+ * 2. A token without `memory:capture`, or an enrollment role other than `adapter`, gets
+ *    `forbidden_scope`.
+ * 3. A grant whose capture the owner turned off gets `grant_disabled`.
+ * 4. A project that is absent or not `active` gets `unbound`.
+ * 5. A pinned alias that is withdrawn, moved or of another generation gets `binding_mismatch`.
+ */
+export function decideMemoryCaptureAuthority(input: {
+	revoked: boolean;
+	grant: MemoryGrantSnapshot | null;
+	tokenScopes: readonly MemoryScope[];
+	captureEnabled: boolean;
+}): MemoryCaptureAuthority {
+	const { grant } = input;
+	if (input.revoked) return { ok: false, code: "revoked" };
+	if (grant === null) return { ok: false, code: "unbound" };
+	if (!input.tokenScopes.includes("memory:capture") || grant.role !== "adapter")
+		return { ok: false, code: "forbidden_scope" };
+	if (!input.captureEnabled) return { ok: false, code: "grant_disabled" };
+	if (grant.projectId === null || grant.projectState !== "active")
+		return { ok: false, code: "unbound" };
+	if (!hasPinnedAlias(grant)) return { ok: false, code: "binding_mismatch" };
+	return { ok: true, projectId: grant.projectId };
+}
+
+/** HTTP status and fixed safe message of each memory refusal. Messages carry no detail. */
+export const MEMORY_FAILURES: Readonly<
+	Record<MemoryErrorCode, { status: number; message: string }>
+> = {
+	revoked: { status: 401, message: "The grant is revoked." },
+	not_implemented: {
+		status: 501,
+		message: "This memory operation is not available yet.",
+	},
+	unbound: { status: 403, message: "No active memory binding." },
+	binding_mismatch: {
+		status: 403,
+		message: "The repository does not match the binding.",
+	},
+	remote_invalid: { status: 422, message: "The remote is not supported." },
+	forbidden_scope: {
+		status: 403,
+		message: "The grant does not allow this operation.",
+	},
+	grant_disabled: {
+		status: 403,
+		message: "The owner turned this memory operation off for the grant.",
+	},
+	invalid_request: { status: 400, message: "Invalid request." },
+	invalid_candidate: {
+		status: 422,
+		message: "The candidate does not pass the memory checks.",
+	},
+	epoch_mismatch: {
+		status: 409,
+		message: "The vault epoch changed. Refresh the context.",
+	},
+	operation_expired: {
+		status: 409,
+		message: "The operation key is outside its window.",
+	},
+	idempotency_mismatch: {
+		status: 422,
+		message: "The operation key belongs to another request.",
+	},
+	idempotency_in_progress: {
+		status: 409,
+		message: "The operation is in progress.",
+	},
+	capped: { status: 429, message: "The capture limit is reached." },
+	conflict_capacity: {
+		status: 429,
+		message: "The project has no free conflict slot.",
+	},
+	admission_limited: {
+		status: 429,
+		message: "No memory admission slot is free.",
+	},
+	memory_capacity: {
+		status: 507,
+		message: "The memory capacity is reached.",
+	},
+	memory_disabled: { status: 404, message: "Memory is not enabled." },
+};
+
+/**
+ * One memory reply: the HTTP status and the JSON body. A capture stores it as its receipt and
+ * returns it again on replay.
+ */
+export type MemoryReply = {
+	status: number;
+	body: MemoryCaptureOutcome | MemoryError;
+};
+
+/**
+ * The reply of one refusal: its fixed status and message, and `retry_after` in seconds when the
+ * caller can retry after a known time.
+ */
+export function memoryFailureReply(
+	code: MemoryErrorCode,
+	retryAfter?: number,
+): MemoryReply {
+	const failure = MEMORY_FAILURES[code];
+	return {
+		status: failure.status,
+		body: {
+			error: code,
+			message: failure.message,
+			...(retryAfter === undefined ? {} : { retry_after: retryAfter }),
+		},
+	};
 }
 
 /**
@@ -145,4 +286,13 @@ export interface MemoryVaultGateway {
 	 * `403 grant_disabled` on `false`. It checks no scope, project or binding.
 	 */
 	memoryCaptureEnabled(context: MemoryAuthorizationContext): Promise<boolean>;
+	/**
+	 * Run one capture in one Vault transaction: authority, receipt replay, key window, epoch,
+	 * content checks, admission and the transition table. Returns the reply to send. Throws when
+	 * the write fails, for example a projection error, after the transaction rolled back.
+	 */
+	memoryCapture(
+		context: MemoryAuthorizationContext,
+		request: MemoryCaptureRequest,
+	): Promise<MemoryReply>;
 }

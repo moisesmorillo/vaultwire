@@ -6,42 +6,29 @@
  */
 import {
 	type MemoryAuthorizationContext,
-	type MemoryError,
+	MemoryCaptureRequestSchema,
 	type MemoryErrorCode,
 	MemoryHandshakeRequestSchema,
 } from "@vaultwire/protocol";
-import type { MemoryVaultGateway } from "@worker/application/memory";
+import {
+	type MemoryReply,
+	type MemoryVaultGateway,
+	memoryFailureReply,
+} from "@worker/application/memory";
 import type { Env } from "@worker/env";
 import { Hono } from "hono";
 
 /** Largest JSON body, in bytes, that a memory route reads. A handshake needs far less. */
 const MEMORY_JSON_BODY_LIMIT = 4_096;
 
-/** HTTP status and fixed safe message of each memory refusal. Messages carry no detail. */
-const FAILURES: Readonly<
-	Partial<Record<MemoryErrorCode, { status: number; message: string }>>
-> = {
-	revoked: { status: 401, message: "The grant is revoked." },
-	unbound: { status: 403, message: "No active memory binding." },
-	binding_mismatch: {
-		status: 403,
-		message: "The repository does not match the binding.",
-	},
-	forbidden_scope: {
-		status: 403,
-		message: "The grant does not allow this operation.",
-	},
-	grant_disabled: {
-		status: 403,
-		message: "The owner turned this memory operation off for the grant.",
-	},
-	invalid_request: { status: 400, message: "Invalid request." },
-	remote_invalid: { status: 422, message: "The remote is not supported." },
-	not_implemented: {
-		status: 501,
-		message: "This memory operation is not available yet.",
-	},
-};
+/**
+ * Largest capture body, in bytes. The candidate alone can hold 4 KiB, and the envelope adds the
+ * session, key, turn, attestation and recalled IDs.
+ */
+const MEMORY_CAPTURE_BODY_LIMIT = 16_384;
+
+/** Request fields whose failure is a candidate refusal (`422`), not a malformed request. */
+const CANDIDATE_FIELDS = new Set<PropertyKey>(["candidate", "attestation"]);
 
 /** Plain `401` for a request that reaches the router without a verified memory context. */
 function unauthorized(): Response {
@@ -51,22 +38,28 @@ function unauthorized(): Response {
 	});
 }
 
-/** Return one memory refusal as `no-store` JSON with its fixed status and message. */
-function memoryFailure(code: MemoryErrorCode): Response {
-	const failure = FAILURES[code] ?? { status: 500, message: "Internal error." };
-	const body: MemoryError = { error: code, message: failure.message };
-	return Response.json(body, {
-		status: failure.status,
+/** Return one memory reply as `no-store` JSON with its status. */
+function memoryJson(reply: MemoryReply): Response {
+	return Response.json(reply.body, {
+		status: reply.status,
 		headers: { "cache-control": "no-store" },
 	});
 }
 
+/** Return one memory refusal as `no-store` JSON with its fixed status and message. */
+function memoryFailure(code: MemoryErrorCode): Response {
+	return memoryJson(memoryFailureReply(code));
+}
+
 /**
- * Read one JSON body of at most {@link MEMORY_JSON_BODY_LIMIT} bytes. Returns `undefined` for a
+ * Read one JSON body of at most `limit` bytes ({@link MEMORY_JSON_BODY_LIMIT} by default). Returns `undefined` for a
  * wrong content type, an oversized or unreadable body, or invalid JSON. Stops reading at the
  * limit, so a large body never fills memory.
  */
-async function readBoundedJson(request: Request): Promise<unknown> {
+async function readBoundedJson(
+	request: Request,
+	limit = MEMORY_JSON_BODY_LIMIT,
+): Promise<unknown> {
 	const type = (request.headers.get("content-type") ?? "")
 		.split(";", 1)[0]
 		?.trim()
@@ -75,7 +68,7 @@ async function readBoundedJson(request: Request): Promise<unknown> {
 	const declared = request.headers.get("content-length");
 	if (
 		declared !== null &&
-		(!/^\d+$/.test(declared) || Number(declared) > MEMORY_JSON_BODY_LIMIT)
+		(!/^\d+$/.test(declared) || Number(declared) > limit)
 	)
 		return undefined;
 	const reader = request.body?.getReader();
@@ -87,7 +80,7 @@ async function readBoundedJson(request: Request): Promise<unknown> {
 			const { done, value } = await reader.read();
 			if (done) break;
 			length += value.byteLength;
-			if (length > MEMORY_JSON_BODY_LIMIT) {
+			if (length > limit) {
 				await reader.cancel();
 				return undefined;
 			}
@@ -112,6 +105,10 @@ async function readBoundedJson(request: Request): Promise<unknown> {
  *
  * - `POST /memory/v1/handshake`: checks grant, enrollment, project and pinned remote in the
  *   Vault and returns `{epoch, project_id, scope_label}`.
+ * - `POST /memory/v1/capture`: one capture of the trusted adapter, at most 16 KiB of JSON. A
+ *   malformed envelope gets `400 invalid_request`, and a failing candidate or attestation gets
+ *   `422 invalid_candidate`. The Vault runs every other check in one transaction. A failed
+ *   write returns a plain `500`, so the adapter reports the operation as uncertain.
  * - `POST /memory/mcp`: the model-facing endpoint. A token with `memory:capture` or
  *   `memory:import` gets `403 forbidden_scope`, so a model connection never holds capture.
  *   A recall token gets `501 not_implemented` until `memory_recall` exists (OAB-76.4).
@@ -142,6 +139,35 @@ export function createMemoryWorker(
 		return Response.json(outcome.result, {
 			headers: { "cache-control": "no-store" },
 		});
+	});
+	app.post("/memory/v1/capture", async (context) => {
+		const identity = await resolveIdentity(context.req.raw);
+		if (identity === null) return unauthorized();
+		const parsed = MemoryCaptureRequestSchema.safeParse(
+			await readBoundedJson(context.req.raw, MEMORY_CAPTURE_BODY_LIMIT),
+		);
+		if (!parsed.success)
+			return memoryFailure(
+				parsed.error.issues.length > 0 &&
+					parsed.error.issues.every((issue) =>
+						CANDIDATE_FIELDS.has(issue.path[0] ?? ""),
+					)
+					? "invalid_candidate"
+					: "invalid_request",
+			);
+		try {
+			return memoryJson(
+				await resolveMemory(context.env, context.req.raw).memoryCapture(
+					identity,
+					parsed.data,
+				),
+			);
+		} catch {
+			return new Response("Internal error", {
+				status: 500,
+				headers: { "cache-control": "no-store" },
+			});
+		}
 	});
 	app.all("/memory/mcp", async (context) => {
 		if (context.req.method !== "POST")

@@ -1,332 +1,36 @@
-import {
-	createExecutionContext,
-	env,
-	runInDurableObject,
-	waitOnExecutionContext,
-} from "cloudflare:test";
+import { env } from "cloudflare:test";
 import type { Env } from "@worker/env";
-import productionWorker from "@worker/index";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import {
+	approveMemoryConsent,
+	call,
+	epochOf,
+	handshake,
+	type IssuedTokens,
+	issueMemoryToken,
+	issueVaultToken,
+	MEMORY_RESOURCE,
+	mcp,
+	memoryEnv as memoryEnvOf,
+	ORIGIN,
+	openConsent,
+	ownerAssertion,
+	projectIdOf,
+	refreshMemory,
+	registerClient,
+	SESSION,
+	VAULT_ROUTES,
+	vaultOf,
+} from "@worker/test-fixtures/f2-memory-oauth";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-/** Origin of the local test service. */
-const ORIGIN = "https://service.test";
-/** Canonical URI of the memory protected resource. */
-const MEMORY_RESOURCE = `${ORIGIN}/memory`;
-/** Redirect URI that every synthetic client registers. */
-const REDIRECT = "https://flow.test/callback";
-
-let ownerKeyPair: Awaited<ReturnType<typeof generateKeyPair>> | undefined;
-let ownerJwk: Awaited<ReturnType<typeof exportJWK>> | undefined;
 
 afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-/** Sign a local Access assertion and serve its public key through a stubbed JWKS fetch. */
-async function ownerAssertion(): Promise<string> {
-	ownerKeyPair ??= await generateKeyPair("RS256");
-	ownerJwk ??= await exportJWK(ownerKeyPair.publicKey);
-	vi.stubGlobal(
-		"fetch",
-		vi.fn(async () =>
-			Response.json({
-				keys: [{ ...ownerJwk, kid: "f2-owner", alg: "RS256", use: "sig" }],
-			}),
-		),
-	);
-	return new SignJWT({})
-		.setProtectedHeader({ alg: "RS256", kid: "f2-owner" })
-		.setIssuer("https://team.test")
-		.setAudience("synthetic-access-app")
-		.setSubject("synthetic-owner")
-		.setIssuedAt()
-		.setExpirationTime("1h")
-		.sign(ownerKeyPair.privateKey);
-}
-
-/**
- * Environment of one isolated memory test: its own Vault object, so project limits and
- * bindings never leak between tests, and memory enabled unless `enabled` is false.
- */
+/** Isolated memory environment of this suite, see the fixture. */
 function memoryEnv(enabled = true): Env {
-	return {
-		...env,
-		VAULT_OBJECT_NAME: `memory-oauth-${crypto.randomUUID()}`,
-		MEMORY_ENABLED: enabled ? "true" : undefined,
-	};
+	return memoryEnvOf(env, enabled);
 }
-
-/** Send one request through the production entry with the given environment. */
-async function call(
-	bindings: Env,
-	path: string,
-	init: RequestInit = {},
-): Promise<Response> {
-	const context = createExecutionContext();
-	const response = await productionWorker.fetch(
-		new Request(`${ORIGIN}${path}`, init),
-		bindings,
-		context,
-	);
-	await waitOnExecutionContext(context);
-	return response;
-}
-
-/** Register one public client through the production registration endpoint. */
-async function registerClient(bindings: Env): Promise<string> {
-	const response = await call(bindings, "/oauth/register", {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify({
-			client_name: "Synthetic memory client",
-			redirect_uris: [REDIRECT],
-			grant_types: ["authorization_code", "refresh_token"],
-			response_types: ["code"],
-			token_endpoint_auth_method: "none",
-		}),
-	});
-	expect(response.status).toBe(201);
-	return ((await response.json()) as { client_id: string }).client_id;
-}
-
-/** A fixed PKCE verifier and its S256 challenge. */
-async function pkce(): Promise<{ verifier: string; challenge: string }> {
-	const verifier =
-		"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-._~";
-	const digest = await crypto.subtle.digest(
-		"SHA-256",
-		new TextEncoder().encode(verifier),
-	);
-	const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
-		.replaceAll("+", "-")
-		.replaceAll("/", "_")
-		.replaceAll("=", "");
-	return { verifier, challenge };
-}
-
-/** Open the consent page for one authorization request and return the response and its body. */
-async function openConsent(
-	bindings: Env,
-	clientId: string,
-	assertion: string,
-	options: { scope: string; resource: string; remote?: string },
-): Promise<{ response: Response; html: string; verifier: string }> {
-	const { verifier, challenge } = await pkce();
-	const query = new URLSearchParams({
-		response_type: "code",
-		client_id: clientId,
-		redirect_uri: REDIRECT,
-		scope: options.scope,
-		state: "synthetic-state",
-		code_challenge: challenge,
-		code_challenge_method: "S256",
-		resource: options.resource,
-		...(options.remote === undefined
-			? {}
-			: { vaultwire_remote: options.remote }),
-	});
-	const response = await call(bindings, `/authorize?${query}`, {
-		headers: { "Cf-Access-Jwt-Assertion": assertion },
-	});
-	return { response, html: await response.text(), verifier };
-}
-
-/** Tokens and the code of one completed authorization. */
-interface IssuedTokens {
-	access_token: string;
-	refresh_token: string;
-	scope: string;
-}
-
-/**
- * Approve one memory authorization and do not exchange its code, as an abandoned consent
- * does. Returns the redirect location and the PKCE verifier. Throws `consent failed <status>`
- * when the approval does not redirect.
- */
-async function approveMemoryConsent(
-	bindings: Env,
-	clientId: string,
-	options: { scope: string; remote?: string; project?: string },
-): Promise<{ location: string; verifier: string }> {
-	const assertion = await ownerAssertion();
-	const consent = await openConsent(bindings, clientId, assertion, {
-		scope: options.scope,
-		resource: MEMORY_RESOURCE,
-		remote: options.remote,
-	});
-	expect(consent.response.status).toBe(200);
-	const handle = consent.html.match(/name="handle" value="([^"]+)"/)?.[1];
-	const form = new URLSearchParams({
-		handle: handle ?? "",
-		decision: "approve",
-	});
-	if (options.remote !== undefined) form.set("memory_remote", options.remote);
-	if (options.project !== undefined)
-		form.set("memory_project", options.project);
-	const approved = await call(bindings, "/authorize/consent", {
-		method: "POST",
-		redirect: "manual",
-		headers: {
-			"content-type": "application/x-www-form-urlencoded",
-			cookie: consent.response.headers.get("set-cookie")?.split(";")[0] ?? "",
-			"Cf-Access-Jwt-Assertion": assertion,
-		},
-		body: form,
-	});
-	const location = approved.headers.get("location");
-	if (!location)
-		throw new Error(
-			`consent failed ${approved.status}: ${await approved.text()}`,
-		);
-	return { location, verifier: consent.verifier };
-}
-
-/**
- * Approve one memory authorization and exchange its code. `project` is `new`, a project ID,
- * or `undefined` for an importer. Returns the token response, or the failed consent response.
- */
-async function issueMemoryToken(
-	bindings: Env,
-	clientId: string,
-	options: { scope: string; remote?: string; project?: string },
-): Promise<IssuedTokens> {
-	const { location, verifier } = await approveMemoryConsent(
-		bindings,
-		clientId,
-		options,
-	);
-	const code = new URL(location).searchParams.get("code") ?? "";
-	const token = await call(bindings, "/oauth/token", {
-		method: "POST",
-		headers: { "content-type": "application/x-www-form-urlencoded" },
-		body: new URLSearchParams({
-			grant_type: "authorization_code",
-			client_id: clientId,
-			code,
-			redirect_uri: REDIRECT,
-			code_verifier: verifier,
-			resource: MEMORY_RESOURCE,
-		}),
-	});
-	expect(token.status).toBe(200);
-	return (await token.json()) as IssuedTokens;
-}
-
-/** Issue one vault token for `resource` with all three vault scopes. */
-async function issueVaultToken(
-	bindings: Env,
-	clientId: string,
-	resource: string,
-): Promise<IssuedTokens> {
-	const assertion = await ownerAssertion();
-	const consent = await openConsent(bindings, clientId, assertion, {
-		scope: "vault:read vault:write vault:delete",
-		resource,
-	});
-	const handle = consent.html.match(/name="handle" value="([^"]+)"/)?.[1];
-	const form = new URLSearchParams({
-		handle: handle ?? "",
-		decision: "approve",
-	});
-	for (const scope of ["vault:read", "vault:write", "vault:delete"])
-		form.append("scope", scope);
-	const approved = await call(bindings, "/authorize/consent", {
-		method: "POST",
-		redirect: "manual",
-		headers: {
-			"content-type": "application/x-www-form-urlencoded",
-			cookie: consent.response.headers.get("set-cookie")?.split(";")[0] ?? "",
-			"Cf-Access-Jwt-Assertion": assertion,
-		},
-		body: form,
-	});
-	const code =
-		new URL(approved.headers.get("location") ?? "").searchParams.get("code") ??
-		"";
-	const token = await call(bindings, "/oauth/token", {
-		method: "POST",
-		headers: { "content-type": "application/x-www-form-urlencoded" },
-		body: new URLSearchParams({
-			grant_type: "authorization_code",
-			client_id: clientId,
-			code,
-			redirect_uri: REDIRECT,
-			code_verifier: consent.verifier,
-			resource,
-		}),
-	});
-	expect(token.status).toBe(200);
-	return (await token.json()) as IssuedTokens;
-}
-
-/** Send one handshake with a bearer token. */
-async function handshake(
-	bindings: Env,
-	token: string,
-	body: unknown,
-): Promise<Response> {
-	return call(bindings, "/memory/v1/handshake", {
-		method: "POST",
-		headers: {
-			authorization: `Bearer ${token}`,
-			"content-type": "application/json",
-		},
-		body: JSON.stringify(body),
-	});
-}
-
-/** Send one MCP JSON-RPC request to `path` with a bearer token. */
-async function mcp(
-	bindings: Env,
-	path: string,
-	token: string,
-	method: string,
-	params: unknown = {},
-): Promise<Response> {
-	return call(bindings, path, {
-		method: "POST",
-		headers: {
-			authorization: `Bearer ${token}`,
-			"content-type": "application/json",
-			accept: "application/json, text/event-stream",
-			"mcp-protocol-version": "2025-06-18",
-		},
-		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-	});
-}
-
-/** Read the vault epoch directly from the test Vault's metadata. */
-async function epochOf(bindings: Env): Promise<unknown> {
-	const stub = bindings.VAULTS.get(
-		bindings.VAULTS.idFromName(bindings.VAULT_OBJECT_NAME ?? ""),
-	);
-	return runInDurableObject(
-		stub,
-		(_instance, state) =>
-			state.storage.sql
-				.exec("SELECT value FROM meta WHERE key = 'epoch'")
-				.toArray()[0]?.value,
-	);
-}
-
-/** Every `/v1` route with a representative method, for the cross-resource denial loop. */
-const VAULT_ROUTES: Array<[string, string]> = [
-	["GET", "/v1/vault"],
-	["GET", "/v1/manifest"],
-	["GET", `/v1/changes?epoch=${"a".repeat(32)}&since=0`],
-	["GET", "/v1/files/note.md"],
-	["PUT", "/v1/files/note.md"],
-	["DELETE", "/v1/files/note.md"],
-	["POST", "/v1/files/note.md:rename"],
-	["POST", "/v1/files/note.md:append"],
-	["POST", "/v1/files/note.md:restore"],
-	["GET", "/v1/history/note.md"],
-	["GET", "/v1/search?q=abc"],
-];
-
-/** A session ID accepted by the memory wire schemas. */
-const SESSION = "session-0001";
 
 describe("memory protected resource", () => {
 	it("publishes its own RFC 9728 metadata with memory scopes only", async () => {
@@ -1191,54 +895,6 @@ describe("owner memory page", () => {
 		expect(page.response.status).toBe(404);
 	});
 });
-
-/** Refresh one memory grant, asking for `scope` when it is given. */
-function refreshMemory(
-	bindings: Env,
-	clientId: string,
-	refreshToken: string,
-	scope?: string,
-): Promise<Response> {
-	const body = new URLSearchParams({
-		grant_type: "refresh_token",
-		client_id: clientId,
-		refresh_token: refreshToken,
-		resource: MEMORY_RESOURCE,
-	});
-	if (scope !== undefined) body.set("scope", scope);
-	return call(bindings, "/oauth/token", {
-		method: "POST",
-		headers: { "content-type": "application/x-www-form-urlencoded" },
-		body,
-	});
-}
-
-/** Return the Vault stub of one test environment. */
-function vaultOf(bindings: Env) {
-	return bindings.VAULTS.get(
-		bindings.VAULTS.idFromName(bindings.VAULT_OBJECT_NAME ?? ""),
-	);
-}
-
-/**
- * Return the ID of the project whose display folder is `displayPath`, or, with `prefix`,
- * starts with it.
- */
-async function projectIdOf(
-	bindings: Env,
-	displayPath: string,
-	prefix = false,
-): Promise<string> {
-	const overview =
-		await vaultOf(bindings).readMemoryOverview("synthetic-owner");
-	const project = overview?.projects.find((item) =>
-		prefix
-			? item.display_path.startsWith(displayPath)
-			: item.display_path === displayPath,
-	);
-	if (!project) throw new Error(`no project ${displayPath}`);
-	return project.project_id;
-}
 
 describe("memory binding durability", () => {
 	it("refuses a grant from before a withdrawal after the alias is approved again", async () => {

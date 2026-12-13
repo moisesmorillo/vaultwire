@@ -118,6 +118,7 @@ type ProjectionMarker = {
  * - `projection_error`: the projection failed. The vault write committed without memory rows.
  * - `configuration`: `SERVICE_ORIGIN` is unset, so the projection cannot form vector IDs.
  * - `issue_overflow`: the open issue cap was reached. Other issues are not recorded.
+ * - `capacity`: a capture was refused at a memory capacity limit. The subject names the limit.
  */
 export type MemoryIssueKind =
 	| "oversized"
@@ -130,7 +131,8 @@ export type MemoryIssueKind =
 	| "index_debt"
 	| "projection_error"
 	| "configuration"
-	| "issue_overflow";
+	| "issue_overflow"
+	| "capacity";
 
 /** Issue kinds that a later valid edit of the same record resolves. */
 const SUPPRESSION_ISSUES: MemoryIssueKind[] = [
@@ -207,6 +209,14 @@ export class MemoryProjection {
 	constructor(private readonly ports: MemoryProjectionPorts) {}
 
 	/**
+	 * Whether the projection can make a captured note current: `MEMORY_ENABLED` is on and the
+	 * vector environment is set. Capture refuses with `memory_disabled` otherwise.
+	 */
+	get canProject(): boolean {
+		return this.ports.enabled && this.ports.environment !== undefined;
+	}
+
+	/**
 	 * Whether a change can need memory work: the projection is enabled and a path is under the
 	 * pilot root. Pure: it reads no storage, so the caller can skip every ordinary write before it
 	 * opens a savepoint or runs a query.
@@ -242,6 +252,51 @@ export class MemoryProjection {
 		}
 		this.advanceWatermark(tx, paths);
 		this.settleOverflow(tx);
+	}
+
+	/**
+	 * Supersede one current head for a capture `replace`, in the open transaction: set its ledger
+	 * state to `superseded`, delete its registry row and set each of its present vectors to
+	 * `absent`. The ledger keeps the path, so a later projection of that path sees a final state.
+	 * Returns `false` and changes nothing when the row is absent or not a head.
+	 */
+	supersedeHead(
+		tx: VaultTransaction,
+		scope: string,
+		memoryId: string,
+	): boolean {
+		const head = tx
+			.select()
+			.from(memoryLedger)
+			.where(
+				and(eq(memoryLedger.scope, scope), eq(memoryLedger.memoryId, memoryId)),
+			)
+			.all()[0];
+		if (!head || !HEAD_STATES.includes(head.state)) return false;
+		tx.update(memoryLedger)
+			.set({
+				state: "superseded",
+				ledgerRev: head.ledgerRev + 1,
+				updatedAt: this.ports.now(),
+			})
+			.where(
+				and(eq(memoryLedger.scope, scope), eq(memoryLedger.memoryId, memoryId)),
+			)
+			.run();
+		this.removeFromRecall(tx, head);
+		return true;
+	}
+
+	/**
+	 * Open one owner-visible `capacity` issue for a refused capture, unless one is open for the
+	 * same limit. `limit` names the limit only, never content.
+	 */
+	recordCapacityRefusal(
+		tx: VaultTransaction,
+		scope: string,
+		limit: string,
+	): void {
+		this.openIssue(tx, "capacity", scope, limit);
 	}
 
 	/**
