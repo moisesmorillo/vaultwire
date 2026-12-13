@@ -138,7 +138,8 @@ export class MemoryPanel {
 	 * Reads the owner state when the owner session is approved, then the issue list, then
 	 * renders. Call it after an approval completes. Without an approved session it renders the
 	 * approval control only. A failed issue read keeps the state and shows a note in the issues
-	 * section. It never sets the panel message, because the issue list is not an owner action.
+	 * section. Only a `401` on the issue read sets the panel message: it drops the state and asks
+	 * for approval again.
 	 */
 	async load(): Promise<void> {
 		const generation = this.generation;
@@ -159,6 +160,10 @@ export class MemoryPanel {
 			if (generation !== this.generation || sequence !== this.loadSequence)
 				return;
 			this.issues = issues.ok ? issues.value : null;
+			// An expired owner token drops the state, as on a state read. Other failures leave
+			// the note of the issues section only.
+			if (!issues.ok && issues.error.kind === "unauthorized")
+				this.fail(issues.error, ISSUES_UNREAD);
 		} else this.fail(result.error, "The memory state could not be read.");
 		this.render();
 	}
@@ -643,11 +648,13 @@ export class MemoryPanel {
 
 	/**
 	 * Renders the open memory issues, one plain sentence each, the semantic use line and the
-	 * reload control. Server text (paths, IDs, limit names) stays plain text.
+	 * reload control. Server text (paths, IDs, limit names) stays plain text. The reload runs only
+	 * while no other owner call or confirmation runs.
 	 */
 	private renderIssues(state: MemoryOwnerState): HTMLElement[] {
+		// A reload waits for no other call: while one runs, a click does nothing.
 		const reload = button("Reload", "issues-reload", () => {
-			void this.load();
+			void this.exclusive(() => this.load());
 		});
 		const issues = this.issues;
 		if (!issues)
@@ -849,7 +856,7 @@ const CAPACITY_SENTENCES: Readonly<
 	conflicts: {
 		stops: "Replacements",
 		reason:
-			"the project has too many open conflicts. Resolve a conflict first.",
+			"the project has too many open conflicts. Resolve a conflict first. It clears after the next replacement passes.",
 	},
 	reconcile: {
 		stops: "Capture",
@@ -902,7 +909,7 @@ function issueSentence(
 		case "unbound":
 			return `A file in a memory folder is not bound to a memory record: ${subject}.`;
 		case "inactive":
-			return `A file is at the path of a retired memory record: ${subject}.`;
+			return `A file is at the path of a retired, superseded or withdrawn memory record: ${subject}.`;
 		case "index_debt":
 			return `A memory record waits for semantic indexing, so recall finds it by text only: ${subject}.`;
 		case "projection_error":

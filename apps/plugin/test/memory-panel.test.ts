@@ -774,7 +774,7 @@ describe("memory panel issues", () => {
 			"Capture stopped for projects/alpha: the memory folder is at its file limit.",
 			"Capture stopped for projects/alpha: the project is at its active entry limit.",
 			"Replacements stopped for projects/alpha: the project archive is full.",
-			"Replacements stopped for projects/alpha: the project has too many open conflicts. Resolve a conflict first.",
+			"Replacements stopped for projects/alpha: the project has too many open conflicts. Resolve a conflict first. It clears after the next replacement passes.",
 			"Capture stopped for projects/alpha: the database has no room for a repair pass.",
 			"Capture stopped for projects/alpha at the limit future_limit.",
 			"A memory note is too large to read: Agents/Memory/_pilot/general/big.md.",
@@ -783,7 +783,7 @@ describe("memory panel issues", () => {
 			"A memory note has a file name that does not match its memory ID: Agents/Memory/_pilot/general/name.md.",
 			"A memory note repeats another current fact",
 			"A file in a memory folder is not bound to a memory record: Agents/Memory/_pilot/general/loose.md.",
-			"A file is at the path of a retired memory record: Agents/Memory/_pilot/general/old.md.",
+			"A file is at the path of a retired, superseded or withdrawn memory record: Agents/Memory/_pilot/general/old.md.",
 			"A memory record waits for semantic indexing",
 			"Memory could not process a change to Agents/Memory/_pilot/general/fail.md.",
 			"The server is not configured for semantic memory (SERVICE_ORIGIN).",
@@ -819,6 +819,35 @@ describe("memory panel issues", () => {
 		expect(text).toContain("projects/alpha");
 		expect(text).toContain("The memory issues could not be read.");
 		expect(text).not.toContain("No open memory issues.");
+	});
+
+	it("ignores a reload while an action waits for its confirmation", async () => {
+		const test = await setup();
+		/** Settles the pending confirmation with the owner answer. */
+		let decide: (answer: boolean) => void = () => {};
+		test.host.confirm = () =>
+			new Promise<boolean>((resolve) => {
+				decide = resolve;
+			});
+		control(test.root, "revoke:grant-1").click();
+		await settle();
+		control(test.root, "issues-reload").click();
+		await settle();
+		expect(test.api.calls).toEqual(["readState"]);
+		expect(test.api.issueReads).toBe(1);
+		decide(false);
+		await settle();
+		expect(test.api.actions).toEqual([]);
+	});
+
+	it("asks for approval again when the issue read finds the owner token expired", async () => {
+		const api = new FakeApi();
+		api.issues.push({ ok: false, error: { kind: "unauthorized" } });
+		const test = await setupWith(api);
+		const text = test.root.text();
+		expect(text).toContain("Owner access expired. Approve again.");
+		expect(hasControl(test.root, "approve")).toBe(true);
+		expect(text).not.toContain("projects/alpha");
 	});
 
 	it("reads the state and the issues again on reload", async () => {
