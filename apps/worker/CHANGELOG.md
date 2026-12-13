@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.2](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.8.1...worker-v2.8.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **worker:** skip YAML frontmatter when append_under_heading finds its heading ([#236](https://github.com/moisesmorillo/vaultwire/issues/236)) ([936d741](https://github.com/moisesmorillo/vaultwire/commit/936d74101636a9b41e7ebc25f9f76cac59dc56c3))
+
 ## [2.8.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.8.0...worker-v2.8.1) (2026-12-13)
 
 
