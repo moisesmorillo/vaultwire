@@ -43,6 +43,19 @@ Returns the owner state:
 | `grants` | Live memory grants, newest first, at most 256: grant and client IDs, stored client name, role, project, creation and last handshake times, `capture_enabled`, `recall_enabled` |
 | `budget` | `daily_recalls` and `monthly_recalls`. Both are `0` until the owner sets a number. `0` means no semantic work |
 
+### `GET /console/v1/memory/issues`
+
+Returns the open memory issues and the semantic budget use. The owner state does not hold them, so a plugin that reads only `GET /console/v1/memory` keeps working.
+
+| Field | Meaning |
+| --- | --- |
+| `issues` | Open issues, newest first, at most 513 (512 open issues and one `issue_overflow` marker). Each has `kind`, `scope` (a project ID, `general` or `null`), `subject` and `first_seen` (opening time in Unix milliseconds) |
+| `budget_use` | `today_recalls`, `month_recalls` and `recovery_reserve`, or `null`. It is `null` until the server counts semantic use |
+
+A `capacity` issue has the subject `<project_id>:<limit>`. The limits are `database`, `vault_files`, `pilot_files`, `active_entries`, `archive`, `conflicts` and `reconcile`. The server opens it when it refuses a capture at that limit, and resolves it after a capture that passes the same limit. A repeat of an open issue changes nothing, so the server keeps no repeat count.
+
+An issue is a server observation, not an owner change. Opening or resolving an issue does not change the owner revision.
+
 ### `POST /console/v1/memory/actions`
 
 Body: one action with `expected_owner_revision`.

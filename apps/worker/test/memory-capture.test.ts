@@ -897,6 +897,47 @@ describe("memory capture capacity issues", () => {
 	});
 });
 
+describe("memory capture conflict capacity issue", () => {
+	it("opens one conflicts issue on conflict_capacity and resolves it after a replace", async () => {
+		await withCapture((fixture) => {
+			const store = captureStore(fixture);
+			const old = outcome(store.capture(ADAPTER, createRequest(), true));
+			for (let index = 0; index < 32; index += 1)
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_conflicts VALUES (?, ?, ?, 'open', 'x', ?, 1, NULL)",
+					uuidV7(NOW - DAY, 1000 + index),
+					PROJECT,
+					`${PROJECT_DIR}conflicts/seed-${index}.md`,
+					`seed-${index}`,
+				);
+			const files = pilotFiles(fixture);
+			for (const learning of ["First refused.", "Second refused."])
+				expect(
+					store.capture(
+						ADAPTER,
+						replaceRequest(old.memory_id, 1, learning),
+						true,
+					),
+				).toMatchObject({ status: 429, body: { error: "conflict_capacity" } });
+			expect(pilotFiles(fixture)).toEqual(files);
+			expect(openCapacityIssues(fixture, `${PROJECT}:conflicts`)).toBe(1);
+			fixture.storage.sql.exec(
+				"UPDATE memory_conflicts SET state = 'resolved' WHERE key = 'seed-0'",
+			);
+			expect(
+				outcome(
+					store.capture(
+						ADAPTER,
+						replaceRequest(old.memory_id, 1, "Admitted now."),
+						true,
+					),
+				).result,
+			).toBe("replaced");
+			expect(openCapacityIssues(fixture, `${PROJECT}:conflicts`)).toBe(0);
+		});
+	});
+});
+
 describe("memory capture capacity issue resolution", () => {
 	it("resolves an issue only after a write that passed the same limit", async () => {
 		await withCapture((fixture) => {

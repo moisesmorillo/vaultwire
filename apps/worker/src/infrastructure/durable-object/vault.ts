@@ -17,6 +17,7 @@ import type {
 	MemoryBindingChoices,
 	MemoryEnrollmentResult,
 	MemoryOwnerAction,
+	MemoryOwnerIssues,
 	MemoryOwnerOverview,
 	MemoryOwnerState,
 	MetadataBatchRequest,
@@ -605,6 +606,18 @@ export class Vault extends DurableObject<Env> {
 			owner_revision: this.memoryOwner.revision(),
 			grants: this.memoryOwner.grants(),
 			budget: this.memoryOwner.budget(),
+		}));
+	}
+
+	/**
+	 * Open memory issues, newest first, and the semantic budget use. `budget_use` is `null`,
+	 * because the Vault does not count semantic use yet. `null` for another caller.
+	 */
+	readMemoryOwnerIssues(ownerSubject: string): MemoryOwnerIssues | null {
+		if (!this.isConfiguredOwner(ownerSubject)) return null;
+		return this.ctx.storage.transactionSync(() => ({
+			issues: this.memoryOwner.openIssues(),
+			budget_use: null,
 		}));
 	}
 

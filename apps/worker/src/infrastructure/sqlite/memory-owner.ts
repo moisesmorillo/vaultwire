@@ -7,9 +7,13 @@
 import type {
 	MemoryGrantControls,
 	MemoryOwnerGrant,
+	MemoryOwnerIssue,
 	MemorySemanticBudget,
 } from "@vaultwire/protocol";
-import { MEMORY_OWNER_GRANT_LIST_MAX } from "@vaultwire/protocol";
+import {
+	MEMORY_OWNER_GRANT_LIST_MAX,
+	MEMORY_OWNER_ISSUE_LIST_MAX,
+} from "@vaultwire/protocol";
 import { LIVE_GRANT } from "@worker/infrastructure/sqlite/memory";
 
 /** The one `memory_owner_state` row as SQLite returns it. */
@@ -17,6 +21,14 @@ type OwnerStateRow = {
 	owner_revision: number;
 	daily_recalls: number;
 	monthly_recalls: number;
+};
+
+/** One open `memory_issues` row as SQLite returns it. */
+type OpenIssueRow = {
+	kind: MemoryOwnerIssue["kind"];
+	scope: MemoryOwnerIssue["scope"];
+	subject: string;
+	created_at: number;
 };
 
 /** One joined live memory grant row as SQLite returns it. */
@@ -89,6 +101,28 @@ export class SqliteMemoryOwner {
 			this.now(),
 		);
 		return next;
+	}
+
+	/**
+	 * Open memory issues, newest first, at most {@link MEMORY_OWNER_ISSUE_LIST_MAX}. The read
+	 * uses the open range of the `(state, created_at)` index. The projection caps that range at
+	 * the open maximum plus one overflow marker, so the list holds every open issue. An issue
+	 * is a server observation, not an owner change, so it never moves the owner revision.
+	 */
+	openIssues(): MemoryOwnerIssue[] {
+		return this.storage.sql
+			.exec<OpenIssueRow>(
+				`SELECT kind, scope, subject, created_at FROM memory_issues
+					WHERE state = 'open' ORDER BY created_at DESC LIMIT ?`,
+				MEMORY_OWNER_ISSUE_LIST_MAX,
+			)
+			.toArray()
+			.map((row) => ({
+				kind: row.kind,
+				scope: row.scope,
+				subject: row.subject,
+				first_seen: row.created_at,
+			}));
 	}
 
 	/** Store a new semantic budget. The caller validated it and bumps the revision. */

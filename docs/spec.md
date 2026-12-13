@@ -398,6 +398,7 @@ These routes exist only when `MEMORY_ENABLED` is `true`. Only a token for the `<
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/console/v1/memory` | Owner state: projects with aliases and live grant counts, live memory grants with their kill switches, the semantic budget and the owner revision |
+| `GET` | `/console/v1/memory/issues` | Open memory issues, newest first, at most 513, and the semantic budget use (`null` until the server counts it). No owner revision |
 | `POST` | `/console/v1/memory/actions` | One owner action at `expected_owner_revision`: withdraw an alias, suspend or resume a project, delete an empty project, revoke the client of a grant, set grant kill switches, set the semantic budget |
 | `POST` | `/console/v1/memory/records/deletions/preview`, `/console/v1/memory/records/deletions`, `/console/v1/memory/records/promotions/preview`, `/console/v1/memory/records/promotions` | Selective record deletion and promotion to general. `501 not_implemented` until memory record writers exist |
 
