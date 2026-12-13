@@ -1,0 +1,253 @@
+/**
+ * Automatic recall before the first model response of a user turn, and deliberate recall for
+ * the memory tool (agent-memory spec, "Recall when needed"). Automatic recall has one 700 ms
+ * deadline measured from hook start. At the deadline it aborts the request, discards any late
+ * result and returns no context.
+ * @packageDocumentation
+ */
+import { performance } from "node:perf_hooks";
+import { activeBinding, sessionIdentity } from "@memory-core/binding";
+import { formatReference } from "@memory-core/format";
+import { accessToken } from "@memory-core/oauth";
+import { extractQueryTerms } from "@memory-core/query-terms";
+import type { MemoryRuntime } from "@memory-core/runtime";
+import { recall } from "@memory-core/service";
+import {
+	MAX_DELIBERATE_PER_TURN,
+	MAX_RECALLED_PER_TURN,
+	type RecalledSnippet,
+	type SessionContext,
+	updateSession,
+} from "@memory-core/session";
+import type { MemorySnippet } from "@vaultwire/protocol";
+
+/** End-to-end deadline of automatic recall, from hook start, in milliseconds. */
+export const RECALL_DEADLINE_MS = 700;
+
+/** Time kept for the adapter and the transport return, in milliseconds. */
+export const RECALL_RETURN_RESERVE_MS = 150;
+
+/** Timeout of one deliberate recall, in milliseconds. */
+export const DELIBERATE_TIMEOUT_MS = 3_000;
+
+/** Notice for a session in a repository without enrollment. */
+const ENROLL_NOTICE =
+	"Vaultwire memory is not enabled for this repository. To enable it, run `vaultwire-memory enroll` in this checkout.";
+
+/** Input of one automatic recall: the session, the host turn ID and the user prompt. */
+export interface RecallTurn extends SessionContext {
+	/** Host turn ID, for example the Claude Code `prompt_id`. */
+	turnId: string;
+	/** Prompt text. The adapter keeps only filtered terms and never stores the prompt. */
+	prompt: string;
+	/**
+	 * Hook start on the runtime's monotonic clock. The default is 0, the process start, which
+	 * is right for a hook process that the host starts per event.
+	 */
+	startedAt?: number;
+}
+
+/** Output of one automatic recall. Both fields are absent when the hook injects nothing. */
+export interface RecallOutcome {
+	/** Delimited reference block for the model. */
+	context?: string;
+	/** One-time notice for the user, for example how to enroll. */
+	notice?: string;
+}
+
+/** Merge `snippets` into the recalled list of the turn, without duplicates, at most nine. */
+function mergeRecalled(
+	current: readonly RecalledSnippet[],
+	snippets: readonly MemorySnippet[],
+): RecalledSnippet[] {
+	const merged = [...current];
+	for (const snippet of snippets) {
+		if (merged.some((item) => item.memory_id === snippet.memory_id)) continue;
+		if (merged.length >= MAX_RECALLED_PER_TURN) break;
+		merged.push({
+			memory_id: snippet.memory_id,
+			etag: snippet.etag,
+			condition: snippet.condition,
+			conclusion: snippet.conclusion,
+		});
+	}
+	return merged;
+}
+
+/**
+ * Start the turn and run one automatic recall. Opens a new turn in the session state, checks
+ * the binding and the session identity, filters the prompt to terms, and recalls with the
+ * remaining budget minus the return reserve. Returns `{}` on every failure, timeout, or empty
+ * result. The first call in an unbound repository returns a notice once per session.
+ */
+export async function automaticRecall(
+	runtime: MemoryRuntime,
+	turn: RecallTurn,
+): Promise<RecallOutcome> {
+	const clock = runtime.monotonic ?? (() => performance.now());
+	const deadline = (turn.startedAt ?? 0) + RECALL_DEADLINE_MS;
+	/** Milliseconds left until the hook deadline. Negative after it. */
+	const remaining = () => deadline - clock();
+	const controller = new AbortController();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const expired = new Promise<RecallOutcome>((resolve) => {
+		timer = setTimeout(
+			() => {
+				controller.abort();
+				resolve({});
+			},
+			Math.max(0, remaining()),
+		);
+	});
+	try {
+		return await Promise.race([
+			recallWithin(runtime, turn, remaining, controller.signal).catch(
+				() => ({}),
+			),
+			expired,
+		]);
+	} finally {
+		clearTimeout(timer);
+		controller.abort();
+	}
+}
+
+/** Body of {@link automaticRecall}. It checks `signal` before each state write. */
+async function recallWithin(
+	runtime: MemoryRuntime,
+	turn: RecallTurn,
+	remaining: () => number,
+	signal: AbortSignal,
+): Promise<RecallOutcome> {
+	const active = await activeBinding(runtime, turn.cwd);
+	let notice: string | undefined;
+	const state = await updateSession(runtime, turn, (current) => {
+		const next = {
+			...current,
+			turn: { index: (current.turn?.index ?? 0) + 1, id: turn.turnId },
+			deliberate: 0,
+			recalled: [],
+		};
+		const bindingId = active.ok ? active.binding.binding_id : null;
+		if (current.binding_id !== null && current.binding_id !== bindingId)
+			return { ...next, stopped: "project_changed" as const };
+		if (!active.ok && active.reason === "unbound" && !current.notice_shown) {
+			notice = ENROLL_NOTICE;
+			return { ...next, notice_shown: true };
+		}
+		return { ...next, binding_id: bindingId };
+	});
+	if (!active.ok || state.stopped !== null || signal.aborted)
+		return notice ? { notice } : {};
+	const query = extractQueryTerms(turn.prompt);
+	if (query === null) return {};
+	const identity = await sessionIdentity(
+		runtime,
+		turn,
+		active.binding,
+		remaining() - RECALL_RETURN_RESERVE_MS,
+		signal,
+	);
+	if (identity === null || signal.aborted) return {};
+	const token = await accessToken(runtime, active.binding, signal);
+	const budget = Math.floor(remaining() - RECALL_RETURN_RESERVE_MS);
+	if (token === null || budget <= 0 || signal.aborted) return {};
+	const result = await recall(runtime, {
+		origin: active.binding.origin,
+		token,
+		timeoutMs: budget + RECALL_RETURN_RESERVE_MS / 2,
+		signal,
+		request: {
+			query,
+			session: turn.hostSessionId,
+			turn: state.turn?.index ?? 1,
+			budget_ms: Math.min(RECALL_DEADLINE_MS, budget),
+		},
+	});
+	if (!result.ok || signal.aborted) return {};
+	const snippets = result.value.snippets;
+	if (snippets.length === 0) return {};
+	await updateSession(runtime, turn, (current) => ({
+		...current,
+		recalled: mergeRecalled(current.recalled, snippets),
+	}));
+	if (signal.aborted) return {};
+	const context = formatReference(snippets);
+	return context ? { context } : {};
+}
+
+/** Result of one deliberate recall for the model-facing tool. */
+export type DeliberateOutcome =
+	| { status: "ok"; text: string }
+	| {
+			status: "refused";
+			reason:
+				| "memory_unavailable"
+				| "no_turn"
+				| "turn_limit"
+				| "no_terms"
+				| "unavailable";
+	  };
+
+/**
+ * Run one deliberate recall for the memory tool. Allows two per turn, filters `query` with the
+ * same local rules, and keeps the recalled IDs for `memory_propose`. The token never reaches
+ * the model. Returns a reference block or a short "no match" text.
+ */
+export async function deliberateRecall(
+	runtime: MemoryRuntime,
+	context: SessionContext,
+	query: string,
+): Promise<DeliberateOutcome> {
+	const terms = extractQueryTerms(query);
+	if (terms === null) return { status: "refused", reason: "no_terms" };
+	const active = await activeBinding(runtime, context.cwd);
+	if (!active.ok) return { status: "refused", reason: "memory_unavailable" };
+	let refusal: DeliberateOutcome | undefined;
+	const state = await updateSession(runtime, context, (current) => {
+		if (
+			current.stopped !== null ||
+			current.binding_id !== active.binding.binding_id
+		) {
+			refusal = { status: "refused", reason: "memory_unavailable" };
+			return current;
+		}
+		if (current.turn === null) {
+			refusal = { status: "refused", reason: "no_turn" };
+			return current;
+		}
+		if (current.deliberate >= MAX_DELIBERATE_PER_TURN) {
+			refusal = { status: "refused", reason: "turn_limit" };
+			return current;
+		}
+		return { ...current, deliberate: current.deliberate + 1 };
+	});
+	if (refusal) return refusal;
+	const identity = await sessionIdentity(
+		runtime,
+		context,
+		active.binding,
+		DELIBERATE_TIMEOUT_MS,
+	);
+	const token = identity ? await accessToken(runtime, active.binding) : null;
+	if (token === null) return { status: "refused", reason: "unavailable" };
+	const result = await recall(runtime, {
+		origin: active.binding.origin,
+		token,
+		timeoutMs: DELIBERATE_TIMEOUT_MS,
+		request: {
+			query: terms,
+			session: context.hostSessionId,
+			turn: state.turn?.index ?? 1,
+		},
+	});
+	if (!result.ok) return { status: "refused", reason: "unavailable" };
+	await updateSession(runtime, context, (current) => ({
+		...current,
+		recalled: mergeRecalled(current.recalled, result.value.snippets),
+	}));
+	return {
+		status: "ok",
+		text: formatReference(result.value.snippets) ?? "No matching memory.",
+	};
+}

@@ -95,6 +95,8 @@ const workspaces = [
 const expectedSharedPaths = {
 	"@worker/test-fixtures/*": ["./apps/worker/test/fixtures/*"],
 	"@protocol/*": ["./packages/protocol/src/*"],
+	"@memory-core/test-fixtures/*": ["./packages/memory-core/test/fixtures/*"],
+	"@memory-core/*": ["./packages/memory-core/src/*"],
 	"@tooling/*": ["./tooling/*"],
 	"@worker/*": ["./apps/worker/src/*"],
 	"@plugin/*": ["./apps/plugin/src/*"],

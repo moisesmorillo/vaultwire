@@ -1,0 +1,252 @@
+import { readdir, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { performance } from "node:perf_hooks";
+import { observeTest, proposeCandidate } from "@memory-core/propose";
+import { automaticRecall } from "@memory-core/recall";
+import { listStaged } from "@memory-core/staging";
+import {
+	ETAG_A,
+	enrolledService,
+	MEMORY_A,
+	MEMORY_B,
+	makeRepository,
+	recallReply,
+	testRuntime,
+} from "@memory-core/test-fixtures/service";
+import { describe, expect, it } from "vitest";
+
+/** Recalled fixture snippet. */
+const SNIPPET = {
+	memory_id: MEMORY_A,
+	condition: "When a protocol shape changes",
+	conclusion: "Define it once in packages/protocol with Zod.",
+};
+
+/** Session context of the fixture host session. */
+function session(
+	cwd: string,
+	sessionKey = "claude-1",
+	hostSessionId = "session-0001",
+) {
+	return { sessionKey, hostSessionId, cwd };
+}
+
+/** Valid candidate with user statement evidence. Each test changes one field. */
+function candidate(
+	patch: Record<string, unknown> = {},
+): Record<string, unknown> {
+	return {
+		schema_version: 1,
+		kind: "convention",
+		condition: "When a hook needs the session",
+		learning: "Read CLAUDE_PID from the environment of both processes.",
+		evidence: [
+			{ type: "user_statement", observation: "The owner confirmed it." },
+		],
+		source: "packages/memory-core/src/session.ts",
+		recalled_ids: [],
+		...patch,
+	};
+}
+
+/** Enroll one repository and run one recall turn that returns the fixture snippet. */
+async function recalledTurn() {
+	const fixture = await enrolledService({
+		"POST /memory/v1/recall": () => recallReply([SNIPPET]),
+	});
+	await automaticRecall(fixture.runtime, {
+		...session(fixture.repository.path),
+		turnId: "turn-1",
+		prompt: "check normalizeGitRemote",
+		startedAt: performance.now(),
+	});
+	return fixture;
+}
+
+describe("proposeCandidate", () => {
+	it("stages a valid candidate in a 0600 store and never says saved", async () => {
+		const { runtime, repository } = await recalledTurn();
+		const result = await proposeCandidate(
+			runtime,
+			session(repository.path),
+			candidate(),
+		);
+		expect(result).toMatchObject({ status: "staged" });
+		expect(JSON.stringify(result)).not.toMatch(/saved/i);
+		const staged = await listStaged(runtime, "claude-1");
+		expect(staged).toHaveLength(1);
+		expect(staged[0]).toMatchObject({
+			intent: "create",
+			host_session_id: "session-0001",
+		});
+		expect(staged[0]?.key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7/);
+		const directory = join(runtime.directories.state, "staging");
+		for (const name of await readdir(directory))
+			expect((await stat(join(directory, name))).mode & 0o777).toBe(0o600);
+	});
+
+	it("derives a replacement from replaces and the recalled ETag", async () => {
+		const { runtime, repository } = await recalledTurn();
+		await proposeCandidate(
+			runtime,
+			session(repository.path),
+			candidate({ recalled_ids: [MEMORY_A], replaces: MEMORY_A }),
+		);
+		const [entry] = await listStaged(runtime, "claude-1");
+		expect(entry).toMatchObject({
+			intent: "replace",
+			prior: { memory_id: MEMORY_A, etag: ETAG_A },
+			recalled_ids: [MEMORY_A],
+		});
+	});
+
+	it("attests test evidence only for an observed command with the same outcome", async () => {
+		const { runtime, repository } = await recalledTurn();
+		/** Candidate with one test evidence item of `outcome`. */
+		const test = (outcome: string) =>
+			candidate({
+				evidence: [
+					{
+						type: "test",
+						command: "bun run check",
+						outcome,
+						observation: "Ran it.",
+					},
+				],
+			});
+		expect(
+			await proposeCandidate(runtime, session(repository.path), test("pass")),
+		).toEqual({ status: "rejected", reason: "evidence_unattested" });
+		await observeTest(runtime, session(repository.path), {
+			command: "bun run check",
+			outcome: "fail",
+		});
+		expect(
+			await proposeCandidate(runtime, session(repository.path), test("pass")),
+		).toEqual({ status: "rejected", reason: "evidence_unattested" });
+		expect(
+			await proposeCandidate(runtime, session(repository.path), test("fail")),
+		).toMatchObject({ status: "staged" });
+	});
+
+	it("attests commit evidence only for a commit of the bound repository", async () => {
+		const { runtime, repository } = await recalledTurn();
+		/** Candidate with one commit evidence item for `sha`. */
+		const commit = (sha: string) =>
+			candidate({ evidence: [{ type: "commit", sha, observation: "Seen." }] });
+		expect(
+			await proposeCandidate(
+				runtime,
+				session(repository.path),
+				commit(repository.commit),
+			),
+		).toMatchObject({ status: "staged" });
+		expect(
+			await proposeCandidate(
+				runtime,
+				session(repository.path),
+				commit("0".repeat(40)),
+			),
+		).toEqual({ status: "rejected", reason: "evidence_unattested" });
+	});
+
+	it.each([
+		[
+			"IDs that this turn did not recall",
+			{ recalled_ids: [MEMORY_B] },
+			"recalled_ids_unknown",
+		],
+		[
+			"a learning equal to an injected snippet",
+			{ learning: SNIPPET.conclusion, recalled_ids: [MEMORY_A] },
+			"injected_fact",
+		],
+		[
+			"evidence that only repeats recalled text",
+			{
+				recalled_ids: [MEMORY_A],
+				evidence: [{ type: "user_statement", observation: SNIPPET.conclusion }],
+			},
+			"recalled_only_evidence",
+		],
+		["an unknown field", { extra: true }, "invalid_candidate"],
+	])("rejects %s", async (_name, patch, reason) => {
+		const { runtime, repository } = await recalledTurn();
+		expect(
+			await proposeCandidate(
+				runtime,
+				session(repository.path),
+				candidate(patch),
+			),
+		).toMatchObject({ status: "rejected", reason });
+	});
+
+	it("rejects secret shapes and does not echo them", async () => {
+		const { runtime, repository } = await recalledTurn();
+		const secret = `ghp_${"aB3".repeat(12)}`;
+		const result = await proposeCandidate(
+			runtime,
+			session(repository.path),
+			candidate({ learning: `Use ${secret} for the API.` }),
+		);
+		expect(result).toEqual({
+			status: "rejected",
+			reason: "unsafe_text",
+			field: "learning",
+		});
+		expect(JSON.stringify(result)).not.toContain(secret);
+		expect(await listStaged(runtime, "claude-1")).toHaveLength(0);
+	});
+
+	it("stages at most 32 candidates per session", async () => {
+		const { runtime, repository } = await recalledTurn();
+		for (let index = 0; index < 32; index += 1)
+			expect(
+				await proposeCandidate(
+					runtime,
+					session(repository.path),
+					candidate({ learning: `Fact number ${index}.` }),
+				),
+			).toMatchObject({ status: "staged" });
+		expect(
+			await proposeCandidate(runtime, session(repository.path), candidate()),
+		).toEqual({ status: "rejected", reason: "staging_full" });
+		expect(
+			await proposeCandidate(
+				runtime,
+				session(repository.path, "claude-2", "session-0002"),
+				candidate(),
+			),
+		).toEqual({ status: "rejected", reason: "no_turn" });
+	});
+
+	it("refuses when the repository is not bound", async () => {
+		const { path } = await makeRepository();
+		const runtime = await testRuntime();
+		expect(await proposeCandidate(runtime, session(path), candidate())).toEqual(
+			{
+				status: "rejected",
+				reason: "memory_unavailable",
+			},
+		);
+	});
+});
+
+describe("observeTest", () => {
+	it("keeps only the command and the outcome, at most 64 rows", async () => {
+		const { runtime, repository } = await recalledTurn();
+		for (let index = 0; index < 70; index += 1)
+			await observeTest(runtime, session(repository.path), {
+				command: `cmd ${index}`,
+				outcome: "pass",
+			});
+		const { readSession } = await import("@memory-core/session");
+		const state = await readSession(runtime, "claude-1");
+		expect(state?.tests).toHaveLength(64);
+		expect(state?.tests[0]).toEqual({
+			command: "cmd 6",
+			outcome: "pass",
+			turn: "turn-1",
+		});
+	});
+});

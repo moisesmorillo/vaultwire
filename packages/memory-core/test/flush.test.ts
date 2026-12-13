@@ -1,0 +1,200 @@
+import { performance } from "node:perf_hooks";
+import { flushStaged } from "@memory-core/flush";
+import { proposeCandidate } from "@memory-core/propose";
+import { automaticRecall } from "@memory-core/recall";
+import { listStaged, listUnresolved } from "@memory-core/staging";
+import {
+	EPOCH,
+	enrolledService,
+	type FakeReply,
+	FIXTURE_ACCESS,
+	MEMORY_A,
+	MEMORY_B,
+	recallReply,
+} from "@memory-core/test-fixtures/service";
+import { describe, expect, it } from "vitest";
+
+/** Session context of the fixture host session in `cwd`. */
+function session(cwd: string) {
+	return { sessionKey: "claude-1", hostSessionId: "session-0001", cwd };
+}
+
+/** Enroll, run one recall turn, and stage one candidate. The capture route answers `reply`. */
+async function stagedOne(reply: () => FakeReply) {
+	const fixture = await enrolledService({
+		"POST /memory/v1/recall": () => recallReply([]),
+		"POST /memory/v1/capture": reply,
+	});
+	const context = session(fixture.repository.path);
+	await automaticRecall(fixture.runtime, {
+		...context,
+		turnId: "turn-1",
+		prompt: "check parseRemote",
+		startedAt: performance.now(),
+	});
+	const staged = await proposeCandidate(fixture.runtime, context, {
+		schema_version: 1,
+		kind: "procedure",
+		condition: "When the flush runs",
+		learning: "It reports acknowledged results only.",
+		evidence: [{ type: "user_statement", observation: "The owner said so." }],
+		source: "packages/memory-core/src/flush.ts",
+		recalled_ids: [],
+	});
+	if (staged.status !== "staged") throw new Error(staged.reason);
+	fixture.service.seen.length = 0;
+	return { ...fixture, context };
+}
+
+describe("flushStaged", () => {
+	it("sends the persisted request with the adapter fields and deletes a created entry", async () => {
+		const { service, runtime, context } = await stagedOne(() => ({
+			status: 200,
+			body: { result: "created", memory_id: MEMORY_A, etag: `"${EPOCH}.1"` },
+		}));
+		const [before] = await listStaged(runtime, "claude-1");
+		const report = await flushStaged(runtime, context);
+		expect(report.acknowledged.created).toBe(1);
+		expect(report.message).toBe("Vaultwire memory: 1 created.");
+		expect(report.message).not.toMatch(/saved/i);
+		const capture = service.seen.find(
+			(request) => request.path === "/memory/v1/capture",
+		);
+		expect(capture?.headers.authorization).toBe(`Bearer ${FIXTURE_ACCESS}`);
+		expect(capture?.body).toMatchObject({
+			intent: "create",
+			session: "session-0001",
+			epoch: EPOCH,
+			key: before?.key,
+			recalled_ids: [],
+			candidate: {
+				kind: "procedure",
+				condition: "When the flush runs",
+				fact: "It reports acknowledged results only.",
+				source: "packages/memory-core/src/flush.ts",
+			},
+		});
+		expect(await listStaged(runtime, "claude-1")).toHaveLength(0);
+	});
+
+	it.each([
+		[
+			"duplicate",
+			{
+				status: 200,
+				body: {
+					result: "duplicate",
+					memory_id: MEMORY_A,
+					etag: `"${EPOCH}.1"`,
+				},
+			},
+			"duplicate",
+			"deleted",
+		],
+		[
+			"retired",
+			{ status: 200, body: { result: "retired" } },
+			"retired",
+			"deleted",
+		],
+		[
+			"conflict",
+			{
+				status: 412,
+				body: { error: "conflict", message: "x", conflict_id: MEMORY_B },
+			},
+			"conflict",
+			"deleted",
+		],
+		[
+			"a stale epoch",
+			{ status: 409, body: { error: "epoch_mismatch", message: "x" } },
+			"failed",
+			"deleted",
+		],
+		[
+			"an invalid candidate",
+			{ status: 422, body: { error: "invalid_candidate", message: "x" } },
+			"failed",
+			"deleted",
+		],
+		[
+			"conflict capacity",
+			{ status: 429, body: { error: "conflict_capacity", message: "x" } },
+			"deferred",
+			"kept",
+		],
+		[
+			"an operation in progress",
+			{ status: 409, body: { error: "idempotency_in_progress", message: "x" } },
+			"uncertain",
+			"kept",
+		],
+		["a server error", { status: 503, body: {} }, "uncertain", "kept"],
+		[
+			"a malformed success",
+			{ status: 200, body: { result: "saved" } },
+			"uncertain",
+			"kept",
+		],
+		[
+			"an expired operation",
+			{ status: 409, body: { error: "operation_expired", message: "x" } },
+			"unresolved",
+			"unresolved",
+		],
+	])("maps %s", async (_name, reply, outcome, fate) => {
+		const { runtime, context } = await stagedOne(() => reply as FakeReply);
+		const report = await flushStaged(runtime, context);
+		const counts = {
+			...report.acknowledged,
+			...report.pending,
+			unresolved: report.unresolved,
+		};
+		expect(counts[outcome as keyof typeof counts]).toBe(1);
+		const staged = await listStaged(runtime, "claude-1");
+		const unresolved = await listUnresolved(runtime);
+		expect({ deleted: [0, 0], kept: [1, 0], unresolved: [0, 1] }[fate]).toEqual(
+			[staged.length, unresolved.length],
+		);
+	});
+
+	it("keeps an uncertain entry with its original key and ends within its budget", async () => {
+		let calls = 0;
+		const { service, runtime, context } = await stagedOne(() => {
+			calls += 1;
+			return calls === 1
+				? { hang: true }
+				: {
+						status: 200,
+						body: {
+							result: "created",
+							memory_id: MEMORY_A,
+							etag: `"${EPOCH}.1"`,
+						},
+					};
+		});
+		const started = performance.now();
+		const first = await flushStaged(runtime, context, { budgetMs: 300 });
+		expect(performance.now() - started).toBeLessThan(600);
+		expect(first.pending.uncertain).toBe(1);
+		expect(first.message).toBe("Vaultwire memory: 1 pending.");
+		const second = await flushStaged(runtime, context, { budgetMs: 1_000 });
+		expect(second.acknowledged.created).toBe(1);
+		const keys = service.seen
+			.filter((request) => request.path === "/memory/v1/capture")
+			.map((request) => (request.body as { key: string }).key);
+		expect(keys).toHaveLength(2);
+		expect(keys[0]).toBe(keys[1]);
+	});
+
+	it("reports nothing when nothing is staged", async () => {
+		const { runtime, context } = await stagedOne(() => ({
+			status: 200,
+			body: { result: "retired" },
+		}));
+		await flushStaged(runtime, context);
+		const report = await flushStaged(runtime, context);
+		expect(report.message).toBeUndefined();
+	});
+});
