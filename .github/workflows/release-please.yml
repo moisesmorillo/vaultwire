@@ -46,7 +46,7 @@ jobs:
           RELEASE_PRS: ${{ needs.release-please.outputs.pull-requests }}
         run: |
           set -euo pipefail
-          jq -r '.[].headBranchName' <<<"${RELEASE_PRS:-[]}" | while IFS= read -r branch; do
+          jq -r '(. // [])[] | .headBranchName' <<<"${RELEASE_PRS:-[]}" | while IFS= read -r branch; do
             synced=false
             for attempt in 1 2 3; do
               status=0
@@ -57,8 +57,12 @@ jobs:
                 break
               fi
               [ "$status" -eq 0 ] || exit "$status"
-              git fetch --quiet --depth=1 origin "+refs/heads/${branch}:refs/remotes/origin/${branch}"
+              if ! git fetch --quiet --depth=1 origin "+refs/heads/${branch}:refs/remotes/origin/${branch}"; then
+                echo "::warning::Fetch of ${branch} failed on attempt ${attempt}."
+                continue
+              fi
               git switch --quiet --detach "refs/remotes/origin/${branch}"
+              head="$(git rev-parse HEAD)"
               bun install --lockfile-only --ignore-scripts
               if git diff --quiet -- bun.lock; then
                 synced=true
@@ -67,11 +71,12 @@ jobs:
               git -c user.name="github-actions[bot]" \
                 -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
                 commit --quiet -m "build: sync workspace versions in bun.lock" -- bun.lock
-              if git push --quiet origin "HEAD:refs/heads/${branch}"; then
+              # The lease rejects the push if the branch moved or was deleted after the fetch.
+              if git push --quiet --force-with-lease="refs/heads/${branch}:${head}" origin "HEAD:refs/heads/${branch}"; then
                 synced=true
                 break
               fi
-              echo "::warning::Push to ${branch} failed on attempt ${attempt}. Retrying on a fresh branch head."
+              echo "::warning::Push to ${branch} failed on attempt ${attempt}."
             done
             if [ "$synced" != true ]; then
               echo "::error::Could not sync bun.lock on ${branch}."
