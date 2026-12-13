@@ -6,6 +6,12 @@ export {
 	encodeFileFailureBodyChunks,
 } from "@protocol/codecs/files";
 export {
+	isMemoryCaptureKeyInWindow,
+	MEMORY_REMOTE_HOSTS,
+	memoryRoleForScopes,
+	normalizeGitRemote,
+} from "@protocol/codecs/memory";
+export {
 	formatObsidianUri,
 	normalizePath,
 	OBSIDIAN_OPEN_ACTION,
@@ -278,6 +284,31 @@ export {
 	ReadSlotRouteSchema,
 	RequestObservationSchema,
 } from "@protocol/schemas/measurements";
+export {
+	MEMORY_QUERY_MAX_BYTES,
+	MEMORY_RECALL_MAX_SNIPPETS,
+	MEMORY_RECALLED_IDS_MAX,
+	MEMORY_SNIPPET_MAX_BYTES,
+	MemoryAuthorizationContextSchema,
+	MemoryCandidatePlaceholderSchema,
+	MemoryCaptureKeySchema,
+	MemoryCaptureOutcomeSchema,
+	MemoryCaptureRequestSchema,
+	MemoryErrorCodeSchema,
+	MemoryErrorSchema,
+	MemoryHandshakeRequestSchema,
+	MemoryHandshakeResultSchema,
+	MemoryIdSchema,
+	MemoryProjectIdSchema,
+	MemoryRecallRequestSchema,
+	MemoryRecallResultSchema,
+	MemoryRemoteSchema,
+	MemoryRoleSchema,
+	MemoryScopeLabelSchema,
+	MemoryScopeSchema,
+	MemorySessionIdSchema,
+	MemorySnippetSchema,
+} from "@protocol/schemas/memory";
 export { PathSchema } from "@protocol/schemas/path";
 export {
 	McpQueryNotesInputSchema,
@@ -431,6 +462,24 @@ export type {
 	McpValidateBaseInput,
 	McpValidateBaseResult,
 } from "@protocol/types/mcp";
+export type {
+	GitRemoteRefusal,
+	MemoryAuthorizationContext,
+	MemoryCandidatePlaceholder,
+	MemoryCaptureOutcome,
+	MemoryCaptureRequest,
+	MemoryError,
+	MemoryErrorCode,
+	MemoryHandshakeRequest,
+	MemoryHandshakeResult,
+	MemoryRecallRequest,
+	MemoryRecallResult,
+	MemoryRole,
+	MemoryScope,
+	MemorySnippet,
+	NormalizedGitRemote,
+	NormalizedGitRemoteResult,
+} from "@protocol/types/memory";
 export type { Path } from "@protocol/types/path";
 export type {
 	McpQueryNotesInput,
