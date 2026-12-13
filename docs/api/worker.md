@@ -64,7 +64,7 @@ There is no `query_base` tool or query engine. Base validation proves bounded st
 
 ## MCP attachment tools
 
-An attachment is a file whose path is not Markdown, Canvas, or Base. The tools use the existing blob authority and return the current `epoch`. Inline transfers stay inside the MCP envelope. Larger files, up to 25,000,000 bytes, use signed one-use transfer URLs.
+An attachment is a file whose path is not Markdown, Canvas, or Base. The tools use the existing blob authority and return the current `epoch`. Inline transfers stay inside the MCP envelope. Larger files, up to 25,000,000 bytes, use signed one-use transfer URLs. Any client with `vault:read` can read any attachment. The vault has no per-folder access control.
 
 | Tool | Scope | Request | Result |
 | --- | --- | --- | --- |
