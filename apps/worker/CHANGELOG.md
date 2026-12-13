@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.19.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.18.0...worker-v2.19.0) (2026-12-13)
+
+
+### Features
+
+* **worker:** gate MCP writes on folder guide tokens ([#275](https://github.com/moisesmorillo/vaultwire/issues/275)) ([7dc8a02](https://github.com/moisesmorillo/vaultwire/commit/7dc8a02dfb7ee98d9a3211c9637925fee133a903))
+
 ## [2.18.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.17.0...worker-v2.18.0) (2026-12-13)
 
 
