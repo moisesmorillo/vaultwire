@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.7.0...worker-v2.8.0) (2026-12-13)
+
+
+### Features
+
+* **worker:** add query_notes and read_notes MCP tools ([#232](https://github.com/moisesmorillo/vaultwire/issues/232)) ([fe2ec6b](https://github.com/moisesmorillo/vaultwire/commit/fe2ec6b71da3099fc30e544a2cbd49f4941db863))
+
 ## [2.7.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.6.0...worker-v2.7.0) (2026-12-13)
 
 
