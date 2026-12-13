@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.18.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.17.0...worker-v2.18.0) (2026-12-13)
+
+
+### Features
+
+* **worker:** return bounded edit evidence and split the vaultwire skill ([#272](https://github.com/moisesmorillo/vaultwire/issues/272)) ([28b5b28](https://github.com/moisesmorillo/vaultwire/commit/28b5b285aaebf3afd8ba1752b8aadd34e8453e80))
+
 ## [2.17.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.16.0...worker-v2.17.0) (2026-12-13)
 
 
