@@ -1,3 +1,8 @@
+export {
+	decodeStrictBase64,
+	encodeBase64,
+	strictBase64DecodedLength,
+} from "@protocol/codecs/base64";
 export { validateBaseContent } from "@protocol/codecs/bases";
 export { formatETag, parseETag } from "@protocol/codecs/etag";
 export {
@@ -212,8 +217,11 @@ export { IdempotencyKeySchema } from "@protocol/schemas/idempotency";
 export { MAX_APPEND_UNDER_HEADING_ENCODED_BYTES } from "@protocol/schemas/limits";
 export {
 	MAX_GLOB_WILDCARDS,
+	MAX_MCP_ATTACHMENT_BYTES,
 	McpAppendToNoteInputSchema,
 	McpAppendToNoteToolSchema,
+	McpAttachmentBase64Schema,
+	McpAttachmentPathSchema,
 	McpCreateBaseInputSchema,
 	McpCreateBaseToolSchema,
 	McpCreateNoteInputSchema,
@@ -226,6 +234,10 @@ export {
 	McpGetHistoryToolSchema,
 	McpHistoryOutputSchema,
 	McpHistoryResultSchema,
+	McpListAttachmentsInputSchema,
+	McpListAttachmentsOutputSchema,
+	McpListAttachmentsResultSchema,
+	McpListAttachmentsToolSchema,
 	McpListBasesInputSchema,
 	McpListBasesOutputSchema,
 	McpListBasesResultSchema,
@@ -238,6 +250,10 @@ export {
 	McpMutationOutputSchema,
 	McpMutationOutputToolSchema,
 	McpNoteBridgeUrlSchema,
+	McpReadAttachmentInputSchema,
+	McpReadAttachmentOutputSchema,
+	McpReadAttachmentResultSchema,
+	McpReadAttachmentToolSchema,
 	McpReadBaseInputSchema,
 	McpReadBaseOutputSchema,
 	McpReadBaseResultSchema,
@@ -265,6 +281,10 @@ export {
 	McpUpdateBaseToolSchema,
 	McpUpdateNoteInputSchema,
 	McpUpdateNoteToolSchema,
+	McpUploadAttachmentInputSchema,
+	McpUploadAttachmentOutputSchema,
+	McpUploadAttachmentResultSchema,
+	McpUploadAttachmentToolSchema,
 	McpValidateBaseInputSchema,
 	McpValidateBaseOutputSchema,
 	McpValidateBaseResultSchema,
@@ -499,11 +519,15 @@ export type {
 	McpDeleteNoteInput,
 	McpGetHistoryInput,
 	McpHistoryResult,
+	McpListAttachmentsInput,
+	McpListAttachmentsResult,
 	McpListBasesInput,
 	McpListBasesResult,
 	McpListNotesInput,
 	McpListNotesResult,
 	McpMutationOutput,
+	McpReadAttachmentInput,
+	McpReadAttachmentResult,
 	McpReadBaseInput,
 	McpReadBaseResult,
 	McpReadNoteInput,
@@ -518,6 +542,8 @@ export type {
 	McpToolError,
 	McpUpdateBaseInput,
 	McpUpdateNoteInput,
+	McpUploadAttachmentInput,
+	McpUploadAttachmentResult,
 	McpValidateBaseInput,
 	McpValidateBaseResult,
 } from "@protocol/types/mcp";

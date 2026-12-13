@@ -1,3 +1,4 @@
+import { strictBase64DecodedLength } from "@protocol/codecs/base64";
 import { classifyFilePath } from "@protocol/codecs/files";
 import { formatObsidianUri } from "@protocol/codecs/path";
 import { AppendHeadingTextSchema } from "@protocol/schemas/append";
@@ -290,6 +291,107 @@ export const McpRestoreNoteInputSchema = z
 		as_conflict_copy: z.boolean().optional(),
 	})
 	.strict();
+
+/** Largest decoded attachment that one MCP upload or read carries, in bytes. */
+export const MAX_MCP_ATTACHMENT_BYTES = 1_000_000;
+
+/** Longest base64 text that can decode to `MAX_MCP_ATTACHMENT_BYTES`, in characters. */
+const MAX_MCP_ATTACHMENT_BASE64_LENGTH =
+	4 * Math.ceil(MAX_MCP_ATTACHMENT_BYTES / 3);
+
+/**
+ * Require a canonical path that is not a Markdown, Canvas, or Base file.
+ * Only these "other" paths use blob storage at every size (spec section 5.4).
+ */
+export const McpAttachmentPathSchema = PathSchema.refine(
+	(path) => classifyFilePath(path) === "other",
+	{ message: "Path must not end with .md, .canvas, or .base" },
+);
+
+/**
+ * Strict standard base64 text of at most `MAX_MCP_ATTACHMENT_BYTES` decoded bytes.
+ * The length bound applies before any other check, so oversize text never reaches decoding.
+ * A size failure carries `params.failure: "blob_too_large"`, which the Worker maps to the public
+ * `blob_too_large` code. Text that is not strict base64 is an ordinary invalid request.
+ */
+export const McpAttachmentBase64Schema = z
+	.string()
+	.superRefine((value, ctx) => {
+		if (value.length > MAX_MCP_ATTACHMENT_BASE64_LENGTH) {
+			ctx.addIssue({
+				code: "custom",
+				message: "attachment is larger than the size limit",
+				params: { failure: "blob_too_large" },
+			});
+			return;
+		}
+		const size = strictBase64DecodedLength(value);
+		if (size === undefined) {
+			ctx.addIssue({ code: "custom", message: "text is not strict base64" });
+			return;
+		}
+		if (size > MAX_MCP_ATTACHMENT_BYTES)
+			ctx.addIssue({
+				code: "custom",
+				message: "attachment is larger than the size limit",
+				params: { failure: "blob_too_large" },
+			});
+	});
+
+/** Lowercase hexadecimal SHA-256 digest of attachment bytes. */
+const McpAttachmentDigestSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+/**
+ * List live attachments (paths that are not Markdown, Canvas, or Base).
+ * `prefix` and `glob` have the `list_notes` meaning and combine with AND. The MCP application
+ * includes eligible URLs when `include_url` is absent or true.
+ */
+export const McpListAttachmentsInputSchema = z
+	.object({
+		prefix: z.string().max(1024).optional(),
+		glob: McpListGlobSchema.optional(),
+		include_url: z.boolean().optional(),
+	})
+	.strict();
+
+/**
+ * Create-only attachment upload at an absent path in the supplied vault epoch.
+ * An optional `sha256` must equal the digest of the decoded bytes.
+ */
+export const McpUploadAttachmentInputSchema = z
+	.object({
+		path: McpAttachmentPathSchema,
+		epoch: EpochSchema,
+		content_base64: McpAttachmentBase64Schema,
+		sha256: McpAttachmentDigestSchema.optional(),
+		idempotency_key: IdempotencyKeySchema.optional(),
+	})
+	.strict();
+
+/**
+ * Read one current attachment. A supplied `etag` must equal the current ETag.
+ * The MCP application includes the bridge URL unless `include_url` is false.
+ */
+export const McpReadAttachmentInputSchema = z
+	.object({
+		path: McpAttachmentPathSchema,
+		etag: ETagSchema.optional(),
+		include_url: z.boolean().optional(),
+	})
+	.strict();
+
+/** JSON Schema projection of the canonical attachment listing request. */
+export const McpListAttachmentsToolSchema = z.toJSONSchema(
+	McpListAttachmentsInputSchema,
+);
+/** JSON Schema projection of the canonical create-only attachment upload request. */
+export const McpUploadAttachmentToolSchema = z.toJSONSchema(
+	McpUploadAttachmentInputSchema,
+);
+/** JSON Schema projection of the canonical attachment read request. */
+export const McpReadAttachmentToolSchema = z.toJSONSchema(
+	McpReadAttachmentInputSchema,
+);
 
 /** One bounded epoch-bearing mutation receipt. */
 export const McpMutationOutputSchema = z
@@ -603,3 +705,68 @@ export const McpToolErrorSchema = z
 		match_count: FileHttpFailureSchema.shape.body.shape.match_count,
 	})
 	.strict();
+
+/** Media type that the Worker derives from the attachment file extension. */
+const McpAttachmentContentTypeSchema = z.string().min(1).max(255);
+
+/** Byte size of one current attachment. Listed files can exceed the read limit. */
+const McpAttachmentSizeSchema = z.number().int().nonnegative().safe();
+
+/**
+ * Attachment listing result with current ETags, derived media types, and optional HTTPS links.
+ * The list has the same 256-row and 65,536-byte budget as `list_notes`.
+ */
+export const McpListAttachmentsResultSchema = z
+	.object({
+		epoch: EpochSchema,
+		entries: z
+			.array(
+				z
+					.object({
+						path: PathSchema,
+						size: McpAttachmentSizeSchema,
+						content_type: McpAttachmentContentTypeSchema,
+						etag: ETagSchema,
+						url: McpNoteBridgeUrlSchema.optional(),
+					})
+					.strict(),
+			)
+			.max(256),
+	})
+	.strict();
+
+/** Upload receipt: the `create_note` receipt plus the stored byte size and SHA-256 digest. */
+export const McpUploadAttachmentResultSchema = z
+	.object({
+		epoch: EpochSchema,
+		etag: ETagSchema,
+		size: McpAttachmentSizeSchema.max(MAX_MCP_ATTACHMENT_BYTES),
+		hash: McpAttachmentDigestSchema,
+	})
+	.strict();
+
+/** One whole current attachment as base64, with its revision and derived media type. */
+export const McpReadAttachmentResultSchema = z
+	.object({
+		epoch: EpochSchema,
+		path: PathSchema,
+		etag: ETagSchema,
+		size: McpAttachmentSizeSchema.max(MAX_MCP_ATTACHMENT_BYTES),
+		content_type: McpAttachmentContentTypeSchema,
+		content_base64: z.string(),
+		url: McpNoteBridgeUrlSchema.optional(),
+	})
+	.strict();
+
+/** JSON Schema form of the bounded attachment list result. */
+export const McpListAttachmentsOutputSchema = z.toJSONSchema(
+	McpListAttachmentsResultSchema,
+);
+/** JSON Schema form of the attachment upload receipt. */
+export const McpUploadAttachmentOutputSchema = z.toJSONSchema(
+	McpUploadAttachmentResultSchema,
+);
+/** JSON Schema form of the whole-attachment read result. */
+export const McpReadAttachmentOutputSchema = z.toJSONSchema(
+	McpReadAttachmentResultSchema,
+);
