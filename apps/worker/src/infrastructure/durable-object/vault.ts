@@ -97,8 +97,13 @@ import {
 	generateEpoch,
 	initializeVaultStorage,
 } from "@worker/infrastructure/sqlite/schema";
+import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
 import { SqliteSearchStore } from "@worker/infrastructure/sqlite/search";
 import { SqliteTextStore } from "@worker/infrastructure/sqlite/text-files";
+import {
+	type DrizzleSqliteDODatabase,
+	drizzle,
+} from "drizzle-orm/durable-sqlite";
 
 /** Return structured native policy failures and propagate uncertain storage faults. */
 function nativeReadFailure(error: unknown): {
@@ -129,14 +134,15 @@ function nextRetentionNightly(now: number): number {
  * Build the memory projection of one Vault from its deployment variables. It is active only when
  * `MEMORY_ENABLED` is exactly `"true"`, the same rule as the memory OAuth resource. Otherwise
  * ordinary writes under the pilot root write no memory row, issue or outbox entry. The vector
- * environment is `SERVICE_ORIGIN`, or `""` when it is unset (local runs only).
+ * environment is `SERVICE_ORIGIN`. When it is unset or empty, the projection gets `undefined` and
+ * writes only one `configuration` issue.
  */
 export function createVaultMemoryProjection(
 	env: Pick<Env, "MEMORY_ENABLED" | "SERVICE_ORIGIN">,
 ): MemoryProjection {
 	return new MemoryProjection({
 		enabled: isMemoryEnabled(env),
-		environment: env.SERVICE_ORIGIN ?? "",
+		environment: env.SERVICE_ORIGIN || undefined,
 		now: Date.now,
 		newIssueId: () => crypto.randomUUID(),
 	});
@@ -153,6 +159,10 @@ export class Vault extends DurableObject<Env> {
 	/** Owner revision, semantic budget and grant kill switches (schema 12). */
 	private readonly memoryOwner: SqliteMemoryOwner;
 	private readonly mutationCoordinator: SqliteMutationCoordinator;
+	/** Memory projection of ordinary writes, shared by the coordinator and the reconcile alarm. */
+	private readonly memoryProjection: MemoryProjection;
+	/** Synchronous Drizzle session for memory reconcile pages and their checks. */
+	private readonly memoryDb: DrizzleSqliteDODatabase<typeof vaultSchema>;
 	private readonly textStore: SqliteTextStore;
 	private readonly measurementStore: SqliteMeasurementsStore;
 	private readonly measurementGateway: MeasurementGateway;
@@ -203,12 +213,14 @@ export class Vault extends DurableObject<Env> {
 					byte.toString(16).padStart(2, "0"),
 				).join(""),
 		});
+		this.memoryProjection = createVaultMemoryProjection(env);
+		this.memoryDb = drizzle(ctx.storage, { schema: vaultSchema });
 		this.mutationCoordinator = new SqliteMutationCoordinator(
 			ctx.storage,
 			this.admissionAuthority,
 			{
 				now: Date.now,
-				memory: createVaultMemoryProjection(env),
+				memory: this.memoryProjection,
 			},
 		);
 		this.readStore = new SqliteReadStore(ctx.storage, this.admissionAuthority, {
@@ -239,9 +251,12 @@ export class Vault extends DurableObject<Env> {
 			const gcStatus = await this.blobGcService.status();
 			const gcPending =
 				gcStatus.phase !== "idle" && gcStatus.delete_state === "idle";
-			if (alarm === null || exportPending || gcPending)
+			const memoryPending = this.memoryDb.transaction((tx) =>
+				this.memoryProjection.needsReconcile(tx),
+			);
+			if (alarm === null || exportPending || gcPending || memoryPending)
 				await ctx.storage.setAlarm(
-					exportPending || gcPending
+					exportPending || gcPending || memoryPending
 						? Date.now() + 1
 						: nextRetentionNightly(Date.now()),
 				);
@@ -257,7 +272,10 @@ export class Vault extends DurableObject<Env> {
 		);
 	}
 
-	/** Run one retention and export batch, then schedule continuation or the next nightly cycle. */
+	/**
+	 * Run one retention, export, blob-GC and memory reconcile batch, then schedule continuation or
+	 * the next nightly cycle. Memory reconcile runs last, so it never delays the other work.
+	 */
 	async alarm(): Promise<void> {
 		await this.initialization;
 		const now = Date.now();
@@ -267,10 +285,13 @@ export class Vault extends DurableObject<Env> {
 			const gcStatus = await this.blobGcService.collectBatch();
 			const gcMore =
 				gcStatus.phase !== "idle" && gcStatus.delete_state === "idle";
+			const memoryMore = this.memoryDb.transaction((tx) =>
+				this.memoryProjection.reconcileBatch(tx),
+			);
 			await this.ctx.storage.setAlarm(
 				exportsPending
 					? now + EXPORT_CONTINUATION_MS
-					: retention.more || gcMore
+					: retention.more || gcMore || memoryMore
 						? now + RETENTION_CONTINUATION_MS
 						: nextRetentionNightly(now),
 			);
@@ -653,22 +674,31 @@ export class Vault extends DurableObject<Env> {
 
 	/**
 	 * Suspend or resume one memory project for the owner. `false` for another caller, a
-	 * malformed ID or state, or no project.
+	 * malformed ID or state, or no project. A resume that needs a memory reconcile requests an
+	 * alarm at once.
 	 */
-	setMemoryProjectState(
+	async setMemoryProjectState(
 		ownerSubject: string,
 		projectId: string,
 		state: "active" | "suspended",
-	): boolean {
+	): Promise<boolean> {
 		const id = MemoryProjectIdSchema.safeParse(projectId);
 		const next = MemoryProjectSummarySchema.shape.state.safeParse(state);
 		if (!this.isConfiguredOwner(ownerSubject) || !id.success || !next.success)
 			return false;
-		return this.ctx.storage.transactionSync(() =>
+		const changed = this.ctx.storage.transactionSync(() =>
 			this.bumpOwnerRevisionIf(
 				this.memoryAuthority.setProjectState(id.data, next.data),
 			),
 		);
+		if (
+			changed &&
+			this.memoryDb.transaction((tx) =>
+				this.memoryProjection.needsReconcile(tx),
+			)
+		)
+			await this.ctx.storage.setAlarm(Date.now() + 1);
+		return changed;
 	}
 
 	/**

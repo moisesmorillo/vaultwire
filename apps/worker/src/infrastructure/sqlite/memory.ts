@@ -23,6 +23,7 @@ import {
 	type MemoryHandshakeOutcome,
 	memoryDisplayPath,
 } from "@worker/application/memory";
+import { invalidateMemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
 
 /** One `memory_projects` row as SQLite returns it. */
 type ProjectRow = {
@@ -371,16 +372,31 @@ export class SqliteMemoryAuthority {
 		return changed > 0;
 	}
 
-	/** Suspend or resume one project. Returns `false` when the project is absent. */
+	/**
+	 * Suspend or resume one project. Returns `false` when the project is absent. The projection
+	 * freezes the rows of a suspended project. A change to `active` also deletes the projection
+	 * marker in the same transaction, so a reconcile applies the writes of the suspended period.
+	 * The caller schedules that reconcile.
+	 */
 	setProjectState(projectId: string, state: "active" | "suspended"): boolean {
-		return (
+		return this.storage.transactionSync(() => {
+			const previous = this.storage.sql
+				.exec<{ state: string }>(
+					"SELECT state FROM memory_projects WHERE project_id = ?",
+					projectId,
+				)
+				.toArray()[0]?.state;
+			if (previous === undefined) return false;
 			this.storage.sql.exec(
 				"UPDATE memory_projects SET state = ?, updated_at = ? WHERE project_id = ?",
 				state,
 				this.now(),
 				projectId,
-			).rowsWritten > 0
-		);
+			);
+			if (state === "active" && previous !== "active")
+				invalidateMemoryProjection(this.storage);
+			return true;
+		});
 	}
 
 	/**

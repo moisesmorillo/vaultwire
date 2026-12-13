@@ -85,6 +85,16 @@ export class SqliteCapacityPolicy {
 		}
 	}
 
+	/** Whether the memory projection may start: the database is below its byte limit. */
+	hasMemoryRoom(): boolean {
+		return this.storage.sql.databaseSize < this.limits.databaseLimitBytes;
+	}
+
+	/** Whether memory rows written in a savepoint keep the database at or below its byte limit. */
+	keepsMemoryRows(): boolean {
+		return this.storage.sql.databaseSize <= this.limits.databaseLimitBytes;
+	}
+
 	/** Reject non-delete publication and roll back all writes when native allocation crosses the limit. */
 	assertPublishedSize(
 		_tx: VaultTransaction,

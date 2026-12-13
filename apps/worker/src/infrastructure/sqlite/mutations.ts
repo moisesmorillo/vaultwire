@@ -439,6 +439,36 @@ export class SqliteMutationCoordinator {
 		});
 	}
 
+	/**
+	 * Run the memory projection after publication, the receipt and the size check, so memory rows
+	 * can never fail the ordinary write. An irrelevant change returns without a savepoint. When the
+	 * database is at its limit, the projection writes nothing. Otherwise it runs in a savepoint. A
+	 * projection that throws, or whose rows cross the limit, rolls back only that savepoint. A
+	 * thrown error then records one `projection_error` issue in a second savepoint, when it fits.
+	 * The vault write commits in every case.
+	 */
+	private projectMemory(tx: VaultTransaction, change: MemoryFileChange): void {
+		const memory = this.ports.memory;
+		if (!memory.isRelevant(change) || !this.capacity.hasMemoryRoom()) return;
+		try {
+			tx.transaction((savepoint) => {
+				memory.afterFileChange(savepoint, change);
+				if (!this.capacity.keepsMemoryRows()) throw new MemoryBudgetExceeded();
+			});
+		} catch (error) {
+			if (error instanceof MemoryBudgetExceeded) return;
+			try {
+				tx.transaction((savepoint) => {
+					memory.recordProjectionError(savepoint, change);
+					if (!this.capacity.keepsMemoryRows())
+						throw new MemoryBudgetExceeded();
+				});
+			} catch {
+				// The issue does not fit or cannot be written. The vault write still commits.
+			}
+		}
+	}
+
 	/** Check policy, replay receipts, and atomically consume, publish, and store successful results. */
 	commit(
 		context: AuthorizationContext,
@@ -530,7 +560,6 @@ export class SqliteMutationCoordinator {
 			}
 
 			const response = MutationReceiptSchema.parse(publish(tx));
-			this.ports.memory.afterFileChange(tx, fileChangeOf(operation));
 			if (key !== undefined) {
 				tx.insert(receipts)
 					.values({
@@ -556,10 +585,14 @@ export class SqliteMutationCoordinator {
 				);
 			}
 			this.capacity.assertPublishedSize(tx, operation.descriptor);
+			this.projectMemory(tx, fileChangeOf(operation));
 			return { ok: true, response };
 		});
 	}
 }
+
+/** Marks a projection savepoint that would cross the database limit. */
+class MemoryBudgetExceeded extends Error {}
 
 /**
  * Final file effect of one committed operation for the memory projection. PUT, append, edit and
