@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.4.0...vaultwire-v1.5.0) (2026-12-13)
+
+
+### Features
+
+* **plugin:** show owner memory issues in the Memory view ([#264](https://github.com/moisesmorillo/vaultwire/issues/264)) ([275ff6b](https://github.com/moisesmorillo/vaultwire/commit/275ff6b8fd81d4962a2ac96230da134bcbbd6d6a))
+
 ## [1.4.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.3.0...vaultwire-v1.4.0) (2026-12-13)
 
 
