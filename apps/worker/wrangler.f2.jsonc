@@ -4,7 +4,12 @@
 	"compatibility_flags": ["unhandled_rejection_after_microtask_checkpoint"],
 	"main": "src/index.ts",
 	"rules": [
-		{ "type": "Data", "globs": ["**/*.png", "**/*.ico"], "fallthrough": false }
+		{ "type": "Data", "globs": ["**/*.png", "**/*.ico"], "fallthrough": false },
+		{
+			"type": "Text",
+			"globs": ["**/*.md", "**/*.txt", "**/*.html"],
+			"fallthrough": false
+		}
 	],
 	"durable_objects": {
 		"bindings": [{ "name": "VAULTS", "class_name": "Vault" }]
