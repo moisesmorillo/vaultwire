@@ -6,10 +6,21 @@ import it through the `@vaultwire/memory-core` export only.
 The core gives:
 
 - `automaticRecall` and `deliberateRecall` for recall before a user turn and from the memory tool.
-- `proposeCandidate` and `observeTest` for the local staging-only tool `memory_propose`.
+- `proposeCandidate` and `observeTest` for the local staging-only tool `memory_propose`. A host
+  passes the raw fields of its post-tool event (`command`, `outcome`, `background`,
+  `interrupted`). `classifyTestRun` refuses a background or interrupted run, and a command whose
+  exit status a pipe, `;`, `||`, `&` or a line break outside quotes can mask. `observeTest`
+  returns the reason of a skip.
+- `enrollCommand` and `flushCommand` for the commands that a host shows to the user. Without an
+  argument they name the program on `PATH`. With the absolute path of a host program bundle,
+  they give `node "<path>" enroll` and `node "<path>" flush`.
 - `flushStaged` for the turn-end flush.
 - `enroll`, `disconnect` and the `vaultwire-memory` program (`enroll`, `status`, `disconnect`, `flush`).
 - `settlePendingFlush` and `settlePendingRefresh` for the hook exit contract below.
+- `hostSessionOf` for a process that shares the session key with the hooks but never sees the
+  host session ID, for example a plugin MCP server. That process sets `attach` in its session
+  context, so it never resets a newer session and gets `SessionNotFoundError` instead.
+- `enrollCommand` in the recall turn, so the enroll notice names the command of the host package.
 
 ## Hook exit contract
 
@@ -36,6 +47,14 @@ with the same key.
 
 The `vaultwire-memory` program follows the same contract: `main` does step 3 before it returns
 the exit code.
+
+## Test export
+
+`@vaultwire/memory-core/testing` gives the fake memory service, `testRuntime`,
+`enrolledService` and the repository helpers to the tests of host packages. It imports `vitest`
+and starts loopback servers, so production source never imports it. Like the main export, it is
+TypeScript source: a consumer test config resolves the `@memory-core/*` alias with
+`readViteAliases`, as Worker tests do for `@protocol/*`.
 
 ## Program in a checkout
 

@@ -41,6 +41,23 @@ export interface SessionContext {
 	hostSessionId: string;
 	/** Working directory of the host when it called the adapter. */
 	cwd: string;
+	/**
+	 * Attach to the state that a hook of this host session already stored. When true, a state
+	 * change never starts a fresh state: a missing state, or a state of another host session
+	 * under the same key, gives {@link SessionNotFoundError}. A process that learns the host
+	 * session ID from the stored state, such as a plugin MCP server, sets it, so a late call
+	 * never resets the state of a newer host session.
+	 */
+	attach?: boolean;
+}
+
+/** The state of an attached session context is missing or belongs to another host session. */
+export class SessionNotFoundError extends Error {
+	/** Make the error for the session key `sessionKey`. */
+	constructor(sessionKey: string) {
+		super(`No state of this host session under ${sessionKey}.`);
+		this.name = "SessionNotFoundError";
+	}
 }
 
 /**
@@ -174,7 +191,9 @@ export async function readSession(
 /**
  * Change the state of the session of `context` under its lock and return the new state.
  * A missing state, or a state of another host session under the same key (a reused process
- * ID, or a new session in the same host process), starts fresh. `change` returns the new state.
+ * ID, or a new session in the same host process), starts fresh. With `context.attach`, it
+ * throws {@link SessionNotFoundError} instead and writes nothing. `change` returns the new
+ * state.
  */
 export async function updateSession(
 	runtime: MemoryRuntime,
@@ -184,10 +203,10 @@ export async function updateSession(
 	const path = sessionPath(runtime, context.sessionKey);
 	return withFileLock(`${path}.lock`, async () => {
 		const stored = await readPrivateJson(path, SessionSchema);
-		const current =
-			stored && stored.host_session_id === context.hostSessionId
-				? stored
-				: freshSession(context);
+		const matches = stored?.host_session_id === context.hostSessionId;
+		if (context.attach === true && !matches)
+			throw new SessionNotFoundError(context.sessionKey);
+		const current = stored && matches ? stored : freshSession(context);
 		const next = SessionSchema.parse(await change(current));
 		await writePrivateJson(path, next);
 		return next;
@@ -231,4 +250,18 @@ export async function patchSession(
 		},
 		{ signal },
 	);
+}
+
+/**
+ * Host session ID that the last hook stored under `sessionKey`, or `undefined` when the key
+ * holds no state. A process that never sees the host session ID, such as a plugin MCP server
+ * that shares the session key with the hooks, uses it to build its {@link SessionContext}.
+ * After the host starts a new session in the same process, it returns the new ID once a hook
+ * of that session wrote its state. Throws for a key that could leave the sessions directory.
+ */
+export async function hostSessionOf(
+	runtime: MemoryRuntime,
+	sessionKey: string,
+): Promise<string | undefined> {
+	return (await readSession(runtime, sessionKey))?.host_session_id;
 }

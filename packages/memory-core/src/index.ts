@@ -4,6 +4,13 @@
  * @packageDocumentation
  */
 export { type CliOutput, runCli } from "@memory-core/cli";
+export {
+	classifyTestRun,
+	exitStatusCanBeMasked,
+	MAX_TEST_COMMAND_BYTES,
+	type TestRun,
+	type TestRunRefusal,
+} from "@memory-core/commands";
 export { type DisconnectReport, disconnect } from "@memory-core/disconnect";
 export {
 	type EnrollResult,
@@ -19,6 +26,12 @@ export {
 export { main } from "@memory-core/main";
 export { settlePendingRefresh } from "@memory-core/oauth";
 export {
+	DEFAULT_ENROLL_COMMAND,
+	enrollCommand,
+	flushCommand,
+} from "@memory-core/program";
+export {
+	type ObserveResult,
 	observeTest,
 	type ProposeRefusal,
 	type ProposeResult,
@@ -38,7 +51,11 @@ export {
 	type MemoryRuntime,
 	resolveMemoryDirectories,
 } from "@memory-core/runtime";
-export type { SessionContext } from "@memory-core/session";
+export {
+	hostSessionOf,
+	type SessionContext,
+	SessionNotFoundError,
+} from "@memory-core/session";
 export {
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,

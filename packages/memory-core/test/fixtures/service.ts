@@ -1,3 +1,10 @@
+/**
+ * Test fixtures of the memory core, also published as the test-only export
+ * `@vaultwire/memory-core/testing`: the fake memory service, the test runtime and the
+ * repository helpers. Host packages use it in their tests only. Production source never imports
+ * it, because it imports `vitest` and starts loopback servers.
+ * @packageDocumentation
+ */
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";

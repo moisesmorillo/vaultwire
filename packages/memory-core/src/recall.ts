@@ -9,6 +9,7 @@ import { performance } from "node:perf_hooks";
 import { activeBinding, sessionIdentity } from "@memory-core/binding";
 import { formatReference } from "@memory-core/format";
 import { accessToken } from "@memory-core/oauth";
+import { DEFAULT_ENROLL_COMMAND } from "@memory-core/program";
 import { extractQueryTerms } from "@memory-core/query-terms";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { recall } from "@memory-core/service";
@@ -33,9 +34,10 @@ export const RECALL_RETURN_RESERVE_MS = 150;
 /** Timeout of one deliberate recall, in milliseconds. */
 export const DELIBERATE_TIMEOUT_MS = 3_000;
 
-/** Notice for a session in a repository without enrollment. */
-const ENROLL_NOTICE =
-	"Vaultwire memory is not enabled for this repository. To enable it, run `vaultwire-memory enroll` in this checkout.";
+/** Notice for a session in a repository without enrollment, with the host's enroll command. */
+function enrollNotice(command: string): string {
+	return `Vaultwire memory is not enabled for this repository. To enable it, run \`${command}\` in this checkout.`;
+}
 
 /** Input of one automatic recall: the session, the host turn ID and the user prompt. */
 export interface RecallTurn extends SessionContext {
@@ -49,6 +51,11 @@ export interface RecallTurn extends SessionContext {
 	 * process start can be long past, and the deadline would then be over at once.
 	 */
 	startedAt: number;
+	/**
+	 * Command that the enroll notice tells the user to run. A host builds it with
+	 * `enrollCommand`. Defaults to {@link DEFAULT_ENROLL_COMMAND}.
+	 */
+	enrollCommand?: string;
 }
 
 /** Output of one automatic recall. Both fields are absent when the hook injects nothing. */
@@ -157,7 +164,7 @@ async function recallWithin(
 		if (current.binding_id !== null && current.binding_id !== bindingId)
 			return { ...next, stopped: "project_changed" as const };
 		if (!active.ok && active.reason === "unbound" && !current.notice_shown) {
-			notice = ENROLL_NOTICE;
+			notice = enrollNotice(turn.enrollCommand ?? DEFAULT_ENROLL_COMMAND);
 			return { ...next, notice_shown: true };
 		}
 		return { ...next, binding_id: bindingId };
