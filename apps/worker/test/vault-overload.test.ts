@@ -41,6 +41,7 @@ const VAULT_METHODS = [
 	"readHistoryUpper",
 	"readBatch",
 	"search",
+	"queryNotes",
 ] as const;
 
 /**
@@ -298,6 +299,7 @@ describe("Durable Object overload refusal", () => {
 		],
 		["list_notes", "readBatch", () => ({}), ["uncertain"]],
 		["search_notes", "search", () => ({ query: "note" }), ["uncertain"]],
+		["query_notes", "queryNotes", () => ({}), ["uncertain"]],
 		[
 			"get_history",
 			"readHistoryUpper",
