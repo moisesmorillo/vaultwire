@@ -1,9 +1,4 @@
-import type {
-	McpListBasesResult,
-	McpListNotesResult,
-} from "@vaultwire/protocol";
-
-/** Shared result envelope and payload limits for MCP note and Base listings. */
+/** Shared result envelope and payload limits for MCP note, Base, and attachment listings. */
 const MCP_LIST_RESULT_ENTRY_LIMIT = 256;
 /** Bound the estimated serialized MCP list envelope and all entry bytes. */
 const MCP_LIST_RESULT_BYTE_LIMIT = 65_536;
@@ -15,12 +10,8 @@ export class McpListResultBudget {
 	private count = 0;
 	private bytes = MCP_LIST_RESULT_ENVELOPE_BYTES;
 
-	/** Reserve one serialized row or refuse it without changing the budget. */
-	add(
-		entry:
-			| McpListBasesResult["entries"][number]
-			| McpListNotesResult["entries"][number],
-	): boolean {
+	/** Reserve one JSON-serialized result row or refuse it without changing the budget. */
+	add(entry: object): boolean {
 		if (this.count >= MCP_LIST_RESULT_ENTRY_LIMIT) return false;
 		const entryBytes = new TextEncoder().encode(
 			JSON.stringify(entry),

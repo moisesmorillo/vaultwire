@@ -14,9 +14,11 @@ import type {
 	AuthorizationContext,
 	FileFailure,
 	McpGetHistoryInput,
+	McpListAttachmentsInput,
 	McpListBasesInput,
 	McpListNotesInput,
 	McpQueryNotesInput,
+	McpReadAttachmentInput,
 	McpReadBaseInput,
 	McpReadNoteInput,
 	McpReadNotesInput,
@@ -42,6 +44,9 @@ import {
 	McpGetHistoryInputSchema,
 	McpGetHistoryToolSchema,
 	McpHistoryOutputSchema,
+	McpListAttachmentsInputSchema,
+	McpListAttachmentsOutputSchema,
+	McpListAttachmentsToolSchema,
 	McpListBasesInputSchema,
 	McpListBasesOutputSchema,
 	McpListBasesToolSchema,
@@ -52,6 +57,9 @@ import {
 	McpQueryNotesInputSchema,
 	McpQueryNotesOutputSchema,
 	McpQueryNotesToolSchema,
+	McpReadAttachmentInputSchema,
+	McpReadAttachmentOutputSchema,
+	McpReadAttachmentToolSchema,
 	McpReadBaseInputSchema,
 	McpReadBaseOutputSchema,
 	McpReadBaseToolSchema,
@@ -79,12 +87,20 @@ import {
 	McpUpdateBaseToolSchema,
 	McpUpdateNoteInputSchema,
 	McpUpdateNoteToolSchema,
+	McpUploadAttachmentInputSchema,
+	McpUploadAttachmentOutputSchema,
+	McpUploadAttachmentToolSchema,
 	McpValidateBaseInputSchema,
 	McpValidateBaseOutputSchema,
 	McpValidateBaseToolSchema,
 } from "@vaultwire/protocol";
 import type { AdmissionByteReservation } from "@worker/application/admission-budget";
 import type { BlobContentStore } from "@worker/application/blobs";
+import {
+	isMcpImageContentType,
+	listMcpAttachments,
+	readMcpAttachment,
+} from "@worker/application/mcp-attachments";
 import {
 	createMcpBase,
 	deleteMcpBase,
@@ -106,6 +122,7 @@ import {
 	restoreMcpNote,
 	setTaskMcpNote,
 	updateMcpNote,
+	uploadMcpAttachment,
 } from "@worker/application/mcp-mutations";
 import type {
 	McpNotesGateway,
@@ -316,6 +333,7 @@ const MCP_MUTATION_SCOPES = new Map<string, "vault:write" | "vault:delete">([
 	["create_base", "vault:write"],
 	["update_base", "vault:write"],
 	["delete_base", "vault:delete"],
+	["upload_attachment", "vault:write"],
 ]);
 
 /** Select the mutation scope before SDK argument validation can return a tool error. */
@@ -624,6 +642,7 @@ const MCP_MUTATION_INPUT_SCHEMAS = new Map<string, McpInputSchema>([
 	["append_under_heading", AppendUnderHeadingRequestSchema],
 	["replace_in_note", McpReplaceInNoteInputSchema],
 	["set_task", McpSetTaskInputSchema],
+	["upload_attachment", McpUploadAttachmentInputSchema],
 ]);
 
 /** Mutation tools whose input schema requires `idempotency_key`. A missing key is a 428 condition. */
@@ -633,6 +652,9 @@ const MCP_KEYED_MUTATIONS = new Set([
 	"replace_in_note",
 	"set_task",
 ]);
+
+/** Size failures that a canonical input schema marks with `params.failure`, in check order. */
+const MCP_INPUT_SIZE_FAILURES = ["text_too_large", "blob_too_large"] as const;
 
 /** Classify canonical mutation validation failures that need a specific public condition. */
 export function mutationInputFailure(
@@ -652,14 +674,12 @@ export function mutationInputFailure(
 			!("idempotency_key" in input))
 	)
 		return { kind: "idempotency_key_required" };
-	if (
+	const sizeFailure = MCP_INPUT_SIZE_FAILURES.find((kind) =>
 		parsed.error.issues.some(
-			(issue) =>
-				issue.code === "custom" && issue.params?.failure === "text_too_large",
-		)
-	)
-		return { kind: "text_too_large" };
-	return undefined;
+			(issue) => issue.code === "custom" && issue.params?.failure === kind,
+		),
+	);
+	return sizeFailure === undefined ? undefined : { kind: sizeFailure };
 }
 
 /** Transfer read ownership before output and resolve failures with the current epoch. */
@@ -773,7 +793,11 @@ export function createMcpServer(
 			},
 		});
 		if (outcome.ok) {
-			const structuredContent = { epoch: outcome.epoch, etag: outcome.etag };
+			const structuredContent = {
+				epoch: outcome.epoch,
+				etag: outcome.etag,
+				...outcome.attachment,
+			};
 			return {
 				content: [
 					{ type: "text" as const, text: JSON.stringify(structuredContent) },
@@ -1390,6 +1414,111 @@ export function createMcpServer(
 				"validate_base",
 			);
 		},
+	);
+	server.registerTool(
+		"list_attachments",
+		{
+			description:
+				"List live attachments: files that are not Markdown, Canvas, or Base, such as PDF or images. Each row has path, size, content_type, and etag. prefix and glob work as in list_notes. Rows include an HTTPS open URL unless include_url is false.",
+			inputSchema: fromJsonSchema(
+				McpListAttachmentsToolSchema as JsonSchemaType,
+			),
+			outputSchema: fromJsonSchema(
+				McpListAttachmentsOutputSchema as JsonSchemaType,
+			),
+		},
+		async (input: unknown) => {
+			const parsed: McpListAttachmentsInput =
+				McpListAttachmentsInputSchema.parse(input);
+			return toolOutcome(
+				gateway,
+				identity,
+				await listMcpAttachments(
+					gateway,
+					identity,
+					parsed,
+					signal,
+					publicWorkerOrigin,
+				),
+				reportBoundaryFailure,
+				adoptReadOwner,
+				"list_attachments",
+			);
+		},
+	);
+	server.registerTool(
+		"read_attachment",
+		{
+			description:
+				"Read one whole attachment as base64 in content_base64, with size and content_type. The limit is 1,000,000 bytes; a larger file returns result_too_large. A supplied etag must be current. PNG, JPEG, GIF, and WebP files also return an image content item. The result includes an HTTPS open URL unless include_url is false.",
+			inputSchema: fromJsonSchema(
+				McpReadAttachmentToolSchema as JsonSchemaType,
+			),
+			outputSchema: fromJsonSchema(
+				McpReadAttachmentOutputSchema as JsonSchemaType,
+			),
+		},
+		async (input: unknown) => {
+			const parsed: McpReadAttachmentInput =
+				McpReadAttachmentInputSchema.parse(input);
+			const outcome = await readMcpAttachment(
+				gateway,
+				identity,
+				parsed,
+				store,
+				signal,
+				publicWorkerOrigin,
+			);
+			const result = await toolOutcome(
+				gateway,
+				identity,
+				outcome,
+				reportBoundaryFailure,
+				adoptReadOwner,
+				"read_attachment",
+			);
+			if (!outcome.ok || !isMcpImageContentType(outcome.value.content_type))
+				return result;
+			return {
+				...result,
+				content: [
+					{
+						type: "image" as const,
+						data: outcome.value.content_base64,
+						mimeType: outcome.value.content_type,
+					},
+				],
+			};
+		},
+	);
+	server.registerTool(
+		"upload_attachment",
+		{
+			description:
+				"Create one attachment, such as a PDF or an image, only at an absent path and current epoch. Send the bytes as standard base64 in content_base64. The limit is 1,000,000 decoded bytes. The path must not end with .md, .canvas, or .base. An optional sha256 must match the bytes. Returns epoch, etag, size, and hash.",
+			inputSchema: fromJsonSchema(
+				McpUploadAttachmentToolSchema as JsonSchemaType,
+			),
+			outputSchema: fromJsonSchema(
+				McpUploadAttachmentOutputSchema as JsonSchemaType,
+			),
+		},
+		async (input: unknown) =>
+			mutationCall(
+				"upload_attachment",
+				() =>
+					uploadMcpAttachment(
+						mutationGateway,
+						store,
+						identity,
+						McpUploadAttachmentInputSchema.parse(input),
+						responseProduction,
+						signal ?? new AbortController().signal,
+						admissionReservation,
+					),
+				true,
+				input,
+			),
 	);
 	return server;
 }

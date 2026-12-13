@@ -2,6 +2,7 @@ import {
 	type AdmissionCompletion,
 	type AppendUnderHeadingRequest,
 	type AuthorizationContext,
+	decodeStrictBase64,
 	type FileCommand,
 	type FileFailure,
 	MAX_NOTE_EDIT_IDENTITY_BYTES,
@@ -12,6 +13,7 @@ import {
 	type McpRestoreNoteInput,
 	type McpSetTaskInput,
 	type McpUpdateNoteInput,
+	type McpUploadAttachmentInput,
 	type NoteEdit,
 	noteEditIdentityBytes,
 	OperationDescriptorSchema,
@@ -19,6 +21,7 @@ import {
 	TextMutationDescriptorSchema,
 } from "@vaultwire/protocol";
 import type { AdmissionByteReservation } from "@worker/application/admission-budget";
+import { type BlobStore, executeBlobPut } from "@worker/application/blobs";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import {
 	executeFileCommand,
@@ -33,9 +36,26 @@ import { unexpectedFailure } from "@worker/application/vault-overload";
 /** Mutation gateway limited to the existing text and history authorities. */
 export type McpMutationGateway = TextVaultGateway & HistoryVaultGateway;
 
-/** Result of one MCP write with its operation-specific epoch and response owner. */
+/** Stored identity of uploaded attachment bytes, added to the upload receipt. */
+export interface McpAttachmentIdentity {
+	/** Decoded byte count. */
+	size: number;
+	/** Lowercase hexadecimal SHA-256 digest of the decoded bytes. */
+	hash: string;
+}
+
+/**
+ * Result of one MCP write with its operation-specific epoch and response owner.
+ * A successful attachment upload also carries the stored byte identity.
+ */
 export type McpMutationOutcome =
-	| { ok: true; epoch: string; etag: string; owner: McpReadOwner }
+	| {
+			ok: true;
+			epoch: string;
+			etag: string;
+			owner: McpReadOwner;
+			attachment?: McpAttachmentIdentity;
+	  }
 	| {
 			ok: false;
 			failure: FileFailure | { kind: "internal_error" };
@@ -161,6 +181,82 @@ export function createMcpNote(
 				responseProduction,
 				byteReservation,
 			),
+	);
+}
+
+/** Return the lowercase hexadecimal SHA-256 digest of bytes. */
+async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+	const digest = await crypto.subtle.digest("SHA-256", bytes);
+	return Array.from(new Uint8Array(digest), (byte) =>
+		byte.toString(16).padStart(2, "0"),
+	).join("");
+}
+
+/**
+ * Create one attachment only when its path is absent in the supplied vault epoch.
+ * The precondition, epoch check, tombstone handling, and path collision are the `create_note`
+ * ones. After the scope and epoch checks, the function decodes the strict base64 input and
+ * computes the SHA-256 digest. A supplied `sha256` that differs returns
+ * `blob_integrity_mismatch` before any reservation. The bytes then take the REST blob path
+ * (`executeBlobPut`): reservation, authorization, verified immutable storage, and the durable
+ * commit. The MCP envelope reservation covers the body bytes. `signal` cancels the upload
+ * before publication.
+ */
+export function uploadMcpAttachment(
+	gateway: McpMutationGateway,
+	store: BlobStore,
+	identity: AuthorizationContext,
+	input: McpUploadAttachmentInput,
+	responseProduction: Promise<void>,
+	signal: AbortSignal,
+	byteReservation?: AdmissionByteReservation,
+): Promise<McpMutationOutcome> {
+	const descriptor = TextMutationDescriptorSchema.parse({
+		op: "put",
+		paths: [input.path],
+		precondition: { kind: "absent" },
+		epoch: input.epoch,
+	});
+	let attachment: McpAttachmentIdentity | undefined;
+	return runMutation(
+		gateway,
+		identity,
+		"vault:write",
+		"put",
+		input.epoch,
+		responseProduction,
+		async (ownedGateway) => {
+			const bytes = decodeStrictBase64(input.content_base64);
+			const hash = await sha256Hex(bytes);
+			if (input.sha256 !== undefined && input.sha256 !== hash)
+				return { ok: false, failure: { kind: "blob_integrity_mismatch" } };
+			attachment = { size: bytes.byteLength, hash };
+			return executeBlobPut(
+				ownedGateway,
+				store,
+				identity,
+				descriptor,
+				input.idempotency_key,
+				{ payload_hash: hash, size: bytes.byteLength },
+				// Storage reads with a BYOB reader, so the body must be a byte stream. A byte
+				// stream refuses an empty chunk, so an empty file only closes the stream.
+				new ReadableStream({
+					type: "bytes",
+					/** Enqueue the whole decoded file once and close the stream. */
+					start(controller) {
+						if (bytes.byteLength > 0) controller.enqueue(bytes);
+						controller.close();
+					},
+				}),
+				signal,
+				responseProduction,
+				byteReservation,
+			);
+		},
+	).then((outcome) =>
+		outcome.ok && attachment !== undefined
+			? { ...outcome, attachment }
+			: outcome,
 	);
 }
 

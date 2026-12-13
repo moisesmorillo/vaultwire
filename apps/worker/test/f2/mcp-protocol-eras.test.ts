@@ -33,6 +33,9 @@ const TOOL_NAMES = [
 	"update_base",
 	"delete_base",
 	"validate_base",
+	"list_attachments",
+	"read_attachment",
+	"upload_attachment",
 ];
 
 /** The OAuth provider challenge for a request without a valid bearer token. */
