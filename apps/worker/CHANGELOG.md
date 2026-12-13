@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.8.0...worker-v2.8.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **worker:** keep filtered search snippets inside the requested scope ([#234](https://github.com/moisesmorillo/vaultwire/issues/234)) ([6ecc112](https://github.com/moisesmorillo/vaultwire/commit/6ecc112814a9abcc10f4958d388905a9e796d459))
+
 ## [2.8.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.7.0...worker-v2.8.0) (2026-12-13)
 
 
