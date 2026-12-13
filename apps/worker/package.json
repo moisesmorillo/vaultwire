@@ -17,7 +17,8 @@
 		"@vaultwire/protocol": "workspace:*",
 		"drizzle-orm": "0.45.4",
 		"hono": "4.9.6",
-		"jose": "6.2.13"
+		"jose": "6.2.13",
+		"yaml": "2.8.1"
 	},
 	"devDependencies": {
 		"@cloudflare/vitest-plugin": "1.4.0",
