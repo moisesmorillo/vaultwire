@@ -21,6 +21,12 @@ const wranglerCli = resolve("node_modules/wrangler/bin/wrangler.js");
 const outputLimit = 64 * 1024;
 /** Maximum time for local Worker startup and metadata checks, in milliseconds. */
 const timeoutMs = 120_000;
+/**
+ * Longest wait, in milliseconds, for the output pipes of an exited runtime to close. A child
+ * can report its exit before the pipes deliver the last output, and a descendant that keeps a
+ * pipe open must not hold the check.
+ */
+const outputDrainMs = 2_000;
 /** Maximum time allowed for the credential-free production dry-run build, in milliseconds. */
 const buildTimeoutMs = 120_000;
 /** Compatibility flag unsupported by the pinned local runtime only. */
@@ -254,6 +260,39 @@ type MetadataFetch = (
 	},
 ) => Promise<Response>;
 
+/**
+ * Wait until the output pipes of an exited `child` close, so classification sees the last
+ * output. The wait ends at {@link outputDrainMs} or at `deadline`, whichever comes first.
+ */
+async function drainOutput(
+	child: ChildProcess,
+	deadline: number,
+): Promise<void> {
+	const open = [child.stdout, child.stderr].filter(
+		(stream) => stream !== null && !stream.readableEnded && !stream.destroyed,
+	);
+	if (open.length === 0) return;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	await Promise.race([
+		Promise.all(
+			open.map(
+				(stream) =>
+					new Promise<void>((resolveClosed) => {
+						stream?.once("end", () => resolveClosed());
+						stream?.once("close", () => resolveClosed());
+					}),
+			),
+		),
+		new Promise<void>((resolveBound) => {
+			timer = setTimeout(
+				resolveBound,
+				Math.max(0, Math.min(outputDrainMs, deadline - Date.now())),
+			);
+		}),
+	]);
+	clearTimeout(timer);
+}
+
 /** Configure shorter deadlines or a request stub for isolated metadata tests. */
 type MetadataCheckOptions = {
 	timeoutMs?: number;
@@ -269,7 +308,8 @@ type MetadataCheckOptions = {
  * loopback URL, and failed requests wait only until the configured deadline. The check makes
  * at least one attempt, and the failure is `wrangler_timeout` only when no runtime exit or
  * metadata status decided it before the deadline. A late definitive answer keeps its own
- * label, so a slow host does not turn a real failure into a timeout.
+ * label, so a slow host does not turn a real failure into a timeout. After a runtime exit,
+ * the check waits for the output pipes to close (bounded) before it classifies the output.
  */
 export async function checkMetadata(
 	child: ChildProcess,
@@ -291,7 +331,7 @@ export async function checkMetadata(
 	const deadline = Date.now() + (options.timeoutMs ?? timeoutMs);
 	do {
 		if (child.exitCode !== null || child.signalCode !== null) {
-			await new Promise((resolveNextTick) => setImmediate(resolveNextTick));
+			await drainOutput(child, deadline);
 			failure = classifyWranglerFailure(output).join("\n");
 			decided = true;
 			break;
