@@ -15,8 +15,10 @@ import type {
 	McpGetHistoryInput,
 	McpListBasesInput,
 	McpListNotesInput,
+	McpQueryNotesInput,
 	McpReadBaseInput,
 	McpReadNoteInput,
+	McpReadNotesInput,
 	McpReadSectionInput,
 	McpSearchNotesInput,
 	McpValidateBaseInput,
@@ -46,11 +48,17 @@ import {
 	McpListNotesOutputSchema,
 	McpListNotesToolSchema,
 	McpMutationOutputToolSchema,
+	McpQueryNotesInputSchema,
+	McpQueryNotesOutputSchema,
+	McpQueryNotesToolSchema,
 	McpReadBaseInputSchema,
 	McpReadBaseOutputSchema,
 	McpReadBaseToolSchema,
 	McpReadNoteInputSchema,
 	McpReadNoteOutputSchema,
+	McpReadNotesInputSchema,
+	McpReadNotesOutputSchema,
+	McpReadNotesToolSchema,
 	McpReadNoteToolSchema,
 	McpReadSectionInputSchema,
 	McpReadSectionOutputSchema,
@@ -107,10 +115,13 @@ import {
 	currentMcpEpoch,
 	historyMcpNote,
 	listMcpNotes,
+	queryMcpNotes,
 	readMcpNote,
+	readNotesMcp,
 	readSectionMcpNote,
 	searchMcpNotes,
 } from "@worker/application/mcp-notes";
+import { utf8Length } from "@worker/application/note-query";
 import {
 	BRAND_ICON_PNG_PATH,
 	BRAND_ICON_SVG_PATH,
@@ -471,6 +482,55 @@ export function mcpWriteEvent(tool: string, args: unknown): McpWriteEvent {
  */
 export function logMcpWrite(tool: string, args: unknown): void {
 	console.info(JSON.stringify(mcpWriteEvent(tool, args)));
+}
+
+/**
+ * Structured `mcp_query` log record for one successful `query_notes` or `read_notes` call.
+ * It holds counts and the UTF-8 size of the structured result only. It never holds a path,
+ * property name, value, ETag, or identity (spec 4.2).
+ */
+export type McpQueryEvent =
+	| {
+			/** Fixed event name. */
+			event: "mcp_query";
+			/** Query tool name. */
+			tool: "query_notes";
+			/** Markdown notes that the scan read. */
+			scanned: number;
+			/** Notes that passed every predicate, on all pages. */
+			matched: number;
+			/** Rows in the returned page. */
+			rows: number;
+			/** UTF-8 bytes of the JSON structured result. */
+			output_bytes: number;
+	  }
+	| {
+			/** Fixed event name. */
+			event: "mcp_query";
+			/** Batch read tool name. */
+			tool: "read_notes";
+			/** Requested items. */
+			items: number;
+			/** Distinct `read_note` reads that ran. */
+			reads: number;
+			/** Items with `ok: false`. */
+			errors: number;
+			/** UTF-8 bytes of the JSON structured result. */
+			output_bytes: number;
+	  };
+
+/** Write one `console.info` JSON line for a successful structured query or batch read. */
+export function logMcpQuery(event: McpQueryEvent): void {
+	console.info(JSON.stringify(event));
+}
+
+/**
+ * Return the UTF-8 byte length of the JSON form of a `query_notes` result. It counts the JSON
+ * string without a second encoded copy. A page is bounded (262,144 row bytes plus URLs), so the
+ * one JSON string is small. `read_notes` does not use this: it sums its known item sizes.
+ */
+function structuredBytes(structuredContent: unknown): number {
+	return utf8Length(JSON.stringify(structuredContent));
 }
 
 /**
@@ -1037,6 +1097,82 @@ export function createMcpServer(
 				adoptReadOwner,
 				"search_notes",
 			);
+		},
+	);
+	server.registerTool(
+		"query_notes",
+		{
+			description:
+				'Select Markdown notes by typed YAML frontmatter properties and return metadata and chosen properties, never note bodies. where holds up to 16 predicates combined with AND: {property or field (path, size, updated_at), op (eq, ne, in, exists, gt, gte, lt, lte), value}. Types are strict: the string "1" does not equal the number 1, and absent, null, and false differ. ne also matches an absent property. A list property matches eq and in when an element matches. properties projects up to 32 top-level names. sort takes up to 3 keys; the path breaks ties. prefix and glob work as in list_notes. Pass next_cursor as cursor for the next page. changed true means the vault changed since the first page, so a row can repeat or be missing; restart for one consistent set. errors lists notes with invalid frontmatter, which never match. coverage.scan_limited true means the scan stopped early; narrow prefix or glob. Rows include an HTTPS open URL unless include_url is false.',
+			inputSchema: fromJsonSchema(McpQueryNotesToolSchema as JsonSchemaType),
+			outputSchema: fromJsonSchema(McpQueryNotesOutputSchema as JsonSchemaType),
+		},
+		async (input: unknown) => {
+			const parsed: McpQueryNotesInput = McpQueryNotesInputSchema.parse(input);
+			const outcome = await queryMcpNotes(
+				gateway,
+				identity,
+				parsed,
+				signal,
+				publicWorkerOrigin,
+			);
+			const result = await toolOutcome(
+				gateway,
+				identity,
+				outcome,
+				reportBoundaryFailure,
+				adoptReadOwner,
+				"query_notes",
+			);
+			if (outcome.ok)
+				logMcpQuery({
+					event: "mcp_query",
+					tool: "query_notes",
+					scanned: outcome.value.coverage.scanned,
+					matched: outcome.value.coverage.matched,
+					rows: outcome.value.rows.length,
+					output_bytes: structuredBytes(result.structuredContent),
+				});
+			return result;
+		},
+	);
+	server.registerTool(
+		"read_notes",
+		{
+			description:
+				"Read up to 25 notes in one call. Each item is {path, etag?, offset?, length?} with the read_note rules, and the result keeps input order. An equal later item returns duplicate_of with the index of the first one. A failed item returns ok false with its code, such as not_found; other items still return. The serialized items stop at 3,500,000 bytes in total: the first item past that budget and all later items return batch_budget_exceeded, so read them in a new call. After an uncertain read or an overload, items that did not start return batch_stopped; retry them later. Items include an HTTPS open URL unless include_url is false.",
+			inputSchema: fromJsonSchema(McpReadNotesToolSchema as JsonSchemaType),
+			outputSchema: fromJsonSchema(McpReadNotesOutputSchema as JsonSchemaType),
+		},
+		async (input: unknown) => {
+			const parsed: McpReadNotesInput = McpReadNotesInputSchema.parse(input);
+			const outcome = await readNotesMcp(
+				gateway,
+				identity,
+				parsed,
+				store,
+				signal,
+				publicWorkerOrigin,
+			);
+			const result = await toolOutcome(
+				gateway,
+				identity,
+				outcome,
+				reportBoundaryFailure,
+				adoptReadOwner,
+				"read_notes",
+			);
+			if (outcome.ok)
+				logMcpQuery({
+					event: "mcp_query",
+					tool: "read_notes",
+					items: outcome.value.items.length,
+					reads: outcome.reads ?? 0,
+					errors: outcome.value.items.filter((item) => "ok" in item && !item.ok)
+						.length,
+					output_bytes: outcome.outputBytes ?? 0,
+				});
+			return result;
 		},
 	);
 	server.registerTool(

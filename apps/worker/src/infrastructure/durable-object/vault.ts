@@ -16,6 +16,8 @@ import type {
 	IdempotencyKey,
 	MetadataBatchRequest,
 	MetadataBatchResponse,
+	NoteQueryRequest,
+	NoteQueryResponse,
 	OperationDescriptor,
 	OperationIntent,
 	RenameReservation,
@@ -61,6 +63,7 @@ import { SqliteBlobGcStore } from "@worker/infrastructure/sqlite/blob-gc";
 import { SqliteClientRegistry } from "@worker/infrastructure/sqlite/clients";
 import { SqliteMeasurementsStore } from "@worker/infrastructure/sqlite/measurements";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
+import { SqliteNoteQueryStore } from "@worker/infrastructure/sqlite/note-query";
 import { SqlitePackedExportStore } from "@worker/infrastructure/sqlite/packed-exports";
 import { SqliteReadStore } from "@worker/infrastructure/sqlite/reads";
 import { SqliteRetentionStore } from "@worker/infrastructure/sqlite/retention";
@@ -108,6 +111,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly measurementGateway: MeasurementGateway;
 	private readonly readStore: SqliteReadStore;
 	private readonly searchStore: SqliteSearchStore;
+	/** Runs structured frontmatter queries over the authoritative `files` table. */
+	private readonly noteQueryStore: SqliteNoteQueryStore;
 	/** Applies one bounded SQLite retention batch for each native alarm. */
 	private readonly retentionStore: SqliteRetentionStore;
 	/** Captures pinned export cuts and advances bounded ZIP output through native alarms. */
@@ -151,6 +156,10 @@ export class Vault extends DurableObject<Env> {
 			now: Date.now,
 		});
 		this.searchStore = new SqliteSearchStore(
+			ctx.storage,
+			this.admissionAuthority,
+		);
+		this.noteQueryStore = new SqliteNoteQueryStore(
 			ctx.storage,
 			this.admissionAuthority,
 		);
@@ -558,6 +567,22 @@ export class Vault extends DurableObject<Env> {
 				ok: true,
 				body: await this.searchStore.search(context, request, admissionId),
 			};
+		} catch (error) {
+			return nativeReadFailure(error);
+		}
+	}
+
+	/**
+	 * Run one structured query page under the body-free read ticket. Return cursor and policy
+	 * failures as canonical failures across RPC.
+	 */
+	async queryNotes(
+		context: AuthorizationContext,
+		request: NoteQueryRequest,
+		admissionId: string,
+	): Promise<NoteQueryResponse> {
+		try {
+			return await this.noteQueryStore.query(context, request, admissionId);
 		} catch (error) {
 			return nativeReadFailure(error);
 		}

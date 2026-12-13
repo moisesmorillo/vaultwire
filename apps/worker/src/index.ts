@@ -3,6 +3,7 @@ import { AuthorizationContextSchema } from "@vaultwire/protocol";
 import type { ClientRegistryGateway } from "@worker/application/clients";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import type { MeasurementGateway } from "@worker/application/measurements";
+import type { NoteQueryVaultGateway } from "@worker/application/note-query";
 import type { ReadVaultGateway } from "@worker/application/reads";
 import type { SearchVaultGateway } from "@worker/application/search";
 import type { TextVaultGateway } from "@worker/application/text-files";
@@ -45,7 +46,8 @@ function resolveVault(
 ): TextVaultGateway &
 	HistoryVaultGateway &
 	ReadVaultGateway &
-	SearchVaultGateway {
+	SearchVaultGateway &
+	NoteQueryVaultGateway {
 	const stub = env.VAULTS.get(
 		env.VAULTS.idFromName(configuredVaultObjectName(env)),
 	);
@@ -89,6 +91,8 @@ function resolveVault(
 			await stub.readBatch(...args),
 		search: async (...args: Parameters<typeof stub.search>) =>
 			await stub.search(...args),
+		queryNotes: async (...args: Parameters<typeof stub.queryNotes>) =>
+			await stub.queryNotes(...args),
 	};
 }
 

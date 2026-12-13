@@ -663,6 +663,8 @@ export async function handleMcpHttp(
 			"read_note",
 			"read_section",
 			"search_notes",
+			"query_notes",
+			"read_notes",
 			"get_history",
 			"list_bases",
 			"read_base",

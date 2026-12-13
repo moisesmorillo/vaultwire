@@ -8,6 +8,7 @@ import {
 	createMeasurementGateway,
 	type MeasurementStore,
 } from "@worker/application/measurements";
+import type { NoteQueryVaultGateway } from "@worker/application/note-query";
 import type { ReadVaultGateway } from "@worker/application/reads";
 import type { SearchVaultGateway } from "@worker/application/search";
 import type { TextVaultGateway } from "@worker/application/text-files";
@@ -99,7 +100,8 @@ describe("resource router measurement hooks", () => {
 				readGateway as TextVaultGateway &
 					HistoryVaultGateway &
 					ReadVaultGateway &
-					SearchVaultGateway,
+					SearchVaultGateway &
+					NoteQueryVaultGateway,
 			() => ({}) as BlobContentStore,
 			() => ({
 				/** Delay request persistence until the test observes the feed write. */
@@ -167,7 +169,8 @@ describe("resource router measurement hooks", () => {
 				gateway as TextVaultGateway &
 					HistoryVaultGateway &
 					ReadVaultGateway &
-					SearchVaultGateway,
+					SearchVaultGateway &
+					NoteQueryVaultGateway,
 			() => ({}) as BlobContentStore,
 			() => ({
 				recordRequest: () => undefined,
@@ -219,7 +222,8 @@ describe("resource router measurement hooks", () => {
 				gateway as TextVaultGateway &
 					HistoryVaultGateway &
 					ReadVaultGateway &
-					SearchVaultGateway,
+					SearchVaultGateway &
+					NoteQueryVaultGateway,
 			() => ({}) as BlobContentStore,
 			() => ({
 				recordRequest: async (observation) => {

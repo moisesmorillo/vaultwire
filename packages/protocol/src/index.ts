@@ -280,6 +280,38 @@ export {
 } from "@protocol/schemas/measurements";
 export { PathSchema } from "@protocol/schemas/path";
 export {
+	McpQueryNotesInputSchema,
+	McpQueryNotesOutputSchema,
+	McpQueryNotesResultSchema,
+	McpQueryNotesToolSchema,
+	McpReadNotesInputSchema,
+	McpReadNotesItemResultSchema,
+	McpReadNotesItemSchema,
+	McpReadNotesOutputSchema,
+	McpReadNotesResultSchema,
+	McpReadNotesToolSchema,
+	NOTE_QUERY_LIMITS,
+	NoteQueryCursorSchema,
+	NoteQueryRequestSchema,
+	NoteQueryResponseSchema,
+	NoteQueryResultSchema,
+	NoteQueryRowSchema,
+	QueryCoverageSchema,
+	QueryCursorKeySchema,
+	QueryCursorTextSchema,
+	QueryErrorCodeSchema,
+	QueryErrorEntrySchema,
+	QueryFieldSchema,
+	QueryOperatorSchema,
+	QueryPredicateSchema,
+	QueryPropertiesSchema,
+	QueryPropertyNameSchema,
+	QueryPropertyValueSchema,
+	QueryScalarSchema,
+	QuerySortKeySchema,
+	ReadNotesBatchCodeSchema,
+} from "@protocol/schemas/query";
+export {
 	ChangeEntrySchema,
 	ChangesPageSchema,
 	HistoryPageEntrySchema,
@@ -400,6 +432,22 @@ export type {
 	McpValidateBaseResult,
 } from "@protocol/types/mcp";
 export type { Path } from "@protocol/types/path";
+export type {
+	McpQueryNotesInput,
+	McpQueryNotesResult,
+	McpReadNotesInput,
+	McpReadNotesItemResult,
+	McpReadNotesResult,
+	NoteQueryCursor,
+	NoteQueryRequest,
+	NoteQueryResponse,
+	NoteQueryResult,
+	QueryCursorKey,
+	QueryErrorCode,
+	QueryPredicate,
+	QueryScalar,
+	QuerySortKey,
+} from "@protocol/types/query";
 export type {
 	ChangeEntry,
 	ChangesPage,
