@@ -1,3 +1,4 @@
+import failuresText from "@worker/../skills/vaultwire/references/failures.md";
 import skillText from "@worker/../skills/vaultwire/SKILL.md";
 import { issueToken, postMcp } from "@worker/test-fixtures/f2-mcp";
 import { describe, expect, it } from "vitest";
@@ -5,6 +6,9 @@ import { parse } from "yaml";
 
 /** Folder name of the skill, which the Agent Skills format requires as the `name` value. */
 const SKILL_FOLDER = "vaultwire";
+
+/** Test ceiling for the SKILL.md line count. The design target is about 120 lines. */
+const SKILL_LINE_LIMIT = 130;
 
 /** Agent Skills rule for a skill name: lowercase words joined by single hyphens. */
 const SKILL_NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -68,14 +72,63 @@ describe("the vaultwire usage skill", () => {
 		].map((match) => match[1]);
 		expect(folders.length).toBeGreaterThan(0);
 		expect(new Set(folders)).toEqual(new Set(ALLOWED_TOP_FOLDERS));
+		const referenceFolders = [
+			...failuresText.matchAll(/(?<![\w/.-])([A-Z][\w -]*)\/(?=[\w*])/g),
+		].map((match) => match[1]);
+		for (const folder of referenceFolders)
+			expect(ALLOWED_TOP_FOLDERS).toContain(folder);
 	});
 
-	it("holds no URL, host, home path, or token-like string", () => {
-		expect(skillText).not.toMatch(/https?:\/\//i);
-		expect(skillText).not.toMatch(/[a-z0-9-]+\.(dev|com|app)\b/i);
-		expect(skillText).not.toContain("/Users/");
-		expect(skillText).not.toContain("~/");
-		expect(skillText).not.toMatch(/[A-Za-z0-9+/_-]{32,}/);
-		expect(skillText).not.toMatch(/[0-9a-f]{16,}/i);
+	it.each([
+		["SKILL.md", skillText],
+		["references/failures.md", failuresText],
+	])(
+		"holds no URL, host, home path, or token-like string in %s",
+		(_name, text) => {
+			expect(text).not.toMatch(/https?:\/\//i);
+			expect(text).not.toMatch(/[a-z0-9-]+\.(dev|com|app)\b/i);
+			expect(text).not.toContain("/Users/");
+			expect(text).not.toContain("~/");
+			expect(text).not.toMatch(/[A-Za-z0-9+/_-]{32,}/);
+			expect(text).not.toMatch(/[0-9a-f]{16,}/i);
+		},
+	);
+
+	it("keeps SKILL.md short and points to the failure reference", () => {
+		expect(skillText.split("\n").length).toBeLessThanOrEqual(SKILL_LINE_LIMIT);
+		expect(skillText).toContain("references/failures.md");
+		expect(skillText).not.toContain("## Failures and recovery");
+	});
+
+	it("gives the change evidence, search, on-demand, and body-only rules", () => {
+		for (const rule of [
+			"`changes`",
+			"`replayed`",
+			"`truncated`",
+			"`superseded`",
+			"`whole_word: true`",
+			'`scope: "body"`',
+			"load `read_notes` first",
+			"`exclude_frontmatter`",
+			"never build an `update_note` from body-only content",
+		])
+			expect(skillText, rule).toContain(rule);
+	});
+
+	it("keeps the failure codes and recovery tools in the reference", () => {
+		for (const name of [
+			"precondition_failed",
+			"epoch_mismatch",
+			"match_not_unique",
+			"idempotency_in_progress",
+			"`get_history`",
+			"`restore_note`",
+			"`read_notes`",
+			"`list_notes`",
+			"`search_notes`",
+			"403 forbidden_scope",
+			"429",
+		])
+			expect(failuresText, name).toContain(name);
 	});
 });
