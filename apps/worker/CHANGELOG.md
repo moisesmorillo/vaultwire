@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.9.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.8.2...worker-v2.9.0) (2026-12-13)
+
+
+### Features
+
+* **worker:** serve a Vaultwire usage skill to MCP clients ([#238](https://github.com/moisesmorillo/vaultwire/issues/238)) ([909a7d0](https://github.com/moisesmorillo/vaultwire/commit/909a7d00d1cb5ad66c2d4f229491f95ac76487fc))
+
 ## [2.8.2](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.8.1...worker-v2.8.2) (2026-12-13)
 
 
