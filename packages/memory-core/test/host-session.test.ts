@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import {
 	automaticRecall,
 	hostSessionOf,
+	isSessionKey,
 	SessionNotFoundError,
 	sessionWrittenAt,
 } from "@memory-core/index";
@@ -123,5 +124,14 @@ describe("testing export", () => {
 			),
 		) as { exports: Record<string, string> };
 		expect(manifest.exports["./testing"]).toBe("./test/fixtures/service.ts");
+	});
+});
+
+describe("isSessionKey", () => {
+	it("accepts 1 to 128 characters of the key alphabet and refuses the rest", () => {
+		expect(isSessionKey("codex-4242-0123456789abcdef")).toBe(true);
+		expect(isSessionKey("a".repeat(128))).toBe(true);
+		for (const key of ["", "a".repeat(129), "../x", "a/b", "a.b", "a b"])
+			expect(isSessionKey(key)).toBe(false);
 	});
 });

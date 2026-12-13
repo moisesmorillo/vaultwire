@@ -45,6 +45,7 @@ node "<plugin folder>/dist/cli.js" enroll
 Run it in the checkout, in a terminal. The notice gives the full path. The core function
 `enrollCommand` builds it, as for every host. The same program also gives `status`,
 `disconnect` and `flush` (`node "<plugin folder>/dist/cli.js" flush`, from `flushCommand`).
+`flush` skips sessions that were active in the last 5 minutes. Add `--all` to send them too.
 
 ## Session key
 

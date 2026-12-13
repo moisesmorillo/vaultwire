@@ -1,0 +1,614 @@
+import { spawnSync } from "node:child_process";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { performance } from "node:perf_hooks";
+import { type HookEnvironment, handleHook } from "@memory-codex/hooks";
+import { threadSessionKey } from "@memory-codex/host-process";
+import { readPendingRuns } from "@memory-codex/pending-runs";
+import { readProjectRecord } from "@memory-codex/project-directory";
+import { EXIT_CODE_RETRY_MS } from "@memory-codex/test-runs";
+import {
+	automaticRecall,
+	enroll,
+	type MemoryRuntime,
+	proposeCandidate,
+	stagedSessionKeys,
+} from "@vaultwire/memory-core";
+import {
+	EPOCH,
+	enrolledService,
+	MEMORY_A,
+	makeRepository,
+	recallReply,
+	tempDir,
+	testRuntime,
+} from "@vaultwire/memory-core/testing";
+import { describe, expect, it } from "vitest";
+
+/** Codex session ID of the first fixture thread. */
+const SID_A = "01a27070-89f7-7832-a0d6-6b45c63c89dd";
+
+/** Codex session ID of the second fixture thread in the same Codex process. */
+const SID_B = "01a27070-89f7-7832-a0d6-6b45c63cbbbb";
+
+/** Codex turn ID of the fixture turn. */
+const TURN = "01a27070-8f51-7021-993c-f5daccfde345";
+
+/** PID of the fixture Codex process. */
+const CODEX_PID = 4242;
+
+/** PID of a fixture Codex process that stopped. */
+const DEAD_PID = 4141;
+
+/** Enroll command that the fixture plugin names. */
+const ENROLL = 'node "/opt/plugin/dist/cli.js" enroll';
+
+/** Flush command that the fixture plugin names. */
+const FLUSH = 'node "/opt/plugin/dist/cli.js" flush';
+
+/** Session key of the fixture thread `sessionId`. */
+const keyOf = (sessionId: string) => threadSessionKey(CODEX_PID, sessionId);
+
+/** One fixture Codex home with one rollout file per thread. */
+interface CodexHome {
+	/** Codex home folder. */
+	home: string;
+	/** Rollout path of `sessionId`. */
+	transcript(sessionId: string): string;
+	/** Add `[tool_use_id, exit_code]` items to the rollout of `sessionId`. */
+	complete(sessionId: string, items: Array<[string, number]>): Promise<void>;
+}
+
+/** Make a Codex home with a new rollout (only `session_meta`) for each of `sessions`. */
+async function codexHome(
+	sessions: string[] = [SID_A, SID_B],
+	meta: (sessionId: string) => Record<string, unknown> = (id) => ({ id }),
+): Promise<CodexHome> {
+	const home = await tempDir();
+	const directory = join(home, "sessions", "2026", "12", "13");
+	await mkdir(directory, { recursive: true });
+	/** Rollout path of `sessionId`. */
+	const transcript = (sessionId: string) =>
+		join(directory, `rollout-2026-12-13T12-25-54-${sessionId}.jsonl`);
+	for (const sessionId of sessions)
+		await writeFile(
+			transcript(sessionId),
+			`${JSON.stringify({ type: "session_meta", payload: meta(sessionId) })}\n`,
+		);
+	return {
+		home,
+		transcript,
+		complete: async (sessionId, items) => {
+			for (const [id, code] of items)
+				await appendFile(
+					transcript(sessionId),
+					`${JSON.stringify({
+						type: "event_msg",
+						payload: {
+							type: "item_completed",
+							item: { type: "CommandExecution", id, exit_code: code },
+						},
+					})}\n`,
+				);
+		},
+	};
+}
+
+/** Hook standard input of `event` for `sessionId` in `cwd`, in the Codex 0.175.0 shape. */
+function payload(
+	event: string,
+	cwd: string,
+	sessionId: string,
+	fields: Record<string, unknown> = {},
+): string {
+	return JSON.stringify({
+		session_id: sessionId,
+		turn_id: TURN,
+		cwd,
+		hook_event_name: event,
+		model: "fixture",
+		permission_mode: "default",
+		...fields,
+	});
+}
+
+/** Hook environment of the fixture Codex process. */
+function environment(
+	runtime: MemoryRuntime,
+	codex: CodexHome | undefined,
+	overrides: Partial<HookEnvironment> = {},
+): HookEnvironment {
+	return {
+		runtime,
+		codex: { pid: CODEX_PID },
+		startedAt: performance.now(),
+		enrollCommand: ENROLL,
+		flushCommand: FLUSH,
+		codexHome: codex?.home ?? "/nowhere",
+		retryDelayMs: 1,
+		alive: (pid) => pid === CODEX_PID,
+		...overrides,
+	};
+}
+
+/** Run the `UserPromptSubmit` hook of `sessionId` in `cwd`. */
+function prompt(
+	env: HookEnvironment,
+	cwd: string,
+	sessionId: string,
+	codex: CodexHome | undefined,
+) {
+	return handleHook(
+		"UserPromptSubmit",
+		payload("UserPromptSubmit", cwd, sessionId, {
+			prompt: "fix parseRemote",
+			...(codex ? { transcript_path: codex.transcript(sessionId) } : {}),
+		}),
+		env,
+	);
+}
+
+/** Run the `PostToolUse` hook of `sessionId` for one shell `command` with `id`. */
+function post(
+	env: HookEnvironment,
+	cwd: string,
+	sessionId: string,
+	command: string,
+	id: string,
+	codex: CodexHome | undefined,
+) {
+	return handleHook(
+		"PostToolUse",
+		payload("PostToolUse", cwd, sessionId, {
+			tool_name: "Bash",
+			tool_input: { command },
+			tool_response: "",
+			tool_use_id: id,
+			...(codex ? { transcript_path: codex.transcript(sessionId) } : {}),
+		}),
+		env,
+	);
+}
+
+/** Run the `Stop` hook of `sessionId`. */
+function stop(env: HookEnvironment, cwd: string, sessionId: string) {
+	return handleHook(
+		"Stop",
+		payload("Stop", cwd, sessionId, { stop_hook_active: false }),
+		env,
+	);
+}
+
+/** Candidate that cites one observed test command. */
+function testCandidate(command: string, outcome: "pass" | "fail") {
+	return {
+		schema_version: 1,
+		kind: "procedure",
+		condition: "When the Codex hook wrapper changes",
+		learning: "Run the package tests before the commit.",
+		evidence: [{ type: "test", command, outcome, observation: "Observed." }],
+		source: "packages/memory-codex/src/hooks.ts",
+		recalled_ids: [],
+	};
+}
+
+/** Status of a proposal of `sessionId` in `cwd` that cites `command` with `outcome`. */
+async function proposal(
+	runtime: MemoryRuntime,
+	cwd: string,
+	sessionId: string,
+	command: string,
+	outcome: "pass" | "fail",
+) {
+	return (
+		await proposeCandidate(
+			runtime,
+			{ sessionKey: keyOf(sessionId), hostSessionId: sessionId, cwd },
+			testCandidate(command, outcome),
+		)
+	).status;
+}
+
+/** Capture route that answers `created` and counts the calls. */
+function countingCapture(counter: { calls: number }) {
+	return () => {
+		counter.calls += 1;
+		return {
+			status: 200,
+			body: { result: "created", memory_id: MEMORY_A, etag: `"${EPOCH}.1"` },
+		};
+	};
+}
+
+describe("handleHook input rules", () => {
+	it("gives no output for malformed input, an unknown event or a mismatched event", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		const env = environment(runtime, undefined);
+		expect(await handleHook("UserPromptSubmit", "{", env)).toBeUndefined();
+		expect(
+			await handleHook("PreCompact", payload("PreCompact", path, SID_A), env),
+		).toBeUndefined();
+		expect(
+			await handleHook(
+				"Stop",
+				payload("UserPromptSubmit", path, SID_A, { prompt: "x" }),
+				env,
+			),
+		).toBeUndefined();
+	});
+
+	it("does nothing without a Codex process", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		expect(
+			await prompt(
+				environment(runtime, undefined, { codex: undefined }),
+				path,
+				SID_A,
+				undefined,
+			),
+		).toBeUndefined();
+	});
+});
+
+describe("handleHook in an unbound repository", () => {
+	it("shows the enroll notice once per thread, and a resume in the same process keeps it", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		const codex = await codexHome();
+		const env = environment(runtime, codex);
+		const first = await prompt(env, path, SID_A, codex);
+		expect(first?.systemMessage).toContain(`\`${ENROLL}\``);
+		expect(first?.hookSpecificOutput).toEqual({
+			hookEventName: "UserPromptSubmit",
+			additionalContext: first?.systemMessage,
+		});
+		expect((await prompt(env, path, SID_B, codex))?.systemMessage).toContain(
+			ENROLL,
+		);
+		expect(await prompt(env, path, SID_A, codex)).toBeUndefined();
+		expect(await readProjectRecord(runtime, keyOf(SID_A), SID_A)).toEqual({
+			host_session_id: SID_A,
+			cwd: path,
+			inherited: null,
+			open: true,
+		});
+		await stop(env, path, SID_A);
+		expect((await readProjectRecord(runtime, keyOf(SID_A), SID_A))?.open).toBe(
+			false,
+		);
+	});
+});
+
+describe("handleHook in a bound repository", () => {
+	it("injects the recalled reference block", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () =>
+				recallReply([
+					{
+						memory_id: MEMORY_A,
+						condition: "When parseRemote fails",
+						conclusion: "Check the insteadOf rule.",
+					},
+				]),
+		});
+		const codex = await codexHome();
+		const output = await prompt(
+			environment(runtime, codex),
+			repository.path,
+			SID_A,
+			codex,
+		);
+		expect(output?.systemMessage).toBeUndefined();
+		expect(output?.hookSpecificOutput?.additionalContext).toContain(
+			"Check the insteadOf rule.",
+		);
+	});
+
+	it("gives no context within the recall budget when the service hangs", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => ({ hang: true }),
+		});
+		const codex = await codexHome();
+		const started = performance.now();
+		const output = await prompt(
+			environment(runtime, codex, { startedAt: started }),
+			repository.path,
+			SID_A,
+			codex,
+		);
+		expect(output).toBeUndefined();
+		expect(performance.now() - started).toBeLessThan(1_000);
+	});
+
+	it("stores the fork as the inherited cause", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const codex = await codexHome([SID_A], (id) => ({
+			id,
+			forked_from_id: "01a270e7-9402-7812-85d1-99c1da3d94be",
+		}));
+		await prompt(environment(runtime, codex), repository.path, SID_A, codex);
+		expect(
+			(await readProjectRecord(runtime, keyOf(SID_A), SID_A))?.inherited,
+		).toBe("forked");
+	});
+
+	it("keeps two interleaved threads of one Codex process apart", async () => {
+		const counter = { calls: 0 };
+		const { runtime, repository, service } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+			"POST /memory/v1/capture": countingCapture(counter),
+		});
+		const other = await makeRepository();
+		const second = await enroll(runtime, {
+			cwd: other.path,
+			origin: service.origin,
+			timeoutMs: 5_000,
+		});
+		expect(second.status).toBe("enrolled");
+		const codex = await codexHome();
+		await codex.complete(SID_A, [["exec-a", 0]]);
+		await codex.complete(SID_B, [["exec-b", 1]]);
+		const env = environment(runtime, codex);
+		await prompt(env, repository.path, SID_A, codex);
+		await prompt(env, other.path, SID_B, codex);
+		await post(env, repository.path, SID_A, "bun run test", "exec-a", codex);
+		await post(env, other.path, SID_B, "bun run lint", "exec-b", codex);
+		await prompt(env, repository.path, SID_A, codex);
+		expect(
+			await proposal(runtime, repository.path, SID_A, "bun run lint", "fail"),
+		).toBe("rejected");
+		expect(
+			await proposal(runtime, repository.path, SID_A, "bun run test", "pass"),
+		).toBe("staged");
+		expect(
+			await proposal(runtime, other.path, SID_B, "bun run lint", "fail"),
+		).toBe("staged");
+		expect((await stop(env, repository.path, SID_A))?.systemMessage).toBe(
+			"Vaultwire memory: 1 created.",
+		);
+		expect(counter.calls).toBe(1);
+		expect((await stop(env, other.path, SID_B))?.systemMessage).toBe(
+			"Vaultwire memory: 1 created.",
+		);
+		expect(counter.calls).toBe(2);
+	});
+
+	it("reads the rollout only for a test command that the core classifier accepts", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const codex = await codexHome();
+		const reads: string[] = [];
+		const env = environment(runtime, codex, {
+			readExitCode: async (query) => {
+				reads.push(query.toolUseId);
+				return 0;
+			},
+		});
+		await prompt(env, repository.path, SID_A, codex);
+		await post(
+			env,
+			repository.path,
+			SID_A,
+			"bun run e2e || true",
+			"exec-masked",
+			codex,
+		);
+		await post(env, repository.path, SID_A, "ls -la", "exec-ls", codex);
+		await post(env, repository.path, SID_A, "bun run test", "exec-test", codex);
+		expect(reads).toEqual(["exec-test"]);
+	});
+
+	it("retries the exit code read once after the retry wait", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const codex = await codexHome();
+		const reads: number[] = [];
+		const env = environment(runtime, codex, {
+			retryDelayMs: 60,
+			readExitCode: async () => {
+				reads.push(performance.now());
+				return reads.length === 1 ? undefined : 0;
+			},
+		});
+		await prompt(env, repository.path, SID_A, codex);
+		await post(env, repository.path, SID_A, "bun run test", "exec-1", codex);
+		expect(reads).toHaveLength(2);
+		expect((reads[1] ?? 0) - (reads[0] ?? 0)).toBeGreaterThanOrEqual(55);
+		expect(await readPendingRuns(runtime, keyOf(SID_A))).toEqual([]);
+		expect(
+			await proposal(runtime, repository.path, SID_A, "bun run test", "pass"),
+		).toBe("staged");
+		expect(EXIT_CODE_RETRY_MS).toBe(150);
+	});
+
+	it("sends the staged entries of a stopped Codex process at the first prompt of a thread", async () => {
+		const counter = { calls: 0 };
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+			"POST /memory/v1/capture": countingCapture(counter),
+		});
+		const codex = await codexHome();
+		const deadKey = threadSessionKey(DEAD_PID, SID_A);
+		const liveKey = threadSessionKey(CODEX_PID, SID_B);
+		for (const [key, sessionId] of [
+			[deadKey, SID_A],
+			[liveKey, SID_B],
+		] as const) {
+			await automaticRecall(runtime, {
+				sessionKey: key,
+				hostSessionId: sessionId,
+				cwd: repository.path,
+				turnId: TURN,
+				prompt: "x",
+				startedAt: performance.now(),
+			});
+			expect(
+				(
+					await proposeCandidate(
+						runtime,
+						{ sessionKey: key, hostSessionId: sessionId, cwd: repository.path },
+						{
+							...testCandidate("bun run test", "pass"),
+							evidence: [
+								{ type: "user_statement", observation: "The owner said so." },
+							],
+						},
+					)
+				).status,
+			).toBe("staged");
+		}
+		const deferred: Array<() => Promise<void>> = [];
+		const env = environment(runtime, codex, {
+			defer: (work) => deferred.push(work),
+		});
+		const third = "01a27070-89f7-7832-a0d6-6b45c63ccccc";
+		await writeFile(
+			codex.transcript(third),
+			`${JSON.stringify({ type: "session_meta", payload: { id: third } })}\n`,
+		);
+		await prompt(env, repository.path, third, codex);
+		expect(counter.calls).toBe(0);
+		expect(deferred).toHaveLength(1);
+		for (const work of deferred) await work();
+		expect(counter.calls).toBe(1);
+		expect(await stagedSessionKeys(runtime, { prefix: "codex-" })).toEqual([
+			liveKey,
+		]);
+		deferred.length = 0;
+		await prompt(env, repository.path, third, codex);
+		expect(deferred).toEqual([]);
+	});
+
+	it("keeps a test run without an exit code as pending, and resolves it on the next hook", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const codex = await codexHome();
+		const env = environment(runtime, codex);
+		await prompt(env, repository.path, SID_A, codex);
+		await post(env, repository.path, SID_A, "bun run test", "exec-long", codex);
+		expect(
+			(await readPendingRuns(runtime, keyOf(SID_A))).map(
+				(run) => run.tool_use_id,
+			),
+		).toEqual(["exec-long"]);
+		expect(
+			await proposal(runtime, repository.path, SID_A, "bun run test", "pass"),
+		).toBe("rejected");
+		await codex.complete(SID_A, [["exec-long", 0]]);
+		await post(env, repository.path, SID_A, "ls", "exec-ls", codex);
+		expect(await readPendingRuns(runtime, keyOf(SID_A))).toEqual([]);
+		expect(
+			await proposal(runtime, repository.path, SID_A, "bun run test", "pass"),
+		).toBe("staged");
+	});
+
+	it("drops a pending run that Stop cannot resolve, and records nothing for it", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const codex = await codexHome();
+		const env = environment(runtime, codex);
+		await prompt(env, repository.path, SID_A, codex);
+		await post(
+			env,
+			repository.path,
+			SID_A,
+			"bun run test",
+			"exec-never",
+			codex,
+		);
+		await stop(env, repository.path, SID_A);
+		expect(await readPendingRuns(runtime, keyOf(SID_A))).toEqual([]);
+		expect(
+			await proposal(runtime, repository.path, SID_A, "bun run test", "pass"),
+		).toBe("rejected");
+	});
+
+	it("records nothing for an ephemeral session without a rollout, and stores no_rollout", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const env = environment(runtime, undefined);
+		await prompt(env, repository.path, SID_A, undefined);
+		expect(
+			await post(
+				env,
+				repository.path,
+				SID_A,
+				"bun run test",
+				"exec-1",
+				undefined,
+			),
+		).toBeUndefined();
+		expect(await readPendingRuns(runtime, keyOf(SID_A))).toEqual([]);
+		expect(
+			(await readProjectRecord(runtime, keyOf(SID_A), SID_A))?.inherited,
+		).toBe("no_rollout");
+	});
+
+	it("skips the flush when a Stop hook already continued the turn", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		expect(
+			await handleHook(
+				"Stop",
+				payload("Stop", repository.path, SID_A, { stop_hook_active: true }),
+				environment(runtime, undefined),
+			),
+		).toBeUndefined();
+	});
+
+	it("names the core flush command when entries stay staged", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+			"POST /memory/v1/capture": () => ({ status: 429 }),
+		});
+		const codex = await codexHome();
+		await codex.complete(SID_A, [["exec-pass", 0]]);
+		const env = environment(runtime, codex);
+		await prompt(env, repository.path, SID_A, codex);
+		await post(env, repository.path, SID_A, "bun run test", "exec-pass", codex);
+		await proposal(runtime, repository.path, SID_A, "bun run test", "pass");
+		expect((await stop(env, repository.path, SID_A))?.systemMessage).toContain(
+			`\`${FLUSH} --all\``,
+		);
+	});
+
+	it("never writes the rollout content to the memory home", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const codex = await codexHome();
+		const path = codex.transcript(SID_A);
+		await appendFile(
+			path,
+			`${JSON.stringify({ payload: { text: "SECRET-exec-pass" } })}\n`,
+		);
+		await codex.complete(SID_A, [["exec-pass", 0]]);
+		expect(await readFile(path, "utf8")).toContain("SECRET");
+		const env = environment(runtime, codex);
+		await prompt(env, repository.path, SID_A, codex);
+		await post(env, repository.path, SID_A, "bun run test", "exec-pass", codex);
+		const grep = spawnSync(
+			"grep",
+			[
+				"-r",
+				"-l",
+				"SECRET",
+				runtime.directories.state,
+				runtime.directories.config,
+			],
+			{ encoding: "utf8" },
+		);
+		expect(grep.stdout).toBe("");
+		expect(grep.status).toBe(1);
+	});
+});

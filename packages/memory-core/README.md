@@ -24,6 +24,8 @@ The core gives:
   they give `node "<path>" enroll` and `node "<path>" flush`.
 - `flushStaged` for the turn-end flush.
 - `enroll`, `disconnect` and the `vaultwire-memory` program (`enroll`, `status`, `disconnect`, `flush`).
+  `flush` skips each session whose core state changed in the last 5 minutes, because a live
+  host session can still own it, and prints the count. `flush --all` sends every session.
 - `settlePendingFlush` and `settlePendingRefresh` for the hook exit contract below.
   `settlePendingFlush` also waits for the local state writes of an automatic recall.
 - `hostSessionOf` for a process that shares the session key with the hooks but never sees the
