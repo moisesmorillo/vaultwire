@@ -331,6 +331,8 @@ describe("replace_in_note", () => {
 			);
 		} finally {
 			flags.resume = true;
+			// The spy wrapper that waits already runs, so restore the real digest at once.
+			vi.restoreAllMocks();
 		}
 		const stale = await toolFailure(
 			await pending,
@@ -338,7 +340,6 @@ describe("replace_in_note", () => {
 			"precondition_failed",
 		);
 		expect(stale.etag).toBe(concurrent?.etag);
-		vi.restoreAllMocks();
 		const rows = await publishedRows(path);
 		expect(rows.revisions.map((row) => row.content)).toEqual([
 			"race base",
