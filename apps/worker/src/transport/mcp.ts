@@ -159,7 +159,7 @@ import { logMcpSkillsUnavailable } from "@worker/transport/mcp-skills";
  * answer, in both protocol eras (spec section 8). They keep the server conventions (`Agents/`,
  * the daily log path, frontmatter minimum) and add the safe-use rules that the `vaultwire` skill
  * explains in full. The joined text stays at most 2,048 characters, and a protocol test enforces
- * that bound.
+ * that bound with a 200-character reserve for the folder-guide rule of OAB-101.
  */
 const MCP_INSTRUCTIONS = [
 	"Use Agents/ for agent notes and Agents/Log/YYYY-MM-DD.md for daily logs, unless the user names another folder.",
@@ -167,9 +167,10 @@ const MCP_INSTRUCTIONS = [
 	"Search before you create a note.",
 	"Read only the notes that the task needs. Prefer one read_notes batch to many parallel reads.",
 	"Pass the exact ETag from read_note to update_note and append_under_heading.",
-	"After each write, read the note again to verify the change.",
+	"After a partial edit, check changes. Read the note again when changes is absent, replayed, truncated, superseded, or unclear. After other writes, read the note to verify.",
 	"On precondition_failed, read the note again, merge your change with the current text, and retry. Never force a write over a newer revision.",
 	"Always generate a fresh idempotency key for each append. Reuse that key only to retry the same append with the same text. Receipts last 30 days. A retry after receipt expiry can append the text again.",
+	"When a write result fails output schema validation, the write can already be in the vault. Read the note before you retry, and keep the same key and arguments. Then ask the user to start a new session.",
 	"Ask the user before you delete a note or move many notes.",
 	"To recover a deleted or changed note, use get_history and then restore_note, with as_conflict_copy true when the note still exists.",
 	"Use only the url that a tool returns. Never build a URL. When a result has no url, give the path.",

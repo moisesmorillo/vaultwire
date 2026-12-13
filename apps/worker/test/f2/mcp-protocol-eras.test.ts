@@ -39,6 +39,12 @@ const TOOL_NAMES = [
 	"begin_attachment_upload",
 ];
 
+/**
+ * Characters that the instructions keep free for the folder-guide rule of OAB-101, which is about
+ * 190 characters long. OAB-101 removes this reserve when it adds that rule.
+ */
+const INSTRUCTION_RESERVE = 200;
+
 /** The OAuth provider challenge for a request without a valid bearer token. */
 const OAUTH_CHALLENGE =
 	'Bearer realm="OAuth", resource_metadata="https://service.test/.well-known/oauth-protected-resource/mcp", scope="vault:read vault:write vault:delete"';
@@ -572,6 +578,12 @@ describe("2026-07-28 MCP traffic", () => {
 		const instructions = String(discovered.result?.instructions);
 		expect(initialized.result?.instructions).toBe(instructions);
 		expect(instructions.length).toBeLessThanOrEqual(2_048);
+		expect(instructions.length).toBeLessThanOrEqual(
+			2_048 - INSTRUCTION_RESERVE,
+		);
+		expect(instructions).not.toContain(
+			"After each write, read the note again to verify the change.",
+		);
 		for (const rule of [
 			"Agents/Log/YYYY-MM-DD.md",
 			"created and source",
@@ -579,7 +591,12 @@ describe("2026-07-28 MCP traffic", () => {
 			"Read only the notes that the task needs",
 			"read_notes",
 			"exact ETag",
-			"read the note again to verify",
+			"After a partial edit, check changes.",
+			"Read the note again when changes is absent, replayed, truncated, superseded, or unclear.",
+			"After other writes, read the note to verify.",
+			"When a write result fails output schema validation, the write can already be in the vault.",
+			"Read the note before you retry, and keep the same key and arguments.",
+			"Then ask the user to start a new session.",
 			"precondition_failed",
 			"Never force",
 			"fresh idempotency key",
