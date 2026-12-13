@@ -21,6 +21,12 @@ const wranglerCli = resolve("node_modules/wrangler/bin/wrangler.js");
 const outputLimit = 64 * 1024;
 /** Maximum time for local Worker startup and metadata checks, in milliseconds. */
 const timeoutMs = 120_000;
+/**
+ * Longest wait, in milliseconds, for the output pipes of an exited runtime to close. A child
+ * can report its exit before the pipes deliver the last output, and a descendant that keeps a
+ * pipe open must not hold the check.
+ */
+const outputDrainMs = 2_000;
 /** Maximum time allowed for the credential-free production dry-run build, in milliseconds. */
 const buildTimeoutMs = 120_000;
 /** Compatibility flag unsupported by the pinned local runtime only. */
@@ -254,6 +260,39 @@ type MetadataFetch = (
 	},
 ) => Promise<Response>;
 
+/**
+ * Wait until the output pipes of an exited `child` close, so classification sees the last
+ * output. The wait ends at {@link outputDrainMs} or at `deadline`, whichever comes first.
+ */
+async function drainOutput(
+	child: ChildProcess,
+	deadline: number,
+): Promise<void> {
+	const open = [child.stdout, child.stderr].filter(
+		(stream) => stream !== null && !stream.readableEnded && !stream.destroyed,
+	);
+	if (open.length === 0) return;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	await Promise.race([
+		Promise.all(
+			open.map(
+				(stream) =>
+					new Promise<void>((resolveClosed) => {
+						stream?.once("end", () => resolveClosed());
+						stream?.once("close", () => resolveClosed());
+					}),
+			),
+		),
+		new Promise<void>((resolveBound) => {
+			timer = setTimeout(
+				resolveBound,
+				Math.max(0, Math.min(outputDrainMs, deadline - Date.now())),
+			);
+		}),
+	]);
+	clearTimeout(timer);
+}
+
 /** Configure shorter deadlines or a request stub for isolated metadata tests. */
 type MetadataCheckOptions = {
 	timeoutMs?: number;
@@ -266,7 +305,11 @@ type MetadataCheckOptions = {
  * Check HTTPS metadata on loopback and fail unless the response status is 200.
  *
  * Redirects are not followed. Request TLS verification is disabled only for this
- * loopback URL, and failed requests wait only until the configured deadline.
+ * loopback URL, and failed requests wait only until the configured deadline. The check makes
+ * at least one attempt, and the failure is `wrangler_timeout` only when no runtime exit or
+ * metadata status decided it before the deadline. A late definitive answer keeps its own
+ * label, so a slow host does not turn a real failure into a timeout. After a runtime exit,
+ * the check waits for the output pipes to close (bounded) before it classifies the output.
  */
 export async function checkMetadata(
 	child: ChildProcess,
@@ -276,6 +319,8 @@ export async function checkMetadata(
 	const origin = `https://127.0.0.1:${port}`;
 	const endpoint = `${origin}/.well-known/oauth-protected-resource`;
 	let failure = "unknown_wrangler_failure";
+	/** True once a runtime exit or a metadata status has decided the failure label. */
+	let decided = false;
 	let output = "";
 	/** Keep only the bounded tail needed for fixed failure classification. */
 	const appendOutput = (chunk: Buffer): void => {
@@ -284,10 +329,11 @@ export async function checkMetadata(
 	child.stdout?.on("data", appendOutput);
 	child.stderr?.on("data", appendOutput);
 	const deadline = Date.now() + (options.timeoutMs ?? timeoutMs);
-	while (Date.now() < deadline) {
+	do {
 		if (child.exitCode !== null || child.signalCode !== null) {
-			await new Promise((resolveNextTick) => setImmediate(resolveNextTick));
+			await drainOutput(child, deadline);
 			failure = classifyWranglerFailure(output).join("\n");
+			decided = true;
 			break;
 		}
 		try {
@@ -300,6 +346,7 @@ export async function checkMetadata(
 			failure = classifyWranglerFailure(
 				`${output}\nmetadata status ${response.status}`,
 			).join("\n");
+			decided = true;
 			break;
 		} catch {
 			await new Promise((resolveWait) =>
@@ -309,10 +356,8 @@ export async function checkMetadata(
 				),
 			);
 		}
-	}
-	if (Date.now() >= deadline) {
-		failure = "wrangler_timeout";
-	}
+	} while (Date.now() < deadline);
+	if (!decided) failure = "wrangler_timeout";
 	options.onFailureOutput?.(output);
 	throw new Error(failure);
 }

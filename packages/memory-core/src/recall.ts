@@ -128,13 +128,21 @@ export async function automaticRecall(
 	const controller = new AbortController();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const expired = new Promise<RecallOutcome>((resolve) => {
-		timer = setTimeout(
-			() => {
-				controller.abort();
-				resolve({});
-			},
-			Math.max(0, remaining()),
-		);
+		/**
+		 * Wake at the time left on the runtime clock. The deadline belongs to that clock, not to
+		 * the timer: a wake while time is left re-arms for the rest, and only a wake at or past
+		 * the deadline aborts the work and resolves with no context.
+		 */
+		const arm = () => {
+			const left = remaining();
+			if (left > 0) {
+				timer = setTimeout(arm, Math.max(1, Math.ceil(left)));
+				return;
+			}
+			controller.abort();
+			resolve({});
+		};
+		timer = setTimeout(arm, Math.max(0, remaining()));
 	});
 	const work = recallWithin(runtime, turn, remaining, controller.signal).catch(
 		(): RecallOutcome => ({}),

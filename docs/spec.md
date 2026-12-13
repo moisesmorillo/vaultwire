@@ -882,6 +882,7 @@ KV propagation is eventually consistent (60 s or more), so the DO is the authori
 1. Owner revokes a client in `/owner/clients`. The Worker **first** writes `revoked_grants` in the DO, **then** revokes in KV.
 2. Every request to the DO carries `{client_id, grant_id, scopes}` validated by the Worker; the DO rejects a revoked grant with `401 revoked` before reading or writing anything.
 3. Operations already committed are not undone. Responses already in flight are not recalled.
+   An open attachment transfer URL (§8) of a revoked grant stops working: its next use returns `401 revoked` before storage.
 4. The plugin on a revoked device enters `revoked`: stops publishing and applying, keeps local files and queues, offers "Reconnect".
 5. Expired access tokens are rejected by signature/expiry check in the Worker; a failed refresh fails closed.
 
@@ -953,6 +954,7 @@ The service holds one vault per host name (`idFromName(host)`), shared by every 
 | --- | --- | --- |
 | Text file inline | 1,000,000 bytes | `413 text_too_large` for update/append; larger files sync as blobs, unindexed |
 | Blob | 25 MB | `413 blob_too_large`; file listed as unsupported |
+| MCP attachments | 1,000,000 decoded bytes inline (`upload_attachment`, `read_attachment`), 25,000,000 bytes through a transfer URL, URL lifetime 10 minutes, one use per URL, 16 open URLs per client | `blob_too_large` for a larger upload, `result_too_large` for a larger inline read, `admission_limited` past 16 open URLs. An expired URL or a used download URL returns `404 not_found` (§8) |
 | Files per vault | 10,000 | `507 capacity_exceeded`; *attention* |
 | Path | 512 bytes, 32 segments | `400 invalid_path` |
 | Feed retention (`changes`) | 30 days | Older cursor → `410 cursor_expired` → full reconciliation |

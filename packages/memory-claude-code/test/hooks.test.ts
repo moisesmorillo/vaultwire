@@ -22,6 +22,7 @@ import { proposeCandidate, textFingerprint } from "@vaultwire/memory-core";
 import {
 	EPOCH,
 	enrolledService,
+	freezeMonotonic,
 	MEMORY_A,
 	makeRepository,
 	recallReply,
@@ -58,7 +59,7 @@ function environment(
 	return {
 		runtime,
 		session: { ok: true, key: "claude-4242" } as SessionKeyResult,
-		startedAt: performance.now(),
+		startedAt: overrides.startedAt ?? freezeMonotonic(runtime),
 		enrollCommand: ENROLL_COMMAND,
 		...overrides,
 	};

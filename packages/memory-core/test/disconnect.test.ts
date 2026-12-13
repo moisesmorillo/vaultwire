@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { performance } from "node:perf_hooks";
 import { disconnect } from "@memory-core/disconnect";
 import { proposeCandidate } from "@memory-core/propose";
 import { automaticRecall } from "@memory-core/recall";
@@ -10,6 +9,7 @@ import {
 	type FakeReply,
 	FIXTURE_ACCESS,
 	FIXTURE_REFRESH,
+	freezeMonotonic,
 	git,
 	handshakeReply,
 	makeRepository,
@@ -54,7 +54,7 @@ async function boundWithCandidate(
 		...context,
 		turnId: "t1",
 		prompt: "parseRemote",
-		startedAt: performance.now(),
+		startedAt: freezeMonotonic(fixture.runtime),
 	});
 	await proposeCandidate(fixture.runtime, context, {
 		schema_version: 1,

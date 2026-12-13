@@ -155,23 +155,54 @@ async function main(): Promise<void> {
 		checkMetadata(child, 12345, {
 			timeoutMs: 10,
 			fetchRequest: async () => {
+				await new Promise((resolveLate) => setTimeout(resolveLate, 50));
+				return new Response(null, { status: 302 });
+			},
+		}),
+		/^Error: unknown_wrangler_failure$/,
+		"A definitive answer that arrives after the deadline is not a timeout",
+	);
+	await assert.rejects(
+		checkMetadata(child, 12345, {
+			timeoutMs: 10,
+			fetchRequest: async () => {
 				throw new Error("private request detail");
 			},
 		}),
 		/wrangler_timeout/,
 	);
 	const exitedOutput = new PassThrough();
+	const exitedStdout = new PassThrough();
 	const exitedChild = Object.assign(new EventEmitter(), {
 		exitCode: 1,
 		signalCode: null,
-		stdout: new PassThrough(),
+		stdout: exitedStdout,
 		stderr: exitedOutput,
 		kill: () => true,
 	}) as unknown as ChildProcess;
-	exitedOutput.write("Disallowed operation called within global scope");
+	exitedOutput.end("Disallowed operation called within global scope");
+	exitedStdout.end();
 	await assert.rejects(
 		checkMetadata(exitedChild, 12345),
 		/Disallowed operation called within global scope/,
+	);
+	const lateStdout = new PassThrough();
+	const lateStderr = new PassThrough();
+	const lateChild = Object.assign(new EventEmitter(), {
+		exitCode: 1,
+		signalCode: null,
+		stdout: lateStdout,
+		stderr: lateStderr,
+		kill: () => true,
+	}) as unknown as ChildProcess;
+	setTimeout(() => {
+		lateStderr.end("Disallowed operation called within global scope");
+		lateStdout.end();
+	}, 50);
+	await assert.rejects(
+		checkMetadata(lateChild, 12345),
+		/Disallowed operation called within global scope/,
+		"Output that the pipes deliver after the exit still decides the label",
 	);
 
 	const runtimeRoot = createTemporaryRoot();

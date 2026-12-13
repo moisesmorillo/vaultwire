@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks";
 import { automaticRecall, settlePendingFlush } from "@memory-core/index";
 import { readSession } from "@memory-core/session";
 import {
+	freezeMonotonic,
 	makeRepository,
 	testRuntime,
 } from "@memory-core/test-fixtures/service";
@@ -30,7 +31,7 @@ describe("automaticRecall pending work", () => {
 		const shown = await automaticRecall(runtime, {
 			...turn,
 			turnId: "turn-2",
-			startedAt: performance.now(),
+			startedAt: freezeMonotonic(runtime),
 		});
 		expect(shown.notice).toContain("vaultwire-memory enroll");
 		expect(await settlePendingFlush(5_000)).toBe(true);
@@ -39,7 +40,7 @@ describe("automaticRecall pending work", () => {
 			await automaticRecall(runtime, {
 				...turn,
 				turnId: "turn-3",
-				startedAt: performance.now(),
+				startedAt: freezeMonotonic(runtime),
 			}),
 		).toEqual({});
 	});

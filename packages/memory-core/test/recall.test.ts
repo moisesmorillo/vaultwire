@@ -3,11 +3,17 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { automaticRecall, deliberateRecall } from "@memory-core/recall";
+import {
+	automaticRecall,
+	deliberateRecall,
+	RECALL_DEADLINE_MS,
+} from "@memory-core/recall";
+import type { MemoryRuntime } from "@memory-core/runtime";
 import {
 	enrolledService,
 	FIXTURE_ACCESS,
 	FIXTURE_REFRESH,
+	freezeMonotonic,
 	MEMORY_A,
 	makeRepository,
 	recallReply,
@@ -30,6 +36,19 @@ function turn(cwd: string, prompt: string, turnId = "turn-1") {
 	};
 }
 
+/**
+ * Hook input for one turn in `cwd` on the frozen clock of `runtime`, so the recall deadline
+ * never elapses. For tests that check what a recall returns, not the deadline itself.
+ */
+function heldTurn(
+	runtime: MemoryRuntime,
+	cwd: string,
+	prompt: string,
+	turnId = "turn-1",
+) {
+	return { ...turn(cwd, prompt, turnId), startedAt: freezeMonotonic(runtime) };
+}
+
 /** One fixture snippet about the protocol convention. */
 const SNIPPET = {
 	memory_id: MEMORY_A,
@@ -44,7 +63,11 @@ describe("automaticRecall", () => {
 		});
 		const result = await automaticRecall(
 			runtime,
-			turn(repository.path, "Where should normalizeGitRemote live? ok thanks"),
+			heldTurn(
+				runtime,
+				repository.path,
+				"Where should normalizeGitRemote live? ok thanks",
+			),
 		);
 		const recall = service.seen.find(
 			(request) => request.path === "/memory/v1/recall",
@@ -71,11 +94,11 @@ describe("automaticRecall", () => {
 		});
 		await automaticRecall(
 			runtime,
-			turn(repository.path, "check parseRemote", "t1"),
+			heldTurn(runtime, repository.path, "check parseRemote", "t1"),
 		);
 		await automaticRecall(
 			runtime,
-			turn(repository.path, "check parseRemote", "t2"),
+			heldTurn(runtime, repository.path, "check parseRemote", "t2"),
 		);
 		const handshakes = service.seen.filter(
 			(request) => request.path === "/memory/v1/handshake",
@@ -95,14 +118,18 @@ describe("automaticRecall", () => {
 			(
 				await automaticRecall(
 					runtime,
-					turn(repository.path, "parseRemote", "t1"),
+					heldTurn(runtime, repository.path, "parseRemote", "t1"),
 				)
 			).context,
 		).toBeUndefined();
 		const before = service.seen.length;
 		expect(
-			(await automaticRecall(runtime, turn(repository.path, "ok, do it", "t2")))
-				.context,
+			(
+				await automaticRecall(
+					runtime,
+					heldTurn(runtime, repository.path, "ok, do it", "t2"),
+				)
+			).context,
 		).toBeUndefined();
 		expect(service.seen.length).toBe(before);
 	});
@@ -134,10 +161,28 @@ describe("automaticRecall", () => {
 			(
 				await automaticRecall(
 					runtime,
-					turn(repository.path, "check parseRemote"),
+					heldTurn(runtime, repository.path, "check parseRemote"),
 				)
 			).context,
 		).toBeUndefined();
+	});
+
+	it("measures the deadline on the runtime clock, so a slow host alone never expires it", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([SNIPPET]),
+		});
+		const read = runtime.secrets.get.bind(runtime.secrets);
+		runtime.secrets.get = async (account) => {
+			await new Promise((resolve) =>
+				setTimeout(resolve, RECALL_DEADLINE_MS + 100),
+			);
+			return read(account);
+		};
+		const result = await automaticRecall(
+			runtime,
+			heldTurn(runtime, repository.path, "check parseRemote"),
+		);
+		expect(result.context).toContain(SNIPPET.conclusion);
 	});
 
 	it("neutralizes a forged end marker inside a snippet", async () => {
@@ -152,7 +197,7 @@ describe("automaticRecall", () => {
 		});
 		const result = await automaticRecall(
 			runtime,
-			turn(repository.path, "check parseRemote"),
+			heldTurn(runtime, repository.path, "check parseRemote"),
 		);
 		expect(
 			result.context?.match(/<\/vaultwire-memory-reference>/g),
@@ -164,12 +209,12 @@ describe("automaticRecall", () => {
 		const runtime = await testRuntime();
 		const first = await automaticRecall(
 			runtime,
-			turn(path, "parseRemote", "t1"),
+			heldTurn(runtime, path, "parseRemote", "t1"),
 		);
 		expect(first.notice).toContain("vaultwire-memory enroll");
 		const second = await automaticRecall(
 			runtime,
-			turn(path, "parseRemote", "t2"),
+			heldTurn(runtime, path, "parseRemote", "t2"),
 		);
 		expect(second.notice).toBeUndefined();
 		expect(second.context).toBeUndefined();
@@ -179,16 +224,19 @@ describe("automaticRecall", () => {
 		const { service, runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([SNIPPET]),
 		});
-		await automaticRecall(runtime, turn(repository.path, "parseRemote", "t1"));
+		await automaticRecall(
+			runtime,
+			heldTurn(runtime, repository.path, "parseRemote", "t1"),
+		);
 		const other = await makeRepository("git@github.com:example/other.git");
 		const moved = await automaticRecall(
 			runtime,
-			turn(other.path, "parseRemote", "t2"),
+			heldTurn(runtime, other.path, "parseRemote", "t2"),
 		);
 		expect(moved.context).toBeUndefined();
 		const back = await automaticRecall(
 			runtime,
-			turn(repository.path, "parseRemote", "t3"),
+			heldTurn(runtime, repository.path, "parseRemote", "t3"),
 		);
 		expect(back.context).toBeUndefined();
 		expect(
@@ -200,9 +248,12 @@ describe("automaticRecall", () => {
 		const { service, runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([]),
 		});
-		await automaticRecall(runtime, turn(repository.path, "parseRemote", "t1"));
+		await automaticRecall(
+			runtime,
+			heldTurn(runtime, repository.path, "parseRemote", "t1"),
+		);
 		await automaticRecall(runtime, {
-			...turn(repository.path, "parseRemote", "t1"),
+			...heldTurn(runtime, repository.path, "parseRemote", "t1"),
 			sessionKey: "claude-2",
 			hostSessionId: "session-0002",
 		});
@@ -221,7 +272,10 @@ describe("automaticRecall", () => {
 			{ expiresIn: 1 },
 		);
 		const later = { ...runtime, now: () => runtime.now() + 60_000 };
-		await automaticRecall(later, turn(repository.path, "parseRemote"));
+		await automaticRecall(
+			later,
+			heldTurn(later, repository.path, "parseRemote"),
+		);
 		const refresh = service.seen.find(
 			(request) => request.path === "/oauth/token",
 		);
@@ -246,7 +300,7 @@ describe("session locks", () => {
 		);
 		const result = await automaticRecall(
 			runtime,
-			turn(repository.path, "normalizeGitRemote"),
+			heldTurn(runtime, repository.path, "normalizeGitRemote"),
 		);
 		expect(result.context).toContain(SNIPPET.conclusion);
 	});
@@ -290,7 +344,7 @@ describe("deliberateRecall", () => {
 		const { runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([SNIPPET]),
 		});
-		const context = turn(repository.path, "parseRemote");
+		const context = heldTurn(runtime, repository.path, "parseRemote");
 		await automaticRecall(runtime, context);
 		const first = await deliberateRecall(
 			runtime,

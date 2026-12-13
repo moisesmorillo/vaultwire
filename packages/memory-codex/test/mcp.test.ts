@@ -13,6 +13,7 @@ import {
 } from "@vaultwire/memory-core";
 import {
 	enrolledService,
+	freezeMonotonic,
 	MEMORY_A,
 	recallReply,
 	tempDir,
@@ -82,7 +83,7 @@ function hookEnv(
 	return {
 		runtime,
 		codex: { pid: CODEX_PID },
-		startedAt: performance.now(),
+		startedAt: freezeMonotonic(runtime),
 		enrollCommand: "vaultwire-memory enroll",
 		flushCommand: "vaultwire-memory flush",
 		codexHome: codex.home,

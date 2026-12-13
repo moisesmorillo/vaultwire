@@ -29,13 +29,29 @@ interface MigrationOperation {
 	args: object;
 }
 
-/** Test-only timer observation retains handles, never request data. */
+/**
+ * Test-only timer observation that retains handles, never request data. It also holds the MCP
+ * admission wait: a timer of exactly {@link MCP_ADMISSION_WAIT_MS} is recorded but never armed,
+ * so a queued request is refused only by capacity, never because a slow runner let the wait
+ * elapse. Together with a frozen `Date`, this keeps the admission outcome independent of
+ * runner speed. The wait deadline itself is proven with fake timers in the admission tests.
+ * Returns the live handles and the count of held admission waits.
+ */
 function observeTimers() {
 	const active = new Set<Parameters<typeof clearTimeout>[0]>();
+	const held = new Set<Parameters<typeof clearTimeout>[0]>();
+	let admissionWaits = 0;
 	const start = globalThis.setTimeout;
 	const stop = globalThis.clearTimeout;
 	vi.spyOn(globalThis, "setTimeout").mockImplementation(
 		(callback, delay, ...args) => {
+			if (delay === MCP_ADMISSION_WAIT_MS) {
+				admissionWaits++;
+				const handle = {} as ReturnType<typeof setTimeout>;
+				held.add(handle);
+				active.add(handle);
+				return handle;
+			}
 			const handle = start(() => {
 				active.delete(handle);
 				callback(...args);
@@ -46,9 +62,10 @@ function observeTimers() {
 	);
 	vi.spyOn(globalThis, "clearTimeout").mockImplementation((handle) => {
 		active.delete(handle);
+		if (held.delete(handle)) return;
 		stop(handle);
 	});
-	return active;
+	return { active, admissionWaits: () => admissionWaits };
 }
 
 /** Use a distinct device identity while MCP keeps its existing authorization contract. */
@@ -120,13 +137,6 @@ function requestFor(operation: MigrationOperation, id: number) {
 	};
 }
 
-/**
- * Extra time in milliseconds that one request may take after the MCP admission wait.
- * It covers the operation work, the response, and timer jitter on shared CI runners.
- * The spec bounds only the admission wait, so the test bound is the wait plus this margin.
- */
-const RESPONSE_MARGIN_MS = 1_000;
-
 /** Fail on uncertain results. Only explicit admission refusal returns false to the fixture retry driver. */
 async function runOperation(
 	worker: Awaited<ReturnType<typeof fixture>>["worker"],
@@ -134,11 +144,7 @@ async function runOperation(
 	id: number,
 ) {
 	const input = requestFor(operation, id);
-	const started = Date.now();
 	const response = await worker.fetch(input.request, env);
-	expect(Date.now() - started).toBeLessThanOrEqual(
-		MCP_ADMISSION_WAIT_MS + RESPONSE_MARGIN_MS,
-	);
 	if (response.status === 429) {
 		expect(Number(response.headers.get("retry-after"))).toBeGreaterThanOrEqual(
 			2,
@@ -179,7 +185,10 @@ async function deviceRead(
 	}
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
 
 describe("synthetic Linear migration admission", () => {
 	it.each(["waves30", "spike300"] as const)(
@@ -248,6 +257,8 @@ describe("synthetic Linear migration admission", () => {
 					}
 				},
 			);
+			// Freeze the admission clock: refusals must come from capacity, not runner speed.
+			vi.useFakeTimers({ toFake: ["Date"] });
 			const timers = observeTimers();
 			let refusals = 0;
 			let completed = 0;
@@ -322,7 +333,8 @@ describe("synthetic Linear migration admission", () => {
 			} finally {
 				for (const release of capacity) release?.();
 			}
-			expect(timers.size).toBe(0);
+			expect(timers.admissionWaits()).toBeGreaterThan(0);
+			expect(timers.active.size).toBe(0);
 		},
 		60_000,
 	);
