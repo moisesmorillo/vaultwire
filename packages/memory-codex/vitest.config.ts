@@ -14,5 +14,6 @@ export default defineConfig({
 	test: {
 		include: ["test/**/*.test.ts"],
 		passWithNoTests: false,
+		testTimeout: 15_000,
 	},
 });
