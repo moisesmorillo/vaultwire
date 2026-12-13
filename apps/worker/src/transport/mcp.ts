@@ -128,13 +128,27 @@ import {
 	BRAND_ICON_VERSION,
 } from "@worker/transport/brand-assets";
 
-/** Preserve section 8 vault conventions in each `initialize` and `server/discover` answer. */
+/**
+ * General vault usage rules that every client gets in each `initialize` and `server/discover`
+ * answer, in both protocol eras (spec section 8). They keep the server conventions (`Agents/`,
+ * the daily log path, frontmatter minimum) and add the safe-use rules that the `vaultwire` skill
+ * explains in full. The joined text stays at most 2,048 characters, and a protocol test enforces
+ * that bound.
+ */
 const MCP_INSTRUCTIONS = [
-	"Use Agents/ for agent notes and Agents/Log/YYYY-MM-DD.md for daily logs.",
+	"Use Agents/ for agent notes and Agents/Log/YYYY-MM-DD.md for daily logs, unless the user names another folder.",
 	"New notes need frontmatter with created and source fields.",
 	"Search before you create a note.",
+	"Read only the notes that the task needs. Prefer one read_notes batch to many parallel reads.",
 	"Pass the exact ETag from read_note to update_note and append_under_heading.",
+	"After each write, read the note again to verify the change.",
+	"On precondition_failed, read the note again, merge your change with the current text, and retry. Never force a write over a newer revision.",
 	"Always generate a fresh idempotency key for each append. Reuse that key only to retry the same append with the same text. Receipts last 30 days. A retry after receipt expiry can append the text again.",
+	"Ask the user before you delete a note or move many notes.",
+	"To recover a deleted or changed note, use get_history and then restore_note, with as_conflict_copy true when the note still exists.",
+	"Use only the url that a tool returns. Never build a URL. When a result has no url, give the path.",
+	"Check Base YAML with validate_base before create_base or update_base.",
+	"When your client loads MCP skills, the vaultwire skill has the full workflows.",
 ].join(" ");
 
 /** Default `serverInfo.title` when the deployment sets no valid `MCP_SERVER_TITLE`. */

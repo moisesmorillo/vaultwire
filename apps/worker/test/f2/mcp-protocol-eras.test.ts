@@ -548,6 +548,51 @@ describe("2026-07-28 MCP traffic", () => {
 		expect(deleted.result?.structuredContent).toMatchObject({ epoch });
 	});
 
+	it("sends the same general vault usage rules in both eras within 2,048 characters", async () => {
+		const { token } = await issueToken();
+		const discovered = (await (
+			await postModern(token, "server/discover")
+		).json()) as RpcBody;
+		const initialized = (await (
+			await post(token, {
+				jsonrpc: "2.0",
+				id: 1,
+				method: "initialize",
+				params: {
+					protocolVersion: "2025-11-25",
+					capabilities: {},
+					clientInfo: { name: "legacy-test", version: "1" },
+				},
+			})
+		).json()) as RpcBody;
+		const instructions = String(discovered.result?.instructions);
+		expect(initialized.result?.instructions).toBe(instructions);
+		expect(instructions.length).toBeLessThanOrEqual(2_048);
+		for (const rule of [
+			"Agents/Log/YYYY-MM-DD.md",
+			"created and source",
+			"Search before you create",
+			"Read only the notes that the task needs",
+			"read_notes",
+			"exact ETag",
+			"read the note again to verify",
+			"precondition_failed",
+			"Never force",
+			"fresh idempotency key",
+			"Receipts last 30 days",
+			"Ask the user before you delete",
+			"get_history",
+			"restore_note",
+			"as_conflict_copy true when the note still exists",
+			"Use only the url that a tool returns",
+			"Never build a URL",
+			"give the path",
+			"validate_base",
+			"vaultwire skill",
+		])
+			expect(instructions, rule).toContain(rule);
+	});
+
 	it("describes frontmatter skipping and the delete scope in the tool text", async () => {
 		const { token } = await issueToken();
 		const listed = (await (await postModern(token, "tools/list")).json()) as {
