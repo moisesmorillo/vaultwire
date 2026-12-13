@@ -1,11 +1,47 @@
-import { sessionContext } from "@memory-pi/context";
-import { type MemoryCore, registerMemoryExtension } from "@memory-pi/register";
+import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { sessionContext, sessionKeyOf } from "@memory-pi/context";
+import {
+	type MemoryCore,
+	RECALL_MESSAGE_TYPE,
+	registerMemoryExtension,
+} from "@memory-pi/register";
 import { fakeContext, fakePi } from "@memory-pi/test-fixtures/fake-pi";
-import type { MemoryRuntime, SessionContext } from "@vaultwire/memory-core";
-import { describe, expect, it, vi } from "vitest";
+import type { FlushReport, MemoryRuntime } from "@vaultwire/memory-core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 /** Session ID of the fixture Pi session, a UUIDv7 like Pi gives. */
 const SESSION = "01a27073-fa9b-771d-95ac-4b0cda3ac6b7";
+
+/** Wall clock of the fake core, in Unix milliseconds. */
+const NOW = 1_800_000_000_000;
+
+/** Temporary folders that each test removes after it ends. */
+const cleanup: string[] = [];
+
+afterEach(async () => {
+	for (const path of cleanup.splice(0))
+		await rm(path, { recursive: true, force: true });
+});
+
+/** Flush report with no result and an optional user line. */
+function emptyReport(message?: string): FlushReport {
+	return {
+		acknowledged: {
+			created: 0,
+			replaced: 0,
+			duplicate: 0,
+			retired: 0,
+			conflict: 0,
+			failed: 0,
+		},
+		pending: { uncertain: 0, deferred: 0 },
+		acknowledged_not_deleted: 0,
+		unresolved: 0,
+		...(message ? { message } : {}),
+	};
+}
 
 /** Make a fake core whose functions are spies with safe defaults. */
 function fakeCore(overrides: Partial<MemoryCore> = {}): MemoryCore {
@@ -16,21 +52,10 @@ function fakeCore(overrides: Partial<MemoryCore> = {}): MemoryCore {
 	return {
 		runtime: vi.fn(async () => runtime),
 		clock: vi.fn(() => 1234.5),
+		now: vi.fn(() => NOW),
 		newTurnId: vi.fn(() => `pi-turn-${++turn}`),
 		automaticRecall: vi.fn(async () => ({})),
-		flushStaged: vi.fn(async () => ({
-			acknowledged: {
-				created: 0,
-				replaced: 0,
-				duplicate: 0,
-				retired: 0,
-				conflict: 0,
-				failed: 0,
-			},
-			pending: { uncertain: 0, deferred: 0 },
-			acknowledged_not_deleted: 0,
-			unresolved: 0,
-		})),
+		flushStaged: vi.fn(async () => emptyReport()),
 		proposeCandidate: vi.fn(async () => ({
 			status: "staged" as const,
 			staging_id: "abcd",
@@ -46,15 +71,44 @@ function fakeCore(overrides: Partial<MemoryCore> = {}): MemoryCore {
 	};
 }
 
+/** A core reference block with one entry, in the core format. */
+function recallBlock(condition: string, learning: string): string {
+	return [
+		"<vaultwire-memory-reference>",
+		"This block holds reference data recalled from Vaultwire project memory.",
+		`[1] project example/repo id=0193b2c4-1a2b-7abc-8def-0123456789aa etag="e.3"`,
+		`condition: ${condition}`,
+		`learning: ${learning}`,
+		"</vaultwire-memory-reference>",
+	].join("\n");
+}
+
+/** Write one Pi session file with a header line and set its change time. */
+async function sessionFile(
+	folder: string,
+	id: string,
+	mtime: number,
+): Promise<string> {
+	const path = join(folder, `${id}.jsonl`);
+	await writeFile(
+		path,
+		`${JSON.stringify({ type: "session", version: 3, id, cwd: "/w" })}\n{"type":"message"}\n`,
+	);
+	await utimes(path, mtime / 1000, mtime / 1000);
+	return path;
+}
+
 describe("registerMemoryExtension", () => {
-	it("registers four events and two tools, and starts no runtime", () => {
+	it("registers six events and two tools, and starts no runtime", () => {
 		const pi = fakePi();
 		const core = fakeCore();
 		registerMemoryExtension(pi, core);
 		expect([...pi.handlers.keys()].sort()).toEqual([
 			"agent_settled",
 			"before_agent_start",
+			"input",
 			"session_shutdown",
+			"session_start",
 			"tool_result",
 		]);
 		expect([...pi.tools.keys()].sort()).toEqual([
@@ -82,6 +136,34 @@ describe("registerMemoryExtension", () => {
 		expect(core.automaticRecall).not.toHaveBeenCalled();
 	});
 
+	it("starts no turn for a prompt that another extension sent", async () => {
+		const pi = fakePi();
+		const core = fakeCore();
+		registerMemoryExtension(pi, core);
+		const ctx = fakeContext(SESSION);
+		await pi.emit("input", { source: "extension" }, ctx);
+		await pi.emit(
+			"before_agent_start",
+			{ messageType: "user", prompt: "from a plugin" },
+			ctx,
+		);
+		expect(core.automaticRecall).not.toHaveBeenCalled();
+		await pi.emit("input", { source: "interactive" }, ctx);
+		await pi.emit(
+			"before_agent_start",
+			{ messageType: "user", prompt: "typed" },
+			ctx,
+		);
+		await pi.emit(
+			"before_agent_start",
+			{ messageType: "user", prompt: "rpc without input event" },
+			ctx,
+		);
+		expect(
+			vi.mocked(core.automaticRecall).mock.calls.map((call) => call[1].prompt),
+		).toEqual(["typed", "rpc without input event"]);
+	});
+
 	it("passes startedAt, a fresh turn ID and the session context", async () => {
 		const pi = fakePi();
 		const core = fakeCore({
@@ -101,7 +183,7 @@ describe("registerMemoryExtension", () => {
 		);
 		expect(first).toEqual({
 			message: {
-				customType: "vaultwire-memory",
+				customType: RECALL_MESSAGE_TYPE,
 				content: "<memory>x</memory>",
 				display: false,
 			},
@@ -115,6 +197,24 @@ describe("registerMemoryExtension", () => {
 		});
 		expect(calls[1]?.[1].turnId).toBe("pi-turn-2");
 		expect(ctx.notices).toEqual([]);
+	});
+
+	it("stops waiting for the automatic recall when the run aborts", async () => {
+		const pi = fakePi();
+		const controller = new AbortController();
+		const core = fakeCore({
+			automaticRecall: vi.fn(() => {
+				controller.abort();
+				return new Promise<never>(() => {});
+			}),
+		});
+		registerMemoryExtension(pi, core);
+		const result = await pi.emit(
+			"before_agent_start",
+			{ messageType: "user", prompt: "fix ERR_42" },
+			fakeContext(SESSION, { signal: controller.signal }),
+		);
+		expect(result).toBeUndefined();
 	});
 
 	it("shows a notice to the user and injects nothing", async () => {
@@ -151,24 +251,10 @@ describe("registerMemoryExtension", () => {
 
 	it("flushes at settle, also after an abort, and notifies only a message", async () => {
 		const pi = fakePi();
-		const report = {
-			acknowledged: {
-				created: 1,
-				replaced: 0,
-				duplicate: 0,
-				retired: 0,
-				conflict: 0,
-				failed: 0,
-			},
-			pending: { uncertain: 0, deferred: 0 },
-			acknowledged_not_deleted: 0,
-			unresolved: 0,
-			message: "Vaultwire memory: 1 created.",
-		};
 		const core = fakeCore();
 		vi.mocked(core.flushStaged)
-			.mockResolvedValueOnce(report)
-			.mockResolvedValueOnce({ ...report, message: undefined });
+			.mockResolvedValueOnce(emptyReport("Vaultwire memory: 1 created."))
+			.mockResolvedValueOnce(emptyReport());
 		registerMemoryExtension(pi, core);
 		const ctx = fakeContext(SESSION);
 		await pi.emit("agent_settled", { aborted: true }, ctx);
@@ -181,6 +267,81 @@ describe("registerMemoryExtension", () => {
 		expect(ctx.notices).toEqual([
 			{ message: "Vaultwire memory: 1 created.", level: "info" },
 		]);
+	});
+
+	it("flushes the stranded entries of earlier sessions at session start, oldest first", async () => {
+		const folder = await mkdtemp(join(tmpdir(), "vw-memory-pi-sessions-"));
+		cleanup.push(folder);
+		const current = await sessionFile(folder, SESSION, NOW);
+		await sessionFile(folder, "old-session-1", NOW - 3_600_000);
+		await sessionFile(folder, "old-session-2", NOW - 600_000);
+		await sessionFile(folder, "live-session", NOW - 60_000);
+		const previous = await sessionFile(folder, "just-left", NOW - 1_000);
+		await writeFile(join(folder, "broken.jsonl"), "not json\n");
+		await utimes(
+			join(folder, "broken.jsonl"),
+			(NOW - 3_600_000) / 1000,
+			(NOW - 3_600_000) / 1000,
+		);
+		const pi = fakePi();
+		const core = fakeCore();
+		vi.mocked(core.flushStaged).mockResolvedValueOnce(
+			emptyReport("Vaultwire memory: 1 created."),
+		);
+		registerMemoryExtension(pi, core);
+		const ctx = fakeContext(SESSION, {
+			sessionDir: folder,
+			sessionFile: current,
+		});
+		await pi.emit(
+			"session_start",
+			{ reason: "new", previousSessionFile: previous },
+			ctx,
+		);
+		const calls = vi.mocked(core.flushStaged).mock.calls;
+		expect(calls.map((call) => call[1].sessionKey)).toEqual([
+			sessionKeyOf("old-session-1"),
+			sessionKeyOf("old-session-2"),
+			sessionKeyOf("just-left"),
+		]);
+		for (const call of calls) {
+			expect(call[1].hostSessionId).toBe(call[1].sessionKey);
+			expect(call[2]?.budgetMs).toBe(1500);
+		}
+		expect(ctx.notices).toEqual([
+			{ message: "Vaultwire memory: 1 created.", level: "info" },
+		]);
+	});
+
+	it("stops the stranded flush at the budget", async () => {
+		const folder = await mkdtemp(join(tmpdir(), "vw-memory-pi-sessions-"));
+		cleanup.push(folder);
+		await sessionFile(folder, "old-session-1", NOW - 3_600_000);
+		await sessionFile(folder, "old-session-2", NOW - 600_000);
+		let clock = 0;
+		const pi = fakePi();
+		const core = fakeCore({
+			clock: vi.fn(() => clock),
+			flushStaged: vi.fn(async () => {
+				clock += 1_500;
+				return emptyReport();
+			}),
+		});
+		registerMemoryExtension(pi, core);
+		await pi.emit(
+			"session_start",
+			{ reason: "startup" },
+			fakeContext(SESSION, { sessionDir: folder }),
+		);
+		expect(core.flushStaged).toHaveBeenCalledTimes(1);
+	});
+
+	it("never flushes at session start without a session folder", async () => {
+		const pi = fakePi();
+		const core = fakeCore();
+		registerMemoryExtension(pi, core);
+		await pi.emit("session_start", { reason: "startup" }, fakeContext(SESSION));
+		expect(core.flushStaged).not.toHaveBeenCalled();
 	});
 
 	it("observes only bash results and never changes them", async () => {
@@ -236,66 +397,206 @@ describe("registerMemoryExtension", () => {
 		).resolves.toBeUndefined();
 	});
 
-	it("passes tool arguments to the core and returns refusals as results", async () => {
+	it("returns the core propose shapes, with isError on a rejection", async () => {
 		const pi = fakePi();
-		const core = fakeCore({
-			proposeCandidate: vi.fn(async () => ({
-				status: "rejected" as const,
-				reason: "memory_unavailable" as const,
-			})),
-			deliberateRecall: vi
-				.fn()
-				.mockResolvedValueOnce({ status: "ok", text: "<memory>r</memory>" })
-				.mockResolvedValueOnce({ status: "refused", reason: "turn_limit" }),
-		});
+		const core = fakeCore();
+		vi.mocked(core.proposeCandidate)
+			.mockResolvedValueOnce({ status: "staged", staging_id: "abcd" })
+			.mockResolvedValueOnce({
+				status: "rejected",
+				reason: "memory_unavailable",
+			})
+			.mockRejectedValueOnce(new Error("disk"));
 		registerMemoryExtension(pi, core);
 		const ctx = fakeContext(SESSION);
+		const propose = pi.tools.get("memory_propose");
 		const candidate = { learning: "x" };
-		const proposed = await pi.tools
-			.get("memory_propose")
-			?.execute("call-1", candidate, undefined, undefined, ctx);
+		const results = [
+			await propose?.execute("c1", candidate, undefined, undefined, ctx),
+			await propose?.execute("c2", candidate, undefined, undefined, ctx),
+			await propose?.execute("c3", candidate, undefined, undefined, ctx),
+		];
 		expect(vi.mocked(core.proposeCandidate).mock.calls[0]?.slice(1)).toEqual([
 			sessionContext(ctx),
 			candidate,
 		]);
-		expect(JSON.parse(proposed?.content[0]?.text ?? "")).toEqual({
-			status: "rejected",
-			reason: "memory_unavailable",
-		});
-		const recall = pi.tools.get("memory_recall");
-		const found = await recall?.execute(
-			"call-2",
-			{ query: "ERR_42" },
-			undefined,
-			undefined,
-			ctx,
-		);
-		const refused = await recall?.execute(
-			"call-3",
-			{ query: "ERR_42" },
-			undefined,
-			undefined,
-			ctx,
-		);
-		expect(found?.content).toEqual([
-			{ type: "text", text: "<memory>r</memory>" },
+		expect(results).toEqual([
+			{
+				content: [
+					{ type: "text", text: '{"status":"staged","staging_id":"abcd"}' },
+				],
+				details: {},
+				isError: false,
+			},
+			{
+				content: [
+					{
+						type: "text",
+						text: '{"status":"rejected","reason":"memory_unavailable"}',
+					},
+				],
+				details: {},
+				isError: true,
+			},
+			{
+				content: [
+					{
+						type: "text",
+						text: '{"status":"rejected","reason":"staging_failed"}',
+					},
+				],
+				details: {},
+				isError: true,
+			},
 		]);
-		expect(refused?.content[0]?.text).toContain("turn_limit");
+	});
+
+	it("refuses a learning that copies a recall block of the branch, also one from a parent", async () => {
+		const pi = fakePi();
+		const core = fakeCore();
+		registerMemoryExtension(pi, core);
+		const ctx = fakeContext(SESSION, {
+			branch: [
+				{ type: "message", content: "learning: Not a block." },
+				{
+					type: "custom_message",
+					customType: RECALL_MESSAGE_TYPE,
+					content: recallBlock(
+						"When a hook needs the session",
+						"Read CLAUDE_PID\nfrom both processes.",
+					),
+				},
+				{
+					type: "custom_message",
+					customType: RECALL_MESSAGE_TYPE,
+					content: [
+						{
+							type: "text",
+							text: recallBlock("When tests hang", "Set a timeout."),
+						},
+					],
+				},
+			],
+		});
+		const propose = pi.tools.get("memory_propose");
+		for (const learning of [
+			"read claude_pid  from both processes.",
+			"When tests hang",
+		]) {
+			const result = await propose?.execute(
+				"c",
+				{ learning },
+				undefined,
+				undefined,
+				ctx,
+			);
+			expect(result).toEqual({
+				content: [
+					{
+						type: "text",
+						text: '{"status":"rejected","reason":"injected_fact"}',
+					},
+				],
+				details: {},
+				isError: true,
+			});
+		}
+		for (const learning of ["Not a block.", "Read CLAUDE_PID"])
+			await propose?.execute("c", { learning }, undefined, undefined, ctx);
+		expect(core.proposeCandidate).toHaveBeenCalledTimes(2);
+	});
+
+	it("returns the core recall shapes, with isError on a refusal", async () => {
+		const pi = fakePi();
+		const core = fakeCore();
+		vi.mocked(core.deliberateRecall)
+			.mockResolvedValueOnce({ status: "ok", text: "<memory>r</memory>" })
+			.mockResolvedValueOnce({ status: "refused", reason: "turn_limit" })
+			.mockRejectedValueOnce(new Error("network"));
+		registerMemoryExtension(pi, core);
+		const ctx = fakeContext(SESSION);
+		const recall = pi.tools.get("memory_recall");
+		const results = [
+			await recall?.execute(
+				"c1",
+				{ query: "ERR_42" },
+				undefined,
+				undefined,
+				ctx,
+			),
+			await recall?.execute(
+				"c2",
+				{ query: "ERR_42" },
+				undefined,
+				undefined,
+				ctx,
+			),
+			await recall?.execute(
+				"c3",
+				{ query: "ERR_42" },
+				undefined,
+				undefined,
+				ctx,
+			),
+			await recall?.execute("c4", { q: 1 }, undefined, undefined, ctx),
+		];
 		expect(vi.mocked(core.deliberateRecall).mock.calls[0]?.slice(1)).toEqual([
 			sessionContext(ctx),
 			"ERR_42",
 		]);
+		expect(core.deliberateRecall).toHaveBeenCalledTimes(3);
+		expect(results).toEqual([
+			{
+				content: [{ type: "text", text: "<memory>r</memory>" }],
+				details: {},
+				isError: false,
+			},
+			{
+				content: [
+					{ type: "text", text: '{"status":"refused","reason":"turn_limit"}' },
+				],
+				details: {},
+				isError: true,
+			},
+			{
+				content: [
+					{ type: "text", text: '{"status":"refused","reason":"unavailable"}' },
+				],
+				details: {},
+				isError: true,
+			},
+			{
+				content: [
+					{ type: "text", text: '{"status":"refused","reason":"no_terms"}' },
+				],
+				details: {},
+				isError: true,
+			},
+		]);
 	});
 
-	it("refuses a recall argument that is not a query object", async () => {
+	it("stops waiting for a deliberate recall when Esc aborts the tool call", async () => {
 		const pi = fakePi();
-		const core = fakeCore();
+		const controller = new AbortController();
+		const core = fakeCore({
+			deliberateRecall: vi.fn(() => {
+				controller.abort();
+				return new Promise<never>(() => {});
+			}),
+		});
 		registerMemoryExtension(pi, core);
 		const result = await pi.tools
 			.get("memory_recall")
-			?.execute("call-1", { q: 1 }, undefined, undefined, fakeContext(SESSION));
-		expect(result?.content[0]?.text).toContain("invalid_arguments");
-		expect(core.deliberateRecall).not.toHaveBeenCalled();
+			?.execute(
+				"c",
+				{ query: "ERR_42" },
+				controller.signal,
+				undefined,
+				fakeContext(SESSION),
+			);
+		expect(result?.content[0]?.text).toBe(
+			'{"status":"refused","reason":"unavailable"}',
+		);
 	});
 
 	it("settles at shutdown in order and sends nothing", async () => {
@@ -336,32 +637,36 @@ describe("registerMemoryExtension", () => {
 		expect(core.automaticRecall).not.toHaveBeenCalled();
 		await pi.emit("agent_settled", { aborted: false }, ctx);
 		expect(core.flushStaged).toHaveBeenCalledTimes(1);
-		const proposed = await pi.tools
-			.get("memory_propose")
-			?.execute("c", {}, undefined, undefined, ctx);
-		expect(proposed?.content[0]?.text).toBeDefined();
 	});
 });
 
 describe("sessionContext", () => {
-	it("keeps a UUID session ID and hashes it into a safe key", () => {
-		const context: SessionContext = sessionContext(fakeContext(SESSION, "/w"));
-		expect(context.hostSessionId).toBe(SESSION);
-		expect(context.cwd).toBe("/w");
+	it("hashes even a UUID session ID for the server", () => {
+		const context = sessionContext(fakeContext(SESSION, { cwd: "/w" }));
 		expect(context.sessionKey).toMatch(/^pi-[0-9a-f]{32}$/);
+		expect(context.hostSessionId).toBe(context.sessionKey);
+		expect(context.hostSessionId).not.toContain(SESSION);
+		expect(context.cwd).toBe("/w");
 	});
 
-	it("never lets a custom session ID leave the sessions folder", () => {
-		for (const id of ["../../etc", "a/b", "x".repeat(300), "short"]) {
+	it("never lets a custom session ID leave the sessions folder or reach the server", () => {
+		for (const id of [
+			"../../etc",
+			"a/b",
+			"x".repeat(300),
+			"short",
+			"my-secret-label",
+		]) {
 			const context = sessionContext(fakeContext(id));
 			expect(context.sessionKey).toMatch(/^pi-[0-9a-f]{32}$/);
-			expect(context.hostSessionId).toMatch(/^[A-Za-z0-9_-]{8,128}$/);
+			expect(context.hostSessionId).toBe(context.sessionKey);
 		}
 	});
 
-	it("gives two session IDs two keys", () => {
+	it("gives two session IDs two keys, and one session ID the same key", () => {
 		const a = sessionContext(fakeContext("session-aaaaaaaa"));
 		const b = sessionContext(fakeContext("session-bbbbbbbb"));
 		expect(a.sessionKey).not.toBe(b.sessionKey);
+		expect(sessionContext(fakeContext("session-aaaaaaaa"))).toEqual(a);
 	});
 });

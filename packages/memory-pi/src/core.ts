@@ -18,12 +18,13 @@ import {
 
 /**
  * Core functions of `@vaultwire/memory-core`, the production runtime, the monotonic clock of
- * that runtime (`performance.now`) and random turn IDs. `runtime` builds a new runtime at each
+ * that runtime (`performance.now`), the wall clock and random turn IDs. `runtime` builds a new runtime at each
  * call. {@link registerMemoryExtension} keeps the first one that succeeds.
  */
 export const defaultCore: MemoryCore = {
 	runtime: () => defaultRuntime(),
 	clock: () => performance.now(),
+	now: () => Date.now(),
 	newTurnId: () => `pi-${randomUUID()}`,
 	automaticRecall,
 	flushStaged,

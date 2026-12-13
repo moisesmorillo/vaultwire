@@ -24,7 +24,45 @@ export interface PiContext {
 	sessionManager: {
 		/** Current session ID: a UUID, unless `--session-id` sets another text. */
 		getSessionId(): string;
+		/** Folder of the session files of this working directory. */
+		getSessionDir(): string;
+		/** Path of the current session file, or `undefined` for an ephemeral session. */
+		getSessionFile(): string | undefined;
+		/**
+		 * Entries of the current branch, root first. A forked session holds the entries that it
+		 * copied from its parent.
+		 */
+		getBranch(): PiSessionEntry[];
 	};
+	/** Abort signal of the active run, or `undefined` when no run is active. Esc aborts it. */
+	signal?: AbortSignal;
+}
+
+/**
+ * One session entry, as far as the extension reads it. A `custom_message` entry is a message
+ * that an extension injected, for example a recall block.
+ */
+export interface PiSessionEntry {
+	/** Entry type, for example `message` or `custom_message`. */
+	type: string;
+	/** Extension message type of a `custom_message` entry. */
+	customType?: string;
+	/** Text, or text and image blocks, of a message entry. */
+	content?: unknown;
+}
+
+/** `input`: user input arrives, before skill and template expansion. */
+export interface PiInputEvent {
+	/** `"interactive"` (typed), `"rpc"` (API) or `"extension"` (`pi.sendUserMessage`). */
+	source: "interactive" | "rpc" | "extension";
+}
+
+/** `session_start`: a session starts, loads or reloads. */
+export interface PiSessionStartEvent {
+	/** Why the session starts. */
+	reason: "startup" | "reload" | "new" | "resume" | "fork";
+	/** Session file of the session before it, for `new`, `resume` and `fork`. */
+	previousSessionFile?: string;
 }
 
 /** `before_agent_start`: a run starts after input handling. */
@@ -76,6 +114,8 @@ export interface PiToolResult {
 	content: { type: "text"; text: string }[];
 	/** Structured data for renderers. The extension sends none. */
 	details: Record<string, never>;
+	/** `true` when the call refused or failed. The model then sees an error result. */
+	isError?: boolean;
 }
 
 /** One model-facing tool definition for `pi.registerTool`. */
@@ -102,6 +142,10 @@ export interface PiToolDefinition {
 
 /** Events that the extension subscribes to, with their event and result types. */
 export interface PiEventMap {
+	/** User input arrives. `undefined` passes the input on unchanged. */
+	input: { event: PiInputEvent; result: undefined };
+	/** A session starts. Notification only. */
+	session_start: { event: PiSessionStartEvent; result: undefined };
 	/** A run starts. The handler can return one message to inject. */
 	before_agent_start: {
 		event: PiBeforeAgentStartEvent;

@@ -9,12 +9,13 @@ import {
 	type MemoryRuntime,
 	resolveMemoryDirectories,
 } from "@vaultwire/memory-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 /** Temporary folders that each test removes after it ends. */
 const cleanup: string[] = [];
 
 afterEach(async () => {
+	vi.unstubAllEnvs();
 	for (const path of cleanup.splice(0))
 		await rm(path, { recursive: true, force: true });
 });
@@ -26,16 +27,26 @@ async function tempDir(): Promise<string> {
 	return path;
 }
 
-/** Make one Git repository with an `origin` remote and one commit, without Git config writes. */
-async function unboundRepository(): Promise<string> {
-	const path = await tempDir();
-	const env = {
-		...process.env,
+/**
+ * Git environment of the test: no global or system config and a temporary `HOME`, so no Git
+ * config of the user changes what the core sees.
+ */
+function isolatedGitEnv(home: string): Record<string, string> {
+	return {
+		GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_CONFIG_NOSYSTEM: "1",
+		HOME: home,
 		GIT_AUTHOR_NAME: "Fixture",
 		GIT_AUTHOR_EMAIL: "fixture@example.test",
 		GIT_COMMITTER_NAME: "Fixture",
 		GIT_COMMITTER_EMAIL: "fixture@example.test",
 	};
+}
+
+/** Make one Git repository with an `origin` remote and one commit, without Git config writes. */
+async function unboundRepository(home: string): Promise<string> {
+	const path = await tempDir();
+	const env = { ...process.env, ...isolatedGitEnv(home) };
 	for (const args of [
 		["init", "-q", "-b", "main"],
 		["remote", "add", "origin", "git@github.com:example/repo.git"],
@@ -45,46 +56,70 @@ async function unboundRepository(): Promise<string> {
 	return path;
 }
 
+/** Calls that the isolated runtime recorded. Each list must stay empty in an unbound repository. */
+interface RuntimeCalls {
+	/** URLs passed to `fetch`. */
+	fetches: string[];
+	/** Secret store operations and accounts. */
+	secrets: string[];
+	/** URLs passed to `openBrowser`. */
+	browsers: string[];
+}
+
 /**
- * Runtime with temporary directories, a `fetch` that records every call, and a secret store
- * that fails on use. Nothing reaches the network or the user's stores.
+ * Runtime with temporary directories that records every `fetch`, secret store and browser
+ * call. `fetch` fails, so nothing reaches the network, the user's stores or a browser.
  */
 async function isolatedRuntime(): Promise<{
 	runtime: MemoryRuntime;
-	fetches: string[];
+	calls: RuntimeCalls;
 }> {
-	const fetches: string[] = [];
+	const calls: RuntimeCalls = { fetches: [], secrets: [], browsers: [] };
 	const home = await tempDir();
-	/** Secret store operation that fails the test path, because an unbound repository needs no token. */
-	const refuse = async (): Promise<never> => {
-		throw new Error("The secret store must not be used.");
-	};
 	const runtime: MemoryRuntime = {
 		directories: resolveMemoryDirectories({ VAULTWIRE_MEMORY_HOME: home }),
-		secrets: { get: refuse, set: refuse, delete: refuse },
+		secrets: {
+			/** Record one secret read and find nothing. */
+			get: async (account) => {
+				calls.secrets.push(`get:${account}`);
+				return undefined;
+			},
+			/** Record one secret write. */
+			set: async (account) => {
+				calls.secrets.push(`set:${account}`);
+			},
+			/** Record one secret delete. */
+			delete: async (account) => {
+				calls.secrets.push(`delete:${account}`);
+				return false;
+			},
+		},
 		fetch: (async (input: RequestInfo | URL) => {
-			fetches.push(String(input));
+			calls.fetches.push(String(input));
 			throw new Error("No network in tests.");
 		}) as unknown as typeof fetch,
 		now: () => Date.now(),
 		random: (size) => new Uint8Array(size).fill(7),
 		openBrowser: async (url) => {
-			throw new Error(`No browser in tests: ${url}`);
+			calls.browsers.push(url);
 		},
 	};
-	return { runtime, fetches };
+	return { runtime, calls };
 }
 
 describe("Pi extension with the real core in an unbound repository", () => {
 	it("notifies once, refuses the tools, and sends nothing", async () => {
-		const cwd = await unboundRepository();
-		const { runtime, fetches } = await isolatedRuntime();
+		const home = await tempDir();
+		for (const [name, value] of Object.entries(isolatedGitEnv(home)))
+			vi.stubEnv(name, value);
+		const cwd = await unboundRepository(home);
+		const { runtime, calls } = await isolatedRuntime();
 		const pi = fakePi();
 		registerMemoryExtension(pi, {
 			...defaultCore,
 			runtime: async () => runtime,
 		});
-		const ctx = fakeContext("01a27073-fa9b-771d-95ac-4b0cda3ac6b7", cwd);
+		const ctx = fakeContext("01a27073-fa9b-771d-95ac-4b0cda3ac6b7", { cwd });
 
 		const first = await pi.emit(
 			"before_agent_start",
@@ -118,14 +153,29 @@ describe("Pi extension with the real core in an unbound repository", () => {
 			undefined,
 			ctx,
 		);
-		expect(JSON.parse(proposed?.content[0]?.text ?? "")).toEqual({
-			status: "rejected",
-			reason: "memory_unavailable",
+		expect(proposed).toEqual({
+			content: [
+				{
+					type: "text",
+					text: '{"status":"rejected","reason":"memory_unavailable"}',
+				},
+			],
+			details: {},
+			isError: true,
 		});
 		const recalled = await pi.tools
 			.get("memory_recall")
 			?.execute("call-2", { query: "ERR_42" }, undefined, undefined, ctx);
-		expect(recalled?.content[0]?.text).toContain("memory_unavailable");
+		expect(recalled).toEqual({
+			content: [
+				{
+					type: "text",
+					text: '{"status":"refused","reason":"memory_unavailable"}',
+				},
+			],
+			details: {},
+			isError: true,
+		});
 
 		await pi.emit(
 			"tool_result",
@@ -136,6 +186,6 @@ describe("Pi extension with the real core in an unbound repository", () => {
 		await pi.emit("session_shutdown", { reason: "quit" }, ctx);
 
 		expect(ctx.notices).toHaveLength(1);
-		expect(fetches).toEqual([]);
+		expect(calls).toEqual({ fetches: [], secrets: [], browsers: [] });
 	});
 });

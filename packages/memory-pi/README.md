@@ -24,30 +24,59 @@ the first prompt of a session shows one notice to the user. The extension never 
 
 | Pi event or tool | Action |
 |---|---|
-| `before_agent_start`, `messageType: "user"` | Automatic recall within 700 ms. A match becomes one hidden message for the model. A notice goes to the user only. |
-| `agent_settled` | Flush of staged candidates within 1,500 ms, also after an abort. The user sees only acknowledged results and the pending counts. |
+| `input` | Keeps the source of the latest input. |
+| `before_agent_start`, `messageType: "user"` | Automatic recall within 700 ms. A prompt that another extension sent (`input` source `extension`) starts no turn and no recall. A match becomes one hidden message for the model. A notice goes to the user only. Esc stops the wait. |
+| `session_start` | Flushes the entries that earlier sessions of this working directory left staged, oldest first, within one 1,500 ms budget. |
+| `agent_settled` | Flushes the staged candidates of this session within 1,500 ms, also after an abort. The user sees only acknowledged results and the pending counts. |
 | `tool_result`, tool `bash` | Records the command and its outcome (`isError` gives `fail`). Never records output and never changes the result. |
 | `session_shutdown` | Sends nothing. Waits up to 10 seconds for pending flush writes, then up to 10 seconds for a token refresh. |
-| Tool `memory_propose` | Stages one candidate on this machine. |
-| Tool `memory_recall` | Deliberate recall, two calls in each turn. The token never reaches the model. |
+| Tool `memory_propose` | Stages one candidate on this machine. Returns the core result as JSON. A rejection is an error result. |
+| Tool `memory_recall` | Deliberate recall, two calls in each turn. Returns the reference block, or the core refusal as JSON with an error result. Esc stops the wait. The token never reaches the model. |
 
 The skill `memory-recall` tells the model when to call the two tools.
 
 ## Session identity
 
-The local session key is `pi-` plus 32 hex digits of the SHA-256 of the Pi session ID, so any
-`--session-id` value stays inside the sessions folder. The server receives the Pi session ID when
-it is 8 to 128 URL-safe characters, else the local key. A new, resumed or forked session starts
-a new key. Staged entries of an earlier session stay in the store until `vaultwire-memory flush`
-sends them.
+- The local session key and the session ID that the server receives are the same value:
+  `pi-` plus 32 hex digits of the SHA-256 of the Pi session ID. The server never receives a
+  `--session-id` value as it is, and the key always stays inside the sessions folder.
+- `/resume` opens the same Pi session ID, so it keeps the key and the session state.
+- `/new` and `/fork` start a new key.
+- Two Pi processes that open the same session share one key and one session state. The state
+  file lock keeps each write whole, but the two processes share one turn and one recall list.
+
+## Earlier sessions
+
+At each `session_start`, the extension sends the entries that earlier sessions left staged.
+It reads only the header line of each session file in the session folder of this working
+directory. It takes the session that this process just left, and the 64 newest other session
+files that did not change in the last 5 minutes. A newer file can belong to a live Pi process,
+so the extension leaves it to that process. Entries that stay staged go at a later session
+start, or with `vaultwire-memory flush`. The extension never sends at `session_shutdown`.
+
+## Recall blocks in the session history
+
+Pi has no option to keep an injected message out of the session file. Each recall block is a
+`custom_message` entry with `display: false`. The TUI does not show it, but the session file
+keeps it, and the model sees it again on later requests of the same session.
+
+- A forked session copies the recall blocks of its parent, but its key starts with no recalled
+  texts. Before the core check, `memory_propose` refuses with `injected_fact` a learning equal
+  to a condition or learning of any recall block in the current branch.
+- `/export` and `/share` include extension messages (Pi docs, "Export or share a session"). So
+  an exported or shared session contains the recall blocks. Review a session before you share it.
 
 ## In-process exit contract
 
 Pi runs the extension in its own long-lived process. The extension never calls `process.exit`.
 Work that outlives its call, such as a token refresh, finishes in the background. The
-`session_shutdown` handler does step 3 of the core hook exit contract before Pi exits.
+`session_shutdown` handler does step 3 of the core hook exit contract before Pi exits. A
+deliberate or automatic recall that Esc stops also continues in the background inside its own
+deadline. A propose is never stopped early, because the core can already stage the entry.
 
-## Pi 1.8.0 probe (2026-12-13)
+## Pi 1.8.0 facts
+
+### Confirmed by a probe (2026-12-13)
 
 A probe extension ran with `pi --print --no-session --no-extensions --no-skills`, two prompts and
 three model calls.
@@ -60,3 +89,17 @@ three model calls.
 | `agent_settled` | Pi awaits the handler. The next `before_agent_start` started after it ended. |
 | `session_shutdown` | Pi awaits the handler (`reason: "quit"`) before it exits. |
 | `ctx.ui.notify` | Does not throw in print mode, where `ctx.hasUI` is `false`. |
+
+### Taken from the Pi docs, not probed
+
+| Fact | Source |
+|---|---|
+| `input` gives `source`: `interactive`, `rpc` or `extension` (`pi.sendUserMessage`). | `docs/extensions.md`, "input" |
+| `session_start` gives `reason` and `previousSessionFile` for `new`, `resume` and `fork`. | `docs/extensions.md`, "session_start" |
+| `ctx.sessionManager` gives `getSessionDir`, `getSessionFile` and `getBranch`. | `docs/extensions.md`, "ctx.sessionManager" |
+| A session file starts with a header line `{"type":"session","id":...}`. | `docs/session-format.md` |
+| A forked session holds the entries of its parent branch. | `docs/sessions.md`, `docs/session-format.md` |
+| A tool result with `isError: true` reaches the model as an error. | `docs/extensions.md`, "Custom Tools" |
+| `ctx.signal` is the abort signal of the active run. Esc aborts it. | `docs/extensions.md`, "ctx.signal" |
+| No option keeps an injected message out of the session file. | `docs/extensions.md`, "before_agent_start" |
+| `/export` and `/share` include extension messages. | `docs/sessions.md` |

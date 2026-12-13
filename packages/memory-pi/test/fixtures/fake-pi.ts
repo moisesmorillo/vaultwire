@@ -4,6 +4,7 @@ import type {
 	PiExtensionApi,
 	PiHandler,
 	PiNotifyLevel,
+	PiSessionEntry,
 	PiToolDefinition,
 } from "@memory-pi/pi-api";
 
@@ -57,23 +58,44 @@ export interface FakeContext extends PiContext {
 	notices: { message: string; level?: PiNotifyLevel }[];
 }
 
-/** Make one {@link FakeContext} for `sessionId` in `cwd`. */
+/** Options of {@link fakeContext}. */
+export interface FakeContextOptions {
+	/** Working directory. Defaults to `/work/repo`. */
+	cwd?: string;
+	/** Whether the context has a UI. Defaults to `true`. */
+	hasUI?: boolean;
+	/** Session folder. Defaults to a path that does not exist. */
+	sessionDir?: string;
+	/** Current session file. Defaults to `undefined`. */
+	sessionFile?: string;
+	/** Entries of the current branch. Defaults to none. */
+	branch?: PiSessionEntry[];
+	/** Abort signal of the active run. */
+	signal?: AbortSignal;
+}
+
+/** Make one {@link FakeContext} for `sessionId`. */
 export function fakeContext(
 	sessionId: string,
-	cwd = "/work/repo",
-	hasUI = true,
+	options: FakeContextOptions = {},
 ): FakeContext {
 	const notices: FakeContext["notices"] = [];
 	return {
-		cwd,
-		hasUI,
+		cwd: options.cwd ?? "/work/repo",
+		hasUI: options.hasUI ?? true,
 		notices,
+		signal: options.signal,
 		ui: {
 			/** Record one notice. */
 			notify(message, level) {
 				notices.push({ message, level });
 			},
 		},
-		sessionManager: { getSessionId: () => sessionId },
+		sessionManager: {
+			getSessionId: () => sessionId,
+			getSessionDir: () => options.sessionDir ?? "/nonexistent/sessions",
+			getSessionFile: () => options.sessionFile,
+			getBranch: () => options.branch ?? [],
+		},
 	};
 }
