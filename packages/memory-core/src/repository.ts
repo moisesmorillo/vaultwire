@@ -43,6 +43,28 @@ export type RepositoryResolution =
 const GIT_TIMEOUT_MS = 2_000;
 
 /**
+ * Real path of the common Git directory of `cwd`, from `git rev-parse --git-common-dir`.
+ * Returns `null` outside a repository. It reads no remote, so a disconnect can find the
+ * binding of a checkout whose `origin` changed or went away.
+ */
+export async function resolveCommonDir(
+	cwd: string,
+	run: CommandRunner = runCommand,
+): Promise<string | null> {
+	const common = await run("git", ["rev-parse", "--git-common-dir"], {
+		cwd,
+		timeoutMs: GIT_TIMEOUT_MS,
+	});
+	const raw = common.stdout.trim();
+	if (common.code !== 0 || raw === "") return null;
+	try {
+		return await realpath(isAbsolute(raw) ? raw : resolve(cwd, raw));
+	} catch {
+		return null;
+	}
+}
+
+/**
  * Resolve the repository of `cwd`. Runs `git rev-parse --git-common-dir` and
  * `git config --get-all remote.origin.url`. The config read applies no `insteadOf` rule.
  */
@@ -50,19 +72,8 @@ export async function resolveRepository(
 	cwd: string,
 	run: CommandRunner = runCommand,
 ): Promise<RepositoryResolution> {
-	const common = await run("git", ["rev-parse", "--git-common-dir"], {
-		cwd,
-		timeoutMs: GIT_TIMEOUT_MS,
-	});
-	const raw = common.stdout.trim();
-	if (common.code !== 0 || raw === "")
-		return { ok: false, reason: "not_a_repository" };
-	let commonDir: string;
-	try {
-		commonDir = await realpath(isAbsolute(raw) ? raw : resolve(cwd, raw));
-	} catch {
-		return { ok: false, reason: "not_a_repository" };
-	}
+	const commonDir = await resolveCommonDir(cwd, run);
+	if (commonDir === null) return { ok: false, reason: "not_a_repository" };
 	const urls = await run(
 		"git",
 		["config", "--get-all", `remote.${PINNED_REMOTE}.url`],

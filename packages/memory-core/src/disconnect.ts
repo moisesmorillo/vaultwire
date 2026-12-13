@@ -12,7 +12,7 @@ import {
 	writePrivateJson,
 } from "@memory-core/files";
 import { MEMORY_PATHS, revokeGrant } from "@memory-core/oauth";
-import { resolveRepository } from "@memory-core/repository";
+import { resolveCommonDir } from "@memory-core/repository";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { postMemory } from "@memory-core/service";
 import { removeStagedForBinding } from "@memory-core/staging";
@@ -22,6 +22,7 @@ import {
 	type RepositoryBinding,
 	readTokens,
 	removeBinding,
+	type StoredTokens,
 } from "@memory-core/store";
 import { z } from "zod";
 
@@ -30,9 +31,10 @@ export interface DisconnectReport {
 	/** `local_disconnected` when a binding existed and is now gone, else `not_bound`. */
 	local: "local_disconnected" | "not_bound";
 	/**
-	 * `remote_revoked` when a handshake with the old token fails with `401` after the
-	 * revocation request. `remote_revocation_pending` otherwise: the owner can find the grant
-	 * reference in the console. `not_attempted` when no binding existed.
+	 * `remote_revoked` when the token endpoint accepted the revocation with `200` and a
+	 * handshake with the old access token then fails with `401`. A `401` alone proves nothing,
+	 * because an expired access token also gets it. `remote_revocation_pending` otherwise: the
+	 * owner can find the grant reference in the console. `not_attempted` when no binding existed.
 	 */
 	remote: "remote_revoked" | "remote_revocation_pending" | "not_attempted";
 	/** Staged entries that the disconnect removed. */
@@ -55,8 +57,12 @@ const PendingFileSchema = z
 	.object({ version: z.literal(1), items: z.array(PendingRevocationSchema) })
 	.strict();
 
-/** Add one pending revocation reference. It holds the client ID and no token. */
-async function recordPending(
+/**
+ * Add one pending revocation reference to `pending-revocations.json` in the state directory.
+ * It holds the client ID, binding ID, origin, scope label and time, and no token. Enrollment
+ * also calls it when the revocation of a replaced grant fails.
+ */
+export async function recordPendingRevocation(
 	runtime: MemoryRuntime,
 	binding: RepositoryBinding,
 ): Promise<void> {
@@ -75,20 +81,26 @@ async function recordPending(
 }
 
 /**
- * Disconnect the repository of `cwd`. Steps: revoke the refresh token (RFC 7009), confirm with
- * one handshake that must fail with `401`, then delete the tokens, the binding and the staged
- * entries. The local steps run whatever the remote outcome is.
- * `options.timeoutMs` is the budget of each remote call, default 3,000 ms.
+ * Disconnect the repository of `cwd`. The binding comes from the common Git directory alone,
+ * so a changed, refused or missing `origin` does not hide it.
+ *
+ * Order (plan item 11):
+ * 1. Read the tokens, then delete the tokens, the binding and the staged entries locally.
+ * 2. Revoke the refresh token at the token endpoint (RFC 7009).
+ * 3. Confirm with one handshake with the old access token, which must fail with `401`.
+ *
+ * The local steps run whatever the remote outcome is. A failed or unconfirmed revocation
+ * records a pending reference. `options.timeoutMs` is the budget of each remote call,
+ * default 3,000 ms.
  */
 export async function disconnect(
 	runtime: MemoryRuntime,
 	options: { cwd: string; timeoutMs?: number },
 ): Promise<DisconnectReport> {
 	const timeoutMs = options.timeoutMs ?? 3_000;
-	const resolution = await resolveRepository(options.cwd);
-	const binding = resolution.ok
-		? await findBinding(runtime, resolution.commonDir)
-		: undefined;
+	const commonDir = await resolveCommonDir(options.cwd);
+	const binding =
+		commonDir === null ? undefined : await findBinding(runtime, commonDir);
 	if (!binding)
 		return {
 			local: "not_bound",
@@ -96,31 +108,45 @@ export async function disconnect(
 			removed_candidates: 0,
 		};
 	const tokens = await readTokens(runtime, binding.binding_id);
-	let remote: DisconnectReport["remote"] = "remote_revocation_pending";
-	if (tokens) {
-		await revokeGrant(
-			runtime,
-			binding.origin,
-			tokens,
-			AbortSignal.timeout(timeoutMs),
-		);
-		const check = await postMemory(runtime, {
-			origin: binding.origin,
-			path: MEMORY_PATHS.handshake,
-			token: tokens.access_token,
-			body: {
-				remote: binding.raw_remote,
-				session: `disconnect-${binding.binding_id.slice(0, 8)}`,
-			},
-			timeoutMs,
-		});
-		if (check.kind === "reply" && check.status === 401)
-			remote = "remote_revoked";
-	}
 	await deleteTokens(runtime, binding.binding_id);
 	await removeBinding(runtime, binding.binding_id);
 	const removed = await removeStagedForBinding(runtime, binding.binding_id);
+	const remote = tokens
+		? await revokeAndConfirm(runtime, binding, tokens, timeoutMs)
+		: "remote_revocation_pending";
 	if (remote === "remote_revocation_pending")
-		await recordPending(runtime, binding);
+		await recordPendingRevocation(runtime, binding);
 	return { local: "local_disconnected", remote, removed_candidates: removed };
+}
+
+/**
+ * Revoke the grant of `tokens` and confirm it. Returns `remote_revoked` only when the token
+ * endpoint answered `200` and a handshake with the old access token then got `401`.
+ */
+async function revokeAndConfirm(
+	runtime: MemoryRuntime,
+	binding: RepositoryBinding,
+	tokens: StoredTokens,
+	timeoutMs: number,
+): Promise<"remote_revoked" | "remote_revocation_pending"> {
+	const accepted = await revokeGrant(
+		runtime,
+		binding.origin,
+		tokens,
+		AbortSignal.timeout(timeoutMs),
+	);
+	if (accepted !== true) return "remote_revocation_pending";
+	const check = await postMemory(runtime, {
+		origin: binding.origin,
+		path: MEMORY_PATHS.handshake,
+		token: tokens.access_token,
+		body: {
+			remote: binding.raw_remote,
+			session: `disconnect-${binding.binding_id.slice(0, 8)}`,
+		},
+		timeoutMs,
+	});
+	return check.kind === "reply" && check.status === 401
+		? "remote_revoked"
+		: "remote_revocation_pending";
 }

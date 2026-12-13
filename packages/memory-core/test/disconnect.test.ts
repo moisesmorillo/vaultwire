@@ -8,7 +8,9 @@ import { listStaged } from "@memory-core/staging";
 import {
 	enrolledService,
 	type FakeReply,
+	FIXTURE_ACCESS,
 	FIXTURE_REFRESH,
+	git,
 	handshakeReply,
 	makeRepository,
 	recallReply,
@@ -16,13 +18,32 @@ import {
 } from "@memory-core/test-fixtures/service";
 import { describe, expect, it } from "vitest";
 
-/** Enroll, stage one candidate, then answer later handshakes with `handshake`. */
-async function boundWithCandidate(handshake: () => FakeReply) {
+/** Token reply of the fake token endpoint before the disconnect. */
+const TOKENS: FakeReply = {
+	status: 200,
+	body: {
+		access_token: FIXTURE_ACCESS,
+		refresh_token: FIXTURE_REFRESH,
+		token_type: "bearer",
+		expires_in: 3600,
+		scope: "memory:recall memory:capture",
+	},
+};
+
+/**
+ * Enroll, stage one candidate, then answer later handshakes with `handshake`. After the
+ * enrollment, the token endpoint answers a revocation with `revocation`, default `200`.
+ */
+async function boundWithCandidate(
+	handshake: () => FakeReply,
+	revocation: () => FakeReply = () => ({ status: 200 }),
+) {
 	let enrolled = false;
 	const fixture = await enrolledService({
 		"POST /memory/v1/handshake": () =>
 			enrolled ? handshake() : handshakeReply(),
 		"POST /memory/v1/recall": () => recallReply([]),
+		"POST /oauth/token": () => (enrolled ? revocation() : TOKENS),
 	});
 	const context = {
 		sessionKey: "claude-1",
@@ -99,6 +120,73 @@ describe("disconnect", () => {
 			expect(runtime.secrets.secrets.size).toBe(0);
 		},
 	);
+
+	it("reports a pending revocation when the revocation fails, also when the old token gets 401", async () => {
+		const { runtime, repository } = await boundWithCandidate(
+			() => ({ status: 401, body: { error: "expired", message: "x" } }),
+			() => ({ status: 503, body: { error: "unavailable" } }),
+		);
+		const report = await disconnect(runtime, { cwd: repository.path });
+		expect(report).toEqual({
+			local: "local_disconnected",
+			remote: "remote_revocation_pending",
+			removed_candidates: 1,
+		});
+		const pending = await readFile(
+			join(runtime.directories.state, "pending-revocations.json"),
+			"utf8",
+		);
+		expect(pending).toContain("client1");
+	});
+
+	it.each([
+		["no origin", (path: string) => git(path, "remote", "remove", "origin")],
+		[
+			"a refused remote",
+			(path: string) =>
+				git(path, "remote", "set-url", "origin", "file:///tmp/elsewhere"),
+		],
+		[
+			"an ambiguous remote",
+			(path: string) =>
+				git(
+					path,
+					"config",
+					"--add",
+					"remote.origin.url",
+					"git@github.com:o/r.git",
+				),
+		],
+	])(
+		"finds the binding by the common Git directory alone with %s",
+		async (_name, change) => {
+			const { runtime, repository } = await boundWithCandidate(() => ({
+				status: 401,
+				body: { error: "revoked", message: "x" },
+			}));
+			change(repository.path);
+			const report = await disconnect(runtime, { cwd: repository.path });
+			expect(report).toEqual({
+				local: "local_disconnected",
+				remote: "remote_revoked",
+				removed_candidates: 1,
+			});
+			expect(runtime.secrets.secrets.size).toBe(0);
+		},
+	);
+
+	it("deletes the local grant before the remote revocation", async () => {
+		let secretsAtRevocation = -1;
+		const fixture = await boundWithCandidate(
+			() => ({ status: 401, body: { error: "revoked", message: "x" } }),
+			() => {
+				secretsAtRevocation = fixture.runtime.secrets.secrets.size;
+				return { status: 200 };
+			},
+		);
+		await disconnect(fixture.runtime, { cwd: fixture.repository.path });
+		expect(secretsAtRevocation).toBe(0);
+	});
 
 	it("reports an unbound repository", async () => {
 		const { path } = await makeRepository();
