@@ -746,7 +746,7 @@ The Worker advertises `vault:read`, `vault:write`, and `vault:delete`. With `MEM
 | `adapter` | `memory:recall memory:capture` | One project, pinned remote |
 | `importer` | `memory:import` | None |
 
-Any other memory scope set fails with `400` at authorization. A memory token fails with `401` on every `/v1` route, every `/mcp` tool, listing, feed, history and export. A vault token fails with `401` on every memory route. The rest of this section is about vault scopes. `vault:read` is mandatory at owner consent. Owners can grant either requested optional scope or both. `vault:write` does not imply `vault:delete`. The provider challenge accepts the full vocabulary, but token grants contain only selected requested scopes. Each `/v1` route and each MCP tool declares its scope (§6.1, §8). The Worker enforces scope on every request, and the Durable Object checks it again.
+Any other memory scope set fails with `400` at authorization. A refresh may narrow an adapter grant to `memory:recall`. A refresh that asks for a memory scope set with no role fails with `400 invalid_scope`, and the grant stays valid. A memory token fails with `401` on every `/v1` route, every `/mcp` tool, listing, feed, history and export. A vault token fails with `401` on every memory route. The rest of this section is about vault scopes. `vault:read` is mandatory at owner consent. Owners can grant either requested optional scope or both. `vault:write` does not imply `vault:delete`. The provider challenge accepts the full vocabulary, but token grants contain only selected requested scopes. Each `/v1` route and each MCP tool declares its scope (§6.1, §8). The Worker enforces scope on every request, and the Durable Object checks it again.
 
 ### 9.4 Token storage on devices
 
