@@ -225,6 +225,22 @@ export async function stagingKeys(runtime: MemoryRuntime): Promise<string[]> {
 }
 
 /**
+ * Session keys whose staging file holds at least one entry, sorted. A host uses it to find
+ * entries that an ended session left staged, also for a session without a host session file.
+ * A file that does not parse counts as empty. A missing staging folder gives no key.
+ */
+export async function stagedSessionKeys(
+	runtime: MemoryRuntime,
+): Promise<string[]> {
+	const keys: string[] = [];
+	for (const key of await stagingKeys(runtime)) {
+		const entries = await listStaged(runtime, key).catch(() => []);
+		if (entries.length > 0) keys.push(key);
+	}
+	return keys.sort();
+}
+
+/**
  * Remove every staged entry of `bindingId`, in every session file. Returns the count. A
  * disconnect calls it, because an entry cannot send after its grant is gone.
  */

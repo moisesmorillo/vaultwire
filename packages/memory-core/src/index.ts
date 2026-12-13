@@ -23,6 +23,7 @@ export {
 	flushStaged,
 	settlePendingFlush,
 } from "@memory-core/flush";
+export { referenceFingerprints } from "@memory-core/format";
 export { main } from "@memory-core/main";
 export { settlePendingRefresh } from "@memory-core/oauth";
 export {
@@ -56,7 +57,9 @@ export {
 	type SessionContext,
 	SessionNotFoundError,
 	sessionWrittenAt,
+	textFingerprint,
 } from "@memory-core/session";
+export { stagedSessionKeys } from "@memory-core/staging";
 export {
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
