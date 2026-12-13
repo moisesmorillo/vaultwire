@@ -55,6 +55,7 @@ export {
 	hostSessionOf,
 	type SessionContext,
 	SessionNotFoundError,
+	sessionWrittenAt,
 } from "@memory-core/session";
 export {
 	MEMORY_PROPOSE_TOOL,

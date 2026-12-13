@@ -4,6 +4,7 @@ import {
 	automaticRecall,
 	hostSessionOf,
 	SessionNotFoundError,
+	sessionWrittenAt,
 } from "@memory-core/index";
 import { readSession, updateSession } from "@memory-core/session";
 import {
@@ -11,6 +12,25 @@ import {
 	testRuntime,
 } from "@memory-core/test-fixtures/service";
 import { describe, expect, it } from "vitest";
+
+describe("sessionWrittenAt", () => {
+	it("gives the last write time of a session state, or undefined", async () => {
+		const runtime = await testRuntime();
+		expect(await sessionWrittenAt(runtime, "claude-1")).toBeUndefined();
+		const before = Date.now();
+		await automaticRecall(runtime, {
+			sessionKey: "claude-1",
+			hostSessionId: "session-0001",
+			cwd: (await makeRepository()).path,
+			turnId: "turn-1",
+			prompt: "fix parseRemote",
+			startedAt: performance.now(),
+		});
+		const written = await sessionWrittenAt(runtime, "claude-1");
+		expect(written).toBeGreaterThanOrEqual(before - 1_000);
+		await expect(sessionWrittenAt(runtime, "../x")).rejects.toThrow();
+	});
+});
 
 describe("hostSessionOf", () => {
 	it("returns undefined for a session key without state", async () => {

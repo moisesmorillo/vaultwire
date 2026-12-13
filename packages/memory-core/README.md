@@ -11,9 +11,13 @@ The core gives:
   `interrupted`). `classifyTestRun` refuses a background or interrupted run, and a command whose
   exit status can differ from the status of the command that the model ran: a pipe, `;`,
   `||`, `&`, a line break, `!`, command or process substitution and `$'…'`. A pipeline counts
-  only after `set -o pipefail &&`, with `tail`, `tee` or `cat` after the runner. The command
-  must also start with a known test runner (`not_a_test_runner` otherwise), after assignments,
-  one `cd <dir> &&` and `env` with assignments. See `TEST_RUNNERS` in `src/commands.ts`.
+  only after `set -o pipefail &&`, `set -euo pipefail &&` or `set -o errexit -o pipefail &&`,
+  with `tail`, `tee` or `cat` after the runner. The command must also start with a known test
+  runner (`not_a_test_runner` otherwise), after assignments, one `cd <dir> &&` and `env` with
+  assignments. A runner path counts only in a `node_modules/.bin` folder. Runner arguments
+  may not hold shell text. See `TEST_RUNNERS` in `src/commands.ts`.
+- `sessionWrittenAt` gives the last write time of a session state, so a host can reject a
+  state file from an earlier process with the same PID.
   `observeTest` returns the reason of a skip.
 - `enrollCommand` and `flushCommand` for the commands that a host shows to the user. Without an
   argument they name the program on `PATH`. With the absolute path of a host program bundle,

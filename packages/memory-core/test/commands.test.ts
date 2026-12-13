@@ -20,6 +20,8 @@ describe("exitStatusCanBeMasked", () => {
 		"set -o pipefail && bun run test | cat",
 		"set -o pipefail && bun run test | tee out.log | tail -5",
 		"env FOO=1 bun run test",
+		"set -euo pipefail && bun run test | tee out.log",
+		"set -o errexit -o pipefail && bun run test | tail -5",
 	])("keeps %s", (command) => {
 		expect(exitStatusCanBeMasked(command)).toBe(false);
 	});
@@ -44,7 +46,8 @@ describe("exitStatusCanBeMasked", () => {
 		"bun run test > >(tee out.log)",
 		"bun run test $'\\x3b'",
 		"set -o pipefail; bun run test | tail -5",
-		"set -euo pipefail && bun run test | tee out.log",
+		"set -euo pipefail; bun run test | tee out.log",
+		"set -eo pipefail && bun run test | tee out.log",
 		"set -o pipefail && bun run test | tail -5; true",
 		"set -o pipefail; bun run test || true",
 		"set -e; bun run test | tail -5",
@@ -93,6 +96,17 @@ describe("classifyTestRun test runner allowlist", () => {
 		"bun run build && bun run test",
 		"set -o pipefail && bun run test | tail -5",
 		"cd packages/x && set -o pipefail && bun run test | tee out.log",
+		"set -euo pipefail && bun run test | tail -5",
+		"set -o errexit -o pipefail && bun run test | tail -5",
+		"bun run test 2>&1",
+		"bun run test &> out.log",
+		'npm test -- --grep "parse remote"',
+		"./node_modules/.bin/vitest run",
+		"node_modules/.bin/jest",
+		"packages/x/node_modules/.bin/vitest run",
+		"/repo/node_modules/.bin/vitest run",
+		"make -j4 test",
+		"go test -run TestParse ./...",
 	])("accepts %s", (command) => {
 		expect(classifyTestRun({ command, outcome: "pass" })).toBeNull();
 	});
@@ -140,10 +154,41 @@ describe("classifyTestRun test runner allowlist", () => {
 		"deno eval 'Deno.exit(0)'",
 		"go run main.go",
 		"set -o pipefail && echo ok | tail -1",
+		"yarn exec 'bun test; true'",
+		"npx 'vitest; true'",
+		'pnpm exec "vitest || true"',
+		"bun test 'a|b'",
+		"bun test 'a&b'",
+		"bun test 'a\nb'",
+		"bun test '$(true)'",
+		"bun test 'a`b`'",
+		"make -i test",
+		"make -ki test",
+		"make --ignore-errors test",
+		"make SHELL=/bin/true test",
+		"SHELL=/bin/true make test",
+		"MAKEFLAGS=-i make test",
+		"go test -exec /bin/true ./...",
+		"go test -exec=/bin/true ./...",
+		"go test -toolexec /bin/true ./...",
+		"../node_modules/.bin/vitest run",
+		"node_modules/../node_modules/.bin/vitest run",
+		"/usr/bin/make test",
+		"/opt/bin/vitest run",
+		"./vitest run",
+		"node_modules/.bin/sh -c 'true'",
+		"./node_modules/.bin/node -e 'process.exit(0)'",
+		"node_modules/bin/vitest run",
 	])("refuses %s", (command) => {
 		expect(classifyTestRun({ command, outcome: "pass" })).toBe(
 			"not_a_test_runner",
 		);
+	});
+
+	it("treats a quoted test name with a separator as a runner argument risk", () => {
+		expect(
+			classifyTestRun({ command: 'bun test "a;b"', outcome: "fail" }),
+		).toBe("not_a_test_runner");
 	});
 
 	it("keeps the mask reason before the runner check", () => {

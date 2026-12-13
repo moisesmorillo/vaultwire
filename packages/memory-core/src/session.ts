@@ -6,6 +6,7 @@
  * @packageDocumentation
  */
 import { createHash } from "node:crypto";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	readPrivateJson,
@@ -250,6 +251,20 @@ export async function patchSession(
 		},
 		{ signal },
 	);
+}
+
+/**
+ * Time of the last write of the state of `sessionKey`, in epoch milliseconds (file mtime), or
+ * `undefined` when the key holds no state. A host uses it to reject a state file that is older
+ * than the process that the key names, after a PID reuse. Throws for a key that could leave
+ * the sessions directory.
+ */
+export async function sessionWrittenAt(
+	runtime: MemoryRuntime,
+	sessionKey: string,
+): Promise<number | undefined> {
+	const path = sessionPath(runtime, sessionKey);
+	return (await stat(path).catch(() => undefined))?.mtimeMs;
 }
 
 /**

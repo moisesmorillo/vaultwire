@@ -229,7 +229,7 @@ const SHELL_PROGRAMS: ReadonlySet<string> = new Set([
 	"busybox",
 ]);
 
-/** Programs that may follow a test runner in a pipeline after `set -o pipefail`. */
+/** Programs that may follow a test runner in a pipeline after a pipefail command. */
 const PIPE_SINKS: ReadonlySet<string> = new Set(["tail", "tee", "cat"]);
 
 /**
@@ -248,18 +248,74 @@ function programWords(words: readonly Word[]): string[] | null {
 	return texts[0]?.startsWith("-") ? null : texts;
 }
 
+/**
+ * Runner name of a program word: the word itself without a slash (and `./gradlew`), or the
+ * base name of a path whose folder ends in `node_modules/.bin`. Any other path, and any path
+ * with a `..` part, gives `undefined`.
+ */
+function runnerName(word: string): string | undefined {
+	if (!word.includes("/") || word === "./gradlew") return word;
+	const parts = word.split("/");
+	if (parts.includes("..")) return undefined;
+	const name = parts[parts.length - 1];
+	return parts.length >= 3 &&
+		parts[parts.length - 3] === "node_modules" &&
+		parts[parts.length - 2] === ".bin" &&
+		name !== undefined &&
+		!name.includes("/")
+		? name
+		: undefined;
+}
+
+/** Text in a quoted word that a runner could pass to a shell: `;`, `|`, `&`, a line break, `$(`, a backquote. */
+const SHELL_TEXT = /[;|&\n`]|\$\(/;
+
+/** `make` options that ignore failed recipes: `-i`, a short flag group with `i`, `--ignore-errors`. */
+const MAKE_IGNORE_OPTIONS = /^(-[A-Za-z0-9]*i[A-Za-z0-9]*|--ignore-errors)$/;
+
+/** `go test` options that run the test binary or the tools through another program. */
+const GO_EXEC_OPTIONS = /^--?(exec|toolexec)(=.*)?$/;
+
+/** Assignments that change how `make` runs recipes. Refused before any runner. */
+const MAKE_ASSIGNMENT = /^(SHELL|MAKEFLAGS|GNUMAKEFLAGS|MFLAGS)=/;
+
 /** True when `words` (from the program on) start with a known test runner. */
 function isTestRunner(words: readonly string[]): boolean {
+	const name = words[0] === undefined ? undefined : runnerName(words[0]);
+	if (name === undefined) return false;
+	const named = [name, ...words.slice(1)];
 	const runner = TEST_RUNNERS.find((prefix) =>
-		prefix.every((word, index) => words[index] === word),
+		prefix.every((word, index) => named[index] === word),
 	);
 	if (runner === undefined) return false;
-	const rest = words.slice(runner.length);
+	const rest = named.slice(runner.length);
 	if (runner[0] === "bundle") return isTestRunner(rest);
 	if (rest.some((word) => SHELL_PROGRAMS.has(programName(word)))) return false;
+	if (
+		runner[0] === "make" &&
+		rest.some(
+			(word) => MAKE_IGNORE_OPTIONS.test(word) || MAKE_ASSIGNMENT.test(word),
+		)
+	)
+		return false;
+	if (runner[0] === "go" && rest.some((word) => GO_EXEC_OPTIONS.test(word)))
+		return false;
 	return !(
 		SCRIPT_RUNNERS.has(runner[0] ?? "") &&
 		rest.some((word) => INLINE_CODE_OPTIONS.test(word))
+	);
+}
+
+/**
+ * True when a simple command can run other shell text through its words: a quoted word that
+ * holds {@link SHELL_TEXT}, or an assignment from {@link MAKE_ASSIGNMENT}. Unquoted words
+ * cannot hold these, because the tokenizer refuses or splits them, except the redirections.
+ */
+function holdsShellText(words: readonly Word[]): boolean {
+	return words.some(
+		(word) =>
+			(word.quoted && SHELL_TEXT.test(word.text)) ||
+			MAKE_ASSIGNMENT.test(word.text),
 	);
 }
 
@@ -269,14 +325,20 @@ function firstProgram(segment: Segment): string | undefined {
 	return words?.[0] === undefined ? undefined : programName(words[0]);
 }
 
-/** True for exactly `set -o pipefail`. */
+/** The accepted forms of the pipefail command, word for word. */
+const PIPEFAIL_FORMS: readonly (readonly string[])[] = [
+	["set", "-o", "pipefail"],
+	["set", "-euo", "pipefail"],
+	["set", "-o", "errexit", "-o", "pipefail"],
+];
+
+/** True for exactly one of {@link PIPEFAIL_FORMS}. */
 function isPipefail(segment: Segment): boolean {
 	const words = segment.words.map((word) => word.text);
-	return (
-		words.length === 3 &&
-		words[0] === "set" &&
-		words[1] === "-o" &&
-		words[2] === "pipefail"
+	return PIPEFAIL_FORMS.some(
+		(form) =>
+			form.length === words.length &&
+			form.every((word, index) => words[index] === word),
 	);
 }
 
@@ -304,8 +366,9 @@ function pipelines(segments: readonly Segment[]): Segment[][] {
  *   break, `||`, `|&` and a background `&` outside quotes;
  * - an unquoted `!` word, which inverts a status;
  * - `;` anywhere;
- * - a pipeline, except after `set -o pipefail &&` (exactly that), when each stage after the
- *   first is `tail`, `tee` or `cat`. Pipefail then makes the pipeline fail when any stage
+ * - a pipeline, except after `set -o pipefail &&`, `set -euo pipefail &&` or
+ *   `set -o errexit -o pipefail &&` (exactly these), when each stage after the first is
+ *   `tail`, `tee` or `cat`. Pipefail then makes the pipeline fail when any stage
  *   fails, and these stages read all their input. `head` or `grep -q` can stop early.
  *
  * It keeps `&&`, assignments and the redirections `2>&1`, `&>` and `>&`.
@@ -337,10 +400,13 @@ export function exitStatusCanBeMasked(command: string): boolean {
 
 /**
  * True when every pipeline of `command` runs a known test runner: after one optional leading
- * `cd <dir> &&` and one optional `set -o pipefail &&`, the first stage of each pipeline must
+ * `cd <dir> &&` and one optional pipefail command, the first stage of each pipeline must
  * start with a runner from {@link TEST_RUNNERS}, after assignments and `env` with assignments.
- * Runner arguments may not name a shell, and JavaScript runners may not take an inline-code
- * option such as `-e` or `-c`. A command without a runner gives false.
+ * A runner path counts only in a `node_modules/.bin` folder ({@link runnerName}). Runner
+ * arguments may not name a shell or hold shell text ({@link holdsShellText}). JavaScript
+ * runners may not take an inline-code option such as `-e` or `-c`. `make` may not ignore
+ * errors or change its shell, and `go test` may not run through `-exec` or `-toolexec`. A
+ * command without a runner gives false.
  */
 export function runsTestRunner(command: string): boolean {
 	const segments = splitCommand(command);
@@ -355,7 +421,9 @@ export function runsTestRunner(command: string): boolean {
 	return (
 		groups.length > 0 &&
 		groups.every((group) => {
-			const words = group[0] ? programWords(group[0].words) : null;
+			const segment = group[0];
+			if (segment === undefined || holdsShellText(segment.words)) return false;
+			const words = programWords(segment.words);
 			return words !== null && isTestRunner(words);
 		})
 	);

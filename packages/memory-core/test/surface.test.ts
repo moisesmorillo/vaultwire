@@ -104,7 +104,7 @@ describe("tool definitions", () => {
 		expect(recall.required).toEqual(["query"]);
 		expect(MEMORY_PROPOSE_TOOL.description).not.toMatch(/saved/i);
 		expect(MEMORY_PROPOSE_TOOL.description).toContain(
-			"A cited test command must run alone, with no pipe, ;, ||, & or redirection that hides its exit status.",
+			"The only accepted pipe form is set -o pipefail && <runner> | tail, tee or cat",
 		);
 	});
 });
