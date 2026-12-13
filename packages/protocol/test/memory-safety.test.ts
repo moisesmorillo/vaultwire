@@ -122,15 +122,31 @@ describe("findMemoryTextHazard", () => {
 		["repeated assignments", "password=".repeat(455)],
 		["repeated URL starts", "a://b:".repeat(682)],
 	])("checks 4 KiB of %s in linear time", (_name, text) => {
-		const started = performance.now();
-		findMemoryTextHazard(text.slice(0, 4096));
-		expect(performance.now() - started).toBeLessThan(50);
+		const input = text.slice(0, 4096);
+		expect(fastestRunMs(() => findMemoryTextHazard(input))).toBeLessThan(50);
 	});
 
 	it("checks 64 KiB of one scheme character in linear time", () => {
 		const text = "a".repeat(65_536);
-		const started = performance.now();
 		expect(findMemoryTextHazard(text)).toBeNull();
-		expect(performance.now() - started).toBeLessThan(200);
+		expect(fastestRunMs(() => findMemoryTextHazard(text))).toBeLessThan(200);
 	});
 });
+
+/**
+ * Time `run` as the fastest of five calls after one warm-up call. The warm-up keeps cold
+ * compilation out of the measurement, and the minimum drops scheduler noise from parallel
+ * workspace tests on a shared runner. A quadratic scan stays far above the bound on every run.
+ *
+ * @param run - The call to time.
+ * @returns The fastest run in milliseconds.
+ */
+function fastestRunMs(run: () => unknown): number {
+	run();
+	const runs = Array.from({ length: 5 }, () => {
+		const started = performance.now();
+		run();
+		return performance.now() - started;
+	});
+	return Math.min(...runs);
+}
