@@ -35,6 +35,7 @@ import {
 	clearTestVault,
 } from "@worker/test-fixtures/admission";
 import { SCHEMA_V2_RELATIONAL_STATEMENTS } from "@worker/test-fixtures/schema-v2";
+import { testMemoryProjection } from "@worker/test-fixtures/text-files";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { describe, expect, it } from "vitest";
@@ -139,6 +140,7 @@ async function withMutationStore(
 		});
 		const coordinator = new SqliteMutationCoordinator(storage, admissions, {
 			now: () => now,
+			memory: testMemoryProjection(() => now),
 		});
 		await assert({
 			storage,
@@ -797,6 +799,7 @@ describe("native mutation claim lifecycle", () => {
 			});
 			const coordinator = new SqliteMutationCoordinator(storage, admissions, {
 				now: () => now,
+				memory: testMemoryProjection(() => now),
 			});
 			const expectedOriginalId = OperationTicketSchema.shape.id.parse(
 				"1".padStart(32, "0"),

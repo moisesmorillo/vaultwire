@@ -37,6 +37,10 @@ import {
 	type SqliteCapacityLimits,
 	SqliteCapacityPolicy,
 } from "@worker/infrastructure/sqlite/capacity";
+import type {
+	MemoryFileChange,
+	MemoryProjection,
+} from "@worker/infrastructure/sqlite/memory-projection";
 import {
 	mutationClaims,
 	operationAdmissions,
@@ -49,11 +53,19 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
 
 /** Stores the native dependencies for atomic mutation coordination. */
 export class SqliteMutationCoordinator {
-	/** Create a synchronous Drizzle session for durable mutation claims, receipts, and publication. */
+	/**
+	 * Create a synchronous Drizzle session for durable mutation claims, receipts, and publication.
+	 * `ports.memory` projects each committed file change into the memory tables in the same
+	 * transaction.
+	 */
 	constructor(
 		storage: DurableObjectStorage,
 		private readonly admissions: SqliteAdmissionAuthority,
-		private readonly ports: { now: () => number; logger?: Logger },
+		private readonly ports: {
+			now: () => number;
+			logger?: Logger;
+			memory: MemoryProjection;
+		},
 		capacityLimits?: SqliteCapacityLimits,
 	) {
 		this.db = drizzle(storage, { schema: vaultSchema, logger: ports.logger });
@@ -62,6 +74,8 @@ export class SqliteMutationCoordinator {
 
 	private readonly db;
 	private readonly capacity: SqliteCapacityPolicy;
+	/** Set after a committed write whose memory projection threw. Cleared by the Vault. */
+	private memoryRepairRequested = false;
 
 	/** Validate a descriptor and reserve its admission with an optional durable key claim. */
 	async beginMutation(
@@ -427,6 +441,94 @@ export class SqliteMutationCoordinator {
 		});
 	}
 
+	/**
+	 * Run the memory projection after publication, the receipt and the size check, so memory rows
+	 * can never fail the ordinary write. An irrelevant change returns without a savepoint. When the
+	 * database is at its limit, the projection writes nothing. Otherwise it runs in a savepoint. A
+	 * projection that throws, or whose rows cross the limit, rolls back only that savepoint. A
+	 * thrown error then records one `projection_error` issue in a second savepoint, when it fits.
+	 * Each skip or rollback also deletes the projection marker, so a reconcile repairs the path.
+	 * The vault write commits in every case. Returns whether the projection threw, so the caller
+	 * requests a repair alarm after the commit.
+	 */
+	private projectMemory(
+		tx: VaultTransaction,
+		change: MemoryFileChange,
+	): boolean {
+		const memory = this.ports.memory;
+		if (!memory.isRelevant(change)) return false;
+		if (!this.capacity.hasMemoryRoom()) {
+			this.invalidateMemory(tx);
+			return false;
+		}
+		let thrown = false;
+		try {
+			tx.transaction((savepoint) => {
+				memory.afterFileChange(savepoint, change);
+				if (!this.capacity.keepsMemoryRows()) throw new MemoryBudgetExceeded();
+			});
+			return false;
+		} catch (error) {
+			thrown = !(error instanceof MemoryBudgetExceeded);
+			if (thrown)
+				this.inSavepoint(tx, (savepoint) => {
+					memory.recordProjectionError(savepoint, change);
+					if (!this.capacity.keepsMemoryRows())
+						throw new MemoryBudgetExceeded();
+				});
+		}
+		this.invalidateMemory(tx);
+		return thrown;
+	}
+
+	/**
+	 * Return and clear the memory repair request. A committed write sets it when its projection
+	 * threw, never for a capacity skip. The Vault then asks for an alarm within 60 seconds.
+	 */
+	takeMemoryRepairRequest(): boolean {
+		const requested = this.memoryRepairRequested;
+		this.memoryRepairRequested = false;
+		return requested;
+	}
+
+	/** Delete the memory projection marker in a savepoint. A failure never fails the vault write. */
+	private invalidateMemory(tx: VaultTransaction): void {
+		this.inSavepoint(tx, (savepoint) =>
+			this.ports.memory.invalidate(savepoint),
+		);
+	}
+
+	/**
+	 * Run optional memory bookkeeping in a savepoint. A throw rolls back only the savepoint and is
+	 * ignored, because the vault write must still commit.
+	 */
+	private inSavepoint(
+		tx: VaultTransaction,
+		work: (savepoint: VaultTransaction) => void,
+	): void {
+		try {
+			tx.transaction(work);
+		} catch {
+			// Memory bookkeeping is best effort. The next reconcile repairs it.
+		}
+	}
+
+	/** Whether the memory projection needs a reconcile page. One read transaction. */
+	memoryReconcilePending(): boolean {
+		return this.db.transaction((tx) => this.ports.memory.needsReconcile(tx));
+	}
+
+	/**
+	 * Run one memory reconcile page in its own transaction, within the database byte budget.
+	 * Returns whether more pages remain now. A page that stops at the byte limit returns `false`,
+	 * so the next scheduled alarm resumes it.
+	 */
+	reconcileMemoryBatch(): boolean {
+		return this.db.transaction((tx) =>
+			this.ports.memory.reconcileBatch(tx, this.capacity),
+		);
+	}
+
 	/** Check policy, replay receipts, and atomically consume, publish, and store successful results. */
 	commit(
 		context: AuthorizationContext,
@@ -435,7 +537,8 @@ export class SqliteMutationCoordinator {
 		key: IdempotencyKey | undefined,
 		publish: (tx: VaultTransaction) => MutationReceipt,
 	): TextMutationResult {
-		return this.db.transaction((tx) => {
+		let repair = false;
+		const result: TextMutationResult = this.db.transaction((tx) => {
 			let currentEpoch: string;
 			try {
 				currentEpoch = assertPolicyInTransaction(tx, context, operation);
@@ -543,7 +646,25 @@ export class SqliteMutationCoordinator {
 				);
 			}
 			this.capacity.assertPublishedSize(tx, operation.descriptor);
+			repair = this.projectMemory(tx, fileChangeOf(operation));
 			return { ok: true, response };
 		});
+		if (repair) this.memoryRepairRequested = true;
+		return result;
 	}
+}
+
+/** Marks a projection savepoint that would cross the database limit. */
+class MemoryBudgetExceeded extends Error {}
+
+/**
+ * Final file effect of one committed operation for the memory projection. PUT, append, edit and
+ * restore leave a live head at the first path. A rename moves the first path to the second.
+ */
+function fileChangeOf(operation: PreparedOperation): MemoryFileChange {
+	const [path = "", destination = ""] = operation.descriptor.paths;
+	if (operation.descriptor.op === "rename")
+		return { op: "rename", from: path, to: destination };
+	if (operation.descriptor.op === "delete") return { op: "delete", path };
+	return { op: "put", path };
 }

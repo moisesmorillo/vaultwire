@@ -74,6 +74,7 @@ import type {
 	MemoryOwnerActionOutcome,
 } from "@worker/application/memory-owner";
 import type { Env } from "@worker/env";
+import { isMemoryEnabled } from "@worker/infrastructure/auth/oauth";
 import { R2BlobGcStore } from "@worker/infrastructure/r2/blob-gc";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { R2PackedArchiveStore } from "@worker/infrastructure/r2/packed-export";
@@ -86,6 +87,7 @@ import {
 	SqliteMemoryAuthority,
 } from "@worker/infrastructure/sqlite/memory";
 import { SqliteMemoryOwner } from "@worker/infrastructure/sqlite/memory-owner";
+import { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { SqliteNoteQueryStore } from "@worker/infrastructure/sqlite/note-query";
 import { SqlitePackedExportStore } from "@worker/infrastructure/sqlite/packed-exports";
@@ -121,6 +123,24 @@ function nextRetentionNightly(now: number): number {
 	next.setUTCHours(RETENTION_NIGHTLY_HOUR_UTC, 0, 0, 0);
 	if (next.getTime() <= now) next.setUTCDate(next.getUTCDate() + 1);
 	return next.getTime();
+}
+
+/**
+ * Build the memory projection of one Vault from its deployment variables. It is active only when
+ * `MEMORY_ENABLED` is exactly `"true"`, the same rule as the memory OAuth resource. Otherwise
+ * ordinary writes under the pilot root write no memory row, issue or outbox entry. The vector
+ * environment is `SERVICE_ORIGIN`. When it is unset or empty, the projection gets `undefined` and
+ * writes only one `configuration` issue.
+ */
+export function createVaultMemoryProjection(
+	env: Pick<Env, "MEMORY_ENABLED" | "SERVICE_ORIGIN">,
+): MemoryProjection {
+	return new MemoryProjection({
+		enabled: isMemoryEnabled(env),
+		environment: env.SERVICE_ORIGIN || undefined,
+		now: Date.now,
+		newIssueId: () => crypto.randomUUID(),
+	});
 }
 
 /** SQLite-backed authority and alarm owner for one isolated vault id. */
@@ -187,7 +207,10 @@ export class Vault extends DurableObject<Env> {
 		this.mutationCoordinator = new SqliteMutationCoordinator(
 			ctx.storage,
 			this.admissionAuthority,
-			{ now: Date.now },
+			{
+				now: Date.now,
+				memory: createVaultMemoryProjection(env),
+			},
 		);
 		this.readStore = new SqliteReadStore(ctx.storage, this.admissionAuthority, {
 			now: Date.now,
@@ -217,9 +240,10 @@ export class Vault extends DurableObject<Env> {
 			const gcStatus = await this.blobGcService.status();
 			const gcPending =
 				gcStatus.phase !== "idle" && gcStatus.delete_state === "idle";
-			if (alarm === null || exportPending || gcPending)
+			const memoryPending = this.mutationCoordinator.memoryReconcilePending();
+			if (alarm === null || exportPending || gcPending || memoryPending)
 				await ctx.storage.setAlarm(
-					exportPending || gcPending
+					exportPending || gcPending || memoryPending
 						? Date.now() + 1
 						: nextRetentionNightly(Date.now()),
 				);
@@ -235,7 +259,10 @@ export class Vault extends DurableObject<Env> {
 		);
 	}
 
-	/** Run one retention and export batch, then schedule continuation or the next nightly cycle. */
+	/**
+	 * Run one retention, export, blob-GC and memory reconcile batch, then schedule continuation or
+	 * the next nightly cycle. Memory reconcile runs last, so it never delays the other work.
+	 */
 	async alarm(): Promise<void> {
 		await this.initialization;
 		const now = Date.now();
@@ -245,10 +272,11 @@ export class Vault extends DurableObject<Env> {
 			const gcStatus = await this.blobGcService.collectBatch();
 			const gcMore =
 				gcStatus.phase !== "idle" && gcStatus.delete_state === "idle";
+			const memoryMore = this.mutationCoordinator.reconcileMemoryBatch();
 			await this.ctx.storage.setAlarm(
 				exportsPending
 					? now + EXPORT_CONTINUATION_MS
-					: retention.more || gcMore
+					: retention.more || gcMore || memoryMore
 						? now + RETENTION_CONTINUATION_MS
 						: nextRetentionNightly(now),
 			);
@@ -425,17 +453,21 @@ export class Vault extends DurableObject<Env> {
 	/**
 	 * Write one owner-approved memory enrollment at consent. Refuses a caller that is not the
 	 * owner. An accepted enrollment can create a project or activate an alias again, so it adds
-	 * 1 to the owner revision in the same transaction.
+	 * 1 to the owner revision in the same transaction. An enrollment that leaves memory reconcile
+	 * work requests an alarm at once.
 	 */
-	enrollMemoryClient(input: unknown): MemoryEnrollmentResult {
+	async enrollMemoryClient(input: unknown): Promise<MemoryEnrollmentResult> {
 		const request = MemoryEnrollmentRequestSchema.parse(input);
 		if (!this.isConfiguredOwner(request.owner_subject))
 			return { ok: false, reason: "forbidden" };
-		return this.ctx.storage.transactionSync(() => {
-			const result = this.memoryAuthority.enroll(request);
-			this.bumpOwnerRevisionIf(result.ok);
-			return result;
+		const result = this.ctx.storage.transactionSync(() => {
+			const enrolled = this.memoryAuthority.enroll(request);
+			this.bumpOwnerRevisionIf(enrolled.ok);
+			return enrolled;
 		});
+		if (result.ok && this.mutationCoordinator.memoryReconcilePending())
+			await this.ctx.storage.setAlarm(Date.now() + 1);
+		return result;
 	}
 
 	/**
@@ -631,22 +663,26 @@ export class Vault extends DurableObject<Env> {
 
 	/**
 	 * Suspend or resume one memory project for the owner. `false` for another caller, a
-	 * malformed ID or state, or no project.
+	 * malformed ID or state, or no project. A resume that needs a memory reconcile requests an
+	 * alarm at once.
 	 */
-	setMemoryProjectState(
+	async setMemoryProjectState(
 		ownerSubject: string,
 		projectId: string,
 		state: "active" | "suspended",
-	): boolean {
+	): Promise<boolean> {
 		const id = MemoryProjectIdSchema.safeParse(projectId);
 		const next = MemoryProjectSummarySchema.shape.state.safeParse(state);
 		if (!this.isConfiguredOwner(ownerSubject) || !id.success || !next.success)
 			return false;
-		return this.ctx.storage.transactionSync(() =>
+		const changed = this.ctx.storage.transactionSync(() =>
 			this.bumpOwnerRevisionIf(
 				this.memoryAuthority.setProjectState(id.data, next.data),
 			),
 		);
+		if (changed && this.mutationCoordinator.memoryReconcilePending())
+			await this.ctx.storage.setAlarm(Date.now() + 1);
+		return changed;
 	}
 
 	/**
@@ -854,7 +890,24 @@ export class Vault extends DurableObject<Env> {
 		content: string | undefined,
 		key?: IdempotencyKey,
 	): Promise<TextMutationResult> {
-		return this.textStore.commitText(context, intent, ticketId, content, key);
+		return this.withMemoryRepair(
+			this.textStore.commitText(context, intent, ticketId, content, key),
+		);
+	}
+
+	/**
+	 * Wait for one committed write, then request a memory repair alarm when its projection
+	 * threw. The alarm is `min(pending alarm, now + 60 s)`, so an earlier alarm never moves later.
+	 */
+	private async withMemoryRepair<T>(work: Promise<T>): Promise<T> {
+		const result = await work;
+		if (this.mutationCoordinator.takeMemoryRepairRequest()) {
+			const target = Date.now() + RETENTION_CONTINUATION_MS;
+			const pending = await this.ctx.storage.getAlarm();
+			if (pending === null || pending > target)
+				await this.ctx.storage.setAlarm(target);
+		}
+		return result;
 	}
 
 	/** Commit a native rename, append, or restore command through the SQLite history owner. */
@@ -865,12 +918,8 @@ export class Vault extends DurableObject<Env> {
 		command: ImmutableFileCommand,
 		key?: IdempotencyKey,
 	): Promise<TextMutationResult> {
-		return this.textStore.commitFileCommand(
-			context,
-			intent,
-			ticketId,
-			command,
-			key,
+		return this.withMemoryRepair(
+			this.textStore.commitFileCommand(context, intent, ticketId, command, key),
 		);
 	}
 
@@ -980,7 +1029,9 @@ export class Vault extends DurableObject<Env> {
 		ticketId: string,
 		key?: IdempotencyKey,
 	): Promise<TextMutationResult> {
-		return this.textStore.commitBlob(context, intent, ticketId, key);
+		return this.withMemoryRepair(
+			this.textStore.commitBlob(context, intent, ticketId, key),
+		);
 	}
 
 	/** Select blob metadata under current policy and the optional response ticket. Public HTTP reads always supply that ticket. */

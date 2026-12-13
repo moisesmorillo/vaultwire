@@ -23,6 +23,7 @@ import {
 	type MemoryHandshakeOutcome,
 	memoryDisplayPath,
 } from "@worker/application/memory";
+import { invalidateMemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
 
 /** One `memory_projects` row as SQLite returns it. */
 type ProjectRow = {
@@ -98,7 +99,8 @@ export class SqliteMemoryAuthority {
 	 * Refusals write nothing: an invalid remote, a remote that is an active alias of another
 	 * project, an absent or suspended chosen project, a new project beyond the pilot limit, or
 	 * both display folder labels already in use. A withdrawn alias binds again only through
-	 * this owner approval, never by itself.
+	 * this owner approval, never by itself. A new project deletes the memory projection marker, so
+	 * a reconcile gives open issues under its folder their scope.
 	 */
 	enroll(request: MemoryEnrollmentRequest): MemoryEnrollmentResult {
 		const at = this.now();
@@ -169,6 +171,7 @@ export class SqliteMemoryAuthority {
 					at,
 					at,
 				);
+				invalidateMemoryProjection(this.storage);
 			}
 			this.storage.sql.exec(
 				"INSERT INTO memory_aliases (remote_key, project_id, display, state, generation, approved_at, withdrawn_at) VALUES (?, ?, ?, 'active', 0, ?, NULL) ON CONFLICT(remote_key) DO UPDATE SET project_id = excluded.project_id, display = excluded.display, state = 'active', approved_at = excluded.approved_at, withdrawn_at = NULL",
@@ -371,16 +374,31 @@ export class SqliteMemoryAuthority {
 		return changed > 0;
 	}
 
-	/** Suspend or resume one project. Returns `false` when the project is absent. */
+	/**
+	 * Suspend or resume one project. Returns `false` when the project is absent. The projection
+	 * freezes the rows of a suspended project. A change to `active` also deletes the projection
+	 * marker in the same transaction, so a reconcile applies the writes of the suspended period.
+	 * The caller schedules that reconcile.
+	 */
 	setProjectState(projectId: string, state: "active" | "suspended"): boolean {
-		return (
+		return this.storage.transactionSync(() => {
+			const previous = this.storage.sql
+				.exec<{ state: string }>(
+					"SELECT state FROM memory_projects WHERE project_id = ?",
+					projectId,
+				)
+				.toArray()[0]?.state;
+			if (previous === undefined) return false;
 			this.storage.sql.exec(
 				"UPDATE memory_projects SET state = ?, updated_at = ? WHERE project_id = ?",
 				state,
 				this.now(),
 				projectId,
-			).rowsWritten > 0
-		);
+			);
+			if (state === "active" && previous !== "active")
+				invalidateMemoryProjection(this.storage);
+			return true;
+		});
 	}
 
 	/**
@@ -389,6 +407,8 @@ export class SqliteMemoryAuthority {
 	 * removed grants in one transaction. So an abandoned consent no longer holds a pilot slot.
 	 * Alias rows stay as withdrawn tombstones, and an active alias gets a new generation. A key
 	 * never loses its withdrawal generation, so an old grant never matches a later binding.
+	 * In the same transaction, issues of the project lose their scope, and the memory projection
+	 * marker is deleted, so the next reconcile pass checks the files of the former project folder.
 	 * Returns `in_use` and writes nothing when the project holds anything.
 	 */
 	deleteProject(projectId: string): MemoryProjectDeletion {
@@ -427,6 +447,11 @@ export class SqliteMemoryAuthority {
 				"DELETE FROM memory_projects WHERE project_id = ?",
 				projectId,
 			);
+			this.storage.sql.exec(
+				"UPDATE memory_issues SET scope = NULL WHERE scope = ?",
+				projectId,
+			);
+			invalidateMemoryProjection(this.storage);
 			return "deleted";
 		});
 	}

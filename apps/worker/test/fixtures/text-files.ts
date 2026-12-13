@@ -5,6 +5,7 @@ import type { BlobStore } from "@worker/application/blobs";
 import { prepareTextPayload } from "@worker/application/text-payload";
 import { SqliteAdmissionAuthority } from "@worker/infrastructure/sqlite/admission";
 import type { SqliteCapacityLimits } from "@worker/infrastructure/sqlite/capacity";
+import { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { SqliteTextStore } from "@worker/infrastructure/sqlite/text-files";
@@ -27,8 +28,49 @@ export type TextStoreFixture = {
 	admissions: SqliteAdmissionAuthority;
 	coordinator: SqliteMutationCoordinator;
 	store: SqliteTextStore;
+	/** Memory projection that the coordinator runs after each publication. */
+	projection: MemoryProjection;
 	setNow: (value: number) => void;
 };
+
+/** Vector environment of the fixture memory projection. */
+export const TEXT_FIXTURE_MEMORY_ENVIRONMENT = "https://service.test";
+
+/**
+ * Memory projection for native tests: the given clock, and issue IDs `issue-0001`,
+ * `issue-0002`, and so on, so creation order is also ID order. `enabled` is the `MEMORY_ENABLED`
+ * state, on by default. A function makes it switchable during one test. `environment` is the
+ * vector environment, the fixture origin by default. `null` models an unset `SERVICE_ORIGIN`.
+ */
+export function testMemoryProjection(
+	now: () => number,
+	enabled: boolean | (() => boolean) = true,
+	environment: string | null = TEXT_FIXTURE_MEMORY_ENVIRONMENT,
+): MemoryProjection {
+	let issue = 0;
+	const isEnabled = typeof enabled === "function" ? enabled : () => enabled;
+	return new MemoryProjection({
+		/** Read the flag at each call, so a test can turn the projection off and on. */
+		get enabled() {
+			return isEnabled();
+		},
+		environment: environment ?? undefined,
+		now,
+		newIssueId: () => `issue-${String(++issue).padStart(4, "0")}`,
+	});
+}
+
+/**
+ * Memory options of {@link withTextStore}. `enabled` sets `MEMORY_ENABLED` for the default
+ * projection. `projection` replaces the default projection, built with the fixture clock.
+ * `wrapStorage` returns the storage that the coordinator and its capacity policy see, for example
+ * one with a fake `databaseSize`.
+ */
+export type TextStoreMemoryOptions = Readonly<{
+	enabled?: boolean;
+	projection?: (now: () => number) => MemoryProjection;
+	wrapStorage?: (storage: DurableObjectStorage) => DurableObjectStorage;
+}>;
 
 /** Capture all rows that conditional publication can change or consume in one test vault. */
 export function captureTextStoreState(storage: DurableObjectStorage) {
@@ -147,13 +189,19 @@ export async function createEvictableTextVault(
 	return Object.freeze({ stub, evict: () => evictDurableObject(stub) });
 }
 
-/** Create a real SQLite vault and all Task 3 collaborators inside a disposable Durable Object. */
+/**
+ * Create a real SQLite vault and all Task 3 collaborators inside a disposable Durable Object.
+ * `memory` is `false` to unset `MEMORY_ENABLED`, or a {@link TextStoreMemoryOptions} value.
+ */
 export async function withTextStore(
 	assert: (fixture: TextStoreFixture) => Promise<void>,
 	logger?: Logger,
 	blobStore?: BlobStore,
 	capacityLimits?: SqliteCapacityLimits,
+	memory: boolean | TextStoreMemoryOptions = true,
 ): Promise<void> {
+	const options: TextStoreMemoryOptions =
+		typeof memory === "boolean" ? { enabled: memory } : memory;
 	const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 	await runInDurableObject(stub, async (_instance, state) => {
 		const storage = state.storage;
@@ -171,12 +219,16 @@ export async function withTextStore(
 			newTicketId: () => (++sequence).toString(16).padStart(32, "0"),
 			logger,
 		});
+		const projection =
+			options.projection?.(() => now) ??
+			testMemoryProjection(() => now, options.enabled ?? true);
 		const coordinator = new SqliteMutationCoordinator(
-			storage,
+			options.wrapStorage?.(storage) ?? storage,
 			admissions,
 			{
 				now: () => now,
 				logger,
+				memory: projection,
 			},
 			capacityLimits,
 		);
@@ -190,6 +242,7 @@ export async function withTextStore(
 			admissions,
 			coordinator,
 			store,
+			projection,
 			setNow: (value) => {
 				now = value;
 			},

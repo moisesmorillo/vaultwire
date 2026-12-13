@@ -1,4 +1,5 @@
 import { env, runInDurableObject } from "cloudflare:test";
+import { Vault } from "@worker/infrastructure/durable-object/vault";
 import { changeLogicalPayloadBytes } from "@worker/infrastructure/sqlite/capacity";
 import { describe, expect, it } from "vitest";
 
@@ -73,13 +74,22 @@ function seedExpiredFeed(
 /** Install local service fakes that return selected alarm work states. */
 function setAlarmWork(
 	instance: object,
-	work: { retentionMore?: boolean; exportsPending?: boolean; gcMore?: boolean },
+	work: {
+		retentionMore?: boolean;
+		exportsPending?: boolean;
+		gcMore?: boolean;
+		memoryMore?: boolean;
+	},
 ): void {
 	Reflect.set(instance, "retentionStore", {
 		runBatch: () => ({ more: work.retentionMore ?? false }),
 	});
 	Reflect.set(instance, "packedExportService", {
 		runBatch: async () => work.exportsPending ?? false,
+	});
+	Reflect.set(instance, "mutationCoordinator", {
+		reconcileMemoryBatch: () => work.memoryMore ?? false,
+		memoryReconcilePending: () => work.memoryMore ?? false,
 	});
 	Reflect.set(instance, "blobGcService", {
 		collectBatch: async () => ({
@@ -100,6 +110,12 @@ describe("Vault retention alarm lifecycle", () => {
 		],
 		["retention work alone", { retentionMore: true }, 60_000],
 		["GC work alone", { gcMore: true }, 60_000],
+		["memory reconcile work alone", { memoryMore: true }, 60_000],
+		[
+			"an export with memory reconcile work",
+			{ exportsPending: true, memoryMore: true },
+			1_000,
+		],
 	])(
 		"schedules %s at its continuation interval",
 		async (_case, work, expectedDelay) => {
@@ -115,6 +131,63 @@ describe("Vault retention alarm lifecycle", () => {
 				expect(nextAlarm).not.toBeNull();
 				expect(nextAlarm).toBeGreaterThanOrEqual(before + expectedDelay);
 				expect(nextAlarm).toBeLessThanOrEqual(after + expectedDelay);
+			});
+		},
+	);
+
+	it("requests an alarm at once when memory reconcile is pending at startup", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (_instance, state) => {
+			const nightly = await state.storage.getAlarm();
+			const before = Date.now();
+			const vault = new Vault(state, {
+				...env,
+				MEMORY_ENABLED: "true",
+				SERVICE_ORIGIN: "https://service.test",
+			});
+			await Reflect.get(vault, "initialization");
+			const alarm = await state.storage.getAlarm();
+			expect(alarm).not.toBe(nightly);
+			expect(alarm).toBeGreaterThanOrEqual(before + 1);
+			expect(alarm).toBeLessThanOrEqual(Date.now() + 1);
+		});
+	});
+
+	it.each([
+		["a later nightly alarm", 24 * 60 * 60 * 1000, true, "repair"],
+		["an earlier pending alarm", 1_000, true, "kept"],
+		["no repair request", 24 * 60 * 60 * 1000, false, "kept"],
+	])(
+		"requests a memory repair alarm after a committed write with %s",
+		async (_case, pendingDelay, repair, expected) => {
+			const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+			await runInDurableObject(stub, async (instance, state) => {
+				const pending = Date.now() + pendingDelay;
+				await state.storage.setAlarm(pending);
+				Reflect.set(instance, "textStore", {
+					commitText: async () => ({ ok: true }),
+				});
+				let requests = repair ? 1 : 0;
+				Reflect.set(instance, "mutationCoordinator", {
+					takeMemoryRepairRequest: () => {
+						requests -= 1;
+						return requests >= 0;
+					},
+				});
+				const before = Date.now();
+				await Reflect.apply(instance.commitText, instance, [
+					{},
+					{},
+					"ticket",
+					"text",
+				]);
+				const after = Date.now();
+				const alarm = await state.storage.getAlarm();
+				if (expected === "kept") expect(alarm).toBe(pending);
+				else {
+					expect(alarm).toBeGreaterThanOrEqual(before + 60_000);
+					expect(alarm).toBeLessThanOrEqual(after + 60_000);
+				}
 			});
 		},
 	);

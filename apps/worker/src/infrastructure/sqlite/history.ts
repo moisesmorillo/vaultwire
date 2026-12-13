@@ -41,6 +41,10 @@ import {
 	revisions,
 	vaultSchema,
 } from "@worker/infrastructure/sqlite/schema-model";
+import {
+	publishTextAt,
+	readCounter,
+} from "@worker/infrastructure/sqlite/text-publication";
 import type { Logger } from "drizzle-orm";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
@@ -354,7 +358,7 @@ export class SqliteHistoryStore {
 							current.content !== snapshot.content
 						)
 							throw new RetryAppend();
-						return publishTextCommand(
+						return publishTextAt(
 							tx,
 							context,
 							path,
@@ -624,7 +628,7 @@ function publishRestore(
 			kind: "path_collision",
 			existing_path: alias.path ?? path,
 		});
-	return publishTextCommand(
+	return publishTextAt(
 		tx,
 		context,
 		path,
@@ -635,144 +639,4 @@ function publishRestore(
 		source.kind,
 		source.blobHash,
 	);
-}
-
-/** Publish text content and its ordinary PUT receipt row. */
-function publishTextCommand(
-	tx: VaultTransaction,
-	context: AuthorizationContext,
-	path: string,
-	content: string,
-	hash: string,
-	size: number,
-	now: number,
-	kind = "text",
-	blobHash: string | null = null,
-) {
-	if (!Number.isSafeInteger(now))
-		throw new FileOperationDenied({ kind: "invalid_request" });
-	const prior = tx.select().from(files).where(eq(files.path, path)).all()[0];
-	const rev = (prior?.rev ?? 0) + 1;
-	const seq = readCounter(tx, "head_seq") + 1;
-	if (![rev, seq].every(Number.isSafeInteger))
-		throw new FileOperationDenied({ kind: "invalid_request" });
-	const change = tx
-		.insert(changes)
-		.values({ op: "put", path, rev, hash, origin: context.client_id, at: now })
-		.returning({ seq: changes.seq })
-		.all()[0];
-	if (!change || change.seq !== seq)
-		throw new Error("Mutation sequence changed");
-	addLogicalPayload(
-		tx,
-		"changes",
-		changeLogicalPayloadBytes({
-			seq: change.seq,
-			op: "put",
-			path,
-			rev,
-			hash,
-			origin: context.client_id,
-			at: now,
-		}),
-	);
-	const values = {
-		path,
-		pathKey: pathKey(path),
-		rev,
-		seq,
-		hash,
-		size,
-		kind,
-		content: kind === "text" ? content : null,
-		blobHash,
-		renamedTo: null,
-		deleted: 0,
-		updatedAt: now,
-		origin: context.client_id,
-	};
-	if (prior) tx.update(files).set(values).where(eq(files.path, path)).run();
-	else tx.insert(files).values(values).run();
-	tx.insert(revisions)
-		.values({
-			path,
-			rev,
-			hash,
-			size,
-			kind,
-			content: kind === "text" ? content : null,
-			blobHash,
-			deleted: 0,
-			origin: context.client_id,
-			at: now,
-		})
-		.run();
-	addLogicalPayload(
-		tx,
-		"revisions",
-		revisionLogicalPayloadBytes({
-			path,
-			rev,
-			hash,
-			size,
-			kind,
-			content: kind === "text" ? content : null,
-			blobHash,
-			deleted: 0,
-			origin: context.client_id,
-			at: now,
-		}),
-	);
-	tx.run(sql`DELETE FROM files_fts WHERE path = ${path}`);
-	if (kind === "text" && classifyFilePath(path) === "markdown")
-		tx.run(
-			sql`INSERT INTO files_fts(path, content) VALUES (${path}, ${content})`,
-		);
-	tx.update(meta)
-		.set({ value: String(seq) })
-		.where(eq(meta.key, "head_seq"))
-		.run();
-	if (!prior || prior.deleted === 1) {
-		const liveCount = readCounter(tx, "live_file_count");
-		if (!Number.isSafeInteger(liveCount + 1))
-			throw new FileOperationDenied({ kind: "invalid_request" });
-		tx.update(meta)
-			.set({ value: String(liveCount + 1) })
-			.where(eq(meta.key, "live_file_count"))
-			.run();
-	}
-	const epoch = EpochSchema.parse(
-		tx
-			.select({ value: meta.value })
-			.from(meta)
-			.where(eq(meta.key, "epoch"))
-			.all()[0]?.value,
-	);
-	return {
-		status: prior?.deleted === 0 ? (200 as const) : (201 as const),
-		body: {
-			path,
-			etag: formatETag(epoch, rev),
-			seq,
-			hash,
-			size,
-			deleted: false,
-		},
-	};
-}
-
-/** Read one canonical counter from the active transaction. */
-function readCounter(tx: VaultTransaction, key: string): number {
-	const value = tx
-		.select({ value: meta.value })
-		.from(meta)
-		.where(eq(meta.key, key))
-		.all()[0]?.value;
-	if (
-		value === undefined ||
-		!/^(0|[1-9][0-9]*)$/.test(value) ||
-		!Number.isSafeInteger(Number(value))
-	)
-		throw new Error("Invalid vault counter");
-	return Number(value);
 }
