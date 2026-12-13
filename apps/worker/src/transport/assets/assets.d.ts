@@ -17,3 +17,14 @@ declare module "*.ico" {
 	const bytes: ArrayBuffer;
 	export default bytes;
 }
+
+/**
+ * Markdown file bundled by the Wrangler `Text` module rule. That rule also lists the Wrangler
+ * default Text globs (`.txt`, `.html`), because a custom rule replaces the default globs.
+ * The default export holds the file text, decoded as UTF-8. Workers loads it once per isolate.
+ */
+declare module "*.md" {
+	/** Full UTF-8 text of the bundled file. */
+	const text: string;
+	export default text;
+}

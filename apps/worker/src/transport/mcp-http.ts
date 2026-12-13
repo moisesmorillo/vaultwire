@@ -58,6 +58,10 @@ import {
 	toolErrorText,
 } from "@worker/transport/mcp";
 import {
+	type SkillsResolver,
+	vaultwireSkills,
+} from "@worker/transport/mcp-skills";
+import {
 	encodeJsonChunks,
 	jsonReadSource,
 	ownedReadResponse,
@@ -504,13 +508,19 @@ function negotiatedProtocolVersion(
 	return headerVersion ?? LATEST_PROTOCOL_VERSION;
 }
 
-/** Handle one authenticated stateless Streamable HTTP MCP request. */
+/**
+ * Handle one authenticated stateless Streamable HTTP MCP request.
+ * `resolveSkills` supplies the optional skills extension for a 2026-07-28 server. Production
+ * uses the isolate-cached bundled catalog. Tests inject a catalog that does not load. A
+ * missing extension serves tools only. Skills requests pass the same gates as tools.
+ */
 export async function handleMcpHttp(
 	request: Request,
 	env: Env,
 	resolveIdentity: (request: Request) => Promise<AuthorizationContext | null>,
 	resolveGateway: (env: Env, request: Request) => McpNotesGateway,
 	resolveBlobs: (env: Env) => BlobContentStore,
+	resolveSkills: SkillsResolver = vaultwireSkills,
 ): Promise<Response> {
 	if (request.method === "GET" || request.method === "DELETE")
 		return new Response(null, { status: 405, headers: { allow: "POST" } });
@@ -699,6 +709,9 @@ export async function handleMcpHttp(
 			title: env.MCP_SERVER_TITLE,
 			description: env.MCP_SERVER_DESCRIPTION,
 		};
+		// The catalog loads once per isolate and never rejects. A 2025-era server gets no skills.
+		const skills =
+			modernRevision === undefined ? undefined : await resolveSkills();
 		const server = createMcpServer(
 			identity,
 			gateway,
@@ -716,6 +729,7 @@ export async function handleMcpHttp(
 			env.SERVICE_ORIGIN,
 			branding,
 			negotiatedVersion,
+			skills,
 		);
 		const inputFailure = mutationInputFailure(
 			callName,

@@ -9,6 +9,7 @@ import {
 	PROTOCOL_VERSION_META_KEY,
 	SUPPORTED_PROTOCOL_VERSIONS,
 } from "@modelcontextprotocol/server";
+import type { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import type {
 	AuthorizationContext,
 	FileFailure,
@@ -127,14 +128,29 @@ import {
 	BRAND_ICON_SVG_PATH,
 	BRAND_ICON_VERSION,
 } from "@worker/transport/brand-assets";
+import { logMcpSkillsUnavailable } from "@worker/transport/mcp-skills";
 
-/** Preserve section 8 vault conventions in each `initialize` and `server/discover` answer. */
+/**
+ * General vault usage rules that every client gets in each `initialize` and `server/discover`
+ * answer, in both protocol eras (spec section 8). They keep the server conventions (`Agents/`,
+ * the daily log path, frontmatter minimum) and add the safe-use rules that the `vaultwire` skill
+ * explains in full. The joined text stays at most 2,048 characters, and a protocol test enforces
+ * that bound.
+ */
 const MCP_INSTRUCTIONS = [
-	"Use Agents/ for agent notes and Agents/Log/YYYY-MM-DD.md for daily logs.",
+	"Use Agents/ for agent notes and Agents/Log/YYYY-MM-DD.md for daily logs, unless the user names another folder.",
 	"New notes need frontmatter with created and source fields.",
 	"Search before you create a note.",
+	"Read only the notes that the task needs. Prefer one read_notes batch to many parallel reads.",
 	"Pass the exact ETag from read_note to update_note and append_under_heading.",
+	"After each write, read the note again to verify the change.",
+	"On precondition_failed, read the note again, merge your change with the current text, and retry. Never force a write over a newer revision.",
 	"Always generate a fresh idempotency key for each append. Reuse that key only to retry the same append with the same text. Receipts last 30 days. A retry after receipt expiry can append the text again.",
+	"Ask the user before you delete a note or move many notes.",
+	"To recover a deleted or changed note, use get_history and then restore_note, with as_conflict_copy true when the note still exists.",
+	"Use only the url that a tool returns. Never build a URL. When a result has no url, give the path.",
+	"Check Base YAML with validate_base before create_base or update_base.",
+	"When your client loads MCP skills, the vaultwire skill has the full workflows.",
 ].join(" ");
 
 /** Default `serverInfo.title` when the deployment sets no valid `MCP_SERVER_TITLE`. */
@@ -673,11 +689,47 @@ async function toolOutcome<T extends object>(
 	return toolFailure(outcome.failure, current.epoch, tool);
 }
 
+/** Skills extensions whose `attach` threw once. The isolate serves tools only with them. */
+const failedSkillsExtensions = new WeakSet<SkillsExtension>();
+
+/**
+ * Build one MCP server and attach the optional skills extension before any tool registration.
+ * The extension declares `resources` and `capabilities.extensions`, and serves `skills/list`,
+ * `skills/get`, `resources/list`, `resources/read`, `resources/templates/list`, and
+ * `resources/directory/read`. `resources.listChanged` is then false, because the skill list is
+ * fixed for one deployment and `/mcp` does not serve `subscriptions/listen`.
+ * Skills are optional, so this fails open: when `attach` or the capability update throws, it
+ * writes one content-free `mcp_skills_unavailable` line, discards the partly changed server, and
+ * returns a fresh server from `build` without skills. It remembers that extension for the isolate
+ * life, so later requests skip it without a second log line.
+ */
+function mcpServerWithOptionalSkills(
+	build: () => McpServer,
+	skills: SkillsExtension | undefined,
+): McpServer {
+	const server = build();
+	if (skills === undefined || failedSkillsExtensions.has(skills)) return server;
+	try {
+		skills.attach(server);
+		server.server.registerCapabilities({ resources: { listChanged: false } });
+		return server;
+	} catch {
+		failedSkillsExtensions.add(skills);
+		logMcpSkillsUnavailable();
+		return build();
+	}
+}
+
 /**
  * Build the MCP server and transfer each read owner to response production.
  * `protocolVersion` selects the `serverInfo` fields and the server options. A modern version
  * (2026-07-28 or later) gives a server that answers `server/discover`. Omitted, it is the
  * latest 2025-era version.
+ * `skills` is the optional SEP-2640 skills extension. It attaches only to a modern server,
+ * because `capabilities.extensions` exists only in 2026-07-28, so a 2025-era server keeps
+ * exactly its tool capabilities. When attached, it serves `skills/list`, `skills/get`,
+ * `resources/list`, `resources/read`, `resources/templates/list`, and `resources/directory/read`
+ * (see `mcpServerWithOptionalSkills`). Undefined, or an attach that throws, serves tools only.
  */
 export function createMcpServer(
 	identity: AuthorizationContext,
@@ -692,10 +744,16 @@ export function createMcpServer(
 	publicWorkerOrigin?: string,
 	branding?: McpServerBranding,
 	protocolVersion?: string,
+	skills?: SkillsExtension,
 ): McpServer {
-	const server = new McpServer(
-		mcpServerInfo(publicWorkerOrigin, branding, protocolVersion),
-		mcpServerOptions(protocolVersion ?? LATEST_PROTOCOL_VERSION),
+	const negotiated = protocolVersion ?? LATEST_PROTOCOL_VERSION;
+	const server = mcpServerWithOptionalSkills(
+		() =>
+			new McpServer(
+				mcpServerInfo(publicWorkerOrigin, branding, protocolVersion),
+				mcpServerOptions(negotiated),
+			),
+		isModernProtocolVersion(negotiated) ? skills : undefined,
 	);
 	const mutationGateway: McpMutationGateway = gateway;
 	/** Transfer one mutation owner and encode its authorized receipt or failure. */
@@ -855,7 +913,7 @@ export function createMcpServer(
 		"append_under_heading",
 		{
 			description:
-				"Append UTF-8 text under the first matching heading at the supplied ETag. `heading` is the heading text without `#` markers; one leading marker such as `## ` is tolerated when no heading matches exactly. Reuse its key only to retry the same request.",
+				"Append UTF-8 text under the first matching heading at the supplied ETag. `heading` is the heading text without `#` markers; one leading marker such as `## ` is tolerated when no heading matches exactly. Only body headings count: leading YAML frontmatter is skipped and stays unchanged. Reuse its key only to retry the same request.",
 			inputSchema: fromJsonSchema(
 				AppendUnderHeadingToolSchema as JsonSchemaType,
 			),
@@ -931,7 +989,8 @@ export function createMcpServer(
 	server.registerTool(
 		"delete_note",
 		{
-			description: "Delete a note at its exact current ETag.",
+			description:
+				"Delete a note at its exact current ETag. Requires vault:delete.",
 			inputSchema: fromJsonSchema(McpDeleteNoteToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(
 				McpMutationOutputToolSchema as JsonSchemaType,
