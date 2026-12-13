@@ -45,7 +45,7 @@ End-to-end encryption; sync while iOS/iPadOS suspends Obsidian; automatic text m
 | Conflict policy | **Option B**: the confirmed remote operation stands; pending local content is preserved as a conflict copy at a new path; nothing is resurrected automatically |
 | Backup destination | Hourly packed current-file snapshots in the dedicated `vaultwire-backups` R2 bucket. Infra deletes `backups/` objects after 15 days (§11) |
 | Phase F4 | Kept: real vault on the Mac with iCloud still active, plugin only on the Mac, max two weeks, in *coexistence mode* (§7.10) |
-| Tracking | Backlog.md for tasks and deferred items (label `deferred`); no milestones, no separate roadmap |
+| Tracking | Vaultwire task notes in the owner's vault since 2026-12-12 (Backlog.md before that, kept in the `backlog-archive` tag); deferred items carry the label `deferred`; no milestones, no separate roadmap |
 | Agent instructions | One `AGENTS.md` at the repo root; no `CLAUDE.md`, Claude Code reads `AGENTS.md` natively |
 | Agent memory convention | Default folder `Agents/`, daily log `Agents/Log/YYYY-MM-DD.md` (owner may change) |
 
@@ -837,7 +837,6 @@ apps/worker        Hono Worker, DO class, cron, MCP, OAuth; wrangler.jsonc
 apps/plugin        Obsidian plugin (esbuild); manifest.json; BRAT-compatible releases
 packages/protocol  Zod schemas: paths, ETags, error codes, API bodies, MCP tool schemas
 AGENTS.md          agent rules (below)
-Backlog.md         tasks and deferred items (tool: Backlog.md)
 docs/spec.md       this document, in English
 ```
 
@@ -863,7 +862,7 @@ Conventions: English in the repo; Conventional Commits; Biome formatting; Zod sc
 
 Bun workspaces; Hono; `@cloudflare/workers-oauth-provider`; `@modelcontextprotocol/server`; Zod; Biome; Vitest with `@cloudflare/vitest-pool-workers`; Wrangler; esbuild for the plugin; BRAT for beta installs; Release Please for plugin and Worker releases.
 
-## 16. Deferred (tracked in Backlog.md, label `deferred`)
+## 16. Deferred (tracked as Vaultwire task notes, label `deferred`)
 
 Hourly current-file backups use the `vaultwire-backups` R2 bucket. The infra lifecycle rule retains `backups/` objects for 15 days and aborts incomplete multipart uploads after seven days. Worker code does not prune this bucket.
 
@@ -886,7 +885,7 @@ Hourly current-file backups use the `vaultwire-backups` R2 bucket. The infra lif
 
 ### 17.0 Review policy from v1.3
 
-The specification is frozen for implementation. Cross-review continues on code and tests from F1 onward; a finding against the design becomes a Backlog.md task with the affected section named, and the spec is amended only when a task changes a contract. No further spec-only review rounds.
+The specification is frozen for implementation. Cross-review continues on code and tests from F1 onward; a finding against the design becomes a task with the affected section named, and the spec is amended only when a task changes a contract. No further spec-only review rounds.
 
 ### 17.1 Explicit owner approvals
 

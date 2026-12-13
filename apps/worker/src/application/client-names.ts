@@ -32,7 +32,7 @@ interface WebBrandRule {
 }
 
 /**
- * Web connector redirect URIs from public evidence (sources in Backlog task OAB-85).
+ * Web connector redirect URIs from public evidence (sources in task OAB-85).
  *
  * A client gets a web brand only when every registered redirect URI matches a rule of the
  * same brand. Shared redirects, such as the Power Platform consent redirect, get no rule.
