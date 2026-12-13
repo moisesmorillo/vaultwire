@@ -442,6 +442,38 @@ export function logMcpDiscover(
 }
 
 /**
+ * Structured `mcp_write` log record for one write tool call.
+ * It holds the tool name and the UTF-8 byte size of the JSON tool arguments only. It never holds a
+ * path, note content, ETag, key, or identity (spec 4.2).
+ */
+export interface McpWriteEvent {
+	/** Fixed event name. */
+	event: "mcp_write";
+	/** Write tool name from the server's fixed tool list. */
+	tool: string;
+	/** UTF-8 length of the JSON-serialized arguments; 0 when the call has no arguments. */
+	input_bytes: number;
+}
+
+/** Build the `mcp_write` record from untrusted tool arguments without reading their members. */
+export function mcpWriteEvent(tool: string, args: unknown): McpWriteEvent {
+	const serialized = args === undefined ? "" : JSON.stringify(args);
+	return {
+		event: "mcp_write",
+		tool,
+		input_bytes: new TextEncoder().encode(serialized ?? "").byteLength,
+	};
+}
+
+/**
+ * Write one `console.info` JSON line for a write tool call that passed the scope check.
+ * Operators use `input_bytes` to compare the argument size of full rewrites and partial edits.
+ */
+export function logMcpWrite(tool: string, args: unknown): void {
+	console.info(JSON.stringify(mcpWriteEvent(tool, args)));
+}
+
+/**
  * Write one structured warning for a tool error. It carries only the event name, code, and tool
  * name. It never carries a path, note content, or failure details (spec 4.2).
  */
@@ -888,7 +920,7 @@ export function createMcpServer(
 		"list_notes",
 		{
 			description:
-				"List live Markdown and Canvas notes. Results include an HTTPS open URL when the configured origin and path support the bridge. Set include_url to false to omit URLs.",
+				"List live Markdown and Canvas notes. Results include an HTTPS open URL when the configured origin and path support the bridge. Set include_url to false to omit URLs. Optional glob matches the full path: * stays inside one folder, ** crosses folders, and ? is one character. It combines with prefix.",
 			inputSchema: fromJsonSchema(McpListNotesToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(McpListNotesOutputSchema as JsonSchemaType),
 		},
@@ -905,6 +937,7 @@ export function createMcpServer(
 					signal,
 					parsed.include_url !== false,
 					publicWorkerOrigin,
+					parsed.glob,
 				),
 				reportBoundaryFailure,
 				adoptReadOwner,

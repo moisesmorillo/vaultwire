@@ -22,6 +22,7 @@ import type { BlobContentStore } from "@worker/application/blobs";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import { findMarkdownSection } from "@worker/application/markdown-sections";
 import { McpListResultBudget } from "@worker/application/mcp-list-budget";
+import { compilePathGlob } from "@worker/application/path-glob";
 import { ReadAborted } from "@worker/application/read-demand";
 import type { LazyReadSession } from "@worker/application/reads";
 import {
@@ -205,6 +206,8 @@ function createMcpReadOwner(
  *
  * Include eligible HTTPS links when the option is omitted or true. False omits
  * the URL field. Paths without a trusted origin or with ambiguous `#` stay unlinked.
+ * An optional full-path `glob` combines with `prefix` by AND. The result budget counts only
+ * matching rows.
  */
 export async function listMcpNotes(
 	gateway: McpNotesGateway,
@@ -214,7 +217,9 @@ export async function listMcpNotes(
 	signal?: AbortSignal,
 	includeUrl = true,
 	publicWorkerOrigin?: string,
+	glob?: string,
 ): Promise<McpReadOutcome<Pick<McpListNotesResult, "entries">>> {
+	const matcher = glob === undefined ? undefined : compilePathGlob(glob);
 	const opened = await openManifestRead(
 		gateway,
 		identity,
@@ -237,7 +242,8 @@ export async function listMcpNotes(
 					(classifyFilePath(row.path) !== "markdown" &&
 						classifyFilePath(row.path) !== "canvas") ||
 					(!includeLarge && row.large) ||
-					(prefix !== undefined && !row.path.startsWith(prefix))
+					(prefix !== undefined && !row.path.startsWith(prefix)) ||
+					(matcher !== undefined && !matcher.matches(row.path))
 				)
 					continue;
 				if (row.updated_at === undefined)

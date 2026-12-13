@@ -49,6 +49,7 @@ import {
 	createMcpServer,
 	logMcpDiscover,
 	logMcpInitialize,
+	logMcpWrite,
 	logToolError,
 	MODERN_PROTOCOL_VERSION,
 	mcpMutationScope,
@@ -655,6 +656,8 @@ export async function handleMcpHttp(
 				true,
 				env.SERVICE_ORIGIN,
 			);
+		if (mutationScope !== undefined && typeof callName === "string")
+			logMcpWrite(callName, message.params?.arguments);
 		const readTools = new Set([
 			"list_notes",
 			"read_note",
