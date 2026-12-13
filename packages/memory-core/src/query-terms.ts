@@ -24,6 +24,25 @@ const STOP_WORDS = new Set(
 	).split(" "),
 );
 
+/**
+ * Words that label a secret. The term after one of them is a value that a prompt gives, so
+ * the filter drops it whatever its shape. Compared in lower case, without `:` or `=`.
+ */
+const SECRET_LABELS = new Set([
+	"password",
+	"passwd",
+	"pwd",
+	"token",
+	"secret",
+	"key",
+	"api_key",
+	"apikey",
+	"api-key",
+]);
+
+/** Words between a secret label and its value, such as `is` in "the token is X". */
+const LABEL_LINKS = new Set(["is", "are", "was", "es", "era", "=", ":", "->"]);
+
 /** Characters that trim from both ends of a candidate term. */
 const TRIM = /^[\s"'`()[\]{}<>,;:!?¿¡.]+|[\s"'`()[\]{}<>,;:!?¿¡.]+$/g;
 
@@ -45,6 +64,28 @@ function isIdentifier(term: string): boolean {
 		/^[\w.-]+(?:\/[\w.-]+)+$/.test(term) ||
 		/^[\w-]+\.[A-Za-z0-9]{1,8}$/.test(term)
 	);
+}
+
+/**
+ * Whether `term` looks like a path but can be a secret: it holds `/`, mixes upper and lower
+ * case, and its last segment has no `.` extension. An AWS secret access key has this shape.
+ */
+function isOpaquePath(term: string): boolean {
+	const last = term.split("/").at(-1) ?? "";
+	return (
+		term.includes("/") &&
+		/[A-Z]/.test(term) &&
+		/[a-z]/.test(term) &&
+		!/\.[A-Za-z0-9]{1,8}$/.test(last)
+	);
+}
+
+/** Lower-case label key of one raw word: no quotes, and no trailing `:` or `=`. */
+function labelKey(raw: string): string {
+	return raw
+		.toLowerCase()
+		.replace(/^["'`]+/, "")
+		.replace(/["'`]*[:=]*$/, "");
 }
 
 /** Whether `term` is a URL, an absolute or home path, or a parent-relative path. */
@@ -72,19 +113,36 @@ function isContentWord(term: string): boolean {
 /**
  * Extract the query terms of one prompt, joined by single spaces and capped at 512 UTF-8
  * bytes on a term boundary. Identifiers come first, then content words, each in prompt order,
- * without case-insensitive duplicates. Returns `null` when no safe term remains or when the
- * extraction fails, so the caller sends nothing.
+ * without case-insensitive duplicates.
+ *
+ * Returns `null`, so the caller sends nothing, when:
+ * - `findMemoryTextHazard` refuses the whole prompt, because a secret can span several terms;
+ * - no safe term remains;
+ * - the extraction fails.
+ *
+ * The term after a secret label (`password`, `token`, `key` and similar) drops, also with a
+ * link word such as `is` between them. A mixed-case path-like term without an extension drops.
  */
 export function extractQueryTerms(prompt: string): string | null {
 	try {
+		const text = prompt.normalize("NFC");
+		if (findMemoryTextHazard(text) !== null) return null;
 		const identifiers: string[] = [];
 		const words: string[] = [];
 		const seen = new Set<string>();
-		for (const raw of prompt.normalize("NFC").split(/\s+/)) {
+		let afterLabel = false;
+		for (const raw of text.split(/\s+/)) {
+			const label = labelKey(raw);
+			if (afterLabel) {
+				afterLabel = LABEL_LINKS.has(label);
+				continue;
+			}
+			if (SECRET_LABELS.has(label)) afterLabel = true;
 			const term = raw.replace(TRIM, "");
 			if (
 				term === "" ||
 				isLocationLeak(term) ||
+				isOpaquePath(term) ||
 				findMemoryTextHazard(term) !== null
 			)
 				continue;

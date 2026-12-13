@@ -32,12 +32,22 @@ describe("extractQueryTerms", () => {
 		expect(terms?.split(" ")).not.toContain("la");
 	});
 
-	it("never forwards secrets, URLs or absolute paths", () => {
-		const secret = fakeToken("ghp_", 36);
+	it("never forwards URLs or absolute paths", () => {
 		const terms = extractQueryTerms(
-			`Use ${secret} with https://user:pw@example.com/x?y=1 and /Users/someone/private/notes.md or ~/secret.txt then fix parseRemote`,
+			"Use https://example.com/x?y=1 and /Users/someone/private/notes.md or ~/secret.txt then fix parseRemote",
 		);
 		expect(terms).toBe("parseRemote");
+	});
+
+	it("sends nothing when the prompt holds a secret or a URL with credentials", () => {
+		expect(
+			extractQueryTerms(`Use ${fakeToken("ghp_", 36)} then fix parseRemote`),
+		).toBeNull();
+		expect(
+			extractQueryTerms(
+				"Clone https://user:pw@example.com/x then fix parseRemote",
+			),
+		).toBeNull();
 	});
 
 	it("returns null when nothing safe remains", () => {
@@ -62,5 +72,48 @@ describe("extractQueryTerms", () => {
 		expect(extractQueryTerms("parseRemote PARSEREMOTE parseRemote")).toBe(
 			"parseRemote",
 		);
+	});
+
+	it("sends no query when the whole prompt holds a secret assignment", () => {
+		expect(extractQueryTerms("password = MySecretPass1")).toBeNull();
+		expect(
+			extractQueryTerms("fix parseRemote, the api_key: MySecretPass1"),
+		).toBeNull();
+	});
+
+	it("drops the term after a secret label", () => {
+		for (const label of [
+			"password",
+			"passwd",
+			"pwd",
+			"token",
+			"secret",
+			"key",
+			"api_key",
+		]) {
+			const terms = extractQueryTerms(
+				`fix parseRemote, my ${label} is MySecretPass1 and the ${label} MyOtherPass2`,
+			);
+			expect(terms, label).not.toBeNull();
+			expect(terms, label).not.toContain("MySecretPass1");
+			expect(terms, label).not.toContain("MyOtherPass2");
+			expect(terms?.split(" "), label).toContain("parseRemote");
+		}
+	});
+
+	it("refuses a mixed-case path-like term without an extension", () => {
+		const key = `${"aB3".repeat(2)}/K7MDENG/${"aB3".repeat(3)}`;
+		const terms = extractQueryTerms(
+			`fix parseRemote with ${key} in apps/worker/src and src/Memory/Recall.ts`,
+		);
+		expect(terms).not.toContain(key);
+		expect(terms?.split(" ")).toEqual(
+			expect.arrayContaining([
+				"parseRemote",
+				"apps/worker/src",
+				"src/Memory/Recall.ts",
+			]),
+		);
+		expect(extractQueryTerms("wJalrXUtnFEMI/K7MDENG")).toBeNull();
 	});
 });
