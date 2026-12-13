@@ -16,6 +16,7 @@ export {
 	flushStaged,
 } from "@memory-core/flush";
 export { main } from "@memory-core/main";
+export { settlePendingRefresh } from "@memory-core/oauth";
 export {
 	observeTest,
 	type ProposeRefusal,

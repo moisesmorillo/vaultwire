@@ -197,6 +197,37 @@ export function exchangeCode(
 const REFRESH_TIMEOUT_MS = 10_000;
 
 /**
+ * Refresh requests of this process that have not settled. A caller can stop waiting for a
+ * refresh, so a refresh can outlive the call that started it. {@link settlePendingRefresh}
+ * waits for these before the process ends.
+ */
+const pendingRefreshes = new Set<Promise<unknown>>();
+
+/**
+ * Wait until every refresh of this process settles, or until `maxMs` pass. Returns `true`
+ * when none is left, `false` at the time limit. A host wrapper calls it after it gives the
+ * core result to the host and before its process ends, so a rotated refresh token is stored.
+ * It never ends the process itself and never throws.
+ *
+ * @param maxMs - Longest wait in milliseconds. The refresh request limit is 10,000.
+ */
+export async function settlePendingRefresh(maxMs: number): Promise<boolean> {
+	if (pendingRefreshes.size === 0) return true;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const limit = new Promise<false>((resolve) => {
+		timer = setTimeout(() => resolve(false), Math.max(0, maxMs));
+	});
+	try {
+		return await Promise.race([
+			Promise.allSettled([...pendingRefreshes]).then(() => true),
+			limit,
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/**
  * Settle with the value of `work`, or with `null` as soon as `signal` aborts. The work goes on
  * after an abort, and its result is then dropped.
  */
@@ -225,7 +256,8 @@ function untilAborted<T>(
  * `signal` bounds the wait of the caller: the lock wait stops when it aborts, and the call
  * then returns `null` at once. A refresh request that already started is not aborted. It
  * finishes under the lock within 10 seconds and stores the new tokens, because the server can
- * rotate the refresh token. The function never throws.
+ * rotate the refresh token. {@link settlePendingRefresh} waits for it. The function never
+ * throws.
  */
 export async function accessToken(
 	runtime: MemoryRuntime,
@@ -267,7 +299,12 @@ export async function accessToken(
 			},
 			{ signal },
 		);
-		refresh.catch(() => {});
+		pendingRefreshes.add(refresh);
+		refresh
+			.catch(() => {})
+			.finally(() => {
+				pendingRefreshes.delete(refresh);
+			});
 		return await untilAborted(refresh, signal);
 	} catch {
 		return null;

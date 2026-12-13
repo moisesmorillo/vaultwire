@@ -4,10 +4,13 @@
  * @packageDocumentation
  */
 import { type CliOutput, runCli } from "@memory-core/cli";
+import { settlePendingRefresh } from "@memory-core/oauth";
 import { defaultRuntime, type MemoryRuntime } from "@memory-core/runtime";
 
 /**
- * Run one `vaultwire-memory` command and return its exit code (see {@link runCli}).
+ * Run one `vaultwire-memory` command and return its exit code (see {@link runCli}). Before it
+ * returns, it waits up to 10 seconds for a token refresh that is still running, so the bin
+ * follows the same exit contract as a hook wrapper.
  *
  * @param args - Arguments after the program name.
  * @param options - Working directory (default `process.cwd()`), output (default standard
@@ -27,5 +30,10 @@ export async function main(
 		},
 	};
 	const runtime = await (options.runtime ?? defaultRuntime)();
-	return runCli(args, runtime, { cwd: options.cwd ?? process.cwd(), output });
+	const code = await runCli(args, runtime, {
+		cwd: options.cwd ?? process.cwd(),
+		output,
+	});
+	await settlePendingRefresh(10_000);
+	return code;
 }
