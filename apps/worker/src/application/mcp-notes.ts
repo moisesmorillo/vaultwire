@@ -425,9 +425,12 @@ export async function readMcpNote(
 
 /**
  * Read one heading section of the current note revision under the `read_note` admission.
- * The note read and its response ownership are the `read_note` ones. A truncated read (a note
- * above 1,000,000 UTF-16 units) returns `result_too_large`, because a partial text cannot prove
- * where a section ends. Heading failures are `heading_not_found` and `heading_not_unique`.
+ * The note read and its response ownership are the `read_note` ones. `result_too_large` has
+ * two sources. The `read_note` path returns it for a blob-stored note whose first 1,000,000
+ * UTF-16 units encode to more than 1,000,000 UTF-8 bytes. This function returns it for a
+ * truncated read (more than 1,000,000 UTF-16 units) or a read without text, because a partial
+ * text cannot prove where a section ends. Heading failures are `heading_not_found` and
+ * `heading_not_unique`.
  */
 export async function readSectionMcpNote(
 	gateway: Parameters<typeof readMcpNote>[0],
