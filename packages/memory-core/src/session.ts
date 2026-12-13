@@ -133,10 +133,18 @@ export type SessionIdentity = z.infer<typeof IdentitySchema>;
 /** One snippet recalled in the current turn. */
 export type RecalledSnippet = z.infer<typeof RecalledSchema>;
 
+/**
+ * True when `sessionKey` is a valid local session key: 1 to 128 characters of `[A-Za-z0-9_-]`.
+ * A valid key can name a file and cannot leave its folder. Host packages use it for their own
+ * files under a session key.
+ */
+export function isSessionKey(sessionKey: string): boolean {
+	return /^[A-Za-z0-9_-]{1,128}$/.test(sessionKey);
+}
+
 /** Refuse a session key that could leave the sessions directory. */
 function checkSessionKey(sessionKey: string): string {
-	if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionKey))
-		throw new Error("Invalid session key.");
+	if (!isSessionKey(sessionKey)) throw new Error("Invalid session key.");
 	return sessionKey;
 }
 

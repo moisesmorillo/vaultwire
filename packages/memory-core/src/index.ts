@@ -54,6 +54,7 @@ export {
 } from "@memory-core/runtime";
 export {
 	hostSessionOf,
+	isSessionKey,
 	type SessionContext,
 	SessionNotFoundError,
 	sessionWrittenAt,
