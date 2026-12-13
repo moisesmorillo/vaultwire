@@ -75,16 +75,18 @@ export interface TextVaultGateway extends BlobVaultGateway {
 
 /**
  * Insert text at the end of the first matching heading section without normalizing source bytes.
- * The trimmed heading must match an ATX heading outside fenced code exactly. When none matches
- * and the request starts with one to six `#` and whitespace, the lookup retries once without
- * that prefix. Returns undefined when neither lookup matches.
+ * The trimmed heading must match a body ATX heading outside fenced code exactly. The scan starts
+ * after leading YAML frontmatter, so frontmatter lines never match and never open a fence, and
+ * the frontmatter bytes stay unchanged. When none matches and the request starts with one to six
+ * `#` and whitespace, the lookup retries once without that prefix. Returns undefined when
+ * neither lookup matches.
  */
 export function appendTextUnderHeading(
 	content: string,
 	heading: string,
 	text: string,
 ): string | undefined {
-	const outline = outlineMarkdown(content);
+	const outline = outlineMarkdown(content, { skipFrontmatter: true });
 	const { lines } = outline;
 	const first = matchingHeadingLines(outline, heading)[0] ?? -1;
 	if (first < 0) return undefined;
