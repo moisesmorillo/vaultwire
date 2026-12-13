@@ -22,19 +22,31 @@ export type MemoryTextHazard =
 const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 
 /**
- * Token shapes of common providers: GitHub classic and fine-grained tokens, Anthropic and
- * OpenAI keys, Slack tokens, AWS access key IDs, Google API keys, JWTs and bearer headers.
+ * Token shapes of common providers: GitHub classic and fine-grained tokens, GitLab personal
+ * access tokens, Anthropic and OpenAI keys, Slack tokens, AWS access key IDs, Google API keys,
+ * JWTs, and bearer and basic authorization headers. Each pattern has a fixed prefix, so a
+ * match attempt starts only at that prefix and the check stays linear in the text length.
  */
 const CREDENTIAL_TOKENS: readonly RegExp[] = [
 	/\bgh[pousr]_[A-Za-z0-9]{30,}/,
 	/\bgithub_pat_[A-Za-z0-9_]{40,}/,
+	/\bglpat-[A-Za-z0-9_-]{20,}/,
 	/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/,
 	/\bxox[abprs]-[A-Za-z0-9-]{10,}/,
 	/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
 	/\bAIza[0-9A-Za-z_-]{35}/,
 	/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
 	/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i,
+	/\bAuthorization:\s*Basic\s+[A-Za-z0-9+/=]{8,}/i,
 ];
+
+/**
+ * A run of exactly 40 base64 characters, the shape of an AWS secret access key. The class
+ * includes `/` and `+`, so the key matches as one run even when it looks like a path. The
+ * caller also needs mixed character classes and a `/` or `+`, so a plain word or a hex SHA
+ * never counts.
+ */
+const BASE64_KEY = /(?<![A-Za-z0-9/+=])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/g;
 
 /** A URL whose user information holds a password: `scheme://user:password@host`. */
 const URL_CREDENTIALS = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/;
@@ -65,6 +77,11 @@ function isMixedToken(token: string): boolean {
 	return /[A-Z]/.test(token) && /[a-z]/.test(token) && /[0-9]/.test(token);
 }
 
+/** Whether one 40-character base64 run looks like an AWS secret access key. */
+function isBase64Key(run: string): boolean {
+	return /[/+]/.test(run) && isMixedToken(run);
+}
+
 /**
  * Return the first hazard class in `text`, or `null` when the text passes every check.
  * The checks run from the most specific shape to the most general one. The function is pure,
@@ -74,7 +91,10 @@ function isMixedToken(token: string): boolean {
  */
 export function findMemoryTextHazard(text: string): MemoryTextHazard | null {
 	if (PRIVATE_KEY.test(text)) return "private_key";
-	if (CREDENTIAL_TOKENS.some((pattern) => pattern.test(text)))
+	if (
+		CREDENTIAL_TOKENS.some((pattern) => pattern.test(text)) ||
+		(text.match(BASE64_KEY) ?? []).some(isBase64Key)
+	)
 		return "credential_token";
 	if (URL_CREDENTIALS.test(text)) return "url_credentials";
 	if (SECRET_ASSIGNMENT.test(text)) return "secret_assignment";

@@ -22,6 +22,10 @@ describe("findMemoryTextHazard", () => {
 			"Call normalizeGitRemote before memoryRoleForScopes.",
 		],
 		["an empty string", ""],
+		[
+			"a long lowercase path",
+			"packages/memory-core/src/codecs/memory-safety/index.ts",
+		],
 	])("accepts %s", (_name, text) => {
 		expect(findMemoryTextHazard(text)).toBeNull();
 	});
@@ -51,6 +55,17 @@ describe("findMemoryTextHazard", () => {
 		[
 			"a bearer header",
 			`Authorization: Bearer ${fake("", 24)}`,
+			"credential_token",
+		],
+		["a GitLab token", fake("glpat-", 20), "credential_token"],
+		[
+			"a basic authorization header",
+			`Authorization: Basic ${fake("", 16)}=`,
+			"credential_token",
+		],
+		[
+			"an AWS secret key with slashes",
+			`aws ${fake("", 13)}/${fake("", 7, "K7MDENG")}/${fake("", 18)}`,
 			"credential_token",
 		],
 		["a secret assignment", `api_key = ${fake("", 12)}`, "secret_assignment"],
@@ -83,5 +98,19 @@ describe("findMemoryTextHazard", () => {
 		],
 	])("finds %s", (_name, text, reason) => {
 		expect(findMemoryTextHazard(text)).toBe(reason);
+	});
+
+	it.each([
+		["one character", "a".repeat(4096)],
+		["slashes and letters", "aB3/".repeat(1024)],
+		["repeated bearer words", "Bearer ".repeat(585)],
+		["repeated basic headers", "Authorization: Basic ".repeat(195)],
+		["repeated override words", "ignore all ".repeat(372)],
+		["repeated assignments", "password=".repeat(455)],
+		["repeated URL starts", "a://b:".repeat(682)],
+	])("checks 4 KiB of %s in linear time", (_name, text) => {
+		const started = performance.now();
+		findMemoryTextHazard(text.slice(0, 4096));
+		expect(performance.now() - started).toBeLessThan(50);
 	});
 });

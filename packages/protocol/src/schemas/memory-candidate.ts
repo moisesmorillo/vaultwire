@@ -39,8 +39,8 @@ function utf8Bytes(value: string): number {
 
 /**
  * Whether `value` is clean candidate text: NFC, LF as the only line end, and no other C0,
- * DEL, C1 or bidirectional control character. A bidirectional control can hide text from a
- * reviewer, so it fails too.
+ * DEL, C1, line or paragraph separator, or bidirectional control or mark. A separator acts as
+ * a hidden line end, and a bidirectional character can hide or reorder text for a reviewer.
  */
 function isCleanText(value: string): boolean {
 	if (value.normalize("NFC") !== value) return false;
@@ -49,6 +49,11 @@ function isCleanText(value: string): boolean {
 		return (
 			(code < 0x20 && code !== 0x0a) ||
 			(code >= 0x7f && code <= 0x9f) ||
+			code === 0x061c ||
+			code === 0x200e ||
+			code === 0x200f ||
+			code === 0x2028 ||
+			code === 0x2029 ||
 			(code >= 0x202a && code <= 0x202e) ||
 			(code >= 0x2066 && code <= 0x2069)
 		);
@@ -64,12 +69,32 @@ function cleanText(maxBytes: number) {
 		.refine((value) => utf8Bytes(value) <= maxBytes, "Text is too long.");
 }
 
+/** A repository-relative path with a line, and an optional column: `README.md:12:3`. */
+const PATH_WITH_LINE = /^([^:]+):\d{1,9}(?::\d{1,9})?$/;
+
 /**
- * Whether `value` is an acceptable `source`: a repository-relative path, a commit SHA, an
- * issue or pull request reference, or an HTTPS URL without user information or query.
- * Refuses an absolute path, a drive letter, a backslash, a leading `~` and a `..` segment.
+ * Whether `value` is a safe repository-relative path: no leading `/`, `~` or `:`, no
+ * backslash, no drive letter and no `..` segment.
+ */
+function isRelativePath(value: string): boolean {
+	if (value === "" || /^[/~:]/.test(value)) return false;
+	if (value.includes("\\") || /^[A-Za-z]:/.test(value)) return false;
+	return value.split("/").every((segment) => segment !== "..");
+}
+
+/**
+ * Whether `value` is an acceptable `source`: a repository-relative path with an optional
+ * `:line` or `:line:column`, a commit SHA, an issue or pull request reference, or an HTTPS
+ * URL without user information or query. Refuses an absolute path, a drive letter, a
+ * backslash, a leading `~` and a `..` segment. A one-letter path before the line refuses too,
+ * because it can be a drive letter.
  */
 function isSafeSource(value: string): boolean {
+	const located = PATH_WITH_LINE.exec(value);
+	if (located) {
+		const path = located[1] ?? "";
+		return !/^[A-Za-z]$/.test(path) && isRelativePath(path);
+	}
 	if (
 		/^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) &&
 		!/^[A-Za-z]:[\\/]/.test(value)
@@ -87,9 +112,7 @@ function isSafeSource(value: string): boolean {
 			!value.includes("?")
 		);
 	}
-	if (value.startsWith("/") || value.startsWith("~")) return false;
-	if (value.includes("\\") || /^[A-Za-z]:/.test(value)) return false;
-	return value.split("/").every((segment) => segment !== "..");
+	return isRelativePath(value);
 }
 
 /** Test evidence: a command that the adapter must have observed with the same outcome. */

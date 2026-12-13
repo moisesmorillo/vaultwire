@@ -58,6 +58,11 @@ describe("MemoryCandidateSchema", () => {
 		["a tab", { learning: "One\tTwo" }],
 		["a C1 control", { learning: "One\u0085Two" }],
 		["a bidi override", { condition: "When \u202eit applies" }],
+		["a line separator", { learning: "One\u2028Two" }],
+		["a paragraph separator", { learning: "One\u2029Two" }],
+		["a left-to-right mark", { learning: "One\u200eTwo" }],
+		["a right-to-left mark", { learning: "One\u200fTwo" }],
+		["an Arabic letter mark", { learning: "One\u061cTwo" }],
 		["text that is not NFC", { learning: "Cafe\u0301 rule" }],
 		["no evidence", { evidence: [] }],
 		["a replacement outside the recalled IDs", { replaces: RECALLED }],
@@ -141,6 +146,8 @@ describe("MemoryCandidateSchema", () => {
 		["#123"],
 		["moisesmorillo/vaultwire#242"],
 		["https://github.com/example/repo/pull/12"],
+		["README.md:12"],
+		["apps/worker/src/index.ts:120:7"],
 	])("accepts the source %s", (source) => {
 		expect(accepts({ ...candidate(), source })).toBe(true);
 	});
@@ -155,6 +162,10 @@ describe("MemoryCandidateSchema", () => {
 		["a URL with a user name", "https://user@github.com/o/r"],
 		["a URL with a query", "https://github.com/o/r/pull/1?tab=files"],
 		["a URL that is not HTTPS", "file:///etc/hosts"],
+		["an HTTP URL with a port", "http://example.com:80"],
+		["an absolute path with a line", "/etc/hosts:12"],
+		["a parent path with a line", "../secret.md:3"],
+		["a line without a path", ":12"],
 		["an empty source", ""],
 		["a source over 128 bytes", "a".repeat(129)],
 	])("rejects %s as source", (_name, source) => {
