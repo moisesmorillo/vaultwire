@@ -66,9 +66,19 @@ const UnresolvedSchema = z
 /** One entry that needs the owner. */
 export type UnresolvedEntry = z.infer<typeof UnresolvedSchema>;
 
-/** Staging file of one session key. */
+/**
+ * Staging file of one session key. `staged_totals` counts, per host session, every candidate
+ * that the session ever staged, also the ones that a flush already sent. It lives in the same
+ * file as the entries, so one locked write adds an entry and uses its slot together.
+ */
 const StagingFileSchema = z
-	.object({ version: z.literal(1), entries: z.array(StagedEntrySchema) })
+	.object({
+		version: z.literal(1),
+		entries: z.array(StagedEntrySchema),
+		staged_totals: z
+			.record(z.string(), z.number().int().nonnegative())
+			.default({}),
+	})
 	.strict();
 
 /** Owner list of unresolved entries. */
@@ -116,7 +126,8 @@ export async function listUnresolved(
 
 /**
  * Change the staged entries of one session key under its lock. `change` receives the entries
- * and returns the new list and a result. The file is replaced in one step.
+ * and returns the new list and a result. The file is replaced in one step, and the staging
+ * counts stay as they are.
  */
 export async function updateStaged<T>(
 	runtime: MemoryRuntime,
@@ -125,11 +136,49 @@ export async function updateStaged<T>(
 ): Promise<T> {
 	const path = stagingPath(runtime, sessionKey);
 	return withFileLock(`${path}.lock`, async () => {
-		const current =
-			(await readPrivateJson(path, StagingFileSchema))?.entries ?? [];
-		const { entries, result } = change(current);
-		await writePrivateJson(path, { version: 1, entries });
+		const current = await readPrivateJson(path, StagingFileSchema);
+		const { entries, result } = change(current?.entries ?? []);
+		await writePrivateJson(path, {
+			version: 1,
+			entries,
+			staged_totals: current?.staged_totals ?? {},
+		});
 		return result;
+	});
+}
+
+/**
+ * Add `entry` and count it toward the limit of its host session in one locked write. Returns
+ * `full`, and writes nothing, when the host session already staged `limit` candidates. The
+ * counts keep only the host sessions with entries and the session of `entry`, so the file
+ * stays small. A failed read or write throws, and then the entry uses no slot.
+ */
+export async function stageEntry(
+	runtime: MemoryRuntime,
+	entry: StagedEntry,
+	limit: number,
+): Promise<"staged" | "full"> {
+	const path = stagingPath(runtime, entry.session_key);
+	return withFileLock(`${path}.lock`, async () => {
+		const current = await readPrivateJson(path, StagingFileSchema);
+		const entries = current?.entries ?? [];
+		const totals = current?.staged_totals ?? {};
+		const used = totals[entry.host_session_id] ?? 0;
+		if (used >= limit) return "full";
+		const kept = new Set([
+			entry.host_session_id,
+			...entries.map((item) => item.host_session_id),
+		]);
+		const staged_totals = Object.fromEntries(
+			Object.entries(totals).filter(([host]) => kept.has(host)),
+		);
+		staged_totals[entry.host_session_id] = used + 1;
+		await writePrivateJson(path, {
+			version: 1,
+			entries: [...entries, entry],
+			staged_totals,
+		});
+		return "staged";
 	});
 }
 

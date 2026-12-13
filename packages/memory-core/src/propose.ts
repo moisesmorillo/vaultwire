@@ -20,7 +20,7 @@ import {
 import {
 	MAX_STAGED_PER_SESSION,
 	type StagedEntry,
-	updateStaged,
+	stageEntry,
 } from "@memory-core/staging";
 import {
 	findMemoryTextHazard,
@@ -41,7 +41,8 @@ export type ProposeRefusal =
 	| "injected_fact"
 	| "recalled_only_evidence"
 	| "evidence_unattested"
-	| "staging_full";
+	| "staging_full"
+	| "staging_failed";
 
 /** Result of `memory_propose`: a local staging ID, or a refusal. */
 export type ProposeResult =
@@ -138,7 +139,8 @@ async function attest(
  * 6. Evidence that is not only recalled text.
  * 7. Adapter attestation of each evidence item.
  * 8. The limit of 32 candidates for each session. Every candidate that the session ever
- *    staged counts, also one that a flush already sent.
+ *    staged counts, also one that a flush already sent. The count and the entry change in
+ *    one locked write, so a failed write uses no slot and gives `staging_failed`.
  *
  * The staged entry gets a UUIDv7 operation key and its preconditions before any send. Its
  * `recalled_ids` are every ID that this turn recalled, from the session state, whatever the
@@ -213,19 +215,15 @@ export async function proposeCandidate(
 		epoch: state.identity?.epoch ?? null,
 		attempts: 0,
 	};
-	let full = false;
-	await updateSession(runtime, context, (current) => {
-		full = current.staged_total >= MAX_STAGED_PER_SESSION;
-		return full
-			? current
-			: { ...current, staged_total: current.staged_total + 1 };
-	});
-	if (full) return { status: "rejected", reason: "staging_full" };
-	await updateStaged(runtime, context.sessionKey, (entries) => ({
-		entries: [...entries, entry],
-		result: undefined,
-	}));
-	return { status: "staged", staging_id: entry.staging_id };
+	let staged: "staged" | "full";
+	try {
+		staged = await stageEntry(runtime, entry, MAX_STAGED_PER_SESSION);
+	} catch {
+		return { status: "rejected", reason: "staging_failed" };
+	}
+	return staged === "full"
+		? { status: "rejected", reason: "staging_full" }
+		: { status: "staged", staging_id: entry.staging_id };
 }
 
 /**

@@ -1,4 +1,11 @@
-import { readdir, stat } from "node:fs/promises";
+import {
+	readdir,
+	readFile,
+	rm,
+	stat,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { flushStaged } from "@memory-core/flush";
@@ -322,6 +329,50 @@ describe("proposeCandidate provenance and limits", () => {
 		expect(await listStaged(fixture.runtime, "claude-1")).toHaveLength(0);
 		expect(
 			await proposeCandidate(fixture.runtime, context, candidate()),
+		).toEqual({ status: "rejected", reason: "staging_full" });
+	});
+});
+
+describe("proposeCandidate staging failure", () => {
+	it("refuses without a slot when the staging write fails", async () => {
+		const { runtime, repository } = await recalledTurn();
+		const context = session(repository.path);
+		for (let index = 0; index < 31; index += 1)
+			expect(
+				await proposeCandidate(
+					runtime,
+					context,
+					candidate({ learning: `Fact number ${index}.` }),
+				),
+			).toMatchObject({ status: "staged" });
+		const file = join(runtime.directories.state, "staging", "claude-1.json");
+		const saved = await readFile(file, "utf8");
+		const copy = `${file}.copy`;
+		await writeFile(copy, saved);
+		await rm(file);
+		await symlink(copy, file);
+		expect(
+			await proposeCandidate(
+				runtime,
+				context,
+				candidate({ learning: "Late." }),
+			),
+		).toEqual({ status: "rejected", reason: "staging_failed" });
+		await rm(file);
+		await writeFile(file, saved, { mode: 0o600 });
+		expect(
+			await proposeCandidate(
+				runtime,
+				context,
+				candidate({ learning: "Last." }),
+			),
+		).toMatchObject({ status: "staged" });
+		expect(
+			await proposeCandidate(
+				runtime,
+				context,
+				candidate({ learning: "Over." }),
+			),
 		).toEqual({ status: "rejected", reason: "staging_full" });
 	});
 });

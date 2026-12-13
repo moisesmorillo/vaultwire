@@ -84,8 +84,6 @@ const ObservedTestSchema = z
  * - `recalled`: snippets of the current turn, with ETags for `replaces` and `recalled_ids`.
  * - `recalled_fingerprints`: SHA-256 of each condition and conclusion recalled in this
  *   session, in any turn, for the injected-fact check. It holds no text.
- * - `staged_total`: candidates that this session ever staged, also the ones that a flush
- *   already sent. It enforces the capture limit of 32 per session.
  */
 const SessionSchema = z
 	.object({
@@ -106,7 +104,6 @@ const SessionSchema = z
 			.array(z.string().regex(/^[0-9a-f]{64}$/))
 			.max(MAX_RECALLED_FINGERPRINTS)
 			.default([]),
-		staged_total: z.number().int().nonnegative().default(0),
 		tests: z.array(ObservedTestSchema).max(MAX_OBSERVED_TESTS),
 	})
 	.strict();
@@ -148,7 +145,6 @@ function freshSession(context: SessionContext): SessionState {
 		deliberate: 0,
 		recalled: [],
 		recalled_fingerprints: [],
-		staged_total: 0,
 		tests: [],
 	};
 }
