@@ -215,7 +215,23 @@ CREATE TABLE packed_export_chunks (
 );
 ```
 
-The canonical schema version is 10. Versions 1 through 5 fail closed without writes. The service upgrades exact version-6, version-7, version-8, and version-9 stores in one transaction and rejects other unsupported storage without repair. Version 4 adds `history_revisions_bytes`, `history_receipts_bytes`, `history_changes_bytes`, `history_pressure_bytes`, and `history_reduced` metadata. Version 5 adds `retention_category` and `retention_pruned_feed_seq`. Version 6 adds nullable `files.renamed_to` for the immediate destination of a source rename tombstone. Version 7 adds the owner registry and one-use CSRF tables. Version 8 adds resumable packed-export tables, bounded payload chunks, and their unique indexes. Version 9 adds the `blob_gc` mark table (`hash`, `size`, `marked_at`) and the blob garbage-collection metadata `blob_gc_generation`, `blob_gc_run_id`, `blob_gc_phase`, `blob_gc_cursor`, `blob_gc_delete_owner`, `blob_gc_delete_state`, and `blob_gc_failure` (OAB-13). Version 10 adds the nullable `client_generations.kind` column with `ALTER TABLE ... ADD COLUMN` (OAB-86); existing clients read `NULL` (Unknown) until their next consent. After schema 10 deploys, a Worker built before it rejects the store as an unsupported schema version, so the only recovery is to roll forward. Fresh version-10 vaults initialize all history counters and the feed boundary to zero, and the blob garbage-collection state to generation 0 and phase `idle`. The owner registry is `client_generations`, `client_consents`, `client_grants`, and `owner_csrf_states`; the older `clients` table stays in the schema for catalog compatibility but holds no data the Worker uses.
+The canonical schema version is 11. Versions 1 through 5 fail closed without writes. The service upgrades exact version-6, version-7, version-8, version-9, and version-10 stores in one transaction and rejects other unsupported storage without repair. Version 4 adds `history_revisions_bytes`, `history_receipts_bytes`, `history_changes_bytes`, `history_pressure_bytes`, and `history_reduced` metadata. Version 5 adds `retention_category` and `retention_pruned_feed_seq`. Version 6 adds nullable `files.renamed_to` for the immediate destination of a source rename tombstone. Version 7 adds the owner registry and one-use CSRF tables. Version 8 adds resumable packed-export tables, bounded payload chunks, and their unique indexes. Version 9 adds the `blob_gc` mark table (`hash`, `size`, `marked_at`) and the blob garbage-collection metadata `blob_gc_generation`, `blob_gc_run_id`, `blob_gc_phase`, `blob_gc_cursor`, `blob_gc_delete_owner`, `blob_gc_delete_state`, and `blob_gc_failure` (OAB-13). Version 10 adds the nullable `client_generations.kind` column with `ALTER TABLE ... ADD COLUMN` (OAB-86); existing clients read `NULL` (Unknown) until their next consent. After schema 10 deploys, a Worker built before it rejects the store as an unsupported schema version, so the only recovery is to roll forward. Version 11 adds the agent-memory tables (OAB-76.2), listed below. It adds tables and indexes only and changes no existing table. A Worker built before version 11 also rejects a version-11 store, so recovery again rolls forward. Fresh version-10 vaults initialize all history counters and the feed boundary to zero, and the blob garbage-collection state to generation 0 and phase `idle`. The owner registry is `client_generations`, `client_consents`, `client_grants`, and `owner_csrf_states`; the older `clients` table stays in the schema for catalog compatibility but holds no data the Worker uses.
+
+Schema 11 memory tables (agent memory, `docs/superpowers/specs/2026-12-05-agent-memory.md`). The memory feature is off until `MEMORY_ENABLED` is `true`. The tables exist in every version-11 store:
+
+| Table | Holds |
+| --- | --- |
+| `memory_projects` | Opaque 32-hex project ID, unique display folder label, `active` or `suspended` |
+| `memory_aliases` | Normalized Git remote key to project, `active` or `withdrawn`. One key names at most one project |
+| `memory_enrollments` | One owner-approved consent: client, role, project and pinned remote key. An importer has no project |
+| `memory_grants` | Provider grant to enrollment link, written at token exchange |
+| `memory_ledger` | Authority ledger: one row per memory ID and scope, with head revision, state and fingerprint. One current row per scope and fingerprint |
+| `memory_registry` | Current-only recall projection |
+| `memory_receipts` | Capture receipts per client and capture key |
+| `memory_conflicts` | Open and resolved capture conflicts per project |
+| `memory_archive` | Per-project archive of retired memories |
+| `memory_issues` | Owner-visible issues |
+| `memory_vector_state` | Transactional outbox: per-vector desired state, obligation generation and reconcile state |
 
 The startup check rejects every catalog object that the schema does not define. It ignores only platform objects: SQLite internals, native FTS shadow tables, the `_cf_METADATA` alarm table, and the local Miniflare table `__miniflare_do_name` with its exact definition `(id INTEGER PRIMARY KEY, name TEXT)`. A different definition or another `__miniflare_` name still fails.
 
@@ -319,6 +335,17 @@ Base `/v1`. JSON unless noted. Authentication: `Authorization: Bearer <access to
 | `GET` | `/v1/history/*path?page=<token>` | read | `{epoch, entries, next_page}` with at most 256 retained revision entries. Entries expose epoch-bound `etag`, `hash, size, deleted, origin, at`, never content or bare `rev`. |
 | `POST` | `/v1/files/*path:restore` | write | Body `{source_rev}` plus optional `{as_conflict_copy: true}`. **Requires `If-Match` with the current ETag of the destination** (live or tombstone), so a retry after a lost response cannot resurrect a note someone deleted again. Creates a new revision with the bytes of `source_rev`. If path is live and `as_conflict_copy` is false → `409 path_occupied`. `as_conflict_copy: true` restores in place at the same path, with the exact current destination ETag, and retains the displaced revision |
 | `GET` | `/v1/search?q=&limit=` | read | §10 |
+
+### 6.1.1 Memory endpoints
+
+These routes exist only when `MEMORY_ENABLED` is `true`. Otherwise they return `404`. Only a token for the `<SERVICE_ORIGIN>/memory` resource reaches them (§9.1). Memory errors are `{error, message}` with `Cache-Control: no-store`.
+
+| Method | Path | Scope | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/memory/v1/handshake` | `memory:recall` | Body `{remote, session}`. Checks revocation, the grant's enrollment, the project state and the pinned remote. Returns `{epoch, project_id, scope_label}` |
+| `POST` | `/memory/mcp` | `memory:recall` | Model-facing MCP endpoint. A token with `memory:capture` or `memory:import` gets `403 forbidden_scope`. A recall token gets `501 not_implemented` until `memory_recall` exists (OAB-76.4) |
+
+Handshake failures: `revoked` (401), `unbound` (403, no enrollment or the project is suspended), `binding_mismatch` (403, the remote is not the pinned alias of the project, or the alias is withdrawn), `forbidden_scope` (403, the importer role), `remote_invalid` (422), `invalid_request` (400). A failure never names another project.
 
 ### 6.2 Status and error codes
 
@@ -691,12 +718,15 @@ Migration and rollback: no schema change and no new storage. The deploy adds the
 
 OAuth 2.1 authorization code with PKCE, implemented by `@cloudflare/workers-oauth-provider`. Dynamic Client Registration (RFC 7591) enabled so ChatGPT, Claude and Claude Code register themselves; pre-registered client ids also accepted. No client-credentials grant. Refresh tokens rotate.
 
-The authorization server issues tokens for two protected resources (RFC 8707, RFC 9728):
+The authorization server issues tokens for two protected resources, and a third when `MEMORY_ENABLED` is `true` (RFC 8707, RFC 9728):
 
 | Resource | Routes | Client | Metadata |
 | --- | --- | --- | --- |
 | `<SERVICE_ORIGIN>` | `/v1` | Obsidian plugin | `/.well-known/oauth-protected-resource` |
 | `<SERVICE_ORIGIN>/mcp` | `/mcp` | MCP clients: Claude Code, Claude web and mobile, ChatGPT | `/.well-known/oauth-protected-resource/mcp` |
+| `<SERVICE_ORIGIN>/memory` | `/memory/mcp`, `/memory/v1/` | Memory MCP clients and local memory adapters | `/.well-known/oauth-protected-resource/memory` |
+
+Memory consent: a request for `<SERVICE_ORIGIN>/memory` with the `recall` or `adapter` role carries one `vaultwire_remote` query parameter. The Worker normalizes it to `host/owner/repo` (HTTPS or SSH, `github.com` only, no credentials, no local path). A remote that does not normalize shows a refusal and no approve button. The consent page shows the role and the repository and offers no vault scope. The owner binds the remote to a new project or, as an alias, to an existing active project. A remote that is an active alias of one project cannot bind to another. The pilot allows two projects. A memory token keeps the remote that consent pinned. A renamed remote works only after the owner approves it as an alias. The owner can withdraw an alias and suspend or resume a project in `/owner/memory`. Work repositories, for example an employer's, are ordinary projects in the same vault and account.
 
 The plugin sends `resource=<SERVICE_ORIGIN>` in the authorization request, the code exchange, and the refresh. MCP clients send `resource=<SERVICE_ORIGIN>/mcp`, the canonical URI of the MCP server. Each token is bound to one resource. The other resource refuses it with `401 invalid_token`. A grant keeps its resource for its lifetime. A refresh that names the other resource fails with `400 invalid_target`. A resource with another path also fails with `400 invalid_target`. An authorization request without `resource` gets `<SERVICE_ORIGIN>/mcp`, because the plugin always sends its resource. A grant stored without a resource is bound to `<SERVICE_ORIGIN>`.
 
@@ -708,7 +738,15 @@ One-time migration (OAB-79): before this change, every grant was bound to `<SERV
 
 ### 9.3 Scopes
 
-The Worker advertises `vault:read`, `vault:write`, and `vault:delete`. `vault:read` is mandatory at owner consent. Owners can grant either requested optional scope or both. `vault:write` does not imply `vault:delete`. The provider challenge accepts the full vocabulary, but token grants contain only selected requested scopes. Each `/v1` route and each MCP tool declares its scope (§6.1, §8). The Worker enforces scope on every request, and the Durable Object checks it again.
+The Worker advertises `vault:read`, `vault:write`, and `vault:delete`. With `MEMORY_ENABLED` set to `true` it also advertises `memory:recall`, `memory:capture`, and `memory:import`. Memory scopes issue only for the `<SERVICE_ORIGIN>/memory` resource, and vault scopes never issue for it. Each memory grant is one row of this issuance matrix:
+
+| Role | Scopes | Binding |
+| --- | --- | --- |
+| `recall` | `memory:recall` | One project, pinned remote |
+| `adapter` | `memory:recall memory:capture` | One project, pinned remote |
+| `importer` | `memory:import` | None |
+
+Any other memory scope set fails with `400` at authorization. A memory token fails with `401` on every `/v1` route, every `/mcp` tool, listing, feed, history and export. A vault token fails with `401` on every memory route. The rest of this section is about vault scopes. `vault:read` is mandatory at owner consent. Owners can grant either requested optional scope or both. `vault:write` does not imply `vault:delete`. The provider challenge accepts the full vocabulary, but token grants contain only selected requested scopes. Each `/v1` route and each MCP tool declares its scope (§6.1, §8). The Worker enforces scope on every request, and the Durable Object checks it again.
 
 ### 9.4 Token storage on devices
 
