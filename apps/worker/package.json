@@ -6,6 +6,7 @@
 	"scripts": {
 		"typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p test/tsconfig.json && tsc --noEmit -p tooling/tsconfig.json && bun tooling/generate-runtime-schema.ts --check",
 		"test": "bun test/deploy-preflight.bun.ts && vitest run --config vitest.config.ts && vitest run --config vitest.http.config.ts && vitest run --config vitest.f2.config.ts",
+		"bench:queries": "vitest run --config vitest.bench.config.ts && bun tooling/bench-note-query.ts",
 		"preflight": "bun tooling/deploy-preflight.ts",
 		"favicon:generate": "bun tooling/generate-favicon-ico.ts",
 		"build": "wrangler deploy --dry-run --outdir dist",
