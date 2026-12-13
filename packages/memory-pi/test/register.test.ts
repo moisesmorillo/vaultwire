@@ -54,6 +54,8 @@ function fakeCore(overrides: Partial<MemoryCore> = {}): MemoryCore {
 		clock: vi.fn(() => 1234.5),
 		now: vi.fn(() => NOW),
 		newTurnId: vi.fn(() => `pi-turn-${++turn}`),
+		enrollCommand: 'node "/pkg/dist/cli.js" enroll',
+		flushCommand: 'node "/pkg/dist/cli.js" flush',
 		automaticRecall: vi.fn(async () => ({})),
 		flushStaged: vi.fn(async () => emptyReport()),
 		proposeCandidate: vi.fn(async () => ({
@@ -64,7 +66,7 @@ function fakeCore(overrides: Partial<MemoryCore> = {}): MemoryCore {
 			status: "ok" as const,
 			text: "ref",
 		})),
-		observeTest: vi.fn(async () => {}),
+		observeTest: vi.fn(async () => ({ status: "observed" as const })),
 		settlePendingFlush: vi.fn(async () => true),
 		settlePendingRefresh: vi.fn(async () => true),
 		...overrides,
@@ -194,6 +196,7 @@ describe("registerMemoryExtension", () => {
 			turnId: "pi-turn-1",
 			prompt: "fix ERR_42",
 			startedAt: 1234.5,
+			enrollCommand: 'node "/pkg/dist/cli.js" enroll',
 		});
 		expect(calls[1]?.[1].turnId).toBe("pi-turn-2");
 		expect(ctx.notices).toEqual([]);
@@ -285,9 +288,12 @@ describe("registerMemoryExtension", () => {
 		);
 		const pi = fakePi();
 		const core = fakeCore();
-		vi.mocked(core.flushStaged).mockResolvedValueOnce(
-			emptyReport("Vaultwire memory: 1 created."),
-		);
+		vi.mocked(core.flushStaged)
+			.mockResolvedValueOnce(emptyReport("Vaultwire memory: 1 created."))
+			.mockResolvedValueOnce({
+				...emptyReport("Vaultwire memory: 1 deferred."),
+				pending: { uncertain: 0, deferred: 1 },
+			});
 		registerMemoryExtension(pi, core);
 		const ctx = fakeContext(SESSION, {
 			sessionDir: folder,
@@ -310,6 +316,11 @@ describe("registerMemoryExtension", () => {
 		}
 		expect(ctx.notices).toEqual([
 			{ message: "Vaultwire memory: 1 created.", level: "info" },
+			{
+				message:
+					'Vaultwire memory: 1 deferred. To send entries of earlier sessions now, run node "/pkg/dist/cli.js" flush.',
+				level: "info",
+			},
 		]);
 	});
 
@@ -344,7 +355,7 @@ describe("registerMemoryExtension", () => {
 		expect(core.flushStaged).not.toHaveBeenCalled();
 	});
 
-	it("observes only bash results and never changes them", async () => {
+	it("passes the raw bash fields to the core and never changes the result", async () => {
 		const pi = fakePi();
 		const core = fakeCore();
 		registerMemoryExtension(pi, core);
@@ -352,17 +363,31 @@ describe("registerMemoryExtension", () => {
 		const results = [
 			await pi.emit(
 				"tool_result",
-				{ toolName: "bash", input: { command: "bun test" }, isError: false },
+				{
+					toolName: "bash",
+					input: { command: "bun test" },
+					isError: false,
+					structuredContent: { exit_code: 0 },
+				},
 				ctx,
 			),
 			await pi.emit(
 				"tool_result",
-				{ toolName: "bash", input: { command: "exit 3" }, isError: true },
+				{
+					toolName: "bash",
+					input: { command: "bun test 2>&1 | tail -5" },
+					isError: true,
+					structuredContent: { exit_code: 3 },
+				},
 				ctx,
 			),
 			await pi.emit(
 				"tool_result",
-				{ toolName: "read", input: { path: "a" }, isError: false },
+				{
+					toolName: "read",
+					input: { path: "a" },
+					isError: false,
+				},
 				ctx,
 			),
 			await pi.emit(
@@ -375,9 +400,53 @@ describe("registerMemoryExtension", () => {
 		expect(
 			vi.mocked(core.observeTest).mock.calls.map((call) => call[2]),
 		).toEqual([
-			{ command: "bun test", outcome: "pass" },
-			{ command: "exit 3", outcome: "fail" },
+			{
+				command: "bun test",
+				outcome: "pass",
+				background: false,
+				interrupted: false,
+			},
+			{
+				command: "bun test 2>&1 | tail -5",
+				outcome: "fail",
+				background: false,
+				interrupted: false,
+			},
 		]);
+	});
+
+	it("marks a bash run without an exit code as interrupted, never as a failure", async () => {
+		const pi = fakePi();
+		const core = fakeCore();
+		registerMemoryExtension(pi, core);
+		const aborted = new AbortController();
+		aborted.abort();
+		for (const [structuredContent, signal] of [
+			[undefined, undefined],
+			[{ output: "x" }, undefined],
+			[{ exit_code: null }, undefined],
+			[{ exit_code: 0 }, aborted.signal],
+		] as const)
+			await pi.emit(
+				"tool_result",
+				{
+					toolName: "bash",
+					input: { command: "bun test" },
+					isError: true,
+					structuredContent,
+				},
+				fakeContext(SESSION, { signal }),
+			);
+		expect(
+			vi.mocked(core.observeTest).mock.calls.map((call) => call[2]),
+		).toEqual(
+			Array.from({ length: 4 }, () => ({
+				command: "bun test",
+				outcome: "fail",
+				background: false,
+				interrupted: true,
+			})),
+		);
 	});
 
 	it("swallows an observer failure", async () => {

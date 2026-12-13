@@ -13,12 +13,24 @@ bun run --filter @vaultwire/memory-pi build
 pi install ./packages/memory-pi
 ```
 
-The build writes one Node bundle, `dist/extension.js`, which the `pi.extensions` manifest names.
-The bundle includes the core, the protocol and Zod, and imports only Node built-ins. The
-build then runs `bundle-test`, which checks the imports and loads the bundle in Node.
+The build writes two Node bundles. Each holds the core, the protocol and Zod, and imports only
+Node built-ins:
 
-Then run `vaultwire-memory enroll` once in each repository. In a repository without enrollment,
-the first prompt of a session shows one notice to the user. The extension never opens a browser.
+- `dist/extension.js`, which the `pi.extensions` manifest names.
+- `dist/cli.js`, the `vaultwire-memory` program (`enroll`, `status`, `disconnect`, `flush`).
+
+The build then runs `bundle-test`, which builds both bundles again in a temporary folder,
+checks their imports and runs them in Node.
+
+Then enroll each repository once, in its checkout:
+
+```sh
+node "<package folder>/dist/cli.js" enroll
+```
+
+In a repository without enrollment, the first prompt of a session shows one notice to the user
+with this command, which the core `enrollCommand` builds for the real package folder. The
+extension never opens a browser.
 
 ## What the extension does
 
@@ -28,7 +40,7 @@ the first prompt of a session shows one notice to the user. The extension never 
 | `before_agent_start`, `messageType: "user"` | Automatic recall within 700 ms. A prompt that another extension sent (`input` source `extension`) starts no turn and no recall. A match becomes one hidden message for the model. A notice goes to the user only. Esc stops the wait. |
 | `session_start` | Flushes the entries that earlier sessions of this working directory left staged, oldest first, within one 1,500 ms budget. |
 | `agent_settled` | Flushes the staged candidates of this session within 1,500 ms, also after an abort. The user sees only acknowledged results and the pending counts. |
-| `tool_result`, tool `bash` | Records the command and its outcome (`isError` gives `fail`). Never records output and never changes the result. |
+| `tool_result`, tool `bash` | Passes the raw fields to the core `observeTest`, whose `classifyTestRun` decides whether the run is test evidence. The outcome comes from `structuredContent.exit_code`. A run without an exit code (abort, timeout) or one that Esc stopped is `interrupted`, so the core records nothing. Never records output and never changes the result. |
 | `session_shutdown` | Sends nothing. Waits up to 10 seconds for pending flush writes, then up to 10 seconds for a token refresh. |
 | Tool `memory_propose` | Stages one candidate on this machine. Returns the core result as JSON. A rejection is an error result. |
 | Tool `memory_recall` | Deliberate recall, two calls in each turn. Returns the reference block, or the core refusal as JSON with an error result. Esc stops the wait. The token never reaches the model. |
@@ -52,7 +64,14 @@ It reads only the header line of each session file in the session folder of this
 directory. It takes the session that this process just left, and the 64 newest other session
 files that did not change in the last 5 minutes. A newer file can belong to a live Pi process,
 so the extension leaves it to that process. Entries that stay staged go at a later session
-start, or with `vaultwire-memory flush`. The extension never sends at `session_shutdown`.
+start, or with the flush command, which the core `flushCommand` builds. When entries stay
+staged, the notice names it:
+
+```sh
+node "<package folder>/dist/cli.js" flush
+```
+
+ The extension never sends at `session_shutdown`.
 
 ## Recall blocks in the session history
 
@@ -89,6 +108,13 @@ three model calls.
 | `agent_settled` | Pi awaits the handler. The next `before_agent_start` started after it ended. |
 | `session_shutdown` | Pi awaits the handler (`reason: "quit"`) before it exits. |
 | `ctx.ui.notify` | Does not throw in print mode, where `ctx.hasUI` is `false`. |
+
+### Read from the Pi 1.8.0 bundled source, not probed
+
+| Fact | Source |
+|---|---|
+| A `bash` call that ends sets `structuredContent.exit_code` to the exit code, also for a non-zero code. | Bash tool `execute` |
+| An abort (`Command aborted`), a timeout (`Command timed out after N seconds`) or an end without an exit code throws, so the result has no `exit_code`. | Bash tool `execute` |
 
 ### Taken from the Pi docs, not probed
 

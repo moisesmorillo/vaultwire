@@ -90,8 +90,8 @@ export interface PiAgentSettledEvent {
 }
 
 /**
- * `tool_result`: one tool call finished. For `bash`, `input.command` is the command and
- * `isError` is `true` for a non-zero exit. Pi 1.8 gives no `details` for `bash`.
+ * `tool_result`: one tool call finished. For `bash`, `input.command` is the command. Pi 1.8
+ * gives no `details` for `bash`.
  */
 export interface PiToolResultEvent {
 	/** Tool name, for example `bash`. */
@@ -100,6 +100,11 @@ export interface PiToolResultEvent {
 	input: unknown;
 	/** Whether the result is an error. */
 	isError: boolean;
+	/**
+	 * Structured result. For `bash`, Pi sets `exit_code` only when the command ended. An abort,
+	 * a timeout or an end without an exit code throws, and the result then has no `exit_code`.
+	 */
+	structuredContent?: unknown;
 }
 
 /** `session_shutdown`: Pi tears down the session runtime and awaits the handler. */

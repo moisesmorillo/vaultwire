@@ -16,24 +16,24 @@ const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 
 /** Temporary folder of the bundle that this test builds. */
 let outDir: string;
-/** Path of the bundle in {@link outDir}. */
+/** Path of the extension bundle in {@link outDir}. */
 let bundlePath: string;
+/** Path of the program bundle in {@link outDir}, next to the extension bundle. */
+let programPath: string;
 
 beforeAll(async () => {
 	outDir = await mkdtemp(join(tmpdir(), "vw-memory-pi-bundle-"));
 	bundlePath = join(outDir, "extension.js");
-	execFileSync(
-		"bun",
-		[
-			"build",
-			"src/extension.ts",
-			"--target=node",
-			"--format=esm",
-			"--outfile",
-			bundlePath,
-		],
-		{ cwd: packageRoot, stdio: "pipe" },
-	);
+	programPath = join(outDir, "cli.js");
+	for (const [entry, outfile] of [
+		["src/extension.ts", bundlePath],
+		["src/cli-main.ts", programPath],
+	] as const)
+		execFileSync(
+			"bun",
+			["build", entry, "--target=node", "--format=esm", "--outfile", outfile],
+			{ cwd: packageRoot, stdio: "pipe" },
+		);
 });
 
 afterAll(async () => {
@@ -89,12 +89,36 @@ describe("Pi bundle", () => {
 		).toEqual(["node:fs", "node:process", "node:buffer", undefined, undefined]);
 	});
 
-	it("loads only Node built-ins", async () => {
-		const specifiers = moduleSpecifiers(await readFile(bundlePath, "utf8"));
-		expect(specifiers.length).toBeGreaterThan(0);
-		expect(
-			specifiers.filter((name) => nodeBuiltin(name) === undefined),
-		).toEqual([]);
+	it("loads only Node built-ins in both bundles", async () => {
+		for (const path of [bundlePath, programPath]) {
+			const specifiers = moduleSpecifiers(await readFile(path, "utf8"));
+			expect(specifiers.length).toBeGreaterThan(0);
+			expect(
+				specifiers.filter((name) => nodeBuiltin(name) === undefined),
+			).toEqual([]);
+		}
+	});
+
+	it("runs the program bundle in Node", async () => {
+		const home = await mkdtemp(join(tmpdir(), "vw-memory-pi-home-"));
+		try {
+			let status = 0;
+			let output = "";
+			try {
+				output = execFileSync("node", [programPath, "help"], {
+					encoding: "utf8",
+					env: { ...process.env, VAULTWIRE_MEMORY_HOME: home },
+				});
+			} catch (error) {
+				const failed = error as { status?: number; stdout?: string };
+				status = failed.status ?? -1;
+				output = failed.stdout ?? "";
+			}
+			expect(status).toBe(2);
+			expect(output).toContain("Usage: vaultwire-memory <command>");
+		} finally {
+			await rm(home, { recursive: true, force: true });
+		}
 	});
 
 	it("loads in Node and registers the events and tools", () => {

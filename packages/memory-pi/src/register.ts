@@ -32,6 +32,7 @@ import {
 	type proposeCandidate,
 	type settlePendingFlush,
 	type settlePendingRefresh,
+	type TestRun,
 } from "@vaultwire/memory-core";
 
 /**
@@ -56,6 +57,10 @@ export interface MemoryCore {
 	now: () => number;
 	/** New host turn ID for one user prompt. Pi has no prompt ID of its own. */
 	newTurnId: () => string;
+	/** Enroll command that the enroll notice names, built with the core `enrollCommand`. */
+	enrollCommand: string;
+	/** Flush command for entries that stay staged, built with the core `flushCommand`. */
+	flushCommand: string;
 	/** Automatic recall before a user turn. */
 	automaticRecall: typeof automaticRecall;
 	/** Turn-end flush of staged candidates. */
@@ -106,8 +111,8 @@ function recallResult(outcome: DeliberateOutcome): PiToolResult {
  *   staged, oldest first, within one flush budget.
  * - `agent_settled`: flush within the core budget, also after an abort, because the staged
  *   entries belong to the finished turn. The user sees only the line that the core reports.
- * - `tool_result`: record the command and outcome of each `bash` call. The tool result does
- *   not change.
+ * - `tool_result`: pass the raw fields of each `bash` call to the core, which decides whether
+ *   the run is test evidence. The tool result does not change.
  * - `session_shutdown`: send nothing, and wait for pending flush writes and token refreshes.
  * - Tools `memory_propose` and `memory_recall`: local staging and deliberate recall, with the
  *   core result shapes. A refusal is an error result for the model.
@@ -156,6 +161,7 @@ export function registerMemoryExtension(
 					turnId: core.newTurnId(),
 					prompt: event.prompt,
 					startedAt,
+					enrollCommand: core.enrollCommand,
 				}),
 				ctx.signal,
 				{},
@@ -192,7 +198,14 @@ export function registerMemoryExtension(
 					{ sessionKey: key, hostSessionId: key, cwd: ctx.cwd },
 					{ budgetMs },
 				);
-				if (report.message) ctx.ui.notify(report.message, "info");
+				if (!report.message) continue;
+				const pending = report.pending.uncertain + report.pending.deferred;
+				ctx.ui.notify(
+					pending > 0
+						? `${report.message} To send entries of earlier sessions now, run ${core.flushCommand}.`
+						: report.message,
+					"info",
+				);
 			}
 		} catch {
 			// Entries that stay staged go at a later session start or with the flush command.
@@ -219,10 +232,11 @@ export function registerMemoryExtension(
 		try {
 			const memory = await runtime();
 			if (memory)
-				await core.observeTest(memory, sessionContext(ctx), {
-					command,
-					outcome: event.isError ? "fail" : "pass",
-				});
+				await core.observeTest(
+					memory,
+					sessionContext(ctx),
+					bashRun(command, event.structuredContent, ctx.signal),
+				);
 		} catch {
 			// A lost observation only makes a later test citation fail attestation.
 		}
@@ -288,6 +302,29 @@ export function registerMemoryExtension(
 			() => recallResult({ status: "refused", reason: "unavailable" }),
 		),
 	);
+}
+
+/**
+ * Raw fields of one finished Pi `bash` call for the core classifier. The outcome comes from the
+ * `exit_code` that Pi sets only when the command ended, never from `isError` or the output
+ * text. A call without an integer `exit_code`, or one whose run the user aborted, is
+ * `interrupted`, so the core records nothing for an abort or a timeout. Pi `bash` has no
+ * background mode.
+ */
+export function bashRun(
+	command: string,
+	structuredContent: unknown,
+	signal: AbortSignal | undefined,
+): TestRun {
+	const exitCode = (structuredContent as { exit_code?: unknown } | null)
+		?.exit_code;
+	const ended = Number.isInteger(exitCode) && signal?.aborted !== true;
+	return {
+		command,
+		outcome: ended && exitCode === 0 ? "pass" : "fail",
+		background: false,
+		interrupted: !ended,
+	};
 }
 
 /**

@@ -134,7 +134,8 @@ describe("Pi extension with the real core in an unbound repository", () => {
 		expect(first).toBeUndefined();
 		expect(second).toBeUndefined();
 		expect(ctx.notices).toHaveLength(1);
-		expect(ctx.notices[0]?.message).toContain("vaultwire-memory enroll");
+		expect(ctx.notices[0]?.message).toContain(defaultCore.enrollCommand);
+		expect(defaultCore.enrollCommand).toMatch(/^node ".*\/cli\.js" enroll$/);
 
 		const proposed = await pi.tools.get("memory_propose")?.execute(
 			"call-1",
