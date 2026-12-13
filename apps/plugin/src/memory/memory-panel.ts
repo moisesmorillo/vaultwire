@@ -150,6 +150,21 @@ export class MemoryPanel {
 		this.render();
 	}
 
+	/**
+	 * Drops the owner state after a server URL change and says so. The owner approves again for
+	 * the new server.
+	 */
+	serverChanged(): void {
+		this.loadSequence += 1;
+		this.state = null;
+		this.deletionPreview = null;
+		this.receipt = null;
+		this.promotionPreview = null;
+		this.message =
+			"The server URL changed. Approve owner access for the new server.";
+		this.render();
+	}
+
 	/** Starts the owner approval in the browser. */
 	private async approve(): Promise<void> {
 		try {
@@ -192,7 +207,12 @@ export class MemoryPanel {
 		const generation = this.generation;
 		const started = await this.exclusive(async () => {
 			if (confirm && !(await this.host.confirm(confirm))) return;
-			if (generation !== this.generation || this.state !== state) return;
+			if (generation !== this.generation) return;
+			if (this.state !== state) {
+				this.message = STALE_MESSAGE;
+				this.render();
+				return;
+			}
 			sent = true;
 			const result = await this.host.api.act({
 				...action,

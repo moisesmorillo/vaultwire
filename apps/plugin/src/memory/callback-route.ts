@@ -17,9 +17,11 @@ interface OwnerCallbackTarget extends CallbackTarget {
 export interface RoutedCallback {
 	/**
 	 * Receiver of the callback. `stale_owner` is a late callback of an owner consent that no
-	 * session claims now. The router drops it, and its completion rejects.
+	 * session claims now. The router drops it, and its completion rejects. `duplicate_owner` is a
+	 * second callback of an owner consent that completed. The router drops it, and its completion
+	 * resolves, so the plugin shows no notice.
 	 */
-	target: "owner" | "device" | "stale_owner";
+	target: "owner" | "device" | "stale_owner" | "duplicate_owner";
 	/** Completion of the callback in that session. */
 	completion: Promise<void>;
 }
@@ -32,6 +34,8 @@ export interface RoutedCallback {
 export class RecentOwnerConsents {
 	/** Expiry in Unix milliseconds of each state, in insertion order. */
 	private readonly expiries = new Map<string, number>();
+	/** States whose owner callback completed. Each also stays in `expiries` until it expires. */
+	private readonly used = new Set<string>();
 
 	/** Binds the list to a clock in Unix milliseconds. */
 	constructor(private readonly now: () => number = Date.now) {}
@@ -45,7 +49,22 @@ export class RecentOwnerConsents {
 			const oldest = this.expiries.keys().next().value;
 			if (oldest === undefined) break;
 			this.expiries.delete(oldest);
+			this.used.delete(oldest);
 		}
+	}
+
+	/**
+	 * Moves one state out of the pending owner consents after its callback completed. Until the
+	 * state expires, the router drops each duplicate of that callback without a notice.
+	 */
+	markUsed(state: string): void {
+		if (this.expiries.has(state)) this.used.add(state);
+	}
+
+	/** Returns `true` when the callback of this unexpired state completed. */
+	isUsed(state: string): boolean {
+		this.prune();
+		return this.used.has(state);
 	}
 
 	/** Returns `true` when `state` belongs to an owner consent that has not expired. */
@@ -58,7 +77,10 @@ export class RecentOwnerConsents {
 	private prune(): void {
 		const now = this.now();
 		for (const [state, expiresAt] of this.expiries)
-			if (now >= expiresAt) this.expiries.delete(state);
+			if (now >= expiresAt) {
+				this.expiries.delete(state);
+				this.used.delete(state);
+			}
 	}
 }
 
@@ -78,12 +100,17 @@ export function routeAuthorizationCallback(
 		recentOwnerStates: RecentOwnerConsents;
 	},
 ): RoutedCallback | null {
+	const state = typeof params.state === "string" ? params.state : "";
 	if (sessions.owner?.claims(params))
-		return { target: "owner", completion: sessions.owner.callback(params) };
-	if (
-		typeof params.state === "string" &&
-		sessions.recentOwnerStates.recognizes(params.state)
-	)
+		return {
+			target: "owner",
+			completion: sessions.owner
+				.callback(params)
+				.then(() => sessions.recentOwnerStates.markUsed(state)),
+		};
+	if (sessions.recentOwnerStates.isUsed(state))
+		return { target: "duplicate_owner", completion: Promise.resolve() };
+	if (sessions.recentOwnerStates.recognizes(state))
 		return {
 			target: "stale_owner",
 			completion: Promise.reject(

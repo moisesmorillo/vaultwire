@@ -303,7 +303,7 @@ export default class VaultwirePlugin extends Plugin {
 						this.settingsValue.serverUrl = url;
 						this.sessionStatus = "disconnected";
 						previousSession?.close();
-						this.closeOwnerSession(true);
+						this.closeOwnerSession("server_changed");
 						this.settingsTab?.refreshStatus();
 					});
 					this.settingsSaveTail = save.then(
@@ -1446,16 +1446,15 @@ export default class VaultwirePlugin extends Plugin {
 	}
 
 	/**
-	 * Drops the owner session, its pending consent and its token. With `reloadPanels`, each open
-	 * memory view then shows the approval control again.
+	 * Drops the owner session, its pending consent and its token. With `server_changed`, each
+	 * open memory view says that the server changed and shows the approval control again.
 	 */
-	private closeOwnerSession(reloadPanels = false): void {
-		const had = this.ownerSession !== null;
+	private closeOwnerSession(reason?: "server_changed"): void {
 		this.ownerSession?.close();
 		this.ownerSession = null;
 		this.ownerSessionOrigin = null;
-		if (reloadPanels && had)
-			for (const panel of this.memoryPanels) void panel.load();
+		if (reason === "server_changed")
+			for (const panel of this.memoryPanels) panel.serverChanged();
 	}
 
 	/**

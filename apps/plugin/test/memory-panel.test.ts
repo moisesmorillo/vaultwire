@@ -240,7 +240,9 @@ async function setup(
 		status: () => session.current,
 		approve: vi.fn(async () => "https://service.test/authorize"),
 	};
-	const host: MemoryPanelHost = {
+	const host: MemoryPanelHost & {
+		confirm: MemoryPanelHost["confirm"];
+	} = {
 		session,
 		api,
 		confirm: async (request) => {
@@ -257,6 +259,7 @@ async function setup(
 		api,
 		root,
 		session,
+		host,
 		confirms,
 		answer: (value: boolean) => {
 			answer = value;
@@ -701,5 +704,35 @@ describe("memory panel", () => {
 		expect(text).toContain(`Conclusion: ${markup}`);
 		expect(text).toContain("notes: verified (2)");
 		expect(htmlWrites).toBe(0);
+	});
+
+	it("reports a state change during the confirmation instead of a silent stop", async () => {
+		const test = await setup();
+		test.api.states.push({
+			ok: true,
+			value: { ...ownerStateFixture, owner_revision: 9 },
+		});
+		test.host.confirm = async () => {
+			await test.panel.load();
+			return true;
+		};
+		control(test.root, "revoke:grant-1").click();
+		await settle();
+		expect(test.api.actions).toEqual([]);
+		expect(test.root.text()).toContain(
+			"The memory state changed. Review it and try again.",
+		);
+	});
+
+	it("says that the server changed after a server URL change", async () => {
+		const test = await setup();
+		test.session.current = "signed_out";
+		test.panel.serverChanged();
+		const text = test.root.text();
+		expect(text).toContain(
+			"The server URL changed. Approve owner access for the new server.",
+		);
+		expect(text).not.toContain("Owner access expired");
+		expect(hasControl(test.root, "approve")).toBe(true);
 	});
 });

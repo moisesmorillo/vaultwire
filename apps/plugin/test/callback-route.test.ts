@@ -238,4 +238,39 @@ describe("authorization callback route", () => {
 		expect(recent.recognizes("state-8")).toBe(false);
 		expect(recent.recognizes("")).toBe(false);
 	});
+
+	it("drops a duplicate of a completed owner callback quietly", async () => {
+		const transport = new SharedTransport();
+		const recentOwnerStates = new RecentOwnerConsents();
+		const deviceCalls: Array<Record<string, string>> = [];
+		const device = {
+			callback: async (params: Record<string, string>) => {
+				deviceCalls.push(params);
+			},
+		};
+		const owner = new OwnerSession(origin, {
+			transport,
+			getClientId: () => "enrolled-client",
+			openBrowser: () => undefined,
+			statusChanged: () => undefined,
+			rememberConsentState: (state, expiresAt) =>
+				recentOwnerStates.remember(state, expiresAt),
+		});
+		const state = stateOf(await owner.approve());
+		const first = routeAuthorizationCallback(
+			{ code: "owner-code", state },
+			{ owner, device, recentOwnerStates },
+		);
+		await first?.completion;
+		expect(owner.status()).toBe("approved");
+		expect(recentOwnerStates.isUsed(state)).toBe(true);
+
+		const duplicate = routeAuthorizationCallback(
+			{ code: "owner-code", state },
+			{ owner, device, recentOwnerStates },
+		);
+		expect(duplicate?.target).toBe("duplicate_owner");
+		await expect(duplicate?.completion).resolves.toBeUndefined();
+		expect(deviceCalls).toEqual([]);
+	});
 });

@@ -402,6 +402,7 @@ import {
 } from "../src/auth/device-session";
 import { VaultEventAdapter } from "../src/infrastructure/vault-events";
 import VaultwirePlugin from "../src/main";
+import { MemoryPanel } from "../src/memory/memory-panel";
 import { OwnerMemoryClient } from "../src/memory/owner-client";
 import {
 	type OwnerSession,
@@ -1434,10 +1435,17 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 			[],
 		);
 		const close = vi.spyOn(owner, "close");
+		const serverChanged = vi.spyOn(MemoryPanel.prototype, "serverChanged");
+		const load = vi.spyOn(MemoryPanel.prototype, "load");
+		host.views.get("vaultwire-memory")?.({});
 		await host.serverUrlChange?.("https://other.test");
 		expect(close).toHaveBeenCalledOnce();
+		expect(serverChanged).toHaveBeenCalledOnce();
+		expect(load).not.toHaveBeenCalled();
 		expect(Reflect.get(plugin, "ownerSession")).toBeNull();
 		plugin.onunload();
+		serverChanged.mockRestore();
+		load.mockRestore();
 	});
 
 	it("holds an early action until asynchronous session restore completes", async () => {
