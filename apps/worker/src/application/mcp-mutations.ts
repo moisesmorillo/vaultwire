@@ -197,7 +197,7 @@ async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
  * The precondition, epoch check, tombstone handling, and path collision are the `create_note`
  * ones. After the scope and epoch checks, the function decodes the strict base64 input and
  * computes the SHA-256 digest. A supplied `sha256` that differs returns
- * `blob_integrity_mismatch` before any reservation. The bytes then take the REST blob path
+ * `blob_integrity_mismatch` before the body slot, durable admission, and storage. The bytes then take the REST blob path
  * (`executeBlobPut`): reservation, authorization, verified immutable storage, and the durable
  * commit. The MCP envelope reservation covers the body bytes. `signal` cancels the upload
  * before publication.

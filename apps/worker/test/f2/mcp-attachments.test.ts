@@ -10,6 +10,7 @@ import { issueToken, postMcp } from "@worker/test-fixtures/f2-mcp";
 import {
 	callTool,
 	currentEpoch,
+	localCallTool,
 	mutationReceipt,
 	toolFailure,
 	toolResult,
@@ -309,6 +310,20 @@ describe("MCP attachment tools", () => {
 			new Uint8Array(),
 		);
 		expect(empty.size).toBe(0);
+		const emptyRead = McpReadAttachmentResultSchema.parse(
+			(
+				await toolResult(
+					await callTool(token, "read_attachment", {
+						path: `${root}/empty.bin`,
+					}),
+				)
+			).structuredContent,
+		);
+		expect(emptyRead).toMatchObject({
+			etag: empty.etag,
+			size: 0,
+			content_base64: "",
+		});
 	});
 
 	it("keeps create-only, epoch, and tombstone semantics of create_note", async () => {
@@ -454,7 +469,10 @@ describe("MCP attachment tools", () => {
 		await toolFailure(
 			await callTool(token, "upload_attachment", {
 				...args,
-				content_base64: toBase64(syntheticBytes(201)),
+				// Same size, one flipped byte: the receipt fingerprint must bind the digest.
+				content_base64: toBase64(
+					bytes.map((byte, index) => (index === 0 ? byte ^ 0xff : byte)),
+				),
 			}),
 			epoch,
 			"idempotency_mismatch",
@@ -462,7 +480,9 @@ describe("MCP attachment tools", () => {
 	});
 
 	it("refuses a stale ETag and a read above the size limit", async () => {
-		const { token, restToken } = await issueToken();
+		const { token, restToken } = await issueToken(
+			"vault:read vault:write vault:delete",
+		);
 		const epoch = await currentEpoch(token);
 		const root = `Agents/Attachments/${crypto.randomUUID()}`;
 		const path = `${root}/scan.pdf`;
@@ -489,11 +509,35 @@ describe("MCP attachment tools", () => {
 			largePath,
 			syntheticBytes(ATTACHMENT_LIMIT + 1),
 		);
+		const storageRead = vi.spyOn(R2BlobStore.prototype, "read");
 		await toolFailure(
-			await callTool(token, "read_attachment", { path: largePath }),
+			await localCallTool(token, "read_attachment", { path: largePath }),
 			epoch,
 			"result_too_large",
 		);
+		expect(storageRead).not.toHaveBeenCalled();
+		storageRead.mockRestore();
+		const gonePath = `${root}/gone.pdf`;
+		const gone = await mutationReceiptWithBlob(
+			token,
+			gonePath,
+			epoch,
+			syntheticBytes(8),
+		);
+		const tombstone = await restDelete(restToken, gonePath, gone.etag);
+		const staleTombstone = await toolFailure(
+			await callTool(token, "read_attachment", {
+				path: gonePath,
+				etag: gone.etag,
+			}),
+			epoch,
+			"precondition_failed",
+		);
+		expect(staleTombstone).toMatchObject({
+			etag: tombstone,
+			hash: "",
+			deleted: true,
+		});
 		const listed = McpListAttachmentsResultSchema.parse(
 			(
 				await toolResult(
