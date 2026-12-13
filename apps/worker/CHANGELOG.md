@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.11.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.10.0...worker-v2.11.0) (2026-12-13)
+
+
+### Features
+
+* **worker:** add the owner memory console resource ([#246](https://github.com/moisesmorillo/vaultwire/issues/246)) ([4eff23c](https://github.com/moisesmorillo/vaultwire/commit/4eff23cd42f14869dcae58dab7348492a5c339d7))
+
 ## [2.10.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.9.0...worker-v2.10.0) (2026-12-13)
 
 
