@@ -40,6 +40,7 @@ describe("strict base64", () => {
 		const oversize = McpAttachmentBase64Schema.safeParse("*".repeat(1_333_337));
 		expect(oversize.success).toBe(false);
 		expect(oversize.error?.issues).toEqual([
+			expect.objectContaining({ code: "too_big", maximum: 1_333_336 }),
 			expect.objectContaining({ params: { failure: "blob_too_large" } }),
 		]);
 		const overByOne = McpAttachmentBase64Schema.safeParse(

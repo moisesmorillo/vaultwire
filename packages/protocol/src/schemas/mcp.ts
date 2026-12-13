@@ -310,12 +310,14 @@ export const McpAttachmentPathSchema = PathSchema.refine(
 
 /**
  * Strict standard base64 text of at most `MAX_MCP_ATTACHMENT_BYTES` decoded bytes.
- * The length bound applies before any other check, so oversize text never reaches decoding.
+ * `.max` publishes the encoded length bound as `maxLength` in the tool JSON schema. The
+ * refinement repeats that bound first, so oversize text never reaches the strictness check.
  * A size failure carries `params.failure: "blob_too_large"`, which the Worker maps to the public
  * `blob_too_large` code. Text that is not strict base64 is an ordinary invalid request.
  */
 export const McpAttachmentBase64Schema = z
 	.string()
+	.max(MAX_MCP_ATTACHMENT_BASE64_LENGTH)
 	.superRefine((value, ctx) => {
 		if (value.length > MAX_MCP_ATTACHMENT_BASE64_LENGTH) {
 			ctx.addIssue({
