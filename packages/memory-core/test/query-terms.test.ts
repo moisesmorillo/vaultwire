@@ -116,4 +116,25 @@ describe("extractQueryTerms", () => {
 		);
 		expect(extractQueryTerms("wJalrXUtnFEMI/K7MDENG")).toBeNull();
 	});
+
+	it.each([
+		["la contraseña es MiClaveSecreta9 en parseRemote", "MiClaveSecreta9"],
+		["my pass is Hunter2Hunter2 for parseRemote", "Hunter2Hunter2"],
+		["credentials: AbcDef123Ghi for parseRemote", "AbcDef123Ghi"],
+		["PAT AbcDef123GhiJkl for parseRemote", "AbcDef123GhiJkl"],
+		["la clave MiClave9 y parseRemote", "MiClave9"],
+		["mi credencial MiCred9x y parseRemote", "MiCred9x"],
+		["the auth AbcDef123Ghi for parseRemote", "AbcDef123Ghi"],
+		["the bearer AbcDef123Ghi for parseRemote", "AbcDef123Ghi"],
+	])("drops the secret term of %s", (prompt, secret) => {
+		const terms = extractQueryTerms(prompt);
+		expect(terms ?? "").not.toContain(secret);
+	});
+
+	it.each([
+		"fix parseRemote in the system prompt builder",
+		"grant access to parseRemote",
+	])("still sends a query for an instruction-like prompt: %s", (prompt) => {
+		expect(extractQueryTerms(prompt)?.split(" ")).toContain("parseRemote");
+	});
 });

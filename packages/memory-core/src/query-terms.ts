@@ -8,6 +8,7 @@
 import {
 	findMemoryTextHazard,
 	MEMORY_QUERY_MAX_BYTES,
+	type MemoryTextHazard,
 } from "@vaultwire/protocol";
 
 /** Most content words that one query keeps, after the identifiers. */
@@ -25,8 +26,9 @@ const STOP_WORDS = new Set(
 );
 
 /**
- * Words that label a secret. The term after one of them is a value that a prompt gives, so
- * the filter drops it whatever its shape. Compared in lower case, without `:` or `=`.
+ * Words that label a secret, in English and Spanish. The term after one of them is a value
+ * that a prompt gives, so the filter drops it whatever its shape. Compared in lower case,
+ * without `:` or `=`.
  */
 const SECRET_LABELS = new Set([
 	"password",
@@ -38,10 +40,27 @@ const SECRET_LABELS = new Set([
 	"api_key",
 	"apikey",
 	"api-key",
+	"pass",
+	"pat",
+	"auth",
+	"bearer",
+	"credentials",
+	"contraseña",
+	"clave",
+	"credencial",
+	"credenciales",
 ]);
 
 /** Words between a secret label and its value, such as `is` in "the token is X". */
 const LABEL_LINKS = new Set(["is", "are", "was", "es", "era", "=", ":", "->"]);
+
+/**
+ * Whether `hazard` is a secret or credential class. `tool_instruction` is not: a prompt that
+ * mentions a system prompt or access is a normal request, and its terms hold no secret.
+ */
+function isSecretHazard(hazard: MemoryTextHazard | null): boolean {
+	return hazard !== null && hazard !== "tool_instruction";
+}
 
 /** Characters that trim from both ends of a candidate term. */
 const TRIM = /^[\s"'`()[\]{}<>,;:!?¿¡.]+|[\s"'`()[\]{}<>,;:!?¿¡.]+$/g;
@@ -116,7 +135,8 @@ function isContentWord(term: string): boolean {
  * without case-insensitive duplicates.
  *
  * Returns `null`, so the caller sends nothing, when:
- * - `findMemoryTextHazard` refuses the whole prompt, because a secret can span several terms;
+ * - `findMemoryTextHazard` finds a secret or credential class in the whole prompt, because a
+ *   secret can span several terms. The `tool_instruction` class does not stop the query;
  * - no safe term remains;
  * - the extraction fails.
  *
@@ -126,7 +146,7 @@ function isContentWord(term: string): boolean {
 export function extractQueryTerms(prompt: string): string | null {
 	try {
 		const text = prompt.normalize("NFC");
-		if (findMemoryTextHazard(text) !== null) return null;
+		if (isSecretHazard(findMemoryTextHazard(text))) return null;
 		const identifiers: string[] = [];
 		const words: string[] = [];
 		const seen = new Set<string>();
@@ -143,7 +163,7 @@ export function extractQueryTerms(prompt: string): string | null {
 				term === "" ||
 				isLocationLeak(term) ||
 				isOpaquePath(term) ||
-				findMemoryTextHazard(term) !== null
+				isSecretHazard(findMemoryTextHazard(term))
 			)
 				continue;
 			const key = term.toLowerCase();
