@@ -1293,6 +1293,53 @@ describe("memory projection of suspended projects", () => {
 	});
 });
 
+describe("memory projection after a project deletion", () => {
+	it("clears the marker and the scope of the project's issues in the deletion transaction", async () => {
+		await withTextStore(async (fixture) => {
+			seedProjects(fixture);
+			await put(fixture, HEAD2, noteText({ memoryId: ID2 }));
+			reconcileAll(fixture);
+			expect(marker(fixture)).toBeDefined();
+			expect(openIssues(fixture)).toEqual([["unbound", PROJECT, HEAD2]]);
+			const authority = new SqliteMemoryAuthority(
+				fixture.storage,
+				() => 20_000,
+				() => "c".repeat(32),
+			);
+			expect(authority.deleteProject(PROJECT)).toBe("deleted");
+			expect(marker(fixture)).toBeUndefined();
+			expect(openIssues(fixture)).toEqual([["unbound", null, HEAD2]]);
+			expect(
+				fixture.storage.sql
+					.exec(
+						"SELECT COUNT(*) AS n FROM memory_issues WHERE scope = ?",
+						PROJECT,
+					)
+					.one().n,
+			).toBe(0);
+		});
+	});
+
+	it("changes no marker or issue when the deletion is refused", async () => {
+		await withTextStore(async (fixture) => {
+			seedProjects(fixture);
+			seedLedger(fixture, { memoryId: ID, path: HEAD });
+			await put(fixture, HEAD2, noteText({ memoryId: ID2 }));
+			reconcileAll(fixture);
+			const before = { marker: marker(fixture), issues: openIssues(fixture) };
+			const authority = new SqliteMemoryAuthority(
+				fixture.storage,
+				() => 20_000,
+				() => "c".repeat(32),
+			);
+			expect(authority.deleteProject(PROJECT)).toBe("in_use");
+			expect({ marker: marker(fixture), issues: openIssues(fixture) }).toEqual(
+				before,
+			);
+		});
+	});
+});
+
 describe("memory projection reconcile", () => {
 	/** The pilot operations of the drift test. `drift` runs while the flag is off. */
 	async function operations(

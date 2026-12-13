@@ -407,6 +407,8 @@ export class SqliteMemoryAuthority {
 	 * removed grants in one transaction. So an abandoned consent no longer holds a pilot slot.
 	 * Alias rows stay as withdrawn tombstones, and an active alias gets a new generation. A key
 	 * never loses its withdrawal generation, so an old grant never matches a later binding.
+	 * In the same transaction, issues of the project lose their scope, and the memory projection
+	 * marker is deleted, so the next reconcile pass checks the files of the former project folder.
 	 * Returns `in_use` and writes nothing when the project holds anything.
 	 */
 	deleteProject(projectId: string): MemoryProjectDeletion {
@@ -445,6 +447,11 @@ export class SqliteMemoryAuthority {
 				"DELETE FROM memory_projects WHERE project_id = ?",
 				projectId,
 			);
+			this.storage.sql.exec(
+				"UPDATE memory_issues SET scope = NULL WHERE scope = ?",
+				projectId,
+			);
+			invalidateMemoryProjection(this.storage);
 			return "deleted";
 		});
 	}
