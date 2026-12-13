@@ -135,6 +135,42 @@ describe("append under a heading HTTP mutation", () => {
 		},
 	);
 
+	it("skips a YAML comment heading in frontmatter and keeps the frontmatter bytes", async () => {
+		const frontmatter = "---\ntitle: x\n# Notes\n---\n";
+		await seed(path, `${frontmatter}# Notes\nbody\n`);
+		const response = await submit("Notes", "added");
+		expect(response.status).toBe(200);
+		await response.json();
+		const read = await SELF.fetch(`https://worker.invalid/v1/files/${path}`, {
+			headers: { "X-Vault-Epoch": TEXT_FIXTURE_EPOCH },
+		});
+		const content = TextReadResponseSchema.parse(await read.json()).content;
+		expect(content).toBe(`${frontmatter}# Notes\nbody\nadded`);
+	});
+
+	it("ignores a fence line inside CRLF frontmatter and keeps its line endings", async () => {
+		const frontmatter = "---\r\nsnippet: |\r\n  ```\r\n---\r\n";
+		await seed(path, `${frontmatter}# Notes\r\nbody\r\n# Next\r\n`);
+		const response = await submit("Notes", "added");
+		expect(response.status).toBe(200);
+		await response.json();
+		const read = await SELF.fetch(`https://worker.invalid/v1/files/${path}`, {
+			headers: { "X-Vault-Epoch": TEXT_FIXTURE_EPOCH },
+		});
+		expect(TextReadResponseSchema.parse(await read.json()).content).toBe(
+			`${frontmatter}# Notes\r\nbody\r\nadded\r\n# Next\r\n`,
+		);
+	});
+
+	it("refuses a heading that only a frontmatter line matches without publishing", async () => {
+		await seed(path, "---\n# Notes\n---\nbody\n");
+		const before = await snapshot();
+		const response = await submit("Notes", "added");
+		expect(response.status).toBe(404);
+		expect(await response.json()).toMatchObject({ error: "heading_not_found" });
+		expect(await snapshot()).toEqual(before);
+	});
+
 	it("inserts at EOF and ignores heading-shaped lines in fenced code", async () => {
 		await seed(path, "```md\n# Tasks\n```\n# Tasks");
 		const response = await submit("Tasks", "last");

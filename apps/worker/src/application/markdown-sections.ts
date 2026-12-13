@@ -49,7 +49,8 @@ export function splitMarkdownLines(content: string): MarkdownSourceLine[] {
 export type MarkdownOutlineOptions = Readonly<{
 	/**
 	 * Start the scan after a leading YAML frontmatter block. Frontmatter lines then hold no
-	 * heading and no fence. `append_under_heading` keeps the default (false) for compatibility.
+	 * heading and no fence. The default (false) scans every line. Callers that locate
+	 * note body content, such as `append_under_heading`, pass true.
 	 */
 	skipFrontmatter?: boolean;
 }>;
