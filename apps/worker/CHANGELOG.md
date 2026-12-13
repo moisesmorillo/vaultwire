@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.10.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.9.0...worker-v2.10.0) (2026-12-13)
+
+
+### Features
+
+* **worker:** add the agent memory authority and OAuth resource (OAB-76.2 PR A) ([#242](https://github.com/moisesmorillo/vaultwire/issues/242)) ([bef6ab9](https://github.com/moisesmorillo/vaultwire/commit/bef6ab967996be8cdb4fad119122584aab6bd220))
+
 ## [2.9.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.8.2...worker-v2.9.0) (2026-12-13)
 
 
