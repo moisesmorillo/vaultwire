@@ -871,24 +871,130 @@ describe("owner console revocation authority", () => {
 		});
 	});
 
-	it("refuses a refresh on an owner grant", async () => {
+	it("stores no refresh token for an owner grant and refuses every refresh", async () => {
 		const bindings = consoleEnv();
 		const clientId = await registerClient(bindings, DEVICE_CALLBACK_URI);
 		const owner = await issueOwnerToken(bindings, clientId);
-		const refresh = await call(bindings, "/oauth/token", {
-			method: "POST",
-			headers: { "content-type": "application/x-www-form-urlencoded" },
-			body: new URLSearchParams({
-				grant_type: "refresh_token",
-				client_id: clientId,
-				refresh_token: owner.access_token,
-				resource: CONSOLE_RESOURCE,
-			}),
-		});
-		expect(refresh.status).toBe(400);
+		const [userId, grantId] = owner.access_token.split(":");
+		const stored = await bindings.OAUTH_KV?.get<Record<string, unknown>>(
+			`grant:${userId}:${grantId}`,
+			{ type: "json" },
+		);
+		expect(stored).toBeTruthy();
+		expect(stored?.refreshTokenId).toBeUndefined();
+		expect(stored?.previousRefreshTokenId).toBeUndefined();
+		for (const candidate of [
+			`${userId}:${grantId}:synthetic-refresh-secret`,
+			`${userId}:${grantId}:`,
+			owner.access_token,
+		]) {
+			const refresh = await call(bindings, "/oauth/token", {
+				method: "POST",
+				headers: { "content-type": "application/x-www-form-urlencoded" },
+				body: new URLSearchParams({
+					grant_type: "refresh_token",
+					client_id: clientId,
+					refresh_token: candidate,
+					resource: CONSOLE_RESOURCE,
+				}),
+			});
+			expect(refresh.status).toBe(400);
+			expect(
+				(await refresh.json()) as { access_token?: string },
+			).not.toHaveProperty("access_token");
+		}
+	});
+
+	it("adds nothing to the owner revision when a vault-only client is revoked or removed", async () => {
+		const bindings = consoleEnv();
+		const clientId = await registerClient(bindings, DEVICE_CALLBACK_URI);
+		await issueDeviceToken(bindings, clientId);
+		const path = `/owner/clients/${encodeURIComponent(clientId)}`;
 		expect(
-			(await refresh.json()) as { access_token?: string },
-		).not.toHaveProperty("access_token");
+			(await postOwnerForm(bindings, "/owner/clients", `${path}/revoke`))
+				.status,
+		).toBe(303);
+		expect(
+			(await postOwnerForm(bindings, "/owner/clients", `${path}/remove`))
+				.status,
+		).toBe(303);
+		expect(await ownerRevision(bindings)).toBe(0);
+	});
+
+	it("adds 1 when the owner revokes a client that holds only an owner grant", async () => {
+		const bindings = consoleEnv();
+		const clientId = await registerClient(bindings, DEVICE_CALLBACK_URI);
+		await issueOwnerToken(bindings, clientId);
+		expect(
+			await vaultOf(bindings).revokeClient("synthetic-owner", clientId),
+		).not.toBeNull();
+		expect(await ownerRevision(bindings)).toBe(1);
+	});
+});
+
+describe("memory grant refresh", () => {
+	it("adds 1 for the first code exchange and nothing for refreshes", async () => {
+		const bindings = consoleEnv();
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		let tokens = await authorize(
+			bindings,
+			{
+				clientId,
+				redirect: WEB_REDIRECT,
+				scope: "memory:recall memory:capture",
+				resource: MEMORY_RESOURCE,
+				remote: REMOTE,
+			},
+			[
+				["memory_remote", REMOTE],
+				["memory_project", "new"],
+			],
+		);
+		// One for the enrollment, one for the new memory grant.
+		expect(await ownerRevision(bindings)).toBe(2);
+		for (let refresh = 0; refresh < 3; refresh += 1) {
+			const response = await call(bindings, "/oauth/token", {
+				method: "POST",
+				headers: { "content-type": "application/x-www-form-urlencoded" },
+				body: new URLSearchParams({
+					grant_type: "refresh_token",
+					client_id: clientId,
+					refresh_token: tokens.refresh_token ?? "",
+					resource: MEMORY_RESOURCE,
+				}),
+			});
+			expect(response.status).toBe(200);
+			tokens = (await response.json()) as IssuedTokens;
+		}
+		expect(await ownerRevision(bindings)).toBe(2);
+		expect((await handshake(bindings, tokens.access_token)).status).toBe(200);
+	});
+
+	it("filters the owner scope out of a memory resource request", async () => {
+		const bindings = consoleEnv();
+		const options = {
+			clientId: await registerClient(bindings, WEB_REDIRECT),
+			redirect: WEB_REDIRECT,
+			scope: "memory:recall memory:capture owner:memory",
+			resource: MEMORY_RESOURCE,
+			remote: REMOTE,
+		};
+		const consent = await openConsent(
+			bindings,
+			await ownerAssertion(),
+			options,
+		);
+		expect(consent.response.status).toBe(200);
+		expect(consent.html).not.toContain("owner:memory");
+		const token = await authorize(bindings, options, [
+			["memory_remote", REMOTE],
+			["memory_project", "new"],
+		]);
+		expect(token.scope.split(" ").sort()).toEqual([
+			"memory:capture",
+			"memory:recall",
+		]);
+		expect((await handshake(bindings, token.access_token)).status).toBe(200);
 	});
 });
 
