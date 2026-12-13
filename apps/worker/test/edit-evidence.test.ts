@@ -202,12 +202,12 @@ describe("replace_in_note change evidence", () => {
 	});
 
 	it("bounds a one-million-match deletion to 16 regions and marks it truncated", () => {
-		const result = applyReplacements("x-".repeat(1_000_000).slice(0, 999_999), [
+		const result = applyReplacements("x-".repeat(1_000_000), [
 			{ old_string: "x", new_string: "", replace_all: true },
 		]);
-		expect(result).toMatchObject({ ok: true, content: "-".repeat(499_999) });
+		expect(result).toMatchObject({ ok: true, content: "-".repeat(1_000_000) });
 		const [change] = changesOf(result);
-		expect(change?.match_count).toBe(500_000);
+		expect(change?.match_count).toBe(1_000_000);
 		expect(change?.regions).toHaveLength(16);
 		expect(change?.truncated).toBe(true);
 	});
