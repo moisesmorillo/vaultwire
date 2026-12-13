@@ -187,7 +187,7 @@ describe("memory fingerprint and vector ID", () => {
 		);
 	});
 
-	it("derives a 43-byte base64url vector ID from every identity field", () => {
+	it("derives a 43-byte base64url vector ID from length-prefixed identity fields", () => {
 		const input = {
 			environment: "https://service.test",
 			scope: "general",
@@ -198,6 +198,30 @@ describe("memory fingerprint and vector ID", () => {
 		};
 		const id = memoryVectorId(input);
 		expect(id).toMatch(/^[A-Za-z0-9_-]{43}$/);
+		const encoder = new TextEncoder();
+		const parts = [
+			input.environment,
+			input.scope,
+			input.memoryId,
+			input.epoch,
+			"3",
+			"1",
+		].flatMap((field) => {
+			const bytes = encoder.encode(field);
+			const length = new Uint8Array(4);
+			new DataView(length.buffer).setUint32(0, bytes.byteLength);
+			return [...length, ...bytes];
+		});
+		const expected = btoa(
+			String.fromCharCode(...sha256Sync(new Uint8Array(parts))),
+		)
+			.replaceAll("+", "-")
+			.replaceAll("/", "_")
+			.replace(/=+$/, "");
+		expect(id).toBe(expected);
+		expect(
+			memoryVectorId({ ...input, environment: "a|b", scope: "c" }),
+		).not.toBe(memoryVectorId({ ...input, environment: "a", scope: "b|c" }));
 		for (const change of [
 			{ environment: "https://other.test" },
 			{ scope: DIGIT_PROJECT },

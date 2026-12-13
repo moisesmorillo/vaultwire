@@ -298,10 +298,27 @@ function hex(bytes: Uint8Array): string {
 }
 
 /**
- * Scope-bound exact-duplicate fingerprint. It is the lowercase hex SHA-256 of four fields:
- * scope, kind, condition and learning. Each field is NFC UTF-8 bytes after a 4-byte big-endian
- * byte length. The length
- * prefixes keep `("ab", "c")` and `("a", "bc")` apart.
+ * Concatenate the UTF-8 bytes of each field after its 4-byte big-endian byte length. The length
+ * prefixes keep `("ab", "c")` and `("a", "bc")` apart, also when a field holds a separator.
+ */
+function lengthPrefixed(fields: readonly string[]): Uint8Array {
+	const encoder = new TextEncoder();
+	const encoded = fields.map((field) => encoder.encode(field));
+	const total = encoded.reduce((sum, field) => sum + 4 + field.byteLength, 0);
+	const bytes = new Uint8Array(total);
+	const view = new DataView(bytes.buffer);
+	let offset = 0;
+	for (const field of encoded) {
+		view.setUint32(offset, field.byteLength);
+		bytes.set(field, offset + 4);
+		offset += 4 + field.byteLength;
+	}
+	return bytes;
+}
+
+/**
+ * Scope-bound exact-duplicate fingerprint. It is the lowercase hex SHA-256 of four
+ * length-prefixed fields: scope, kind, condition and learning, each in NFC.
  */
 export function memoryFingerprint(
 	scope: string,
@@ -309,20 +326,15 @@ export function memoryFingerprint(
 	condition: string,
 	learning: string,
 ): string {
-	const encoder = new TextEncoder();
-	const fields = [scope, kind, condition, learning].map((field) =>
-		encoder.encode(field.normalize("NFC")),
+	return hex(
+		sha256Sync(
+			lengthPrefixed(
+				[scope, kind, condition, learning].map((field) =>
+					field.normalize("NFC"),
+				),
+			),
+		),
 	);
-	const total = fields.reduce((sum, field) => sum + 4 + field.byteLength, 0);
-	const bytes = new Uint8Array(total);
-	const view = new DataView(bytes.buffer);
-	let offset = 0;
-	for (const field of fields) {
-		view.setUint32(offset, field.byteLength);
-		bytes.set(field, offset + 4);
-		offset += 4 + field.byteLength;
-	}
-	return hex(sha256Sync(bytes));
 }
 
 /** Identity fields of one external vector. `rev` is the note file revision. */
@@ -336,22 +348,21 @@ export type MemoryVectorIdentity = Readonly<{
 }>;
 
 /**
- * Immutable external vector ID: unpadded base64url of SHA-256 over
- * `environment|scope|memory_id|epoch|rev|model_generation`. Always 43 bytes, inside the 64-byte
- * Vectorize ID limit. A new revision, epoch or model generation gives a new ID.
+ * Immutable external vector ID: unpadded base64url of SHA-256 over six length-prefixed fields.
+ * The fields are environment, scope, memory ID, epoch, revision and model generation. The ID is
+ * always 43 bytes, inside the 64-byte Vectorize ID limit. A new revision, epoch or model
+ * generation gives a new ID.
  */
 export function memoryVectorId(identity: MemoryVectorIdentity): string {
 	const digest = sha256Sync(
-		new TextEncoder().encode(
-			[
-				identity.environment,
-				identity.scope,
-				identity.memoryId,
-				identity.epoch,
-				String(identity.rev),
-				String(identity.modelGeneration),
-			].join("|"),
-		),
+		lengthPrefixed([
+			identity.environment,
+			identity.scope,
+			identity.memoryId,
+			identity.epoch,
+			String(identity.rev),
+			String(identity.modelGeneration),
+		]),
 	);
 	return btoa(String.fromCharCode(...digest))
 		.replaceAll("+", "-")
