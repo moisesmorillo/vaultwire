@@ -73,13 +73,22 @@ function seedExpiredFeed(
 /** Install local service fakes that return selected alarm work states. */
 function setAlarmWork(
 	instance: object,
-	work: { retentionMore?: boolean; exportsPending?: boolean; gcMore?: boolean },
+	work: {
+		retentionMore?: boolean;
+		exportsPending?: boolean;
+		gcMore?: boolean;
+		memoryMore?: boolean;
+	},
 ): void {
 	Reflect.set(instance, "retentionStore", {
 		runBatch: () => ({ more: work.retentionMore ?? false }),
 	});
 	Reflect.set(instance, "packedExportService", {
 		runBatch: async () => work.exportsPending ?? false,
+	});
+	Reflect.set(instance, "memoryProjection", {
+		reconcileBatch: () => work.memoryMore ?? false,
+		needsReconcile: () => work.memoryMore ?? false,
 	});
 	Reflect.set(instance, "blobGcService", {
 		collectBatch: async () => ({
@@ -100,6 +109,12 @@ describe("Vault retention alarm lifecycle", () => {
 		],
 		["retention work alone", { retentionMore: true }, 60_000],
 		["GC work alone", { gcMore: true }, 60_000],
+		["memory reconcile work alone", { memoryMore: true }, 60_000],
+		[
+			"an export with memory reconcile work",
+			{ exportsPending: true, memoryMore: true },
+			1_000,
+		],
 	])(
 		"schedules %s at its continuation interval",
 		async (_case, work, expectedDelay) => {
