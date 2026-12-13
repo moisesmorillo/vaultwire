@@ -973,7 +973,7 @@ export function createMcpServer(
 		"search_notes",
 		{
 			description:
-				"Search note content using literal substring semantics. Results include HTTPS open URLs when the configured origin and path support the bridge. Set include_url to false to omit URLs.",
+				"Search note content using literal substring semantics. Results include HTTPS open URLs when the configured origin and path support the bridge. Set include_url to false to omit URLs. Optional filters: prefix (one folder prefix or a list), whole_word (no letter, digit, or _ around the match, so 103 does not match inside an ID), scope (body skips YAML frontmatter, frontmatter searches only it), and include_heading (adds the nearest heading). With a filter, scan_limited true means more notes may match; narrow the prefix.",
 			inputSchema: fromJsonSchema(McpSearchNotesToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(
 				McpSearchNotesOutputSchema as JsonSchemaType,
@@ -993,6 +993,12 @@ export function createMcpServer(
 					signal,
 					parsed.include_url !== false,
 					publicWorkerOrigin,
+					{
+						prefix: parsed.prefix,
+						whole_word: parsed.whole_word,
+						scope: parsed.scope,
+						include_heading: parsed.include_heading,
+					},
 				),
 				reportBoundaryFailure,
 				adoptReadOwner,

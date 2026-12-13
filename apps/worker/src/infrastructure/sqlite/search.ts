@@ -10,6 +10,12 @@ import {
 	SearchResultSchema,
 } from "@vaultwire/protocol";
 import { prepareOperation } from "@worker/application/admission";
+import {
+	confirmSearchMatch,
+	isFilteredSearch,
+	SEARCH_SCAN_BYTE_LIMIT,
+	SEARCH_SCAN_CANDIDATE_LIMIT,
+} from "@worker/application/search-filters";
 import type { SqliteAdmissionAuthority } from "@worker/infrastructure/sqlite/admission";
 import { assertPolicyInTransaction } from "@worker/infrastructure/sqlite/admission";
 import {
@@ -17,7 +23,7 @@ import {
 	meta,
 	vaultSchema,
 } from "@worker/infrastructure/sqlite/schema-model";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, or, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
@@ -27,14 +33,29 @@ const filesFts = sqliteTable("files_fts", {
 	content: text("content"),
 });
 
+/** Confirmation scan budgets of one filtered search. */
+export type SearchScanLimits = Readonly<{
+	/** Most FTS candidates confirmed before the scan stops. */
+	candidateLimit: number;
+	/** Most UTF-8 bytes of candidate bodies read before the scan stops. */
+	byteLimit: number;
+}>;
+
 /** Select literal FTS results and matching coverage in one synchronous SQLite transaction. */
 export class SqliteSearchStore {
 	private readonly db;
 
-	/** Bind native storage and the existing admission authority. */
+	/**
+	 * Bind native storage and the existing admission authority.
+	 * `limits` lowers the filtered-search scan budgets for tests. Production uses the defaults.
+	 */
 	constructor(
 		storage: DurableObjectStorage,
 		private readonly admissions: SqliteAdmissionAuthority,
+		private readonly limits: SearchScanLimits = {
+			candidateLimit: SEARCH_SCAN_CANDIDATE_LIMIT,
+			byteLimit: SEARCH_SCAN_BYTE_LIMIT,
+		},
 	) {
 		this.db = drizzle(storage, { schema: { ...vaultSchema, filesFts } });
 	}
@@ -76,27 +97,33 @@ export class SqliteSearchStore {
 				.all()[0]?.value;
 			if (!epoch) throw new Error("Missing vault epoch");
 			const phrase = `"${parsed.query.replaceAll('"', '""')}"`;
+			const filtered = isFilteredSearch(parsed);
+			const confirmed = filtered
+				? this.confirmCandidates(tx, parsed, phrase, epoch)
+				: undefined;
 			// SQLite lower folds ASCII extension letters to match the protocol classifier.
-			const rows = tx
-				.select({
-					path: files.path,
-					rev: files.rev,
-					snippet: sql<string>`substr(snippet(${filesFts}, 1, '', '', '…', 64), 1, 1024)`,
-					score: sql<number>`bm25(${filesFts})`,
-				})
-				.from(filesFts)
-				.innerJoin(files, eq(files.path, filesFts.path))
-				.where(
-					and(
-						sql`${filesFts} MATCH ${phrase}`,
-						eq(files.deleted, 0),
-						eq(files.kind, "text"),
-						sql`substr(lower(${files.path}), -3) = '.md'`,
-					),
-				)
-				.orderBy(sql`bm25(${filesFts})`, sql`${files.path} COLLATE BINARY`)
-				.limit(parsed.limit)
-				.all();
+			const rows = confirmed
+				? []
+				: tx
+						.select({
+							path: files.path,
+							rev: files.rev,
+							snippet: sql<string>`substr(snippet(${filesFts}, 1, '', '', '…', 64), 1, 1024)`,
+							score: sql<number>`bm25(${filesFts})`,
+						})
+						.from(filesFts)
+						.innerJoin(files, eq(files.path, filesFts.path))
+						.where(
+							and(
+								sql`${filesFts} MATCH ${phrase}`,
+								eq(files.deleted, 0),
+								eq(files.kind, "text"),
+								sql`substr(lower(${files.path}), -3) = '.md'`,
+							),
+						)
+						.orderBy(sql`bm25(${filesFts})`, sql`${files.path} COLLATE BINARY`)
+						.limit(parsed.limit)
+						.all();
 			const indexed =
 				tx
 					.select({ count: sql<number>`count(*)` })
@@ -125,15 +152,89 @@ export class SqliteSearchStore {
 					.all()[0]?.count ?? 0;
 			return SearchResultSchema.parse({
 				epoch,
-				results: rows.map((row) => ({
-					path: row.path,
-					etag: formatETag(epoch, row.rev),
-					snippet: row.snippet,
-					score: row.score,
-				})),
+				results:
+					confirmed?.results ??
+					rows.map((row) => ({
+						path: row.path,
+						etag: formatETag(epoch, row.rev),
+						snippet: row.snippet,
+						score: row.score,
+					})),
 				indexed_files: indexed,
 				unindexed_large_files: large,
+				...(confirmed ? { scan_limited: confirmed.scanLimited } : {}),
 			});
 		});
+	}
+
+	/**
+	 * Confirm FTS candidates in bm25 order, one body at a time, until the result is full.
+	 * The FTS phrase and the path prefixes select candidates. Each body then passes the
+	 * whole-word and scope checks in JavaScript. The scan stops at the candidate or byte budget
+	 * and then reports `scanLimited`, because unread candidates can still match.
+	 */
+	private confirmCandidates(
+		tx: Parameters<Parameters<typeof this.db.transaction>[0]>[0],
+		request: SearchRequest,
+		phrase: string,
+		epoch: string,
+	) {
+		const prefixes: SQL[] = (request.prefix ?? []).map(
+			(prefix) => sql`instr(${files.path}, ${prefix}) = 1`,
+		);
+		const candidates = tx
+			.select({
+				path: files.path,
+				rev: files.rev,
+				size: files.size,
+				score: sql<number>`bm25(${filesFts})`,
+			})
+			.from(filesFts)
+			.innerJoin(files, eq(files.path, filesFts.path))
+			.where(
+				and(
+					sql`${filesFts} MATCH ${phrase}`,
+					eq(files.deleted, 0),
+					eq(files.kind, "text"),
+					sql`substr(lower(${files.path}), -3) = '.md'`,
+					prefixes.length > 0 ? or(...prefixes) : undefined,
+				),
+			)
+			.orderBy(sql`bm25(${filesFts})`, sql`${files.path} COLLATE BINARY`)
+			.limit(this.limits.candidateLimit + 1)
+			.all();
+		const options = {
+			wholeWord: request.whole_word === true,
+			scope: request.scope ?? "all",
+			includeHeading: request.include_heading === true,
+		};
+		const results: SearchResult["results"] = [];
+		let scannedBytes = 0;
+		for (const [index, candidate] of candidates.entries()) {
+			if (results.length >= request.limit) break;
+			if (
+				index >= this.limits.candidateLimit ||
+				scannedBytes + candidate.size > this.limits.byteLimit
+			)
+				return { results, scanLimited: true };
+			scannedBytes += candidate.size;
+			const path = candidate.path;
+			if (path === null) continue;
+			const content = tx
+				.select({ content: files.content })
+				.from(files)
+				.where(eq(files.path, path))
+				.all()[0]?.content;
+			if (content === null || content === undefined) continue;
+			const match = confirmSearchMatch(content, request.query, options);
+			if (!match) continue;
+			results.push({
+				path,
+				etag: formatETag(epoch, candidate.rev),
+				score: candidate.score,
+				...match,
+			});
+		}
+		return { results, scanLimited: false };
 	}
 }

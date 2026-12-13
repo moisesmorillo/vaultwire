@@ -1,5 +1,8 @@
 import type { FileFailure, NoteEdit } from "@vaultwire/protocol";
-import { outlineMarkdown } from "@worker/application/markdown-sections";
+import {
+	frontmatterLineCount,
+	outlineMarkdown,
+} from "@worker/application/markdown-sections";
 
 /** One exact replacement as the pure transform reads it. */
 type Replacement = Readonly<{
@@ -195,21 +198,4 @@ function parseTask(text: string, line: number): ParsedTask | undefined {
 		blockSuffix: block ? rest.slice(block.index) : "",
 		blockId: block?.[1],
 	};
-}
-
-/**
- * Count the lines of a leading YAML frontmatter block, or return 0 when the note has none.
- * The block opens with `---` on the first line and closes with the next `---` or `...` line.
- * An unclosed block is not frontmatter.
- */
-export function frontmatterLineCount(
-	lines: readonly { readonly text: string }[],
-): number {
-	if (lines[0]?.text.trimEnd() !== "---") return 0;
-	const close = lines.findIndex(
-		(line, index) =>
-			index > 0 &&
-			(line.text.trimEnd() === "---" || line.text.trimEnd() === "..."),
-	);
-	return close < 0 ? 0 : close + 1;
 }

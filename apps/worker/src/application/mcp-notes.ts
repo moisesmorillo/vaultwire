@@ -10,6 +10,7 @@ import type {
 	McpReadSectionInput,
 	McpReadSectionResult,
 	McpSearchNotesResult,
+	SearchRequest,
 } from "@vaultwire/protocol";
 import {
 	classifyFilePath,
@@ -521,11 +522,24 @@ async function readBlobTextFragment(
 	}
 }
 
+/** Optional MCP search filters. Absent members keep the unfiltered search. */
+export type McpSearchFilters = Readonly<{
+	/** One path prefix or a list of prefixes. A note matches when any prefix matches. */
+	prefix?: string | readonly string[];
+	/** Require the match to stand alone between non-word characters. */
+	whole_word?: boolean;
+	/** Note part that must hold the match. */
+	scope?: SearchRequest["scope"];
+	/** Add the nearest preceding heading to each hit. */
+	include_heading?: boolean;
+}>;
+
 /**
  * Search under existing read admission and transfer it to response production.
  *
  * Include eligible hit URLs when the option is omitted or true. False omits them.
- * Paths without a trusted origin or with ambiguous `#` stay unlinked.
+ * Paths without a trusted origin or with ambiguous `#` stay unlinked. Filters pass to the
+ * Durable Object only when present, so a call without filters runs the unfiltered query.
  */
 export async function searchMcpNotes(
 	gateway: McpNotesGateway,
@@ -535,11 +549,25 @@ export async function searchMcpNotes(
 	signal?: AbortSignal,
 	includeUrl = true,
 	publicWorkerOrigin?: string,
+	filters: McpSearchFilters = {},
 ): Promise<McpReadOutcome<Omit<McpSearchNotesResult, "epoch">>> {
+	const prefix =
+		typeof filters.prefix === "string" ? [filters.prefix] : filters.prefix;
 	const result = await readSearch(
 		gateway,
 		identity,
-		{ query, limit: limit ?? 20 },
+		{
+			query,
+			limit: limit ?? 20,
+			...(prefix === undefined ? {} : { prefix: [...prefix] }),
+			...(filters.whole_word === undefined
+				? {}
+				: { whole_word: filters.whole_word }),
+			...(filters.scope === undefined ? {} : { scope: filters.scope }),
+			...(filters.include_heading === undefined
+				? {}
+				: { include_heading: filters.include_heading }),
+		},
 		signal,
 	);
 	if (!result.ok)
