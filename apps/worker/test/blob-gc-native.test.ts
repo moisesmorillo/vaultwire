@@ -1,6 +1,7 @@
 import { BlobGcService } from "@worker/application/blob-gc";
 import { SqliteBlobGcStore } from "@worker/infrastructure/sqlite/blob-gc";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
+import { dropMemoryTables } from "@worker/test-fixtures/memory-schema";
 import { withTextStore } from "@worker/test-fixtures/text-files";
 import { describe, expect, it, vi } from "vitest";
 
@@ -10,6 +11,7 @@ describe("native blob-GC authority", () => {
 			const epoch = storage.sql
 				.exec("SELECT value FROM meta WHERE key='epoch'")
 				.toArray()[0]?.value;
+			dropMemoryTables(storage);
 			storage.sql.exec("DROP TABLE blob_gc");
 			storage.sql.exec("DELETE FROM meta WHERE key LIKE 'blob_gc_%'");
 			storage.sql.exec("ALTER TABLE client_generations DROP COLUMN kind");
@@ -29,7 +31,7 @@ describe("native blob-GC authority", () => {
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key='schema_version'")
 					.toArray(),
-			).toEqual([{ value: "10" }]);
+			).toEqual([{ value: "11" }]);
 			expect(
 				storage.sql.exec("SELECT value FROM meta WHERE key='epoch'").toArray(),
 			).toEqual([{ value: epoch }]);

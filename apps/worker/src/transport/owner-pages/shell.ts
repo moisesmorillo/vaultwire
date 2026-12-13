@@ -37,7 +37,13 @@ function escapeServiceText(value: string): string {
 
 /** Build the shared owner frame with escaped service facts and current navigation. */
 export function renderOwnerShell(
-	active: "clients" | "grants" | "measurements" | "exports" | "blob-gc",
+	active:
+		| "clients"
+		| "grants"
+		| "measurements"
+		| "exports"
+		| "blob-gc"
+		| "memory",
 	content: string,
 	metadata: OwnerServiceMetadata = {},
 ): string {

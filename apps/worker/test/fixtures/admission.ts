@@ -1,3 +1,4 @@
+import { dropMemoryTables } from "@worker/test-fixtures/memory-schema";
 import { SCHEMA_V1_RELATIONAL_STATEMENTS } from "@worker/test-fixtures/schema-v1";
 
 /** Test-only FTS5 DDL that completes the canonical schema-v1 fixture. It does not define production FTS state. */
@@ -9,6 +10,7 @@ const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
 export function clearTestVault(storage: DurableObjectStorage): void {
 	storage.transactionSync(() => {
 		storage.sql.exec("DROP TABLE IF EXISTS files_fts");
+		dropMemoryTables(storage);
 		for (const statement of [
 			"DROP TABLE IF EXISTS mutation_claims",
 			"DROP TABLE IF EXISTS operation_admissions",

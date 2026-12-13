@@ -332,6 +332,266 @@ export const packedExportChunks = sqliteTable(
 	],
 );
 
+/**
+ * Memory projects (schema 11). `project_id` is opaque and never reused. `display_path` is the
+ * `<host>/<org>/<repo>` folder label from the first enrollment. It stays stable on rename and is
+ * never given to another project. `suspended` disables every memory operation of the project.
+ */
+export const memoryProjects = sqliteTable(
+	"memory_projects",
+	{
+		projectId: text("project_id").primaryKey().notNull(),
+		displayPath: text("display_path").notNull(),
+		state: text("state").notNull(),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		check(
+			"memory_projects_state_check",
+			sql`${table.state} IN ('active', 'suspended')`,
+		),
+		uniqueIndex("memory_projects_display_path").on(table.displayPath),
+	],
+);
+
+/**
+ * Owner-approved remote aliases. `remote_key` is the case-folded normalized remote. A withdrawn
+ * alias keeps its row, so the key never binds silently to another project.
+ */
+export const memoryAliases = sqliteTable(
+	"memory_aliases",
+	{
+		remoteKey: text("remote_key").primaryKey().notNull(),
+		projectId: text("project_id").notNull(),
+		display: text("display").notNull(),
+		state: text("state").notNull(),
+		/**
+		 * Withdrawal generation. Each withdrawal adds 1. An enrollment keeps the generation it
+		 * saw, so a grant from before a withdrawal never works again, even after re-approval.
+		 */
+		generation: integer("generation").notNull(),
+		approvedAt: integer("approved_at").notNull(),
+		withdrawnAt: integer("withdrawn_at"),
+	},
+	(table) => [
+		check(
+			"memory_aliases_state_check",
+			sql`${table.state} IN ('active', 'withdrawn')`,
+		),
+		index("memory_aliases_project").on(table.projectId),
+	],
+);
+
+/**
+ * Consent-time memory enrollment: the issuance-matrix role and, for recall and adapter roles,
+ * the bound project and pinned remote key. An importer has no project.
+ */
+export const memoryEnrollments = sqliteTable(
+	"memory_enrollments",
+	{
+		consentId: text("consent_id").primaryKey().notNull(),
+		clientId: text("client_id").notNull(),
+		ownerSubject: text("owner_subject").notNull(),
+		role: text("role").notNull(),
+		projectId: text("project_id"),
+		remoteKey: text("remote_key"),
+		/** Alias withdrawal generation at enrollment. It must equal the alias generation now. */
+		aliasGeneration: integer("alias_generation"),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		check(
+			"memory_enrollments_role_check",
+			sql`(${table.role} = 'importer' AND ${table.projectId} IS NULL AND ${table.remoteKey} IS NULL AND ${table.aliasGeneration} IS NULL) OR (${table.role} IN ('recall', 'adapter') AND ${table.projectId} IS NOT NULL AND ${table.remoteKey} IS NOT NULL AND ${table.aliasGeneration} IS NOT NULL)`,
+		),
+	],
+);
+
+/** Links each registered memory grant to its enrollment. Revocation stays in `revoked_grants`. */
+export const memoryGrants = sqliteTable(
+	"memory_grants",
+	{
+		grantId: text("grant_id").primaryKey().notNull(),
+		clientId: text("client_id").notNull(),
+		consentId: text("consent_id").notNull(),
+		createdAt: integer("created_at").notNull(),
+		lastUsedAt: integer("last_used_at"),
+	},
+	(table) => [index("memory_grants_consent").on(table.consentId)],
+);
+
+/**
+ * Authority ledger: enrollment-bound memory IDs, ID-to-path bindings, head transitions and
+ * withdrawal markers. `scope` is a project ID or `general`. `fingerprint` is the scope-bound
+ * exact-duplicate hash. Only memory transactions change it, never a frontmatter edit.
+ */
+export const memoryLedger = sqliteTable(
+	"memory_ledger",
+	{
+		scope: text("scope").notNull(),
+		memoryId: text("memory_id").notNull(),
+		path: text("path").notNull(),
+		headRev: integer("head_rev"),
+		state: text("state").notNull(),
+		supersedes: text("supersedes"),
+		fingerprint: text("fingerprint").notNull(),
+		ledgerRev: integer("ledger_rev").notNull(),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.scope, table.memoryId] }),
+		check(
+			"memory_ledger_state_check",
+			sql`${table.state} IN ('current', 'superseded', 'retired', 'withdrawn', 'suppressed')`,
+		),
+		uniqueIndex("memory_ledger_path").on(table.path),
+		uniqueIndex("memory_ledger_current_fingerprint")
+			.on(table.scope, table.fingerprint)
+			.where(sql`${table.state} = 'current'`),
+		index("memory_ledger_fingerprint").on(table.scope, table.fingerprint),
+	],
+);
+
+/**
+ * Current-only recall projection, a disposable copy of live Markdown joined to the ledger.
+ * Recall reads one scope range of the primary key. `condition` and `conclusion` hold at most
+ * 1 KiB UTF-8 together. `rev` and `epoch` form the live ETag that recall checks again.
+ */
+export const memoryRegistry = sqliteTable(
+	"memory_registry",
+	{
+		scope: text("scope").notNull(),
+		memoryId: text("memory_id").notNull(),
+		path: text("path").notNull(),
+		epoch: text("epoch").notNull(),
+		rev: integer("rev").notNull(),
+		kind: text("kind").notNull(),
+		condition: text("condition").notNull(),
+		conclusion: text("conclusion").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.scope, table.memoryId] })],
+);
+
+/**
+ * Memory capture receipts, 30 days, keyed by `(client_id, key)`. `grant_id` must match the
+ * caller on replay. `fingerprint` binds the payload. `body` is the stored response.
+ */
+export const memoryReceipts = sqliteTable(
+	"memory_receipts",
+	{
+		clientId: text("client_id").notNull(),
+		key: text("key").notNull(),
+		grantId: text("grant_id").notNull(),
+		fingerprint: text("fingerprint").notNull(),
+		status: integer("status").notNull(),
+		body: text("body").notNull(),
+		at: integer("at").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.clientId, table.key] }),
+		index("memory_receipts_at").on(table.at),
+	],
+);
+
+/** Project conflict records of stale replacements. At most 32 `open` rows per project. */
+export const memoryConflicts = sqliteTable(
+	"memory_conflicts",
+	{
+		conflictId: text("conflict_id").primaryKey().notNull(),
+		projectId: text("project_id").notNull(),
+		path: text("path").notNull(),
+		state: text("state").notNull(),
+		clientId: text("client_id").notNull(),
+		key: text("key").notNull(),
+		createdAt: integer("created_at").notNull(),
+		resolvedAt: integer("resolved_at"),
+	},
+	(table) => [
+		check(
+			"memory_conflicts_state_check",
+			sql`${table.state} IN ('open', 'resolved')`,
+		),
+		index("memory_conflicts_project_state").on(table.projectId, table.state),
+	],
+);
+
+/** Superseded and retired notes per project. At most 512 rows per project. Never pruned automatically. */
+export const memoryArchive = sqliteTable(
+	"memory_archive",
+	{
+		projectId: text("project_id").notNull(),
+		memoryId: text("memory_id").notNull(),
+		path: text("path").notNull(),
+		archivedAt: integer("archived_at").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.projectId, table.memoryId] })],
+);
+
+/** Owner-visible memory issues: invalid, duplicate, unbound or suppressed records and refusals. */
+export const memoryIssues = sqliteTable(
+	"memory_issues",
+	{
+		issueId: text("issue_id").primaryKey().notNull(),
+		kind: text("kind").notNull(),
+		scope: text("scope"),
+		subject: text("subject"),
+		state: text("state").notNull(),
+		createdAt: integer("created_at").notNull(),
+		resolvedAt: integer("resolved_at"),
+	},
+	(table) => [
+		check(
+			"memory_issues_state_check",
+			sql`${table.state} IN ('open', 'resolved')`,
+		),
+		index("memory_issues_state_created").on(table.state, table.createdAt),
+	],
+);
+
+/**
+ * Transactional outbox of the semantic index: one row per external vector ID that can exist.
+ * The memory commit writes `desired` in the same transaction. The indexer closes an obligation
+ * only while `obligation_generation` still matches. Counts of in-flight and uncertain external
+ * operations gate a verified delete.
+ */
+export const memoryVectorState = sqliteTable(
+	"memory_vector_state",
+	{
+		vectorId: text("vector_id").primaryKey().notNull(),
+		scope: text("scope").notNull(),
+		memoryId: text("memory_id").notNull(),
+		epoch: text("epoch").notNull(),
+		rev: integer("rev").notNull(),
+		modelGeneration: integer("model_generation").notNull(),
+		desired: text("desired").notNull(),
+		obligationGeneration: integer("obligation_generation").notNull(),
+		inflightOps: integer("inflight_ops").notNull(),
+		uncertainOps: integer("uncertain_ops").notNull(),
+		confirmedState: text("confirmed_state").notNull(),
+		reconcileState: text("reconcile_state").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		check(
+			"memory_vector_state_desired_check",
+			sql`${table.desired} IN ('present', 'absent')`,
+		),
+		check(
+			"memory_vector_state_confirmed_check",
+			sql`${table.confirmedState} IN ('present', 'absent', 'unknown')`,
+		),
+		check(
+			"memory_vector_state_reconcile_check",
+			sql`${table.reconcileState} IN ('open', 'settled')`,
+		),
+		index("memory_vector_state_reconcile").on(table.reconcileState),
+		index("memory_vector_state_memory").on(table.scope, table.memoryId),
+	],
+);
+
 /** Gives the synchronous Drizzle adapter its canonical relational models. Engine-specific FTS remains outside this model collection. */
 export const vaultSchema = {
 	meta,
@@ -350,4 +610,15 @@ export const vaultSchema = {
 	packedExports,
 	packedExportFiles,
 	packedExportChunks,
+	memoryProjects,
+	memoryAliases,
+	memoryEnrollments,
+	memoryGrants,
+	memoryLedger,
+	memoryRegistry,
+	memoryReceipts,
+	memoryConflicts,
+	memoryArchive,
+	memoryIssues,
+	memoryVectorState,
 };

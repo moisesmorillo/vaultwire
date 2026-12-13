@@ -22,6 +22,13 @@
 			"when": 1794031916869,
 			"tag": "0002_skinny_gunslinger",
 			"breakpoints": true
+		},
+		{
+			"idx": 3,
+			"version": "6",
+			"when": 1797174040963,
+			"tag": "0003_eager_mongu",
+			"breakpoints": true
 		}
 	]
 }
