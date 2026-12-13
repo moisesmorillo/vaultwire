@@ -61,13 +61,25 @@ const INHERITED_TEXT: Record<InheritCause | "not_ready", string> = {
 		"The plugin cannot check the transcript of this session for the recalled facts of earlier turns, so memory_propose is off here. Start a new session to propose.",
 };
 
+/** Refusal with the cause `not_ready` and its text. */
+function notReady(): Record<string, string> {
+	return {
+		status: "rejected",
+		reason: "session_inherited",
+		cause: "not_ready",
+		message: INHERITED_TEXT.not_ready,
+	};
+}
+
 /**
  * Local refusal of a candidate against the inherited record of the host session of
  * `context`, or `undefined` when the core check can go on.
  *
  * - No record of this host session gives the cause `not_ready`: no hook recorded the check.
- * - A pending record makes the server read the transcript now, with the same limits. A read
- *   that is still pending gives `not_ready`.
+ * - The record of a fork that waits for `Stop` gives `not_ready`: its transcript does not hold
+ *   the blocks of the parent yet.
+ * - Another pending record makes the server read the transcript now, with the same limits. A
+ *   read that is still pending gives `not_ready`.
  * - A record with a cause gives that cause.
  * - A `learning` equal, by core fingerprint, to a condition or learning of a transcript block
  *   gives the core reason `injected_fact`. Input without a string `learning` passes, and the
@@ -86,6 +98,7 @@ async function inheritedRefusal(
 		context.sessionKey,
 		context.hostSessionId,
 	);
+	if (record?.wait_for_stop === true) return notReady();
 	if (record !== undefined && record.pending !== null)
 		record = await refreshInherited(
 			runtime,

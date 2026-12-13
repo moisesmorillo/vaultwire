@@ -20,6 +20,7 @@ import {
 	inheritedDirectory,
 	readInheritedRecord,
 	refreshInherited,
+	startForkRecord,
 } from "@memory-claude-code/inherited";
 import {
 	bashRun,
@@ -97,6 +98,7 @@ export interface HookEnvironment {
 
 /** Hook events that this plugin handles. */
 const HANDLED_EVENTS: ReadonlySet<string> = new Set<HookEventName>([
+	"SessionStart",
 	"UserPromptSubmit",
 	"Stop",
 	"PostToolUse",
@@ -243,7 +245,8 @@ export async function handleHook(
 /**
  * Record the recall blocks of earlier turns of the host session of `context`
  * ({@link refreshInherited}). It reads the transcript when the host session has no record, or
- * a pending one. A read record or a refused record stays as it is. So the first prompt after
+ * a pending one. A read record, a refused record, and the record of a fork that waits for
+ * `Stop` stay as they are. So the first prompt after
  * a resume, a continue, a fork, a `/resume` or a `/clear` reads the transcript. A file that
  * does not exist yet or a read that cannot finish leaves a pending record, which the `Stop`
  * hook, the next prompt and `memory_propose` read again. A failed write is ignored:
@@ -261,7 +264,11 @@ async function recordInherited(
 			context.sessionKey,
 			context.hostSessionId,
 		);
-		if (record !== undefined && record.pending === null) return;
+		if (
+			record !== undefined &&
+			(record.pending === null || record.wait_for_stop)
+		)
+			return;
 		await refreshInherited(
 			runtime,
 			{
@@ -278,21 +285,36 @@ async function recordInherited(
 }
 
 /**
- * Read a pending record again at the end of a turn. Without a record or with a final record,
- * it does nothing: only the first prompt of a host session starts a record. It never throws.
+ * Read a pending record again at the end of a turn, also the record of a fork that waits for
+ * `Stop`. Without a record or with a final record, it does nothing: only the first prompt or
+ * the `SessionStart` of a fork starts a record. It never throws.
  */
 async function settleInherited(
 	transcriptPath: string | undefined,
 	context: SessionContext,
 	environment: HookEnvironment,
 ): Promise<void> {
-	const record = await readInheritedRecord(
-		environment.runtime,
-		context.sessionKey,
-		context.hostSessionId,
-	);
-	if (record !== undefined && record.pending !== null)
-		await recordInherited(transcriptPath, context, environment);
+	const { runtime } = environment;
+	try {
+		const record = await readInheritedRecord(
+			runtime,
+			context.sessionKey,
+			context.hostSessionId,
+		);
+		if (record === undefined || record.pending === null) return;
+		await refreshInherited(
+			runtime,
+			{
+				sessionKey: context.sessionKey,
+				hostSessionId: context.hostSessionId,
+				transcriptPath,
+				configDir: environment.claudeConfigDir,
+			},
+			runtime.monotonic ?? (() => performance.now()),
+		);
+	} catch {
+		// The pending record stays, so memory_propose keeps its refusal.
+	}
 }
 
 /** Run the core call of one parsed payload and build its output. */
@@ -303,6 +325,16 @@ async function dispatch(
 ): Promise<HookOutput | undefined> {
 	const { runtime } = environment;
 	switch (payload.hook_event_name) {
+		case "SessionStart": {
+			if (payload.source === "fork")
+				await startForkRecord(
+					runtime,
+					context.sessionKey,
+					context.hostSessionId,
+					payload.transcript_path,
+				);
+			return undefined;
+		}
 		case "UserPromptSubmit": {
 			const [outcome] = await Promise.all([
 				automaticRecall(runtime, {

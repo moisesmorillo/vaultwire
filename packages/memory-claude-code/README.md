@@ -3,6 +3,8 @@
 Claude Code plugin `vaultwire-memory`. It connects Claude Code to Vaultwire project memory
 through the shared core `@vaultwire/memory-core`:
 
+- `SessionStart` of a fork stores a record that keeps `memory_propose` off until `Stop` reads
+  the transcript (see Resume guard).
 - `UserPromptSubmit` runs the automatic recall and adds the reference block as context.
 - `Stop` sends the staged candidates (1,500 ms budget) and shows the acknowledged results.
 - `PostToolUse` and `PostToolUseFailure` for `Bash` record each finished command and its
@@ -81,16 +83,23 @@ transcript at `transcript_path`. It keeps the core fingerprint of each condition
 of those blocks in `<state>/claude-code/inherited/<session key>.json`. The read runs in
 parallel with the recall, so it adds no recall time.
 
-The file can be absent at that first prompt: in the probe, the file of a new process and of a
-fork did not exist yet, and after `/clear` it did. A fork file then holds the blocks of its
-parent. So an absent file, a read longer than 1 s from its start, or a partial last line with a
-block tag leaves a pending record. The `Stop` hook, the next prompt and `memory_propose` read
-the transcript again, with the same limits.
+The file can be absent at that first prompt. In the probe, the file of a new process and of a
+fork did not exist yet, and after `/clear` it did. An absent file, a read longer than 1 s from
+its start, or a partial last line with a block tag leaves a pending record. The `Stop` hook, the
+next prompt and `memory_propose` read the transcript again, with the same limits. In the probe,
+the file of a new session existed when the model called a tool in the first turn, so
+`memory_propose` works in that turn.
+
+A fork needs more. During its first turn, its file exists but does not hold the blocks of the
+parent yet. At the `Stop` hook, it does. So the `SessionStart` hook of a fork (`source: "fork"`)
+stores a record that waits for `Stop`. Until the `Stop` hook reads the transcript,
+`memory_propose` refuses with `not_ready`.
 
 `memory_propose` checks that record before the core call:
 
 - A `learning` equal to a condition or learning of a transcript block gives `injected_fact`.
-- A pending record that is still pending, or no record of the host session, gives
+- The first turn of a fork, a record that is still pending, or no record of the host session
+  gives
   `session_inherited` with the cause `not_ready`: "Memory is not ready in this session yet.
   Try again after the next prompt."
 - A transcript that the plugin cannot check gives `session_inherited` with a cause:
@@ -131,7 +140,8 @@ pipeline counts only after `set -o pipefail &&` (or `set -euo pipefail &&`,
 | The plugin MCP server is a direct child of Claude Code. It gets no `CLAUDE_PID` of its own, and in a nested session it inherits the outer value. | Probe |
 | `transcript_path` is `<config>/projects/<project folder>/<session_id>.jsonl`. At the first `UserPromptSubmit` of a new process, the file does not exist yet. After `/clear`, it already exists. | Probe |
 | `claude -p --resume <id>` and `claude -p --continue` keep the `session_id` and the `transcript_path` in a new process (new PID). | Probe |
-| `claude -p --resume <id> --fork-session` gives a new `session_id` and a new transcript path. The file does not exist at the first `UserPromptSubmit`, and after the turn it holds the blocks of the parent. | Probe |
+| `claude -p --resume <id> --fork-session` gives a new `session_id` and a new transcript path. `SessionStart` gets `source: "fork"`. The file does not exist at `SessionStart` or at the first `UserPromptSubmit`. During the first turn it exists without the blocks of the parent, and at `Stop` it holds them. | Probe |
+| In a new session, the transcript file exists when the model calls an MCP tool in the first turn. `SessionStart` gets `source: "startup"`. | Probe |
 | `/resume <id>` in a running process keeps the PID. The next hook gets the `session_id` and the `transcript_path` of the resumed session. `/clear` gives a new `session_id` in the same process. | Probe |
 | The transcript keeps a hook `additionalContext` as an `attachment` entry of type `hook_additional_context` with the text in `content`. An MCP tool result is a `user` entry with a `tool_result` block. `api-request-blob` entries hold the same text again. | Probe |
 
@@ -152,6 +162,7 @@ extends past the end of `ps` and its own deadline, whichever comes last.
 
 | Hook | `ps` (two reads) | Core call | Settle waits | Worst case | Timeout |
 |---|---|---|---|---|---|
+| `SessionStart` | 1 s | one record write for a fork | 10 s | 11 s | 15 s |
 | `UserPromptSubmit` | 1 s, overlaps the recall | recall ends by max(1 s, 0.7 s), and the transcript read (first prompt of a host session) 1 s after its start, plus one 64 KiB read | 10 s | 11 s | 15 s |
 | `Stop` | 1 s | flush 1.5 s, in parallel with a pending transcript read of 1 s, then marker and record pruning | 10 s | 12.5 s | 20 s |
 | `PostToolUse`, `PostToolUseFailure` | 1 s | state lock wait 2 s | 10 s | 13 s | 15 s |

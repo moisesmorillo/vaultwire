@@ -594,7 +594,7 @@ describe("handleHook after a resume", () => {
 		expect(record?.fingerprints).toContain(textFingerprint("Keep the guard."));
 	});
 
-	it("leaves a pending record for a fork whose transcript does not exist yet, and Stop reads it", async () => {
+	it("waits for Stop in a fork: the first prompt does not read the transcript that lacks the parent blocks", async () => {
 		const { runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([]),
 		});
@@ -607,6 +607,25 @@ describe("handleHook after a resume", () => {
 		await rm(path);
 		const env = environment(runtime, { claudeConfigDir: configDir });
 		await handleHook(
+			"SessionStart",
+			payload("SessionStart", repository.path, {
+				source: "fork",
+				transcript_path: path,
+			}),
+			env,
+		);
+		expect(
+			await readInheritedRecord(runtime, "claude-4242", SESSION_ID),
+		).toEqual({
+			version: 1,
+			host_session_id: SESSION_ID,
+			cause: null,
+			fingerprints: [],
+			pending: path,
+			wait_for_stop: true,
+		});
+		await writeFile(path, `${JSON.stringify({ type: "queue-operation" })}\n`);
+		await handleHook(
 			"UserPromptSubmit",
 			payload("UserPromptSubmit", repository.path, {
 				prompt: "forked",
@@ -617,7 +636,7 @@ describe("handleHook after a resume", () => {
 		);
 		expect(
 			await readInheritedRecord(runtime, "claude-4242", SESSION_ID),
-		).toMatchObject({ cause: null, fingerprints: [], pending: path });
+		).toMatchObject({ pending: path, wait_for_stop: true });
 		await writeFile(path, parentLines);
 		await handleHook(
 			"Stop",
@@ -629,9 +648,62 @@ describe("handleHook after a resume", () => {
 			"claude-4242",
 			SESSION_ID,
 		);
-		expect(record?.pending).toBeNull();
+		expect(record).toMatchObject({ pending: null, wait_for_stop: false });
 		expect(record?.fingerprints).toContain(
 			textFingerprint("The fork holds it."),
 		);
+	});
+
+	it("records nothing at SessionStart for a source other than fork", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		for (const source of ["startup", "resume", "clear", "compact"])
+			expect(
+				await handleHook(
+					"SessionStart",
+					payload("SessionStart", repository.path, { source }),
+					environment(runtime),
+				),
+			).toBeUndefined();
+		expect(
+			await readInheritedRecord(runtime, "claude-4242", SESSION_ID),
+		).toBeUndefined();
+	});
+
+	it("leaves a pending record for a new session whose transcript does not exist yet, and Stop reads it", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const { configDir, path } = await resumedTranscript(
+			SESSION_ID,
+			"When this session recalled a fact",
+			"It is in the file at Stop.",
+		);
+		const lines = await readFile(path, "utf8");
+		await rm(path);
+		const env = environment(runtime, { claudeConfigDir: configDir });
+		await handleHook(
+			"UserPromptSubmit",
+			payload("UserPromptSubmit", repository.path, {
+				prompt: "new",
+				prompt_id: "prompt-1",
+				transcript_path: path,
+			}),
+			env,
+		);
+		expect(
+			await readInheritedRecord(runtime, "claude-4242", SESSION_ID),
+		).toMatchObject({ pending: path, wait_for_stop: false });
+		await writeFile(path, lines);
+		await handleHook(
+			"Stop",
+			payload("Stop", repository.path, { transcript_path: path }),
+			env,
+		);
+		expect(
+			(await readInheritedRecord(runtime, "claude-4242", SESSION_ID))
+				?.fingerprints,
+		).toContain(textFingerprint("It is in the file at Stop."));
 	});
 });

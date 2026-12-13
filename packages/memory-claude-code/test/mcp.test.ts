@@ -469,6 +469,7 @@ describe("memory MCP server", () => {
 			cause: "too_large",
 			fingerprints: [],
 			pending: null,
+			wait_for_stop: false,
 		});
 		const request = await connect({
 			runtime,
@@ -555,6 +556,80 @@ describe("memory MCP server", () => {
 		).toEqual({ status: "rejected", reason: "injected_fact" });
 	});
 
+	it("stages in the first turn of a new session, whose transcript exists at memory_propose time", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const transcript = await transcriptOf(SESSION_ID, null);
+		await startSession(
+			runtime,
+			repository.path,
+			"claude-12",
+			SESSION_ID,
+			transcript,
+		);
+		await writeFile(
+			transcript.path,
+			`${JSON.stringify({ type: "queue-operation" })}\n`,
+		);
+		const request = await connect({
+			runtime,
+			sessionKey: "claude-12",
+			cwd: repository.path,
+		});
+		expect(
+			JSON.parse(
+				toolText(
+					await request("tools/call", {
+						name: "memory_propose",
+						arguments: candidate([]),
+					}),
+				).text,
+			),
+		).toMatchObject({ status: "staged" });
+	});
+
+	it("refuses memory_propose with not_ready in the first turn of a fork, also when the transcript exists", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const transcript = await transcriptOf(SESSION_ID);
+		await startSession(
+			runtime,
+			repository.path,
+			"claude-13",
+			SESSION_ID,
+			transcript,
+		);
+		await writeInheritedRecord(runtime, "claude-13", {
+			version: 1,
+			host_session_id: SESSION_ID,
+			cause: null,
+			fingerprints: [],
+			pending: transcript.path,
+			wait_for_stop: true,
+		});
+		const request = await connect({
+			runtime,
+			sessionKey: "claude-13",
+			cwd: repository.path,
+		});
+		expect(
+			JSON.parse(
+				toolText(
+					await request("tools/call", {
+						name: "memory_propose",
+						arguments: candidate([]),
+					}),
+				).text,
+			),
+		).toMatchObject({
+			status: "rejected",
+			reason: "session_inherited",
+			cause: "not_ready",
+		});
+	});
+
 	it("refuses memory_propose with session_inherited and not_ready when no hook recorded the check", async () => {
 		const { runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([]),
@@ -566,6 +641,7 @@ describe("memory MCP server", () => {
 			cause: null,
 			fingerprints: [],
 			pending: null,
+			wait_for_stop: false,
 		});
 		const request = await connect({
 			runtime,

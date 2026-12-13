@@ -148,6 +148,7 @@ describe("plugin manifests", () => {
 		expect(Object.keys(hooks).sort()).toEqual([
 			"PostToolUse",
 			"PostToolUseFailure",
+			"SessionStart",
 			"Stop",
 			"UserPromptSubmit",
 		]);
@@ -164,6 +165,7 @@ describe("plugin manifests", () => {
 					timeouts[event] = hook.timeout;
 				}
 		expect(timeouts).toEqual({
+			SessionStart: 15,
 			UserPromptSubmit: 15,
 			Stop: 20,
 			PostToolUse: 15,

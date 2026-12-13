@@ -29,6 +29,16 @@ export const UserPromptSubmitPayloadSchema = CommonPayloadSchema.extend({
 	prompt_id: z.string().min(1).optional(),
 });
 
+/**
+ * `SessionStart`: the start of a host session. `source` is `startup`, `resume`, `clear`,
+ * `compact` or `fork`. `claude -p --resume <id> --fork-session` gives `fork` (probe,
+ * 2026-12-13).
+ */
+export const SessionStartPayloadSchema = CommonPayloadSchema.extend({
+	hook_event_name: z.literal("SessionStart"),
+	source: z.string().optional(),
+});
+
 /** `Stop`: the end of one assistant turn. */
 export const StopPayloadSchema = CommonPayloadSchema.extend({
 	hook_event_name: z.literal("Stop"),
@@ -71,6 +81,7 @@ export const PostToolUseFailurePayloadSchema = CommonPayloadSchema.extend({
 
 /** Every hook payload that the plugin handles, by `hook_event_name`. */
 export const HookPayloadSchema = z.discriminatedUnion("hook_event_name", [
+	SessionStartPayloadSchema,
 	UserPromptSubmitPayloadSchema,
 	StopPayloadSchema,
 	PostToolUsePayloadSchema,
