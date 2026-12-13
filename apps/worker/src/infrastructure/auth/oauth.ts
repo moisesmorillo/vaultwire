@@ -10,12 +10,16 @@ import {
 	AuthorizationContextSchema,
 	DEVICE_CALLBACK_URI,
 	LocalAuthConfigurationSchema,
+	MEMORY_OWNER_TOKEN_TTL_SECONDS,
 	type MemoryAuthorizationContext,
 	MemoryAuthorizationContextSchema,
 	MemoryEnrollmentRequestSchema,
+	type MemoryOwnerAuthorizationContext,
+	MemoryOwnerAuthorizationContextSchema,
 	MemoryScopeSchema,
 	memoryRoleForScopes,
 	normalizeGitRemote,
+	OwnerScopeSchema,
 	VaultScopeSchema,
 } from "@vaultwire/protocol";
 import { deriveClientIdentity } from "@worker/application/client-names";
@@ -29,6 +33,7 @@ import { deriveProviderUserId } from "@worker/infrastructure/auth/provider-ident
 import {
 	renderConsentPage,
 	renderMemoryConsentPage,
+	renderOwnerConsentPage,
 } from "@worker/transport/owner-pages/consent";
 import { Hono } from "hono";
 
@@ -53,14 +58,42 @@ const MEMORY_RESOURCE_PATH = "/memory";
 /** Authorization query parameter that carries the repository remote of a memory enrollment. */
 const MEMORY_REMOTE_PARAMETER = "vaultwire_remote";
 
+/** Owner console OAuth scope vocabulary of the `/console` resource only. */
+const OWNER_SCOPES = OwnerScopeSchema.options;
+
+/** Internal request field added only after owner-console token validation. */
+const OWNER_CONTEXT_HEADER = "X-OAB-Verified-Owner-Authorization";
+
+/**
+ * Path of the owner console protected resource below the service origin. Its bearer routes are
+ * below `/console/`. Cloudflare Access protects `/owner/*`, so a bearer request there would
+ * meet an Access login, not this resource.
+ */
+const CONSOLE_RESOURCE_PATH = "/console";
+
 /** Whether this deployment enables the memory resource: only the exact value `"true"`. */
 export function isMemoryEnabled(env: Pick<Env, "MEMORY_ENABLED">): boolean {
 	return env.MEMORY_ENABLED === "true";
 }
 
-/** Every scope this deployment can issue: vault scopes, plus memory scopes when enabled. */
+/**
+ * Every scope this deployment can issue: vault scopes, plus memory scopes and the owner console
+ * scope when memory is enabled.
+ */
 function issuableScopes(env: Pick<Env, "MEMORY_ENABLED">): readonly string[] {
-	return isMemoryEnabled(env) ? [...SCOPES, ...MEMORY_SCOPES] : SCOPES;
+	return isMemoryEnabled(env)
+		? [...SCOPES, ...MEMORY_SCOPES, ...OWNER_SCOPES]
+		: SCOPES;
+}
+
+/** Whether `scope` is the owner console scope. */
+function isOwnerScope(scope: string): boolean {
+	return (OWNER_SCOPES as readonly string[]).includes(scope);
+}
+
+/** Whether `scope` is exactly the one owner console scope, alone. */
+function isOwnerScopeSet(scope: readonly string[]): boolean {
+	return scope.length === 1 && scope[0] === "owner:memory";
 }
 
 /** Whether `scope` belongs to the memory vocabulary. */
@@ -192,12 +225,13 @@ export function createAuthorizationServerOptions(
 	}
 	const memoryEnabled = isMemoryEnabled(env);
 	const memoryResource = `${serviceOrigin}${MEMORY_RESOURCE_PATH}`;
+	const consoleResource = `${serviceOrigin}${CONSOLE_RESOURCE_PATH}`;
 	return {
 		issuer: serviceOrigin,
 		resources: [
 			serviceOrigin,
 			`${serviceOrigin}${MCP_RESOURCE_PATH}`,
-			...(memoryEnabled ? [memoryResource] : []),
+			...(memoryEnabled ? [memoryResource, consoleResource] : []),
 		],
 		defaultResource: `${serviceOrigin}${MCP_RESOURCE_PATH}`,
 		legacyGrantResource: serviceOrigin,
@@ -251,6 +285,19 @@ export function createAuthorizationServerOptions(
 			if (scope.some((item) => !issuableScopes(env).includes(item))) {
 				throw new Error("Unknown scope");
 			}
+			// The owner console token is one exact scope on one resource, issued at code exchange
+			// only. It never refreshes, because the grant issues no refresh token.
+			const isConsoleResource = memoryEnabled && resource === consoleResource;
+			if (
+				isConsoleResource
+					? grantType !== "authorization_code" ||
+						!isOwnerScopeSet(scope) ||
+						!isOwnerScopeSet(requestedScope)
+					: scope.some(isOwnerScope)
+			)
+				throw new OAuthError("invalid_grant", {
+					description: "Client consent is no longer current",
+				});
 			const isMemoryResource = memoryEnabled && resource === memoryResource;
 			const memoryRole = isMemoryResource ? memoryRoleForScopes(scope) : null;
 			if (isMemoryResource ? memoryRole === null : scope.some(isMemoryScope))
@@ -322,6 +369,12 @@ export function createAuthorizationServerOptions(
 					consent_id: consentId,
 				},
 				accessTokenScope: [...requestedScope],
+				...(isConsoleResource
+					? {
+							accessTokenTTL: MEMORY_OWNER_TOKEN_TTL_SECONDS,
+							refreshTokenTTL: 0,
+						}
+					: {}),
 			};
 		},
 	};
@@ -363,6 +416,17 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 			)
 				return context.text("Invalid authorization request", 400);
 			const description = await api.describeConsent(authRequest);
+			if (
+				authRequest.resource ===
+					`${context.env.SERVICE_ORIGIN}${CONSOLE_RESOURCE_PATH}` ||
+				authRequest.scope.some(isOwnerScope)
+			)
+				return await ownerConsentResponse(
+					context.env.SERVICE_ORIGIN,
+					authRequest,
+					description,
+					api,
+				);
 			if (
 				isMemoryEnabled(context.env) &&
 				authRequest.resource ===
@@ -440,6 +504,21 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 				});
 			}
 			const consent = await api.approveConsent(browserRequest, handle);
+			if (
+				consent.request.resource ===
+				`${context.env.SERVICE_ORIGIN}${CONSOLE_RESOURCE_PATH}`
+			)
+				return await approveOwnerConsent(
+					context.env,
+					{
+						origin: context.env.SERVICE_ORIGIN,
+						objectName: context.env.VAULT_OBJECT_NAME,
+					},
+					owner.subject,
+					context.req.raw,
+					consent,
+					api,
+				);
 			if (
 				isMemoryEnabled(context.env) &&
 				consent.request.resource ===
@@ -756,6 +835,124 @@ async function approveMemoryConsent(
 	});
 }
 
+/**
+ * Whether one owner console authorization targets a plugin client: the request redirect and
+ * every registered redirect are the plugin callback. Any client can register that callback, so
+ * this is not authority by itself. Only the Obsidian app receives the code, and PKCE binds the
+ * code to the app that started the request.
+ */
+async function isPluginClient(
+	api: OAuthConsentApi,
+	clientId: string,
+	redirectUri: string,
+): Promise<boolean> {
+	if (redirectUri !== DEVICE_CALLBACK_URI) return false;
+	const registered = await api.lookupClient(clientId);
+	const redirects = registered?.redirectUris ?? [];
+	return (
+		redirects.length > 0 &&
+		redirects.every((redirect) => redirect === DEVICE_CALLBACK_URI)
+	);
+}
+
+/**
+ * Render the owner console consent page. The request must name `<origin>/console`, ask for
+ * exactly `owner:memory`, and come from a plugin client. Otherwise it returns `400` and no
+ * provider consent starts.
+ */
+async function ownerConsentResponse(
+	origin: string,
+	authRequest: ParsedAuthRequest,
+	description: ConsentDescription,
+	api: OAuthConsentApi,
+): Promise<Response> {
+	if (
+		authRequest.resource !== `${origin}${CONSOLE_RESOURCE_PATH}` ||
+		!isOwnerScopeSet(authRequest.scope) ||
+		!(await isPluginClient(api, authRequest.clientId, authRequest.redirectUri))
+	)
+		return new Response("Invalid authorization request", {
+			status: 400,
+			headers: { "cache-control": "no-store" },
+		});
+	const consent = await api.beginConsent(authRequest);
+	return consentHtml(
+		renderOwnerConsentPage({
+			clientName: escapeHtml(description.clientName),
+			host: escapeHtml(new URL(origin).host),
+			redirectUri: escapeHtml(description.redirectUri),
+			requestedOn: null,
+			handle: escapeHtml(consent.handle),
+			minutes: MEMORY_OWNER_TOKEN_TTL_SECONDS / 60,
+		}),
+		200,
+		consent.headers,
+	);
+}
+
+/**
+ * Complete one approved owner console consent. It checks the scope and the plugin client again,
+ * then records the consent at the current client generation. So the device vault grant of the
+ * same client stays valid. The scope comes from the request, never from the form.
+ */
+async function approveOwnerConsent(
+	env: Env,
+	configuration: ConsentConfiguration,
+	ownerSubject: string,
+	request: Request,
+	consent: ApprovedConsent,
+	api: OAuthConsentApi,
+): Promise<Response> {
+	if (
+		!isMemoryEnabled(env) ||
+		!isOwnerScopeSet(consent.request.scope) ||
+		!(await isPluginClient(
+			api,
+			consent.request.clientId,
+			consent.request.redirectUri,
+		))
+	)
+		return new Response("Invalid consent", {
+			status: 400,
+			headers: { "cache-control": "no-store" },
+		});
+	const registered = await api.lookupClient(consent.request.clientId);
+	const { name, kind } = deriveClientIdentity({
+		redirectUris: registered?.redirectUris ?? [],
+		clientName: registered?.clientName,
+		platform: {
+			secChUaPlatform: request.headers.get("sec-ch-ua-platform"),
+			userAgent: request.headers.get("user-agent"),
+		},
+	});
+	const fence = await configuredVault(env, configuration).beginClientConsent(
+		ownerSubject,
+		consent.request.clientId,
+		name,
+		kind,
+	);
+	const result = await api.completeAuthorization({
+		request: consent.request,
+		userId: await deriveProviderUserId(ownerSubject, configuration.origin),
+		metadata: { client_name: name },
+		revokeExistingGrants: false,
+		scope: ["owner:memory"],
+		props: {
+			client_id: consent.request.clientId,
+			generation: fence.generation,
+			consent_id: fence.consent_id,
+		},
+	});
+	return new Response(null, {
+		status: 302,
+		headers: new Headers([
+			["location", result.redirectTo],
+			["cache-control", "no-store"],
+			...consent.headers,
+		]),
+	});
+}
+
 /** Calls kept back during the token phase so both grant-record deletes always fit. */
 const GRANT_RECORD_DELETE_CALLS = 2;
 
@@ -860,6 +1057,20 @@ export function readVerifiedMemoryAuthorization(
 	}
 }
 
+/** Read the owner context added only by the owner console resource's validated handler. */
+export function readVerifiedOwnerAuthorization(
+	request: Request,
+): MemoryOwnerAuthorizationContext | null {
+	const serialized = request.headers.get(OWNER_CONTEXT_HEADER);
+	if (!serialized) return null;
+	try {
+		const parsed: unknown = JSON.parse(serialized);
+		return MemoryOwnerAuthorizationContextSchema.safeParse(parsed).data ?? null;
+	} catch {
+		return null;
+	}
+}
+
 /** Fetch entry of the composed OAuth Worker: one request in, one response out. */
 export interface OAuthWorker {
 	/** Route one same-origin request to the authorization server, a resource, or the default handler. */
@@ -896,6 +1107,7 @@ export function createOAuthWorker(
 	api: ExportedHandler<Env>,
 	defaultHandler: ExportedHandler<Env>,
 	memoryApi?: ExportedHandler<Env>,
+	consoleApi?: ExportedHandler<Env>,
 ): OAuthWorker | null {
 	/** Confirm the durable grant and hand the verified context to the REST and MCP routes. */
 	const apiHandler: OAuthResourceHandler<Env, unknown> = {
@@ -1023,6 +1235,63 @@ export function createOAuthWorker(
 					handler: memoryHandler,
 				})
 			: null;
+	/** Confirm the durable grant and hand only an owner context to the owner console routes. */
+	const consoleHandler: OAuthResourceHandler<Env, unknown> = {
+		fetch: async (request, bindings, context) => {
+			const enriched = context as ExecutionContext & {
+				props?: unknown;
+				auth?: unknown;
+			};
+			const props = enriched.props as
+				| { client_id?: unknown; grant_id?: unknown }
+				| undefined;
+			const auth = enriched.auth as
+				| { clientId?: unknown; scope?: unknown }
+				| undefined;
+			const identity = MemoryOwnerAuthorizationContextSchema.safeParse({
+				client_id: props?.client_id ?? auth?.clientId,
+				grant_id: props?.grant_id,
+				scopes: Array.isArray(auth?.scope) ? auth.scope : [],
+			});
+			const objectName = bindings.VAULT_OBJECT_NAME;
+			const handler = consoleApi?.fetch;
+			if (!identity.success || !objectName || !handler)
+				return new Response("Unauthorized", { status: 401 });
+			const registry = bindings.VAULTS.get(
+				bindings.VAULTS.idFromName(objectName),
+			);
+			if (
+				!(await registry.hasRegisteredGrant(
+					identity.data.client_id,
+					identity.data.grant_id,
+				))
+			)
+				return new Response("Unauthorized", { status: 401 });
+			const headers = new Headers(request.headers);
+			headers.delete(CONTEXT_HEADER);
+			headers.delete(MEMORY_CONTEXT_HEADER);
+			headers.set(OWNER_CONTEXT_HEADER, JSON.stringify(identity.data));
+			const trustedRequest = new Request(request, { headers } as RequestInit);
+			return handler(
+				trustedRequest as Parameters<typeof handler>[0],
+				bindings,
+				context,
+			);
+		},
+	};
+	const ownerConsole =
+		isMemoryEnabled(env) && consoleApi
+			? new OAuthResourceServer<Env>({
+					resourceMetadata: {
+						resource: `${origin}${CONSOLE_RESOURCE_PATH}`,
+						authorization_servers: [origin],
+						resource_name: "Vaultwire Owner Console",
+					},
+					requiredScopes: [...OWNER_SCOPES],
+					validateToken,
+					handler: consoleHandler,
+				})
+			: null;
 	const mcp = new OAuthResourceServer<Env>({
 		resourceMetadata: {
 			resource: `${origin}${MCP_RESOURCE_PATH}`,
@@ -1037,6 +1306,13 @@ export function createOAuthWorker(
 		/** Dispatch by path so each resource sees only its own routes and metadata. */
 		async fetch(request, bindings, context) {
 			const { pathname } = new URL(request.url);
+			if (
+				ownerConsole &&
+				(isPathWithin(pathname, CONSOLE_RESOURCE_PATH) ||
+					pathname ===
+						`${PROTECTED_RESOURCE_METADATA_PATH}${CONSOLE_RESOURCE_PATH}`)
+			)
+				return ownerConsole.fetch(request, bindings, context);
 			if (
 				memory &&
 				(isPathWithin(pathname, MEMORY_RESOURCE_PATH) ||

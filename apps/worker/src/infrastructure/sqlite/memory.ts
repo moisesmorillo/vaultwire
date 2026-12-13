@@ -47,7 +47,7 @@ type GrantRow = {
  * SQL condition on a `memory_grants` row `g`: the grant is live. Its client grant record still
  * exists, so the owner did not remove the client, and the Vault holds no revocation for it.
  */
-const LIVE_GRANT = `EXISTS (SELECT 1 FROM client_grants c WHERE c.grant_id = g.grant_id)
+export const LIVE_GRANT = `EXISTS (SELECT 1 FROM client_grants c WHERE c.grant_id = g.grant_id)
 	AND NOT EXISTS (SELECT 1 FROM revoked_grants r WHERE r.grant_id = g.grant_id)`;
 
 /** Result of an owner request to delete one project. */

@@ -17,6 +17,7 @@ import type {
 	MemoryBindingChoices,
 	MemoryEnrollmentResult,
 	MemoryOwnerOverview,
+	MemoryOwnerState,
 	MetadataBatchRequest,
 	MetadataBatchResponse,
 	NoteQueryRequest,
@@ -44,6 +45,7 @@ import {
 	MemoryAuthorizationContextSchema,
 	MemoryEnrollmentRequestSchema,
 	MemoryHandshakeRequestSchema,
+	MemoryOwnerActionSchema,
 	MemoryProjectIdSchema,
 	MemoryProjectSummarySchema,
 	MemoryRemoteKeySchema,
@@ -67,6 +69,7 @@ import {
 	type MeasurementGateway,
 } from "@worker/application/measurements";
 import type { MemoryHandshakeOutcome } from "@worker/application/memory";
+import type { MemoryOwnerActionOutcome } from "@worker/application/memory-owner";
 import type { Env } from "@worker/env";
 import { R2BlobGcStore } from "@worker/infrastructure/r2/blob-gc";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
@@ -79,6 +82,7 @@ import {
 	type MemoryProjectDeletion,
 	SqliteMemoryAuthority,
 } from "@worker/infrastructure/sqlite/memory";
+import { SqliteMemoryOwner } from "@worker/infrastructure/sqlite/memory-owner";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { SqliteNoteQueryStore } from "@worker/infrastructure/sqlite/note-query";
 import { SqlitePackedExportStore } from "@worker/infrastructure/sqlite/packed-exports";
@@ -124,6 +128,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly clientRegistry: SqliteClientRegistry;
 	/** Memory enrollment, project binding and handshake authority (schema 11). */
 	private readonly memoryAuthority: SqliteMemoryAuthority;
+	/** Owner revision, semantic budget and grant kill switches (schema 12). */
+	private readonly memoryOwner: SqliteMemoryOwner;
 	private readonly mutationCoordinator: SqliteMutationCoordinator;
 	private readonly textStore: SqliteTextStore;
 	private readonly measurementStore: SqliteMeasurementsStore;
@@ -165,6 +171,7 @@ export class Vault extends DurableObject<Env> {
 					byte.toString(16).padStart(2, "0"),
 				).join(""),
 		);
+		this.memoryOwner = new SqliteMemoryOwner(ctx.storage, Date.now);
 		this.measurementStore = new SqliteMeasurementsStore(ctx.storage);
 		this.measurementGateway = createMeasurementGateway(this.measurementStore);
 		this.admissionAuthority = new SqliteAdmissionAuthority(ctx.storage, {
@@ -420,12 +427,110 @@ export class Vault extends DurableObject<Env> {
 		);
 	}
 
-	/** Check memory authority and the pinned remote, then return the epoch and bound project. */
+	/**
+	 * Check memory authority and the pinned remote, then return the epoch and bound project. A
+	 * grant that is not revoked but has recall turned off by the owner gets `grant_disabled`
+	 * before any other check, and its last use does not change.
+	 */
 	memoryHandshake(context: unknown, request: unknown): MemoryHandshakeOutcome {
-		return this.memoryAuthority.handshake(
-			MemoryAuthorizationContextSchema.parse(context),
-			MemoryHandshakeRequestSchema.parse(request),
+		const identity = MemoryAuthorizationContextSchema.parse(context);
+		const parsed = MemoryHandshakeRequestSchema.parse(request);
+		if (
+			!this.memoryAuthority.isRevoked(identity.grant_id) &&
+			!this.memoryOwner.controls(identity.grant_id).recall_enabled
+		)
+			return { ok: false, code: "grant_disabled" };
+		return this.memoryAuthority.handshake(identity, parsed);
+	}
+
+	/**
+	 * Capture kill-switch check for the capture path: `true` only when the grant is not revoked
+	 * and the owner did not turn its capture off. It does not check scope, project or binding.
+	 * The capture path still runs its own authority checks.
+	 */
+	memoryCaptureEnabled(context: unknown): boolean {
+		const { grant_id } = MemoryAuthorizationContextSchema.parse(context);
+		return (
+			!this.memoryAuthority.isRevoked(grant_id) &&
+			this.memoryOwner.controls(grant_id).capture_enabled
 		);
+	}
+
+	/** Owner state: binding overview, live grants, budget and owner revision. `null` for another caller. */
+	readMemoryOwnerState(ownerSubject: string): MemoryOwnerState | null {
+		if (!this.isConfiguredOwner(ownerSubject)) return null;
+		return this.ctx.storage.transactionSync(() => ({
+			...this.memoryAuthority.overview(),
+			owner_revision: this.memoryOwner.revision(),
+			grants: this.memoryOwner.grants(),
+			budget: this.memoryOwner.budget(),
+		}));
+	}
+
+	/**
+	 * Apply one owner action in one transaction: check the observed owner revision, change the
+	 * target, and add 1 to the revision. Another caller, an absent target, a busy project and a
+	 * stale revision change nothing. For `revoke_grant` it records the new revision and returns
+	 * the client to revoke. The caller finishes that revocation.
+	 */
+	applyMemoryOwnerAction(
+		ownerSubject: string,
+		input: unknown,
+	): MemoryOwnerActionOutcome {
+		const action = MemoryOwnerActionSchema.parse(input);
+		if (!this.isConfiguredOwner(ownerSubject))
+			return { ok: false, code: "not_found" };
+		return this.ctx.storage.transactionSync((): MemoryOwnerActionOutcome => {
+			const current = this.memoryOwner.revision();
+			if (current !== action.expected_owner_revision)
+				return { ok: false, code: "stale_revision", ownerRevision: current };
+			let revokeClientId: string | undefined;
+			switch (action.action) {
+				case "withdraw_alias":
+					if (!this.memoryAuthority.withdrawAlias(action.remote_key))
+						return { ok: false, code: "not_found" };
+					break;
+				case "set_project_state":
+					if (
+						!this.memoryAuthority.setProjectState(
+							action.project_id,
+							action.state,
+						)
+					)
+						return { ok: false, code: "not_found" };
+					break;
+				case "delete_project": {
+					const deletion = this.memoryAuthority.deleteProject(
+						action.project_id,
+					);
+					if (deletion === "absent") return { ok: false, code: "not_found" };
+					if (deletion === "in_use") return { ok: false, code: "in_use" };
+					break;
+				}
+				case "revoke_grant": {
+					const clientId = this.memoryOwner.liveGrantClient(action.grant_id);
+					if (clientId === null) return { ok: false, code: "not_found" };
+					revokeClientId = clientId;
+					break;
+				}
+				case "set_grant_controls":
+					if (
+						!this.memoryOwner.setControls(action.grant_id, {
+							capture_enabled: action.capture_enabled,
+							recall_enabled: action.recall_enabled,
+						})
+					)
+						return { ok: false, code: "not_found" };
+					break;
+				case "set_semantic_budget":
+					this.memoryOwner.setBudget(action.budget);
+					break;
+			}
+			const ownerRevision = this.memoryOwner.bump();
+			return revokeClientId === undefined
+				? { ok: true, ownerRevision }
+				: { ok: true, ownerRevision, revokeClientId };
+		});
 	}
 
 	/** Owner overview of memory projects, aliases and grants. `null` for another caller. */
@@ -441,10 +546,9 @@ export class Vault extends DurableObject<Env> {
 	 */
 	withdrawMemoryAlias(ownerSubject: string, remoteKey: string): boolean {
 		const key = MemoryRemoteKeySchema.safeParse(remoteKey);
-		return (
-			this.isConfiguredOwner(ownerSubject) &&
-			key.success &&
-			this.memoryAuthority.withdrawAlias(key.data)
+		if (!this.isConfiguredOwner(ownerSubject) || !key.success) return false;
+		return this.ctx.storage.transactionSync(() =>
+			this.bumpOwnerRevisionIf(this.memoryAuthority.withdrawAlias(key.data)),
 		);
 	}
 
@@ -459,11 +563,12 @@ export class Vault extends DurableObject<Env> {
 	): boolean {
 		const id = MemoryProjectIdSchema.safeParse(projectId);
 		const next = MemoryProjectSummarySchema.shape.state.safeParse(state);
-		return (
-			this.isConfiguredOwner(ownerSubject) &&
-			id.success &&
-			next.success &&
-			this.memoryAuthority.setProjectState(id.data, next.data)
+		if (!this.isConfiguredOwner(ownerSubject) || !id.success || !next.success)
+			return false;
+		return this.ctx.storage.transactionSync(() =>
+			this.bumpOwnerRevisionIf(
+				this.memoryAuthority.setProjectState(id.data, next.data),
+			),
 		);
 	}
 
@@ -477,7 +582,20 @@ export class Vault extends DurableObject<Env> {
 	): MemoryProjectDeletion {
 		const id = MemoryProjectIdSchema.safeParse(projectId);
 		if (!this.isConfiguredOwner(ownerSubject) || !id.success) return "absent";
-		return this.memoryAuthority.deleteProject(id.data);
+		return this.ctx.storage.transactionSync(() => {
+			const deletion = this.memoryAuthority.deleteProject(id.data);
+			this.bumpOwnerRevisionIf(deletion === "deleted");
+			return deletion;
+		});
+	}
+
+	/**
+	 * Add 1 to the owner revision when an owner page change applied, inside the caller's
+	 * transaction. So the owner console sees every owner change. Returns `changed`.
+	 */
+	private bumpOwnerRevisionIf(changed: boolean): boolean {
+		if (changed) this.memoryOwner.bump();
+		return changed;
 	}
 
 	/** Return a bounded page of clients for the configured owner. */

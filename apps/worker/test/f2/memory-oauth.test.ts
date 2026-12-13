@@ -352,7 +352,7 @@ describe("memory protected resource", () => {
 		);
 	});
 
-	it("adds only the memory scopes and resource to authorization-server metadata", async () => {
+	it("adds only the memory and owner console scopes and resources to authorization-server metadata", async () => {
 		const on = (await (
 			await call(memoryEnv(), "/.well-known/oauth-authorization-server")
 		).json()) as Record<string, unknown>;
@@ -367,12 +367,14 @@ describe("memory protected resource", () => {
 		expect(on.protected_resources).toEqual([
 			...(off.protected_resources as string[]),
 			MEMORY_RESOURCE,
+			`${ORIGIN}/console`,
 		]);
 		expect(on.scopes_supported).toEqual([
 			...(off.scopes_supported as string[]),
 			"memory:recall",
 			"memory:capture",
 			"memory:import",
+			"owner:memory",
 		]);
 	});
 

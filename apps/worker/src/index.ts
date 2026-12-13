@@ -1,9 +1,13 @@
 import type { AuthorizationContext } from "@vaultwire/protocol";
 import { AuthorizationContextSchema } from "@vaultwire/protocol";
-import type { ClientRegistryGateway } from "@worker/application/clients";
+import {
+	type ClientRegistryGateway,
+	revokeClient,
+} from "@worker/application/clients";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import type { MeasurementGateway } from "@worker/application/measurements";
 import type { MemoryVaultGateway } from "@worker/application/memory";
+import type { MemoryOwnerGateway } from "@worker/application/memory-owner";
 import type { NoteQueryVaultGateway } from "@worker/application/note-query";
 import type { ReadVaultGateway } from "@worker/application/reads";
 import type { SearchVaultGateway } from "@worker/application/search";
@@ -12,17 +16,21 @@ import type { Env } from "@worker/env";
 import {
 	createAuthorizeHandler,
 	createOAuthWorker,
+	createProviderGrantCleanup,
 	isMemoryEnabled,
 	readVerifiedAuthorization,
 	readVerifiedMemoryAuthorization,
+	readVerifiedOwnerAuthorization,
 } from "@worker/infrastructure/auth/oauth";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { brandAsset } from "@worker/transport/brand-assets";
+import { createConsoleMemoryWorker } from "@worker/transport/console-memory";
 import { homePage } from "@worker/transport/home-page";
 import { createMemoryWorker } from "@worker/transport/memory";
 import { openPage } from "@worker/transport/open-page";
 import {
 	createOwnerHandler,
+	OWNER_CLEANUP_EXTERNAL_CALL_LIMIT,
 	type OwnerBlobGcResolver,
 	type OwnerExportResolver,
 	type OwnerMemoryResolver,
@@ -115,7 +123,54 @@ function resolveMemory(env: Env, _request: Request): MemoryVaultGateway {
 		memoryHandshake: async (...args) => await stub.memoryHandshake(...args),
 		memoryGrantRevoked: async (context) =>
 			await stub.memoryGrantRevoked(context),
+		memoryCaptureEnabled: async (context) =>
+			await stub.memoryCaptureEnabled(context),
 	};
+}
+
+/**
+ * Select the owner memory operations of the configured Vault for the owner console. `null`
+ * when the deployment disables memory.
+ */
+function resolveOwnerMemory(
+	env: Env,
+	_request: Request,
+): MemoryOwnerGateway | null {
+	if (!isMemoryEnabled(env)) return null;
+	const stub = env.VAULTS.get(
+		env.VAULTS.idFromName(configuredVaultObjectName(env)),
+	);
+	return {
+		readMemoryOwnerState: async (ownerSubject) =>
+			await stub.readMemoryOwnerState(ownerSubject),
+		applyMemoryOwnerAction: async (ownerSubject, action) =>
+			await stub.applyMemoryOwnerAction(ownerSubject, action),
+	};
+}
+
+/**
+ * Revoke one OAuth client for the owner console, with the bounded provider cleanup of the owner
+ * clients page. `false` when the client is absent.
+ *
+ * @throws When the owner subject or the OAuth KV binding is not configured. The console then
+ * answers `503 unavailable`.
+ */
+async function revokeOwnerConsoleClient(
+	env: Env,
+	request: Request,
+	clientId: string,
+): Promise<boolean> {
+	const owner = env.OWNER_SUBJECT;
+	if (!owner || !env.OAUTH_KV)
+		throw new Error("Owner console revocation is unavailable");
+	const result = await revokeClient(
+		resolveClientRegistry(env, request),
+		createProviderGrantCleanup(env),
+		owner,
+		clientId,
+		{ remainingCalls: OWNER_CLEANUP_EXTERNAL_CALL_LIMIT },
+	);
+	return result !== null;
 }
 
 /** Select bounded service measurement RPCs for the configured Vault object. */
@@ -326,6 +381,11 @@ const worker = {
 			api,
 			createLocalAuthHandler(),
 			createMemoryWorker(resolveMemoryIdentity, resolveMemory),
+			createConsoleMemoryWorker({
+				resolveIdentity: readVerifiedOwnerAuthorization,
+				resolveOwnerMemory,
+				revokeClient: revokeOwnerConsoleClient,
+			}),
 		);
 		return provider
 			? provider.fetch(request, env, executionContext)

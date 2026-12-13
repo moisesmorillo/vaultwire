@@ -1,0 +1,187 @@
+/**
+ * SQLite storage of the owner memory controls (schema 12): the owner revision, the semantic
+ * budget and the kill switches per grant. The caller runs each owner change in one synchronous
+ * transaction, so the revision check, the change and the new revision commit together.
+ * @packageDocumentation
+ */
+import type {
+	MemoryGrantControls,
+	MemoryOwnerGrant,
+	MemorySemanticBudget,
+} from "@vaultwire/protocol";
+import { MEMORY_OWNER_GRANT_LIST_MAX } from "@vaultwire/protocol";
+import { LIVE_GRANT } from "@worker/infrastructure/sqlite/memory";
+
+/** The one `memory_owner_state` row as SQLite returns it. */
+type OwnerStateRow = {
+	owner_revision: number;
+	daily_recalls: number;
+	monthly_recalls: number;
+};
+
+/** One joined live memory grant row as SQLite returns it. */
+type OwnerGrantRow = {
+	grant_id: string;
+	client_id: string;
+	client_name: string;
+	role: MemoryOwnerGrant["role"];
+	project_id: string | null;
+	created_at: number;
+	last_used_at: number | null;
+	capture_enabled: number;
+	recall_enabled: number;
+};
+
+/** Owner revision, budget, live grants and kill switches of the memory authority. */
+export class SqliteMemoryOwner {
+	/**
+	 * @param storage - Native storage of the Vault Durable Object. Schema 12 must be current.
+	 * @param now - Clock in Unix milliseconds for row timestamps.
+	 */
+	constructor(
+		private readonly storage: DurableObjectStorage,
+		private readonly now: () => number,
+	) {}
+
+	/** Stored owner row, or the defaults (revision 0, zero budget) when the row is absent. */
+	private row(): OwnerStateRow {
+		return (
+			this.storage.sql
+				.exec<OwnerStateRow>(
+					"SELECT owner_revision, daily_recalls, monthly_recalls FROM memory_owner_state WHERE singleton = 1",
+				)
+				.toArray()[0] ?? {
+				owner_revision: 0,
+				daily_recalls: 0,
+				monthly_recalls: 0,
+			}
+		);
+	}
+
+	/** Current owner revision. `0` before the first owner change. */
+	revision(): number {
+		return this.row().owner_revision;
+	}
+
+	/** Current semantic budget. Zero for both periods until the owner sets a number. */
+	budget(): MemorySemanticBudget {
+		const row = this.row();
+		return {
+			daily_recalls: row.daily_recalls,
+			monthly_recalls: row.monthly_recalls,
+		};
+	}
+
+	/**
+	 * Add 1 to the owner revision and return the new value. Call it inside the transaction of
+	 * the owner change, so a failed change keeps the old revision.
+	 */
+	bump(): number {
+		const row = this.row();
+		const next = row.owner_revision + 1;
+		this.storage.sql.exec(
+			`INSERT INTO memory_owner_state (singleton, owner_revision, daily_recalls, monthly_recalls, updated_at)
+				VALUES (1, ?, ?, ?, ?)
+				ON CONFLICT(singleton) DO UPDATE SET owner_revision = excluded.owner_revision, updated_at = excluded.updated_at`,
+			next,
+			row.daily_recalls,
+			row.monthly_recalls,
+			this.now(),
+		);
+		return next;
+	}
+
+	/** Store a new semantic budget. The caller validated it and bumps the revision. */
+	setBudget(budget: MemorySemanticBudget): void {
+		this.storage.sql.exec(
+			`INSERT INTO memory_owner_state (singleton, owner_revision, daily_recalls, monthly_recalls, updated_at)
+				VALUES (1, ?, ?, ?, ?)
+				ON CONFLICT(singleton) DO UPDATE SET daily_recalls = excluded.daily_recalls, monthly_recalls = excluded.monthly_recalls, updated_at = excluded.updated_at`,
+			this.row().owner_revision,
+			budget.daily_recalls,
+			budget.monthly_recalls,
+			this.now(),
+		);
+	}
+
+	/**
+	 * Client that holds one live memory grant, or `null` when the grant is absent, not a memory
+	 * grant, revoked or removed.
+	 */
+	liveGrantClient(grantId: string): string | null {
+		return (
+			this.storage.sql
+				.exec<{ client_id: string }>(
+					`SELECT g.client_id FROM memory_grants g WHERE g.grant_id = ? AND ${LIVE_GRANT}`,
+					grantId,
+				)
+				.toArray()[0]?.client_id ?? null
+		);
+	}
+
+	/**
+	 * Store the kill switches of one live memory grant. Returns `false` and writes nothing when
+	 * the grant is not live.
+	 */
+	setControls(grantId: string, controls: MemoryGrantControls): boolean {
+		if (this.liveGrantClient(grantId) === null) return false;
+		this.storage.sql.exec(
+			`INSERT INTO memory_grant_controls (grant_id, capture_enabled, recall_enabled, updated_at)
+				VALUES (?, ?, ?, ?)
+				ON CONFLICT(grant_id) DO UPDATE SET capture_enabled = excluded.capture_enabled, recall_enabled = excluded.recall_enabled, updated_at = excluded.updated_at`,
+			grantId,
+			controls.capture_enabled ? 1 : 0,
+			controls.recall_enabled ? 1 : 0,
+			this.now(),
+		);
+		return true;
+	}
+
+	/** Kill switches of one grant. Both are on when the owner never changed them. */
+	controls(grantId: string): MemoryGrantControls {
+		const row = this.storage.sql
+			.exec<{ capture_enabled: number; recall_enabled: number }>(
+				"SELECT capture_enabled, recall_enabled FROM memory_grant_controls WHERE grant_id = ?",
+				grantId,
+			)
+			.toArray()[0];
+		return {
+			capture_enabled: row === undefined || row.capture_enabled === 1,
+			recall_enabled: row === undefined || row.recall_enabled === 1,
+		};
+	}
+
+	/**
+	 * Live memory grants, newest first, at most {@link MEMORY_OWNER_GRANT_LIST_MAX}. Each row has
+	 * the stored client name, the enrollment role and project, and its kill switches.
+	 */
+	grants(): MemoryOwnerGrant[] {
+		return this.storage.sql
+			.exec<OwnerGrantRow>(
+				`SELECT g.grant_id, g.client_id, COALESCE(cg.name, '') AS client_name, e.role,
+					e.project_id, g.created_at, g.last_used_at,
+					COALESCE(k.capture_enabled, 1) AS capture_enabled,
+					COALESCE(k.recall_enabled, 1) AS recall_enabled
+				FROM memory_grants g
+				JOIN memory_enrollments e ON e.consent_id = g.consent_id AND e.client_id = g.client_id
+				LEFT JOIN client_generations cg ON cg.client_id = g.client_id
+				LEFT JOIN memory_grant_controls k ON k.grant_id = g.grant_id
+				WHERE ${LIVE_GRANT}
+				ORDER BY g.created_at DESC, g.grant_id
+				LIMIT ?`,
+				MEMORY_OWNER_GRANT_LIST_MAX,
+			)
+			.toArray()
+			.map((row) => ({
+				grant_id: row.grant_id,
+				client_id: row.client_id,
+				client_name: row.client_name,
+				role: row.role,
+				project_id: row.project_id,
+				created_at: row.created_at,
+				last_used_at: row.last_used_at,
+				capture_enabled: row.capture_enabled === 1,
+				recall_enabled: row.recall_enabled === 1,
+			}));
+	}
+}

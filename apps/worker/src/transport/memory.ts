@@ -31,6 +31,10 @@ const FAILURES: Readonly<
 		status: 403,
 		message: "The grant does not allow this operation.",
 	},
+	grant_disabled: {
+		status: 403,
+		message: "The owner turned this memory operation off for the grant.",
+	},
 	invalid_request: { status: 400, message: "Invalid request." },
 	remote_invalid: { status: 422, message: "The remote is not supported." },
 	not_implemented: {
