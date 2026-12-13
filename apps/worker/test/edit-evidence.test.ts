@@ -7,7 +7,10 @@ import {
 } from "@vaultwire/protocol";
 import { EditEvidenceTracker } from "@worker/application/edit-evidence";
 import { applyReplacements, setTask } from "@worker/application/note-edits";
-import { appendTextUnderHeadingAt } from "@worker/application/text-files";
+import {
+	appendTextUnderHeadingAt,
+	appendUnderHeadingWithChanges,
+} from "@worker/application/text-files";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -259,6 +262,32 @@ describe("set_task and append_under_heading change evidence", () => {
 	it("returns the insertion offset of text appended inside a section", () => {
 		const appended = appendTextUnderHeadingAt("# H\na\n# I\nb", "H", "new");
 		expect(appended).toEqual({ content: "# H\na\nnew\n# I\nb", offset: 6 });
+	});
+
+	it("returns the appended text as the region of its change evidence", () => {
+		expect(appendUnderHeadingWithChanges("# H\na\n# I\nb", "H", "new")).toEqual(
+			{
+				content: "# H\na\nnew\n# I\nb",
+				changes: [
+					{
+						edit_index: 0,
+						match_count: 1,
+						regions: [
+							{
+								offset: 6,
+								length: 3,
+								text: "new",
+								before: "# H\na\n",
+								after: "\n# I\nb",
+							},
+						],
+					},
+				],
+			},
+		);
+		expect(
+			appendUnderHeadingWithChanges("# H\n", "Absent", "x"),
+		).toBeUndefined();
 	});
 
 	it("returns the insertion offset of text appended at the end of the note", () => {

@@ -18,14 +18,13 @@ import {
 	pathKey,
 } from "@vaultwire/protocol";
 import { AdmissionDenied } from "@worker/application/admission";
-import { singleRegionChanges } from "@worker/application/edit-evidence";
 import { FileOperationDenied } from "@worker/application/files";
 import {
 	type ImmutableFileCommand,
 	prepareHistoryCommand,
 } from "@worker/application/history";
 import { applyNoteEdit } from "@worker/application/note-edits";
-import { appendTextUnderHeadingAt } from "@worker/application/text-files";
+import { appendUnderHeadingWithChanges } from "@worker/application/text-files";
 import {
 	assertPolicyInTransaction,
 	type VaultTransaction,
@@ -223,22 +222,14 @@ export class SqliteHistoryStore {
 			(current) => {
 				if (heading === undefined)
 					return { ok: true, content: current + command.content };
-				const appended = appendTextUnderHeadingAt(
+				const appended = appendUnderHeadingWithChanges(
 					current,
 					heading,
 					command.content,
 				);
 				return appended === undefined
 					? { ok: false, failure: { kind: "heading_not_found" } }
-					: {
-							ok: true,
-							content: appended.content,
-							changes: singleRegionChanges(
-								appended.content,
-								appended.offset,
-								command.content.length,
-							),
-						};
+					: { ok: true, ...appended };
 			},
 		);
 	}

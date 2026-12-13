@@ -6,6 +6,7 @@ import type {
 	BlobDeclaration,
 	CurrentEpochOperation,
 	CurrentEpochResult,
+	EditChanges,
 	IdempotencyKey,
 	OperationDescriptor,
 	OperationIntent,
@@ -25,6 +26,7 @@ import {
 } from "@worker/application/admission-budget";
 import type { BlobVaultGateway } from "@worker/application/blobs";
 import { tryAcquireBodySlot } from "@worker/application/body-budget";
+import { singleRegionChanges } from "@worker/application/edit-evidence";
 import { FileOperationDenied } from "@worker/application/files";
 import {
 	matchingHeadingLines,
@@ -113,6 +115,28 @@ export function appendTextUnderHeadingAt(
 	return {
 		content: `${content}${prefix}${text}`,
 		offset: content.length + prefix.length,
+	};
+}
+
+/**
+ * Apply the `appendTextUnderHeadingAt` rule and return the new content with its change evidence:
+ * one entry whose region is the appended text in the new content. Returns undefined when no
+ * heading matches.
+ */
+export function appendUnderHeadingWithChanges(
+	content: string,
+	heading: string,
+	text: string,
+): { content: string; changes: EditChanges } | undefined {
+	const appended = appendTextUnderHeadingAt(content, heading, text);
+	if (appended === undefined) return undefined;
+	return {
+		content: appended.content,
+		changes: singleRegionChanges(
+			appended.content,
+			appended.offset,
+			text.length,
+		),
 	};
 }
 
