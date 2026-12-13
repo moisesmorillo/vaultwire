@@ -1,0 +1,53 @@
+{
+	"userPromptSubmit": {
+		"session_id": "01a27070-89f7-7832-a0d6-6b45c63c89dd",
+		"turn_id": "01a27070-8f51-7021-993c-f5daccfde345",
+		"transcript_path": "/home/user/.codex/sessions/2026/12/13/rollout-probe.jsonl",
+		"cwd": "/work/repo",
+		"hook_event_name": "UserPromptSubmit",
+		"model": "gpt-6.2-sol",
+		"permission_mode": "bypassPermissions",
+		"prompt": "Do exactly these steps: 1) run the shell command: true 2) run the shell command: false 3) call the MCP tool probe_echo with text x. Then reply done."
+	},
+	"postToolUsePass": {
+		"session_id": "01a27070-89f7-7832-a0d6-6b45c63c89dd",
+		"turn_id": "01a27070-8f51-7021-993c-f5daccfde345",
+		"transcript_path": "/home/user/.codex/sessions/2026/12/13/rollout-probe.jsonl",
+		"cwd": "/work/repo",
+		"hook_event_name": "PostToolUse",
+		"model": "gpt-6.2-sol",
+		"permission_mode": "bypassPermissions",
+		"tool_name": "Bash",
+		"tool_input": {
+			"command": "true"
+		},
+		"tool_response": "",
+		"tool_use_id": "exec-17a9c28f-d769-44ad-8e7d-4bdc46c4eff8"
+	},
+	"postToolUseFail": {
+		"session_id": "01a27070-89f7-7832-a0d6-6b45c63c89dd",
+		"turn_id": "01a27070-8f51-7021-993c-f5daccfde345",
+		"transcript_path": "/home/user/.codex/sessions/2026/12/13/rollout-probe.jsonl",
+		"cwd": "/work/repo",
+		"hook_event_name": "PostToolUse",
+		"model": "gpt-6.2-sol",
+		"permission_mode": "bypassPermissions",
+		"tool_name": "Bash",
+		"tool_input": {
+			"command": "false"
+		},
+		"tool_response": "",
+		"tool_use_id": "exec-59d7d1bd-6ba0-44f0-baac-6b7f36738183"
+	},
+	"stop": {
+		"session_id": "01a27070-89f7-7832-a0d6-6b45c63c89dd",
+		"turn_id": "01a27070-8f51-7021-993c-f5daccfde345",
+		"transcript_path": "/home/user/.codex/sessions/2026/12/13/rollout-probe.jsonl",
+		"cwd": "/work/repo",
+		"hook_event_name": "Stop",
+		"model": "gpt-6.2-sol",
+		"permission_mode": "bypassPermissions",
+		"stop_hook_active": false,
+		"last_assistant_message": "Both commands ran. The approval policy blocked `probe_echo`."
+	}
+}

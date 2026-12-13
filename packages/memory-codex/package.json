@@ -1,0 +1,22 @@
+{
+	"name": "@vaultwire/memory-codex",
+	"private": true,
+	"type": "module",
+	"engines": {
+		"node": ">=20"
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tools.json",
+		"test": "bun scripts/build.ts && vitest run --passWithNoTests=false",
+		"build": "tsc --noEmit -p tsconfig.json && bun scripts/build.ts",
+		"bundle": "bun scripts/build.ts"
+	},
+	"dependencies": {
+		"@modelcontextprotocol/server": "2.4.0",
+		"@vaultwire/memory-core": "workspace:*",
+		"zod": "4.1.5"
+	},
+	"devDependencies": {
+		"@vaultwire/tooling": "workspace:*"
+	}
+}

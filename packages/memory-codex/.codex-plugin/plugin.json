@@ -1,0 +1,11 @@
+{
+	"name": "vaultwire-memory",
+	"version": "0.0.0",
+	"description": "Vaultwire project memory: recall before each turn and verified learnings at turn end.",
+	"hooks": "./hooks/hooks.json",
+	"mcpServers": "./.mcp.json",
+	"skills": "./skills/",
+	"interface": {
+		"displayName": "Vaultwire memory"
+	}
+}

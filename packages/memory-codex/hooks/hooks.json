@@ -1,0 +1,38 @@
+{
+	"hooks": {
+		"UserPromptSubmit": [
+			{
+				"hooks": [
+					{
+						"type": "command",
+						"command": "command -v node >/dev/null 2>&1 && node \"$PLUGIN_ROOT/dist/hook.js\" UserPromptSubmit || true",
+						"timeout": 15
+					}
+				]
+			}
+		],
+		"Stop": [
+			{
+				"hooks": [
+					{
+						"type": "command",
+						"command": "command -v node >/dev/null 2>&1 && node \"$PLUGIN_ROOT/dist/hook.js\" Stop || true",
+						"timeout": 20
+					}
+				]
+			}
+		],
+		"PostToolUse": [
+			{
+				"matcher": "Bash",
+				"hooks": [
+					{
+						"type": "command",
+						"command": "command -v node >/dev/null 2>&1 && node \"$PLUGIN_ROOT/dist/hook.js\" PostToolUse || true",
+						"timeout": 15
+					}
+				]
+			}
+		]
+	}
+}
