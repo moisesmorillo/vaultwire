@@ -26,6 +26,12 @@ The change keeps the ban on automated test suites against the personal vault. It
 
 Automated tests never use the owner's vault. Restore, epoch change, capacity exhaustion and load tests run only in the local Workers runtime, because a restore in production changes the epoch of the whole vault. At the end of the pilot, the owner deletes the pilot root by name. The permanent root `Agents/Memory/` needs a separate owner decision. Pilot notes do not move there automatically.
 
+## Delivery constraints
+
+Memory is an additive feature. It must not cause a breaking change or a major version of the Worker or the plugin. Existing `/v1` routes, `/mcp` tools, OAuth resources, the device sync protocol and plugin settings keep their current behavior. New routes, the new OAuth resource, new tables and new plugin panels are additions only. Database changes use forward migrations that older code tolerates. No commit uses `!` or a `BREAKING CHANGE` footer.
+
+The separate infrastructure repository manages the Cloudflare resources for memory with OpenTofu, such as Vectorize indexes and the Workers AI binding. It manages every other Cloudflare resource the same way (see `README.md`). This repository only references their bindings. Do not create or change them by hand or with Wrangler.
+
 ## Identity and authority
 
 Register one opaque project ID and owner-approved remote aliases. Normalize equivalent GitHub SSH and HTTPS forms to one host and repository identity. Strip credentials without recording them. Reject malformed paths, traversal, local aliases and unknown hosts by default. For a rename or transfer, the owner rebinds the identity. Do not follow a redirect as proof of ownership. Unknown, ambiguous, or absent remotes disable automatic memory until the owner binds the repository. The configured grant must match the resolved ID. A Git remote is a hint, never a credential.
