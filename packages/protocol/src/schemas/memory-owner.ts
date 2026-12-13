@@ -114,6 +114,88 @@ export const MemoryOwnerStateSchema = MemoryOwnerOverviewSchema.safeExtend({
 	budget: MemorySemanticBudgetSchema,
 }).strict();
 
+/**
+ * Most open memory issues that the server records. At this cap it opens no other issue, only
+ * one `issue_overflow` marker, so the open range of the issue index stays bounded.
+ */
+export const MEMORY_ISSUES_OPEN_MAX = 512;
+
+/** Most issues that one owner issue list holds: the open cap plus the overflow marker. */
+export const MEMORY_OWNER_ISSUE_LIST_MAX = MEMORY_ISSUES_OPEN_MAX + 1;
+
+/**
+ * Closed set of owner issue kinds that the memory projection and capture open.
+ * - `oversized`: a bound note has more than 4,096 bytes, or is not text. It was not parsed.
+ * - `invalid`: a bound note does not parse as a memory note.
+ * - `mismatch`: an authority field (memory ID, scope, status, supersedes) differs from the ledger.
+ * - `misnamed`: the file name of a bound note is not `<memory_id>.md`.
+ * - `duplicate`: the fingerprint equals another current head in the same scope.
+ * - `unbound`: a live file at a head location, or a move destination, has no ledger binding.
+ * - `inactive`: a live file is at the path of a retired, superseded or withdrawn record.
+ * - `index_debt`: the publication part of the outbox was full, so a head has no new vector row.
+ * - `projection_error`: the projection failed. The vault write committed without memory rows.
+ * - `configuration`: `SERVICE_ORIGIN` is unset, so the projection cannot form vector IDs.
+ * - `issue_overflow`: the open issue cap was reached. Other issues are not recorded.
+ * - `capacity`: a capture was refused at a memory capacity limit. The subject is
+ *   `<project_id>:<limit>`.
+ */
+export const MemoryIssueKindSchema = z.enum([
+	"oversized",
+	"invalid",
+	"mismatch",
+	"misnamed",
+	"duplicate",
+	"unbound",
+	"inactive",
+	"index_debt",
+	"projection_error",
+	"configuration",
+	"issue_overflow",
+	"capacity",
+]);
+
+/**
+ * One open memory issue. `scope` is a project ID, `general`, or `null` when no enrolled scope
+ * owns the subject. `subject` is a path, a memory ID, `<project_id>:<limit>`, or a fixed name.
+ * `first_seen` is the opening time in Unix milliseconds. A repeat of an open issue changes
+ * nothing, so the server keeps no repeat count.
+ */
+export const MemoryOwnerIssueSchema = z
+	.object({
+		kind: MemoryIssueKindSchema,
+		scope: z.union([MemoryProjectIdSchema, z.literal("general")]).nullable(),
+		subject: z.string().min(1).max(1024),
+		first_seen: z.number().int().nonnegative().safe(),
+	})
+	.strict();
+
+/** Count of semantic recalls in one period. */
+const UseCountSchema = z.number().int().nonnegative().safe();
+
+/**
+ * Semantic budget use: recalls in the current UTC day and month, and the recovery reserve
+ * that the server holds back. The server sends `null` until it counts semantic use.
+ */
+export const MemoryBudgetUseSchema = z
+	.object({
+		today_recalls: UseCountSchema,
+		month_recalls: UseCountSchema,
+		recovery_reserve: UseCountSchema,
+	})
+	.strict();
+
+/**
+ * Body of `GET /console/v1/memory/issues`: the open memory issues, newest first, and the
+ * semantic budget use. Opening or resolving an issue is not an owner change, so this read
+ * carries no owner revision and no issue moves the owner revision.
+ */
+export const MemoryOwnerIssuesSchema = z
+	.object({
+		issues: z.array(MemoryOwnerIssueSchema).max(MEMORY_OWNER_ISSUE_LIST_MAX),
+		budget_use: MemoryBudgetUseSchema.nullable(),
+	})
+	.strict();
+
 /** Field that every owner action carries: the owner revision that the owner observed. */
 const Expected = { expected_owner_revision: MemoryOwnerRevisionSchema };
 

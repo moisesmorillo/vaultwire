@@ -1,15 +1,19 @@
 import type {
+	MemoryBudgetUseSchema,
 	MemoryDeletionPreviewRequestSchema,
 	MemoryDeletionPreviewSchema,
 	MemoryDeletionReceiptSchema,
 	MemoryDeletionRequestSchema,
 	MemoryGrantControlsSchema,
+	MemoryIssueKindSchema,
 	MemoryOwnerActionResultSchema,
 	MemoryOwnerActionSchema,
 	MemoryOwnerAuthorizationContextSchema,
 	MemoryOwnerErrorCodeSchema,
 	MemoryOwnerErrorSchema,
 	MemoryOwnerGrantSchema,
+	MemoryOwnerIssueSchema,
+	MemoryOwnerIssuesSchema,
 	MemoryOwnerStateSchema,
 	MemoryPromotionPreviewRequestSchema,
 	MemoryPromotionPreviewSchema,
@@ -34,6 +38,14 @@ export type MemorySemanticBudget = z.infer<typeof MemorySemanticBudgetSchema>;
 export type MemoryGrantControls = z.infer<typeof MemoryGrantControlsSchema>;
 /** One live memory grant in the owner state. */
 export type MemoryOwnerGrant = z.infer<typeof MemoryOwnerGrantSchema>;
+/** One owner issue kind. */
+export type MemoryIssueKind = z.infer<typeof MemoryIssueKindSchema>;
+/** One open memory issue in the owner issue list. */
+export type MemoryOwnerIssue = z.infer<typeof MemoryOwnerIssueSchema>;
+/** Semantic budget use per period and the recovery reserve. */
+export type MemoryBudgetUse = z.infer<typeof MemoryBudgetUseSchema>;
+/** Open memory issues and the semantic budget use. */
+export type MemoryOwnerIssues = z.infer<typeof MemoryOwnerIssuesSchema>;
 /** Owner state of memory with its owner revision. */
 export type MemoryOwnerState = z.infer<typeof MemoryOwnerStateSchema>;
 /** One owner action at an observed owner revision. */
