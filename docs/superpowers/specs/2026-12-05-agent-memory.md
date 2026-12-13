@@ -1,6 +1,6 @@
 # Project memory for coding agents
 
-Status: design for OAB-76. The owner approved revision d16b229, and an adversarial branch review changed it. Owner decisions on 2026-12-12 added the pilot environment, live semantic recall and host packages. No feature, deployment, personal vault read, or import is approved by this document.
+Status: design for OAB-76. The owner approved revision d16b229, and an adversarial branch review changed it. Owner decisions on 2026-12-12 added the pilot environment, live semantic recall and host packages. OAB-76.1 closed the candidate channel and candidate schema version 1 on 2026-12-13. No feature, deployment, personal vault read, or import is approved by this document.
 
 ## Purpose and boundary
 
@@ -46,7 +46,7 @@ Use the canonical epoch, ETag and idempotency rules in `docs/spec.md` sections 5
 
 ## Capture, review and promotion
 
-The host model can propose a small structured candidate during work. Require the kind, condition, learning, evidence and safe source. The adapter validates marked candidates, not a transcript. No model call at session close. Save verified project learning without per-item approval. Do not store injected context as a new observation. A failed capture must not block the session. Open question: the channel that carries a candidate from the model to the adapter. Examples are a marked block in the final message that the adapter reads at turn end, or a staging-only tool. Decide it with the candidate schema. The channel must not give the adapter a transcript. Report committed, duplicate, retired, conflict, failed and uncertain outcomes separately. A retired result means no write. Never label a queued or uncertain write as saved. A session summary reports acknowledged results only. A process crash can lose unsent candidates but not committed notes.
+The host model can propose a small structured candidate during work. Require the kind, condition, learning, evidence and safe source. The adapter validates marked candidates, not a transcript. No model call at session close. Save verified project learning without per-item approval. Do not store injected context as a new observation. A failed capture must not block the session. The model proposes a candidate through the local staging-only tool `memory_propose` (see "Candidate channel and schema"). The channel must not give the adapter a transcript. Report committed, duplicate, retired, conflict, failed and uncertain outcomes separately. A retired result means no write. Never label a queued or uncertain write as saved. A session summary reports acknowledged results only. A process crash can lose unsent candidates but not committed notes.
 
 General promotion is a beta feature with explicit owner approval. Present the source revision and the proposed general text for review. Strip project-only and confidential details. Create an independent general note with safe provenance. Do not expose the source project to other projects through that provenance. Preserve the project note. Reject stale approvals after an edit or restore. Automatic promotion is outside this design.
 
@@ -143,6 +143,48 @@ Only the owner can reinstate a retired fact. Reject stale epoch with 409, stale 
 Use schema version 1. Require an adapter-observed test outcome, an inspected commit, or a direct user statement tied to this turn. A model-generated assertion alone is insufficient. Pass recalled IDs with the candidate. Reject recalled-only evidence and identical injected facts. Evidence is not proof of safety. Accept only bounded declarative fields. Deny secrets, credential-shaped strings, instructions that request tools or access, and unknown fields before persistence. Filter query terms locally before any network request. If safe extraction fails, send nothing. Use the same consent for external query text as for indexed notes. Test adversarial fixtures across hosts. Do not allow memory text to grant tool authority. A miss in redaction remains a residual risk. Limit the pilot to synthetic or non-confidential material. Keep per-session capture IDs for owner review and conditional withdrawal without undoing later edits.
 
 Importers receive staging-only grants. The server publishes an item only against an owner-approved manifest hash over canonical contents, destination, epoch and precondition. General publication needs a separate approval. Stage at most 25 items of 4 KiB each per preview. Expire unapproved staging after 24 hours. Resume using epoch-bound item receipts. After restore, recheck and preview again. Never count a denied replay as confirmed. Owner-only provenance links general copies to source revisions and flags later source changes for review. Never expose these links to project clients.
+
+### Candidate channel and schema
+
+The candidate channel is a local staging-only tool, `memory_propose`. The adapter receives only the typed tool arguments: no transcript and no message text. OAB-76.1 checked the host facts below on 2026-12-13.
+
+| Host | Turn-end event | Final text for the hook | Local tool |
+|---|---|---|---|
+| Claude Code 2.1.346 | `Stop` | `last_assistant_message`, next to `transcript_path` | plugin stdio MCP server, shipped with the plugin hooks |
+| Codex CLI 0.175.0 | `Stop` | `last_assistant_message`, `string` or `null`, next to `transcript_path` | stdio MCP server |
+| Pi 1.8.0 | `agent_settled` | none: the event carries `aborted` only | native tool or stdio MCP server |
+
+OAB-76.1 rejected a marked block in the final message. On Pi, the adapter could get the final text only from session entries, which are a transcript. On Codex, the text can be `null` on a valid turn, so a candidate disappears without a signal. A block also waits for the final message, shows to the user, and needs free-text parsing. Text that the model copies from a tool or a note can carry a forged block. A tool call has a JSON Schema that the host checks at call time, so the model can correct an invalid candidate at once. It works during work, on every host. An injected instruction can make the model call the tool. The same risk applies to a block. Adapter attestation and the server checks stay the defense.
+
+Binding rules:
+
+- `memory_propose` is not `memory_capture`. It holds no credential, makes no network request and writes only to the local staging store. It returns `staged` with a local staging ID, or a validation error. It never returns `saved`.
+- The tool runs on the host only. The remote `/memory/mcp` endpoint keeps `memory_recall` only. A model-facing connection still never holds `memory:capture`.
+- The local staging store is per user, with file mode `0600`. It is outside the checkout and outside the vault.
+- The adapter flushes staged candidates at the turn-end event (`Stop` or `agent_settled`). It attaches its own evidence attestation and sends `memory_capture` through `/memory/v1/`. It reports results at that event. A failed send keeps the candidate staged and never blocks the session.
+- The adapter deletes a staged entry after an acknowledged result: `created`, `replaced`, `duplicate`, `retired`, `conflict`, a 409 stale epoch or a 422 rejection. An `uncertain` entry stays staged with its original operation key. A 409 `operation_expired` stays as an unresolved item for the owner. A 429 refusal, such as `conflict_capacity`, keeps the entry staged for a later retry.
+- A session stages at most 32 candidates, the capture limit per session. Beyond that, the tool refuses locally. The store never grows without a bound.
+- Without `replaces`, the adapter sends `intent` `create`. With `replaces`, it sends `intent` `replace` and `prior` set to that ID, with the ETag from the recall that returned it.
+- For `test` evidence, the adapter observes the command and its exit status through the host post-tool event (`PostToolUse` on Claude Code and Codex, `tool_result` on Pi). It keeps only those two values, never tool output.
+
+Candidate schema version 1 is a strict object. The adapter rejects unknown fields. All text is NFC with LF line ends and no other control characters. Byte counts are UTF-8.
+
+| Field | Type | Limit | Meaning |
+|---|---|---|---|
+| `schema_version` | literal `1` | | |
+| `kind` | `decision`, `convention`, `incident` or `procedure` | | The record kinds of "Memory records and concurrent changes". |
+| `condition` | non-empty string | `condition` plus `learning` at most 1,024 bytes | When the learning applies. The adapter rejects an oversized pair and never cuts it. |
+| `learning` | non-empty string | shared with `condition` | The reusable fact. It is `fact` in `memory_capture` and the conclusion in recall. |
+| `evidence` | array of 1 to 3 items | at most 1,024 bytes together | One of the three item types below. |
+| `evidence[]` with `type: test` | `command` at most 256 bytes, `outcome` `pass` or `fail`, `observation` at most 256 bytes | | The adapter must have observed that command with a matching exit status in this session. |
+| `evidence[]` with `type: commit` | `sha` of 40 or 64 lowercase hex characters, `observation` at most 256 bytes | | The adapter must find the commit in the bound repository. |
+| `evidence[]` with `type: user_statement` | `observation` at most 256 bytes | | The adapter ties it to the current user turn. |
+| `source` | string | at most 128 bytes | A repository-relative path, a commit SHA, or an issue or pull request reference. The adapter rejects an absolute path, `~`, `..`, a URL with credentials and a URL with a query. |
+| `recalled_ids` | array of unique memory IDs | at most 9 items of at most 64 ASCII bytes | The IDs recalled in this turn: one automatic and two deliberate recalls of three snippets each. Empty when none. |
+| `replaces` | optional memory ID | one of `recalled_ids` | The current head that this candidate replaces. |
+| whole candidate | | at most 4 KiB serialized | The full note limit and the import staging item limit. |
+
+The model never supplies the session, epoch, operation key, observed ETag, destination path or evidence attestation. The adapter supplies them, and it derives `intent` and `prior` from `replaces`. It rejects a candidate without attested evidence. It also rejects recalled-only evidence and a `learning` equal to an injected snippet. The secret and credential-shape checks of "Evidence and import boundaries" run before staging and again on the server. Define the schema once in `packages/protocol`, as the binding contracts say.
 
 ### Resource and release gates
 
