@@ -12,6 +12,7 @@ import {
 	LocalAuthConfigurationSchema,
 	type MemoryAuthorizationContext,
 	MemoryAuthorizationContextSchema,
+	MemoryEnrollmentRequestSchema,
 	MemoryScopeSchema,
 	memoryRoleForScopes,
 	normalizeGitRemote,
@@ -711,7 +712,7 @@ async function approveMemoryConsent(
 		kind,
 	);
 	const project = projects[0];
-	const enrollment = await registry.enrollMemoryClient({
+	const enrollmentRequest = MemoryEnrollmentRequestSchema.safeParse({
 		owner_subject: ownerSubject,
 		client_id: consent.request.clientId,
 		consent_id: fence.consent_id,
@@ -726,6 +727,12 @@ async function approveMemoryConsent(
 							: { kind: "existing", project_id: project },
 				}),
 	});
+	if (!enrollmentRequest.success)
+		return new Response("Invalid consent", {
+			status: 400,
+			headers: { "cache-control": "no-store" },
+		});
+	const enrollment = await registry.enrollMemoryClient(enrollmentRequest.data);
 	if (!enrollment.ok)
 		return new Response(`Memory binding refused: ${enrollment.reason}`, {
 			status: 400,

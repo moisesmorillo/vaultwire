@@ -124,4 +124,6 @@ export interface MemoryVaultGateway {
 		context: MemoryAuthorizationContext,
 		request: MemoryHandshakeRequest,
 	): Promise<MemoryHandshakeOutcome>;
+	/** Whether the Vault holds a revocation for the grant. It decides before any scope check. */
+	memoryGrantRevoked(context: MemoryAuthorizationContext): Promise<boolean>;
 }

@@ -367,8 +367,9 @@ export class Vault extends DurableObject<Env> {
 		ownerSubject: string,
 		remote: string,
 	): MemoryBindingChoices | null {
-		if (!this.isConfiguredOwner(ownerSubject)) return null;
-		const normalized = normalizeGitRemote(MemoryRemoteSchema.parse(remote));
+		const parsed = MemoryRemoteSchema.safeParse(remote);
+		if (!this.isConfiguredOwner(ownerSubject) || !parsed.success) return null;
+		const normalized = normalizeGitRemote(parsed.data);
 		return normalized.ok
 			? this.memoryAuthority.bindingChoices(normalized.remote.key)
 			: null;
@@ -389,6 +390,16 @@ export class Vault extends DurableObject<Env> {
 		);
 	}
 
+	/**
+	 * Whether the Vault holds a revocation for the grant. The revocation row is the authority,
+	 * because provider token revocation in KV propagates later.
+	 */
+	memoryGrantRevoked(context: unknown): boolean {
+		return this.memoryAuthority.isRevoked(
+			MemoryAuthorizationContextSchema.parse(context).grant_id,
+		);
+	}
+
 	/** Check memory authority and the pinned remote, then return the epoch and bound project. */
 	memoryHandshake(context: unknown, request: unknown): MemoryHandshakeOutcome {
 		return this.memoryAuthority.handshake(
@@ -404,28 +415,35 @@ export class Vault extends DurableObject<Env> {
 			: null;
 	}
 
-	/** Withdraw one active remote alias for the owner. `false` for another caller or no alias. */
+	/**
+	 * Withdraw one active remote alias for the owner. `false` for another caller, a malformed
+	 * key, or no active alias.
+	 */
 	withdrawMemoryAlias(ownerSubject: string, remoteKey: string): boolean {
+		const key = MemoryScopeLabelSchema.safeParse(remoteKey);
 		return (
 			this.isConfiguredOwner(ownerSubject) &&
-			this.memoryAuthority.withdrawAlias(
-				MemoryScopeLabelSchema.parse(remoteKey),
-			)
+			key.success &&
+			this.memoryAuthority.withdrawAlias(key.data)
 		);
 	}
 
-	/** Suspend or resume one memory project for the owner. `false` for another caller or no project. */
+	/**
+	 * Suspend or resume one memory project for the owner. `false` for another caller, a
+	 * malformed ID or state, or no project.
+	 */
 	setMemoryProjectState(
 		ownerSubject: string,
 		projectId: string,
 		state: "active" | "suspended",
 	): boolean {
+		const id = MemoryProjectIdSchema.safeParse(projectId);
+		const next = MemoryProjectSummarySchema.shape.state.safeParse(state);
 		return (
 			this.isConfiguredOwner(ownerSubject) &&
-			this.memoryAuthority.setProjectState(
-				MemoryProjectIdSchema.parse(projectId),
-				MemoryProjectSummarySchema.shape.state.parse(state),
-			)
+			id.success &&
+			next.success &&
+			this.memoryAuthority.setProjectState(id.data, next.data)
 		);
 	}
 

@@ -113,6 +113,8 @@ function resolveMemory(env: Env, _request: Request): MemoryVaultGateway {
 	);
 	return {
 		memoryHandshake: async (...args) => await stub.memoryHandshake(...args),
+		memoryGrantRevoked: async (context) =>
+			await stub.memoryGrantRevoked(context),
 	};
 }
 

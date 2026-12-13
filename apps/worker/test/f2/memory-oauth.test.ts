@@ -707,6 +707,25 @@ describe("memory credential separation", () => {
 				})
 			).status,
 		).toBe(200);
+		expect(
+			(await mcp(bindings, "/memory/mcp", first.access_token, "tools/list"))
+				.status,
+		).toBe(401);
+		expect(
+			(await mcp(bindings, "/memory/mcp", second.access_token, "tools/list"))
+				.status,
+		).toBe(501);
+	});
+
+	it("refuses a malformed project choice at consent without a server error", async () => {
+		const bindings = memoryEnv();
+		await expect(
+			issueMemoryToken(bindings, await registerClient(bindings), {
+				scope: "memory:recall",
+				remote: "git@github.com:org/repo.git",
+				project: "not-a-project",
+			}),
+		).rejects.toThrow("consent failed 400");
 	});
 });
 
@@ -1118,6 +1137,22 @@ describe("owner memory page", () => {
 			}),
 		});
 		expect(response.status).toBe(403);
+	});
+
+	it("answers 404 for an alias key that is not a normalized remote", async () => {
+		const bindings = memoryEnv();
+		await issueMemoryToken(bindings, await registerClient(bindings), {
+			scope: "memory:recall",
+			remote: "git@github.com:org/repo.git",
+			project: "new",
+		});
+		const response = await postOwnerMemory(
+			bindings,
+			"/owner/memory/aliases/withdraw",
+			{ remote_key: "x".repeat(600) },
+		);
+		expect(await response.text()).toBe("Alias not found");
+		expect(response.status).toBe(404);
 	});
 
 	it("is absent when memory is disabled", async () => {

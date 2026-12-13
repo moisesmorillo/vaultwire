@@ -145,6 +145,12 @@ export function createMemoryWorker(
 		const identity = await resolveIdentity(context.req.raw);
 		if (identity === null) return unauthorized();
 		if (
+			await resolveMemory(context.env, context.req.raw).memoryGrantRevoked(
+				identity,
+			)
+		)
+			return memoryFailure("revoked");
+		if (
 			identity.scopes.includes("memory:capture") ||
 			identity.scopes.includes("memory:import") ||
 			!identity.scopes.includes("memory:recall")

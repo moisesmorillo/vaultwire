@@ -224,13 +224,7 @@ export class SqliteMemoryAuthority {
 		context: MemoryAuthorizationContext,
 		request: MemoryHandshakeRequest,
 	): MemoryHandshakeOutcome {
-		const revoked =
-			this.storage.sql
-				.exec(
-					"SELECT 1 FROM revoked_grants WHERE grant_id = ?",
-					context.grant_id,
-				)
-				.toArray().length > 0;
+		const revoked = this.isRevoked(context.grant_id);
 		const row = this.storage.sql
 			.exec<GrantRow>(
 				`SELECT e.role, e.project_id, e.remote_key, p.state AS project_state,
@@ -280,6 +274,15 @@ export class SqliteMemoryAuthority {
 			ok: true,
 			result: { epoch, project_id: decision.projectId, scope_label: label },
 		};
+	}
+
+	/** Whether the Vault holds a revocation row for the grant. */
+	isRevoked(grantId: string): boolean {
+		return (
+			this.storage.sql
+				.exec("SELECT 1 FROM revoked_grants WHERE grant_id = ?", grantId)
+				.toArray().length > 0
+		);
 	}
 
 	/** Owner overview: projects with their aliases and linked grant counts. */
