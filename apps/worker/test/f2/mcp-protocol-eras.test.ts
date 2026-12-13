@@ -548,6 +548,22 @@ describe("2026-07-28 MCP traffic", () => {
 		expect(deleted.result?.structuredContent).toMatchObject({ epoch });
 	});
 
+	it("describes frontmatter skipping and the delete scope in the tool text", async () => {
+		const { token } = await issueToken();
+		const listed = (await (await postModern(token, "tools/list")).json()) as {
+			result?: { tools?: { name: string; description?: string }[] };
+		};
+		/** Return the listed description of one tool, or an empty string when the tool is missing. */
+		const description = (name: string) =>
+			listed.result?.tools?.find((tool) => tool.name === name)?.description ??
+			"";
+		expect(description("append_under_heading")).toContain("frontmatter");
+		expect(description("append_under_heading")).toContain(
+			"Only body headings count",
+		);
+		expect(description("delete_note")).toContain("Requires vault:delete.");
+	});
+
 	it("keeps the idempotency-key status for an append without a key", async () => {
 		const { token, restToken } = await issueToken();
 		const epoch = await currentEpoch(restToken);

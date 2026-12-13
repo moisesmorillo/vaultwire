@@ -855,7 +855,7 @@ export function createMcpServer(
 		"append_under_heading",
 		{
 			description:
-				"Append UTF-8 text under the first matching heading at the supplied ETag. `heading` is the heading text without `#` markers; one leading marker such as `## ` is tolerated when no heading matches exactly. Reuse its key only to retry the same request.",
+				"Append UTF-8 text under the first matching heading at the supplied ETag. `heading` is the heading text without `#` markers; one leading marker such as `## ` is tolerated when no heading matches exactly. Only body headings count: leading YAML frontmatter is skipped and stays unchanged. Reuse its key only to retry the same request.",
 			inputSchema: fromJsonSchema(
 				AppendUnderHeadingToolSchema as JsonSchemaType,
 			),
@@ -931,7 +931,8 @@ export function createMcpServer(
 	server.registerTool(
 		"delete_note",
 		{
-			description: "Delete a note at its exact current ETag.",
+			description:
+				"Delete a note at its exact current ETag. Requires vault:delete.",
 			inputSchema: fromJsonSchema(McpDeleteNoteToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(
 				McpMutationOutputToolSchema as JsonSchemaType,
