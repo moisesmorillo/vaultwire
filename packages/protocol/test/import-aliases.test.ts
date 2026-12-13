@@ -268,6 +268,8 @@ describe("workspace import aliases", () => {
 		});
 	});
 
+	// This test runs tsc and esbuild on a real consumer. On ubuntu-latest it took 5.1 to 5.7 s
+	// (PR #241 and main run 49127266520), above the 5 s default. 30 s leaves room for slow runners.
 	it("compiles, bundles, and executes a consumer using the actual shared monorepo aliases", async () => {
 		expect(sharedTsconfig).toBeDefined();
 		const compiler = join(repositoryRoot, "node_modules/.bin/tsc");
@@ -322,5 +324,5 @@ describe("workspace import aliases", () => {
 			const execution = run(process.execPath, [bundlePath], root);
 			expect(execution.status, execution.stdout + execution.stderr).toBe(0);
 		});
-	});
+	}, 30_000);
 });
