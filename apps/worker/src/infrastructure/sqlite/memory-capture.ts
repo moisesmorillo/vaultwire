@@ -107,8 +107,17 @@ const CREATE_LIMITS = [
 	"active_entries",
 ];
 
-/** Limits that a `replaced` write passed, so their open capacity issues resolve. */
-const REPLACE_LIMITS = ["database", "vault_files", "pilot_files", "archive"];
+/**
+ * Limits that a `replaced` write passed, so their open capacity issues resolve. `conflicts` is
+ * the open conflict slot check of every `replace`.
+ */
+const REPLACE_LIMITS = [
+	"database",
+	"vault_files",
+	"pilot_files",
+	"archive",
+	"conflicts",
+];
 
 /** The reply of one capture, the same shape that the receipt stores. */
 export type MemoryCaptureReply = MemoryReply;
@@ -127,7 +136,8 @@ const PILOT_ROOT_END = `${MEMORY_PILOT_ROOT.slice(0, -1)}0`;
 
 /**
  * Thrown inside the transaction to roll back and return a refusal. `capacity` names the limit
- * of a `memory_capacity` refusal, so the owner issue is written after the rollback.
+ * of a `memory_capacity` or `conflict_capacity` refusal, so the owner issue is written after
+ * the rollback.
  */
 class CaptureRefusal extends Error {
 	/**
@@ -292,7 +302,10 @@ export class SqliteMemoryCapture {
 		if (request.intent === "replace") {
 			prior = this.priorHead(tx, projectId, request.prior.memory_id);
 			if (this.openConflicts(tx, projectId) >= this.limits.openConflicts)
-				return memoryFailureReply("conflict_capacity");
+				throw new CaptureRefusal(memoryFailureReply("conflict_capacity"), {
+					projectId,
+					limit: "conflicts",
+				});
 			if (this.archived(tx, projectId) >= this.limits.archivePerProject)
 				throw capacityRefusal(projectId, "archive");
 		}

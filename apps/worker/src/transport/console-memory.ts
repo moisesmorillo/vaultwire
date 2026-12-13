@@ -10,6 +10,7 @@ import {
 	type MemoryOwnerAuthorizationContext,
 	type MemoryOwnerError,
 	type MemoryOwnerErrorCode,
+	MemoryOwnerIssuesSchema,
 	MemoryOwnerStateSchema,
 } from "@vaultwire/protocol";
 import {
@@ -92,6 +93,8 @@ export interface ConsoleMemoryDependencies {
  * Build the owner console memory router.
  *
  * - `GET /console/v1/memory`: owner state with the owner revision.
+ * - `GET /console/v1/memory/issues`: open memory issues, newest first, and the semantic budget
+ *   use. It has no owner revision, because an issue is not an owner change.
  * - `POST /console/v1/memory/actions`: one owner action at its expected owner revision. `200`
  *   with the new revision, `412 stale_revision` with the current one, `404`, `409 in_use` or
  *   `400 invalid_request`.
@@ -117,6 +120,21 @@ export function createConsoleMemoryWorker(
 		const state = await gateway.readMemoryOwnerState(owner);
 		if (state === null) return unauthorized();
 		return Response.json(MemoryOwnerStateSchema.parse(state), {
+			headers: NO_STORE,
+		});
+	});
+	app.get("/console/v1/memory/issues", async (context) => {
+		if (dependencies.resolveIdentity(context.req.raw) === null)
+			return unauthorized();
+		const owner = context.env.OWNER_SUBJECT;
+		const gateway = dependencies.resolveOwnerMemory(
+			context.env,
+			context.req.raw,
+		);
+		if (!gateway || !owner) return failure("memory_disabled");
+		const issues = await gateway.readMemoryOwnerIssues(owner);
+		if (issues === null) return unauthorized();
+		return Response.json(MemoryOwnerIssuesSchema.parse(issues), {
 			headers: NO_STORE,
 		});
 	});

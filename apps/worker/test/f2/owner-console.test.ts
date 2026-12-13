@@ -6,6 +6,8 @@ import {
 } from "cloudflare:test";
 import {
 	DEVICE_CALLBACK_URI,
+	MEMORY_OWNER_ISSUE_LIST_MAX,
+	MemoryOwnerIssuesSchema,
 	type MemoryOwnerState,
 	MemoryOwnerStateSchema,
 } from "@vaultwire/protocol";
@@ -1313,5 +1315,169 @@ describe("owner control rows follow their grant", () => {
 		expect(
 			await countRows(bindings, "memory_owner_grants", "client_id", clientId),
 		).toBe(0);
+	});
+});
+
+/** Read the owner issue list with a bearer token. */
+async function readIssues(bindings: Env, token: string): Promise<Response> {
+	return call(bindings, "/console/v1/memory/issues", {
+		headers: { authorization: `Bearer ${token}` },
+	});
+}
+
+/** Insert one memory issue row directly into the Vault of the test environment. */
+async function seedIssue(
+	bindings: Env,
+	row: {
+		id: string;
+		kind: string;
+		scope: string | null;
+		subject: string;
+		state: "open" | "resolved";
+		createdAt: number;
+	},
+): Promise<void> {
+	await runInDurableObject(vaultOf(bindings), (_instance, durable) => {
+		durable.storage.sql.exec(
+			"INSERT INTO memory_issues (issue_id, kind, scope, subject, state, created_at, resolved_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+			row.id,
+			row.kind,
+			row.scope,
+			row.subject,
+			row.state,
+			row.createdAt,
+			row.state === "resolved" ? row.createdAt + 1 : null,
+		);
+	});
+}
+
+describe("owner memory issues", () => {
+	it("lists no issue and a null budget use on a new vault", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		const response = await readIssues(bindings, owner);
+		expect(response.status).toBe(200);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(MemoryOwnerIssuesSchema.parse(await response.json())).toEqual({
+			issues: [],
+			budget_use: null,
+		});
+	});
+
+	it("lists open issues newest first and leaves the owner state unchanged", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		const before = await state(bindings, owner);
+		const project = "b".repeat(32);
+		await seedIssue(bindings, {
+			id: "issue-1",
+			kind: "capacity",
+			scope: project,
+			subject: `${project}:active_entries`,
+			state: "open",
+			createdAt: 10,
+		});
+		await seedIssue(bindings, {
+			id: "issue-2",
+			kind: "inactive",
+			scope: "general",
+			subject: "Agents/Memory/_pilot/general/x.md",
+			state: "open",
+			createdAt: 20,
+		});
+		await seedIssue(bindings, {
+			id: "issue-3",
+			kind: "issue_overflow",
+			scope: null,
+			subject: "memory_issues",
+			state: "resolved",
+			createdAt: 30,
+		});
+		const response = await readIssues(bindings, owner);
+		expect(response.status).toBe(200);
+		expect(MemoryOwnerIssuesSchema.parse(await response.json())).toEqual({
+			issues: [
+				{
+					kind: "inactive",
+					scope: "general",
+					subject: "Agents/Memory/_pilot/general/x.md",
+					first_seen: 20,
+				},
+				{
+					kind: "capacity",
+					scope: project,
+					subject: `${project}:active_entries`,
+					first_seen: 10,
+				},
+			],
+			budget_use: null,
+		});
+		expect(await state(bindings, owner)).toEqual(before);
+	});
+
+	it("orders issues of one opening time by issue ID, newest ID first", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		for (const id of ["issue-a", "issue-c", "issue-b"])
+			await seedIssue(bindings, {
+				id,
+				kind: "unbound",
+				scope: null,
+				subject: `Agents/Memory/_pilot/general/${id}.md`,
+				state: "open",
+				createdAt: 5,
+			});
+		const body = MemoryOwnerIssuesSchema.parse(
+			await (await readIssues(bindings, owner)).json(),
+		);
+		expect(body.issues.map((issue) => issue.subject)).toEqual([
+			"Agents/Memory/_pilot/general/issue-c.md",
+			"Agents/Memory/_pilot/general/issue-b.md",
+			"Agents/Memory/_pilot/general/issue-a.md",
+		]);
+	});
+
+	it("refuses an owner token when the configured owner is another Access subject", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		const other = { ...bindings, OWNER_SUBJECT: "synthetic-stranger" };
+		expect((await readState(other, owner)).status).toBe(401);
+		expect((await readIssues(other, owner)).status).toBe(401);
+		expect((await readIssues(bindings, owner)).status).toBe(200);
+	});
+
+	it("bounds the list at the open cap plus the overflow marker", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		await runInDurableObject(vaultOf(bindings), (_instance, durable) => {
+			for (let index = 0; index < MEMORY_OWNER_ISSUE_LIST_MAX + 4; index += 1)
+				durable.storage.sql.exec(
+					"INSERT INTO memory_issues (issue_id, kind, scope, subject, state, created_at, resolved_at) VALUES (?, 'unbound', NULL, ?, 'open', ?, NULL)",
+					`issue-${index}`,
+					`Agents/Memory/_pilot/general/${index}.md`,
+					index,
+				);
+		});
+		const body = MemoryOwnerIssuesSchema.parse(
+			await (await readIssues(bindings, owner)).json(),
+		);
+		expect(body.issues).toHaveLength(MEMORY_OWNER_ISSUE_LIST_MAX);
+		expect(body.issues[0]?.first_seen).toBe(MEMORY_OWNER_ISSUE_LIST_MAX + 3);
+	});
+
+	it("refuses vault, memory and absent tokens, and is absent when memory is off", async () => {
+		const bindings = consoleEnv();
+		const device = await issueDeviceToken(
+			bindings,
+			await registerClient(bindings, DEVICE_CALLBACK_URI),
+		);
+		const adapter = await issueAdapterToken(bindings);
+		for (const token of [device.access_token, adapter.access_token, "bogus"])
+			expect((await readIssues(bindings, token)).status).toBe(401);
+		expect((await call(bindings, "/console/v1/memory/issues")).status).toBe(
+			401,
+		);
+		const off = consoleEnv(false);
+		expect((await call(off, "/console/v1/memory/issues")).status).toBe(404);
 	});
 });

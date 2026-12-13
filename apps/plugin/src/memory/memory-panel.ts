@@ -6,6 +6,8 @@ import {
 	type MemoryDeletionReceipt,
 	type MemoryOwnerAction,
 	type MemoryOwnerGrant,
+	type MemoryOwnerIssue,
+	type MemoryOwnerIssues,
 	type MemoryOwnerState,
 	type MemoryPromotionPreview,
 	MemoryRecordKindSchema,
@@ -72,6 +74,8 @@ interface PromotionDraft {
 const STALE_MESSAGE = "The memory state changed. Review it and try again.";
 /** Message after the owner token expired or the console refused it. */
 const EXPIRED_MESSAGE = "Owner access expired. Approve again.";
+/** Note in the issues section when the issue list could not be read. */
+const ISSUES_UNREAD = "The memory issues could not be read.";
 /** Message for an item list that does not parse. */
 const ITEMS_MESSAGE =
 	"Write one memory ID and ledger revision per line, for example: <memory_id> 3.";
@@ -86,6 +90,8 @@ const ITEMS_MESSAGE =
 export class MemoryPanel {
 	private container: HTMLElement | null = null;
 	private state: MemoryOwnerState | null = null;
+	/** Last issue list read with the current state, `null` when the read failed or none ran. */
+	private issues: MemoryOwnerIssues | null = null;
 	private message: string | null = null;
 	/** `true` while one owner call runs. The panel starts no second call until it ends. */
 	private busy = false;
@@ -121,6 +127,7 @@ export class MemoryPanel {
 		this.container?.replaceChildren();
 		this.container = null;
 		this.state = null;
+		this.issues = null;
 		this.message = null;
 		this.deletionPreview = null;
 		this.receipt = null;
@@ -128,8 +135,11 @@ export class MemoryPanel {
 	}
 
 	/**
-	 * Reads the owner state when the owner session is approved, then renders. Call it after an
-	 * approval completes. Without an approved session it renders the approval control only.
+	 * Reads the owner state when the owner session is approved, then the issue list, then
+	 * renders. Call it after an approval completes. Without an approved session it renders the
+	 * approval control only. A failed issue read keeps the state and shows a note in the issues
+	 * section. Only a `401` on the issue read sets the panel message: it drops the state and asks
+	 * for approval again.
 	 */
 	async load(): Promise<void> {
 		const generation = this.generation;
@@ -146,6 +156,14 @@ export class MemoryPanel {
 		if (result.ok) {
 			this.state = result.value;
 			this.keepDraftProjects();
+			const issues = await this.host.api.readIssues();
+			if (generation !== this.generation || sequence !== this.loadSequence)
+				return;
+			this.issues = issues.ok ? issues.value : null;
+			// An expired owner token drops the state, as on a state read. Other failures leave
+			// the note of the issues section only.
+			if (!issues.ok && issues.error.kind === "unauthorized")
+				this.fail(issues.error, ISSUES_UNREAD);
 		} else this.fail(result.error, "The memory state could not be read.");
 		this.render();
 	}
@@ -157,6 +175,7 @@ export class MemoryPanel {
 	serverChanged(): void {
 		this.loadSequence += 1;
 		this.state = null;
+		this.issues = null;
 		this.deletionPreview = null;
 		this.receipt = null;
 		this.promotionPreview = null;
@@ -220,7 +239,7 @@ export class MemoryPanel {
 			} as MemoryOwnerAction);
 			if (generation !== this.generation) return;
 			if (result.ok) this.message = null;
-			else this.fail(result.error, "The action failed.");
+			else this.fail(result.error, "The action failed.", action.action);
 		});
 		if (!started || !sent || generation !== this.generation) return false;
 		if (this.state !== null) await this.load();
@@ -228,8 +247,16 @@ export class MemoryPanel {
 		return true;
 	}
 
-	/** Records the message of one failure. An expired token also drops the owner state. */
-	private fail(error: OwnerFailure, notImplemented: string): void {
+	/**
+	 * Records the message of one failure. An expired token also drops the owner state. `action`
+	 * names the owner action of an action result, so `not_found` and `invalid_request` can name
+	 * the target. Other calls omit it and get the general text.
+	 */
+	private fail(
+		error: OwnerFailure,
+		notImplemented: string,
+		action?: PendingAction["action"],
+	): void {
 		switch (error.kind) {
 			case "stale_revision":
 				this.message = STALE_MESSAGE;
@@ -239,14 +266,19 @@ export class MemoryPanel {
 				this.message = EXPIRED_MESSAGE;
 				return;
 			case "not_found":
-				this.message = "The target no longer exists.";
+				this.message = action
+					? GONE_MESSAGES[action]
+					: "The target no longer exists.";
 				return;
 			case "in_use":
 				this.message =
 					"The project still holds a live grant or memory records.";
 				return;
 			case "invalid_request":
-				this.message = "The server refused the request as invalid.";
+				this.message =
+					action === "set_semantic_budget"
+						? "The server refused these budget values."
+						: "The server refused the request as invalid.";
 				return;
 			case "not_implemented":
 				this.message = notImplemented;
@@ -448,6 +480,7 @@ export class MemoryPanel {
 		}
 		children.push(
 			...this.renderProjects(state),
+			...this.renderIssues(state),
 			...this.renderGrants(state),
 			...this.renderBudget(state),
 			...this.renderDeletion(state),
@@ -613,6 +646,30 @@ export class MemoryPanel {
 		return label;
 	}
 
+	/**
+	 * Renders the open memory issues, one plain sentence each, the semantic use line and the
+	 * reload control. Server text (paths, IDs, limit names) stays plain text. The reload runs only
+	 * while no other owner call or confirmation runs.
+	 */
+	private renderIssues(state: MemoryOwnerState): HTMLElement[] {
+		// A reload waits for no other call: while one runs, a click does nothing.
+		const reload = button("Reload", "issues-reload", () => {
+			void this.exclusive(() => this.load());
+		});
+		const issues = this.issues;
+		if (!issues)
+			return [element("h4", "Issues"), element("p", ISSUES_UNREAD), reload];
+		const lines = issues.issues.map((issue) =>
+			element("p", issueSentence(issue, state)),
+		);
+		return [
+			element("h4", "Issues"),
+			...(lines.length > 0 ? lines : [element("p", "No open memory issues.")]),
+			element("p", budgetUseSentence(issues.budget_use)),
+			reload,
+		];
+	}
+
 	/** Renders the semantic budget form. */
 	private renderBudget(state: MemoryOwnerState): HTMLElement[] {
 		const daily = input("budget-daily", String(state.budget.daily_recalls));
@@ -765,6 +822,110 @@ function describeSelection(
 		case "items":
 			return `${selection.items.length} selected records of ${project}`;
 	}
+}
+
+/** Message of a `not_found` action result, per owner action: the target that is gone. */
+const GONE_MESSAGES: Readonly<Record<PendingAction["action"], string>> = {
+	withdraw_alias: "The alias is no longer active.",
+	set_project_state: "The project no longer exists.",
+	delete_project: "The project no longer exists.",
+	revoke_client: "The grant is no longer live.",
+	set_grant_controls: "The grant is no longer live.",
+	set_semantic_budget: "The target no longer exists.",
+};
+
+/**
+ * Sentence of one capacity limit, after the project name. `replace` limits stop replacements,
+ * the other limits stop every capture. An unknown limit gets {@link capacitySentence}'s general
+ * sentence.
+ */
+const CAPACITY_SENTENCES: Readonly<
+	Record<string, { stops: "Capture" | "Replacements"; reason: string }>
+> = {
+	database: { stops: "Capture", reason: "the vault database is full." },
+	vault_files: { stops: "Capture", reason: "the vault is at its file limit." },
+	pilot_files: {
+		stops: "Capture",
+		reason: "the memory folder is at its file limit.",
+	},
+	active_entries: {
+		stops: "Capture",
+		reason: "the project is at its active entry limit.",
+	},
+	archive: { stops: "Replacements", reason: "the project archive is full." },
+	conflicts: {
+		stops: "Replacements",
+		reason:
+			"the project has too many open conflicts. Resolve a conflict first. It clears after the next replacement passes.",
+	},
+	reconcile: {
+		stops: "Capture",
+		reason: "the database has no room for a repair pass.",
+	},
+};
+
+/**
+ * Plain sentence of one capacity issue. The subject is `<project_id>:<limit>`. The project
+ * shows as its display path when the owner state lists it, else as its ID.
+ */
+function capacitySentence(
+	issue: MemoryOwnerIssue,
+	state: MemoryOwnerState,
+): string {
+	const split = issue.subject.indexOf(":");
+	const projectId =
+		split < 0 ? (issue.scope ?? "") : issue.subject.slice(0, split);
+	const limit = split < 0 ? issue.subject : issue.subject.slice(split + 1);
+	const project =
+		state.projects.find((entry) => entry.project_id === projectId)
+			?.display_path ?? projectId;
+	const known = Object.hasOwn(CAPACITY_SENTENCES, limit)
+		? CAPACITY_SENTENCES[limit]
+		: undefined;
+	return known
+		? `${known.stops} stopped for ${project}: ${known.reason}`
+		: `Capture stopped for ${project} at the limit ${limit}.`;
+}
+
+/** Plain sentence of one open memory issue, with its subject as plain text. */
+function issueSentence(
+	issue: MemoryOwnerIssue,
+	state: MemoryOwnerState,
+): string {
+	const subject = issue.subject;
+	switch (issue.kind) {
+		case "capacity":
+			return capacitySentence(issue, state);
+		case "oversized":
+			return `A memory note is too large to read: ${subject}.`;
+		case "invalid":
+			return `A memory note does not parse: ${subject}.`;
+		case "mismatch":
+			return `A memory note has authority fields that differ from the ledger, so recall skips it: ${subject}.`;
+		case "misnamed":
+			return `A memory note has a file name that does not match its memory ID: ${subject}.`;
+		case "duplicate":
+			return `A memory note repeats another current fact, so recall skips it: ${subject}.`;
+		case "unbound":
+			return `A file in a memory folder is not bound to a memory record: ${subject}.`;
+		case "inactive":
+			return `A file is at the path of a retired, superseded or withdrawn memory record: ${subject}.`;
+		case "index_debt":
+			return `A memory record waits for semantic indexing, so recall finds it by text only: ${subject}.`;
+		case "projection_error":
+			return `Memory could not process a change to ${subject}.`;
+		case "configuration":
+			return `The server is not configured for semantic memory (${subject}).`;
+		case "issue_overflow":
+			return "More issues are open than the server records. Fix the listed issues first.";
+	}
+}
+
+/** Semantic use line: the counts, or a note that the server does not count use yet. */
+function budgetUseSentence(use: MemoryOwnerIssues["budget_use"]): string {
+	return use === null
+		? "Semantic use: not counted yet."
+		: `Semantic use: ${use.today_recalls} recalls today, ${use.month_recalls} this month, ${use.recovery_reserve} held in reserve.`;
 }
 
 /** Parses one whole number in the budget range, or returns `null`. */

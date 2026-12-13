@@ -8,6 +8,10 @@
  * @packageDocumentation
  */
 import {
+	MEMORY_ISSUES_OPEN_MAX,
+	type MemoryIssueKind,
+} from "@vaultwire/protocol";
+import {
 	classifyMemoryPath,
 	compareUtf8,
 	isUnderMemoryPilotRoot,
@@ -59,11 +63,11 @@ export const MEMORY_MODEL_GENERATION = 1;
 export const MEMORY_REGISTRY_READ_MAX = 256;
 
 /**
- * Most open memory issues. At the cap the projection opens no other issue, only one
- * `issue_overflow` marker. So the open range of the `(state, created_at)` index, which every
- * issue lookup reads, stays bounded.
+ * Most open memory issues, from the protocol. At the cap the projection opens no other issue,
+ * only one `issue_overflow` marker. So the open range of the `(state, created_at)` index, which
+ * every issue lookup reads, stays bounded.
  */
-export const MEMORY_ISSUES_OPEN_MAX = 512;
+export { MEMORY_ISSUES_OPEN_MAX };
 
 /** Version of the projection rules. A change makes the stored marker old, so reconcile runs. */
 export const MEMORY_PROJECTION_VERSION = 1;
@@ -104,35 +108,8 @@ type ProjectionMarker = {
 	failed?: boolean;
 };
 
-/**
- * Closed set of owner issue kinds that the projection opens.
- * - `oversized`: a bound note has more than 4,096 bytes, or is not text. The projection did not
- *   parse it.
- * - `invalid`: a bound note does not parse as a memory note.
- * - `mismatch`: an authority field (memory ID, scope, status, supersedes) differs from the ledger.
- * - `misnamed`: the file name of a bound note is not `<memory_id>.md`.
- * - `duplicate`: the fingerprint equals another current head in the same scope.
- * - `unbound`: a live file at a head location, or a move destination, has no ledger binding.
- * - `inactive`: a live file is at the path of a retired, superseded or withdrawn record.
- * - `index_debt`: the publication part of the outbox was full, so a head has no new vector row.
- * - `projection_error`: the projection failed. The vault write committed without memory rows.
- * - `configuration`: `SERVICE_ORIGIN` is unset, so the projection cannot form vector IDs.
- * - `issue_overflow`: the open issue cap was reached. Other issues are not recorded.
- * - `capacity`: a capture was refused at a memory capacity limit. The subject names the limit.
- */
-export type MemoryIssueKind =
-	| "oversized"
-	| "invalid"
-	| "mismatch"
-	| "misnamed"
-	| "duplicate"
-	| "unbound"
-	| "inactive"
-	| "index_debt"
-	| "projection_error"
-	| "configuration"
-	| "issue_overflow"
-	| "capacity";
+// The protocol schema `MemoryIssueKindSchema` defines each owner issue kind.
+export type { MemoryIssueKind };
 
 /** Issue kinds that a later valid edit of the same record resolves. */
 const SUPPRESSION_ISSUES: MemoryIssueKind[] = [

@@ -15,6 +15,8 @@ import {
 	deletionPreviewFixture,
 	deletionReceiptFixture,
 	MEMORY_IDS,
+	noIssuesFixture,
+	ownerIssuesFixture,
 	ownerStateFixture,
 	PROJECT_A,
 	PROJECT_B,
@@ -148,7 +150,16 @@ class FakeApi implements OwnerMemoryApi {
 		Awaited<ReturnType<OwnerMemoryApi["confirmPromotion"]>>
 	> = [];
 	readonly bodies: unknown[] = [];
+	/** Queued issue list results. An empty queue returns {@link noIssuesFixture}. */
+	issues: Array<Awaited<ReturnType<OwnerMemoryApi["readIssues"]>>> = [];
+	/** Number of issue list reads. They stay out of `calls`. */
+	issueReads = 0;
 
+	/** Returns the next queued issue list, or a list without issues. */
+	async readIssues() {
+		this.issueReads += 1;
+		return this.issues.shift() ?? { ok: true as const, value: noIssuesFixture };
+	}
 	/** Returns the next queued state, or the fixture state. */
 	async readState() {
 		this.calls.push("readState");
@@ -226,12 +237,17 @@ class FakeApi implements OwnerMemoryApi {
 	}
 }
 
+/** Builds a mounted, approved panel around a prepared fake API. */
+async function setupWith(api: FakeApi) {
+	return setup("approved", ownerStateFixture, api);
+}
+
 /** Builds a mounted panel with a fake session, a fake API and a recorded confirm. */
 async function setup(
 	status: OwnerSessionStatus = "approved",
 	initial: MemoryOwnerState = ownerStateFixture,
+	api: FakeApi = new FakeApi(),
 ) {
-	const api = new FakeApi();
 	api.states.push({ ok: true, value: initial });
 	const confirms: ConfirmRequest[] = [];
 	let answer = true;
@@ -734,5 +750,148 @@ describe("memory panel", () => {
 		);
 		expect(text).not.toContain("Owner access expired");
 		expect(hasControl(test.root, "approve")).toBe(true);
+	});
+});
+
+describe("memory panel issues", () => {
+	it("says that no issue is open and that semantic use is not counted yet", async () => {
+		const test = await setup();
+		const text = test.root.text();
+		expect(test.api.issueReads).toBe(1);
+		expect(text).toContain("Issues");
+		expect(text).toContain("No open memory issues.");
+		expect(text).toContain("Semantic use: not counted yet.");
+	});
+
+	it("gives one plain sentence for each capacity limit and each other kind", async () => {
+		const api = new FakeApi();
+		api.issues.push({ ok: true, value: ownerIssuesFixture });
+		const test = await setupWith(api);
+		const text = test.root.text();
+		for (const sentence of [
+			"Capture stopped for projects/alpha: the vault database is full.",
+			"Capture stopped for projects/alpha: the vault is at its file limit.",
+			"Capture stopped for projects/alpha: the memory folder is at its file limit.",
+			"Capture stopped for projects/alpha: the project is at its active entry limit.",
+			"Replacements stopped for projects/alpha: the project archive is full.",
+			"Replacements stopped for projects/alpha: the project has too many open conflicts. Resolve a conflict first. It clears after the next replacement passes.",
+			"Capture stopped for projects/alpha: the database has no room for a repair pass.",
+			"Capture stopped for projects/alpha at the limit future_limit.",
+			"A memory note is too large to read: Agents/Memory/_pilot/general/big.md.",
+			"A memory note does not parse: Agents/Memory/_pilot/general/bad.md.",
+			"A memory note has authority fields that differ from the ledger",
+			"A memory note has a file name that does not match its memory ID: Agents/Memory/_pilot/general/name.md.",
+			"A memory note repeats another current fact",
+			"A file in a memory folder is not bound to a memory record: Agents/Memory/_pilot/general/loose.md.",
+			"A file is at the path of a retired, superseded or withdrawn memory record: Agents/Memory/_pilot/general/old.md.",
+			"A memory record waits for semantic indexing",
+			"Memory could not process a change to Agents/Memory/_pilot/general/fail.md.",
+			"The server is not configured for semantic memory (SERVICE_ORIGIN).",
+			"More issues are open than the server records. Fix the listed issues first.",
+		])
+			expect(text).toContain(sentence);
+	});
+
+	it("shows the counted semantic use", async () => {
+		const api = new FakeApi();
+		api.issues.push({
+			ok: true,
+			value: {
+				issues: [],
+				budget_use: {
+					today_recalls: 4,
+					month_recalls: 90,
+					recovery_reserve: 10,
+				},
+			},
+		});
+		const test = await setupWith(api);
+		expect(test.root.text()).toContain(
+			"Semantic use: 4 recalls today, 90 this month, 10 held in reserve.",
+		);
+	});
+
+	it("keeps the owner state when the issue list cannot be read", async () => {
+		const api = new FakeApi();
+		api.issues.push({ ok: false, error: { kind: "failed" } });
+		const test = await setupWith(api);
+		const text = test.root.text();
+		expect(text).toContain("projects/alpha");
+		expect(text).toContain("The memory issues could not be read.");
+		expect(text).not.toContain("No open memory issues.");
+	});
+
+	it("ignores a reload while an action waits for its confirmation", async () => {
+		const test = await setup();
+		/** Settles the pending confirmation with the owner answer. */
+		let decide: (answer: boolean) => void = () => {};
+		test.host.confirm = () =>
+			new Promise<boolean>((resolve) => {
+				decide = resolve;
+			});
+		control(test.root, "revoke:grant-1").click();
+		await settle();
+		control(test.root, "issues-reload").click();
+		await settle();
+		expect(test.api.calls).toEqual(["readState"]);
+		expect(test.api.issueReads).toBe(1);
+		decide(false);
+		await settle();
+		expect(test.api.actions).toEqual([]);
+	});
+
+	it("asks for approval again when the issue read finds the owner token expired", async () => {
+		const api = new FakeApi();
+		api.issues.push({ ok: false, error: { kind: "unauthorized" } });
+		const test = await setupWith(api);
+		const text = test.root.text();
+		expect(text).toContain("Owner access expired. Approve again.");
+		expect(hasControl(test.root, "approve")).toBe(true);
+		expect(text).not.toContain("projects/alpha");
+	});
+
+	it("reads the state and the issues again on reload", async () => {
+		const test = await setup();
+		test.api.issues.push({ ok: true, value: ownerIssuesFixture });
+		control(test.root, "issues-reload").click();
+		await settle();
+		expect(test.api.calls).toEqual(["readState", "readState"]);
+		expect(test.api.issueReads).toBe(2);
+		expect(test.root.text()).toContain(
+			"Capture stopped for projects/alpha: the vault database is full.",
+		);
+	});
+});
+
+describe("memory panel action refusals", () => {
+	it("names the alias, the project and the grant when the target is gone", async () => {
+		const test = await setup();
+		const gone = { ok: false as const, error: { kind: "not_found" as const } };
+		test.api.actResults.push(gone);
+		control(test.root, "withdraw:github.com/example/alpha").click();
+		await settle();
+		expect(test.root.text()).toContain("The alias is no longer active.");
+		test.api.actResults.push(gone);
+		control(test.root, `project-state:${PROJECT_A}`).click();
+		await settle();
+		expect(test.root.text()).toContain("The project no longer exists.");
+		test.api.actResults.push(gone);
+		control(test.root, "revoke:grant-1").click();
+		await settle();
+		expect(test.root.text()).toContain("The grant is no longer live.");
+	});
+
+	it("names the budget values when the server refuses them", async () => {
+		const test = await setup();
+		test.api.actResults.push({
+			ok: false,
+			error: { kind: "invalid_request" },
+		});
+		control(test.root, "budget-daily").value = "5";
+		control(test.root, "budget-save").click();
+		await settle();
+		expect(test.root.text()).toContain(
+			"The server refused these budget values.",
+		);
 	});
 });

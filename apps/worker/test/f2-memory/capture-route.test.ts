@@ -313,3 +313,106 @@ describe("memory capture route authority pre-check", () => {
 		expect(((await revoked.json()) as { error: string }).error).toBe("revoked");
 	});
 });
+
+/** Owner revision of the Vault, `0` before the first owner change. */
+async function ownerRevisionOf(bindings: Env): Promise<number> {
+	return runInDurableObject(
+		vaultOf(bindings),
+		(_instance, durable) =>
+			durable.storage.sql
+				.exec<{ owner_revision: number }>(
+					"SELECT owner_revision FROM memory_owner_state WHERE singleton = 1",
+				)
+				.toArray()[0]?.owner_revision ?? 0,
+	);
+}
+
+/** Open `conflicts` capacity issues of the Vault. */
+async function openConflictIssues(bindings: Env): Promise<string[]> {
+	return runInDurableObject(vaultOf(bindings), (_instance, durable) =>
+		durable.storage.sql
+			.exec<{ subject: string }>(
+				"SELECT subject FROM memory_issues WHERE kind = 'capacity' AND state = 'open' AND subject LIKE '%:conflicts'",
+			)
+			.toArray()
+			.map(({ subject }) => subject),
+	);
+}
+
+describe("memory capture conflict capacity through the route", () => {
+	it("opens and resolves the conflicts issue without an owner revision change", async () => {
+		const bindings = memoryEnv();
+		const adapter = await issueMemoryToken(
+			bindings,
+			await registerClient(bindings),
+			{
+				scope: "memory:recall memory:capture",
+				remote: "git@github.com:org/conflicts.git",
+				project: "new",
+			},
+		);
+		const epoch = await epochOf(bindings);
+		const created = (await (
+			await captureCall(bindings, adapter.access_token, captureBody(epoch))
+		).json()) as { memory_id: string; etag: string };
+		const projectId = await runInDurableObject(
+			vaultOf(bindings),
+			(_instance, durable) => {
+				const { project_id } = durable.storage.sql
+					.exec<{ project_id: string }>(
+						"SELECT project_id FROM memory_projects LIMIT 1",
+					)
+					.one();
+				for (let index = 0; index < 32; index += 1)
+					durable.storage.sql.exec(
+						"INSERT INTO memory_conflicts VALUES (?, ?, ?, 'open', 'x', ?, 1, NULL)",
+						`0190a000-0000-7000-8000-${String(index).padStart(12, "0")}`,
+						project_id,
+						`seed/conflict-${index}.md`,
+						`seed-${index}`,
+					);
+				return project_id;
+			},
+		);
+		/** One replace of the created head with new learning text. */
+		const replace = (learning: string) => {
+			const body = captureBody(epoch);
+			return {
+				...body,
+				intent: "replace",
+				prior: { memory_id: created.memory_id, etag: created.etag },
+				recalled_ids: [created.memory_id],
+				candidate: {
+					...(body.candidate as Record<string, unknown>),
+					learning,
+				},
+			};
+		};
+		const before = await ownerRevisionOf(bindings);
+		const refused = await captureCall(
+			bindings,
+			adapter.access_token,
+			replace("It is refused at the conflict limit."),
+		);
+		expect(refused.status).toBe(429);
+		expect(await refused.json()).toMatchObject({ error: "conflict_capacity" });
+		expect(await openConflictIssues(bindings)).toEqual([
+			`${projectId}:conflicts`,
+		]);
+		expect(await ownerRevisionOf(bindings)).toBe(before);
+		await runInDurableObject(vaultOf(bindings), (_instance, durable) => {
+			durable.storage.sql.exec(
+				"UPDATE memory_conflicts SET state = 'resolved' WHERE key = 'seed-0'",
+			);
+		});
+		const replaced = await captureCall(
+			bindings,
+			adapter.access_token,
+			replace("It passes after one conflict is resolved."),
+		);
+		expect(replaced.status).toBe(200);
+		expect(await replaced.json()).toMatchObject({ result: "replaced" });
+		expect(await openConflictIssues(bindings)).toEqual([]);
+		expect(await ownerRevisionOf(bindings)).toBe(before);
+	});
+});

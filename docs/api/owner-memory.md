@@ -24,6 +24,8 @@ The Obsidian plugin opens the owner Memory view from the command "Open memory pa
 - Device enrollment and the owner consent use the same callback URI. The plugin sends a callback to the owner session only when its `state` equals the state of the pending owner consent. The plugin keeps the states of its recent owner consents in memory, at most 8, each until its consent expires. A late callback with one of these states (a replaced approval, a closed view, another server URL) gets an owner notice and never reaches the device session. After an owner callback completes, the plugin drops a duplicate of it without a notice. Every other callback goes to the device session, so a pending owner consent never blocks device enrollment.
 - The plugin keeps the owner token in memory only. It never writes the token to plugin data, local storage or the device credential store. The plugin uses at most 900 seconds of token life, even when `expires_in` is larger. A timer drops the token at expiry, and the view asks for approval again. Closing the last memory view, a server URL change, a plugin unload or a `401` also drops the token. After a server URL change, the view says that the server changed.
 - Each action sends the owner revision of the last state that the view showed. A `412 stale_revision` reloads the state, and the owner acts again. The view never retries an action by itself. It runs one owner call at a time, and a late state read never replaces a newer one.
+- The view reads `GET /console/v1/memory/issues` after each state read. Its Issues section gives one plain sentence per open issue and the semantic use line ("not counted yet" while `budget_use` is `null`). A failed issue read keeps the state and shows a note. A `401` on the issue read drops the state and asks for approval again. A Reload button reads the state and the issues again. It does nothing while another owner call or a confirmation runs.
+- An action result `404 not_found` names the target that is gone: the alias, the project or the grant. A `400 invalid_request` for the budget names the budget values.
 - Destructive actions open a confirmation that names the target. The `revoke_client` confirmation says that every grant of the client stops, its vault grants included.
 
 ## Owner revision
@@ -42,6 +44,19 @@ Returns the owner state:
 | `projects` | Projects with their aliases and their count of live grants |
 | `grants` | Live memory grants, newest first, at most 256: grant and client IDs, stored client name, role, project, creation and last handshake times, `capture_enabled`, `recall_enabled` |
 | `budget` | `daily_recalls` and `monthly_recalls`. Both are `0` until the owner sets a number. `0` means no semantic work |
+
+### `GET /console/v1/memory/issues`
+
+Returns the open memory issues and the semantic budget use. The owner state does not hold them, so a plugin that reads only `GET /console/v1/memory` keeps working.
+
+| Field | Meaning |
+| --- | --- |
+| `issues` | Open issues, newest first, at most 513 (512 open issues and one `issue_overflow` marker). Each has `kind`, `scope` (a project ID, `general` or `null`), `subject` and `first_seen` (opening time in Unix milliseconds) |
+| `budget_use` | `today_recalls`, `month_recalls` and `recovery_reserve`, or `null`. It is `null` until the server counts semantic use |
+
+A `capacity` issue has the subject `<project_id>:<limit>`. The limits are `database`, `vault_files`, `pilot_files`, `active_entries`, `archive`, `conflicts` and `reconcile`. The server opens it when it refuses a capture at that limit, and resolves it after a capture that passes the same limit. A `429 conflict_capacity` refusal opens `<project_id>:conflicts`. Only a later `replaced` write of that project resolves it. A repeat of an open issue changes nothing, so the server keeps no repeat count.
+
+An issue is a server observation, not an owner change. Opening or resolving an issue does not change the owner revision.
 
 ### `POST /console/v1/memory/actions`
 

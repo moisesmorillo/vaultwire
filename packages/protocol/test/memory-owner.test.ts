@@ -1,12 +1,16 @@
 import {
+	MEMORY_ISSUES_OPEN_MAX,
+	MEMORY_OWNER_ISSUE_LIST_MAX,
 	MEMORY_OWNER_TOKEN_TTL_SECONDS,
 	MEMORY_RECORD_SELECTION_MAX,
 	MemoryDeletionPreviewSchema,
 	MemoryDeletionReceiptSchema,
 	MemoryDeletionRequestSchema,
+	MemoryIssueKindSchema,
 	MemoryOwnerActionSchema,
 	MemoryOwnerAuthorizationContextSchema,
 	MemoryOwnerErrorSchema,
+	MemoryOwnerIssuesSchema,
 	MemoryOwnerStateSchema,
 	MemoryPromotionRequestSchema,
 	MemoryRecordSelectionSchema,
@@ -260,5 +264,79 @@ describe("selective deletion and promotion contracts", () => {
 				],
 			}).success,
 		).toBe(true);
+	});
+
+	it("lists open memory issues and a null budget use", () => {
+		expect(MEMORY_ISSUES_OPEN_MAX).toBe(512);
+		expect(MEMORY_OWNER_ISSUE_LIST_MAX).toBe(513);
+		expect(MemoryIssueKindSchema.options).toEqual([
+			"oversized",
+			"invalid",
+			"mismatch",
+			"misnamed",
+			"duplicate",
+			"unbound",
+			"inactive",
+			"index_debt",
+			"projection_error",
+			"configuration",
+			"issue_overflow",
+			"capacity",
+		]);
+		const issue = {
+			kind: "capacity",
+			scope: PROJECT,
+			subject: `${PROJECT}:active_entries`,
+			first_seen: 1,
+		};
+		const issues = { issues: [issue], budget_use: null };
+		expect(MemoryOwnerIssuesSchema.parse(issues)).toEqual(issues);
+		for (const scope of ["general", null])
+			expect(
+				MemoryOwnerIssuesSchema.safeParse({
+					issues: [{ ...issue, scope }],
+					budget_use: null,
+				}).success,
+			).toBe(true);
+		const used = {
+			issues: [],
+			budget_use: { today_recalls: 3, month_recalls: 40, recovery_reserve: 5 },
+		};
+		expect(MemoryOwnerIssuesSchema.parse(used)).toEqual(used);
+	});
+
+	it("refuses issue lists outside the contract", () => {
+		const issue = {
+			kind: "inactive",
+			scope: null,
+			subject: "Agents/Memory/_pilot/general/x.md",
+			first_seen: 1,
+		};
+		const bad: unknown[] = [
+			{ issues: [{ ...issue, kind: "unknown" }], budget_use: null },
+			{ issues: [{ ...issue, scope: "other" }], budget_use: null },
+			{ issues: [{ ...issue, subject: "" }], budget_use: null },
+			{ issues: [{ ...issue, count: 2 }], budget_use: null },
+			{ issues: [{ ...issue, first_seen: -1 }], budget_use: null },
+			{
+				issues: Array.from(
+					{ length: MEMORY_OWNER_ISSUE_LIST_MAX + 1 },
+					() => issue,
+				),
+				budget_use: null,
+			},
+			{ issues: [] },
+			{ issues: [], budget_use: null, extra: 1 },
+			{
+				issues: [],
+				budget_use: {
+					today_recalls: -1,
+					month_recalls: 0,
+					recovery_reserve: 0,
+				},
+			},
+		];
+		for (const value of bad)
+			expect(MemoryOwnerIssuesSchema.safeParse(value).success).toBe(false);
 	});
 });

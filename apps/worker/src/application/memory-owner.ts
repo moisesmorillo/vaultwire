@@ -3,7 +3,11 @@
  * the owner subject and the observed owner revision. Transport maps outcomes to HTTP.
  * @packageDocumentation
  */
-import type { MemoryOwnerAction, MemoryOwnerState } from "@vaultwire/protocol";
+import type {
+	MemoryOwnerAction,
+	MemoryOwnerIssues,
+	MemoryOwnerState,
+} from "@vaultwire/protocol";
 
 /**
  * Durable revocation that one `revoke_client` action committed in the Vault: the revoked OAuth
@@ -33,6 +37,13 @@ export type MemoryOwnerActionOutcome =
 export interface MemoryOwnerGateway {
 	/** Owner state with its owner revision. `null` when the subject is not the owner. */
 	readMemoryOwnerState(ownerSubject: string): Promise<MemoryOwnerState | null>;
+	/**
+	 * Open memory issues and the semantic budget use. `null` when the subject is not the owner.
+	 * It carries no owner revision, because an issue is not an owner change.
+	 */
+	readMemoryOwnerIssues(
+		ownerSubject: string,
+	): Promise<MemoryOwnerIssues | null>;
 	/**
 	 * Apply one owner action at its expected owner revision in one transaction. A stale
 	 * revision, an absent target or a busy project changes nothing.

@@ -148,6 +148,8 @@ function resolveOwnerMemory(
 	return {
 		readMemoryOwnerState: async (ownerSubject) =>
 			await stub.readMemoryOwnerState(ownerSubject),
+		readMemoryOwnerIssues: async (ownerSubject) =>
+			await stub.readMemoryOwnerIssues(ownerSubject),
 		applyMemoryOwnerAction: async (ownerSubject, action) =>
 			await stub.applyMemoryOwnerAction(ownerSubject, action),
 	};
