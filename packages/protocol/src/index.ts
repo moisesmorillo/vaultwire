@@ -317,10 +317,8 @@ export {
 	MemoryAliasSummarySchema,
 	MemoryAuthorizationContextSchema,
 	MemoryBindingChoicesSchema,
-	MemoryCandidatePlaceholderSchema,
 	MemoryCaptureKeySchema,
 	MemoryCaptureOutcomeSchema,
-	MemoryCaptureRequestSchema,
 	MemoryEnrollmentRequestSchema,
 	MemoryEnrollmentResultSchema,
 	MemoryErrorCodeSchema,
@@ -358,6 +356,14 @@ export {
 	MemoryTestEvidenceSchema,
 	MemoryUserStatementEvidenceSchema,
 } from "@protocol/schemas/memory-candidate";
+export {
+	MEMORY_CAPTURE_GRANT_PER_MINUTE,
+	MEMORY_CAPTURE_SESSION_MAX,
+	MemoryAttestationSchema,
+	MemoryCaptureCandidateSchema,
+	MemoryCaptureRequestSchema,
+	MemoryTurnIdSchema,
+} from "@protocol/schemas/memory-capture";
 export {
 	MEMORY_DELETION_ITEMS_MAX,
 	MEMORY_OWNER_GRANT_LIST_MAX,
@@ -552,9 +558,7 @@ export type {
 	MemoryAliasSummary,
 	MemoryAuthorizationContext,
 	MemoryBindingChoices,
-	MemoryCandidatePlaceholder,
 	MemoryCaptureOutcome,
-	MemoryCaptureRequest,
 	MemoryEnrollmentRequest,
 	MemoryEnrollmentResult,
 	MemoryError,
@@ -577,6 +581,11 @@ export type {
 	MemoryCandidate,
 	MemoryEvidence,
 } from "@protocol/types/memory-candidate";
+export type {
+	MemoryAttestation,
+	MemoryCaptureCandidate,
+	MemoryCaptureRequest,
+} from "@protocol/types/memory-capture";
 export type {
 	MemoryDeletionPreview,
 	MemoryDeletionPreviewRequest,

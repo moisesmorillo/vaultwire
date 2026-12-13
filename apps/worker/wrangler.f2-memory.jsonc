@@ -1,0 +1,38 @@
+{
+	"name": "vaultwire-f2-memory-tests",
+	"compatibility_date": "2025-07-12",
+	"compatibility_flags": ["unhandled_rejection_after_microtask_checkpoint"],
+	"main": "src/index.ts",
+	"rules": [
+		{ "type": "Data", "globs": ["**/*.png", "**/*.ico"], "fallthrough": false },
+		{
+			"type": "Text",
+			"globs": ["**/*.md", "**/*.txt", "**/*.html"],
+			"fallthrough": false
+		}
+	],
+	"durable_objects": {
+		"bindings": [{ "name": "VAULTS", "class_name": "Vault" }]
+	},
+	"r2_buckets": [
+		{ "binding": "R2_BUCKET", "bucket_name": "vaultwire-f2-memory-test-blobs" },
+		{
+			"binding": "BACKUP_BUCKET",
+			"bucket_name": "vaultwire-f2-memory-test-backups"
+		}
+	],
+	"kv_namespaces": [
+		{ "binding": "OAUTH_KV", "id": "vaultwire-f2-memory-local-kv" }
+	],
+	"vars": {
+		"SERVICE_ORIGIN": "https://service.test",
+		"VAULT_OBJECT_NAME": "vaultwire-f2-memory-tests",
+		"ACCESS_TEAM_DOMAIN": "https://team.test",
+		"ACCESS_AUDIENCE": "synthetic-access-app",
+		"OWNER_SUBJECT": "synthetic-owner",
+		"MEMORY_ENABLED": "true"
+	},
+	"migrations": [
+		{ "tag": "vaultwire-f2-memory-local-v1", "new_sqlite_classes": ["Vault"] }
+	]
+}

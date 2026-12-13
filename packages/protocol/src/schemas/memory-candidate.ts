@@ -161,6 +161,50 @@ export const MemoryEvidenceSchema = z.discriminatedUnion("type", [
 ]);
 
 /**
+ * Field schemas of candidate schema version 1, without `recalled_ids` and `replaces`. The
+ * staging candidate and the capture wire candidate share them, so each limit has one definition.
+ */
+export const MemoryCandidateFields = {
+	schema_version: z.literal(MEMORY_CANDIDATE_SCHEMA_VERSION),
+	kind: z.enum(["decision", "convention", "incident", "procedure"]),
+	condition: cleanText(MEMORY_CANDIDATE_TEXT_MAX_BYTES),
+	learning: cleanText(MEMORY_CANDIDATE_TEXT_MAX_BYTES),
+	evidence: z
+		.array(MemoryEvidenceSchema)
+		.min(1)
+		.max(MEMORY_CANDIDATE_EVIDENCE_MAX_ITEMS)
+		.refine(
+			(evidence) =>
+				utf8Bytes(JSON.stringify(evidence)) <=
+				MEMORY_CANDIDATE_EVIDENCE_MAX_BYTES,
+			"Evidence is too long.",
+		),
+	source: cleanText(MEMORY_CANDIDATE_SOURCE_MAX_BYTES).refine(
+		isSafeSource,
+		"Source must be a repository-relative path, a commit or a reference.",
+	),
+};
+
+/**
+ * Whether `condition` and `learning` together hold at most 1,024 UTF-8 bytes. The schema
+ * rejects an oversized pair and never cuts it.
+ */
+export function fitsMemoryCandidateText(candidate: {
+	condition: string;
+	learning: string;
+}): boolean {
+	return (
+		utf8Bytes(candidate.condition) + utf8Bytes(candidate.learning) <=
+		MEMORY_CANDIDATE_TEXT_MAX_BYTES
+	);
+}
+
+/** Whether the serialized candidate holds at most 4 KiB UTF-8, the note limit. */
+export function fitsMemoryCandidateSize(candidate: unknown): boolean {
+	return utf8Bytes(JSON.stringify(candidate)) <= MEMORY_CANDIDATE_MAX_BYTES;
+}
+
+/**
  * Candidate schema version 1, a strict object, so an unknown field fails.
  *
  * Limits:
@@ -176,24 +220,7 @@ export const MemoryEvidenceSchema = z.discriminatedUnion("type", [
  */
 export const MemoryCandidateSchema = z
 	.object({
-		schema_version: z.literal(MEMORY_CANDIDATE_SCHEMA_VERSION),
-		kind: z.enum(["decision", "convention", "incident", "procedure"]),
-		condition: cleanText(MEMORY_CANDIDATE_TEXT_MAX_BYTES),
-		learning: cleanText(MEMORY_CANDIDATE_TEXT_MAX_BYTES),
-		evidence: z
-			.array(MemoryEvidenceSchema)
-			.min(1)
-			.max(MEMORY_CANDIDATE_EVIDENCE_MAX_ITEMS)
-			.refine(
-				(evidence) =>
-					utf8Bytes(JSON.stringify(evidence)) <=
-					MEMORY_CANDIDATE_EVIDENCE_MAX_BYTES,
-				"Evidence is too long.",
-			),
-		source: cleanText(MEMORY_CANDIDATE_SOURCE_MAX_BYTES).refine(
-			isSafeSource,
-			"Source must be a repository-relative path, a commit or a reference.",
-		),
+		...MemoryCandidateFields,
 		recalled_ids: z
 			.array(MemoryIdSchema)
 			.max(MEMORY_CANDIDATE_RECALLED_MAX)
@@ -201,20 +228,14 @@ export const MemoryCandidateSchema = z
 		replaces: MemoryIdSchema.optional(),
 	})
 	.strict()
-	.refine(
-		(candidate) =>
-			utf8Bytes(candidate.condition) + utf8Bytes(candidate.learning) <=
-			MEMORY_CANDIDATE_TEXT_MAX_BYTES,
-		{ message: "Condition and learning are too long.", path: ["learning"] },
-	)
+	.refine(fitsMemoryCandidateText, {
+		message: "Condition and learning are too long.",
+		path: ["learning"],
+	})
 	.refine(
 		(candidate) =>
 			candidate.replaces === undefined ||
 			candidate.recalled_ids.includes(candidate.replaces),
 		{ message: "Replaces must be a recalled ID.", path: ["replaces"] },
 	)
-	.refine(
-		(candidate) =>
-			utf8Bytes(JSON.stringify(candidate)) <= MEMORY_CANDIDATE_MAX_BYTES,
-		"Candidate is too long.",
-	);
+	.refine(fitsMemoryCandidateSize, "Candidate is too long.");

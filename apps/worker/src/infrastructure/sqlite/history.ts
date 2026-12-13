@@ -385,7 +385,7 @@ export class SqliteHistoryStore {
 /** Marks a computed publication whose observed current row changed before publication. */
 class RetryAppend extends Error {}
 
-/** Publish rename source tombstone and destination head in one feed transaction. */
+/** Publish one rename command: the source tombstone and the destination head. */
 function publishRename(
 	tx: VaultTransaction,
 	context: AuthorizationContext,
@@ -393,6 +393,22 @@ function publishRename(
 	now: number,
 ) {
 	const [sourcePath, destinationPath] = command.intent.paths;
+	return publishRenameAt(tx, context, sourcePath, destinationPath, now);
+}
+
+/**
+ * Publish a rename source tombstone and destination head in one feed transaction. The caller
+ * owns the transaction and the preconditions. Only the client ID of `context` is used, as the
+ * origin. It throws `FileOperationDenied` for an absent, deleted or unsafe source and for a
+ * live destination or case alias.
+ */
+export function publishRenameAt(
+	tx: VaultTransaction,
+	context: Pick<AuthorizationContext, "client_id">,
+	sourcePath: string | undefined,
+	destinationPath: string | undefined,
+	now: number,
+) {
 	if (!sourcePath || !destinationPath || sourcePath === destinationPath)
 		throw new FileOperationDenied({ kind: "invalid_request" });
 	const source = tx

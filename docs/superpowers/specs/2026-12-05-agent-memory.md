@@ -196,7 +196,7 @@ Candidate schema version 1 is a strict object. The adapter rejects unknown field
 | `replaces` | optional memory ID | one of `recalled_ids` | The current head that this candidate replaces. |
 | whole candidate | | at most 4 KiB serialized | The full note limit and the import staging item limit. |
 
-The model never supplies the session, epoch, operation key, observed ETag, destination path or evidence attestation. The adapter supplies them, and it derives `intent` and `prior` from `replaces`. It rejects a candidate without attested evidence. It also rejects recalled-only evidence and a `learning` equal to an injected snippet. The secret and credential-shape checks of "Evidence and import boundaries" run before staging and again on the server. Define the schema once in `packages/protocol`, as the binding contracts say.
+The model never supplies the session, epoch, operation key, observed ETag, destination path or evidence attestation. The adapter supplies them, and it derives `intent` and `prior` from `replaces`. It rejects a candidate without attested evidence. It also rejects recalled-only evidence and a `learning` equal to an injected snippet. The secret and credential-shape checks of "Evidence and import boundaries" run before staging and again on the server. Define the schema once in `packages/protocol`, as the binding contracts say. The server checks the attestation only by its shape: a `user_statement` names the request turn, and each `test` or `commit` item has its matching attestation entry. The server cannot run a test or read a commit, so the adapter stays the source of that evidence.
 
 ### Resource and release gates
 

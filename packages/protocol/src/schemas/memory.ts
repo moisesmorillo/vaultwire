@@ -177,53 +177,6 @@ export const MemoryRecallResultSchema = z
 	})
 	.strict();
 
-/** Bounded text field of a candidate: 1 to 1,024 UTF-8 bytes. */
-const CandidateTextSchema = z
-	.string()
-	.min(1)
-	.refine((value) => utf8Bytes(value) <= MEMORY_SNIPPET_MAX_BYTES);
-
-/**
- * Placeholder for the capture candidate. OAB-76.1 decides the candidate channel and schema
- * version 1 and replaces this narrow shape. Nothing persists it before that change.
- */
-export const MemoryCandidatePlaceholderSchema = z
-	.object({
-		kind: z.enum(["decision", "convention", "incident", "procedure"]),
-		condition: CandidateTextSchema,
-		fact: CandidateTextSchema,
-		evidence: CandidateTextSchema,
-		source: z
-			.string()
-			.min(1)
-			.refine((value) => utf8Bytes(value) <= 256),
-	})
-	.strict();
-
-/** Fields of every capture request. No field names a destination path. */
-const CaptureFields = {
-	session: MemorySessionIdSchema,
-	epoch: EpochSchema,
-	key: MemoryCaptureKeySchema,
-	candidate: MemoryCandidatePlaceholderSchema,
-	recalled_ids: z.array(MemoryIdSchema).max(MEMORY_RECALLED_IDS_MAX),
-};
-
-/**
- * Capture request of the trusted adapter. `create` names no predecessor. `replace` names the
- * observed current head and its exact ETag. The server allocates the new ID and path.
- */
-export const MemoryCaptureRequestSchema = z.discriminatedUnion("intent", [
-	z.object({ ...CaptureFields, intent: z.literal("create") }).strict(),
-	z
-		.object({
-			...CaptureFields,
-			intent: z.literal("replace"),
-			prior: z.object({ memory_id: MemoryIdSchema, etag: ETagSchema }).strict(),
-		})
-		.strict(),
-]);
-
 /**
  * Successful capture results of the binding transition table. Each written or current head
  * carries its ETag. `retired` means no write and carries no ETag.
@@ -285,6 +238,7 @@ export const MemoryErrorCodeSchema = z.enum([
 	"admission_limited",
 	"memory_capacity",
 	"memory_disabled",
+	"memory_unavailable",
 ]);
 
 /**

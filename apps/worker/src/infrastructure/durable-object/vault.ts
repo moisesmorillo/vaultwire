@@ -16,6 +16,7 @@ import type {
 	IdempotencyKey,
 	MemoryBindingChoices,
 	MemoryEnrollmentResult,
+	MemoryOwnerAction,
 	MemoryOwnerOverview,
 	MemoryOwnerState,
 	MetadataBatchRequest,
@@ -43,6 +44,7 @@ import {
 	ListClientsResultSchema,
 	MeasurementResponseSchema,
 	MemoryAuthorizationContextSchema,
+	MemoryCaptureRequestSchema,
 	MemoryEnrollmentRequestSchema,
 	MemoryHandshakeRequestSchema,
 	MemoryOwnerActionSchema,
@@ -68,7 +70,11 @@ import {
 	createMeasurementGateway,
 	type MeasurementGateway,
 } from "@worker/application/measurements";
-import type { MemoryHandshakeOutcome } from "@worker/application/memory";
+import type {
+	MemoryHandshakeOutcome,
+	MemoryReply,
+} from "@worker/application/memory";
+import { memoryUuidV7 } from "@worker/application/memory-capture";
 import type {
 	MemoryClientRevocation,
 	MemoryOwnerActionOutcome,
@@ -86,6 +92,7 @@ import {
 	type MemoryProjectDeletion,
 	SqliteMemoryAuthority,
 } from "@worker/infrastructure/sqlite/memory";
+import { SqliteMemoryCapture } from "@worker/infrastructure/sqlite/memory-capture";
 import { SqliteMemoryOwner } from "@worker/infrastructure/sqlite/memory-owner";
 import { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
@@ -153,6 +160,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly memoryAuthority: SqliteMemoryAuthority;
 	/** Owner revision, semantic budget and grant kill switches (schema 12). */
 	private readonly memoryOwner: SqliteMemoryOwner;
+	/** Memory capture: one transaction per capture, with the shared memory projection. */
+	private readonly memoryCaptureStore: SqliteMemoryCapture;
 	private readonly mutationCoordinator: SqliteMutationCoordinator;
 	private readonly textStore: SqliteTextStore;
 	private readonly measurementStore: SqliteMeasurementsStore;
@@ -204,14 +213,24 @@ export class Vault extends DurableObject<Env> {
 					byte.toString(16).padStart(2, "0"),
 				).join(""),
 		});
+		const memoryProjection = createVaultMemoryProjection(env);
 		this.mutationCoordinator = new SqliteMutationCoordinator(
 			ctx.storage,
 			this.admissionAuthority,
 			{
 				now: Date.now,
-				memory: createVaultMemoryProjection(env),
+				memory: memoryProjection,
 			},
 		);
+		this.memoryCaptureStore = new SqliteMemoryCapture(ctx.storage, {
+			projection: memoryProjection,
+			now: Date.now,
+			newMemoryId: () =>
+				memoryUuidV7(Date.now(), (bytes) => {
+					bytes.set(crypto.getRandomValues(new Uint8Array(bytes.length)));
+					return bytes;
+				}),
+		});
 		this.readStore = new SqliteReadStore(ctx.storage, this.admissionAuthority, {
 			now: Date.now,
 		});
@@ -556,6 +575,28 @@ export class Vault extends DurableObject<Env> {
 		);
 	}
 
+	/**
+	 * Run one memory capture in one transaction and return its reply (see
+	 * `SqliteMemoryCapture.capture`). The owner capture switch of the grant is read in the same
+	 * synchronous call. Throws after a full rollback when the write or its projection fails.
+	 * A `503 memory_unavailable` reply also requests a reconcile alarm within 60 seconds.
+	 */
+	async memoryCapture(
+		context: unknown,
+		request: unknown,
+	): Promise<MemoryReply> {
+		const identity = MemoryAuthorizationContextSchema.parse(context);
+		const parsed = MemoryCaptureRequestSchema.parse(request);
+		const reply = this.memoryCaptureStore.capture(
+			identity,
+			parsed,
+			this.memoryOwner.controls(identity.grant_id).capture_enabled,
+		);
+		if (this.memoryCaptureStore.takeReconcileRequest())
+			await this.requestMemoryReconcileAlarm();
+		return reply;
+	}
+
 	/** Owner state: binding overview, live grants, budget and owner revision. `null` for another caller. */
 	readMemoryOwnerState(ownerSubject: string): MemoryOwnerState | null {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
@@ -574,15 +615,31 @@ export class Vault extends DurableObject<Env> {
 	 * the grant (generation fence and grant denials) in the same transaction as the new
 	 * revision, and returns the grants that wait for provider cleanup. The caller runs that
 	 * cleanup. The durable revocation already decides, so a failed cleanup changes no outcome.
-	 * A project deletion also removes the kill switches of the deleted grants.
+	 * A project deletion also removes the kill switches of the deleted grants. After a committed
+	 * resume or deletion that leaves reconcile work, it requests an alarm within 60 seconds.
 	 */
-	applyMemoryOwnerAction(
+	async applyMemoryOwnerAction(
 		ownerSubject: string,
 		input: unknown,
-	): MemoryOwnerActionOutcome {
+	): Promise<MemoryOwnerActionOutcome> {
 		const action = MemoryOwnerActionSchema.parse(input);
 		if (!this.isConfiguredOwner(ownerSubject))
 			return { ok: false, code: "not_found" };
+		const outcome = this.applyMemoryOwnerActionSync(ownerSubject, action);
+		if (
+			outcome.ok &&
+			((action.action === "set_project_state" && action.state === "active") ||
+				action.action === "delete_project")
+		)
+			await this.requestMemoryReconcileAlarm();
+		return outcome;
+	}
+
+	/** The transaction of {@link applyMemoryOwnerAction}, after the owner check. */
+	private applyMemoryOwnerActionSync(
+		ownerSubject: string,
+		action: MemoryOwnerAction,
+	): MemoryOwnerActionOutcome {
 		return this.ctx.storage.transactionSync((): MemoryOwnerActionOutcome => {
 			const current = this.memoryOwner.revision();
 			if (current !== action.expected_owner_revision)
@@ -688,19 +745,44 @@ export class Vault extends DurableObject<Env> {
 	/**
 	 * Delete one memory project that holds no live grant and no memory record, for the owner.
 	 * `absent` for another caller, a malformed ID, or no project. `in_use` when it holds anything.
+	 * A deletion that leaves reconcile work requests an alarm within 60 seconds.
 	 */
-	deleteMemoryProject(
+	async deleteMemoryProject(
 		ownerSubject: string,
 		projectId: string,
-	): MemoryProjectDeletion {
+	): Promise<MemoryProjectDeletion> {
 		const id = MemoryProjectIdSchema.safeParse(projectId);
 		if (!this.isConfiguredOwner(ownerSubject) || !id.success) return "absent";
-		return this.ctx.storage.transactionSync(() => {
+		const deletion = this.ctx.storage.transactionSync(() => {
 			const deletion = this.memoryAuthority.deleteProject(id.data);
 			if (this.bumpOwnerRevisionIf(deletion === "deleted"))
 				this.memoryOwner.pruneDetachedRows();
 			return deletion;
 		});
+		if (deletion === "deleted") await this.requestMemoryReconcileAlarm();
+		return deletion;
+	}
+
+	/**
+	 * Request a memory reconcile alarm when reconcile has work: `min(pending alarm, now + 60 s)`,
+	 * so an earlier alarm never moves later. It runs after a commit, so it never throws. A read or
+	 * alarm failure is logged, and the next write or alarm requests the reconcile again.
+	 */
+	private async requestMemoryReconcileAlarm(): Promise<void> {
+		try {
+			if (!this.mutationCoordinator.memoryReconcilePending()) return;
+			await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
+		} catch {
+			console.warn("memory reconcile alarm request failed");
+		}
+	}
+
+	/** Set the alarm to `min(pending alarm, now + delayMs)`. */
+	private async requestAlarmWithin(delayMs: number): Promise<void> {
+		const target = Date.now() + delayMs;
+		const pending = await this.ctx.storage.getAlarm();
+		if (pending === null || pending > target)
+			await this.ctx.storage.setAlarm(target);
 	}
 
 	/**
@@ -901,12 +983,8 @@ export class Vault extends DurableObject<Env> {
 	 */
 	private async withMemoryRepair<T>(work: Promise<T>): Promise<T> {
 		const result = await work;
-		if (this.mutationCoordinator.takeMemoryRepairRequest()) {
-			const target = Date.now() + RETENTION_CONTINUATION_MS;
-			const pending = await this.ctx.storage.getAlarm();
-			if (pending === null || pending > target)
-				await this.ctx.storage.setAlarm(target);
-		}
+		if (this.mutationCoordinator.takeMemoryRepairRequest())
+			await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
 		return result;
 	}
 

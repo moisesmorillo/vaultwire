@@ -1,6 +1,6 @@
 /**
  * Shared ordinary PUT publication of one text or blob head inside an open coordinator
- * transaction. History edits, appends and restores use it, and later memory capture uses it too.
+ * transaction. History edits, appends, restores and memory capture use it.
  * @packageDocumentation
  */
 import type { AuthorizationContext } from "@vaultwire/protocol";
@@ -30,14 +30,15 @@ import { eq, sql } from "drizzle-orm";
  * logical history counters, the Markdown search row and the live-file counter. It returns the
  * PUT receipt (201 for a new or deleted path, 200 for a live one).
  *
- * The caller owns the transaction, the preconditions and the payload identity. `hash` and `size`
+ * The caller owns the transaction, the preconditions and the payload identity. Only the client ID
+ * of `context` is used, as the origin of the feed row and the revision. `hash` and `size`
  * describe the stored payload. A blob head passes `kind` `blob`, an empty `content` and its
  * `blobHash`. It throws `FileOperationDenied` (`invalid_request`) on an unsafe clock, revision or
  * sequence, and a plain `Error` when the feed sequence moved in the same transaction.
  */
 export function publishTextAt(
 	tx: VaultTransaction,
-	context: AuthorizationContext,
+	context: Pick<AuthorizationContext, "client_id">,
 	path: string,
 	content: string,
 	hash: string,

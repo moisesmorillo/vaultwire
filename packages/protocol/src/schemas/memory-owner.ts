@@ -7,13 +7,13 @@
  */
 import { EpochSchema } from "@protocol/schemas/etag";
 import {
-	MemoryCandidatePlaceholderSchema,
 	MemoryIdSchema,
 	MemoryOwnerOverviewSchema,
 	MemoryProjectIdSchema,
 	MemoryRemoteKeySchema,
 	MemoryRoleSchema,
 } from "@protocol/schemas/memory";
+import { MemoryCandidateFields } from "@protocol/schemas/memory-candidate";
 import { z } from "zod";
 
 /** The only scope of the owner console resource. It never appears in a vault or memory grant. */
@@ -211,8 +211,7 @@ export const MemoryOwnerErrorSchema = z.union([
 ]);
 
 /** Kind of a memory record. */
-export const MemoryRecordKindSchema =
-	MemoryCandidatePlaceholderSchema.shape.kind;
+export const MemoryRecordKindSchema = MemoryCandidateFields.kind;
 
 /** One memory record at the ledger revision that the owner observed. */
 export const MemoryRecordRefSchema = z
