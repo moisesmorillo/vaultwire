@@ -1,0 +1,274 @@
+/**
+ * Read of the Claude Code session transcript for the recall blocks of earlier turns.
+ * `claude --resume`, `claude --continue` and `/resume` give a host session that the core sees
+ * as new, so its state holds no recalled fingerprint. The transcript of that session still
+ * holds the earlier reference blocks: in the `hook_additional_context` attachment of each
+ * `UserPromptSubmit`, and in each `memory_recall` tool result. This module gives their core
+ * fingerprints ({@link referenceFingerprints}), so the injected-fact check sees them.
+ *
+ * The transcript format is not documented. So the reader does not depend on the entry shape:
+ * it parses only the lines that hold the opening tag of a block, and runs the core parser on
+ * every string in them. A block in any other entry, such as a user prompt, also counts. That
+ * makes the check stricter, never weaker.
+ *
+ * Limits: the file must be `<config>/projects/<folder>/<session ID>.jsonl`, also after all
+ * symlinks resolve, and a regular file. The reader opens it without following a symlink and
+ * without a wait, and checks that the open file is the checked file. Every check fails closed
+ * with a cause, and the module never throws.
+ * @packageDocumentation
+ */
+import { constants } from "node:fs";
+import { type FileHandle, lstat, open, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { referenceFingerprints } from "@vaultwire/memory-core";
+
+/** Largest transcript that the reader accepts: 32 MiB. A larger file gives `too_large`. */
+export const TRANSCRIPT_MAX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Most bytes that one backward scan reads. It is equal to {@link TRANSCRIPT_MAX_BYTES}, so a
+ * file that passes the size cap is read whole, and no early block stays unseen.
+ */
+export const TRANSCRIPT_SCAN_BYTES = TRANSCRIPT_MAX_BYTES;
+
+/** Longest line with a block tag that the reader parses: 4 MiB. A longer one gives `unverified`. */
+export const TRANSCRIPT_LINE_BYTES = 4 * 1024 * 1024;
+
+/** Most distinct fingerprints of one transcript. More give `unverified`. */
+export const MAX_INHERITED_FINGERPRINTS = 4096;
+
+/** Bytes of one read. */
+const CHUNK_BYTES = 64 * 1024;
+
+/** Line feed byte. */
+const LINE_FEED = 0x0a;
+
+/** Deepest nesting of a parsed line that the string walk follows. */
+const MAX_DEPTH = 64;
+
+/** Session IDs that can name a transcript file: URL-safe characters, 8 to 128. */
+const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
+
+/**
+ * Opening tag of a reference block. JSON keeps these bytes as they are, so a line without them
+ * holds no block.
+ */
+const BLOCK_TAG = Buffer.from("<vaultwire-memory-reference>", "utf8");
+
+/**
+ * Why the plugin cannot tell which recalled facts a host session holds. `memory_propose`
+ * refuses with the cause.
+ *
+ * - `no_transcript`: the hook input has no `transcript_path`.
+ * - `too_large`: the transcript is larger than {@link TRANSCRIPT_MAX_BYTES}.
+ * - `unverified`: the transcript fails a limit, does not parse, has too many fingerprints, or
+ *   the read passed its deadline.
+ */
+export const INHERIT_CAUSES = [
+	"no_transcript",
+	"too_large",
+	"unverified",
+] as const;
+
+/** One cause of {@link INHERIT_CAUSES}. */
+export type InheritCause = (typeof INHERIT_CAUSES)[number];
+
+/** Location of one transcript. */
+export interface TranscriptLocation {
+	/** Claude Code config directory. The default is `$CLAUDE_CONFIG_DIR`, else `~/.claude`. */
+	configDir?: string;
+	/** `transcript_path` of the hook input. */
+	transcriptPath: string | undefined;
+	/** `session_id` of the hook input, which names the transcript file. */
+	sessionId: string;
+}
+
+/** Clock of one read. */
+export interface TranscriptReadOptions {
+	/** Current time in milliseconds, on the clock of `deadline`. */
+	now: () => number;
+	/** Time after which the read stops with `unverified`. */
+	deadline: number;
+}
+
+/**
+ * Result of one read: the distinct fingerprints of every condition and learning in the
+ * reference blocks of the transcript, or the cause of a refusal.
+ */
+export type TranscriptRecall =
+	| { status: "read"; fingerprints: string[] }
+	| { status: "refused"; cause: InheritCause };
+
+/** Refusal with the `unverified` cause. */
+const UNVERIFIED: TranscriptRecall = { status: "refused", cause: "unverified" };
+
+/** Claude Code config directory from the environment, else `~/.claude`. */
+function defaultConfigDir(): string {
+	return process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+}
+
+/** A check failed: the read stops with `unverified`. */
+class Unverified extends Error {}
+
+/** True for a file system error with code `ENOENT`. */
+function isMissing(error: unknown): boolean {
+	return (error as { code?: unknown } | null)?.code === "ENOENT";
+}
+
+/**
+ * Open the transcript at `location` with every limit of this module. It gives `missing` when
+ * the file does not exist yet: Claude Code creates the file after the first `UserPromptSubmit`
+ * hook of a new session (probe, 2026-12-13), so such a session has no earlier turns. It
+ * throws {@link Unverified} for every other failed check.
+ */
+async function openTranscript(
+	location: TranscriptLocation & { transcriptPath: string },
+): Promise<{ handle: FileHandle; size: number } | "missing"> {
+	const { transcriptPath, sessionId } = location;
+	if (!SESSION_ID_PATTERN.test(sessionId)) throw new Unverified();
+	const projects = resolve(
+		location.configDir ?? defaultConfigDir(),
+		"projects",
+	);
+	const path = resolve(transcriptPath);
+	if (
+		basename(path) !== `${sessionId}.jsonl` ||
+		dirname(dirname(path)) !== projects
+	)
+		throw new Unverified();
+	let checked: Awaited<ReturnType<typeof lstat>>;
+	try {
+		checked = await lstat(path);
+	} catch (error) {
+		if (isMissing(error)) return "missing";
+		throw new Unverified();
+	}
+	if (!checked.isFile()) throw new Unverified();
+	const [realProjects, realFile] = await Promise.all([
+		realpath(projects),
+		realpath(path),
+	]).catch(() => {
+		throw new Unverified();
+	});
+	if (dirname(dirname(realFile)) !== realProjects) throw new Unverified();
+	const handle = await open(
+		path,
+		constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
+	).catch(() => {
+		throw new Unverified();
+	});
+	try {
+		const opened = await handle.stat();
+		if (
+			!opened.isFile() ||
+			opened.dev !== checked.dev ||
+			opened.ino !== checked.ino
+		)
+			throw new Unverified();
+		return { handle, size: opened.size };
+	} catch (error) {
+		await handle.close();
+		throw error instanceof Unverified ? error : new Unverified();
+	}
+}
+
+/**
+ * Complete lines of the last `limit` bytes of `handle`, last line first. The bytes after the
+ * last line feed are a partial line, and they never come out. It checks `options` before each
+ * read, and throws {@link Unverified} after the deadline.
+ */
+async function* linesBackward(
+	handle: FileHandle,
+	size: number,
+	limit: number,
+	options: TranscriptReadOptions,
+): AsyncGenerator<Buffer> {
+	const floor = Math.max(0, size - limit);
+	let end = size;
+	// Start of the line that the later window began with. It ends without its line feed.
+	let carry: Buffer = Buffer.alloc(0);
+	// True until the scan passes the last line feed of the file.
+	let inPartialTail = true;
+	while (end > floor) {
+		if (options.now() > options.deadline) throw new Unverified();
+		const start = Math.max(floor, end - CHUNK_BYTES);
+		const chunk = Buffer.alloc(end - start);
+		const { bytesRead } = await handle.read(chunk, 0, chunk.length, start);
+		if (bytesRead !== chunk.length) throw new Unverified();
+		const block = Buffer.concat([chunk, carry]);
+		const lastFeed = block.lastIndexOf(LINE_FEED);
+		if (lastFeed < 0) {
+			carry = inPartialTail ? Buffer.alloc(0) : block;
+		} else {
+			let lineEnd = inPartialTail ? lastFeed : block.length;
+			inPartialTail = false;
+			for (
+				let feed = block.lastIndexOf(LINE_FEED, lineEnd - 1);
+				feed >= 0;
+				feed = feed === 0 ? -1 : block.lastIndexOf(LINE_FEED, feed - 1)
+			) {
+				if (lineEnd > feed + 1) yield block.subarray(feed + 1, lineEnd);
+				lineEnd = feed;
+			}
+			carry = block.subarray(0, lineEnd);
+		}
+		end = start;
+	}
+	if (floor === 0 && carry.length > 0) yield carry;
+}
+
+/** Every string in `value`, depth first, to at most {@link MAX_DEPTH} levels. */
+function* strings(value: unknown, depth = 0): Generator<string> {
+	if (typeof value === "string") yield value;
+	else if (depth >= MAX_DEPTH || typeof value !== "object" || value === null)
+		return;
+	else
+		for (const item of Array.isArray(value) ? value : Object.values(value))
+			yield* strings(item, depth + 1);
+}
+
+/**
+ * Read the recall blocks of earlier turns from the transcript at `location`.
+ *
+ * @returns The fingerprints, or a refusal with its cause. A transcript that does not exist yet
+ *   gives no fingerprints. It never throws.
+ */
+export async function transcriptRecall(
+	location: TranscriptLocation,
+	options: TranscriptReadOptions,
+): Promise<TranscriptRecall> {
+	const { transcriptPath } = location;
+	if (transcriptPath === undefined)
+		return { status: "refused", cause: "no_transcript" };
+	let file: Awaited<ReturnType<typeof openTranscript>>;
+	try {
+		file = await openTranscript({ ...location, transcriptPath });
+	} catch {
+		return UNVERIFIED;
+	}
+	if (file === "missing") return { status: "read", fingerprints: [] };
+	try {
+		if (file.size > TRANSCRIPT_MAX_BYTES)
+			return { status: "refused", cause: "too_large" };
+		const found = new Set<string>();
+		for await (const line of linesBackward(
+			file.handle,
+			file.size,
+			TRANSCRIPT_SCAN_BYTES,
+			options,
+		)) {
+			if (!line.includes(BLOCK_TAG)) continue;
+			if (line.length > TRANSCRIPT_LINE_BYTES) return UNVERIFIED;
+			for (const text of strings(JSON.parse(line.toString("utf8"))))
+				for (const fingerprint of referenceFingerprints(text))
+					found.add(fingerprint);
+			if (found.size > MAX_INHERITED_FINGERPRINTS) return UNVERIFIED;
+		}
+		return { status: "read", fingerprints: [...found] };
+	} catch {
+		return UNVERIFIED;
+	} finally {
+		await file.handle.close();
+	}
+}

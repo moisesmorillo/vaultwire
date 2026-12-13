@@ -14,13 +14,20 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import type { SessionKeyResult } from "@memory-claude-code/host-process";
+import {
+	inheritedDirectory,
+	readInheritedRecord,
+	writeInheritedRecord,
+} from "@memory-claude-code/inherited";
 import {
 	bashRun,
 	type HookEventName,
 	type HookPayload,
 	HookPayloadSchema,
 } from "@memory-claude-code/payloads";
+import { transcriptRecall } from "@memory-claude-code/transcript";
 import {
 	automaticRecall,
 	enrollCommand,
@@ -42,6 +49,13 @@ export const NOTICE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Most notice markers that one hook run checks for removal, so a hook stays fast. */
 export const MAX_PRUNED_NOTICES = 32;
+
+/**
+ * Longest time of the transcript read, in milliseconds from the hook start. It runs in
+ * parallel with the recall, so it adds no recall time, and it ends well inside the 15 s hook
+ * timeout. A longer read gives the `unverified` cause.
+ */
+export const TRANSCRIPT_DEADLINE_MS = 1_000;
 
 /** Enroll command text when the program path needs a shell escape. */
 const FALLBACK_ENROLL_COMMAND = 'node "<plugin folder>/dist/cli.js" enroll';
@@ -82,6 +96,11 @@ export interface HookEnvironment {
 	enrollCommand: string;
 	/** Turn ID when the payload has no `prompt_id`. Defaults to a random UUID. */
 	turnId?: () => string;
+	/**
+	 * Claude Code config directory that holds the transcripts. Defaults to
+	 * `$CLAUDE_CONFIG_DIR`, else `~/.claude`. Tests set it.
+	 */
+	claudeConfigDir?: string;
 }
 
 /** Hook events that this plugin handles. */
@@ -121,13 +140,25 @@ function noticeDirectory(runtime: MemoryRuntime): string {
 }
 
 /**
- * Remove notice markers older than {@link NOTICE_TTL_MS}. It checks at most
- * {@link MAX_PRUNED_NOTICES} markers per run, in name order, from a cursor that the previous
- * run stored. So each run goes on where the last one stopped, and every marker is reached.
- * Every failure is ignored.
+ * Remove notice markers and inherited records older than {@link NOTICE_TTL_MS}. Each folder
+ * has its own prune cursor ({@link pruneFolder}). Every failure is ignored.
  */
 async function pruneNotices(runtime: MemoryRuntime): Promise<void> {
-	const directory = noticeDirectory(runtime);
+	await pruneFolder(runtime, noticeDirectory(runtime));
+	await pruneFolder(runtime, inheritedDirectory(runtime));
+}
+
+/**
+ * Remove files of `directory` older than {@link NOTICE_TTL_MS}. It checks at most
+ * {@link MAX_PRUNED_NOTICES} files per run, in name order, from a cursor that the previous
+ * run stored. So each run goes on where the last one stopped, and every file is reached.
+ * Names that start with a dot, such as the cursor and temporary files, never count. Every
+ * failure is ignored.
+ */
+async function pruneFolder(
+	runtime: MemoryRuntime,
+	directory: string,
+): Promise<void> {
 	const cursorPath = join(directory, PRUNE_CURSOR);
 	const names = (await readdir(directory).catch(() => [] as string[]))
 		.filter((name) => !name.startsWith("."))
@@ -217,6 +248,50 @@ export async function handleHook(
 	}
 }
 
+/**
+ * Record the recall blocks of earlier turns of the host session of `context`, once per host
+ * session: a host session that already has a record keeps it. A resume, a continue, a
+ * `/resume` or a `/clear` gives a host session without a record, and its first prompt reads
+ * the transcript. A failed write is ignored: `memory_propose` then finds no record and
+ * refuses with `unverified`. It never throws.
+ */
+async function recordInherited(
+	transcriptPath: string | undefined,
+	context: SessionContext,
+	environment: HookEnvironment,
+): Promise<void> {
+	const { runtime } = environment;
+	try {
+		if (
+			(await readInheritedRecord(
+				runtime,
+				context.sessionKey,
+				context.hostSessionId,
+			)) !== undefined
+		)
+			return;
+		const result = await transcriptRecall(
+			{
+				configDir: environment.claudeConfigDir,
+				transcriptPath,
+				sessionId: context.hostSessionId,
+			},
+			{
+				now: runtime.monotonic ?? (() => performance.now()),
+				deadline: environment.startedAt + TRANSCRIPT_DEADLINE_MS,
+			},
+		);
+		await writeInheritedRecord(runtime, context.sessionKey, {
+			version: 1,
+			host_session_id: context.hostSessionId,
+			cause: result.status === "read" ? null : result.cause,
+			fingerprints: result.status === "read" ? result.fingerprints : [],
+		});
+	} catch {
+		// The missing record makes memory_propose refuse, so a failure here fails closed.
+	}
+}
+
 /** Run the core call of one parsed payload and build its output. */
 async function dispatch(
 	payload: HookPayload,
@@ -226,13 +301,16 @@ async function dispatch(
 	const { runtime } = environment;
 	switch (payload.hook_event_name) {
 		case "UserPromptSubmit": {
-			const outcome = await automaticRecall(runtime, {
-				...context,
-				turnId: payload.prompt_id ?? (environment.turnId ?? randomUUID)(),
-				prompt: payload.prompt,
-				startedAt: environment.startedAt,
-				enrollCommand: environment.enrollCommand,
-			});
+			const [outcome] = await Promise.all([
+				automaticRecall(runtime, {
+					...context,
+					turnId: payload.prompt_id ?? (environment.turnId ?? randomUUID)(),
+					prompt: payload.prompt,
+					startedAt: environment.startedAt,
+					enrollCommand: environment.enrollCommand,
+				}),
+				recordInherited(payload.transcript_path, context, environment),
+			]);
 			if (outcome.notice) return noticeOutput(outcome.notice);
 			return outcome.context
 				? {

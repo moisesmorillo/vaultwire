@@ -12,6 +12,11 @@ const CommonPayloadSchema = z.looseObject({
 	session_id: z.string(),
 	/** Working directory of the host when it called the hook. */
 	cwd: z.string(),
+	/**
+	 * Path of the session transcript, `<config>/projects/<folder>/<session_id>.jsonl`. A
+	 * resume keeps the session ID and the path (probe, 2026-12-13).
+	 */
+	transcript_path: z.string().optional(),
 });
 
 /**

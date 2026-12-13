@@ -44,7 +44,16 @@ interface Step {
 
 /** Environment of every bundle run: a scratch memory home and no other user state. */
 function bundleEnv(home: string): NodeJS.ProcessEnv {
-	return { PATH: process.env.PATH, VAULTWIRE_MEMORY_HOME: home };
+	return {
+		PATH: process.env.PATH,
+		VAULTWIRE_MEMORY_HOME: home,
+		CLAUDE_CONFIG_DIR: claudeConfigDir(home),
+	};
+}
+
+/** Claude Code config directory of the bundle processes: a folder in the test home. */
+function claudeConfigDir(home: string): string {
+	return join(home, "claude-config");
 }
 
 /**
@@ -96,10 +105,24 @@ async function orphanHook(work: string, run: string, home: string) {
 	throw new Error("The orphan hook did not end.");
 }
 
-/** `UserPromptSubmit` payload of `sessionId` in `cwd`. */
-function promptPayload(cwd: string, sessionId: string) {
+/**
+ * `UserPromptSubmit` payload of `sessionId` in `cwd`. With `home`, it names a transcript in the
+ * Claude Code config directory of the bundle processes. That file does not exist, as at the
+ * first prompt of a new session.
+ */
+function promptPayload(cwd: string, sessionId: string, home?: string) {
 	return {
 		session_id: sessionId,
+		...(home === undefined
+			? {}
+			: {
+					transcript_path: join(
+						claudeConfigDir(home),
+						"projects",
+						"-repo",
+						`${sessionId}.jsonl`,
+					),
+				}),
 		cwd,
 		hook_event_name: "UserPromptSubmit",
 		prompt: "fix parseRemote",
@@ -269,7 +292,7 @@ describe("built bundles", () => {
 			[
 				hookStep(
 					"UserPromptSubmit",
-					promptPayload(path, "0193b2c4-0000-7000-8000-000000000006"),
+					promptPayload(path, "0193b2c4-0000-7000-8000-000000000006", home),
 				),
 				{
 					args: [join(pluginRoot, "dist/mcp.js")],

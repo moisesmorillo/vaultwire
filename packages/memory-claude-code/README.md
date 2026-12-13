@@ -72,6 +72,30 @@ The MCP server never gets `session_id`. For each tool call, it reads the host se
 the last hook stored, with `hostSessionOf`, and attaches to that state. A tool call so never
 resets the state of a newer session after a `/clear`.
 
+## Resume guard
+
+`claude --resume`, `claude --continue` and `/resume` give a host session whose core state starts
+empty, but its transcript still holds the reference blocks of earlier turns. So the first
+`UserPromptSubmit` hook of each host session under a session key reads the transcript at
+`transcript_path`. It keeps the core fingerprint of each condition and learning of those blocks
+in `<state>/claude-code/inherited/<session key>.json`. The read runs in parallel with the
+recall, so it adds no recall time.
+
+`memory_propose` checks that record before the core call:
+
+- A `learning` equal to a condition or learning of a transcript block gives `injected_fact`.
+- A transcript that the plugin cannot check gives `session_inherited` with a cause:
+  `no_transcript` (no `transcript_path`), `too_large` (more than 32 MiB) or `unverified` (a
+  symlink, a FIFO, a file outside `<config>/projects`, bad JSON in a block line, a block line
+  over 4 MiB, more than 4096 fingerprints, or a read longer than 1 s).
+- A host session without a record also gives `session_inherited` with `unverified`. This is
+  the case for a session that started before this check, until its next prompt.
+
+The reader opens the file without following a symlink and without a wait, and checks that the
+open file is the checked file. It parses only lines that hold the block tag, and it finds blocks
+in any string of those lines. A block in a user prompt or a file read therefore also counts.
+A transcript that does not exist yet gives no earlier turns.
+
 ## Test evidence
 
 The observer passes the raw fields of each Bash call to `observeTest` of the core: the command,
@@ -97,6 +121,10 @@ pipeline counts only after `set -o pipefail &&` (or `set -euo pipefail &&`,
 | Hook processes get `CLAUDE_PID`, the PID of their Claude Code process. In a nested session (`claude -p` in a Bash tool), hooks get the inner PID. | Probe |
 | On Linux, Node 24 renames its main thread to `MainThread`, so `ps` shows a Claude Code process that runs on Node under that name. Hooks then find it through `CLAUDE_PID`, and the MCP server through the session state file of an ancestor. | Linux container probe |
 | The plugin MCP server is a direct child of Claude Code. It gets no `CLAUDE_PID` of its own, and in a nested session it inherits the outer value. | Probe |
+| `transcript_path` is `<config>/projects/<project folder>/<session_id>.jsonl`. At the first `UserPromptSubmit` of a new session, the file does not exist yet. | Probe |
+| `claude -p --resume <id>` and `claude -p --continue` keep the `session_id` and the `transcript_path` in a new process (new PID). | Probe |
+| `/resume <id>` in a running process keeps the PID. The next hook gets the `session_id` and the `transcript_path` of the resumed session. `/clear` gives a new `session_id` in the same process. | Probe |
+| The transcript keeps a hook `additionalContext` as an `attachment` entry of type `hook_additional_context` with the text in `content`. An MCP tool result is a `user` entry with a `tool_result` block. `api-request-blob` entries hold the same text again. | Probe |
 
 Hooks use `CLAUDE_PID` only when the process table shows that PID above them.
 
@@ -115,8 +143,8 @@ extends past the end of `ps` and its own deadline, whichever comes last.
 
 | Hook | `ps` (two reads) | Core call | Settle waits | Worst case | Timeout |
 |---|---|---|---|---|---|
-| `UserPromptSubmit` | 1 s, overlaps the recall | recall ends by max(1 s, 0.7 s) | 10 s | 11 s | 15 s |
-| `Stop` | 1 s | flush 1.5 s, then marker pruning | 10 s | 12.5 s | 20 s |
+| `UserPromptSubmit` | 1 s, overlaps the recall | recall ends by max(1 s, 0.7 s), and the transcript read (first prompt of a host session) by 1 s plus one 64 KiB read | 10 s | 11 s | 15 s |
+| `Stop` | 1 s | flush 1.5 s, then marker and record pruning | 10 s | 12.5 s | 20 s |
 | `PostToolUse`, `PostToolUseFailure` | 1 s | state lock wait 2 s | 10 s | 13 s | 15 s |
 
 Node start, local file writes and marker pruning (32 file checks at most) take the rest of each

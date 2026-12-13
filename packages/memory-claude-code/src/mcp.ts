@@ -5,6 +5,9 @@
  * MCP endpoints.
  * @packageDocumentation
  */
+
+import { readInheritedRecord } from "@memory-claude-code/inherited";
+import type { InheritCause } from "@memory-claude-code/transcript";
 import {
 	fromJsonSchema,
 	type JsonSchemaType,
@@ -24,6 +27,7 @@ import {
 	SessionNotFoundError,
 	settlePendingFlush,
 	settlePendingRefresh,
+	textFingerprint,
 } from "@vaultwire/memory-core";
 
 /** Name and version that the server reports in `initialize`. */
@@ -37,6 +41,54 @@ const SETTLE_MS = 10_000;
  * changed during the call. It is not an enrollment problem: the next prompt fixes it.
  */
 const SESSION_NOT_STARTED = { reason: "session_not_started" } as const;
+
+/**
+ * Text of the `session_inherited` refusal for each cause. The plugin cannot tell which facts
+ * the earlier turns of this host session recalled, so a candidate could copy one of them.
+ */
+const INHERITED_TEXT: Record<InheritCause, string> = {
+	no_transcript:
+		"Claude Code gave no transcript for this session. The plugin cannot check the recalled facts of earlier turns, so memory_propose is off here. Start a new session to propose.",
+	too_large:
+		"The transcript of this session is too large to check for the recalled facts of earlier turns, so memory_propose is off here. Start a new session to propose.",
+	unverified:
+		"The plugin cannot check the transcript of this session for the recalled facts of earlier turns, so memory_propose is off here. Start a new session to propose.",
+};
+
+/**
+ * Local refusal of a candidate against the inherited record of the host session of
+ * `context`, or `undefined` when the core check can go on. No record of this host session
+ * gives the `unverified` cause: the hook did not record its transcript check. A record with a
+ * cause gives that cause. A `learning` equal, by core fingerprint, to a condition or learning
+ * of a transcript block gives the core reason `injected_fact`. Input without a string
+ * `learning` passes, and the core schema check then refuses it.
+ */
+async function inheritedRefusal(
+	runtime: MemoryRuntime,
+	context: SessionContext,
+	input: unknown,
+): Promise<Record<string, string> | undefined> {
+	const record = await readInheritedRecord(
+		runtime,
+		context.sessionKey,
+		context.hostSessionId,
+	);
+	const cause = record === undefined ? "unverified" : record.cause;
+	if (cause !== null)
+		return {
+			status: "rejected",
+			reason: "session_inherited",
+			cause,
+			message: INHERITED_TEXT[cause],
+		};
+	const learning = (input as { learning?: unknown } | null)?.learning;
+	if (
+		typeof learning === "string" &&
+		record?.fingerprints.includes(textFingerprint(learning))
+	)
+		return { status: "rejected", reason: "injected_fact" };
+	return undefined;
+}
 
 /**
  * Validator that accepts every argument value. The SDK lists the JSON Schema of each tool, but
@@ -116,7 +168,10 @@ async function settled<T>(work: () => Promise<T>): Promise<T> {
 	}
 }
 
-/** Body of `memory_propose`: the core result, or a refusal with a fixed reason. */
+/**
+ * Body of `memory_propose`: the core result, or a refusal with a fixed reason. Before the core
+ * call, it checks the inherited record of the host session ({@link inheritedRefusal}).
+ */
 async function propose(
 	options: MemoryMcpOptions,
 	sessionKey: () => Promise<string | undefined>,
@@ -126,6 +181,8 @@ async function propose(
 		const context = await toolContext(options, sessionKey);
 		if (context === undefined)
 			return textResult({ status: "rejected", ...SESSION_NOT_STARTED }, true);
+		const refusal = await inheritedRefusal(options.runtime, context, input);
+		if (refusal !== undefined) return textResult(refusal, true);
 		const result = await proposeCandidate(options.runtime, context, input);
 		return textResult(result, result.status !== "staged");
 	} catch (error) {

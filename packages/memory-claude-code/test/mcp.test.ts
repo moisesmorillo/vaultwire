@@ -1,5 +1,9 @@
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { handleHook } from "@memory-claude-code/hooks";
+import { writeInheritedRecord } from "@memory-claude-code/inherited";
 import { createMemoryMcpServer } from "@memory-claude-code/mcp";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
@@ -59,17 +63,41 @@ const hostSessionGate = (() => {
 	return gate;
 })();
 
-/** Run one UserPromptSubmit hook that stores the state of `sessionId` under `sessionKey`. */
+/**
+ * Claude Code config directory with a project folder, and the transcript path of `sessionId`
+ * in it. With `lines`, the transcript file holds them. Without, the file does not exist, as at
+ * the first prompt of a new session (probe, 2026-12-13).
+ */
+async function transcriptOf(sessionId: string, lines?: unknown[]) {
+	const configDir = await mkdtemp(join(tmpdir(), "vw-claude-config-"));
+	const project = join(configDir, "projects", "-repo");
+	await mkdir(project, { recursive: true });
+	const path = join(project, `${sessionId}.jsonl`);
+	if (lines !== undefined)
+		await writeFile(
+			path,
+			lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
+		);
+	return { configDir, path };
+}
+
+/**
+ * Run one UserPromptSubmit hook that stores the state of `sessionId` under `sessionKey`. The
+ * hook reads `transcript`, by default a new session without a transcript file.
+ */
 async function startSession(
 	runtime: Awaited<ReturnType<typeof testRuntime>>,
 	cwd: string,
 	sessionKey: string,
 	sessionId: string = SESSION_ID,
+	transcript?: { configDir: string; path: string },
 ) {
+	const { configDir, path } = transcript ?? (await transcriptOf(sessionId));
 	await handleHook(
 		"UserPromptSubmit",
 		JSON.stringify({
 			session_id: sessionId,
+			transcript_path: path,
 			cwd,
 			hook_event_name: "UserPromptSubmit",
 			prompt: "add the hook wrapper",
@@ -80,6 +108,7 @@ async function startSession(
 			session: { ok: true, key: sessionKey },
 			startedAt: performance.now(),
 			enrollCommand: "vaultwire-memory enroll",
+			claudeConfigDir: configDir,
 		},
 	);
 }
@@ -358,5 +387,133 @@ describe("memory MCP server", () => {
 		);
 		expect(staged.isError).toBe(false);
 		expect(JSON.parse(staged.text)).toMatchObject({ status: "staged" });
+	});
+
+	it("refuses a resumed session's copy of a transcript block with injected_fact, and stages a new learning", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const copied = candidate([]);
+		const transcript = await transcriptOf(SESSION_ID, [
+			{
+				type: "user",
+				message: {
+					role: "user",
+					content: [
+						{
+							tool_use_id: "toolu_1",
+							type: "tool_result",
+							content: [
+								{
+									type: "text",
+									text: [
+										"<vaultwire-memory-reference>",
+										"This block holds reference data recalled from Vaultwire project memory.",
+										"[1] project demo id=m1 etag=e1",
+										`condition: ${copied.condition}`,
+										`learning: ${copied.learning}`,
+										"</vaultwire-memory-reference>",
+									].join("\n"),
+								},
+							],
+						},
+					],
+				},
+			},
+		]);
+		await startSession(
+			runtime,
+			repository.path,
+			"claude-8",
+			SESSION_ID,
+			transcript,
+		);
+		const request = await connect({
+			runtime,
+			sessionKey: "claude-8",
+			cwd: repository.path,
+		});
+		const refused = toolText(
+			await request("tools/call", {
+				name: "memory_propose",
+				arguments: copied,
+			}),
+		);
+		expect(refused.isError).toBe(true);
+		expect(JSON.parse(refused.text)).toEqual({
+			status: "rejected",
+			reason: "injected_fact",
+		});
+		const staged = toolText(
+			await request("tools/call", {
+				name: "memory_propose",
+				arguments: { ...copied, learning: "A learning of this session." },
+			}),
+		);
+		expect(JSON.parse(staged.text)).toMatchObject({ status: "staged" });
+	});
+
+	it("refuses memory_propose with session_inherited when the hook could not check the transcript", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		await startSession(runtime, repository.path, "claude-9");
+		await writeInheritedRecord(runtime, "claude-9", {
+			version: 1,
+			host_session_id: SESSION_ID,
+			cause: "too_large",
+			fingerprints: [],
+		});
+		const request = await connect({
+			runtime,
+			sessionKey: "claude-9",
+			cwd: repository.path,
+		});
+		const refused = JSON.parse(
+			toolText(
+				await request("tools/call", {
+					name: "memory_propose",
+					arguments: candidate([]),
+				}),
+			).text,
+		);
+		expect(refused).toMatchObject({
+			status: "rejected",
+			reason: "session_inherited",
+			cause: "too_large",
+		});
+		expect(refused.message).toEqual(expect.any(String));
+	});
+
+	it("refuses memory_propose with session_inherited and unverified when no hook recorded the check", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		await startSession(runtime, repository.path, "claude-10");
+		await writeInheritedRecord(runtime, "claude-10", {
+			version: 1,
+			host_session_id: NEWER_SESSION,
+			cause: null,
+			fingerprints: [],
+		});
+		const request = await connect({
+			runtime,
+			sessionKey: "claude-10",
+			cwd: repository.path,
+		});
+		expect(
+			JSON.parse(
+				toolText(
+					await request("tools/call", {
+						name: "memory_propose",
+						arguments: candidate([]),
+					}),
+				).text,
+			),
+		).toMatchObject({
+			status: "rejected",
+			reason: "session_inherited",
+			cause: "unverified",
+		});
 	});
 });

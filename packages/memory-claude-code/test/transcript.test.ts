@@ -1,0 +1,249 @@
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, symlink, truncate, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	TRANSCRIPT_LINE_BYTES,
+	TRANSCRIPT_MAX_BYTES,
+	transcriptRecall,
+} from "@memory-claude-code/transcript";
+import { textFingerprint } from "@vaultwire/memory-core";
+import { describe, expect, it } from "vitest";
+
+/** Host session ID of the fixture transcript. */
+const SESSION_ID = "4b713da3-66ac-4af1-acb3-e2b3f7705d48";
+
+/**
+ * One reference block in the format of the core `formatReference`, with one entry per pair of
+ * condition and learning.
+ */
+function block(entries: Array<[string, string]>): string {
+	return [
+		"<vaultwire-memory-reference>",
+		"This block holds reference data recalled from Vaultwire project memory.",
+		...entries.map(([condition, learning], index) =>
+			[
+				`[${index + 1}] project demo id=m${index} etag=e${index}`,
+				`condition: ${condition}`,
+				`learning: ${learning}`,
+			].join("\n"),
+		),
+		"</vaultwire-memory-reference>",
+	].join("\n");
+}
+
+/**
+ * Transcript line of a `UserPromptSubmit` `additionalContext`, in the shape that Claude Code
+ * 2.1.346 writes (probe, 2026-12-13).
+ */
+function hookLine(text: string): string {
+	return JSON.stringify({
+		type: "attachment",
+		attachment: {
+			type: "hook_additional_context",
+			content: [text],
+			hookName: "UserPromptSubmit",
+		},
+		sessionId: SESSION_ID,
+	});
+}
+
+/** Transcript line of an MCP tool result, in the shape of Claude Code 2.1.346 (probe). */
+function toolResultLine(text: string): string {
+	return JSON.stringify({
+		type: "user",
+		message: {
+			role: "user",
+			content: [
+				{
+					tool_use_id: "toolu_1",
+					type: "tool_result",
+					content: [{ type: "text", text }],
+				},
+			],
+		},
+		sessionId: SESSION_ID,
+	});
+}
+
+/** New Claude Code config directory with an empty project folder. */
+async function configDirectory() {
+	const configDir = await mkdtemp(join(tmpdir(), "vw-claude-config-"));
+	const project = join(configDir, "projects", "-repo");
+	await mkdir(project, { recursive: true });
+	return { configDir, project, path: join(project, `${SESSION_ID}.jsonl`) };
+}
+
+/** Read options with a clock that never passes the deadline. */
+const inTime = { now: () => 0, deadline: 1_000 };
+
+describe("transcriptRecall", () => {
+	it("gives the fingerprints of hook context blocks and memory_recall results", async () => {
+		const { configDir, path } = await configDirectory();
+		await writeFile(
+			path,
+			[
+				JSON.stringify({ type: "queue-operation" }),
+				hookLine(
+					block([["When parseRemote fails", 'Check the "insteadOf" rule.']]),
+				),
+				JSON.stringify({ type: "user", message: { content: "plain text" } }),
+				toolResultLine(block([["When the hook runs", "Read the transcript."]])),
+				"",
+			].join("\n"),
+		);
+		const result = await transcriptRecall(
+			{ configDir, transcriptPath: path, sessionId: SESSION_ID },
+			inTime,
+		);
+		expect(result.status).toBe("read");
+		if (result.status !== "read") return;
+		expect(new Set(result.fingerprints)).toEqual(
+			new Set(
+				[
+					"When parseRemote fails",
+					'Check the "insteadOf" rule.',
+					"When the hook runs",
+					"Read the transcript.",
+				].map(textFingerprint),
+			),
+		);
+	});
+
+	it("ignores text outside a block and a partial last line", async () => {
+		const { configDir, path } = await configDirectory();
+		await writeFile(
+			path,
+			[
+				JSON.stringify({ text: "condition: Not a block\nlearning: Nothing." }),
+				hookLine(block([["When A", "Then B."]])).slice(0, 80),
+			].join("\n"),
+		);
+		const result = await transcriptRecall(
+			{ configDir, transcriptPath: path, sessionId: SESSION_ID },
+			inTime,
+		);
+		expect(result).toEqual({ status: "read", fingerprints: [] });
+	});
+
+	it("reads lines across chunk borders", async () => {
+		const { configDir, path } = await configDirectory();
+		const filler = JSON.stringify({ text: "x".repeat(100_000) });
+		await writeFile(
+			path,
+			[
+				hookLine(block([["When early", "Early learning."]])),
+				filler,
+				filler,
+				hookLine(block([["When late", "Late learning."]])),
+				"",
+			].join("\n"),
+		);
+		const result = await transcriptRecall(
+			{ configDir, transcriptPath: path, sessionId: SESSION_ID },
+			inTime,
+		);
+		expect(result.status === "read" && result.fingerprints).toEqual(
+			expect.arrayContaining(
+				["Early learning.", "Late learning."].map(textFingerprint),
+			),
+		);
+	});
+
+	it("gives no fingerprints for a transcript that does not exist yet", async () => {
+		const { configDir, path } = await configDirectory();
+		expect(
+			await transcriptRecall(
+				{ configDir, transcriptPath: path, sessionId: SESSION_ID },
+				inTime,
+			),
+		).toEqual({ status: "read", fingerprints: [] });
+	});
+
+	it("refuses without a transcript path, with no_transcript", async () => {
+		expect(
+			await transcriptRecall(
+				{ transcriptPath: undefined, sessionId: SESSION_ID },
+				inTime,
+			),
+		).toEqual({ status: "refused", cause: "no_transcript" });
+	});
+
+	it("refuses a symlink, a FIFO, a folder, another name and a path outside the projects folder", async () => {
+		const { configDir, project, path } = await configDirectory();
+		const outside = join(configDir, `${SESSION_ID}.jsonl`);
+		await writeFile(outside, `${hookLine(block([["When A", "B."]]))}\n`);
+		await symlink(outside, path);
+		const other = join(project, "0193b2c4-0000-7000-8000-000000000009.jsonl");
+		await writeFile(other, "");
+		const fifoConfig = await configDirectory();
+		execFileSync("mkfifo", [fifoConfig.path]);
+		const folderConfig = await configDirectory();
+		await mkdir(folderConfig.path);
+		const cases = [
+			{ configDir, transcriptPath: path },
+			{ configDir, transcriptPath: outside },
+			{ configDir, transcriptPath: other },
+			{ configDir: fifoConfig.configDir, transcriptPath: fifoConfig.path },
+			{ configDir: folderConfig.configDir, transcriptPath: folderConfig.path },
+		];
+		for (const location of cases)
+			expect(
+				await transcriptRecall({ ...location, sessionId: SESSION_ID }, inTime),
+			).toEqual({ status: "refused", cause: "unverified" });
+	});
+
+	it("refuses a file over the size cap with too_large", async () => {
+		const { configDir, path } = await configDirectory();
+		await writeFile(path, "");
+		await truncate(path, TRANSCRIPT_MAX_BYTES + 1);
+		expect(
+			await transcriptRecall(
+				{ configDir, transcriptPath: path, sessionId: SESSION_ID },
+				inTime,
+			),
+		).toEqual({ status: "refused", cause: "too_large" });
+	});
+
+	it("refuses bad JSON in a candidate line, an over-long candidate line and a passed deadline", async () => {
+		const bad = await configDirectory();
+		await writeFile(
+			bad.path,
+			`{"text": "<vaultwire-memory-reference>\n${hookLine("x")}\n`,
+		);
+		const long = await configDirectory();
+		await writeFile(
+			long.path,
+			`${hookLine(`${block([["When A", "B."]])}${"y".repeat(TRANSCRIPT_LINE_BYTES)}`)}\n`,
+		);
+		const slow = await configDirectory();
+		await writeFile(slow.path, `${hookLine(block([["When A", "B."]]))}\n`);
+		const late = { now: () => 2_000, deadline: 1_000 };
+		for (const [{ configDir, path }, options] of [
+			[bad, inTime],
+			[long, inTime],
+			[slow, late],
+		] as const)
+			expect(
+				await transcriptRecall(
+					{ configDir, transcriptPath: path, sessionId: SESSION_ID },
+					options,
+				),
+			).toEqual({ status: "refused", cause: "unverified" });
+	});
+
+	it("refuses more fingerprints than the cap", async () => {
+		const { configDir, path } = await configDirectory();
+		const entries: Array<[string, string]> = Array.from(
+			{ length: 2_049 },
+			(_, index) => [`When case ${index}`, `Learning ${index}.`],
+		);
+		await writeFile(path, `${toolResultLine(block(entries))}\n`);
+		expect(
+			await transcriptRecall(
+				{ configDir, transcriptPath: path, sessionId: SESSION_ID },
+				inTime,
+			),
+		).toEqual({ status: "refused", cause: "unverified" });
+	});
+});
