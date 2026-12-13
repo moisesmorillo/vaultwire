@@ -1,7 +1,8 @@
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
-import type { AuthorizationContext } from "@vaultwire/protocol";
+import type { AdmissionRoute, AuthorizationContext } from "@vaultwire/protocol";
 import { pathKey } from "@vaultwire/protocol";
 import type { BlobStore } from "@worker/application/blobs";
+import type { HistoryVaultGateway } from "@worker/application/history";
 import { prepareTextPayload } from "@worker/application/text-payload";
 import { SqliteAdmissionAuthority } from "@worker/infrastructure/sqlite/admission";
 import type { SqliteCapacityLimits } from "@worker/infrastructure/sqlite/capacity";
@@ -32,6 +33,45 @@ export type TextStoreFixture = {
 	projection: MemoryProjection;
 	setNow: (value: number) => void;
 };
+
+/**
+ * Route-free history gateway over one native text fixture. Every admission call carries `route`,
+ * as the Worker binds it for one matched route.
+ */
+export function fixtureHistoryGateway(
+	fixture: TextStoreFixture,
+	route: AdmissionRoute = "rest",
+): HistoryVaultGateway {
+	return {
+		beginMutation: (context, descriptor, key) =>
+			fixture.store.beginMutation(context, descriptor, route, key),
+		beginRenameSource: (context, reservation, key) =>
+			fixture.store.beginRenameSource(context, reservation, route, key),
+		authorize: (context, intent, admissionId) =>
+			fixture.admissions.authorize(context, intent, route, admissionId),
+		authorizeRenameSource: (context, intent, admissionId, key) =>
+			fixture.admissions.authorizeRenameSource(
+				context,
+				intent,
+				admissionId,
+				route,
+				key,
+			),
+		commitFileCommand: (context, intent, ticketId, command, key) =>
+			fixture.store.commitFileCommand(
+				context,
+				intent,
+				ticketId,
+				command,
+				route,
+				key,
+			),
+		finishAdmission: (context, ticketId, completion) =>
+			fixture.admissions.finish(context, ticketId, completion),
+		readHistory: (context, request) =>
+			fixture.store.readHistory(context, request),
+	};
+}
 
 /** Vector environment of the fixture memory projection. */
 export const TEXT_FIXTURE_MEMORY_ENVIRONMENT = "https://service.test";

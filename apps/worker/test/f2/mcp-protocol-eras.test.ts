@@ -39,12 +39,6 @@ const TOOL_NAMES = [
 	"begin_attachment_upload",
 ];
 
-/**
- * Characters that the instructions keep free for the folder-guide rule of OAB-101, which is about
- * 190 characters long. OAB-101 removes this reserve when it adds that rule.
- */
-const INSTRUCTION_RESERVE = 200;
-
 /** The OAuth provider challenge for a request without a valid bearer token. */
 const OAUTH_CHALLENGE =
 	'Bearer realm="OAuth", resource_metadata="https://service.test/.well-known/oauth-protected-resource/mcp", scope="vault:read vault:write vault:delete"';
@@ -578,9 +572,6 @@ describe("2026-07-28 MCP traffic", () => {
 		const instructions = String(discovered.result?.instructions);
 		expect(initialized.result?.instructions).toBe(instructions);
 		expect(instructions.length).toBeLessThanOrEqual(2_048);
-		expect(instructions.length).toBeLessThanOrEqual(
-			2_048 - INSTRUCTION_RESERVE,
-		);
 		expect(instructions).not.toContain(
 			"After each write, read the note again to verify the change.",
 		);
@@ -610,6 +601,9 @@ describe("2026-07-28 MCP traffic", () => {
 			"give the path",
 			"validate_base",
 			"vaultwire skill",
+			"When a result has guide, read each guide in its chain in full with read_notes before you change notes there.",
+			"Pass their guide_token values in guide_tokens.",
+			"When guide.problems is not empty, do not write there, and tell the user that the owner must fix the guide.",
 		])
 			expect(instructions, rule).toContain(rule);
 	});

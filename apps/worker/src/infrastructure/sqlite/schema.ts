@@ -13,9 +13,10 @@ import {
  * Version 11 adds the agent-memory tables (`memory_*`). Version 12 adds the owner memory
  * controls: owner state, grant kill switches, owner grants and deletion receipts. Version 13
  * adds the capture session counts (`memory_capture_sessions`). Version 14 adds the signed
- * attachment transfer grants (`transfer_grants`).
+ * attachment transfer grants (`transfer_grants`). Version 15 adds the nullable admission route
+ * to `operation_admissions`.
  */
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 
 /** Narrow FTS5 DDL unsupported by the relational model and kept at its engine-specific seam. */
 const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
@@ -56,27 +57,93 @@ const OWNER_REGISTRY_SCHEMA = [
 	...OWNER_REGISTRY_TABLES,
 ] as const;
 
+/**
+ * The generated chain's statement that adds the admission route. The runtime never runs it: it
+ * runs {@link ADMISSION_ROUTE_COLUMN} instead, which also carries the value check.
+ */
+const GENERATED_ROUTE_STATEMENT =
+	"ALTER TABLE `operation_admissions` ADD `route` text;";
+
+/**
+ * Generated `CREATE` statements in chain order, without the route statement. Schemas 6 to 14
+ * derive from these, so they keep the exact pre-15 `operation_admissions` DDL.
+ *
+ * @throws At module load when the chain holds any other non-`CREATE` statement, so a new
+ * migration cannot be dropped silently.
+ */
+const RELATIONAL_CREATE_STATEMENTS: readonly string[] = (() => {
+	const statements = RELATIONAL_SCHEMA_STATEMENTS.filter(
+		(statement) => statement !== GENERATED_ROUTE_STATEMENT,
+	);
+	if (
+		statements.length !== RELATIONAL_SCHEMA_STATEMENTS.length - 1 ||
+		statements.some((statement) => !/^CREATE\s/.test(statement))
+	)
+		throw new Error("Unexpected relational migration statement");
+	return statements;
+})();
+
+/**
+ * Schema-15 column definition of the admission route. `NULL` marks a legacy row from before
+ * schema 15, with an unknown route.
+ */
+const ADMISSION_ROUTE_COLUMN = "route TEXT CHECK (route IN ('mcp','rest'))";
+
+/** Frozen schema-6 through schema-14 admission ledger table, as generated. */
+const OPERATION_ADMISSIONS_SCHEMA_14 = RELATIONAL_CREATE_STATEMENTS.find(
+	(statement) => statement.startsWith("CREATE TABLE `operation_admissions`"),
+);
+
+/** Text in the frozen admission table after which SQLite places an added column. */
+const ADMISSION_COLUMNS_END = "`state` text NOT NULL,\n\tCONSTRAINT";
+
+/**
+ * Current admission ledger table. SQLite stores `ALTER TABLE ... ADD COLUMN` by inserting the
+ * column definition before the first table constraint, so this exact spelling equals an
+ * upgraded schema-14 catalog.
+ *
+ * @throws At module load when the generated table no longer has the expected shape.
+ */
+const OPERATION_ADMISSIONS_SCHEMA = (() => {
+	if (
+		OPERATION_ADMISSIONS_SCHEMA_14 === undefined ||
+		OPERATION_ADMISSIONS_SCHEMA_14.split(ADMISSION_COLUMNS_END).length !== 2
+	)
+		throw new Error("Unexpected admission ledger DDL");
+	return OPERATION_ADMISSIONS_SCHEMA_14.replace(
+		ADMISSION_COLUMNS_END,
+		`\`state\` text NOT NULL, ${ADMISSION_ROUTE_COLUMN},\n\tCONSTRAINT`,
+	);
+})();
+
+/** Current relational DDL: every generated table and index with the schema-15 admission table. */
+const RELATIONAL_SCHEMA = RELATIONAL_CREATE_STATEMENTS.map((statement) =>
+	statement === OPERATION_ADMISSIONS_SCHEMA_14
+		? OPERATION_ADMISSIONS_SCHEMA
+		: statement,
+);
+
 /** Relational DDL introduced only by schema 8. */
-const PACKED_EXPORT_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
+const PACKED_EXPORT_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
 	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?packed_export/.test(
 		statement,
 	),
 );
 
 /** Relational DDL introduced by schema 9 for durable blob-GC marks. */
-const BLOB_GC_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
+const BLOB_GC_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
 	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?blob_gc/.test(statement),
 );
 
 /** Relational DDL introduced by schema 12 for owner memory controls. */
-const OWNER_MEMORY_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
+const OWNER_MEMORY_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
 	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_(?:owner_state|grant_controls|owner_grants|deletion_receipts)/.test(
 		statement,
 	),
 );
 
 /** Relational DDL introduced by schema 13 for capture session counts. */
-const CAPTURE_SESSION_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter(
+const CAPTURE_SESSION_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter(
 	(statement) =>
 		/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_capture_sessions/.test(
 			statement,
@@ -84,7 +151,7 @@ const CAPTURE_SESSION_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter(
 );
 
 /** Relational DDL introduced by schema 14 for signed attachment transfer grants. */
-const TRANSFER_GRANT_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
+const TRANSFER_GRANT_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
 	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?transfer_grants/.test(
 		statement,
 	),
@@ -94,7 +161,7 @@ const TRANSFER_GRANT_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
  * Relational DDL introduced by schema 11 for agent memory: every `memory_*` table and index
  * except the schema-12 owner memory objects and the schema-13 capture session objects.
  */
-const MEMORY_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter(
+const MEMORY_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter(
 	(statement) =>
 		/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_/.test(statement) &&
 		!OWNER_MEMORY_SCHEMA.includes(statement) &&
@@ -105,7 +172,7 @@ const MEMORY_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter(
  * Relational DDL of schemas 9 and 10: every relational object except the memory objects and
  * the schema-14 transfer grants.
  */
-const RELATIONAL_SCHEMA_10 = RELATIONAL_SCHEMA_STATEMENTS.filter(
+const RELATIONAL_SCHEMA_10 = RELATIONAL_CREATE_STATEMENTS.filter(
 	(statement) =>
 		!MEMORY_SCHEMA.includes(statement) &&
 		!OWNER_MEMORY_SCHEMA.includes(statement) &&
@@ -180,12 +247,19 @@ const SCHEMA_13 = [
 	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");
 
+/** Exact schema-14 catalog before the admission route column. */
+const SCHEMA_14 = [
+	...RELATIONAL_CREATE_STATEMENTS,
+	FTS_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA,
+].join("\n");
+
 /** Frozen schema-6 DDL used only to validate an exact supported upgrade source. */
 const SCHEMA_6 = [...RELATIONAL_SCHEMA_7, FTS_SCHEMA].join("\n");
 
 /** Current bootstrap DDL includes every versioned relational migration and owner table. */
 export const SCHEMA = [
-	...RELATIONAL_SCHEMA_STATEMENTS,
+	...RELATIONAL_SCHEMA,
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");
@@ -278,7 +352,7 @@ function isCanonicalSafeInteger(value: string, nonNegative: boolean): boolean {
 }
 
 /**
- * Creates a fresh schema-14 vault, upgrades exact schema-6 through schema-13 stores, or validates schema 14.
+ * Creates a fresh schema-15 vault, upgrades exact schema-6 through schema-14 stores, or validates schema 15.
  * Older and unsupported stores fail without repair, replacement, or epoch changes.
  * All DDL and initial metadata writes run synchronously in one Durable SQLite transaction.
  * @param storage - The native storage belonging to this vault Durable Object.
@@ -342,6 +416,8 @@ export function initializeVaultStorage(
 			upgradeSchema12(tx);
 			validateCurrentSchema(tx, SCHEMA_13, "13");
 			upgradeSchema13(tx);
+			validateCurrentSchema(tx, SCHEMA_14, "14");
+			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -362,6 +438,8 @@ export function initializeVaultStorage(
 			upgradeSchema12(tx);
 			validateCurrentSchema(tx, SCHEMA_13, "13");
 			upgradeSchema13(tx);
+			validateCurrentSchema(tx, SCHEMA_14, "14");
+			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -380,6 +458,8 @@ export function initializeVaultStorage(
 			upgradeSchema12(tx);
 			validateCurrentSchema(tx, SCHEMA_13, "13");
 			upgradeSchema13(tx);
+			validateCurrentSchema(tx, SCHEMA_14, "14");
+			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -396,6 +476,8 @@ export function initializeVaultStorage(
 			upgradeSchema12(tx);
 			validateCurrentSchema(tx, SCHEMA_13, "13");
 			upgradeSchema13(tx);
+			validateCurrentSchema(tx, SCHEMA_14, "14");
+			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -410,6 +492,8 @@ export function initializeVaultStorage(
 			upgradeSchema12(tx);
 			validateCurrentSchema(tx, SCHEMA_13, "13");
 			upgradeSchema13(tx);
+			validateCurrentSchema(tx, SCHEMA_14, "14");
+			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -422,6 +506,8 @@ export function initializeVaultStorage(
 			upgradeSchema12(tx);
 			validateCurrentSchema(tx, SCHEMA_13, "13");
 			upgradeSchema13(tx);
+			validateCurrentSchema(tx, SCHEMA_14, "14");
+			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -432,6 +518,8 @@ export function initializeVaultStorage(
 			upgradeSchema12(tx);
 			validateCurrentSchema(tx, SCHEMA_13, "13");
 			upgradeSchema13(tx);
+			validateCurrentSchema(tx, SCHEMA_14, "14");
+			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -440,6 +528,16 @@ export function initializeVaultStorage(
 			readAndValidateMetadata(tx, "13");
 			validateExpectedObjects(actualObjects, SCHEMA_13);
 			upgradeSchema13(tx);
+			validateCurrentSchema(tx, SCHEMA_14, "14");
+			upgradeSchema14(tx);
+			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
+			return;
+		}
+		if (version === "14") {
+			rejectUnexpectedCatalogObjects(catalogObjects, tableKinds, SCHEMA_14);
+			readAndValidateMetadata(tx, "14");
+			validateExpectedObjects(actualObjects, SCHEMA_14);
+			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -464,8 +562,7 @@ function createFreshVault(
 	createEpoch: () => string,
 	now: () => number,
 ): void {
-	for (const statement of RELATIONAL_SCHEMA_STATEMENTS)
-		tx.run(sql.raw(statement));
+	for (const statement of RELATIONAL_SCHEMA) tx.run(sql.raw(statement));
 	tx.run(sql.raw(FTS_SCHEMA));
 	for (const statement of OWNER_REGISTRY_SCHEMA) tx.run(sql.raw(statement));
 	const epoch = createEpoch();
@@ -619,6 +716,21 @@ function upgradeSchema12(tx: VaultTransaction): void {
 function upgradeSchema13(tx: VaultTransaction): void {
 	for (const statement of TRANSFER_GRANT_SCHEMA) tx.run(sql.raw(statement));
 	tx.run(sql`UPDATE meta SET value = '14' WHERE key = 'schema_version'`);
+}
+
+/**
+ * Upgrade one exact schema-14 store to schema 15: add the nullable admission route. Existing
+ * admission rows read `NULL` (legacy, unknown route); no row, epoch, or other metadata changes.
+ * A Worker built before schema 15 rejects the upgraded store, so recovery after deployment is
+ * roll-forward only.
+ */
+function upgradeSchema14(tx: VaultTransaction): void {
+	tx.run(
+		sql.raw(
+			`ALTER TABLE operation_admissions ADD COLUMN ${ADMISSION_ROUTE_COLUMN}`,
+		),
+	);
+	tx.run(sql`UPDATE meta SET value = '15' WHERE key = 'schema_version'`);
 }
 
 /** Validate catalog objects and metadata after one atomic version upgrade. */

@@ -5,6 +5,8 @@ import type {
 	BlobMetadata,
 	ByteRangeSelection,
 	FileFailure,
+	FolderGuide,
+	GuideReadOptions,
 	IdempotencyKey,
 	TextMutationDescriptor,
 	TextMutationIntent,
@@ -42,19 +44,27 @@ export interface BlobStore {
 	): Promise<BlobEvidence>;
 }
 
-/** Result of an authorized current or retained blob metadata lookup. */
+/**
+ * Result of an authorized current or retained blob metadata lookup. `guide` appears only on an
+ * MCP-route read with the folder-guide feature on and a non-empty chain. A blob read never
+ * carries a guide token.
+ */
 export type BlobMetadataReadResult =
-	| { ok: true; body: BlobMetadata }
+	| { ok: true; body: BlobMetadata; guide?: FolderGuide }
 	| { ok: false; failure: FileFailure };
 
 /** Authority gateway for atomically publishing verified blob references. */
 export interface BlobVaultGateway {
-	/** Check current policy and ticket state before using external stored bytes. */
+	/**
+	 * Check current policy and ticket state before using external stored bytes. `guideTokens` are
+	 * the MCP `guide_tokens` of the call. Only an MCP gateway forwards them.
+	 */
 	commitBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
 		key?: IdempotencyKey,
+		guideTokens?: readonly string[],
 	): Promise<TextMutationResult>;
 	/** Bind the full intent and replay a matching receipt under current policy before storage. */
 	authorizeBlob(
@@ -63,11 +73,15 @@ export interface BlobVaultGateway {
 		admissionId: string,
 		key?: IdempotencyKey,
 	): Promise<BlobAuthorizationResult>;
-	/** Select immutable blob metadata under the active response ticket and current read policy. */
+	/**
+	 * Select immutable blob metadata under the active response ticket and current read policy.
+	 * `guide` comes only from MCP reads. It asks for the guide chain of the path.
+	 */
 	readBlobMetadata(
 		context: AuthorizationContext,
 		request: TextReadRequest,
 		admissionId: string,
+		guide?: GuideReadOptions,
 	): Promise<BlobMetadataReadResult>;
 }
 

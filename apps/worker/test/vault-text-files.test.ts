@@ -11,6 +11,7 @@ import { prepareTextPayload } from "@worker/application/text-payload";
 import type { TextStoreFixture } from "@worker/test-fixtures/text-files";
 import {
 	captureTextStoreState,
+	fixtureHistoryGateway,
 	seedLiveTextState,
 	TEXT_FIXTURE_CONTEXT,
 	TEXT_FIXTURE_EPOCH,
@@ -63,12 +64,14 @@ async function authorizeMutation(
 	const lease = await fixture.store.beginMutation(
 		context,
 		descriptor,
+		"rest",
 		idempotencyKey,
 	);
 	if (!lease.ok) throw new Error(`Begin failed: ${lease.failure.kind}`);
 	const admission = await fixture.admissions.authorize(
 		context,
 		intent,
+		"rest",
 		lease.lease.admission_id,
 	);
 	if (!admission.ok)
@@ -90,6 +93,7 @@ async function commitMutation(
 		intent,
 		authorized.ticketId,
 		content,
+		"rest",
 		authorized.idempotencyKey,
 	);
 }
@@ -304,6 +308,7 @@ describe("native conditional text storage", () => {
 				intent,
 				authorized.ticketId,
 				content,
+				"rest",
 				authorized.idempotencyKey,
 			);
 			expect(first).toMatchObject({ ok: true, response: { status: 201 } });
@@ -318,6 +323,7 @@ describe("native conditional text storage", () => {
 					intent,
 					authorized.ticketId,
 					content,
+					"rest",
 					authorized.idempotencyKey,
 				),
 			).toEqual({ ...first, replayed: true });
@@ -392,6 +398,7 @@ describe("native conditional text storage", () => {
 					intent,
 					authorized.ticketId,
 					content,
+					"rest",
 					authorized.idempotencyKey,
 				);
 				expect(result).toEqual({
@@ -440,12 +447,14 @@ describe("native conditional text storage", () => {
 			const reservation = await fixture.coordinator.beginMutation(
 				TEXT_FIXTURE_CONTEXT,
 				descriptor,
+				"rest",
 			);
 			if (!reservation.ok)
 				throw new Error(`Reservation failed: ${reservation.failure.kind}`);
 			const admission = await fixture.admissions.authorize(
 				TEXT_FIXTURE_CONTEXT,
 				command.intent,
+				"rest",
 				reservation.lease.admission_id,
 			);
 			if (!admission.ok)
@@ -455,6 +464,7 @@ describe("native conditional text storage", () => {
 				command.intent,
 				admission.ticket.id,
 				command,
+				"rest",
 			);
 			expect(result).toMatchObject({
 				ok: true,
@@ -524,6 +534,7 @@ describe("native conditional text storage", () => {
 			const reservation = await fixture.coordinator.beginMutation(
 				TEXT_FIXTURE_CONTEXT,
 				descriptor,
+				"rest",
 				command.key,
 			);
 			if (!reservation.ok)
@@ -531,6 +542,7 @@ describe("native conditional text storage", () => {
 			const admission = await fixture.admissions.authorize(
 				TEXT_FIXTURE_CONTEXT,
 				command.intent,
+				"rest",
 				reservation.lease.admission_id,
 			);
 			if (!admission.ok)
@@ -540,6 +552,7 @@ describe("native conditional text storage", () => {
 				command.intent,
 				admission.ticket.id,
 				command,
+				"rest",
 			);
 			expect(result).toMatchObject({ ok: true });
 			expect(
@@ -566,15 +579,20 @@ describe("native conditional text storage", () => {
 					unsupportedIntent,
 					"unused-ticket",
 					undefined,
+					"rest",
 				),
 			).toEqual({ ok: false, failure: { kind: "invalid_request" } });
 			expect(
-				await fixture.store.beginMutation(TEXT_FIXTURE_CONTEXT, {
-					op: "put",
-					epoch: TEXT_FIXTURE_EPOCH,
-					paths: ["archive/data.bin"],
-					precondition: { kind: "absent" },
-				}),
+				await fixture.store.beginMutation(
+					TEXT_FIXTURE_CONTEXT,
+					{
+						op: "put",
+						epoch: TEXT_FIXTURE_EPOCH,
+						paths: ["archive/data.bin"],
+						precondition: { kind: "absent" },
+					},
+					"rest",
+				),
 			).toMatchObject({ ok: true });
 			const before = captureTextStoreState(fixture.storage);
 			const command = FileCommandSchema.parse({
@@ -590,17 +608,7 @@ describe("native conditional text storage", () => {
 				content: "",
 				key: "binary-append-key-01",
 			});
-			const gateway = {
-				beginMutation: fixture.store.beginMutation.bind(fixture.store),
-				beginRenameSource: fixture.store.beginRenameSource.bind(fixture.store),
-				authorize: fixture.admissions.authorize.bind(fixture.admissions),
-				authorizeRenameSource: fixture.admissions.authorizeRenameSource.bind(
-					fixture.admissions,
-				),
-				commitFileCommand: fixture.store.commitFileCommand.bind(fixture.store),
-				finishAdmission: fixture.admissions.finish.bind(fixture.admissions),
-				readHistory: fixture.store.readHistory.bind(fixture.store),
-			};
+			const gateway = fixtureHistoryGateway(fixture);
 			let bodyReads = 0;
 			const result = await executeFileCommand(
 				gateway,
@@ -621,15 +629,19 @@ describe("native conditional text storage", () => {
 			expect(bodyReads).toBe(1);
 			expect(captureTextStoreState(fixture.storage)).toEqual(before);
 			expect(
-				await fixture.store.beginMutation(TEXT_FIXTURE_CONTEXT, {
-					op: "delete",
-					epoch: TEXT_FIXTURE_EPOCH,
-					paths: ["archive/data.bin"],
-					precondition: {
-						kind: "match",
-						etag: formatETag(TEXT_FIXTURE_EPOCH, 1),
+				await fixture.store.beginMutation(
+					TEXT_FIXTURE_CONTEXT,
+					{
+						op: "delete",
+						epoch: TEXT_FIXTURE_EPOCH,
+						paths: ["archive/data.bin"],
+						precondition: {
+							kind: "match",
+							etag: formatETag(TEXT_FIXTURE_EPOCH, 1),
+						},
 					},
-				}),
+					"rest",
+				),
 			).toMatchObject({ ok: true });
 		});
 	});
@@ -936,6 +948,7 @@ describe("native conditional text storage", () => {
 					intent,
 					auth.ticketId,
 					"changed",
+					"rest",
 					auth.idempotencyKey,
 				),
 			).rejects.toThrow("Unsafe text revision or sequence");
@@ -958,6 +971,7 @@ describe("native conditional text storage", () => {
 					intent,
 					auth.ticketId,
 					"new",
+					"rest",
 					auth.idempotencyKey,
 				),
 			).rejects.toThrow("Unsafe text revision or sequence");
@@ -988,6 +1002,7 @@ describe("native conditional text storage", () => {
 					intent,
 					auth.ticketId,
 					"new",
+					"rest",
 					auth.idempotencyKey,
 				),
 			).rejects.toThrow("Unsafe text change sequence");
@@ -1010,6 +1025,7 @@ describe("native conditional text storage", () => {
 					intent,
 					auth.ticketId,
 					"new",
+					"rest",
 					auth.idempotencyKey,
 				),
 			).rejects.toThrow("Unsafe live file counter");
@@ -1083,6 +1099,7 @@ describe("native conditional text storage", () => {
 					intent,
 					auth.ticketId,
 					content,
+					"rest",
 					auth.idempotencyKey,
 				),
 			).toEqual({ ok: false, failure: { kind: "text_too_large" } });
@@ -1240,6 +1257,7 @@ describe("native conditional text storage", () => {
 					paths: intent.paths,
 					precondition: intent.precondition,
 				},
+				"rest",
 				key,
 			);
 			expect(lease.ok).toBe(true);
@@ -1247,6 +1265,7 @@ describe("native conditional text storage", () => {
 			const ticket = await fixture.admissions.authorize(
 				TEXT_FIXTURE_CONTEXT,
 				intent,
+				"rest",
 				lease.lease.admission_id,
 			);
 			expect(ticket.ok).toBe(true);
@@ -1257,6 +1276,7 @@ describe("native conditional text storage", () => {
 					intent,
 					ticket.ticket.id,
 					"tampered",
+					"rest",
 					key,
 				),
 			).toEqual({ ok: false, failure: { kind: "invalid_request" } });
@@ -1370,6 +1390,7 @@ describe("native conditional text storage", () => {
 					intent,
 					auth.ticketId,
 					"after",
+					"rest",
 					auth.idempotencyKey,
 				),
 			).rejects.toThrow("update receipt failure");
@@ -1405,6 +1426,7 @@ describe("native conditional text storage", () => {
 					intent,
 					auth.ticketId,
 					undefined,
+					"rest",
 					auth.idempotencyKey,
 				),
 			).rejects.toThrow("delete counter failure");
@@ -1549,6 +1571,7 @@ describe("native conditional text storage", () => {
 						paths: stale.paths,
 						precondition: stale.precondition,
 					},
+					"rest",
 					IdempotencyKeySchema.parse("stale-epoch-001"),
 				),
 			).toEqual({

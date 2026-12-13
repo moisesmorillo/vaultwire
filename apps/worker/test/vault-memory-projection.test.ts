@@ -160,16 +160,21 @@ async function mutate(
 		payload_hash: payload.payload_hash,
 		size: payload.size,
 	});
-	const lease = await fixture.coordinator.beginMutation(TEXT_FIXTURE_CONTEXT, {
-		op,
-		epoch: TEXT_FIXTURE_EPOCH,
-		paths: [path],
-		precondition,
-	});
+	const lease = await fixture.coordinator.beginMutation(
+		TEXT_FIXTURE_CONTEXT,
+		{
+			op,
+			epoch: TEXT_FIXTURE_EPOCH,
+			paths: [path],
+			precondition,
+		},
+		"rest",
+	);
 	if (!lease.ok) throw new Error(`begin failed: ${lease.failure.kind}`);
 	const ticket = await fixture.admissions.authorize(
 		TEXT_FIXTURE_CONTEXT,
 		intent,
+		"rest",
 		lease.lease.admission_id,
 	);
 	if (!ticket.ok) throw new Error(`authorize failed: ${ticket.failure.kind}`);
@@ -178,6 +183,7 @@ async function mutate(
 		intent,
 		ticket.ticket.id,
 		op === "put" ? content : undefined,
+		"rest",
 	);
 	expect(result).toMatchObject({ ok: true });
 	return result;
@@ -224,12 +230,14 @@ async function rename(fixture: TextStoreFixture, from: string, to: string) {
 			path: from,
 			if_match: intent.precondition.etag,
 		}),
+		"rest",
 	);
 	if (!lease.ok) throw new Error(`rename begin failed: ${lease.failure.kind}`);
 	const ticket = await fixture.admissions.authorizeRenameSource(
 		TEXT_FIXTURE_CONTEXT,
 		intent,
 		lease.lease.admission_id,
+		"rest",
 	);
 	if (!ticket.ok)
 		throw new Error(`rename authorize failed: ${ticket.failure.kind}`);
@@ -238,6 +246,7 @@ async function rename(fixture: TextStoreFixture, from: string, to: string) {
 		intent,
 		ticket.ticket.id,
 		FileCommandSchema.parse({ op: "rename", intent, body: { to } }),
+		"rest",
 	);
 	expect(result).toMatchObject({ ok: true });
 	return result;
@@ -277,12 +286,14 @@ async function restore(
 			paths: [path],
 			precondition: intent.precondition,
 		},
+		"rest",
 		IdempotencyKeySchema.parse(key),
 	);
 	if (!lease.ok) throw new Error(`restore begin failed: ${lease.failure.kind}`);
 	const ticket = await fixture.admissions.authorize(
 		TEXT_FIXTURE_CONTEXT,
 		intent,
+		"rest",
 		lease.lease.admission_id,
 	);
 	if (!ticket.ok)
@@ -292,6 +303,7 @@ async function restore(
 		intent,
 		ticket.ticket.id,
 		command,
+		"rest",
 		key,
 	);
 	expect(result).toMatchObject({ ok: true });

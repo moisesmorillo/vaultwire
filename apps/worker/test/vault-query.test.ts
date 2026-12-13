@@ -86,12 +86,14 @@ async function mutate(
 			paths: intent.paths,
 			precondition: intent.precondition,
 		},
+		"rest",
 		key,
 	);
 	if (!reservation.ok) throw new Error(reservation.failure.kind);
 	const authorized = await stub.authorize(
 		context,
 		intent,
+		"rest",
 		reservation.lease.admission_id,
 	);
 	if (!authorized.ok) throw new Error(authorized.failure.kind);
@@ -100,6 +102,7 @@ async function mutate(
 		intent,
 		authorized.ticket.id,
 		content,
+		"rest",
 		key,
 	);
 	if (!result.ok) throw new Error(result.failure.kind);
@@ -118,7 +121,7 @@ async function rename(
 		path: source,
 		if_match: formatETag(epoch, revision),
 	});
-	const lease = await stub.beginRenameSource(context, reservation);
+	const lease = await stub.beginRenameSource(context, reservation, "rest");
 	if (!lease.ok) throw new Error(lease.failure.kind);
 	const body = { to: destination };
 	const payload = JSON.stringify(body);
@@ -134,6 +137,7 @@ async function rename(
 		context,
 		intent,
 		lease.lease.admission_id,
+		"rest",
 	);
 	if (!authorized.ok) throw new Error(authorized.failure.kind);
 	const result = await stub.commitFileCommand(
@@ -141,6 +145,7 @@ async function rename(
 		intent,
 		authorized.ticket.id,
 		{ op: "rename", intent, body },
+		"rest",
 	);
 	if (!result.ok) throw new Error(result.failure.kind);
 }
@@ -154,13 +159,17 @@ async function query(
 	input: Partial<NoteQueryRequest>,
 	scanBytes?: number,
 ): Promise<NoteQueryResponse> {
-	const authorized = await stub.authorize(context, {
-		op: "read",
-		paths: [],
-		precondition: { kind: "none" },
-		payload_hash: EMPTY_PAYLOAD_HASH,
-		size: 0,
-	});
+	const authorized = await stub.authorize(
+		context,
+		{
+			op: "read",
+			paths: [],
+			precondition: { kind: "none" },
+			payload_hash: EMPTY_PAYLOAD_HASH,
+			size: 0,
+		},
+		"rest",
+	);
 	if (!authorized.ok) throw new Error(authorized.failure.kind);
 	const request = NoteQueryRequestSchema.parse(input);
 	try {
@@ -288,13 +297,17 @@ describe("native structured query", () => {
 		expect(page(await query(stub, {})).rows.map((row) => row.path)).toEqual([
 			"Q/own.md",
 		]);
-		const authorized = await stub.authorize(context, {
-			op: "read",
-			paths: [],
-			precondition: { kind: "none" },
-			payload_hash: EMPTY_PAYLOAD_HASH,
-			size: 0,
-		});
+		const authorized = await stub.authorize(
+			context,
+			{
+				op: "read",
+				paths: [],
+				precondition: { kind: "none" },
+				payload_hash: EMPTY_PAYLOAD_HASH,
+				size: 0,
+			},
+			"rest",
+		);
 		if (!authorized.ok) throw new Error(authorized.failure.kind);
 		expect(
 			await stub.queryNotes(

@@ -1,4 +1,5 @@
 import type {
+	AdmissionRoute,
 	AuthorizationContext,
 	HistoryRequest,
 	IdempotencyKey,
@@ -38,6 +39,16 @@ import type {
 	BlobStore,
 } from "@worker/application/blobs";
 import { FileOperationDenied } from "@worker/application/files";
+import {
+	describeGuideChain,
+	type GuideDelivery,
+	type GuideReadSelection,
+	type GuideWriteGate,
+	isGuidePath,
+	isUsableGuideSize,
+	requestsGuideToken,
+} from "@worker/application/folder-guides";
+import type { DeliveredRead } from "@worker/application/guide-tokens";
 import type { ImmutableFileCommand } from "@worker/application/history";
 import {
 	bodyReadWindow,
@@ -56,6 +67,10 @@ import {
 	changeLogicalPayloadBytes,
 	revisionLogicalPayloadBytes,
 } from "@worker/infrastructure/sqlite/capacity";
+import {
+	ensureGuideTokenKey,
+	readGuideChain,
+} from "@worker/infrastructure/sqlite/folder-guides";
 import { SqliteHistoryStore } from "@worker/infrastructure/sqlite/history";
 import type { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import {
@@ -92,10 +107,11 @@ export class SqliteTextStore {
 		this.history = new SqliteHistoryStore(storage, coordinator, ports);
 	}
 
-	/** Reserve a ticket and optional idempotency claim for a text mutation. */
+	/** Reserve a ticket on `route` and an optional idempotency claim for a text mutation. */
 	async beginMutation(
 		context: AuthorizationContext,
 		descriptor: OperationDescriptor,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationBeginResult> {
 		const parsed = OperationDescriptorSchema.safeParse(descriptor);
@@ -109,10 +125,10 @@ export class SqliteTextStore {
 				return { ok: false, failure: { kind: "invalid_request" } };
 			if (key === undefined)
 				return { ok: false, failure: { kind: "idempotency_key_required" } };
-			return this.coordinator.beginMutation(context, parsed.data, key);
+			return this.coordinator.beginMutation(context, parsed.data, route, key);
 		}
 		if (parsed.data.op === "restore")
-			return this.coordinator.beginMutation(context, parsed.data, key);
+			return this.coordinator.beginMutation(context, parsed.data, route, key);
 		const textDescriptor = TextMutationDescriptorSchema.safeParse(parsed.data);
 		if (!textDescriptor.success)
 			return { ok: false, failure: { kind: "invalid_request" } };
@@ -122,16 +138,26 @@ export class SqliteTextStore {
 			parsed.data.op !== "delete"
 		)
 			return { ok: false, failure: { kind: "not_implemented" } };
-		return this.coordinator.beginMutation(context, textDescriptor.data, key);
+		return this.coordinator.beginMutation(
+			context,
+			textDescriptor.data,
+			route,
+			key,
+		);
 	}
 
-	/** Recompute payload identity, consume the ticket, and publish text plus receipt atomically. */
+	/**
+	 * Recompute payload identity, consume the ticket on `route`, and publish text plus receipt
+	 * atomically. `gate` is the MCP write gate of the publication transaction.
+	 */
 	async commitText(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
 		content: string | undefined,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		gate?: GuideWriteGate,
 	): Promise<TextMutationResult> {
 		const parsed = TextMutationIntentSchema.safeParse(intent);
 		if (!parsed.success)
@@ -180,8 +206,14 @@ export class SqliteTextStore {
 		if (!Number.isSafeInteger(now))
 			return { ok: false, failure: { kind: "invalid_request" } };
 		try {
-			return this.coordinator.commit(context, operation, ticketId, key, (tx) =>
-				publishText(tx, context, operationIntent, content, now),
+			return this.coordinator.commit(
+				context,
+				operation,
+				ticketId,
+				route,
+				key,
+				(tx) => publishText(tx, context, operationIntent, content, now),
+				gate,
 			);
 		} catch (error) {
 			if (error instanceof FileOperationDenied)
@@ -190,12 +222,19 @@ export class SqliteTextStore {
 		}
 	}
 
-	/** Verify immutable R2 evidence, then atomically publish one blob reference. */
+	/**
+	 * Verify immutable R2 evidence, then atomically publish one blob reference under the ticket on
+	 * `route`. `gate` is the MCP write gate of the publication transaction. The upload bytes are
+	 * already stored when it runs, so a refused upload leaves them unreferenced, as any refused
+	 * blob commit does.
+	 */
 	async commitBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		gate?: GuideWriteGate,
 	): Promise<TextMutationResult> {
 		const parsed = TextMutationIntentSchema.safeParse(intent);
 		if (!parsed.success || parsed.data.op !== "put")
@@ -221,6 +260,7 @@ export class SqliteTextStore {
 			context,
 			operation,
 			ticketId,
+			route,
 			key,
 		);
 		if (preflight) return preflight;
@@ -261,6 +301,7 @@ export class SqliteTextStore {
 				context,
 				operation,
 				ticketId,
+				route,
 				key,
 				(tx) => {
 					assertBlobGcPublicationFence(
@@ -270,6 +311,7 @@ export class SqliteTextStore {
 					);
 					return publishBlob(tx, context, operationIntent, now);
 				},
+				gate,
 			);
 		} catch (error) {
 			if (error instanceof FileOperationDenied)
@@ -297,30 +339,47 @@ export class SqliteTextStore {
 		});
 	}
 
-	/** Reserve rename source capacity before the body reveals its destination. */
+	/** Reserve rename source capacity on `route` before the body reveals its destination. */
 	beginRenameSource(
 		context: AuthorizationContext,
 		reservation: RenameReservation,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	) {
-		return this.coordinator.beginRenameSource(context, reservation, key);
+		return this.coordinator.beginRenameSource(context, reservation, route, key);
 	}
 
-	/** Commit one native history command through the shared admission coordinator. */
+	/**
+	 * Commit one native history command through the shared admission coordinator, under the ticket
+	 * on `route`, with the optional MCP write `gate`.
+	 */
 	commitFileCommand(
 		context: AuthorizationContext,
 		intent: OperationIntent,
 		ticketId: string,
 		command: ImmutableFileCommand,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		gate?: GuideWriteGate,
 	): Promise<TextMutationResult> {
 		return this.history.commitFileCommand(
 			context,
 			intent,
 			ticketId,
 			command,
+			route,
 			key,
+			gate,
 		);
+	}
+
+	/**
+	 * Return the guide token key text in its own short transaction, creating it on first use, or
+	 * `undefined` when the stored value is not a valid key. The Vault calls it before an MCP write
+	 * with the feature on, then verifies the tokens outside any transaction.
+	 */
+	guideTokenKey(): string | undefined {
+		return this.db.transaction((tx) => ensureGuideTokenKey(tx));
 	}
 
 	/** Read retained content-free history metadata after native policy checks. */
@@ -328,11 +387,17 @@ export class SqliteTextStore {
 		return this.history.readHistory(context, request);
 	}
 
-	/** Select blob metadata under current policy. A supplied response ticket also fences selection in the same transaction. */
+	/**
+	 * Select blob metadata under current policy. A supplied response ticket also fences selection
+	 * in the same transaction. With `guide`, the same transaction also looks up the guide chain of
+	 * the path and returns it as `guide` when it is not empty. A blob read never records a guide
+	 * delivery.
+	 */
 	async readBlobMetadata(
 		context: AuthorizationContext,
 		request: TextReadRequest,
 		admissionId?: string,
+		guide?: GuideReadSelection,
 	): Promise<BlobMetadataReadResult> {
 		const parsed = TextReadRequestSchema.safeParse(request);
 		if (!parsed.success)
@@ -365,7 +430,7 @@ export class SqliteTextStore {
 				if (operation !== undefined && admissionId !== undefined) {
 					if (!this.ports.admissions)
 						throw new Error("Content read admission authority is absent");
-					this.ports.admissions.assertActiveTicketInTransaction(
+					this.ports.admissions.assertReadTicketInTransaction(
 						tx,
 						context,
 						operation,
@@ -410,7 +475,13 @@ export class SqliteTextStore {
 							classifyFilePath(row.path ?? "") === "canvas") &&
 						row.size > 1_000_000,
 				});
-				return { ok: true, body };
+				const chain =
+					guide === undefined
+						? undefined
+						: describeGuideChain(readGuideChain(tx, value.path, guide.config));
+				return chain === undefined
+					? { ok: true, body }
+					: { ok: true, body, guide: chain };
 			});
 		} catch (error) {
 			if (error instanceof AdmissionDenied)
@@ -425,12 +496,22 @@ export class SqliteTextStore {
 	 * body part of the window, with `body_offset`. A frontmatter that does not end in the first 65,536 UTF-16
 	 * units gives `body_offset: null` and an empty fragment. Tombstones carry no `body_offset`.
 	 * `truncated` keeps the plain rule of the requested window, and `body_truncated` follows the body window.
+	 *
+	 * With `guide`, the same transaction looks up the guide chain of the path and returns it as
+	 * `guide` when it is not empty, on a body-only read too. It also records `delivery` from the
+	 * selected row when `guide.token` is true and the read is a full read of a usable guide: a
+	 * current, live, inline row whose name is the guide name, at most 65,536 UTF-8 bytes, read with
+	 * no offset, no length, and no `exclude_frontmatter`, and with no `guide.etag` or a matching
+	 * one. The record needs the guide token key. The first such read creates it. A stored key that
+	 * does not decode fails the read with `guide_config_invalid`. The caller signs the record after
+	 * the transaction commits.
 	 */
 	async readText(
 		context: AuthorizationContext,
 		request: TextReadRequest,
 		admissionId?: string,
-	): Promise<TextReadResult> {
+		guide?: GuideReadSelection,
+	): Promise<DeliveredRead<TextReadResult>> {
 		const parsed = TextReadRequestSchema.safeParse(request);
 		if (!parsed.success)
 			return { ok: false, failure: { kind: "invalid_request" } };
@@ -462,7 +543,7 @@ export class SqliteTextStore {
 				if (operation !== undefined && admissionId !== undefined) {
 					if (!this.ports.admissions)
 						throw new Error("Content read admission authority is absent");
-					this.ports.admissions.assertActiveTicketInTransaction(
+					this.ports.admissions.assertReadTicketInTransaction(
 						tx,
 						context,
 						operation,
@@ -529,6 +610,45 @@ export class SqliteTextStore {
 						ok: false as const,
 						failure: { kind: "not_implemented" as const },
 					};
+				/**
+				 * Add the guide chain of the path and, for a full read of a usable guide, the
+				 * delivery record of the selected row. A body-only read gets the chain only,
+				 * because `requestsGuideToken` refuses it.
+				 */
+				const withGuide = (body: TextReadResponse) => {
+					if (guide === undefined) return { ok: true as const, body };
+					const chain = describeGuideChain(
+						readGuideChain(tx, value.path, guide.config),
+					);
+					let delivery: GuideDelivery | undefined;
+					if (
+						guide.token &&
+						revision === undefined &&
+						!deleted &&
+						!body.truncated &&
+						requestsGuideToken(value) &&
+						(guide.etag === undefined || guide.etag === body.etag) &&
+						isGuidePath(body.path, guide.config) &&
+						isUsableGuideSize(row.size)
+					) {
+						const key = ensureGuideTokenKey(tx);
+						if (key === undefined)
+							return {
+								ok: false as const,
+								failure: { kind: "guide_config_invalid" as const },
+							};
+						delivery = {
+							record: { epoch, path: body.path, rev: row.rev },
+							key,
+						};
+					}
+					return {
+						ok: true as const,
+						body,
+						...(chain === undefined ? {} : { guide: chain }),
+						...(delivery === undefined ? {} : { delivery }),
+					};
+				};
 				if (value.exclude_frontmatter === true && !deleted) {
 					const window = FRONTMATTER_PREFIX_UNITS + FRONTMATTER_LOOKAHEAD_UNITS;
 					const bodyOffset = frontmatterBodyOffset(
@@ -571,7 +691,7 @@ export class SqliteTextStore {
 						body_offset: bodyOffset,
 						body_truncated: selection.truncated,
 					});
-					return { ok: true as const, body };
+					return withGuide(body);
 				}
 				const offset = value.offset ?? 0;
 				const selected = fullText.slice(
@@ -593,7 +713,7 @@ export class SqliteTextStore {
 					truncated:
 						!deleted && (offset !== 0 || selected.length !== fullText.length),
 				});
-				return { ok: true as const, body };
+				return withGuide(body);
 			});
 			return result;
 		} catch (error) {

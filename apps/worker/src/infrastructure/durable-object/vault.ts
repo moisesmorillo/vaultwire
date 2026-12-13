@@ -3,6 +3,7 @@ import type {
 	AdmissionCompletion,
 	AdmissionFinishResult,
 	AdmissionResult,
+	AdmissionRoute,
 	AuthorizationContext,
 	BlobGcPreview,
 	BlobGcStatus,
@@ -11,6 +12,7 @@ import type {
 	CurrentEpochResult,
 	ExportOperationResult,
 	FileFailure,
+	GuideReadOptions,
 	HistoryRequest,
 	HistoryUpperResponse,
 	IdempotencyKey,
@@ -41,6 +43,8 @@ import type {
 import {
 	BeginClientConsentRequestSchema,
 	FeedPreparationObservationSchema,
+	GuideReadOptionsSchema,
+	GuideTokensInputSchema,
 	ListClientGrantsRequestSchema,
 	ListClientGrantsResultSchema,
 	ListClientsRequestSchema,
@@ -68,6 +72,17 @@ import { AdmissionDenied } from "@worker/application/admission";
 import { BlobGcService } from "@worker/application/blob-gc";
 import { PackedExportService } from "@worker/application/export";
 import { FileOperationDenied } from "@worker/application/files";
+import {
+	type FolderGuideConfig,
+	type GuideReadSelection,
+	type GuideWriteGate,
+	parseFolderGuideConfig,
+} from "@worker/application/folder-guides";
+import {
+	deliverGuideToken,
+	GuideTokenKeyCache,
+	verifyGuideTokens,
+} from "@worker/application/guide-tokens";
 import type { ImmutableFileCommand } from "@worker/application/history";
 import {
 	createMeasurementGateway,
@@ -154,6 +169,19 @@ export function createVaultMemoryProjection(
 	});
 }
 
+/**
+ * Parse `MCP_FOLDER_GUIDE_NAME` once for one Vault instance. An invalid value writes one
+ * content-free `guide_config_invalid` line to `console.error` and never logs the value itself.
+ */
+export function createFolderGuideConfig(
+	env: Pick<Env, "MCP_FOLDER_GUIDE_NAME">,
+): FolderGuideConfig {
+	const config = parseFolderGuideConfig(env.MCP_FOLDER_GUIDE_NAME);
+	if (config.kind === "invalid")
+		console.error(JSON.stringify({ event: "guide_config_invalid" }));
+	return config;
+}
+
 /** SQLite-backed authority and alarm owner for one isolated vault id. */
 export class Vault extends DurableObject<Env> {
 	/** Blocks request dispatch until fresh native alarm scheduling completes. */
@@ -182,15 +210,21 @@ export class Vault extends DurableObject<Env> {
 	private readonly blobGcService: BlobGcService;
 	/** Signed one-use attachment transfer grants (schema 14), keyed by token hash. */
 	private readonly transferGrants: SqliteTransferGrants;
+	/** Folder-guide configuration, parsed once from `MCP_FOLDER_GUIDE_NAME` at construction. */
+	private readonly folderGuides: FolderGuideConfig;
+	/** Imported guide token key of this instance, cached by its stored text value. */
+	private readonly guideTokenKeys = new GuideTokenKeyCache();
 
 	/**
 	 * The constructor creates fresh storage or validates existing storage synchronously in one transaction.
 	 * It throws on incompatible state without repair or identity replacement.
 	 *
-	 * It then wires shared admission, mutation coordination, and inline text operations.
+	 * It then wires shared admission, mutation coordination, and inline text operations. It parses
+	 * the folder-guide configuration once and logs an invalid one (see {@link createFolderGuideConfig}).
 	 */
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
+		this.folderGuides = createFolderGuideConfig(env);
 		initializeVaultStorage(
 			ctx.storage,
 			() =>
@@ -218,6 +252,9 @@ export class Vault extends DurableObject<Env> {
 				Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
 					byte.toString(16).padStart(2, "0"),
 				).join(""),
+			// An invalid configuration counts as on, so a legacy admission without a route fails
+			// closed instead of passing a gate that it never met.
+			guidesEnabled: () => this.folderGuides.kind !== "off",
 		});
 		const memoryProjection = createVaultMemoryProjection(env);
 		this.mutationCoordinator = new SqliteMutationCoordinator(
@@ -969,35 +1006,95 @@ export class Vault extends DurableObject<Env> {
 		return this.admissionAuthority.getCurrentEpoch(context, operation);
 	}
 
-	/** Start a keyed or unkeyed text mutation admission. */
+	/**
+	 * Start a keyed or unkeyed text mutation admission stored with `route`, the authenticated
+	 * Worker route of the caller.
+	 */
 	beginMutation(
 		context: AuthorizationContext,
 		descriptor: OperationDescriptor,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationBeginResult> {
-		return this.textStore.beginMutation(context, descriptor, key);
+		return this.textStore.beginMutation(context, descriptor, route, key);
 	}
 
-	/** Reserve source capacity before a rename body reveals its destination. */
+	/** Reserve source capacity on `route` before a rename body reveals its destination. */
 	beginRenameSource(
 		context: AuthorizationContext,
 		reservation: RenameReservation,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	): Promise<TextMutationBeginResult> {
-		return this.textStore.beginRenameSource(context, reservation, key);
+		return this.textStore.beginRenameSource(context, reservation, route, key);
 	}
 
-	/** Publish validated inline text through the atomic SQLite coordinator. */
-	commitText(
+	/**
+	 * Publish validated inline text through the atomic SQLite coordinator, under the ticket on
+	 * `route`. `guideTokens` are the MCP `guide_tokens` of the call; see {@link Vault.guideWriteGate}.
+	 */
+	async commitText(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
 		content: string | undefined,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		guideTokens?: readonly string[],
 	): Promise<TextMutationResult> {
+		const gate = await this.guideWriteGate(context, route, guideTokens);
+		if (!gate.ok) return gate;
 		return this.withMemoryRepair(
-			this.textStore.commitText(context, intent, ticketId, content, key),
+			this.textStore.commitText(
+				context,
+				intent,
+				ticketId,
+				content,
+				route,
+				key,
+				gate.gate,
+			),
 		);
+	}
+
+	/**
+	 * Prepare the MCP write gate of one commit RPC before its transactions. There is no gate on
+	 * the `rest` route or while the feature is off, so `guideTokens` are ignored there. An invalid
+	 * configuration gives an `invalid` gate. Otherwise the Vault reads or creates the token key in a
+	 * short transaction (a bad stored key also gives an `invalid` gate), then verifies each token
+	 * for the caller grant with Web Crypto. More than 8 tokens, or a token longer than 1,024
+	 * characters, fails with `invalid_request` (before any replay). The gate itself runs later,
+	 * inside the transactions, after any receipt replay.
+	 */
+	private async guideWriteGate(
+		context: AuthorizationContext,
+		route: AdmissionRoute,
+		guideTokens: readonly string[] | undefined,
+	): Promise<
+		| { ok: true; gate?: GuideWriteGate }
+		| { ok: false; failure: { kind: "invalid_request" } }
+	> {
+		if (route !== "mcp" || this.folderGuides.kind === "off")
+			return { ok: true };
+		const tokens = GuideTokensInputSchema.safeParse(guideTokens ?? []);
+		if (!tokens.success)
+			return { ok: false, failure: { kind: "invalid_request" } };
+		if (this.folderGuides.kind === "invalid")
+			return { ok: true, gate: { kind: "invalid" } };
+		const keyText = this.textStore.guideTokenKey();
+		if (keyText === undefined) return { ok: true, gate: { kind: "invalid" } };
+		const verified =
+			tokens.data.length === 0
+				? new Set<string>()
+				: await verifyGuideTokens(
+						await this.guideTokenKeys.key(keyText),
+						tokens.data,
+						context.grant_id,
+					);
+		return {
+			ok: true,
+			gate: { kind: "on", config: this.folderGuides, verified },
+		};
 	}
 
 	/**
@@ -1011,16 +1108,32 @@ export class Vault extends DurableObject<Env> {
 		return result;
 	}
 
-	/** Commit a native rename, append, or restore command through the SQLite history owner. */
-	commitFileCommand(
+	/**
+	 * Commit a native rename, append, edit, or restore command through the SQLite history owner,
+	 * under the ticket on `route`, with the MCP write gate of `guideTokens`
+	 * (see {@link Vault.guideWriteGate}).
+	 */
+	async commitFileCommand(
 		context: AuthorizationContext,
 		intent: OperationIntent,
 		ticketId: string,
 		command: ImmutableFileCommand,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		guideTokens?: readonly string[],
 	): Promise<TextMutationResult> {
+		const gate = await this.guideWriteGate(context, route, guideTokens);
+		if (!gate.ok) return gate;
 		return this.withMemoryRepair(
-			this.textStore.commitFileCommand(context, intent, ticketId, command, key),
+			this.textStore.commitFileCommand(
+				context,
+				intent,
+				ticketId,
+				command,
+				route,
+				key,
+				gate.gate,
+			),
 		);
 	}
 
@@ -1111,49 +1224,116 @@ export class Vault extends DurableObject<Env> {
 		return this.textStore.readHistory(context, request);
 	}
 
-	/** Authorize declared bytes or replay a matching current-policy receipt in one authority call. */
+	/** Authorize declared bytes on `route` or replay a matching current-policy receipt in one authority call. */
 	authorizeBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		admissionId: string,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
 	) {
 		return this.mutationCoordinator.authorizeBlob(
 			context,
 			intent,
 			admissionId,
+			route,
 			key,
 		);
 	}
 
-	/** Verify storage evidence and atomically publish a blob reference. */
-	commitBlob(
+	/**
+	 * Verify storage evidence and atomically publish a blob reference, under the ticket on
+	 * `route`, with the MCP write gate of `guideTokens` (see {@link Vault.guideWriteGate}).
+	 */
+	async commitBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
+		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		guideTokens?: readonly string[],
 	): Promise<TextMutationResult> {
+		const gate = await this.guideWriteGate(context, route, guideTokens);
+		if (!gate.ok) return gate;
 		return this.withMemoryRepair(
-			this.textStore.commitBlob(context, intent, ticketId, key),
+			this.textStore.commitBlob(
+				context,
+				intent,
+				ticketId,
+				route,
+				key,
+				gate.gate,
+			),
 		);
 	}
 
-	/** Select blob metadata under current policy and the optional response ticket. Public HTTP reads always supply that ticket. */
+	/**
+	 * Select blob metadata under current policy and the optional response ticket. Public HTTP reads
+	 * always supply that ticket. `route` is the caller's authenticated Worker route. On `mcp` with
+	 * the folder-guide feature on and `guide` options, the result also carries the guide chain of
+	 * the path. It never carries a guide token.
+	 */
 	readBlobMetadata(
 		context: AuthorizationContext,
 		request: TextReadRequest,
+		route: AdmissionRoute,
 		admissionId?: string,
+		guide?: GuideReadOptions,
 	) {
-		return this.textStore.readBlobMetadata(context, request, admissionId);
+		return this.textStore.readBlobMetadata(
+			context,
+			request,
+			admissionId,
+			this.guideSelection(route, guide),
+		);
 	}
 
-	/** Select inline text under current policy and the optional response ticket. Public HTTP reads always supply that ticket. */
-	readText(
+	/**
+	 * Select inline text under current policy and the optional response ticket. Public HTTP reads
+	 * always supply that ticket. `route` is the caller's authenticated Worker route. On `mcp` with
+	 * the folder-guide feature on and `guide` options, the result also carries the guide chain of
+	 * the path and, for a full read of a usable guide with `guide.token`, a `guide_token`. The
+	 * token signs the delivery record that the read transaction selected, for the caller grant,
+	 * after that transaction commits.
+	 */
+	async readText(
 		context: AuthorizationContext,
 		request: TextReadRequest,
+		route: AdmissionRoute,
 		admissionId?: string,
+		guide?: GuideReadOptions,
 	): Promise<TextReadResult> {
-		return this.textStore.readText(context, request, admissionId);
+		const result = await this.textStore.readText(
+			context,
+			request,
+			admissionId,
+			this.guideSelection(route, guide),
+		);
+		return deliverGuideToken(result, context.grant_id, this.guideTokenKeys);
+	}
+
+	/**
+	 * Guide work for one content read: none unless the route is `mcp`, the configuration is `on`,
+	 * and the caller sent valid guide options. The REST route never gets guide fields, and an
+	 * invalid configuration omits them.
+	 */
+	private guideSelection(
+		route: AdmissionRoute,
+		guide: GuideReadOptions | undefined,
+	): GuideReadSelection | undefined {
+		if (
+			route !== "mcp" ||
+			guide === undefined ||
+			this.folderGuides.kind !== "on"
+		)
+			return undefined;
+		const options = GuideReadOptionsSchema.safeParse(guide);
+		if (!options.success) return undefined;
+		return {
+			config: this.folderGuides,
+			token: options.data.token,
+			...(options.data.etag === undefined ? {} : { etag: options.data.etag }),
+		};
 	}
 
 	/** Close an owned admission after a known or uncertain operation outcome. */
@@ -1165,17 +1345,19 @@ export class Vault extends DurableObject<Env> {
 		return this.admissionAuthority.finish(context, ticketId, completion);
 	}
 
-	/** Bind a complete rename command to its source-only capacity lease. */
+	/** Bind a complete rename command to its source-only capacity lease, which must carry `route`. */
 	authorizeRenameSource(
 		context: AuthorizationContext,
 		intent: OperationIntent,
 		admissionId: string,
+		route: AdmissionRoute,
 		key?: string,
 	): Promise<AdmissionResult> {
 		return this.admissionAuthority.authorizeRenameSource(
 			context,
 			intent,
 			admissionId,
+			route,
 			key,
 		);
 	}
@@ -1214,12 +1396,21 @@ export class Vault extends DurableObject<Env> {
 		return this.transferGrants.markUsed(tokenHash, kind, etag);
 	}
 
-	/** Authorize a complete bounded intent, optionally binding a prior reservation. */
+	/**
+	 * Authorize a complete bounded intent on `route`, optionally binding a prior reservation that
+	 * must carry the same route. A direct admission, including every read admission, stores it.
+	 */
 	authorize(
 		context: AuthorizationContext,
 		intent: OperationIntent,
+		route: AdmissionRoute,
 		admissionId?: string,
 	): Promise<AdmissionResult> {
-		return this.admissionAuthority.authorize(context, intent, admissionId);
+		return this.admissionAuthority.authorize(
+			context,
+			intent,
+			route,
+			admissionId,
+		);
 	}
 }

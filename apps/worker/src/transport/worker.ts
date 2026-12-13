@@ -1,4 +1,4 @@
-import type { AuthorizationContext } from "@vaultwire/protocol";
+import type { AdmissionRoute, AuthorizationContext } from "@vaultwire/protocol";
 import type { AttachmentTransferGateway } from "@worker/application/attachment-transfers";
 import type { BlobContentStore } from "@worker/application/blobs";
 import type { HistoryVaultGateway } from "@worker/application/history";
@@ -15,12 +15,17 @@ import { createReadRouter } from "@worker/transport/reads";
 import { createSearchRouter } from "@worker/transport/search";
 import { Hono } from "hono";
 
-/** Build the Worker router with identity and vault selection supplied at composition. */
+/**
+ * Build the Worker router with identity and vault selection supplied at composition.
+ * `resolveVault` receives the admission route of the matched Worker route: `rest` for the `/v1`
+ * routers and `mcp` for `/mcp`. No request field chooses it.
+ */
 export function createWorker(
 	resolveIdentity: (request: Request) => Promise<AuthorizationContext | null>,
 	resolveVault: (
 		env: Env,
 		request: Request,
+		route: AdmissionRoute,
 	) => TextVaultGateway &
 		HistoryVaultGateway &
 		ReadVaultGateway &
@@ -35,8 +40,14 @@ export function createWorker(
 ): Hono<{ Bindings: Env }> {
 	const app = new Hono<{ Bindings: Env }>();
 	/** Resolve the Vault gateway with Durable Object overload mapped to a retryable refusal. */
-	const vaultFor = (env: Env, request: Request) =>
-		refuseVaultOverload(resolveVault(env, request));
+	const vaultFor = (env: Env, request: Request, route: AdmissionRoute) =>
+		refuseVaultOverload(resolveVault(env, request, route));
+	/** Resolve the Vault gateway of the `/v1` routers, bound to the `rest` route. */
+	const restVaultFor = (env: Env, request: Request) =>
+		vaultFor(env, request, "rest");
+	/** Resolve the Vault gateway of `/mcp`, bound to the `mcp` route. */
+	const mcpVaultFor = (env: Env, request: Request) =>
+		vaultFor(env, request, "mcp");
 	const identities = new WeakMap<Request, AuthorizationContext | null>();
 	/** Cache provider identity once per request for hooks and route handlers. */
 	const identityFor = async (request: Request) => {
@@ -99,15 +110,18 @@ export function createWorker(
 			}
 		}
 	});
-	app.route("/v1/files", createFileRouter(identityFor, vaultFor, resolveBlobs));
-	app.route("/v1", createReadRouter(identityFor, vaultFor));
-	app.route("/v1", createSearchRouter(identityFor, vaultFor));
+	app.route(
+		"/v1/files",
+		createFileRouter(identityFor, restVaultFor, resolveBlobs),
+	);
+	app.route("/v1", createReadRouter(identityFor, restVaultFor));
+	app.route("/v1", createSearchRouter(identityFor, restVaultFor));
 	app.all("/mcp", (context) =>
 		handleMcpHttp(
 			context.req.raw,
 			context.env,
 			identityFor,
-			vaultFor,
+			mcpVaultFor,
 			resolveBlobs,
 		),
 	);

@@ -74,6 +74,7 @@ async function putText(
 			paths: intent.paths,
 			precondition: intent.precondition,
 		},
+		"rest",
 		idempotencyKey,
 	);
 	if (!reservation.ok)
@@ -81,6 +82,7 @@ async function putText(
 	const authorized = await stub.authorize(
 		context,
 		intent,
+		"rest",
 		reservation.lease.admission_id,
 	);
 	if (!authorized.ok)
@@ -90,6 +92,7 @@ async function putText(
 		intent,
 		authorized.ticket.id,
 		content,
+		"rest",
 		idempotencyKey,
 	);
 	if (!result.ok) throw new Error(`PUT failed: ${result.failure.kind}`);
@@ -120,6 +123,7 @@ async function deleteText(
 			paths: intent.paths,
 			precondition: intent.precondition,
 		},
+		"rest",
 		idempotencyKey,
 	);
 	if (!reservation.ok)
@@ -127,6 +131,7 @@ async function deleteText(
 	const authorized = await stub.authorize(
 		context,
 		intent,
+		"rest",
 		reservation.lease.admission_id,
 	);
 	if (!authorized.ok)
@@ -136,6 +141,7 @@ async function deleteText(
 		intent,
 		authorized.ticket.id,
 		undefined,
+		"rest",
 		idempotencyKey,
 	);
 	if (!result.ok) throw new Error(`Delete failed: ${result.failure.kind}`);
@@ -147,13 +153,17 @@ async function searchNative(
 	query: string,
 	limit = 20,
 ) {
-	const authorized = await stub.authorize(context, {
-		op: "read",
-		paths: [],
-		precondition: { kind: "none" },
-		payload_hash: EMPTY_PAYLOAD_HASH,
-		size: 0,
-	});
+	const authorized = await stub.authorize(
+		context,
+		{
+			op: "read",
+			paths: [],
+			precondition: { kind: "none" },
+			payload_hash: EMPTY_PAYLOAD_HASH,
+			size: 0,
+		},
+		"rest",
+	);
 	if (!authorized.ok)
 		throw new Error(`Search authorization failed: ${authorized.failure.kind}`);
 	try {
@@ -179,6 +189,7 @@ async function commitCommand(
 				path: command.intent.paths[0],
 				if_match: command.intent.precondition.etag,
 			},
+			"rest",
 			key,
 		);
 		if (!reservation.ok)
@@ -193,6 +204,7 @@ async function commitCommand(
 				paths: command.intent.paths,
 				precondition: command.intent.precondition,
 			},
+			"rest",
 			key,
 		);
 		if (!reservation.ok)
@@ -207,9 +219,10 @@ async function commitCommand(
 					context,
 					command.intent,
 					admissionId,
+					"rest",
 					key,
 				)
-			: await stub.authorize(context, command.intent, admissionId);
+			: await stub.authorize(context, command.intent, "rest", admissionId);
 	if (!authorized.ok)
 		throw new Error(`Command authorization failed: ${authorized.failure.kind}`);
 	const committed = await stub.commitFileCommand(
@@ -217,6 +230,7 @@ async function commitCommand(
 		command.intent,
 		authorized.ticket.id,
 		command,
+		"rest",
 		key,
 	);
 	if (!committed.ok)
@@ -251,13 +265,17 @@ describe("native vault search", () => {
 				"UPDATE meta SET value = '1' WHERE key = 'head_seq'",
 			);
 		});
-		const authorized = await stub.authorize(context, {
-			op: "read",
-			paths: [],
-			precondition: { kind: "none" },
-			payload_hash: EMPTY_PAYLOAD_HASH,
-			size: 0,
-		});
+		const authorized = await stub.authorize(
+			context,
+			{
+				op: "read",
+				paths: [],
+				precondition: { kind: "none" },
+				payload_hash: EMPTY_PAYLOAD_HASH,
+				size: 0,
+			},
+			"rest",
+		);
 		expect(authorized.ok).toBe(true);
 		if (!authorized.ok) return;
 		const response = await stub.search(
@@ -686,13 +704,17 @@ describe("native vault search", () => {
 					() => 10_000,
 				);
 			});
-			const authorized = await stub.authorize(context, {
-				op: "read",
-				paths: [],
-				precondition: { kind: "none" },
-				payload_hash: EMPTY_PAYLOAD_HASH,
-				size: 0,
-			});
+			const authorized = await stub.authorize(
+				context,
+				{
+					op: "read",
+					paths: [],
+					precondition: { kind: "none" },
+					payload_hash: EMPTY_PAYLOAD_HASH,
+					size: 0,
+				},
+				"rest",
+			);
 			expect(authorized.ok).toBe(true);
 			if (!authorized.ok) return;
 			const ticketId =
@@ -876,7 +898,8 @@ describe("native vault search", () => {
 		);
 		const gate = barrier();
 		const gateway: SearchVaultGateway = {
-			authorize: (readContext, intent) => stub.authorize(readContext, intent),
+			authorize: (readContext, intent) =>
+				stub.authorize(readContext, intent, "rest"),
 			finishAdmission: (readContext, ticketId, completion) =>
 				stub.finishAdmission(readContext, ticketId, completion),
 			search: async (readContext, request, ticketId) => {
@@ -1025,13 +1048,17 @@ describe("native vault search", () => {
 					);
 			}
 		});
-		const authorized = await stub.authorize(context, {
-			op: "read",
-			paths: [],
-			precondition: { kind: "none" },
-			payload_hash: EMPTY_PAYLOAD_HASH,
-			size: 0,
-		});
+		const authorized = await stub.authorize(
+			context,
+			{
+				op: "read",
+				paths: [],
+				precondition: { kind: "none" },
+				payload_hash: EMPTY_PAYLOAD_HASH,
+				size: 0,
+			},
+			"rest",
+		);
 		expect(authorized.ok).toBe(true);
 		if (!authorized.ok) return;
 		const response = await stub.search(

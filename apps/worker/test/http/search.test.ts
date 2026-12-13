@@ -82,13 +82,17 @@ describe("literal search HTTP route", () => {
 			scopes: ["vault:read", "vault:write", "vault:delete"],
 		};
 		for (let index = 0; index < 16; index += 1) {
-			const authorized = await stub.authorize(identity, {
-				op: "read",
-				paths: [],
-				precondition: { kind: "none" },
-				payload_hash: EMPTY_PAYLOAD_HASH,
-				size: 0,
-			});
+			const authorized = await stub.authorize(
+				identity,
+				{
+					op: "read",
+					paths: [],
+					precondition: { kind: "none" },
+					payload_hash: EMPTY_PAYLOAD_HASH,
+					size: 0,
+				},
+				"rest",
+			);
 			expect(authorized.ok, `durable admission ${index}`).toBe(true);
 		}
 		const response = await SELF.fetch(

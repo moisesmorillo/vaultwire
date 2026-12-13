@@ -14,6 +14,7 @@ import { readSlotCapacitySnapshot } from "@worker/application/read-budget";
 import type { TextVaultGateway } from "@worker/application/text-files";
 import { executeTextMutation } from "@worker/application/text-files";
 import { prepareTextPayload } from "@worker/application/text-payload";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { clearTestVault } from "@worker/test-fixtures/admission";
@@ -178,7 +179,7 @@ describe("aggregate body ownership", () => {
 						const result =
 							index === 0
 								? await executeTextMutation(
-										stub,
+										bindVaultRoute(stub, "rest"),
 										context,
 										{ ...descriptor, paths: ["new.md"] },
 										undefined,
@@ -190,7 +191,7 @@ describe("aggregate body ownership", () => {
 									)
 								: index === 1
 									? await executeBlobPut(
-											stub,
+											bindVaultRoute(stub, "rest"),
 											new R2BlobStore(env.R2_BUCKET),
 											context,
 											{ ...descriptor, paths: ["new.bin"] },
@@ -201,7 +202,7 @@ describe("aggregate body ownership", () => {
 											done,
 										)
 									: await executeFileCommand(
-											stub,
+											bindVaultRoute(stub, "rest"),
 											context,
 											index === 2
 												? {
@@ -240,7 +241,7 @@ describe("aggregate body ownership", () => {
 			);
 			const worker = createWorker(
 				identity,
-				() => stub,
+				(_bindings, _request, route) => bindVaultRoute(stub, route),
 				() => new R2BlobStore(env.R2_BUCKET),
 			);
 			const fifth = source(1, 66);
@@ -373,7 +374,8 @@ describe("aggregate body ownership", () => {
 		const workers = sources.map(() =>
 			createWorker(
 				identity,
-				(_bindings, request) => observeVault(new URL(request.url).host),
+				(_bindings, request, route) =>
+					bindVaultRoute(observeVault(new URL(request.url).host), route),
 				() => new R2BlobStore(bucket),
 			),
 		);
@@ -493,9 +495,12 @@ describe("aggregate body ownership", () => {
 			];
 			const worker = createWorker(
 				identity,
-				(bindings, request) =>
-					bindings.VAULTS.get(
-						bindings.VAULTS.idFromName(new URL(request.url).host),
+				(bindings, request, route) =>
+					bindVaultRoute(
+						bindings.VAULTS.get(
+							bindings.VAULTS.idFromName(new URL(request.url).host),
+						),
+						route,
 					),
 				(bindings) => new R2BlobStore(bindings.R2_BUCKET),
 			);
@@ -629,23 +634,26 @@ describe("aggregate body ownership", () => {
 				getCurrentEpoch: (...args) => stub.getCurrentEpoch(...args),
 				beginMutation: (...args) => {
 					rpcCalls.beginMutation += 1;
-					return stub.beginMutation(...args);
+					return bindVaultRoute(stub, "rest").beginMutation(...args);
 				},
 				authorize: (...args) => {
 					rpcCalls.authorize += 1;
-					return stub.authorize(...args);
+					return bindVaultRoute(stub, "rest").authorize(...args);
 				},
-				authorizeBlob: (...args) => stub.authorizeBlob(...args),
-				commitBlob: (...args) => stub.commitBlob(...args),
-				readBlobMetadata: (...args) => stub.readBlobMetadata(...args),
-				readText: (...args) => stub.readText(...args),
+				authorizeBlob: (...args) =>
+					bindVaultRoute(stub, "rest").authorizeBlob(...args),
+				commitBlob: (...args) =>
+					bindVaultRoute(stub, "rest").commitBlob(...args),
+				readBlobMetadata: (...args) =>
+					bindVaultRoute(stub, "rest").readBlobMetadata(...args),
+				readText: (...args) => bindVaultRoute(stub, "rest").readText(...args),
 				finishAdmission: (...args) => {
 					rpcCalls.finishAdmission += 1;
 					return stub.finishAdmission(...args);
 				},
 				commitText: async (...args) => {
 					rpcCalls.commitText += 1;
-					const result = await stub.commitText(...args);
+					const result = await bindVaultRoute(stub, "rest").commitText(...args);
 					expect(result).toMatchObject({
 						ok: false,
 						failure: { kind: "precondition_failed" },
@@ -697,9 +705,12 @@ describe("aggregate body ownership", () => {
 				});
 			const readWorker = createWorker(
 				identity,
-				(bindings, request) =>
-					bindings.VAULTS.get(
-						bindings.VAULTS.idFromName(new URL(request.url).host),
+				(bindings, request, route) =>
+					bindVaultRoute(
+						bindings.VAULTS.get(
+							bindings.VAULTS.idFromName(new URL(request.url).host),
+						),
+						route,
 					),
 				(bindings) => new R2BlobStore(bindings.R2_BUCKET),
 			);
@@ -724,7 +735,10 @@ describe("aggregate body ownership", () => {
 			const fifth = requests[8];
 			if (!fifth) throw new Error("Expected fifth request");
 			const denied = await executeTextMutation(
-				env.VAULTS.get(env.VAULTS.idFromName(hosts[8] ?? "")),
+				bindVaultRoute(
+					env.VAULTS.get(env.VAULTS.idFromName(hosts[8] ?? "")),
+					"rest",
+				),
 				{
 					client_id: "rpc-fifth",
 					grant_id: "rpc-fifth-grant",
@@ -811,7 +825,8 @@ describe("aggregate body ownership", () => {
 		}
 		const worker = createWorker(
 			identity,
-			(_bindings, request) => observedVault(new URL(request.url).host),
+			(_bindings, request, route) =>
+				bindVaultRoute(observedVault(new URL(request.url).host), route),
 			(bindings) => new R2BlobStore(bindings.R2_BUCKET),
 		);
 		const sources = hosts.map((_, index) => source(1_000_000, 31 + index));
@@ -1055,11 +1070,15 @@ describe("aggregate body ownership", () => {
 				...descriptor
 			} = command.intent;
 			const authority: HistoryVaultGateway = {
-				beginMutation: (...args) => stub.beginMutation(...args),
-				beginRenameSource: (...args) => stub.beginRenameSource(...args),
-				authorize: (...args) => stub.authorize(...args),
-				authorizeRenameSource: (...args) => stub.authorizeRenameSource(...args),
-				commitFileCommand: (...args) => stub.commitFileCommand(...args),
+				beginMutation: (...args) =>
+					bindVaultRoute(stub, "rest").beginMutation(...args),
+				beginRenameSource: (...args) =>
+					bindVaultRoute(stub, "rest").beginRenameSource(...args),
+				authorize: (...args) => bindVaultRoute(stub, "rest").authorize(...args),
+				authorizeRenameSource: (...args) =>
+					bindVaultRoute(stub, "rest").authorizeRenameSource(...args),
+				commitFileCommand: (...args) =>
+					bindVaultRoute(stub, "rest").commitFileCommand(...args),
 				readHistory: (...args) => stub.readHistory(...args),
 				finishAdmission: async (...args) => {
 					const result = await stub.finishAdmission(...args);
@@ -1088,7 +1107,7 @@ describe("aggregate body ownership", () => {
 			try {
 				expect(held.every((release) => release !== undefined)).toBe(true);
 				const refused = await executeTextMutation(
-					stub,
+					bindVaultRoute(stub, "rest"),
 					context,
 					{
 						op: "put",

@@ -32,6 +32,7 @@ export {
 	AdmissionFailureSchema,
 	AdmissionFinishResultSchema,
 	AdmissionResultSchema,
+	AdmissionRouteSchema,
 	AdmissionSizeFailureKindSchema,
 	AuthorizationContextSchema,
 	DescriptorPreparationSchema,
@@ -216,6 +217,16 @@ export {
 	TextReadResponseSchema,
 	TextReadResultSchema,
 } from "@protocol/schemas/files";
+export {
+	FOLDER_GUIDE_LIMITS,
+	FolderGuideProblemReasonSchema,
+	FolderGuideProblemSchema,
+	FolderGuideSchema,
+	GuideMissingPathsSchema,
+	GuideReadOptionsSchema,
+	GuideTokenSchema,
+	GuideTokensInputSchema,
+} from "@protocol/schemas/guides";
 export {
 	FileCommandSchema,
 	HistoryEntrySchema,
@@ -510,6 +521,7 @@ export type {
 	AdmissionFailure,
 	AdmissionFinishResult,
 	AdmissionResult,
+	AdmissionRoute,
 	AdmissionSizeFailureKind,
 	AuthorizationContext,
 	DescriptorPreparation,
@@ -549,6 +561,14 @@ export type {
 	TextReadResponse,
 	TextReadResult,
 } from "@protocol/types/files";
+export type {
+	FolderGuide,
+	FolderGuideProblem,
+	FolderGuideProblemReason,
+	GuideReadOptions,
+	GuideToken,
+	GuideTokensInput,
+} from "@protocol/types/guides";
 export type {
 	FileCommand,
 	HistoryEntry,

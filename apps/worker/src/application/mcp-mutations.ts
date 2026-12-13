@@ -81,7 +81,12 @@ function settledMutationOwner(): McpReadOwner {
 	};
 }
 
-/** Run one mutation only after its own scope, epoch, and revocation checks pass. */
+/**
+ * Run one mutation only after its own scope, epoch, and revocation checks pass.
+ * `guideTokens` are the `guide_tokens` input of the tool. The per-call gateway passes them to
+ * every commit RPC, so the Vault can run the folder-guide write gate. They never choose the
+ * route; the gateway carries the route of the matched Worker route.
+ */
 async function runMutation(
 	gateway: McpMutationGateway,
 	identity: AuthorizationContext,
@@ -92,6 +97,7 @@ async function runMutation(
 	operation: (
 		ownedGateway: McpMutationGateway,
 	) => Promise<Awaited<ReturnType<typeof executeTextMutation>>>,
+	guideTokens?: readonly string[],
 ): Promise<McpMutationOutcome> {
 	const settlements = new Map<string, AdmissionCompletion>();
 	const owner: McpReadOwner = {
@@ -114,6 +120,22 @@ async function runMutation(
 	};
 	const ownedGateway: McpMutationGateway = {
 		...gateway,
+		/** Commit text with the tool's guide tokens. */
+		commitText: (context, intent, ticketId, content, key) =>
+			gateway.commitText(context, intent, ticketId, content, key, guideTokens),
+		/** Commit blob bytes with the tool's guide tokens. */
+		commitBlob: (context, intent, ticketId, key) =>
+			gateway.commitBlob(context, intent, ticketId, key, guideTokens),
+		/** Commit a history command with the tool's guide tokens. */
+		commitFileCommand: (context, intent, ticketId, command, key) =>
+			gateway.commitFileCommand(
+				context,
+				intent,
+				ticketId,
+				command,
+				key,
+				guideTokens,
+			),
 		/** Retain known cleanup for the response owner. Unknown work keeps its original durable deadline. */
 		async finishAdmission(context, ticket, completion) {
 			if (completion === "uncertain")
@@ -188,6 +210,7 @@ export function createMcpNote(
 				responseProduction,
 				byteReservation,
 			),
+		input.guide_tokens,
 	);
 }
 
@@ -260,6 +283,7 @@ export function uploadMcpAttachment(
 				byteReservation,
 			);
 		},
+		input.guide_tokens,
 	).then((outcome) =>
 		outcome.ok && attachment !== undefined
 			? { ...outcome, attachment }
@@ -300,6 +324,7 @@ export function updateMcpNote(
 				responseProduction,
 				byteReservation,
 			),
+		input.guide_tokens,
 	);
 }
 
@@ -354,6 +379,7 @@ export function appendUnderHeadingMcpNote(
 				byteReservation,
 			);
 		},
+		input.guide_tokens,
 	);
 }
 
@@ -371,7 +397,8 @@ function editMcpNote(
 	edit: NoteEdit,
 	key: string,
 	responseProduction: Promise<void>,
-	byteReservation?: AdmissionByteReservation,
+	byteReservation: AdmissionByteReservation | undefined,
+	guideTokens: readonly string[] | undefined,
 ) {
 	const epoch = parseETag(etag).epoch;
 	const descriptor = OperationDescriptorSchema.parse({
@@ -415,6 +442,7 @@ function editMcpNote(
 				byteReservation,
 			);
 		},
+		guideTokens,
 	);
 }
 
@@ -444,6 +472,7 @@ export function replaceInMcpNote(
 		input.idempotency_key,
 		responseProduction,
 		byteReservation,
+		input.guide_tokens,
 	);
 }
 
@@ -473,6 +502,7 @@ export function setTaskMcpNote(
 		input.idempotency_key,
 		responseProduction,
 		byteReservation,
+		input.guide_tokens,
 	);
 }
 
@@ -526,6 +556,7 @@ export function appendMcpNote(
 				byteReservation,
 			);
 		},
+		input.guide_tokens,
 	);
 }
 
@@ -560,6 +591,7 @@ export function deleteMcpNote(
 				undefined,
 				responseProduction,
 			),
+		input.guide_tokens,
 	);
 }
 
@@ -638,5 +670,6 @@ export async function restoreMcpNote(
 				responseProduction,
 				byteReservation,
 			),
+		input.guide_tokens,
 	);
 }

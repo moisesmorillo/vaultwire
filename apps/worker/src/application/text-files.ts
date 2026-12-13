@@ -7,6 +7,7 @@ import type {
 	CurrentEpochOperation,
 	CurrentEpochResult,
 	EditChanges,
+	GuideReadOptions,
 	IdempotencyKey,
 	OperationDescriptor,
 	OperationIntent,
@@ -53,13 +54,17 @@ export interface TextVaultGateway extends BlobVaultGateway {
 		intent: OperationIntent,
 		admissionId?: string,
 	): Promise<AdmissionResult>;
-	/** Commit the authorized bytes or return a canonical domain failure. */
+	/**
+	 * Commit the authorized bytes or return a canonical domain failure. `guideTokens` are the MCP
+	 * `guide_tokens` of the call. Only an MCP gateway forwards them; the REST route ignores them.
+	 */
 	commitText(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
 		content: string | undefined,
 		key?: IdempotencyKey,
+		guideTokens?: readonly string[],
 	): Promise<TextMutationResult>;
 	/** Settle known work or retain uncertain work until its original deadline. */
 	finishAdmission(
@@ -67,11 +72,15 @@ export interface TextVaultGateway extends BlobVaultGateway {
 		ticketId: string,
 		completion: AdmissionCompletion,
 	): Promise<AdmissionFinishResult>;
-	/** Select current or retained text under the active response ticket and current read policy. */
+	/**
+	 * Select current or retained text under the active response ticket and current read policy.
+	 * `guide` comes only from MCP reads. It asks for the guide chain and, when allowed, a token.
+	 */
 	readText(
 		context: AuthorizationContext,
 		request: TextReadRequest,
 		admissionId: string,
+		guide?: GuideReadOptions,
 	): Promise<TextReadResult>;
 }
 

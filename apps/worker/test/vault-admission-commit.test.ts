@@ -145,7 +145,7 @@ async function openActiveTicket(
 	intent: OperationIntent,
 ): Promise<ActiveTicket> {
 	const operation = await prepareOperation(context, intent);
-	const result = await authority.authorize(context, intent);
+	const result = await authority.authorize(context, intent, "rest");
 	if (!result.ok)
 		throw new Error(`Ticket setup failed: ${result.failure.kind}`);
 	return {
@@ -213,7 +213,7 @@ function consumeInCallerTransaction(
 ): void {
 	const db = drizzle(storage, { schema: vaultSchema });
 	db.transaction((tx) => {
-		authority.consumeInTransaction(tx, context, operation, ticketId);
+		authority.consumeInTransaction(tx, context, operation, ticketId, "rest");
 	});
 }
 
@@ -446,7 +446,7 @@ async function consumeAndWriteFixtureEffect(
 	const db = drizzle(storage, { schema: vaultSchema });
 	try {
 		db.transaction((tx) => {
-			authority.consumeInTransaction(tx, context, operation, ticketId);
+			authority.consumeInTransaction(tx, context, operation, ticketId, "rest");
 			tx.insert(files)
 				.values({
 					path,
@@ -689,7 +689,11 @@ describe("atomic admission consumption and revocation", () => {
 			const context = contextFor("reserved-owner", "reserved-grant");
 			const intent = putIntent(currentEpoch(state.storage), "reserved-only.md");
 			const operation = await prepareOperation(context, intent);
-			const lease = await authority.reserve(context, operation.descriptor);
+			const lease = await authority.reserve(
+				context,
+				operation.descriptor,
+				"rest",
+			);
 			expect(lease.ok).toBe(true);
 			if (!lease.ok) return;
 			const before = captureCompleteState(state.storage);
@@ -1478,13 +1482,17 @@ describe("atomic admission consumption and revocation", () => {
 				currentEpoch(state.storage),
 				"lost-authorization-response.md",
 			);
-			await authority.authorize(context, originalIntent);
+			await authority.authorize(context, originalIntent, "rest");
 			const originalRows = admissionRows(state.storage);
 			expect(originalRows).toHaveLength(1);
 			const oldId = originalRows[0]?.id;
 			expect(oldId).toBeDefined();
 			clock.value += 60_000;
-			const replacementLease = await authority.reserve(context, originalIntent);
+			const replacementLease = await authority.reserve(
+				context,
+				originalIntent,
+				"rest",
+			);
 			expect(replacementLease.ok).toBe(true);
 			if (!replacementLease.ok) return;
 			expect(admissionRows(state.storage)).toEqual([

@@ -107,11 +107,16 @@ describe("native RPC result ownership", () => {
 				const intent = intents[index];
 				if (!context || !intent)
 					throw new Error("Missing native caller fixture");
-				const reservation = await authority.beginMutation(context, intent);
+				const reservation = await authority.beginMutation(
+					context,
+					intent,
+					"rest",
+				);
 				if (!reservation.ok) throw new Error(reservation.failure.kind);
 				const authorized = await authority.authorize(
 					context,
 					intent,
+					"rest",
 					reservation.lease.admission_id,
 				);
 				if (!authorized.ok) throw new Error(authorized.failure.kind);
@@ -183,6 +188,7 @@ describe("native RPC result ownership", () => {
 						intent,
 						ticket,
 						"",
+						"rest",
 					) as unknown as WitnessPromise;
 					const received = pending.then((result) => {
 						deserialized++;

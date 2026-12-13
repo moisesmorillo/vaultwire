@@ -1,5 +1,6 @@
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { FileFailureSchema } from "@protocol/schemas/files";
+import { FolderGuideSchema, GuideTokenSchema } from "@protocol/schemas/guides";
 import { McpNoteBridgeUrlSchema } from "@protocol/schemas/mcp";
 import { PathSchema } from "@protocol/schemas/path";
 import { z } from "zod";
@@ -435,6 +436,8 @@ export const McpReadNotesItemResultSchema = z.union([
 			truncated: z.boolean(),
 			url: McpNoteBridgeUrlSchema.optional(),
 			body_offset: z.number().int().nonnegative().safe().optional(),
+			guide: FolderGuideSchema.optional(),
+			guide_token: GuideTokenSchema.optional(),
 		})
 		.strict(),
 	z

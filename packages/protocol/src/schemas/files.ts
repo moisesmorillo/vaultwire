@@ -6,6 +6,12 @@ import { BlobGcFailureSchema } from "@protocol/schemas/blob-gc";
 import { FullTextContentSchema } from "@protocol/schemas/content";
 import { EditChangesSchema } from "@protocol/schemas/edits";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
+import {
+	FolderGuideProblemReasonSchema,
+	FolderGuideSchema,
+	GuideMissingPathsSchema,
+	GuideTokenSchema,
+} from "@protocol/schemas/guides";
 import { PathSchema } from "@protocol/schemas/path";
 import { VaultIdSchema } from "@protocol/schemas/vault";
 import { z } from "zod";
@@ -99,6 +105,23 @@ export const FileFailureSchema = z.union([
 			})
 			.strict(),
 		z.object({ kind: z.literal("task_unchanged") }).strict(),
+		z.object({ kind: z.literal("guide_config_invalid") }).strict(),
+		// MCP write gate refusals. Only the MCP route produces them. They are definitive: the
+		// Vault deletes the exact idempotency claim, so a retry with the same key can claim it.
+		z
+			.object({
+				kind: z.literal("guide_required"),
+				missing: GuideMissingPathsSchema,
+			})
+			.strict(),
+		z.object({ kind: z.literal("guide_protected") }).strict(),
+		z
+			.object({
+				kind: z.literal("guide_unusable"),
+				path: PathSchema,
+				reason: FolderGuideProblemReasonSchema,
+			})
+			.strict(),
 	]),
 ]);
 
@@ -165,6 +188,10 @@ export const FileHttpErrorSchema = z.enum([
 	"internal_error",
 	"importing",
 	"vault_retired",
+	"guide_config_invalid",
+	"guide_required",
+	"guide_protected",
+	"guide_unusable",
 ]);
 
 /** Fixed safe messages for implemented domain and transport failures. */
@@ -209,6 +236,11 @@ export const FILE_HTTP_MESSAGES = Object.freeze({
 	internal_error: "The service cannot complete the request.",
 	importing: "The vault is still importing.",
 	vault_retired: "The vault has moved to a new identity.",
+	guide_config_invalid: "The folder guide configuration is not valid.",
+	guide_required:
+		"Read each missing folder guide in full and send its guide token.",
+	guide_protected: "Only the vault owner can change a folder guide.",
+	guide_unusable: "A folder guide cannot be used. The vault owner must fix it.",
 } as const) satisfies Readonly<
 	Record<z.infer<typeof FileHttpErrorSchema>, string>
 >;
@@ -274,6 +306,10 @@ export const FILE_HTTP_STATUSES = Object.freeze({
 	internal_error: 500,
 	importing: 503,
 	vault_retired: 410,
+	guide_config_invalid: 503,
+	guide_required: 428,
+	guide_protected: 403,
+	guide_unusable: 409,
 } as const) satisfies Readonly<
 	Record<
 		z.infer<typeof FileHttpErrorSchema>,
@@ -299,9 +335,26 @@ const FileHttpFailureBodySchema = z
 		new_vault_id: VaultIdSchema.optional(),
 		edit_index: EditIndexSchema.optional(),
 		match_count: MatchCountSchema.optional(),
+		missing: GuideMissingPathsSchema.optional(),
+		path: PathSchema.optional(),
+		reason: FolderGuideProblemReasonSchema.optional(),
 	})
 	.strict()
 	.superRefine((body, ctx) => {
+		if ((body.error === "guide_required") !== (body.missing !== undefined))
+			ctx.addIssue({
+				code: "custom",
+				message: "missing guide paths are missing or not valid here",
+			});
+		const unusable = body.error === "guide_unusable";
+		if (
+			unusable !== (body.path !== undefined) ||
+			unusable !== (body.reason !== undefined)
+		)
+			ctx.addIssue({
+				code: "custom",
+				message: "unusable guide details are missing or not valid here",
+			});
 		const indexed =
 			body.error === "match_not_found" || body.error === "match_not_unique";
 		if (indexed !== (body.edit_index !== undefined)) {
@@ -634,8 +687,19 @@ export const TextReadResponseSchema = z
 		}
 	});
 
-/** Result of reading an authorized inline text revision. */
+/**
+ * Result of reading an authorized inline text revision. `guide` and `guide_token` appear only on
+ * an MCP-route read with the folder-guide feature on: the guide chain of the path, and a token
+ * for a full read of a usable guide. REST results never carry them.
+ */
 export const TextReadResultSchema = z.discriminatedUnion("ok", [
-	z.object({ ok: z.literal(true), body: TextReadResponseSchema }).strict(),
+	z
+		.object({
+			ok: z.literal(true),
+			body: TextReadResponseSchema,
+			guide: FolderGuideSchema.optional(),
+			guide_token: GuideTokenSchema.optional(),
+		})
+		.strict(),
 	z.object({ ok: z.literal(false), failure: FileFailureSchema }).strict(),
 ]);

@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
+import { dropAdmissionRoute } from "@worker/test-fixtures/admission";
 import { describe, expect, it, vi } from "vitest";
 
 /** Catalog rows of application objects, ordered, for exact comparison with a fresh vault. */
@@ -29,8 +30,9 @@ function metaValue(storage: DurableObjectStorage, key: string): unknown {
 		.toArray()[0]?.value;
 }
 
-/** Turn an initialized vault into an exact schema-12 store by removing the schema-13 and 14 tables. */
+/** Turn an initialized vault into an exact schema-12 store by removing the schema-13 and 14 tables and the schema-15 route column. */
 function downgradeToSchema12(storage: DurableObjectStorage): void {
+	dropAdmissionRoute(storage);
 	storage.sql.exec("DROP TABLE IF EXISTS transfer_grants");
 	storage.sql.exec("DROP TABLE IF EXISTS memory_capture_sessions");
 	storage.sql.exec("UPDATE meta SET value = '12' WHERE key = 'schema_version'");
@@ -54,11 +56,11 @@ function freshVault(label: string) {
 }
 
 describe("schema-13 capture session table", () => {
-	it("creates the table in a fresh vault at schema 14", async () => {
+	it("creates the table in a fresh vault at schema 15", async () => {
 		await runInDurableObject(
 			freshVault("capture-fresh"),
 			(_instance, state) => {
-				expect(metaValue(state.storage, "schema_version")).toBe("14");
+				expect(metaValue(state.storage, "schema_version")).toBe("15");
 				expect(hasSessionTable(state.storage)).toBe(true);
 			},
 		);
@@ -90,7 +92,7 @@ describe("schema-13 capture session table", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "14" } : row,
+						row.key === "schema_version" ? { ...row, value: "15" } : row,
 					),
 				);
 				expect(

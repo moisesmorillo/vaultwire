@@ -115,6 +115,17 @@ describe("the vaultwire usage skill", () => {
 			expect(skillText, rule).toContain(rule);
 	});
 
+	it("gives the folder guide rules in the workflow", () => {
+		for (const rule of [
+			"read each guide in its `chain` in full with one `read_notes` call",
+			"`guide_token`",
+			"`guide_tokens`",
+			"`guide.problems`",
+			"the owner must fix the guide",
+		])
+			expect(skillText, rule).toContain(rule);
+	});
+
 	it("keeps the failure codes and recovery tools in the reference", () => {
 		for (const name of [
 			"precondition_failed",
@@ -128,6 +139,11 @@ describe("the vaultwire usage skill", () => {
 			"`search_notes`",
 			"403 forbidden_scope",
 			"429",
+			"`guide_required`",
+			"`missing`",
+			"`guide_protected`",
+			"`guide_unusable`",
+			"`guide_config_invalid`",
 		])
 			expect(failuresText, name).toContain(name);
 	});

@@ -5,6 +5,7 @@ import {
 	McpReadAttachmentResultSchema,
 	McpUploadAttachmentResultSchema,
 } from "@vaultwire/protocol";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { issueToken, postMcp } from "@worker/test-fixtures/f2-mcp";
 import {
@@ -126,7 +127,7 @@ async function directCall(
 		}),
 		env,
 		async () => ({ client_id: "scope-agent", grant_id: "scope-grant", scopes }),
-		() => stub,
+		() => bindVaultRoute(stub, "mcp"),
 		() => new R2BlobStore(env.R2_BUCKET),
 	);
 	const text = await response.text();

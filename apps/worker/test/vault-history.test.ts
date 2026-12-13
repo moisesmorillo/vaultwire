@@ -18,6 +18,7 @@ import type { TextStoreFixture } from "@worker/test-fixtures/text-files";
 import {
 	captureTextStoreState,
 	createEvictableTextVault,
+	fixtureHistoryGateway,
 	seedLiveTextState,
 	TEXT_FIXTURE_CONTEXT,
 	TEXT_FIXTURE_EPOCH,
@@ -83,6 +84,7 @@ async function commitCommand(
 	const reservation = await fixture.coordinator.beginMutation(
 		context,
 		descriptor,
+		"rest",
 		IdempotencyKeySchema.parse(command.key),
 	);
 	if (!reservation.ok)
@@ -90,6 +92,7 @@ async function commitCommand(
 	const admission = await fixture.admissions.authorize(
 		context,
 		command.intent,
+		"rest",
 		reservation.lease.admission_id,
 	);
 	if (!admission.ok)
@@ -99,6 +102,7 @@ async function commitCommand(
 		command.intent,
 		admission.ticket.id,
 		command,
+		"rest",
 		command.key,
 	);
 }
@@ -119,6 +123,7 @@ describe("native history mutations", () => {
 		const lease = await stub.beginRenameSource(
 			TEXT_FIXTURE_CONTEXT,
 			reservation,
+			"rest",
 		);
 		expect(lease.ok).toBe(true);
 		if (!lease.ok) return;
@@ -136,6 +141,7 @@ describe("native history mutations", () => {
 			TEXT_FIXTURE_CONTEXT,
 			intent,
 			lease.lease.admission_id,
+			"rest",
 		);
 		expect(authorized.ok).toBe(true);
 		if (!authorized.ok) return;
@@ -146,14 +152,19 @@ describe("native history mutations", () => {
 				intent,
 				authorized.ticket.id,
 				command,
+				"rest",
 			),
 		).toMatchObject({ ok: true });
 		await vault.evict();
-		const retained = await stub.readText(TEXT_FIXTURE_CONTEXT, {
-			path: source,
-			epoch: TEXT_FIXTURE_EPOCH,
-			rev: 1,
-		});
+		const retained = await stub.readText(
+			TEXT_FIXTURE_CONTEXT,
+			{
+				path: source,
+				epoch: TEXT_FIXTURE_EPOCH,
+				rev: 1,
+			},
+			"rest",
+		);
 		expect(retained).toMatchObject({
 			ok: true,
 			body: { content: "exact-retained-content" },
@@ -216,17 +227,7 @@ describe("native history mutations", () => {
 				},
 				body,
 			};
-			const gateway = {
-				beginMutation: fixture.store.beginMutation.bind(fixture.store),
-				beginRenameSource: fixture.store.beginRenameSource.bind(fixture.store),
-				authorize: fixture.admissions.authorize.bind(fixture.admissions),
-				authorizeRenameSource: fixture.admissions.authorizeRenameSource.bind(
-					fixture.admissions,
-				),
-				commitFileCommand: fixture.store.commitFileCommand.bind(fixture.store),
-				finishAdmission: fixture.admissions.finish.bind(fixture.admissions),
-				readHistory: fixture.store.readHistory.bind(fixture.store),
-			};
+			const gateway = fixtureHistoryGateway(fixture);
 			const result = await executeFileCommand(
 				gateway,
 				TEXT_FIXTURE_CONTEXT,
@@ -262,6 +263,7 @@ describe("native history mutations", () => {
 			const lease = await fixture.store.beginRenameSource(
 				TEXT_FIXTURE_CONTEXT,
 				reservation,
+				"rest",
 			);
 			expect(lease.ok).toBe(true);
 			if (!lease.ok) return;
@@ -279,6 +281,7 @@ describe("native history mutations", () => {
 				TEXT_FIXTURE_CONTEXT,
 				intent,
 				lease.lease.admission_id,
+				"rest",
 			);
 			expect(authorized).toMatchObject({ ok: true });
 			if (!authorized.ok) return;
@@ -287,6 +290,7 @@ describe("native history mutations", () => {
 					TEXT_FIXTURE_CONTEXT,
 					intent,
 					lease.lease.admission_id,
+					"rest",
 				),
 			).toEqual({ ok: false, failure: { kind: "invalid_ticket" } });
 			const command = { op: "rename" as const, intent, body };
@@ -296,6 +300,7 @@ describe("native history mutations", () => {
 					intent,
 					authorized.ticket.id,
 					command,
+					"rest",
 				),
 			).toMatchObject({ ok: true });
 		});
@@ -309,6 +314,7 @@ describe("native history mutations", () => {
 				await putIntent(path, "current", formatETag(TEXT_FIXTURE_EPOCH, 1)),
 				await authorizeTicket(fixture, path, "restore-update-key", 1),
 				"current",
+				"rest",
 				IdempotencyKeySchema.parse("restore-update-key"),
 			);
 			expect(updated).toMatchObject({
@@ -379,6 +385,7 @@ describe("native history mutations", () => {
 				updateIntent,
 				updateTicket,
 				"displaced",
+				"rest",
 				IdempotencyKeySchema.parse("restore-retry-update"),
 			);
 			expect(update).toMatchObject({ ok: true });
@@ -407,22 +414,26 @@ describe("native history mutations", () => {
 			const replayLease = await fixture.coordinator.beginMutation(
 				TEXT_FIXTURE_CONTEXT,
 				restoreDescriptor,
+				"rest",
 				replayKey,
 			);
 			const staleLease = await fixture.coordinator.beginMutation(
 				WRITE_ONLY_CONTEXT,
 				restoreDescriptor,
+				"rest",
 			);
 			if (!replayLease.ok || !staleLease.ok)
 				throw new Error("Restore reservation failed");
 			const replayAuth = await fixture.admissions.authorize(
 				TEXT_FIXTURE_CONTEXT,
 				restoreIntent,
+				"rest",
 				replayLease.lease.admission_id,
 			);
 			const staleAuth = await fixture.admissions.authorize(
 				WRITE_ONLY_CONTEXT,
 				restoreIntent,
+				"rest",
 				staleLease.lease.admission_id,
 			);
 			if (!replayAuth.ok || !staleAuth.ok)
@@ -438,6 +449,7 @@ describe("native history mutations", () => {
 				restoreIntent,
 				replayAuth.ticket.id,
 				replayCommand,
+				"rest",
 				replayKey,
 			);
 			expect(first).toMatchObject({
@@ -463,12 +475,14 @@ describe("native history mutations", () => {
 					paths: [path],
 					precondition: deleteIntent.precondition,
 				},
+				"rest",
 				IdempotencyKeySchema.parse("restore-retry-delete"),
 			);
 			if (!deleteLease.ok) throw new Error("Delete reservation failed");
 			const deleteAuth = await fixture.admissions.authorize(
 				TEXT_FIXTURE_CONTEXT,
 				deleteIntent,
+				"rest",
 				deleteLease.lease.admission_id,
 			);
 			if (!deleteAuth.ok) throw new Error("Delete authorization failed");
@@ -478,6 +492,7 @@ describe("native history mutations", () => {
 					deleteIntent,
 					deleteAuth.ticket.id,
 					undefined,
+					"rest",
 					IdempotencyKeySchema.parse("restore-retry-delete"),
 				),
 			).toMatchObject({ ok: true });
@@ -492,6 +507,7 @@ describe("native history mutations", () => {
 				restoreIntent,
 				staleAuth.ticket.id,
 				staleCommand,
+				"rest",
 			);
 			expect(refused).toMatchObject({
 				ok: false,
@@ -505,6 +521,7 @@ describe("native history mutations", () => {
 					restoreIntent,
 					replayAuth.ticket.id,
 					replayCommand,
+					"rest",
 					replayKey,
 				),
 			).toEqual({ ...first, replayed: true });
@@ -527,12 +544,14 @@ describe("native history mutations", () => {
 			const lease = await fixture.store.beginMutation(
 				TEXT_FIXTURE_CONTEXT,
 				descriptor,
+				"rest",
 				key,
 			);
 			if (!lease.ok) throw new Error("Restore reservation failed");
 			const admission = await fixture.admissions.authorize(
 				TEXT_FIXTURE_CONTEXT,
 				command.intent,
+				"rest",
 				lease.lease.admission_id,
 			);
 			if (!admission.ok) throw new Error("Restore authorization failed");
@@ -547,6 +566,7 @@ describe("native history mutations", () => {
 				command.intent,
 				admission.ticket.id,
 				omittedKey,
+				"rest",
 			);
 			expect(omitted).toEqual({
 				ok: false,
@@ -566,6 +586,7 @@ describe("native history mutations", () => {
 				command.intent,
 				admission.ticket.id,
 				wrongCommand,
+				"rest",
 				wrongKey,
 			);
 			expect(wrong).toEqual({ ok: false, failure: { kind: "invalid_ticket" } });
@@ -576,6 +597,7 @@ describe("native history mutations", () => {
 				command.intent,
 				admission.ticket.id,
 				command,
+				"rest",
 				key,
 			);
 			expect(committed.ok).toBe(true);
@@ -586,6 +608,7 @@ describe("native history mutations", () => {
 					command.intent,
 					admission.ticket.id,
 					command,
+					"rest",
 					key,
 				),
 			).toEqual({ ...committed, replayed: true });
@@ -622,6 +645,7 @@ describe("native history mutations", () => {
 			const lease = await fixture.store.beginRenameSource(
 				TEXT_FIXTURE_CONTEXT,
 				reservation,
+				"rest",
 				key,
 			);
 			if (!lease.ok) throw new Error("Rename reservation failed");
@@ -629,6 +653,7 @@ describe("native history mutations", () => {
 				TEXT_FIXTURE_CONTEXT,
 				intent,
 				lease.lease.admission_id,
+				"rest",
 				key,
 			);
 			if (!admission.ok) throw new Error("Rename authorization failed");
@@ -649,6 +674,7 @@ describe("native history mutations", () => {
 				intent,
 				admission.ticket.id,
 				omittedKey,
+				"rest",
 			);
 			expect(omitted).toEqual({
 				ok: false,
@@ -668,6 +694,7 @@ describe("native history mutations", () => {
 				intent,
 				admission.ticket.id,
 				wrongCommand,
+				"rest",
 				wrongKey,
 			);
 			expect(wrong).toEqual({ ok: false, failure: { kind: "invalid_ticket" } });
@@ -678,6 +705,7 @@ describe("native history mutations", () => {
 				intent,
 				admission.ticket.id,
 				command,
+				"rest",
 				key,
 			);
 			expect(committed.ok).toBe(true);
@@ -688,6 +716,7 @@ describe("native history mutations", () => {
 					intent,
 					admission.ticket.id,
 					command,
+					"rest",
 					key,
 				),
 			).toEqual({ ...committed, replayed: true });
@@ -723,12 +752,14 @@ describe("native history mutations", () => {
 			const lease = await fixture.store.beginRenameSource(
 				TEXT_FIXTURE_CONTEXT,
 				reservation,
+				"rest",
 			);
 			if (!lease.ok) throw new Error("Unkeyed rename reservation failed");
 			const admission = await fixture.admissions.authorizeRenameSource(
 				TEXT_FIXTURE_CONTEXT,
 				intent,
 				lease.lease.admission_id,
+				"rest",
 			);
 			if (!admission.ok) throw new Error("Unkeyed rename authorization failed");
 			const command = FileCommandSchema.parse({ op: "rename", intent, body });
@@ -738,6 +769,7 @@ describe("native history mutations", () => {
 					intent,
 					admission.ticket.id,
 					command,
+					"rest",
 				),
 			).toMatchObject({ ok: true });
 		});
@@ -771,6 +803,7 @@ describe("native history mutations", () => {
 					path: source,
 					if_match: intent.precondition.etag,
 				}),
+				"rest",
 				key,
 			);
 			if (!lease.ok) throw new Error("Rename reservation failed");
@@ -778,6 +811,7 @@ describe("native history mutations", () => {
 				TEXT_FIXTURE_CONTEXT,
 				intent,
 				lease.lease.admission_id,
+				"rest",
 				key,
 			);
 			if (!admission.ok) throw new Error("Rename authorization failed");
@@ -794,6 +828,7 @@ describe("native history mutations", () => {
 					intent,
 					admission.ticket.id,
 					command,
+					"rest",
 					key,
 				),
 			).toEqual({ ok: false, failure: { kind: "invalid_request" } });
@@ -831,6 +866,7 @@ describe("native history mutations", () => {
 					updateIntent,
 					updateTicket,
 					"edited",
+					"rest",
 					IdempotencyKeySchema.parse("exact-destination-update"),
 				),
 			).toMatchObject({ ok: true });
@@ -873,6 +909,7 @@ describe("native history mutations", () => {
 					path: "notes/missing-source.md",
 					if_match: formatETag(TEXT_FIXTURE_EPOCH, 1),
 				}),
+				"rest",
 			);
 			const stale = await fixture.store.beginRenameSource(
 				TEXT_FIXTURE_CONTEXT,
@@ -880,6 +917,7 @@ describe("native history mutations", () => {
 					path: source,
 					if_match: formatETag(TEXT_FIXTURE_EPOCH, 2),
 				}),
+				"rest",
 			);
 			expect(missing).toEqual({
 				ok: false,
@@ -920,6 +958,7 @@ describe("native history mutations", () => {
 					path: source,
 					if_match: formatETag(TEXT_FIXTURE_EPOCH, 1),
 				}),
+				"rest",
 			);
 			expect(deleted).toEqual({
 				ok: false,
@@ -1077,6 +1116,7 @@ describe("native history mutations", () => {
 			const firstLease = await fixture.store.beginRenameSource(
 				TEXT_FIXTURE_CONTEXT,
 				reservation,
+				"rest",
 				key,
 			);
 			if (!firstLease.ok) throw new Error("Initial rename reservation failed");
@@ -1084,6 +1124,7 @@ describe("native history mutations", () => {
 				TEXT_FIXTURE_CONTEXT,
 				intent,
 				firstLease.lease.admission_id,
+				"rest",
 				key,
 			);
 			if (!firstAuth.ok) throw new Error("Initial rename authorization failed");
@@ -1092,12 +1133,14 @@ describe("native history mutations", () => {
 				intent,
 				firstAuth.ticket.id,
 				command,
+				"rest",
 				key,
 			);
 			expect(first).toMatchObject({ ok: true });
 			const replayLease = await fixture.store.beginRenameSource(
 				TEXT_FIXTURE_CONTEXT,
 				reservation,
+				"rest",
 				key,
 			);
 			expect(replayLease.ok).toBe(true);
@@ -1106,6 +1149,7 @@ describe("native history mutations", () => {
 				TEXT_FIXTURE_CONTEXT,
 				intent,
 				replayLease.lease.admission_id,
+				"rest",
 				key,
 			);
 			if (!replayAuth.ok) throw new Error("Replay rename authorization failed");
@@ -1115,6 +1159,7 @@ describe("native history mutations", () => {
 					intent,
 					replayAuth.ticket.id,
 					command,
+					"rest",
 					key,
 				),
 			).toEqual({ ...first, replayed: true });
@@ -1170,6 +1215,7 @@ describe("native history mutations", () => {
 					path: source,
 					if_match: intent.precondition.etag,
 				}),
+				"rest",
 				key,
 			);
 			if (!reservation.ok) throw new Error("Rename reservation failed");
@@ -1177,6 +1223,7 @@ describe("native history mutations", () => {
 				TEXT_FIXTURE_CONTEXT,
 				intent,
 				reservation.lease.admission_id,
+				"rest",
 				key,
 			);
 			if (!admission.ok) throw new Error("Rename authorization failed");
@@ -1196,6 +1243,7 @@ describe("native history mutations", () => {
 					intent,
 					admission.ticket.id,
 					command,
+					"rest",
 					key,
 				),
 			).rejects.toThrow();
@@ -1211,6 +1259,7 @@ describe("native history mutations", () => {
 					intent,
 					admission.ticket.id,
 					command,
+					"rest",
 					key,
 				),
 			).rejects.toThrow();
@@ -1222,6 +1271,7 @@ describe("native history mutations", () => {
 					intent,
 					admission.ticket.id,
 					command,
+					"rest",
 					key,
 				),
 			).toMatchObject({ ok: true });
@@ -1475,6 +1525,7 @@ describe("native history mutations", () => {
 					updateIntent,
 					updateTicket,
 					"second",
+					"rest",
 					IdempotencyKeySchema.parse("history-order-update"),
 				),
 			).toMatchObject({ ok: true });
@@ -1498,12 +1549,14 @@ describe("native history mutations", () => {
 					paths: [path],
 					precondition: deleteIntent.precondition,
 				},
+				"rest",
 				deleteKey,
 			);
 			if (!deleteLease.ok) throw new Error("History DELETE reservation failed");
 			const deleteAdmission = await fixture.admissions.authorize(
 				TEXT_FIXTURE_CONTEXT,
 				deleteIntent,
+				"rest",
 				deleteLease.lease.admission_id,
 			);
 			if (!deleteAdmission.ok)
@@ -1514,6 +1567,7 @@ describe("native history mutations", () => {
 					deleteIntent,
 					deleteAdmission.ticket.id,
 					undefined,
+					"rest",
 					deleteKey,
 				),
 			).toMatchObject({ ok: true });
@@ -1649,6 +1703,7 @@ async function commitRename(
 	const lease = await fixture.store.beginRenameSource(
 		TEXT_FIXTURE_CONTEXT,
 		reservation,
+		"rest",
 	);
 	if (!lease.ok)
 		throw new Error(`Rename reservation failed: ${lease.failure.kind}`);
@@ -1656,6 +1711,7 @@ async function commitRename(
 		TEXT_FIXTURE_CONTEXT,
 		intent,
 		lease.lease.admission_id,
+		"rest",
 	);
 	if (!authorized.ok)
 		throw new Error(`Rename authorization failed: ${authorized.failure.kind}`);
@@ -1666,6 +1722,7 @@ async function commitRename(
 		intent,
 		authorized.ticket.id,
 		command,
+		"rest",
 	);
 }
 
@@ -1710,6 +1767,7 @@ async function authorizeTicket(
 			paths: [path],
 			precondition: intent.precondition,
 		},
+		"rest",
 		IdempotencyKeySchema.parse(key),
 	);
 	if (!reservation.ok)
@@ -1717,6 +1775,7 @@ async function authorizeTicket(
 	const admission = await fixture.admissions.authorize(
 		TEXT_FIXTURE_CONTEXT,
 		intent,
+		"rest",
 		reservation.lease.admission_id,
 	);
 	if (!admission.ok)

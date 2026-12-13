@@ -7,6 +7,8 @@ import {
 	McpUploadAttachmentResultSchema,
 } from "@vaultwire/protocol";
 import productionWorker from "@worker/index";
+import { Vault } from "@worker/infrastructure/durable-object/vault";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { issueToken } from "@worker/test-fixtures/f2-mcp";
 import {
@@ -157,7 +159,7 @@ async function directCall(
 		}),
 		env,
 		async () => context,
-		() => vault(),
+		() => bindVaultRoute(vault(), "mcp"),
 		() => new R2BlobStore(env.R2_BUCKET),
 	);
 	return new Response(await response.text(), {
@@ -243,6 +245,46 @@ describe("attachment transfer URLs", () => {
 			headers: { authorization: `Bearer ${restToken}` },
 		});
 		expect(rest.bytes).toEqual(bytes);
+	});
+
+	it("binds the rest admission route on both capability routes", async () => {
+		const { token } = await issueToken();
+		const epoch = await currentEpoch(token);
+		const { path, bytes, grant } = await grantFor(token, epoch);
+		/** Admission RPCs of the Vault and the argument index of their route. */
+		const routed = {
+			beginMutation: 2,
+			authorizeBlob: 3,
+			commitBlob: 3,
+			authorize: 2,
+			readBlobMetadata: 2,
+		} as const;
+		const spies = Object.keys(routed).map((method) =>
+			vi.spyOn(Vault.prototype, method as keyof typeof routed),
+		);
+		/** Every route argument that the spied Vault RPCs received, as `method:route`. */
+		const routes = () =>
+			Object.entries(routed).flatMap(([method, position], index) =>
+				(spies[index]?.mock.calls ?? []).map(
+					(call) => `${method}:${String(call[position])}`,
+				),
+			);
+		const uploaded = await putUpload(grant, bytes);
+		expect(uploaded.status).toBe(201);
+		expect(routes().sort()).toEqual([
+			"authorizeBlob:rest",
+			"beginMutation:rest",
+			"commitBlob:rest",
+		]);
+		const etag = uploaded.headers.get("etag") ?? undefined;
+		const link = await downloadUrl(token, path, etag);
+		for (const spy of spies) spy.mockClear();
+		const downloaded = await production(link.download_url);
+		expect(downloaded.status).toBe(200);
+		expect(routes().sort()).toEqual([
+			"authorize:rest",
+			"readBlobMetadata:rest",
+		]);
 	});
 
 	it("moves a file above the inline limit in both directions", async () => {

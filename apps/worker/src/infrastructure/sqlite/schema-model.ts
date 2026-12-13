@@ -179,6 +179,12 @@ export const operationAdmissions = sqliteTable(
 		admittedAt: integer("admitted_at").notNull(),
 		expiresAt: integer("expires_at").notNull(),
 		state: text("state").notNull(),
+		/**
+		 * Authenticated Worker route that created the row (schema 15). `NULL` marks a legacy row
+		 * from before the migration, with an unknown route. The runtime DDL adds the
+		 * `IN ('mcp','rest')` check, which Drizzle Kit cannot express in an added column.
+		 */
+		route: text("route", { enum: ["mcp", "rest"] }),
 	},
 	(table) => [
 		check(

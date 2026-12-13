@@ -1,5 +1,6 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import type { AuthorizationContext } from "@vaultwire/protocol";
+import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { clearTestVault } from "@worker/test-fixtures/admission";
@@ -139,7 +140,7 @@ describe("vault capacity HTTP behavior", () => {
 		});
 		const worker = createWorker(
 			identity,
-			() => vault,
+			(_bindings, _request, route) => bindVaultRoute(vault, route),
 			(bindings) => new R2BlobStore(bindings.R2_BUCKET),
 		);
 		const response = await worker.fetch(

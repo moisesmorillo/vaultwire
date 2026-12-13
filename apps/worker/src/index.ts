@@ -1,21 +1,15 @@
-import type { AuthorizationContext } from "@vaultwire/protocol";
+import type { AdmissionRoute, AuthorizationContext } from "@vaultwire/protocol";
 import { AuthorizationContextSchema } from "@vaultwire/protocol";
-import type { AttachmentTransferGateway } from "@worker/application/attachment-transfers";
 import {
 	type ClientRegistryGateway,
 	cleanupRevokedGrants,
 } from "@worker/application/clients";
-import type { HistoryVaultGateway } from "@worker/application/history";
 import type { MeasurementGateway } from "@worker/application/measurements";
 import type { MemoryVaultGateway } from "@worker/application/memory";
 import type {
 	MemoryClientRevocation,
 	MemoryOwnerGateway,
 } from "@worker/application/memory-owner";
-import type { NoteQueryVaultGateway } from "@worker/application/note-query";
-import type { ReadVaultGateway } from "@worker/application/reads";
-import type { SearchVaultGateway } from "@worker/application/search";
-import type { TextVaultGateway } from "@worker/application/text-files";
 import type { Env } from "@worker/env";
 import {
 	createAuthorizeHandler,
@@ -26,6 +20,10 @@ import {
 	readVerifiedMemoryAuthorization,
 	readVerifiedOwnerAuthorization,
 } from "@worker/infrastructure/auth/oauth";
+import {
+	bindVaultRoute,
+	type VaultGateway,
+} from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { createTransferHandler } from "@worker/transport/attachment-transfers";
 import { brandAsset } from "@worker/transport/brand-assets";
@@ -57,71 +55,19 @@ function configuredVaultObjectName(env: Env): string {
 	return name;
 }
 
-/** Select the configured stable Vault object after identity validation. */
+/**
+ * Select the configured stable Vault object after identity validation, with the authenticated
+ * Worker route bound into its admission and content-read calls.
+ */
 function resolveVault(
 	env: Env,
 	_request: Request,
-): TextVaultGateway &
-	HistoryVaultGateway &
-	ReadVaultGateway &
-	SearchVaultGateway &
-	NoteQueryVaultGateway &
-	AttachmentTransferGateway {
-	const stub = env.VAULTS.get(
-		env.VAULTS.idFromName(configuredVaultObjectName(env)),
+	route: AdmissionRoute,
+): VaultGateway {
+	return bindVaultRoute(
+		env.VAULTS.get(env.VAULTS.idFromName(configuredVaultObjectName(env))),
+		route,
 	);
-	return {
-		getCurrentEpoch: async (...args: Parameters<typeof stub.getCurrentEpoch>) =>
-			await stub.getCurrentEpoch(...args),
-		beginMutation: async (...args: Parameters<typeof stub.beginMutation>) =>
-			await stub.beginMutation(...args),
-		authorize: async (...args: Parameters<typeof stub.authorize>) =>
-			await stub.authorize(...args),
-		commitText: async (...args: Parameters<typeof stub.commitText>) =>
-			await stub.commitText(...args),
-		authorizeBlob: async (...args: Parameters<typeof stub.authorizeBlob>) =>
-			await stub.authorizeBlob(...args),
-		commitBlob: async (...args: Parameters<typeof stub.commitBlob>) =>
-			await stub.commitBlob(...args),
-		readBlobMetadata: async (
-			...args: Parameters<typeof stub.readBlobMetadata>
-		) => await stub.readBlobMetadata(...args),
-		finishAdmission: async (...args: Parameters<typeof stub.finishAdmission>) =>
-			await stub.finishAdmission(...args),
-		readText: async (...args: Parameters<typeof stub.readText>) =>
-			await stub.readText(...args),
-		beginRenameSource: async (
-			...args: Parameters<typeof stub.beginRenameSource>
-		) => await stub.beginRenameSource(...args),
-		authorizeRenameSource: async (
-			...args: Parameters<typeof stub.authorizeRenameSource>
-		) => await stub.authorizeRenameSource(...args),
-		commitFileCommand: async (
-			...args: Parameters<typeof stub.commitFileCommand>
-		) => await stub.commitFileCommand(...args),
-		readHistory: async (...args: Parameters<typeof stub.readHistory>) =>
-			await stub.readHistory(...args),
-		readVault: async (...args: Parameters<typeof stub.readVault>) =>
-			await stub.readVault(...args),
-		readHistoryUpper: async (
-			...args: Parameters<typeof stub.readHistoryUpper>
-		) => await stub.readHistoryUpper(...args),
-		readBatch: async (...args: Parameters<typeof stub.readBatch>) =>
-			await stub.readBatch(...args),
-		search: async (...args: Parameters<typeof stub.search>) =>
-			await stub.search(...args),
-		queryNotes: async (...args: Parameters<typeof stub.queryNotes>) =>
-			await stub.queryNotes(...args),
-		issueTransferGrant: async (
-			...args: Parameters<typeof stub.issueTransferGrant>
-		) => await stub.issueTransferGrant(...args),
-		findTransferGrant: async (
-			...args: Parameters<typeof stub.findTransferGrant>
-		) => await stub.findTransferGrant(...args),
-		markTransferGrantUsed: async (
-			...args: Parameters<typeof stub.markTransferGrantUsed>
-		) => await stub.markTransferGrantUsed(...args),
-	};
 }
 
 /** Read the provider-validated memory context, which carries memory scopes only. */
@@ -404,7 +350,8 @@ const worker = {
 				cleanupRevokedGrants: cleanupOwnerConsoleRevocation,
 			}),
 			createTransferHandler(
-				resolveVault,
+				// The capability routes are Worker HTTP routes under `/v1`, not `/mcp`.
+				(bindings, request) => resolveVault(bindings, request, "rest"),
 				(bindings) => new R2BlobStore(bindings.R2_BUCKET),
 			),
 		);

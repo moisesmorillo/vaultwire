@@ -143,11 +143,13 @@ describe("native blob publication", () => {
 				const lease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 				);
 				if (!lease.ok) throw new Error(`Reserve failed: ${lease.failure.kind}`);
 				const ticket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!ticket.ok)
@@ -157,6 +159,7 @@ describe("native blob publication", () => {
 						TEXT_FIXTURE_CONTEXT,
 						intent,
 						ticket.ticket.id,
+						"rest",
 					),
 				).toMatchObject({ ok: true });
 				expect(
@@ -199,12 +202,14 @@ describe("native blob publication", () => {
 				const putLease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					put,
+					"rest",
 				);
 				if (!putLease.ok)
 					throw new Error(`Reserve failed: ${putLease.failure.kind}`);
 				const putTicket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					put,
+					"rest",
 					putLease.lease.admission_id,
 				);
 				if (!putTicket.ok)
@@ -214,6 +219,7 @@ describe("native blob publication", () => {
 						TEXT_FIXTURE_CONTEXT,
 						put,
 						putTicket.ticket.id,
+						"rest",
 					),
 				).toMatchObject({ ok: true });
 				const encoder = new TextEncoder();
@@ -285,6 +291,7 @@ describe("native blob publication", () => {
 				const lease = await fixture.store.beginRenameSource(
 					TEXT_FIXTURE_CONTEXT,
 					reservation,
+					"rest",
 				);
 				if (!lease.ok)
 					throw new Error(`Rename reserve failed: ${lease.failure.kind}`);
@@ -292,6 +299,7 @@ describe("native blob publication", () => {
 					TEXT_FIXTURE_CONTEXT,
 					renameIntent,
 					lease.lease.admission_id,
+					"rest",
 				);
 				if (!authorized.ok)
 					throw new Error(
@@ -308,6 +316,7 @@ describe("native blob publication", () => {
 						renameIntent,
 						authorized.ticket.id,
 						rename,
+						"rest",
 					),
 				).toMatchObject({ ok: true });
 				expect(
@@ -356,6 +365,7 @@ describe("native blob publication", () => {
 				const restoreLease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					restoreIntent,
+					"rest",
 					restoreKey,
 				);
 				if (!restoreLease.ok)
@@ -365,6 +375,7 @@ describe("native blob publication", () => {
 				const restoreTicket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					restoreIntent,
+					"rest",
 					restoreLease.lease.admission_id,
 				);
 				if (!restoreTicket.ok)
@@ -377,6 +388,7 @@ describe("native blob publication", () => {
 						restoreIntent,
 						restoreTicket.ticket.id,
 						restore,
+						"rest",
 						restoreKey,
 					),
 				).toMatchObject({ ok: true });
@@ -416,6 +428,7 @@ describe("native blob publication", () => {
 					TEXT_FIXTURE_CONTEXT,
 					intent,
 					"invalid-ticket",
+					"rest",
 				);
 				expect(result).toMatchObject({
 					ok: false,
@@ -493,12 +506,14 @@ describe("native blob publication", () => {
 					const lease = await fixture.store.beginMutation(
 						TEXT_FIXTURE_CONTEXT,
 						intent,
+						"rest",
 					);
 					if (!lease.ok)
 						throw new Error(`Reserve failed: ${lease.failure.kind}`);
 					const ticket = await fixture.admissions.authorize(
 						TEXT_FIXTURE_CONTEXT,
 						intent,
+						"rest",
 						lease.lease.admission_id,
 					);
 					if (!ticket.ok)
@@ -508,6 +523,7 @@ describe("native blob publication", () => {
 							TEXT_FIXTURE_CONTEXT,
 							intent,
 							ticket.ticket.id,
+							"rest",
 						),
 					).toMatchObject({ ok: true });
 					expect(deleteObjects).toHaveBeenCalledOnce();
@@ -551,11 +567,13 @@ describe("native blob publication", () => {
 				const lease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 				);
 				if (!lease.ok) throw new Error(`Reserve failed: ${lease.failure.kind}`);
 				const ticket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!ticket.ok)
@@ -565,6 +583,7 @@ describe("native blob publication", () => {
 					TEXT_FIXTURE_CONTEXT,
 					intent,
 					ticket.ticket.id,
+					"rest",
 				);
 
 				expect(result).toMatchObject({
@@ -599,12 +618,14 @@ describe("native blob publication", () => {
 				const lease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					key,
 				);
 				if (!lease.ok) throw new Error(`Reserve failed: ${lease.failure.kind}`);
 				const ticket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!ticket.ok)
@@ -613,6 +634,7 @@ describe("native blob publication", () => {
 					TEXT_FIXTURE_CONTEXT,
 					intent,
 					ticket.ticket.id,
+					"rest",
 					IdempotencyKeySchema.parse("blob-other-key-0001"),
 				);
 				expect(result).toMatchObject({
@@ -648,11 +670,13 @@ describe("native blob publication", () => {
 				const lease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 				);
 				if (!lease.ok) throw new Error(`Reserve failed: ${lease.failure.kind}`);
 				const ticket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!ticket.ok)
@@ -661,6 +685,7 @@ describe("native blob publication", () => {
 					TEXT_FIXTURE_CONTEXT,
 					intent,
 					ticket.ticket.id,
+					"rest",
 				);
 				expect(result).toMatchObject({ ok: true });
 				expect(
@@ -703,11 +728,13 @@ describe("native blob publication", () => {
 				const lease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					put,
+					"rest",
 				);
 				if (!lease.ok) throw new Error(`Reserve failed: ${lease.failure.kind}`);
 				const ticket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					put,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!ticket.ok)
@@ -717,6 +744,7 @@ describe("native blob publication", () => {
 						TEXT_FIXTURE_CONTEXT,
 						put,
 						ticket.ticket.id,
+						"rest",
 					),
 				).toMatchObject({ ok: true });
 				const deletion = {
@@ -733,12 +761,14 @@ describe("native blob publication", () => {
 				const deleteLease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					deletion,
+					"rest",
 				);
 				if (!deleteLease.ok)
 					throw new Error(`Delete reserve failed: ${deleteLease.failure.kind}`);
 				const deleteTicket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					deletion,
+					"rest",
 					deleteLease.lease.admission_id,
 				);
 				if (!deleteTicket.ok)
@@ -751,6 +781,7 @@ describe("native blob publication", () => {
 						deletion,
 						deleteTicket.ticket.id,
 						undefined,
+						"rest",
 					),
 				).toMatchObject({ ok: true });
 				expect(
@@ -795,12 +826,14 @@ describe("native blob publication", () => {
 				const blobLease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					blobIntent,
+					"rest",
 				);
 				if (!blobLease.ok)
 					throw new Error(`Reserve failed: ${blobLease.failure.kind}`);
 				const blobTicket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					blobIntent,
+					"rest",
 					blobLease.lease.admission_id,
 				);
 				if (!blobTicket.ok)
@@ -810,6 +843,7 @@ describe("native blob publication", () => {
 						TEXT_FIXTURE_CONTEXT,
 						blobIntent,
 						blobTicket.ticket.id,
+						"rest",
 					),
 				).toMatchObject({ ok: true });
 				const content = "small replacement";
@@ -832,11 +866,13 @@ describe("native blob publication", () => {
 				const lease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 				);
 				if (!lease.ok) throw new Error(`Reserve failed: ${lease.failure.kind}`);
 				const ticket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!ticket.ok)
@@ -847,6 +883,7 @@ describe("native blob publication", () => {
 						intent,
 						ticket.ticket.id,
 						content,
+						"rest",
 					),
 				).toMatchObject({ ok: true });
 				expect(
@@ -887,12 +924,14 @@ describe("native blob publication", () => {
 				const lease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					key,
 				);
 				if (!lease.ok) throw new Error(`Reserve failed: ${lease.failure.kind}`);
 				const ticket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!ticket.ok)
@@ -901,6 +940,7 @@ describe("native blob publication", () => {
 					TEXT_FIXTURE_CONTEXT,
 					intent,
 					ticket.ticket.id,
+					"rest",
 					key,
 				);
 				expect(result).toMatchObject({
@@ -911,6 +951,7 @@ describe("native blob publication", () => {
 					TEXT_FIXTURE_CONTEXT,
 					intent,
 					ticket.ticket.id,
+					"rest",
 					key,
 				);
 				expect(replay).toEqual({ ...result, replayed: true });
@@ -974,12 +1015,14 @@ describe("native blob publication", () => {
 					const lease = await fixture.store.beginMutation(
 						TEXT_FIXTURE_CONTEXT,
 						intent,
+						"rest",
 					);
 					if (!lease.ok)
 						throw new Error(`Reserve failed: ${lease.failure.kind}`);
 					const ticket = await fixture.admissions.authorize(
 						TEXT_FIXTURE_CONTEXT,
 						intent,
+						"rest",
 						lease.lease.admission_id,
 					);
 					if (!ticket.ok)
@@ -989,6 +1032,7 @@ describe("native blob publication", () => {
 						TEXT_FIXTURE_CONTEXT,
 						intent,
 						ticket.ticket.id,
+						"rest",
 					);
 					expect(result).toMatchObject({
 						ok: false,
@@ -1028,11 +1072,13 @@ describe("native blob publication", () => {
 				const lease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 				);
 				if (!lease.ok) throw new Error(`Reserve failed: ${lease.failure.kind}`);
 				const ticket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!ticket.ok)
@@ -1042,6 +1088,7 @@ describe("native blob publication", () => {
 					TEXT_FIXTURE_CONTEXT,
 					intent,
 					ticket.ticket.id,
+					"rest",
 				);
 				expect(result).toMatchObject({
 					ok: false,
@@ -1076,11 +1123,13 @@ describe("native blob publication", () => {
 				const lease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 				);
 				if (!lease.ok) throw new Error(`Reserve failed: ${lease.failure.kind}`);
 				const ticket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!ticket.ok)
@@ -1090,6 +1139,7 @@ describe("native blob publication", () => {
 					TEXT_FIXTURE_CONTEXT,
 					intent,
 					ticket.ticket.id,
+					"rest",
 				);
 				expect(result).toMatchObject({
 					ok: false,
@@ -1127,11 +1177,13 @@ describe("native blob publication", () => {
 				const lease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 				);
 				if (!lease.ok) throw new Error(`Reserve failed: ${lease.failure.kind}`);
 				const ticket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!ticket.ok)
@@ -1141,6 +1193,7 @@ describe("native blob publication", () => {
 					TEXT_FIXTURE_CONTEXT,
 					intent,
 					ticket.ticket.id,
+					"rest",
 				);
 				expect(result).toMatchObject({
 					ok: false,
@@ -1189,11 +1242,13 @@ describe("native blob publication", () => {
 				const lease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 				);
 				if (!lease.ok) throw new Error(`Reserve failed: ${lease.failure.kind}`);
 				const ticket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!ticket.ok)
@@ -1203,6 +1258,7 @@ describe("native blob publication", () => {
 					TEXT_FIXTURE_CONTEXT,
 					intent,
 					ticket.ticket.id,
+					"rest",
 				);
 				expect(result).toMatchObject({
 					ok: false,
@@ -1246,11 +1302,13 @@ describe("native blob publication", () => {
 				const lease = await fixture.store.beginMutation(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 				);
 				if (!lease.ok) throw new Error(`Reserve failed: ${lease.failure.kind}`);
 				const ticket = await fixture.admissions.authorize(
 					TEXT_FIXTURE_CONTEXT,
 					intent,
+					"rest",
 					lease.lease.admission_id,
 				);
 				if (!ticket.ok)
@@ -1260,6 +1318,7 @@ describe("native blob publication", () => {
 					TEXT_FIXTURE_CONTEXT,
 					intent,
 					ticket.ticket.id,
+					"rest",
 				);
 				expect(result).toMatchObject({
 					ok: false,

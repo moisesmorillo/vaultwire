@@ -44,6 +44,9 @@ Vaultwire gives you an Obsidian vault through MCP tools. Each change makes a new
 3. Use `query_notes` when the task names frontmatter properties, for example a status or a due date.
 4. Read only the relevant paths with one `read_notes` call. Use `read_section` for one section.
 5. Keep each `etag` for the next edit.
+6. When a result has `guide`, read each guide in its `chain` in full with one `read_notes` call before you change notes in that folder.
+7. On each write there, pass the `guide_token` of each guide from that read in `guide_tokens`.
+8. When `guide.problems` is not empty, do not write there. Tell the user that the owner must fix the guide.
 
 ### Create a note
 

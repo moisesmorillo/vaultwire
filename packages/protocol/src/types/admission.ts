@@ -3,6 +3,7 @@ import type {
 	AdmissionFailureSchema,
 	AdmissionFinishResultSchema,
 	AdmissionResultSchema,
+	AdmissionRouteSchema,
 	AdmissionSizeFailureKindSchema,
 	AuthorizationContextSchema,
 	DescriptorPreparationSchema,
@@ -54,5 +55,7 @@ export type AdmissionFailure = z.infer<typeof AdmissionFailureSchema>;
 export type AdmissionResult = z.infer<typeof AdmissionResultSchema>;
 /** State used to settle or retain a ticket. */
 export type AdmissionCompletion = z.infer<typeof AdmissionCompletionSchema>;
+/** Authenticated Worker route stored with an admission: `mcp` or `rest`. */
+export type AdmissionRoute = z.infer<typeof AdmissionRouteSchema>;
 /** Result of finishing an admitted operation. */
 export type AdmissionFinishResult = z.infer<typeof AdmissionFinishResultSchema>;

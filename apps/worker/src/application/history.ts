@@ -62,13 +62,17 @@ export interface HistoryVaultGateway {
 		admissionId: string,
 		key?: string,
 	): Promise<AdmissionResult>;
-	/** Publish a complete native command through the shared receipt coordinator. */
+	/**
+	 * Publish a complete native command through the shared receipt coordinator. `guideTokens` are
+	 * the MCP `guide_tokens` of the call. Only an MCP gateway forwards them.
+	 */
 	commitFileCommand(
 		context: AuthorizationContext,
 		intent: OperationIntent,
 		ticketId: string,
 		command: ImmutableFileCommand,
 		key?: string,
+		guideTokens?: readonly string[],
 	): Promise<TextMutationResult>;
 	/** Close known work or retain uncertain work to its original deadline. */
 	finishAdmission(

@@ -286,6 +286,13 @@ export const AdmissionResultSchema = z.discriminatedUnion("ok", [
 /** Completion state reported for an admitted operation. */
 export const AdmissionCompletionSchema = z.enum(["settled", "uncertain"]);
 
+/**
+ * Authenticated Worker route that created an admission: `mcp` for `/mcp` and `rest` for every
+ * `/v1` route. The Worker sets it from the matched route, never from a request field. It is not
+ * part of an operation fingerprint.
+ */
+export const AdmissionRouteSchema = z.enum(["mcp", "rest"]);
+
 /** Result of closing an admitted operation ticket. */
 export const AdmissionFinishResultSchema = z.discriminatedUnion("ok", [
 	z.object({ ok: z.literal(true) }),

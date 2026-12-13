@@ -55,4 +55,5 @@ export const RELATIONAL_SCHEMA_STATEMENTS = [
 	'CREATE TABLE `transfer_grants` (\n\t`token_hash` text PRIMARY KEY NOT NULL,\n\t`kind` text NOT NULL,\n\t`client_id` text NOT NULL,\n\t`grant_id` text NOT NULL,\n\t`scopes` text NOT NULL,\n\t`path` text NOT NULL,\n\t`epoch` text NOT NULL,\n\t`hash` text NOT NULL,\n\t`size` integer NOT NULL,\n\t`etag` text,\n\t`state` text NOT NULL,\n\t`created_at` integer NOT NULL,\n\t`expires_at` integer NOT NULL,\n\t`used_at` integer,\n\tCONSTRAINT "transfer_grants_kind_check" CHECK("transfer_grants"."kind" IN (\'upload\', \'download\')),\n\tCONSTRAINT "transfer_grants_state_check" CHECK("transfer_grants"."state" IN (\'open\', \'used\')),\n\tCONSTRAINT "transfer_grants_size_check" CHECK("transfer_grants"."size" >= 0 AND ("transfer_grants"."kind" = \'download\' OR "transfer_grants"."size" > 0))\n);',
 	"CREATE INDEX `transfer_grants_client_expiry` ON `transfer_grants` (`client_id`,`expires_at`);",
 	"CREATE INDEX `transfer_grants_expiry` ON `transfer_grants` (`expires_at`);",
+	"ALTER TABLE `operation_admissions` ADD `route` text;",
 ] as const;

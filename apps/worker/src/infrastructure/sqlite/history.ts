@@ -1,4 +1,5 @@
 import type {
+	AdmissionRoute,
 	AuthorizationContext,
 	EditChanges,
 	FileFailure,
@@ -19,6 +20,7 @@ import {
 } from "@vaultwire/protocol";
 import { AdmissionDenied } from "@worker/application/admission";
 import { FileOperationDenied } from "@worker/application/files";
+import type { GuideWriteGate } from "@worker/application/folder-guides";
 import {
 	type ImmutableFileCommand,
 	prepareHistoryCommand,
@@ -89,13 +91,19 @@ export class SqliteHistoryStore {
 		this.db = drizzle(storage, { schema: vaultSchema, logger: ports.logger });
 	}
 
-	/** Commit one validated command through the shared ticket and receipt transaction. */
+	/**
+	 * Commit one validated command through the shared ticket and receipt transaction, under the
+	 * ticket on `route`. `gate` is the MCP write gate. Each transaction that checks the
+	 * precondition runs it first.
+	 */
 	async commitFileCommand(
 		context: AuthorizationContext,
 		intent: OperationIntent,
 		ticketId: string,
 		command: ImmutableFileCommand,
+		route: AdmissionRoute,
 		key?: string,
+		gate?: GuideWriteGate,
 	): Promise<TextMutationResult> {
 		const parsed = FileCommandSchema.safeParse(command);
 		if (!parsed.success)
@@ -115,16 +123,20 @@ export class SqliteHistoryStore {
 				return this.commitAppend(
 					context,
 					ticketId,
+					route,
 					prepared.command,
 					prepared.operation,
+					gate,
 				);
 			}
 			if (prepared.command.op === "edit")
 				return this.commitEdit(
 					context,
 					ticketId,
+					route,
 					prepared.command,
 					prepared.operation,
+					gate,
 				);
 			const now = this.ports.now();
 			if (!Number.isSafeInteger(now))
@@ -135,16 +147,20 @@ export class SqliteHistoryStore {
 					context,
 					prepared.operation,
 					ticketId,
+					route,
 					receiptKey,
 					(tx) => publishRename(tx, context, command, now),
+					gate,
 				);
 			if (command.op === "restore")
 				return this.coordinator.commit(
 					context,
 					prepared.operation,
 					ticketId,
+					route,
 					receiptKey,
 					(tx) => publishRestore(tx, context, command, now),
+					gate,
 				);
 			return { ok: false, failure: { kind: "invalid_request" } };
 		} catch (error) {
@@ -209,16 +225,20 @@ export class SqliteHistoryStore {
 	private commitAppend(
 		context: AuthorizationContext,
 		ticketId: string,
+		route: AdmissionRoute,
 		command: AppendCommand,
 		operation: PreparedHistoryOperation,
+		gate: GuideWriteGate | undefined,
 	): Promise<TextMutationResult> {
 		const heading = command.heading;
 		return this.commitComputedText(
 			context,
 			ticketId,
+			route,
 			command.key,
 			command.intent.paths[0],
 			operation,
+			gate,
 			(current) => {
 				if (heading === undefined)
 					return { ok: true, content: current + command.content };
@@ -243,16 +263,20 @@ export class SqliteHistoryStore {
 	private commitEdit(
 		context: AuthorizationContext,
 		ticketId: string,
+		route: AdmissionRoute,
 		command: EditCommand,
 		operation: PreparedHistoryOperation,
+		gate: GuideWriteGate | undefined,
 	): Promise<TextMutationResult> {
 		const today = new Date(this.ports.now()).toISOString().slice(0, 10);
 		return this.commitComputedText(
 			context,
 			ticketId,
+			route,
 			command.key,
 			command.intent.paths[0],
 			operation,
+			gate,
 			// The transform only reads the frozen edit, so the readonly view is safe to pass.
 			(current) => applyNoteEdit(current, command.edit as NoteEdit, today),
 		);
@@ -267,13 +291,20 @@ export class SqliteHistoryStore {
 	 * Only live text rows qualify. Blob rows return `unsupported_append_kind`.
 	 * The result carries the transform's `changes` only when this call publishes a new revision;
 	 * a replayed receipt never carries them.
+	 *
+	 * With `gate`, the MCP write gate runs in the snapshot transaction after the ticket check and
+	 * before the precondition, and again in the publication transaction, on every pass. A replay
+	 * returns its receipt before any gate. A refusal in the snapshot transaction commits that
+	 * transaction, so a definitive refusal deletes its claim there.
 	 */
 	private async commitComputedText(
 		context: AuthorizationContext,
 		ticketId: string,
+		route: AdmissionRoute,
 		key: string,
 		path: string | undefined,
 		operation: PreparedHistoryOperation,
+		gate: GuideWriteGate | undefined,
 		compute: ComputeText,
 	): Promise<TextMutationResult> {
 		if (!path) return { ok: false, failure: { kind: "invalid_request" } };
@@ -295,6 +326,7 @@ export class SqliteHistoryStore {
 						content: string | null;
 				  }
 				| undefined;
+			let refused: TextMutationResult | undefined;
 			try {
 				snapshot = this.db.transaction((tx) => {
 					this.coordinator.assertActiveTicketInTransaction(
@@ -302,8 +334,19 @@ export class SqliteHistoryStore {
 						context,
 						operation,
 						ticketId,
+						route,
 						key,
 					);
+					refused = this.coordinator.guideGateInTransaction(
+						tx,
+						context,
+						ticketId,
+						route,
+						key,
+						gate,
+						path,
+					);
+					if (refused) return undefined;
 					this.coordinator.assertPreconditionsInTransaction(
 						tx,
 						context,
@@ -330,6 +373,7 @@ export class SqliteHistoryStore {
 					return { ok: false, failure: error.failure };
 				throw error;
 			}
+			if (refused) return refused;
 			if (!snapshot) return { ok: false, failure: { kind: "not_found" } };
 			if (snapshot.deleted === 1)
 				return { ok: false, failure: { kind: "tombstone" } };
@@ -350,6 +394,7 @@ export class SqliteHistoryStore {
 					context,
 					operation,
 					ticketId,
+					route,
 					key,
 					(tx) => {
 						const current = tx
@@ -377,6 +422,7 @@ export class SqliteHistoryStore {
 							this.ports.now(),
 						);
 					},
+					gate,
 				);
 				return result.ok &&
 					result.replayed !== true &&

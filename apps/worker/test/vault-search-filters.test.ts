@@ -56,12 +56,14 @@ async function createText(
 			paths: intent.paths,
 			precondition: intent.precondition,
 		},
+		"rest",
 		key,
 	);
 	if (!reservation.ok) throw new Error(reservation.failure.kind);
 	const authorized = await stub.authorize(
 		context,
 		intent,
+		"rest",
 		reservation.lease.admission_id,
 	);
 	if (!authorized.ok) throw new Error(authorized.failure.kind);
@@ -70,6 +72,7 @@ async function createText(
 		intent,
 		authorized.ticket.id,
 		content,
+		"rest",
 		key,
 	);
 	if (!result.ok) throw new Error(result.failure.kind);
@@ -119,13 +122,17 @@ async function search(
 	limits?: { candidateLimit: number; byteLimit: number },
 	statements?: RecordedStatement[],
 ) {
-	const authorized = await stub.authorize(context, {
-		op: "read",
-		paths: [],
-		precondition: { kind: "none" },
-		payload_hash: EMPTY_PAYLOAD_HASH,
-		size: 0,
-	});
+	const authorized = await stub.authorize(
+		context,
+		{
+			op: "read",
+			paths: [],
+			precondition: { kind: "none" },
+			payload_hash: EMPTY_PAYLOAD_HASH,
+			size: 0,
+		},
+		"rest",
+	);
 	if (!authorized.ok) throw new Error(authorized.failure.kind);
 	try {
 		if (limits === undefined && statements === undefined) {

@@ -86,7 +86,7 @@ function readGateway(
 	return {
 		authorize: (readContext, intent) => {
 			recordCall("authorize");
-			return stub.authorize(readContext, intent);
+			return stub.authorize(readContext, intent, "rest");
 		},
 		finishAdmission: (readContext, ticketId, completion) => {
 			recordCall("finishAdmission");
@@ -123,6 +123,7 @@ async function commitText(
 	const reservation = await stub.beginMutation(
 		context,
 		descriptor,
+		"rest",
 		IdempotencyKeySchema.parse(key),
 	);
 	if (!reservation.ok)
@@ -130,6 +131,7 @@ async function commitText(
 	const authorized = await stub.authorize(
 		context,
 		intent,
+		"rest",
 		reservation.lease.admission_id,
 	);
 	if (!authorized.ok)
@@ -141,6 +143,7 @@ async function commitText(
 		intent,
 		authorized.ticket.id,
 		content,
+		"rest",
 		key,
 	);
 	if (!result.ok)
@@ -166,6 +169,7 @@ async function commitCommand(
 				path: command.intent.paths[0],
 				if_match: command.intent.precondition.etag,
 			},
+			"rest",
 			key,
 		);
 		if (!reservation.ok)
@@ -182,6 +186,7 @@ async function commitCommand(
 				paths: command.intent.paths,
 				precondition: command.intent.precondition,
 			},
+			"rest",
 			key,
 		);
 		if (!reservation.ok)
@@ -196,9 +201,10 @@ async function commitCommand(
 					context,
 					command.intent,
 					admissionId,
+					"rest",
 					key,
 				)
-			: await stub.authorize(context, command.intent, admissionId);
+			: await stub.authorize(context, command.intent, "rest", admissionId);
 	if (!authorized.ok)
 		throw new Error(`Command authorization failed: ${authorized.failure.kind}`);
 	const result = await stub.commitFileCommand(
@@ -206,6 +212,7 @@ async function commitCommand(
 		command.intent,
 		authorized.ticket.id,
 		command,
+		"rest",
 		key,
 	);
 	if (!result.ok)
@@ -472,12 +479,12 @@ describe("real mutation interleavings during bounded reads", () => {
 				path,
 			);
 		});
-		const old = await stub.readText(context, { path, epoch, rev: 1 });
+		const old = await stub.readText(context, { path, epoch, rev: 1 }, "rest");
 		expect(old).toMatchObject({
 			ok: false,
 			failure: { kind: "revision_pruned" },
 		});
-		const current = await stub.readText(context, { path });
+		const current = await stub.readText(context, { path }, "rest");
 		expect(current).toMatchObject({
 			ok: true,
 			body: { content: "current bytes", etag: formatETag(epoch, 2) },

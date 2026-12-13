@@ -14,6 +14,7 @@ import { SqlitePackedExportStore } from "@worker/infrastructure/sqlite/packed-ex
 import { SqliteRetentionStore } from "@worker/infrastructure/sqlite/retention";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { packedExportChunks } from "@worker/infrastructure/sqlite/schema-model";
+import { dropAdmissionRoute } from "@worker/test-fixtures/admission";
 import { dropTablesAfterSchema10 } from "@worker/test-fixtures/memory-schema";
 import { unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
@@ -249,6 +250,7 @@ describe("schema-7 packed-export upgrade", () => {
 			const epochBefore = storage.sql
 				.exec("SELECT value FROM meta WHERE key = 'epoch'")
 				.toArray()[0]?.value;
+			dropAdmissionRoute(storage);
 			dropTablesAfterSchema10(storage);
 			storage.sql.exec("DROP TABLE IF EXISTS blob_gc");
 			storage.sql.exec("DELETE FROM meta WHERE key LIKE 'blob_gc_%'");
@@ -272,7 +274,7 @@ describe("schema-7 packed-export upgrade", () => {
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'schema_version'")
 					.toArray()[0]?.value,
-			).toBe("14");
+			).toBe("15");
 			expect(
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'epoch'")

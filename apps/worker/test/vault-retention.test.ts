@@ -539,6 +539,7 @@ describe("SQLite bounded durable retention", () => {
 					payload_hash: EMPTY_PAYLOAD_HASH,
 					size: 0,
 				},
+				"rest",
 			);
 			expect(authorized.ok).toBe(true);
 			if (!authorized.ok) return;
