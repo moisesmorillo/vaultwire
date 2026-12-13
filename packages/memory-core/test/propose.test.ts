@@ -9,6 +9,7 @@ import {
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { flushStaged } from "@memory-core/flush";
+import { wireTurnId } from "@memory-core/ids";
 import { observeTest, proposeCandidate } from "@memory-core/propose";
 import { automaticRecall } from "@memory-core/recall";
 import { listStaged } from "@memory-core/staging";
@@ -22,6 +23,7 @@ import {
 	recallReply,
 	testRuntime,
 } from "@memory-core/test-fixtures/service";
+import { MemoryTurnIdSchema } from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -79,7 +81,63 @@ async function recalledTurn() {
 	return fixture;
 }
 
+describe("wireTurnId", () => {
+	it("keeps a conforming host turn ID and maps any other ID once and stably", () => {
+		expect(wireTurnId("turn-1_A")).toBe("turn-1_A");
+		const ids = ["a.b", "a:b", "a/b", "x".repeat(200)];
+		const mapped = ids.map(wireTurnId);
+		for (const [index, id] of ids.entries()) {
+			const wire = mapped[index] ?? "";
+			expect(wire).toMatch(/^t[0-9a-f]+$/);
+			expect(MemoryTurnIdSchema.safeParse(wire).success).toBe(true);
+			expect(wireTurnId(id)).toBe(wire);
+		}
+		expect(new Set(mapped).size).toBe(ids.length);
+	});
+});
+
 describe("proposeCandidate", () => {
+	it("stages the mapped wire turn for a host turn ID that the wire refuses", async () => {
+		const fixture = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([SNIPPET]),
+		});
+		const hostTurn = "prompt.1:abc/def";
+		await automaticRecall(fixture.runtime, {
+			...session(fixture.repository.path),
+			turnId: hostTurn,
+			prompt: "check normalizeGitRemote",
+			startedAt: performance.now(),
+		});
+		await observeTest(fixture.runtime, session(fixture.repository.path), {
+			command: "bun run check",
+			outcome: "pass",
+		});
+		expect(
+			await proposeCandidate(
+				fixture.runtime,
+				session(fixture.repository.path),
+				candidate({
+					evidence: [
+						{ type: "user_statement", observation: "The owner said so." },
+						{
+							type: "test",
+							command: "bun run check",
+							outcome: "pass",
+							observation: "Ran it.",
+						},
+					],
+				}),
+			),
+		).toMatchObject({ status: "staged" });
+		const [entry] = await listStaged(fixture.runtime, "claude-1");
+		const wire = wireTurnId(hostTurn);
+		expect(entry?.turn_id).toBe(wire);
+		expect(entry?.attestation).toEqual([
+			{ type: "user_statement", observed_turn: wire },
+			{ type: "test", observed_turn: wire },
+		]);
+	});
+
 	it("stages a valid candidate in a 0600 store and never says saved", async () => {
 		const { runtime, repository } = await recalledTurn();
 		const result = await proposeCandidate(

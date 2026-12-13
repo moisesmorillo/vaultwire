@@ -8,6 +8,7 @@
 import { performance } from "node:perf_hooks";
 import { activeBinding, sessionIdentity } from "@memory-core/binding";
 import { formatReference } from "@memory-core/format";
+import { wireTurnId } from "@memory-core/ids";
 import { accessToken } from "@memory-core/oauth";
 import { extractQueryTerms } from "@memory-core/query-terms";
 import type { MemoryRuntime } from "@memory-core/runtime";
@@ -39,7 +40,10 @@ const ENROLL_NOTICE =
 
 /** Input of one automatic recall: the session, the host turn ID and the user prompt. */
 export interface RecallTurn extends SessionContext {
-	/** Host turn ID, for example the Claude Code `prompt_id`. */
+	/**
+	 * Host turn ID, for example the Claude Code `prompt_id`. The session stores its wire form
+	 * (`wireTurnId`), so any host ID works.
+	 */
 	turnId: string;
 	/** Prompt text. The adapter keeps only filtered terms and never stores the prompt. */
 	prompt: string;
@@ -149,7 +153,10 @@ async function recallWithin(
 	const state = await updateSession(runtime, turn, (current) => {
 		const next = {
 			...current,
-			turn: { index: (current.turn?.index ?? 0) + 1, id: turn.turnId },
+			turn: {
+				index: (current.turn?.index ?? 0) + 1,
+				id: wireTurnId(turn.turnId),
+			},
 			deliberate: 0,
 			recalled: [],
 		};

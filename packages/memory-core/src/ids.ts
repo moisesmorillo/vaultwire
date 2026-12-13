@@ -4,6 +4,7 @@
  * @packageDocumentation
  */
 import { createHash } from "node:crypto";
+import { MemoryTurnIdSchema } from "@vaultwire/protocol";
 
 /** Lowercase hex text of `bytes`. */
 function hex(bytes: Uint8Array): string {
@@ -53,4 +54,19 @@ export function pkcePair(random: (size: number) => Uint8Array): {
 	const verifier = base64Url(random(32));
 	const challenge = createHash("sha256").update(verifier).digest("base64url");
 	return { verifier, challenge };
+}
+
+/** Hex characters of the SHA-256 prefix in a mapped turn ID: 128 bits. */
+const MAPPED_TURN_HEX = 32;
+
+/**
+ * Return the wire turn ID of one host turn ID. An ID that `MemoryTurnIdSchema` accepts stays as
+ * it is. Any other ID maps to `t` and the first 128 bits of its SHA-256 in hex, so the same
+ * host ID always gives the same wire ID. The adapter stores the wire ID when a turn starts, so
+ * a capture sends it as both `turn` and `observed_turn`.
+ */
+export function wireTurnId(hostTurnId: string): string {
+	if (MemoryTurnIdSchema.safeParse(hostTurnId).success) return hostTurnId;
+	const digest = createHash("sha256").update(hostTurnId, "utf8").digest("hex");
+	return `t${digest.slice(0, MAPPED_TURN_HEX)}`;
 }
