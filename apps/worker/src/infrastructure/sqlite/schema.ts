@@ -11,7 +11,7 @@ import {
 /**
  * Persisted schema version. Version 10 adds the nullable client kind to `client_generations`.
  * Version 11 adds the agent-memory tables (`memory_*`). Version 12 adds the owner memory
- * controls: owner state, grant kill switches and deletion receipts.
+ * controls: owner state, grant kill switches, owner grants and deletion receipts.
  */
 export const SCHEMA_VERSION = 12;
 
@@ -68,7 +68,7 @@ const BLOB_GC_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
 
 /** Relational DDL introduced by schema 12 for owner memory controls. */
 const OWNER_MEMORY_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
-	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_(?:owner_state|grant_controls|deletion_receipts)\b/.test(
+	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_(?:owner_state|grant_controls|owner_grants|deletion_receipts)/.test(
 		statement,
 	),
 );

@@ -21,6 +21,7 @@ const MEMORY_TABLES = [
 const OWNER_MEMORY_TABLES = [
 	"memory_deletion_receipts",
 	"memory_grant_controls",
+	"memory_owner_grants",
 	"memory_owner_state",
 ];
 

@@ -352,8 +352,9 @@ export function createAuthorizationServerOptions(
 				generation,
 				consent_id: consentId,
 			};
-			const accepted =
-				memoryRole === null
+			const accepted = isConsoleResource
+				? await registry.registerOwnerClientGrant(clientGrant)
+				: memoryRole === null
 					? await registry.registerClientGrant(clientGrant)
 					: await registry.registerMemoryClientGrant(clientGrant, memoryRole);
 			if (!accepted)

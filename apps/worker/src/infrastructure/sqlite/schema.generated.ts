@@ -47,5 +47,7 @@ export const RELATIONAL_SCHEMA_STATEMENTS = [
 	"CREATE INDEX `memory_vector_state_memory` ON `memory_vector_state` (`scope`,`memory_id`);",
 	"CREATE TABLE `memory_deletion_receipts` (\n\t`receipt_id` text PRIMARY KEY NOT NULL,\n\t`preview_hash` text NOT NULL,\n\t`body` text NOT NULL,\n\t`created_at` integer NOT NULL\n);",
 	'CREATE TABLE `memory_grant_controls` (\n\t`grant_id` text PRIMARY KEY NOT NULL,\n\t`capture_enabled` integer NOT NULL,\n\t`recall_enabled` integer NOT NULL,\n\t`updated_at` integer NOT NULL,\n\tCONSTRAINT "memory_grant_controls_flags_check" CHECK("memory_grant_controls"."capture_enabled" IN (0, 1) AND "memory_grant_controls"."recall_enabled" IN (0, 1))\n);',
+	"CREATE TABLE `memory_owner_grants` (\n\t`client_id` text PRIMARY KEY NOT NULL,\n\t`grant_id` text NOT NULL,\n\t`created_at` integer NOT NULL\n);",
+	"CREATE UNIQUE INDEX `memory_owner_grants_grant` ON `memory_owner_grants` (`grant_id`);",
 	'CREATE TABLE `memory_owner_state` (\n\t`singleton` integer PRIMARY KEY NOT NULL,\n\t`owner_revision` integer NOT NULL,\n\t`daily_recalls` integer NOT NULL,\n\t`monthly_recalls` integer NOT NULL,\n\t`updated_at` integer NOT NULL,\n\tCONSTRAINT "memory_owner_state_singleton_check" CHECK("memory_owner_state"."singleton" = 1),\n\tCONSTRAINT "memory_owner_state_budget_check" CHECK("memory_owner_state"."daily_recalls" >= 0 AND "memory_owner_state"."daily_recalls" <= "memory_owner_state"."monthly_recalls")\n);',
 ] as const;

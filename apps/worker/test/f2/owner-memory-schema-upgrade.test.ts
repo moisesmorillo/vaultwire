@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 const OWNER_MEMORY_TABLES = [
 	"memory_deletion_receipts",
 	"memory_grant_controls",
+	"memory_owner_grants",
 	"memory_owner_state",
 ];
 
@@ -22,7 +23,7 @@ function catalog(storage: DurableObjectStorage) {
 function ownerTables(storage: DurableObjectStorage): string[] {
 	return storage.sql
 		.exec<{ name: string }>(
-			"SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('memory_deletion_receipts', 'memory_grant_controls', 'memory_owner_state') ORDER BY name",
+			"SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('memory_deletion_receipts', 'memory_grant_controls', 'memory_owner_grants', 'memory_owner_state') ORDER BY name",
 		)
 		.toArray()
 		.map(({ name }) => name);
@@ -137,6 +138,7 @@ describe("schema-12 owner memory tables", () => {
 				const storage = state.storage;
 				storage.sql.exec("DROP TABLE memory_deletion_receipts");
 				storage.sql.exec("DROP TABLE memory_grant_controls");
+				storage.sql.exec("DROP TABLE memory_owner_grants");
 				storage.sql.exec(
 					"UPDATE meta SET value = '11' WHERE key = 'schema_version'",
 				);

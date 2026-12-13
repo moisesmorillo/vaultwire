@@ -344,6 +344,33 @@ describe("owner console credential", () => {
 		expect(vault.status).toBe(200);
 	});
 
+	it("keeps at most one owner grant per client across many approvals", async () => {
+		const bindings = consoleEnv();
+		const clientId = await registerClient(bindings, DEVICE_CALLBACK_URI);
+		const device = await issueDeviceToken(bindings, clientId);
+		const tokens: string[] = [];
+		for (let approval = 0; approval < 6; approval += 1)
+			tokens.push((await issueOwnerToken(bindings, clientId)).access_token);
+		const grants = await runInDurableObject(
+			vaultOf(bindings),
+			(_instance, durable) =>
+				durable.storage.sql
+					.exec<{ count: number }>(
+						"SELECT COUNT(*) AS count FROM client_grants WHERE client_id = ?",
+						clientId,
+					)
+					.one().count,
+		);
+		expect(grants).toBe(2);
+		for (const stale of tokens.slice(0, -1))
+			expect((await readState(bindings, stale)).status).toBe(401);
+		expect((await readState(bindings, tokens.at(-1) ?? "")).status).toBe(200);
+		const vault = await call(bindings, "/v1/vault", {
+			headers: { authorization: `Bearer ${device.access_token}` },
+		});
+		expect(vault.status).toBe(200);
+	});
+
 	it("refuses the owner scope to a client with any other redirect", async () => {
 		const bindings = consoleEnv();
 		const clientId = await registerClient(bindings, WEB_REDIRECT);

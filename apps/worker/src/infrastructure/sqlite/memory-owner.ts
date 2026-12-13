@@ -137,6 +137,35 @@ export class SqliteMemoryOwner {
 		return true;
 	}
 
+	/**
+	 * Record `grantId` as the current owner console grant of `clientId`. When the client had
+	 * another owner grant, remove its client grant record, so the console refuses that older
+	 * token with `401`. Run it in the transaction that registers the new grant. A replay of the
+	 * same grant changes nothing.
+	 */
+	replaceOwnerGrant(clientId: string, grantId: string): void {
+		const prior = this.storage.sql
+			.exec<{ grant_id: string }>(
+				"SELECT grant_id FROM memory_owner_grants WHERE client_id = ?",
+				clientId,
+			)
+			.toArray()[0]?.grant_id;
+		if (prior === grantId) return;
+		if (prior !== undefined)
+			this.storage.sql.exec(
+				"DELETE FROM client_grants WHERE client_id = ? AND grant_id = ?",
+				clientId,
+				prior,
+			);
+		this.storage.sql.exec(
+			`INSERT INTO memory_owner_grants (client_id, grant_id, created_at) VALUES (?, ?, ?)
+				ON CONFLICT(client_id) DO UPDATE SET grant_id = excluded.grant_id, created_at = excluded.created_at`,
+			clientId,
+			grantId,
+			this.now(),
+		);
+	}
+
 	/** Kill switches of one grant. Both are on when the owner never changed them. */
 	controls(grantId: string): MemoryGrantControls {
 		const row = this.storage.sql

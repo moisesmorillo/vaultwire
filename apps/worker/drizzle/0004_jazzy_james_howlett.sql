@@ -13,6 +13,13 @@ CREATE TABLE `memory_grant_controls` (
 	CONSTRAINT "memory_grant_controls_flags_check" CHECK("memory_grant_controls"."capture_enabled" IN (0, 1) AND "memory_grant_controls"."recall_enabled" IN (0, 1))
 );
 --> statement-breakpoint
+CREATE TABLE `memory_owner_grants` (
+	`client_id` text PRIMARY KEY NOT NULL,
+	`grant_id` text NOT NULL,
+	`created_at` integer NOT NULL
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `memory_owner_grants_grant` ON `memory_owner_grants` (`grant_id`);--> statement-breakpoint
 CREATE TABLE `memory_owner_state` (
 	`singleton` integer PRIMARY KEY NOT NULL,
 	`owner_revision` integer NOT NULL,

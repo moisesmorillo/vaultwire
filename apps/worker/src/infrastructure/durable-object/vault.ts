@@ -418,6 +418,23 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
+	 * Record an owner console grant at token exchange, in one transaction: the client grant, then
+	 * the replacement of the previous owner grant of the same client. So each client keeps at most
+	 * one owner grant record. Returns `false` and keeps the previous owner grant when the client
+	 * grant is refused.
+	 *
+	 * @param clientInput - The client grant request of {@link registerClientGrant}.
+	 */
+	registerOwnerClientGrant(clientInput: unknown): boolean {
+		const client = RegisterClientGrantRequestSchema.parse(clientInput);
+		return this.ctx.storage.transactionSync(() => {
+			if (!this.clientRegistry.registerClientGrant(client)) return false;
+			this.memoryOwner.replaceOwnerGrant(client.client_id, client.grant_id);
+			return true;
+		});
+	}
+
+	/**
 	 * Whether the Vault holds a revocation for the grant. The revocation row is the authority,
 	 * because provider token revocation in KV propagates later.
 	 */

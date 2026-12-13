@@ -1,7 +1,7 @@
 {
 	"version": "6",
 	"dialect": "sqlite",
-	"id": "f6deb9d5-5758-4920-947f-313573a1efe5",
+	"id": "65cd6a98-98a1-4cd4-b9b7-6e073d541361",
 	"prevId": "b6a9633d-eddc-482d-b587-aca2799387e0",
 	"tables": {
 		"blob_gc": {
@@ -991,6 +991,43 @@
 					"value": "\"memory_ledger\".\"state\" IN ('current', 'superseded', 'retired', 'withdrawn', 'suppressed')"
 				}
 			}
+		},
+		"memory_owner_grants": {
+			"name": "memory_owner_grants",
+			"columns": {
+				"client_id": {
+					"name": "client_id",
+					"type": "text",
+					"primaryKey": true,
+					"notNull": true,
+					"autoincrement": false
+				},
+				"grant_id": {
+					"name": "grant_id",
+					"type": "text",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false
+				},
+				"created_at": {
+					"name": "created_at",
+					"type": "integer",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false
+				}
+			},
+			"indexes": {
+				"memory_owner_grants_grant": {
+					"name": "memory_owner_grants_grant",
+					"columns": ["grant_id"],
+					"isUnique": true
+				}
+			},
+			"foreignKeys": {},
+			"compositePrimaryKeys": {},
+			"uniqueConstraints": {},
+			"checkConstraints": {}
 		},
 		"memory_owner_state": {
 			"name": "memory_owner_state",

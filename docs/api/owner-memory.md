@@ -9,6 +9,7 @@ The owner console is the OAuth protected resource `<SERVICE_ORIGIN>/console`, wi
 - The plugin starts a separate PKCE authorization with `resource=<SERVICE_ORIGIN>/console` and `scope=owner:memory`. The consent page is behind Cloudflare Access, like every consent page.
 - The Worker refuses the request with `400` unless the request redirect and every registered redirect of the client are the plugin callback. Any client can register that callback, so this check is not authority by itself. Cloudflare Access, the owner approval and PKCE stay the authority.
 - The access token lives 900 seconds. The grant has no refresh token. After expiry, the owner approves again. The plugin keeps the token in memory only.
+- Each client keeps at most one owner grant. A new approval removes the grant record of the previous owner grant in the same transaction. The console then refuses the older token with `401`. So repeated approvals do not fill the OAuth grant limit.
 - The consent does not change the client generation. The device vault grant of the same plugin client stays valid.
 - The owner token fails with `401` on `/v1`, `/mcp` and `/memory`. A vault or memory token fails with `401` on `/console`.
 - The routes live under `/console/`, not `/owner/`. Cloudflare Access protects `/owner/*` and would answer a bearer request with a login.

@@ -637,6 +637,21 @@ export const memoryGrantControls = sqliteTable(
 );
 
 /**
+ * Current owner console grant per OAuth client (schema 12). A new owner grant replaces the row
+ * and removes the client grant record of the previous owner grant in the same transaction. So
+ * repeated owner approvals keep at most one owner grant per client in `client_grants`.
+ */
+export const memoryOwnerGrants = sqliteTable(
+	"memory_owner_grants",
+	{
+		clientId: text("client_id").primaryKey().notNull(),
+		grantId: text("grant_id").notNull(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [uniqueIndex("memory_owner_grants_grant").on(table.grantId)],
+);
+
+/**
  * Receipts of owner record deletions (schema 12). `body` holds the canonical deletion receipt
  * JSON, with the erasure state per destination. The deletion behavior that writes these rows
  * comes after the memory record writers.
@@ -679,5 +694,6 @@ export const vaultSchema = {
 	memoryVectorState,
 	memoryOwnerState,
 	memoryGrantControls,
+	memoryOwnerGrants,
 	memoryDeletionReceipts,
 };
