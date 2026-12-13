@@ -146,7 +146,20 @@ describe("append under a heading HTTP mutation", () => {
 		});
 		const content = TextReadResponseSchema.parse(await read.json()).content;
 		expect(content).toBe(`${frontmatter}# Notes\nbody\nadded`);
-		expect(content?.slice(0, frontmatter.length)).toBe(frontmatter);
+	});
+
+	it("ignores a fence line inside CRLF frontmatter and keeps its line endings", async () => {
+		const frontmatter = "---\r\nsnippet: |\r\n  ```\r\n---\r\n";
+		await seed(path, `${frontmatter}# Notes\r\nbody\r\n# Next\r\n`);
+		const response = await submit("Notes", "added");
+		expect(response.status).toBe(200);
+		await response.json();
+		const read = await SELF.fetch(`https://worker.invalid/v1/files/${path}`, {
+			headers: { "X-Vault-Epoch": TEXT_FIXTURE_EPOCH },
+		});
+		expect(TextReadResponseSchema.parse(await read.json()).content).toBe(
+			`${frontmatter}# Notes\r\nbody\r\nadded\r\n# Next\r\n`,
+		);
 	});
 
 	it("refuses a heading that only a frontmatter line matches without publishing", async () => {
