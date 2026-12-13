@@ -18,12 +18,18 @@ import {
 import { SyncTransportError } from "@plugin/infrastructure/sync-transport";
 import { ObsidianTextVault } from "@plugin/infrastructure/text-vault";
 import { VaultEventAdapter } from "@plugin/infrastructure/vault-events";
-import { routeAuthorizationCallback } from "@plugin/memory/callback-route";
+import {
+	RecentOwnerConsents,
+	routeAuthorizationCallback,
+} from "@plugin/memory/callback-route";
 import { confirmInModal } from "@plugin/memory/confirm-modal";
 import { MemoryPanel } from "@plugin/memory/memory-panel";
 import { MEMORY_VIEW_TYPE, MemoryView } from "@plugin/memory/memory-view";
 import { OwnerMemoryClient } from "@plugin/memory/owner-client";
-import { OwnerSession } from "@plugin/memory/owner-session";
+import {
+	OwnerSession,
+	OwnerSessionUnavailableError,
+} from "@plugin/memory/owner-session";
 import { Notice, Platform, Plugin, TFile } from "@plugin/obsidian-api";
 import { type VaultwireSettings, VaultwireSettingTab } from "@plugin/settings";
 import { CoexistenceController } from "@plugin/sync/coexistence";
@@ -81,6 +87,13 @@ export default class VaultwirePlugin extends Plugin {
 	private ownerSession: OwnerSession | null = null;
 	/** Service origin of `ownerSession`, or `null` when no owner session exists. */
 	private ownerSessionOrigin: string | null = null;
+	/**
+	 * States of recent owner consents of this lifecycle. A late owner callback with one of them
+	 * gets an owner notice and never reaches the device session.
+	 */
+	private readonly recentOwnerConsents = new RecentOwnerConsents();
+	/** `true` between load and unload. Outside it, no owner session starts. */
+	private ownerSessionsAllowed = false;
 	/** Memory panels of the open memory views. An owner status change reloads each one. */
 	private readonly memoryPanels = new Set<MemoryPanel>();
 	/** Device-local credential storage selected by Obsidian capability availability. */
@@ -184,6 +197,7 @@ export default class VaultwirePlugin extends Plugin {
 				this.requestOpenTarget(params);
 			},
 		);
+		this.ownerSessionsAllowed = true;
 		this.registerView(MEMORY_VIEW_TYPE, (leaf) => this.createMemoryView(leaf));
 		this.addCommand({
 			id: "open-memory-panel",
@@ -244,12 +258,15 @@ export default class VaultwirePlugin extends Plugin {
 					const routed = routeAuthorizationCallback(callback, {
 						owner: this.ownerSession,
 						device: this.session,
+						recentOwnerStates: this.recentOwnerConsents,
 					});
 					routed?.completion.catch(() => {
 						this.notice(
 							routed.target === "owner"
 								? "Owner approval failed"
-								: "Device authorization failed",
+								: routed.target === "stale_owner"
+									? "Owner approval is no longer pending. Approve again in the memory panel."
+									: "Device authorization failed",
 						);
 					});
 				},
@@ -286,6 +303,7 @@ export default class VaultwirePlugin extends Plugin {
 						this.settingsValue.serverUrl = url;
 						this.sessionStatus = "disconnected";
 						previousSession?.close();
+						this.closeOwnerSession(true);
 						this.settingsTab?.refreshStatus();
 					});
 					this.settingsSaveTail = save.then(
@@ -416,6 +434,7 @@ export default class VaultwirePlugin extends Plugin {
 		this.releaseSyncOwners();
 		this.desktopSync = null;
 		this.session?.close();
+		this.ownerSessionsAllowed = false;
 		this.closeOwnerSession();
 		this.journal?.close();
 		this.session = null;
@@ -1399,6 +1418,7 @@ export default class VaultwirePlugin extends Plugin {
 	 * A session of an older origin is closed first, so its token never reaches the new origin.
 	 */
 	private currentOwnerSession(): OwnerSession {
+		if (!this.ownerSessionsAllowed) throw new OwnerSessionUnavailableError();
 		const origin = this.settingsValue.serverUrl;
 		if (this.ownerSession && this.ownerSessionOrigin === origin)
 			return this.ownerSession;
@@ -1417,17 +1437,25 @@ export default class VaultwirePlugin extends Plugin {
 				if (this.ownerSession !== session) return;
 				for (const panel of this.memoryPanels) void panel.load();
 			},
+			rememberConsentState: (state, expiresAt) =>
+				this.recentOwnerConsents.remember(state, expiresAt),
 		});
 		this.ownerSession = session;
 		this.ownerSessionOrigin = origin;
 		return session;
 	}
 
-	/** Drops the owner session, its pending consent and its token. */
-	private closeOwnerSession(): void {
+	/**
+	 * Drops the owner session, its pending consent and its token. With `reloadPanels`, each open
+	 * memory view then shows the approval control again.
+	 */
+	private closeOwnerSession(reloadPanels = false): void {
+		const had = this.ownerSession !== null;
 		this.ownerSession?.close();
 		this.ownerSession = null;
 		this.ownerSessionOrigin = null;
+		if (reloadPanels && had)
+			for (const panel of this.memoryPanels) void panel.load();
 	}
 
 	/**

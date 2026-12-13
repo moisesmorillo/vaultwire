@@ -64,19 +64,40 @@ function setup(clientId: string | null = "device-client") {
 	const transport = new FakeOwnerTransport();
 	const statuses: OwnerSessionStatus[] = [];
 	const opened: string[] = [];
+	const remembered: Array<{ state: string; expiresAt: number }> = [];
+	const timers: Array<{
+		callback: () => void;
+		delayMs: number;
+		cancelled: boolean;
+	}> = [];
 	let now = 1_000_000;
 	const host: OwnerSessionHost = {
 		transport,
 		getClientId: () => clientId,
 		openBrowser: (url) => opened.push(url),
 		statusChanged: (status) => statuses.push(status),
+		rememberConsentState: (state, expiresAt) =>
+			remembered.push({ state, expiresAt }),
 	};
-	const session = new OwnerSession(origin, host, () => now);
+	const session = new OwnerSession(
+		origin,
+		host,
+		() => now,
+		(callback, delayMs) => {
+			const timer = { callback, delayMs, cancelled: false };
+			timers.push(timer);
+			return () => {
+				timer.cancelled = true;
+			};
+		},
+	);
 	return {
 		session,
 		transport,
 		statuses,
 		opened,
+		remembered,
+		timers,
 		advance: (ms: number) => {
 			now += ms;
 		},
@@ -217,6 +238,47 @@ describe("owner session", () => {
 		test.session.close();
 		expect(test.session.claims({ code: "c", state: stateOf(url) })).toBe(false);
 		await expect(test.session.request("/console/v1/memory")).rejects.toThrow();
+		expect(test.session.status()).toBe("signed_out");
+	});
+
+	it("remembers each consent state until the consent expires", async () => {
+		const test = setup();
+		const first = await test.session.approve();
+		const second = await test.session.approve();
+		expect(test.remembered).toEqual([
+			{ state: stateOf(first), expiresAt: 1_000_000 + 10 * 60 * 1000 },
+			{ state: stateOf(second), expiresAt: 1_000_000 + 10 * 60 * 1000 },
+		]);
+		expect(test.session.claims({ code: "c", state: stateOf(first) })).toBe(
+			false,
+		);
+	});
+
+	it("drops the token with a timer at expiry and cancels the timer on close", async () => {
+		const test = setup();
+		await approve(test);
+		expect(test.timers.map((timer) => timer.delayMs)).toEqual([900_000]);
+		test.timers[0]?.callback();
+		expect(test.session.status()).toBe("signed_out");
+		expect(test.statuses.at(-1)).toBe("signed_out");
+
+		const closing = setup();
+		await approve(closing);
+		closing.session.close();
+		expect(closing.timers[0]?.cancelled).toBe(true);
+	});
+
+	it("caps the token life at the owner token TTL", async () => {
+		const test = setup();
+		test.transport.token = {
+			access_token: "long-owner-token",
+			token_type: "Bearer",
+			expires_in: 3600,
+			scope: "owner:memory",
+		};
+		await approve(test);
+		expect(test.timers.map((timer) => timer.delayMs)).toEqual([900_000]);
+		test.advance(900_000);
 		expect(test.session.status()).toBe("signed_out");
 	});
 

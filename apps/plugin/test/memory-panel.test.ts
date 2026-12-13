@@ -21,6 +21,9 @@ import {
 	promotionPreviewFixture,
 } from "./fixtures/owner-memory";
 
+/** Count of HTML string writes to any fake element. The panel must never make one. */
+let htmlWrites = 0;
+
 /** Minimal element model with the DOM members that the memory panel uses. */
 class FakeElement {
 	textContent = "";
@@ -34,6 +37,21 @@ class FakeElement {
 
 	/** Creates one synthetic element with the given tag name. */
 	constructor(readonly tagName: string) {}
+
+	/** Records an HTML write. The panel must set text only. */
+	set innerHTML(_value: string) {
+		htmlWrites += 1;
+	}
+
+	/** Records an HTML write. The panel must set text only. */
+	set outerHTML(_value: string) {
+		htmlWrites += 1;
+	}
+
+	/** Records an HTML write. The panel must set text only. */
+	insertAdjacentHTML(_position: string, _value: string): void {
+		htmlWrites += 1;
+	}
 
 	/** Adds child elements in their rendered order. */
 	append(...elements: FakeElement[]): void {
@@ -109,10 +127,16 @@ async function settle(): Promise<void> {
 class FakeApi implements OwnerMemoryApi {
 	readonly actions: MemoryOwnerAction[] = [];
 	readonly calls: string[] = [];
-	states: Array<OwnerResult<MemoryOwnerState>> = [];
-	actResults: Array<OwnerResult<{ owner_revision: number }>> = [];
+	states: Array<
+		OwnerResult<MemoryOwnerState> | Promise<OwnerResult<MemoryOwnerState>>
+	> = [];
+	actResults: Array<
+		| OwnerResult<{ owner_revision: number }>
+		| Promise<OwnerResult<{ owner_revision: number }>>
+	> = [];
 	deletionPreviews: Array<
-		Awaited<ReturnType<OwnerMemoryApi["previewDeletion"]>>
+		| Awaited<ReturnType<OwnerMemoryApi["previewDeletion"]>>
+		| ReturnType<OwnerMemoryApi["previewDeletion"]>
 	> = [];
 	deletionConfirms: Array<
 		Awaited<ReturnType<OwnerMemoryApi["confirmDeletion"]>>
@@ -203,8 +227,12 @@ class FakeApi implements OwnerMemoryApi {
 }
 
 /** Builds a mounted panel with a fake session, a fake API and a recorded confirm. */
-async function setup(status: OwnerSessionStatus = "approved") {
+async function setup(
+	status: OwnerSessionStatus = "approved",
+	initial: MemoryOwnerState = ownerStateFixture,
+) {
 	const api = new FakeApi();
+	api.states.push({ ok: true, value: initial });
 	const confirms: ConfirmRequest[] = [];
 	let answer = true;
 	const session = {
@@ -237,6 +265,7 @@ async function setup(status: OwnerSessionStatus = "approved") {
 }
 
 beforeEach(() => {
+	htmlWrites = 0;
 	vi.stubGlobal("document", {
 		createElement: (tag: string) => new FakeElement(tag),
 	});
@@ -412,7 +441,9 @@ describe("memory panel", () => {
 
 		control(test.root, "deletion-confirm").click();
 		await settle();
-		expect(test.confirms.at(-1)?.message).toContain("2 records");
+		expect(test.confirms.at(-1)?.message).toContain(
+			"Delete 2 records: the decision records of projects/alpha.",
+		);
 		expect(test.api.bodies[1]).toEqual({
 			preview_hash: deletionPreviewFixture.preview_hash,
 			epoch: deletionPreviewFixture.epoch,
@@ -471,6 +502,11 @@ describe("memory panel", () => {
 			"Record deletion is not available on this server yet.",
 		);
 		expect(hasControl(test.root, "deletion-confirm")).toBe(false);
+		expect(test.api.actions).toEqual([]);
+		expect(test.api.calls).toEqual(["readState", "previewDeletion"]);
+		expect(test.confirms).toEqual([]);
+		expect(test.root.text()).toContain("projects/alpha");
+		expect(control(test.root, "budget-daily").value).toBe("10");
 	});
 
 	it("shows the proposed general text and confirms the promotion as previewed", async () => {
@@ -499,5 +535,171 @@ describe("memory panel", () => {
 		const test = await setup();
 		test.panel.unmount();
 		expect(test.root.children).toEqual([]);
+	});
+
+	it("names the selection target in the deletion confirmation", async () => {
+		const test = await setup();
+		control(test.root, "deletion-project").value = PROJECT_A;
+		control(test.root, "deletion-preview").click();
+		await settle();
+		control(test.root, "deletion-confirm").click();
+		await settle();
+		expect(test.confirms.at(-1)?.message).toContain(
+			"Delete 2 records: all records of projects/alpha.",
+		);
+
+		control(test.root, "deletion-by").value = "items";
+		control(test.root, "deletion-items").value =
+			`${MEMORY_IDS[0]} 3\n${MEMORY_IDS[1]} 5`;
+		control(test.root, "deletion-preview").click();
+		await settle();
+		control(test.root, "deletion-confirm").click();
+		await settle();
+		expect(test.confirms.at(-1)?.message).toContain(
+			"Delete 2 records: 2 selected records of projects/alpha.",
+		);
+	});
+
+	it("shows no delete button for a preview without records", async () => {
+		const test = await setup();
+		test.api.deletionPreviews.push({
+			ok: true,
+			value: { ...deletionPreviewFixture, items: [] },
+		});
+		control(test.root, "deletion-preview").click();
+		await settle();
+		expect(hasControl(test.root, "deletion-confirm")).toBe(false);
+		expect(test.root.text()).toContain("No records match this selection.");
+	});
+
+	it("runs one record call at a time", async () => {
+		const test = await setup();
+		/** Resolves the held response, so the queued call completes. */
+		let release: () => void = () => undefined;
+		test.api.deletionPreviews.push(
+			new Promise((resolve) => {
+				release = () => resolve({ ok: true, value: deletionPreviewFixture });
+			}),
+		);
+		control(test.root, "deletion-preview").click();
+		control(test.root, "deletion-preview").click();
+		control(test.root, "promotion-items").value = `${MEMORY_IDS[0]} 3`;
+		control(test.root, "promotion-preview").click();
+		await settle();
+		release();
+		await settle();
+		expect(test.api.calls.filter((call) => call !== "readState")).toEqual([
+			"previewDeletion",
+		]);
+	});
+
+	it("puts a switch back when the panel is busy with another action", async () => {
+		const test = await setup();
+		/** Resolves the held response, so the queued call completes. */
+		let release: () => void = () => undefined;
+		test.api.actResults.push(
+			new Promise((resolve) => {
+				release = () => resolve({ ok: true, value: { owner_revision: 8 } });
+			}),
+		);
+		const first = control(test.root, "capture:grant-1");
+		first.checked = false;
+		first.dispatch("change");
+		const second = control(test.root, "capture:grant-2");
+		second.checked = true;
+		second.dispatch("change");
+		await settle();
+		expect(second.checked).toBe(false);
+		expect(test.api.actions).toHaveLength(1);
+		release();
+		await settle();
+	});
+
+	it("keeps the newest state when an older read answers late", async () => {
+		const test = await setup();
+		/** Resolves the older state read after the newer one. */
+		let releaseOld: () => void = () => undefined;
+		test.api.states.push(
+			new Promise((resolve) => {
+				releaseOld = () =>
+					resolve({
+						ok: true,
+						value: { ...ownerStateFixture, owner_revision: 1 },
+					});
+			}),
+			{ ok: true, value: { ...ownerStateFixture, owner_revision: 9 } },
+		);
+		const older = test.panel.load();
+		await test.panel.load();
+		releaseOld();
+		await older;
+		control(test.root, `project-state:${PROJECT_A}`).click();
+		await settle();
+		expect(test.api.actions[0]?.expected_owner_revision).toBe(9);
+	});
+
+	it("asks for approval again when the owner token expires without a request", async () => {
+		const test = await setup();
+		test.session.current = "signed_out";
+		await test.panel.load();
+		expect(test.root.text()).toContain("Owner access expired. Approve again.");
+		expect(hasControl(test.root, "approve")).toBe(true);
+		expect(hasControl(test.root, "budget-save")).toBe(false);
+	});
+
+	it("names the client ID when the client name is empty", async () => {
+		const grant = ownerStateFixture.grants[0];
+		if (!grant) throw new Error("fixture grant missing");
+		const test = await setup("approved", {
+			...ownerStateFixture,
+			grants: [{ ...grant, client_name: "" }],
+		});
+		test.answer(false);
+		control(test.root, "revoke:grant-1").click();
+		await settle();
+		expect(test.confirms[0]?.message).toContain("Revoke the client client-1.");
+	});
+
+	it("renders server text as text and never writes HTML", async () => {
+		const markup = "<img src=x onerror=alert(1)>";
+		const project = ownerStateFixture.projects[0];
+		const grant = ownerStateFixture.grants[0];
+		if (!project || !grant) throw new Error("fixture missing");
+		const test = await setup("approved", {
+			...ownerStateFixture,
+			projects: [
+				{
+					...project,
+					display_path: markup,
+					aliases: [{ ...project.aliases[0], display: markup } as never],
+				},
+			],
+			grants: [{ ...grant, client_name: markup }],
+		});
+		test.api.promotionPreviews.push({
+			ok: true,
+			value: {
+				...promotionPreviewFixture,
+				items: [
+					{
+						source: { memory_id: MEMORY_IDS[0], ledger_rev: 3 },
+						condition: markup,
+						conclusion: markup,
+					},
+				],
+			},
+		});
+		control(test.root, "deletion-preview").click();
+		await settle();
+		control(test.root, "deletion-confirm").click();
+		await settle();
+		control(test.root, "promotion-items").value = `${MEMORY_IDS[0]} 3`;
+		control(test.root, "promotion-preview").click();
+		await settle();
+		const text = test.root.text();
+		expect(text).toContain(`${markup} (active`);
+		expect(text).toContain(`Conclusion: ${markup}`);
+		expect(text).toContain("notes: verified (2)");
+		expect(htmlWrites).toBe(0);
 	});
 });

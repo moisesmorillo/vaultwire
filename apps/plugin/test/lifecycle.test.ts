@@ -73,6 +73,16 @@ const host = vi.hoisted(() => ({
 	commands: new Map<string, { name: string; callback: () => void }>(),
 	/** View states set on workspace leaves. */
 	viewStates: [] as unknown[],
+	/** Count of every local storage write, credential and journal keys included. */
+	localStorageWrites: 0,
+	/** Answers host requests in owner console tests. Without it, a request throws. */
+	requestUrl: null as
+		| ((request: { url: string; method?: string; body?: string }) => {
+				status: number;
+				json?: unknown;
+				text?: string;
+		  })
+		| null,
 	saveDataAction: null as ((data: unknown) => Promise<void>) | null,
 	state: null as unknown,
 	payloads: new Map<string, Uint8Array>(),
@@ -117,8 +127,16 @@ vi.mock("obsidian", () => ({
 	Modal: class {},
 	PluginSettingTab: class {},
 	Setting: class {},
-	requestUrl: () => {
-		throw new Error("requestUrl should not run in lifecycle tests");
+	requestUrl: (request: { url: string; method?: string; body?: string }) => {
+		if (!host.requestUrl)
+			throw new Error("requestUrl should not run in lifecycle tests");
+		const response = host.requestUrl(request);
+		return Promise.resolve({
+			status: response.status,
+			headers: {},
+			json: response.json,
+			text: response.text ?? JSON.stringify(response.json ?? null),
+		});
 	},
 	Plugin: class {
 		loadData = async () => host.settingsData;
@@ -255,6 +273,7 @@ vi.mock("obsidian", () => ({
 				return host.loadState ? host.loadState() : host.state;
 			},
 			saveLocalStorage: (_key: string, value: unknown) => {
+				host.localStorageWrites += 1;
 				if (_key.includes(":device-name:")) {
 					if (host.failDeviceNameSave) throw new Error(host.failDeviceNameSave);
 					host.deviceNameRecord = structuredClone(value);
@@ -383,12 +402,17 @@ import {
 } from "../src/auth/device-session";
 import { VaultEventAdapter } from "../src/infrastructure/vault-events";
 import VaultwirePlugin from "../src/main";
-import { OwnerSession } from "../src/memory/owner-session";
+import { OwnerMemoryClient } from "../src/memory/owner-client";
+import {
+	type OwnerSession,
+	OwnerSessionUnavailableError,
+} from "../src/memory/owner-session";
 import { getAttentionKey } from "../src/sync/attention";
 import { DesktopSyncController } from "../src/sync/desktop-sync";
 import { DeviceJournal } from "../src/sync/device-journal";
 import { SyncTransportError } from "../src/sync/remote-text";
 import type { SyncStatusProjection } from "../src/sync/sync-status";
+import { ownerStateFixture, PROJECT_A } from "./fixtures/owner-memory";
 
 /** Starts a plugin with real controller and vault-event owners. */
 async function startConnectedPlugin(
@@ -484,6 +508,8 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		host.views.clear();
 		host.commands.clear();
 		host.viewStates.splice(0);
+		host.localStorageWrites = 0;
+		host.requestUrl = null;
 		host.statusRefreshes = 0;
 		host.settingsData = null;
 		host.deviceNameRecord = null;
@@ -1301,48 +1327,117 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		plugin.onunload();
 	});
 
-	it("routes an owner callback to the owner session and keeps device callbacks on the device session", async () => {
+	it("routes callbacks with the real owner claim and never writes the owner token", async () => {
+		const origin = "https://vaultwire.mmorillo.dev";
+		host.requestUrl = (request) => {
+			if (request.url.endsWith("/.well-known/oauth-authorization-server"))
+				return {
+					status: 200,
+					json: {
+						issuer: origin,
+						registration_endpoint: `${origin}/oauth/register`,
+						authorization_endpoint: `${origin}/authorize`,
+						token_endpoint: `${origin}/oauth/token`,
+						response_types_supported: ["code"],
+						grant_types_supported: ["authorization_code", "refresh_token"],
+						code_challenge_methods_supported: ["S256"],
+					},
+				};
+			if (request.url === `${origin}/oauth/token`)
+				return {
+					status: 200,
+					json: {
+						access_token: "synthetic-owner-token",
+						token_type: "Bearer",
+						expires_in: 900,
+						scope: "owner:memory",
+					},
+				};
+			if (request.url === `${origin}/console/v1/memory`)
+				return { status: 200, text: JSON.stringify(ownerStateFixture) };
+			if (request.url === `${origin}/console/v1/memory/actions`)
+				return { status: 200, text: JSON.stringify({ owner_revision: 8 }) };
+			throw new Error(`unexpected request ${request.url}`);
+		};
+		const clientId = vi
+			.spyOn(DeviceSession.prototype, "getClientId")
+			.mockReturnValue("device-client");
 		const deviceCallback = vi
 			.spyOn(DeviceSession.prototype, "callback")
 			.mockResolvedValue();
-		const ownerCallback = vi
-			.spyOn(OwnerSession.prototype, "callback")
-			.mockResolvedValue();
-		const claims = vi
-			.spyOn(OwnerSession.prototype, "claims")
-			.mockImplementation((params) => params.state === "owner-state");
 		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
 		await plugin.onload();
-		Reflect.apply(
+		const owner = Reflect.apply(
 			Reflect.get(plugin, "currentOwnerSession") as () => OwnerSession,
 			plugin,
 			[],
 		);
 		const credentialBefore = structuredClone(host.credentialValue);
+		const filesBefore = new Map(host.files);
 		host.calls.splice(0);
+		host.localStorageWrites = 0;
 
+		const replaced = new URL(await owner.approve()).searchParams.get("state");
+		const ownerState = new URL(await owner.approve()).searchParams.get("state");
 		host.protocolHandler?.({ code: "device-code", state: "device-state" });
-		host.protocolHandler?.({ code: "owner-code", state: "owner-state" });
-		await Promise.resolve();
+		host.protocolHandler?.({ code: "stale-code", state: replaced ?? "" });
+		host.protocolHandler?.({ code: "owner-code", state: ownerState ?? "" });
+		await new Promise((resolve) => setTimeout(resolve, 0));
 
 		expect(deviceCallback).toHaveBeenCalledTimes(1);
 		expect(deviceCallback).toHaveBeenCalledWith({
 			code: "device-code",
 			state: "device-state",
 		});
-		expect(ownerCallback).toHaveBeenCalledTimes(1);
-		expect(ownerCallback).toHaveBeenCalledWith({
-			code: "owner-code",
-			state: "owner-state",
-		});
+		expect(host.notices).toContain(
+			"Owner approval is no longer pending. Approve again in the memory panel.",
+		);
+		expect(owner.status()).toBe("approved");
+
+		const client = new OwnerMemoryClient((path, options) =>
+			owner.request(path, options),
+		);
+		expect((await client.readState()).ok).toBe(true);
+		expect(
+			await client.act({
+				action: "set_project_state",
+				project_id: PROJECT_A,
+				state: "suspended",
+				expected_owner_revision: 7,
+			}),
+		).toEqual({ ok: true, value: { owner_revision: 8 } });
+
 		expect(host.calls).toEqual([]);
+		expect(host.localStorageWrites).toBe(0);
 		expect(host.credentialValue).toEqual(credentialBefore);
+		expect(host.files).toEqual(filesBefore);
 
 		plugin.onunload();
 		expect(Reflect.get(plugin, "ownerSession")).toBeNull();
+		expect(() =>
+			Reflect.apply(
+				Reflect.get(plugin, "currentOwnerSession") as () => OwnerSession,
+				plugin,
+				[],
+			),
+		).toThrow(OwnerSessionUnavailableError);
+		clientId.mockRestore();
 		deviceCallback.mockRestore();
-		ownerCallback.mockRestore();
-		claims.mockRestore();
+	});
+
+	it("closes the owner session when the server URL changes", async () => {
+		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
+		await plugin.onload();
+		const owner = Reflect.apply(
+			Reflect.get(plugin, "currentOwnerSession") as () => OwnerSession,
+			plugin,
+			[],
+		);
+		const close = vi.spyOn(owner, "close");
+		await host.serverUrlChange?.("https://other.test");
+		expect(close).toHaveBeenCalledOnce();
+		expect(Reflect.get(plugin, "ownerSession")).toBeNull();
+		plugin.onunload();
 	});
 
 	it("holds an early action until asynchronous session restore completes", async () => {

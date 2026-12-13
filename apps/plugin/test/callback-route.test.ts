@@ -12,7 +12,10 @@ import type {
 	OAuthTransport,
 	OAuthTransportResponse,
 } from "../src/infrastructure/oauth-transport";
-import { routeAuthorizationCallback } from "../src/memory/callback-route";
+import {
+	RecentOwnerConsents,
+	routeAuthorizationCallback,
+} from "../src/memory/callback-route";
 import { OwnerSession } from "../src/memory/owner-session";
 
 const origin = "https://service.test";
@@ -108,11 +111,14 @@ describe("authorization callback route", () => {
 			},
 			statusChanged: (status) => statuses.push(status),
 		});
+		const recentOwnerStates = new RecentOwnerConsents();
 		const owner = new OwnerSession(origin, {
 			transport,
 			getClientId: () => "enrolled-client",
 			openBrowser: () => undefined,
 			statusChanged: () => undefined,
+			rememberConsentState: (state, expiresAt) =>
+				recentOwnerStates.remember(state, expiresAt),
 		});
 
 		const ownerUrl = await owner.approve();
@@ -121,7 +127,7 @@ describe("authorization callback route", () => {
 
 		const deviceRoute = routeAuthorizationCallback(
 			{ code: "device-code", state: stateOf(deviceUrl) },
-			{ owner, device },
+			{ owner, device, recentOwnerStates },
 		);
 		expect(deviceRoute?.target).toBe("device");
 		await deviceRoute?.completion;
@@ -132,7 +138,7 @@ describe("authorization callback route", () => {
 
 		const ownerRoute = routeAuthorizationCallback(
 			{ code: "owner-code", state: stateOf(ownerUrl) },
-			{ owner, device },
+			{ owner, device, recentOwnerStates },
 		);
 		expect(ownerRoute?.target).toBe("owner");
 		await ownerRoute?.completion;
@@ -151,12 +157,85 @@ describe("authorization callback route", () => {
 						calls.push("device");
 					},
 				},
+				recentOwnerStates: new RecentOwnerConsents(),
 			},
 		);
 		expect(route?.target).toBe("device");
 		expect(calls).toEqual(["device"]);
 		expect(
-			routeAuthorizationCallback({ state: "s" }, { owner: null, device: null }),
+			routeAuthorizationCallback(
+				{ state: "s" },
+				{
+					owner: null,
+					device: null,
+					recentOwnerStates: new RecentOwnerConsents(),
+				},
+			),
 		).toBeNull();
+	});
+
+	it("drops a late owner callback without the device session", async () => {
+		const transport = new SharedTransport();
+		const recentOwnerStates = new RecentOwnerConsents();
+		const deviceCalls: Array<Record<string, string>> = [];
+		const device = {
+			callback: async (params: Record<string, string>) => {
+				deviceCalls.push(params);
+			},
+		};
+		/** Builds one owner session that records its consents in the shared list. */
+		const makeOwner = () =>
+			new OwnerSession(origin, {
+				transport,
+				getClientId: () => "enrolled-client",
+				openBrowser: () => undefined,
+				statusChanged: () => undefined,
+				rememberConsentState: (state, expiresAt) =>
+					recentOwnerStates.remember(state, expiresAt),
+			});
+
+		const owner = makeOwner();
+		const replaced = stateOf(await owner.approve());
+		await owner.approve();
+		const secondApproval = routeAuthorizationCallback(
+			{ code: "c", state: replaced },
+			{ owner, device, recentOwnerStates },
+		);
+		expect(secondApproval?.target).toBe("stale_owner");
+		await expect(secondApproval?.completion).rejects.toThrow();
+
+		const closedState = stateOf(await owner.approve());
+		owner.close();
+		const closedView = routeAuthorizationCallback(
+			{ code: "c", state: closedState },
+			{ owner: null, device, recentOwnerStates },
+		);
+		expect(closedView?.target).toBe("stale_owner");
+		await expect(closedView?.completion).rejects.toThrow();
+
+		const oldOrigin = makeOwner();
+		const oldState = stateOf(await oldOrigin.approve());
+		oldOrigin.close();
+		const newOrigin = makeOwner();
+		const changedServer = routeAuthorizationCallback(
+			{ code: "c", state: oldState },
+			{ owner: newOrigin, device, recentOwnerStates },
+		);
+		expect(changedServer?.target).toBe("stale_owner");
+		await expect(changedServer?.completion).rejects.toThrow();
+		expect(deviceCalls).toEqual([]);
+	});
+
+	it("keeps a bounded list of recent owner states that expire with the consent", () => {
+		let now = 0;
+		const recent = new RecentOwnerConsents(() => now);
+		for (let index = 0; index < 9; index += 1)
+			recent.remember(`state-${index}`, 1_000);
+		expect(recent.recognizes("state-0")).toBe(false);
+		expect(recent.recognizes("state-1")).toBe(true);
+		expect(recent.recognizes("state-8")).toBe(true);
+		now = 1_000;
+		expect(recent.recognizes("state-8")).toBe(false);
+		expect(recent.recognizes("")).toBe(false);
 	});
 });

@@ -21,9 +21,9 @@ The owner console is the OAuth protected resource `<SERVICE_ORIGIN>/console`, wi
 The Obsidian plugin opens the owner Memory view from the command "Open memory panel" or from the settings tab.
 
 - The view needs a connected device. The owner consent uses the client ID of the device credential. It registers no new client.
-- Device enrollment and the owner consent use the same callback URI. The plugin sends a callback to the owner session only when its `state` equals the state of the pending owner consent. Every other callback goes to the device session, so a pending owner consent never blocks device enrollment.
-- The plugin keeps the owner token in memory only. It never writes the token to plugin data, local storage or the device credential store. Closing the last memory view, a plugin unload, a `401` or the token expiry drops the token.
-- Each action sends the owner revision of the last state that the view showed. A `412 stale_revision` reloads the state, and the owner acts again. The view never retries an action by itself.
+- Device enrollment and the owner consent use the same callback URI. The plugin sends a callback to the owner session only when its `state` equals the state of the pending owner consent. The plugin keeps the states of its recent owner consents in memory, at most 8, each until its consent expires. A late callback with one of these states (a replaced approval, a closed view, another server URL) gets an owner notice and never reaches the device session. Every other callback goes to the device session, so a pending owner consent never blocks device enrollment.
+- The plugin keeps the owner token in memory only. It never writes the token to plugin data, local storage or the device credential store. The plugin uses at most 900 seconds of token life, even when `expires_in` is larger. A timer drops the token at expiry, and the view asks for approval again. Closing the last memory view, a server URL change, a plugin unload or a `401` also drops the token.
+- Each action sends the owner revision of the last state that the view showed. A `412 stale_revision` reloads the state, and the owner acts again. The view never retries an action by itself. It runs one owner call at a time, and a late state read never replaces a newer one.
 - Destructive actions open a confirmation that names the target. The `revoke_client` confirmation says that every grant of the client stops, its vault grants included.
 
 ## Owner revision

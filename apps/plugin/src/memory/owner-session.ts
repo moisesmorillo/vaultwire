@@ -10,6 +10,7 @@ import type {
 import {
 	DEVICE_CALLBACK_URI,
 	DeviceTokenResponseSchema,
+	MEMORY_OWNER_TOKEN_TTL_SECONDS,
 	OwnerScopeSchema,
 } from "@vaultwire/protocol";
 
@@ -32,6 +33,15 @@ const OwnerTokenResponseSchema = DeviceTokenResponseSchema.omit({
 		token.scope === OwnerScopeSchema.options.join(" "),
 	{ message: "owner token scope must be owner:memory" },
 );
+
+/** Starts one timer and returns the function that cancels it. Delay in milliseconds. */
+export type OwnerTimer = (callback: () => void, delayMs: number) => () => void;
+
+/** Timer of the host runtime. */
+const runtimeTimer: OwnerTimer = (callback, delayMs) => {
+	const handle = setTimeout(callback, delayMs);
+	return () => clearTimeout(handle);
+};
 
 /**
  * Safe state of the owner session: no token, a consent that waits for its browser callback,
@@ -58,6 +68,12 @@ export interface OwnerSessionHost {
 	openBrowser(url: string): void;
 	/** Publishes the new safe status, for example to refresh the memory view. */
 	statusChanged(status: OwnerSessionStatus): void;
+	/**
+	 * Records the state of one owner consent until `expiresAt` (Unix milliseconds). The callback
+	 * router uses it to drop a late owner callback that no session claims, so the callback never
+	 * reaches the device session.
+	 */
+	rememberConsentState(state: string, expiresAt: number): void;
 }
 
 /** In-memory proof of one owner consent that waits for its browser callback. */
@@ -97,15 +113,21 @@ interface OwnerToken {
 export class OwnerSession {
 	private pending: PendingOwnerConsent | null = null;
 	private token: OwnerToken | null = null;
+	/** Cancels the expiry timer of the live token, or `null` without a live token. */
+	private cancelExpiry: (() => void) | null = null;
 	private generation = 0;
 	private closed = false;
 	private readonly serviceOrigin: string;
 
-	/** Validates one canonical HTTPS service origin. Throws for any other URL. */
+	/**
+	 * Validates one canonical HTTPS service origin. Throws for any other URL. `timer` drops the
+	 * token at its expiry, so the memory view asks for approval again without a request.
+	 */
 	constructor(
 		serviceUrl: string,
 		private readonly host: OwnerSessionHost,
 		private readonly now: () => number = Date.now,
+		private readonly timer: OwnerTimer = runtimeTimer,
 	) {
 		this.serviceOrigin = parseServiceOrigin(serviceUrl);
 	}
@@ -146,15 +168,17 @@ export class OwnerSession {
 				),
 			);
 			this.assertCurrent(generation);
+			const expiresAt = this.now() + CONSENT_LIFETIME_MS;
 			this.pending = {
 				clientId,
 				verifier,
 				state,
 				issuer: discovery.issuer,
 				tokenEndpoint: discovery.token_endpoint,
-				expiresAt: this.now() + CONSENT_LIFETIME_MS,
+				expiresAt,
 				generation,
 			};
+			this.host.rememberConsentState(state, expiresAt);
 			const authorization = new URL(discovery.authorization_endpoint);
 			for (const [key, value] of Object.entries({
 				response_type: "code",
@@ -234,10 +258,17 @@ export class OwnerSession {
 				}),
 			);
 			this.assertCurrent(generation);
-			this.token = {
+			const lifeMs =
+				Math.min(response.expires_in, MEMORY_OWNER_TOKEN_TTL_SECONDS) * 1000;
+			this.cancelExpiry?.();
+			const token: OwnerToken = {
 				accessToken: response.access_token,
-				expiresAt: issuedAt + response.expires_in * 1000,
+				expiresAt: issuedAt + lifeMs,
 			};
+			this.token = token;
+			this.cancelExpiry = this.timer(() => {
+				if (this.token === token) this.dropToken();
+			}, lifeMs);
 			this.publish();
 		} catch {
 			if (generation === this.generation && !this.closed) this.publish();
@@ -290,6 +321,8 @@ export class OwnerSession {
 		this.generation += 1;
 		this.pending = null;
 		this.token = null;
+		this.cancelExpiry?.();
+		this.cancelExpiry = null;
 	}
 
 	/** Returns the canonical URI of the owner console protected resource. */
@@ -299,6 +332,8 @@ export class OwnerSession {
 
 	/** Forgets the owner token and publishes the signed-out status. */
 	private dropToken(): void {
+		this.cancelExpiry?.();
+		this.cancelExpiry = null;
 		if (!this.token) return;
 		this.token = null;
 		this.publish();

@@ -11,6 +11,7 @@ import {
 	MemoryRecordKindSchema,
 	type MemoryRecordRef,
 	MemoryRecordRefSchema,
+	type MemoryRecordSelection,
 	MemoryRecordSelectionSchema,
 	type MemorySemanticBudget,
 } from "@vaultwire/protocol";
@@ -86,8 +87,11 @@ export class MemoryPanel {
 	private container: HTMLElement | null = null;
 	private state: MemoryOwnerState | null = null;
 	private message: string | null = null;
+	/** `true` while one owner call runs. The panel starts no second call until it ends. */
 	private busy = false;
 	private generation = 0;
+	/** Number of the newest state read. An older read that answers late changes nothing. */
+	private loadSequence = 0;
 	private deletion: DeletionDraft = {
 		by: "project",
 		projectId: "",
@@ -95,6 +99,8 @@ export class MemoryPanel {
 		items: "",
 	};
 	private deletionPreview: MemoryDeletionPreview | null = null;
+	/** Words that name the selection of `deletionPreview`, for its confirmation. */
+	private deletionTarget = "";
 	private receipt: MemoryDeletionReceipt | null = null;
 	private promotion: PromotionDraft = { projectId: "", items: "" };
 	private promotionPreview: MemoryPromotionPreview | null = null;
@@ -127,13 +133,16 @@ export class MemoryPanel {
 	 */
 	async load(): Promise<void> {
 		const generation = this.generation;
+		const sequence = ++this.loadSequence;
 		if (this.host.session.status() !== "approved") {
+			if (this.state !== null) this.message = EXPIRED_MESSAGE;
 			this.state = null;
 			this.render();
 			return;
 		}
 		const result = await this.host.api.readState();
-		if (generation !== this.generation) return;
+		if (generation !== this.generation || sequence !== this.loadSequence)
+			return;
 		if (result.ok) {
 			this.state = result.value;
 			this.keepDraftProjects();
@@ -154,19 +163,37 @@ export class MemoryPanel {
 	}
 
 	/**
+	 * Runs one owner call while no other call runs. Returns `false` and runs nothing when the
+	 * panel is busy.
+	 */
+	private async exclusive(task: () => Promise<void>): Promise<boolean> {
+		if (this.busy) return false;
+		this.busy = true;
+		try {
+			await task();
+		} finally {
+			this.busy = false;
+		}
+		return true;
+	}
+
+	/**
 	 * Applies one owner action at the observed revision, after an optional confirmation.
-	 * Success and a stale revision both reload the state.
+	 * Success and a stale revision both reload the state. Returns `false` when the action did not
+	 * start: no state, another call runs, or the owner did not confirm.
 	 */
 	private async act(
 		action: PendingAction,
 		confirm?: ConfirmRequest,
-	): Promise<void> {
+	): Promise<boolean> {
 		const state = this.state;
-		if (!state || this.busy) return;
-		if (confirm && !(await this.host.confirm(confirm))) return;
+		if (!state) return false;
+		let sent = false;
 		const generation = this.generation;
-		this.busy = true;
-		try {
+		const started = await this.exclusive(async () => {
+			if (confirm && !(await this.host.confirm(confirm))) return;
+			if (generation !== this.generation || this.state !== state) return;
+			sent = true;
 			const result = await this.host.api.act({
 				...action,
 				expected_owner_revision: state.owner_revision,
@@ -174,11 +201,11 @@ export class MemoryPanel {
 			if (generation !== this.generation) return;
 			if (result.ok) this.message = null;
 			else this.fail(result.error, "The action failed.");
-		} finally {
-			this.busy = false;
-		}
+		});
+		if (!started || !sent || generation !== this.generation) return false;
 		if (this.state !== null) await this.load();
 		else this.render();
+		return true;
 	}
 
 	/** Records the message of one failure. An expired token also drops the owner state. */
@@ -280,8 +307,11 @@ export class MemoryPanel {
 			selection: parsed.data,
 		});
 		if (generation !== this.generation) return;
-		if (result.ok) {
+		if (result.ok && result.value.items.length === 0)
+			this.message = "No records match this selection.";
+		else if (result.ok) {
 			this.deletionPreview = result.value;
+			this.deletionTarget = describeSelection(parsed.data, this.state);
 			this.message = null;
 		} else
 			this.fail(
@@ -300,7 +330,7 @@ export class MemoryPanel {
 		if (!preview) return;
 		const confirmed = await this.host.confirm({
 			title: "Delete memory records",
-			message: `Delete ${preview.items.length} records and their copies. This cannot be undone. Device copies are not verified.`,
+			message: `Delete ${preview.items.length} records: ${this.deletionTarget}. This also deletes their copies and cannot be undone. Device copies are not verified.`,
 			confirmLabel: "Delete records",
 		});
 		if (!confirmed) return;
@@ -497,7 +527,8 @@ export class MemoryPanel {
 		);
 		const rows = state.grants.map((grant) => {
 			const row = element("div");
-			row.append(element("strong", grant.client_name));
+			const client = clientLabel(grant);
+			row.append(element("strong", client));
 			const project =
 				grant.project_id === null
 					? "no project"
@@ -518,7 +549,7 @@ export class MemoryPanel {
 						{ action: "revoke_client", grant_id: grant.grant_id },
 						{
 							title: "Revoke client",
-							message: `Revoke the client ${grant.client_name}. Every grant of this client stops, its vault grants included.`,
+							message: `Revoke the client ${client}. Every grant of this client stops, its vault grants included.`,
 							confirmLabel: "Revoke client",
 						},
 					);
@@ -544,6 +575,8 @@ export class MemoryPanel {
 			which === "capture" ? grant.capture_enabled : grant.recall_enabled;
 		input.setAttribute("data-action", `${which}:${grant.grant_id}`);
 		input.addEventListener("change", () => {
+			const shown =
+				which === "capture" ? grant.capture_enabled : grant.recall_enabled;
 			void this.act({
 				action: "set_grant_controls",
 				grant_id: grant.grant_id,
@@ -551,6 +584,9 @@ export class MemoryPanel {
 					which === "capture" ? input.checked : grant.capture_enabled,
 				recall_enabled:
 					which === "recall" ? input.checked : grant.recall_enabled,
+			}).then((started) => {
+				// A switch that sent nothing shows the server value again.
+				if (!started) input.checked = shown;
 			});
 		});
 		label.append(input);
@@ -613,7 +649,7 @@ export class MemoryPanel {
 			labelled("Records (memory ID and ledger revision per line)", items),
 			button("Preview deletion", "deletion-preview", () => {
 				read();
-				void this.previewDeletion();
+				void this.exclusive(() => this.previewDeletion());
 			}),
 		];
 		const preview = this.deletionPreview;
@@ -625,7 +661,7 @@ export class MemoryPanel {
 					`${preview.items.length} records: ${counts.notes} notes, ${counts.revisions} revisions, ${counts.vectors} vectors, ${counts.receipts} receipts, ${counts.conflicts} conflicts, ${counts.archive} archive rows.`,
 				),
 				button("Delete records", "deletion-confirm", () => {
-					void this.confirmDeletion();
+					void this.exclusive(() => this.confirmDeletion());
 				}),
 			);
 		}
@@ -661,7 +697,7 @@ export class MemoryPanel {
 			button("Preview promotion", "promotion-preview", () => {
 				draft.projectId = project.value;
 				draft.items = items.value;
-				void this.previewPromotion();
+				void this.exclusive(() => this.previewPromotion());
 			}),
 		];
 		const preview = this.promotionPreview;
@@ -677,11 +713,37 @@ export class MemoryPanel {
 			}
 			children.push(
 				button("Promote records", "promotion-confirm", () => {
-					void this.confirmPromotion();
+					void this.exclusive(() => this.confirmPromotion());
 				}),
 			);
 		}
 		return children;
+	}
+}
+
+/** Returns the stored client name, or the client ID when the name is empty. */
+function clientLabel(grant: MemoryOwnerGrant): string {
+	return grant.client_name.trim() || grant.client_id;
+}
+
+/**
+ * Returns words that name one deletion selection with its project display path, for example
+ * "the decision records of projects/alpha".
+ */
+function describeSelection(
+	selection: MemoryRecordSelection,
+	state: MemoryOwnerState | null,
+): string {
+	const project =
+		state?.projects.find((entry) => entry.project_id === selection.project_id)
+			?.display_path ?? selection.project_id;
+	switch (selection.by) {
+		case "project":
+			return `all records of ${project}`;
+		case "kind":
+			return `the ${selection.kind} records of ${project}`;
+		case "items":
+			return `${selection.items.length} selected records of ${project}`;
 	}
 }
 
