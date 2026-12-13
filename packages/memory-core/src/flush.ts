@@ -61,27 +61,28 @@ type Fate =
 	| { kind: "unresolved" };
 
 /**
- * Build the capture request of one entry. The candidate part follows the current
- * `MemoryCaptureRequestSchema` of `@vaultwire/protocol`. `fact` is the candidate `learning`
- * and `evidence` is the serialized evidence list. OAB-76.2 PR B replaces that candidate shape
- * and the adapter changes this mapping with it.
+ * Build the capture request of one entry, in the shape of `MemoryCaptureRequestSchema` of
+ * `@vaultwire/protocol`. The candidate keeps its version 1 fields without `recalled_ids` and
+ * `replaces`. The adapter sends its own `recalled_ids`, `turn`, attestation and, for a
+ * replacement, the observed predecessor.
  */
 export function toCaptureRequest(
 	entry: StagedEntry,
 	epoch: string,
 ): MemoryCaptureRequest {
+	const {
+		recalled_ids: _recalled,
+		replaces: _replaces,
+		...candidate
+	} = entry.candidate;
 	const common = {
 		session: entry.host_session_id,
 		epoch,
 		key: entry.key,
+		turn: entry.turn_id,
 		recalled_ids: entry.recalled_ids,
-		candidate: {
-			kind: entry.candidate.kind,
-			condition: entry.candidate.condition,
-			fact: entry.candidate.learning,
-			evidence: JSON.stringify(entry.candidate.evidence),
-			source: entry.candidate.source,
-		},
+		candidate,
+		attestation: entry.attestation,
 	};
 	return entry.intent === "replace" && entry.prior
 		? { ...common, intent: "replace", prior: entry.prior }
@@ -90,10 +91,11 @@ export function toCaptureRequest(
 
 /**
  * Map one capture reply to the fate of its entry (spec binding rules):
- * - Delete on `created`, `replaced`, `duplicate`, `retired`, 412 `conflict`, 409 stale epoch
- *   and 422.
+ * - Delete on `created`, `replaced`, `duplicate`, `retired`, 412 `conflict`, 409 stale epoch,
+ *   422 and 400 `invalid_request`, because the same payload never passes again.
  * - Move 409 `operation_expired` to the owner list.
- * - Keep 429 and other refusals as deferred, and keep timeouts, network failures, 5xx,
+ * - Keep 429, 507 `memory_capacity` and other refusals as deferred: the server wrote nothing.
+ * - Keep timeouts, network failures, other 5xx replies,
  *   `idempotency_in_progress` and malformed replies as uncertain with the same key.
  */
 export function fateOf(reply: ServiceReply): Fate {
@@ -113,6 +115,10 @@ export function fateOf(reply: ServiceReply): Fate {
 	if (reply.status === 409 && code === "operation_expired")
 		return { kind: "unresolved" };
 	if (reply.status === 422) return { kind: "acknowledged", result: "failed" };
+	if (reply.status === 400 && code === "invalid_request")
+		return { kind: "acknowledged", result: "failed" };
+	if (reply.status === 507 && code === "memory_capacity")
+		return { kind: "pending", result: "deferred" };
 	if (
 		reply.status >= 400 &&
 		reply.status < 500 &&

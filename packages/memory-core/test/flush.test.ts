@@ -83,14 +83,22 @@ describe("flushStaged", () => {
 			session: "session-0001",
 			epoch: EPOCH,
 			key: before?.key,
+			turn: "turn-1",
 			recalled_ids: [],
 			candidate: {
+				schema_version: 1,
 				kind: "procedure",
 				condition: "When the flush runs",
-				fact: "It reports acknowledged results only.",
+				learning: "It reports acknowledged results only.",
+				evidence: [
+					{ type: "user_statement", observation: "The owner said so." },
+				],
 				source: "packages/memory-core/src/flush.ts",
 			},
+			attestation: [{ type: "user_statement", observed_turn: "turn-1" }],
 		});
+		expect(capture?.body).not.toHaveProperty("candidate.recalled_ids");
+		expect(capture?.body).not.toHaveProperty("candidate.fact");
 		expect(await listStaged(runtime, "claude-1")).toHaveLength(0);
 	});
 
@@ -148,6 +156,18 @@ describe("flushStaged", () => {
 			"kept",
 		],
 		["a server error", { status: 503, body: {} }, "uncertain", "kept"],
+		[
+			"memory capacity",
+			{ status: 507, body: { error: "memory_capacity", message: "x" } },
+			"deferred",
+			"kept",
+		],
+		[
+			"an invalid request",
+			{ status: 400, body: { error: "invalid_request", message: "x" } },
+			"failed",
+			"deleted",
+		],
 		[
 			"a malformed success",
 			{ status: 200, body: { result: "saved" } },
