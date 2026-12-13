@@ -170,8 +170,10 @@ export class SqliteSearchStore {
 	/**
 	 * Confirm FTS candidates in bm25 order, one body at a time, until the result is full.
 	 * The FTS phrase and the path prefixes select candidates. Each body then passes the
-	 * whole-word and scope checks in JavaScript. The scan stops at the candidate or byte budget
-	 * and then reports `scanLimited`, because unread candidates can still match.
+	 * whole-word and scope checks in JavaScript. Only a rejection of found occurrences drops a
+	 * candidate. A candidate where the fold finds no occurrence stays, with the FTS snippet and,
+	 * when asked, a null heading. The scan stops at the candidate or byte budget and then reports
+	 * `scanLimited`, because unread candidates can still match.
 	 */
 	private confirmCandidates(
 		tx: Parameters<Parameters<typeof this.db.transaction>[0]>[0],
@@ -227,14 +229,42 @@ export class SqliteSearchStore {
 				.all()[0]?.content;
 			if (content === null || content === undefined) continue;
 			const match = confirmSearchMatch(content, request.query, options);
-			if (!match) continue;
-			results.push({
+			if (match.status === "rejected") continue;
+			const hit = {
 				path,
 				etag: formatETag(epoch, candidate.rev),
 				score: candidate.score,
-				...match,
+			};
+			if (match.status === "match") {
+				const { status: _status, ...confirmed } = match;
+				results.push({ ...hit, ...confirmed });
+				continue;
+			}
+			// The JavaScript fold found no occurrence, so it cannot judge this FTS hit. Keep it
+			// with the FTS snippet, and with a null heading because no match offset is known.
+			results.push({
+				...hit,
+				snippet: this.ftsSnippet(tx, phrase, path),
+				...(options.includeHeading ? { heading: null } : {}),
 			});
 		}
 		return { results, scanLimited: false };
+	}
+
+	/** Return the bounded FTS snippet of one candidate path for the current phrase. */
+	private ftsSnippet(
+		tx: Parameters<Parameters<typeof this.db.transaction>[0]>[0],
+		phrase: string,
+		path: string,
+	): string {
+		return (
+			tx
+				.select({
+					snippet: sql<string>`substr(snippet(${filesFts}, 1, '', '', '…', 64), 1, 1024)`,
+				})
+				.from(filesFts)
+				.where(and(sql`${filesFts} MATCH ${phrase}`, eq(filesFts.path, path)))
+				.all()[0]?.snippet ?? ""
+		);
 	}
 }

@@ -27,13 +27,23 @@ export type SearchMatchOptions = Readonly<{
 	includeHeading: boolean;
 }>;
 
-/** One confirmed note: a snippet around its first qualifying match and an optional heading. */
-export type SearchMatch = {
-	/** Source text around the match, with `…` where the window cuts the note. */
-	snippet: string;
-	/** Nearest preceding heading text, present only when the options ask for it. */
-	heading?: string | null;
-};
+/**
+ * Outcome of the literal confirmation of one FTS candidate.
+ * `match` holds a snippet around the first qualifying occurrence and, when the options ask for
+ * it, the nearest preceding body heading. `rejected` means that the fold found occurrences and
+ * the whole-word or scope rule rejected each of them. `undecided` means that the fold found no
+ * occurrence, so this check cannot judge the FTS hit and the caller keeps it.
+ */
+export type SearchMatch =
+	| {
+			status: "match";
+			/** Source text around the match, with `…` where the window cuts the note. */
+			snippet: string;
+			/** Nearest preceding body heading text, present only when the options ask for it. */
+			heading?: string | null;
+	  }
+	| { status: "rejected" }
+	| { status: "undecided" };
 
 /**
  * Return true when a search request asks for any filter.
@@ -49,30 +59,87 @@ export function isFilteredSearch(request: SearchRequest): boolean {
 	);
 }
 
-/** Folded text and, for each folded UTF-16 unit, the UTF-16 offset of its source code point. */
-type FoldedText = Readonly<{ text: string; sources: readonly number[] }>;
+/**
+ * Code points that the SQLite trigram tokenizer folds differently from NFD plus lowercase.
+ * The table was measured against `remove_diacritics 1` and `case_sensitive 0`. The keys are
+ * already lowercase or have no case. U+0345 is a combining mark, so it maps before mark removal.
+ * U+1E9B decomposes to U+017F, which then maps to `s`.
+ */
+const SUPPLEMENTARY_FOLDS: ReadonlyMap<string, string> = new Map([
+	["ς", "σ"], // final sigma
+	["µ", "μ"], // micro sign
+	["ſ", "s"], // long s
+	["ẛ", "s"], // long s with dot above
+	["ϐ", "β"], // beta symbol
+	["ϵ", "ε"], // lunate epsilon symbol
+	["ϑ", "θ"], // theta symbol
+	["ϰ", "κ"], // kappa symbol
+	["ϖ", "π"], // pi symbol
+	["ϱ", "ρ"], // rho symbol
+	["ϕ", "φ"], // phi symbol
+	["ͅ", "ι"], // combining ypogegrammeni
+	["ι", "ι"], // prosgegrammeni
+]);
+
+/** Matches the first code point outside ASCII. */
+const NON_ASCII = /[^\p{ASCII}]/u;
+
+/** Folds of non-ASCII code points, computed once per isolate. The key set is bounded by Unicode. */
+const nonAsciiFolds = new Map<string, string>();
 
 /**
- * Fold text for literal comparison like the index tokenizer: lowercase and remove diacritics.
- * Each code point folds alone (NFD, then combining marks removed, then lowercase), so every
- * folded unit maps back to one source code point. `sources` has one extra entry, the source length.
+ * Fold one code point for literal comparison: lowercase and remove diacritics.
+ * ASCII lowercases. Other code points take NFD, lose combining marks, lowercase, and then pass
+ * through `SUPPLEMENTARY_FOLDS`. The result can be empty or hold more than one UTF-16 unit.
  */
-function foldText(source: string): FoldedText {
+function foldCodePoint(character: string): string {
+	if (character.length === 1 && character.charCodeAt(0) < 0x80)
+		return character.toLowerCase();
+	const cached = nonAsciiFolds.get(character);
+	if (cached !== undefined) return cached;
+	const direct = SUPPLEMENTARY_FOLDS.get(character);
+	let folded = direct;
+	if (folded === undefined) {
+		folded = "";
+		for (const unit of character
+			.normalize("NFD")
+			.replace(/\p{M}/gu, "")
+			.toLowerCase())
+			folded += SUPPLEMENTARY_FOLDS.get(unit) ?? unit;
+	}
+	nonAsciiFolds.set(character, folded);
+	return folded;
+}
+
+/**
+ * Fold text for literal comparison. ASCII-only text takes one `toLowerCase` call.
+ * The fold approximates the trigram tokenizer. It is not proven equal to it, so a candidate
+ * without a folded occurrence stays undecided instead of rejected.
+ */
+function foldText(source: string): string {
+	if (!NON_ASCII.test(source)) return source.toLowerCase();
 	let text = "";
+	for (const character of source) text += foldCodePoint(character);
+	return text;
+}
+
+/**
+ * Map each folded UTF-16 offset to the UTF-16 offset of its source code point.
+ * The array has one extra entry, the source length. The caller builds it only after a raw
+ * folded match, because most candidates never need it.
+ */
+function foldSources(source: string): readonly number[] {
+	if (!NON_ASCII.test(source))
+		return Array.from({ length: source.length + 1 }, (_, index) => index);
 	const sources: number[] = [];
 	let offset = 0;
 	for (const character of source) {
-		const code = character.codePointAt(0) ?? 0;
-		const folded =
-			code < 0x80
-				? character.toLowerCase()
-				: character.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+		const folded = foldCodePoint(character);
 		for (let unit = 0; unit < folded.length; unit += 1) sources.push(offset);
-		text += folded;
 		offset += character.length;
 	}
 	sources.push(source.length);
-	return { text, sources };
+	return sources;
 }
 
 /** Return true when the code point is a letter, a digit, or `_`. */
@@ -130,41 +197,42 @@ function snippetAround(content: string, start: number, end: number): string {
 }
 
 /**
- * Find the first qualifying literal match of `query` in one note, or return undefined.
+ * Confirm the first qualifying literal match of `query` in one FTS candidate note.
  * Matching folds case and diacritics. A match qualifies when it passes the whole-word rule and
  * lies entirely in the requested scope. The snippet and heading describe that first match.
+ * The result is `rejected` only when the fold finds occurrences and each one fails a rule.
+ * When the fold finds no occurrence, the result is `undecided`.
  */
 export function confirmSearchMatch(
 	content: string,
 	query: string,
 	options: SearchMatchOptions,
-): SearchMatch | undefined {
-	const needle = foldText(query).text;
-	if (needle.length === 0) return undefined;
+): SearchMatch {
+	const needle = foldText(query);
+	if (needle.length === 0) return { status: "undecided" };
 	const folded = foldText(content);
+	let at = folded.indexOf(needle);
+	if (at < 0) return { status: "undecided" };
+	const sources = foldSources(content);
 	const boundary = options.scope === "all" ? 0 : frontmatterEnd(content);
-	for (
-		let at = folded.text.indexOf(needle);
-		at >= 0;
-		at = folded.text.indexOf(needle, at + 1)
-	) {
+	for (; at >= 0; at = folded.indexOf(needle, at + 1)) {
 		const end = at + needle.length;
 		if (
 			options.wholeWord &&
-			(isWordCharacter(codePointBefore(folded.text, at)) ||
-				isWordCharacter(codePointAt(folded.text, end)))
+			(isWordCharacter(codePointBefore(folded, at)) ||
+				isWordCharacter(codePointAt(folded, end)))
 		)
 			continue;
-		const start = folded.sources[at] ?? 0;
-		const stop = folded.sources[end] ?? content.length;
+		const start = sources[at] ?? 0;
+		const stop = sources[end] ?? content.length;
 		if (options.scope === "body" && start < boundary) continue;
 		if (options.scope === "frontmatter" && stop > boundary) continue;
 		const snippet = snippetAround(content, start, stop);
 		return options.includeHeading
-			? { snippet, heading: headingBefore(content, start) }
-			: { snippet };
+			? { status: "match", snippet, heading: headingBefore(content, start) }
+			: { status: "match", snippet };
 	}
-	return undefined;
+	return { status: "rejected" };
 }
 
 /** Return the text of the last ATX heading that starts at or before an offset, or null. */

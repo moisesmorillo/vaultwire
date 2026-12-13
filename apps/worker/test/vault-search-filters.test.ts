@@ -270,4 +270,91 @@ describe("filtered native search", () => {
 			),
 		).toMatchObject({ scan_limited: false, results: [{}, {}] });
 	});
+
+	it.each([
+		["café", "café"],
+		["café", "cafe\u0301"],
+		["CAFÉ", "café"],
+		["cafe\u0301", "CAFÉ"],
+		["λογος", "ΛΟΓΟΣ"],
+		["ΛΟΓΟΣ", "λογος"],
+		["µm unit", "μm unit"],
+		["ёлка", "ЁЛКА"],
+		["ЁЛКА", "ёлка"],
+	])(
+		"keeps every FTS hit for query %s in %s when a filter is set",
+		async (query, word) => {
+			const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+			await createText(stub, "Fold/hit.md", `# Words\nthe ${word} here\n`, 0);
+			const plain = await search(stub, { query, limit: 20 });
+			expect(plain.results.map((hit) => hit.path)).toEqual(["Fold/hit.md"]);
+			const filtered = await search(stub, {
+				query,
+				limit: 20,
+				prefix: ["Fold/"],
+				include_heading: true,
+			});
+			expect(filtered).toMatchObject({
+				scan_limited: false,
+				results: [{ path: "Fold/hit.md", heading: "Words" }],
+			});
+		},
+	);
+
+	it("keeps an FTS hit that the JavaScript fold cannot place, with the FTS snippet", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await createText(stub, "Fold/odd.md", "# Odd\nab\ufffecd\n", 0);
+		const plain = await search(stub, { query: "ab\ufffdcd", limit: 20 });
+		expect(plain.results.map((hit) => hit.path)).toEqual(["Fold/odd.md"]);
+		const filtered = await search(stub, {
+			query: "ab\ufffdcd",
+			limit: 20,
+			whole_word: true,
+			include_heading: true,
+		});
+		expect(filtered.results).toEqual([{ ...plain.results[0], heading: null }]);
+	});
+
+	it("confirms a full 8,000,000-byte scan budget inside the time bound", {
+		timeout: 120_000,
+	}, async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		// Every note holds `103` only inside longer words, so the whole-word check reads each
+		// body to the end. Half of the notes are ASCII and half need the non-ASCII fold.
+		const ascii = "id x103y and z1030 ".repeat(52_000);
+		const accented = "id é103ü and ñ1030 ".repeat(45_000);
+		const notes = [
+			ascii,
+			accented,
+			ascii,
+			accented,
+			ascii,
+			accented,
+			ascii,
+			accented,
+		];
+		let bytes = 0;
+		for (const [index, content] of notes.entries()) {
+			bytes += new TextEncoder().encode(content).byteLength;
+			await createText(stub, `Scan/note-${index}.md`, content, index);
+		}
+		expect(bytes).toBeLessThanOrEqual(8_000_000);
+		expect(bytes).toBeGreaterThan(7_500_000);
+		const started = performance.now();
+		const result = await search(stub, {
+			query: "103",
+			limit: 20,
+			whole_word: true,
+		});
+		const elapsed = performance.now() - started;
+		console.info(
+			JSON.stringify({
+				event: "filtered_scan_budget",
+				bytes,
+				elapsed_ms: Math.round(elapsed),
+			}),
+		);
+		expect(result).toMatchObject({ results: [], scan_limited: false });
+		expect(elapsed).toBeLessThan(20_000);
+	});
 });

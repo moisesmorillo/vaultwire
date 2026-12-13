@@ -35,45 +35,86 @@ describe("confirmSearchMatch", () => {
 		includeHeading: false,
 	};
 
-	it("folds case and diacritics like the trigram index", () => {
+	it("folds case and diacritics for a found match", () => {
+		const found = confirmSearchMatch("Un CAFÉ noir", "cafe", options);
+		expect(found.status).toBe("match");
+		expect(found.status === "match" && found.snippet).toContain("CAFÉ");
 		expect(
-			confirmSearchMatch("Un CAFÉ noir", "cafe", options)?.snippet,
-		).toContain("CAFÉ");
-		expect(confirmSearchMatch("nothing here", "cafe", options)).toBeUndefined();
+			confirmSearchMatch("un cafe\u0301 noir", "CAFÉ", options).status,
+		).toBe("match");
+	});
+
+	it.each([
+		["ΛΟΓΟΣ", "λογος"],
+		["λογος", "λογοσ"],
+		["µm", "μm"],
+		["ſun", "sun"],
+		["ẛun", "sun"],
+		["ϐaa", "βaa"],
+		["ϵaa", "εaa"],
+		["ϑaa", "θaa"],
+		["ϰaa", "κaa"],
+		["ϖaa", "πaa"],
+		["ϱaa", "ρaa"],
+		["ϕaa", "φaa"],
+		["a\u0345aa", "aιaa"],
+		["\u1fbeaa", "ιaa"],
+		["ЁЛКА", "ёлка"],
+		["Straße", "straße"],
+	])("folds %s like the index for query %s", (content, query) => {
+		expect(confirmSearchMatch(content, query, options).status).toBe("match");
+	});
+
+	it("keeps an undecidable candidate when the fold finds no occurrence", () => {
+		expect(confirmSearchMatch("nothing here", "cafe", options)).toEqual({
+			status: "undecided",
+		});
+		expect(
+			confirmSearchMatch("nothing here", "cafe", {
+				wholeWord: true,
+				scope: "body",
+				includeHeading: true,
+			}),
+		).toEqual({ status: "undecided" });
 	});
 
 	it("rejects a match inside a longer word or identifier when whole_word is set", () => {
 		const uuid = "id: 9f1c1036-2b7e-4a4d-8103-aa55e0c3b710";
 		expect(
 			confirmSearchMatch(uuid, "103", { ...options, wholeWord: true }),
-		).toBeUndefined();
-		expect(confirmSearchMatch(uuid, "103", options)).toBeDefined();
-		expect(
-			confirmSearchMatch(`${uuid}\nIssue 103 is open.`, "103", {
-				...options,
-				wholeWord: true,
-			})?.snippet,
-		).toContain("Issue 103 is open.");
+		).toEqual({ status: "rejected" });
+		expect(confirmSearchMatch(uuid, "103", options).status).toBe("match");
+		const word = confirmSearchMatch(`${uuid}\nIssue 103 is open.`, "103", {
+			...options,
+			wholeWord: true,
+		});
+		expect(word.status === "match" && word.snippet).toContain(
+			"Issue 103 is open.",
+		);
 		expect(
 			confirmSearchMatch("x_103", "103", { ...options, wholeWord: true }),
-		).toBeUndefined();
+		).toEqual({ status: "rejected" });
+		expect(
+			confirmSearchMatch("ЁЛКА103", "ёлка", { ...options, wholeWord: true }),
+		).toEqual({ status: "rejected" });
 	});
 
 	it("confirms only the requested part of the note", () => {
 		const note = "---\nref: 103\n---\n# Body\nNo match here.\n";
 		expect(
 			confirmSearchMatch(note, "103", { ...options, scope: "body" }),
-		).toBeUndefined();
+		).toEqual({ status: "rejected" });
 		expect(
-			confirmSearchMatch(note, "103", { ...options, scope: "frontmatter" }),
-		).toBeDefined();
+			confirmSearchMatch(note, "103", { ...options, scope: "frontmatter" })
+				.status,
+		).toBe("match");
 		const body = "---\nref: none\n---\n# Body\nref 103\n";
 		expect(
 			confirmSearchMatch(body, "103", { ...options, scope: "frontmatter" }),
-		).toBeUndefined();
+		).toEqual({ status: "rejected" });
 		expect(
-			confirmSearchMatch(body, "103", { ...options, scope: "body" }),
-		).toBeDefined();
+			confirmSearchMatch(body, "103", { ...options, scope: "body" }).status,
+		).toBe("match");
 	});
 
 	it("reports the nearest preceding heading when asked", () => {
@@ -91,11 +132,22 @@ describe("confirmSearchMatch", () => {
 
 	it("bounds the snippet to 1,024 code points around the first qualifying match", () => {
 		const note = `${"🙂".repeat(5_000)} needle ${"𝒳".repeat(5_000)}`;
-		const snippet = confirmSearchMatch(note, "needle", options)?.snippet ?? "";
+		const found = confirmSearchMatch(note, "needle", options);
+		const snippet = found.status === "match" ? found.snippet : "";
 		expect(snippet).toContain("needle");
 		expect(Array.from(snippet).length).toBeLessThanOrEqual(1_024);
 		expect(snippet.startsWith("…")).toBe(true);
 		expect(snippet.endsWith("…")).toBe(true);
 		expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(snippet)).toBe(false);
+	});
+
+	it("maps offsets back to the source after non-ASCII folding", () => {
+		const found = confirmSearchMatch("Ⅰ ﬁ café ΛΟΓΟΣ 103 end", "103", {
+			...options,
+			wholeWord: true,
+		});
+		expect(found.status === "match" && found.snippet).toBe(
+			"Ⅰ ﬁ café ΛΟΓΟΣ 103 end",
+		);
 	});
 });
