@@ -36,6 +36,7 @@ const TOOL_NAMES = [
 	"list_attachments",
 	"read_attachment",
 	"upload_attachment",
+	"begin_attachment_upload",
 ];
 
 /** The OAuth provider challenge for a request without a valid bearer token. */

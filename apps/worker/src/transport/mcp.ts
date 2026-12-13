@@ -33,6 +33,9 @@ import {
 	encodeFileFailure,
 	McpAppendToNoteInputSchema,
 	McpAppendToNoteToolSchema,
+	McpBeginAttachmentUploadInputSchema,
+	McpBeginAttachmentUploadOutputSchema,
+	McpBeginAttachmentUploadToolSchema,
 	McpCreateBaseInputSchema,
 	McpCreateBaseToolSchema,
 	McpCreateNoteInputSchema,
@@ -95,6 +98,7 @@ import {
 	McpValidateBaseToolSchema,
 } from "@vaultwire/protocol";
 import type { AdmissionByteReservation } from "@worker/application/admission-budget";
+import { beginMcpAttachmentUpload } from "@worker/application/attachment-transfers";
 import type { BlobContentStore } from "@worker/application/blobs";
 import { FRONTMATTER_PREFIX_UNITS } from "@worker/application/markdown-sections";
 import {
@@ -335,6 +339,7 @@ const MCP_MUTATION_SCOPES = new Map<string, "vault:write" | "vault:delete">([
 	["update_base", "vault:write"],
 	["delete_base", "vault:delete"],
 	["upload_attachment", "vault:write"],
+	["begin_attachment_upload", "vault:write"],
 ]);
 
 /** Select the mutation scope before SDK argument validation can return a tool error. */
@@ -650,6 +655,7 @@ const MCP_MUTATION_INPUT_SCHEMAS = new Map<string, McpInputSchema>([
 	["replace_in_note", McpReplaceInNoteInputSchema],
 	["set_task", McpSetTaskInputSchema],
 	["upload_attachment", McpUploadAttachmentInputSchema],
+	["begin_attachment_upload", McpBeginAttachmentUploadInputSchema],
 ]);
 
 /** Mutation tools whose input schema requires `idempotency_key`. A missing key is a 428 condition. */
@@ -1457,7 +1463,7 @@ export function createMcpServer(
 		"read_attachment",
 		{
 			description:
-				"Read one whole attachment as base64 in content_base64, with size and content_type. The limit is 1,000,000 bytes; a larger file returns result_too_large. A supplied etag must be current. PNG, JPEG, GIF, and WebP files also return an image content item. The result includes an HTTPS open URL unless include_url is false.",
+				'Read one whole attachment as base64 in content_base64, with size and content_type. The limit is 1,000,000 bytes; a larger file returns result_too_large. A supplied etag must be current. PNG, JPEG, GIF, and WebP files also return an image content item. The result includes an HTTPS open URL unless include_url is false. With mode "url", the result has no bytes: download_url is a one-use HTTPS GET URL for the exact etag, for files up to 25,000,000 bytes, valid until expires_at (Unix milliseconds, 10 minutes).',
 			inputSchema: fromJsonSchema(
 				McpReadAttachmentToolSchema as JsonSchemaType,
 			),
@@ -1484,15 +1490,26 @@ export function createMcpServer(
 				adoptReadOwner,
 				"read_attachment",
 			);
-			if (!outcome.ok || !isMcpImageContentType(outcome.value.content_type))
-				return result;
+			if (!outcome.ok) return result;
+			const value = outcome.value;
+			if (!("content_base64" in value))
+				return {
+					...result,
+					content: [
+						{
+							type: "text" as const,
+							text: JSON.stringify(result.structuredContent),
+						},
+					],
+				};
+			if (!isMcpImageContentType(value.content_type)) return result;
 			return {
 				...result,
 				content: [
 					{
 						type: "image" as const,
-						data: outcome.value.content_base64,
-						mimeType: outcome.value.content_type,
+						data: value.content_base64,
+						mimeType: value.content_type,
 					},
 				],
 			};
@@ -1526,6 +1543,53 @@ export function createMcpServer(
 				true,
 				input,
 			),
+	);
+	server.registerTool(
+		"begin_attachment_upload",
+		{
+			description:
+				"Get a signed one-use URL to upload one attachment of up to 25,000,000 bytes, only at an absent path and current epoch. Give sha256 (lowercase hex) and size (bytes) of the file. Then send the raw bytes once with an HTTP PUT to upload_url with the returned headers, before expires_at (Unix milliseconds, 10 minutes). The PUT returns the etag. The path must not end with .md, .canvas, or .base.",
+			inputSchema: fromJsonSchema(
+				McpBeginAttachmentUploadToolSchema as JsonSchemaType,
+			),
+			outputSchema: fromJsonSchema(
+				McpBeginAttachmentUploadOutputSchema as JsonSchemaType,
+			),
+		},
+		async (input: unknown) => {
+			resolveResponseProduction();
+			if (!identity.scopes.includes("vault:write")) {
+				reportBoundaryFailure("forbidden_scope");
+				throw new Error("forbidden_scope");
+			}
+			const outcome = await beginMcpAttachmentUpload(
+				gateway,
+				identity,
+				McpBeginAttachmentUploadInputSchema.parse(input),
+				publicWorkerOrigin,
+			);
+			if (outcome.ok)
+				return {
+					content: [
+						{ type: "text" as const, text: JSON.stringify(outcome.value) },
+					],
+					structuredContent: outcome.value,
+				};
+			if (
+				outcome.failure.kind === "forbidden_scope" ||
+				outcome.failure.kind === "revoked" ||
+				outcome.epoch === undefined
+			) {
+				reportBoundaryFailure(outcome.failure.kind);
+				throw new Error(outcome.failure.kind);
+			}
+			return toolFailure(
+				outcome.failure,
+				outcome.epoch,
+				"begin_attachment_upload",
+				true,
+			);
+		},
 	);
 	return server;
 }

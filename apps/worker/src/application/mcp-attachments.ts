@@ -5,6 +5,7 @@ import type {
 	McpListAttachmentsResult,
 	McpReadAttachmentInput,
 	McpReadAttachmentResult,
+	McpReadAttachmentUrlResult,
 } from "@vaultwire/protocol";
 import {
 	classifyFilePath,
@@ -12,6 +13,10 @@ import {
 	encodeBase64,
 	MAX_MCP_ATTACHMENT_BYTES,
 } from "@vaultwire/protocol";
+import {
+	type AttachmentTransferGateway,
+	issueAttachmentDownloadUrl,
+} from "@worker/application/attachment-transfers";
 import type { BlobContentStore } from "@worker/application/blobs";
 import {
 	listMcpManifestEntries,
@@ -164,25 +169,33 @@ async function readExactBlobBytes(
 	}
 }
 
+/** One `read_attachment` value without its epoch: inline bytes, or a download URL in `url` mode. */
+export type McpReadAttachmentValue =
+	| Omit<McpReadAttachmentResult, "epoch">
+	| Omit<McpReadAttachmentUrlResult, "epoch">;
+
 /**
- * Read one whole current attachment as base64 under one durable read admission.
+ * Read one current attachment under one durable read admission.
  * A missing path or a tombstone returns `not_found`. A supplied `etag` that is not current
- * returns `precondition_failed` with the current `etag`, `hash`, and `deleted`. A stored size
- * above `MAX_MCP_ATTACHMENT_BYTES` returns `result_too_large`. The size check uses metadata, before any
- * storage read. The read buffers at most the stored size. Read ownership transfers with the
- * outcome, like `read_note`.
+ * returns `precondition_failed` with the current `etag`, `hash`, and `deleted`.
+ * In `inline` mode (the default), a stored size above `MAX_MCP_ATTACHMENT_BYTES` returns
+ * `result_too_large`. The size check uses metadata, before any storage read. The read buffers at
+ * most the stored size. In `url` mode, the read stores a one-use download grant bound to the
+ * observed ETag and returns its URL and expiry, without a storage read. Read ownership transfers
+ * with the outcome, like `read_note`.
  */
 export async function readMcpAttachment(
 	gateway: Pick<
 		TextVaultGateway,
 		"authorize" | "readBlobMetadata" | "finishAdmission"
-	>,
+	> &
+		Pick<AttachmentTransferGateway, "issueTransferGrant">,
 	identity: AuthorizationContext,
 	input: McpReadAttachmentInput,
 	store: BlobContentStore,
 	signal?: AbortSignal,
 	publicWorkerOrigin?: string,
-): Promise<McpReadOutcome<Omit<McpReadAttachmentResult, "epoch">>> {
+): Promise<McpReadOutcome<McpReadAttachmentValue>> {
 	const begun = await gateway.authorize(identity, {
 		op: "read",
 		paths: [input.path],
@@ -192,7 +205,7 @@ export async function readMcpAttachment(
 	});
 	if (!begun.ok) return { ok: false, failure: begun.failure };
 	let completion: AdmissionCompletion = "settled";
-	let outcome: McpReadOutcome<Omit<McpReadAttachmentResult, "epoch">>;
+	let outcome: McpReadOutcome<McpReadAttachmentValue>;
 	try {
 		outcome = await (async () => {
 			if (signal?.aborted)
@@ -220,6 +233,39 @@ export async function readMcpAttachment(
 				};
 			if (metadata.deleted)
 				return { ok: false, failure: { kind: "not_found" } };
+			const bridge = noteBridgeUrl(
+				input.path,
+				publicWorkerOrigin,
+				input.include_url !== false,
+			);
+			if (input.mode === "url") {
+				// The grant call does not use the read ticket, so the completion stays settled.
+				const issued = await issueAttachmentDownloadUrl(
+					gateway,
+					identity,
+					{
+						path: input.path,
+						etag: metadata.etag,
+						hash: metadata.hash,
+						size: metadata.size,
+					},
+					publicWorkerOrigin,
+				);
+				if (!issued.ok) return { ok: false, failure: issued.failure };
+				return {
+					ok: true,
+					epoch: metadata.etag.slice(1, 33),
+					value: {
+						path: input.path,
+						etag: metadata.etag,
+						size: metadata.size,
+						content_type: attachmentContentType(input.path),
+						download_url: issued.download_url,
+						expires_at: issued.expires_at,
+						...bridge,
+					},
+				};
+			}
 			if (metadata.size > MAX_MCP_ATTACHMENT_BYTES)
 				return { ok: false, failure: { kind: "result_too_large" } };
 			const bytes = await readExactBlobBytes(
@@ -237,11 +283,7 @@ export async function readMcpAttachment(
 					size: metadata.size,
 					content_type: attachmentContentType(input.path),
 					content_base64: encodeBase64(bytes),
-					...noteBridgeUrl(
-						input.path,
-						publicWorkerOrigin,
-						input.include_url !== false,
-					),
+					...bridge,
 				},
 			};
 		})();

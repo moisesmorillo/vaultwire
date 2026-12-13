@@ -734,6 +734,7 @@ describe("production MCP transport", () => {
 			"list_attachments",
 			"read_attachment",
 			"upload_attachment",
+			"begin_attachment_upload",
 		]);
 		const noteTools = toolResult.result?.tools?.filter((tool) =>
 			["list_notes", "read_note", "search_notes"].includes(tool.name),

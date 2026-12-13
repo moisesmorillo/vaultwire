@@ -116,6 +116,7 @@ export {
 	BlobDeclarationHeadersSchema,
 	BlobDeclarationSchema,
 	BlobMetadataSchema,
+	MAX_BLOB_BYTES,
 	selectByteRange,
 } from "@protocol/schemas/blobs";
 export { TextPayloadSchema } from "@protocol/schemas/content";
@@ -222,6 +223,10 @@ export {
 	McpAppendToNoteToolSchema,
 	McpAttachmentBase64Schema,
 	McpAttachmentPathSchema,
+	McpBeginAttachmentUploadInputSchema,
+	McpBeginAttachmentUploadOutputSchema,
+	McpBeginAttachmentUploadResultSchema,
+	McpBeginAttachmentUploadToolSchema,
 	McpCreateBaseInputSchema,
 	McpCreateBaseToolSchema,
 	McpCreateNoteInputSchema,
@@ -254,6 +259,7 @@ export {
 	McpReadAttachmentOutputSchema,
 	McpReadAttachmentResultSchema,
 	McpReadAttachmentToolSchema,
+	McpReadAttachmentUrlResultSchema,
 	McpReadBaseInputSchema,
 	McpReadBaseOutputSchema,
 	McpReadBaseResultSchema,
@@ -473,6 +479,17 @@ export {
 	VaultSearchResponseSchema,
 	VaultSearchResultSchema,
 } from "@protocol/schemas/search";
+export {
+	TransferDownloadUrlSchema,
+	TransferGrantIssueRequestSchema,
+	TransferGrantIssueResultSchema,
+	TransferGrantKindSchema,
+	TransferGrantLookupResultSchema,
+	TransferGrantSchema,
+	TransferTokenHashSchema,
+	TransferTokenSchema,
+	TransferUploadUrlSchema,
+} from "@protocol/schemas/transfers";
 export { VaultIdSchema } from "@protocol/schemas/vault";
 export type {
 	AdmissionCompletion,
@@ -531,6 +548,8 @@ export type {
 export type { IdempotencyKey } from "@protocol/types/idempotency";
 export type {
 	McpAppendToNoteInput,
+	McpBeginAttachmentUploadInput,
+	McpBeginAttachmentUploadResult,
 	McpCreateBaseInput,
 	McpCreateNoteInput,
 	McpDeleteBaseInput,
@@ -546,6 +565,7 @@ export type {
 	McpMutationOutput,
 	McpReadAttachmentInput,
 	McpReadAttachmentResult,
+	McpReadAttachmentUrlResult,
 	McpReadBaseInput,
 	McpReadBaseResult,
 	McpReadNoteInput,
@@ -670,3 +690,10 @@ export type {
 	VaultSearchResponse,
 	VaultSearchResult,
 } from "@protocol/types/search";
+export type {
+	TransferGrant,
+	TransferGrantIssueRequest,
+	TransferGrantIssueResult,
+	TransferGrantKind,
+	TransferGrantLookupResult,
+} from "@protocol/types/transfers";

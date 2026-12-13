@@ -111,6 +111,13 @@ async function fixture() {
 		search: (...args: Parameters<typeof stub.search>) => stub.search(...args),
 		queryNotes: (...args: Parameters<typeof stub.queryNotes>) =>
 			stub.queryNotes(...args),
+		issueTransferGrant: (...args: Parameters<typeof stub.issueTransferGrant>) =>
+			stub.issueTransferGrant(...args),
+		findTransferGrant: (...args: Parameters<typeof stub.findTransferGrant>) =>
+			stub.findTransferGrant(...args),
+		markTransferGrantUsed: (
+			...args: Parameters<typeof stub.markTransferGrantUsed>
+		) => stub.markTransferGrantUsed(...args),
 	};
 	const worker = createWorker(
 		identity,

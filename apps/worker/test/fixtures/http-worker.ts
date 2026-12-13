@@ -1,4 +1,5 @@
 import type { AuthorizationContext } from "@vaultwire/protocol";
+import type { AttachmentTransferGateway } from "@worker/application/attachment-transfers";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import type { NoteQueryVaultGateway } from "@worker/application/note-query";
 import type { ReadVaultGateway } from "@worker/application/reads";
@@ -62,7 +63,8 @@ const worker = createWorker(
 		HistoryVaultGateway &
 		ReadVaultGateway &
 		SearchVaultGateway &
-		NoteQueryVaultGateway => {
+		NoteQueryVaultGateway &
+		AttachmentTransferGateway => {
 		const stub = env.VAULTS.get(
 			env.VAULTS.idFromName(new URL(request.url).host),
 		);
@@ -163,6 +165,12 @@ const worker = createWorker(
 				return result;
 			},
 			queryNotes: async (...args) => await stub.queryNotes(...args),
+			issueTransferGrant: async (...args) =>
+				await stub.issueTransferGrant(...args),
+			findTransferGrant: async (...args) =>
+				await stub.findTransferGrant(...args),
+			markTransferGrantUsed: async (...args) =>
+				await stub.markTransferGrantUsed(...args),
 		};
 	},
 	(env) => {

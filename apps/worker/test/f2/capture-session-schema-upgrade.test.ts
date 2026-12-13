@@ -29,8 +29,9 @@ function metaValue(storage: DurableObjectStorage, key: string): unknown {
 		.toArray()[0]?.value;
 }
 
-/** Turn an initialized vault into an exact schema-12 store by removing the schema-13 table. */
+/** Turn an initialized vault into an exact schema-12 store by removing the schema-13 and 14 tables. */
 function downgradeToSchema12(storage: DurableObjectStorage): void {
+	storage.sql.exec("DROP TABLE IF EXISTS transfer_grants");
 	storage.sql.exec("DROP TABLE IF EXISTS memory_capture_sessions");
 	storage.sql.exec("UPDATE meta SET value = '12' WHERE key = 'schema_version'");
 }
@@ -53,11 +54,11 @@ function freshVault(label: string) {
 }
 
 describe("schema-13 capture session table", () => {
-	it("creates the table in a fresh vault at schema 13", async () => {
+	it("creates the table in a fresh vault at schema 14", async () => {
 		await runInDurableObject(
 			freshVault("capture-fresh"),
 			(_instance, state) => {
-				expect(metaValue(state.storage, "schema_version")).toBe("13");
+				expect(metaValue(state.storage, "schema_version")).toBe("14");
 				expect(hasSessionTable(state.storage)).toBe(true);
 			},
 		);
@@ -89,7 +90,7 @@ describe("schema-13 capture session table", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "13" } : row,
+						row.key === "schema_version" ? { ...row, value: "14" } : row,
 					),
 				);
 				expect(
@@ -133,6 +134,7 @@ describe("schema-13 capture session table", () => {
 			freshVault("capture-unexpected"),
 			(_instance, state) => {
 				const storage = state.storage;
+				storage.sql.exec("DROP TABLE transfer_grants");
 				storage.sql.exec(
 					"UPDATE meta SET value = '12' WHERE key = 'schema_version'",
 				);

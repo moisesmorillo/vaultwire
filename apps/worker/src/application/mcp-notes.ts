@@ -26,6 +26,7 @@ import {
 	NOTE_QUERY_LIMITS,
 	normalizePath,
 } from "@vaultwire/protocol";
+import type { AttachmentTransferGateway } from "@worker/application/attachment-transfers";
 import type { BlobContentStore } from "@worker/application/blobs";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import {
@@ -65,12 +66,16 @@ import {
 /** Bound manifest traversal to a safe integer while retaining only bounded batches. */
 const MCP_MANIFEST_SCAN_LIMIT = Number.MAX_SAFE_INTEGER;
 
-/** Gateways required to map MCP reads to the existing durable read operations. */
+/**
+ * Gateways required to map MCP tools to the existing durable operations, including the signed
+ * attachment transfer grants.
+ */
 export type McpNotesGateway = TextVaultGateway &
 	HistoryVaultGateway &
 	ReadVaultGateway &
 	SearchVaultGateway &
-	NoteQueryVaultGateway;
+	NoteQueryVaultGateway &
+	AttachmentTransferGateway;
 
 /** Durable read authority transferred to the MCP response producer. */
 export interface McpReadOwner {

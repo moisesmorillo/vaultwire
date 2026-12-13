@@ -6,7 +6,7 @@ import { PathSchema } from "@protocol/schemas/path";
 import { z } from "zod";
 
 /** Maximum immutable blob bytes accepted by declarations and authoritative metadata. */
-const MAX_BLOB_BYTES = 25_000_000;
+export const MAX_BLOB_BYTES = 25_000_000;
 
 /** Declared SHA-256 identity and exact byte count for one request body. */
 export const BlobDeclarationSchema = z

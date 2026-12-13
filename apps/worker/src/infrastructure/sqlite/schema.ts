@@ -12,9 +12,10 @@ import {
  * Persisted schema version. Version 10 adds the nullable client kind to `client_generations`.
  * Version 11 adds the agent-memory tables (`memory_*`). Version 12 adds the owner memory
  * controls: owner state, grant kill switches, owner grants and deletion receipts. Version 13
- * adds the capture session counts (`memory_capture_sessions`).
+ * adds the capture session counts (`memory_capture_sessions`). Version 14 adds the signed
+ * attachment transfer grants (`transfer_grants`).
  */
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 /** Narrow FTS5 DDL unsupported by the relational model and kept at its engine-specific seam. */
 const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
@@ -82,6 +83,13 @@ const CAPTURE_SESSION_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter(
 		),
 );
 
+/** Relational DDL introduced by schema 14 for signed attachment transfer grants. */
+const TRANSFER_GRANT_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
+	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?transfer_grants/.test(
+		statement,
+	),
+);
+
 /**
  * Relational DDL introduced by schema 11 for agent memory: every `memory_*` table and index
  * except the schema-12 owner memory objects and the schema-13 capture session objects.
@@ -93,12 +101,16 @@ const MEMORY_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter(
 		!CAPTURE_SESSION_SCHEMA.includes(statement),
 );
 
-/** Relational DDL of schemas 9 and 10: every relational object except the memory objects. */
+/**
+ * Relational DDL of schemas 9 and 10: every relational object except the memory objects and
+ * the schema-14 transfer grants.
+ */
 const RELATIONAL_SCHEMA_10 = RELATIONAL_SCHEMA_STATEMENTS.filter(
 	(statement) =>
 		!MEMORY_SCHEMA.includes(statement) &&
 		!OWNER_MEMORY_SCHEMA.includes(statement) &&
-		!CAPTURE_SESSION_SCHEMA.includes(statement),
+		!CAPTURE_SESSION_SCHEMA.includes(statement) &&
+		!TRANSFER_GRANT_SCHEMA.includes(statement),
 );
 
 /** Schema-7 DDL excludes the later packed-export, blob-GC, and memory objects. */
@@ -154,6 +166,16 @@ const SCHEMA_12 = [
 	...RELATIONAL_SCHEMA_10,
 	...MEMORY_SCHEMA,
 	...OWNER_MEMORY_SCHEMA,
+	FTS_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA,
+].join("\n");
+
+/** Exact schema-13 catalog before the transfer grants. */
+const SCHEMA_13 = [
+	...RELATIONAL_SCHEMA_10,
+	...MEMORY_SCHEMA,
+	...OWNER_MEMORY_SCHEMA,
+	...CAPTURE_SESSION_SCHEMA,
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");
@@ -256,7 +278,7 @@ function isCanonicalSafeInteger(value: string, nonNegative: boolean): boolean {
 }
 
 /**
- * Creates a fresh schema-12 vault, upgrades exact schema-6 through schema-11 stores, or validates schema 12.
+ * Creates a fresh schema-14 vault, upgrades exact schema-6 through schema-13 stores, or validates schema 14.
  * Older and unsupported stores fail without repair, replacement, or epoch changes.
  * All DDL and initial metadata writes run synchronously in one Durable SQLite transaction.
  * @param storage - The native storage belonging to this vault Durable Object.
@@ -318,6 +340,8 @@ export function initializeVaultStorage(
 			upgradeSchema11(tx);
 			validateCurrentSchema(tx, SCHEMA_12, "12");
 			upgradeSchema12(tx);
+			validateCurrentSchema(tx, SCHEMA_13, "13");
+			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -336,6 +360,8 @@ export function initializeVaultStorage(
 			upgradeSchema11(tx);
 			validateCurrentSchema(tx, SCHEMA_12, "12");
 			upgradeSchema12(tx);
+			validateCurrentSchema(tx, SCHEMA_13, "13");
+			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -352,6 +378,8 @@ export function initializeVaultStorage(
 			upgradeSchema11(tx);
 			validateCurrentSchema(tx, SCHEMA_12, "12");
 			upgradeSchema12(tx);
+			validateCurrentSchema(tx, SCHEMA_13, "13");
+			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -366,6 +394,8 @@ export function initializeVaultStorage(
 			upgradeSchema11(tx);
 			validateCurrentSchema(tx, SCHEMA_12, "12");
 			upgradeSchema12(tx);
+			validateCurrentSchema(tx, SCHEMA_13, "13");
+			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -378,6 +408,8 @@ export function initializeVaultStorage(
 			upgradeSchema11(tx);
 			validateCurrentSchema(tx, SCHEMA_12, "12");
 			upgradeSchema12(tx);
+			validateCurrentSchema(tx, SCHEMA_13, "13");
+			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -388,6 +420,8 @@ export function initializeVaultStorage(
 			upgradeSchema11(tx);
 			validateCurrentSchema(tx, SCHEMA_12, "12");
 			upgradeSchema12(tx);
+			validateCurrentSchema(tx, SCHEMA_13, "13");
+			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -396,6 +430,16 @@ export function initializeVaultStorage(
 			readAndValidateMetadata(tx, "12");
 			validateExpectedObjects(actualObjects, SCHEMA_12);
 			upgradeSchema12(tx);
+			validateCurrentSchema(tx, SCHEMA_13, "13");
+			upgradeSchema13(tx);
+			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
+			return;
+		}
+		if (version === "13") {
+			rejectUnexpectedCatalogObjects(catalogObjects, tableKinds, SCHEMA_13);
+			readAndValidateMetadata(tx, "13");
+			validateExpectedObjects(actualObjects, SCHEMA_13);
+			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -565,6 +609,16 @@ function upgradeSchema11(tx: VaultTransaction): void {
 function upgradeSchema12(tx: VaultTransaction): void {
 	for (const statement of CAPTURE_SESSION_SCHEMA) tx.run(sql.raw(statement));
 	tx.run(sql`UPDATE meta SET value = '13' WHERE key = 'schema_version'`);
+}
+
+/**
+ * Add the schema-14 transfer grant table and its indexes to an exact schema-13 store, in the
+ * caller's transaction. No existing row changes. A Worker built before schema 14 rejects the
+ * upgraded store, so recovery rolls forward.
+ */
+function upgradeSchema13(tx: VaultTransaction): void {
+	for (const statement of TRANSFER_GRANT_SCHEMA) tx.run(sql.raw(statement));
+	tx.run(sql`UPDATE meta SET value = '14' WHERE key = 'schema_version'`);
 }
 
 /** Validate catalog objects and metadata after one atomic version upgrade. */

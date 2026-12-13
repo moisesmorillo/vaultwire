@@ -616,6 +616,51 @@ export const memoryCaptureSessions = sqliteTable(
 );
 
 /**
+ * Signed one-use attachment transfer grants (schema 14). `token_hash` is the SHA-256 hex digest of
+ * the capability token; the token itself is never stored. `client_id`, `grant_id`, and `scopes`
+ * (space-separated, sorted) are the issuing authorization context, which every use checks again.
+ * An `upload` grant binds the create-only `path`, `epoch`, declared `hash`, and `size`; `etag` is
+ * the stored receipt ETag after the commit and `NULL` before. A `download` grant binds the exact
+ * `etag` that the read observed. `state` moves once from `open` to `used`. Times are Unix
+ * milliseconds. Rows past `expires_at` are dead and are pruned when the next grant is issued.
+ */
+export const transferGrants = sqliteTable(
+	"transfer_grants",
+	{
+		tokenHash: text("token_hash").primaryKey(),
+		kind: text("kind", { enum: ["upload", "download"] }).notNull(),
+		clientId: text("client_id").notNull(),
+		grantId: text("grant_id").notNull(),
+		scopes: text("scopes").notNull(),
+		path: text("path").notNull(),
+		epoch: text("epoch").notNull(),
+		hash: text("hash").notNull(),
+		size: integer("size").notNull(),
+		etag: text("etag"),
+		state: text("state", { enum: ["open", "used"] }).notNull(),
+		createdAt: integer("created_at").notNull(),
+		expiresAt: integer("expires_at").notNull(),
+		usedAt: integer("used_at"),
+	},
+	(table) => [
+		check(
+			"transfer_grants_kind_check",
+			sql`${table.kind} IN ('upload', 'download')`,
+		),
+		check(
+			"transfer_grants_state_check",
+			sql`${table.state} IN ('open', 'used')`,
+		),
+		check(
+			"transfer_grants_size_check",
+			sql`${table.size} >= 0 AND (${table.kind} = 'download' OR ${table.size} > 0)`,
+		),
+		index("transfer_grants_client_expiry").on(table.clientId, table.expiresAt),
+		index("transfer_grants_expiry").on(table.expiresAt),
+	],
+);
+
+/**
  * Owner state of memory (schema 12): one row, `singleton` = 1. `owner_revision` covers
  * projects, aliases, grant controls and the semantic budget. Every owner change adds 1 to it in
  * the same transaction. The budget counts recalls per UTC day and month. `0` means no semantic
@@ -720,4 +765,5 @@ export const vaultSchema = {
 	memoryOwnerGrants,
 	memoryDeletionReceipts,
 	memoryCaptureSessions,
+	transferGrants,
 };

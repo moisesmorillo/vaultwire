@@ -1,5 +1,7 @@
 import type {
 	McpAppendToNoteInputSchema,
+	McpBeginAttachmentUploadInputSchema,
+	McpBeginAttachmentUploadResultSchema,
 	McpCreateBaseInputSchema,
 	McpCreateNoteInputSchema,
 	McpDeleteBaseInputSchema,
@@ -15,6 +17,7 @@ import type {
 	McpMutationOutputSchema,
 	McpReadAttachmentInputSchema,
 	McpReadAttachmentResultSchema,
+	McpReadAttachmentUrlResultSchema,
 	McpReadBaseInputSchema,
 	McpReadBaseResultSchema,
 	McpReadNoteInputSchema,
@@ -118,4 +121,16 @@ export type McpReadAttachmentInput = z.infer<
 /** Epoch-bearing whole attachment as base64 with its derived media type. */
 export type McpReadAttachmentResult = z.infer<
 	typeof McpReadAttachmentResultSchema
+>;
+/** One attachment read in `url` mode: metadata and a one-use download URL, without bytes. */
+export type McpReadAttachmentUrlResult = z.infer<
+	typeof McpReadAttachmentUrlResultSchema
+>;
+/** Validated request for one signed create-only upload URL. */
+export type McpBeginAttachmentUploadInput = z.infer<
+	typeof McpBeginAttachmentUploadInputSchema
+>;
+/** Signed upload grant with its URL, method, headers, and expiry. */
+export type McpBeginAttachmentUploadResult = z.infer<
+	typeof McpBeginAttachmentUploadResultSchema
 >;
