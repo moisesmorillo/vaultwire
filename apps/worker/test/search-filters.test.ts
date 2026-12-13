@@ -143,6 +143,26 @@ describe("confirmSearchMatch", () => {
 		});
 	});
 
+	it.each([
+		["body", "Issue 103 here\n", "Issue 103 here\n"],
+		["body", "---\r\nt: x\r\n---\r\nbody 103\r\n", "…body 103\r\n"],
+		[
+			"frontmatter",
+			"---\r\nt: 103\r\n---\r\nbody\r\n",
+			"---\r\nt: 103\r\n---\r\n…",
+		],
+		["frontmatter", "---\nt: 103\n...\nbody\n", "---\nt: 103\n...\n…"],
+		["frontmatter", "---\nt: 103\n---", "---\nt: 103\n---"],
+	] as const)(
+		"bounds a %s snippet at the scope edge of %j",
+		(scope, note, snippet) => {
+			expect(confirmSearchMatch(note, "103", { ...options, scope })).toEqual({
+				status: "match",
+				snippet,
+			});
+		},
+	);
+
 	it("keeps the whole-note snippet for scope all", () => {
 		const note = "---\nticket: 103\n---\nBody text here.\n";
 		const found = confirmSearchMatch(note, "103", options);

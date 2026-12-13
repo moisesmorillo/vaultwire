@@ -215,7 +215,7 @@ function snippetAround(
  * Matching folds case and diacritics. A match qualifies when it passes the whole-word rule and
  * lies entirely in the requested scope. The snippet and heading describe that first match.
  * The snippet holds text only from the requested scope: `body` starts after the leading
- * frontmatter block, `frontmatter` ends after its closing `---` line, and `all` uses the note.
+ * frontmatter block, `frontmatter` ends after its closing `---` or `...` line, and `all` uses the note.
  * The result is `rejected` only when the fold finds occurrences and each one fails a rule.
  * When the fold finds no occurrence, the result is `undecided`.
  */
