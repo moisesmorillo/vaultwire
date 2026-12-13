@@ -10,6 +10,18 @@ Personal vault: default to no access. Task tracking exception: agents may list, 
 
 For one agent-run diagnostic sync test, the owner may explicitly authorize one exact note path, the purpose, and each allowed operation in the current conversation. One approval may cover one bounded, foreground sequence. It may create the note through MCP only when absent under the current epoch, edit only with the observed ETag, and observe only that note locally. Stop on a path collision or ETag conflict. Delete only when the owner explicitly approves deletion of that exact path in the current conversation. Do not read unrelated note content. This exception allows only an authorized, agent-run diagnostic. It does not allow automated test suites, CI, background processes, or unattended agents to access the personal vault. Approval ends when the test ends or the owner revokes it. No wildcard or standing approval applies. For all other access, keep the ban. This exception does not change the task and specification rules above. Enrolled test vaults must not create, change, rename, or delete service files. Never: deploy, modify or delete Cloudflare resources without explicit authorization in the current conversation; change git identity; add a dependency without stating why in the task; create demos, labs or parallel plugins. If something cannot be tested in the real code, add a deferred task with a trigger.
 
+Memory pilot exception (OAB-76): memory credentials get exactly the matrix below under the pilot root `Agents/Memory/_pilot/`. The server enforces it from enrollment records, not from a path prefix. "Bound project" is the enrolled project folder under `Agents/Memory/_pilot/repos/`. "Pilot general" is `Agents/Memory/_pilot/general/`. "Quarantine" is `Agents/Memory/_pilot/quarantine/`.
+
+| Operation | Bound project | Pilot general | Quarantine | Rest of the vault |
+|---|---|---|---|---|
+| Automatic recall | read | read | none | none |
+| Deliberate recall | read | read | none | none |
+| Capture | write | none | none | none |
+| Semantic indexing | eligible records | eligible records | none | none |
+| Promotion, adoption, import | owner only | owner only | owner only | none |
+
+The matrix applies to interactive and unattended agents alike, because the memory credential carries it, not the agent. An agent reaches pilot memory only through the memory hooks and the memory recall tool, never through vault tools. The exception grants nothing else and changes no other rule in this file. Automated test suites, CI and background test processes still never use the personal vault. Pilot content is synthetic or non-confidential. The permanent root `Agents/Memory/` outside `_pilot/` stays forbidden until a separate owner-approved change.
+
 Conventions: English in the repo; Conventional Commits; Biome formatting; Zod schemas in `packages/protocol` are the only place protocol shapes are defined. Within the monorepo, use the `@protocol/*`, `@worker/*`, or `@plugin/*` aliases for workspace-local source imports; `@plugin-tools/build` is test/tooling-only. Across workspaces, consume only published package exports such as `@vaultwire/protocol`, never another workspace's private aliases. A negative control that must fail is wrapped so the command exits 0 and records the observed exit code; the assertion runs on that output, so only real failures surface as failed tasks.
 
 Maintainability and documentation rules:
