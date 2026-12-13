@@ -10,9 +10,10 @@ import {
 
 /**
  * Persisted schema version. Version 10 adds the nullable client kind to `client_generations`.
- * Version 11 adds the agent-memory tables (`memory_*`).
+ * Version 11 adds the agent-memory tables (`memory_*`). Version 12 adds the owner memory
+ * controls: owner state, grant kill switches and deletion receipts.
  */
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 /** Narrow FTS5 DDL unsupported by the relational model and kept at its engine-specific seam. */
 const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
@@ -65,14 +66,28 @@ const BLOB_GC_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
 	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?blob_gc/.test(statement),
 );
 
-/** Relational DDL introduced by schema 11 for agent memory: every `memory_*` table and index. */
-const MEMORY_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
-	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_/.test(statement),
+/** Relational DDL introduced by schema 12 for owner memory controls. */
+const OWNER_MEMORY_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
+	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_(?:owner_state|grant_controls|deletion_receipts)\b/.test(
+		statement,
+	),
+);
+
+/**
+ * Relational DDL introduced by schema 11 for agent memory: every `memory_*` table and index
+ * except the schema-12 owner memory objects.
+ */
+const MEMORY_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter(
+	(statement) =>
+		/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_/.test(statement) &&
+		!OWNER_MEMORY_SCHEMA.includes(statement),
 );
 
 /** Relational DDL of schemas 9 and 10: every relational object except the memory objects. */
 const RELATIONAL_SCHEMA_10 = RELATIONAL_SCHEMA_STATEMENTS.filter(
-	(statement) => !MEMORY_SCHEMA.includes(statement),
+	(statement) =>
+		!MEMORY_SCHEMA.includes(statement) &&
+		!OWNER_MEMORY_SCHEMA.includes(statement),
 );
 
 /** Schema-7 DDL excludes the later packed-export, blob-GC, and memory objects. */
@@ -111,6 +126,14 @@ const SCHEMA_9 = [
 /** Exact schema-10 catalog before the memory tables. */
 const SCHEMA_10 = [
 	...RELATIONAL_SCHEMA_10,
+	FTS_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA,
+].join("\n");
+
+/** Exact schema-11 catalog before the owner memory controls. */
+const SCHEMA_11 = [
+	...RELATIONAL_SCHEMA_10,
+	...MEMORY_SCHEMA,
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");
@@ -213,7 +236,7 @@ function isCanonicalSafeInteger(value: string, nonNegative: boolean): boolean {
 }
 
 /**
- * Creates a fresh schema-11 vault, upgrades exact schema-6 through schema-10 stores, or validates schema 11.
+ * Creates a fresh schema-12 vault, upgrades exact schema-6 through schema-11 stores, or validates schema 12.
  * Older and unsupported stores fail without repair, replacement, or epoch changes.
  * All DDL and initial metadata writes run synchronously in one Durable SQLite transaction.
  * @param storage - The native storage belonging to this vault Durable Object.
@@ -271,6 +294,8 @@ export function initializeVaultStorage(
 			upgradeSchema9(tx);
 			validateCurrentSchema(tx, SCHEMA_10, "10");
 			upgradeSchema10(tx);
+			validateCurrentSchema(tx, SCHEMA_11, "11");
+			upgradeSchema11(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -285,6 +310,8 @@ export function initializeVaultStorage(
 			upgradeSchema9(tx);
 			validateCurrentSchema(tx, SCHEMA_10, "10");
 			upgradeSchema10(tx);
+			validateCurrentSchema(tx, SCHEMA_11, "11");
+			upgradeSchema11(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -297,6 +324,8 @@ export function initializeVaultStorage(
 			upgradeSchema9(tx);
 			validateCurrentSchema(tx, SCHEMA_10, "10");
 			upgradeSchema10(tx);
+			validateCurrentSchema(tx, SCHEMA_11, "11");
+			upgradeSchema11(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -307,6 +336,8 @@ export function initializeVaultStorage(
 			upgradeSchema9(tx);
 			validateCurrentSchema(tx, SCHEMA_10, "10");
 			upgradeSchema10(tx);
+			validateCurrentSchema(tx, SCHEMA_11, "11");
+			upgradeSchema11(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -315,6 +346,16 @@ export function initializeVaultStorage(
 			readAndValidateMetadata(tx, "10");
 			validateExpectedObjects(actualObjects, SCHEMA_10);
 			upgradeSchema10(tx);
+			validateCurrentSchema(tx, SCHEMA_11, "11");
+			upgradeSchema11(tx);
+			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
+			return;
+		}
+		if (version === "11") {
+			rejectUnexpectedCatalogObjects(catalogObjects, tableKinds, SCHEMA_11);
+			readAndValidateMetadata(tx, "11");
+			validateExpectedObjects(actualObjects, SCHEMA_11);
+			upgradeSchema11(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -465,6 +506,15 @@ function upgradeSchema9(tx: VaultTransaction): void {
 function upgradeSchema10(tx: VaultTransaction): void {
 	for (const statement of MEMORY_SCHEMA) tx.run(sql.raw(statement));
 	tx.run(sql`UPDATE meta SET value = '11' WHERE key = 'schema_version'`);
+}
+
+/**
+ * Upgrade one exact schema-11 store to schema 12: add the owner memory tables and change no
+ * existing table or row. The caller's transaction rolls back every table on failure.
+ */
+function upgradeSchema11(tx: VaultTransaction): void {
+	for (const statement of OWNER_MEMORY_SCHEMA) tx.run(sql.raw(statement));
+	tx.run(sql`UPDATE meta SET value = '12' WHERE key = 'schema_version'`);
 }
 
 /** Validate catalog objects and metadata after one atomic version upgrade. */

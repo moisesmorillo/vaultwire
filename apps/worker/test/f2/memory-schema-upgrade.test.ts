@@ -17,6 +17,13 @@ const MEMORY_TABLES = [
 	"memory_vector_state",
 ];
 
+/** Catalog tables that schema 12 adds for owner memory controls. */
+const OWNER_MEMORY_TABLES = [
+	"memory_deletion_receipts",
+	"memory_grant_controls",
+	"memory_owner_state",
+];
+
 /** Catalog rows of application objects, ordered, for exact comparison with a fresh vault. */
 function catalog(storage: DurableObjectStorage) {
 	return storage.sql
@@ -45,7 +52,7 @@ function metaValue(storage: DurableObjectStorage, key: string): unknown {
 
 /** Turn an initialized vault into an exact schema-10 store by removing every memory object. */
 function downgradeToSchema10(storage: DurableObjectStorage): void {
-	for (const table of MEMORY_TABLES)
+	for (const table of [...MEMORY_TABLES, ...OWNER_MEMORY_TABLES])
 		storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
 	storage.sql.exec("UPDATE meta SET value = '10' WHERE key = 'schema_version'");
 }
@@ -68,10 +75,12 @@ function freshVault(label: string) {
 }
 
 describe("schema-11 memory tables", () => {
-	it("creates a fresh vault at schema 11 with every memory table", async () => {
+	it("creates a fresh vault at schema 12 with every memory table", async () => {
 		await runInDurableObject(freshVault("memory-fresh"), (_instance, state) => {
-			expect(metaValue(state.storage, "schema_version")).toBe("11");
-			expect(memoryTables(state.storage)).toEqual(MEMORY_TABLES);
+			expect(metaValue(state.storage, "schema_version")).toBe("12");
+			expect(memoryTables(state.storage)).toEqual(
+				[...MEMORY_TABLES, ...OWNER_MEMORY_TABLES].sort(),
+			);
 		});
 	});
 
@@ -97,14 +106,14 @@ describe("schema-11 memory tables", () => {
 						.toArray(),
 				};
 				initializeVaultStorage(storage, ...keepIdentity);
-				expect(metaValue(storage, "schema_version")).toBe("11");
+				expect(metaValue(storage, "schema_version")).toBe("12");
 				expect(
 					storage.sql
 						.exec("SELECT key, value FROM meta ORDER BY key")
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "11" } : row,
+						row.key === "schema_version" ? { ...row, value: "12" } : row,
 					),
 				);
 				expect(
@@ -160,7 +169,7 @@ describe("schema-11 memory tables", () => {
 		);
 	});
 
-	it("rejects a schema-11 store whose memory table differs", async () => {
+	it("rejects a current store whose memory table differs", async () => {
 		await runInDurableObject(
 			freshVault("memory-altered"),
 			(_instance, state) => {
@@ -176,7 +185,7 @@ describe("schema-11 memory tables", () => {
 		);
 	});
 
-	it("rejects an unknown memory table in a schema-11 store", async () => {
+	it("rejects an unknown memory table in a current store", async () => {
 		await runInDurableObject(freshVault("memory-extra"), (_instance, state) => {
 			const storage = state.storage;
 			storage.sql.exec("CREATE TABLE memory_extra (id TEXT)");
