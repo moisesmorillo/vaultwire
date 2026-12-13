@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.16.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.15.0...worker-v2.16.0) (2026-12-13)
+
+
+### Features
+
+* **worker:** add search_notes query lists and body-only note reads ([#263](https://github.com/moisesmorillo/vaultwire/issues/263)) ([775bd3d](https://github.com/moisesmorillo/vaultwire/commit/775bd3da5cbcc4d2a66e83d307bc30a31cd44140))
+
 ## [2.15.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.14.0...worker-v2.15.0) (2026-12-13)
 
 
