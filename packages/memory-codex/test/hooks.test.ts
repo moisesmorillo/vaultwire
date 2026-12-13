@@ -17,6 +17,7 @@ import {
 import {
 	EPOCH,
 	enrolledService,
+	freezeMonotonic,
 	MEMORY_A,
 	makeRepository,
 	recallReply,
@@ -121,7 +122,7 @@ function environment(
 	return {
 		runtime,
 		codex: { pid: CODEX_PID },
-		startedAt: performance.now(),
+		startedAt: overrides.startedAt ?? freezeMonotonic(runtime),
 		enrollCommand: ENROLL,
 		flushCommand: FLUSH,
 		codexHome: codex?.home ?? "/nowhere",
@@ -446,7 +447,7 @@ describe("handleHook in a bound repository", () => {
 				cwd: repository.path,
 				turnId: TURN,
 				prompt: "x",
-				startedAt: performance.now(),
+				startedAt: freezeMonotonic(runtime),
 			});
 			expect(
 				(

@@ -49,7 +49,7 @@ function environment(
 	return {
 		runtime,
 		session: { ok: true, key: "claude-4242" } as SessionKeyResult,
-		startedAt: performance.now(),
+		startedAt: overrides.startedAt ?? freezeMonotonic(runtime),
 		enrollCommand: ENROLL_COMMAND,
 		...overrides,
 	};
@@ -289,7 +289,7 @@ describe("handleHook in a bound repository", () => {
 				prompt: "why does parseRemote fail",
 				prompt_id: "prompt-1",
 			}),
-			environment(runtime, { startedAt: freezeMonotonic(runtime) }),
+			environment(runtime),
 		);
 		expect(output?.systemMessage).toBeUndefined();
 		expect(output?.hookSpecificOutput?.hookEventName).toBe("UserPromptSubmit");

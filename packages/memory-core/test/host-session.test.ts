@@ -9,6 +9,7 @@ import {
 } from "@memory-core/index";
 import { readSession, updateSession } from "@memory-core/session";
 import {
+	freezeMonotonic,
 	makeRepository,
 	testRuntime,
 } from "@memory-core/test-fixtures/service";
@@ -25,7 +26,7 @@ describe("sessionWrittenAt", () => {
 			cwd: (await makeRepository()).path,
 			turnId: "turn-1",
 			prompt: "fix parseRemote",
-			startedAt: performance.now(),
+			startedAt: freezeMonotonic(runtime),
 		});
 		const written = await sessionWrittenAt(runtime, "claude-1");
 		expect(written).toBeGreaterThanOrEqual(before - 1_000);
@@ -108,7 +109,7 @@ describe("enroll notice", () => {
 			cwd: path,
 			turnId: "turn-1",
 			prompt: "fix parseRemote",
-			startedAt: performance.now(),
+			startedAt: freezeMonotonic(runtime),
 			enrollCommand: 'node "/opt/plugin/dist/cli.js" enroll',
 		});
 		expect(outcome.notice).toContain('`node "/opt/plugin/dist/cli.js" enroll`');

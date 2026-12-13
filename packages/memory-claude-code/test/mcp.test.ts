@@ -9,6 +9,7 @@ import {
 } from "@vaultwire/memory-core";
 import {
 	enrolledService,
+	freezeMonotonic,
 	MEMORY_A,
 	makeRepository,
 	recallReply,
@@ -78,7 +79,7 @@ async function startSession(
 		{
 			runtime,
 			session: { ok: true, key: sessionKey },
-			startedAt: performance.now(),
+			startedAt: freezeMonotonic(runtime),
 			enrollCommand: "vaultwire-memory enroll",
 		},
 	);
