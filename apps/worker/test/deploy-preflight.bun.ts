@@ -155,6 +155,17 @@ async function main(): Promise<void> {
 		checkMetadata(child, 12345, {
 			timeoutMs: 10,
 			fetchRequest: async () => {
+				await new Promise((resolveLate) => setTimeout(resolveLate, 50));
+				return new Response(null, { status: 302 });
+			},
+		}),
+		/^Error: unknown_wrangler_failure$/,
+		"A definitive answer that arrives after the deadline is not a timeout",
+	);
+	await assert.rejects(
+		checkMetadata(child, 12345, {
+			timeoutMs: 10,
+			fetchRequest: async () => {
 				throw new Error("private request detail");
 			},
 		}),
