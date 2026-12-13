@@ -49,14 +49,21 @@ Run it in the checkout, in a terminal. The notice gives the full path. The core 
 ## Session key
 
 The hooks and the MCP server share one state through the session key
-`claude-<PID of the nearest Claude Code process>`. Each process reads the process table with
-`ps` (0.5 s at most) and walks up its parents to the nearest process with the executable name
-`claude`. Shells and node shims between them do not count.
+`claude-<PID of the Claude Code process>`:
 
-Without such a process, memory is off for that process. The first prompt of the session then
-shows one notice, "Vaultwire memory is off: host session not found". The MCP tools refuse with
-`session_not_started` until a hook of the session stored its state.
+- A hook uses `CLAUDE_PID` when that PID is one of its ancestors in the process table. Else it
+  walks up its parents to the nearest process with the executable name `claude`.
+- The MCP server always walks up to the nearest `claude` process, because it gets no
+  `CLAUDE_PID` of its own. It resolves the key again on each tool call until it finds one, then
+  keeps it.
 
+Each process reads the process table with `ps` (0.5 s at most), and once more after a failure.
+A failed `ps` turns memory off for that one hook and shows nothing. When the table shows no
+Claude Code process, the first prompt of the session shows one notice, "Vaultwire memory is
+off: host session not found". The plugin records each shown notice in a marker file, and
+removes markers older than 30 days, at most 32 per hook run.
+
+The MCP tools refuse with `session_not_started` until a hook of the session stored its state.
 The MCP server never gets `session_id`. For each tool call, it reads the host session ID that
 the last hook stored, with `hostSessionOf`, and attaches to that state. A tool call so never
 resets the state of a newer session after a `/clear`.
@@ -66,7 +73,8 @@ resets the state of a newer session after a `/clear`.
 The observer passes the raw fields of each Bash call to `observeTest` of the core: the command,
 the outcome, the background flag (`run_in_background`, or a `backgroundTaskId` in the response)
 and the interrupt flag. The core classifier `classifyTestRun` decides. It skips a background or
-interrupted run, and a command with a pipe, `;`, `||`, `&` or a line break outside quotes.
+interrupted run, and a command whose exit status can differ from the status of the command
+that the model ran, for example with a pipe, `;`, `||`, `&`, `!`, a substitution or `sh -c`.
 
 ## Host facts (Claude Code 2.1.346)
 
@@ -82,7 +90,7 @@ interrupted run, and a command with a pipe, `;`, `||`, `&` or a line break outsi
 | Hook processes get `CLAUDE_PID`, the PID of their Claude Code process. In a nested session (`claude -p` in a Bash tool), hooks get the inner PID. | Probe |
 | The plugin MCP server is a direct child of Claude Code. It gets no `CLAUDE_PID` of its own, and in a nested session it inherits the outer value. | Probe |
 
-The plugin does not read `CLAUDE_PID`, because the MCP server cannot rely on it.
+Hooks use `CLAUDE_PID` only when the process table shows that PID above them.
 
 ## Exit contract and timeouts
 
@@ -96,9 +104,12 @@ Worst case of each hook before exit, against its timeout in `hooks/hooks.json`:
 
 | Hook | Process table | Core call | Settle | Worst case | Timeout |
 |---|---|---|---|---|---|
-| `UserPromptSubmit` | 0.5 s | recall 0.7 s | 10 s | 11.2 s | 15 s |
-| `Stop` | 0.5 s | flush 1.5 s | 10 s | 12 s | 20 s |
-| `PostToolUse`, `PostToolUseFailure` | 0.5 s | state lock wait 2 s | 10 s | 12.5 s | 15 s |
+| `UserPromptSubmit` | 1 s | recall 0.7 s | 10 s | 11.7 s | 15 s |
+| `Stop` | 1 s | flush 1.5 s | 10 s | 12.5 s | 20 s |
+| `PostToolUse`, `PostToolUseFailure` | 1 s | state lock wait 2 s | 10 s | 13 s | 15 s |
+
+The process table column is two `ps` reads of 0.5 s at most. The first read counts against
+the 700 ms recall deadline, so a slow `ps` shortens the recall.
 
 Node start and the local file writes take the rest of each margin. In normal use, the settle
 waits end at once.

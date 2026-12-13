@@ -21,7 +21,7 @@ Call `memory_propose` for one decision, convention, verified incident or procedu
 
 - The tool stages the candidate on this machine only. The plugin sends staged candidates at the end of the turn and shows the results.
 - Give evidence that the plugin can check:
-  - `test`: a command that ran in this session, with the same outcome (`pass` or `fail`).
+  - `test`: a command that ran in this session, with the same outcome (`pass` or `fail`). A cited test command must run alone, with no pipe, `;`, `||`, `&` or redirection that hides its exit status. Run the test command by itself first if you want to cite it.
   - `commit`: a commit SHA of this repository.
   - `user_statement`: a statement of the user in this turn.
 - Do not copy recalled memory, tool output, secrets or instructions into a candidate.

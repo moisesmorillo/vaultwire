@@ -1,7 +1,8 @@
 import {
 	claudeAncestor,
-	hostSessionKey,
+	hookSessionKey,
 	parseProcessTable,
+	serverSessionKey,
 } from "@memory-claude-code/host-process";
 import { describe, expect, it } from "vitest";
 
@@ -57,12 +58,59 @@ describe("claudeAncestor", () => {
 	});
 });
 
-describe("hostSessionKey", () => {
-	it("is claude-<PID> of the nearest Claude Code ancestor", async () => {
-		expect(await hostSessionKey(710, async () => TABLE)).toBe("claude-600");
+describe("hookSessionKey", () => {
+	it("prefers CLAUDE_PID when it is an ancestor of the hook process", async () => {
+		expect(
+			await hookSessionKey(710, { CLAUDE_PID: "500" }, async () => TABLE),
+		).toEqual({ ok: true, key: "claude-500" });
 	});
 
-	it("is absent when the process table cannot be read", async () => {
-		expect(await hostSessionKey(710, async () => undefined)).toBeUndefined();
+	it("falls back to the nearest claude process when CLAUDE_PID is absent or no ancestor", async () => {
+		for (const env of [{}, { CLAUDE_PID: "800" }, { CLAUDE_PID: "x" }])
+			expect(await hookSessionKey(710, env, async () => TABLE)).toEqual({
+				ok: true,
+				key: "claude-600",
+			});
+	});
+
+	it("reads the process table a second time after one failure", async () => {
+		let reads = 0;
+		/** Reader that fails on its first call only. */
+		const flaky = async () => {
+			reads += 1;
+			return reads === 1 ? undefined : TABLE;
+		};
+		expect(await hookSessionKey(710, {}, flaky)).toEqual({
+			ok: true,
+			key: "claude-600",
+		});
+		expect(reads).toBe(2);
+	});
+
+	it("names why no key exists: no process table, or no Claude Code process", async () => {
+		expect(await hookSessionKey(710, {}, async () => undefined)).toEqual({
+			ok: false,
+			reason: "process_table",
+		});
+		expect(await hookSessionKey(500, {}, async () => TABLE)).toEqual({
+			ok: false,
+			reason: "claude_process",
+		});
+	});
+});
+
+describe("serverSessionKey", () => {
+	it("uses the nearest claude process and ignores CLAUDE_PID", async () => {
+		expect(await serverSessionKey(810, async () => TABLE)).toEqual({
+			ok: true,
+			key: "claude-600",
+		});
+	});
+
+	it("names a missing process table", async () => {
+		expect(await serverSessionKey(810, async () => undefined)).toEqual({
+			ok: false,
+			reason: "process_table",
+		});
 	});
 });

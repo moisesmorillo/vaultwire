@@ -77,7 +77,7 @@ async function startSession(
 		}),
 		{
 			runtime,
-			sessionKey,
+			session: { ok: true, key: sessionKey },
 			startedAt: performance.now(),
 			enrollCommand: "vaultwire-memory enroll",
 		},
@@ -110,11 +110,21 @@ afterEach(async () => {
  * Start the memory MCP server on in-memory streams and return a JSON-RPC client that sends one
  * request and waits for the response with the same ID.
  */
-async function connect(options: Parameters<typeof createMemoryMcpServer>[0]) {
+async function connect(
+	options: Omit<
+		Parameters<typeof createMemoryMcpServer>[0],
+		"resolveSessionKey"
+	> & {
+		sessionKey?: string;
+		resolveSessionKey?: () => Promise<string | undefined>;
+	},
+) {
 	const input = new PassThrough();
 	const output = new PassThrough();
+	const { sessionKey, ...rest } = options;
 	const server = createMemoryMcpServer({
-		...options,
+		resolveSessionKey: async () => sessionKey,
+		...rest,
 		afterHostSession: () => hostSessionGate.pass(),
 	});
 	await server.connect(new StdioServerTransport(input, output));
@@ -207,6 +217,33 @@ describe("memory MCP server", () => {
 				});
 			}
 		}
+	});
+
+	it("resolves the session key again on each call until it finds one, then keeps it", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		await startSession(runtime, path, "claude-9");
+		const answers = [undefined, "claude-9"];
+		let calls = 0;
+		const request = await connect({
+			runtime,
+			cwd: path,
+			resolveSessionKey: async () => answers[Math.min(calls++, 1)],
+		});
+		/** Call memory_recall once and return the parsed result text. */
+		const call = async () =>
+			JSON.parse(
+				toolText(
+					await request("tools/call", {
+						name: "memory_recall",
+						arguments: { query: "parseRemote" },
+					}),
+				).text,
+			) as { reason: string };
+		expect((await call()).reason).toBe("session_not_started");
+		expect((await call()).reason).toBe("memory_unavailable");
+		expect((await call()).reason).toBe("memory_unavailable");
+		expect(calls).toBe(2);
 	});
 
 	it("refuses memory_propose with memory_unavailable in a repository without enrollment", async () => {

@@ -4,14 +4,17 @@
  * @packageDocumentation
  */
 import "@memory-claude-code/stdout-guard";
-import { hostSessionKey } from "@memory-claude-code/host-process";
+import { serverSessionKey } from "@memory-claude-code/host-process";
 import { createMemoryMcpServer } from "@memory-claude-code/mcp";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { defaultRuntime } from "@vaultwire/memory-core";
 
 const server = createMemoryMcpServer({
 	runtime: await defaultRuntime(),
-	sessionKey: await hostSessionKey(),
+	resolveSessionKey: async () => {
+		const result = await serverSessionKey();
+		return result.ok ? result.key : undefined;
+	},
 	cwd: process.env.CLAUDE_PROJECT_DIR || process.cwd(),
 });
 await server.connect(new StdioServerTransport());

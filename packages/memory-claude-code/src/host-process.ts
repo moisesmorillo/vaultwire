@@ -4,9 +4,10 @@
  * so they share one core session state and one staging store. The key does not change after a
  * `/clear`. The core starts a fresh state when the host session ID changes.
  *
- * The key does not come from `CLAUDE_PID`. Claude Code 2.1.346 sets it in hook processes, but
- * not in the plugin MCP server, which inherits the value of an outer session when it has one
- * (probe, 2026-12-13). The process tree is the one source that both processes share.
+ * Claude Code 2.1.346 sets `CLAUDE_PID` in hook processes, but not in the plugin MCP server,
+ * which inherits the value of an outer session when it has one (probe, 2026-12-13). So a hook
+ * uses `CLAUDE_PID` when that PID is one of its ancestors, else the nearest process named
+ * `claude`. The MCP server always uses the nearest process named `claude`.
  * @packageDocumentation
  */
 import { execFile } from "node:child_process";
@@ -84,17 +85,84 @@ export function readProcessTable(): Promise<string | undefined> {
 	});
 }
 
+/** Session key, or why the process has none. */
+export type SessionKeyResult =
+	| { ok: true; key: string }
+	| {
+			ok: false;
+			/**
+			 * `process_table`: `ps` failed twice, a passing problem. `claude_process`: the
+			 * table has no Claude Code process above this process.
+			 */
+			reason: "process_table" | "claude_process";
+	  };
+
+/** Pattern of one process ID in `CLAUDE_PID`: decimal digits only. */
+const PROCESS_ID_PATTERN = /^[0-9]{1,20}$/;
+
+/** Read the process table, and read it once more after a failure. */
+async function readTwice(
+	read: ProcessTableReader,
+): Promise<ProcessTable | undefined> {
+	const text = (await read()) ?? (await read());
+	return text === undefined ? undefined : parseProcessTable(text);
+}
+
+/** True when `ancestor` is a parent, or a parent of a parent, of `pid` in `table`. */
+export function isAncestor(
+	table: ProcessTable,
+	pid: number,
+	ancestor: number,
+): boolean {
+	let current = table.get(pid)?.ppid;
+	for (let step = 0; step < MAX_DEPTH && current !== undefined; step += 1) {
+		if (current === ancestor) return true;
+		if (current <= 1) return false;
+		current = table.get(current)?.ppid;
+	}
+	return false;
+}
+
+/** Key of the nearest Claude Code process above `pid`, or the reason why none exists. */
+function nearestKey(table: ProcessTable, pid: number): SessionKeyResult {
+	const ancestor = claudeAncestor(table, pid);
+	return ancestor === undefined
+		? { ok: false, reason: "claude_process" }
+		: { ok: true, key: `claude-${ancestor}` };
+}
+
 /**
- * Session key of the process `pid`: `claude-<PID>` of its nearest Claude Code ancestor, or
- * `undefined` when the table cannot be read or has no such ancestor. Without a key, memory is
- * off for that process.
+ * Session key of a hook process: `claude-<CLAUDE_PID>` when that PID is an ancestor of `pid`,
+ * else the key of the nearest process named `claude`. Reads the process table at most twice.
  */
-export async function hostSessionKey(
+export async function hookSessionKey(
+	pid: number = process.pid,
+	env: NodeJS.ProcessEnv = process.env,
+	read: ProcessTableReader = readProcessTable,
+): Promise<SessionKeyResult> {
+	const table = await readTwice(read);
+	if (table === undefined) return { ok: false, reason: "process_table" };
+	const claudePid = env.CLAUDE_PID;
+	if (
+		claudePid !== undefined &&
+		PROCESS_ID_PATTERN.test(claudePid) &&
+		isAncestor(table, pid, Number(claudePid))
+	)
+		return { ok: true, key: `claude-${claudePid}` };
+	return nearestKey(table, pid);
+}
+
+/**
+ * Session key of the plugin MCP server: the key of the nearest process named `claude` above
+ * `pid`. It ignores `CLAUDE_PID`, which can come from an outer session. Reads the process
+ * table at most twice.
+ */
+export async function serverSessionKey(
 	pid: number = process.pid,
 	read: ProcessTableReader = readProcessTable,
-): Promise<string | undefined> {
-	const text = await read();
-	if (text === undefined) return undefined;
-	const ancestor = claudeAncestor(parseProcessTable(text), pid);
-	return ancestor === undefined ? undefined : `claude-${ancestor}`;
+): Promise<SessionKeyResult> {
+	const table = await readTwice(read);
+	return table === undefined
+		? { ok: false, reason: "process_table" }
+		: nearestKey(table, pid);
 }

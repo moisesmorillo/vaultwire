@@ -1,18 +1,17 @@
 /**
  * Process entry of every hook command: `node dist/hook.js <event>`. It follows the hook exit
  * contract of the core: await the result, write it, settle pending core work, then exit 0.
- * Worst case before exit: process table 0.5 s, the core call (recall 0.7 s, flush 1.5 s,
+ * Worst case before exit: process table 1 s (two reads), the core call (recall 0.7 s, flush 1.5 s,
  * observer lock wait 2 s), then two settle waits of 5 s each.
  * @packageDocumentation
  */
 import "@memory-claude-code/stdout-guard";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { handleHook } from "@memory-claude-code/hooks";
-import { hostSessionKey } from "@memory-claude-code/host-process";
+import { handleHook, pluginEnrollCommand } from "@memory-claude-code/hooks";
+import { hookSessionKey } from "@memory-claude-code/host-process";
 import {
 	defaultRuntime,
-	enrollCommand,
 	settlePendingFlush,
 	settlePendingRefresh,
 } from "@vaultwire/memory-core";
@@ -29,11 +28,6 @@ const MAX_INPUT_BYTES = 4 * 1024 * 1024;
  * runs longer can lose its rotated token, and the repository then needs a new enroll.
  */
 const SETTLE_MS = 5_000;
-
-/** Enroll command of this plugin: the program bundle next to this bundle, run with `node`. */
-const ENROLL_COMMAND = enrollCommand(
-	fileURLToPath(new URL("./cli.js", import.meta.url)),
-);
 
 /** Read standard input as UTF-8 text, or `undefined` when it is larger than the limit. */
 async function readInput(): Promise<string | undefined> {
@@ -54,9 +48,11 @@ async function run(): Promise<void> {
 		if (input === undefined) return;
 		const output = await handleHook(process.argv[2] ?? "", input, {
 			runtime: await defaultRuntime(),
-			sessionKey: await hostSessionKey(),
+			session: await hookSessionKey(),
 			startedAt,
-			enrollCommand: ENROLL_COMMAND,
+			enrollCommand: pluginEnrollCommand(
+				fileURLToPath(new URL("./cli.js", import.meta.url)),
+			),
 		});
 		if (output !== undefined)
 			await new Promise<void>((resolve) =>

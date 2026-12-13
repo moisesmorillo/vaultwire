@@ -58,8 +58,11 @@ const CORE_VALIDATES: jsonSchemaValidator = {
 export interface MemoryMcpOptions {
 	/** Core runtime. */
 	runtime: MemoryRuntime;
-	/** Session key of the nearest Claude Code process. Absent means memory is off. */
-	sessionKey: string | undefined;
+	/**
+	 * Resolve the session key of the nearest Claude Code process, or `undefined`. The server
+	 * calls it on each tool call until it returns a key, then keeps that key.
+	 */
+	resolveSessionKey: () => Promise<string | undefined>;
 	/** Repository directory: `CLAUDE_PROJECT_DIR`, else the process working directory. */
 	cwd: string;
 	/**
@@ -85,16 +88,15 @@ function textResult(value: unknown, failed: boolean) {
  */
 async function toolContext(
 	options: MemoryMcpOptions,
+	sessionKey: () => Promise<string | undefined>,
 ): Promise<SessionContext | undefined> {
-	if (options.sessionKey === undefined) return undefined;
-	const hostSessionId = await hostSessionOf(
-		options.runtime,
-		options.sessionKey,
-	);
+	const key = await sessionKey();
+	if (key === undefined) return undefined;
+	const hostSessionId = await hostSessionOf(options.runtime, key);
 	if (hostSessionId === undefined) return undefined;
 	await options.afterHostSession?.();
 	return {
-		sessionKey: options.sessionKey,
+		sessionKey: key,
 		hostSessionId,
 		cwd: options.cwd,
 		attach: true,
@@ -115,9 +117,13 @@ async function settled<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /** Body of `memory_propose`: the core result, or a refusal with a fixed reason. */
-async function propose(options: MemoryMcpOptions, input: unknown) {
+async function propose(
+	options: MemoryMcpOptions,
+	sessionKey: () => Promise<string | undefined>,
+	input: unknown,
+) {
 	try {
-		const context = await toolContext(options);
+		const context = await toolContext(options, sessionKey);
 		if (context === undefined)
 			return textResult({ status: "rejected", ...SESSION_NOT_STARTED }, true);
 		const result = await proposeCandidate(options.runtime, context, input);
@@ -130,9 +136,13 @@ async function propose(options: MemoryMcpOptions, input: unknown) {
 }
 
 /** Body of `memory_recall`: the reference block, or a refusal with a fixed reason. */
-async function recall(options: MemoryMcpOptions, input: unknown) {
+async function recall(
+	options: MemoryMcpOptions,
+	sessionKey: () => Promise<string | undefined>,
+	input: unknown,
+) {
 	try {
-		const context = await toolContext(options);
+		const context = await toolContext(options, sessionKey);
 		if (context === undefined)
 			return textResult({ status: "refused", ...SESSION_NOT_STARTED }, true);
 		const parsed = MemoryRecallToolInputSchema.safeParse(input);
@@ -159,6 +169,12 @@ async function recall(options: MemoryMcpOptions, input: unknown) {
  */
 export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
 	const server = new McpServer(SERVER_INFO);
+	let found: string | undefined;
+	/** Session key: the kept key, else a new resolution. A failure is never kept. */
+	const sessionKey = async () => {
+		found ??= await options.resolveSessionKey();
+		return found;
+	};
 	server.registerTool(
 		MEMORY_PROPOSE_TOOL.name,
 		{
@@ -168,7 +184,8 @@ export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
 				CORE_VALIDATES,
 			),
 		},
-		async (input: unknown) => settled(() => propose(options, input)),
+		async (input: unknown) =>
+			settled(() => propose(options, sessionKey, input)),
 	);
 	server.registerTool(
 		MEMORY_RECALL_TOOL.name,
@@ -179,7 +196,7 @@ export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
 				CORE_VALIDATES,
 			),
 		},
-		async (input: unknown) => settled(() => recall(options, input)),
+		async (input: unknown) => settled(() => recall(options, sessionKey, input)),
 	);
 	return server;
 }

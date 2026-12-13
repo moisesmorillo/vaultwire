@@ -1,7 +1,13 @@
-import { writeFile } from "node:fs/promises";
+import { mkdir, readdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { handleHook } from "@memory-claude-code/hooks";
+import {
+	handleHook,
+	MAX_PRUNED_NOTICES,
+	NOTICE_TTL_MS,
+	pluginEnrollCommand,
+} from "@memory-claude-code/hooks";
+import type { SessionKeyResult } from "@memory-claude-code/host-process";
 import { proposeCandidate } from "@vaultwire/memory-core";
 import {
 	EPOCH,
@@ -41,7 +47,7 @@ function environment(
 ) {
 	return {
 		runtime,
-		sessionKey: "claude-4242" as string | undefined,
+		session: { ok: true, key: "claude-4242" } as SessionKeyResult,
 		startedAt: performance.now(),
 		enrollCommand: ENROLL_COMMAND,
 		...overrides,
@@ -82,7 +88,9 @@ describe("handleHook input rules", () => {
 	it("shows one notice per session when no Claude Code process is found", async () => {
 		const runtime = await testRuntime();
 		const { path } = await makeRepository();
-		const env = environment(runtime, { sessionKey: undefined });
+		const env = environment(runtime, {
+			session: { ok: false, reason: "claude_process" },
+		});
 		const input = payload("UserPromptSubmit", path, {
 			prompt: "fix parseRemote",
 		});
@@ -112,6 +120,73 @@ describe("handleHook input rules", () => {
 				environment(runtime),
 			),
 		).toBeUndefined();
+	});
+});
+
+describe("host notice markers", () => {
+	it("keeps the notice when ps fails, and shows it once a table shows no Claude Code", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		const input = payload("UserPromptSubmit", path, { prompt: "fix it" });
+		expect(
+			await handleHook(
+				"UserPromptSubmit",
+				input,
+				environment(runtime, {
+					session: { ok: false, reason: "process_table" },
+				}),
+			),
+		).toBeUndefined();
+		const shown = await handleHook(
+			"UserPromptSubmit",
+			input,
+			environment(runtime, {
+				session: { ok: false, reason: "claude_process" },
+			}),
+		);
+		expect(shown?.systemMessage).toContain("host session not found");
+	});
+
+	it("prunes markers older than 30 days, a bounded number per run", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		const directory = join(runtime.directories.state, "claude-code", "notices");
+		await mkdir(directory, { recursive: true });
+		const old = new Date(runtime.now() - NOTICE_TTL_MS - 60_000);
+		for (let index = 0; index < MAX_PRUNED_NOTICES + 8; index += 1) {
+			const file = join(
+				directory,
+				`old-session-${String(index).padStart(4, "0")}`,
+			);
+			await writeFile(file, "");
+			await utimes(file, old, old);
+		}
+		const recent = join(directory, "recent-session-0001");
+		await writeFile(recent, "");
+		const fresh = new Date(runtime.now());
+		await utimes(recent, fresh, fresh);
+		await handleHook(
+			"UserPromptSubmit",
+			payload("UserPromptSubmit", path, { prompt: "fix it" }),
+			environment(runtime, {
+				session: { ok: false, reason: "claude_process" },
+			}),
+		);
+		const left = await readdir(directory);
+		expect(left.filter((name) => name.startsWith("old-"))).toHaveLength(8);
+		expect(left).toContain("recent-session-0001");
+		expect(left).toContain(SESSION_ID);
+	});
+});
+
+describe("pluginEnrollCommand", () => {
+	it("names the program bundle, or a fixed text for a path that needs an escape", () => {
+		expect(pluginEnrollCommand("/opt/plugin/dist/cli.js")).toBe(
+			'node "/opt/plugin/dist/cli.js" enroll',
+		);
+		expect(pluginEnrollCommand('/opt/a"b/dist/cli.js')).toBe(
+			'node "<plugin folder>/dist/cli.js" enroll',
+		);
 	});
 });
 
@@ -273,7 +348,7 @@ describe("handleHook in a bound repository", () => {
 				),
 			).toBeUndefined();
 		const context = {
-			sessionKey: env.sessionKey as string,
+			sessionKey: "claude-4242",
 			hostSessionId: SESSION_ID,
 			cwd: repository.path,
 		};

@@ -5,8 +5,9 @@
  * @packageDocumentation
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { SessionKeyResult } from "@memory-claude-code/host-process";
 import {
 	bashRun,
 	type HookEventName,
@@ -15,6 +16,7 @@ import {
 } from "@memory-claude-code/payloads";
 import {
 	automaticRecall,
+	enrollCommand,
 	flushStaged,
 	type MemoryRuntime,
 	observeTest,
@@ -27,6 +29,28 @@ export const NO_HOST_NOTICE =
 
 /** Host session IDs that can name a notice marker file. */
 const MARKER_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
+
+/** Age after which a notice marker is removed, in milliseconds: 30 days. */
+export const NOTICE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Most notice markers that one hook run checks for removal, so a hook stays fast. */
+export const MAX_PRUNED_NOTICES = 32;
+
+/** Enroll command text when the program path needs a shell escape. */
+const FALLBACK_ENROLL_COMMAND = 'node "<plugin folder>/dist/cli.js" enroll';
+
+/**
+ * Enroll command of the plugin program bundle at `programPath`, built with the core
+ * `enrollCommand`. A path that the core refuses, such as one with a `"`, gives a fixed text
+ * with a placeholder, so the hook never fails for an unusual plugin folder.
+ */
+export function pluginEnrollCommand(programPath: string): string {
+	try {
+		return enrollCommand(programPath);
+	} catch {
+		return FALLBACK_ENROLL_COMMAND;
+	}
+}
 
 /** Hook JSON output that Claude Code reads from standard output on exit 0. */
 export interface HookOutput {
@@ -43,8 +67,8 @@ export interface HookOutput {
 export interface HookEnvironment {
 	/** Core runtime. */
 	runtime: MemoryRuntime;
-	/** Session key of the nearest Claude Code process. Absent means memory is off. */
-	sessionKey: string | undefined;
+	/** Session key of this Claude Code process, or why it has none. Without a key, memory is off. */
+	session: SessionKeyResult;
 	/** Process entry on the runtime's monotonic clock, the start of the recall deadline. */
 	startedAt: number;
 	/** Enroll command of this plugin, which the enroll notice names. */
@@ -82,9 +106,29 @@ function noticeOutput(notice: string): HookOutput {
 }
 
 /**
+ * Remove notice markers in `directory` older than {@link NOTICE_TTL_MS}. It checks at most
+ * {@link MAX_PRUNED_NOTICES} files per run, so a large folder shrinks over many runs. Every
+ * failure is ignored.
+ */
+async function pruneNotices(
+	runtime: MemoryRuntime,
+	directory: string,
+): Promise<void> {
+	const cutoff = runtime.now() - NOTICE_TTL_MS;
+	const names = await readdir(directory).catch(() => [] as string[]);
+	for (const name of names.slice(0, MAX_PRUNED_NOTICES)) {
+		const path = join(directory, name);
+		const info = await stat(path).catch(() => undefined);
+		if (info?.isFile() && info.mtimeMs < cutoff)
+			await unlink(path).catch(() => {});
+	}
+}
+
+/**
  * True the first time that it runs for `hostSessionId`. A `0600` marker file in
  * `<state>/claude-code/notices` records the notice, created with the exclusive flag, so two
  * hooks cannot both show it. An ID that cannot name a file, or a write failure, gives false.
+ * Each call also removes old markers ({@link pruneNotices}).
  */
 async function firstNotice(
 	runtime: MemoryRuntime,
@@ -94,6 +138,7 @@ async function firstNotice(
 	const directory = join(runtime.directories.state, "claude-code", "notices");
 	try {
 		await mkdir(directory, { recursive: true, mode: 0o700 });
+		await pruneNotices(runtime, directory);
 		await writeFile(join(directory, hostSessionId), "", {
 			flag: "wx",
 			mode: 0o600,
@@ -108,8 +153,9 @@ async function firstNotice(
  * Handle one hook event. `event` is the event name from the hook command line. The payload
  * `hook_event_name` must be the same, so a wrong hook entry does nothing. Returns the hook
  * output, or `undefined` for no output. It never throws: malformed input, an unknown event or a
- * core failure give `undefined`. Without a session key, `UserPromptSubmit` shows
- * {@link NO_HOST_NOTICE} once per host session, and other events do nothing.
+ * core failure give `undefined`. Without a session key, other events do nothing, and
+ * `UserPromptSubmit` shows {@link NO_HOST_NOTICE} once per host session only when the process
+ * table shows no Claude Code process. A failed `ps` shows nothing and keeps the notice for later.
  */
 export async function handleHook(
 	event: string,
@@ -121,15 +167,17 @@ export async function handleHook(
 	if (!parsed.success || parsed.data.hook_event_name !== event)
 		return undefined;
 	try {
-		if (environment.sessionKey === undefined)
+		const { session } = environment;
+		if (!session.ok)
 			return event === "UserPromptSubmit" &&
+				session.reason === "claude_process" &&
 				(await firstNotice(environment.runtime, parsed.data.session_id))
 				? noticeOutput(NO_HOST_NOTICE)
 				: undefined;
 		return await dispatch(
 			parsed.data,
 			{
-				sessionKey: environment.sessionKey,
+				sessionKey: session.key,
 				hostSessionId: parsed.data.session_id,
 				cwd: parsed.data.cwd,
 			},
