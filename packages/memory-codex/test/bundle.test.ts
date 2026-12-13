@@ -13,6 +13,15 @@ const NODE = execFileSync("node", ["-p", "process.execPath"], {
 	encoding: "utf8",
 }).trim();
 
+/**
+ * Timeout in milliseconds of each bundle test. One test starts a fake Codex parent, a shell and
+ * one or more Node bundle processes with `spawnSync`, and the bundles call `ps`. That takes
+ * under 1 s locally, but on a hosted runner that runs all workspaces at once, process start-up
+ * alone took more than the 5 s vitest default. It matches the `spawnSync` bound in
+ * {@link underCodex}; no assertion depends on the duration.
+ */
+const BUNDLE_RUN_TIMEOUT_MS = 60_000;
+
 /** Fake Codex parent script. */
 const FAKE_CODEX = join(pluginRoot, "test/fixtures/fake-codex.mjs");
 
@@ -63,7 +72,7 @@ async function underCodex(steps: Step[], home: string) {
 	const result = spawnSync(
 		command ?? "",
 		[...prefix, JSON.stringify({ steps })],
-		{ encoding: "utf8", timeout: 60_000, env: bundleEnv(home) },
+		{ encoding: "utf8", timeout: BUNDLE_RUN_TIMEOUT_MS, env: bundleEnv(home) },
 	);
 	expect(result.status).toBe(0);
 	return JSON.parse(result.stdout) as {
@@ -107,7 +116,7 @@ function promptInput(cwd: string) {
 	};
 }
 
-describe("bundles under node", () => {
+describe("bundles under node", { timeout: BUNDLE_RUN_TIMEOUT_MS }, () => {
 	it("exits 0 with no output for empty or malformed hook input", async () => {
 		const home = await tempDir();
 		const { results } = await underCodex(
