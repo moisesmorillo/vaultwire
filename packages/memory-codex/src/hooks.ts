@@ -7,35 +7,41 @@
  * threads of one process never share a state, a staging store or pending runs.
  * @packageDocumentation
  */
-import { setTimeout as sleep } from "node:timers/promises";
+import { performance } from "node:perf_hooks";
 import { type CodexHookInput, parseHookInput } from "@memory-codex/hook-io";
 import {
 	type CodexProcess,
 	threadSessionKey,
 } from "@memory-codex/host-process";
 import {
-	type PendingRun,
-	readPendingRuns,
-	writePendingRuns,
-} from "@memory-codex/pending-runs";
-import {
-	pruneProjectRecords,
+	closeProjectRecord,
+	processAlive,
+	pruneDeadThreads,
 	readProjectRecord,
 	writeProjectRecord,
 } from "@memory-codex/project-directory";
-import { readCommandExitCode, rolloutInherits } from "@memory-codex/rollout";
+import { rolloutInheritance } from "@memory-codex/rollout";
+import {
+	observeRun,
+	resolvePendingRuns,
+	type TestRunOptions,
+} from "@memory-codex/test-runs";
 import {
 	automaticRecall,
-	classifyTestRun,
+	FLUSH_BUDGET_MS,
 	flushStaged,
 	hostSessionOf,
 	type MemoryRuntime,
-	observeTest,
 	type SessionContext,
+	sessionWrittenAt,
+	stagedSessionKeys,
 } from "@vaultwire/memory-core";
 
-/** Wait before the one retry of an exit code read, in milliseconds. */
-export const EXIT_CODE_RETRY_MS = 150;
+/**
+ * A staged key of a live Codex PID counts as stranded when its core state is older than this
+ * many milliseconds: 24 hours. The PID then most likely names another process.
+ */
+export const STRANDED_EXPIRY_MS = 24 * 60 * 60_000;
 
 /** Hook JSON output that Codex reads from standard output on exit 0. */
 export interface HookOutput {
@@ -48,11 +54,8 @@ export interface HookOutput {
 	};
 }
 
-/** Reader of the exit code of one shell command, as {@link readCommandExitCode}. */
-export type ExitCodeReader = typeof readCommandExitCode;
-
 /** Side effects and host values of one hook process. */
-export interface HookEnvironment {
+export interface HookEnvironment extends TestRunOptions {
 	/** Core runtime. */
 	runtime: MemoryRuntime;
 	/** The Codex process above the hook. Without it, memory is off. */
@@ -63,14 +66,13 @@ export interface HookEnvironment {
 	enrollCommand: string;
 	/** Core `flushCommand` of this plugin, which the Stop report names for staged entries. */
 	flushCommand: string;
-	/** Codex home, the root of the rollout files. The default is `$CODEX_HOME`, else `~/.codex`. */
-	codexHome?: string;
-	/** Wait before the exit code retry. The default is {@link EXIT_CODE_RETRY_MS}. */
-	retryDelayMs?: number;
-	/** Exit code reader. The default is {@link readCommandExitCode}. */
-	readExitCode?: ExitCodeReader;
-	/** Liveness check of a Codex PID for the record prune. The default is a signal 0 probe. */
+	/** Liveness check of a Codex PID. The default is a signal 0 probe. */
 	alive?: (pid: number) => boolean;
+	/**
+	 * Run `work` after the hook output is written, before the process ends. Without it, the
+	 * handler awaits the work before it returns.
+	 */
+	defer?: (work: () => Promise<void>) => void;
 }
 
 /** Context of one thread: its session key, its host session ID and its directory. */
@@ -126,26 +128,33 @@ async function dispatch(
 	context: ThreadContext,
 	environment: HookEnvironment,
 ): Promise<HookOutput | undefined> {
+	const { runtime } = environment;
 	switch (input.event) {
 		case "UserPromptSubmit":
 			return promptSubmit(input.turnId, input.prompt, context, environment);
 		case "Stop": {
 			if (input.stopHookActive) return undefined;
-			await resolvePending(context, environment, "drop");
-			const report = await flushStaged(environment.runtime, context);
+			await resolvePendingRuns(runtime, context, environment, "drop");
+			const report = await flushStaged(runtime, context);
+			await closeProjectRecord(
+				runtime,
+				context.sessionKey,
+				context.hostSessionId,
+			).catch(() => {});
 			if (report.message === undefined) return undefined;
 			const staged = report.pending.uncertain + report.pending.deferred;
 			return {
 				systemMessage:
 					staged > 0
-						? `${report.message} Run \`${environment.flushCommand}\` to send the staged entries now.`
+						? `${report.message} Run \`${environment.flushCommand} --all\` to send the staged entries now.`
 						: report.message,
 			};
 		}
 		case "PostToolUse":
-			await resolvePending(context, environment, "keep");
+			await resolvePendingRuns(runtime, context, environment, "keep");
 			if (input.command !== undefined)
 				await observeRun(
+					runtime,
 					{
 						tool_use_id: input.toolUseId,
 						command: input.command,
@@ -159,9 +168,10 @@ async function dispatch(
 }
 
 /**
- * Automatic recall of one user turn, and the project record of the thread. A thread that this
- * process sees for the first time gets the inherited flag from its rollout, in parallel with the
- * recall, so the check costs no recall time.
+ * Automatic recall of one user turn, and the open project record of the thread. A thread that
+ * this process sees for the first time gets its inherited cause from its rollout, in parallel
+ * with the recall, so the check costs no recall time. At that first prompt, the hook also
+ * sends the staged entries of stopped Codex processes, after the output.
  */
 async function promptSubmit(
 	turnId: string,
@@ -188,22 +198,32 @@ async function promptSubmit(
 			startedAt: environment.startedAt,
 			enrollCommand: environment.enrollCommand,
 		}),
-		previous?.inherited ??
-			(known
-				? false
-				: rolloutInherits({
+		previous !== undefined
+			? previous.inherited
+			: known
+				? null
+				: rolloutInheritance({
 						codexHome: environment.codexHome,
 						transcriptPath: context.transcriptPath,
 						sessionId: context.hostSessionId,
 						turnId,
-					})),
+					}).then((cause) => cause ?? null),
 	]);
 	await writeProjectRecord(runtime, context.sessionKey, {
 		host_session_id: context.hostSessionId,
 		cwd: context.cwd,
 		inherited,
+		open: true,
 	}).catch(() => {});
-	await pruneProjectRecords(runtime, environment.alive);
+	const alive = environment.alive ?? processAlive;
+	await pruneDeadThreads(runtime, alive);
+	if (!known) {
+		/** Flush of stopped Codex processes. It never rejects. */
+		const work = () =>
+			flushStrandedThreads(runtime, context, alive).catch(() => {});
+		if (environment.defer) environment.defer(work);
+		else await work();
+	}
 	if (outcome.notice) return noticeOutput(outcome.notice);
 	return outcome.context
 		? {
@@ -215,91 +235,46 @@ async function promptSubmit(
 		: undefined;
 }
 
-/** Read the exit code of `run`, or `undefined` when the rollout has none. */
-function exitCodeOf(
-	run: PendingRun,
-	context: ThreadContext,
-	environment: HookEnvironment,
-): Promise<number | undefined> {
-	return (environment.readExitCode ?? readCommandExitCode)({
-		codexHome: environment.codexHome,
-		transcriptPath: run.transcript_path,
-		sessionId: context.hostSessionId,
-		toolUseId: run.tool_use_id,
-	});
-}
-
-/** Record the outcome of `run` with exit code `exitCode` through the core observer. */
-async function record(
-	run: PendingRun,
-	exitCode: number,
-	context: ThreadContext,
-	environment: HookEnvironment,
-): Promise<void> {
-	await observeTest(environment.runtime, context, {
-		command: run.command,
-		outcome: exitCode === 0 ? "pass" : "fail",
-	});
+/** Codex PID in a thread session key, or `undefined` for a key of another form. */
+function pidOfKey(sessionKey: string): number | undefined {
+	const match = /^codex-(\d{1,10})-[0-9a-f]{16}$/.exec(sessionKey);
+	return match ? Number(match[1]) : undefined;
 }
 
 /**
- * Observe one shell run. The core classifier decides first, so the hook reads the rollout only
- * for a test command whose exit status it can use. A missing exit code gets one retry after
- * the retry wait, and then the run becomes pending. A session without a rollout records
- * nothing.
+ * Send the staged entries of threads whose Codex process stopped, within the core flush
+ * budget. A key is stranded when its PID is gone, or when its core state is older than
+ * {@link STRANDED_EXPIRY_MS}. The current key never counts. The flush sends only entries of
+ * the binding of `context.cwd`, so entries of other repositories wait for a thread there.
  */
-async function observeRun(
-	run: PendingRun,
+async function flushStrandedThreads(
+	runtime: MemoryRuntime,
 	context: ThreadContext,
-	environment: HookEnvironment,
+	alive: (pid: number) => boolean,
 ): Promise<void> {
-	if (run.transcript_path === "") return;
-	if (classifyTestRun({ command: run.command, outcome: "pass" }) !== null)
-		return;
-	let exitCode = await exitCodeOf(run, context, environment);
-	if (exitCode === undefined) {
-		await sleep(environment.retryDelayMs ?? EXIT_CODE_RETRY_MS);
-		exitCode = await exitCodeOf(run, context, environment);
+	const deadline = performance.now() + FLUSH_BUDGET_MS;
+	/** True when the flush budget is over. */
+	const expired = () => performance.now() >= deadline;
+	const keys = await stagedSessionKeys(runtime, { prefix: "codex-", expired });
+	for (const key of keys) {
+		if (expired()) return;
+		const pid = pidOfKey(key);
+		if (pid === undefined || key === context.sessionKey) continue;
+		if (alive(pid)) {
+			const writtenAt = await sessionWrittenAt(runtime, key);
+			if (
+				writtenAt === undefined ||
+				runtime.now() - writtenAt < STRANDED_EXPIRY_MS
+			)
+				continue;
+		}
+		await flushStaged(
+			runtime,
+			{ sessionKey: key, hostSessionId: key, cwd: context.cwd },
+			{
+				budgetMs: Math.max(1, Math.floor(deadline - performance.now())),
+				currentBindingOnly: true,
+			},
+		);
 	}
-	if (exitCode !== undefined) {
-		await record(run, exitCode, context, environment);
-		return;
-	}
-	const pending = await readPendingRuns(
-		environment.runtime,
-		context.sessionKey,
-	);
-	await writePendingRuns(environment.runtime, context.sessionKey, [
-		...pending.filter((entry) => entry.tool_use_id !== run.tool_use_id),
-		run,
-	]);
-}
-
-/**
- * Read the exit code of each pending run of the thread again, and record each one that the
- * rollout now has. With `keep`, the other runs stay pending. With `drop`, the other runs go,
- * and nothing is recorded for them.
- */
-async function resolvePending(
-	context: ThreadContext,
-	environment: HookEnvironment,
-	unresolved: "keep" | "drop",
-): Promise<void> {
-	const pending = await readPendingRuns(
-		environment.runtime,
-		context.sessionKey,
-	);
-	if (pending.length === 0) return;
-	const left: PendingRun[] = [];
-	for (const run of pending) {
-		const exitCode = await exitCodeOf(run, context, environment);
-		if (exitCode !== undefined)
-			await record(run, exitCode, context, environment);
-		else left.push(run);
-	}
-	await writePendingRuns(
-		environment.runtime,
-		context.sessionKey,
-		unresolved === "keep" ? left : [],
-	);
 }

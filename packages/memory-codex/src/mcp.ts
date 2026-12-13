@@ -16,6 +16,11 @@ import {
 	type ProjectRecord,
 	readProjectRecord,
 } from "@memory-codex/project-directory";
+import type { InheritCause } from "@memory-codex/rollout";
+import {
+	resolvePendingRuns,
+	type TestRunOptions,
+} from "@memory-codex/test-runs";
 import {
 	type CallToolResult,
 	fromJsonSchema,
@@ -58,11 +63,19 @@ const SESSION_NOT_STARTED = { reason: "session_not_started" } as const;
 const SESSION_AMBIGUOUS = { reason: "session_ambiguous" } as const;
 
 /**
- * Refusal of `memory_propose` in a thread that held turns before this Codex process saw it: a
- * fork, a resume in a new process, or a session without a rollout. The evidence of the
- * candidate can come from turns that the hooks never saw.
+ * Text of the `session_inherited` refusal for each cause. The thread held turns that the hooks
+ * of this Codex process never saw, so the evidence of a candidate can come from those turns.
  */
-const SESSION_INHERITED = { reason: "session_inherited" } as const;
+const INHERITED_TEXT: Record<InheritCause, string> = {
+	forked:
+		"This thread is a fork. Its earlier turns came from another thread, so memory_propose is off here. Start a new thread to propose.",
+	earlier_turns:
+		"The memory hooks did not see the first turn of this thread. This happens after a resume in a new Codex process, or when the plugin got its hook trust during the thread. Start a new thread to propose.",
+	no_rollout:
+		"This thread has no rollout file, for example an ephemeral session. The plugin cannot check its earlier turns, so memory_propose is off here.",
+	unverified:
+		"The plugin cannot check the rollout file of this thread, so memory_propose is off here. Start a new thread to propose.",
+};
 
 /** Result of one thread key resolution. */
 export type ThreadKeyResult =
@@ -71,10 +84,11 @@ export type ThreadKeyResult =
 	| { status: "ambiguous" };
 
 /**
- * Resolve the thread of a tool call: the one record of `codex` that a hook wrote at or after
- * `serverStartedAt` (epoch milliseconds). No record gives `none`, and two or more give
- * `ambiguous`. A record of an earlier process with the same PID is older than the server, so
- * it never counts.
+ * Resolve the thread of a tool call: the one open record of `codex` that a hook wrote at or
+ * after `serverStartedAt` (epoch milliseconds). A record is open from the `UserPromptSubmit`
+ * hook of a turn to its `Stop` hook, and only a thread in a turn calls a tool. No open record
+ * gives `none`, and two or more give `ambiguous`. A record of an earlier process with the same
+ * PID is older than the server, so it never counts.
  */
 export async function resolveThreadKey(
 	runtime: MemoryRuntime,
@@ -82,7 +96,7 @@ export async function resolveThreadKey(
 	serverStartedAt: number,
 ): Promise<ThreadKeyResult> {
 	const records = (await listProcessRecords(runtime, codex.pid)).filter(
-		(record) => record.writtenAt >= serverStartedAt,
+		(record) => record.open && record.writtenAt >= serverStartedAt,
 	);
 	if (records.length > 1) return { status: "ambiguous" };
 	const [record] = records;
@@ -116,6 +130,8 @@ export interface MemoryMcpOptions {
 	 * result, because the calling thread can change between calls.
 	 */
 	resolveSessionKey: () => Promise<ThreadKeyResult>;
+	/** Rollout access for the pending test runs of the thread. */
+	testRuns?: TestRunOptions;
 }
 
 /** Result of one tool call: one text block, with `isError` for a refusal or a failure. */
@@ -178,18 +194,34 @@ async function settled<T>(work: () => Promise<T>): Promise<T> {
 	}
 }
 
-/** Body of `memory_propose`: the core result, or a refusal with a fixed reason. */
+/**
+ * Body of `memory_propose`: the core result, or a refusal with a fixed reason. Before the core
+ * call, it reads the pending test runs of the thread again, so a long test run that ended
+ * after its `PostToolUse` hook counts as evidence. An inherited thread gets the refusal with
+ * its cause and a text that explains it.
+ */
 async function propose(
 	runtime: MemoryRuntime,
 	resolve: () => Promise<ThreadKeyResult>,
+	testRuns: TestRunOptions,
 	input: unknown,
 ) {
 	try {
 		const context = await toolContext(runtime, resolve);
 		if (!("session" in context))
 			return textResult({ status: "rejected", ...context }, true);
-		if (context.record.inherited)
-			return textResult({ status: "rejected", ...SESSION_INHERITED }, true);
+		const cause = context.record.inherited;
+		if (cause !== null)
+			return textResult(
+				{
+					status: "rejected",
+					reason: "session_inherited",
+					cause,
+					message: INHERITED_TEXT[cause],
+				},
+				true,
+			);
+		await resolvePendingRuns(runtime, context.session, testRuns, "keep");
 		const result = await proposeCandidate(runtime, context.session, input);
 		return textResult(result, result.status !== "staged");
 	} catch (error) {
@@ -264,7 +296,13 @@ export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
 	register(
 		server,
 		MEMORY_PROPOSE_TOOL,
-		(input) => propose(options.runtime, options.resolveSessionKey, input),
+		(input) =>
+			propose(
+				options.runtime,
+				options.resolveSessionKey,
+				options.testRuns ?? {},
+				input,
+			),
 		false,
 	);
 	register(

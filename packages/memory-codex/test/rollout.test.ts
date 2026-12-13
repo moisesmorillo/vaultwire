@@ -12,7 +12,7 @@ import { join } from "node:path";
 import {
 	ROLLOUT_SCAN_BYTES,
 	readCommandExitCode,
-	rolloutInherits,
+	rolloutInheritance,
 } from "@memory-codex/rollout";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -205,52 +205,52 @@ describe("readCommandExitCode", () => {
 	});
 });
 
-describe("rolloutInherits", () => {
+describe("rolloutInheritance", () => {
 	/** Inheritance query of `path` for the current turn. */
 	const inherits = (path: string | undefined) =>
-		rolloutInherits({
+		rolloutInheritance({
 			codexHome,
 			transcriptPath: path,
 			sessionId: SID,
 			turnId: TURN,
 		});
 
-	it("gives false for a new session with only the current turn", async () => {
-		expect(await inherits(rollout([metaLine(SID)]))).toBe(false);
+	it("gives no cause for a new session with only the current turn", async () => {
+		expect(await inherits(rollout([metaLine(SID)]))).toBeUndefined();
 		expect(
 			await inherits(rollout([metaLine(SID), taskLine(TURN)], SID, "b")),
-		).toBe(false);
+		).toBeUndefined();
 	});
 
-	it("gives true for a fork", async () => {
+	it("names a fork", async () => {
 		const path = rollout([
 			metaLine(SID, "01a270e7-9402-7812-85d1-99c1da3d94be"),
 		]);
-		expect(await inherits(path)).toBe(true);
+		expect(await inherits(path)).toBe("forked");
 	});
 
-	it("gives true for a resume with an earlier turn", async () => {
+	it("names earlier turns for a resume with an earlier turn", async () => {
 		const path = rollout([
 			metaLine(SID),
 			taskLine("01a27070-0000-7000-8000-00000000aaaa"),
 			itemLine("exec-old", 0),
 			taskLine(TURN),
 		]);
-		expect(await inherits(path)).toBe(true);
+		expect(await inherits(path)).toBe("earlier_turns");
 	});
 
 	it("fails closed without a transcript, for another session or an unreadable file", async () => {
-		expect(await inherits(undefined)).toBe(true);
+		expect(await inherits(undefined)).toBe("no_rollout");
 		expect(
 			await inherits(
 				rollout([metaLine("01a27070-0000-7000-8000-000000000000")], SID, "c"),
 			),
-		).toBe(true);
+		).toBe("unverified");
 		expect(await inherits(join(sessions, `rollout-none-${SID}.jsonl`))).toBe(
-			true,
+			"unverified",
 		);
 		const fifo = join(sessions, `rollout-fifo-${SID}.jsonl`);
 		execFileSync("mkfifo", [fifo]);
-		expect(await inherits(fifo)).toBe(true);
+		expect(await inherits(fifo)).toBe("unverified");
 	});
 });

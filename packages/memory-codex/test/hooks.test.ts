@@ -6,10 +6,13 @@ import { type HookEnvironment, handleHook } from "@memory-codex/hooks";
 import { threadSessionKey } from "@memory-codex/host-process";
 import { readPendingRuns } from "@memory-codex/pending-runs";
 import { readProjectRecord } from "@memory-codex/project-directory";
+import { EXIT_CODE_RETRY_MS } from "@memory-codex/test-runs";
 import {
+	automaticRecall,
 	enroll,
 	type MemoryRuntime,
 	proposeCandidate,
+	stagedSessionKeys,
 } from "@vaultwire/memory-core";
 import {
 	EPOCH,
@@ -33,6 +36,9 @@ const TURN = "01a27070-8f51-7021-993c-f5daccfde345";
 
 /** PID of the fixture Codex process. */
 const CODEX_PID = 4242;
+
+/** PID of a fixture Codex process that stopped. */
+const DEAD_PID = 4141;
 
 /** Enroll command that the fixture plugin names. */
 const ENROLL = 'node "/opt/plugin/dist/cli.js" enroll';
@@ -265,8 +271,13 @@ describe("handleHook in an unbound repository", () => {
 		expect(await readProjectRecord(runtime, keyOf(SID_A), SID_A)).toEqual({
 			host_session_id: SID_A,
 			cwd: path,
-			inherited: false,
+			inherited: null,
+			open: true,
 		});
+		await stop(env, path, SID_A);
+		expect((await readProjectRecord(runtime, keyOf(SID_A), SID_A))?.open).toBe(
+			false,
+		);
 	});
 });
 
@@ -311,7 +322,7 @@ describe("handleHook in a bound repository", () => {
 		expect(performance.now() - started).toBeLessThan(1_000);
 	});
 
-	it("marks a forked thread as inherited", async () => {
+	it("stores the fork as the inherited cause", async () => {
 		const { runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([]),
 		});
@@ -322,7 +333,7 @@ describe("handleHook in a bound repository", () => {
 		await prompt(environment(runtime, codex), repository.path, SID_A, codex);
 		expect(
 			(await readProjectRecord(runtime, keyOf(SID_A), SID_A))?.inherited,
-		).toBe(true);
+		).toBe("forked");
 	});
 
 	it("keeps two interleaved threads of one Codex process apart", async () => {
@@ -392,6 +403,88 @@ describe("handleHook in a bound repository", () => {
 		expect(reads).toEqual(["exec-test"]);
 	});
 
+	it("retries the exit code read once after the retry wait", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const codex = await codexHome();
+		const reads: number[] = [];
+		const env = environment(runtime, codex, {
+			retryDelayMs: 60,
+			readExitCode: async () => {
+				reads.push(performance.now());
+				return reads.length === 1 ? undefined : 0;
+			},
+		});
+		await prompt(env, repository.path, SID_A, codex);
+		await post(env, repository.path, SID_A, "bun run test", "exec-1", codex);
+		expect(reads).toHaveLength(2);
+		expect((reads[1] ?? 0) - (reads[0] ?? 0)).toBeGreaterThanOrEqual(55);
+		expect(await readPendingRuns(runtime, keyOf(SID_A))).toEqual([]);
+		expect(
+			await proposal(runtime, repository.path, SID_A, "bun run test", "pass"),
+		).toBe("staged");
+		expect(EXIT_CODE_RETRY_MS).toBe(150);
+	});
+
+	it("sends the staged entries of a stopped Codex process at the first prompt of a thread", async () => {
+		const counter = { calls: 0 };
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+			"POST /memory/v1/capture": countingCapture(counter),
+		});
+		const codex = await codexHome();
+		const deadKey = threadSessionKey(DEAD_PID, SID_A);
+		const liveKey = threadSessionKey(CODEX_PID, SID_B);
+		for (const [key, sessionId] of [
+			[deadKey, SID_A],
+			[liveKey, SID_B],
+		] as const) {
+			await automaticRecall(runtime, {
+				sessionKey: key,
+				hostSessionId: sessionId,
+				cwd: repository.path,
+				turnId: TURN,
+				prompt: "x",
+				startedAt: performance.now(),
+			});
+			expect(
+				(
+					await proposeCandidate(
+						runtime,
+						{ sessionKey: key, hostSessionId: sessionId, cwd: repository.path },
+						{
+							...testCandidate("bun run test", "pass"),
+							evidence: [
+								{ type: "user_statement", observation: "The owner said so." },
+							],
+						},
+					)
+				).status,
+			).toBe("staged");
+		}
+		const deferred: Array<() => Promise<void>> = [];
+		const env = environment(runtime, codex, {
+			defer: (work) => deferred.push(work),
+		});
+		const third = "01a27070-89f7-7832-a0d6-6b45c63ccccc";
+		await writeFile(
+			codex.transcript(third),
+			`${JSON.stringify({ type: "session_meta", payload: { id: third } })}\n`,
+		);
+		await prompt(env, repository.path, third, codex);
+		expect(counter.calls).toBe(0);
+		expect(deferred).toHaveLength(1);
+		for (const work of deferred) await work();
+		expect(counter.calls).toBe(1);
+		expect(await stagedSessionKeys(runtime, { prefix: "codex-" })).toEqual([
+			liveKey,
+		]);
+		deferred.length = 0;
+		await prompt(env, repository.path, third, codex);
+		expect(deferred).toEqual([]);
+	});
+
 	it("keeps a test run without an exit code as pending, and resolves it on the next hook", async () => {
 		const { runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([]),
@@ -438,7 +531,7 @@ describe("handleHook in a bound repository", () => {
 		).toBe("rejected");
 	});
 
-	it("records nothing for an ephemeral session without a rollout, and marks it inherited", async () => {
+	it("records nothing for an ephemeral session without a rollout, and stores no_rollout", async () => {
 		const { runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([]),
 		});
@@ -457,7 +550,7 @@ describe("handleHook in a bound repository", () => {
 		expect(await readPendingRuns(runtime, keyOf(SID_A))).toEqual([]);
 		expect(
 			(await readProjectRecord(runtime, keyOf(SID_A), SID_A))?.inherited,
-		).toBe(true);
+		).toBe("no_rollout");
 	});
 
 	it("skips the flush when a Stop hook already continued the turn", async () => {
@@ -485,7 +578,7 @@ describe("handleHook in a bound repository", () => {
 		await post(env, repository.path, SID_A, "bun run test", "exec-pass", codex);
 		await proposal(runtime, repository.path, SID_A, "bun run test", "pass");
 		expect((await stop(env, repository.path, SID_A))?.systemMessage).toContain(
-			`\`${FLUSH}\``,
+			`\`${FLUSH} --all\``,
 		);
 	});
 

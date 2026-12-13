@@ -19,6 +19,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { INHERIT_CAUSES } from "@memory-codex/rollout";
 import { isSessionKey, type MemoryRuntime } from "@vaultwire/memory-core";
 import { z } from "zod";
 
@@ -32,12 +33,20 @@ const RecordSchema = z
 		host_session_id: z.string().min(1),
 		/** Project directory of the thread. */
 		cwd: z.string().min(1),
-		/** True when the thread held turns before this process saw it: a fork or a resume. */
-		inherited: z.boolean(),
+		/**
+		 * Why the thread held turns before this process saw it, or `null` for a thread that the
+		 * hooks saw from its first turn. See {@link INHERIT_CAUSES}.
+		 */
+		inherited: z.enum(INHERIT_CAUSES).nullable(),
+		/**
+		 * True from the `UserPromptSubmit` hook of a turn to its `Stop` hook. The MCP server
+		 * counts only open records, because only a thread in a turn can call a tool.
+		 */
+		open: z.boolean(),
 	})
 	.strict();
 
-/** Record of one thread: host session ID, project directory and the inherited flag. */
+/** Record of one thread: host session ID, project directory, inherited cause and open flag. */
 export type ProjectRecord = z.infer<typeof RecordSchema>;
 
 /** Record file names: a thread key of a Codex PID, then `.json`. */
@@ -94,12 +103,29 @@ export async function readProjectRecord(
 	}
 }
 
-/** One listed record: its session key and its last write time in epoch milliseconds. */
+/**
+ * Mark the turn of the thread as ended: write the record of `sessionKey` again with
+ * `open: false`. It does nothing when no record of `hostSessionId` exists. Throws for a failed
+ * write.
+ */
+export async function closeProjectRecord(
+	runtime: MemoryRuntime,
+	sessionKey: string,
+	hostSessionId: string,
+): Promise<void> {
+	const record = await readProjectRecord(runtime, sessionKey, hostSessionId);
+	if (record !== undefined)
+		await writeProjectRecord(runtime, sessionKey, { ...record, open: false });
+}
+
+/** One listed record: its session key, its last write time and its open flag. */
 export interface ListedRecord {
 	/** Thread session key. */
 	key: string;
-	/** File modification time. */
+	/** File modification time in epoch milliseconds. */
 	writtenAt: number;
+	/** Open flag of the record. A record that does not parse counts as closed. */
+	open: boolean;
 }
 
 /** Records of every thread of the Codex process `codexPid`. A failed read lists nothing. */
@@ -113,12 +139,19 @@ export async function listProcessRecords(
 	const listed: ListedRecord[] = [];
 	for (const name of names) {
 		if (!name.startsWith(prefix) || !RECORD_NAME.test(name)) continue;
-		const info = await stat(join(directory, name)).catch(() => undefined);
-		if (info?.isFile())
-			listed.push({
-				key: name.slice(0, -".json".length),
-				writtenAt: info.mtimeMs,
-			});
+		const path = join(directory, name);
+		const info = await stat(path).catch(() => undefined);
+		if (!info?.isFile()) continue;
+		const parsed = RecordSchema.safeParse(
+			await readFile(path, "utf8")
+				.then((text) => JSON.parse(text) as unknown)
+				.catch(() => undefined),
+		);
+		listed.push({
+			key: name.slice(0, -".json".length),
+			writtenAt: info.mtimeMs,
+			open: parsed.success && parsed.data.open,
+		});
 	}
 	return listed;
 }
@@ -137,18 +170,15 @@ export function processAlive(pid: number): boolean {
 const PRUNE_CURSOR = ".prune-cursor";
 
 /**
- * Remove records whose Codex process is gone. It checks at most {@link MAX_PRUNED_RECORDS}
- * record files per run, in name order, from a cursor that the last run stored. So each run
- * goes on where the last one stopped, and every record gets a check over time. Files that are
- * not records stay. A failure stops nothing.
- *
- * @param alive - Liveness check of a PID. The default is {@link processAlive}.
+ * Remove the thread files of stopped Codex processes in `directory`. It checks at most
+ * {@link MAX_PRUNED_RECORDS} files per run, in name order, from a cursor that the last run
+ * stored. So each run goes on where the last one stopped, and every file gets a check over
+ * time. Other files stay. A failure stops nothing.
  */
-export async function pruneProjectRecords(
-	runtime: MemoryRuntime,
-	alive: (pid: number) => boolean = processAlive,
+async function pruneFolder(
+	directory: string,
+	alive: (pid: number) => boolean,
 ): Promise<void> {
-	const directory = folder(runtime);
 	const records = (await readdir(directory).catch(() => [] as string[]))
 		.filter((name) => RECORD_NAME.test(name))
 		.sort();
@@ -167,4 +197,18 @@ export async function pruneProjectRecords(
 	const remaining = records.length - (count - kept);
 	const next = remaining === 0 ? 0 : (start + kept) % remaining;
 	await writeFile(cursorPath, String(next), { mode: 0o600 }).catch(() => {});
+}
+
+/**
+ * Remove the project records and the pending runs of Codex processes that stopped, at most
+ * {@link MAX_PRUNED_RECORDS} files of each kind per run.
+ *
+ * @param alive - Liveness check of a PID. The default is {@link processAlive}.
+ */
+export async function pruneDeadThreads(
+	runtime: MemoryRuntime,
+	alive: (pid: number) => boolean = processAlive,
+): Promise<void> {
+	await pruneFolder(folder(runtime), alive);
+	await pruneFolder(join(runtime.directories.state, "codex", "pending"), alive);
 }

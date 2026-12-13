@@ -1,13 +1,15 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { handleHook } from "@memory-codex/hooks";
+import { threadSessionKey } from "@memory-codex/host-process";
 import { createMemoryMcpServer, resolveThreadKey } from "@memory-codex/mcp";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
 	type MemoryRuntime,
+	stagedSessionKeys,
 } from "@vaultwire/memory-core";
 import {
 	enrolledService,
@@ -68,15 +70,45 @@ async function startThread(
 			hook_event_name: "UserPromptSubmit",
 			prompt: "add the hook wrapper",
 		}),
-		{
-			runtime,
-			codex: { pid: CODEX_PID },
-			startedAt: performance.now(),
-			enrollCommand: "vaultwire-memory enroll",
-			flushCommand: "vaultwire-memory flush",
-			codexHome: codex.home,
-			alive: () => true,
-		},
+		hookEnv(runtime, codex),
+	);
+}
+
+/** Hook environment of the fixture Codex process. */
+function hookEnv(
+	runtime: MemoryRuntime,
+	codex: Awaited<ReturnType<typeof codexHome>>,
+) {
+	return {
+		runtime,
+		codex: { pid: CODEX_PID },
+		startedAt: performance.now(),
+		enrollCommand: "vaultwire-memory enroll",
+		flushCommand: "vaultwire-memory flush",
+		codexHome: codex.home,
+		retryDelayMs: 1,
+		alive: () => true,
+	};
+}
+
+/** Run the Stop hook of `sessionId` in `cwd`, which ends the turn of the thread. */
+async function stopThread(
+	runtime: MemoryRuntime,
+	cwd: string,
+	codex: Awaited<ReturnType<typeof codexHome>>,
+	sessionId: string,
+) {
+	await handleHook(
+		"Stop",
+		JSON.stringify({
+			session_id: sessionId,
+			turn_id: "01a27070-8f51-7021-993c-f5daccfde345",
+			transcript_path: codex.transcript(sessionId),
+			cwd,
+			hook_event_name: "Stop",
+			stop_hook_active: false,
+		}),
+		hookEnv(runtime, codex),
 	);
 }
 
@@ -101,7 +133,11 @@ afterEach(async () => {
  * Start the server for the fixture Codex process, as if it started at `startedAt`, and
  * initialize it as Codex 0.175.0 does.
  */
-async function start(runtime: MemoryRuntime, startedAt = 0) {
+async function start(
+	runtime: MemoryRuntime,
+	startedAt = 0,
+	codex?: Awaited<ReturnType<typeof codexHome>>,
+) {
 	const input = new PassThrough();
 	const output = new PassThrough();
 	const waiters = new Map<number, (value: Record<string, unknown>) => void>();
@@ -121,6 +157,7 @@ async function start(runtime: MemoryRuntime, startedAt = 0) {
 		runtime,
 		resolveSessionKey: () =>
 			resolveThreadKey(runtime, { pid: CODEX_PID }, startedAt),
+		testRuns: { codexHome: codex?.home },
 	});
 	await server.connect(new StdioServerTransport(input, output));
 	let next = 1;
@@ -257,6 +294,118 @@ describe("createMemoryMcpServer", () => {
 		}
 	});
 
+	it("resolves the new thread after /new in one process", async () => {
+		const { runtime, repository } = await recallService();
+		const codex = await codexHome();
+		await startThread(runtime, repository.path, codex, SID_A);
+		await stopThread(runtime, repository.path, codex, SID_A);
+		await startThread(runtime, repository.path, codex, SID_B);
+		const pipe = await start(runtime);
+		const reply = await pipe.call("tools/call", {
+			name: "memory_propose",
+			arguments: CANDIDATE,
+		});
+		expect((replyJson(reply) as { status: string }).status).toBe("staged");
+		expect(await stagedSessionKeys(runtime)).toEqual([
+			threadSessionKey(CODEX_PID, SID_B),
+		]);
+	});
+
+	it("refuses during a subagent turn and resolves the parent after the subagent stops", async () => {
+		const { runtime, repository } = await recallService();
+		const codex = await codexHome();
+		await startThread(runtime, repository.path, codex, SID_A);
+		await startThread(runtime, repository.path, codex, SID_B);
+		const pipe = await start(runtime);
+		const during = await pipe.call("tools/call", {
+			name: "memory_propose",
+			arguments: CANDIDATE,
+		});
+		expect((replyJson(during) as { reason: string }).reason).toBe(
+			"session_ambiguous",
+		);
+		await stopThread(runtime, repository.path, codex, SID_B);
+		const after = await pipe.call("tools/call", {
+			name: "memory_propose",
+			arguments: CANDIDATE,
+		});
+		expect((replyJson(after) as { status: string }).status).toBe("staged");
+		expect(await stagedSessionKeys(runtime)).toEqual([
+			threadSessionKey(CODEX_PID, SID_A),
+		]);
+	});
+
+	it("after a server restart, never gives an idle thread the turn of another", async () => {
+		const { runtime, repository } = await recallService();
+		const codex = await codexHome();
+		await startThread(runtime, repository.path, codex, SID_A);
+		await stopThread(runtime, repository.path, codex, SID_A);
+		const pipe = await start(runtime, Date.now());
+		const idle = await pipe.call("tools/call", {
+			name: "memory_propose",
+			arguments: CANDIDATE,
+		});
+		expect((replyJson(idle) as { reason: string }).reason).toBe(
+			"session_not_started",
+		);
+		await startThread(runtime, repository.path, codex, SID_B);
+		const reply = await pipe.call("tools/call", {
+			name: "memory_propose",
+			arguments: CANDIDATE,
+		});
+		expect((replyJson(reply) as { status: string }).status).toBe("staged");
+		expect(await stagedSessionKeys(runtime)).toEqual([
+			threadSessionKey(CODEX_PID, SID_B),
+		]);
+	});
+
+	it("reads a pending test run again before memory_propose, so the long run is attested", async () => {
+		const { runtime, repository } = await recallService();
+		const codex = await codexHome();
+		await startThread(runtime, repository.path, codex, SID_A);
+		await handleHook(
+			"PostToolUse",
+			JSON.stringify({
+				session_id: SID_A,
+				turn_id: "01a27070-8f51-7021-993c-f5daccfde345",
+				transcript_path: codex.transcript(SID_A),
+				cwd: repository.path,
+				hook_event_name: "PostToolUse",
+				tool_name: "Bash",
+				tool_input: { command: "bun run test" },
+				tool_response: "",
+				tool_use_id: "exec-long",
+			}),
+			hookEnv(runtime, codex),
+		);
+		await appendFile(
+			codex.transcript(SID_A),
+			`${JSON.stringify({
+				type: "event_msg",
+				payload: {
+					type: "item_completed",
+					item: { type: "CommandExecution", id: "exec-long", exit_code: 0 },
+				},
+			})}\n`,
+		);
+		const pipe = await start(runtime, 0, codex);
+		const reply = await pipe.call("tools/call", {
+			name: "memory_propose",
+			arguments: {
+				...CANDIDATE,
+				evidence: [
+					{
+						type: "test",
+						command: "bun run test",
+						outcome: "pass",
+						observation: "The tests passed.",
+					},
+				],
+			},
+		});
+		expect((replyJson(reply) as { status: string }).status).toBe("staged");
+	});
+
 	it("ignores a thread that wrote its record before the server started", async () => {
 		const { runtime, repository } = await recallService();
 		const codex = await codexHome();
@@ -283,6 +432,8 @@ describe("createMemoryMcpServer", () => {
 		expect(replyJson(propose)).toEqual({
 			status: "rejected",
 			reason: "session_inherited",
+			cause: "forked",
+			message: expect.stringContaining("This thread is a fork."),
 		});
 		const recall = await pipe.call("tools/call", {
 			name: "memory_recall",

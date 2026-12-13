@@ -22,7 +22,8 @@ marketplace file, `.agents/plugins/marketplace.json`. It names the marketplace
 5. In each repository, run the enroll command once: `node "<plugin folder>/dist/cli.js" enroll`.
    Until then, the first prompt of a thread shows one notice with that command, and memory
    stays off. When entries stay staged at turn end, the Stop report names the flush command,
-   `node "<plugin folder>/dist/cli.js" flush`.
+   `node "<plugin folder>/dist/cli.js" flush --all`. Without `--all`, the command skips
+   threads that were active in the last 5 minutes, and the current thread is one of them.
 
 Codex runs a copy of the plugin from its plugin cache. After each rebuild, run
 `codex plugin add vaultwire-memory@vaultwire-local` again to refresh that copy. A changed hook
@@ -74,6 +75,8 @@ app-server daemon were not probed.
 
 - Codex can clamp `additionalContext` with a limit (`additionalContextLimit` in the binary).
   The probe did not find the value or what Codex does with longer text.
+- The probes used `codex exec` only. It is not known whether the interactive TUI and the
+  app-server daemon keep one MCP server per Codex process, and when they start it.
 
 ## Test evidence from the rollout file
 
@@ -97,8 +100,9 @@ undocumented Codex format.** The hook uses these limits:
 A long test command can end after its `PostToolUse` hook. When the rollout has no exit code
 yet, the hook tries once more after 150 ms. Then it stores a pending run: the `tool_use_id`,
 the command text and the rollout path. The next `PostToolUse` hook of the thread reads the
-pending runs again. The `Stop` hook reads them one last time and then removes them. A run with
-no exit code gives no evidence.
+pending runs again, and so does `memory_propose` before it stages a candidate. So a long test
+run with no later shell command still counts. The `Stop` hook reads them one last time and then
+removes them. A run with no exit code gives no evidence.
 
 An ephemeral session has no rollout, so it gives no test evidence.
 
@@ -113,30 +117,49 @@ thread has its own session key: `codex-<PID>-<hash>`. `<PID>` is the nearest pro
 `session_id`. So two threads never share a state or a staging store, and a resume in the same
 Codex process keeps its state.
 
-Codex starts the MCP server in the plugin folder and gives it no thread. So each
-`UserPromptSubmit` hook writes a record of its thread: the session ID, the project directory
-and an inherited flag. On each tool call, the server looks for the records of its Codex process
-that a hook wrote after the server started:
+Codex starts the MCP server in the plugin folder and gives it no thread. So each thread has a
+record: the session ID, the project directory, the inherited cause and an open flag. The
+`UserPromptSubmit` hook writes the record with `open: true`, and the `Stop` hook sets
+`open: false`. Only a thread in a turn calls a tool. On each tool call, the server looks for
+the open records of its Codex process that a hook wrote after the server started:
 
-- One record: the server uses that thread.
-- No record: the tool refuses with `session_not_started`. The next prompt fixes it.
-- Two or more records: the tool refuses with `session_ambiguous`. The server cannot know which
-  thread calls, so it gives memory to none of them.
+- One open record: the server uses that thread. After `/new`, the old thread is closed, so the
+  new thread resolves.
+- No open record: the tool refuses with `session_not_started`. The next prompt fixes it. An
+  idle thread from before a server restart never resolves.
+- Two or more open records: the tool refuses with `session_ambiguous`, for example while a
+  subagent runs a turn inside the turn of its parent. The server cannot know which thread
+  calls, so it gives memory to none of them. When the subagent stops, the parent resolves.
 
-The hooks remove records of Codex processes that stopped, at most 16 records per prompt.
+The hooks remove records and pending runs of Codex processes that stopped, at most 16 files of
+each kind per prompt.
+
+### Entries of stopped Codex processes
+
+At the first prompt of a thread, after the hook output, the hook sends the staged entries of
+threads whose Codex process stopped. It uses the core `stagedSessionKeys` with the `codex-`
+prefix and the 1.5 s core flush budget. A key counts as stopped when its PID is gone, or when
+its core state is older than 24 hours, because the PID then most likely names another process.
+The flush sends only entries of the binding of the current repository. Other entries wait for a
+thread in their repository, or for the flush command.
 
 ### Inherited threads
 
 A thread can hold turns that the hooks of this process never saw. The first hook of a thread
-in a Codex process sets the inherited flag in these cases:
+in a Codex process stores one of these causes:
 
-- a fork: the `session_meta` line has `forked_from_id`,
-- a resume in a new Codex process: the rollout holds an earlier turn,
-- an ephemeral session, or any rollout that the hook cannot check.
+- `forked`: the `session_meta` line has `forked_from_id`.
+- `earlier_turns`: the rollout holds an earlier turn. This is a resume in a new Codex process,
+  or a thread whose first hook did not run. A first hook does not run when the plugin gets its
+  hook trust, or its install, in the middle of a thread.
+- `no_rollout`: the hook input has no rollout, as in an ephemeral session.
+- `unverified`: the hook cannot check the rollout.
 
 In an inherited thread, `memory_propose` refuses with `session_inherited`, because its evidence
-can come from turns that the hooks never saw. Automatic and deliberate recall still work. This
-rule is stricter than needed for a resume. A later change can use a shared core check instead.
+can come from turns that the hooks never saw. The result names the `cause` and has a `message`
+that explains it. Start a new thread to propose again. Automatic and deliberate recall still
+work. This rule is stricter than needed for a resume. A later change can use a shared core
+check instead.
 
 A test evidence row needs the shell command text and its exit code. The core `classifyTestRun`
 decides whether the run is evidence.
@@ -144,10 +167,7 @@ decides whether the run is evidence.
 ## Hook exit contract
 
 Each hook follows the exit contract of `@vaultwire/memory-core`. It reads at most 4 MiB of
-input. It writes its output, then waits for pending flush work and then for token refresh
-before the process ends. The Codex process lookup starts when the hook starts, in parallel with
-the input read, so it uses little of the 0.7 s recall deadline.
-
-The variable `VAULTWIRE_MEMORY_CODEX_TEST_DEADLINE_SLACK_MS` is for the bundle tests only. It
-adds at most 10 s to the recall deadline. Do not set it in a real Codex setup. A hook never fails the
-Codex turn. On an error it writes nothing and exits with code 0.
+input. It writes its output, then runs the work that it deferred (the flush of stopped
+processes), then waits for pending flush work and then for token refresh before the process
+ends. The Codex process lookup starts when the hook starts, in parallel with the input read, so
+it uses little of the 0.7 s recall deadline. A hook never fails the Codex turn. On an error it writes nothing and exits with code 0.

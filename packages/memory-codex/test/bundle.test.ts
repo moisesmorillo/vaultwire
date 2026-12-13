@@ -30,15 +30,13 @@ interface Step {
 
 /**
  * Environment of every bundle run: a scratch memory home, a scratch Codex home, and no other
- * user state. The test deadline slack keeps the recall deadline green under a full parallel
- * load. It changes only the time budget, not the result.
+ * user state. The bundles run with the real 0.7 s recall deadline.
  */
 function bundleEnv(home: string): NodeJS.ProcessEnv {
 	return {
 		PATH: process.env.PATH,
 		VAULTWIRE_MEMORY_HOME: home,
 		CODEX_HOME: join(home, "codex"),
-		VAULTWIRE_MEMORY_CODEX_TEST_DEADLINE_SLACK_MS: "5000",
 	};
 }
 

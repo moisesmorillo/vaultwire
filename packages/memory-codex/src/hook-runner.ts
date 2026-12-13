@@ -1,7 +1,8 @@
 /**
  * Exit contract of one hook process, apart from the process globals so that a test can check
- * the order. The order is: read the input, handle it, write the output, wait for the pending
- * flush, then wait for the pending token refresh. The caller exits 0 after it.
+ * the order. The order is: read the input, handle it, write the output, run the deferred work,
+ * wait for the pending flush, then wait for the pending token refresh. The caller exits 0
+ * after it.
  * @packageDocumentation
  */
 import type { Readable } from "node:stream";
@@ -36,6 +37,8 @@ export interface HookProcessSteps {
 	handle: (input: string) => Promise<object | undefined>;
 	/** Write one output line and resolve when the write is complete. */
 	write: (text: string) => Promise<void>;
+	/** Run the work that the handler deferred until after the output. It never throws. */
+	afterWrite: () => Promise<void>;
 	/** Wait for the pending core flush. */
 	settleFlush: () => Promise<void>;
 	/** Wait for the pending core token refresh. */
@@ -44,8 +47,8 @@ export interface HookProcessSteps {
 
 /**
  * Run one hook process in the order of the exit contract. A failure of a read, a handler or a
- * write gives no output, and the settle waits still run. The output comes before the settle
- * waits, so Codex gets it while the core sends staged entries.
+ * write gives no output, and the deferred work and the settle waits still run. The output
+ * comes first, so Codex gets it while the core sends staged entries.
  */
 export async function runHookProcess(steps: HookProcessSteps): Promise<void> {
 	try {
@@ -58,6 +61,7 @@ export async function runHookProcess(steps: HookProcessSteps): Promise<void> {
 	} catch {
 		// A hook never blocks Codex: every failure ends with no output.
 	}
+	await steps.afterWrite().catch(() => {});
 	await steps.settleFlush();
 	await steps.settleRefresh();
 }
