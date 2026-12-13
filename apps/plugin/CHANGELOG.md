@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.3.0...vaultwire-v1.4.0) (2026-12-13)
+
+
+### Features
+
+* **plugin:** add the owner memory view ([#252](https://github.com/moisesmorillo/vaultwire/issues/252)) ([3c61d28](https://github.com/moisesmorillo/vaultwire/commit/3c61d28e9429d5ea2425c570569eea9d8d9d9bd3))
+
 ## [1.3.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.2.2...vaultwire-v1.3.0) (2026-12-12)
 
 
