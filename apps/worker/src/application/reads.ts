@@ -531,6 +531,76 @@ async function beginRead(
 	}
 }
 
+/**
+ * Run one body-free read (`paths: []`, like search and structured queries) under its own read
+ * ticket and return response ownership.
+ *
+ * It checks read demand, authorizes the ticket, and calls `run` with the ticket id. An
+ * `AdmissionDenied` at authorization returns its failure without a ticket. A failure that `run`
+ * returns keeps a settled settlement for the response owner. An abort, an admission denial, or a
+ * known file failure after authorization returns its failure with the settlement certainty of
+ * `knownFailureCompletion`. Any other error propagates.
+ */
+export async function readWithBodyFreeTicket<T>(
+	gateway: Pick<ReadVaultGateway, "authorize" | "finishAdmission">,
+	context: AuthorizationContext,
+	signal: AbortSignal | undefined,
+	run: (
+		ticketId: string,
+	) => Promise<{ ok: true; body: T } | { ok: false; failure: FileFailure }>,
+): Promise<ReadOutcome<T>> {
+	assertReadDemand(signal);
+	let authorized: AdmissionResult;
+	try {
+		authorized = await gateway.authorize(context, {
+			op: "read",
+			paths: [],
+			precondition: { kind: "none" },
+			payload_hash: EMPTY_PAYLOAD_HASH,
+			size: 0,
+		});
+	} catch (error) {
+		if (error instanceof AdmissionDenied)
+			return { ok: false, failure: error.failure };
+		throw error;
+	}
+	if (!authorized.ok) return authorized;
+	const ticketId = authorized.ticket.id;
+	try {
+		assertReadDemand(signal);
+		const response = await run(ticketId);
+		if (!response.ok)
+			return {
+				ok: false,
+				failure: response.failure,
+				settle: async () =>
+					gateway.finishAdmission(context, ticketId, "settled"),
+			};
+		assertReadDemand(signal);
+		return createReadSession(gateway, context, ticketId, response.body);
+	} catch (error) {
+		if (
+			error instanceof ReadAborted ||
+			error instanceof AdmissionDenied ||
+			error instanceof FileOperationDenied
+		)
+			return {
+				ok: false,
+				failure:
+					error instanceof ReadAborted
+						? { kind: "invalid_request" }
+						: error.failure,
+				settle: async () =>
+					gateway.finishAdmission(
+						context,
+						ticketId,
+						knownFailureCompletion(error),
+					),
+			};
+		throw error;
+	}
+}
+
 /** Keep one admission active until its caller reports response completion or uncertainty. */
 export function createReadSession<T>(
 	gateway: Pick<ReadVaultGateway, "finishAdmission">,

@@ -1,5 +1,4 @@
 import type {
-	AdmissionResult,
 	AuthorizationContext,
 	NoteQueryCursor,
 	NoteQueryRequest,
@@ -12,23 +11,18 @@ import type {
 	QuerySortKey,
 } from "@vaultwire/protocol";
 import {
-	EMPTY_PAYLOAD_HASH,
 	formatETag,
 	NOTE_QUERY_LIMITS,
 	NoteQueryCursorSchema,
 	NoteQueryRequestSchema,
 } from "@vaultwire/protocol";
-import { AdmissionDenied } from "@worker/application/admission";
-import { FileOperationDenied } from "@worker/application/files";
 import {
 	frontmatterLineCount,
 	splitMarkdownLines,
 } from "@worker/application/markdown-sections";
 import { compilePathGlob } from "@worker/application/path-glob";
-import { assertReadDemand, ReadAborted } from "@worker/application/read-demand";
 import type { ReadOutcome, ReadVaultGateway } from "@worker/application/reads";
-import { createReadSession } from "@worker/application/reads";
-import { knownFailureCompletion } from "@worker/application/vault-overload";
+import { readWithBodyFreeTicket } from "@worker/application/reads";
 import { isMap, isScalar, isSeq, parseDocument } from "yaml";
 
 /**
@@ -721,54 +715,7 @@ export async function readNoteQuery(
 	signal?: AbortSignal,
 ): Promise<ReadOutcome<NoteQueryResult>> {
 	const parsed = NoteQueryRequestSchema.parse(request);
-	assertReadDemand(signal);
-	let authorized: AdmissionResult;
-	try {
-		authorized = await gateway.authorize(context, {
-			op: "read",
-			paths: [],
-			precondition: { kind: "none" },
-			payload_hash: EMPTY_PAYLOAD_HASH,
-			size: 0,
-		});
-	} catch (error) {
-		if (error instanceof AdmissionDenied)
-			return { ok: false, failure: error.failure };
-		throw error;
-	}
-	if (!authorized.ok) return authorized;
-	const ticketId = authorized.ticket.id;
-	try {
-		assertReadDemand(signal);
-		const response = await gateway.queryNotes(context, parsed, ticketId);
-		if (!response.ok)
-			return {
-				ok: false,
-				failure: response.failure,
-				settle: async () =>
-					gateway.finishAdmission(context, ticketId, "settled"),
-			};
-		assertReadDemand(signal);
-		return createReadSession(gateway, context, ticketId, response.body);
-	} catch (error) {
-		if (
-			error instanceof ReadAborted ||
-			error instanceof AdmissionDenied ||
-			error instanceof FileOperationDenied
-		)
-			return {
-				ok: false,
-				failure:
-					error instanceof ReadAborted
-						? { kind: "invalid_request" }
-						: error.failure,
-				settle: async () =>
-					gateway.finishAdmission(
-						context,
-						ticketId,
-						knownFailureCompletion(error),
-					),
-			};
-		throw error;
-	}
+	return readWithBodyFreeTicket(gateway, context, signal, (ticketId) =>
+		gateway.queryNotes(context, parsed, ticketId),
+	);
 }
