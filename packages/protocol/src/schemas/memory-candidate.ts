@@ -1,0 +1,186 @@
+/**
+ * Candidate schema version 1 of the local staging-only tool `memory_propose` (agent-memory
+ * spec, "Candidate channel and schema"). The model supplies these fields only. The adapter
+ * adds the session, epoch, operation key, observed ETag and evidence attestation, and derives
+ * `intent` and `prior` from `replaces`. The server never receives this object as it is.
+ * @packageDocumentation
+ */
+import { MemoryIdSchema } from "@protocol/schemas/memory";
+import { z } from "zod";
+
+/** Version of the candidate schema in this file. */
+export const MEMORY_CANDIDATE_SCHEMA_VERSION = 1;
+
+/** Most UTF-8 bytes of `condition` and `learning` together. */
+export const MEMORY_CANDIDATE_TEXT_MAX_BYTES = 1024;
+
+/** Most UTF-8 bytes of the serialized `evidence` array. */
+export const MEMORY_CANDIDATE_EVIDENCE_MAX_BYTES = 1024;
+
+/** Most UTF-8 bytes of one evidence `command` or `observation`. */
+export const MEMORY_EVIDENCE_FIELD_MAX_BYTES = 256;
+
+/** Most UTF-8 bytes of `source`. */
+export const MEMORY_CANDIDATE_SOURCE_MAX_BYTES = 128;
+
+/** Most UTF-8 bytes of the whole serialized candidate, the note and import item limit. */
+export const MEMORY_CANDIDATE_MAX_BYTES = 4096;
+
+/** Most evidence items of one candidate. */
+export const MEMORY_CANDIDATE_EVIDENCE_MAX_ITEMS = 3;
+
+/** Most recalled IDs of one candidate: one automatic and two deliberate recalls of three. */
+export const MEMORY_CANDIDATE_RECALLED_MAX = 9;
+
+/** UTF-8 byte length, the unit of every candidate limit. */
+function utf8Bytes(value: string): number {
+	return new TextEncoder().encode(value).byteLength;
+}
+
+/**
+ * Whether `value` is clean candidate text: NFC, LF as the only line end, and no other C0,
+ * DEL, C1 or bidirectional control character. A bidirectional control can hide text from a
+ * reviewer, so it fails too.
+ */
+function isCleanText(value: string): boolean {
+	if (value.normalize("NFC") !== value) return false;
+	return ![...value].some((character) => {
+		const code = character.codePointAt(0) ?? 0;
+		return (
+			(code < 0x20 && code !== 0x0a) ||
+			(code >= 0x7f && code <= 0x9f) ||
+			(code >= 0x202a && code <= 0x202e) ||
+			(code >= 0x2066 && code <= 0x2069)
+		);
+	});
+}
+
+/** Non-empty clean text of at most `maxBytes` UTF-8 bytes. */
+function cleanText(maxBytes: number) {
+	return z
+		.string()
+		.min(1)
+		.refine(isCleanText, "Text must be NFC with LF line ends only.")
+		.refine((value) => utf8Bytes(value) <= maxBytes, "Text is too long.");
+}
+
+/**
+ * Whether `value` is an acceptable `source`: a repository-relative path, a commit SHA, an
+ * issue or pull request reference, or an HTTPS URL without user information or query.
+ * Refuses an absolute path, a drive letter, a backslash, a leading `~` and a `..` segment.
+ */
+function isSafeSource(value: string): boolean {
+	if (
+		/^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) &&
+		!/^[A-Za-z]:[\\/]/.test(value)
+	) {
+		let url: URL;
+		try {
+			url = new URL(value);
+		} catch {
+			return false;
+		}
+		return (
+			url.protocol === "https:" &&
+			url.username === "" &&
+			url.password === "" &&
+			!value.includes("?")
+		);
+	}
+	if (value.startsWith("/") || value.startsWith("~")) return false;
+	if (value.includes("\\") || /^[A-Za-z]:/.test(value)) return false;
+	return value.split("/").every((segment) => segment !== "..");
+}
+
+/** Test evidence: a command that the adapter must have observed with the same outcome. */
+export const MemoryTestEvidenceSchema = z
+	.object({
+		type: z.literal("test"),
+		command: cleanText(MEMORY_EVIDENCE_FIELD_MAX_BYTES),
+		outcome: z.enum(["pass", "fail"]),
+		observation: cleanText(MEMORY_EVIDENCE_FIELD_MAX_BYTES),
+	})
+	.strict();
+
+/** Commit evidence: a full lowercase SHA-1 or SHA-256 that the bound repository must hold. */
+export const MemoryCommitEvidenceSchema = z
+	.object({
+		type: z.literal("commit"),
+		sha: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+		observation: cleanText(MEMORY_EVIDENCE_FIELD_MAX_BYTES),
+	})
+	.strict();
+
+/** User statement evidence: the adapter ties it to the current user turn. */
+export const MemoryUserStatementEvidenceSchema = z
+	.object({
+		type: z.literal("user_statement"),
+		observation: cleanText(MEMORY_EVIDENCE_FIELD_MAX_BYTES),
+	})
+	.strict();
+
+/** One evidence item. The model proposes it. Only the adapter can attest it. */
+export const MemoryEvidenceSchema = z.discriminatedUnion("type", [
+	MemoryTestEvidenceSchema,
+	MemoryCommitEvidenceSchema,
+	MemoryUserStatementEvidenceSchema,
+]);
+
+/**
+ * Candidate schema version 1, a strict object, so an unknown field fails.
+ *
+ * Limits:
+ * - `condition` plus `learning`: at most 1,024 UTF-8 bytes. The schema rejects and never cuts.
+ * - `evidence`: 1 to 3 items, at most 1,024 serialized bytes together.
+ * - `source`: at most 128 bytes. `recalled_ids`: at most 9 unique IDs.
+ * - `replaces`: one of `recalled_ids`.
+ * - The whole serialized candidate: at most 4 KiB. The field limits keep every valid
+ *   candidate under it, so this limit is a backstop.
+ *
+ * Secret and credential shapes are a separate check, `findMemoryTextHazard`. The adapter and
+ * the server both run it.
+ */
+export const MemoryCandidateSchema = z
+	.object({
+		schema_version: z.literal(MEMORY_CANDIDATE_SCHEMA_VERSION),
+		kind: z.enum(["decision", "convention", "incident", "procedure"]),
+		condition: cleanText(MEMORY_CANDIDATE_TEXT_MAX_BYTES),
+		learning: cleanText(MEMORY_CANDIDATE_TEXT_MAX_BYTES),
+		evidence: z
+			.array(MemoryEvidenceSchema)
+			.min(1)
+			.max(MEMORY_CANDIDATE_EVIDENCE_MAX_ITEMS)
+			.refine(
+				(evidence) =>
+					utf8Bytes(JSON.stringify(evidence)) <=
+					MEMORY_CANDIDATE_EVIDENCE_MAX_BYTES,
+				"Evidence is too long.",
+			),
+		source: cleanText(MEMORY_CANDIDATE_SOURCE_MAX_BYTES).refine(
+			isSafeSource,
+			"Source must be a repository-relative path, a commit or a reference.",
+		),
+		recalled_ids: z
+			.array(MemoryIdSchema)
+			.max(MEMORY_CANDIDATE_RECALLED_MAX)
+			.refine((ids) => new Set(ids).size === ids.length, "Duplicate IDs."),
+		replaces: MemoryIdSchema.optional(),
+	})
+	.strict()
+	.refine(
+		(candidate) =>
+			utf8Bytes(candidate.condition) + utf8Bytes(candidate.learning) <=
+			MEMORY_CANDIDATE_TEXT_MAX_BYTES,
+		{ message: "Condition and learning are too long.", path: ["learning"] },
+	)
+	.refine(
+		(candidate) =>
+			candidate.replaces === undefined ||
+			candidate.recalled_ids.includes(candidate.replaces),
+		{ message: "Replaces must be a recalled ID.", path: ["replaces"] },
+	)
+	.refine(
+		(candidate) =>
+			utf8Bytes(JSON.stringify(candidate)) <= MEMORY_CANDIDATE_MAX_BYTES,
+		"Candidate is too long.",
+	);

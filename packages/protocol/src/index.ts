@@ -12,6 +12,10 @@ export {
 	normalizeGitRemote,
 } from "@protocol/codecs/memory";
 export {
+	findMemoryTextHazard,
+	type MemoryTextHazard,
+} from "@protocol/codecs/memory-safety";
+export {
 	formatObsidianUri,
 	normalizePath,
 	OBSIDIAN_OPEN_ACTION,
@@ -320,6 +324,21 @@ export {
 	RegisterMemoryGrantRequestSchema,
 } from "@protocol/schemas/memory";
 export {
+	MEMORY_CANDIDATE_EVIDENCE_MAX_BYTES,
+	MEMORY_CANDIDATE_EVIDENCE_MAX_ITEMS,
+	MEMORY_CANDIDATE_MAX_BYTES,
+	MEMORY_CANDIDATE_RECALLED_MAX,
+	MEMORY_CANDIDATE_SCHEMA_VERSION,
+	MEMORY_CANDIDATE_SOURCE_MAX_BYTES,
+	MEMORY_CANDIDATE_TEXT_MAX_BYTES,
+	MEMORY_EVIDENCE_FIELD_MAX_BYTES,
+	MemoryCandidateSchema,
+	MemoryCommitEvidenceSchema,
+	MemoryEvidenceSchema,
+	MemoryTestEvidenceSchema,
+	MemoryUserStatementEvidenceSchema,
+} from "@protocol/schemas/memory-candidate";
+export {
 	MEMORY_DELETION_ITEMS_MAX,
 	MEMORY_OWNER_GRANT_LIST_MAX,
 	MEMORY_OWNER_TOKEN_TTL_SECONDS,
@@ -528,6 +547,10 @@ export type {
 	NormalizedGitRemoteResult,
 	RegisterMemoryGrantRequest,
 } from "@protocol/types/memory";
+export type {
+	MemoryCandidate,
+	MemoryEvidence,
+} from "@protocol/types/memory-candidate";
 export type {
 	MemoryDeletionPreview,
 	MemoryDeletionPreviewRequest,
