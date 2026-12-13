@@ -144,9 +144,11 @@ export const MemoryOwnerActionSchema = z.discriminatedUnion("action", [
 			...Expected,
 		})
 		.strict(),
+	// `revoke_client` names a live memory grant, but it revokes the whole OAuth client that holds
+	// it. Every grant of that client stops, the vault grants included.
 	z
 		.object({
-			action: z.literal("revoke_grant"),
+			action: z.literal("revoke_client"),
 			grant_id: z.string().min(1).max(2048),
 			...Expected,
 		})

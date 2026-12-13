@@ -14,6 +14,7 @@ import {
 } from "@vaultwire/protocol";
 import {
 	applyMemoryOwnerAction,
+	type MemoryClientRevocation,
 	type MemoryOwnerGateway,
 } from "@worker/application/memory-owner";
 import type { Env } from "@worker/env";
@@ -76,10 +77,15 @@ export interface ConsoleMemoryDependencies {
 	/** Owner memory operations of the configured Vault. `null` when memory is off. */
 	resolveOwnerMemory(env: Env, request: Request): MemoryOwnerGateway | null;
 	/**
-	 * Revoke one OAuth client for the owner: Vault revocation first, then provider cleanup.
-	 * `false` when the client is absent.
+	 * Run the provider cleanup of one client that the Vault already revoked for a
+	 * `revoke_client` action. A failure leaves the grants with `cleanup_pending`. It does not
+	 * change the action result.
 	 */
-	revokeClient(env: Env, request: Request, clientId: string): Promise<boolean>;
+	cleanupRevokedGrants(
+		env: Env,
+		request: Request,
+		revocation: MemoryClientRevocation,
+	): Promise<void>;
 }
 
 /**
@@ -130,8 +136,12 @@ export function createConsoleMemoryWorker(
 		try {
 			const outcome = await applyMemoryOwnerAction(
 				gateway,
-				(clientId) =>
-					dependencies.revokeClient(context.env, context.req.raw, clientId),
+				(revocation) =>
+					dependencies.cleanupRevokedGrants(
+						context.env,
+						context.req.raw,
+						revocation,
+					),
 				owner,
 				action.data,
 			);

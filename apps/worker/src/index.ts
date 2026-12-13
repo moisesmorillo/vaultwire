@@ -2,12 +2,15 @@ import type { AuthorizationContext } from "@vaultwire/protocol";
 import { AuthorizationContextSchema } from "@vaultwire/protocol";
 import {
 	type ClientRegistryGateway,
-	revokeClient,
+	cleanupRevokedGrants,
 } from "@worker/application/clients";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import type { MeasurementGateway } from "@worker/application/measurements";
 import type { MemoryVaultGateway } from "@worker/application/memory";
-import type { MemoryOwnerGateway } from "@worker/application/memory-owner";
+import type {
+	MemoryClientRevocation,
+	MemoryOwnerGateway,
+} from "@worker/application/memory-owner";
 import type { NoteQueryVaultGateway } from "@worker/application/note-query";
 import type { ReadVaultGateway } from "@worker/application/reads";
 import type { SearchVaultGateway } from "@worker/application/search";
@@ -149,28 +152,26 @@ function resolveOwnerMemory(
 }
 
 /**
- * Revoke one OAuth client for the owner console, with the bounded provider cleanup of the owner
- * clients page. `false` when the client is absent.
- *
- * @throws When the owner subject or the OAuth KV binding is not configured. The console then
- * answers `503 unavailable`.
+ * Run the provider cleanup of one client that the owner console revoked in the Vault, with the
+ * bounded call budget of the owner clients page less the one Vault call already spent. Without
+ * an owner subject or the OAuth KV binding it does nothing: the grants keep `cleanup_pending`,
+ * and the owner clients page can finish the cleanup.
  */
-async function revokeOwnerConsoleClient(
+async function cleanupOwnerConsoleRevocation(
 	env: Env,
 	request: Request,
-	clientId: string,
-): Promise<boolean> {
+	revocation: MemoryClientRevocation,
+): Promise<void> {
 	const owner = env.OWNER_SUBJECT;
-	if (!owner || !env.OAUTH_KV)
-		throw new Error("Owner console revocation is unavailable");
-	const result = await revokeClient(
+	if (!owner || !env.OAUTH_KV) return;
+	await cleanupRevokedGrants(
 		resolveClientRegistry(env, request),
 		createProviderGrantCleanup(env),
 		owner,
-		clientId,
-		{ remainingCalls: OWNER_CLEANUP_EXTERNAL_CALL_LIMIT },
+		revocation.clientId,
+		revocation.grants,
+		{ remainingCalls: OWNER_CLEANUP_EXTERNAL_CALL_LIMIT - 1 },
 	);
-	return result !== null;
 }
 
 /** Select bounded service measurement RPCs for the configured Vault object. */
@@ -384,7 +385,7 @@ const worker = {
 			createConsoleMemoryWorker({
 				resolveIdentity: readVerifiedOwnerAuthorization,
 				resolveOwnerMemory,
-				revokeClient: revokeOwnerConsoleClient,
+				cleanupRevokedGrants: cleanupOwnerConsoleRevocation,
 			}),
 		);
 		return provider

@@ -193,8 +193,36 @@ export async function revokeClient(
 	budget.remainingCalls -= 1;
 	const durable = await registry.revokeClient(ownerSubject, clientId);
 	if (!durable) return null;
-	let cleanupPending = durable.cleanup_pending;
-	for (const grantId of durable.grants) {
+	const incomplete = await cleanupRevokedGrants(
+		registry,
+		provider,
+		ownerSubject,
+		clientId,
+		durable.grants,
+		budget,
+	);
+	return {
+		generation: durable.generation,
+		cleanup_pending: durable.cleanup_pending || incomplete,
+	};
+}
+
+/**
+ * Run one provider cleanup pass for each grant of a client that the Vault already revoked.
+ * Each grant that does not finish keeps `cleanup_pending` and logs one `console.warn` with a
+ * sanitized reason only. Returns `true` when any grant did not finish. Never throws, because
+ * each pass turns an error into a reason.
+ */
+export async function cleanupRevokedGrants(
+	registry: ClientRegistryGateway,
+	provider: ProviderGrantCleanup,
+	ownerSubject: string,
+	clientId: string,
+	grants: readonly string[],
+	budget: OwnerCleanupExternalCallBudget,
+): Promise<boolean> {
+	let incomplete = false;
+	for (const grantId of grants) {
 		const reason = await cleanupGrant(
 			registry,
 			provider,
@@ -204,10 +232,10 @@ export async function revokeClient(
 			budget,
 		);
 		if (reason === null) continue;
-		cleanupPending = true;
+		incomplete = true;
 		console.warn("provider grant cleanup incomplete", { reason });
 	}
-	return { generation: durable.generation, cleanup_pending: cleanupPending };
+	return incomplete;
 }
 
 /**

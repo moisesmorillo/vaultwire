@@ -417,10 +417,13 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 			)
 				return context.text("Invalid authorization request", 400);
 			const description = await api.describeConsent(authRequest);
+			// Only a request for the console resource reaches the owner page. Another resource
+			// never shows or grants `owner:memory`: the vault page filters it out, as it does
+			// the memory scopes, and its form accepts vault scopes only.
 			if (
+				isMemoryEnabled(context.env) &&
 				authRequest.resource ===
-					`${context.env.SERVICE_ORIGIN}${CONSOLE_RESOURCE_PATH}` ||
-				authRequest.scope.some(isOwnerScope)
+					`${context.env.SERVICE_ORIGIN}${CONSOLE_RESOURCE_PATH}`
 			)
 				return await ownerConsentResponse(
 					context.env.SERVICE_ORIGIN,
@@ -452,7 +455,7 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 				redirectUri: escapeHtml(description.redirectUri),
 				requestedOn: null,
 				scopes: description.scope
-					.filter((scope) => !isMemoryScope(scope))
+					.filter((scope) => !isMemoryScope(scope) && !isOwnerScope(scope))
 					.map(escapeHtml),
 				handle: escapeHtml(consent.handle),
 			});
@@ -506,8 +509,9 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 			}
 			const consent = await api.approveConsent(browserRequest, handle);
 			if (
+				isMemoryEnabled(context.env) &&
 				consent.request.resource ===
-				`${context.env.SERVICE_ORIGIN}${CONSOLE_RESOURCE_PATH}`
+					`${context.env.SERVICE_ORIGIN}${CONSOLE_RESOURCE_PATH}`
 			)
 				return await approveOwnerConsent(
 					context.env,
@@ -894,7 +898,8 @@ async function ownerConsentResponse(
 /**
  * Complete one approved owner console consent. It checks the scope and the plugin client again,
  * then records the consent at the current client generation. So the device vault grant of the
- * same client stays valid. The scope comes from the request, never from the form.
+ * same client stays valid. The stored client name and kind do not change, so an owner login
+ * does not rename the plugin device. The scope comes from the request, never from the form.
  */
 async function approveOwnerConsent(
 	env: Env,
@@ -926,12 +931,10 @@ async function approveOwnerConsent(
 			userAgent: request.headers.get("user-agent"),
 		},
 	});
-	const fence = await configuredVault(env, configuration).beginClientConsent(
-		ownerSubject,
-		consent.request.clientId,
-		name,
-		kind,
-	);
+	const fence = await configuredVault(
+		env,
+		configuration,
+	).beginOwnerClientConsent(ownerSubject, consent.request.clientId, name, kind);
 	const result = await api.completeAuthorization({
 		request: consent.request,
 		userId: await deriveProviderUserId(ownerSubject, configuration.origin),
@@ -1236,7 +1239,11 @@ export function createOAuthWorker(
 					handler: memoryHandler,
 				})
 			: null;
-	/** Confirm the durable grant and hand only an owner context to the owner console routes. */
+	/**
+	 * Confirm that the token's grant is the current owner grant of its client and that the Vault
+	 * holds no revocation for it, then hand only an owner context to the owner console routes.
+	 * The revocation row decides, so a revoked plugin client fails before provider KV cleanup.
+	 */
 	const consoleHandler: OAuthResourceHandler<Env, unknown> = {
 		fetch: async (request, bindings, context) => {
 			const enriched = context as ExecutionContext & {
@@ -1262,7 +1269,7 @@ export function createOAuthWorker(
 				bindings.VAULTS.idFromName(objectName),
 			);
 			if (
-				!(await registry.hasRegisteredGrant(
+				!(await registry.hasCurrentOwnerGrant(
 					identity.data.client_id,
 					identity.data.grant_id,
 				))

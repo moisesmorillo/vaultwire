@@ -66,7 +66,7 @@ describe("owner memory contracts", () => {
 			{ action: "withdraw_alias", remote_key: "github.com/o/r" },
 			{ action: "set_project_state", project_id: PROJECT, state: "suspended" },
 			{ action: "delete_project", project_id: PROJECT },
-			{ action: "revoke_grant", grant_id: "grant-1" },
+			{ action: "revoke_client", grant_id: "grant-1" },
 			{
 				action: "set_grant_controls",
 				grant_id: "grant-1",

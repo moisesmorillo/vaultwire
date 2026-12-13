@@ -68,13 +68,16 @@ export class SqliteClientRegistry {
 	/**
 	 * Store one pending consent at the current client generation.
 	 * The consent's derived name and kind replace the stored values, so a re-consent updates
-	 * both; a `null` kind stores unknown.
+	 * both; a `null` kind stores unknown. With `keepIdentity`, a stored client keeps its name
+	 * and kind, and `name` and `kind` apply only to a new client row. The owner console
+	 * consent uses it, so an owner login does not rename the plugin device.
 	 */
 	beginClientConsent(
 		ownerSubject: string,
 		clientId: string,
 		name: string,
 		kind: ClientKind | null,
+		keepIdentity = false,
 	): BeginClientConsentResult {
 		return this.db.transaction((tx) => {
 			let client = tx.all<ClientRow>(
@@ -96,9 +99,10 @@ export class SqliteClientRegistry {
 			}
 			if (!client || client.owner_subject !== ownerSubject)
 				throw new Error("Client owner does not match");
-			tx.run(
-				sql`UPDATE client_generations SET name = ${name}, kind = ${kind} WHERE client_id = ${clientId}`,
-			);
+			if (!keepIdentity)
+				tx.run(
+					sql`UPDATE client_generations SET name = ${name}, kind = ${kind} WHERE client_id = ${clientId}`,
+				);
 			tx.run(
 				sql`DELETE FROM client_consents WHERE created_at <= ${this.now() - CONSENT_TTL_MS}`,
 			);

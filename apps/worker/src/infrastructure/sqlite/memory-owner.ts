@@ -139,9 +139,11 @@ export class SqliteMemoryOwner {
 
 	/**
 	 * Record `grantId` as the current owner console grant of `clientId`. When the client had
-	 * another owner grant, remove its client grant record, so the console refuses that older
-	 * token with `401`. Run it in the transaction that registers the new grant. A replay of the
-	 * same grant changes nothing.
+	 * another owner grant, remove its client grant record, so repeated approvals do not fill the
+	 * grant registry. A prior record with `cleanup_pending = 1` stays, because it still holds a
+	 * provider cleanup obligation. The console refuses the older token in both cases, because it
+	 * is no longer the current owner grant. Run it in the transaction that registers the new
+	 * grant. A replay of the same grant changes nothing.
 	 */
 	replaceOwnerGrant(clientId: string, grantId: string): void {
 		const prior = this.storage.sql
@@ -153,7 +155,7 @@ export class SqliteMemoryOwner {
 		if (prior === grantId) return;
 		if (prior !== undefined)
 			this.storage.sql.exec(
-				"DELETE FROM client_grants WHERE client_id = ? AND grant_id = ?",
+				"DELETE FROM client_grants WHERE client_id = ? AND grant_id = ? AND cleanup_pending = 0",
 				clientId,
 				prior,
 			);
@@ -163,6 +165,46 @@ export class SqliteMemoryOwner {
 			clientId,
 			grantId,
 			this.now(),
+		);
+	}
+
+	/**
+	 * Whether `grantId` is the current owner console grant of `clientId`: the Vault keeps its
+	 * client grant record, holds no revocation for it, and records it as the client's owner
+	 * grant. The revocation row decides, so a revoked client fails here before provider KV
+	 * cleanup removes its token.
+	 */
+	isCurrentOwnerGrant(clientId: string, grantId: string): boolean {
+		return (
+			this.storage.sql
+				.exec(
+					`SELECT 1 FROM memory_owner_grants o
+					JOIN client_grants c ON c.client_id = o.client_id AND c.grant_id = o.grant_id
+					WHERE o.client_id = ? AND o.grant_id = ?
+					AND NOT EXISTS (SELECT 1 FROM revoked_grants r WHERE r.grant_id = o.grant_id)`,
+					clientId,
+					grantId,
+				)
+				.toArray().length > 0
+		);
+	}
+
+	/**
+	 * Delete the owner control rows whose grant is gone: kill switches without a client grant
+	 * record or a memory grant link, and owner grant records without their client grant record.
+	 * Run it in the transaction that removes a client or a project. Both tables are bounded by
+	 * the grant registry, so one pass is bounded too.
+	 */
+	pruneDetachedRows(): void {
+		this.storage.sql.exec(
+			`DELETE FROM memory_grant_controls
+			WHERE NOT EXISTS (SELECT 1 FROM client_grants c WHERE c.grant_id = memory_grant_controls.grant_id)
+			OR NOT EXISTS (SELECT 1 FROM memory_grants g WHERE g.grant_id = memory_grant_controls.grant_id)`,
+		);
+		this.storage.sql.exec(
+			`DELETE FROM memory_owner_grants
+			WHERE NOT EXISTS (SELECT 1 FROM client_grants c
+				WHERE c.client_id = memory_owner_grants.client_id AND c.grant_id = memory_owner_grants.grant_id)`,
 		);
 	}
 
