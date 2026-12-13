@@ -1,4 +1,12 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rm,
+	utimes,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sessionContext, sessionKeyOf } from "@memory-pi/context";
@@ -9,15 +17,7 @@ import {
 } from "@memory-pi/register";
 import { fakeContext, fakePi } from "@memory-pi/test-fixtures/fake-pi";
 import type { FlushReport, MemoryRuntime } from "@vaultwire/memory-core";
-import {
-	afterAll,
-	afterEach,
-	beforeAll,
-	describe,
-	expect,
-	it,
-	vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** Session ID of the fixture Pi session, a UUIDv7 like Pi gives. */
 const SESSION = "01a27073-fa9b-771d-95ac-4b0cda3ac6b7";
@@ -37,12 +37,9 @@ const LIVE_PID = 5151;
 /** Memory home of the fake runtime, one per file. */
 let home: string;
 
-beforeAll(async () => {
+beforeEach(async () => {
 	home = await mkdtemp(join(tmpdir(), "vw-memory-pi-home-"));
-});
-
-afterAll(async () => {
-	await rm(home, { recursive: true, force: true });
+	cleanup.push(home);
 });
 
 afterEach(async () => {
@@ -97,6 +94,7 @@ function fakeCore(overrides: Partial<MemoryCore> = {}): MemoryCore {
 		stagedSessionKeys: vi.fn(async () => []),
 		sessionWrittenAt: vi.fn(async () => undefined),
 		pid: OWN_PID,
+		newToken: vi.fn(() => "runtime-token"),
 		isAlive: vi.fn((pid: number) => pid === LIVE_PID || pid === OWN_PID),
 		...overrides,
 	};
@@ -124,11 +122,37 @@ async function sessionFile(folder: string, id: string): Promise<string> {
 	return path;
 }
 
-/** Write the liveness file of `key` with `pid`, as a Pi process at its session start. */
-async function liveFile(key: string, pid: number): Promise<void> {
-	const folder = join(home, "state", "pi-live");
-	await mkdir(folder, { recursive: true });
-	await writeFile(join(folder, `${key}.pid`), `${pid}\n`);
+/** Path of the liveness file of `key` in the fake memory home. */
+function livePath(key: string): string {
+	return join(home, "state", "pi-live", `${key}.pid`);
+}
+
+/**
+ * Write the liveness record of `key` for `pid` and `token`, as a Pi runtime at its session
+ * start. `age` sets how many milliseconds ago the file changed.
+ */
+async function liveFile(
+	key: string,
+	pid: number,
+	token = "other-token",
+	age = 0,
+): Promise<void> {
+	await mkdir(join(home, "state", "pi-live"), { recursive: true, mode: 0o700 });
+	await writeFile(
+		livePath(key),
+		`${JSON.stringify({ version: 1, key, pid, token })}\n`,
+		{ mode: 0o600 },
+	);
+	const seconds = (Date.now() - age) / 1000;
+	await utimes(livePath(key), seconds, seconds);
+}
+
+/** Whether the liveness file of `key` exists. */
+async function hasLiveFile(key: string): Promise<boolean> {
+	return readFile(livePath(key)).then(
+		() => true,
+		() => false,
+	);
 }
 
 describe("registerMemoryExtension", () => {
@@ -311,27 +335,34 @@ describe("registerMemoryExtension", () => {
 		const ephemeral = sessionKeyOf("ephemeral-session");
 		const liveParent = sessionKeyOf("live-parent");
 		const recent = sessionKeyOf("recent-session");
-		const ended = sessionKeyOf("ended-in-this-process");
+		const ownOther = sessionKeyOf("other-runtime-of-this-process");
+		const expiredLive = sessionKeyOf("expired-live");
+		const day = 24 * 60 * 60_000;
 		await liveFile(liveParent, LIVE_PID);
-		await liveFile(ended, OWN_PID);
+		await liveFile(ownOther, OWN_PID);
 		await liveFile(old, 9999);
+		await liveFile(expiredLive, LIVE_PID, "other-token", day + 60_000);
+		const now = Date.now();
 		const writtenAt: Record<string, number> = {
-			[old]: NOW - 3_600_000,
-			[ephemeral]: NOW - 600_000,
-			[liveParent]: NOW - 3_600_000,
-			[recent]: NOW - 60_000,
-			[ended]: NOW - 1_200_000,
-			[sessionKeyOf("just-left")]: NOW - 1_000,
+			[old]: now - 3_600_000,
+			[ephemeral]: now - 600_000,
+			[liveParent]: now - 3_600_000,
+			[recent]: now - 60_000,
+			[ownOther]: now - 1_200_000,
+			[expiredLive]: now - day - 120_000,
+			[sessionKeyOf("just-left")]: now - 1_000,
 		};
 		const pi = fakePi();
 		const core = fakeCore({
+			now: vi.fn(() => now),
 			stagedSessionKeys: vi.fn(async () =>
 				[
 					old,
 					ephemeral,
 					liveParent,
 					recent,
-					ended,
+					ownOther,
+					expiredLive,
 					sessionKeyOf(SESSION),
 					sessionKeyOf("just-left"),
 					"claude-1234",
@@ -352,16 +383,19 @@ describe("registerMemoryExtension", () => {
 			{ reason: "new", previousSessionFile: previous },
 			ctx,
 		);
+		expect(vi.mocked(core.stagedSessionKeys).mock.calls[0]?.[1]?.prefix).toBe(
+			"pi-",
+		);
 		const calls = vi.mocked(core.flushStaged).mock.calls;
 		expect(calls.map((call) => call[1].sessionKey)).toEqual([
+			expiredLive,
 			old,
-			ended,
 			ephemeral,
 			sessionKeyOf("just-left"),
 		]);
 		for (const call of calls) {
 			expect(call[1].hostSessionId).toBe(call[1].sessionKey);
-			expect(call[2]?.budgetMs).toBe(1500);
+			expect(call[2]).toEqual({ budgetMs: 1500, currentBindingOnly: true });
 		}
 		expect(ctx.notices).toEqual([
 			{ message: "Vaultwire memory: 1 created.", level: "info" },
@@ -371,11 +405,18 @@ describe("registerMemoryExtension", () => {
 				level: "info",
 			},
 		]);
+		expect(await hasLiveFile(old)).toBe(false);
+		expect(await hasLiveFile(expiredLive)).toBe(false);
+		expect(await hasLiveFile(liveParent)).toBe(true);
+		expect(await hasLiveFile(ownOther)).toBe(true);
 		expect(
-			(await readdir(join(home, "state", "pi-live"))).includes(
-				`${sessionKeyOf(SESSION)}.pid`,
-			),
-		).toBe(true);
+			JSON.parse(await readFile(livePath(sessionKeyOf(SESSION)), "utf8")),
+		).toEqual({
+			version: 1,
+			key: sessionKeyOf(SESSION),
+			pid: OWN_PID,
+			token: "runtime-token",
+		});
 	});
 
 	it("stops the stranded flush at the budget", async () => {
@@ -395,6 +436,25 @@ describe("registerMemoryExtension", () => {
 		registerMemoryExtension(pi, core);
 		await pi.emit("session_start", { reason: "startup" }, fakeContext(SESSION));
 		expect(core.flushStaged).toHaveBeenCalledTimes(1);
+	});
+
+	it("passes the flush deadline to the staged key scan", async () => {
+		let clock = 0;
+		const seen: boolean[] = [];
+		const pi = fakePi();
+		const core = fakeCore({
+			clock: vi.fn(() => clock),
+			stagedSessionKeys: vi.fn(async (_runtime, options) => {
+				seen.push(options?.expired?.() ?? false);
+				clock += 1_500;
+				seen.push(options?.expired?.() ?? false);
+				return [sessionKeyOf("old-1")];
+			}),
+		});
+		registerMemoryExtension(pi, core);
+		await pi.emit("session_start", { reason: "startup" }, fakeContext(SESSION));
+		expect(seen).toEqual([false, true]);
+		expect(core.flushStaged).not.toHaveBeenCalled();
 	});
 
 	it("flushes nothing at session start when no key holds entries", async () => {
@@ -763,6 +823,17 @@ describe("registerMemoryExtension", () => {
 		await expect(
 			readdir(join(home, "state", "pi-live")),
 		).resolves.not.toContain(live.split("/").pop());
+	});
+
+	it("keeps a liveness record that another runtime of this process wrote", async () => {
+		const pi = fakePi();
+		const core = fakeCore();
+		registerMemoryExtension(pi, core);
+		const ctx = fakeContext(SESSION);
+		await pi.emit("session_start", { reason: "startup" }, ctx);
+		await liveFile(sessionKeyOf(SESSION), OWN_PID, "newer-runtime");
+		await pi.emit("session_shutdown", { reason: "quit" }, ctx);
+		expect(await hasLiveFile(sessionKeyOf(SESSION))).toBe(true);
 	});
 
 	it("makes each handler a no-op when the runtime build fails, and retries later", async () => {

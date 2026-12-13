@@ -66,5 +66,6 @@ export const defaultCore: MemoryCore = {
 	stagedSessionKeys,
 	sessionWrittenAt,
 	pid: process.pid,
+	newToken: () => randomUUID(),
 	isAlive: processAlive,
 };

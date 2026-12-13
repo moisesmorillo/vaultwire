@@ -5,7 +5,7 @@
  */
 import { open } from "node:fs/promises";
 import { sessionKeyOf } from "@memory-pi/context";
-import { livePid } from "@memory-pi/live";
+import { readLive, removeLive } from "@memory-pi/live";
 import type { MemoryRuntime } from "@vaultwire/memory-core";
 
 /**
@@ -14,6 +14,13 @@ import type { MemoryRuntime } from "@vaultwire/memory-core";
  * left is the only exception.
  */
 export const QUIET_SESSION_MS = 5 * 60_000;
+
+/**
+ * A liveness record expires when its file and the core state of its key are both older than
+ * this many milliseconds: 24 hours. An expired record counts as ended, also when its process ID
+ * now names an unrelated process.
+ */
+export const LIVE_EXPIRY_MS = 24 * 60 * 60_000;
 
 /** Bytes of a session file that the scan reads to find its header line. */
 const HEADER_BYTES = 4096;
@@ -30,8 +37,6 @@ export interface StrandedScan {
 	stagedKeys: readonly string[];
 	/** Time of the last core state write of one key, from the core `sessionWrittenAt`. */
 	writtenAt: (key: string) => Promise<number | undefined>;
-	/** Process ID of this process. */
-	pid: number;
 	/** Whether a process exists. */
 	isAlive: (pid: number) => boolean;
 	/** Wall clock in Unix milliseconds. */
@@ -64,15 +69,18 @@ async function sessionIdOf(path: string): Promise<string | undefined> {
 /**
  * Pi session keys with staged entries that ended sessions left, oldest core state first. The
  * source is the core list of staged keys, so a session without a session file (`--no-session`)
- * counts too. Keys of other hosts (no `pi-` prefix) and the current key never count. The scan
- * skips a key:
+ * counts too. Keys of other hosts (no `pi-` prefix) and the current key never count.
  *
- * - whose liveness file names another process that exists, or
- * - whose core state changed within {@link QUIET_SESSION_MS}, except the key of
- *   `previousSessionFile`, which this process just left.
+ * - A liveness record whose file and core state are both older than {@link LIVE_EXPIRY_MS}
+ *   expires: the scan removes it, and the key counts as ended.
+ * - A liveness record whose process is gone: the scan removes it.
+ * - A liveness record whose process exists: the key stays with that runtime, also when the
+ *   process is this one. Only a runtime that removed its own record ended its session.
+ * - Without a liveness record, a key whose core state changed within {@link QUIET_SESSION_MS}
+ *   can belong to a live runtime, so the scan skips it. The key of `previousSessionFile`,
+ *   which this process just left, is the only exception.
  *
- * A liveness file with this process ID belongs to a session that this process ended. The scan
- * stops when `expired` returns `true`.
+ * The scan stops when `expired` returns `true`.
  */
 export async function strandedSessionKeys(
 	scan: StrandedScan,
@@ -85,9 +93,15 @@ export async function strandedSessionKeys(
 	for (const key of scan.stagedKeys) {
 		if (scan.expired()) break;
 		if (!/^pi-[0-9a-f]{32}$/.test(key) || key === scan.currentKey) continue;
-		const pid = await livePid(scan.runtime, key);
-		if (pid !== undefined && pid !== scan.pid && scan.isAlive(pid)) continue;
 		const at = (await scan.writtenAt(key)) ?? 0;
+		const record = await readLive(scan.runtime, key);
+		if (record) {
+			const stale =
+				scan.now - record.writtenAt >= LIVE_EXPIRY_MS &&
+				scan.now - at >= LIVE_EXPIRY_MS;
+			if (!stale && scan.isAlive(record.pid)) continue;
+			await removeLive(scan.runtime, key).catch(() => {});
+		}
 		if (key !== previousKey && scan.now - at < QUIET_SESSION_MS) continue;
 		found.push({ key, at });
 	}

@@ -67,21 +67,29 @@ no extension that rewrites `bash` results before this one, or accept that its re
 
 ## Earlier sessions
 
-At each `session_start`, the extension writes a liveness file for its session key, then sends
-the entries that ended Pi sessions left staged, oldest first, within one 1,500 ms budget.
+At each `session_start`, the extension writes a liveness record for its session key. Then it
+sends the entries that ended Pi sessions left staged for the binding of this repository,
+oldest first, within one 1,500 ms budget.
 
-- The source is the core `stagedSessionKeys`, so a session without a session file
-  (`--no-session`) counts too. Only `pi-` keys count. The extension does not scan the Pi
-  session folder. It reads only the header line of `previousSessionFile`.
-- The liveness file holds the process ID, under `<memory state>/pi-live/`. Pi removes it at
-  `session_shutdown`. A key whose liveness file names another process that exists stays with
-  that process.
-- A key whose core state changed in the last 5 minutes can belong to a live process without a
-  liveness file, so the extension skips it. The session that this process just left is the
-  only exception. An ephemeral session that this process just left has no session file, so
-  its entries wait 5 minutes.
-- The flush sends the entries of any `pi-` key, also one of another repository. Each entry
-  uses the grant of its own binding.
+- The source is the core `stagedSessionKeys` with the prefix `pi-`, so a session without a
+  session file (`--no-session`) counts too. The extension does not scan the Pi session folder.
+  It reads only the header line of `previousSessionFile`.
+- The flush uses the core `currentBindingOnly`. It sends and counts only entries of the
+  binding of this repository, so the pending line and the flush hint are about this
+  repository. Entries of other repositories stay for a session there. The core moves an entry
+  whose binding is gone to the owner list as `binding_removed`.
+- The liveness record is a user-only file under `<memory state>/pi-live/`. It holds the key,
+  the process ID and a random token of the session runtime. The extension writes it to a
+  temporary file and renames it, and reads it only after an `lstat` check.
+- At `session_shutdown`, a runtime removes the record only when it holds its own process ID
+  and token.
+- A record whose process exists keeps the key with that runtime, also in this process. A
+  record whose process is gone is removed. A record whose file and core state are both older
+  than 24 hours expires and is removed, because its process ID can name another process now.
+- Without a record, a key whose core state changed in the last 5 minutes can belong to a live
+  runtime, so the extension skips it. The session that this process just left is the only
+  exception. An ephemeral session that this process just left has no session file, so its
+  entries wait 5 minutes.
 
 Entries that stay staged go at a later session start, or with the flush command, which the
 core `flushCommand` builds. When entries stay staged, the notice names it:

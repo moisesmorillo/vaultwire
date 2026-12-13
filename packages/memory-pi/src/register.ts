@@ -8,7 +8,7 @@
 import { untilAborted } from "@memory-pi/abort";
 import { sessionContext } from "@memory-pi/context";
 import { copiesBranchRecall, RECALL_MESSAGE_TYPE } from "@memory-pi/inherited";
-import { clearLive, markLive } from "@memory-pi/live";
+import { clearLive, type LiveOwner, markLive } from "@memory-pi/live";
 import type {
 	PiContext,
 	PiExtensionApi,
@@ -84,6 +84,8 @@ export interface MemoryCore {
 	sessionWrittenAt: typeof sessionWrittenAt;
 	/** Process ID of this Pi process, for its liveness file. */
 	pid: number;
+	/** New random token of one session runtime, for its liveness file. */
+	newToken: () => string;
 	/** Whether a process exists. */
 	isAlive: (pid: number) => boolean;
 }
@@ -119,12 +121,13 @@ function recallResult(outcome: DeliberateOutcome): PiToolResult {
  *   prompt from another extension starts no turn, no recall and no user statement. A context
  *   becomes one hidden message. A notice goes to the user only, and no handler opens a browser.
  * - `session_start`: write the liveness file of this session, then flush the entries that
- *   ended Pi sessions left staged, oldest first, within one flush budget.
+ *   ended Pi sessions left staged for the binding of this repository, oldest first, within one
+ *   flush budget. Entries of other repositories stay for a session there.
  * - `agent_settled`: flush within the core budget, also after an abort, because the staged
  *   entries belong to the finished turn. The user sees only the line that the core reports.
  * - `tool_result`: pass the raw fields of each `bash` call to the core, which decides whether
  *   the run is test evidence. The tool result does not change.
- * - `session_shutdown`: send nothing and remove the liveness file. At quit only, wait for
+ * - `session_shutdown`: send nothing and remove the liveness file of this runtime. At quit only, wait for
  *   pending flush writes and token refreshes within one shared budget.
  * - Tools `memory_propose` and `memory_recall`: local staging and deliberate recall, with the
  *   core result shapes. A refusal is an error result for the model.
@@ -137,6 +140,8 @@ export function registerMemoryExtension(
 	core: MemoryCore,
 ): void {
 	let built: Promise<MemoryRuntime> | undefined;
+	/** Owner of the liveness file of this session runtime: this process and a new token. */
+	const owner: LiveOwner = { pid: core.pid, token: core.newToken() };
 	let inputSource: PiInputEvent["source"] | undefined;
 
 	/**
@@ -197,15 +202,17 @@ export function registerMemoryExtension(
 			const memory = await runtime();
 			if (!memory) return undefined;
 			const currentKey = sessionContext(ctx).sessionKey;
-			await markLive(memory, currentKey, core.pid).catch(() => {});
+			await markLive(memory, currentKey, owner).catch(() => {});
 			const deadline = core.clock() + FLUSH_BUDGET_MS;
 			const keys = await strandedSessionKeys({
 				runtime: memory,
 				currentKey,
 				previousSessionFile: event.previousSessionFile,
-				stagedKeys: await core.stagedSessionKeys(memory),
+				stagedKeys: await core.stagedSessionKeys(memory, {
+					prefix: "pi-",
+					expired: () => core.clock() >= deadline,
+				}),
 				writtenAt: (key) => core.sessionWrittenAt(memory, key),
-				pid: core.pid,
 				isAlive: core.isAlive,
 				now: core.now(),
 				expired: () => core.clock() >= deadline,
@@ -216,7 +223,7 @@ export function registerMemoryExtension(
 				const report = await core.flushStaged(
 					memory,
 					{ sessionKey: key, hostSessionId: key, cwd: ctx.cwd },
-					{ budgetMs },
+					{ budgetMs, currentBindingOnly: true },
 				);
 				if (!report.message) continue;
 				const pending = report.pending.uncertain + report.pending.deferred;
@@ -266,7 +273,8 @@ export function registerMemoryExtension(
 	pi.on("session_shutdown", async (event, ctx) => {
 		try {
 			const memory = await runtime();
-			if (memory) await clearLive(memory, sessionContext(ctx).sessionKey);
+			if (memory)
+				await clearLive(memory, sessionContext(ctx).sessionKey, owner);
 		} catch {
 			// A stale liveness file names this process, which then counts as ended.
 		}
