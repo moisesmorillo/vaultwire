@@ -124,6 +124,7 @@ export const McpListNotesInputSchema = z
  * Validate one path, an optional revision-pinned UTF-16 fragment, and URL policy.
  *
  * The MCP application includes the bridge URL unless callers set the switch false.
+ * `exclude_frontmatter` true returns only body text of the full-note `offset`/`length` window.
  */
 export const McpReadNoteInputSchema = z
 	.object({
@@ -132,6 +133,7 @@ export const McpReadNoteInputSchema = z
 		offset: z.number().int().nonnegative().max(1_000_000).optional(),
 		length: z.number().int().positive().max(1_000_000).optional(),
 		include_url: z.boolean().optional(),
+		exclude_frontmatter: z.boolean().optional(),
 	})
 	.strict();
 
@@ -556,6 +558,8 @@ export const McpListNotesResultSchema = z
  * MCP note-read result without a second text copy of note content.
  *
  * The optional URL identifies the path, not the ETag or selected revision.
+ * `body_offset` is present only for an `exclude_frontmatter` read with content: the UTF-16 body
+ * start in the full note. The ETag stays the full-note ETag.
  */
 export const McpReadNoteResultSchema = z
 	.object({
@@ -565,6 +569,7 @@ export const McpReadNoteResultSchema = z
 		content: z.string().optional(),
 		truncated: z.boolean(),
 		url: OptionalMcpNoteBridgeUrlSchema,
+		body_offset: z.number().int().nonnegative().safe().optional(),
 	})
 	.strict();
 

@@ -196,6 +196,7 @@ describe("bounded read HTTP routes", () => {
 			"/v1/changes?epoch=0123456789abcdef0123456789abcdef&since=-1",
 			"/v1/changes?epoch=0123456789abcdef0123456789abcdef&since=0&limit=1001",
 			"/v1/history/note.md?page=%",
+			"/v1/files/note.md?exclude_frontmatter=true",
 		]) {
 			const response = await SELF.fetch(`https://worker.invalid${route}`);
 			expect(response.status, route).toBe(400);

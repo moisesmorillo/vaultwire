@@ -584,6 +584,7 @@ function toolFailure(
 	failure:
 		| FileFailure
 		| { kind: "result_too_large" }
+		| { kind: "frontmatter_too_large" }
 		| { kind: "internal_error" },
 	epoch: string,
 	tool: string,
@@ -595,7 +596,13 @@ function toolFailure(
 					error: failure.kind,
 					message: "Narrow the request to reduce the result size.",
 				}
-			: encodeFileFailure(failure).body;
+			: failure.kind === "frontmatter_too_large"
+				? {
+						error: failure.kind,
+						message:
+							"The frontmatter does not end in the first 65,536 UTF-16 code units. Read the note without exclude_frontmatter.",
+					}
+				: encodeFileFailure(failure).body;
 	const { error, ...details } = body;
 	const occupied = createOnly && error === "precondition_failed";
 	const structuredContent = McpToolErrorSchema.parse({
@@ -1092,7 +1099,7 @@ export function createMcpServer(
 		"read_note",
 		{
 			description:
-				"Read a note or a bounded UTF-16 fragment. Results include an HTTPS open URL when the configured origin and path support the bridge. Set include_url to false to omit the URL.",
+				"Read a note or a bounded UTF-16 fragment. Results include an HTTPS open URL when the configured origin and path support the bridge. Set include_url to false to omit the URL. Set exclude_frontmatter to true to read only the body; the result adds body_offset, and offset and length stay full-note offsets. Never build an update_note from body-only content.",
 			inputSchema: fromJsonSchema(McpReadNoteToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(McpReadNoteOutputSchema as JsonSchemaType),
 		},
@@ -1223,7 +1230,7 @@ export function createMcpServer(
 		"read_notes",
 		{
 			description:
-				"Read up to 25 notes in one call. Each item is {path, etag?, offset?, length?} with the read_note rules, and the result keeps input order. An equal later item returns duplicate_of with the index of the first one. A failed item returns ok false with its code, such as not_found; other items still return. The serialized items stop at 3,500,000 bytes in total: the first item past that budget and all later items return batch_budget_exceeded, so read them in a new call. After an uncertain read or an overload, items that did not start return batch_stopped; retry them later. Items include an HTTPS open URL unless include_url is false.",
+				"Read up to 25 notes in one call. Each item is {path, etag?, offset?, length?, exclude_frontmatter?} with the read_note rules, and the result keeps input order. A body-only item adds body_offset; never build an update_note from body-only content. An equal later item returns duplicate_of with the index of the first one. A failed item returns ok false with its code, such as not_found; other items still return. The serialized items stop at 3,500,000 bytes in total: the first item past that budget and all later items return batch_budget_exceeded, so read them in a new call. After an uncertain read or an overload, items that did not start return batch_stopped; retry them later. Items include an HTTPS open URL unless include_url is false.",
 			inputSchema: fromJsonSchema(McpReadNotesToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(McpReadNotesOutputSchema as JsonSchemaType),
 		},

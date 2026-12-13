@@ -526,7 +526,11 @@ export const TextMutationBeginResultSchema = z.discriminatedUnion("ok", [
 	z.object({ ok: z.literal(false), failure: FileFailureSchema }).strict(),
 ]);
 
-/** Request for a current or historical inline text revision. */
+/**
+ * Request for a current or historical inline text revision.
+ * `exclude_frontmatter` selects only the body part of the `offset`/`length` window. `/v1` never
+ * sends it; MCP body-only reads do.
+ */
 export const TextReadRequestSchema = z
 	.object({
 		path: PathSchema,
@@ -534,6 +538,7 @@ export const TextReadRequestSchema = z
 		rev: z.number().int().positive().safe().optional(),
 		offset: z.number().int().nonnegative().safe().optional(),
 		length: z.number().int().nonnegative().safe().optional(),
+		exclude_frontmatter: z.boolean().optional(),
 	})
 	.strict()
 	.superRefine((request, ctx) => {
@@ -545,7 +550,12 @@ export const TextReadRequestSchema = z
 		}
 	});
 
-/** Inline text response, including nullable tombstones and UTF-16 range fragments. */
+/**
+ * Inline text response, including nullable tombstones and UTF-16 range fragments.
+ * `body_offset` is present only for a live read that requested `exclude_frontmatter`: the UTF-16
+ * body start in the full note, or null when the frontmatter does not end in the first 65,536
+ * units. Null comes with an empty fragment. `offset` is then the start of the selected window.
+ */
 export const TextReadResponseSchema = z
 	.object({
 		path: PathSchema,
@@ -560,6 +570,7 @@ export const TextReadResponseSchema = z
 		offset: z.number().int().nonnegative().safe(),
 		length: z.number().int().nonnegative().safe(),
 		truncated: z.boolean(),
+		body_offset: z.number().int().nonnegative().safe().nullable().optional(),
 	})
 	.strict()
 	.superRefine((response, ctx) => {

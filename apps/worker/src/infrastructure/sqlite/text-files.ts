@@ -39,6 +39,12 @@ import type {
 } from "@worker/application/blobs";
 import { FileOperationDenied } from "@worker/application/files";
 import type { ImmutableFileCommand } from "@worker/application/history";
+import {
+	bodyReadWindow,
+	FRONTMATTER_LOOKAHEAD_UNITS,
+	FRONTMATTER_PREFIX_UNITS,
+	frontmatterBodyOffset,
+} from "@worker/application/markdown-sections";
 import { prepareTextPayload } from "@worker/application/text-payload";
 import {
 	assertPolicyInTransaction,
@@ -413,7 +419,12 @@ export class SqliteTextStore {
 		}
 	}
 
-	/** Select text under current policy. A supplied response ticket also fences selection in the same transaction. */
+	/**
+	 * Select text under current policy. A supplied response ticket also fences selection in the same transaction.
+	 * With `exclude_frontmatter`, a live revision finds its body start on the stored text and returns only the
+	 * body part of the window, with `body_offset`. A frontmatter that does not end in the first 65,536 UTF-16
+	 * units gives `body_offset: null` and an empty fragment. Tombstones carry no `body_offset`.
+	 */
 	async readText(
 		context: AuthorizationContext,
 		request: TextReadRequest,
@@ -517,6 +528,43 @@ export class SqliteTextStore {
 						ok: false as const,
 						failure: { kind: "not_implemented" as const },
 					};
+				if (value.exclude_frontmatter === true && !deleted) {
+					const window = FRONTMATTER_PREFIX_UNITS + FRONTMATTER_LOOKAHEAD_UNITS;
+					const bodyOffset = frontmatterBodyOffset(
+						fullText.slice(0, window),
+						fullText.length <= window,
+					);
+					const selection =
+						bodyOffset === null
+							? {
+									start: value.offset ?? 0,
+									end: value.offset ?? 0,
+									truncated: true,
+								}
+							: bodyReadWindow(
+									fullText.length,
+									bodyOffset,
+									value.offset ?? 0,
+									value.length,
+								);
+					const content = fullText.slice(selection.start, selection.end);
+					const body: TextReadResponse = TextReadResponseSchema.parse({
+						path: row.path,
+						etag: formatETag(epoch, row.rev),
+						hash: row.hash,
+						size: row.size,
+						kind: "text",
+						deleted,
+						origin: row.origin,
+						updated_at: row.at,
+						content,
+						offset: selection.start,
+						length: content.length,
+						truncated: selection.truncated,
+						body_offset: bodyOffset,
+					});
+					return { ok: true as const, body };
+				}
 				const offset = value.offset ?? 0;
 				const selected = fullText.slice(
 					offset,

@@ -536,3 +536,126 @@ describe("MCP note read cancellation", () => {
 		expect(completion).toBe("uncertain");
 	});
 });
+
+/**
+ * Fake gateway and store for one live blob-stored note. The store returns the UTF-8 bytes in
+ * chunks of `chunk` bytes, so multibyte characters and the boundary window cross chunk edges.
+ */
+function blobNote(note: string, chunk: number) {
+	const bytes = new TextEncoder().encode(note);
+	let pulled = 0;
+	let cancelled = false;
+	const gateway = {
+		authorize: async () => ({
+			ok: true as const,
+			ticket: { id: "mcp-body-ticket", expires_at: 1_000 },
+		}),
+		readText: async () => ({
+			ok: false as const,
+			failure: { kind: "not_implemented" as const },
+		}),
+		readBlobMetadata: async () => ({
+			ok: true as const,
+			body: {
+				path: "Agents/body.md",
+				etag: '"0123456789abcdef0123456789abcdef.1"',
+				hash: "a".repeat(64),
+				size: bytes.byteLength,
+				kind: "blob" as const,
+				deleted: false,
+				origin: "mcp-client",
+				updated_at: 1,
+				large: true,
+			},
+		}),
+		finishAdmission: async () => ({ ok: true as const }),
+	} satisfies Parameters<typeof readMcpNote>[0];
+	const store: BlobContentStore = {
+		head: async () => undefined,
+		putVerified: async ({ payload_hash, size }) => ({
+			hash: payload_hash,
+			size,
+		}),
+		read: async () => {
+			let offset = 0;
+			return new ReadableStream<Uint8Array>({
+				/** Deliver the next fixed-size byte chunk. */
+				pull(controller) {
+					if (offset >= bytes.byteLength) return controller.close();
+					controller.enqueue(bytes.slice(offset, offset + chunk));
+					offset += chunk;
+					pulled = offset;
+				},
+				/** Record that the reader stopped before the stream end. */
+				cancel() {
+					cancelled = true;
+				},
+			});
+		},
+	};
+	return {
+		gateway,
+		store,
+		/** Bytes that the reader pulled and whether it cancelled the stream. */
+		stats: () => ({ pulled, cancelled }),
+	};
+}
+
+describe("MCP blob body reads", () => {
+	it.each([1, 3, 7, 65_536, 2_000_000])(
+		"finds the boundary and selects the body window across %i-byte chunks",
+		async (chunk) => {
+			const head = `---\nemoji: 💖é\n${"k: v\n".repeat(13_000)}---\r\n`;
+			const note = `${head}# Body 💖\n${"line\n".repeat(50)}`;
+			const { gateway, store } = blobNote(note, chunk);
+			const full = await readMcpNote(
+				gateway,
+				identity,
+				{ path: "Agents/body.md", exclude_frontmatter: true },
+				store,
+			);
+			expect(full).toMatchObject({
+				ok: true,
+				value: { body_offset: head.length, truncated: false },
+			});
+			if (full.ok)
+				expect(full.value.content === note.slice(head.length)).toBe(true);
+			const window = await readMcpNote(
+				gateway,
+				identity,
+				{
+					path: "Agents/body.md",
+					offset: 3,
+					length: head.length + 4,
+					exclude_frontmatter: true,
+				},
+				store,
+			);
+			expect(window).toMatchObject({
+				ok: true,
+				value: {
+					body_offset: head.length,
+					content: note.slice(head.length, head.length + 7),
+					truncated: true,
+				},
+			});
+		},
+	);
+
+	it("stops the stream after the prefix when the frontmatter is too large", async () => {
+		const note = `---\n${"a: 1\n".repeat(200_000)}---\nbody`;
+		const { gateway, store, stats } = blobNote(note, 4_096);
+		const outcome = await readMcpNote(
+			gateway,
+			identity,
+			{ path: "Agents/body.md", exclude_frontmatter: true },
+			store,
+		);
+		expect(outcome).toMatchObject({
+			ok: false,
+			failure: { kind: "frontmatter_too_large" },
+		});
+		expect(stats().pulled).toBeLessThan(200_000);
+		expect(stats().cancelled).toBe(true);
+	});
+});
