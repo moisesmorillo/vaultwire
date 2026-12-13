@@ -15,6 +15,7 @@ import type {
 	McpReadSectionInput,
 	McpReadSectionResult,
 	McpSearchNotesResult,
+	MetadataManifestRow,
 	SearchRequest,
 } from "@vaultwire/protocol";
 import {
@@ -94,8 +95,12 @@ export type McpEpochOutcome =
 	| { ok: true; epoch: string }
 	| { ok: false; failure: FileFailure };
 
-/** Build a path-only bridge URL from the configured canonical Worker origin. */
-function noteBridgeUrl(
+/**
+ * Build a path-only bridge URL from the configured canonical Worker origin.
+ * Returns no URL when `include` is false, the origin is missing or not a bare HTTPS origin, or
+ * the path is not bridge-eligible.
+ */
+export function noteBridgeUrl(
 	path: string,
 	origin: string | undefined,
 	include: boolean,
@@ -195,6 +200,22 @@ export function ownMcpReadPreparationFailure<T extends object>(
 		: { ok: false, failure: opened.failure };
 }
 
+/**
+ * Attach the response owner of one completed single-ticket read to its outcome.
+ * The read work has ended, so cancellation has nothing to join. `finish` settles the durable
+ * admission once, as uncertain when either the read or the response was uncertain.
+ */
+export function ownedMcpReadOutcome<T extends object>(
+	outcome: McpReadOutcome<T>,
+	completion: AdmissionCompletion,
+	finish: (completion: AdmissionCompletion) => Promise<AdmissionFinishResult>,
+): McpReadOutcome<T> {
+	return {
+		...outcome,
+		owner: createMcpReadOwner(completion, async () => {}, finish),
+	};
+}
+
 /** Combine application certainty with response producer completion before durable finish. */
 function createMcpReadOwner(
 	completion: AdmissionCompletion,
@@ -220,7 +241,52 @@ function createMcpReadOwner(
 }
 
 /**
- * Traverse bounded manifest batches and bound matching MCP result rows and bytes.
+ * Traverse bounded manifest batches and keep the selected rows within the MCP list budget.
+ * `select` chooses rows; only chosen rows count against the budget. `toEntry` builds one
+ * result row; undefined means the row lacks required metadata and fails the list with
+ * `internal_error`. More than the budget, or a manifest that still has a next page, returns
+ * `result_too_large` without a partial list. Read ownership transfers with the outcome.
+ */
+export async function listMcpManifestEntries<Entry extends object>(
+	gateway: McpNotesGateway,
+	identity: AuthorizationContext,
+	signal: AbortSignal | undefined,
+	select: (row: MetadataManifestRow) => boolean,
+	toEntry: (row: MetadataManifestRow) => Entry | undefined,
+): Promise<McpReadOutcome<{ entries: Entry[] }>> {
+	const opened = await openManifestRead(
+		gateway,
+		identity,
+		undefined,
+		signal,
+		MCP_MANIFEST_SCAN_LIMIT,
+	);
+	if (!opened.ok)
+		return ownMcpReadPreparationFailure<{ entries: Entry[] }>(opened);
+	return settleMcpRead(opened.body, async () => {
+		const entries: Entry[] = [];
+		const budget = new McpListResultBudget();
+		for (;;) {
+			const batch = await opened.body.readBatch();
+			for (const row of batch.rows) {
+				if (!select(row)) continue;
+				const entry = toEntry(row);
+				if (entry === undefined)
+					return { ok: false, failure: { kind: "internal_error" } };
+				if (!budget.add(entry))
+					return { ok: false, failure: { kind: "result_too_large" } };
+				entries.push(entry);
+			}
+			if (batch.next_page !== null)
+				return { ok: false, failure: { kind: "result_too_large" } };
+			if (batch.done)
+				return { ok: true, epoch: opened.body.body.epoch, value: { entries } };
+		}
+	});
+}
+
+/**
+ * List live Markdown and Canvas notes within the shared MCP list budget.
  *
  * Include eligible HTTPS links when the option is omitted or true. False omits
  * the URL field. Paths without a trusted origin or with ambiguous `#` stay unlinked.
@@ -238,57 +304,29 @@ export async function listMcpNotes(
 	glob?: string,
 ): Promise<McpReadOutcome<Pick<McpListNotesResult, "entries">>> {
 	const matcher = glob === undefined ? undefined : compilePathGlob(glob);
-	const opened = await openManifestRead(
+	return listMcpManifestEntries(
 		gateway,
 		identity,
-		undefined,
 		signal,
-		MCP_MANIFEST_SCAN_LIMIT,
+		(row) =>
+			!row.deleted &&
+			(classifyFilePath(row.path) === "markdown" ||
+				classifyFilePath(row.path) === "canvas") &&
+			(includeLarge || !row.large) &&
+			(prefix === undefined || row.path.startsWith(prefix)) &&
+			(matcher === undefined || matcher.matches(row.path)),
+		(row): McpListNotesResult["entries"][number] | undefined =>
+			row.updated_at === undefined
+				? undefined
+				: {
+						path: row.path,
+						etag: row.etag,
+						size: row.size,
+						updated_at: row.updated_at,
+						large: row.large,
+						...noteBridgeUrl(row.path, publicWorkerOrigin, includeUrl),
+					},
 	);
-	if (!opened.ok)
-		return ownMcpReadPreparationFailure<Pick<McpListNotesResult, "entries">>(
-			opened,
-		);
-	return settleMcpRead(opened.body, async () => {
-		const entries: McpListNotesResult["entries"][number][] = [];
-		const budget = new McpListResultBudget();
-		for (;;) {
-			const batch = await opened.body.readBatch();
-			for (const row of batch.rows) {
-				if (
-					row.deleted ||
-					(classifyFilePath(row.path) !== "markdown" &&
-						classifyFilePath(row.path) !== "canvas") ||
-					(!includeLarge && row.large) ||
-					(prefix !== undefined && !row.path.startsWith(prefix)) ||
-					(matcher !== undefined && !matcher.matches(row.path))
-				)
-					continue;
-				if (row.updated_at === undefined)
-					return { ok: false, failure: { kind: "internal_error" } };
-				const bridgeUrl = noteBridgeUrl(
-					row.path,
-					publicWorkerOrigin,
-					includeUrl,
-				);
-				const entry = {
-					path: row.path,
-					etag: row.etag,
-					size: row.size,
-					updated_at: row.updated_at,
-					large: row.large,
-					...bridgeUrl,
-				};
-				if (!budget.add(entry))
-					return { ok: false, failure: { kind: "result_too_large" } };
-				entries.push(entry);
-			}
-			if (batch.next_page !== null)
-				return { ok: false, failure: { kind: "result_too_large" } };
-			if (batch.done)
-				return { ok: true, epoch: opened.body.body.epoch, value: { entries } };
-		}
-	});
 }
 
 /**
@@ -432,13 +470,9 @@ export async function readMcpNote(
 				: unexpectedFailure(error),
 		};
 	}
-	const owner = createMcpReadOwner(
-		completion,
-		async () => {},
-		(effectiveCompletion) =>
-			gateway.finishAdmission(identity, begun.ticket.id, effectiveCompletion),
+	return ownedMcpReadOutcome(outcome, completion, (effectiveCompletion) =>
+		gateway.finishAdmission(identity, begun.ticket.id, effectiveCompletion),
 	);
-	return { ...outcome, owner };
 }
 
 /**

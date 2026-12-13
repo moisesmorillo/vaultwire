@@ -71,6 +71,14 @@ Vaultwire gives you an Obsidian vault through MCP tools. Each change makes a new
 - `update_base`: replace a Base at its exact `etag`.
 - `delete_base`: delete a Base at its exact `etag`. It needs `vault:delete`.
 
+### Attachments
+
+An attachment is a file that is not Markdown, Canvas, or Base, for example a PDF or an image.
+
+- `list_attachments`: list the attachments with `size`, `content_type`, and `etag`. Use `prefix` or `glob` as in `list_notes`.
+- `read_attachment`: read one whole attachment as base64 in `content_base64`. The limit is 1,000,000 bytes. A PNG, JPEG, GIF, or WebP file also comes as an image.
+- `upload_attachment`: create an attachment only at an absent path, at the current `epoch`. Send the bytes as base64 in `content_base64`. The limit is 1,000,000 bytes. The path must not end with `.md`, `.canvas`, or `.base`.
+
 ## Workflows
 
 ### Get context for a task
@@ -160,6 +168,13 @@ Sort order is not meaning order. `sort` compares string properties by UTF-16 cod
 5. Call `create_base` with the current `epoch`, or `update_base` with the exact `etag`.
 6. Call `read_base` again to verify the change.
 
+### Add an attachment
+
+1. Get the current `epoch` from any tool result.
+2. Encode the file bytes as standard base64. Optionally compute the SHA-256 digest as lowercase hex.
+3. Call `upload_attachment` with `path`, `epoch`, `content_base64`, `sha256`, and a fresh `idempotency_key`.
+4. To link the file from a note, add an Obsidian link such as `![[scan.pdf]]` with a note edit.
+
 ### Recover a note
 
 1. Call `get_history` with the path. Each entry has `etag`, `deleted`, `origin`, and `at`. The last entry is the newest revision.
@@ -197,6 +212,8 @@ A tool error has `isError: true` and a `code` in `structuredContent`. Each error
 - `task_not_found`, `task_not_unique`, or `task_unchanged`: read the task list again. Use `block_id` when two tasks have the same text. `task_unchanged` means that the task already has the state.
 - `unsupported_append_kind`: the server keeps this note as a large file (above 1 MB), or the file kind does not allow this edit. Ask the user.
 - `text_too_large`: the result is larger than 1 MB. Write less text, or use a new note.
+- `blob_too_large`: the attachment is larger than 1,000,000 bytes. Ask the user to add the file in Obsidian.
+- `blob_integrity_mismatch`: the `sha256` value does not match the bytes. Encode the file again and retry.
 - `result_too_large`: the result is too large. Set `include_url` to false, read a fragment with `offset` and `length`, or use a narrower `prefix` or `glob`.
 - `revision_pruned`: the server no longer keeps this revision. Choose a different revision from `get_history`.
 - `capacity_exceeded`: the vault is full. Tell the user.

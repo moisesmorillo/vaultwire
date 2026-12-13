@@ -679,6 +679,8 @@ export async function handleMcpHttp(
 			"list_bases",
 			"read_base",
 			"validate_base",
+			"list_attachments",
+			"read_attachment",
 		]);
 		if (typeof callName === "string" && readTools.has(callName)) {
 			if (!identity.scopes.includes("vault:read")) {

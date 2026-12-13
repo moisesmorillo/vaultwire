@@ -13,6 +13,7 @@ import type {
 } from "@vaultwire/protocol";
 import { classifyFilePath } from "@vaultwire/protocol";
 import {
+	type AdmissionByteReservation,
 	LOCAL_ADMISSION_RETRY_SECONDS,
 	REST_BODY_BYTE_ALLOWANCE,
 } from "@worker/application/admission-budget";
@@ -89,6 +90,8 @@ export type BlobPutGateway = Pick<
 /**
  * Authorize declared bytes before storage and retain capacity until all started operation work settles.
  * Optional response production also holds capacity after operation cleanup.
+ * An optional inherited reservation (the MCP request envelope) covers the body bytes, so the
+ * body slot charges no second byte allowance. Without it the slot reserves the REST allowance.
  */
 export async function executeBlobPut(
 	gateway: BlobPutGateway,
@@ -100,10 +103,12 @@ export async function executeBlobPut(
 	body: ReadableStream<Uint8Array>,
 	signal: AbortSignal,
 	responseProduction?: Promise<void>,
+	byteReservation?: AdmissionByteReservation,
 ): Promise<TextMutationResult> {
 	const release = tryAcquireBodySlot(
 		responseProduction,
 		REST_BODY_BYTE_ALLOWANCE,
+		byteReservation,
 	);
 	if (!release)
 		return {

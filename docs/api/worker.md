@@ -62,6 +62,18 @@ MCP note mutation tools refuse `.base` paths with `invalid_request`; native Base
 
 There is no `query_base` tool or query engine. Base validation proves bounded structural validity only. It does not prove Obsidian UI behavior.
 
+## MCP attachment tools
+
+An attachment is a file whose path is not Markdown, Canvas, or Base. The three tools use the existing blob authority and return the current `epoch`. They add no HTTP route.
+
+| Tool | Scope | Request | Result |
+| --- | --- | --- | --- |
+| `list_attachments` | `vault:read` | `prefix?`, `glob?`, `include_url?` | Live attachment rows with `path`, `size`, `content_type`, `etag`, and `url` |
+| `read_attachment` | `vault:read` | `path`, `etag?`, `include_url?` | The whole file as base64, at most 1,000,000 bytes |
+| `upload_attachment` | `vault:write` | `path`, `epoch`, `content_base64`, `sha256?`, `idempotency_key?` | Create-only receipt with `etag`, `size`, and `hash` |
+
+The upload decodes strict base64, checks the optional SHA-256 digest, and then runs the same `executeBlobPut` path as `PUT /v1/files/*path`. Spec §8 lists the errors.
+
 ## Production configuration
 
 `apps/worker/wrangler.production.jsonc` sets the Worker name and `VAULT_OBJECT_NAME` to `vaultwire`. It binds the `Vault` Durable Object, OAuth KV, blob storage, and backup storage. Its released `vaultwire-transfer-v1` migration remains in the configuration history. This migration records the prior namespace transfer. The `vaultwire` object key selects a new, empty registry. Old revision history and export lists remain in the old object.

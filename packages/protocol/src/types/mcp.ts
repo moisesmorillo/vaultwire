@@ -6,11 +6,15 @@ import type {
 	McpDeleteNoteInputSchema,
 	McpGetHistoryInputSchema,
 	McpHistoryResultSchema,
+	McpListAttachmentsInputSchema,
+	McpListAttachmentsResultSchema,
 	McpListBasesInputSchema,
 	McpListBasesResultSchema,
 	McpListNotesInputSchema,
 	McpListNotesResultSchema,
 	McpMutationOutputSchema,
+	McpReadAttachmentInputSchema,
+	McpReadAttachmentResultSchema,
 	McpReadBaseInputSchema,
 	McpReadBaseResultSchema,
 	McpReadNoteInputSchema,
@@ -25,6 +29,8 @@ import type {
 	McpToolErrorSchema,
 	McpUpdateBaseInputSchema,
 	McpUpdateNoteInputSchema,
+	McpUploadAttachmentInputSchema,
+	McpUploadAttachmentResultSchema,
 	McpValidateBaseInputSchema,
 	McpValidateBaseResultSchema,
 } from "@protocol/schemas/mcp";
@@ -88,3 +94,28 @@ export type McpGetHistoryInput = z.infer<typeof McpGetHistoryInputSchema>;
 export type McpHistoryResult = z.infer<typeof McpHistoryResultSchema>;
 /** Bounded epoch-bearing application error returned only after authorized work. */
 export type McpToolError = z.infer<typeof McpToolErrorSchema>;
+
+/** Validated attachment list filters and URL switch for list_attachments. */
+export type McpListAttachmentsInput = z.infer<
+	typeof McpListAttachmentsInputSchema
+>;
+/** Epoch-bearing live attachment metadata returned by list_attachments. */
+export type McpListAttachmentsResult = z.infer<
+	typeof McpListAttachmentsResultSchema
+>;
+/** Validated create-only attachment upload with strict base64 bytes. */
+export type McpUploadAttachmentInput = z.infer<
+	typeof McpUploadAttachmentInputSchema
+>;
+/** Upload receipt with the stored byte size and SHA-256 digest. */
+export type McpUploadAttachmentResult = z.infer<
+	typeof McpUploadAttachmentResultSchema
+>;
+/** Validated attachment path, optional exact ETag, and URL switch for read_attachment. */
+export type McpReadAttachmentInput = z.infer<
+	typeof McpReadAttachmentInputSchema
+>;
+/** Epoch-bearing whole attachment as base64 with its derived media type. */
+export type McpReadAttachmentResult = z.infer<
+	typeof McpReadAttachmentResultSchema
+>;
