@@ -28,14 +28,16 @@ export type TestRunRefusal =
 	| "unsafe_text"
 	| "background"
 	| "interrupted"
-	| "masked_exit_status";
+	| "masked_exit_status"
+	| "not_a_test_runner";
 
 /**
  * Reason why `run` is no evidence, or `null` when the adapter can record it. It refuses an
  * empty command, a command over {@link MAX_TEST_COMMAND_BYTES} or one that fails the text safety
- * check (no candidate could cite it), a background or interrupted run (no known outcome), and a
+ * check (no candidate could cite it), a background or interrupted run (no known outcome), a
  * command whose exit status can differ from the status of the command that the model ran
- * ({@link exitStatusCanBeMasked}).
+ * ({@link exitStatusCanBeMasked}), and a command that is not a known test runner
+ * ({@link runsTestRunner}).
  */
 export function classifyTestRun(run: TestRun): TestRunRefusal | null {
 	if (run.command === "") return "empty";
@@ -45,6 +47,7 @@ export function classifyTestRun(run: TestRun): TestRunRefusal | null {
 	if (run.background === true) return "background";
 	if (run.interrupted === true) return "interrupted";
 	if (exitStatusCanBeMasked(run.command)) return "masked_exit_status";
+	if (!runsTestRunner(run.command)) return "not_a_test_runner";
 	return null;
 }
 
@@ -63,22 +66,6 @@ interface Segment {
 	/** Separator after the command: `&&`, `;` or `|`. Absent for the last command. */
 	separator?: "&&" | ";" | "|";
 }
-
-/**
- * Programs that run other shell text, or change how the shell reports a status, as the first
- * word of a simple command: `sh -c '... ; true'` hides a status as well as `;` does.
- */
-const WRAPPER_PROGRAMS: ReadonlySet<string> = new Set([
-	"sh",
-	"bash",
-	"zsh",
-	"dash",
-	"eval",
-	"trap",
-	"exec",
-	"setsid",
-	"xargs",
-]);
 
 /** Pattern of a variable assignment word, such as `FOO=1`. */
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -181,37 +168,132 @@ function programName(word: string): string {
 }
 
 /**
- * True when a simple command runs a wrapper program, or `env -S`: after leading assignments,
- * and through `env` with its options and assignments.
+ * Known test runners: the leading words that a test command starts with, after assignments.
+ * `bundle exec` must be followed by another runner.
  */
-function runsWrapper(words: readonly Word[]): boolean {
-	let index = 0;
-	while (index < words.length && ASSIGNMENT.test(words[index]?.text ?? ""))
-		index += 1;
-	const first = words[index]?.text;
-	if (first === undefined) return false;
-	if (WRAPPER_PROGRAMS.has(programName(first))) return true;
-	if (programName(first) !== "env") return false;
-	for (const word of words.slice(index + 1)) {
-		if (word.text.startsWith("-S") || word.text.startsWith("--split-string"))
-			return true;
-		if (word.text.startsWith("-") || ASSIGNMENT.test(word.text)) continue;
-		return WRAPPER_PROGRAMS.has(programName(word.text));
-	}
-	return false;
-}
+const TEST_RUNNERS: readonly (readonly string[])[] = [
+	["bun"],
+	["bunx"],
+	["npm"],
+	["npx"],
+	["pnpm"],
+	["yarn"],
+	["node", "--test"],
+	["deno", "test"],
+	["vitest"],
+	["jest"],
+	["pytest"],
+	["python", "-m", "pytest"],
+	["python3", "-m", "pytest"],
+	["go", "test"],
+	["cargo", "test"],
+	["make"],
+	["gradle"],
+	["./gradlew"],
+	["mvn"],
+	["dotnet", "test"],
+	["rspec"],
+	["bundle", "exec"],
+	["mix", "test"],
+	["swift", "test"],
+	["ctest"],
+];
+
+/** JavaScript runners that can evaluate inline code with an option. */
+const SCRIPT_RUNNERS: ReadonlySet<string> = new Set([
+	"bun",
+	"bunx",
+	"npm",
+	"npx",
+	"pnpm",
+	"yarn",
+	"node",
+	"deno",
+]);
+
+/** Options of {@link SCRIPT_RUNNERS} that run inline code or shell text. */
+const INLINE_CODE_OPTIONS =
+	/^(-e|-c|-p|--eval|--call|--print|--shell-mode)(=.*)?$/;
+
+/** Shell programs that no runner argument may name, as in `bunx sh -c '…'`. */
+const SHELL_PROGRAMS: ReadonlySet<string> = new Set([
+	"sh",
+	"bash",
+	"zsh",
+	"dash",
+	"ksh",
+	"mksh",
+	"fish",
+	"csh",
+	"tcsh",
+	"busybox",
+]);
+
+/** Programs that may follow a test runner in a pipeline after `set -o pipefail`. */
+const PIPE_SINKS: ReadonlySet<string> = new Set(["tail", "tee", "cat"]);
 
 /**
- * True when the first simple command is `set` with `pipefail` turned on, as in
- * `set -o pipefail` or `set -euo pipefail`.
+ * Words of a simple command from its program on: leading assignments removed, and `env` with
+ * only assignments after it removed. `env` with an option gives `null`, so `env -S` and
+ * `env -i` never count as a runner.
  */
-function setsPipefail(segment: Segment | undefined): boolean {
-	const words = segment?.words.map((word) => word.text) ?? [];
-	if (words[0] !== "set") return false;
-	return words.some(
-		(word, index) =>
-			word === "pipefail" && /^-[A-Za-z]*o$/.test(words[index - 1] ?? ""),
+function programWords(words: readonly Word[]): string[] | null {
+	let texts = words.map((word) => word.text);
+	while (texts[0] !== undefined && ASSIGNMENT.test(texts[0]))
+		texts = texts.slice(1);
+	if (texts[0] !== "env") return texts;
+	texts = texts.slice(1);
+	while (texts[0] !== undefined && ASSIGNMENT.test(texts[0]))
+		texts = texts.slice(1);
+	return texts[0]?.startsWith("-") ? null : texts;
+}
+
+/** True when `words` (from the program on) start with a known test runner. */
+function isTestRunner(words: readonly string[]): boolean {
+	const runner = TEST_RUNNERS.find((prefix) =>
+		prefix.every((word, index) => words[index] === word),
 	);
+	if (runner === undefined) return false;
+	const rest = words.slice(runner.length);
+	if (runner[0] === "bundle") return isTestRunner(rest);
+	if (rest.some((word) => SHELL_PROGRAMS.has(programName(word)))) return false;
+	return !(
+		SCRIPT_RUNNERS.has(runner[0] ?? "") &&
+		rest.some((word) => INLINE_CODE_OPTIONS.test(word))
+	);
+}
+
+/** Program name of a simple command, after assignments and `env`, or `undefined`. */
+function firstProgram(segment: Segment): string | undefined {
+	const words = programWords(segment.words);
+	return words?.[0] === undefined ? undefined : programName(words[0]);
+}
+
+/** True for exactly `set -o pipefail`. */
+function isPipefail(segment: Segment): boolean {
+	const words = segment.words.map((word) => word.text);
+	return (
+		words.length === 3 &&
+		words[0] === "set" &&
+		words[1] === "-o" &&
+		words[2] === "pipefail"
+	);
+}
+
+/** True for exactly `cd <dir>`. */
+function isChangeDirectory(segment: Segment): boolean {
+	return segment.words.length === 2 && segment.words[0]?.text === "cd";
+}
+
+/** Pipelines of a split command: groups of simple commands joined by `|`, in order. */
+function pipelines(segments: readonly Segment[]): Segment[][] {
+	const groups: Segment[][] = [[]];
+	for (const segment of segments) {
+		groups[groups.length - 1]?.push(segment);
+		if (segment.separator === "&&" || segment.separator === ";")
+			groups.push([]);
+	}
+	return groups.filter((group) => group.length > 0);
 }
 
 /**
@@ -221,27 +303,60 @@ function setsPipefail(segment: Segment | undefined): boolean {
  * - `$(`, a backquote, `$'`, `<(` and `>(` outside single quotes, and parentheses, a line
  *   break, `||`, `|&` and a background `&` outside quotes;
  * - an unquoted `!` word, which inverts a status;
- * - a simple command whose program, after assignments and through `env`, is `sh`, `bash`,
- *   `zsh`, `dash`, `eval`, `trap`, `exec`, `setsid` or `xargs`, and `env -S`;
- * - `;` and `|`, except one form: a first command `set -o pipefail` (or `set -euo pipefail`),
- *   then `;` or `&&`, then pipelines joined by `&&`. Pipefail makes a pipeline fail when any
- *   part fails.
+ * - `;` anywhere;
+ * - a pipeline, except after `set -o pipefail &&` (exactly that), when each stage after the
+ *   first is `tail`, `tee` or `cat`. Pipefail then makes the pipeline fail when any stage
+ *   fails, and these stages read all their input. `head` or `grep -q` can stop early.
  *
- * It keeps `&&`, assignments, `cd … &&` prefixes and the redirections `2>&1`, `&>` and `>&`.
+ * It keeps `&&`, assignments and the redirections `2>&1`, `&>` and `>&`.
  */
 export function exitStatusCanBeMasked(command: string): boolean {
 	const segments = splitCommand(command);
 	if (segments === null) return true;
-	for (const segment of segments)
-		if (
-			segment.words.some((word) => word.text === "!" && !word.quoted) ||
-			runsWrapper(segment.words)
+	if (
+		segments.some(
+			(segment) =>
+				segment.separator === ";" ||
+				segment.words.some((word) => word.text === "!" && !word.quoted),
 		)
+	)
+		return true;
+	let pipefail = false;
+	for (const pipeline of pipelines(segments)) {
+		if (pipeline.length === 1) {
+			if (pipeline[0] && isPipefail(pipeline[0])) pipefail = true;
+			continue;
+		}
+		if (!pipefail) return true;
+		const sinks = pipeline.slice(1).map(firstProgram);
+		if (!sinks.every((name) => name !== undefined && PIPE_SINKS.has(name)))
 			return true;
-	const separators = segments.flatMap((segment) =>
-		segment.separator === undefined ? [] : [segment.separator],
+	}
+	return false;
+}
+
+/**
+ * True when every pipeline of `command` runs a known test runner: after one optional leading
+ * `cd <dir> &&` and one optional `set -o pipefail &&`, the first stage of each pipeline must
+ * start with a runner from {@link TEST_RUNNERS}, after assignments and `env` with assignments.
+ * Runner arguments may not name a shell, and JavaScript runners may not take an inline-code
+ * option such as `-e` or `-c`. A command without a runner gives false.
+ */
+export function runsTestRunner(command: string): boolean {
+	const segments = splitCommand(command);
+	if (segments === null) return false;
+	let groups = pipelines(segments);
+	const first = groups[0]?.[0];
+	if (groups[0]?.length === 1 && first && isChangeDirectory(first))
+		groups = groups.slice(1);
+	const pipefail = groups[0]?.[0];
+	if (groups[0]?.length === 1 && pipefail && isPipefail(pipefail))
+		groups = groups.slice(1);
+	return (
+		groups.length > 0 &&
+		groups.every((group) => {
+			const words = group[0] ? programWords(group[0].words) : null;
+			return words !== null && isTestRunner(words);
+		})
 	);
-	if (setsPipefail(segments[0]) && separators[0] !== "|")
-		return separators.slice(1).some((separator) => separator === ";");
-	return separators.some((separator) => separator !== "&&");
 }

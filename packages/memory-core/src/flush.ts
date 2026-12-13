@@ -173,13 +173,28 @@ async function replaceEntry(
 }
 
 /**
- * Bodies of flushes that are still running in this process. A flush returns at its deadline,
- * and its body can then still finish one local write. {@link settlePendingFlush} waits for it.
+ * Core work that is still running in this process: flush bodies, and the body and the notice
+ * write of an automatic recall. A call returns at its deadline, and its body can then still
+ * finish one local write. {@link settlePendingFlush} waits for it.
  */
 const pendingFlushes = new Set<Promise<unknown>>();
 
 /**
- * Wait until the work of every flush of this process settles, or until `maxMs` pass. Returns
+ * Add `work` to the pending core work until it settles, so {@link settlePendingFlush} waits for
+ * it. A failure of `work` is ignored here. The caller still sees it.
+ */
+export function trackPendingWork(work: Promise<unknown>): void {
+	pendingFlushes.add(work);
+	work
+		.catch(() => {})
+		.finally(() => {
+			pendingFlushes.delete(work);
+		});
+}
+
+/**
+ * Wait until the pending core work of this process settles, or until `maxMs` pass: every
+ * flush, and the local state writes of an automatic recall. Returns
  * `true` when none is left, `false` at the time limit. After the deadline, every lock wait of
  * a flush stops, so the rest is at most one local write. A host wrapper calls it after it
  * gives the flush report to the host and before its process ends. It never throws.
@@ -295,12 +310,7 @@ export async function flushStaged(
 		progress,
 		controller.signal,
 	);
-	pendingFlushes.add(work);
-	work
-		.catch(() => {})
-		.finally(() => {
-			pendingFlushes.delete(work);
-		});
+	trackPendingWork(work);
 	try {
 		return await Promise.race([
 			work.then(

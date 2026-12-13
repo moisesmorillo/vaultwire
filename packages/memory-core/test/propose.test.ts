@@ -382,14 +382,14 @@ describe("observeTest", () => {
 		const { runtime, repository } = await recalledTurn();
 		for (let index = 0; index < 70; index += 1)
 			await observeTest(runtime, session(repository.path), {
-				command: `cmd ${index}`,
+				command: `bun test case-${index}`,
 				outcome: "pass",
 			});
 		const { readSession } = await import("@memory-core/session");
 		const state = await readSession(runtime, "claude-1");
 		expect(state?.tests).toHaveLength(64);
 		expect(state?.tests[0]).toEqual({
-			command: "cmd 6",
+			command: "bun test case-6",
 			outcome: "pass",
 			turn: "turn-1",
 		});

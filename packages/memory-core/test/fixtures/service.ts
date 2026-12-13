@@ -11,6 +11,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { settlePendingFlush } from "@memory-core/flush";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import type { SecretStore } from "@memory-core/secrets";
 import { afterEach } from "vitest";
@@ -30,10 +31,11 @@ export const MEMORY_B = "0193b2c4-1a2b-7abc-8def-0123456789bb";
 /** ETag of the first fixture memory. */
 export const ETAG_A = `"${EPOCH}.3"`;
 
-/** Paths that each test removes after it ends. */
+/** Paths that each test removes after it ends, after the pending core work settles. */
 const cleanup: string[] = [];
 
 afterEach(async () => {
+	await settlePendingFlush(5_000);
 	for (const path of cleanup.splice(0))
 		await rm(path, { recursive: true, force: true });
 });

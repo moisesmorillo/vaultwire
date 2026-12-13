@@ -7,6 +7,7 @@
  */
 import { performance } from "node:perf_hooks";
 import { activeBinding, sessionIdentity } from "@memory-core/binding";
+import { trackPendingWork } from "@memory-core/flush";
 import { formatReference } from "@memory-core/format";
 import { accessToken } from "@memory-core/oauth";
 import { DEFAULT_ENROLL_COMMAND } from "@memory-core/program";
@@ -131,17 +132,37 @@ export async function automaticRecall(
 			Math.max(0, remaining()),
 		);
 	});
+	const work = recallWithin(runtime, turn, remaining, controller.signal).catch(
+		(): RecallOutcome => ({}),
+	);
+	trackPendingWork(work);
 	try {
-		return await Promise.race([
-			recallWithin(runtime, turn, remaining, controller.signal).catch(
-				() => ({}),
-			),
-			expired,
+		const winner = await Promise.race([
+			work.then((outcome) => ({ outcome, inTime: true })),
+			expired.then((outcome) => ({ outcome, inTime: false })),
 		]);
+		if (winner.inTime && winner.outcome.notice)
+			trackPendingWork(markNoticeShown(runtime, turn));
+		return winner.outcome;
 	} finally {
 		clearTimeout(timer);
 		controller.abort();
 	}
+}
+
+/**
+ * Record that the enroll notice reached the host. It runs only after the notice is returned
+ * in time, so a late notice is never marked as shown. A failed write is ignored: the notice
+ * then shows once more.
+ */
+async function markNoticeShown(
+	runtime: MemoryRuntime,
+	context: SessionContext,
+): Promise<void> {
+	await updateSession(runtime, context, (current) => ({
+		...current,
+		notice_shown: true,
+	}));
 }
 
 /** Body of {@link automaticRecall}. It checks `signal` before each state write. */
@@ -163,10 +184,8 @@ async function recallWithin(
 		const bindingId = active.ok ? active.binding.binding_id : null;
 		if (current.binding_id !== null && current.binding_id !== bindingId)
 			return { ...next, stopped: "project_changed" as const };
-		if (!active.ok && active.reason === "unbound" && !current.notice_shown) {
+		if (!active.ok && active.reason === "unbound" && !current.notice_shown)
 			notice = enrollNotice(turn.enrollCommand ?? DEFAULT_ENROLL_COMMAND);
-			return { ...next, notice_shown: true };
-		}
 		return { ...next, binding_id: bindingId };
 	});
 	if (!active.ok || state.stopped !== null || signal.aborted)
