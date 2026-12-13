@@ -7,6 +7,8 @@ import type {
 	McpListNotesResult,
 	McpReadNoteInput,
 	McpReadNoteResult,
+	McpReadSectionInput,
+	McpReadSectionResult,
 	McpSearchNotesResult,
 } from "@vaultwire/protocol";
 import {
@@ -17,6 +19,7 @@ import {
 } from "@vaultwire/protocol";
 import type { BlobContentStore } from "@worker/application/blobs";
 import type { HistoryVaultGateway } from "@worker/application/history";
+import { findMarkdownSection } from "@worker/application/markdown-sections";
 import { McpListResultBudget } from "@worker/application/mcp-list-budget";
 import { ReadAborted } from "@worker/application/read-demand";
 import type { LazyReadSession } from "@worker/application/reads";
@@ -411,6 +414,54 @@ export async function readMcpNote(
 			gateway.finishAdmission(identity, begun.ticket.id, effectiveCompletion),
 	);
 	return { ...outcome, owner };
+}
+
+/**
+ * Read one heading section of the current note revision under the `read_note` admission.
+ * The note read and its response ownership are the `read_note` ones. A truncated read (a note
+ * above 1,000,000 UTF-16 units) returns `result_too_large`, because a partial text cannot prove
+ * where a section ends. Heading failures are `heading_not_found` and `heading_not_unique`.
+ */
+export async function readSectionMcpNote(
+	gateway: Parameters<typeof readMcpNote>[0],
+	identity: AuthorizationContext,
+	input: McpReadSectionInput,
+	store: BlobContentStore,
+	signal?: AbortSignal,
+	publicWorkerOrigin?: string,
+): Promise<McpReadOutcome<Omit<McpReadSectionResult, "epoch">>> {
+	const read = await readMcpNote(
+		gateway,
+		identity,
+		{ path: input.path, include_url: input.include_url },
+		store,
+		signal,
+		publicWorkerOrigin,
+	);
+	if (!read.ok) return read;
+	const { owner } = read;
+	if (read.value.truncated || read.value.content === undefined)
+		return { ok: false, failure: { kind: "result_too_large" }, owner };
+	const content = read.value.content;
+	const section = findMarkdownSection(
+		content,
+		input.heading,
+		input.include_subheadings !== false,
+	);
+	if (!section.ok) return { ok: false, failure: section.failure, owner };
+	return {
+		ok: true,
+		epoch: read.epoch,
+		owner,
+		value: {
+			path: read.value.path,
+			etag: read.value.etag,
+			heading: section.heading,
+			content: content.slice(section.offset, section.offset + section.length),
+			range: { offset: section.offset, length: section.length },
+			...(read.value.url === undefined ? {} : { url: read.value.url }),
+		},
+	};
 }
 
 /**

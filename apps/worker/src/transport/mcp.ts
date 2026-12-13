@@ -17,6 +17,7 @@ import type {
 	McpListNotesInput,
 	McpReadBaseInput,
 	McpReadNoteInput,
+	McpReadSectionInput,
 	McpSearchNotesInput,
 	McpValidateBaseInput,
 } from "@vaultwire/protocol";
@@ -51,6 +52,9 @@ import {
 	McpReadNoteInputSchema,
 	McpReadNoteOutputSchema,
 	McpReadNoteToolSchema,
+	McpReadSectionInputSchema,
+	McpReadSectionOutputSchema,
+	McpReadSectionToolSchema,
 	McpReplaceInNoteInputSchema,
 	McpReplaceInNoteToolSchema,
 	McpRestoreNoteInputSchema,
@@ -104,6 +108,7 @@ import {
 	historyMcpNote,
 	listMcpNotes,
 	readMcpNote,
+	readSectionMcpNote,
 	searchMcpNotes,
 } from "@worker/application/mcp-notes";
 import {
@@ -931,6 +936,36 @@ export function createMcpServer(
 				reportBoundaryFailure,
 				adoptReadOwner,
 				"read_note",
+			);
+		},
+	);
+	server.registerTool(
+		"read_section",
+		{
+			description:
+				"Read one Markdown heading section of a note with its etag and UTF-16 range. heading is the heading text without # markers and must match one heading. include_subheadings (default true) keeps nested headings in the section. Use the etag with replace_in_note or set_task. Results include an HTTPS open URL when the configured origin and path support the bridge. Set include_url to false to omit the URL.",
+			inputSchema: fromJsonSchema(McpReadSectionToolSchema as JsonSchemaType),
+			outputSchema: fromJsonSchema(
+				McpReadSectionOutputSchema as JsonSchemaType,
+			),
+		},
+		async (input: unknown) => {
+			const parsed: McpReadSectionInput =
+				McpReadSectionInputSchema.parse(input);
+			return toolOutcome(
+				gateway,
+				identity,
+				await readSectionMcpNote(
+					gateway,
+					identity,
+					parsed,
+					store,
+					signal,
+					publicWorkerOrigin,
+				),
+				reportBoundaryFailure,
+				adoptReadOwner,
+				"read_section",
 			);
 		},
 	);

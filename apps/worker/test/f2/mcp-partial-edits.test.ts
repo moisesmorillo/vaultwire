@@ -524,3 +524,97 @@ describe("set_task", () => {
 		expect(await publishedRows(path)).toEqual(before);
 	});
 });
+
+describe("read_section", () => {
+	/** Synthetic note with nested and repeated headings and non-BMP text. */
+	const sectionNote = [
+		"# Plan 🙂",
+		"intro",
+		"## Today",
+		"- [ ] a",
+		"### Detail",
+		"𝒳 detail",
+		"## Later",
+		"- [ ] b",
+		"## Dup",
+		"## Dup",
+		"",
+	].join("\n");
+
+	it("returns the section text, its UTF-16 range, and the ETag that a read_note range repeats", async () => {
+		const { token } = await issueToken();
+		const { path, epoch, created } = await createNote(
+			token,
+			sectionNote,
+			"section",
+		);
+		const result = await toolResult(
+			await callTool(token, "read_section", {
+				path,
+				heading: "Today",
+				include_url: false,
+			}),
+		);
+		expect(result.isError).not.toBe(true);
+		expect(result.content).toEqual([]);
+		const offset = sectionNote.indexOf("## Today");
+		const length = sectionNote.indexOf("## Later") - offset;
+		expect(result.structuredContent).toEqual({
+			epoch,
+			path,
+			etag: created.etag,
+			heading: "Today",
+			content: sectionNote.slice(offset, offset + length),
+			range: { offset, length },
+		});
+		const ranged = await toolResult(
+			await callTool(token, "read_note", {
+				path,
+				etag: created.etag,
+				offset,
+				length,
+				include_url: false,
+			}),
+		);
+		expect(ranged.structuredContent).toMatchObject({
+			etag: created.etag,
+			content: sectionNote.slice(offset, offset + length),
+		});
+		const shallow = await toolResult(
+			await callTool(token, "read_section", {
+				path,
+				heading: "## Today",
+				include_subheadings: false,
+				include_url: false,
+			}),
+		);
+		expect(shallow.structuredContent).toMatchObject({
+			content: "## Today\n- [ ] a\n",
+		});
+	});
+
+	it("reports absent and repeated headings with their codes", async () => {
+		const { token } = await issueToken();
+		const { path, epoch } = await createNote(token, sectionNote, "sect-err");
+		await toolFailure(
+			await callTool(token, "read_section", { path, heading: "Missing" }),
+			epoch,
+			"heading_not_found",
+		);
+		expect(
+			await toolFailure(
+				await callTool(token, "read_section", { path, heading: "Dup" }),
+				epoch,
+				"heading_not_unique",
+			),
+		).toMatchObject({ match_count: 2 });
+		await toolFailure(
+			await callTool(token, "read_section", {
+				path: "Agents/absent-section.md",
+				heading: "Today",
+			}),
+			epoch,
+			"not_found",
+		);
+	});
+});

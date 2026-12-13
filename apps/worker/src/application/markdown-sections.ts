@@ -134,3 +134,56 @@ export function sectionEndOffset(
 	}
 	return contentLength;
 }
+
+/** One located heading section, or the reason no single section matches. */
+export type MarkdownSectionResult =
+	| {
+			ok: true;
+			/** Text of the matched heading as the source writes it, without `#` markers. */
+			heading: string;
+			/** UTF-16 offset of the heading line. */
+			offset: number;
+			/** UTF-16 length from the heading line to the section end. */
+			length: number;
+	  }
+	| {
+			ok: false;
+			failure:
+				| { kind: "heading_not_found" }
+				| { kind: "heading_not_unique"; match_count: number };
+	  };
+
+/**
+ * Locate one heading section with the `append_under_heading` matching rule.
+ * More than one matching heading is `heading_not_unique` with the count, because a read must
+ * name one section. The range starts at the heading line and uses UTF-16 code units.
+ */
+export function findMarkdownSection(
+	content: string,
+	heading: string,
+	includeSubheadings: boolean,
+): MarkdownSectionResult {
+	const outline = outlineMarkdown(content);
+	const matches = matchingHeadingLines(outline, heading);
+	const [first] = matches;
+	if (first === undefined)
+		return { ok: false, failure: { kind: "heading_not_found" } };
+	if (matches.length > 1)
+		return {
+			ok: false,
+			failure: { kind: "heading_not_unique", match_count: matches.length },
+		};
+	const offset = outline.lines[first]?.start ?? 0;
+	const end = sectionEndOffset(
+		outline,
+		first,
+		includeSubheadings,
+		content.length,
+	);
+	return {
+		ok: true,
+		heading: outline.headings[first]?.text ?? heading.trim(),
+		offset,
+		length: end - offset,
+	};
+}

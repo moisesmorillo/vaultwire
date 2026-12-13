@@ -658,6 +658,7 @@ export async function handleMcpHttp(
 		const readTools = new Set([
 			"list_notes",
 			"read_note",
+			"read_section",
 			"search_notes",
 			"get_history",
 			"list_bases",

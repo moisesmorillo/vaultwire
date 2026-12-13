@@ -22,6 +22,7 @@ const TOOL_NAMES = [
 	"restore_note",
 	"list_notes",
 	"read_note",
+	"read_section",
 	"search_notes",
 	"get_history",
 	"list_bases",
