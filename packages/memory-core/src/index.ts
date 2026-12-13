@@ -1,0 +1,47 @@
+/**
+ * Public API of the shared memory core. Host wrappers (Claude Code, Codex, Pi) import only
+ * this module, through the `@vaultwire/memory-core` package export.
+ * @packageDocumentation
+ */
+export { type CliOutput, runCli } from "@memory-core/cli";
+export { type DisconnectReport, disconnect } from "@memory-core/disconnect";
+export {
+	type EnrollResult,
+	enroll,
+	type GrantRevocation,
+} from "@memory-core/enroll";
+export {
+	FLUSH_BUDGET_MS,
+	type FlushReport,
+	flushStaged,
+	settlePendingFlush,
+} from "@memory-core/flush";
+export { main } from "@memory-core/main";
+export { settlePendingRefresh } from "@memory-core/oauth";
+export {
+	observeTest,
+	type ProposeRefusal,
+	type ProposeResult,
+	proposeCandidate,
+} from "@memory-core/propose";
+export {
+	automaticRecall,
+	type DeliberateOutcome,
+	deliberateRecall,
+	RECALL_DEADLINE_MS,
+	type RecallOutcome,
+	type RecallTurn,
+} from "@memory-core/recall";
+export {
+	defaultRuntime,
+	type MemoryDirectories,
+	type MemoryRuntime,
+	resolveMemoryDirectories,
+} from "@memory-core/runtime";
+export type { SessionContext } from "@memory-core/session";
+export {
+	MEMORY_PROPOSE_TOOL,
+	MEMORY_RECALL_TOOL,
+	MemoryRecallToolInputSchema,
+	type MemoryToolDefinition,
+} from "@memory-core/tools";
