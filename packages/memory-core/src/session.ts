@@ -5,6 +5,7 @@
  * session identity, the current turn, the snippets recalled in that turn and the observed tests.
  * @packageDocumentation
  */
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
 	readPrivateJson,
@@ -19,6 +20,12 @@ export const MAX_OBSERVED_TESTS = 64;
 
 /** Most recalled snippets that one turn keeps: one automatic and two deliberate recalls. */
 export const MAX_RECALLED_PER_TURN = 9;
+
+/**
+ * Most fingerprints of recalled text that one session keeps, for the injected-fact check. The
+ * oldest fingerprint goes first. At nine snippets per turn, this covers at least 28 turns.
+ */
+export const MAX_RECALLED_FINGERPRINTS = 256;
 
 /** Deliberate recalls allowed per turn. */
 export const MAX_DELIBERATE_PER_TURN = 2;
@@ -71,7 +78,15 @@ const ObservedTestSchema = z
 	})
 	.strict();
 
-/** Stored session state. */
+/**
+ * Stored session state.
+ *
+ * - `recalled`: snippets of the current turn, with ETags for `replaces` and `recalled_ids`.
+ * - `recalled_fingerprints`: SHA-256 of each condition and conclusion recalled in this
+ *   session, in any turn, for the injected-fact check. It holds no text.
+ * - `staged_total`: candidates that this session ever staged, also the ones that a flush
+ *   already sent. It enforces the capture limit of 32 per session.
+ */
 const SessionSchema = z
 	.object({
 		version: z.literal(1),
@@ -87,6 +102,11 @@ const SessionSchema = z
 			.nullable(),
 		deliberate: z.number().int().nonnegative(),
 		recalled: z.array(RecalledSchema).max(MAX_RECALLED_PER_TURN),
+		recalled_fingerprints: z
+			.array(z.string().regex(/^[0-9a-f]{64}$/))
+			.max(MAX_RECALLED_FINGERPRINTS)
+			.default([]),
+		staged_total: z.number().int().nonnegative().default(0),
 		tests: z.array(ObservedTestSchema).max(MAX_OBSERVED_TESTS),
 	})
 	.strict();
@@ -127,8 +147,24 @@ function freshSession(context: SessionContext): SessionState {
 		turn: null,
 		deliberate: 0,
 		recalled: [],
+		recalled_fingerprints: [],
+		staged_total: 0,
 		tests: [],
 	};
+}
+
+/**
+ * Fingerprint of one recalled or proposed text: SHA-256 hex of the NFC text with collapsed
+ * white space, trimmed and in lower case. Equal fingerprints mean equal text for the
+ * injected-fact check.
+ */
+export function textFingerprint(text: string): string {
+	const comparable = text
+		.normalize("NFC")
+		.replace(/\s+/g, " ")
+		.trim()
+		.toLowerCase();
+	return createHash("sha256").update(comparable, "utf8").digest("hex");
 }
 
 /** Read the state of one session key, or `undefined`. */

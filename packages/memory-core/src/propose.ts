@@ -14,6 +14,7 @@ import {
 	MAX_OBSERVED_TESTS,
 	type SessionContext,
 	type SessionState,
+	textFingerprint,
 	updateSession,
 } from "@memory-core/session";
 import {
@@ -131,14 +132,18 @@ async function attest(
  * 1. The candidate schema.
  * 2. Secret, credential and instruction shapes in every text field.
  * 3. A bound repository and a current turn of this session.
- * 4. `recalled_ids` that this turn recalled.
- * 5. A `learning` that is not a recalled learning.
+ * 4. `recalled_ids` that this turn recalled. A foreign ID fails.
+ * 5. A `learning` that is not the condition or conclusion of a snippet that this session
+ *    recalled in any turn.
  * 6. Evidence that is not only recalled text.
  * 7. Adapter attestation of each evidence item.
- * 8. The limit of 32 entries for each session.
+ * 8. The limit of 32 candidates for each session. Every candidate that the session ever
+ *    staged counts, also one that a flush already sent.
  *
- * The staged entry gets a UUIDv7 operation key and its preconditions before any send. With
- * `replaces`, the intent is `replace` with the ETag of the recall that returned that ID.
+ * The staged entry gets a UUIDv7 operation key and its preconditions before any send. Its
+ * `recalled_ids` are every ID that this turn recalled, from the session state, whatever the
+ * model passed, so the model cannot drop provenance. With `replaces`, the intent is `replace`
+ * with the ETag of the recall that returned that ID.
  */
 export async function proposeCandidate(
 	runtime: MemoryRuntime,
@@ -171,10 +176,13 @@ export async function proposeCandidate(
 	);
 	if (!candidate.recalled_ids.every((id) => recalledIds.has(id)))
 		return { status: "rejected", reason: "recalled_ids_unknown" };
-	const learning = comparable(candidate.learning);
+	const learning = textFingerprint(candidate.learning);
 	if (
+		state.recalled_fingerprints.includes(learning) ||
 		state.recalled.some(
-			(snippet) => comparable(snippet.conclusion) === learning,
+			(snippet) =>
+				textFingerprint(snippet.condition) === learning ||
+				textFingerprint(snippet.conclusion) === learning,
 		)
 	)
 		return { status: "rejected", reason: "injected_fact" };
@@ -199,29 +207,25 @@ export async function proposeCandidate(
 		...(prior
 			? { prior: { memory_id: prior.memory_id, etag: prior.etag } }
 			: {}),
-		recalled_ids: candidate.recalled_ids,
+		recalled_ids: state.recalled.map((snippet) => snippet.memory_id),
 		candidate,
 		attestation,
 		epoch: state.identity?.epoch ?? null,
 		attempts: 0,
 	};
-	return updateStaged(runtime, context.sessionKey, (entries) => {
-		const mine = entries.filter(
-			(item) => item.host_session_id === context.hostSessionId,
-		);
-		if (mine.length >= MAX_STAGED_PER_SESSION)
-			return {
-				entries,
-				result: { status: "rejected", reason: "staging_full" } as ProposeResult,
-			};
-		return {
-			entries: [...entries, entry],
-			result: {
-				status: "staged",
-				staging_id: entry.staging_id,
-			} as ProposeResult,
-		};
+	let full = false;
+	await updateSession(runtime, context, (current) => {
+		full = current.staged_total >= MAX_STAGED_PER_SESSION;
+		return full
+			? current
+			: { ...current, staged_total: current.staged_total + 1 };
 	});
+	if (full) return { status: "rejected", reason: "staging_full" };
+	await updateStaged(runtime, context.sessionKey, (entries) => ({
+		entries: [...entries, entry],
+		result: undefined,
+	}));
+	return { status: "staged", staging_id: entry.staging_id };
 }
 
 /**

@@ -14,9 +14,12 @@ import type { MemoryRuntime } from "@memory-core/runtime";
 import { recall } from "@memory-core/service";
 import {
 	MAX_DELIBERATE_PER_TURN,
+	MAX_RECALLED_FINGERPRINTS,
 	MAX_RECALLED_PER_TURN,
 	type RecalledSnippet,
 	type SessionContext,
+	type SessionState,
+	textFingerprint,
 	updateSession,
 } from "@memory-core/session";
 import type { MemorySnippet } from "@vaultwire/protocol";
@@ -73,6 +76,27 @@ function mergeRecalled(
 		});
 	}
 	return merged;
+}
+
+/**
+ * Keep `snippets` in `state`: merge them into the recalled list of the turn, and add the
+ * fingerprints of their conditions and conclusions to the session list, newest last.
+ */
+function rememberRecalled(
+	state: SessionState,
+	snippets: readonly MemorySnippet[],
+): SessionState {
+	const fingerprints = [...state.recalled_fingerprints];
+	for (const snippet of snippets)
+		for (const text of [snippet.condition, snippet.conclusion]) {
+			const fingerprint = textFingerprint(text);
+			if (!fingerprints.includes(fingerprint)) fingerprints.push(fingerprint);
+		}
+	return {
+		...state,
+		recalled: mergeRecalled(state.recalled, snippets),
+		recalled_fingerprints: fingerprints.slice(-MAX_RECALLED_FINGERPRINTS),
+	};
 }
 
 /**
@@ -168,10 +192,9 @@ async function recallWithin(
 	if (!result.ok || signal.aborted) return {};
 	const snippets = result.value.snippets;
 	if (snippets.length === 0) return {};
-	await updateSession(runtime, turn, (current) => ({
-		...current,
-		recalled: mergeRecalled(current.recalled, snippets),
-	}));
+	await updateSession(runtime, turn, (current) =>
+		rememberRecalled(current, snippets),
+	);
 	if (signal.aborted) return {};
 	const context = formatReference(snippets);
 	return context ? { context } : {};
@@ -256,10 +279,9 @@ export async function deliberateRecall(
 	});
 	if (!result.ok || signal.aborted)
 		return { status: "refused", reason: "unavailable" };
-	await updateSession(runtime, context, (current) => ({
-		...current,
-		recalled: mergeRecalled(current.recalled, result.value.snippets),
-	}));
+	await updateSession(runtime, context, (current) =>
+		rememberRecalled(current, result.value.snippets),
+	);
 	return {
 		status: "ok",
 		text: formatReference(result.value.snippets) ?? "No matching memory.",

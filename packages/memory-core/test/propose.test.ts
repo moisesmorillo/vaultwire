@@ -1,10 +1,12 @@
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { flushStaged } from "@memory-core/flush";
 import { observeTest, proposeCandidate } from "@memory-core/propose";
 import { automaticRecall } from "@memory-core/recall";
 import { listStaged } from "@memory-core/staging";
 import {
+	EPOCH,
 	ETAG_A,
 	enrolledService,
 	MEMORY_A,
@@ -229,6 +231,98 @@ describe("proposeCandidate", () => {
 				reason: "memory_unavailable",
 			},
 		);
+	});
+});
+
+describe("proposeCandidate provenance and limits", () => {
+	/** Third fixture memory ID. */
+	const MEMORY_C = "0193b2c4-1a2b-7abc-8def-0123456789cc";
+
+	it("fills recalled_ids with every ID that this turn recalled", async () => {
+		const fixture = await enrolledService({
+			"POST /memory/v1/recall": () =>
+				recallReply([
+					SNIPPET,
+					{ ...SNIPPET, memory_id: MEMORY_B, conclusion: "Second." },
+					{ ...SNIPPET, memory_id: MEMORY_C, conclusion: "Third." },
+				]),
+		});
+		const context = session(fixture.repository.path);
+		await automaticRecall(fixture.runtime, {
+			...context,
+			turnId: "turn-1",
+			prompt: "check normalizeGitRemote",
+			startedAt: performance.now(),
+		});
+		expect(
+			await proposeCandidate(fixture.runtime, context, candidate()),
+		).toMatchObject({ status: "staged" });
+		const [entry] = await listStaged(fixture.runtime, "claude-1");
+		expect(entry?.recalled_ids).toEqual([MEMORY_A, MEMORY_B, MEMORY_C]);
+	});
+
+	it.each([
+		["conclusion", SNIPPET.conclusion],
+		["condition", SNIPPET.condition],
+	])(
+		"rejects a learning equal to the %s of a snippet of an earlier turn",
+		async (_field, learning) => {
+			let calls = 0;
+			const fixture = await enrolledService({
+				"POST /memory/v1/recall": () => {
+					calls += 1;
+					return recallReply(calls === 1 ? [SNIPPET] : []);
+				},
+			});
+			const context = session(fixture.repository.path);
+			for (const turnId of ["turn-1", "turn-2"])
+				await automaticRecall(fixture.runtime, {
+					...context,
+					turnId,
+					prompt: "check normalizeGitRemote",
+					startedAt: performance.now(),
+				});
+			expect(
+				await proposeCandidate(
+					fixture.runtime,
+					context,
+					candidate({ learning }),
+				),
+			).toEqual({ status: "rejected", reason: "injected_fact" });
+		},
+	);
+
+	it("counts every candidate that the session staged, also after a flush", async () => {
+		const fixture = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+			"POST /memory/v1/capture": () => ({
+				status: 200,
+				body: { result: "created", memory_id: MEMORY_A, etag: `"${EPOCH}.1"` },
+			}),
+		});
+		const context = session(fixture.repository.path);
+		await automaticRecall(fixture.runtime, {
+			...context,
+			turnId: "turn-1",
+			prompt: "check normalizeGitRemote",
+			startedAt: performance.now(),
+		});
+		for (let index = 0; index < 32; index += 1)
+			expect(
+				await proposeCandidate(
+					fixture.runtime,
+					context,
+					candidate({ learning: `Fact number ${index}.` }),
+				),
+			).toMatchObject({ status: "staged" });
+		const report = await flushStaged(fixture.runtime, context, {
+			budgetMs: 10_000,
+		});
+		expect(report.acknowledged.created).toBe(32);
+		expect(await listStaged(fixture.runtime, "claude-1")).toHaveLength(0);
+		expect(
+			await proposeCandidate(fixture.runtime, context, candidate()),
+		).toEqual({ status: "rejected", reason: "staging_full" });
 	});
 });
 
