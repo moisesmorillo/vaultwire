@@ -12,6 +12,7 @@ import { proposeCandidate } from "@vaultwire/memory-core";
 import {
 	EPOCH,
 	enrolledService,
+	freezeMonotonic,
 	MEMORY_A,
 	makeRepository,
 	recallReply,
@@ -288,7 +289,7 @@ describe("handleHook in a bound repository", () => {
 				prompt: "why does parseRemote fail",
 				prompt_id: "prompt-1",
 			}),
-			environment(runtime),
+			environment(runtime, { startedAt: freezeMonotonic(runtime) }),
 		);
 		expect(output?.systemMessage).toBeUndefined();
 		expect(output?.hookSpecificOutput?.hookEventName).toBe("UserPromptSubmit");

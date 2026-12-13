@@ -228,6 +228,18 @@ export async function testRuntime(
 	} as MemoryRuntime & { secrets: FakeSecretStore };
 }
 
+/**
+ * Freeze the monotonic clock of `runtime` and return the hook start to pass as `startedAt`.
+ * With it, the automatic recall deadline never elapses on the runtime clock, so a slow test
+ * runner cannot turn a recall into an empty result. The per-request network timeouts still
+ * apply. Use it in tests that check what a recall returns, not in tests of the deadline.
+ */
+export function freezeMonotonic(runtime: MemoryRuntime): number {
+	const start = 0;
+	runtime.monotonic = () => start;
+	return start;
+}
+
 /** Access token that {@link enrolledService} issues. */
 export const FIXTURE_ACCESS = "user1:grant1:access";
 /** Refresh token that {@link enrolledService} issues. */

@@ -7,7 +7,6 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { performance } from "node:perf_hooks";
 import { flushStaged } from "@memory-core/flush";
 import { wireTurnId } from "@memory-core/ids";
 import { observeTest, proposeCandidate } from "@memory-core/propose";
@@ -17,6 +16,7 @@ import {
 	EPOCH,
 	ETAG_A,
 	enrolledService,
+	freezeMonotonic,
 	MEMORY_A,
 	MEMORY_B,
 	makeRepository,
@@ -76,7 +76,7 @@ async function recalledTurn() {
 		...session(fixture.repository.path),
 		turnId: "turn-1",
 		prompt: "check normalizeGitRemote",
-		startedAt: performance.now(),
+		startedAt: freezeMonotonic(fixture.runtime),
 	});
 	return fixture;
 }
@@ -106,7 +106,7 @@ describe("proposeCandidate", () => {
 			...session(fixture.repository.path),
 			turnId: hostTurn,
 			prompt: "check normalizeGitRemote",
-			startedAt: performance.now(),
+			startedAt: freezeMonotonic(fixture.runtime),
 		});
 		await observeTest(fixture.runtime, session(fixture.repository.path), {
 			command: "bun run check",
@@ -328,7 +328,7 @@ describe("proposeCandidate provenance and limits", () => {
 			...context,
 			turnId: "turn-1",
 			prompt: "check normalizeGitRemote",
-			startedAt: performance.now(),
+			startedAt: freezeMonotonic(fixture.runtime),
 		});
 		expect(
 			await proposeCandidate(fixture.runtime, context, candidate()),
@@ -356,7 +356,7 @@ describe("proposeCandidate provenance and limits", () => {
 					...context,
 					turnId,
 					prompt: "check normalizeGitRemote",
-					startedAt: performance.now(),
+					startedAt: freezeMonotonic(fixture.runtime),
 				});
 			expect(
 				await proposeCandidate(
@@ -387,7 +387,7 @@ describe("proposeCandidate provenance and limits", () => {
 				...context,
 				turnId: "turn-1",
 				prompt: "check normalizeGitRemote",
-				startedAt: performance.now(),
+				startedAt: freezeMonotonic(fixture.runtime),
 			});
 			for (let index = 0; index < 32; index += 1)
 				expect(

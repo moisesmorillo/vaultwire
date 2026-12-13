@@ -3,11 +3,16 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { automaticRecall, deliberateRecall } from "@memory-core/recall";
+import {
+	automaticRecall,
+	deliberateRecall,
+	RECALL_DEADLINE_MS,
+} from "@memory-core/recall";
 import {
 	enrolledService,
 	FIXTURE_ACCESS,
 	FIXTURE_REFRESH,
+	freezeMonotonic,
 	MEMORY_A,
 	makeRepository,
 	recallReply,
@@ -138,6 +143,24 @@ describe("automaticRecall", () => {
 				)
 			).context,
 		).toBeUndefined();
+	});
+
+	it("measures the deadline on the runtime clock, so a slow host alone never expires it", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([SNIPPET]),
+		});
+		const read = runtime.secrets.get.bind(runtime.secrets);
+		runtime.secrets.get = async (account) => {
+			await new Promise((resolve) =>
+				setTimeout(resolve, RECALL_DEADLINE_MS + 100),
+			);
+			return read(account);
+		};
+		const result = await automaticRecall(runtime, {
+			...turn(repository.path, "check parseRemote"),
+			startedAt: freezeMonotonic(runtime),
+		});
+		expect(result.context).toContain(SNIPPET.conclusion);
 	});
 
 	it("neutralizes a forged end marker inside a snippet", async () => {
