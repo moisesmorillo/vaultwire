@@ -11,6 +11,7 @@ import {
 	DEVICE_CALLBACK_URI,
 	type DeviceCredential,
 	DeviceCredentialSchema,
+	type DeviceDiscovery,
 	DeviceDiscoverySchema,
 	DeviceRegistrationResponseSchema,
 	type DeviceTokenResponse,
@@ -92,16 +93,7 @@ export class DeviceSession {
 		private readonly host: DeviceSessionHost,
 		private readonly now: () => number = Date.now,
 	) {
-		const parsed = new URL(serviceUrl);
-		if (
-			parsed.protocol !== "https:" ||
-			parsed.origin !== serviceUrl ||
-			parsed.pathname !== "/" ||
-			parsed.search ||
-			parsed.hash
-		)
-			throw new Error("Service URL must be a canonical HTTPS origin");
-		this.serviceOrigin = parsed.origin;
+		this.serviceOrigin = parseServiceOrigin(serviceUrl);
 	}
 
 	/** Registers a public client and prepares browser consent while retaining any old session. */
@@ -194,6 +186,14 @@ export class DeviceSession {
 			this.setStatus("reconnect");
 			throw new Error("Stored device credentials need attention");
 		}
+	}
+
+	/**
+	 * Returns the OAuth client ID of the live device credential, or `null` when the device is not
+	 * connected. The owner console consent reuses this client. It never reads storage.
+	 */
+	getClientId(): string | null {
+		return this.closed ? null : (this.credential?.client_id ?? null);
 	}
 
 	/** Returns the live in-memory authorization URL, or clears it after expiry. */
@@ -362,36 +362,8 @@ export class DeviceSession {
 	}
 
 	/** Reads service metadata and rejects every endpoint outside the configured HTTPS origin. */
-	private async discover() {
-		const raw = await this.host.transport.request(
-			`${this.serviceOrigin}/.well-known/oauth-authorization-server`,
-		);
-		const discovery = DeviceDiscoverySchema.parse(raw);
-		for (const endpoint of [
-			discovery.issuer,
-			discovery.registration_endpoint,
-			discovery.authorization_endpoint,
-			discovery.token_endpoint,
-		]) {
-			const parsed = new URL(endpoint);
-			if (
-				parsed.origin !== this.serviceOrigin ||
-				parsed.protocol !== "https:" ||
-				parsed.username ||
-				parsed.password
-			)
-				throw new Error("OAuth endpoint origin is invalid");
-		}
-		if (discovery.issuer !== this.serviceOrigin)
-			throw new Error("OAuth issuer is invalid");
-		if (
-			!discovery.response_types_supported.includes("code") ||
-			!discovery.code_challenge_methods_supported.includes("S256") ||
-			(discovery.grant_types_supported &&
-				!discovery.grant_types_supported.includes("refresh_token"))
-		)
-			throw new Error("OAuth service does not support required enrollment");
-		return discovery;
+	private discover() {
+		return discoverAuthorizationServer(this.host.transport, this.serviceOrigin);
 	}
 
 	/** Returns usable credentials after one serialized, verified refresh if they expire soon. */
@@ -541,9 +513,66 @@ export class DeviceSession {
 }
 
 /** Encodes random PKCE bytes with URL-safe base64 and no padding. */
-function base64Url(bytes: Uint8Array): string {
+export function base64Url(bytes: Uint8Array): string {
 	return btoa(String.fromCharCode(...bytes))
 		.replaceAll("+", "-")
 		.replaceAll("/", "_")
 		.replaceAll("=", "");
+}
+
+/**
+ * Returns the canonical HTTPS origin of one service URL.
+ * Throws when the URL has another protocol, a path, a query or a fragment.
+ */
+export function parseServiceOrigin(serviceUrl: string): string {
+	const parsed = new URL(serviceUrl);
+	if (
+		parsed.protocol !== "https:" ||
+		parsed.origin !== serviceUrl ||
+		parsed.pathname !== "/" ||
+		parsed.search ||
+		parsed.hash
+	)
+		throw new Error("Service URL must be a canonical HTTPS origin");
+	return parsed.origin;
+}
+
+/**
+ * Reads the authorization server metadata of one service origin.
+ * Throws when an endpoint is outside that HTTPS origin, when the issuer is another value, or
+ * when the server does not support the PKCE code flow with refresh tokens.
+ */
+export async function discoverAuthorizationServer(
+	transport: OAuthTransport,
+	serviceOrigin: string,
+): Promise<DeviceDiscovery> {
+	const raw = await transport.request(
+		`${serviceOrigin}/.well-known/oauth-authorization-server`,
+	);
+	const discovery = DeviceDiscoverySchema.parse(raw);
+	for (const endpoint of [
+		discovery.issuer,
+		discovery.registration_endpoint,
+		discovery.authorization_endpoint,
+		discovery.token_endpoint,
+	]) {
+		const parsed = new URL(endpoint);
+		if (
+			parsed.origin !== serviceOrigin ||
+			parsed.protocol !== "https:" ||
+			parsed.username ||
+			parsed.password
+		)
+			throw new Error("OAuth endpoint origin is invalid");
+	}
+	if (discovery.issuer !== serviceOrigin)
+		throw new Error("OAuth issuer is invalid");
+	if (
+		!discovery.response_types_supported.includes("code") ||
+		!discovery.code_challenge_methods_supported.includes("S256") ||
+		(discovery.grant_types_supported &&
+			!discovery.grant_types_supported.includes("refresh_token"))
+	)
+		throw new Error("OAuth service does not support required enrollment");
+	return discovery;
 }

@@ -16,6 +16,16 @@ The owner console is the OAuth protected resource `<SERVICE_ORIGIN>/console`, wi
 - The owner token fails with `401` on `/v1`, `/mcp` and `/memory`. A vault or memory token fails with `401` on `/console`.
 - The routes live under `/console/`, not `/owner/`. Cloudflare Access protects `/owner/*` and would answer a bearer request with a login.
 
+## Plugin client
+
+The Obsidian plugin opens the owner Memory view from the command "Open memory panel" or from the settings tab.
+
+- The view needs a connected device. The owner consent uses the client ID of the device credential. It registers no new client.
+- Device enrollment and the owner consent use the same callback URI. The plugin sends a callback to the owner session only when its `state` equals the state of the pending owner consent. Every other callback goes to the device session, so a pending owner consent never blocks device enrollment.
+- The plugin keeps the owner token in memory only. It never writes the token to plugin data, local storage or the device credential store. Closing the last memory view, a plugin unload, a `401` or the token expiry drops the token.
+- Each action sends the owner revision of the last state that the view showed. A `412 stale_revision` reloads the state, and the owner acts again. The view never retries an action by itself.
+- Destructive actions open a confirmation that names the target. The `revoke_client` confirmation says that every grant of the client stops, its vault grants included.
+
 ## Owner revision
 
 One integer, the owner revision, covers the owner-visible memory state: projects, aliases, live memory grants, grant kill switches and the semantic budget. Every change of that state adds 1 to it in the same transaction as the change. This includes the console actions, the forms of the Access-protected page `/owner/memory`, each accepted memory enrollment (a new project or an alias that is active again), and the first token exchange of each memory grant. A client revoke or remove in `/owner/clients` adds 1 only when the client holds a memory grant or an owner grant. A token refresh and a handshake do not change the revision, so `last_used_at` can change without it. Every console action names the revision that the owner observed. A different current revision returns `412 stale_revision` with the current revision and changes nothing. The panel then reads the state again.

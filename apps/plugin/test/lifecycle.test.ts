@@ -65,6 +65,14 @@ const host = vi.hoisted(() => ({
 		  }) => Promise<void>)
 		| null,
 	syncActions: null as CapturedSyncActions | null,
+	/** Memory panel opener passed to the settings tab. */
+	openMemoryPanel: null as (() => void) | null,
+	/** View types and factories registered by the plugin. */
+	views: new Map<string, (leaf: unknown) => unknown>(),
+	/** Commands registered by the plugin, by ID. */
+	commands: new Map<string, { name: string; callback: () => void }>(),
+	/** View states set on workspace leaves. */
+	viewStates: [] as unknown[],
 	saveDataAction: null as ((data: unknown) => Promise<void>) | null,
 	state: null as unknown,
 	payloads: new Map<string, Uint8Array>(),
@@ -105,6 +113,8 @@ vi.mock("obsidian", () => ({
 		}
 	},
 	TFile: class {},
+	ItemView: class {},
+	Modal: class {},
 	PluginSettingTab: class {},
 	Setting: class {},
 	requestUrl: () => {
@@ -125,6 +135,18 @@ vi.mock("obsidian", () => ({
 		addSettingTab = (tab: unknown) => {
 			host.settingsTab = tab;
 		};
+		/** Captures each registered view factory by view type. */
+		registerView = (type: string, factory: (leaf: unknown) => unknown) => {
+			host.views.set(type, factory);
+		};
+		/** Captures each registered command by ID. */
+		addCommand = (command: {
+			id: string;
+			name: string;
+			callback: () => void;
+		}) => {
+			host.commands.set(command.id, command);
+		};
 		app = {
 			workspace: {
 				onLayoutReady: (callback: () => void) => {
@@ -135,6 +157,13 @@ vi.mock("obsidian", () => ({
 						host.openedFiles.push(file.path);
 					},
 				}),
+				getLeavesOfType: () => [],
+				getRightLeaf: () => ({
+					setViewState: async (state: unknown) => {
+						host.viewStates.push(state);
+					},
+				}),
+				revealLeaf: async () => undefined,
 			},
 			vault: {
 				/** Exposes the test-selected active Obsidian configuration root. */
@@ -333,6 +362,7 @@ vi.mock("../src/settings", () => ({
 			host.syncActions = args[10] as CapturedSyncActions;
 			host.settingsSyncPolicyChange =
 				args[11] as typeof host.settingsSyncPolicyChange;
+			host.openMemoryPanel = args[12] as () => void;
 		}
 
 		/** Rebuilds settings controls after one-time settings data import. */
@@ -353,6 +383,7 @@ import {
 } from "../src/auth/device-session";
 import { VaultEventAdapter } from "../src/infrastructure/vault-events";
 import VaultwirePlugin from "../src/main";
+import { OwnerSession } from "../src/memory/owner-session";
 import { getAttentionKey } from "../src/sync/attention";
 import { DesktopSyncController } from "../src/sync/desktop-sync";
 import { DeviceJournal } from "../src/sync/device-journal";
@@ -449,6 +480,10 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		host.layoutReady = null;
 		host.openedFiles.splice(0);
 		host.settingsTab = null;
+		host.openMemoryPanel = null;
+		host.views.clear();
+		host.commands.clear();
+		host.viewStates.splice(0);
 		host.statusRefreshes = 0;
 		host.settingsData = null;
 		host.deviceNameRecord = null;
@@ -1247,6 +1282,67 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		});
 		plugin.onunload();
 		callback.mockRestore();
+	});
+
+	it("registers the memory view, its command and the settings opener", async () => {
+		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
+		await plugin.onload();
+		expect([...host.views.keys()]).toEqual(["vaultwire-memory"]);
+		expect(host.commands.get("open-memory-panel")?.name).toBe(
+			"Open memory panel",
+		);
+		host.openMemoryPanel?.();
+		host.commands.get("open-memory-panel")?.callback();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(host.viewStates).toEqual([
+			{ type: "vaultwire-memory", active: true },
+			{ type: "vaultwire-memory", active: true },
+		]);
+		plugin.onunload();
+	});
+
+	it("routes an owner callback to the owner session and keeps device callbacks on the device session", async () => {
+		const deviceCallback = vi
+			.spyOn(DeviceSession.prototype, "callback")
+			.mockResolvedValue();
+		const ownerCallback = vi
+			.spyOn(OwnerSession.prototype, "callback")
+			.mockResolvedValue();
+		const claims = vi
+			.spyOn(OwnerSession.prototype, "claims")
+			.mockImplementation((params) => params.state === "owner-state");
+		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
+		await plugin.onload();
+		Reflect.apply(
+			Reflect.get(plugin, "currentOwnerSession") as () => OwnerSession,
+			plugin,
+			[],
+		);
+		const credentialBefore = structuredClone(host.credentialValue);
+		host.calls.splice(0);
+
+		host.protocolHandler?.({ code: "device-code", state: "device-state" });
+		host.protocolHandler?.({ code: "owner-code", state: "owner-state" });
+		await Promise.resolve();
+
+		expect(deviceCallback).toHaveBeenCalledTimes(1);
+		expect(deviceCallback).toHaveBeenCalledWith({
+			code: "device-code",
+			state: "device-state",
+		});
+		expect(ownerCallback).toHaveBeenCalledTimes(1);
+		expect(ownerCallback).toHaveBeenCalledWith({
+			code: "owner-code",
+			state: "owner-state",
+		});
+		expect(host.calls).toEqual([]);
+		expect(host.credentialValue).toEqual(credentialBefore);
+
+		plugin.onunload();
+		expect(Reflect.get(plugin, "ownerSession")).toBeNull();
+		deviceCallback.mockRestore();
+		ownerCallback.mockRestore();
+		claims.mockRestore();
 	});
 
 	it("holds an early action until asynchronous session restore completes", async () => {

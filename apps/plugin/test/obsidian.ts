@@ -22,6 +22,10 @@ export class TFolder {
 
 /** Supplies a host class for tests that replace Obsidian through their own lifecycle mock. */
 export class Plugin {}
+/** Host view base placeholder for tests that import the memory view module. */
+export class ItemView {}
+/** Host modal base placeholder for tests that import the confirmation modal module. */
+export class Modal {}
 /** Empty host notice used only when tests import the plugin composition. */
 export class Notice {}
 /** Host settings tab base used to resolve plugin settings imports in tests. */
