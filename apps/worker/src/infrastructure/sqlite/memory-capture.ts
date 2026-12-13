@@ -67,6 +67,8 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
  * - `liveFileLimit`: the vault live file limit. Capture keeps `freeFiles` of it free.
  * - `databaseLimitBytes`: the database byte limit.
  * - `noteBytes`: the UTF-8 bytes of one serialized note.
+ * - `reconcileRoomBytes`: the database size below which the reconcile alarm can write. It is
+ *   the vault database limit, the limit that the reconcile itself checks.
  */
 export type MemoryCaptureLimits = Readonly<{
 	sessionMax: number;
@@ -79,6 +81,7 @@ export type MemoryCaptureLimits = Readonly<{
 	freeFiles: number;
 	databaseLimitBytes: number;
 	noteBytes: number;
+	reconcileRoomBytes: number;
 }>;
 
 /** Pilot limits of the agent-memory spec, "Resource and release gates". */
@@ -93,7 +96,19 @@ export const MEMORY_CAPTURE_LIMITS: MemoryCaptureLimits = Object.freeze({
 	freeFiles: 1_000,
 	databaseLimitBytes: SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
 	noteBytes: MEMORY_NOTE_MAX_BYTES,
+	reconcileRoomBytes: SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
 });
+
+/** Limits that a `created` write passed, so their open capacity issues resolve. */
+const CREATE_LIMITS = [
+	"database",
+	"vault_files",
+	"pilot_files",
+	"active_entries",
+];
+
+/** Limits that a `replaced` write passed, so their open capacity issues resolve. */
+const REPLACE_LIMITS = ["database", "vault_files", "pilot_files", "archive"];
 
 /** The reply of one capture, the same shape that the receipt stores. */
 export type MemoryCaptureReply = MemoryReply;
@@ -292,7 +307,7 @@ export class SqliteMemoryCapture {
 		);
 		if (reply.status === 503) return reply;
 		this.storeReceipt(tx, context, request, fingerprint, reply, now);
-		this.ports.projection.resolveCapacityRefusals(tx, projectId);
+		this.resolvePassedLimits(tx, projectId, reply);
 		if (this.storage.sql.databaseSize > this.limits.databaseLimitBytes)
 			throw capacityRefusal(projectId, "database");
 		return reply;
@@ -339,11 +354,43 @@ export class SqliteMemoryCapture {
 	}
 
 	/**
+	 * Resolve the open capacity issues of the limits that a write passed: the file, byte and
+	 * active entry limits for `created`, and the file, byte and archive limits for `replaced`.
+	 * The `reconcile` issue also resolves when the database is below the reconcile room. Any
+	 * other reply (`duplicate`, `retired`, `412`) wrote no note and resolves nothing.
+	 */
+	private resolvePassedLimits(
+		tx: VaultTransaction,
+		projectId: string,
+		reply: MemoryCaptureReply,
+	): void {
+		if (reply.status !== 200 || !("result" in reply.body)) return;
+		const { result } = reply.body;
+		if (result !== "created" && result !== "replaced") return;
+		const limits = result === "created" ? CREATE_LIMITS : REPLACE_LIMITS;
+		const room =
+			this.storage.sql.databaseSize < this.limits.reconcileRoomBytes
+				? ["reconcile"]
+				: [];
+		this.ports.projection.resolveCapacityRefusals(tx, projectId, [
+			...limits,
+			...room,
+		]);
+	}
+
+	/**
 	 * Refuse with `503 memory_unavailable` when a current head has no live file. The ledger is
 	 * out of step with the files, so neither `retired` nor a second head is safe. It deletes the
-	 * projection marker and flags a reconcile request. It stores no receipt.
+	 * projection marker and flags a reconcile request. It stores no receipt. When the database
+	 * has no reconcile room, the reconcile cannot repair the drift, so it also opens one owner
+	 * `capacity` issue with the subject `<project_id>:reconcile`.
 	 */
-	private unavailable(tx: VaultTransaction): MemoryCaptureReply {
+	private unavailable(
+		tx: VaultTransaction,
+		projectId: string,
+	): MemoryCaptureReply {
+		if (this.storage.sql.databaseSize >= this.limits.reconcileRoomBytes)
+			this.ports.projection.recordCapacityRefusal(tx, projectId, "reconcile");
 		this.ports.projection.invalidate(tx);
 		this.reconcileRequested = true;
 		return memoryFailureReply("memory_unavailable", RECONCILE_RETRY_SECONDS);
@@ -395,7 +442,7 @@ export class SqliteMemoryCapture {
 			const observed = parseETag(request.prior.etag);
 			const live = this.liveRevision(tx, priorRow.path);
 			if (priorRow.state === "current" && live === null)
-				return this.unavailable(tx);
+				return this.unavailable(tx, projectId);
 			const archiveTaken =
 				this.liveRevision(tx, `${folder}archive/${priorRow.memoryId}.md`) !==
 				null;
@@ -414,7 +461,7 @@ export class SqliteMemoryCapture {
 				(row) => row.state === "current" || row.state === "suppressed",
 			);
 			const rev = current ? this.liveRevision(tx, current.path) : null;
-			if (!current || rev === null) return this.unavailable(tx);
+			if (!current || rev === null) return this.unavailable(tx, projectId);
 			return ok({
 				result: "duplicate",
 				memory_id: current.memoryId,

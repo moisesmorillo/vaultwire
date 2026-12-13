@@ -897,6 +897,57 @@ describe("memory capture capacity issues", () => {
 	});
 });
 
+describe("memory capture capacity issue resolution", () => {
+	it("resolves an issue only after a write that passed the same limit", async () => {
+		await withCapture((fixture) => {
+			const tight = captureStore(fixture, { limits: { activePerScope: 1 } });
+			const old = outcome(tight.capture(ADAPTER, createRequest(), true));
+			expect(
+				tight.capture(ADAPTER, createRequest({}, { learning: "Two." }), true),
+			).toMatchObject({ status: 507 });
+			const noArchive = captureStore(fixture, {
+				limits: { archivePerProject: 0 },
+				idBase: 0xe00000,
+			});
+			expect(
+				noArchive.capture(
+					ADAPTER,
+					replaceRequest(old.memory_id, 1, "Replacement."),
+					true,
+				),
+			).toMatchObject({ status: 507 });
+			const wide = captureStore(fixture, { idBase: 0xd00000 });
+			expect(outcome(wide.capture(ADAPTER, createRequest(), true)).result).toBe(
+				"duplicate",
+			);
+			expect(
+				wide.capture(
+					ADAPTER,
+					replaceRequest(old.memory_id, 9, "Stale replacement."),
+					true,
+				),
+			).toMatchObject({ status: 412 });
+			expect(openCapacityIssues(fixture, `${PROJECT}:active_entries`)).toBe(1);
+			expect(openCapacityIssues(fixture, `${PROJECT}:archive`)).toBe(1);
+			outcome(
+				wide.capture(ADAPTER, createRequest({}, { learning: "Three." }), true),
+			);
+			expect(openCapacityIssues(fixture, `${PROJECT}:active_entries`)).toBe(0);
+			expect(openCapacityIssues(fixture, `${PROJECT}:archive`)).toBe(1);
+			expect(
+				outcome(
+					wide.capture(
+						ADAPTER,
+						replaceRequest(old.memory_id, 1, "Replacement."),
+						true,
+					),
+				).result,
+			).toBe("replaced");
+			expect(openCapacityIssues(fixture, `${PROJECT}:archive`)).toBe(0);
+		});
+	});
+});
+
 describe("memory capture rollback", () => {
 	it("refuses a note over the note byte limit and writes nothing", async () => {
 		await withCapture((fixture) => {
@@ -981,6 +1032,28 @@ describe("memory capture ledger drift", () => {
 			expect(rows(fixture, "memory_receipts")).toBe(1);
 			expect(rows(fixture, "memory_conflicts")).toBe(0);
 			expect(rows(fixture, "meta", "key = 'memory_projection'")).toBe(0);
+			expect(rows(fixture, "memory_issues", "kind = 'capacity'")).toBe(0);
+		});
+	});
+});
+
+describe("memory capture ledger drift without reconcile room", () => {
+	it("opens one owner issue per project when reconcile has no room", async () => {
+		await withCapture((fixture) => {
+			const store = captureStore(fixture);
+			const first = outcome(store.capture(ADAPTER, createRequest(), true));
+			dropFileBehindLedger(fixture, `${PROJECT_DIR}${first.memory_id}.md`);
+			const full = captureStore(fixture, {
+				limits: { reconcileRoomBytes: 0 },
+				idBase: 0xe00000,
+			});
+			for (let attempt = 0; attempt < 2; attempt += 1)
+				expect(full.capture(ADAPTER, createRequest(), true)).toMatchObject({
+					status: 503,
+					body: { error: "memory_unavailable" },
+				});
+			expect(openCapacityIssues(fixture, `${PROJECT}:reconcile`)).toBe(1);
+			expect(rows(fixture, "memory_issues", "kind = 'capacity'")).toBe(1);
 		});
 	});
 });

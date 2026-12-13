@@ -301,17 +301,25 @@ export class MemoryProjection {
 	}
 
 	/**
-	 * Resolve every open `capacity` issue of one project, in the open transaction. A capture of
-	 * the project that passes admission calls it.
+	 * Resolve the open `capacity` issues of one project for `limits`, in the open transaction. A
+	 * capture calls it after a write that passed these limits.
 	 */
-	resolveCapacityRefusals(tx: VaultTransaction, scope: string): void {
+	resolveCapacityRefusals(
+		tx: VaultTransaction,
+		scope: string,
+		limits: readonly string[],
+	): void {
+		if (limits.length === 0) return;
 		tx.update(memoryIssues)
 			.set({ state: "resolved", resolvedAt: this.ports.now() })
 			.where(
 				and(
 					eq(memoryIssues.state, "open"),
 					eq(memoryIssues.kind, "capacity"),
-					eq(memoryIssues.scope, scope),
+					inArray(
+						memoryIssues.subject,
+						limits.map((limit) => `${scope}:${limit}`),
+					),
 				),
 			)
 			.run();
