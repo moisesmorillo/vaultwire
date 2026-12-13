@@ -125,3 +125,26 @@ export function renderMemoryConsentPage(
 		`<h2>Memory access</h2>${facts}<form class="consent-form" method="post" action="/authorize/consent"><input type="hidden" name="handle" value="${view.handle}">${choice}<div class="consent-actions"><button name="decision" value="approve">Approve access</button><button class="consent-deny" name="decision" value="deny">Deny</button></div></form>`,
 	);
 }
+
+/** Escaped display values for one owner console authorization request. */
+export interface OwnerConsentPageViewModel
+	extends Pick<
+		ConsentPageViewModel,
+		"clientName" | "host" | "redirectUri" | "requestedOn" | "handle"
+	> {
+	/** Life of the owner token in whole minutes. The token has no refresh. */
+	minutes: number;
+}
+
+/**
+ * Render the Access-protected consent page for the owner console scope `owner:memory`. The
+ * page has no scope choice: the owner approves or denies the one fixed scope.
+ */
+export function renderOwnerConsentPage(
+	view: OwnerConsentPageViewModel,
+): string {
+	return renderConsentDocument(
+		view,
+		`<h2>Permissions requested</h2><form class="consent-form" method="post" action="/authorize/consent"><input type="hidden" name="handle" value="${view.handle}"><ul class="consent-scopes"><li><span class="consent-scope-copy"><span class="consent-scope-name">owner:memory</span><span class="consent-scope-description">administer agent memory: projects, aliases, grants, kill switches and the semantic budget. The access ends after ${view.minutes} minutes and does not renew. It gives no vault access.</span></span></li></ul><div class="consent-actions"><button name="decision" value="approve">Approve access</button><button class="consent-deny" name="decision" value="deny">Deny</button></div></form>`,
+	);
+}

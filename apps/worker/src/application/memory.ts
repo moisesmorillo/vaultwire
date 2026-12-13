@@ -114,12 +114,17 @@ export function memoryDisplayPath(
 	return isTaken(suffixed) ? null : suffixed;
 }
 
-/** Outcome of one handshake through the Vault: the result or one refusal code. */
+/**
+ * Outcome of one handshake through the Vault: the result or one refusal code. `grant_disabled`
+ * means the owner turned recall off for the grant.
+ */
 export type MemoryHandshakeOutcome =
 	| { ok: true; result: MemoryHandshakeResult }
 	| {
 			ok: false;
-			code: Extract<MemoryHandshakeDecision, { ok: false }>["code"];
+			code:
+				| Extract<MemoryHandshakeDecision, { ok: false }>["code"]
+				| "grant_disabled";
 	  };
 
 /** Memory operations that the transport can call on the selected Vault. */
@@ -134,4 +139,10 @@ export interface MemoryVaultGateway {
 	): Promise<MemoryHandshakeOutcome>;
 	/** Whether the Vault holds a revocation for the grant. It decides before any scope check. */
 	memoryGrantRevoked(context: MemoryAuthorizationContext): Promise<boolean>;
+	/**
+	 * Capture kill-switch check: `true` only when the grant is not revoked and the owner did not
+	 * turn its capture off. The capture path calls it before it admits a capture, and refuses with
+	 * `403 grant_disabled` on `false`. It checks no scope, project or binding.
+	 */
+	memoryCaptureEnabled(context: MemoryAuthorizationContext): Promise<boolean>;
 }

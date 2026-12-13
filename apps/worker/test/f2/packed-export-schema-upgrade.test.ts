@@ -272,7 +272,7 @@ describe("schema-7 packed-export upgrade", () => {
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'schema_version'")
 					.toArray()[0]?.value,
-			).toBe("11");
+			).toBe("12");
 			expect(
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'epoch'")

@@ -47,7 +47,7 @@ type GrantRow = {
  * SQL condition on a `memory_grants` row `g`: the grant is live. Its client grant record still
  * exists, so the owner did not remove the client, and the Vault holds no revocation for it.
  */
-const LIVE_GRANT = `EXISTS (SELECT 1 FROM client_grants c WHERE c.grant_id = g.grant_id)
+export const LIVE_GRANT = `EXISTS (SELECT 1 FROM client_grants c WHERE c.grant_id = g.grant_id)
 	AND NOT EXISTS (SELECT 1 FROM revoked_grants r WHERE r.grant_id = g.grant_id)`;
 
 /** Result of an owner request to delete one project. */
@@ -225,10 +225,14 @@ export class SqliteMemoryAuthority {
 	}
 
 	/**
-	 * Link one provider grant to its enrollment, when {@link canRegisterGrant} accepts it. A
-	 * repeated call for the same grant and consent returns `true` (refresh) and writes nothing.
+	 * Link one provider grant to its enrollment, when {@link canRegisterGrant} accepts it.
+	 * Returns `"inserted"` when it wrote a new `memory_grants` row. A repeated call for the same
+	 * grant and consent (a refresh) returns `"linked"` and writes nothing. A refusal returns
+	 * `false`.
 	 */
-	registerGrant(request: RegisterMemoryGrantRequest): boolean {
+	registerGrant(
+		request: RegisterMemoryGrantRequest,
+	): "inserted" | "linked" | false {
 		return this.storage.transactionSync(() => {
 			if (!this.canRegisterGrant(request)) return false;
 			const linked =
@@ -238,7 +242,7 @@ export class SqliteMemoryAuthority {
 						request.grant_id,
 					)
 					.toArray().length > 0;
-			if (linked) return true;
+			if (linked) return "linked";
 			this.storage.sql.exec(
 				"INSERT INTO memory_grants (grant_id, client_id, consent_id, created_at, last_used_at) VALUES (?, ?, ?, ?, NULL)",
 				request.grant_id,
@@ -246,7 +250,7 @@ export class SqliteMemoryAuthority {
 				request.consent_id,
 				this.now(),
 			);
-			return true;
+			return "inserted";
 		});
 	}
 

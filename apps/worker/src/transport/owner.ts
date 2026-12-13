@@ -50,7 +50,7 @@ const OWNER_STATE_TTL_MS = 10 * 60 * 1000;
 /** Maximum accepted owner form body. */
 const OWNER_FORM_LIMIT = 4_096;
 /** Cap provider KV calls and registry RPCs, including CSRF, but not inner DO SQL. */
-const OWNER_CLEANUP_EXTERNAL_CALL_LIMIT = 48;
+export const OWNER_CLEANUP_EXTERNAL_CALL_LIMIT = 48;
 
 /** Resolve the authoritative registry for the configured canonical service vault. */
 export type OwnerRegistryResolver = (

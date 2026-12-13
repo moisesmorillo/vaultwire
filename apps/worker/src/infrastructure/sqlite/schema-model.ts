@@ -592,6 +592,77 @@ export const memoryVectorState = sqliteTable(
 	],
 );
 
+/**
+ * Owner state of memory (schema 12): one row, `singleton` = 1. `owner_revision` covers
+ * projects, aliases, grant controls and the semantic budget. Every owner change adds 1 to it in
+ * the same transaction. The budget counts recalls per UTC day and month. `0` means no semantic
+ * work. An absent row reads as revision 0 and a zero budget.
+ */
+export const memoryOwnerState = sqliteTable(
+	"memory_owner_state",
+	{
+		singleton: integer("singleton").primaryKey().notNull(),
+		ownerRevision: integer("owner_revision").notNull(),
+		dailyRecalls: integer("daily_recalls").notNull(),
+		monthlyRecalls: integer("monthly_recalls").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		check("memory_owner_state_singleton_check", sql`${table.singleton} = 1`),
+		check(
+			"memory_owner_state_budget_check",
+			sql`${table.dailyRecalls} >= 0 AND ${table.dailyRecalls} <= ${table.monthlyRecalls}`,
+		),
+	],
+);
+
+/**
+ * Server-side kill switches per memory grant (schema 12). An absent row means both switches
+ * are on. `0` is off and `1` is on.
+ */
+export const memoryGrantControls = sqliteTable(
+	"memory_grant_controls",
+	{
+		grantId: text("grant_id").primaryKey().notNull(),
+		captureEnabled: integer("capture_enabled").notNull(),
+		recallEnabled: integer("recall_enabled").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		check(
+			"memory_grant_controls_flags_check",
+			sql`${table.captureEnabled} IN (0, 1) AND ${table.recallEnabled} IN (0, 1)`,
+		),
+	],
+);
+
+/**
+ * Current owner console grant per OAuth client (schema 12). A new owner grant replaces the row
+ * and removes the client grant record of the previous owner grant in the same transaction. So
+ * repeated owner approvals keep at most one owner grant per client in `client_grants`.
+ */
+export const memoryOwnerGrants = sqliteTable(
+	"memory_owner_grants",
+	{
+		clientId: text("client_id").primaryKey().notNull(),
+		grantId: text("grant_id").notNull(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [uniqueIndex("memory_owner_grants_grant").on(table.grantId)],
+);
+
+/**
+ * Receipts of owner record deletions (schema 12). `body` holds the canonical deletion receipt
+ * JSON, with the erasure state per destination. The deletion behavior that writes these rows
+ * comes after the memory record writers.
+ */
+export const memoryDeletionReceipts = sqliteTable("memory_deletion_receipts", {
+	receiptId: text("receipt_id").primaryKey().notNull(),
+	previewHash: text("preview_hash").notNull(),
+	body: text("body").notNull(),
+	createdAt: integer("created_at").notNull(),
+});
+
 /** Gives the synchronous Drizzle adapter its canonical relational models. Engine-specific FTS remains outside this model collection. */
 export const vaultSchema = {
 	meta,
@@ -621,4 +692,8 @@ export const vaultSchema = {
 	memoryArchive,
 	memoryIssues,
 	memoryVectorState,
+	memoryOwnerState,
+	memoryGrantControls,
+	memoryOwnerGrants,
+	memoryDeletionReceipts,
 };

@@ -259,6 +259,7 @@ export const MemoryCaptureOutcomeSchema = z.discriminatedUnion("result", [
  * detail. HTTP status of each code:
  * - 401: `revoked`. 501: `not_implemented` (an operation that a later task adds).
  * - 403: `unbound`, `binding_mismatch`, `forbidden_scope`.
+ * - 403: `grant_disabled` (the owner turned recall or capture off for the grant).
  * - 400: `invalid_request`.
  * - 422: `remote_invalid`, `invalid_candidate`, `idempotency_mismatch`.
  * - 409: `epoch_mismatch`, `operation_expired`, `idempotency_in_progress`.
@@ -272,6 +273,7 @@ export const MemoryErrorCodeSchema = z.enum([
 	"binding_mismatch",
 	"remote_invalid",
 	"forbidden_scope",
+	"grant_disabled",
 	"invalid_request",
 	"invalid_candidate",
 	"epoch_mismatch",
