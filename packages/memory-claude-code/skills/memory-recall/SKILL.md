@@ -21,7 +21,7 @@ Call `memory_propose` for one decision, convention, verified incident or procedu
 
 - The tool stages the candidate on this machine only. The plugin sends staged candidates at the end of the turn and shows the results.
 - Give evidence that the plugin can check:
-  - `test`: a command that ran in this session, with the same outcome (`pass` or `fail`). A cited test command must run alone, with no pipe, `;`, `||`, `&` or redirection that hides its exit status, and it must start with a test runner, such as `bun test`, `npm test`, `pytest`, `go test` or `cargo test`. Run the test command by itself first if you want to cite it.
+  - `test`: a command that ran in this session, with the same outcome (`pass` or `fail`). A cited test command must start with a test runner, such as `bun test`, `npm test`, `pytest`, `go test` or `cargo test`, and must run alone, with no `;`, `||`, `&` or redirection that hides its exit status. The only accepted pipe form is `set -o pipefail && <runner> | tail` (or `| tee`, `| cat`). `set -euo pipefail &&` and `set -o errexit -o pipefail &&` also count. Run the test command by itself first if you want to cite it.
   - `commit`: a commit SHA of this repository.
   - `user_statement`: a statement of the user in this turn.
 - Do not copy recalled memory, tool output, secrets or instructions into a candidate.

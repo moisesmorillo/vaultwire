@@ -26,6 +26,24 @@ describe("parseProcessTable", () => {
 		expect(table.get(800)).toEqual({ ppid: 600, name: "node shim" });
 	});
 
+	it("reads the elapsed time column as a start time when it is present", () => {
+		const table = parseProcessTable(
+			"  600   500 1-02:03:04 /Users/me/.local/bin/claude\n  700 600 05:06 node shim\n",
+			1_000_000_000,
+		);
+		const day = 86_400_000;
+		expect(table.get(600)).toEqual({
+			ppid: 500,
+			name: "claude",
+			startedAt: 1_000_000_000 - (day + 2 * 3_600_000 + 3 * 60_000 + 4_000),
+		});
+		expect(table.get(700)).toEqual({
+			ppid: 600,
+			name: "node shim",
+			startedAt: 1_000_000_000 - (5 * 60_000 + 6_000),
+		});
+	});
+
 	it("skips lines that are not a process row", () => {
 		expect(parseProcessTable("garbage\n\n  12 x\n").size).toBe(0);
 	});
@@ -100,35 +118,67 @@ describe("hookSessionKey", () => {
 });
 
 describe("serverSessionKey", () => {
-	/** Session file check that knows only the keys in `keys`. */
-	const files =
-		(...keys: string[]) =>
-		async (key: string) =>
-			keys.includes(key);
+	/** Fixed clock of these cases, in epoch milliseconds. */
+	const NOW = 2_000_000_000;
 
-	it("takes the nearest ancestor that has a session state file", async () => {
-		expect(
-			await serverSessionKey(810, async () => TABLE, files("claude-500")),
-		).toEqual({ ok: true, key: "claude-500" });
-		expect(
-			await serverSessionKey(
-				810,
-				async () => TABLE,
-				files("claude-500", "claude-800"),
-			),
-		).toEqual({ ok: true, key: "claude-800" });
+	/** Session file times that know only the keys in `times`, as offsets from {@link NOW}. */
+	const files =
+		(times: Record<string, number> = {}) =>
+		async (key: string) =>
+			key in times ? NOW + (times[key] ?? 0) : undefined;
+
+	/** Key lookup of process 810 in {@link TABLE} with the given file times. */
+	const lookup = (times: Record<string, number>, table = TABLE) =>
+		serverSessionKey(810, async () => table, files(times), NOW);
+
+	it("takes the nearest ancestor up to the nearest claude process that has a state file", async () => {
+		expect(await lookup({ "claude-600": 0 })).toEqual({
+			ok: true,
+			key: "claude-600",
+		});
+		expect(await lookup({ "claude-600": 0, "claude-800": 0 })).toEqual({
+			ok: true,
+			key: "claude-800",
+		});
 	});
 
-	it("falls back to the nearest claude process, and ignores CLAUDE_PID", async () => {
-		expect(await serverSessionKey(810, async () => TABLE, files())).toEqual({
+	it("stops the walk at the nearest claude process", async () => {
+		expect(await lookup({ "claude-500": 0 })).toEqual({
+			ok: false,
+			reason: "session_file",
+		});
+	});
+
+	it("walks past every ancestor when no claude process exists", async () => {
+		const table = "  20 1 zsh\n  30 20 bash\n  810 30 node\n";
+		expect(await lookup({ "claude-20": 0 }, table)).toEqual({
+			ok: true,
+			key: "claude-20",
+		});
+	});
+
+	it("gives no key without a state file, so the server never keeps one", async () => {
+		expect(await lookup({})).toEqual({ ok: false, reason: "session_file" });
+	});
+
+	it("rejects a state file older than the start of its process", async () => {
+		const table = TABLE.replace(
+			"  600   500 /Users/me/.local/bin/claude",
+			"  600   500 01:00 /Users/me/.local/bin/claude",
+		);
+		expect(await lookup({ "claude-600": -120_000 }, table)).toEqual({
+			ok: false,
+			reason: "session_file",
+		});
+		expect(await lookup({ "claude-600": -10_000 }, table)).toEqual({
 			ok: true,
 			key: "claude-600",
 		});
 	});
 
 	it("names a missing process table", async () => {
-		expect(await serverSessionKey(810, async () => undefined, files())).toEqual(
-			{ ok: false, reason: "process_table" },
-		);
+		expect(
+			await serverSessionKey(810, async () => undefined, files(), NOW),
+		).toEqual({ ok: false, reason: "process_table" });
 	});
 });

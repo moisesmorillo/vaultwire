@@ -10,7 +10,7 @@ import {
 } from "@memory-claude-code/host-process";
 import { createMemoryMcpServer } from "@memory-claude-code/mcp";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
-import { defaultRuntime, hostSessionOf } from "@vaultwire/memory-core";
+import { defaultRuntime, sessionWrittenAt } from "@vaultwire/memory-core";
 
 const runtime = await defaultRuntime();
 const server = createMemoryMcpServer({
@@ -19,7 +19,7 @@ const server = createMemoryMcpServer({
 		const result = await serverSessionKey(
 			process.pid,
 			readProcessTable,
-			async (key) => (await hostSessionOf(runtime, key)) !== undefined,
+			(key) => sessionWrittenAt(runtime, key),
 		);
 		return result.ok ? result.key : undefined;
 	},
