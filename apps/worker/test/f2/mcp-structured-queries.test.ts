@@ -272,17 +272,20 @@ describe("read_notes", () => {
 		const folder = `Batch/${crypto.randomUUID()}/`;
 		await createNotes(token, [[`${folder}secret.md`, "---\ns: hidden\n---\n"]]);
 		const info = vi.spyOn(console, "info").mockImplementation(() => {});
-		await toolResult(
+		const queried = await toolResult(
 			await localCallTool(token, "query_notes", {
 				prefix: folder,
 				where: [{ property: "s", op: "eq", value: "hidden" }],
 			}),
 		);
-		await toolResult(
+		const batch = await toolResult(
 			await localCallTool(token, "read_notes", {
 				items: [{ path: `${folder}secret.md` }, { path: `${folder}x.md` }],
 			}),
 		);
+		/** UTF-8 bytes of one structured result as JSON. */
+		const bytesOf = (value: unknown) =>
+			new TextEncoder().encode(JSON.stringify(value)).byteLength;
 		const lines = info.mock.calls
 			.map(([line]) => String(line))
 			.filter((line) => line.includes("mcp_query"));
@@ -298,7 +301,7 @@ describe("read_notes", () => {
 			scanned: 1,
 			matched: 1,
 			rows: 1,
-			output_bytes: expect.any(Number),
+			output_bytes: bytesOf(queried.structuredContent),
 		});
 		expect(JSON.parse(lines[1] ?? "")).toEqual({
 			event: "mcp_query",
@@ -306,7 +309,7 @@ describe("read_notes", () => {
 			items: 2,
 			reads: 2,
 			errors: 1,
-			output_bytes: expect.any(Number),
+			output_bytes: bytesOf(batch.structuredContent),
 		});
 	});
 

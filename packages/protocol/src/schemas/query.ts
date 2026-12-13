@@ -41,10 +41,19 @@ export const NOTE_QUERY_LIMITS = {
 	sortStringUnits: 1024,
 	/** Most items of one `read_notes` call. */
 	batchItems: 25,
-	/** Most concurrent reads of one `read_notes` call. */
+	/**
+	 * Most concurrent reads of one `read_notes` call. It is also the window: a read starts only
+	 * inside the first four distinct items that are not yet accounted.
+	 */
 	batchConcurrency: 4,
-	/** Most UTF-8 content bytes that one `read_notes` call returns. */
-	batchContentBytes: 4_000_000,
+	/**
+	 * Most serialized UTF-8 bytes of all `read_notes` item results (`JSON.stringify` of each item,
+	 * escapes included). An MCP envelope reserves `4,000,000 + 8 × B + 128 × min(B, 65,536)` bytes
+	 * and that reservation includes nested read data. A small request has a small `B`, so the
+	 * result must fit in the fixed 4,000,000 bytes. 3,500,000 item bytes leave 500,000 bytes for the
+	 * result and JSON-RPC wrappers (about 1 KB) and the small failure items.
+	 */
+	batchResultBytes: 3_500_000,
 } as const;
 
 /** One JSON scalar comparison value: a bounded string, a finite number, a boolean, or null. */
@@ -401,7 +410,7 @@ const BatchIndexSchema = z
 
 /**
  * Item codes that only `read_notes` returns, besides the `read_note` failure codes.
- * `batch_budget_exceeded`: the item would pass the serialized result budget. `batch_stopped`: the
+ * `batch_budget_exceeded`: the item would pass the serialized result budget (`batchResultBytes`). `batch_stopped`: the
  * batch stopped before the item started, after an uncertain read, an overload, or
  * `admission_limited`.
  */

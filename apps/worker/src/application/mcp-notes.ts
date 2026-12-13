@@ -30,6 +30,7 @@ import type { HistoryVaultGateway } from "@worker/application/history";
 import { findMarkdownSection } from "@worker/application/markdown-sections";
 import { McpListResultBudget } from "@worker/application/mcp-list-budget";
 import {
+	jsonStringBytes,
 	type NoteQueryVaultGateway,
 	readNoteQuery,
 	utf8Length,
@@ -49,7 +50,10 @@ import {
 import type { SearchVaultGateway } from "@worker/application/search";
 import { readSearch } from "@worker/application/search";
 import type { TextVaultGateway } from "@worker/application/text-files";
-import { unexpectedFailure } from "@worker/application/vault-overload";
+import {
+	unexpectedFailure,
+	VaultOverloaded,
+} from "@worker/application/vault-overload";
 
 /** Bound manifest traversal to a safe integer while retaining only bounded batches. */
 const MCP_MANIFEST_SCAN_LIMIT = Number.MAX_SAFE_INTEGER;
@@ -703,12 +707,17 @@ export async function queryMcpNotes(
 	};
 }
 
-/** `read_notes` outcome plus the count of item reads that ran, for the content-free log line. */
+/** `read_notes` outcome plus content-free counts for the log line. */
 export type McpReadNotesOutcome = McpReadOutcome<
 	Omit<McpReadNotesResult, "epoch">
 > & {
-	/** Distinct `read_note` reads that ran, including reads discarded by the budget. */
+	/** Distinct `read_note` reads that started, including reads discarded by the budget. */
 	reads?: number;
+	/**
+	 * UTF-8 bytes of the serialized `{epoch, items}` structured result, summed from the item sizes
+	 * that the budget already counted, so the log needs no second encoded copy.
+	 */
+	outputBytes?: number;
 };
 
 /** Failures of one item that end the whole batch, as they end `read_note`. */
@@ -733,18 +742,41 @@ function batchItemFailure(
 }
 
 /**
+ * UTF-8 bytes of one item result as `JSON.stringify` writes it. The content string is counted with
+ * {@link jsonStringBytes}, so a large content gets no second serialized copy.
+ */
+function batchItemBytes(item: McpReadNotesItemResult): number {
+	if (!("content" in item) || item.content === undefined)
+		return utf8Length(JSON.stringify(item));
+	return (
+		utf8Length(JSON.stringify({ ...item, content: "" })) -
+		2 +
+		jsonStringBytes(item.content)
+	);
+}
+
+/** One finished distinct read, or a thrown authorization that the batch reports as an item. */
+type BatchRead = McpReadOutcome<Omit<McpReadNoteResult, "epoch">>;
+
+/**
  * Read up to 25 notes with the `read_note` contract and return them in input order.
  *
  * Each distinct item (same path, ETag, offset, and length) runs once through `readMcpNote`, so it
- * gets the `read_note` admission, epoch, ETag, tombstone, blob, and fragment rules. An equal
- * later item returns `duplicate_of`. At most four reads run at a time. Each read settles its
- * admission as soon as its result is in memory, so one batch never holds more than four durable
- * admission rows. The request keeps its MCP read slot until response EOF, because the returned
- * owner is not source-complete.
+ * gets the `read_note` admission, epoch, ETag, tombstone, blob, and fragment rules. An equal later
+ * item returns `duplicate_of`. A read starts only inside a window of four distinct items after the
+ * first item that is not yet accounted, so at most four reads run and at most four finished
+ * results wait in memory. Each read settles its admission as soon as its result is in memory.
  *
- * Content counts against a 4,000,000-byte budget in input order. The first item past the budget
- * and every later item return `batch_budget_exceeded`. A later item that has not started its read
- * does not read. A scope or revocation failure of any item fails the whole call.
+ * The batch stops starting reads after an uncertain read (its admission row stays until its
+ * deadline), an overloaded read, or an `admission_limited` refusal. Every item that did not start
+ * then returns `batch_stopped`. So the rows of running reads plus retained uncertain rows stay at
+ * most four. A scope or revocation failure of any item or of a settlement fails the whole call.
+ * An abort starts no more reads and fails the call with `invalid_request`. The request keeps its
+ * MCP read slot until response EOF, because the returned owner is not source-complete.
+ *
+ * Serialized item bytes count against `NOTE_QUERY_LIMITS.batchResultBytes` in input order. The
+ * first item past the budget and every later item return `batch_budget_exceeded`, and a later
+ * item that has not started does not read.
  */
 export async function readNotesMcp(
 	gateway: Parameters<typeof readMcpNote>[0] &
@@ -771,68 +803,94 @@ export async function readNotesMcp(
 	const distinct = items.flatMap((_, index) =>
 		duplicateOf[index] === undefined ? [index] : [],
 	);
-	const finished = new Map<
-		number,
-		McpReadOutcome<Omit<McpReadNoteResult, "epoch">>
-	>();
+	const window = NOTE_QUERY_LIMITS.batchConcurrency;
+	const finished = new Map<number, BatchRead>();
 	const results: (McpReadNotesItemResult | undefined)[] = items.map(
 		() => undefined,
 	);
-	let nextRead = 0;
+	const sizes = items.map(() => 0);
+	let next = 0;
 	let committed = 0;
 	let budgetUsed = 0;
 	let exhaustedFrom = Number.POSITIVE_INFINITY;
+	let stopped = false;
+	let aborted = false;
 	let fatal: FileFailure | undefined;
+	let thrown: { error: unknown } | undefined;
 	let epoch: string | undefined;
 	let reads = 0;
-	/** Account finished reads in input order and mark the first item past the content budget. */
+	/** Store one final item result and its serialized size. */
+	const settleItem = (index: number, result: McpReadNotesItemResult) => {
+		results[index] = result;
+		sizes[index] = batchItemBytes(result);
+	};
+	/** Account finished reads in input order and give unstarted items their final code. */
 	const commit = () => {
 		for (; committed < distinct.length; committed += 1) {
 			const index = distinct[committed] ?? 0;
-			const item = items[index];
-			if (item === undefined) continue;
+			const path = items[index]?.path ?? "";
+			if (committed >= next) {
+				if (index >= exhaustedFrom)
+					settleItem(index, {
+						index,
+						path,
+						ok: false,
+						code: "batch_budget_exceeded",
+					});
+				else if (stopped)
+					settleItem(index, { index, path, ok: false, code: "batch_stopped" });
+				else return;
+				continue;
+			}
+			const outcome = finished.get(committed);
+			if (outcome === undefined) return;
+			finished.delete(committed);
 			if (index >= exhaustedFrom) {
-				results[index] = {
+				settleItem(index, {
 					index,
-					path: item.path,
+					path,
 					ok: false,
 					code: "batch_budget_exceeded",
-				};
+				});
 				continue;
 			}
-			const outcome = finished.get(index);
-			if (outcome === undefined) return;
-			finished.delete(index);
 			if (!outcome.ok) {
-				results[index] = batchItemFailure(index, item.path, outcome.failure);
+				settleItem(index, batchItemFailure(index, path, outcome.failure));
 				continue;
 			}
-			const bytes = utf8Length(outcome.value.content ?? "");
-			if (budgetUsed + bytes > NOTE_QUERY_LIMITS.batchContentBytes) {
+			const { path: _path, ...value } = outcome.value;
+			const result: McpReadNotesItemResult = {
+				index,
+				path,
+				ok: true,
+				...value,
+			};
+			const bytes = batchItemBytes(result);
+			if (budgetUsed + bytes > NOTE_QUERY_LIMITS.batchResultBytes) {
 				exhaustedFrom = index;
-				committed -= 1;
+				settleItem(index, {
+					index,
+					path,
+					ok: false,
+					code: "batch_budget_exceeded",
+				});
 				continue;
 			}
 			budgetUsed += bytes;
 			epoch ??= outcome.epoch;
-			const { path: _path, ...value } = outcome.value;
-			results[index] = { index, path: item.path, ok: true, ...value };
+			results[index] = result;
+			sizes[index] = bytes;
 		}
 	};
-	/** Take distinct items in order and run one read at a time until none remain. */
-	const worker = async () => {
-		while (fatal === undefined) {
-			const position = nextRead;
-			nextRead += 1;
-			const index = distinct[position];
-			const item = index === undefined ? undefined : items[index];
-			if (index === undefined || item === undefined) return;
-			if (index >= exhaustedFrom) {
-				commit();
-				continue;
-			}
-			reads += 1;
-			const outcome = await readMcpNote(
+	/** Run one distinct read, settle its admission, and record how it ends the batch. */
+	const run = async (position: number) => {
+		const index = distinct[position] ?? 0;
+		const item = items[index];
+		if (item === undefined) return;
+		reads += 1;
+		let outcome: BatchRead;
+		try {
+			outcome = await readMcpNote(
 				gateway,
 				identity,
 				{ ...item, include_url: input.include_url },
@@ -840,55 +898,105 @@ export async function readNotesMcp(
 				signal,
 				publicWorkerOrigin,
 			);
-			const owner = outcome.owner;
-			if (owner !== undefined)
-				await settleReadAdmission(() => owner.finish("settled"));
-			if (!outcome.ok && BATCH_FATAL_FAILURES.has(outcome.failure.kind)) {
-				fatal ??= outcome.failure as FileFailure;
+		} catch (error) {
+			stopped = true;
+			if (error instanceof VaultOverloaded) {
+				finished.set(position, { ok: false, failure: error.failure });
+				commit();
+			} else thrown ??= { error };
+			return;
+		}
+		const owner = outcome.owner;
+		if (owner?.completion === "uncertain") stopped = true;
+		if (owner !== undefined) {
+			let settlement: AdmissionFinishResult | undefined;
+			try {
+				await settleReadAdmission(async () => {
+					settlement = await owner.finish("settled");
+					return settlement;
+				});
+			} catch (error) {
+				stopped = true;
+				if (
+					settlement?.ok === false &&
+					BATCH_FATAL_FAILURES.has(settlement.failure.kind)
+				)
+					fatal ??= settlement.failure as FileFailure;
+				else thrown ??= { error };
 				return;
 			}
-			finished.set(index, outcome);
-			commit();
 		}
+		if (!outcome.ok && BATCH_FATAL_FAILURES.has(outcome.failure.kind)) {
+			fatal ??= outcome.failure as FileFailure;
+			return;
+		}
+		if (!outcome.ok && outcome.failure.kind === "admission_limited")
+			stopped = true;
+		if (signal?.aborted) aborted = true;
+		finished.set(position, outcome);
+		commit();
 	};
-	const settled = await Promise.allSettled(
-		Array.from(
-			{ length: Math.min(NOTE_QUERY_LIMITS.batchConcurrency, distinct.length) },
-			worker,
-		),
-	);
-	const rejected = settled.find((result) => result.status === "rejected");
-	if (rejected !== undefined) throw rejected.reason;
+	const running = new Set<Promise<void>>();
+	for (;;) {
+		if (signal?.aborted) aborted = true;
+		while (
+			!stopped &&
+			!aborted &&
+			fatal === undefined &&
+			thrown === undefined &&
+			next < distinct.length &&
+			next < committed + window &&
+			(distinct[next] ?? 0) < exhaustedFrom
+		) {
+			const task: Promise<void> = run(next).finally(() => running.delete(task));
+			next += 1;
+			running.add(task);
+		}
+		if (running.size === 0) break;
+		await Promise.race(running);
+	}
 	if (fatal !== undefined) return { ok: false, failure: fatal, reads };
+	if (aborted)
+		return { ok: false, failure: { kind: "invalid_request" }, reads };
+	if (thrown !== undefined) throw thrown.error;
 	commit();
 	if (epoch === undefined) {
 		const current = await currentMcpEpoch(gateway, identity);
 		if (!current.ok) return { ok: false, failure: current.failure, reads };
 		epoch = current.epoch;
 	}
+	const output = items.map((item, index): McpReadNotesItemResult => {
+		const first = duplicateOf[index];
+		if (first !== undefined) {
+			const duplicate = { index, path: item.path, duplicate_of: first };
+			sizes[index] = batchItemBytes(duplicate);
+			return duplicate;
+		}
+		const result = results[index];
+		if (result !== undefined) return result;
+		const missing = {
+			index,
+			path: item.path,
+			ok: false as const,
+			code: "internal_error",
+		};
+		sizes[index] = batchItemBytes(missing);
+		return missing;
+	});
+	const outputBytes =
+		utf8Length(`{"epoch":${JSON.stringify(epoch)},"items":[]}`) +
+		Math.max(0, output.length - 1) +
+		sizes.reduce((total, size) => total + size, 0);
 	return {
 		ok: true,
 		epoch,
-		value: {
-			items: items.map((item, index) => {
-				const first = duplicateOf[index];
-				if (first !== undefined)
-					return { index, path: item.path, duplicate_of: first };
-				return (
-					results[index] ?? {
-						index,
-						path: item.path,
-						ok: false,
-						code: "internal_error",
-					}
-				);
-			}),
-		},
+		value: { items: output },
 		owner: createMcpReadOwner(
 			"settled",
 			async () => {},
 			async () => ({ ok: true }),
 		),
 		reads,
+		outputBytes,
 	};
 }

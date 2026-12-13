@@ -121,6 +121,7 @@ import {
 	readSectionMcpNote,
 	searchMcpNotes,
 } from "@worker/application/mcp-notes";
+import { utf8Length } from "@worker/application/note-query";
 import {
 	BRAND_ICON_PNG_PATH,
 	BRAND_ICON_SVG_PATH,
@@ -523,9 +524,13 @@ export function logMcpQuery(event: McpQueryEvent): void {
 	console.info(JSON.stringify(event));
 }
 
-/** Return the UTF-8 byte length of the JSON form of a structured tool result. */
+/**
+ * Return the UTF-8 byte length of the JSON form of a `query_notes` result. It counts the JSON
+ * string without a second encoded copy. A page is bounded (262,144 row bytes plus URLs), so the
+ * one JSON string is small. `read_notes` does not use this: it sums its known item sizes.
+ */
 function structuredBytes(structuredContent: unknown): number {
-	return new TextEncoder().encode(JSON.stringify(structuredContent)).byteLength;
+	return utf8Length(JSON.stringify(structuredContent));
 }
 
 /**
@@ -1135,7 +1140,7 @@ export function createMcpServer(
 		"read_notes",
 		{
 			description:
-				"Read up to 25 notes in one call. Each item is {path, etag?, offset?, length?} with the read_note rules, and the result keeps input order. An equal later item returns duplicate_of with the index of the first one. A failed item returns ok false with its code, such as not_found; other items still return. Content stops at 4,000,000 bytes in total: the first item past that budget and all later items return batch_budget_exceeded, so read them in a new call. Items include an HTTPS open URL unless include_url is false.",
+				"Read up to 25 notes in one call. Each item is {path, etag?, offset?, length?} with the read_note rules, and the result keeps input order. An equal later item returns duplicate_of with the index of the first one. A failed item returns ok false with its code, such as not_found; other items still return. The serialized items stop at 3,500,000 bytes in total: the first item past that budget and all later items return batch_budget_exceeded, so read them in a new call. After an uncertain read or an overload, items that did not start return batch_stopped; retry them later. Items include an HTTPS open URL unless include_url is false.",
 			inputSchema: fromJsonSchema(McpReadNotesToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(McpReadNotesOutputSchema as JsonSchemaType),
 		},
@@ -1165,7 +1170,7 @@ export function createMcpServer(
 					reads: outcome.reads ?? 0,
 					errors: outcome.value.items.filter((item) => "ok" in item && !item.ok)
 						.length,
-					output_bytes: structuredBytes(result.structuredContent),
+					output_bytes: outcome.outputBytes ?? 0,
 				});
 			return result;
 		},

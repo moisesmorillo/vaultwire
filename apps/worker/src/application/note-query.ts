@@ -64,6 +64,39 @@ const MAX_FRONTMATTER_DEPTH = 64;
 /** Raised inside the conversion for any value outside the accepted JSON data model. */
 class FrontmatterRejected extends Error {}
 
+/**
+ * UTF-8 bytes of `JSON.stringify(text)`, quotes included, counted without building the string.
+ * `"` and `\\` and the short control escapes take 2 bytes. Other control characters and lone
+ * surrogates take a 6-byte `\\uXXXX` escape. A surrogate pair takes 4 bytes.
+ */
+export function jsonStringBytes(text: string): number {
+	let bytes = 2;
+	for (let index = 0; index < text.length; index += 1) {
+		const code = text.charCodeAt(index);
+		if (code === 0x22 || code === 0x5c) bytes += 2;
+		else if (code < 0x20)
+			bytes +=
+				code === 0x08 ||
+				code === 0x09 ||
+				code === 0x0a ||
+				code === 0x0c ||
+				code === 0x0d
+					? 2
+					: 6;
+		else if (code < 0x80) bytes += 1;
+		else if (code < 0x800) bytes += 2;
+		else if (code >= 0xd800 && code <= 0xdbff) {
+			const following = text.charCodeAt(index + 1);
+			if (following >= 0xdc00 && following <= 0xdfff) {
+				bytes += 4;
+				index += 1;
+			} else bytes += 6;
+		} else if (code >= 0xdc00 && code <= 0xdfff) bytes += 6;
+		else bytes += 3;
+	}
+	return bytes;
+}
+
 /** Count UTF-8 bytes of a JavaScript string without allocating an encoded copy. */
 export function utf8Length(text: string): number {
 	let bytes = 0;
