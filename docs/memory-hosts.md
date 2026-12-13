@@ -13,7 +13,7 @@ This matrix lists the host versions and events that the memory host packages wer
 | Capture flush | `Stop` | `agent_settled`, and earlier sessions at `session_start` | `Stop`, and stopped threads at the next prompt |
 | Session key | Claude Code process (`CLAUDE_PID` or the `claude` ancestor) | Pi session file, with a liveness file | Codex process and thread (`codex-<pid>-<thread hash>`) |
 | Close | Hooks settle pending writes within their timeout | `session_shutdown` settles at quit only, 10 s budget | Hooks settle pending writes within their timeout |
-| Fork or resume | Open item: a resumed session starts with empty recall state (OAB-76.14) | Recalled facts of the parent branch stay blocked | `memory_propose` refuses in a fork or a resume in a new process |
+| Fork or resume | Probed: `--resume`, `--continue`, `--fork-session` (with `-p`), `/resume` and `/clear`. Recalled facts of the transcript stay blocked. `memory_propose` refuses in the first turn of a fork, and when the plugin cannot check the transcript | Recalled facts of the parent branch stay blocked | `memory_propose` refuses in a fork or a resume in a new process |
 | Deliberate tools | `memory_recall`, `memory_propose` (MCP) | `memory_recall`, `memory_propose` (extension tools) | `memory_recall` (read only), `memory_propose` (MCP, need approval) |
 
 ## Not verified

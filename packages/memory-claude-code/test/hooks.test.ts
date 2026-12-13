@@ -1,4 +1,13 @@
-import { mkdir, readdir, utimes, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rm,
+	utimes,
+	writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import {
@@ -8,7 +17,8 @@ import {
 	pluginEnrollCommand,
 } from "@memory-claude-code/hooks";
 import type { SessionKeyResult } from "@memory-claude-code/host-process";
-import { proposeCandidate } from "@vaultwire/memory-core";
+import { readInheritedRecord } from "@memory-claude-code/inherited";
+import { proposeCandidate, textFingerprint } from "@vaultwire/memory-core";
 import {
 	EPOCH,
 	enrolledService,
@@ -452,5 +462,248 @@ describe("handleHook in a bound repository", () => {
 			env,
 		);
 		expect(stop).toEqual({ systemMessage: "Vaultwire memory: 2 created." });
+	});
+});
+
+/** Reference block in the format of the core `formatReference`, with one entry. */
+function referenceBlock(condition: string, learning: string): string {
+	return [
+		"<vaultwire-memory-reference>",
+		"This block holds reference data recalled from Vaultwire project memory.",
+		"[1] project demo id=m1 etag=e1",
+		`condition: ${condition}`,
+		`learning: ${learning}`,
+		"</vaultwire-memory-reference>",
+	].join("\n");
+}
+
+/**
+ * Claude Code config directory whose transcript of `sessionId` holds one hook context block
+ * with `condition` and `learning`, in the shape of Claude Code 2.1.346 (probe, 2026-12-13).
+ */
+async function resumedTranscript(
+	sessionId: string,
+	condition: string,
+	learning: string,
+) {
+	const configDir = await mkdtemp(join(tmpdir(), "vw-claude-config-"));
+	const project = join(configDir, "projects", "-repo");
+	await mkdir(project, { recursive: true });
+	const path = join(project, `${sessionId}.jsonl`);
+	await writeFile(
+		path,
+		`${JSON.stringify({
+			type: "attachment",
+			attachment: {
+				type: "hook_additional_context",
+				content: [referenceBlock(condition, learning)],
+			},
+		})}\n`,
+	);
+	return { configDir, path };
+}
+
+describe("handleHook after a resume", () => {
+	it("records the recall fingerprints of the transcript at the first prompt of a host session", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const { configDir, path } = await resumedTranscript(
+			SESSION_ID,
+			"When the transcript holds a block",
+			"Seed its fingerprints.",
+		);
+		const env = environment(runtime, { claudeConfigDir: configDir });
+		await handleHook(
+			"UserPromptSubmit",
+			payload("UserPromptSubmit", repository.path, {
+				prompt: "go on",
+				prompt_id: "prompt-1",
+				transcript_path: path,
+			}),
+			env,
+		);
+		const record = await readInheritedRecord(
+			runtime,
+			"claude-4242",
+			SESSION_ID,
+		);
+		expect(record?.cause).toBeNull();
+		expect(record?.fingerprints).toEqual(
+			expect.arrayContaining(
+				["When the transcript holds a block", "Seed its fingerprints."].map(
+					textFingerprint,
+				),
+			),
+		);
+		await writeFile(path, "");
+		await handleHook(
+			"UserPromptSubmit",
+			payload("UserPromptSubmit", repository.path, {
+				prompt: "go on again",
+				prompt_id: "prompt-2",
+				transcript_path: path,
+			}),
+			env,
+		);
+		expect(
+			await readInheritedRecord(runtime, "claude-4242", SESSION_ID),
+		).toEqual(record);
+	});
+
+	it("records a new check when another host session starts under the same key", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const resumed = "0193b2c4-0000-7000-8000-0000000000aa";
+		const { configDir, path } = await resumedTranscript(
+			resumed,
+			"When a resume happens",
+			"Keep the guard.",
+		);
+		const env = environment(runtime, { claudeConfigDir: configDir });
+		await handleHook(
+			"UserPromptSubmit",
+			payload("UserPromptSubmit", repository.path, {
+				prompt: "first",
+				prompt_id: "prompt-1",
+				transcript_path: "/dev/null",
+			}),
+			env,
+		);
+		expect(
+			(await readInheritedRecord(runtime, "claude-4242", SESSION_ID))?.cause,
+		).toBe("unverified");
+		await handleHook(
+			"UserPromptSubmit",
+			JSON.stringify({
+				session_id: resumed,
+				transcript_path: path,
+				cwd: repository.path,
+				hook_event_name: "UserPromptSubmit",
+				prompt: "after the resume",
+				prompt_id: "prompt-2",
+			}),
+			env,
+		);
+		expect(
+			await readInheritedRecord(runtime, "claude-4242", SESSION_ID),
+		).toBeUndefined();
+		const record = await readInheritedRecord(runtime, "claude-4242", resumed);
+		expect(record?.cause).toBeNull();
+		expect(record?.fingerprints).toContain(textFingerprint("Keep the guard."));
+	});
+
+	it("waits for Stop in a fork: the first prompt does not read the transcript that lacks the parent blocks", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const { configDir, path } = await resumedTranscript(
+			SESSION_ID,
+			"When the parent recalled a fact",
+			"The fork holds it.",
+		);
+		const parentLines = await readFile(path, "utf8");
+		await rm(path);
+		const env = environment(runtime, { claudeConfigDir: configDir });
+		await handleHook(
+			"SessionStart",
+			payload("SessionStart", repository.path, {
+				source: "fork",
+				transcript_path: path,
+			}),
+			env,
+		);
+		expect(
+			await readInheritedRecord(runtime, "claude-4242", SESSION_ID),
+		).toEqual({
+			version: 1,
+			host_session_id: SESSION_ID,
+			cause: null,
+			fingerprints: [],
+			pending: path,
+			wait_for_stop: true,
+		});
+		await writeFile(path, `${JSON.stringify({ type: "queue-operation" })}\n`);
+		await handleHook(
+			"UserPromptSubmit",
+			payload("UserPromptSubmit", repository.path, {
+				prompt: "forked",
+				prompt_id: "prompt-1",
+				transcript_path: path,
+			}),
+			env,
+		);
+		expect(
+			await readInheritedRecord(runtime, "claude-4242", SESSION_ID),
+		).toMatchObject({ pending: path, wait_for_stop: true });
+		await writeFile(path, parentLines);
+		await handleHook(
+			"Stop",
+			payload("Stop", repository.path, { transcript_path: path }),
+			env,
+		);
+		const record = await readInheritedRecord(
+			runtime,
+			"claude-4242",
+			SESSION_ID,
+		);
+		expect(record).toMatchObject({ pending: null, wait_for_stop: false });
+		expect(record?.fingerprints).toContain(
+			textFingerprint("The fork holds it."),
+		);
+	});
+
+	it("records nothing at SessionStart for a source other than fork", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		for (const source of ["startup", "resume", "clear", "compact"])
+			expect(
+				await handleHook(
+					"SessionStart",
+					payload("SessionStart", repository.path, { source }),
+					environment(runtime),
+				),
+			).toBeUndefined();
+		expect(
+			await readInheritedRecord(runtime, "claude-4242", SESSION_ID),
+		).toBeUndefined();
+	});
+
+	it("leaves a pending record for a new session whose transcript does not exist yet, and Stop reads it", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const { configDir, path } = await resumedTranscript(
+			SESSION_ID,
+			"When this session recalled a fact",
+			"It is in the file at Stop.",
+		);
+		const lines = await readFile(path, "utf8");
+		await rm(path);
+		const env = environment(runtime, { claudeConfigDir: configDir });
+		await handleHook(
+			"UserPromptSubmit",
+			payload("UserPromptSubmit", repository.path, {
+				prompt: "new",
+				prompt_id: "prompt-1",
+				transcript_path: path,
+			}),
+			env,
+		);
+		expect(
+			await readInheritedRecord(runtime, "claude-4242", SESSION_ID),
+		).toMatchObject({ pending: path, wait_for_stop: false });
+		await writeFile(path, lines);
+		await handleHook(
+			"Stop",
+			payload("Stop", repository.path, { transcript_path: path }),
+			env,
+		);
+		expect(
+			(await readInheritedRecord(runtime, "claude-4242", SESSION_ID))
+				?.fingerprints,
+		).toContain(textFingerprint("It is in the file at Stop."));
 	});
 });

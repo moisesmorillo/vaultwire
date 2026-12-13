@@ -14,7 +14,14 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import type { SessionKeyResult } from "@memory-claude-code/host-process";
+import {
+	inheritedDirectory,
+	readInheritedRecord,
+	refreshInherited,
+	startForkRecord,
+} from "@memory-claude-code/inherited";
 import {
 	bashRun,
 	type HookEventName,
@@ -82,10 +89,16 @@ export interface HookEnvironment {
 	enrollCommand: string;
 	/** Turn ID when the payload has no `prompt_id`. Defaults to a random UUID. */
 	turnId?: () => string;
+	/**
+	 * Claude Code config directory that holds the transcripts. Defaults to
+	 * `$CLAUDE_CONFIG_DIR`, else `~/.claude`. Tests set it.
+	 */
+	claudeConfigDir?: string;
 }
 
 /** Hook events that this plugin handles. */
 const HANDLED_EVENTS: ReadonlySet<string> = new Set<HookEventName>([
+	"SessionStart",
 	"UserPromptSubmit",
 	"Stop",
 	"PostToolUse",
@@ -121,13 +134,25 @@ function noticeDirectory(runtime: MemoryRuntime): string {
 }
 
 /**
- * Remove notice markers older than {@link NOTICE_TTL_MS}. It checks at most
- * {@link MAX_PRUNED_NOTICES} markers per run, in name order, from a cursor that the previous
- * run stored. So each run goes on where the last one stopped, and every marker is reached.
- * Every failure is ignored.
+ * Remove notice markers and inherited records older than {@link NOTICE_TTL_MS}. Each folder
+ * has its own prune cursor ({@link pruneFolder}). Every failure is ignored.
  */
 async function pruneNotices(runtime: MemoryRuntime): Promise<void> {
-	const directory = noticeDirectory(runtime);
+	await pruneFolder(runtime, noticeDirectory(runtime));
+	await pruneFolder(runtime, inheritedDirectory(runtime));
+}
+
+/**
+ * Remove files of `directory` older than {@link NOTICE_TTL_MS}. It checks at most
+ * {@link MAX_PRUNED_NOTICES} files per run, in name order, from a cursor that the previous
+ * run stored. So each run goes on where the last one stopped, and every file is reached.
+ * Names that start with a dot, such as the cursor and temporary files, never count. Every
+ * failure is ignored.
+ */
+async function pruneFolder(
+	runtime: MemoryRuntime,
+	directory: string,
+): Promise<void> {
 	const cursorPath = join(directory, PRUNE_CURSOR);
 	const names = (await readdir(directory).catch(() => [] as string[]))
 		.filter((name) => !name.startsWith("."))
@@ -217,6 +242,81 @@ export async function handleHook(
 	}
 }
 
+/**
+ * Record the recall blocks of earlier turns of the host session of `context`
+ * ({@link refreshInherited}). It reads the transcript when the host session has no record, or
+ * a pending one. A read record, a refused record, and the record of a fork that waits for
+ * `Stop` stay as they are. So the first prompt after
+ * a resume, a continue, a fork, a `/resume` or a `/clear` reads the transcript. A file that
+ * does not exist yet or a read that cannot finish leaves a pending record, which the `Stop`
+ * hook, the next prompt and `memory_propose` read again. A failed write is ignored:
+ * `memory_propose` then finds no record and refuses. It never throws.
+ */
+async function recordInherited(
+	transcriptPath: string | undefined,
+	context: SessionContext,
+	environment: HookEnvironment,
+): Promise<void> {
+	const { runtime } = environment;
+	try {
+		const record = await readInheritedRecord(
+			runtime,
+			context.sessionKey,
+			context.hostSessionId,
+		);
+		if (
+			record !== undefined &&
+			(record.pending === null || record.wait_for_stop)
+		)
+			return;
+		await refreshInherited(
+			runtime,
+			{
+				sessionKey: context.sessionKey,
+				hostSessionId: context.hostSessionId,
+				transcriptPath,
+				configDir: environment.claudeConfigDir,
+			},
+			runtime.monotonic ?? (() => performance.now()),
+		);
+	} catch {
+		// The missing record makes memory_propose refuse, so a failure here fails closed.
+	}
+}
+
+/**
+ * Read a pending record again at the end of a turn, also the record of a fork that waits for
+ * `Stop`. Without a record or with a final record, it does nothing: only the first prompt or
+ * the `SessionStart` of a fork starts a record. It never throws.
+ */
+async function settleInherited(
+	transcriptPath: string | undefined,
+	context: SessionContext,
+	environment: HookEnvironment,
+): Promise<void> {
+	const { runtime } = environment;
+	try {
+		const record = await readInheritedRecord(
+			runtime,
+			context.sessionKey,
+			context.hostSessionId,
+		);
+		if (record === undefined || record.pending === null) return;
+		await refreshInherited(
+			runtime,
+			{
+				sessionKey: context.sessionKey,
+				hostSessionId: context.hostSessionId,
+				transcriptPath,
+				configDir: environment.claudeConfigDir,
+			},
+			runtime.monotonic ?? (() => performance.now()),
+		);
+	} catch {
+		// The pending record stays, so memory_propose keeps its refusal.
+	}
+}
+
 /** Run the core call of one parsed payload and build its output. */
 async function dispatch(
 	payload: HookPayload,
@@ -225,14 +325,27 @@ async function dispatch(
 ): Promise<HookOutput | undefined> {
 	const { runtime } = environment;
 	switch (payload.hook_event_name) {
+		case "SessionStart": {
+			if (payload.source === "fork")
+				await startForkRecord(
+					runtime,
+					context.sessionKey,
+					context.hostSessionId,
+					payload.transcript_path,
+				);
+			return undefined;
+		}
 		case "UserPromptSubmit": {
-			const outcome = await automaticRecall(runtime, {
-				...context,
-				turnId: payload.prompt_id ?? (environment.turnId ?? randomUUID)(),
-				prompt: payload.prompt,
-				startedAt: environment.startedAt,
-				enrollCommand: environment.enrollCommand,
-			});
+			const [outcome] = await Promise.all([
+				automaticRecall(runtime, {
+					...context,
+					turnId: payload.prompt_id ?? (environment.turnId ?? randomUUID)(),
+					prompt: payload.prompt,
+					startedAt: environment.startedAt,
+					enrollCommand: environment.enrollCommand,
+				}),
+				recordInherited(payload.transcript_path, context, environment),
+			]);
 			if (outcome.notice) return noticeOutput(outcome.notice);
 			return outcome.context
 				? {
@@ -244,7 +357,10 @@ async function dispatch(
 				: undefined;
 		}
 		case "Stop": {
-			const report = await flushStaged(runtime, context);
+			const [report] = await Promise.all([
+				flushStaged(runtime, context),
+				settleInherited(payload.transcript_path, context, environment),
+			]);
 			await pruneNotices(runtime);
 			return report.message ? { systemMessage: report.message } : undefined;
 		}

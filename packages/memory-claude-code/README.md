@@ -3,6 +3,8 @@
 Claude Code plugin `vaultwire-memory`. It connects Claude Code to Vaultwire project memory
 through the shared core `@vaultwire/memory-core`:
 
+- `SessionStart` of a fork stores a record that keeps `memory_propose` off until `Stop` reads
+  the transcript (see Resume guard).
 - `UserPromptSubmit` runs the automatic recall and adds the reference block as context.
 - `Stop` sends the staged candidates (1,500 ms budget) and shows the acknowledged results.
 - `PostToolUse` and `PostToolUseFailure` for `Bash` record each finished command and its
@@ -72,6 +74,45 @@ The MCP server never gets `session_id`. For each tool call, it reads the host se
 the last hook stored, with `hostSessionOf`, and attaches to that state. A tool call so never
 resets the state of a newer session after a `/clear`.
 
+## Resume guard
+
+`claude --resume`, `claude --continue`, `--fork-session` and `/resume` give a host session
+whose core state starts empty, but its transcript still holds the reference blocks of earlier
+turns. So the first `UserPromptSubmit` hook of each host session under a session key reads the
+transcript at `transcript_path`. It keeps the core fingerprint of each condition and learning
+of those blocks in `<state>/claude-code/inherited/<session key>.json`. The read runs in
+parallel with the recall, so it adds no recall time.
+
+The file can be absent at that first prompt. In the probe, the file of a new process and of a
+fork did not exist yet, and after `/clear` it did. An absent file, a read longer than 1 s from
+its start, or a partial last line with a block tag leaves a pending record. The `Stop` hook, the
+next prompt and `memory_propose` read the transcript again, with the same limits. In the probe,
+the file of a new session existed when the model called a tool in the first turn, so
+`memory_propose` works in that turn.
+
+A fork needs more. During its first turn, its file exists but does not hold the blocks of the
+parent yet. At the `Stop` hook, it does. So the `SessionStart` hook of a fork (`source: "fork"`)
+stores a record that waits for `Stop`. Until the `Stop` hook reads the transcript,
+`memory_propose` refuses with `not_ready`.
+
+`memory_propose` checks that record before the core call:
+
+- A `learning` equal to a condition or learning of a transcript block gives `injected_fact`.
+- The first turn of a fork, a record that is still pending, or no record of the host session
+  gives
+  `session_inherited` with the cause `not_ready`: "Memory is not ready in this session yet.
+  Try again after the next prompt."
+- A transcript that the plugin cannot check gives `session_inherited` with a cause:
+  `no_transcript` (no `transcript_path`), `too_large` (more than 32 MiB) or `unverified` (a
+  symlink, a FIFO, a file outside `<config>/projects`, bad JSON in a block line, a block line
+  over 4 MiB, or more than 4096 fingerprints).
+
+A transcript over 32 MiB after a resume turns `memory_propose` off for that session.
+
+The reader opens the file without following a symlink and without a wait, and checks that the
+open file is the checked file. It parses only lines that hold the block tag, and it finds blocks
+in any string of those lines. A block in a user prompt or a file read therefore also counts.
+
 ## Test evidence
 
 The observer passes the raw fields of each Bash call to `observeTest` of the core: the command,
@@ -97,6 +138,12 @@ pipeline counts only after `set -o pipefail &&` (or `set -euo pipefail &&`,
 | Hook processes get `CLAUDE_PID`, the PID of their Claude Code process. In a nested session (`claude -p` in a Bash tool), hooks get the inner PID. | Probe |
 | On Linux, Node 24 renames its main thread to `MainThread`, so `ps` shows a Claude Code process that runs on Node under that name. Hooks then find it through `CLAUDE_PID`, and the MCP server through the session state file of an ancestor. | Linux container probe |
 | The plugin MCP server is a direct child of Claude Code. It gets no `CLAUDE_PID` of its own, and in a nested session it inherits the outer value. | Probe |
+| `transcript_path` is `<config>/projects/<project folder>/<session_id>.jsonl`. At the first `UserPromptSubmit` of a new process, the file does not exist yet. After `/clear`, it already exists. | Probe |
+| `claude -p --resume <id>` and `claude -p --continue` keep the `session_id` and the `transcript_path` in a new process (new PID). | Probe |
+| `claude -p --resume <id> --fork-session` gives a new `session_id` and a new transcript path. `SessionStart` gets `source: "fork"`. The file does not exist at `SessionStart` or at the first `UserPromptSubmit`. During the first turn it exists without the blocks of the parent, and at `Stop` it holds them. | Probe |
+| In a new session, the transcript file exists when the model calls an MCP tool in the first turn. `SessionStart` gets `source: "startup"`. | Probe |
+| `/resume <id>` in a running process keeps the PID. The next hook gets the `session_id` and the `transcript_path` of the resumed session. `/clear` gives a new `session_id` in the same process. | Probe |
+| The transcript keeps a hook `additionalContext` as an `attachment` entry of type `hook_additional_context` with the text in `content`. An MCP tool result is a `user` entry with a `tool_result` block. `api-request-blob` entries hold the same text again. | Probe |
 
 Hooks use `CLAUDE_PID` only when the process table shows that PID above them.
 
@@ -115,8 +162,9 @@ extends past the end of `ps` and its own deadline, whichever comes last.
 
 | Hook | `ps` (two reads) | Core call | Settle waits | Worst case | Timeout |
 |---|---|---|---|---|---|
-| `UserPromptSubmit` | 1 s, overlaps the recall | recall ends by max(1 s, 0.7 s) | 10 s | 11 s | 15 s |
-| `Stop` | 1 s | flush 1.5 s, then marker pruning | 10 s | 12.5 s | 20 s |
+| `SessionStart` | 1 s | one record write for a fork | 10 s | 11 s | 15 s |
+| `UserPromptSubmit` | 1 s, overlaps the recall | recall ends by max(1 s, 0.7 s), and the transcript read (first prompt of a host session) 1 s after its start, plus one 64 KiB read | 10 s | 11 s | 15 s |
+| `Stop` | 1 s | flush 1.5 s, in parallel with a pending transcript read of 1 s, then marker and record pruning | 10 s | 12.5 s | 20 s |
 | `PostToolUse`, `PostToolUseFailure` | 1 s | state lock wait 2 s | 10 s | 13 s | 15 s |
 
 Node start, local file writes and marker pruning (32 file checks at most) take the rest of each

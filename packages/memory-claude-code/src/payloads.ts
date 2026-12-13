@@ -12,6 +12,11 @@ const CommonPayloadSchema = z.looseObject({
 	session_id: z.string(),
 	/** Working directory of the host when it called the hook. */
 	cwd: z.string(),
+	/**
+	 * Path of the session transcript, `<config>/projects/<folder>/<session_id>.jsonl`. A
+	 * resume keeps the session ID and the path (probe, 2026-12-13).
+	 */
+	transcript_path: z.string().optional(),
 });
 
 /**
@@ -22,6 +27,16 @@ export const UserPromptSubmitPayloadSchema = CommonPayloadSchema.extend({
 	hook_event_name: z.literal("UserPromptSubmit"),
 	prompt: z.string(),
 	prompt_id: z.string().min(1).optional(),
+});
+
+/**
+ * `SessionStart`: the start of a host session. `source` is `startup`, `resume`, `clear`,
+ * `compact` or `fork`. `claude -p --resume <id> --fork-session` gives `fork` (probe,
+ * 2026-12-13).
+ */
+export const SessionStartPayloadSchema = CommonPayloadSchema.extend({
+	hook_event_name: z.literal("SessionStart"),
+	source: z.string().optional(),
 });
 
 /** `Stop`: the end of one assistant turn. */
@@ -66,6 +81,7 @@ export const PostToolUseFailurePayloadSchema = CommonPayloadSchema.extend({
 
 /** Every hook payload that the plugin handles, by `hook_event_name`. */
 export const HookPayloadSchema = z.discriminatedUnion("hook_event_name", [
+	SessionStartPayloadSchema,
 	UserPromptSubmitPayloadSchema,
 	StopPayloadSchema,
 	PostToolUsePayloadSchema,
