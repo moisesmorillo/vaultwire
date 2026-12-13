@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
+import { dropMemoryTables } from "@worker/test-fixtures/memory-schema";
 import { describe, expect, it, vi } from "vitest";
 
 /** Fixed valid epoch used only when testing rejection of an unsupported schema version. */
@@ -37,6 +38,7 @@ function preservedStoreState(storage: DurableObjectStorage) {
 
 /** Remove all later schema additions to form an exact schema-6 upgrade fixture. */
 function downgradeToSchema6(storage: DurableObjectStorage): void {
+	dropMemoryTables(storage);
 	storage.sql.exec("DROP TABLE IF EXISTS blob_gc");
 	storage.sql.exec("DELETE FROM meta WHERE key LIKE 'blob_gc_%'");
 	storage.sql.exec("DROP TABLE IF EXISTS packed_export_chunks");
@@ -117,7 +119,7 @@ describe("schema-6 owner registry upgrade", () => {
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'schema_version'")
 					.toArray()[0]?.value,
-			).toBe("10");
+			).toBe("11");
 			expect(
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'epoch'")
@@ -127,7 +129,7 @@ describe("schema-6 owner registry upgrade", () => {
 				...before,
 				metadata: [
 					...before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "10" } : row,
+						row.key === "schema_version" ? { ...row, value: "11" } : row,
 					),
 					{ key: "blob_gc_cursor", value: "" },
 					{ key: "blob_gc_delete_owner", value: "" },
@@ -387,6 +389,7 @@ const CLIENT_GENERATIONS_SCHEMA_9 =
 
 /** Recreate the exact schema-9 client table with its rows to form a schema-9 upgrade fixture. */
 function downgradeToSchema9(storage: DurableObjectStorage): void {
+	dropMemoryTables(storage);
 	storage.sql.exec("ALTER TABLE client_generations RENAME TO client_kind_old");
 	storage.sql.exec(CLIENT_GENERATIONS_SCHEMA_9);
 	storage.sql.exec(
@@ -438,7 +441,7 @@ describe("schema-9 client kind upgrade", () => {
 						"SELECT value FROM meta WHERE key IN ('schema_version', 'epoch') ORDER BY key",
 					)
 					.toArray(),
-			).toEqual([{ value: epoch }, { value: "10" }]);
+			).toEqual([{ value: epoch }, { value: "11" }]);
 			expect(
 				storage.sql.exec("SELECT * FROM client_generations").toArray(),
 			).toEqual([

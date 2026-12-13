@@ -8,8 +8,11 @@ import {
 	drizzle,
 } from "drizzle-orm/durable-sqlite";
 
-/** Persisted schema version; version 10 adds the nullable client kind to `client_generations`. */
-export const SCHEMA_VERSION = 10;
+/**
+ * Persisted schema version. Version 10 adds the nullable client kind to `client_generations`.
+ * Version 11 adds the agent-memory tables (`memory_*`).
+ */
+export const SCHEMA_VERSION = 11;
 
 /** Narrow FTS5 DDL unsupported by the relational model and kept at its engine-specific seam. */
 const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
@@ -62,8 +65,18 @@ const BLOB_GC_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
 	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?blob_gc/.test(statement),
 );
 
-/** Schema-7 DDL excludes the later packed-export and blob-GC objects. */
-const RELATIONAL_SCHEMA_7 = RELATIONAL_SCHEMA_STATEMENTS.filter(
+/** Relational DDL introduced by schema 11 for agent memory: every `memory_*` table and index. */
+const MEMORY_SCHEMA = RELATIONAL_SCHEMA_STATEMENTS.filter((statement) =>
+	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_/.test(statement),
+);
+
+/** Relational DDL of schemas 9 and 10: every relational object except the memory objects. */
+const RELATIONAL_SCHEMA_10 = RELATIONAL_SCHEMA_STATEMENTS.filter(
+	(statement) => !MEMORY_SCHEMA.includes(statement),
+);
+
+/** Schema-7 DDL excludes the later packed-export, blob-GC, and memory objects. */
+const RELATIONAL_SCHEMA_7 = RELATIONAL_SCHEMA_10.filter(
 	(statement) =>
 		!PACKED_EXPORT_SCHEMA.includes(statement) &&
 		!BLOB_GC_SCHEMA.includes(statement),
@@ -85,16 +98,21 @@ const SCHEMA_8 = [
 ].join("\n");
 
 /**
- * Exact schema-9 catalog before the client kind column.
- * It is built from the live relational DDL (`RELATIONAL_SCHEMA_STATEMENTS`), which equals
- * the schema-9 relational set only while no later relational migration exists. The next
- * relational migration must freeze it by excluding the new objects, as `RELATIONAL_SCHEMA_7`
- * excludes the packed-export and blob-GC objects.
+ * Exact schema-9 catalog before the client kind column. It excludes the schema-11 memory
+ * objects. The next relational migration must also exclude its new objects from
+ * `RELATIONAL_SCHEMA_10`, as `RELATIONAL_SCHEMA_7` excludes the packed-export and blob-GC objects.
  */
 const SCHEMA_9 = [
-	...RELATIONAL_SCHEMA_STATEMENTS,
+	...RELATIONAL_SCHEMA_10,
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA_7,
+].join("\n");
+
+/** Exact schema-10 catalog before the memory tables. */
+const SCHEMA_10 = [
+	...RELATIONAL_SCHEMA_10,
+	FTS_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");
 
 /** Frozen schema-6 DDL used only to validate an exact supported upgrade source. */
@@ -195,7 +213,7 @@ function isCanonicalSafeInteger(value: string, nonNegative: boolean): boolean {
 }
 
 /**
- * Creates a fresh schema-10 vault, upgrades exact schema-6 through schema-9 stores, or validates schema 10.
+ * Creates a fresh schema-11 vault, upgrades exact schema-6 through schema-10 stores, or validates schema 11.
  * Older and unsupported stores fail without repair, replacement, or epoch changes.
  * All DDL and initial metadata writes run synchronously in one Durable SQLite transaction.
  * @param storage - The native storage belonging to this vault Durable Object.
@@ -251,6 +269,8 @@ export function initializeVaultStorage(
 			upgradeSchema8(tx);
 			validateCurrentSchema(tx, SCHEMA_9, "9");
 			upgradeSchema9(tx);
+			validateCurrentSchema(tx, SCHEMA_10, "10");
+			upgradeSchema10(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -263,6 +283,8 @@ export function initializeVaultStorage(
 			upgradeSchema8(tx);
 			validateCurrentSchema(tx, SCHEMA_9, "9");
 			upgradeSchema9(tx);
+			validateCurrentSchema(tx, SCHEMA_10, "10");
+			upgradeSchema10(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -273,6 +295,8 @@ export function initializeVaultStorage(
 			upgradeSchema8(tx);
 			validateCurrentSchema(tx, SCHEMA_9, "9");
 			upgradeSchema9(tx);
+			validateCurrentSchema(tx, SCHEMA_10, "10");
+			upgradeSchema10(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -281,6 +305,16 @@ export function initializeVaultStorage(
 			readAndValidateMetadata(tx, "9");
 			validateExpectedObjects(actualObjects, SCHEMA_9);
 			upgradeSchema9(tx);
+			validateCurrentSchema(tx, SCHEMA_10, "10");
+			upgradeSchema10(tx);
+			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
+			return;
+		}
+		if (version === "10") {
+			rejectUnexpectedCatalogObjects(catalogObjects, tableKinds, SCHEMA_10);
+			readAndValidateMetadata(tx, "10");
+			validateExpectedObjects(actualObjects, SCHEMA_10);
+			upgradeSchema10(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -421,6 +455,16 @@ function upgradeSchema9(tx: VaultTransaction): void {
 		sql.raw(`ALTER TABLE client_generations ADD COLUMN ${CLIENT_KIND_COLUMN}`),
 	);
 	tx.run(sql`UPDATE meta SET value = '10' WHERE key = 'schema_version'`);
+}
+
+/**
+ * Add the agent-memory tables and indexes to one exact schema-10 vault. All tables start empty.
+ * No existing row, epoch, or metadata value other than the version changes. A Worker built
+ * before schema 11 rejects the upgraded store, so recovery after deployment is roll-forward only.
+ */
+function upgradeSchema10(tx: VaultTransaction): void {
+	for (const statement of MEMORY_SCHEMA) tx.run(sql.raw(statement));
+	tx.run(sql`UPDATE meta SET value = '11' WHERE key = 'schema_version'`);
 }
 
 /** Validate catalog objects and metadata after one atomic version upgrade. */

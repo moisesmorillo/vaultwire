@@ -57,7 +57,7 @@ describe("Vault SQLite persistence", () => {
 		expect(ftsDdl).toContain(
 			"tokenize = 'trigram case_sensitive 0 remove_diacritics 1'",
 		);
-		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(23);
+		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(45);
 	});
 
 	it("initializes the frozen schema and canonical metadata", async () => {
@@ -113,8 +113,9 @@ describe("Vault SQLite persistence", () => {
 			expect(data.retention_category).toBe("changes");
 			expect(data.retention_pruned_feed_seq).toBe("0");
 			expect(Number.isSafeInteger(Number(data.created_at))).toBe(true);
+			// Review guard on bootstrap DDL size. Schema 11 memory tables raised it from 8 KiB.
 			expect(new TextEncoder().encode(SCHEMA).byteLength).toBeLessThanOrEqual(
-				8192,
+				16_384,
 			);
 		});
 	});
