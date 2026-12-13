@@ -7,7 +7,6 @@ import {
 	MemoryAuthorizationContextSchema,
 	MemoryCaptureKeySchema,
 	MemoryCaptureOutcomeSchema,
-	MemoryCaptureRequestSchema,
 	MemoryErrorSchema,
 	MemoryHandshakeRequestSchema,
 	MemoryHandshakeResultSchema,
@@ -243,53 +242,6 @@ describe("memory wire schemas", () => {
 			MemoryRecallResultSchema.safeParse({
 				...result,
 				snippets: [{ ...snippet, conclusion: "x".repeat(1024) }],
-			}).success,
-		).toBe(false);
-	});
-
-	/** One valid create request; tests derive variants from it. */
-	const create = {
-		session: "session-0001",
-		epoch: EPOCH,
-		key: uuidV7At(NOW),
-		intent: "create",
-		candidate: {
-			kind: "convention",
-			condition: "When tests run",
-			fact: "Use bun run check",
-			evidence: "test outcome",
-			source: "turn",
-		},
-		recalled_ids: [],
-	};
-
-	it("needs a prior head for replace and refuses one for create", () => {
-		expect(MemoryCaptureRequestSchema.safeParse(create).success).toBe(true);
-		const prior = { memory_id: uuidV7At(NOW - 1), etag: `"${EPOCH}.3"` };
-		expect(
-			MemoryCaptureRequestSchema.safeParse({ ...create, prior }).success,
-		).toBe(false);
-		expect(
-			MemoryCaptureRequestSchema.safeParse({ ...create, intent: "replace" })
-				.success,
-		).toBe(false);
-		expect(
-			MemoryCaptureRequestSchema.safeParse({
-				...create,
-				intent: "replace",
-				prior,
-			}).success,
-		).toBe(true);
-	});
-
-	it("refuses unknown fields and a client-selected destination path", () => {
-		expect(
-			MemoryCaptureRequestSchema.safeParse({ ...create, path: "a.md" }).success,
-		).toBe(false);
-		expect(
-			MemoryCaptureRequestSchema.safeParse({
-				...create,
-				candidate: { ...create.candidate, extra: "x" },
 			}).success,
 		).toBe(false);
 	});

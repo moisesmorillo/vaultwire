@@ -2,9 +2,7 @@ import type {
 	MemoryAliasSummarySchema,
 	MemoryAuthorizationContextSchema,
 	MemoryBindingChoicesSchema,
-	MemoryCandidatePlaceholderSchema,
 	MemoryCaptureOutcomeSchema,
-	MemoryCaptureRequestSchema,
 	MemoryEnrollmentRequestSchema,
 	MemoryEnrollmentResultSchema,
 	MemoryErrorCodeSchema,
@@ -43,12 +41,6 @@ export type MemoryRecallRequest = z.infer<typeof MemoryRecallRequestSchema>;
 export type MemorySnippet = z.infer<typeof MemorySnippetSchema>;
 /** Recall result with registry and semantic coverage. */
 export type MemoryRecallResult = z.infer<typeof MemoryRecallResultSchema>;
-/** Placeholder candidate until OAB-76.1 sets schema version 1. */
-export type MemoryCandidatePlaceholder = z.infer<
-	typeof MemoryCandidatePlaceholderSchema
->;
-/** Capture request of the trusted adapter. */
-export type MemoryCaptureRequest = z.infer<typeof MemoryCaptureRequestSchema>;
 /** Successful capture result of the transition table. */
 export type MemoryCaptureOutcome = z.infer<typeof MemoryCaptureOutcomeSchema>;
 /** Memory refusal code other than `conflict`. */
