@@ -1,0 +1,325 @@
+import { PassThrough } from "node:stream";
+import { handleHook } from "@memory-claude-code/hooks";
+import { createMemoryMcpServer } from "@memory-claude-code/mcp";
+import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import {
+	hostSessionOf,
+	MEMORY_PROPOSE_TOOL,
+	MEMORY_RECALL_TOOL,
+} from "@vaultwire/memory-core";
+import {
+	enrolledService,
+	MEMORY_A,
+	makeRepository,
+	recallReply,
+	testRuntime,
+} from "@vaultwire/memory-core/testing";
+import { afterEach, describe, expect, it } from "vitest";
+
+/** Host session ID of the fixture Claude Code session. */
+const SESSION_ID = "0193b2c4-0000-7000-8000-000000000002";
+
+/** Host session ID of a newer session in the same Claude Code process. */
+const NEWER_SESSION = "0193b2c4-0000-7000-8000-0000000000ff";
+
+/**
+ * Gate in the host session lookup of the server: `hold` makes the next lookup wait after it
+ * read the ID, until `release`. `reached` resolves when that lookup waits.
+ */
+const hostSessionGate = (() => {
+	let waiting: Promise<void> | undefined;
+	/** Opens the gate for the held lookup. */
+	let open: () => void = () => {};
+	/** Signals that a held lookup reached the gate. */
+	let arrived: () => void = () => {};
+	const gate = {
+		/** Resolves when a held lookup waits at the gate. */
+		reached: Promise.resolve(),
+		/** Hold the next lookup at the gate. */
+		async hold() {
+			gate.reached = new Promise<void>((resolve) => {
+				arrived = resolve;
+			});
+			waiting = new Promise<void>((resolve) => {
+				open = resolve;
+			});
+		},
+		/** Let the held lookup go on. */
+		release() {
+			open();
+			waiting = undefined;
+		},
+		/** Server side of the gate: wait while a lookup is held, else go on at once. */
+		async pass() {
+			if (waiting === undefined) return;
+			arrived();
+			await waiting;
+		},
+	};
+	return gate;
+})();
+
+/** Run one UserPromptSubmit hook that stores the state of `sessionId` under `sessionKey`. */
+async function startSession(
+	runtime: Awaited<ReturnType<typeof testRuntime>>,
+	cwd: string,
+	sessionKey: string,
+	sessionId: string = SESSION_ID,
+) {
+	await handleHook(
+		"UserPromptSubmit",
+		JSON.stringify({
+			session_id: sessionId,
+			cwd,
+			hook_event_name: "UserPromptSubmit",
+			prompt: "add the hook wrapper",
+			prompt_id: "prompt-1",
+		}),
+		{
+			runtime,
+			sessionKey,
+			startedAt: performance.now(),
+			enrollCommand: "vaultwire-memory enroll",
+		},
+	);
+}
+
+/** Valid candidate that names `recalled` in `recalled_ids`. */
+function candidate(recalled: string[]) {
+	return {
+		schema_version: 1,
+		kind: "convention",
+		condition: "When the MCP server needs the session",
+		learning: "Read the host session ID that the hooks stored.",
+		evidence: [
+			{ type: "user_statement", observation: "The owner approved it." },
+		],
+		source: "packages/memory-claude-code/src/mcp.ts",
+		recalled_ids: recalled,
+	};
+}
+
+/** Close functions of the servers that each test started. */
+const closers: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+	for (const close of closers.splice(0)) await close();
+});
+
+/**
+ * Start the memory MCP server on in-memory streams and return a JSON-RPC client that sends one
+ * request and waits for the response with the same ID.
+ */
+async function connect(options: Parameters<typeof createMemoryMcpServer>[0]) {
+	const input = new PassThrough();
+	const output = new PassThrough();
+	const server = createMemoryMcpServer({
+		...options,
+		afterHostSession: () => hostSessionGate.pass(),
+	});
+	await server.connect(new StdioServerTransport(input, output));
+	closers.push(() => server.close());
+	const waiting = new Map<number, (message: unknown) => void>();
+	let buffer = "";
+	output.on("data", (chunk: Buffer) => {
+		buffer += chunk.toString("utf8");
+		let index = buffer.indexOf("\n");
+		while (index >= 0) {
+			const line = buffer.slice(0, index);
+			buffer = buffer.slice(index + 1);
+			const message = JSON.parse(line) as { id?: number };
+			if (typeof message.id === "number") waiting.get(message.id)?.(message);
+			index = buffer.indexOf("\n");
+		}
+	});
+	let next = 0;
+	/** Send one request and resolve with its `result`. */
+	const request = (method: string, params: unknown) =>
+		new Promise<Record<string, unknown>>((resolve, reject) => {
+			next += 1;
+			waiting.set(next, (message) => {
+				const reply = message as {
+					result?: Record<string, unknown>;
+					error?: unknown;
+				};
+				if (reply.result) resolve(reply.result);
+				else reject(new Error(JSON.stringify(reply.error)));
+			});
+			input.write(
+				`${JSON.stringify({ jsonrpc: "2.0", id: next, method, params })}\n`,
+			);
+		});
+	await request("initialize", {
+		protocolVersion: "2025-06-18",
+		capabilities: {},
+		clientInfo: { name: "test", version: "0" },
+	});
+	input.write(
+		`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+	);
+	return request;
+}
+
+/** Text and error flag of one `tools/call` result. */
+function toolText(result: Record<string, unknown>) {
+	const content = result.content as Array<{ type: string; text: string }>;
+	return { text: content[0]?.text ?? "", isError: result.isError === true };
+}
+
+describe("memory MCP server", () => {
+	it("lists memory_propose and memory_recall with the core definitions", async () => {
+		const runtime = await testRuntime();
+		const request = await connect({
+			runtime,
+			sessionKey: "claude-1",
+			cwd: "/",
+		});
+		const { tools } = (await request("tools/list", {})) as {
+			tools: Array<{ name: string; description: string }>;
+		};
+		expect(tools.map((tool) => tool.name).sort()).toEqual([
+			"memory_propose",
+			"memory_recall",
+		]);
+		expect(
+			tools.find((tool) => tool.name === "memory_propose")?.description,
+		).toBe(MEMORY_PROPOSE_TOOL.description);
+		expect(
+			tools.find((tool) => tool.name === "memory_recall")?.description,
+		).toBe(MEMORY_RECALL_TOOL.description);
+	});
+
+	it("refuses both tools with session_not_started before any hook stored the session, and without a key", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		for (const sessionKey of ["claude-1", undefined]) {
+			const request = await connect({ runtime, sessionKey, cwd: path });
+			for (const [name, args] of [
+				["memory_recall", { query: "parseRemote" }],
+				["memory_propose", { schema_version: 1 }],
+			] as const) {
+				const result = toolText(
+					await request("tools/call", { name, arguments: args }),
+				);
+				expect(result.isError).toBe(true);
+				expect(JSON.parse(result.text)).toMatchObject({
+					reason: "session_not_started",
+				});
+			}
+		}
+	});
+
+	it("refuses memory_propose with memory_unavailable in a repository without enrollment", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		await startSession(runtime, path, "claude-3");
+		const request = await connect({
+			runtime,
+			sessionKey: "claude-3",
+			cwd: path,
+		});
+		const result = toolText(
+			await request("tools/call", {
+				name: "memory_propose",
+				arguments: candidate([]),
+			}),
+		);
+		expect(result.isError).toBe(true);
+		expect(JSON.parse(result.text)).toEqual({
+			status: "rejected",
+			reason: "memory_unavailable",
+		});
+	});
+
+	it("returns the core rejection JSON for invalid arguments of both tools", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		await startSession(runtime, path, "claude-4");
+		const request = await connect({
+			runtime,
+			sessionKey: "claude-4",
+			cwd: path,
+		});
+		const propose = toolText(
+			await request("tools/call", {
+				name: "memory_propose",
+				arguments: { schema_version: 1 },
+			}),
+		);
+		expect(propose.isError).toBe(true);
+		expect(JSON.parse(propose.text)).toMatchObject({
+			status: "rejected",
+			reason: "invalid_candidate",
+		});
+		const recall = toolText(
+			await request("tools/call", {
+				name: "memory_recall",
+				arguments: { query: 7 },
+			}),
+		);
+		expect(JSON.parse(recall.text)).toEqual({
+			status: "refused",
+			reason: "invalid_input",
+		});
+	});
+
+	it("never resets the state of a newer host session that a hook started", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		await startSession(runtime, repository.path, "claude-5");
+		const request = await connect({
+			runtime,
+			sessionKey: "claude-5",
+			cwd: repository.path,
+		});
+		await hostSessionGate.hold();
+		const call = request("tools/call", {
+			name: "memory_recall",
+			arguments: { query: "parseRemote" },
+		});
+		await hostSessionGate.reached;
+		await startSession(runtime, repository.path, "claude-5", NEWER_SESSION);
+		hostSessionGate.release();
+		const result = toolText(await call);
+		expect(JSON.parse(result.text)).toMatchObject({
+			reason: "session_not_started",
+		});
+		expect(await hostSessionOf(runtime, "claude-5")).toBe(NEWER_SESSION);
+	});
+
+	it("recalls and stages in the session that the hooks recorded", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () =>
+				recallReply([
+					{
+						memory_id: MEMORY_A,
+						condition: "When parseRemote fails",
+						conclusion: "Check the insteadOf rule.",
+					},
+				]),
+		});
+		await startSession(runtime, repository.path, "claude-7");
+		const request = await connect({
+			runtime,
+			sessionKey: "claude-7",
+			cwd: repository.path,
+		});
+		const recall = toolText(
+			await request("tools/call", {
+				name: "memory_recall",
+				arguments: { query: "parseRemote" },
+			}),
+		);
+		expect(recall.isError).toBe(false);
+		expect(recall.text).toContain("Check the insteadOf rule.");
+		const staged = toolText(
+			await request("tools/call", {
+				name: "memory_propose",
+				arguments: candidate([MEMORY_A]),
+			}),
+		);
+		expect(staged.isError).toBe(false);
+		expect(JSON.parse(staged.text)).toMatchObject({ status: "staged" });
+	});
+});
