@@ -292,6 +292,47 @@ describe("flushStaged", () => {
 		expect(await settlePendingFlush(0)).toBe(true);
 	});
 
+	it("moves an entry whose binding is gone to the owner list", async () => {
+		const { runtime, context, service } = await stagedOne(() => ({
+			status: 201,
+			body: {},
+		}));
+		await writeFile(
+			join(runtime.directories.config, "bindings.json"),
+			'{"version":1,"bindings":[]}',
+			{ mode: 0o600 },
+		);
+		const report = await flushStaged(runtime, context);
+		expect(report.unresolved).toBe(1);
+		expect(report.pending).toEqual({ uncertain: 0, deferred: 0 });
+		expect(report.message).toBe("Vaultwire memory: 1 need owner review.");
+		expect(await listStaged(runtime, context.sessionKey)).toEqual([]);
+		expect((await listUnresolved(runtime)).map((item) => item.reason)).toEqual([
+			"binding_removed",
+		]);
+		expect(service.seen).toEqual([]);
+	});
+
+	it("sends and counts only entries of the current binding with currentBindingOnly", async () => {
+		const { runtime, context, service } = await stagedOne(() => ({
+			status: 429,
+			body: { error: "conflict_capacity", message: "x" },
+		}));
+		const elsewhere = await flushStaged(
+			runtime,
+			{ ...context, cwd: runtime.directories.state },
+			{ currentBindingOnly: true },
+		);
+		expect(elsewhere.message).toBeUndefined();
+		expect(elsewhere.pending).toEqual({ uncertain: 0, deferred: 0 });
+		expect(service.seen).toEqual([]);
+		expect(await listStaged(runtime, context.sessionKey)).toHaveLength(1);
+		const here = await flushStaged(runtime, context, {
+			currentBindingOnly: true,
+		});
+		expect(here.message).toBe("Vaultwire memory: 1 deferred.");
+	});
+
 	it("reports uncertain and deferred entries separately", async () => {
 		const { runtime, context } = await stagedOne(() => ({
 			status: 429,

@@ -60,6 +60,48 @@
 					}
 				}
 			}
+		},
+		{
+			"includes": ["packages/memory-pi/src/**"],
+			"linter": {
+				"rules": {
+					"style": {
+						"noRestrictedImports": {
+							"level": "error",
+							"options": {
+								"patterns": [
+									{
+										"group": ["./*", "../*"],
+										"message": "Use workspace-local import aliases."
+									},
+									{
+										"group": [
+											"@tooling/*",
+											"@plugin-tools/*",
+											"@vaultwire/tooling",
+											"@vaultwire/tooling/*",
+											"@ast-grep/napi",
+											"@ast-grep/napi/*",
+											"@microsoft/tsdoc",
+											"@microsoft/tsdoc/*"
+										],
+										"message": "Keep development tooling outside production source."
+									},
+									{
+										"group": [
+											"@memory-core/*",
+											"@protocol/*",
+											"*/test-fixtures/*",
+											"@vaultwire/memory-core/*"
+										],
+										"message": "Import the memory core only through its public export @vaultwire/memory-core."
+									}
+								]
+							}
+						}
+					}
+				}
+			}
 		}
 	]
 }

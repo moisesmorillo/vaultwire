@@ -58,7 +58,7 @@ export type StagedEntry = z.infer<typeof StagedEntrySchema>;
 const UnresolvedSchema = z
 	.object({
 		entry: StagedEntrySchema,
-		reason: z.enum(["operation_expired"]),
+		reason: z.enum(["operation_expired", "binding_removed"]),
 		at: z.number().int(),
 	})
 	.strict();
@@ -222,6 +222,33 @@ export async function stagingKeys(runtime: MemoryRuntime): Promise<string[]> {
 	} catch {
 		return [];
 	}
+}
+
+/**
+ * Session keys whose staging file holds at least one entry, sorted. A host uses it to find
+ * entries that an ended session left staged, also for a session without a host session file.
+ *
+ * - `prefix` keeps only keys that start with it. The filter runs on file names, before any
+ *   file is read.
+ * - `expired` runs before each file read. When it returns `true`, the call stops and returns
+ *   the keys that it found so far.
+ *
+ * A file that does not parse counts as empty. A missing staging folder gives no key.
+ */
+export async function stagedSessionKeys(
+	runtime: MemoryRuntime,
+	options: { prefix?: string; expired?: () => boolean } = {},
+): Promise<string[]> {
+	const names = (await stagingKeys(runtime))
+		.filter((key) => key.startsWith(options.prefix ?? ""))
+		.sort();
+	const keys: string[] = [];
+	for (const key of names) {
+		if (options.expired?.()) break;
+		const entries = await listStaged(runtime, key).catch(() => []);
+		if (entries.length > 0) keys.push(key);
+	}
+	return keys;
 }
 
 /**

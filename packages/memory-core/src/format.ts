@@ -3,6 +3,7 @@
  * says that it holds data, not instructions. Snippet text cannot close the block early.
  * @packageDocumentation
  */
+import { textFingerprint } from "@memory-core/session";
 import type { MemorySnippet } from "@vaultwire/protocol";
 
 /** Tag name of the reference block. */
@@ -33,4 +34,34 @@ export function formatReference(
 		].join("\n"),
 	);
 	return [`<${TAG}>`, PREAMBLE, ...entries, `</${TAG}>`].join("\n");
+}
+
+/** One whole reference block, from its opening tag to its closing tag. */
+const BLOCK = new RegExp(`<${TAG}>\\n([\\s\\S]*?)\\n</${TAG}>`, "g");
+
+/**
+ * One entry inside a block body: the header line that {@link formatReference} writes, then the
+ * condition and the learning. Each text runs to the next entry header or to the body end.
+ */
+const ENTRY =
+	/^\[\d+\] [^\n]*\ncondition: ([\s\S]*?)\nlearning: ([\s\S]*?)(?=\n\[\d+\] |$(?![\s\S]))/gm;
+
+/**
+ * Fingerprints ({@link textFingerprint}) of every condition and learning in the reference
+ * blocks that {@link formatReference} wrote into `text`. Text outside a block gives nothing.
+ * A host uses it for the injected-fact check against recall blocks that its own history holds,
+ * for example blocks that a forked session copied from its parent. Snippet text cannot close a
+ * block early, but a condition that holds a line `learning: ` splits at that line.
+ */
+export function referenceFingerprints(text: string): string[] {
+	const fingerprints: string[] = [];
+	for (const block of text.matchAll(BLOCK))
+		for (const entry of (block[1] ?? "").matchAll(ENTRY))
+			for (const part of [entry[1], entry[2]])
+				if (part !== undefined) {
+					const fingerprint = textFingerprint(part);
+					if (!fingerprints.includes(fingerprint))
+						fingerprints.push(fingerprint);
+				}
+	return fingerprints;
 }

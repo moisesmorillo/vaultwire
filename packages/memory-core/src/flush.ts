@@ -6,6 +6,7 @@
  * @packageDocumentation
  */
 import { performance } from "node:perf_hooks";
+import { activeBinding } from "@memory-core/binding";
 import { accessToken } from "@memory-core/oauth";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { capture, handshake, type ServiceReply } from "@memory-core/service";
@@ -273,6 +274,11 @@ function snapshot(progress: FlushProgress): FlushReport {
  *   write that already started can still finish: {@link settlePendingFlush} waits for it. The entry on the wire
  *   counts as uncertain and keeps its key. The other open entries count as deferred.
  * - Each entry uses the grant of its own binding, never the binding of the current directory.
+ * - An entry whose binding is gone, for example after a re-enroll, moves to the owner list as
+ *   `binding_removed`, because no grant can send it.
+ * - With `currentBindingOnly`, the flush sends and counts only the entries of the binding that
+ *   is active in `context.cwd`. It leaves the other entries as they are. Without an active
+ *   binding it sends nothing.
  * - Before the first send, the entry gets its epoch from a handshake and is written back, so
  *   the key, payload and preconditions stay fixed across retries.
  * - The function never throws for a network, server or local store failure.
@@ -280,7 +286,7 @@ function snapshot(progress: FlushProgress): FlushReport {
 export async function flushStaged(
 	runtime: MemoryRuntime,
 	context: SessionContext,
-	options: { budgetMs?: number } = {},
+	options: { budgetMs?: number; currentBindingOnly?: boolean } = {},
 ): Promise<FlushReport> {
 	const budgetMs = options.budgetMs ?? FLUSH_BUDGET_MS;
 	const progress: FlushProgress = {
@@ -315,6 +321,7 @@ export async function flushStaged(
 		budgetMs,
 		progress,
 		controller.signal,
+		options.currentBindingOnly === true,
 	);
 	trackPendingWork(work);
 	try {
@@ -338,18 +345,39 @@ async function flushWithin(
 	budgetMs: number,
 	progress: FlushProgress,
 	signal: AbortSignal,
+	currentBindingOnly: boolean,
 ): Promise<void> {
 	const clock = runtime.monotonic ?? (() => performance.now());
 	const deadline = clock() + budgetMs;
 	const { report } = progress;
+	const current = currentBindingOnly
+		? await activeBinding(runtime, context.cwd)
+		: undefined;
+	const currentId = current?.ok ? current.binding.binding_id : null;
 	const staged = await listStaged(runtime, context.sessionKey);
 	progress.total = staged.length;
 	for (const item of staged) {
 		if (signal.aborted) return;
 		const binding = await findBindingById(runtime, item.binding_id);
-		const token = binding ? await accessToken(runtime, binding, signal) : null;
 		if (signal.aborted) return;
-		if (!binding || token === null) {
+		if (!binding) {
+			await addUnresolved(
+				runtime,
+				[{ entry: item, reason: "binding_removed", at: runtime.now() }],
+				signal,
+			);
+			await replaceEntry(runtime, item, null, signal);
+			report.unresolved += 1;
+			progress.done += 1;
+			continue;
+		}
+		if (currentBindingOnly && item.binding_id !== currentId) {
+			progress.total -= 1;
+			continue;
+		}
+		const token = await accessToken(runtime, binding, signal);
+		if (signal.aborted) return;
+		if (token === null) {
 			report.pending.deferred += 1;
 			progress.done += 1;
 			continue;
