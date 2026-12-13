@@ -170,6 +170,28 @@ describe("filtered native search", () => {
 		expect(body.results[0]).not.toHaveProperty("heading");
 	});
 
+	it("returns a body-scope snippet without the frontmatter of a short note", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await createText(
+			stub,
+			"Projects/Alpha/short.md",
+			"---\nid: 9f1c1036-2b7e-4a4d-8103-aa55e0c3b710\n---\nIssue 103 is open.\n",
+			0,
+		);
+		const result = await search(stub, {
+			query: "103",
+			limit: 20,
+			prefix: ["Projects/Alpha/"],
+			whole_word: true,
+			scope: "body",
+		});
+		expect(
+			result.results.map(({ path, snippet }) => ({ path, snippet })),
+		).toEqual([
+			{ path: "Projects/Alpha/short.md", snippet: "…Issue 103 is open.\n" },
+		]);
+	});
+
 	it("keeps the unfiltered request on the legacy query and result shape", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 		await seedIssueNotes(stub);

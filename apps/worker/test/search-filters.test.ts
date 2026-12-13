@@ -117,6 +117,38 @@ describe("confirmSearchMatch", () => {
 		).toBe("match");
 	});
 
+	it("keeps a body-scope snippet out of the frontmatter", () => {
+		const note =
+			"---\nid: 9f1c1036-2b7e-4a4d-8103-aa55e0c3b710\n---\nIssue 103 is open.\n";
+		const found = confirmSearchMatch(note, "103", {
+			...options,
+			wholeWord: true,
+			scope: "body",
+		});
+		expect(found).toEqual({
+			status: "match",
+			snippet: "…Issue 103 is open.\n",
+		});
+	});
+
+	it("keeps a frontmatter-scope snippet out of the body", () => {
+		const note = "---\nticket: 103\n---\nBody text 103 here.\n";
+		const found = confirmSearchMatch(note, "103", {
+			...options,
+			scope: "frontmatter",
+		});
+		expect(found).toEqual({
+			status: "match",
+			snippet: "---\nticket: 103\n---\n…",
+		});
+	});
+
+	it("keeps the whole-note snippet for scope all", () => {
+		const note = "---\nticket: 103\n---\nBody text here.\n";
+		const found = confirmSearchMatch(note, "103", options);
+		expect(found).toEqual({ status: "match", snippet: note });
+	});
+
 	it("reports the nearest preceding body heading when asked", () => {
 		const note = "intro 103\n# One\n## Two\ntext 777\n";
 		expect(
