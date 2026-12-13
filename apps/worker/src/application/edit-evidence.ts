@@ -42,7 +42,8 @@ interface TrackedEntry {
  * Bounded tracker of the regions that ordered replacements change, in final-note coordinates.
  * Each edit reports its matches in increasing pre-edit offsets between `startEdit` and
  * `finishEdit`. The tracker keeps at most 16 live regions for each edit and 64 for the whole
- * operation, but counts every match. A later match that overlaps a kept region, or covers or
+ * operation, but counts every match. Adjacent deletions of one edit meet at one final point
+ * and share one zero-length region. A later match that overlaps a kept region, or covers or
  * touches a kept deletion point, marks that region's edit `superseded` and drops its regions.
  * Work for each match is constant amortized plus the regions it passes or overlaps, so a
  * one-million-match edit holds no more memory than a sixteen-match edit.
@@ -112,7 +113,16 @@ export class EditEvidenceTracker {
 		const index = this.entries.length - 1;
 		const current = this.entries[index] as TrackedEntry;
 		current.matchCount += 1;
-		if (
+		const previous = this.next[this.next.length - 1];
+		const repeatedPoint =
+			this.newLength === 0 &&
+			previous !== undefined &&
+			previous.entry === index &&
+			previous.length === 0 &&
+			previous.offset === offset + this.delta;
+		if (repeatedPoint) {
+			// Adjacent deletions meet at one final point, so one region shows them all.
+		} else if (
 			current.regionCount < MAX_EDIT_CHANGE_REGIONS_PER_EDIT &&
 			this.live < MAX_EDIT_CHANGE_REGIONS
 		) {

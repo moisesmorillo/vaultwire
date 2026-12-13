@@ -172,6 +172,19 @@ describe("replace_in_note change evidence", () => {
 		]);
 	});
 
+	it("collapses consecutive deletions at one final point into one region", () => {
+		const result = applyReplacements("axxxb", [
+			{ old_string: "x", new_string: "", replace_all: true },
+		]);
+		expect(changesOf(result)).toEqual([
+			{
+				edit_index: 0,
+				match_count: 3,
+				regions: [{ offset: 1, length: 0, text: "", before: "a", after: "b" }],
+			},
+		]);
+	});
+
 	it("supersedes a deletion point that a later match covers", () => {
 		const result = applyReplacements("a-b", [
 			{ old_string: "-", new_string: "" },
@@ -186,20 +199,34 @@ describe("replace_in_note change evidence", () => {
 	});
 
 	it("bounds a one-million-match deletion to 16 regions and marks it truncated", () => {
+		const result = applyReplacements("x-".repeat(1_000_000).slice(0, 999_999), [
+			{ old_string: "x", new_string: "", replace_all: true },
+		]);
+		expect(result).toMatchObject({ ok: true, content: "-".repeat(499_999) });
+		const [change] = changesOf(result);
+		expect(change?.match_count).toBe(500_000);
+		expect(change?.regions).toHaveLength(16);
+		expect(change?.truncated).toBe(true);
+	});
+
+	it("reports one region for one million adjacent deletions", () => {
 		const result = applyReplacements("x".repeat(1_000_000), [
 			{ old_string: "x", new_string: "", replace_all: true },
 		]);
 		expect(result).toMatchObject({ ok: true, content: "" });
-		const [change] = changesOf(result);
-		expect(change?.match_count).toBe(1_000_000);
-		expect(change?.regions).toHaveLength(16);
-		expect(change?.truncated).toBe(true);
+		expect(changesOf(result)).toEqual([
+			{
+				edit_index: 0,
+				match_count: 1_000_000,
+				regions: [{ offset: 0, length: 0, text: "", before: "", after: "" }],
+			},
+		]);
 	});
 
 	it("never tracks more than 16 regions for one edit, whatever the match count", () => {
 		const tracker = new EditEvidenceTracker();
 		tracker.startEdit(1, 0);
-		for (let offset = 0; offset < 1_000_000; offset += 1)
+		for (let offset = 0; offset < 2_000_000; offset += 2)
 			tracker.recordMatch(offset);
 		tracker.finishEdit();
 		expect(tracker.peakTrackedRegions).toBe(16);
