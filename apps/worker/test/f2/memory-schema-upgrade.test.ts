@@ -28,6 +28,9 @@ const OWNER_MEMORY_TABLES = [
 /** Catalog table that schema 13 adds for capture session counts. */
 const CAPTURE_SESSION_TABLES = ["memory_capture_sessions"];
 
+/** Catalog table that schema 14 adds for transfer grants; not a memory table. */
+const TRANSFER_GRANT_TABLES = ["transfer_grants"];
+
 /** Catalog rows of application objects, ordered, for exact comparison with a fresh vault. */
 function catalog(storage: DurableObjectStorage) {
 	return storage.sql
@@ -60,6 +63,7 @@ function downgradeToSchema10(storage: DurableObjectStorage): void {
 		...MEMORY_TABLES,
 		...OWNER_MEMORY_TABLES,
 		...CAPTURE_SESSION_TABLES,
+		...TRANSFER_GRANT_TABLES,
 	])
 		storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
 	storage.sql.exec("UPDATE meta SET value = '10' WHERE key = 'schema_version'");
@@ -83,9 +87,9 @@ function freshVault(label: string) {
 }
 
 describe("schema-11 memory tables", () => {
-	it("creates a fresh vault at schema 13 with every memory table", async () => {
+	it("creates a fresh vault at schema 14 with every memory table", async () => {
 		await runInDurableObject(freshVault("memory-fresh"), (_instance, state) => {
-			expect(metaValue(state.storage, "schema_version")).toBe("13");
+			expect(metaValue(state.storage, "schema_version")).toBe("14");
 			expect(memoryTables(state.storage)).toEqual(
 				[
 					...MEMORY_TABLES,
@@ -118,14 +122,14 @@ describe("schema-11 memory tables", () => {
 						.toArray(),
 				};
 				initializeVaultStorage(storage, ...keepIdentity);
-				expect(metaValue(storage, "schema_version")).toBe("13");
+				expect(metaValue(storage, "schema_version")).toBe("14");
 				expect(
 					storage.sql
 						.exec("SELECT key, value FROM meta ORDER BY key")
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "13" } : row,
+						row.key === "schema_version" ? { ...row, value: "14" } : row,
 					),
 				);
 				expect(

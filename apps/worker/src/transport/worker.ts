@@ -1,4 +1,5 @@
 import type { AuthorizationContext } from "@vaultwire/protocol";
+import type { AttachmentTransferGateway } from "@worker/application/attachment-transfers";
 import type { BlobContentStore } from "@worker/application/blobs";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import type { MeasurementGateway } from "@worker/application/measurements";
@@ -24,7 +25,8 @@ export function createWorker(
 		HistoryVaultGateway &
 		ReadVaultGateway &
 		SearchVaultGateway &
-		NoteQueryVaultGateway,
+		NoteQueryVaultGateway &
+		AttachmentTransferGateway,
 	resolveBlobs: (env: Env) => BlobContentStore,
 	resolveMeasurements?: (
 		env: Env,

@@ -64,15 +64,27 @@ There is no `query_base` tool or query engine. Base validation proves bounded st
 
 ## MCP attachment tools
 
-An attachment is a file whose path is not Markdown, Canvas, or Base. The three tools use the existing blob authority and return the current `epoch`. They add no HTTP route.
+An attachment is a file whose path is not Markdown, Canvas, or Base. The tools use the existing blob authority and return the current `epoch`. Inline transfers stay inside the MCP envelope. Larger files, up to 25,000,000 bytes, use signed one-use transfer URLs.
 
 | Tool | Scope | Request | Result |
 | --- | --- | --- | --- |
 | `list_attachments` | `vault:read` | `prefix?`, `glob?`, `include_url?` | Live attachment rows with `path`, `size`, `content_type`, `etag`, and `url` |
-| `read_attachment` | `vault:read` | `path`, `etag?`, `include_url?` | The whole file as base64, at most 1,000,000 bytes |
+| `read_attachment` | `vault:read` | `path`, `etag?`, `include_url?`, `mode?` | The whole file as base64, at most 1,000,000 bytes. With `mode: "url"`: a one-use `download_url` and `expires_at`, at most 25,000,000 bytes |
 | `upload_attachment` | `vault:write` | `path`, `epoch`, `content_base64`, `sha256?`, `idempotency_key?` | Create-only receipt with `etag`, `size`, and `hash` |
+| `begin_attachment_upload` | `vault:write` | `path`, `epoch`, `sha256`, `size` | A one-use `upload_url`, `method: "PUT"`, the declaration `headers`, and `expires_at` |
 
 The upload decodes strict base64, checks the optional SHA-256 digest, and then runs the same `executeBlobPut` path as `PUT /v1/files/*path`. Spec §8 lists the errors.
+
+### Attachment transfer URLs
+
+Two routes carry a capability token in the path instead of a bearer token:
+
+| Method | Path | Effect |
+| --- | --- | --- |
+| `PUT` | `/v1/uploads/<token>` | Upload the granted bytes once. `Content-Length` must equal the granted size. `X-Content-SHA256` and `X-Content-Size` are optional and must equal the grant. Returns `201` with the receipt and `ETag` |
+| `GET` | `/v1/downloads/<token>` | Download the granted revision once, with `Content-Length`, `ETag`, `Content-Type`, `Content-Disposition: attachment`, `Cache-Control: no-store, no-transform`, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: default-src 'none'; sandbox` |
+
+The token is 32 random bytes as 43 base64url characters. The Durable Object stores only its SHA-256 digest in `transfer_grants` (schema 14) with the issuing client, grant, and scopes. A grant lives 10 minutes. One client holds at most 16 open grants. The OAuth provider routes these two path prefixes to `createTransferHandler` (`apps/worker/src/transport/attachment-transfers.ts`) without token validation, and it removes the verified-context headers first. Every other `/v1` path still needs a bearer token. Each use checks revocation and scope again before storage. A malformed, unknown, expired, or other-kind token, and a used download token, return one `404 not_found`. A used upload token replays its receipt until it expires. Issue deletes expired rows. No other step prunes them. The upload takes `executeBlobPut` with the grant declaration, `If-None-Match: *` semantics, and an idempotency key from the token hash, so a retry after success replays the receipt. The download takes the REST read path and marks the grant used only after the ETag check passes. Spec §8 has the full rules.
 
 ## Production configuration
 

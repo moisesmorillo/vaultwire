@@ -36,9 +36,13 @@ function metaValue(storage: DurableObjectStorage, key: string): unknown {
 		.toArray()[0]?.value;
 }
 
-/** Turn an initialized vault into an exact schema-11 store by removing the schema-12 and 13 tables. */
+/** Turn an initialized vault into an exact schema-11 store by removing the schema-12, 13, and 14 tables. */
 function downgradeToSchema11(storage: DurableObjectStorage): void {
-	for (const table of [...OWNER_MEMORY_TABLES, "memory_capture_sessions"])
+	for (const table of [
+		...OWNER_MEMORY_TABLES,
+		"memory_capture_sessions",
+		"transfer_grants",
+	])
 		storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
 	storage.sql.exec("UPDATE meta SET value = '11' WHERE key = 'schema_version'");
 }
@@ -87,7 +91,7 @@ describe("schema-12 owner memory tables", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "13" } : row,
+						row.key === "schema_version" ? { ...row, value: "14" } : row,
 					),
 				);
 				expect(
@@ -136,6 +140,7 @@ describe("schema-12 owner memory tables", () => {
 			freshVault("owner-memory-unexpected"),
 			(_instance, state) => {
 				const storage = state.storage;
+				storage.sql.exec("DROP TABLE transfer_grants");
 				storage.sql.exec("DROP TABLE memory_capture_sessions");
 				storage.sql.exec("DROP TABLE memory_deletion_receipts");
 				storage.sql.exec("DROP TABLE memory_grant_controls");

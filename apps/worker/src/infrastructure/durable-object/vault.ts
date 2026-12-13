@@ -32,6 +32,8 @@ import type {
 	TextMutationResult,
 	TextReadRequest,
 	TextReadResult,
+	TransferGrantIssueResult,
+	TransferGrantLookupResult,
 	VaultReadResponse,
 	VaultSearchRequest,
 	VaultSearchResponse,
@@ -107,6 +109,7 @@ import {
 } from "@worker/infrastructure/sqlite/schema";
 import { SqliteSearchStore } from "@worker/infrastructure/sqlite/search";
 import { SqliteTextStore } from "@worker/infrastructure/sqlite/text-files";
+import { SqliteTransferGrants } from "@worker/infrastructure/sqlite/transfer-grants";
 
 /** Return structured native policy failures and propagate uncertain storage faults. */
 function nativeReadFailure(error: unknown): {
@@ -177,6 +180,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly packedExportService: PackedExportService;
 	/** Marks unreachable blobs before bounded R2 deletion and publication-fence changes. */
 	private readonly blobGcService: BlobGcService;
+	/** Signed one-use attachment transfer grants (schema 14), keyed by token hash. */
+	private readonly transferGrants: SqliteTransferGrants;
 
 	/**
 	 * The constructor creates fresh storage or validates existing storage synchronously in one transaction.
@@ -244,6 +249,11 @@ export class Vault extends DurableObject<Env> {
 			this.admissionAuthority,
 		);
 		this.retentionStore = new SqliteRetentionStore(ctx.storage);
+		this.transferGrants = new SqliteTransferGrants(
+			ctx.storage,
+			this.admissionAuthority,
+			Date.now,
+		);
 		this.packedExportService = new PackedExportService(
 			new SqlitePackedExportStore(ctx.storage, new R2BlobStore(env.R2_BUCKET)),
 			new R2PackedArchiveStore(env.BACKUP_BUCKET),
@@ -1168,6 +1178,40 @@ export class Vault extends DurableObject<Env> {
 			admissionId,
 			key,
 		);
+	}
+
+	/**
+	 * Store one signed transfer grant for the issuing context under its token hash. Returns the
+	 * expiry, or the policy, precondition, or per-client cap refusal. See `SqliteTransferGrants.issue`.
+	 */
+	issueTransferGrant(
+		context: AuthorizationContext,
+		request: unknown,
+	): Promise<TransferGrantIssueResult> {
+		return this.transferGrants.issue(context, request);
+	}
+
+	/**
+	 * Find one live grant by token hash with its issuing context, after the revocation and route
+	 * scope checks. Every unusable token returns the same `not_found`. No row changes.
+	 */
+	findTransferGrant(
+		tokenHash: string,
+		kind: string,
+	): TransferGrantLookupResult {
+		return this.transferGrants.find(tokenHash, kind);
+	}
+
+	/**
+	 * Mark one unexpired grant used: a download once, an upload with its receipt ETag. Returns
+	 * whether this call holds the use.
+	 */
+	markTransferGrantUsed(
+		tokenHash: string,
+		kind: string,
+		etag?: string,
+	): boolean {
+		return this.transferGrants.markUsed(tokenHash, kind, etag);
 	}
 
 	/** Authorize a complete bounded intent, optionally binding a prior reservation. */

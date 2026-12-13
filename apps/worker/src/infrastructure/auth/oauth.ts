@@ -120,6 +120,12 @@ const MCP_RESOURCE_PATH = "/mcp";
 /** Path prefix of the plugin sync API, protected by the origin resource. */
 const SYNC_API_PATH = "/v1";
 
+/**
+ * Path prefixes of the two capability routes below `/v1`. A request there carries a signed
+ * one-use token in its path instead of a bearer token, so it skips the origin resource.
+ */
+const TRANSFER_PATH_PREFIXES = ["/v1/uploads/", "/v1/downloads/"] as const;
+
 /** RFC 9728 well-known prefix. The origin resource serves it exactly; `/mcp` appends its path. */
 const PROTECTED_RESOURCE_METADATA_PATH =
 	"/.well-known/oauth-protected-resource";
@@ -1112,6 +1118,10 @@ export interface OAuthWorker {
  * resource would cover `/mcp` by path descent, so this routing is what keeps an origin
  * token out of MCP. Each resource asks the authorization server to validate the token for
  * its own resource, and the library refuses a token bound to the other one with `401`.
+ * With `transferApi` given, `/v1/uploads/<token>` and `/v1/downloads/<token>` skip the origin
+ * resource and reach `transferApi` without any verified context header: the request's own
+ * context headers are removed, and a presented bearer token is ignored. Every other `/v1`
+ * path still needs a valid origin-resource bearer token.
  * Token, registration, and authorization-server metadata go to the authorization server.
  * Every other path goes to `defaultHandler`. A validated request reaches `api` with the
  * verified context header only after the durable registry confirms the grant.
@@ -1124,6 +1134,7 @@ export function createOAuthWorker(
 	defaultHandler: ExportedHandler<Env>,
 	memoryApi?: ExportedHandler<Env>,
 	consoleApi?: ExportedHandler<Env>,
+	transferApi?: ExportedHandler<Env>,
 ): OAuthWorker | null {
 	/** Confirm the durable grant and hand the verified context to the REST and MCP routes. */
 	const apiHandler: OAuthResourceHandler<Env, unknown> = {
@@ -1345,6 +1356,23 @@ export function createOAuthWorker(
 				pathname === `${PROTECTED_RESOURCE_METADATA_PATH}${MCP_RESOURCE_PATH}`
 			)
 				return mcp.fetch(request, bindings, context);
+			const transfer = transferApi?.fetch;
+			if (
+				transfer &&
+				TRANSFER_PATH_PREFIXES.some((prefix) => pathname.startsWith(prefix))
+			) {
+				const headers = new Headers(request.headers);
+				headers.delete(CONTEXT_HEADER);
+				headers.delete(MEMORY_CONTEXT_HEADER);
+				headers.delete(OWNER_CONTEXT_HEADER);
+				return transfer(
+					new Request(request, { headers } as RequestInit) as Parameters<
+						typeof transfer
+					>[0],
+					bindings,
+					context,
+				);
+			}
 			if (
 				isPathWithin(pathname, SYNC_API_PATH) ||
 				isPathWithin(pathname, PROTECTED_RESOURCE_METADATA_PATH)

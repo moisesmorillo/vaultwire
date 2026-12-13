@@ -76,8 +76,11 @@ Vaultwire gives you an Obsidian vault through MCP tools. Each change makes a new
 An attachment is a file that is not Markdown, Canvas, or Base, for example a PDF or an image.
 
 - `list_attachments`: list the attachments with `size`, `content_type`, and `etag`. Use `prefix` or `glob` as in `list_notes`.
-- `read_attachment`: read one whole attachment as base64 in `content_base64`. The limit is 1,000,000 bytes. A PNG, JPEG, GIF, or WebP file also comes as an image.
+- `read_attachment`: read one whole attachment as base64 in `content_base64`. The limit is 1,000,000 bytes. A PNG, JPEG, GIF, or WebP file also comes as an image. With `mode: "url"`, you get a `download_url` instead of the bytes, for files up to 25,000,000 bytes.
 - `upload_attachment`: create an attachment only at an absent path, at the current `epoch`. Send the bytes as base64 in `content_base64`. The limit is 1,000,000 bytes. The path must not end with `.md`, `.canvas`, or `.base`.
+- `begin_attachment_upload`: get an `upload_url` for one attachment of up to 25,000,000 bytes. Give `path`, `epoch`, `sha256`, and `size`. Then send the bytes with an HTTP `PUT`.
+
+A transfer URL works one time and expires after 10 minutes (`expires_at`). Anyone who has the URL can use it, so do not show it to other people and do not write it into a note.
 
 ## Workflows
 
@@ -175,6 +178,23 @@ Sort order is not meaning order. `sort` compares string properties by UTF-16 cod
 3. Call `upload_attachment` with `path`, `epoch`, `content_base64`, `sha256`, and a fresh `idempotency_key`.
 4. To link the file from a note, add an Obsidian link such as `![[scan.pdf]]` with a note edit.
 
+### Add a large attachment
+
+Use this workflow when the file is larger than 1,000,000 bytes and you can run a shell command.
+
+1. Get the current `epoch` from any tool result.
+2. Compute the SHA-256 digest as lowercase hex and the size in bytes, for example with `shasum -a 256 scan.pdf` and `wc -c < scan.pdf`.
+3. Call `begin_attachment_upload` with `path`, `epoch`, `sha256`, and `size`.
+4. Send the file one time with the returned `method`, `headers`, and `upload_url`: `curl -X PUT --data-binary @scan.pdf -H "X-Content-SHA256: $sha256" -H "X-Content-Size: $size" "$upload_url"`.
+5. A `201` response has the new `etag`. If the connection fails, send the same file to the same URL again. A completed upload returns the same `etag`.
+6. Call `list_attachments` or `read_attachment` with `mode: "url"` to verify the file.
+
+### Read a large attachment
+
+1. Call `read_attachment` with `path`, `mode: "url"`, and the `etag` that you know.
+2. Download the file one time from `download_url` before `expires_at`, for example with `curl -o scan.pdf "$download_url"`.
+3. For a second download, call `read_attachment` again to get a new URL.
+
 ### Recover a note
 
 1. Call `get_history` with the path. Each entry has `etag`, `deleted`, `origin`, and `at`. The last entry is the newest revision.
@@ -212,8 +232,9 @@ A tool error has `isError: true` and a `code` in `structuredContent`. Each error
 - `task_not_found`, `task_not_unique`, or `task_unchanged`: read the task list again. Use `block_id` when two tasks have the same text. `task_unchanged` means that the task already has the state.
 - `unsupported_append_kind`: the server keeps this note as a large file (above 1 MB), or the file kind does not allow this edit. Ask the user.
 - `text_too_large`: the result is larger than 1 MB. Write less text, or use a new note.
-- `blob_too_large`: the attachment is larger than 1,000,000 bytes. Ask the user to add the file in Obsidian.
-- `blob_integrity_mismatch`: the `sha256` value does not match the bytes. Encode the file again and retry.
+- `blob_too_large`: the attachment is larger than the limit. Above 1,000,000 bytes, use `begin_attachment_upload`. Above 25,000,000 bytes, ask the user to add the file in Obsidian.
+- `blob_integrity_mismatch`: the `sha256` value does not match the bytes. Encode the file again and retry. An upload URL stays usable until it expires, so you can send the correct file to it again.
+- `admission_limited`: you have too many open transfer URLs, or the server is busy. Use the URLs that you have, or wait and retry.
 - `result_too_large`: the result is too large. Set `include_url` to false, read a fragment with `offset` and `length`, or use a narrower `prefix` or `glob`.
 - `revision_pruned`: the server no longer keeps this revision. Choose a different revision from `get_history`.
 - `capacity_exceeded`: the vault is full. Tell the user.

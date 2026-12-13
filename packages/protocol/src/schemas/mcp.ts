@@ -3,6 +3,7 @@ import { classifyFilePath } from "@protocol/codecs/files";
 import { formatObsidianUri } from "@protocol/codecs/path";
 import { AppendHeadingTextSchema } from "@protocol/schemas/append";
 import { BaseValidationResultSchema } from "@protocol/schemas/bases";
+import { MAX_BLOB_BYTES } from "@protocol/schemas/blobs";
 import { FullTextContentSchema } from "@protocol/schemas/content";
 import {
 	MAX_NOTE_REPLACEMENTS,
@@ -25,6 +26,10 @@ import {
 	SearchScopeSchema,
 	VaultSearchHitSchema,
 } from "@protocol/schemas/search";
+import {
+	TransferDownloadUrlSchema,
+	TransferUploadUrlSchema,
+} from "@protocol/schemas/transfers";
 import { z } from "zod";
 
 /** Require a canonical path whose final component is a native Base file. */
@@ -377,12 +382,48 @@ export const McpUploadAttachmentInputSchema = z
 /**
  * Read one current attachment. A supplied `etag` must equal the current ETag.
  * The MCP application includes the bridge URL unless `include_url` is false.
+ * `mode` is `inline` when absent: the bytes come as base64. `url` returns a one-use download
+ * URL instead, for any size up to the blob limit.
  */
 export const McpReadAttachmentInputSchema = z
 	.object({
 		path: McpAttachmentPathSchema,
 		etag: ETagSchema.optional(),
 		include_url: z.boolean().optional(),
+		mode: z.enum(["inline", "url"]).optional(),
+	})
+	.strict();
+
+/**
+ * Declared byte count of one upload: a positive integer of at most `MAX_BLOB_BYTES`.
+ * `.max` publishes the bound as `maximum` in the tool JSON schema. A value above the bound also
+ * carries `params.failure: "blob_too_large"`, which the Worker maps to the public code.
+ */
+const McpTransferSizeSchema = z
+	.number()
+	.int()
+	.positive()
+	.safe()
+	.max(MAX_BLOB_BYTES)
+	.superRefine((size, ctx) => {
+		if (size > MAX_BLOB_BYTES)
+			ctx.addIssue({
+				code: "custom",
+				message: "attachment is larger than the size limit",
+				params: { failure: "blob_too_large" },
+			});
+	});
+
+/**
+ * Ask for one signed upload URL. The grant is create-only at `path` in `epoch` and binds the
+ * declared `sha256` digest and `size` in bytes.
+ */
+export const McpBeginAttachmentUploadInputSchema = z
+	.object({
+		path: McpAttachmentPathSchema,
+		epoch: EpochSchema,
+		sha256: McpAttachmentDigestSchema,
+		size: McpTransferSizeSchema,
 	})
 	.strict();
 
@@ -397,6 +438,10 @@ export const McpUploadAttachmentToolSchema = z.toJSONSchema(
 /** JSON Schema projection of the canonical attachment read request. */
 export const McpReadAttachmentToolSchema = z.toJSONSchema(
 	McpReadAttachmentInputSchema,
+);
+/** JSON Schema projection of the canonical upload URL request. */
+export const McpBeginAttachmentUploadToolSchema = z.toJSONSchema(
+	McpBeginAttachmentUploadInputSchema,
 );
 
 /** One bounded epoch-bearing mutation receipt. */
@@ -767,6 +812,66 @@ export const McpReadAttachmentResultSchema = z
 	})
 	.strict();
 
+/**
+ * One attachment read by URL: the metadata of the inline result and a one-use `download_url`
+ * instead of bytes. `expires_at` is the URL expiry in Unix milliseconds.
+ */
+export const McpReadAttachmentUrlResultSchema = z
+	.object({
+		epoch: EpochSchema,
+		path: PathSchema,
+		etag: ETagSchema,
+		size: McpAttachmentSizeSchema.max(MAX_BLOB_BYTES),
+		content_type: McpAttachmentContentTypeSchema,
+		download_url: TransferDownloadUrlSchema,
+		expires_at: z.number().int().positive().safe(),
+		url: McpNoteBridgeUrlSchema.optional(),
+	})
+	.strict();
+
+/**
+ * Projection of both read results for the tool output schema. MCP requires an object schema,
+ * so the two variants share one object with optional members. The Worker returns exactly one
+ * variant: `McpReadAttachmentResultSchema` or `McpReadAttachmentUrlResultSchema`.
+ */
+const McpReadAttachmentAnyResultSchema = z
+	.object({
+		epoch: EpochSchema,
+		path: PathSchema,
+		etag: ETagSchema,
+		size: McpAttachmentSizeSchema.max(MAX_BLOB_BYTES),
+		content_type: McpAttachmentContentTypeSchema,
+		content_base64: z.string().optional(),
+		download_url: TransferDownloadUrlSchema.optional(),
+		expires_at: z.number().int().positive().safe().optional(),
+		url: McpNoteBridgeUrlSchema.optional(),
+	})
+	.strict();
+
+/**
+ * Signed upload grant: send the bytes once with `method` to `upload_url` and the `headers`,
+ * before `expires_at` in Unix milliseconds. The headers repeat the declared digest and size.
+ */
+export const McpBeginAttachmentUploadResultSchema = z
+	.object({
+		epoch: EpochSchema,
+		upload_url: TransferUploadUrlSchema,
+		method: z.literal("PUT"),
+		headers: z
+			.object({
+				"X-Content-SHA256": McpAttachmentDigestSchema,
+				"X-Content-Size": z.string().regex(/^[1-9][0-9]*$/),
+			})
+			.strict(),
+		expires_at: z.number().int().positive().safe(),
+	})
+	.strict();
+
+/** JSON Schema form of the signed upload grant. */
+export const McpBeginAttachmentUploadOutputSchema = z.toJSONSchema(
+	McpBeginAttachmentUploadResultSchema,
+);
+
 /** JSON Schema form of the bounded attachment list result. */
 export const McpListAttachmentsOutputSchema = z.toJSONSchema(
 	McpListAttachmentsResultSchema,
@@ -775,7 +880,7 @@ export const McpListAttachmentsOutputSchema = z.toJSONSchema(
 export const McpUploadAttachmentOutputSchema = z.toJSONSchema(
 	McpUploadAttachmentResultSchema,
 );
-/** JSON Schema form of the whole-attachment read result. */
+/** JSON Schema form of the whole-attachment read result in either mode. */
 export const McpReadAttachmentOutputSchema = z.toJSONSchema(
-	McpReadAttachmentResultSchema,
+	McpReadAttachmentAnyResultSchema,
 );

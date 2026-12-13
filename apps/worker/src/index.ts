@@ -1,5 +1,6 @@
 import type { AuthorizationContext } from "@vaultwire/protocol";
 import { AuthorizationContextSchema } from "@vaultwire/protocol";
+import type { AttachmentTransferGateway } from "@worker/application/attachment-transfers";
 import {
 	type ClientRegistryGateway,
 	cleanupRevokedGrants,
@@ -26,6 +27,7 @@ import {
 	readVerifiedOwnerAuthorization,
 } from "@worker/infrastructure/auth/oauth";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
+import { createTransferHandler } from "@worker/transport/attachment-transfers";
 import { brandAsset } from "@worker/transport/brand-assets";
 import { createConsoleMemoryWorker } from "@worker/transport/console-memory";
 import { homePage } from "@worker/transport/home-page";
@@ -63,7 +65,8 @@ function resolveVault(
 	HistoryVaultGateway &
 	ReadVaultGateway &
 	SearchVaultGateway &
-	NoteQueryVaultGateway {
+	NoteQueryVaultGateway &
+	AttachmentTransferGateway {
 	const stub = env.VAULTS.get(
 		env.VAULTS.idFromName(configuredVaultObjectName(env)),
 	);
@@ -109,6 +112,15 @@ function resolveVault(
 			await stub.search(...args),
 		queryNotes: async (...args: Parameters<typeof stub.queryNotes>) =>
 			await stub.queryNotes(...args),
+		issueTransferGrant: async (
+			...args: Parameters<typeof stub.issueTransferGrant>
+		) => await stub.issueTransferGrant(...args),
+		findTransferGrant: async (
+			...args: Parameters<typeof stub.findTransferGrant>
+		) => await stub.findTransferGrant(...args),
+		markTransferGrantUsed: async (
+			...args: Parameters<typeof stub.markTransferGrantUsed>
+		) => await stub.markTransferGrantUsed(...args),
 	};
 }
 
@@ -391,6 +403,10 @@ const worker = {
 				resolveOwnerMemory,
 				cleanupRevokedGrants: cleanupOwnerConsoleRevocation,
 			}),
+			createTransferHandler(
+				resolveVault,
+				(bindings) => new R2BlobStore(bindings.R2_BUCKET),
+			),
 		);
 		return provider
 			? provider.fetch(request, env, executionContext)

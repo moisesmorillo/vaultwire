@@ -2,6 +2,7 @@ import type {
 	AuthorizationContext,
 	MeasurementAggregate,
 } from "@vaultwire/protocol";
+import type { AttachmentTransferGateway } from "@worker/application/attachment-transfers";
 import type { BlobContentStore } from "@worker/application/blobs";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import {
@@ -101,7 +102,8 @@ describe("resource router measurement hooks", () => {
 					HistoryVaultGateway &
 					ReadVaultGateway &
 					SearchVaultGateway &
-					NoteQueryVaultGateway,
+					NoteQueryVaultGateway &
+					AttachmentTransferGateway,
 			() => ({}) as BlobContentStore,
 			() => ({
 				/** Delay request persistence until the test observes the feed write. */
@@ -170,7 +172,8 @@ describe("resource router measurement hooks", () => {
 					HistoryVaultGateway &
 					ReadVaultGateway &
 					SearchVaultGateway &
-					NoteQueryVaultGateway,
+					NoteQueryVaultGateway &
+					AttachmentTransferGateway,
 			() => ({}) as BlobContentStore,
 			() => ({
 				recordRequest: () => undefined,
@@ -223,7 +226,8 @@ describe("resource router measurement hooks", () => {
 					HistoryVaultGateway &
 					ReadVaultGateway &
 					SearchVaultGateway &
-					NoteQueryVaultGateway,
+					NoteQueryVaultGateway &
+					AttachmentTransferGateway,
 			() => ({}) as BlobContentStore,
 			() => ({
 				recordRequest: async (observation) => {

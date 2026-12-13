@@ -84,6 +84,7 @@ describe("production MCP Base tools", () => {
 			"list_attachments",
 			"read_attachment",
 			"upload_attachment",
+			"begin_attachment_upload",
 		]);
 	});
 
