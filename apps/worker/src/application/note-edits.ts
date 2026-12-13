@@ -107,8 +107,37 @@ const TASK_LINE =
 /** Trailing block id with its leading whitespace and any trailing whitespace. */
 const TRAILING_BLOCK_ID = /[ \t]+\^([A-Za-z0-9-]+)[ \t]*$/;
 
-/** Trailing Tasks-plugin done-date token with its leading whitespace. */
-const TRAILING_DONE_DATE = /[ \t]*✅[ \t]*\d{4}-\d{2}-\d{2}$/;
+/**
+ * Tasks-plugin done-date tokens anywhere in a description, each with its leading whitespace.
+ * A token ends at whitespace or at the end of the description.
+ */
+const DONE_DATE = /[ \t]*✅[ \t]*\d{4}-\d{2}-\d{2}(?=[ \t]|$)/g;
+
+/**
+ * Remove every done-date token from a description.
+ * A token at the start also takes the whitespace after it, so the text keeps one separator.
+ */
+function removeDoneDates(description: string): string {
+	const removed = description.replace(DONE_DATE, "");
+	return /^[ \t]*✅/.test(description) && removed !== description
+		? removed.replace(/^[ \t]+/, "")
+		: removed;
+}
+
+/**
+ * Write exactly one done-date token for `date` into a description.
+ * The first existing token takes the new date in place and later tokens go away. Without a
+ * token, ` ✅ <date>` goes at the end of the description.
+ */
+function writeDoneDate(description: string, date: string): string {
+	let first = true;
+	const replaced = description.replace(DONE_DATE, (token) => {
+		if (!first) return "";
+		first = false;
+		return `${/^[ \t]*/.exec(token)?.[0] ?? ""}✅ ${date}`;
+	});
+	return first ? `${description} ✅ ${date}` : replaced;
+}
 
 /** One parsed task line in the source. */
 type ParsedTask = Readonly<{
@@ -120,8 +149,10 @@ type ParsedTask = Readonly<{
 	done: boolean;
 	/** Text from `]` through the whitespace after it. */
 	close: string;
-	/** Description without the done-date token, block id, or their trailing whitespace. */
+	/** Description without the block id or the whitespace before it. Done dates stay. */
 	core: string;
+	/** Description without any done-date token, trimmed. The text selector compares this. */
+	key: string;
 	/** Whitespace that ended the description before the block id or line end. */
 	gap: string;
 	/** The block id suffix with its whitespace, or empty. */
@@ -134,9 +165,10 @@ type ParsedTask = Readonly<{
  * Set one task's checkbox and its Tasks-plugin done date.
  * The scan skips tasks in YAML frontmatter and fenced code. Fences start only after frontmatter.
  * A text selector must equal the trimmed description. The description excludes the marker,
- * the checkbox, a trailing done date, and a trailing block id.
- * `done: true` writes `[x]` and puts ` ✅ <date>` before a trailing block id. `done: false` writes
- * `[ ]` and removes the done date. A task already in the requested state returns `task_unchanged`.
+ * the checkbox, a trailing block id, and every `✅ YYYY-MM-DD` token wherever it stands.
+ * `done: true` writes `[x]` and exactly one done date: it replaces the first existing token in
+ * place, or it puts ` ✅ <date>` before a trailing block id. `done: false` writes `[ ]` and
+ * removes every done-date token. A task already in the requested state returns `task_unchanged`.
  */
 export function setTask(
 	content: string,
@@ -152,7 +184,7 @@ export function setTask(
 		if (task === undefined) return [];
 		const selected =
 			"text" in selector
-				? task.core.trim() === selector.text.trim()
+				? task.key === selector.text.trim()
 				: task.blockId === selector.block_id;
 		return selected ? [task] : [];
 	});
@@ -171,7 +203,9 @@ export function setTask(
 	const line = outline.lines[task.line];
 	if (line === undefined)
 		return { ok: false, failure: { kind: "task_not_found" } };
-	const description = done ? `${task.core} ✅ ${date}` : task.core;
+	const description = done
+		? writeDoneDate(task.core, date)
+		: removeDoneDates(task.core);
 	const text = `${task.head}${done ? "x" : " "}${task.close}${description}${task.gap}${task.blockSuffix}`;
 	return {
 		ok: true,
@@ -193,7 +227,8 @@ function parseTask(text: string, line: number): ParsedTask | undefined {
 		head: match[1] ?? "",
 		done: match[2] !== " ",
 		close: match[3] ?? "",
-		core: trimmed.replace(TRAILING_DONE_DATE, ""),
+		core: trimmed,
+		key: removeDoneDates(trimmed).trim(),
 		gap,
 		blockSuffix: block ? rest.slice(block.index) : "",
 		blockId: block?.[1],

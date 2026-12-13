@@ -157,6 +157,57 @@ describe("setTask", () => {
 		});
 	});
 
+	it("removes a done date that is not last on undo", () => {
+		const line = "- [x] Do X ✅ 2026-01-01 📅 2026-01-05\n";
+		expect(
+			setTask(line, { text: "Do X 📅 2026-01-05" }, false, "2026-12-12"),
+		).toEqual({
+			ok: true,
+			content: "- [ ] Do X 📅 2026-01-05\n",
+		});
+		expect(
+			setTask(
+				"- [x] ✅ 2026-01-01 Do X ^a-1\n",
+				{ block_id: "a-1" },
+				false,
+				"2026-12-12",
+			),
+		).toEqual({ ok: true, content: "- [ ] Do X ^a-1\n" });
+	});
+
+	it("replaces a stale done date instead of adding a second one", () => {
+		expect(
+			setTask(
+				"- [ ] Do X ✅ 2026-01-01 📅 2026-01-05 ^a-1\n",
+				{ text: "Do X 📅 2026-01-05" },
+				true,
+				"2026-12-12",
+			),
+		).toEqual({
+			ok: true,
+			content: "- [x] Do X ✅ 2026-12-12 📅 2026-01-05 ^a-1\n",
+		});
+		expect(
+			setTask(
+				"- [ ] Do X ✅ 2026-01-01 ✅ 2026-01-02\n",
+				{ text: "Do X" },
+				true,
+				"2026-12-12",
+			),
+		).toEqual({ ok: true, content: "- [x] Do X ✅ 2026-12-12\n" });
+	});
+
+	it("matches the text selector with a done date anywhere removed", () => {
+		expect(
+			setTask(
+				"- [x] Pay ✅ 2026-01-01 rent\n",
+				{ text: "Pay rent" },
+				false,
+				"2026-12-12",
+			),
+		).toEqual({ ok: true, content: "- [ ] Pay rent\n" });
+	});
+
 	it("reports an unchanged task without content", () => {
 		expect(
 			setTask(note, { text: "Other numbered" }, true, "2026-12-12"),
