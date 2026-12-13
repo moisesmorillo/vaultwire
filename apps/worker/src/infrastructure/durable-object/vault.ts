@@ -86,6 +86,7 @@ import {
 	SqliteMemoryAuthority,
 } from "@worker/infrastructure/sqlite/memory";
 import { SqliteMemoryOwner } from "@worker/infrastructure/sqlite/memory-owner";
+import { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { SqliteNoteQueryStore } from "@worker/infrastructure/sqlite/note-query";
 import { SqlitePackedExportStore } from "@worker/infrastructure/sqlite/packed-exports";
@@ -187,7 +188,14 @@ export class Vault extends DurableObject<Env> {
 		this.mutationCoordinator = new SqliteMutationCoordinator(
 			ctx.storage,
 			this.admissionAuthority,
-			{ now: Date.now },
+			{
+				now: Date.now,
+				memory: new MemoryProjection({
+					environment: env.SERVICE_ORIGIN ?? "",
+					now: Date.now,
+					newIssueId: () => crypto.randomUUID(),
+				}),
+			},
 		);
 		this.readStore = new SqliteReadStore(ctx.storage, this.admissionAuthority, {
 			now: Date.now,

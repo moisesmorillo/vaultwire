@@ -5,6 +5,7 @@ import type { BlobStore } from "@worker/application/blobs";
 import { prepareTextPayload } from "@worker/application/text-payload";
 import { SqliteAdmissionAuthority } from "@worker/infrastructure/sqlite/admission";
 import type { SqliteCapacityLimits } from "@worker/infrastructure/sqlite/capacity";
+import { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { SqliteTextStore } from "@worker/infrastructure/sqlite/text-files";
@@ -27,8 +28,26 @@ export type TextStoreFixture = {
 	admissions: SqliteAdmissionAuthority;
 	coordinator: SqliteMutationCoordinator;
 	store: SqliteTextStore;
+	/** Memory projection that the coordinator runs after each publication. */
+	projection: MemoryProjection;
 	setNow: (value: number) => void;
 };
+
+/** Vector environment of the fixture memory projection. */
+export const TEXT_FIXTURE_MEMORY_ENVIRONMENT = "https://service.test";
+
+/**
+ * Memory projection for native tests: the fixture environment, the given clock, and issue IDs
+ * `issue-0001`, `issue-0002`, and so on, so creation order is also ID order.
+ */
+export function testMemoryProjection(now: () => number): MemoryProjection {
+	let issue = 0;
+	return new MemoryProjection({
+		environment: TEXT_FIXTURE_MEMORY_ENVIRONMENT,
+		now,
+		newIssueId: () => `issue-${String(++issue).padStart(4, "0")}`,
+	});
+}
 
 /** Capture all rows that conditional publication can change or consume in one test vault. */
 export function captureTextStoreState(storage: DurableObjectStorage) {
@@ -171,12 +190,14 @@ export async function withTextStore(
 			newTicketId: () => (++sequence).toString(16).padStart(32, "0"),
 			logger,
 		});
+		const projection = testMemoryProjection(() => now);
 		const coordinator = new SqliteMutationCoordinator(
 			storage,
 			admissions,
 			{
 				now: () => now,
 				logger,
+				memory: projection,
 			},
 			capacityLimits,
 		);
@@ -190,6 +211,7 @@ export async function withTextStore(
 			admissions,
 			coordinator,
 			store,
+			projection,
 			setNow: (value) => {
 				now = value;
 			},

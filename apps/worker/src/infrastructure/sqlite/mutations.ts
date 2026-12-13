@@ -37,6 +37,10 @@ import {
 	type SqliteCapacityLimits,
 	SqliteCapacityPolicy,
 } from "@worker/infrastructure/sqlite/capacity";
+import type {
+	MemoryFileChange,
+	MemoryProjection,
+} from "@worker/infrastructure/sqlite/memory-projection";
 import {
 	mutationClaims,
 	operationAdmissions,
@@ -49,11 +53,19 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
 
 /** Stores the native dependencies for atomic mutation coordination. */
 export class SqliteMutationCoordinator {
-	/** Create a synchronous Drizzle session for durable mutation claims, receipts, and publication. */
+	/**
+	 * Create a synchronous Drizzle session for durable mutation claims, receipts, and publication.
+	 * `ports.memory` projects each committed file change into the memory tables in the same
+	 * transaction.
+	 */
 	constructor(
 		storage: DurableObjectStorage,
 		private readonly admissions: SqliteAdmissionAuthority,
-		private readonly ports: { now: () => number; logger?: Logger },
+		private readonly ports: {
+			now: () => number;
+			logger?: Logger;
+			memory: MemoryProjection;
+		},
 		capacityLimits?: SqliteCapacityLimits,
 	) {
 		this.db = drizzle(storage, { schema: vaultSchema, logger: ports.logger });
@@ -518,6 +530,7 @@ export class SqliteMutationCoordinator {
 			}
 
 			const response = MutationReceiptSchema.parse(publish(tx));
+			this.ports.memory.afterFileChange(tx, fileChangeOf(operation));
 			if (key !== undefined) {
 				tx.insert(receipts)
 					.values({
@@ -546,4 +559,16 @@ export class SqliteMutationCoordinator {
 			return { ok: true, response };
 		});
 	}
+}
+
+/**
+ * Final file effect of one committed operation for the memory projection. PUT, append, edit and
+ * restore leave a live head at the first path. A rename moves the first path to the second.
+ */
+function fileChangeOf(operation: PreparedOperation): MemoryFileChange {
+	const [path = "", destination = ""] = operation.descriptor.paths;
+	if (operation.descriptor.op === "rename")
+		return { op: "rename", from: path, to: destination };
+	if (operation.descriptor.op === "delete") return { op: "delete", path };
+	return { op: "put", path };
 }
