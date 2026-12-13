@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.19.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.19.0...worker-v2.19.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* stop load-dependent test flakes and document MCP attachment limits ([#277](https://github.com/moisesmorillo/vaultwire/issues/277)) ([8edc376](https://github.com/moisesmorillo/vaultwire/commit/8edc3763a65e46dfc17cd3228c2d3de519a4036d))
+
 ## [2.19.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.18.0...worker-v2.19.0) (2026-12-13)
 
 
