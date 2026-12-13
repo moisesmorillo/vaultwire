@@ -101,5 +101,16 @@ describe("stagedSessionKeys", () => {
 				32,
 			);
 		expect(await stagedSessionKeys(runtime)).toEqual(["pi-a", "pi-b"]);
+		expect(await stagedSessionKeys(runtime, { prefix: "pi-b" })).toEqual([
+			"pi-b",
+		]);
+		expect(await stagedSessionKeys(runtime, { prefix: "claude-" })).toEqual([]);
+		let checks = 0;
+		expect(
+			await stagedSessionKeys(runtime, {
+				prefix: "pi-",
+				expired: () => ++checks > 1,
+			}),
+		).toEqual(["pi-a"]);
 	});
 });
