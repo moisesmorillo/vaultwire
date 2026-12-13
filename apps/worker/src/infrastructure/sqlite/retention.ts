@@ -10,6 +10,7 @@ import {
 import {
 	changes,
 	exportPins,
+	memoryIssues,
 	memoryReceipts,
 	meta,
 	receipts,
@@ -145,7 +146,12 @@ export class SqliteRetentionStore {
 				cutoff30,
 				BATCH_SIZE - selected.length,
 			);
-			if (selected.length === 0 && memory === 0) return null;
+			const issues = this.deleteResolvedMemoryIssues(
+				tx,
+				cutoff30,
+				BATCH_SIZE - selected.length - memory,
+			);
+			if (selected.length === 0 && memory === 0 && issues === 0) return null;
 			let bytes = 0;
 			for (const row of selected) {
 				tx.delete(receipts)
@@ -163,7 +169,7 @@ export class SqliteRetentionStore {
 				});
 			}
 			subtractLogicalPayload(tx, "receipts", bytes);
-			return selected.length + memory;
+			return selected.length + memory + issues;
 		}
 		const pressure = category === "pressure_revisions";
 		const ageCutoff = pressure ? now - 7 * DAY_MS : cutoff30;
@@ -246,6 +252,32 @@ export class SqliteRetentionStore {
 	}
 
 	/**
+	 * Delete at most `limit` memory issues that the owner or the projection resolved more than 30
+	 * days ago. They share the `receipts` step budget after both receipt tables. The read uses the
+	 * `(state, created_at)` index: an issue has its creation time before its resolution
+	 * time. Open issues stay. Returns the count of deleted rows.
+	 */
+	private deleteResolvedMemoryIssues(
+		tx: VaultTransaction,
+		cutoff: number,
+		limit: number,
+	): number {
+		if (limit <= 0) return 0;
+		const selected = tx
+			.select({ issueId: memoryIssues.issueId })
+			.from(memoryIssues)
+			.where(resolvedIssueBefore(cutoff))
+			.orderBy(asc(memoryIssues.createdAt), asc(memoryIssues.issueId))
+			.limit(limit)
+			.all();
+		for (const row of selected)
+			tx.delete(memoryIssues)
+				.where(eq(memoryIssues.issueId, row.issueId))
+				.run();
+		return selected.length;
+	}
+
+	/**
 	 * Delete at most `limit` memory capture receipts older than the 30-day cutoff, oldest first by
 	 * the `memory_receipts_at` index. They run inside the `receipts` category step, so the stored
 	 * category cursor keeps the values that older Workers accept. Memory receipts have no logical
@@ -279,6 +311,15 @@ export class SqliteRetentionStore {
 				.run();
 		return selected.length;
 	}
+}
+
+/** SQL condition: a `resolved` memory issue created and resolved before `cutoff`. */
+function resolvedIssueBefore(cutoff: number) {
+	return and(
+		eq(memoryIssues.state, "resolved"),
+		lt(memoryIssues.createdAt, cutoff),
+		lt(memoryIssues.resolvedAt, cutoff),
+	);
 }
 
 /** Order categories from the durable cursor, then wrap to find work left by interruption. */
@@ -325,6 +366,12 @@ function hasEligibleRows(
 				.select({ key: memoryReceipts.key })
 				.from(memoryReceipts)
 				.where(lt(memoryReceipts.at, cutoff30))
+				.limit(1)
+				.all().length > 0 ||
+			tx
+				.select({ issueId: memoryIssues.issueId })
+				.from(memoryIssues)
+				.where(resolvedIssueBefore(cutoff30))
 				.limit(1)
 				.all().length > 0
 		);

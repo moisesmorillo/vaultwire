@@ -296,6 +296,77 @@ describe("SQLite bounded durable retention", () => {
 		});
 	});
 
+	it("shares the 49-row receipt budget between ordinary and memory receipts", async () => {
+		await withTextStore(async (fixture) => {
+			const at = NOW - 31 * DAY;
+			const ordinaryBytes: number[] = [];
+			for (let index = 0; index < 60; index += 1) {
+				const key = `ordinary-old-${String(index).padStart(3, "0")}`;
+				ordinaryBytes.push(insertReceipt(fixture, key, at));
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_receipts (client_id, key, grant_id, fingerprint, status, body, at) VALUES ('memory-client', ?, 'memory-grant', 'fingerprint', 201, '{}', ?)",
+					`memory-old-${String(index).padStart(3, "0")}`,
+					at,
+				);
+			}
+			/** Count the rows of one receipt table. */
+			const rows = (table: string) =>
+				fixture.storage.sql
+					.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`)
+					.one().n;
+			fixture.storage.sql.exec(
+				"UPDATE meta SET value = 'receipts' WHERE key = 'retention_category'",
+			);
+			const before = counter(fixture, "history_receipts_bytes");
+			const retention = new SqliteRetentionStore(fixture.storage);
+			expect(retention.runBatch(NOW).more).toBe(true);
+			expect(rows("receipts")).toBe(11);
+			expect(rows("memory_receipts")).toBe(60);
+			const firstBatch = ordinaryBytes
+				.slice(0, 49)
+				.reduce((sum, bytes) => sum + bytes, 0);
+			expect(counter(fixture, "history_receipts_bytes")).toBe(
+				before - firstBatch,
+			);
+			retention.runBatch(NOW);
+			expect(rows("receipts")).toBe(0);
+			expect(rows("memory_receipts")).toBe(22);
+			let result = retention.runBatch(NOW);
+			for (let batch = 0; result.more && batch < 8; batch += 1)
+				result = retention.runBatch(NOW);
+			expect(rows("memory_receipts")).toBe(0);
+			expect(counter(fixture, "history_receipts_bytes")).toBe(0);
+		});
+	});
+
+	it("prunes resolved memory issues after 30 days inside the receipt budget", async () => {
+		await withTextStore(async (fixture) => {
+			const issues = [
+				["resolved-old", "resolved", 40, 31],
+				["resolved-recent", "resolved", 40, 29],
+				["open-old", "open", 40, null],
+			] as const;
+			for (const [id, state, created, resolved] of issues)
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_issues (issue_id, kind, scope, subject, state, created_at, resolved_at) VALUES (?, 'unbound', NULL, ?, ?, ?, ?)",
+					id,
+					id,
+					state,
+					NOW - created * DAY,
+					resolved === null ? null : NOW - resolved * DAY,
+				);
+			const retention = new SqliteRetentionStore(fixture.storage);
+			let result = retention.runBatch(NOW);
+			for (let batch = 0; result.more && batch < 8; batch += 1)
+				result = retention.runBatch(NOW);
+			expect(
+				fixture.storage.sql
+					.exec("SELECT issue_id FROM memory_issues ORDER BY issue_id")
+					.toArray(),
+			).toEqual([{ issue_id: "open-old" }, { issue_id: "resolved-recent" }]);
+		});
+	});
+
 	it("keeps rows exactly at 30 days and removes rows older than the cutoff", async () => {
 		await withTextStore(async (fixture) => {
 			const cutoff = NOW - 30 * DAY;
