@@ -203,7 +203,7 @@ No default changes. The `search_notes` description and the skill tell agents to 
 - `replace_in_note` returns one entry for each edit: `edit_index`, `match_count`, and `regions`. A region holds a final-coordinate range, its text, and a context window.
 - **Limits.** At most 16 regions for each edit and 64 for each operation. Each region text with its context is at most 512 code points. All of `changes` is at most 16 KiB serialized. The edit counts every match, but it keeps positions only up to the region limit. An entry that hits a limit has `truncated: true`.
 - **Later edits.** When a later edit changes the text of an earlier region, the earlier entry has `superseded: true` and no regions. The server tracks at most the kept regions, so this work stays bounded.
-- A deletion reports a zero-length region with its context.
+- A deletion reports a zero-length region with its context. Adjacent deletions of one edit share one zero-length region, so an entry can have fewer regions than `match_count` without `truncated`.
 - `set_task` returns an excerpt of the final task line, and `append_under_heading` returns an excerpt of the appended text with context. Both use the same limits.
 - **Text copy.** `changes` is in `structuredContent` only. The text copy of the result holds the receipt and a one-line summary, so the evidence does not appear twice.
 - **Replay.** A replay returns `replayed: true` and no `changes`. A non-persisted result flag goes from the mutation coordinator through the DO RPC and the application outcome to the MCP result. Stored receipts and their byte counts do not change.
