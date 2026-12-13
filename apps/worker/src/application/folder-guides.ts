@@ -1,4 +1,5 @@
 import {
+	type FileFailure,
 	FOLDER_GUIDE_LIMITS,
 	type FolderGuide,
 	type FolderGuideProblem,
@@ -146,3 +147,79 @@ export type GuideDelivery = {
 	record: GuideDeliveryRecord;
 	key: string;
 };
+
+/**
+ * Set-membership key of one delivery record: its epoch, path, and revision. Two records match
+ * only when all three are equal, so a token for another epoch, path, or revision never matches.
+ */
+export function guideRecordKey(record: GuideDeliveryRecord): string {
+	return JSON.stringify([record.epoch, record.path, record.rev]);
+}
+
+/**
+ * Write gate of one MCP mutation, prepared by the Vault before its transactions. There is no
+ * gate for the REST route or while the feature is off. `invalid`: the configuration or the
+ * stored token key is not valid, so the gate refuses with `guide_config_invalid`. `on`: the
+ * configuration and the verified token records (see {@link guideRecordKey}) of the caller grant.
+ */
+export type GuideWriteGate =
+	| { kind: "invalid" }
+	| {
+			kind: "on";
+			config: ActiveFolderGuideConfig;
+			verified: ReadonlySet<string>;
+	  };
+
+/** A refusal of the write gate. Every kind but `guide_config_invalid` is definitive. */
+export type GuideGateFailure = Extract<
+	FileFailure,
+	{
+		kind:
+			| "guide_config_invalid"
+			| "guide_protected"
+			| "guide_unusable"
+			| "guide_required";
+	}
+>;
+
+/**
+ * Compare the live chain of a target path with the verified token records, after the caller
+ * has checked the configuration and the protected path. The first chain problem gives
+ * `guide_unusable` with its path and reason, because only the owner can repair it and a token
+ * cannot replace it. Otherwise every chain guide without a record of the same epoch, path, and
+ * revision is listed in `guide_required`, nearest the root first (at most 8, the chain bound).
+ * Extra records are ignored. Returns `undefined` when the gate passes.
+ *
+ * @param epoch - Current vault epoch, read in the same transaction as `chain`.
+ */
+export function compareGuideChain(
+	chain: GuideChain,
+	verified: ReadonlySet<string>,
+	epoch: string,
+): GuideGateFailure | undefined {
+	const [problem] = chain.problems;
+	if (problem !== undefined)
+		return {
+			kind: "guide_unusable",
+			path: problem.path,
+			reason: problem.reason,
+		};
+	const missing = chain.guides
+		.filter(
+			(guide) =>
+				!verified.has(
+					guideRecordKey({ epoch, path: guide.path, rev: guide.rev }),
+				),
+		)
+		.map((guide) => guide.path);
+	return missing.length === 0 ? undefined : { kind: "guide_required", missing };
+}
+
+/**
+ * Whether a gate refusal is definitive. A definitive refusal deletes its exact idempotency
+ * claim, so an immediate retry with the same key can claim it again. `guide_config_invalid`
+ * is not definitive: the owner must fix the deployment, and the claim keeps its deadline.
+ */
+export function isDefinitiveGuideRefusal(failure: GuideGateFailure): boolean {
+	return failure.kind !== "guide_config_invalid";
+}

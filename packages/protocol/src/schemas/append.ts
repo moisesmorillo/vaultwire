@@ -1,6 +1,7 @@
 import { FullTextContentSchema } from "@protocol/schemas/content";
 import { ETagSchema } from "@protocol/schemas/etag";
 import { MutationSuccessSchema } from "@protocol/schemas/files";
+import { GuideTokensInputSchema } from "@protocol/schemas/guides";
 import { IdempotencyKeySchema } from "@protocol/schemas/idempotency";
 import { PathSchema } from "@protocol/schemas/path";
 import { z } from "zod";
@@ -16,6 +17,7 @@ export const AppendUnderHeadingRequestSchema = z
 		text: FullTextContentSchema,
 		etag: ETagSchema,
 		idempotency_key: IdempotencyKeySchema,
+		guide_tokens: GuideTokensInputSchema.optional(),
 	})
 	.strict();
 

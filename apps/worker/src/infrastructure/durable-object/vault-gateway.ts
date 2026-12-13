@@ -21,6 +21,9 @@ export type VaultGateway = TextVaultGateway &
  * from the matched Worker route, so no request or tool argument can set it. Other calls pass
  * through unchanged.
  *
+ * The three commit RPCs also carry the MCP `guide_tokens` that the application passes, but only on
+ * the `mcp` route. A REST gateway drops them, so `/v1` never sends tokens to the Vault.
+ *
  * @param stub - Vault Durable Object stub, or an object with the same RPC methods.
  * @param route - Authenticated Worker route of every call made through the returned gateway.
  */
@@ -35,12 +38,31 @@ export function bindVaultRoute(
 			await stub.beginMutation(context, descriptor, route, key),
 		authorize: async (context, intent, admissionId?: string) =>
 			await stub.authorize(context, intent, route, admissionId),
-		commitText: async (context, intent, ticketId, content, key) =>
-			await stub.commitText(context, intent, ticketId, content, route, key),
+		commitText: async (context, intent, ticketId, content, key, guideTokens) =>
+			route === "mcp" && guideTokens !== undefined
+				? await stub.commitText(
+						context,
+						intent,
+						ticketId,
+						content,
+						route,
+						key,
+						guideTokens,
+					)
+				: await stub.commitText(context, intent, ticketId, content, route, key),
 		authorizeBlob: async (context, intent, admissionId, key) =>
 			await stub.authorizeBlob(context, intent, admissionId, route, key),
-		commitBlob: async (context, intent, ticketId, key) =>
-			await stub.commitBlob(context, intent, ticketId, route, key),
+		commitBlob: async (context, intent, ticketId, key, guideTokens) =>
+			route === "mcp" && guideTokens !== undefined
+				? await stub.commitBlob(
+						context,
+						intent,
+						ticketId,
+						route,
+						key,
+						guideTokens,
+					)
+				: await stub.commitBlob(context, intent, ticketId, route, key),
 		readBlobMetadata: async (context, request, admissionId, guide) =>
 			await stub.readBlobMetadata(context, request, route, admissionId, guide),
 		finishAdmission: async (...args: Parameters<typeof stub.finishAdmission>) =>
@@ -57,15 +79,32 @@ export function bindVaultRoute(
 				route,
 				key,
 			),
-		commitFileCommand: async (context, intent, ticketId, command, key) =>
-			await stub.commitFileCommand(
-				context,
-				intent,
-				ticketId,
-				command,
-				route,
-				key,
-			),
+		commitFileCommand: async (
+			context,
+			intent,
+			ticketId,
+			command,
+			key,
+			guideTokens,
+		) =>
+			route === "mcp" && guideTokens !== undefined
+				? await stub.commitFileCommand(
+						context,
+						intent,
+						ticketId,
+						command,
+						route,
+						key,
+						guideTokens,
+					)
+				: await stub.commitFileCommand(
+						context,
+						intent,
+						ticketId,
+						command,
+						route,
+						key,
+					),
 		readHistory: async (...args: Parameters<typeof stub.readHistory>) =>
 			await stub.readHistory(...args),
 		readVault: async (...args: Parameters<typeof stub.readVault>) =>

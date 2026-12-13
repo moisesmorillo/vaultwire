@@ -4,6 +4,7 @@ import type {
 	FolderGuideSchema,
 	GuideReadOptionsSchema,
 	GuideTokenSchema,
+	GuideTokensInputSchema,
 } from "@protocol/schemas/guides";
 import type { z } from "zod";
 
@@ -19,3 +20,5 @@ export type FolderGuide = z.infer<typeof FolderGuideSchema>;
 export type GuideToken = z.infer<typeof GuideTokenSchema>;
 /** Guide options of one MCP content read RPC. */
 export type GuideReadOptions = z.infer<typeof GuideReadOptionsSchema>;
+/** Optional guide tokens of one MCP mutation tool call. */
+export type GuideTokensInput = z.infer<typeof GuideTokensInputSchema>;

@@ -54,13 +54,17 @@ export interface TextVaultGateway extends BlobVaultGateway {
 		intent: OperationIntent,
 		admissionId?: string,
 	): Promise<AdmissionResult>;
-	/** Commit the authorized bytes or return a canonical domain failure. */
+	/**
+	 * Commit the authorized bytes or return a canonical domain failure. `guideTokens` are the MCP
+	 * `guide_tokens` of the call. Only an MCP gateway forwards them; the REST route ignores them.
+	 */
 	commitText(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
 		content: string | undefined,
 		key?: IdempotencyKey,
+		guideTokens?: readonly string[],
 	): Promise<TextMutationResult>;
 	/** Settle known work or retain uncertain work until its original deadline. */
 	finishAdmission(

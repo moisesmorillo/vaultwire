@@ -1,7 +1,11 @@
 import { FOLDER_GUIDE_LIMITS, PathSchema, pathKey } from "@vaultwire/protocol";
 import {
 	type ActiveFolderGuideConfig,
+	compareGuideChain,
 	type GuideChain,
+	type GuideGateFailure,
+	type GuideWriteGate,
+	isGuidePath,
 	isUsableGuideSize,
 } from "@worker/application/folder-guides";
 import {
@@ -106,4 +110,31 @@ export function ensureGuideTokenKey(tx: VaultTransaction): string | undefined {
 	return stored !== undefined && decodeGuideTokenKey(stored) !== undefined
 		? stored
 		: undefined;
+}
+
+/**
+ * Run the MCP write gate for `path` inside the caller transaction. It is synchronous: the Vault
+ * verified the tokens before the transaction. The order is fixed. An `invalid` gate refuses with
+ * `guide_config_invalid`. A guide path, live or not, refuses with `guide_protected`. Otherwise the
+ * live chain of `path` and the current epoch, both read here, go to {@link compareGuideChain}.
+ * Returns `undefined` when the write may continue. It writes nothing.
+ */
+export function checkGuideGateInTransaction(
+	tx: VaultTransaction,
+	gate: GuideWriteGate,
+	path: string,
+): GuideGateFailure | undefined {
+	if (gate.kind === "invalid") return { kind: "guide_config_invalid" };
+	if (isGuidePath(path, gate.config)) return { kind: "guide_protected" };
+	const epoch = tx
+		.select({ value: meta.value })
+		.from(meta)
+		.where(eq(meta.key, "epoch"))
+		.all()[0]?.value;
+	if (epoch === undefined) throw new Error("Missing vault epoch metadata");
+	return compareGuideChain(
+		readGuideChain(tx, path, gate.config),
+		gate.verified,
+		epoch,
+	);
 }

@@ -15,7 +15,11 @@ import {
 } from "@protocol/schemas/edits";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { FileHttpFailureSchema } from "@protocol/schemas/files";
-import { FolderGuideSchema, GuideTokenSchema } from "@protocol/schemas/guides";
+import {
+	FolderGuideSchema,
+	GuideTokenSchema,
+	GuideTokensInputSchema,
+} from "@protocol/schemas/guides";
 import { IdempotencyKeySchema } from "@protocol/schemas/idempotency";
 import { PathSchema } from "@protocol/schemas/path";
 import { HistoryPageEntrySchema } from "@protocol/schemas/reads";
@@ -72,6 +76,7 @@ export const McpCreateBaseInputSchema = z
 		content: McpBaseContentSchema,
 		epoch: EpochSchema,
 		idempotency_key: IdempotencyKeySchema.optional(),
+		guide_tokens: GuideTokensInputSchema.optional(),
 	})
 	.strict();
 
@@ -82,12 +87,17 @@ export const McpUpdateBaseInputSchema = z
 		content: McpBaseContentSchema,
 		etag: ETagSchema,
 		idempotency_key: IdempotencyKeySchema.optional(),
+		guide_tokens: GuideTokensInputSchema.optional(),
 	})
 	.strict();
 
 /** Exact-revision Base tombstone request. */
 export const McpDeleteBaseInputSchema = z
-	.object({ path: McpBasePathSchema, etag: ETagSchema })
+	.object({
+		path: McpBasePathSchema,
+		etag: ETagSchema,
+		guide_tokens: GuideTokensInputSchema.optional(),
+	})
 	.strict();
 
 /** Structural validation request with no storage or persistence effects. */
@@ -178,6 +188,7 @@ export const McpCreateNoteInputSchema = z
 		content: FullTextContentSchema,
 		epoch: EpochSchema,
 		idempotency_key: IdempotencyKeySchema.optional(),
+		guide_tokens: GuideTokensInputSchema.optional(),
 	})
 	.strict();
 
@@ -188,6 +199,7 @@ export const McpUpdateNoteInputSchema = z
 		content: FullTextContentSchema,
 		etag: ETagSchema,
 		idempotency_key: IdempotencyKeySchema.optional(),
+		guide_tokens: GuideTokensInputSchema.optional(),
 	})
 	.strict();
 
@@ -198,6 +210,7 @@ export const McpAppendToNoteInputSchema = z
 		text: FullTextContentSchema,
 		epoch: EpochSchema,
 		idempotency_key: IdempotencyKeySchema,
+		guide_tokens: GuideTokensInputSchema.optional(),
 	})
 	.strict();
 
@@ -206,6 +219,7 @@ export const McpDeleteNoteInputSchema = z
 	.object({
 		path: PathSchema,
 		etag: ETagSchema,
+		guide_tokens: GuideTokensInputSchema.optional(),
 	})
 	.strict();
 
@@ -227,6 +241,7 @@ export const McpReplaceInNoteInputSchema = z
 			.max(MAX_NOTE_REPLACEMENTS)
 			.optional(),
 		idempotency_key: IdempotencyKeySchema,
+		guide_tokens: GuideTokensInputSchema.optional(),
 	})
 	.strict()
 	.superRefine((input, ctx) => {
@@ -270,6 +285,7 @@ export const McpSetTaskInputSchema = z
 		done: z.boolean(),
 		date: TaskDateSchema.optional(),
 		idempotency_key: IdempotencyKeySchema,
+		guide_tokens: GuideTokensInputSchema.optional(),
 	})
 	.strict()
 	.superRefine((input, ctx) => {
@@ -300,6 +316,7 @@ export const McpRestoreNoteInputSchema = z
 		source_etag: ETagSchema,
 		current_etag: ETagSchema,
 		as_conflict_copy: z.boolean().optional(),
+		guide_tokens: GuideTokensInputSchema.optional(),
 	})
 	.strict();
 
@@ -378,6 +395,7 @@ export const McpUploadAttachmentInputSchema = z
 		content_base64: McpAttachmentBase64Schema,
 		sha256: McpAttachmentDigestSchema.optional(),
 		idempotency_key: IdempotencyKeySchema.optional(),
+		guide_tokens: GuideTokensInputSchema.optional(),
 	})
 	.strict();
 
@@ -789,6 +807,9 @@ export const McpToolErrorSchema = z
 		new_vault_id: FileHttpFailureSchema.shape.body.shape.new_vault_id,
 		edit_index: FileHttpFailureSchema.shape.body.shape.edit_index,
 		match_count: FileHttpFailureSchema.shape.body.shape.match_count,
+		missing: FileHttpFailureSchema.shape.body.shape.missing,
+		path: FileHttpFailureSchema.shape.body.shape.path,
+		reason: FileHttpFailureSchema.shape.body.shape.reason,
 	})
 	.strict();
 

@@ -4,9 +4,10 @@ import {
 	PathSchema,
 	type TextReadResult,
 } from "@vaultwire/protocol";
-import type {
-	GuideDelivery,
-	GuideDeliveryRecord,
+import {
+	type GuideDelivery,
+	type GuideDeliveryRecord,
+	guideRecordKey,
 } from "@worker/application/folder-guides";
 
 /** Token text prefix of format version 1. */
@@ -225,6 +226,26 @@ export async function verifyGuideToken(
 	return (await crypto.subtle.verify("HMAC", key, mac, input))
 		? record
 		: undefined;
+}
+
+/**
+ * Verify the `guide_tokens` of one MCP mutation for the caller grant and return the set of
+ * verified delivery records, as {@link guideRecordKey} keys. A malformed token, a bad MAC, a token
+ * of another grant, and a repeated token count as absent; a repeated token is verified once. The
+ * caller bounds `tokens` to 8 strings first, so this runs at most 8 MAC checks. The set says
+ * nothing about the live chain; the gate compares it inside the write transaction.
+ */
+export async function verifyGuideTokens(
+	key: CryptoKey,
+	tokens: readonly string[],
+	grantId: string,
+): Promise<ReadonlySet<string>> {
+	const verified = new Set<string>();
+	for (const token of new Set(tokens)) {
+		const record = await verifyGuideToken(key, token, grantId);
+		if (record !== undefined) verified.add(guideRecordKey(record));
+	}
+	return verified;
 }
 
 /**

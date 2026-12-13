@@ -23,6 +23,10 @@ import {
 } from "@worker/application/admission";
 import { FileOperationDenied } from "@worker/application/files";
 import {
+	type GuideWriteGate,
+	isDefinitiveGuideRefusal,
+} from "@worker/application/folder-guides";
+import {
 	type PreparedRenameSourceReservation,
 	prepareRenameSourceReservation,
 } from "@worker/application/history";
@@ -38,6 +42,7 @@ import {
 	type SqliteCapacityLimits,
 	SqliteCapacityPolicy,
 } from "@worker/infrastructure/sqlite/capacity";
+import { checkGuideGateInTransaction } from "@worker/infrastructure/sqlite/folder-guides";
 import type {
 	MemoryFileChange,
 	MemoryProjection,
@@ -546,8 +551,48 @@ export class SqliteMutationCoordinator {
 	}
 
 	/**
+	 * Run the MCP write gate for the target `path` inside `tx`, after the ticket checks and before
+	 * the precondition. It runs only on the `mcp` route with a `gate`, so REST and a disabled
+	 * feature never meet it. A definitive refusal (`guide_required`, `guide_protected`,
+	 * `guide_unusable`) deletes only the claim row of this exact admission, client, and key, so an
+	 * immediate retry with the same key can claim it again. The admission row stays until
+	 * response settlement, and its later cleanup cannot remove a newer claim. The caller must
+	 * return the refusal from the transaction, not throw it, so that the deletion commits.
+	 * `guide_config_invalid` keeps the claim until its deadline.
+	 *
+	 * @returns The refusal, or `undefined` when the write may continue.
+	 */
+	guideGateInTransaction(
+		tx: VaultTransaction,
+		context: AuthorizationContext,
+		ticketId: string,
+		route: AdmissionRoute,
+		key: IdempotencyKey | undefined,
+		gate: GuideWriteGate | undefined,
+		path: string | undefined,
+	): TextMutationResult | undefined {
+		if (gate === undefined || route !== "mcp" || path === undefined)
+			return undefined;
+		const failure = checkGuideGateInTransaction(tx, gate, path);
+		if (failure === undefined) return undefined;
+		if (key !== undefined && isDefinitiveGuideRefusal(failure))
+			tx.delete(mutationClaims)
+				.where(
+					and(
+						eq(mutationClaims.admissionId, ticketId),
+						eq(mutationClaims.clientId, context.client_id),
+						eq(mutationClaims.key, key),
+					),
+				)
+				.run();
+		return { ok: false, failure };
+	}
+
+	/**
 	 * Check policy, replay receipts, and atomically consume, publish, and store successful
 	 * results. A replay returns before the ticket checks; the ticket must then carry `route`.
+	 * With `gate`, the MCP write gate runs on the first operation path after the ticket checks and
+	 * before the precondition (see {@link SqliteMutationCoordinator.guideGateInTransaction}).
 	 */
 	commit(
 		context: AuthorizationContext,
@@ -556,6 +601,7 @@ export class SqliteMutationCoordinator {
 		route: AdmissionRoute,
 		key: IdempotencyKey | undefined,
 		publish: (tx: VaultTransaction) => MutationReceipt,
+		gate?: GuideWriteGate,
 	): TextMutationResult {
 		let repair = false;
 		const result: TextMutationResult = this.db.transaction((tx) => {
@@ -625,6 +671,16 @@ export class SqliteMutationCoordinator {
 					route,
 					key,
 				);
+				const refused = this.guideGateInTransaction(
+					tx,
+					context,
+					ticketId,
+					route,
+					key,
+					gate,
+					operation.descriptor.paths[0],
+				);
+				if (refused) return refused;
 				this.admissions.assertPreconditionsInTransaction(
 					tx,
 					context,

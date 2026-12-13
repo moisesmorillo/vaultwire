@@ -222,8 +222,10 @@ export {
 	FolderGuideProblemReasonSchema,
 	FolderGuideProblemSchema,
 	FolderGuideSchema,
+	GuideMissingPathsSchema,
 	GuideReadOptionsSchema,
 	GuideTokenSchema,
+	GuideTokensInputSchema,
 } from "@protocol/schemas/guides";
 export {
 	FileCommandSchema,
@@ -565,6 +567,7 @@ export type {
 	FolderGuideProblemReason,
 	GuideReadOptions,
 	GuideToken,
+	GuideTokensInput,
 } from "@protocol/types/guides";
 export type {
 	FileCommand,

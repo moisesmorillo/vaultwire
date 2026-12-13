@@ -44,6 +44,7 @@ import {
 	BeginClientConsentRequestSchema,
 	FeedPreparationObservationSchema,
 	GuideReadOptionsSchema,
+	GuideTokensInputSchema,
 	ListClientGrantsRequestSchema,
 	ListClientGrantsResultSchema,
 	ListClientsRequestSchema,
@@ -74,11 +75,13 @@ import { FileOperationDenied } from "@worker/application/files";
 import {
 	type FolderGuideConfig,
 	type GuideReadSelection,
+	type GuideWriteGate,
 	parseFolderGuideConfig,
 } from "@worker/application/folder-guides";
 import {
 	deliverGuideToken,
 	GuideTokenKeyCache,
+	verifyGuideTokens,
 } from "@worker/application/guide-tokens";
 import type { ImmutableFileCommand } from "@worker/application/history";
 import {
@@ -1026,18 +1029,72 @@ export class Vault extends DurableObject<Env> {
 		return this.textStore.beginRenameSource(context, reservation, route, key);
 	}
 
-	/** Publish validated inline text through the atomic SQLite coordinator, under the ticket on `route`. */
-	commitText(
+	/**
+	 * Publish validated inline text through the atomic SQLite coordinator, under the ticket on
+	 * `route`. `guideTokens` are the MCP `guide_tokens` of the call; see {@link Vault.guideWriteGate}.
+	 */
+	async commitText(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
 		content: string | undefined,
 		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		guideTokens?: readonly string[],
 	): Promise<TextMutationResult> {
+		const gate = await this.guideWriteGate(context, route, guideTokens);
+		if (!gate.ok) return gate;
 		return this.withMemoryRepair(
-			this.textStore.commitText(context, intent, ticketId, content, route, key),
+			this.textStore.commitText(
+				context,
+				intent,
+				ticketId,
+				content,
+				route,
+				key,
+				gate.gate,
+			),
 		);
+	}
+
+	/**
+	 * Prepare the MCP write gate of one commit RPC before its transactions. There is no gate on
+	 * the `rest` route or while the feature is off, so `guideTokens` are ignored there. An invalid
+	 * configuration gives an `invalid` gate. Otherwise the Vault reads or creates the token key in a
+	 * short transaction (a bad stored key also gives an `invalid` gate), then verifies each token
+	 * for the caller grant with Web Crypto. Tokens that are not 8 strings of at most 1,024
+	 * characters fail with `invalid_request`. The gate itself runs later, inside the transactions,
+	 * after any receipt replay.
+	 */
+	private async guideWriteGate(
+		context: AuthorizationContext,
+		route: AdmissionRoute,
+		guideTokens: readonly string[] | undefined,
+	): Promise<
+		| { ok: true; gate?: GuideWriteGate }
+		| { ok: false; failure: { kind: "invalid_request" } }
+	> {
+		if (route !== "mcp" || this.folderGuides.kind === "off")
+			return { ok: true };
+		const tokens = GuideTokensInputSchema.safeParse(guideTokens ?? []);
+		if (!tokens.success)
+			return { ok: false, failure: { kind: "invalid_request" } };
+		if (this.folderGuides.kind === "invalid")
+			return { ok: true, gate: { kind: "invalid" } };
+		const keyText = this.textStore.guideTokenKey();
+		if (keyText === undefined) return { ok: true, gate: { kind: "invalid" } };
+		const verified =
+			tokens.data.length === 0
+				? new Set<string>()
+				: await verifyGuideTokens(
+						await this.guideTokenKeys.key(keyText),
+						tokens.data,
+						context.grant_id,
+					);
+		return {
+			ok: true,
+			gate: { kind: "on", config: this.folderGuides, verified },
+		};
 	}
 
 	/**
@@ -1051,15 +1108,22 @@ export class Vault extends DurableObject<Env> {
 		return result;
 	}
 
-	/** Commit a native rename, append, or restore command through the SQLite history owner, under the ticket on `route`. */
-	commitFileCommand(
+	/**
+	 * Commit a native rename, append, edit, or restore command through the SQLite history owner,
+	 * under the ticket on `route`, with the MCP write gate of `guideTokens`
+	 * (see {@link Vault.guideWriteGate}).
+	 */
+	async commitFileCommand(
 		context: AuthorizationContext,
 		intent: OperationIntent,
 		ticketId: string,
 		command: ImmutableFileCommand,
 		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		guideTokens?: readonly string[],
 	): Promise<TextMutationResult> {
+		const gate = await this.guideWriteGate(context, route, guideTokens);
+		if (!gate.ok) return gate;
 		return this.withMemoryRepair(
 			this.textStore.commitFileCommand(
 				context,
@@ -1068,6 +1132,7 @@ export class Vault extends DurableObject<Env> {
 				command,
 				route,
 				key,
+				gate.gate,
 			),
 		);
 	}
@@ -1176,16 +1241,29 @@ export class Vault extends DurableObject<Env> {
 		);
 	}
 
-	/** Verify storage evidence and atomically publish a blob reference, under the ticket on `route`. */
-	commitBlob(
+	/**
+	 * Verify storage evidence and atomically publish a blob reference, under the ticket on
+	 * `route`, with the MCP write gate of `guideTokens` (see {@link Vault.guideWriteGate}).
+	 */
+	async commitBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
 		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		guideTokens?: readonly string[],
 	): Promise<TextMutationResult> {
+		const gate = await this.guideWriteGate(context, route, guideTokens);
+		if (!gate.ok) return gate;
 		return this.withMemoryRepair(
-			this.textStore.commitBlob(context, intent, ticketId, route, key),
+			this.textStore.commitBlob(
+				context,
+				intent,
+				ticketId,
+				route,
+				key,
+				gate.gate,
+			),
 		);
 	}
 

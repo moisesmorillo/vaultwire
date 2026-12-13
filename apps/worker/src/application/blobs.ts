@@ -55,12 +55,16 @@ export type BlobMetadataReadResult =
 
 /** Authority gateway for atomically publishing verified blob references. */
 export interface BlobVaultGateway {
-	/** Check current policy and ticket state before using external stored bytes. */
+	/**
+	 * Check current policy and ticket state before using external stored bytes. `guideTokens` are
+	 * the MCP `guide_tokens` of the call. Only an MCP gateway forwards them.
+	 */
 	commitBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
 		key?: IdempotencyKey,
+		guideTokens?: readonly string[],
 	): Promise<TextMutationResult>;
 	/** Bind the full intent and replay a matching receipt under current policy before storage. */
 	authorizeBlob(

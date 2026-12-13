@@ -43,6 +43,7 @@ import {
 	describeGuideChain,
 	type GuideDelivery,
 	type GuideReadSelection,
+	type GuideWriteGate,
 	isGuidePath,
 	isUsableGuideSize,
 	requestsGuideToken,
@@ -145,7 +146,10 @@ export class SqliteTextStore {
 		);
 	}
 
-	/** Recompute payload identity, consume the ticket on `route`, and publish text plus receipt atomically. */
+	/**
+	 * Recompute payload identity, consume the ticket on `route`, and publish text plus receipt
+	 * atomically. `gate` is the MCP write gate of the publication transaction.
+	 */
 	async commitText(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
@@ -153,6 +157,7 @@ export class SqliteTextStore {
 		content: string | undefined,
 		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		gate?: GuideWriteGate,
 	): Promise<TextMutationResult> {
 		const parsed = TextMutationIntentSchema.safeParse(intent);
 		if (!parsed.success)
@@ -208,6 +213,7 @@ export class SqliteTextStore {
 				route,
 				key,
 				(tx) => publishText(tx, context, operationIntent, content, now),
+				gate,
 			);
 		} catch (error) {
 			if (error instanceof FileOperationDenied)
@@ -216,13 +222,19 @@ export class SqliteTextStore {
 		}
 	}
 
-	/** Verify immutable R2 evidence, then atomically publish one blob reference under the ticket on `route`. */
+	/**
+	 * Verify immutable R2 evidence, then atomically publish one blob reference under the ticket on
+	 * `route`. `gate` is the MCP write gate of the publication transaction. The upload bytes are
+	 * already stored when it runs, so a refused upload leaves them unreferenced, as any refused
+	 * blob commit does.
+	 */
 	async commitBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		ticketId: string,
 		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		gate?: GuideWriteGate,
 	): Promise<TextMutationResult> {
 		const parsed = TextMutationIntentSchema.safeParse(intent);
 		if (!parsed.success || parsed.data.op !== "put")
@@ -299,6 +311,7 @@ export class SqliteTextStore {
 					);
 					return publishBlob(tx, context, operationIntent, now);
 				},
+				gate,
 			);
 		} catch (error) {
 			if (error instanceof FileOperationDenied)
@@ -336,7 +349,10 @@ export class SqliteTextStore {
 		return this.coordinator.beginRenameSource(context, reservation, route, key);
 	}
 
-	/** Commit one native history command through the shared admission coordinator, under the ticket on `route`. */
+	/**
+	 * Commit one native history command through the shared admission coordinator, under the ticket
+	 * on `route`, with the optional MCP write `gate`.
+	 */
 	commitFileCommand(
 		context: AuthorizationContext,
 		intent: OperationIntent,
@@ -344,6 +360,7 @@ export class SqliteTextStore {
 		command: ImmutableFileCommand,
 		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		gate?: GuideWriteGate,
 	): Promise<TextMutationResult> {
 		return this.history.commitFileCommand(
 			context,
@@ -352,7 +369,17 @@ export class SqliteTextStore {
 			command,
 			route,
 			key,
+			gate,
 		);
+	}
+
+	/**
+	 * Return the guide token key text in its own short transaction, creating it on first use, or
+	 * `undefined` when the stored value is not a valid key. The Vault calls it before an MCP write
+	 * with the feature on, then verifies the tokens outside any transaction.
+	 */
+	guideTokenKey(): string | undefined {
+		return this.db.transaction((tx) => ensureGuideTokenKey(tx));
 	}
 
 	/** Read retained content-free history metadata after native policy checks. */

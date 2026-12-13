@@ -1,14 +1,28 @@
 import {
+	AppendUnderHeadingRequestSchema,
 	encodeFileFailure,
 	FileFailureSchema,
 	FOLDER_GUIDE_LIMITS,
 	FolderGuideSchema,
 	GuideReadOptionsSchema,
 	GuideTokenSchema,
+	GuideTokensInputSchema,
+	McpAppendToNoteInputSchema,
+	McpCreateBaseInputSchema,
+	McpCreateNoteInputSchema,
+	McpDeleteBaseInputSchema,
+	McpDeleteNoteInputSchema,
 	McpReadBaseResultSchema,
 	McpReadNoteResultSchema,
 	McpReadNotesItemResultSchema,
 	McpReadSectionResultSchema,
+	McpReplaceInNoteInputSchema,
+	McpRestoreNoteInputSchema,
+	McpSetTaskInputSchema,
+	McpToolErrorSchema,
+	McpUpdateBaseInputSchema,
+	McpUpdateNoteInputSchema,
+	McpUploadAttachmentInputSchema,
 	TextReadResultSchema,
 } from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
@@ -31,6 +45,8 @@ describe("folder guide schemas", () => {
 			maxChain: 8,
 			maxGuideBytes: 65_536,
 			maxTokenLength: 766,
+			maxTokens: 8,
+			maxTokenInputLength: 1_024,
 		});
 	});
 
@@ -178,5 +194,176 @@ describe("guide_config_invalid", () => {
 				message: "The folder guide configuration is not valid.",
 			},
 		});
+	});
+});
+
+/** Write gate refusals: fixed codes, statuses, and messages, with paths only. */
+describe("write gate failures", () => {
+	/** Eight distinct guide paths. */
+	const EIGHT = Array.from({ length: 8 }, (_, index) => `${index}/AGENTS.md`);
+
+	it("encodes guide_required with at most 8 missing paths and status 428", () => {
+		expect(
+			encodeFileFailure({ kind: "guide_required", missing: EIGHT }),
+		).toEqual({
+			status: 428,
+			body: {
+				error: "guide_required",
+				message:
+					"Read each missing folder guide in full and send its guide token.",
+				missing: EIGHT,
+			},
+		});
+		expect(
+			FileFailureSchema.safeParse({
+				kind: "guide_required",
+				missing: [...EIGHT, "8/AGENTS.md"],
+			}).success,
+		).toBe(false);
+		expect(
+			FileFailureSchema.safeParse({ kind: "guide_required", missing: [] })
+				.success,
+		).toBe(false);
+	});
+
+	it("encodes guide_protected with status 403 and no details", () => {
+		expect(encodeFileFailure({ kind: "guide_protected" })).toEqual({
+			status: 403,
+			body: {
+				error: "guide_protected",
+				message: "Only the vault owner can change a folder guide.",
+			},
+		});
+	});
+
+	it("encodes guide_unusable with the guide path, its reason, and status 409", () => {
+		for (const reason of ["too_large", "blob", "chain_too_long"] as const)
+			expect(
+				encodeFileFailure({
+					kind: "guide_unusable",
+					path: "a/AGENTS.md",
+					reason,
+				}),
+			).toEqual({
+				status: 409,
+				body: {
+					error: "guide_unusable",
+					message:
+						"A folder guide cannot be used. The vault owner must fix it.",
+					path: "a/AGENTS.md",
+					reason,
+				},
+			});
+		expect(
+			FileFailureSchema.safeParse({
+				kind: "guide_unusable",
+				path: "a/AGENTS.md",
+				reason: "missing",
+			}).success,
+		).toBe(false);
+	});
+
+	it("accepts the gate details only in an MCP tool error", () => {
+		const base = { epoch: EPOCH, message: "m" };
+		expect(
+			McpToolErrorSchema.safeParse({
+				...base,
+				code: "guide_required",
+				missing: EIGHT,
+			}).success,
+		).toBe(true);
+		expect(
+			McpToolErrorSchema.safeParse({
+				...base,
+				code: "guide_unusable",
+				path: "a/AGENTS.md",
+				reason: "blob",
+			}).success,
+		).toBe(true);
+		expect(
+			McpToolErrorSchema.safeParse({
+				...base,
+				code: "guide_required",
+				missing: [...EIGHT, "8/AGENTS.md"],
+			}).success,
+		).toBe(false);
+	});
+});
+
+/** The optional `guide_tokens` input of the 12 MCP mutation tools. */
+describe("guide_tokens input", () => {
+	/** One valid ETag of the epoch. */
+	const ETAG = `"${EPOCH}.1"`;
+	/** One valid idempotency key. */
+	const KEY = "01J00000000000000000000000";
+	/** Each mutation input schema with one minimal valid input that has no `guide_tokens`. */
+	const TOOLS = [
+		[McpCreateNoteInputSchema, { path: "a.md", content: "x", epoch: EPOCH }],
+		[McpUpdateNoteInputSchema, { path: "a.md", content: "x", etag: ETAG }],
+		[
+			McpAppendToNoteInputSchema,
+			{ path: "a.md", text: "x", epoch: EPOCH, idempotency_key: KEY },
+		],
+		[
+			AppendUnderHeadingRequestSchema,
+			{
+				path: "a.md",
+				heading: "H",
+				text: "x",
+				etag: ETAG,
+				idempotency_key: KEY,
+			},
+		],
+		[
+			McpReplaceInNoteInputSchema,
+			{
+				path: "a.md",
+				etag: ETAG,
+				old_string: "a",
+				new_string: "b",
+				idempotency_key: KEY,
+			},
+		],
+		[
+			McpSetTaskInputSchema,
+			{ path: "a.md", etag: ETAG, task: "t", done: true, idempotency_key: KEY },
+		],
+		[McpDeleteNoteInputSchema, { path: "a.md", etag: ETAG }],
+		[
+			McpRestoreNoteInputSchema,
+			{ path: "a.md", source_etag: ETAG, current_etag: ETAG },
+		],
+		[
+			McpCreateBaseInputSchema,
+			{ path: "a.base", content: "views: []\n", epoch: EPOCH },
+		],
+		[
+			McpUpdateBaseInputSchema,
+			{ path: "a.base", content: "views: []\n", etag: ETAG },
+		],
+		[McpDeleteBaseInputSchema, { path: "a.base", etag: ETAG }],
+		[
+			McpUploadAttachmentInputSchema,
+			{ path: "a.png", epoch: EPOCH, content_base64: "" },
+		],
+	] as const;
+
+	it("is optional on every mutation tool and holds at most 8 strings of 1,024 characters", () => {
+		for (const [schema, input] of TOOLS) {
+			expect(schema.safeParse(input).success).toBe(true);
+			expect(
+				schema.safeParse({ ...input, guide_tokens: ["x", "y".repeat(1_024)] })
+					.success,
+			).toBe(true);
+			expect(
+				schema.safeParse({ ...input, guide_tokens: Array(9).fill("x") })
+					.success,
+			).toBe(false);
+			expect(
+				schema.safeParse({ ...input, guide_tokens: ["y".repeat(1_025)] })
+					.success,
+			).toBe(false);
+		}
+		expect(GuideTokensInputSchema.safeParse([]).success).toBe(true);
 	});
 });

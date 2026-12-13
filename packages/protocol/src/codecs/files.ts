@@ -54,6 +54,13 @@ export function encodeFileFailure(
 		case "heading_not_unique":
 			body.match_count = failure.match_count;
 			break;
+		case "guide_required":
+			body.missing = failure.missing;
+			break;
+		case "guide_unusable":
+			body.path = failure.path;
+			body.reason = failure.reason;
+			break;
 		default:
 			break;
 	}
