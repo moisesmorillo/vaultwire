@@ -34,8 +34,11 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-/** Sign a local Access assertion and serve its public key through a stubbed JWKS fetch. */
-async function ownerAssertion(): Promise<string> {
+/**
+ * Sign a local Access assertion for `subject` and serve its public key through a stubbed JWKS
+ * fetch. The default subject is the configured owner.
+ */
+async function ownerAssertion(subject = "synthetic-owner"): Promise<string> {
 	ownerKeyPair ??= await generateKeyPair("RS256");
 	ownerJwk ??= await exportJWK(ownerKeyPair.publicKey);
 	vi.stubGlobal(
@@ -50,7 +53,7 @@ async function ownerAssertion(): Promise<string> {
 		.setProtectedHeader({ alg: "RS256", kid: "f2-owner" })
 		.setIssuer("https://team.test")
 		.setAudience("synthetic-access-app")
-		.setSubject("synthetic-owner")
+		.setSubject(subject)
 		.setIssuedAt()
 		.setExpirationTime("1h")
 		.sign(ownerKeyPair.privateKey);
@@ -81,17 +84,17 @@ async function call(
 	return response;
 }
 
-/** Register one public client with one redirect URI through the production endpoint. */
+/** Register one public client with the given redirect URIs through the production endpoint. */
 async function registerClient(
 	bindings: Env,
-	redirect: string,
+	redirect: string | readonly string[],
 ): Promise<string> {
 	const response = await call(bindings, "/oauth/register", {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({
 			client_name: "Synthetic client",
-			redirect_uris: [redirect],
+			redirect_uris: typeof redirect === "string" ? [redirect] : redirect,
 			grant_types: ["authorization_code", "refresh_token"],
 			response_types: ["code"],
 			token_endpoint_auth_method: "none",
@@ -384,14 +387,12 @@ describe("owner console credential", () => {
 		expect(consent.html).not.toContain('name="handle"');
 	});
 
-	it("refuses an owner request that mixes scopes or names another resource", async () => {
+	it("refuses an owner request that mixes scopes", async () => {
 		const bindings = consoleEnv();
 		const clientId = await registerClient(bindings, DEVICE_CALLBACK_URI);
 		for (const options of [
 			{ scope: "owner:memory vault:read", resource: CONSOLE_RESOURCE },
 			{ scope: "vault:read", resource: CONSOLE_RESOURCE },
-			{ scope: "owner:memory", resource: ORIGIN },
-			{ scope: "owner:memory", resource: `${ORIGIN}/mcp` },
 		]) {
 			const consent = await openConsent(bindings, await ownerAssertion(), {
 				clientId,
@@ -559,7 +560,7 @@ describe("owner memory actions", () => {
 		const adapter = await issueAdapterToken(bindings);
 		const before = await state(bindings, owner);
 		const revoked = await act(bindings, owner, {
-			action: "revoke_grant",
+			action: "revoke_client",
 			grant_id: before.grants[0]?.grant_id,
 			expected_owner_revision: before.owner_revision,
 		});
@@ -569,7 +570,7 @@ describe("owner memory actions", () => {
 		expect(after.owner_revision).toBe(before.owner_revision + 1);
 		expect((await handshake(bindings, adapter.access_token)).status).toBe(401);
 		const again = await act(bindings, owner, {
-			action: "revoke_grant",
+			action: "revoke_client",
 			grant_id: before.grants[0]?.grant_id,
 			expected_owner_revision: after.owner_revision,
 		});
@@ -608,7 +609,7 @@ describe("owner memory actions", () => {
 				action: "withdraw_alias",
 				remote_key: project?.aliases[0]?.remote_key,
 			},
-			{ action: "revoke_grant", grant_id: current.grants[0]?.grant_id },
+			{ action: "revoke_client", grant_id: current.grants[0]?.grant_id },
 			{ action: "delete_project", project_id: project?.project_id },
 		]) {
 			const response = await act(bindings, owner, {
@@ -680,5 +681,531 @@ describe("record deletion and promotion routes", () => {
 					.toArray(),
 			).toEqual([{ value: "12" }]);
 		});
+	});
+});
+
+/** Current owner revision, read in the Vault without an owner token. */
+async function ownerRevision(bindings: Env): Promise<number> {
+	return runInDurableObject(
+		vaultOf(bindings),
+		(_instance, durable) =>
+			durable.storage.sql
+				.exec<{ owner_revision: number }>(
+					"SELECT owner_revision FROM memory_owner_state WHERE singleton = 1",
+				)
+				.toArray()[0]?.owner_revision ?? 0,
+	);
+}
+
+/** Count the rows of `table` that match `column = value`, read in the Vault. */
+async function countRows(
+	bindings: Env,
+	table: string,
+	column: string,
+	value: string,
+): Promise<number> {
+	return runInDurableObject(
+		vaultOf(bindings),
+		(_instance, durable) =>
+			durable.storage.sql
+				.exec<{ count: number }>(
+					`SELECT COUNT(*) AS count FROM ${table} WHERE ${column} = ?`,
+					value,
+				)
+				.one().count,
+	);
+}
+
+/**
+ * Post one Access-protected owner form. It opens `page` for a fresh CSRF value and the browser
+ * cookie, then posts `fields` to `path` with the same-origin header.
+ */
+async function postOwnerForm(
+	bindings: Env,
+	page: "/owner/memory" | "/owner/clients",
+	path: string,
+	fields: Record<string, string> = {},
+): Promise<Response> {
+	const assertion = await ownerAssertion();
+	const opened = await call(bindings, page, {
+		headers: { "Cf-Access-Jwt-Assertion": assertion },
+	});
+	const html = await opened.text();
+	return call(bindings, path, {
+		method: "POST",
+		redirect: "manual",
+		headers: {
+			"content-type": "application/x-www-form-urlencoded",
+			origin: ORIGIN,
+			cookie: opened.headers.get("set-cookie")?.split(";")[0] ?? "",
+			"Cf-Access-Jwt-Assertion": assertion,
+		},
+		body: new URLSearchParams({
+			csrf: html.match(/name="csrf" value="([^"]+)"/)?.[1] ?? "",
+			...fields,
+		}),
+	});
+}
+
+/** Issue one adapter token for {@link REMOTE} to a new web client, bound to `project`. */
+async function issueAdapterTokenFor(
+	bindings: Env,
+	project: string,
+): Promise<IssuedTokens> {
+	return authorize(
+		bindings,
+		{
+			clientId: await registerClient(bindings, WEB_REDIRECT),
+			redirect: WEB_REDIRECT,
+			scope: "memory:recall memory:capture",
+			resource: MEMORY_RESOURCE,
+			remote: REMOTE,
+		},
+		[
+			["memory_remote", REMOTE],
+			["memory_project", project],
+		],
+	);
+}
+
+describe("owner console revocation authority", () => {
+	it("refuses the owner token of a revoked plugin client without provider cleanup", async () => {
+		const bindings = consoleEnv();
+		const clientId = await registerClient(bindings, DEVICE_CALLBACK_URI);
+		await issueDeviceToken(bindings, clientId);
+		const owner = (await issueOwnerToken(bindings, clientId)).access_token;
+		expect((await readState(bindings, owner)).status).toBe(200);
+		// Only the Vault revocation runs. Provider KV keeps the token.
+		expect(
+			await vaultOf(bindings).revokeClient("synthetic-owner", clientId),
+		).not.toBeNull();
+		expect((await readState(bindings, owner)).status).toBe(401);
+		expect(
+			(
+				await act(bindings, owner, {
+					action: "set_semantic_budget",
+					budget: { daily_recalls: 1, monthly_recalls: 1 },
+					expected_owner_revision: 0,
+				})
+			).status,
+		).toBe(401);
+	});
+
+	it("keeps a prior owner grant that waits for provider cleanup, but refuses its token", async () => {
+		const bindings = consoleEnv();
+		const clientId = await registerClient(bindings, DEVICE_CALLBACK_URI);
+		const first = await issueOwnerToken(bindings, clientId);
+		const firstGrant = await runInDurableObject(
+			vaultOf(bindings),
+			(_instance, durable) => {
+				const grantId = durable.storage.sql
+					.exec<{ grant_id: string }>(
+						"SELECT grant_id FROM memory_owner_grants WHERE client_id = ?",
+						clientId,
+					)
+					.one().grant_id;
+				durable.storage.sql.exec(
+					"UPDATE client_grants SET cleanup_pending = 1 WHERE grant_id = ?",
+					grantId,
+				);
+				return grantId;
+			},
+		);
+		const second = await issueOwnerToken(bindings, clientId);
+		expect(
+			await countRows(bindings, "client_grants", "grant_id", firstGrant),
+		).toBe(1);
+		expect((await readState(bindings, first.access_token)).status).toBe(401);
+		expect((await readState(bindings, second.access_token)).status).toBe(200);
+	});
+
+	it("revokes the client first and reports the new revision when provider cleanup fails", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		const adapter = await issueAdapterToken(bindings);
+		const before = await state(bindings, owner);
+		const kv = bindings.OAUTH_KV;
+		if (!kv) throw new Error("test KV is missing");
+		const failing = new Proxy(kv, {
+			/** Make every KV `delete` throw, so provider cleanup fails. Other members pass through. */
+			get(target, property, receiver) {
+				if (property === "delete")
+					return async () => {
+						throw new Error("synthetic KV failure");
+					};
+				const value = Reflect.get(target, property, receiver);
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		});
+		const failingBindings = { ...bindings, OAUTH_KV: failing };
+		const revoked = await act(failingBindings, owner, {
+			action: "revoke_client",
+			grant_id: before.grants[0]?.grant_id,
+			expected_owner_revision: before.owner_revision,
+		});
+		expect(revoked.status).toBe(200);
+		expect(await revoked.json()).toEqual({
+			owner_revision: before.owner_revision + 1,
+		});
+		const after = await state(bindings, owner);
+		expect(after.owner_revision).toBe(before.owner_revision + 1);
+		expect(after.grants).toEqual([]);
+		expect((await handshake(bindings, adapter.access_token)).status).toBe(401);
+		expect(
+			await countRows(
+				bindings,
+				"client_grants",
+				"grant_id",
+				before.grants[0]?.grant_id ?? "",
+			),
+		).toBe(1);
+		await runInDurableObject(vaultOf(bindings), (_instance, durable) => {
+			expect(
+				durable.storage.sql
+					.exec<{ cleanup_pending: number }>(
+						"SELECT cleanup_pending FROM client_grants WHERE grant_id = ?",
+						before.grants[0]?.grant_id ?? "",
+					)
+					.one().cleanup_pending,
+			).toBe(1);
+		});
+	});
+
+	it("refuses a refresh on an owner grant", async () => {
+		const bindings = consoleEnv();
+		const clientId = await registerClient(bindings, DEVICE_CALLBACK_URI);
+		const owner = await issueOwnerToken(bindings, clientId);
+		const refresh = await call(bindings, "/oauth/token", {
+			method: "POST",
+			headers: { "content-type": "application/x-www-form-urlencoded" },
+			body: new URLSearchParams({
+				grant_type: "refresh_token",
+				client_id: clientId,
+				refresh_token: owner.access_token,
+				resource: CONSOLE_RESOURCE,
+			}),
+		});
+		expect(refresh.status).toBe(400);
+		expect(
+			(await refresh.json()) as { access_token?: string },
+		).not.toHaveProperty("access_token");
+	});
+});
+
+describe("owner console consent", () => {
+	it("refuses a client that registered the plugin callback and a web redirect", async () => {
+		const bindings = consoleEnv();
+		const clientId = await registerClient(bindings, [
+			DEVICE_CALLBACK_URI,
+			WEB_REDIRECT,
+		]);
+		const consent = await openConsent(bindings, await ownerAssertion(), {
+			clientId,
+			redirect: DEVICE_CALLBACK_URI,
+			scope: "owner:memory",
+			resource: CONSOLE_RESOURCE,
+		});
+		expect(consent.response.status).toBe(400);
+		expect(consent.html).not.toContain('name="handle"');
+	});
+
+	it("refuses an Access subject that is not the owner", async () => {
+		const bindings = consoleEnv();
+		const clientId = await registerClient(bindings, DEVICE_CALLBACK_URI);
+		const options = {
+			clientId,
+			redirect: DEVICE_CALLBACK_URI,
+			scope: "owner:memory",
+			resource: CONSOLE_RESOURCE,
+		};
+		const stranger = await openConsent(
+			bindings,
+			await ownerAssertion("synthetic-stranger"),
+			options,
+		);
+		expect(stranger.response.status).toBe(401);
+		expect(stranger.html).not.toContain('name="handle"');
+		const opened = await openConsent(bindings, await ownerAssertion(), options);
+		const approved = await call(bindings, "/authorize/consent", {
+			method: "POST",
+			redirect: "manual",
+			headers: {
+				"content-type": "application/x-www-form-urlencoded",
+				cookie: opened.response.headers.get("set-cookie")?.split(";")[0] ?? "",
+				"Cf-Access-Jwt-Assertion": await ownerAssertion("synthetic-stranger"),
+			},
+			body: new URLSearchParams({
+				handle: opened.html.match(/name="handle" value="([^"]+)"/)?.[1] ?? "",
+				decision: "approve",
+			}),
+		});
+		expect(approved.status).toBe(401);
+		expect(approved.headers.get("location")).toBeNull();
+	});
+
+	it("filters the owner scope out of an MCP request for every advertised scope", async () => {
+		const bindings = consoleEnv();
+		const metadata = (await (
+			await call(bindings, "/.well-known/oauth-authorization-server")
+		).json()) as { scopes_supported: string[] };
+		expect(metadata.scopes_supported).toContain("owner:memory");
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		const options = {
+			clientId,
+			redirect: WEB_REDIRECT,
+			scope: metadata.scopes_supported.join(" "),
+			resource: `${ORIGIN}/mcp`,
+		};
+		const consent = await openConsent(
+			bindings,
+			await ownerAssertion(),
+			options,
+		);
+		expect(consent.response.status).toBe(200);
+		expect(consent.html).not.toContain("owner:memory");
+		const token = await authorize(bindings, options, [
+			["scope", "vault:read"],
+			["scope", "vault:write"],
+		]);
+		expect(token.scope.split(" ")).not.toContain("owner:memory");
+		const origin = await openConsent(bindings, await ownerAssertion(), {
+			...options,
+			resource: ORIGIN,
+		});
+		expect(origin.response.status).toBe(200);
+		expect(origin.html).not.toContain("owner:memory");
+	});
+
+	it("keeps the plugin client's display name and kind at an owner consent", async () => {
+		const bindings = consoleEnv();
+		const clientId = await registerClient(bindings, DEVICE_CALLBACK_URI);
+		await issueDeviceToken(bindings, clientId);
+		expect(
+			await vaultOf(bindings).renameClient(
+				"synthetic-owner",
+				clientId,
+				"Owner tablet",
+			),
+		).toBe(true);
+		/** Stored display name and kind of the plugin client. */
+		const identity = () =>
+			runInDurableObject(vaultOf(bindings), (_instance, durable) =>
+				durable.storage.sql
+					.exec<{ name: string; kind: string | null }>(
+						"SELECT name, kind FROM client_generations WHERE client_id = ?",
+						clientId,
+					)
+					.one(),
+			);
+		const before = await identity();
+		await issueOwnerToken(bindings, clientId);
+		expect(await identity()).toEqual({ ...before, name: "Owner tablet" });
+	});
+
+	it("publishes no console resource or owner scope when memory is off", async () => {
+		const bindings = consoleEnv(false);
+		expect(
+			(await call(bindings, "/.well-known/oauth-protected-resource/console"))
+				.status,
+		).toBe(404);
+		const metadata = (await (
+			await call(bindings, "/.well-known/oauth-authorization-server")
+		).json()) as { scopes_supported: string[] };
+		expect(metadata.scopes_supported).toEqual([
+			"vault:read",
+			"vault:write",
+			"vault:delete",
+		]);
+	});
+});
+
+describe("owner revision for every owner-visible change", () => {
+	it("adds 1 for each memory enrollment and each registered memory grant", async () => {
+		const bindings = consoleEnv();
+		expect(await ownerRevision(bindings)).toBe(0);
+		await issueAdapterToken(bindings);
+		expect(await ownerRevision(bindings)).toBe(2);
+	});
+
+	it("adds 1 when an enrollment activates a withdrawn alias again", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		await issueAdapterToken(bindings);
+		const project = (await state(bindings, owner)).projects[0];
+		const withdrawn = await postOwnerForm(
+			bindings,
+			"/owner/memory",
+			"/owner/memory/aliases/withdraw",
+			{ remote_key: project?.aliases[0]?.remote_key ?? "" },
+		);
+		expect(withdrawn.status).toBe(303);
+		const before = await ownerRevision(bindings);
+		await issueAdapterTokenFor(bindings, project?.project_id ?? "");
+		expect(await ownerRevision(bindings)).toBe(before + 2);
+		const after = await state(bindings, owner);
+		expect(after.projects[0]?.aliases[0]?.state).toBe("active");
+	});
+
+	it("adds 1 for the alias withdraw and project delete forms", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		await issueAdapterToken(bindings);
+		const current = await state(bindings, owner);
+		const project = current.projects[0];
+		let revision = await ownerRevision(bindings);
+		expect(
+			(
+				await postOwnerForm(
+					bindings,
+					"/owner/memory",
+					"/owner/memory/aliases/withdraw",
+					{ remote_key: project?.aliases[0]?.remote_key ?? "" },
+				)
+			).status,
+		).toBe(303);
+		expect(await ownerRevision(bindings)).toBe(revision + 1);
+		revision += 1;
+		expect(
+			(
+				await postOwnerForm(
+					bindings,
+					"/owner/clients",
+					`/owner/clients/${encodeURIComponent(current.grants[0]?.client_id ?? "")}/revoke`,
+				)
+			).status,
+		).toBe(303);
+		expect(await ownerRevision(bindings)).toBe(revision + 1);
+		revision += 1;
+		expect(
+			(
+				await postOwnerForm(
+					bindings,
+					"/owner/memory",
+					`/owner/memory/projects/${project?.project_id ?? ""}/delete`,
+				)
+			).status,
+		).toBe(303);
+		expect(await ownerRevision(bindings)).toBe(revision + 1);
+		expect((await state(bindings, owner)).projects).toEqual([]);
+	});
+
+	it("adds 1 for the client revoke and remove forms", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		await issueAdapterToken(bindings);
+		const clientId = (await state(bindings, owner)).grants[0]?.client_id ?? "";
+		const before = await ownerRevision(bindings);
+		const path = `/owner/clients/${encodeURIComponent(clientId)}`;
+		expect(
+			(await postOwnerForm(bindings, "/owner/clients", `${path}/revoke`))
+				.status,
+		).toBe(303);
+		expect(await ownerRevision(bindings)).toBe(before + 1);
+		expect(
+			(await postOwnerForm(bindings, "/owner/clients", `${path}/remove`))
+				.status,
+		).toBe(303);
+		expect(await ownerRevision(bindings)).toBe(before + 2);
+	});
+});
+
+describe("owner control rows follow their grant", () => {
+	it("removes the kill switches of a removed client", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		await issueAdapterToken(bindings);
+		const current = await state(bindings, owner);
+		const grant = current.grants[0];
+		expect(
+			(
+				await act(bindings, owner, {
+					action: "set_grant_controls",
+					grant_id: grant?.grant_id,
+					capture_enabled: false,
+					recall_enabled: true,
+					expected_owner_revision: current.owner_revision,
+				})
+			).status,
+		).toBe(200);
+		expect(
+			await countRows(
+				bindings,
+				"memory_grant_controls",
+				"grant_id",
+				grant?.grant_id ?? "",
+			),
+		).toBe(1);
+		const path = `/owner/clients/${encodeURIComponent(grant?.client_id ?? "")}`;
+		expect(
+			(await postOwnerForm(bindings, "/owner/clients", `${path}/revoke`))
+				.status,
+		).toBe(303);
+		expect(
+			(await postOwnerForm(bindings, "/owner/clients", `${path}/remove`))
+				.status,
+		).toBe(303);
+		expect(
+			await countRows(
+				bindings,
+				"memory_grant_controls",
+				"grant_id",
+				grant?.grant_id ?? "",
+			),
+		).toBe(0);
+	});
+
+	it("removes the kill switches of a deleted project's grants", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		await issueAdapterToken(bindings);
+		let current = await state(bindings, owner);
+		const grant = current.grants[0];
+		const project = current.projects[0];
+		for (const action of [
+			{
+				action: "set_grant_controls",
+				grant_id: grant?.grant_id,
+				capture_enabled: true,
+				recall_enabled: false,
+			},
+			{ action: "revoke_client", grant_id: grant?.grant_id },
+			{ action: "delete_project", project_id: project?.project_id },
+		]) {
+			const response = await act(bindings, owner, {
+				...action,
+				expected_owner_revision: current.owner_revision,
+			});
+			expect(response.status).toBe(200);
+			current = await state(bindings, owner);
+		}
+		expect(
+			await countRows(
+				bindings,
+				"memory_grant_controls",
+				"grant_id",
+				grant?.grant_id ?? "",
+			),
+		).toBe(0);
+	});
+
+	it("removes the owner grant record of a removed plugin client", async () => {
+		const bindings = consoleEnv();
+		const clientId = await registerClient(bindings, DEVICE_CALLBACK_URI);
+		await issueOwnerToken(bindings, clientId);
+		expect(
+			await countRows(bindings, "memory_owner_grants", "client_id", clientId),
+		).toBe(1);
+		const path = `/owner/clients/${encodeURIComponent(clientId)}`;
+		expect(
+			(await postOwnerForm(bindings, "/owner/clients", `${path}/revoke`))
+				.status,
+		).toBe(303);
+		expect(
+			(await postOwnerForm(bindings, "/owner/clients", `${path}/remove`))
+				.status,
+		).toBe(303);
+		expect(
+			await countRows(bindings, "memory_owner_grants", "client_id", clientId),
+		).toBe(0);
 	});
 });
