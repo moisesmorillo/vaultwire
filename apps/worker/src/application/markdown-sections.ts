@@ -228,6 +228,9 @@ export function frontmatterLineCount(
 /**
  * UTF-16 code units of the note prefix that may hold a frontmatter block for a body-only read.
  * A longer frontmatter makes `exclude_frontmatter` fail with `frontmatter_too_large`.
+ * `query_notes` reads frontmatter through its own 65,540-character window (`note-query.ts`) and
+ * also reports `frontmatter_too_large`. The two windows differ on purpose: change them together
+ * only with a contract change.
  */
 export const FRONTMATTER_PREFIX_UNITS = 65_536;
 

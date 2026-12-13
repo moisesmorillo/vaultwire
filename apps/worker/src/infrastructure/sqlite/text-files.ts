@@ -424,6 +424,7 @@ export class SqliteTextStore {
 	 * With `exclude_frontmatter`, a live revision finds its body start on the stored text and returns only the
 	 * body part of the window, with `body_offset`. A frontmatter that does not end in the first 65,536 UTF-16
 	 * units gives `body_offset: null` and an empty fragment. Tombstones carry no `body_offset`.
+	 * `truncated` keeps the plain rule of the requested window, and `body_truncated` follows the body window.
 	 */
 	async readText(
 		context: AuthorizationContext,
@@ -548,6 +549,11 @@ export class SqliteTextStore {
 									value.length,
 								);
 					const content = fullText.slice(selection.start, selection.end);
+					const requestedOffset = value.offset ?? 0;
+					const requested = fullText.slice(
+						requestedOffset,
+						requestedOffset + (value.length ?? fullText.length),
+					);
 					const body: TextReadResponse = TextReadResponseSchema.parse({
 						path: row.path,
 						etag: formatETag(epoch, row.rev),
@@ -560,8 +566,10 @@ export class SqliteTextStore {
 						content,
 						offset: selection.start,
 						length: content.length,
-						truncated: selection.truncated,
+						truncated:
+							requestedOffset !== 0 || requested.length !== fullText.length,
 						body_offset: bodyOffset,
+						body_truncated: selection.truncated,
 					});
 					return { ok: true as const, body };
 				}

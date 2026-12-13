@@ -96,6 +96,7 @@ import {
 } from "@vaultwire/protocol";
 import type { AdmissionByteReservation } from "@worker/application/admission-budget";
 import type { BlobContentStore } from "@worker/application/blobs";
+import { FRONTMATTER_PREFIX_UNITS } from "@worker/application/markdown-sections";
 import {
 	isMcpImageContentType,
 	listMcpAttachments,
@@ -599,8 +600,7 @@ function toolFailure(
 			: failure.kind === "frontmatter_too_large"
 				? {
 						error: failure.kind,
-						message:
-							"The frontmatter does not end in the first 65,536 UTF-16 code units. Read the note without exclude_frontmatter.",
+						message: `The frontmatter does not end in the first ${FRONTMATTER_PREFIX_UNITS.toLocaleString("en-US")} UTF-16 code units. Read the note without exclude_frontmatter.`,
 					}
 				: encodeFileFailure(failure).body;
 	const { error, ...details } = body;

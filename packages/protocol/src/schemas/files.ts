@@ -555,6 +555,9 @@ export const TextReadRequestSchema = z
  * `body_offset` is present only for a live read that requested `exclude_frontmatter`: the UTF-16
  * body start in the full note, or null when the frontmatter does not end in the first 65,536
  * units. Null comes with an empty fragment. `offset` is then the start of the selected window.
+ * `truncated` keeps the plain rule of the requested window, so a stale-ETag result keeps today's
+ * value. `body_truncated`, present with `body_offset`, is true when body text exists before or
+ * after the selected body window.
  */
 export const TextReadResponseSchema = z
 	.object({
@@ -571,6 +574,7 @@ export const TextReadResponseSchema = z
 		length: z.number().int().nonnegative().safe(),
 		truncated: z.boolean(),
 		body_offset: z.number().int().nonnegative().safe().nullable().optional(),
+		body_truncated: z.boolean().optional(),
 	})
 	.strict()
 	.superRefine((response, ctx) => {
@@ -601,6 +605,7 @@ export const TextReadResponseSchema = z
 			ctx.addIssue({ code: "custom", message: "live read bounds are invalid" });
 		}
 		const fullContent =
+			response.body_offset === undefined &&
 			response.offset === 0 &&
 			response.length === response.content.length &&
 			!response.truncated;

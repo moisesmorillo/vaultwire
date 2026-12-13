@@ -347,7 +347,8 @@ export async function listMcpNotes(
  * Stale ETag tombstone receipts stay successful and omit the URL.
  * With `exclude_frontmatter`, a current read returns only body text of the window and adds
  * `body_offset`; a frontmatter past the first 65,536 UTF-16 units fails with
- * `frontmatter_too_large`. A stale ETag result is unchanged and has no `body_offset`.
+ * `frontmatter_too_large`. A stale ETag result is unchanged, so its `truncated` keeps the plain
+ * rule of the requested window, and it has no `body_offset`.
  */
 export async function readMcpNote(
 	gateway: Pick<
@@ -477,7 +478,10 @@ export async function readMcpNote(
 			const bodyOffset = selected.body.body_offset;
 			if (excludeFrontmatter && bodyOffset === null)
 				return { ok: false, failure: { kind: "frontmatter_too_large" } };
-			if (excludeFrontmatter && bodyOffset === undefined)
+			if (
+				excludeFrontmatter &&
+				(bodyOffset === undefined || selected.body.body_truncated === undefined)
+			)
 				return { ok: false, failure: { kind: "internal_error" } };
 			return {
 				ok: true,
@@ -486,7 +490,9 @@ export async function readMcpNote(
 					path: input.path,
 					etag: selected.body.etag,
 					content: selected.body.content ?? "",
-					truncated: selected.body.truncated,
+					truncated: excludeFrontmatter
+						? selected.body.body_truncated === true
+						: selected.body.truncated,
 					...noteBridgeUrl(input.path, publicWorkerOrigin, includeUrl),
 					...(excludeFrontmatter && typeof bodyOffset === "number"
 						? { body_offset: bodyOffset }

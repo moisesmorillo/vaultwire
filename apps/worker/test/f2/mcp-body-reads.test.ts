@@ -215,6 +215,28 @@ describe("read_note exclude_frontmatter", () => {
 			expect(read).not.toHaveProperty("content");
 			expect(read).not.toHaveProperty("body_offset");
 		});
+
+	for (const [note, offset] of [
+		["---\ntitle: a long frontmatter value\n---\nbody\n", 10],
+		[`---\n${"a: 1\n".repeat(20_000)}---\n`, 0],
+	] as const)
+		it(`keeps today's stale truncated value with exclude_frontmatter at offset ${offset}`, async () => {
+			const { token, restToken } = await issueToken();
+			const path = `Body/${crypto.randomUUID()}.md`;
+			await putNote(restToken, path, note);
+			const current = await readNote(token, { path });
+			const stale = current.etag.replace(/\.(\d+)"$/, (_match, rev) => {
+				return `.${Number(rev) + 7}"`;
+			});
+			const plain = await readNote(token, { path, etag: stale, offset });
+			const body = await readNote(token, {
+				path,
+				etag: stale,
+				offset,
+				exclude_frontmatter: true,
+			});
+			expect(body).toEqual(plain);
+		});
 });
 
 describe("read_notes exclude_frontmatter", () => {

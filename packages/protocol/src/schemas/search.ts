@@ -143,7 +143,7 @@ export const SearchResponseSchema = z.discriminatedUnion("ok", [
 
 /**
  * Durable Object and MCP search request: the `/v1` request whose `query` is one string or a
- * list of 1 to 5 strings. Exact duplicate strings in a list count once, in first-seen order.
+ * list of 1 to 5 strings. The schema keeps duplicates. The Durable Object counts an exact duplicate once, in first-seen order.
  * A list alone is not a filter, so it keeps the unfiltered query when no filter is set.
  */
 export const VaultSearchRequestSchema = SearchRequestSchema.extend({
