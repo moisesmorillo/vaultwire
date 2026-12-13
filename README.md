@@ -68,6 +68,8 @@ Connect any MCP client to `https://<your-host>/mcp`. The client registers itself
 | `list_notes` | List notes and folders in the vault |
 | `search_notes` | Search note text |
 | `read_note` | Read one note at its current revision |
+| `query_notes` | Select notes by typed frontmatter properties, without their bodies |
+| `read_notes` | Read up to 25 notes in one call |
 | `get_history` | Show earlier revisions of a note |
 | `create_note` | Create a new note |
 | `update_note` | Replace a note when its revision still matches |
