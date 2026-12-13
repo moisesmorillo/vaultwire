@@ -13,14 +13,21 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { INHERIT_CAUSES } from "@memory-claude-code/transcript";
+import {
+	INHERIT_CAUSES,
+	transcriptRecall,
+} from "@memory-claude-code/transcript";
 import { isSessionKey, type MemoryRuntime } from "@vaultwire/memory-core";
 import { z } from "zod";
 
 /**
- * Record of one host session. `cause` is `null` when the hook read the transcript, and
- * `fingerprints` then holds the core fingerprint of each condition and learning of its
- * reference blocks. With a cause, `fingerprints` is empty.
+ * Record of one host session, in one of three states:
+ *
+ * - Read: `cause` and `pending` are `null`, and `fingerprints` holds the core fingerprint of
+ *   each condition and learning of the reference blocks of the transcript.
+ * - Pending: `pending` is the transcript path to read again, because the file did not exist
+ *   yet or the read could not finish. `cause` is `null` and `fingerprints` is empty.
+ * - Refused: `cause` names why `memory_propose` stays off. `fingerprints` is empty.
  */
 const InheritedRecordSchema = z
 	.object({
@@ -28,6 +35,7 @@ const InheritedRecordSchema = z
 		host_session_id: z.string(),
 		cause: z.enum(INHERIT_CAUSES).nullable(),
 		fingerprints: z.array(z.string().regex(/^[0-9a-f]{64}$/)),
+		pending: z.string().nullable(),
 	})
 	.strict();
 
@@ -84,4 +92,61 @@ export async function readInheritedRecord(
 	} catch {
 		return undefined;
 	}
+}
+
+/** Host session and transcript of one {@link refreshInherited} call. */
+export interface InheritedSource {
+	/** Local session key of the record. */
+	sessionKey: string;
+	/** Host session ID, which also names the transcript file. */
+	hostSessionId: string;
+	/** `transcript_path` of the hook input, or the `pending` path of the record. */
+	transcriptPath: string | undefined;
+	/** Claude Code config directory. The default is `$CLAUDE_CONFIG_DIR`, else `~/.claude`. */
+	configDir?: string;
+}
+
+/**
+ * Read the transcript of `source` ({@link transcriptRecall}) and store the record of the
+ * result. `missing` and `retry` store a pending record with the transcript path, so a later
+ * hook or `memory_propose` reads it again. The read gets its own deadline from its start.
+ * Returns the stored record. Throws for a failed write.
+ *
+ * @param now - Monotonic clock of the read deadline.
+ */
+export async function refreshInherited(
+	runtime: MemoryRuntime,
+	source: InheritedSource,
+	now: () => number,
+): Promise<InheritedRecord> {
+	const result = await transcriptRecall(
+		{
+			configDir: source.configDir,
+			transcriptPath: source.transcriptPath,
+			sessionId: source.hostSessionId,
+		},
+		{ now },
+	);
+	const base = {
+		version: 1 as const,
+		host_session_id: source.hostSessionId,
+	};
+	const record: InheritedRecord =
+		result.status === "read"
+			? {
+					...base,
+					cause: null,
+					fingerprints: result.fingerprints,
+					pending: null,
+				}
+			: result.status === "refused"
+				? { ...base, cause: result.cause, fingerprints: [], pending: null }
+				: {
+						...base,
+						cause: null,
+						fingerprints: [],
+						pending: source.transcriptPath ?? null,
+					};
+	await writeInheritedRecord(runtime, source.sessionKey, record);
+	return record;
 }

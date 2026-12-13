@@ -15,6 +15,11 @@
  * symlinks resolve, and a regular file. The reader opens it without following a symlink and
  * without a wait, and checks that the open file is the checked file. Every check fails closed
  * with a cause, and the module never throws.
+ *
+ * Two results tell the caller to read again later: `missing` (no file yet) and `retry` (the
+ * read passed its deadline, or a partial last line holds a block tag). Claude Code writes the
+ * file of a new process or of a fork after the first `UserPromptSubmit` hook (probe,
+ * 2026-12-13). The file of a fork then holds the blocks of its parent.
  * @packageDocumentation
  */
 import { constants } from "node:fs";
@@ -34,6 +39,9 @@ export const TRANSCRIPT_SCAN_BYTES = TRANSCRIPT_MAX_BYTES;
 
 /** Longest line with a block tag that the reader parses: 4 MiB. A longer one gives `unverified`. */
 export const TRANSCRIPT_LINE_BYTES = 4 * 1024 * 1024;
+
+/** Longest time of one read, in milliseconds from its start. A longer read gives `retry`. */
+export const TRANSCRIPT_READ_MS = 1_000;
 
 /** Most distinct fingerprints of one transcript. More give `unverified`. */
 export const MAX_INHERITED_FINGERPRINTS = 4096;
@@ -62,8 +70,7 @@ const BLOCK_TAG = Buffer.from("<vaultwire-memory-reference>", "utf8");
  *
  * - `no_transcript`: the hook input has no `transcript_path`.
  * - `too_large`: the transcript is larger than {@link TRANSCRIPT_MAX_BYTES}.
- * - `unverified`: the transcript fails a limit, does not parse, has too many fingerprints, or
- *   the read passed its deadline.
+ * - `unverified`: the transcript fails a limit, does not parse, or has too many fingerprints.
  */
 export const INHERIT_CAUSES = [
 	"no_transcript",
@@ -86,18 +93,25 @@ export interface TranscriptLocation {
 
 /** Clock of one read. */
 export interface TranscriptReadOptions {
-	/** Current time in milliseconds, on the clock of `deadline`. */
+	/** Current time in milliseconds on a monotonic clock. */
 	now: () => number;
-	/** Time after which the read stops with `unverified`. */
-	deadline: number;
+	/** Longest time of the read in milliseconds. The default is {@link TRANSCRIPT_READ_MS}. */
+	limitMs?: number;
 }
 
 /**
- * Result of one read: the distinct fingerprints of every condition and learning in the
- * reference blocks of the transcript, or the cause of a refusal.
+ * Result of one read:
+ *
+ * - `read`: the distinct fingerprints of every condition and learning in the reference blocks.
+ * - `missing`: the file does not exist yet. Read it again later.
+ * - `retry`: the read passed its deadline, or a partial last line holds a block tag. Read it
+ *   again later.
+ * - `refused`: the cause of a refusal that a later read does not change.
  */
 export type TranscriptRecall =
 	| { status: "read"; fingerprints: string[] }
+	| { status: "missing" }
+	| { status: "retry" }
 	| { status: "refused"; cause: InheritCause };
 
 /** Refusal with the `unverified` cause. */
@@ -111,6 +125,9 @@ function defaultConfigDir(): string {
 /** A check failed: the read stops with `unverified`. */
 class Unverified extends Error {}
 
+/** The read cannot finish now: it stops with `retry`. */
+class Retry extends Error {}
+
 /** True for a file system error with code `ENOENT`. */
 function isMissing(error: unknown): boolean {
 	return (error as { code?: unknown } | null)?.code === "ENOENT";
@@ -118,8 +135,8 @@ function isMissing(error: unknown): boolean {
 
 /**
  * Open the transcript at `location` with every limit of this module. It gives `missing` when
- * the file does not exist yet: Claude Code creates the file after the first `UserPromptSubmit`
- * hook of a new session (probe, 2026-12-13), so such a session has no earlier turns. It
+ * the file does not exist yet. In the probe (2026-12-13), the file of a new process or of a
+ * fork did not exist at its first `UserPromptSubmit` hook, and after `/clear` it did. It
  * throws {@link Unverified} for every other failed check.
  */
 async function openTranscript(
@@ -175,14 +192,16 @@ async function openTranscript(
 
 /**
  * Complete lines of the last `limit` bytes of `handle`, last line first. The bytes after the
- * last line feed are a partial line, and they never come out. It checks `options` before each
- * read, and throws {@link Unverified} after the deadline.
+ * last line feed are a partial line, and they never come out. A partial line that holds a
+ * block tag throws {@link Retry}, because a writer can still be at work on it. It checks the
+ * clock before each read, and throws {@link Retry} after `deadline`.
  */
 async function* linesBackward(
 	handle: FileHandle,
 	size: number,
 	limit: number,
-	options: TranscriptReadOptions,
+	now: () => number,
+	deadline: number,
 ): AsyncGenerator<Buffer> {
 	const floor = Math.max(0, size - limit);
 	let end = size;
@@ -191,15 +210,18 @@ async function* linesBackward(
 	// True until the scan passes the last line feed of the file.
 	let inPartialTail = true;
 	while (end > floor) {
-		if (options.now() > options.deadline) throw new Unverified();
+		if (now() > deadline) throw new Retry();
 		const start = Math.max(floor, end - CHUNK_BYTES);
 		const chunk = Buffer.alloc(end - start);
 		const { bytesRead } = await handle.read(chunk, 0, chunk.length, start);
 		if (bytesRead !== chunk.length) throw new Unverified();
 		const block = Buffer.concat([chunk, carry]);
 		const lastFeed = block.lastIndexOf(LINE_FEED);
+		if (inPartialTail && block.subarray(lastFeed + 1).includes(BLOCK_TAG))
+			throw new Retry();
 		if (lastFeed < 0) {
-			carry = inPartialTail ? Buffer.alloc(0) : block;
+			// A partial tail can span windows, so keep it to find a tag that crosses a border.
+			carry = block;
 		} else {
 			let lineEnd = inPartialTail ? lastFeed : block.length;
 			inPartialTail = false;
@@ -215,7 +237,7 @@ async function* linesBackward(
 		}
 		end = start;
 	}
-	if (floor === 0 && carry.length > 0) yield carry;
+	if (floor === 0 && !inPartialTail && carry.length > 0) yield carry;
 }
 
 /** Every string in `value`, depth first, to at most {@link MAX_DEPTH} levels. */
@@ -231,13 +253,14 @@ function* strings(value: unknown, depth = 0): Generator<string> {
 /**
  * Read the recall blocks of earlier turns from the transcript at `location`.
  *
- * @returns The fingerprints, or a refusal with its cause. A transcript that does not exist yet
- *   gives no fingerprints. It never throws.
+ * @returns The fingerprints, `missing`, `retry`, or a refusal with its cause. The deadline
+ *   starts when the call starts. It never throws.
  */
 export async function transcriptRecall(
 	location: TranscriptLocation,
 	options: TranscriptReadOptions,
 ): Promise<TranscriptRecall> {
+	const deadline = options.now() + (options.limitMs ?? TRANSCRIPT_READ_MS);
 	const { transcriptPath } = location;
 	if (transcriptPath === undefined)
 		return { status: "refused", cause: "no_transcript" };
@@ -247,7 +270,7 @@ export async function transcriptRecall(
 	} catch {
 		return UNVERIFIED;
 	}
-	if (file === "missing") return { status: "read", fingerprints: [] };
+	if (file === "missing") return { status: "missing" };
 	try {
 		if (file.size > TRANSCRIPT_MAX_BYTES)
 			return { status: "refused", cause: "too_large" };
@@ -256,7 +279,8 @@ export async function transcriptRecall(
 			file.handle,
 			file.size,
 			TRANSCRIPT_SCAN_BYTES,
-			options,
+			options.now,
+			deadline,
 		)) {
 			if (!line.includes(BLOCK_TAG)) continue;
 			if (line.length > TRANSCRIPT_LINE_BYTES) return UNVERIFIED;
@@ -266,8 +290,8 @@ export async function transcriptRecall(
 			if (found.size > MAX_INHERITED_FINGERPRINTS) return UNVERIFIED;
 		}
 		return { status: "read", fingerprints: [...found] };
-	} catch {
-		return UNVERIFIED;
+	} catch (error) {
+		return error instanceof Retry ? { status: "retry" } : UNVERIFIED;
 	} finally {
 		await file.handle.close();
 	}

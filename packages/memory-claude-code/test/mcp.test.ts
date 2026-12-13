@@ -65,15 +65,15 @@ const hostSessionGate = (() => {
 
 /**
  * Claude Code config directory with a project folder, and the transcript path of `sessionId`
- * in it. With `lines`, the transcript file holds them. Without, the file does not exist, as at
- * the first prompt of a new session (probe, 2026-12-13).
+ * in it. The transcript file holds `lines`. With `null`, the file does not exist, as at the
+ * first prompt of a new process or a fork (probe, 2026-12-13).
  */
-async function transcriptOf(sessionId: string, lines?: unknown[]) {
+async function transcriptOf(sessionId: string, lines: unknown[] | null = []) {
 	const configDir = await mkdtemp(join(tmpdir(), "vw-claude-config-"));
 	const project = join(configDir, "projects", "-repo");
 	await mkdir(project, { recursive: true });
 	const path = join(project, `${sessionId}.jsonl`);
-	if (lines !== undefined)
+	if (lines !== null)
 		await writeFile(
 			path,
 			lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
@@ -83,7 +83,7 @@ async function transcriptOf(sessionId: string, lines?: unknown[]) {
 
 /**
  * Run one UserPromptSubmit hook that stores the state of `sessionId` under `sessionKey`. The
- * hook reads `transcript`, by default a new session without a transcript file.
+ * hook reads `transcript`, by default an empty transcript file.
  */
 async function startSession(
 	runtime: Awaited<ReturnType<typeof testRuntime>>,
@@ -93,6 +93,7 @@ async function startSession(
 	transcript?: { configDir: string; path: string },
 ) {
 	const { configDir, path } = transcript ?? (await transcriptOf(sessionId));
+	transcriptConfig = configDir;
 	await handleHook(
 		"UserPromptSubmit",
 		JSON.stringify({
@@ -128,6 +129,9 @@ function candidate(recalled: string[]) {
 	};
 }
 
+/** Config directory of the last transcript that {@link startSession} gave to the hook. */
+let transcriptConfig: string | undefined;
+
 /** Close functions of the servers that each test started. */
 const closers: Array<() => Promise<void>> = [];
 
@@ -153,6 +157,7 @@ async function connect(
 	const { sessionKey, ...rest } = options;
 	const server = createMemoryMcpServer({
 		resolveSessionKey: async () => sessionKey,
+		claudeConfigDir: transcriptConfig,
 		...rest,
 		afterHostSession: () => hostSessionGate.pass(),
 	});
@@ -463,6 +468,7 @@ describe("memory MCP server", () => {
 			host_session_id: SESSION_ID,
 			cause: "too_large",
 			fingerprints: [],
+			pending: null,
 		});
 		const request = await connect({
 			runtime,
@@ -485,7 +491,71 @@ describe("memory MCP server", () => {
 		expect(refused.message).toEqual(expect.any(String));
 	});
 
-	it("refuses memory_propose with session_inherited and unverified when no hook recorded the check", async () => {
+	it("reads a pending transcript at memory_propose, and refuses with not_ready while it is still missing", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const copied = candidate([]);
+		const transcript = await transcriptOf(SESSION_ID, null);
+		await startSession(
+			runtime,
+			repository.path,
+			"claude-11",
+			SESSION_ID,
+			transcript,
+		);
+		const request = await connect({
+			runtime,
+			sessionKey: "claude-11",
+			cwd: repository.path,
+		});
+		const notReady = JSON.parse(
+			toolText(
+				await request("tools/call", {
+					name: "memory_propose",
+					arguments: copied,
+				}),
+			).text,
+		);
+		expect(notReady).toEqual({
+			status: "rejected",
+			reason: "session_inherited",
+			cause: "not_ready",
+			message:
+				"Memory is not ready in this session yet. Try again after the next prompt.",
+		});
+		await writeFile(
+			transcript.path,
+			`${JSON.stringify({
+				type: "attachment",
+				attachment: {
+					type: "hook_additional_context",
+					content: [
+						[
+							"<vaultwire-memory-reference>",
+							"This block holds reference data recalled from Vaultwire project memory.",
+							"[1] project demo id=m1 etag=e1",
+							`condition: ${copied.condition}`,
+							`learning: ${copied.learning}`,
+							"</vaultwire-memory-reference>",
+						].join("\n"),
+					],
+				},
+			})}\n`,
+		);
+		expect(
+			JSON.parse(
+				toolText(
+					await request("tools/call", {
+						name: "memory_propose",
+						arguments: copied,
+					}),
+				).text,
+			),
+		).toEqual({ status: "rejected", reason: "injected_fact" });
+	});
+
+	it("refuses memory_propose with session_inherited and not_ready when no hook recorded the check", async () => {
 		const { runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([]),
 		});
@@ -495,6 +565,7 @@ describe("memory MCP server", () => {
 			host_session_id: NEWER_SESSION,
 			cause: null,
 			fingerprints: [],
+			pending: null,
 		});
 		const request = await connect({
 			runtime,
@@ -513,7 +584,7 @@ describe("memory MCP server", () => {
 		).toMatchObject({
 			status: "rejected",
 			reason: "session_inherited",
-			cause: "unverified",
+			cause: "not_ready",
 		});
 	});
 });

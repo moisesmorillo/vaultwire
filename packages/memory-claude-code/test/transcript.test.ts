@@ -75,7 +75,7 @@ async function configDirectory() {
 }
 
 /** Read options with a clock that never passes the deadline. */
-const inTime = { now: () => 0, deadline: 1_000 };
+const inTime = { now: () => 0 };
 
 describe("transcriptRecall", () => {
 	it("gives the fingerprints of hook context blocks and memory_recall results", async () => {
@@ -150,14 +150,64 @@ describe("transcriptRecall", () => {
 		);
 	});
 
-	it("gives no fingerprints for a transcript that does not exist yet", async () => {
+	it("gives missing for a transcript that does not exist yet", async () => {
 		const { configDir, path } = await configDirectory();
 		expect(
 			await transcriptRecall(
 				{ configDir, transcriptPath: path, sessionId: SESSION_ID },
 				inTime,
 			),
-		).toEqual({ status: "read", fingerprints: [] });
+		).toEqual({ status: "missing" });
+	});
+
+	it("gives retry for a partial last line that holds a block, also across chunk borders", async () => {
+		const { configDir, path } = await configDirectory();
+		const whole = hookLine(block([["When A", "B."]]));
+		await writeFile(
+			path,
+			`${whole}\n${hookLine(`${"z".repeat(70_000)}${block([["When C", "D."]])}`)}`,
+		);
+		expect(
+			await transcriptRecall(
+				{ configDir, transcriptPath: path, sessionId: SESSION_ID },
+				inTime,
+			),
+		).toEqual({ status: "retry" });
+		const early = await configDirectory();
+		await writeFile(
+			early.path,
+			`${whole}\n${hookLine(`${block([["When C", "D."]])}${"z".repeat(70_000)}`)}`,
+		);
+		expect(
+			await transcriptRecall(
+				{
+					configDir: early.configDir,
+					transcriptPath: early.path,
+					sessionId: SESSION_ID,
+				},
+				inTime,
+			),
+		).toEqual({ status: "retry" });
+	});
+
+	it("measures the deadline from the start of the read, and gives retry after it", async () => {
+		const { configDir, path } = await configDirectory();
+		const filler = JSON.stringify({ text: "x".repeat(100_000) });
+		await writeFile(
+			path,
+			`${hookLine(block([["When A", "B."]]))}\n${filler}\n${filler}\n`,
+		);
+		const location = { configDir, transcriptPath: path, sessionId: SESSION_ID };
+		expect(
+			(await transcriptRecall(location, { now: () => 1_000_000 })).status,
+		).toBe("read");
+		let clock = 0;
+		expect(
+			await transcriptRecall(location, {
+				now: () => (clock += 600),
+				limitMs: 1_000,
+			}),
+		).toEqual({ status: "retry" });
 	});
 
 	it("refuses without a transcript path, with no_transcript", async () => {
@@ -180,12 +230,28 @@ describe("transcriptRecall", () => {
 		execFileSync("mkfifo", [fifoConfig.path]);
 		const folderConfig = await configDirectory();
 		await mkdir(folderConfig.path);
+		const linked = await configDirectory();
+		const elsewhere = await mkdtemp(join(tmpdir(), "vw-claude-elsewhere-"));
+		await writeFile(
+			join(elsewhere, `${SESSION_ID}.jsonl`),
+			`${hookLine(block([["When A", "B."]]))}\n`,
+		);
+		await symlink(elsewhere, join(linked.configDir, "projects", "-linked"));
 		const cases = [
 			{ configDir, transcriptPath: path },
 			{ configDir, transcriptPath: outside },
 			{ configDir, transcriptPath: other },
 			{ configDir: fifoConfig.configDir, transcriptPath: fifoConfig.path },
 			{ configDir: folderConfig.configDir, transcriptPath: folderConfig.path },
+			{
+				configDir: linked.configDir,
+				transcriptPath: join(
+					linked.configDir,
+					"projects",
+					"-linked",
+					`${SESSION_ID}.jsonl`,
+				),
+			},
 		];
 		for (const location of cases)
 			expect(
@@ -205,7 +271,7 @@ describe("transcriptRecall", () => {
 		).toEqual({ status: "refused", cause: "too_large" });
 	});
 
-	it("refuses bad JSON in a candidate line, an over-long candidate line and a passed deadline", async () => {
+	it("refuses bad JSON in a candidate line and an over-long candidate line", async () => {
 		const bad = await configDirectory();
 		await writeFile(
 			bad.path,
@@ -216,18 +282,11 @@ describe("transcriptRecall", () => {
 			long.path,
 			`${hookLine(`${block([["When A", "B."]])}${"y".repeat(TRANSCRIPT_LINE_BYTES)}`)}\n`,
 		);
-		const slow = await configDirectory();
-		await writeFile(slow.path, `${hookLine(block([["When A", "B."]]))}\n`);
-		const late = { now: () => 2_000, deadline: 1_000 };
-		for (const [{ configDir, path }, options] of [
-			[bad, inTime],
-			[long, inTime],
-			[slow, late],
-		] as const)
+		for (const { configDir, path } of [bad, long])
 			expect(
 				await transcriptRecall(
 					{ configDir, transcriptPath: path, sessionId: SESSION_ID },
-					options,
+					inTime,
 				),
 			).toEqual({ status: "refused", cause: "unverified" });
 	});

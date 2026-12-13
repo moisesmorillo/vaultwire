@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { readFile, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeRepository, tempDir } from "@vaultwire/memory-core/testing";
 import { describe, expect, it } from "vitest";
@@ -107,8 +107,7 @@ async function orphanHook(work: string, run: string, home: string) {
 
 /**
  * `UserPromptSubmit` payload of `sessionId` in `cwd`. With `home`, it names a transcript in the
- * Claude Code config directory of the bundle processes. That file does not exist, as at the
- * first prompt of a new session.
+ * Claude Code config directory of the bundle processes. The caller creates that file.
  */
 function promptPayload(cwd: string, sessionId: string, home?: string) {
 	return {
@@ -288,12 +287,17 @@ describe("built bundles", () => {
 	it("shares the session between a hook and the MCP server under one Claude Code process", async () => {
 		const home = await tempDir();
 		const { path } = await makeRepository();
+		const prompt = promptPayload(
+			path,
+			"0193b2c4-0000-7000-8000-000000000006",
+			home,
+		);
+		const transcript = prompt.transcript_path ?? "";
+		await mkdir(dirname(transcript), { recursive: true });
+		await writeFile(transcript, "");
 		const { results } = await underClaude(
 			[
-				hookStep(
-					"UserPromptSubmit",
-					promptPayload(path, "0193b2c4-0000-7000-8000-000000000006", home),
-				),
+				hookStep("UserPromptSubmit", prompt),
 				{
 					args: [join(pluginRoot, "dist/mcp.js")],
 					lines: [

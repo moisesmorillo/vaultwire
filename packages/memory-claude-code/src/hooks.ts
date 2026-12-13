@@ -19,7 +19,7 @@ import type { SessionKeyResult } from "@memory-claude-code/host-process";
 import {
 	inheritedDirectory,
 	readInheritedRecord,
-	writeInheritedRecord,
+	refreshInherited,
 } from "@memory-claude-code/inherited";
 import {
 	bashRun,
@@ -27,7 +27,6 @@ import {
 	type HookPayload,
 	HookPayloadSchema,
 } from "@memory-claude-code/payloads";
-import { transcriptRecall } from "@memory-claude-code/transcript";
 import {
 	automaticRecall,
 	enrollCommand,
@@ -49,13 +48,6 @@ export const NOTICE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Most notice markers that one hook run checks for removal, so a hook stays fast. */
 export const MAX_PRUNED_NOTICES = 32;
-
-/**
- * Longest time of the transcript read, in milliseconds from the hook start. It runs in
- * parallel with the recall, so it adds no recall time, and it ends well inside the 15 s hook
- * timeout. A longer read gives the `unverified` cause.
- */
-export const TRANSCRIPT_DEADLINE_MS = 1_000;
 
 /** Enroll command text when the program path needs a shell escape. */
 const FALLBACK_ENROLL_COMMAND = 'node "<plugin folder>/dist/cli.js" enroll';
@@ -249,11 +241,13 @@ export async function handleHook(
 }
 
 /**
- * Record the recall blocks of earlier turns of the host session of `context`, once per host
- * session: a host session that already has a record keeps it. A resume, a continue, a
- * `/resume` or a `/clear` gives a host session without a record, and its first prompt reads
- * the transcript. A failed write is ignored: `memory_propose` then finds no record and
- * refuses with `unverified`. It never throws.
+ * Record the recall blocks of earlier turns of the host session of `context`
+ * ({@link refreshInherited}). It reads the transcript when the host session has no record, or
+ * a pending one. A read record or a refused record stays as it is. So the first prompt after
+ * a resume, a continue, a fork, a `/resume` or a `/clear` reads the transcript. A file that
+ * does not exist yet or a read that cannot finish leaves a pending record, which the `Stop`
+ * hook, the next prompt and `memory_propose` read again. A failed write is ignored:
+ * `memory_propose` then finds no record and refuses. It never throws.
  */
 async function recordInherited(
 	transcriptPath: string | undefined,
@@ -262,34 +256,43 @@ async function recordInherited(
 ): Promise<void> {
 	const { runtime } = environment;
 	try {
-		if (
-			(await readInheritedRecord(
-				runtime,
-				context.sessionKey,
-				context.hostSessionId,
-			)) !== undefined
-		)
-			return;
-		const result = await transcriptRecall(
-			{
-				configDir: environment.claudeConfigDir,
-				transcriptPath,
-				sessionId: context.hostSessionId,
-			},
-			{
-				now: runtime.monotonic ?? (() => performance.now()),
-				deadline: environment.startedAt + TRANSCRIPT_DEADLINE_MS,
-			},
+		const record = await readInheritedRecord(
+			runtime,
+			context.sessionKey,
+			context.hostSessionId,
 		);
-		await writeInheritedRecord(runtime, context.sessionKey, {
-			version: 1,
-			host_session_id: context.hostSessionId,
-			cause: result.status === "read" ? null : result.cause,
-			fingerprints: result.status === "read" ? result.fingerprints : [],
-		});
+		if (record !== undefined && record.pending === null) return;
+		await refreshInherited(
+			runtime,
+			{
+				sessionKey: context.sessionKey,
+				hostSessionId: context.hostSessionId,
+				transcriptPath,
+				configDir: environment.claudeConfigDir,
+			},
+			runtime.monotonic ?? (() => performance.now()),
+		);
 	} catch {
 		// The missing record makes memory_propose refuse, so a failure here fails closed.
 	}
+}
+
+/**
+ * Read a pending record again at the end of a turn. Without a record or with a final record,
+ * it does nothing: only the first prompt of a host session starts a record. It never throws.
+ */
+async function settleInherited(
+	transcriptPath: string | undefined,
+	context: SessionContext,
+	environment: HookEnvironment,
+): Promise<void> {
+	const record = await readInheritedRecord(
+		environment.runtime,
+		context.sessionKey,
+		context.hostSessionId,
+	);
+	if (record !== undefined && record.pending !== null)
+		await recordInherited(transcriptPath, context, environment);
 }
 
 /** Run the core call of one parsed payload and build its output. */
@@ -322,7 +325,10 @@ async function dispatch(
 				: undefined;
 		}
 		case "Stop": {
-			const report = await flushStaged(runtime, context);
+			const [report] = await Promise.all([
+				flushStaged(runtime, context),
+				settleInherited(payload.transcript_path, context, environment),
+			]);
 			await pruneNotices(runtime);
 			return report.message ? { systemMessage: report.message } : undefined;
 		}

@@ -3,7 +3,7 @@
  * contract of the core: await the result, write it, settle pending core work, then exit 0.
  * Worst case before exit: process table 1 s (two reads), the core call (recall 0.7 s, flush 1.5 s,
  * observer lock wait 2 s), then two settle waits of 5 s each. The transcript read of the first
- * prompt of a host session runs in parallel with the recall and ends 1 s after the start.
+ * prompt of a host session runs in parallel with the recall and ends 1 s after its own start.
  * @packageDocumentation
  */
 import "@memory-claude-code/stdout-guard";

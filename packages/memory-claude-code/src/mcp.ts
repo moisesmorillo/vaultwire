@@ -6,7 +6,11 @@
  * @packageDocumentation
  */
 
-import { readInheritedRecord } from "@memory-claude-code/inherited";
+import { performance } from "node:perf_hooks";
+import {
+	readInheritedRecord,
+	refreshInherited,
+} from "@memory-claude-code/inherited";
 import type { InheritCause } from "@memory-claude-code/transcript";
 import {
 	fromJsonSchema,
@@ -46,7 +50,9 @@ const SESSION_NOT_STARTED = { reason: "session_not_started" } as const;
  * Text of the `session_inherited` refusal for each cause. The plugin cannot tell which facts
  * the earlier turns of this host session recalled, so a candidate could copy one of them.
  */
-const INHERITED_TEXT: Record<InheritCause, string> = {
+const INHERITED_TEXT: Record<InheritCause | "not_ready", string> = {
+	not_ready:
+		"Memory is not ready in this session yet. Try again after the next prompt.",
 	no_transcript:
 		"Claude Code gave no transcript for this session. The plugin cannot check the recalled facts of earlier turns, so memory_propose is off here. Start a new session to propose.",
 	too_large:
@@ -57,23 +63,44 @@ const INHERITED_TEXT: Record<InheritCause, string> = {
 
 /**
  * Local refusal of a candidate against the inherited record of the host session of
- * `context`, or `undefined` when the core check can go on. No record of this host session
- * gives the `unverified` cause: the hook did not record its transcript check. A record with a
- * cause gives that cause. A `learning` equal, by core fingerprint, to a condition or learning
- * of a transcript block gives the core reason `injected_fact`. Input without a string
- * `learning` passes, and the core schema check then refuses it.
+ * `context`, or `undefined` when the core check can go on.
+ *
+ * - No record of this host session gives the cause `not_ready`: no hook recorded the check.
+ * - A pending record makes the server read the transcript now, with the same limits. A read
+ *   that is still pending gives `not_ready`.
+ * - A record with a cause gives that cause.
+ * - A `learning` equal, by core fingerprint, to a condition or learning of a transcript block
+ *   gives the core reason `injected_fact`. Input without a string `learning` passes, and the
+ *   core schema check then refuses it.
+ *
+ * Throws when the server cannot store the new record.
  */
 async function inheritedRefusal(
-	runtime: MemoryRuntime,
+	options: MemoryMcpOptions,
 	context: SessionContext,
 	input: unknown,
 ): Promise<Record<string, string> | undefined> {
-	const record = await readInheritedRecord(
+	const { runtime } = options;
+	let record = await readInheritedRecord(
 		runtime,
 		context.sessionKey,
 		context.hostSessionId,
 	);
-	const cause = record === undefined ? "unverified" : record.cause;
+	if (record !== undefined && record.pending !== null)
+		record = await refreshInherited(
+			runtime,
+			{
+				sessionKey: context.sessionKey,
+				hostSessionId: context.hostSessionId,
+				transcriptPath: record.pending,
+				configDir: options.claudeConfigDir,
+			},
+			runtime.monotonic ?? (() => performance.now()),
+		);
+	const cause =
+		record === undefined || record.pending !== null
+			? "not_ready"
+			: record.cause;
 	if (cause !== null)
 		return {
 			status: "rejected",
@@ -117,6 +144,11 @@ export interface MemoryMcpOptions {
 	resolveSessionKey: () => Promise<string | undefined>;
 	/** Repository directory: `CLAUDE_PROJECT_DIR`, else the process working directory. */
 	cwd: string;
+	/**
+	 * Claude Code config directory that holds the transcripts. Defaults to
+	 * `$CLAUDE_CONFIG_DIR`, else `~/.claude`. Tests set it.
+	 */
+	claudeConfigDir?: string;
 	/**
 	 * Test seam: runs after each host session lookup, before the core call. Tests use it to
 	 * start a newer session at that point. Production leaves it out.
@@ -181,7 +213,7 @@ async function propose(
 		const context = await toolContext(options, sessionKey);
 		if (context === undefined)
 			return textResult({ status: "rejected", ...SESSION_NOT_STARTED }, true);
-		const refusal = await inheritedRefusal(options.runtime, context, input);
+		const refusal = await inheritedRefusal(options, context, input);
 		if (refusal !== undefined) return textResult(refusal, true);
 		const result = await proposeCandidate(options.runtime, context, input);
 		return textResult(result, result.status !== "staged");

@@ -1,4 +1,12 @@
-import { mkdir, mkdtemp, readdir, utimes, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rm,
+	utimes,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -584,5 +592,46 @@ describe("handleHook after a resume", () => {
 		const record = await readInheritedRecord(runtime, "claude-4242", resumed);
 		expect(record?.cause).toBeNull();
 		expect(record?.fingerprints).toContain(textFingerprint("Keep the guard."));
+	});
+
+	it("leaves a pending record for a fork whose transcript does not exist yet, and Stop reads it", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const { configDir, path } = await resumedTranscript(
+			SESSION_ID,
+			"When the parent recalled a fact",
+			"The fork holds it.",
+		);
+		const parentLines = await readFile(path, "utf8");
+		await rm(path);
+		const env = environment(runtime, { claudeConfigDir: configDir });
+		await handleHook(
+			"UserPromptSubmit",
+			payload("UserPromptSubmit", repository.path, {
+				prompt: "forked",
+				prompt_id: "prompt-1",
+				transcript_path: path,
+			}),
+			env,
+		);
+		expect(
+			await readInheritedRecord(runtime, "claude-4242", SESSION_ID),
+		).toMatchObject({ cause: null, fingerprints: [], pending: path });
+		await writeFile(path, parentLines);
+		await handleHook(
+			"Stop",
+			payload("Stop", repository.path, { transcript_path: path }),
+			env,
+		);
+		const record = await readInheritedRecord(
+			runtime,
+			"claude-4242",
+			SESSION_ID,
+		);
+		expect(record?.pending).toBeNull();
+		expect(record?.fingerprints).toContain(
+			textFingerprint("The fork holds it."),
+		);
 	});
 });
