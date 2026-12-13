@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.12.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.11.0...worker-v2.12.0) (2026-12-13)
+
+
+### Features
+
+* **worker:** project pilot memory notes on ordinary writes ([#251](https://github.com/moisesmorillo/vaultwire/issues/251)) ([bd28df5](https://github.com/moisesmorillo/vaultwire/commit/bd28df5f662f85703895bc34585a4b220237cab1))
+
 ## [2.11.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.10.0...worker-v2.11.0) (2026-12-13)
 
 
