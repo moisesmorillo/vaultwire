@@ -7,6 +7,7 @@ import {
 	NoteQueryCursorSchema,
 	NoteQueryRequestSchema,
 	NoteQueryResponseSchema,
+	ReadNotesBatchCodeSchema,
 } from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
 
@@ -189,6 +190,63 @@ describe("note query protocol", () => {
 });
 
 describe("batch read protocol", () => {
+	it("accepts projected values whose keys name constructor or prototype", () => {
+		const properties = JSON.parse(
+			'{"constructor":"x","prototype":{"constructor":{"prototype":1}},"nested":{"constructor":[1,{"prototype":null}]}}',
+		);
+		const body = {
+			epoch,
+			rows: [
+				{
+					path: "Projects/a.md",
+					etag: `"${epoch}.1"`,
+					size: 10,
+					updated_at: 1,
+					properties,
+				},
+			],
+			coverage: {
+				scanned: 1,
+				parsed: 1,
+				matched: 1,
+				large_skipped: 0,
+				errors: 0,
+				scan_limited: false,
+			},
+			errors: [],
+			changed: false,
+		};
+		const parsed = NoteQueryResponseSchema.parse({ ok: true, body });
+		if (!parsed.ok) throw new Error("expected a page");
+		expect(parsed.body.rows[0]?.properties).toEqual(properties);
+		const nullPrototype = Object.assign(Object.create(null), properties);
+		expect(
+			McpQueryNotesResultSchema.safeParse({
+				...body,
+				rows: [{ ...body.rows[0], properties: nullPrototype }],
+			}).success,
+		).toBe(true);
+		for (const invalid of [
+			{ constructor: Number.NaN },
+			{ constructor: { prototype: () => 1 } },
+			{ nested: new Date(0) },
+			["not", "a", "map"],
+		])
+			expect(
+				NoteQueryResponseSchema.safeParse({
+					ok: true,
+					body: { ...body, rows: [{ ...body.rows[0], properties: invalid }] },
+				}).success,
+			).toBe(false);
+	});
+
+	it("names the batch codes that read_notes adds to the read_note codes", () => {
+		expect(ReadNotesBatchCodeSchema.options).toEqual([
+			"batch_budget_exceeded",
+			"batch_stopped",
+		]);
+	});
+
 	it("bounds items and keeps each item a read_note selection", () => {
 		expect(
 			McpReadNotesInputSchema.parse({

@@ -125,6 +125,33 @@ describe("query_notes", () => {
 		expect(plain.rows[0]).not.toHaveProperty("properties");
 	});
 
+	it("projects keys named constructor and prototype through MCP output validation", async () => {
+		const { token } = await issueToken();
+		const folder = `Query/${crypto.randomUUID()}/`;
+		await createNotes(token, [
+			[
+				`${folder}keys.md`,
+				"---\nconstructor: x\nprototype:\n  constructor:\n    prototype: 1\nnested:\n  constructor: [1, {prototype: null}]\n---\nbody",
+			],
+		]);
+		const response = await callTool(token, "query_notes", {
+			prefix: folder,
+			properties: ["constructor", "prototype", "nested"],
+			include_url: false,
+		});
+		const text = await response.text();
+		expect(text).toContain(
+			'"properties":{"constructor":"x","prototype":{"constructor":{"prototype":1}},"nested":{"constructor":[1,{"prototype":null}]}}',
+		);
+		const message = JSON.parse(text) as {
+			result: { isError?: boolean; structuredContent: unknown };
+		};
+		expect(message.result.isError).not.toBe(true);
+		expect(
+			McpQueryNotesResultSchema.parse(message.result.structuredContent).rows,
+		).toHaveLength(1);
+	});
+
 	it("pages with a cursor, reports changes, and refuses a cursor of another query", async () => {
 		const { token } = await issueToken();
 		const folder = `Query/${crypto.randomUUID()}/`;

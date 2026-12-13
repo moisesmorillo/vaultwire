@@ -213,11 +213,64 @@ export const NoteQueryCursorSchema = z
 	})
 	.strict();
 
+/** Deepest nesting that a projected JSON value can have. The frontmatter converter has the same bound. */
+const JSON_VALUE_DEPTH = 64;
+
 /**
- * One JSON value of a projected frontmatter property. The declared output type is `unknown`, so
- * Durable Object RPC types do not expand the recursive JSON type.
+ * True when `value` is a JSON value: null, a string, a boolean, a finite number, an array, or an
+ * object whose prototype is `Object.prototype` or null. It reads only own enumerable string keys,
+ * so a key named `constructor`, `prototype`, or `__proto__` is ordinary data. Zod `z.json()` and
+ * `z.record()` read `value.constructor` and reject such keys, so they cannot check frontmatter.
  */
-export const QueryPropertyValueSchema: z.ZodType<unknown> = z.json();
+function isJsonValue(value: unknown, depth: number): boolean {
+	if (depth > JSON_VALUE_DEPTH) return false;
+	if (value === null) return true;
+	switch (typeof value) {
+		case "string":
+		case "boolean":
+			return true;
+		case "number":
+			return Number.isFinite(value);
+		case "object":
+			return Array.isArray(value)
+				? value.every((item) => isJsonValue(item, depth + 1))
+				: isJsonRecord(value, depth);
+		default:
+			return false;
+	}
+}
+
+/** True when `value` is a plain or null-prototype object whose own values are JSON values. */
+function isJsonRecord(value: unknown, depth: number): boolean {
+	if (typeof value !== "object" || value === null || Array.isArray(value))
+		return false;
+	const prototype = Object.getPrototypeOf(value);
+	if (prototype !== null && prototype !== Object.prototype) return false;
+	const record = value as Record<string, unknown>;
+	return Object.keys(record).every((key) =>
+		isJsonValue(record[key], depth + 1),
+	);
+}
+
+/**
+ * One JSON value of a projected frontmatter property, with any key names. The check does not use
+ * the Zod object test, which rejects an own `constructor` key. JSON Schema shows it as any value.
+ * The declared output type is `unknown`, so Durable Object RPC types stay shallow.
+ */
+export const QueryPropertyValueSchema: z.ZodType<unknown> = z
+	.unknown()
+	.refine((value) => isJsonValue(value, 0), "expected a JSON value");
+
+/**
+ * Projected properties of one row: a map from property name to JSON value, with any key names.
+ * JSON Schema shows it as an object with any members.
+ */
+export const QueryPropertiesSchema = z
+	.unknown()
+	.refine((value) => isJsonRecord(value, 0), "expected a JSON object")
+	.meta({ type: "object", additionalProperties: {} }) as unknown as z.ZodType<
+	Record<string, unknown>
+>;
 
 /** Content-free error codes of a note whose frontmatter cannot take part in a query. */
 export const QueryErrorCodeSchema = z.enum([
@@ -258,7 +311,7 @@ export const NoteQueryRowSchema = z
 		etag: ETagSchema,
 		size: z.number().int().nonnegative().safe(),
 		updated_at: z.number().int().safe(),
-		properties: z.record(z.string(), QueryPropertyValueSchema).optional(),
+		properties: QueryPropertiesSchema.optional(),
 	})
 	.strict();
 
@@ -345,6 +398,17 @@ const BatchIndexSchema = z
 	.int()
 	.nonnegative()
 	.max(NOTE_QUERY_LIMITS.batchItems - 1);
+
+/**
+ * Item codes that only `read_notes` returns, besides the `read_note` failure codes.
+ * `batch_budget_exceeded`: the item would pass the serialized result budget. `batch_stopped`: the
+ * batch stopped before the item started, after an uncertain read, an overload, or
+ * `admission_limited`.
+ */
+export const ReadNotesBatchCodeSchema = z.enum([
+	"batch_budget_exceeded",
+	"batch_stopped",
+]);
 
 /**
  * One `read_notes` item result. A success has the `read_note` members. A failure has the canonical

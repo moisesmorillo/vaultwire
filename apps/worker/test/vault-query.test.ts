@@ -234,6 +234,40 @@ describe("native structured query", () => {
 		expect(result).not.toHaveProperty("next_cursor");
 	});
 
+	it("projects keys named constructor and prototype at the top level and nested", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await mutate(
+			stub,
+			"put",
+			"Q/keys.md",
+			"---\nconstructor: x\nprototype:\n  constructor:\n    prototype: 1\nnested:\n  constructor: [1, {prototype: null}]\n---\nbody",
+		);
+		const result = page(
+			await query(stub, {
+				where: [{ property: "constructor", op: "eq", value: "x" }],
+				properties: ["constructor", "prototype", "nested"],
+			}),
+		);
+		expect(result.rows).toHaveLength(1);
+		expect(JSON.stringify(result.rows[0]?.properties)).toBe(
+			'{"constructor":"x","prototype":{"constructor":{"prototype":1}},"nested":{"constructor":[1,{"prototype":null}]}}',
+		);
+	});
+
+	it("decides an unclosed block by SQLite characters, also with astral characters", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		// 40,004 code points and 80,004 UTF-16 units: the whole note is inside the window.
+		await mutate(
+			stub,
+			"put",
+			"Q/astral.md",
+			`---\n${"\u{1F600}".repeat(40_000)}`,
+		);
+		const result = page(await query(stub, {}));
+		expect(result.rows.map((row) => row.path)).toEqual(["Q/astral.md"]);
+		expect(result.coverage).toMatchObject({ scanned: 1, parsed: 1, errors: 0 });
+	});
+
 	it("refuses a query without its active read ticket", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 		await mutate(stub, "put", "Q/a.md", "---\na: 1\n---\n");

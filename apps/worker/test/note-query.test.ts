@@ -119,10 +119,8 @@ describe("frontmatter extraction", () => {
 			0,
 			NOTE_QUERY_LIMITS.frontmatterWindow,
 		);
-		expect(readFrontmatter(window, false)).toEqual({
-			kind: "error",
-			code: "frontmatter_too_large",
-		});
+		// The caller decides the size error, because only SQLite counts window characters.
+		expect(readFrontmatter(window, false)).toEqual({ kind: "incomplete" });
 	});
 
 	it("bounds the block size before parsing", () => {
@@ -527,6 +525,48 @@ describe("query scan", () => {
 			"Notes/long.md",
 			"Notes/short.md",
 		]);
+	});
+
+	it("reads the window for an astral head and reports a block that still does not close", async () => {
+		// 66,000 UTF-16 units but fewer than 65,540 characters: the head is not a full window.
+		const astral = `---\n${"\u{1F600}".repeat(33_000)}\n---x`;
+		const reads: string[] = [];
+		const result = await query(
+			[
+				row("A/astral.md", astral, { complete: false }),
+				row("A/huge.md", "---\na: 1\n", { complete: false }),
+			],
+			{},
+			{
+				readWindow: (path) => {
+					reads.push(path);
+					return path === "A/astral.md"
+						? { head: `${astral}\nbody`, complete: true }
+						: { head: `---\n${"a: 1\n".repeat(20)}`, complete: false };
+				},
+			},
+		);
+		expect(reads).toEqual(["A/astral.md", "A/huge.md"]);
+		expect(result.rows.map((entry) => entry.path)).toEqual(["A/astral.md"]);
+		expect(result.errors.map((entry) => [entry.path, entry.code])).toEqual([
+			["A/huge.md", "frontmatter_too_large"],
+		]);
+	});
+
+	it("counts both the head and the longer window against the scan budget", async () => {
+		const head = "---\na: 1\n---";
+		const window = "---\na: 1\n----x: 1\n---\nbody";
+		const rows = [row("W/a.md", head, { complete: false })];
+		const options = {
+			readWindow: () => ({ head: window, complete: true }),
+		};
+		const exact = head.length + window.length;
+		expect(
+			(await query(rows, {}, { ...options, scanBytes: exact })).coverage,
+		).toMatchObject({ scanned: 1, scan_limited: false });
+		expect(
+			(await query(rows, {}, { ...options, scanBytes: exact - 1 })).coverage,
+		).toMatchObject({ scanned: 0, scan_limited: true });
 	});
 
 	it("ends a page at the serialized byte budget but always returns one row", async () => {

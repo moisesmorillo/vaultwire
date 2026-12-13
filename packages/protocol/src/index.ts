@@ -304,10 +304,12 @@ export {
 	QueryFieldSchema,
 	QueryOperatorSchema,
 	QueryPredicateSchema,
+	QueryPropertiesSchema,
 	QueryPropertyNameSchema,
 	QueryPropertyValueSchema,
 	QueryScalarSchema,
 	QuerySortKeySchema,
+	ReadNotesBatchCodeSchema,
 } from "@protocol/schemas/query";
 export {
 	ChangeEntrySchema,

@@ -32,8 +32,9 @@ import { knownFailureCompletion } from "@worker/application/vault-overload";
 import { isMap, isScalar, isSeq, parseDocument } from "yaml";
 
 /**
- * One JSON value converted from frontmatter YAML. Maps are null-prototype objects, so a YAML key
- * can never reach `Object.prototype`.
+ * One JSON value converted from frontmatter YAML. During the scan, nested maps are null-prototype
+ * objects and `__proto__` keys are dropped, so a YAML key never sets a prototype. A projected
+ * value leaves the scan as plain objects built from own data properties (see `plainValue`).
  */
 export type FrontmatterValue =
 	| string
@@ -178,9 +179,11 @@ export function parseFrontmatterBlock(block: string): FrontmatterRead {
  *
  * `head` is a prefix of the note text, or null when the note does not start with `---`.
  * `complete` is true when `head` is the whole note. In a partial head, the last line without a
- * terminator can be cut, so it does not count. A block that does not close inside a full
- * 65,540-character window is `frontmatter_too_large`. A block that never closes in a complete
- * note is not frontmatter.
+ * terminator can be cut, so it does not count. A block that does not close in a partial head is
+ * `incomplete`. The caller then reads the 65,540-character window, and a window that is still
+ * incomplete is `frontmatter_too_large`. Only SQLite counts characters, so this function never
+ * compares a JavaScript length with the window. A block that never closes in a complete note is
+ * not frontmatter.
  */
 export function readFrontmatter(
 	head: string | null,
@@ -197,12 +200,10 @@ export function readFrontmatter(
 	if (first.text.trimEnd() !== "---")
 		return { kind: "properties", properties: new Map() };
 	const count = frontmatterLineCount(lines);
-	if (count === 0) {
-		if (complete) return { kind: "properties", properties: new Map() };
-		return head.length >= NOTE_QUERY_LIMITS.frontmatterWindow
-			? { kind: "error", code: "frontmatter_too_large" }
+	if (count === 0)
+		return complete
+			? { kind: "properties", properties: new Map() }
 			: { kind: "incomplete" };
-	}
 	const blockStart = lines[1]?.start ?? head.length;
 	const blockEnd = lines[count - 1]?.start ?? head.length;
 	return parseFrontmatterBlock(head.slice(blockStart, blockEnd));
@@ -550,7 +551,8 @@ export function runNoteQuery(
 		let rowBytes = head === null ? 0 : utf8Length(head);
 		if (read.kind === "incomplete") {
 			({ head, complete } = source.readWindow(scanned.path));
-			rowBytes = utf8Length(head);
+			// The scan read both the head and the window, so both count.
+			rowBytes += utf8Length(head);
 			read = readFrontmatter(head, complete);
 			if (read.kind === "incomplete")
 				read = { kind: "error", code: "frontmatter_too_large" };
@@ -636,15 +638,31 @@ export function runNoteQuery(
 	};
 }
 
-/** Copy the requested present properties into a null-prototype object in request order. */
+/**
+ * Copy one converted value into plain arrays and plain objects. `Object.fromEntries` defines own
+ * data properties, so a key such as `constructor` or `prototype` stays data and never calls a
+ * setter. Durable Object RPC cannot clone null-prototype objects, so the response needs plain ones.
+ */
+function plainValue(value: FrontmatterValue): FrontmatterValue {
+	if (Array.isArray(value)) return value.map(plainValue);
+	if (typeof value !== "object" || value === null) return value;
+	return Object.fromEntries(
+		Object.keys(value).map((key) => [key, plainValue(value[key] ?? null)]),
+	);
+}
+
+/** Copy the requested present properties into a plain object in request order. */
 function project(
 	properties: NoteProperties,
 	names: readonly string[],
 ): Record<string, FrontmatterValue> {
-	const projected: Record<string, FrontmatterValue> = Object.create(null);
-	for (const name of names)
-		if (properties.has(name)) projected[name] = properties.get(name) ?? null;
-	return projected;
+	return Object.fromEntries(
+		names.flatMap((name) =>
+			properties.has(name)
+				? [[name, plainValue(properties.get(name) ?? null)]]
+				: [],
+		),
+	);
 }
 
 /** Native query operation that extends the shared read authority. */
