@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.7.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.6.0...worker-v2.7.0) (2026-12-13)
+
+
+### Features
+
+* **worker:** add partial note edits, section reads, task toggles, and search filters ([#229](https://github.com/moisesmorillo/vaultwire/issues/229)) ([6761dba](https://github.com/moisesmorillo/vaultwire/commit/6761dba9abe5132b857d1f5c5f2a8be0d8ea914d))
+
 ## [2.6.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.5.0...worker-v2.6.0) (2026-12-12)
 
 
