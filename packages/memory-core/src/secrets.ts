@@ -38,18 +38,26 @@ export interface CommandResult {
 export type CommandRunner = (
 	command: string,
 	args: readonly string[],
-	options?: { input?: string; timeoutMs?: number; cwd?: string },
+	options?: {
+		input?: string;
+		timeoutMs?: number;
+		cwd?: string;
+		/** Variables to add to the environment of this process. */
+		env?: Record<string, string>;
+	},
 ) => Promise<CommandResult>;
 
 /**
  * Real {@link CommandRunner}. Starts `command` with `args` and no shell, writes `input` to
- * standard input, and kills the process after `timeoutMs` (default 5,000). A missing program
- * gives code 127. A killed process gives code 124.
+ * standard input, and kills the process after `timeoutMs` (default 5,000). `env` adds to the
+ * environment of this process. A missing program gives code 127. A killed process gives
+ * code 124.
  */
 export const runCommand: CommandRunner = (command, args, options = {}) =>
 	new Promise((resolve) => {
 		const child = spawn(command, [...args], {
 			cwd: options.cwd,
+			env: options.env ? { ...process.env, ...options.env } : process.env,
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		const stdout: Buffer[] = [];

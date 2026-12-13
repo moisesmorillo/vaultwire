@@ -95,6 +95,8 @@ export async function resolveRepository(
 /**
  * Whether `sha` names a commit object of the repository of `cwd`. Accepts only a full
  * lowercase SHA-1 or SHA-256, so no value can act as a Git option or revision expression.
+ * Sets `GIT_NO_LAZY_FETCH=1`, so a partial clone never fetches a missing object from its
+ * promisor remote: a model-supplied SHA must not cause network traffic.
  */
 export async function commitExists(
 	cwd: string,
@@ -105,6 +107,7 @@ export async function commitExists(
 	const result = await run("git", ["cat-file", "-e", `${sha}^{commit}`], {
 		cwd,
 		timeoutMs: GIT_TIMEOUT_MS,
+		env: { GIT_NO_LAZY_FETCH: "1" },
 	});
 	return result.code === 0;
 }

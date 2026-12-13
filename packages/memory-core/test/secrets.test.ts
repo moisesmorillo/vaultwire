@@ -61,8 +61,15 @@ describe("KeychainSecretStore", () => {
 		expect(await store.delete("binding1")).toBe(true);
 		expect(await store.get("binding1")).toBeUndefined();
 		expect(await store.delete("binding1")).toBe(false);
-		for (const call of calls)
-			expect(call.args.join(" ")).not.toContain("access_token");
+		const hex = Buffer.from(SECRET, "utf8").toString("hex");
+		expect(calls.some((call) => call.input?.includes(hex))).toBe(true);
+		for (const call of calls) {
+			const argv = call.args.join(" ");
+			expect(argv).not.toContain(SECRET);
+			expect(argv).not.toContain(hex);
+			expect(argv).not.toContain(hex.slice(0, 16));
+			expect(argv).not.toContain("access_token");
+		}
 	});
 });
 

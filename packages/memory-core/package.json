@@ -5,6 +5,9 @@
 	"exports": {
 		".": "./src/index.ts"
 	},
+	"bin": {
+		"vaultwire-memory": "./src/bin.ts"
+	},
 	"scripts": {
 		"typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tools.json",
 		"test": "vitest run --passWithNoTests=false",

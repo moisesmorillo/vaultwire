@@ -5,12 +5,17 @@
  */
 export { type CliOutput, runCli } from "@memory-core/cli";
 export { type DisconnectReport, disconnect } from "@memory-core/disconnect";
-export { type EnrollResult, enroll } from "@memory-core/enroll";
+export {
+	type EnrollResult,
+	enroll,
+	type GrantRevocation,
+} from "@memory-core/enroll";
 export {
 	FLUSH_BUDGET_MS,
 	type FlushReport,
 	flushStaged,
 } from "@memory-core/flush";
+export { main } from "@memory-core/main";
 export {
 	observeTest,
 	type ProposeRefusal,

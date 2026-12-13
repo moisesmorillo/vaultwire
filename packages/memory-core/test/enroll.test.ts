@@ -279,7 +279,9 @@ describe("enroll", () => {
 				(request.body as Record<string, string> | undefined)?.token !==
 				undefined,
 		);
-		expect((revocation?.body as { token: string }).token).toBe(REFRESH);
+		expect((revocation?.body as { token?: string } | undefined)?.token).toBe(
+			REFRESH,
+		);
 		const bindings = await readFile(
 			join(runtime.directories.config, "bindings.json"),
 			"utf8",

@@ -93,3 +93,18 @@ describe("commitExists", () => {
 		expect(await commitExists(path, "--help")).toBe(false);
 	});
 });
+
+describe("commitExists without a lazy fetch", () => {
+	it("runs git cat-file with GIT_NO_LAZY_FETCH=1", async () => {
+		const calls: Array<Record<string, string> | undefined> = [];
+		await commitExists(
+			"/repo",
+			"a".repeat(40),
+			async (_command, _args, options) => {
+				calls.push(options?.env);
+				return { code: 0, stdout: "", stderr: "" };
+			},
+		);
+		expect(calls).toEqual([{ GIT_NO_LAZY_FETCH: "1" }]);
+	});
+});

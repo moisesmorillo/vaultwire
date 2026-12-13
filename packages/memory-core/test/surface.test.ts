@@ -1,9 +1,13 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { runCli } from "@memory-core/cli";
 import { normalizeOrigin } from "@memory-core/enroll";
 import { pkcePair, uuidV7 } from "@memory-core/ids";
 import { resolveMemoryDirectories } from "@memory-core/runtime";
 import {
 	makeRepository,
+	tempDir,
 	testRuntime,
 } from "@memory-core/test-fixtures/service";
 import { MEMORY_PROPOSE_TOOL, MEMORY_RECALL_TOOL } from "@memory-core/tools";
@@ -121,5 +125,26 @@ describe("runCli", () => {
 			1,
 		);
 		expect(lines[0]).toBe("not_bound, not_attempted, 0 staged removed.");
+	});
+});
+
+describe("vaultwire-memory bin", () => {
+	it("declares the bin entry and prints the usage without arguments", async () => {
+		const root = fileURLToPath(new URL("../", import.meta.url));
+		const manifest = JSON.parse(
+			readFileSync(`${root}package.json`, "utf8"),
+		) as { bin?: Record<string, string> };
+		const entry = manifest.bin?.["vaultwire-memory"];
+		expect(entry).toBe("./src/bin.ts");
+		expect(readFileSync(`${root}${entry}`, "utf8")).toMatch(
+			/^#!\/usr\/bin\/env /,
+		);
+		const result = spawnSync("bun", [`${root}${entry}`], {
+			cwd: root,
+			encoding: "utf8",
+			env: { ...process.env, VAULTWIRE_MEMORY_HOME: await tempDir() },
+		});
+		expect(result.status).toBe(2);
+		expect(result.stdout).toContain("Usage: vaultwire-memory <command>");
 	});
 });
