@@ -1,5 +1,6 @@
 import type { AuthorizationContext } from "@vaultwire/protocol";
 import type { HistoryVaultGateway } from "@worker/application/history";
+import type { NoteQueryVaultGateway } from "@worker/application/note-query";
 import type { ReadVaultGateway } from "@worker/application/reads";
 import type { SearchVaultGateway } from "@worker/application/search";
 import type { TextVaultGateway } from "@worker/application/text-files";
@@ -60,7 +61,8 @@ const worker = createWorker(
 	): TextVaultGateway &
 		HistoryVaultGateway &
 		ReadVaultGateway &
-		SearchVaultGateway => {
+		SearchVaultGateway &
+		NoteQueryVaultGateway => {
 		const stub = env.VAULTS.get(
 			env.VAULTS.idFromName(new URL(request.url).host),
 		);
@@ -160,6 +162,7 @@ const worker = createWorker(
 					throw new Error("Simulated RPC response loss");
 				return result;
 			},
+			queryNotes: async (...args) => await stub.queryNotes(...args),
 		};
 	},
 	(env) => {

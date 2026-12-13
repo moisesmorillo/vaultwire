@@ -109,6 +109,8 @@ async function fixture() {
 		readBatch: (...args: Parameters<typeof stub.readBatch>) =>
 			stub.readBatch(...args),
 		search: (...args: Parameters<typeof stub.search>) => stub.search(...args),
+		queryNotes: (...args: Parameters<typeof stub.queryNotes>) =>
+			stub.queryNotes(...args),
 	};
 	const worker = createWorker(
 		identity,

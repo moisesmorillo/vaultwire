@@ -2,6 +2,7 @@ import type { AuthorizationContext } from "@vaultwire/protocol";
 import type { BlobContentStore } from "@worker/application/blobs";
 import type { HistoryVaultGateway } from "@worker/application/history";
 import type { MeasurementGateway } from "@worker/application/measurements";
+import type { NoteQueryVaultGateway } from "@worker/application/note-query";
 import type { ReadVaultGateway } from "@worker/application/reads";
 import type { SearchVaultGateway } from "@worker/application/search";
 import type { TextVaultGateway } from "@worker/application/text-files";
@@ -22,7 +23,8 @@ export function createWorker(
 	) => TextVaultGateway &
 		HistoryVaultGateway &
 		ReadVaultGateway &
-		SearchVaultGateway,
+		SearchVaultGateway &
+		NoteQueryVaultGateway,
 	resolveBlobs: (env: Env) => BlobContentStore,
 	resolveMeasurements?: (
 		env: Env,

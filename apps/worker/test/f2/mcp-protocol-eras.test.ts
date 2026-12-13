@@ -24,6 +24,8 @@ const TOOL_NAMES = [
 	"read_note",
 	"read_section",
 	"search_notes",
+	"query_notes",
+	"read_notes",
 	"get_history",
 	"list_bases",
 	"read_base",
@@ -528,6 +530,8 @@ describe("2026-07-28 MCP traffic", () => {
 		for (const [name, args] of [
 			["list_notes", { prefix: "Agents/eras/", include_url: false }],
 			["search_notes", { query: "modern", include_url: false }],
+			["query_notes", { prefix: "Agents/eras/", include_url: false }],
+			["read_notes", { items: [{ path }], include_url: false }],
 			["get_history", { path }],
 			["list_bases", {}],
 			["validate_base", { content: "views: []\n" }],
