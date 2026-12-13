@@ -413,3 +413,18 @@ export function classifyMemoryPath(path: string): MemoryPathLocation {
 	}
 	return { kind: "other" };
 }
+
+/**
+ * Compare two strings in UTF-8 byte order, the order of SQLite `BINARY` text comparison. UTF-8
+ * byte order equals Unicode code point order, which differs from the UTF-16 order of `<` when a
+ * character is above U+FFFF.
+ */
+export function compareUtf8(left: string, right: string): number {
+	const a = Array.from(left, (character) => character.codePointAt(0) ?? 0);
+	const b = Array.from(right, (character) => character.codePointAt(0) ?? 0);
+	for (let index = 0; index < Math.min(a.length, b.length); index += 1) {
+		const difference = (a[index] ?? 0) - (b[index] ?? 0);
+		if (difference !== 0) return difference;
+	}
+	return a.length - b.length;
+}

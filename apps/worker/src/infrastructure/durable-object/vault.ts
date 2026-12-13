@@ -97,13 +97,8 @@ import {
 	generateEpoch,
 	initializeVaultStorage,
 } from "@worker/infrastructure/sqlite/schema";
-import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
 import { SqliteSearchStore } from "@worker/infrastructure/sqlite/search";
 import { SqliteTextStore } from "@worker/infrastructure/sqlite/text-files";
-import {
-	type DrizzleSqliteDODatabase,
-	drizzle,
-} from "drizzle-orm/durable-sqlite";
 
 /** Return structured native policy failures and propagate uncertain storage faults. */
 function nativeReadFailure(error: unknown): {
@@ -159,10 +154,6 @@ export class Vault extends DurableObject<Env> {
 	/** Owner revision, semantic budget and grant kill switches (schema 12). */
 	private readonly memoryOwner: SqliteMemoryOwner;
 	private readonly mutationCoordinator: SqliteMutationCoordinator;
-	/** Memory projection of ordinary writes, shared by the coordinator and the reconcile alarm. */
-	private readonly memoryProjection: MemoryProjection;
-	/** Synchronous Drizzle session for memory reconcile pages and their checks. */
-	private readonly memoryDb: DrizzleSqliteDODatabase<typeof vaultSchema>;
 	private readonly textStore: SqliteTextStore;
 	private readonly measurementStore: SqliteMeasurementsStore;
 	private readonly measurementGateway: MeasurementGateway;
@@ -213,14 +204,12 @@ export class Vault extends DurableObject<Env> {
 					byte.toString(16).padStart(2, "0"),
 				).join(""),
 		});
-		this.memoryProjection = createVaultMemoryProjection(env);
-		this.memoryDb = drizzle(ctx.storage, { schema: vaultSchema });
 		this.mutationCoordinator = new SqliteMutationCoordinator(
 			ctx.storage,
 			this.admissionAuthority,
 			{
 				now: Date.now,
-				memory: this.memoryProjection,
+				memory: createVaultMemoryProjection(env),
 			},
 		);
 		this.readStore = new SqliteReadStore(ctx.storage, this.admissionAuthority, {
@@ -251,9 +240,7 @@ export class Vault extends DurableObject<Env> {
 			const gcStatus = await this.blobGcService.status();
 			const gcPending =
 				gcStatus.phase !== "idle" && gcStatus.delete_state === "idle";
-			const memoryPending = this.memoryDb.transaction((tx) =>
-				this.memoryProjection.needsReconcile(tx),
-			);
+			const memoryPending = this.mutationCoordinator.memoryReconcilePending();
 			if (alarm === null || exportPending || gcPending || memoryPending)
 				await ctx.storage.setAlarm(
 					exportPending || gcPending || memoryPending
@@ -285,9 +272,7 @@ export class Vault extends DurableObject<Env> {
 			const gcStatus = await this.blobGcService.collectBatch();
 			const gcMore =
 				gcStatus.phase !== "idle" && gcStatus.delete_state === "idle";
-			const memoryMore = this.memoryDb.transaction((tx) =>
-				this.memoryProjection.reconcileBatch(tx),
-			);
+			const memoryMore = this.mutationCoordinator.reconcileMemoryBatch();
 			await this.ctx.storage.setAlarm(
 				exportsPending
 					? now + EXPORT_CONTINUATION_MS
@@ -468,17 +453,21 @@ export class Vault extends DurableObject<Env> {
 	/**
 	 * Write one owner-approved memory enrollment at consent. Refuses a caller that is not the
 	 * owner. An accepted enrollment can create a project or activate an alias again, so it adds
-	 * 1 to the owner revision in the same transaction.
+	 * 1 to the owner revision in the same transaction. An enrollment that leaves memory reconcile
+	 * work requests an alarm at once.
 	 */
-	enrollMemoryClient(input: unknown): MemoryEnrollmentResult {
+	async enrollMemoryClient(input: unknown): Promise<MemoryEnrollmentResult> {
 		const request = MemoryEnrollmentRequestSchema.parse(input);
 		if (!this.isConfiguredOwner(request.owner_subject))
 			return { ok: false, reason: "forbidden" };
-		return this.ctx.storage.transactionSync(() => {
-			const result = this.memoryAuthority.enroll(request);
-			this.bumpOwnerRevisionIf(result.ok);
-			return result;
+		const result = this.ctx.storage.transactionSync(() => {
+			const enrolled = this.memoryAuthority.enroll(request);
+			this.bumpOwnerRevisionIf(enrolled.ok);
+			return enrolled;
 		});
+		if (result.ok && this.mutationCoordinator.memoryReconcilePending())
+			await this.ctx.storage.setAlarm(Date.now() + 1);
+		return result;
 	}
 
 	/**
@@ -691,12 +680,7 @@ export class Vault extends DurableObject<Env> {
 				this.memoryAuthority.setProjectState(id.data, next.data),
 			),
 		);
-		if (
-			changed &&
-			this.memoryDb.transaction((tx) =>
-				this.memoryProjection.needsReconcile(tx),
-			)
-		)
+		if (changed && this.mutationCoordinator.memoryReconcilePending())
 			await this.ctx.storage.setAlarm(Date.now() + 1);
 		return changed;
 	}

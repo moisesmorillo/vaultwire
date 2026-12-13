@@ -1,4 +1,5 @@
 import { env, runInDurableObject } from "cloudflare:test";
+import { Vault } from "@worker/infrastructure/durable-object/vault";
 import { changeLogicalPayloadBytes } from "@worker/infrastructure/sqlite/capacity";
 import { describe, expect, it } from "vitest";
 
@@ -86,9 +87,9 @@ function setAlarmWork(
 	Reflect.set(instance, "packedExportService", {
 		runBatch: async () => work.exportsPending ?? false,
 	});
-	Reflect.set(instance, "memoryProjection", {
-		reconcileBatch: () => work.memoryMore ?? false,
-		needsReconcile: () => work.memoryMore ?? false,
+	Reflect.set(instance, "mutationCoordinator", {
+		reconcileMemoryBatch: () => work.memoryMore ?? false,
+		memoryReconcilePending: () => work.memoryMore ?? false,
 	});
 	Reflect.set(instance, "blobGcService", {
 		collectBatch: async () => ({
@@ -133,6 +134,24 @@ describe("Vault retention alarm lifecycle", () => {
 			});
 		},
 	);
+
+	it("requests an alarm at once when memory reconcile is pending at startup", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (_instance, state) => {
+			const nightly = await state.storage.getAlarm();
+			const before = Date.now();
+			const vault = new Vault(state, {
+				...env,
+				MEMORY_ENABLED: "true",
+				SERVICE_ORIGIN: "https://service.test",
+			});
+			await Reflect.get(vault, "initialization");
+			const alarm = await state.storage.getAlarm();
+			expect(alarm).not.toBe(nightly);
+			expect(alarm).toBeGreaterThanOrEqual(before + 1);
+			expect(alarm).toBeLessThanOrEqual(Date.now() + 1);
+		});
+	});
 
 	it("keeps the nightly alarm when no export, retention, or GC work remains", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());

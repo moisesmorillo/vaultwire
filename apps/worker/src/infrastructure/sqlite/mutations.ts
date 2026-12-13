@@ -445,28 +445,69 @@ export class SqliteMutationCoordinator {
 	 * database is at its limit, the projection writes nothing. Otherwise it runs in a savepoint. A
 	 * projection that throws, or whose rows cross the limit, rolls back only that savepoint. A
 	 * thrown error then records one `projection_error` issue in a second savepoint, when it fits.
+	 * Each skip or rollback also deletes the projection marker, so a reconcile repairs the path.
 	 * The vault write commits in every case.
 	 */
 	private projectMemory(tx: VaultTransaction, change: MemoryFileChange): void {
 		const memory = this.ports.memory;
-		if (!memory.isRelevant(change) || !this.capacity.hasMemoryRoom()) return;
+		if (!memory.isRelevant(change)) return;
+		if (!this.capacity.hasMemoryRoom()) {
+			this.invalidateMemory(tx);
+			return;
+		}
 		try {
 			tx.transaction((savepoint) => {
 				memory.afterFileChange(savepoint, change);
 				if (!this.capacity.keepsMemoryRows()) throw new MemoryBudgetExceeded();
 			});
+			return;
 		} catch (error) {
-			if (error instanceof MemoryBudgetExceeded) return;
-			try {
-				tx.transaction((savepoint) => {
+			if (!(error instanceof MemoryBudgetExceeded))
+				this.inSavepoint(tx, (savepoint) => {
 					memory.recordProjectionError(savepoint, change);
 					if (!this.capacity.keepsMemoryRows())
 						throw new MemoryBudgetExceeded();
 				});
-			} catch {
-				// The issue does not fit or cannot be written. The vault write still commits.
-			}
 		}
+		this.invalidateMemory(tx);
+	}
+
+	/** Delete the memory projection marker in a savepoint. A failure never fails the vault write. */
+	private invalidateMemory(tx: VaultTransaction): void {
+		this.inSavepoint(tx, (savepoint) =>
+			this.ports.memory.invalidate(savepoint),
+		);
+	}
+
+	/**
+	 * Run optional memory bookkeeping in a savepoint. A throw rolls back only the savepoint and is
+	 * ignored, because the vault write must still commit.
+	 */
+	private inSavepoint(
+		tx: VaultTransaction,
+		work: (savepoint: VaultTransaction) => void,
+	): void {
+		try {
+			tx.transaction(work);
+		} catch {
+			// Memory bookkeeping is best effort. The next reconcile repairs it.
+		}
+	}
+
+	/** Whether the memory projection needs a reconcile page. One read transaction. */
+	memoryReconcilePending(): boolean {
+		return this.db.transaction((tx) => this.ports.memory.needsReconcile(tx));
+	}
+
+	/**
+	 * Run one memory reconcile page in its own transaction, within the database byte budget.
+	 * Returns whether more pages remain now. A page that stops at the byte limit returns `false`,
+	 * so the next scheduled alarm resumes it.
+	 */
+	reconcileMemoryBatch(): boolean {
+		return this.db.transaction((tx) =>
+			this.ports.memory.reconcileBatch(tx, this.capacity),
+		);
 	}
 
 	/** Check policy, replay receipts, and atomically consume, publish, and store successful results. */

@@ -9,6 +9,7 @@
  */
 import {
 	classifyMemoryPath,
+	compareUtf8,
 	isUnderMemoryPilotRoot,
 	MEMORY_GENERAL_SCOPE,
 	MEMORY_NOTE_MAX_BYTES,
@@ -38,8 +39,9 @@ import {
 	gte,
 	inArray,
 	lt,
+	max,
 	ne,
-	sql,
+	notInArray,
 } from "drizzle-orm";
 
 /**
@@ -66,6 +68,18 @@ export const MEMORY_ISSUES_OPEN_MAX = 512;
 /** Version of the projection rules. A change makes the stored marker old, so reconcile runs. */
 export const MEMORY_PROJECTION_VERSION = 1;
 
+/** Most vector or registry rows of another epoch that one reconcile batch changes. */
+export const MEMORY_EPOCH_SWEEP_BATCH = 64;
+
+/**
+ * Database byte budget of memory writes. `hasMemoryRoom` is checked before a projection starts,
+ * and `keepsMemoryRows` after its rows are written. A `false` result stops the work.
+ */
+export type MemoryBudget = Readonly<{
+	hasMemoryRoom: () => boolean;
+	keepsMemoryRows: () => boolean;
+}>;
+
 /** Paths that one reconcile page evaluates. */
 export const MEMORY_RECONCILE_PAGE = 16;
 
@@ -78,12 +92,14 @@ const PILOT_ROOT_END = `${MEMORY_PILOT_ROOT.slice(0, -1)}0`;
 /**
  * Projection marker in `meta`. `epoch` and `version` name the state that the last complete
  * reconcile matched. `cursor` is `null` when reconcile is complete, or the last evaluated path
- * (`""` before the first page) while it runs.
+ * (`""` before the first page) while it runs. `seq` is the watermark: the highest `files.seq`
+ * under the pilot root that the projection covered.
  */
 type ProjectionMarker = {
 	epoch: string;
 	version: number;
 	cursor: string | null;
+	seq: number;
 };
 
 /**
@@ -153,7 +169,13 @@ export type MemoryRegistryRow = typeof memoryRegistry.$inferSelect;
 type LedgerRow = typeof memoryLedger.$inferSelect;
 
 /** The `files` columns that decide a projection, without the content. */
-type FileHead = { rev: number; size: number; kind: string; deleted: number };
+type FileHead = {
+	rev: number;
+	size: number;
+	kind: string;
+	deleted: number;
+	renamedTo: string | null;
+};
 
 /**
  * Result of checking one bound file against its ledger row. `valid` carries the parsed note and
@@ -196,19 +218,23 @@ export class MemoryProjection {
 			this.openIssue(tx, "configuration", null, "SERVICE_ORIGIN");
 			return;
 		}
-		if (change.op !== "rename") {
-			this.reprojectPath(tx, change.path);
-			return;
+		const paths =
+			change.op === "rename" ? [change.from, change.to] : [change.path];
+		if (change.op !== "rename") this.reprojectPath(tx, change.path);
+		else {
+			const moved = this.moveBinding(tx, change.from, change.to);
+			if (!moved && isUnderMemoryPilotRoot(change.from))
+				this.reprojectPath(tx, change.from);
+			if (isUnderMemoryPilotRoot(change.to)) this.reprojectPath(tx, change.to);
 		}
-		const moved = this.moveBinding(tx, change.from, change.to);
-		if (!moved && isUnderMemoryPilotRoot(change.from))
-			this.reprojectPath(tx, change.from);
-		if (isUnderMemoryPilotRoot(change.to)) this.reprojectPath(tx, change.to);
+		this.advanceWatermark(tx, paths);
+		this.settleOverflow(tx);
 	}
 
 	/**
 	 * Record one `projection_error` issue for a change whose projection failed and rolled back.
 	 * The subject is the first changed path under the root. Repeats of an open issue are ignored.
+	 * A later projection of the path resolves it.
 	 */
 	recordProjectionError(tx: VaultTransaction, change: MemoryFileChange): void {
 		const paths =
@@ -218,8 +244,17 @@ export class MemoryProjection {
 	}
 
 	/**
+	 * Delete the projection marker, so the next reconcile evaluates every pilot path again. The
+	 * coordinator calls it when it skips or rolls back a projection.
+	 */
+	invalidate(tx: VaultTransaction): void {
+		tx.delete(meta).where(eq(meta.key, MARKER_KEY)).run();
+	}
+
+	/**
 	 * Whether reconcile has work: the projection is enabled with a vector environment, and the
-	 * marker is missing, unfinished, or names another epoch or version.
+	 * marker is missing, unfinished, names another epoch or version, or has a watermark below the
+	 * highest file sequence under the pilot root. The last check is one primary-key range read.
 	 */
 	needsReconcile(tx: VaultTransaction): boolean {
 		if (!this.ports.enabled || this.ports.environment === undefined)
@@ -229,42 +264,178 @@ export class MemoryProjection {
 			marker &&
 			marker.epoch === this.epoch(tx) &&
 			marker.version === MEMORY_PROJECTION_VERSION &&
-			marker.cursor === null
+			marker.cursor === null &&
+			marker.seq >= this.pilotSeq(tx, [])
 		);
 	}
 
 	/**
-	 * Run one reconcile page in the open transaction and return whether more pages remain. A
-	 * marker of another epoch or version (or none) first sets every `present` vector of another
-	 * epoch to `absent` and deletes registry rows of another epoch. Then each page evaluates the
-	 * next 16 paths (live and deleted files under the root, and every ledger path) in path order,
-	 * with the same rules as {@link afterFileChange}. The cursor in the marker moves only when the
-	 * page commits. So an interrupted page runs again. The last page writes a complete marker.
+	 * Run one reconcile batch in the open transaction and return whether more batches remain now.
+	 * A new reconcile records the highest pilot file sequence as its watermark. Its first batches
+	 * retire at most 64 vectors and 64 registry rows of another epoch each. Then each batch
+	 * evaluates the next 16 paths (files under the root, also deleted ones, and every ledger path)
+	 * in UTF-8 path order, with the rules of {@link afterFileChange}. A rename tombstone replays
+	 * its move first. Each path runs in a savepoint. A path that throws gets a `projection_error`
+	 * issue and the cursor moves on. A path whose rows cross the byte budget rolls back and stops
+	 * the batch before it, and the batch returns `false`. The cursor moves only when the batch
+	 * commits.
 	 */
-	reconcileBatch(tx: VaultTransaction): boolean {
+	reconcileBatch(tx: VaultTransaction, budget: MemoryBudget): boolean {
 		if (!this.needsReconcile(tx)) return false;
 		const epoch = this.epoch(tx);
-		const marker = this.readMarker(tx);
-		let cursor: string;
-		if (
-			marker?.epoch === epoch &&
-			marker.version === MEMORY_PROJECTION_VERSION &&
-			marker.cursor !== null
-		)
-			cursor = marker.cursor;
-		else {
-			this.retireOtherEpochs(tx, epoch);
-			cursor = "";
+		const stored = this.readMarker(tx);
+		const marker: ProjectionMarker =
+			stored?.epoch === epoch &&
+			stored.version === MEMORY_PROJECTION_VERSION &&
+			stored.cursor !== null
+				? stored
+				: {
+						epoch,
+						version: MEMORY_PROJECTION_VERSION,
+						cursor: "",
+						seq: this.pilotSeq(tx, []),
+					};
+		if (marker.cursor === "" && this.retireOtherEpochs(tx, epoch)) {
+			this.writeMarker(tx, marker);
+			return true;
 		}
-		const page = this.reconcilePage(tx, cursor);
-		for (const path of page) this.reprojectPath(tx, path);
-		const done = page.length < MEMORY_RECONCILE_PAGE;
-		this.writeMarker(tx, {
-			epoch,
-			version: MEMORY_PROJECTION_VERSION,
-			cursor: done ? null : (page.at(-1) ?? cursor),
-		});
-		return !done;
+		if (!budget.hasMemoryRoom()) {
+			this.writeMarker(tx, marker);
+			return false;
+		}
+		const page = this.reconcilePage(tx, marker.cursor ?? "");
+		let cursor = marker.cursor ?? "";
+		let stopped = false;
+		for (const path of page) {
+			if (!this.reconcilePath(tx, path, budget)) {
+				stopped = true;
+				break;
+			}
+			cursor = path;
+		}
+		const done = !stopped && page.length < MEMORY_RECONCILE_PAGE;
+		this.settleOverflow(tx);
+		this.writeMarker(tx, { ...marker, cursor: done ? null : cursor });
+		return !done && !stopped;
+	}
+
+	/**
+	 * Evaluate one reconcile path in a savepoint. Returns `false` only when its rows cross the
+	 * byte budget, after the savepoint rolled back. A throw rolls back the savepoint and records
+	 * a `projection_error` issue for the path, when it fits.
+	 */
+	private reconcilePath(
+		tx: VaultTransaction,
+		path: string,
+		budget: MemoryBudget,
+	): boolean {
+		try {
+			tx.transaction((savepoint) => {
+				this.replayRename(savepoint, path);
+				this.reprojectPath(savepoint, path);
+				if (!budget.keepsMemoryRows()) throw new MemoryBudgetExceeded();
+			});
+			return true;
+		} catch (error) {
+			if (error instanceof MemoryBudgetExceeded) return false;
+		}
+		try {
+			tx.transaction((savepoint) => {
+				this.openIssue(savepoint, "projection_error", null, path);
+				if (!budget.keepsMemoryRows()) throw new MemoryBudgetExceeded();
+			});
+		} catch {
+			// The issue does not fit or cannot be written. The cursor still moves on.
+		}
+		return true;
+	}
+
+	/**
+	 * Replay the binding moves of a rename chain that started at `path` while the projection did
+	 * not run. It follows `renamed_to` of deleted source rows, at most 16 steps, with the rules of
+	 * a same-scope move. Then it evaluates the final path. A step that is not a move stops it.
+	 */
+	private replayRename(tx: VaultTransaction, path: string): void {
+		let source = path;
+		let file = this.fileHead(tx, source);
+		for (let step = 0; step < MEMORY_RECONCILE_PAGE; step += 1) {
+			const destination = file?.deleted === 1 ? file.renamedTo : null;
+			if (!destination || !this.moveBinding(tx, source, destination)) break;
+			source = destination;
+			file = this.fileHead(tx, source);
+		}
+		if (source !== path) this.reprojectPath(tx, source);
+	}
+
+	/**
+	 * Move the marker watermark to the highest pilot file sequence after a projected change.
+	 * It moves only when no other pilot path has a sequence above the stored watermark, because
+	 * such a path changed while the projection did not run. A marker of another epoch or version
+	 * stays as it is.
+	 */
+	private advanceWatermark(tx: VaultTransaction, paths: string[]): void {
+		const marker = this.readMarker(tx);
+		if (
+			!marker ||
+			marker.epoch !== this.epoch(tx) ||
+			marker.version !== MEMORY_PROJECTION_VERSION ||
+			this.pilotSeq(tx, paths) > marker.seq
+		)
+			return;
+		const seq = this.pilotSeq(tx, []);
+		if (seq > marker.seq) this.writeMarker(tx, { ...marker, seq });
+	}
+
+	/**
+	 * Highest `files.seq` under the pilot root, without the rows of `exclude`, or 0. One range
+	 * read of the `files` primary key.
+	 */
+	private pilotSeq(tx: VaultTransaction, exclude: string[]): number {
+		return (
+			tx
+				.select({ seq: max(files.seq) })
+				.from(files)
+				.where(
+					and(
+						gte(files.path, MEMORY_PILOT_ROOT),
+						lt(files.path, PILOT_ROOT_END),
+						exclude.length > 0 ? notInArray(files.path, exclude) : undefined,
+					),
+				)
+				.all()[0]?.seq ?? 0
+		);
+	}
+
+	/**
+	 * Resolve the open `issue_overflow` issue when fewer than {@link MEMORY_ISSUES_OPEN_MAX} other
+	 * issues are open.
+	 */
+	private settleOverflow(tx: VaultTransaction): void {
+		const overflow = tx
+			.select({ issueId: memoryIssues.issueId })
+			.from(memoryIssues)
+			.where(
+				and(
+					eq(memoryIssues.state, "open"),
+					eq(memoryIssues.kind, "issue_overflow"),
+				),
+			)
+			.limit(1)
+			.all()[0];
+		if (!overflow) return;
+		const open =
+			tx
+				.select({ open: count() })
+				.from(memoryIssues)
+				.where(
+					and(
+						eq(memoryIssues.state, "open"),
+						ne(memoryIssues.kind, "issue_overflow"),
+					),
+				)
+				.all()[0]?.open ?? 0;
+		if (open < MEMORY_ISSUES_OPEN_MAX)
+			this.resolveIssues(tx, "memory_issues", ["issue_overflow"]);
 	}
 
 	/**
@@ -370,6 +541,7 @@ export class MemoryProjection {
 			return;
 		const head = this.boundLedger(tx, path);
 		if (head && this.isSuspendedScope(tx, head.scope)) return;
+		this.resolveIssues(tx, path, ["projection_error"]);
 		const file = this.fileHead(tx, path);
 		const live = file?.deleted === 0;
 		if (!head) {
@@ -395,7 +567,7 @@ export class MemoryProjection {
 			return;
 		}
 		if (path.split("/").at(-1) !== `${head.memoryId}.md`) {
-			this.suppress(tx, head, "misnamed");
+			this.suppress(tx, head, "misnamed", evaluation);
 			return;
 		}
 		const duplicate = tx
@@ -412,7 +584,7 @@ export class MemoryProjection {
 			.limit(1)
 			.all()[0];
 		if (duplicate) {
-			this.suppress(tx, head, "duplicate");
+			this.suppress(tx, head, "duplicate", evaluation);
 			return;
 		}
 		this.makeCurrent(tx, head, evaluation);
@@ -520,14 +692,36 @@ export class MemoryProjection {
 
 	/**
 	 * Mark a head `suppressed`, remove it from recall, retire its vectors and open the issue.
-	 * The ledger keeps its authority fields and its fingerprint.
+	 * The ledger keeps its authority fields. A note that is valid but blocked (`misnamed` or
+	 * `duplicate`) also records its head revision and fingerprint, so the ledger does not depend
+	 * on the edits that the projection did not see. Otherwise the ledger keeps its fingerprint.
 	 */
 	private suppress(
 		tx: VaultTransaction,
 		head: LedgerRow,
 		issue: MemoryIssueKind,
+		valid?: Extract<Evaluation, { kind: "valid" }>,
 	): void {
-		if (head.state !== "suppressed") this.setState(tx, head, "suppressed");
+		const content =
+			valid &&
+			(head.headRev !== valid.rev || head.fingerprint !== valid.fingerprint)
+				? { headRev: valid.rev, fingerprint: valid.fingerprint }
+				: {};
+		if (head.state !== "suppressed" || "headRev" in content)
+			tx.update(memoryLedger)
+				.set({
+					state: "suppressed",
+					...content,
+					ledgerRev: head.ledgerRev + 1,
+					updatedAt: this.ports.now(),
+				})
+				.where(
+					and(
+						eq(memoryLedger.scope, head.scope),
+						eq(memoryLedger.memoryId, head.memoryId),
+					),
+				)
+				.run();
 		this.removeFromRecall(tx, head);
 		this.openIssue(tx, issue, head.scope, head.memoryId);
 	}
@@ -542,7 +736,7 @@ export class MemoryProjection {
 	private setState(
 		tx: VaultTransaction,
 		head: LedgerRow,
-		state: "suppressed" | "retired",
+		state: "retired",
 	): void {
 		tx.update(memoryLedger)
 			.set({
@@ -687,7 +881,8 @@ export class MemoryProjection {
 	}
 
 	/**
-	 * Open one issue unless an open issue of the same kind and subject exists. At
+	 * Open one issue unless an open issue of the same kind and subject exists. An existing issue
+	 * gets the new scope, for example after a project enrollment. At
 	 * {@link MEMORY_ISSUES_OPEN_MAX} open issues it opens only one `issue_overflow` issue. Both
 	 * lookups read the bounded open range of the `(state, created_at)` index.
 	 */
@@ -698,7 +893,7 @@ export class MemoryProjection {
 		subject: string,
 	): void {
 		const existing = tx
-			.select({ issueId: memoryIssues.issueId })
+			.select({ issueId: memoryIssues.issueId, scope: memoryIssues.scope })
 			.from(memoryIssues)
 			.where(
 				and(
@@ -708,8 +903,15 @@ export class MemoryProjection {
 				),
 			)
 			.limit(1)
-			.all();
-		if (existing.length > 0) return;
+			.all()[0];
+		if (existing) {
+			if (existing.scope !== scope)
+				tx.update(memoryIssues)
+					.set({ scope })
+					.where(eq(memoryIssues.issueId, existing.issueId))
+					.run();
+			return;
+		}
 		if (kind !== "issue_overflow") {
 			const open =
 				tx
@@ -754,26 +956,59 @@ export class MemoryProjection {
 	}
 
 	/**
-	 * Before a full reconcile, set every `present` vector of another epoch to `absent` with a new
-	 * obligation generation, and delete registry rows of another epoch. Old-epoch rows are never
-	 * served, and their vectors must not stay in the index.
+	 * Retire at most 64 `present` vectors of another epoch (to `absent`, with a new obligation
+	 * generation) and delete at most 64 registry rows of another epoch. Old-epoch rows are never
+	 * served, and their vectors must not stay in the index. Returns whether a limit was reached,
+	 * so more rows can remain. A next batch continues, because the rows it changed no longer match.
 	 */
-	private retireOtherEpochs(tx: VaultTransaction, epoch: string): void {
-		tx.update(memoryVectorState)
-			.set({
-				desired: "absent",
-				obligationGeneration: sql`${memoryVectorState.obligationGeneration} + 1`,
-				reconcileState: "open",
-				updatedAt: this.ports.now(),
+	private retireOtherEpochs(tx: VaultTransaction, epoch: string): boolean {
+		const vectors = tx
+			.select({
+				vectorId: memoryVectorState.vectorId,
+				generation: memoryVectorState.obligationGeneration,
 			})
+			.from(memoryVectorState)
 			.where(
 				and(
 					eq(memoryVectorState.desired, "present"),
 					ne(memoryVectorState.epoch, epoch),
 				),
 			)
-			.run();
-		tx.delete(memoryRegistry).where(ne(memoryRegistry.epoch, epoch)).run();
+			.limit(MEMORY_EPOCH_SWEEP_BATCH)
+			.all();
+		const at = this.ports.now();
+		for (const row of vectors)
+			tx.update(memoryVectorState)
+				.set({
+					desired: "absent",
+					obligationGeneration: row.generation + 1,
+					reconcileState: "open",
+					updatedAt: at,
+				})
+				.where(eq(memoryVectorState.vectorId, row.vectorId))
+				.run();
+		const registryRows = tx
+			.select({
+				scope: memoryRegistry.scope,
+				memoryId: memoryRegistry.memoryId,
+			})
+			.from(memoryRegistry)
+			.where(ne(memoryRegistry.epoch, epoch))
+			.limit(MEMORY_EPOCH_SWEEP_BATCH)
+			.all();
+		for (const row of registryRows)
+			tx.delete(memoryRegistry)
+				.where(
+					and(
+						eq(memoryRegistry.scope, row.scope),
+						eq(memoryRegistry.memoryId, row.memoryId),
+					),
+				)
+				.run();
+		return (
+			vectors.length === MEMORY_EPOCH_SWEEP_BATCH ||
+			registryRows.length === MEMORY_EPOCH_SWEEP_BATCH
+		);
 	}
 
 	/**
@@ -809,7 +1044,7 @@ export class MemoryProjection {
 				),
 			),
 		]
-			.sort()
+			.sort(compareUtf8)
 			.slice(0, MEMORY_RECONCILE_PAGE);
 	}
 
@@ -829,6 +1064,8 @@ export class MemoryProjection {
 				"epoch" in parsed &&
 				"version" in parsed &&
 				"cursor" in parsed &&
+				"seq" in parsed &&
+				typeof parsed.seq === "number" &&
 				typeof parsed.epoch === "string" &&
 				typeof parsed.version === "number" &&
 				(parsed.cursor === null || typeof parsed.cursor === "string")
@@ -837,6 +1074,7 @@ export class MemoryProjection {
 					epoch: parsed.epoch,
 					version: parsed.version,
 					cursor: parsed.cursor,
+					seq: parsed.seq,
 				};
 		} catch {
 			return null;
@@ -873,6 +1111,7 @@ export class MemoryProjection {
 				size: files.size,
 				kind: files.kind,
 				deleted: files.deleted,
+				renamedTo: files.renamedTo,
 			})
 			.from(files)
 			.where(eq(files.path, path))
@@ -937,6 +1176,9 @@ export class MemoryProjection {
 		return epoch;
 	}
 }
+
+/** Marks a reconcile path whose rows would cross the database byte limit. */
+class MemoryBudgetExceeded extends Error {}
 
 /** Whether a location is a head location of a scope area. */
 function isHeadLocation(location: MemoryPathLocation): boolean {

@@ -20,6 +20,7 @@ import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import { SQLITE_CAPACITY_LIMITS } from "@worker/infrastructure/sqlite/capacity";
 import { SqliteMemoryAuthority } from "@worker/infrastructure/sqlite/memory";
 import {
+	MEMORY_EPOCH_SWEEP_BATCH,
 	MEMORY_ISSUES_OPEN_MAX,
 	MEMORY_PROJECTION_VERSION,
 	MEMORY_PUBLICATION_OPEN_MAX,
@@ -54,6 +55,8 @@ const ID = "0193b8a2-7c4e-7d10-8f00-000000000001";
 const ID2 = "0193b8a2-7c4e-7d10-8f00-000000000002";
 /** Third memory ID, used as a predecessor or a free head name. */
 const ID3 = "0193b8a2-7c4e-7d10-8f00-000000000003";
+/** A fourth memory ID, used only as a rename destination name. */
+const ID4 = "0193b8a2-7c4e-7d10-8f00-000000000004";
 
 /** Valid project note for {@link ID}. */
 const NOTE: MemoryNote = {
@@ -406,11 +409,13 @@ function withDatabaseSize(
 	});
 }
 
-/** Run reconcile pages until the projection reports no more work. */
+/** A memory budget without a limit, for reconcile pages run outside the coordinator. */
+const UNLIMITED = { hasMemoryRoom: () => true, keepsMemoryRows: () => true };
+
+/** Run coordinator reconcile pages until the projection reports no more work. */
 function reconcileAll(fixture: TextStoreFixture): void {
 	for (let page = 0; page < 64; page += 1)
-		if (!inTransaction(fixture, (tx) => fixture.projection.reconcileBatch(tx)))
-			return;
+		if (!fixture.coordinator.reconcileMemoryBatch()) return;
 	throw new Error("reconcile did not finish");
 }
 
@@ -1085,10 +1090,12 @@ describe("memory projection with MEMORY_ENABLED unset", () => {
 });
 
 describe("memory projection failure and capacity", () => {
-	it("rolls back only the memory rows when the projection throws", async () => {
+	it("rolls back only the memory rows when the projection throws, then repairs them", async () => {
+		let fail = true;
 		await withTextStore(
 			async (fixture) => {
 				seedProjects(fixture);
+				reconcileAll(fixture);
 				seedLedger(fixture, { memoryId: ID, path: HEAD });
 				const before = ledger(fixture, ID);
 				await put(fixture, HEAD, noteText());
@@ -1098,6 +1105,11 @@ describe("memory projection failure and capacity", () => {
 				expect(registry(fixture)).toEqual([]);
 				expect(vectors(fixture, ID)).toEqual([]);
 				expect(openIssues(fixture)).toEqual([["projection_error", null, HEAD]]);
+				expect(marker(fixture)).toBeUndefined();
+				fail = false;
+				reconcileAll(fixture);
+				expect(registry(fixture)).toMatchObject([{ memory_id: ID, rev: 2 }]);
+				expect(openIssues(fixture)).toEqual([]);
 			},
 			undefined,
 			undefined,
@@ -1108,7 +1120,7 @@ describe("memory projection failure and capacity", () => {
 					const original = projection.afterFileChange.bind(projection);
 					projection.afterFileChange = (tx, change) => {
 						original(tx, change);
-						throw new Error("injected projection failure");
+						if (fail) throw new Error("injected projection failure");
 					};
 					return projection;
 				},
@@ -1116,10 +1128,12 @@ describe("memory projection failure and capacity", () => {
 		);
 	});
 
-	it("rolls back memory rows that would cross the database limit and keeps the write", async () => {
+	it("rolls back memory rows that would cross the database limit, keeps the write and repairs later", async () => {
+		let tight = true;
 		await withTextStore(
 			async (fixture) => {
 				seedProjects(fixture);
+				reconcileAll(fixture);
 				seedLedger(fixture, { memoryId: ID, path: HEAD });
 				const before = ledger(fixture, ID);
 				const result = await put(fixture, HEAD, noteText());
@@ -1130,6 +1144,11 @@ describe("memory projection failure and capacity", () => {
 					vectors: 0,
 					issues: 0,
 				});
+				expect(marker(fixture)).toBeUndefined();
+				tight = false;
+				reconcileAll(fixture);
+				expect(registry(fixture)).toMatchObject([{ memory_id: ID, rev: 1 }]);
+				expect(vectors(fixture, ID)).toMatchObject([{ desired: "present" }]);
 			},
 			undefined,
 			undefined,
@@ -1141,7 +1160,7 @@ describe("memory projection failure and capacity", () => {
 							.exec<{ n: number }>(
 								"SELECT COUNT(*) AS n FROM memory_vector_state",
 							)
-							.one().n > 0
+							.one().n > 0 && tight
 							? LIMITS.databaseLimitBytes + 1
 							: LIMITS.databaseLimitBytes - 1,
 					),
@@ -1157,11 +1176,19 @@ describe("memory projection failure and capacity", () => {
 				seedLedger(fixture, { memoryId: ID, path: HEAD });
 				await put(fixture, HEAD, noteText());
 				const before = ledger(fixture, ID);
+				reconcileAll(fixture);
 				size = LIMITS.databaseLimitBytes;
 				await remove(fixture, HEAD);
 				expect(isLive(fixture, HEAD)).toBe(false);
 				expect(ledger(fixture, ID)).toEqual(before);
 				expect(registry(fixture)).toHaveLength(1);
+				expect(marker(fixture)).toBeUndefined();
+				expect(fixture.coordinator.reconcileMemoryBatch()).toBe(false);
+				expect(registry(fixture)).toHaveLength(1);
+				size = 0;
+				reconcileAll(fixture);
+				expect(ledger(fixture, ID)).toMatchObject({ state: "retired" });
+				expect(registry(fixture)).toEqual([]);
 			},
 			undefined,
 			undefined,
@@ -1184,7 +1211,9 @@ describe("memory projection failure and capacity", () => {
 					["configuration", null, "SERVICE_ORIGIN"],
 				]);
 				expect(
-					inTransaction(fixture, (tx) => fixture.projection.reconcileBatch(tx)),
+					inTransaction(fixture, (tx) =>
+						fixture.projection.reconcileBatch(tx, UNLIMITED),
+					),
 				).toBe(false);
 			},
 			undefined,
@@ -1218,7 +1247,7 @@ describe("memory projection of suspended projects", () => {
 			seedLedger(fixture, { memoryId: ID, path: HEAD });
 			await put(fixture, HEAD, noteText());
 			reconcileAll(fixture);
-			expect(marker(fixture)).toEqual({
+			expect(marker(fixture)).toMatchObject({
 				epoch: TEXT_FIXTURE_EPOCH,
 				version: MEMORY_PROJECTION_VERSION,
 				cursor: null,
@@ -1264,6 +1293,7 @@ describe("memory projection reconcile", () => {
 		await put(fixture, third, noteText({ memoryId: ID3, learning: "Three." }));
 		await drift(async () => {
 			await put(fixture, HEAD, noteText({ learning: "Edited." }));
+			await rename(fixture, HEAD, `${PROJECT_DIR}${ID4}.md`);
 			await remove(fixture, HEAD2);
 			await rename(fixture, third, `${GENERAL_DIR}${ID3}.md`);
 			await put(fixture, `${OTHER_DIR}${ID}.md`, noteText());
@@ -1309,20 +1339,24 @@ describe("memory projection reconcile", () => {
 				for (const path of paths) await put(fixture, path, "unbound");
 				enabled = true;
 				expect(
-					inTransaction(fixture, (tx) => fixture.projection.reconcileBatch(tx)),
+					inTransaction(fixture, (tx) =>
+						fixture.projection.reconcileBatch(tx, UNLIMITED),
+					),
 				).toBe(true);
 				expect(marker(fixture)?.cursor).toBe(paths[15]);
 				expect(openIssues(fixture)).toHaveLength(16);
 				expect(() =>
 					inTransaction(fixture, (tx) => {
-						fixture.projection.reconcileBatch(tx);
+						fixture.projection.reconcileBatch(tx, UNLIMITED);
 						throw new Error("interrupted page");
 					}),
 				).toThrow("interrupted page");
 				expect(marker(fixture)?.cursor).toBe(paths[15]);
 				expect(openIssues(fixture)).toHaveLength(16);
 				expect(
-					inTransaction(fixture, (tx) => fixture.projection.reconcileBatch(tx)),
+					inTransaction(fixture, (tx) =>
+						fixture.projection.reconcileBatch(tx, UNLIMITED),
+					),
 				).toBe(false);
 				expect(marker(fixture)?.cursor).toBeNull();
 				expect(openIssues(fixture)).toHaveLength(20);
@@ -1370,11 +1404,166 @@ describe("memory projection reconcile", () => {
 				},
 			]);
 			expect(registry(fixture)).toMatchObject([{ epoch: next, rev: 1 }]);
-			expect(marker(fixture)).toEqual({
+			expect(marker(fixture)).toMatchObject({
 				epoch: next,
 				version: MEMORY_PROJECTION_VERSION,
 				cursor: null,
 			});
+		});
+	});
+});
+
+describe("memory projection repair", () => {
+	it("reconciles again after pilot writes made while the flag was off", async () => {
+		let enabled = true;
+		await withTextStore(
+			async (fixture) => {
+				seedProjects(fixture);
+				seedLedger(fixture, { memoryId: ID, path: HEAD });
+				seedLedger(fixture, { memoryId: ID2, path: HEAD2 });
+				await put(fixture, HEAD, noteText());
+				await put(
+					fixture,
+					HEAD2,
+					noteText({ memoryId: ID2, learning: "Two." }),
+				);
+				reconcileAll(fixture);
+				await put(fixture, HEAD, noteText({ learning: "Before." }));
+				expect(fixture.coordinator.memoryReconcilePending()).toBe(false);
+				enabled = false;
+				await put(fixture, HEAD, noteText({ learning: "Edited." }));
+				await remove(fixture, HEAD2);
+				enabled = true;
+				expect(fixture.coordinator.memoryReconcilePending()).toBe(true);
+				reconcileAll(fixture);
+				expect(fixture.coordinator.memoryReconcilePending()).toBe(false);
+				expect(registry(fixture)).toMatchObject([
+					{ memory_id: ID, rev: 3, conclusion: "Edited." },
+				]);
+				expect(ledger(fixture, ID2)).toMatchObject({ state: "retired" });
+			},
+			undefined,
+			undefined,
+			undefined,
+			{ projection: (now) => testMemoryProjection(now, () => enabled) },
+		);
+	});
+
+	it("records a projection error for one bad path and finishes the reconcile", async () => {
+		await withTextStore(async (fixture) => {
+			seedProjects(fixture);
+			const paths = [ID, ID2, ID3].map((id) => `${PROJECT_DIR}${id}.md`);
+			for (const path of paths) await put(fixture, path, "unbound");
+			fixture.storage.sql.exec("DELETE FROM memory_issues");
+			const original = Reflect.get(fixture.projection, "reprojectPath");
+			Reflect.set(
+				fixture.projection,
+				"reprojectPath",
+				function (this: MemoryProjection, tx: VaultTransaction, path: string) {
+					if (path === paths[1]) throw new Error("bad path");
+					return original.call(this, tx, path);
+				},
+			);
+			reconcileAll(fixture);
+			expect(marker(fixture)?.cursor).toBeNull();
+			expect(openIssues(fixture)).toEqual([
+				["unbound", PROJECT, paths[0]],
+				["projection_error", null, paths[1]],
+				["unbound", PROJECT, paths[2]],
+			]);
+		});
+	});
+
+	it("orders reconcile pages by UTF-8 bytes", async () => {
+		await withTextStore(async (fixture) => {
+			const folder = `${MEMORY_PILOT_ROOT}notes/`;
+			for (let index = 0; index < 14; index += 1)
+				await put(
+					fixture,
+					`${folder}a-${String(index).padStart(2, "0")}.md`,
+					"x",
+				);
+			const bmp = `${folder}x～.md`;
+			const astral = `${folder}x\u{1F600}.md`;
+			await put(fixture, astral, "x");
+			await put(fixture, bmp, "x");
+			expect(fixture.coordinator.reconcileMemoryBatch()).toBe(true);
+			expect(marker(fixture)?.cursor).toBe(astral);
+		});
+	});
+
+	it("gives an unbound issue its scope after the project is enrolled", async () => {
+		await withTextStore(async (fixture) => {
+			const path = `${MEMORY_PILOT_ROOT}repos/github.com/org/new/${ID}.md`;
+			await put(fixture, path, noteText());
+			reconcileAll(fixture);
+			expect(openIssues(fixture)).toEqual([["unbound", null, path]]);
+			const authority = new SqliteMemoryAuthority(
+				fixture.storage,
+				() => 20_000,
+				() => "c".repeat(32),
+			);
+			expect(
+				authority.enroll({
+					owner_subject: "owner",
+					client_id: "client",
+					consent_id: "0193b8a2-7c4e-7d10-8f00-0000000000c1",
+					role: "adapter",
+					remote: "https://github.com/org/new.git",
+					project: { kind: "new" },
+				}),
+			).toEqual({ ok: true, project_id: "c".repeat(32) });
+			expect(marker(fixture)).toBeUndefined();
+			reconcileAll(fixture);
+			expect(openIssues(fixture)).toEqual([["unbound", "c".repeat(32), path]]);
+		});
+	});
+
+	it("retires vectors of another epoch in bounded, resumable batches", async () => {
+		await withTextStore(async (fixture) => {
+			const old = "0".repeat(32);
+			for (let index = 0; index < 100; index += 1)
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_vector_state (vector_id, scope, memory_id, epoch, rev, model_generation, desired, obligation_generation, inflight_ops, uncertain_ops, confirmed_state, reconcile_state, updated_at) VALUES (?, ?, ?, ?, 1, 1, 'present', 1, 0, 0, 'present', 'settled', 1)",
+					`old-${String(index).padStart(3, "0")}`,
+					PROJECT,
+					ID,
+					old,
+				);
+			/** Count the present vectors of the old epoch. */
+			const presentOld = () =>
+				fixture.storage.sql
+					.exec<{ n: number }>(
+						"SELECT COUNT(*) AS n FROM memory_vector_state WHERE desired = 'present' AND epoch = ?",
+						old,
+					)
+					.one().n;
+			expect(fixture.coordinator.reconcileMemoryBatch()).toBe(true);
+			expect(presentOld()).toBe(100 - MEMORY_EPOCH_SWEEP_BATCH);
+			reconcileAll(fixture);
+			expect(presentOld()).toBe(0);
+			expect(marker(fixture)?.cursor).toBeNull();
+		});
+	});
+
+	it("resolves the overflow issue when the open count drops below the cap", async () => {
+		await withTextStore(async (fixture) => {
+			seedProjects(fixture);
+			for (let index = 0; index < MEMORY_ISSUES_OPEN_MAX - 1; index += 1)
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_issues (issue_id, kind, scope, subject, state, created_at, resolved_at) VALUES (?, 'unbound', NULL, ?, 'open', 1, NULL)",
+					`seed-${String(index).padStart(4, "0")}`,
+					`seed-${index}`,
+				);
+			await put(fixture, HEAD, "unbound");
+			await put(fixture, HEAD2, "unbound");
+			expect(
+				openIssues(fixture).filter(([kind]) => kind === "issue_overflow"),
+			).toHaveLength(1);
+			await remove(fixture, HEAD);
+			expect(
+				openIssues(fixture).filter(([kind]) => kind === "issue_overflow"),
+			).toEqual([]);
 		});
 	});
 });
