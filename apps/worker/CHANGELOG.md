@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.14.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.13.0...worker-v2.14.0) (2026-12-13)
+
+
+### Features
+
+* **worker:** add the memory capture route ([#261](https://github.com/moisesmorillo/vaultwire/issues/261)) ([08ca66d](https://github.com/moisesmorillo/vaultwire/commit/08ca66d486c7df828fdd2ad97e542803f448cfc5))
+
 ## [2.13.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.12.0...worker-v2.13.0) (2026-12-13)
 
 
