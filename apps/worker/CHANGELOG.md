@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.13.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.12.0...worker-v2.13.0) (2026-12-13)
+
+
+### Features
+
+* **worker:** add MCP attachment list, upload and read tools ([#256](https://github.com/moisesmorillo/vaultwire/issues/256)) ([2dab9d5](https://github.com/moisesmorillo/vaultwire/commit/2dab9d54a97f4f36d713f98860c019bdda48416b))
+
 ## [2.12.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.11.0...worker-v2.12.0) (2026-12-13)
 
 
