@@ -1,16 +1,27 @@
 import { classifyFilePath } from "@protocol/codecs/files";
 import { formatObsidianUri } from "@protocol/codecs/path";
+import { AppendHeadingTextSchema } from "@protocol/schemas/append";
 import { BaseValidationResultSchema } from "@protocol/schemas/bases";
 import { FullTextContentSchema } from "@protocol/schemas/content";
+import {
+	MAX_NOTE_REPLACEMENTS,
+	NoteReplacementSchema,
+	TaskBlockIdSchema,
+	TaskDateSchema,
+	TaskTextSchema,
+} from "@protocol/schemas/edits";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { FileHttpFailureSchema } from "@protocol/schemas/files";
 import { IdempotencyKeySchema } from "@protocol/schemas/idempotency";
 import { PathSchema } from "@protocol/schemas/path";
 import { HistoryPageEntrySchema } from "@protocol/schemas/reads";
 import {
+	MAX_SEARCH_PREFIXES,
 	SearchHitSchema,
 	SearchLimitSchema,
+	SearchPrefixSchema,
 	SearchQuerySchema,
+	SearchScopeSchema,
 } from "@protocol/schemas/search";
 import { z } from "zod";
 
@@ -75,15 +86,33 @@ export const McpValidateBaseInputSchema = z
 	.object({ content: McpBaseContentSchema })
 	.strict();
 
+/** Most wildcard tokens that one list glob may hold. A run of `*` counts once, each `?` counts once. */
+export const MAX_GLOB_WILDCARDS = 16;
+
+/**
+ * Full-path glob for `list_notes`, at most 256 UTF-16 units and 16 wildcard tokens.
+ * `*` matches inside one path segment, `**` (or a longer run of `*`) crosses segments, `?` matches
+ * one character except `/`, and every other character is literal and case-sensitive.
+ */
+export const McpListGlobSchema = z
+	.string()
+	.min(1)
+	.max(256)
+	.refine(
+		(glob) => (glob.match(/\*+|\?/g)?.length ?? 0) <= MAX_GLOB_WILDCARDS,
+		{ message: `glob has more than ${MAX_GLOB_WILDCARDS} wildcards` },
+	);
+
 /**
  * Validate note-list filters and the optional HTTPS bridge URL switch.
  *
  * The MCP application includes eligible URLs when this field is absent or true.
- * False omits the URL field.
+ * False omits the URL field. `prefix` and `glob` combine with AND.
  */
 export const McpListNotesInputSchema = z
 	.object({
 		prefix: z.string().max(1024).optional(),
+		glob: McpListGlobSchema.optional(),
 		include_large: z.boolean().optional(),
 		include_url: z.boolean().optional(),
 	})
@@ -105,15 +134,25 @@ export const McpReadNoteInputSchema = z
 	.strict();
 
 /**
- * Validate literal search bounds and the optional HTTPS bridge URL switch.
+ * Validate literal search bounds, the optional filters, and the HTTPS bridge URL switch.
  *
  * The MCP application includes eligible URLs when this field is absent or true.
+ * `prefix` is one path prefix or a list of 1 to 16. Without any filter the result is unchanged.
  */
 export const McpSearchNotesInputSchema = z
 	.object({
 		query: SearchQuerySchema,
 		limit: SearchLimitSchema.optional(),
 		include_url: z.boolean().optional(),
+		prefix: z
+			.union([
+				SearchPrefixSchema,
+				z.array(SearchPrefixSchema).min(1).max(MAX_SEARCH_PREFIXES),
+			])
+			.optional(),
+		whole_word: z.boolean().optional(),
+		scope: SearchScopeSchema.optional(),
+		include_heading: z.boolean().optional(),
 	})
 	.strict();
 
@@ -155,6 +194,90 @@ export const McpDeleteNoteInputSchema = z
 	.object({
 		path: PathSchema,
 		etag: ETagSchema,
+	})
+	.strict();
+
+/**
+ * Server-computed exact replacement at the observed ETag with a required retry key.
+ * Use exactly one form: `old_string` with `new_string` (and optional `replace_all`), or `edits`,
+ * an ordered list of 1 to 50 replacements applied all-or-nothing.
+ */
+export const McpReplaceInNoteInputSchema = z
+	.object({
+		path: PathSchema,
+		etag: ETagSchema,
+		old_string: FullTextContentSchema.optional(),
+		new_string: FullTextContentSchema.optional(),
+		replace_all: z.boolean().optional(),
+		edits: z
+			.array(NoteReplacementSchema)
+			.min(1)
+			.max(MAX_NOTE_REPLACEMENTS)
+			.optional(),
+		idempotency_key: IdempotencyKeySchema,
+	})
+	.strict()
+	.superRefine((input, ctx) => {
+		const single =
+			input.old_string !== undefined ||
+			input.new_string !== undefined ||
+			input.replace_all !== undefined;
+		if (single === (input.edits !== undefined)) {
+			ctx.addIssue({
+				code: "custom",
+				message: "use either old_string and new_string or edits",
+			});
+			return;
+		}
+		if (!single) return;
+		const item = NoteReplacementSchema.safeParse({
+			old_string: input.old_string,
+			new_string: input.new_string,
+			replace_all: input.replace_all,
+		});
+		if (!item.success)
+			for (const issue of item.error.issues)
+				ctx.addIssue({
+					code: "custom",
+					message: issue.message,
+					path: issue.path,
+				});
+	});
+
+/**
+ * Toggle one task list item at the observed ETag with a required retry key.
+ * Use exactly one selector: `task` (exact description text) or `block_id` (without `^`).
+ * `date` is the done date for `done: true`. Without it the server uses the UTC date.
+ */
+export const McpSetTaskInputSchema = z
+	.object({
+		path: PathSchema,
+		etag: ETagSchema,
+		task: TaskTextSchema.optional(),
+		block_id: TaskBlockIdSchema.optional(),
+		done: z.boolean(),
+		date: TaskDateSchema.optional(),
+		idempotency_key: IdempotencyKeySchema,
+	})
+	.strict()
+	.superRefine((input, ctx) => {
+		if ((input.task === undefined) === (input.block_id === undefined))
+			ctx.addIssue({
+				code: "custom",
+				message: "use exactly one of task or block_id",
+			});
+	});
+
+/**
+ * Read one Markdown heading section of the current note revision.
+ * The heading rule is the `append_under_heading` rule. `include_subheadings` defaults to true.
+ */
+export const McpReadSectionInputSchema = z
+	.object({
+		path: PathSchema,
+		heading: AppendHeadingTextSchema,
+		include_subheadings: z.boolean().optional(),
+		include_url: z.boolean().optional(),
 	})
 	.strict();
 
@@ -205,6 +328,12 @@ export const McpUpdateNoteToolSchema = z.toJSONSchema(McpUpdateNoteInputSchema);
 export const McpAppendToNoteToolSchema = z.toJSONSchema(
 	McpAppendToNoteInputSchema,
 );
+/** JSON Schema projection of the server-computed replacement request. */
+export const McpReplaceInNoteToolSchema = z.toJSONSchema(
+	McpReplaceInNoteInputSchema,
+);
+/** JSON Schema projection of the server-computed task toggle request. */
+export const McpSetTaskToolSchema = z.toJSONSchema(McpSetTaskInputSchema);
 /** JSON Schema projection of the canonical exact-delete request. */
 export const McpDeleteNoteToolSchema = z.toJSONSchema(McpDeleteNoteInputSchema);
 /** JSON Schema projection of the canonical exact-revision restore request. */
@@ -219,6 +348,10 @@ export const McpReadNoteToolSchema = z.toJSONSchema(McpReadNoteInputSchema);
 /** JSON Schema form consumed by the MCP SDK without duplicating input policy. */
 export const McpSearchNotesToolSchema = z.toJSONSchema(
 	McpSearchNotesInputSchema,
+);
+/** JSON Schema form consumed by the MCP SDK without duplicating input policy. */
+export const McpReadSectionToolSchema = z.toJSONSchema(
+	McpReadSectionInputSchema,
 );
 /** JSON Schema form consumed by the MCP SDK without duplicating input policy. */
 export const McpGetHistoryToolSchema = z.toJSONSchema(McpGetHistoryInputSchema);
@@ -330,9 +463,39 @@ export const McpReadNoteResultSchema = z
 	.strict();
 
 /**
+ * MCP heading-section result from one note revision.
+ * `content` starts at the heading line. `range` is in UTF-16 code units, the unit of `read_note`
+ * `offset` and `length`, so a `read_note` with that range at the same ETag returns the same text.
+ */
+export const McpReadSectionResultSchema = z
+	.object({
+		epoch: EpochSchema,
+		path: PathSchema,
+		etag: ETagSchema,
+		heading: z.string(),
+		content: z.string(),
+		range: z
+			.object({
+				offset: z.number().int().nonnegative().safe(),
+				length: z.number().int().nonnegative().safe(),
+			})
+			.strict(),
+		url: OptionalMcpNoteBridgeUrlSchema,
+	})
+	.strict()
+	.superRefine((result, ctx) => {
+		if (result.range.length !== result.content.length)
+			ctx.addIssue({
+				code: "custom",
+				message: "section range length must match its content",
+			});
+	});
+
+/**
  * MCP search result with bounded hits, coverage counts, and optional HTTPS links.
  *
- * Each URL identifies the path, not the hit's ETag or revision.
+ * Each URL identifies the path, not the hit's ETag or revision. `scan_limited` appears only for
+ * a filtered search.
  */
 export const McpSearchNotesResultSchema = z
 	.object({
@@ -346,6 +509,7 @@ export const McpSearchNotesResultSchema = z
 			.max(50),
 		indexed_files: z.number().int().nonnegative().safe(),
 		unindexed_large_files: z.number().int().nonnegative().safe(),
+		scan_limited: z.boolean().optional(),
 	})
 	.strict();
 
@@ -408,6 +572,10 @@ export const McpValidateBaseOutputSchema = z.toJSONSchema(
 export const McpListNotesOutputSchema = z.toJSONSchema(
 	McpListNotesResultSchema,
 );
+/** JSON Schema form of the heading-section result for MCP output validation. */
+export const McpReadSectionOutputSchema = z.toJSONSchema(
+	McpReadSectionResultSchema,
+);
 /** JSON Schema form of the bounded note result for MCP output validation. */
 export const McpReadNoteOutputSchema = z.toJSONSchema(McpReadNoteResultSchema);
 /** JSON Schema form of the bounded search result for MCP output validation. */
@@ -431,5 +599,7 @@ export const McpToolErrorSchema = z
 		renamed_to: PathSchema.optional(),
 		current_epoch: EpochSchema.optional(),
 		new_vault_id: FileHttpFailureSchema.shape.body.shape.new_vault_id,
+		edit_index: FileHttpFailureSchema.shape.body.shape.edit_index,
+		match_count: FileHttpFailureSchema.shape.body.shape.match_count,
 	})
 	.strict();

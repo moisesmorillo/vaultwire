@@ -2,6 +2,7 @@ import { parseETag } from "@protocol/codecs/etag";
 import { OperationIntentSchema } from "@protocol/schemas/admission";
 import { AppendHeadingTextSchema } from "@protocol/schemas/append";
 import { FullTextContentSchema } from "@protocol/schemas/content";
+import { NoteEditSchema } from "@protocol/schemas/edits";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { MutationReceiptSchema } from "@protocol/schemas/files";
 import { IdempotencyKeySchema } from "@protocol/schemas/idempotency";
@@ -88,7 +89,10 @@ export const HistoryResultSchema = z
 		}
 	});
 
-/** Strict history commands bound to their canonical descriptor and append input identity. */
+/**
+ * Strict history commands bound to their canonical descriptor and input identity.
+ * An `edit` command carries only the small edit. The Durable Object computes the new text at the exact ETag.
+ */
 export const FileCommandSchema = z.discriminatedUnion("op", [
 	z
 		.object({
@@ -130,6 +134,26 @@ export const FileCommandSchema = z.discriminatedUnion("op", [
 				ctx.addIssue({
 					code: "custom",
 					message: "append command intent is invalid",
+				});
+			}
+		}),
+	z
+		.object({
+			op: z.literal("edit"),
+			intent: OperationIntentSchema.safeExtend({ op: z.literal("edit") }),
+			edit: NoteEditSchema,
+			key: IdempotencyKeySchema,
+		})
+		.strict()
+		.superRefine((command, ctx) => {
+			if (
+				command.intent.paths.length !== 1 ||
+				command.intent.precondition.kind !== "match" ||
+				command.intent.epoch === undefined
+			) {
+				ctx.addIssue({
+					code: "custom",
+					message: "edit command intent is invalid",
 				});
 			}
 		}),

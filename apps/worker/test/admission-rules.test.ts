@@ -59,6 +59,7 @@ describe("admission rules", () => {
 		["rename", "vault:write"],
 		["append", "vault:write"],
 		["restore", "vault:write"],
+		["edit", "vault:write"],
 	] as const)("maps %s to its minimum scope", (op, scope) => {
 		expect(requiredScope(op)).toBe(scope);
 	});

@@ -10,6 +10,8 @@ import {
 	type HistoryRequest,
 	type HistoryResult,
 	MAX_APPEND_UNDER_HEADING_ENCODED_BYTES,
+	type NoteEdit,
+	noteEditIdentityBytes,
 	type OperationDescriptor,
 	OperationDescriptorSchema,
 	type OperationIntent,
@@ -360,8 +362,14 @@ function deepFreeze<T>(value: T): DeepReadonly<T> {
 	return value as DeepReadonly<T>;
 }
 
-/** Returns exact canonical command bytes or exact UTF-8 append input bytes. */
+/**
+ * Returns exact canonical command bytes: UTF-8 append input, the canonical edit identity, or the
+ * canonical rename or restore body. These bytes bind the payload hash and the admission size.
+ */
 function commandBytes(command: DeepReadonly<FileCommand>): Uint8Array {
+	if (command.op === "edit")
+		// The identity encoder only reads the frozen edit, so the readonly view is safe to pass.
+		return noteEditIdentityBytes(command.edit as NoteEdit);
 	if (command.op === "append")
 		return command.heading === undefined
 			? new TextEncoder().encode(command.content)
