@@ -376,7 +376,7 @@ describe("SQLite capacity observations", () => {
 					payload.content,
 					key,
 				);
-				expect(replay).toEqual(first);
+				expect(replay).toEqual({ ...first, replayed: true });
 				expect(captureTextStoreState(fixture.storage)).toEqual(beforeReplay);
 			},
 			undefined,

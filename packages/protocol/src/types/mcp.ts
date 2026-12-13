@@ -15,6 +15,7 @@ import type {
 	McpListNotesInputSchema,
 	McpListNotesResultSchema,
 	McpMutationOutputSchema,
+	McpPartialEditOutputSchema,
 	McpReadAttachmentInputSchema,
 	McpReadAttachmentResultSchema,
 	McpReadAttachmentUrlResultSchema,
@@ -74,6 +75,8 @@ export type McpDeleteNoteInput = z.infer<typeof McpDeleteNoteInputSchema>;
 export type McpRestoreNoteInput = z.infer<typeof McpRestoreNoteInputSchema>;
 /** Bounded epoch-bearing mutation receipt. */
 export type McpMutationOutput = z.infer<typeof McpMutationOutputSchema>;
+/** Partial-edit receipt with its optional replay flag and bounded change evidence. */
+export type McpPartialEditOutput = z.infer<typeof McpPartialEditOutputSchema>;
 
 /** Validated optional list prefix and large-note selection for MCP discovery. */
 export type McpListNotesInput = z.infer<typeof McpListNotesInputSchema>;

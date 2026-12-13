@@ -160,8 +160,20 @@ export {
 	PendingOperationSchema,
 	ReconciliationCheckpointSchema,
 } from "@protocol/schemas/device-state";
-export type { NoteEdit } from "@protocol/schemas/edits";
+export type {
+	EditChange,
+	EditChangeRegion,
+	EditChanges,
+	NoteEdit,
+} from "@protocol/schemas/edits";
 export {
+	EditChangeRegionSchema,
+	EditChangeSchema,
+	EditChangesSchema,
+	MAX_EDIT_CHANGE_REGION_CODE_POINTS,
+	MAX_EDIT_CHANGE_REGIONS,
+	MAX_EDIT_CHANGE_REGIONS_PER_EDIT,
+	MAX_EDIT_CHANGES_BYTES,
 	MAX_NOTE_EDIT_IDENTITY_BYTES,
 	MAX_NOTE_REPLACEMENTS,
 	NoteEditSchema,
@@ -255,6 +267,8 @@ export {
 	McpMutationOutputSchema,
 	McpMutationOutputToolSchema,
 	McpNoteBridgeUrlSchema,
+	McpPartialEditOutputSchema,
+	McpPartialEditOutputToolSchema,
 	McpReadAttachmentInputSchema,
 	McpReadAttachmentOutputSchema,
 	McpReadAttachmentResultSchema,
@@ -563,6 +577,7 @@ export type {
 	McpListNotesInput,
 	McpListNotesResult,
 	McpMutationOutput,
+	McpPartialEditOutput,
 	McpReadAttachmentInput,
 	McpReadAttachmentResult,
 	McpReadAttachmentUrlResult,

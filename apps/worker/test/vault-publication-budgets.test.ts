@@ -660,7 +660,7 @@ describe("maximum native publication workloads", () => {
 							replay.key,
 						),
 				);
-				expect(replayed).toEqual(updated);
+				expect(replayed).toEqual({ ...updated, replayed: true });
 				await settle(replay.ticket, "replay");
 				expect(captureTextStoreState(storage)).toEqual(successfulState);
 				const rejection = await authorize(updateIntent, "rejection");

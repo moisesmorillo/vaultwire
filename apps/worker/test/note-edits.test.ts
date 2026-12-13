@@ -11,7 +11,25 @@ describe("applyReplacements", () => {
 			applyReplacements("# T\r\n- [ ] a\r\n- [ ] b\r\n", [
 				{ old_string: "- [ ] b", new_string: "- [x] b" },
 			]),
-		).toEqual({ ok: true, content: "# T\r\n- [ ] a\r\n- [x] b\r\n" });
+		).toEqual({
+			ok: true,
+			changes: [
+				{
+					edit_index: 0,
+					match_count: 1,
+					regions: [
+						{
+							offset: 14,
+							length: 7,
+							text: "- [x] b",
+							before: "# T\r\n- [ ] a\r\n",
+							after: "\r\n",
+						},
+					],
+				},
+			],
+			content: "# T\r\n- [ ] a\r\n- [x] b\r\n",
+		});
 	});
 
 	it("reports the index of a missing match", () => {
@@ -37,7 +55,7 @@ describe("applyReplacements", () => {
 			applyReplacements("x-x-x", [
 				{ old_string: "x", new_string: "y", replace_all: true },
 			]),
-		).toEqual({ ok: true, content: "y-y-y" });
+		).toEqual({ ok: true, changes: expect.any(Array), content: "y-y-y" });
 	});
 
 	it("applies an ordered list on the evolving text", () => {
@@ -46,7 +64,7 @@ describe("applyReplacements", () => {
 				{ old_string: "one", new_string: "three" },
 				{ old_string: "three two", new_string: "done" },
 			]),
-		).toEqual({ ok: true, content: "done" });
+		).toEqual({ ok: true, changes: expect.any(Array), content: "done" });
 	});
 
 	it("matches exact code units without Unicode or case normalization", () => {
@@ -62,12 +80,12 @@ describe("applyReplacements", () => {
 	it("does not interpret replacement patterns", () => {
 		expect(
 			applyReplacements("a", [{ old_string: "a", new_string: "$&$&$'" }]),
-		).toEqual({ ok: true, content: "$&$&$'" });
+		).toEqual({ ok: true, changes: expect.any(Array), content: "$&$&$'" });
 		expect(
 			applyReplacements("a a", [
 				{ old_string: "a", new_string: "$1", replace_all: true },
 			]),
-		).toEqual({ ok: true, content: "$1 $1" });
+		).toEqual({ ok: true, changes: expect.any(Array), content: "$1 $1" });
 	});
 });
 
@@ -94,6 +112,7 @@ describe("setTask", () => {
 		const result = setTask(note, { text: "Ship release" }, true, "2026-12-12");
 		expect(result).toEqual({
 			ok: true,
+			changes: expect.any(Array),
 			content: note.replace(
 				"# Today\n- [ ] Ship release\n",
 				"# Today\n- [x] Ship release ✅ 2026-12-12\n",
@@ -118,12 +137,17 @@ describe("setTask", () => {
 		);
 		expect(
 			setTask("- [ ]   Padded  \n", { text: "Padded" }, true, "2026-12-12"),
-		).toEqual({ ok: true, content: "- [x]   Padded ✅ 2026-12-12  \n" });
+		).toEqual({
+			ok: true,
+			changes: expect.any(Array),
+			content: "- [x]   Padded ✅ 2026-12-12  \n",
+		});
 	});
 
 	it("inserts the done date before a trailing block id", () => {
 		expect(setTask(note, { block_id: "notes-1" }, true, "2026-12-12")).toEqual({
 			ok: true,
+			changes: expect.any(Array),
 			content: note.replace(
 				"- [ ] Ship release notes ^notes-1",
 				"- [x] Ship release notes ✅ 2026-12-12 ^notes-1",
@@ -136,6 +160,7 @@ describe("setTask", () => {
 			setTask(note, { text: "Write report" }, false, "2026-12-12"),
 		).toEqual({
 			ok: true,
+			changes: expect.any(Array),
 			content: note.replace(
 				"* [x] Write report ✅ 2026-12-01",
 				"* [ ] Write report",
@@ -145,7 +170,7 @@ describe("setTask", () => {
 		if (!done.ok) throw new Error("expected toggle");
 		expect(
 			setTask(done.content, { block_id: "notes-1" }, false, "2026-12-13"),
-		).toEqual({ ok: true, content: note });
+		).toEqual({ ok: true, changes: expect.any(Array), content: note });
 	});
 
 	it("finds a body task when frontmatter holds a fence opener", () => {
@@ -153,6 +178,7 @@ describe("setTask", () => {
 			"---\n# Tasks\nnote: |\n  ```\n---\n# Tasks\n- [ ] ship it\n";
 		expect(setTask(fenced, { text: "ship it" }, true, "2026-12-12")).toEqual({
 			ok: true,
+			changes: expect.any(Array),
 			content: fenced.replace("- [ ] ship it", "- [x] ship it ✅ 2026-12-12"),
 		});
 	});
@@ -163,6 +189,7 @@ describe("setTask", () => {
 			setTask(line, { text: "Do X 📅 2026-01-05" }, false, "2026-12-12"),
 		).toEqual({
 			ok: true,
+			changes: expect.any(Array),
 			content: "- [ ] Do X 📅 2026-01-05\n",
 		});
 		expect(
@@ -172,7 +199,11 @@ describe("setTask", () => {
 				false,
 				"2026-12-12",
 			),
-		).toEqual({ ok: true, content: "- [ ] Do X ^a-1\n" });
+		).toEqual({
+			ok: true,
+			changes: expect.any(Array),
+			content: "- [ ] Do X ^a-1\n",
+		});
 	});
 
 	it("replaces a stale done date instead of adding a second one", () => {
@@ -185,6 +216,7 @@ describe("setTask", () => {
 			),
 		).toEqual({
 			ok: true,
+			changes: expect.any(Array),
 			content: "- [x] Do X ✅ 2026-12-12 📅 2026-01-05 ^a-1\n",
 		});
 		expect(
@@ -194,7 +226,11 @@ describe("setTask", () => {
 				true,
 				"2026-12-12",
 			),
-		).toEqual({ ok: true, content: "- [x] Do X ✅ 2026-12-12\n" });
+		).toEqual({
+			ok: true,
+			changes: expect.any(Array),
+			content: "- [x] Do X ✅ 2026-12-12\n",
+		});
 	});
 
 	it("matches the text selector with a done date anywhere removed", () => {
@@ -205,7 +241,11 @@ describe("setTask", () => {
 				false,
 				"2026-12-12",
 			),
-		).toEqual({ ok: true, content: "- [ ] Pay rent\n" });
+		).toEqual({
+			ok: true,
+			changes: expect.any(Array),
+			content: "- [ ] Pay rent\n",
+		});
 	});
 
 	it("reports an unchanged task without content", () => {
@@ -220,6 +260,7 @@ describe("setTask", () => {
 		).toMatchObject({ ok: true });
 		expect(setTask(note, { text: "Quoted task" }, true, "2026-12-12")).toEqual({
 			ok: true,
+			changes: expect.any(Array),
 			content: note.replace(
 				"> - [ ] Quoted task",
 				"> - [x] Quoted task ✅ 2026-12-12",
@@ -261,7 +302,11 @@ describe("applyNoteEdit", () => {
 				{ kind: "set_task", selector: { text: "a" }, done: true },
 				"2026-12-12",
 			),
-		).toEqual({ ok: true, content: "- [x] a ✅ 2026-12-12" });
+		).toEqual({
+			ok: true,
+			changes: expect.any(Array),
+			content: "- [x] a ✅ 2026-12-12",
+		});
 		expect(
 			applyNoteEdit(
 				"- [ ] a",
@@ -273,7 +318,11 @@ describe("applyNoteEdit", () => {
 				},
 				"2026-12-12",
 			),
-		).toEqual({ ok: true, content: "- [x] a ✅ 2026-01-02" });
+		).toEqual({
+			ok: true,
+			changes: expect.any(Array),
+			content: "- [x] a ✅ 2026-01-02",
+		});
 		expect(
 			applyNoteEdit(
 				"abc",
@@ -283,6 +332,6 @@ describe("applyNoteEdit", () => {
 				},
 				"2026-12-12",
 			),
-		).toEqual({ ok: true, content: "aBc" });
+		).toEqual({ ok: true, changes: expect.any(Array), content: "aBc" });
 	});
 });

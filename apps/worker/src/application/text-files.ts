@@ -6,6 +6,7 @@ import type {
 	BlobDeclaration,
 	CurrentEpochOperation,
 	CurrentEpochResult,
+	EditChanges,
 	IdempotencyKey,
 	OperationDescriptor,
 	OperationIntent,
@@ -25,6 +26,7 @@ import {
 } from "@worker/application/admission-budget";
 import type { BlobVaultGateway } from "@worker/application/blobs";
 import { tryAcquireBodySlot } from "@worker/application/body-budget";
+import { singleRegionChanges } from "@worker/application/edit-evidence";
 import { FileOperationDenied } from "@worker/application/files";
 import {
 	matchingHeadingLines,
@@ -79,13 +81,14 @@ export interface TextVaultGateway extends BlobVaultGateway {
  * after leading YAML frontmatter, so frontmatter lines never match and never open a fence, and
  * the frontmatter bytes stay unchanged. When none matches and the request starts with one to six
  * `#` and whitespace, the lookup retries once without that prefix. Returns undefined when
- * neither lookup matches.
+ * neither lookup matches. Otherwise returns the new content and `offset`, the UTF-16 position
+ * of `text` in it.
  */
-export function appendTextUnderHeading(
+export function appendTextUnderHeadingAt(
 	content: string,
 	heading: string,
 	text: string,
-): string | undefined {
+): { content: string; offset: number } | undefined {
 	const outline = outlineMarkdown(content, { skipFrontmatter: true });
 	const { lines } = outline;
 	const first = matchingHeadingLines(outline, heading)[0] ?? -1;
@@ -104,9 +107,37 @@ export function appendTextUnderHeading(
 		}
 	}
 	if (insertion < content.length)
-		return `${content.slice(0, insertion)}${text}${lineEnding}${content.slice(insertion)}`;
+		return {
+			content: `${content.slice(0, insertion)}${text}${lineEnding}${content.slice(insertion)}`,
+			offset: insertion,
+		};
 	const prefix = /(?:\r\n|\n|\r)$/.test(content) ? "" : lineEnding;
-	return `${content}${prefix}${text}`;
+	return {
+		content: `${content}${prefix}${text}`,
+		offset: content.length + prefix.length,
+	};
+}
+
+/**
+ * Apply the `appendTextUnderHeadingAt` rule and return the new content with its change evidence:
+ * one entry whose region is the appended text in the new content. Returns undefined when no
+ * heading matches.
+ */
+export function appendUnderHeadingWithChanges(
+	content: string,
+	heading: string,
+	text: string,
+): { content: string; changes: EditChanges } | undefined {
+	const appended = appendTextUnderHeadingAt(content, heading, text);
+	if (appended === undefined) return undefined;
+	return {
+		content: appended.content,
+		changes: singleRegionChanges(
+			appended.content,
+			appended.offset,
+			text.length,
+		),
+	};
 }
 
 /**

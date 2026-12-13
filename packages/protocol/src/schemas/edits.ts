@@ -126,3 +126,123 @@ export function noteEditIdentityBytes(edit: NoteEdit): Uint8Array {
 				};
 	return new TextEncoder().encode(JSON.stringify(canonical));
 }
+
+/** Most regions that one change entry keeps. The entry still counts every match. */
+export const MAX_EDIT_CHANGE_REGIONS_PER_EDIT = 16;
+
+/** Most regions that all change entries of one operation keep together. */
+export const MAX_EDIT_CHANGE_REGIONS = 64;
+
+/** Most Unicode code points in one region's `before`, `text`, and `after` together. */
+export const MAX_EDIT_CHANGE_REGION_CODE_POINTS = 512;
+
+/** Most UTF-8 bytes of the serialized JSON of all change entries of one operation. */
+export const MAX_EDIT_CHANGES_BYTES = 16_384;
+
+/** Count Unicode code points; a surrogate pair counts once and a lone surrogate counts once. */
+function codePointCount(value: string): number {
+	let count = 0;
+	for (const _ of value) count += 1;
+	return count;
+}
+
+/**
+ * One changed range of the final note, with a bounded context window.
+ * `offset` and `length` are UTF-16 code units in the published note, the units of `read_note`.
+ * `text` is the range text, or a prefix of it when the entry is `truncated`. A deletion is a
+ * zero-length range with empty `text`. `before` and `after` are the text right before the range
+ * start and right after the range end. The three strings hold at most 512 code points together.
+ */
+export const EditChangeRegionSchema = z
+	.object({
+		offset: z.number().int().nonnegative().safe(),
+		length: z.number().int().nonnegative().safe(),
+		text: z.string(),
+		before: z.string(),
+		after: z.string(),
+	})
+	.strict()
+	.superRefine((region, ctx) => {
+		if (region.text.length > region.length)
+			ctx.addIssue({
+				code: "custom",
+				message: "region text is longer than its range",
+			});
+		if (
+			codePointCount(region.before) +
+				codePointCount(region.text) +
+				codePointCount(region.after) >
+			MAX_EDIT_CHANGE_REGION_CODE_POINTS
+		)
+			ctx.addIssue({ code: "custom", message: "region is too large" });
+	});
+
+/**
+ * Evidence for one edit of a partial-edit operation. `edit_index` is the zero-based edit
+ * position; `match_count` counts every match, also the ones without a kept region.
+ * `truncated` marks an entry that lost a region or part of a region text to a limit.
+ * `superseded` marks an entry whose kept text a later edit of the same operation changed;
+ * such an entry keeps no regions, and the agent must read the note to verify it.
+ */
+export const EditChangeSchema = z
+	.object({
+		edit_index: z
+			.number()
+			.int()
+			.nonnegative()
+			.max(MAX_NOTE_REPLACEMENTS - 1),
+		match_count: z.number().int().min(1).safe(),
+		regions: z
+			.array(EditChangeRegionSchema)
+			.max(MAX_EDIT_CHANGE_REGIONS_PER_EDIT),
+		truncated: z.literal(true).optional(),
+		superseded: z.literal(true).optional(),
+	})
+	.strict()
+	.superRefine((change, ctx) => {
+		if (change.superseded === true && change.regions.length > 0)
+			ctx.addIssue({
+				code: "custom",
+				message: "a superseded entry keeps no regions",
+			});
+		if (change.regions.length > change.match_count)
+			ctx.addIssue({
+				code: "custom",
+				message: "an entry keeps more regions than matches",
+			});
+	});
+
+/**
+ * Bounded change evidence of one committed partial edit, one entry for each edit in order.
+ * It is evidence, not full verification: all entries keep at most 64 regions, and the
+ * serialized JSON is at most 16 KiB of UTF-8.
+ */
+export const EditChangesSchema = z
+	.array(EditChangeSchema)
+	.min(1)
+	.max(MAX_NOTE_REPLACEMENTS)
+	.superRefine((changes, ctx) => {
+		if (changes.some((change, index) => change.edit_index !== index))
+			ctx.addIssue({
+				code: "custom",
+				message: "entries must follow the edit order",
+			});
+		const regions = changes.reduce(
+			(total, change) => total + change.regions.length,
+			0,
+		);
+		if (regions > MAX_EDIT_CHANGE_REGIONS)
+			ctx.addIssue({ code: "custom", message: "too many change regions" });
+		if (
+			new TextEncoder().encode(JSON.stringify(changes)).byteLength >
+			MAX_EDIT_CHANGES_BYTES
+		)
+			ctx.addIssue({ code: "custom", message: "change evidence too large" });
+	});
+
+/** One changed range of the final note with its context window. */
+export type EditChangeRegion = z.infer<typeof EditChangeRegionSchema>;
+/** Evidence for one edit of a partial-edit operation. */
+export type EditChange = z.infer<typeof EditChangeSchema>;
+/** Bounded change evidence of one committed partial edit. */
+export type EditChanges = z.infer<typeof EditChangesSchema>;

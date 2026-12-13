@@ -2,6 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import type { AuthorizationContext } from "@vaultwire/protocol";
+import failuresText from "@worker/../skills/vaultwire/references/failures.md";
 import skillText from "@worker/../skills/vaultwire/SKILL.md";
 import productionWorker from "@worker/index";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
@@ -22,8 +23,11 @@ const MODERN = "2026-07-28";
 /** SEP-2640 extension identifier that the server declares in its capabilities. */
 const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
 
-/** URI of the one served skill file. */
+/** URI of the served skill entry file. */
 const SKILL_URI = "skill://vaultwire/SKILL.md";
+
+/** URI of the failure and recovery reference that the skill loads on demand. */
+const FAILURES_URI = "skill://vaultwire/references/failures.md";
 
 /** The OAuth provider challenge for a request without a valid bearer token. */
 const OAUTH_CHALLENGE =
@@ -206,8 +210,8 @@ describe("MCP skills extension (2026-07-28)", () => {
 			]),
 		).toEqual([["vaultwire", SKILL_URI]]);
 		expect(
-			listed.result?.skills?.[0]?.resources.map((file) => file.uri),
-		).toEqual([SKILL_URI]);
+			listed.result?.skills?.[0]?.resources.map((file) => file.uri).sort(),
+		).toEqual([SKILL_URI, FAILURES_URI]);
 		expect(listed.result).toMatchObject({ ttlMs: 0, cacheScope: "private" });
 
 		const got = (await (
@@ -220,6 +224,12 @@ describe("MCP skills extension (2026-07-28)", () => {
 		).json()) as RpcBody;
 		expect(read.result?.contents?.[0]?.uri).toBe(SKILL_URI);
 		expect(read.result?.contents?.[0]?.text).toBe(skillText);
+
+		const reference = (await (
+			await send(modernRequest(token, "resources/read", { uri: FAILURES_URI }))
+		).json()) as RpcBody;
+		expect(reference.result?.contents?.[0]?.uri).toBe(FAILURES_URI);
+		expect(reference.result?.contents?.[0]?.text).toBe(failuresText);
 	});
 
 	it.each(SKILL_REQUESTS)(
@@ -295,8 +305,19 @@ describe("MCP skills resources (2026-07-28)", () => {
 				}),
 			)
 		).json()) as RpcBody;
-		expect(directory.result?.resources?.map((entry) => entry.uri)).toEqual([
-			SKILL_URI,
+		expect(
+			directory.result?.resources?.map((entry) => entry.uri).sort(),
+		).toEqual([SKILL_URI, "skill://vaultwire/references"]);
+
+		const references = (await (
+			await send(
+				modernRequest(token, "resources/directory/read", {
+					uri: "skill://vaultwire/references",
+				}),
+			)
+		).json()) as RpcBody;
+		expect(references.result?.resources?.map((entry) => entry.uri)).toEqual([
+			FAILURES_URI,
 		]);
 	});
 

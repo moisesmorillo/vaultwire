@@ -3,6 +3,7 @@ import {
 	type AppendUnderHeadingRequest,
 	type AuthorizationContext,
 	decodeStrictBase64,
+	type EditChanges,
 	type FileCommand,
 	type FileFailure,
 	MAX_NOTE_EDIT_IDENTITY_BYTES,
@@ -46,7 +47,9 @@ export interface McpAttachmentIdentity {
 
 /**
  * Result of one MCP write with its operation-specific epoch and response owner.
- * A successful attachment upload also carries the stored byte identity.
+ * A successful attachment upload also carries the stored byte identity. `replayed` marks a
+ * receipt of an earlier commit with the same key, and `changes` is the bounded evidence of a new
+ * partial-edit commit. The transport decides which tools show these two members.
  */
 export type McpMutationOutcome =
 	| {
@@ -55,6 +58,8 @@ export type McpMutationOutcome =
 			etag: string;
 			owner: McpReadOwner;
 			attachment?: McpAttachmentIdentity;
+			replayed?: true;
+			changes?: EditChanges;
 	  }
 	| {
 			ok: false;
@@ -138,6 +143,8 @@ async function runMutation(
 			epoch: current.current_epoch,
 			etag: result.response.body.etag,
 			owner,
+			...(result.replayed === true ? { replayed: true as const } : {}),
+			...(result.changes === undefined ? {} : { changes: result.changes }),
 		};
 	const refreshed = await gateway.getCurrentEpoch(identity, op);
 	if (!refreshed.ok) return { ok: false, failure: refreshed.failure, owner };

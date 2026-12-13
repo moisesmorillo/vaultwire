@@ -320,7 +320,7 @@ describe("native conditional text storage", () => {
 					content,
 					authorized.idempotencyKey,
 				),
-			).toEqual(first);
+			).toEqual({ ...first, replayed: true });
 			expect(
 				fixture.storage.sql
 					.exec(
@@ -861,7 +861,7 @@ describe("native conditional text storage", () => {
 				"original",
 				"replay-key-001",
 			);
-			expect(retry).toEqual(original);
+			expect(retry).toEqual({ ...original, replayed: true });
 			const changedRetry = await commitMutation(
 				fixture,
 				await putIntent(path, "changed", { kind: "absent" }),

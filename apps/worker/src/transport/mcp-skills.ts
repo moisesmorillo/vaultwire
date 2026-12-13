@@ -3,13 +3,20 @@ import {
 	SkillCatalog,
 	type SkillsExtension,
 } from "@modelcontextprotocol/server/ext/skills";
+import vaultwireFailuresText from "@worker/../skills/vaultwire/references/failures.md";
 import vaultwireSkillText from "@worker/../skills/vaultwire/SKILL.md";
 
 /**
- * Catalog key of the one served skill file. The SDK serves it at `skill://vaultwire/SKILL.md`.
+ * Catalog key of the skill entry file. The SDK serves it at `skill://vaultwire/SKILL.md`.
  * The folder name equals the skill `name`, as the Agent Skills format requires.
  */
 const VAULTWIRE_SKILL_FILE = "vaultwire/SKILL.md";
+
+/**
+ * Catalog key of the failure and recovery reference. The SDK serves it at
+ * `skill://vaultwire/references/failures.md`, and clients load it on demand from the skill link.
+ */
+const VAULTWIRE_FAILURES_FILE = "vaultwire/references/failures.md";
 
 /** Content-free log line for a skill catalog that did not load. It holds no message, path, or text. */
 const SKILLS_UNAVAILABLE_LOG = JSON.stringify({
@@ -30,8 +37,9 @@ export function logMcpSkillsUnavailable(): void {
 /**
  * Build a strict skill catalog from in-memory skill files and fail open.
  * `files` maps catalog paths such as `vaultwire/SKILL.md` to file text. The default is the
- * bundled `apps/worker/skills/vaultwire/SKILL.md` text, so the served file and the repository
- * file cannot drift. Strict loading turns each skill problem into a load failure. On any
+ * bundled text of `apps/worker/skills/vaultwire/SKILL.md` and
+ * `apps/worker/skills/vaultwire/references/failures.md`, so the served files and the repository
+ * files cannot drift. Strict loading turns each skill problem into a load failure. On any
  * failure, the promise resolves to undefined and writes exactly one `console.error` line
  * `{"event":"mcp_skills_unavailable"}` without the error text, so skills stay optional and
  * tools keep working. The promise never rejects.
@@ -39,6 +47,7 @@ export function logMcpSkillsUnavailable(): void {
 export async function loadVaultwireSkills(
 	files: Record<string, string> = {
 		[VAULTWIRE_SKILL_FILE]: vaultwireSkillText,
+		[VAULTWIRE_FAILURES_FILE]: vaultwireFailuresText,
 	},
 ): Promise<SkillsExtension | undefined> {
 	try {

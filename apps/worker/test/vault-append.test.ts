@@ -432,7 +432,7 @@ describe("native append commands", () => {
 				admission.ticket.id,
 				command,
 			);
-			expect(replay).toEqual(first);
+			expect(replay).toEqual({ ...first, replayed: true });
 			expect(
 				fixture.storage.sql
 					.exec("SELECT rev, content FROM files WHERE path = ?", path)

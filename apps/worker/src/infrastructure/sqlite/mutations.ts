@@ -328,7 +328,11 @@ export class SqliteMutationCoordinator {
 		});
 	}
 
-	/** Replay one canonical receipt and settle only its matching current ticket claim. */
+	/**
+	 * Replay one canonical receipt and settle only its matching current ticket claim.
+	 * The result has `replayed: true`. The flag is not stored, so the receipt row and its byte
+	 * accounting stay as the first commit wrote them.
+	 */
 	private replayReceiptInTransaction(
 		tx: VaultTransaction,
 		context: AuthorizationContext,
@@ -367,7 +371,7 @@ export class SqliteMutationCoordinator {
 				operation,
 				ticketId,
 			);
-		return { ok: true, response };
+		return { ok: true, response, replayed: true };
 	}
 
 	/** Recheck active ticket and key ownership before a bounded append reads current text. */

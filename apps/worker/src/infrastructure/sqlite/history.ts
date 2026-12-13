@@ -1,5 +1,6 @@
 import type {
 	AuthorizationContext,
+	EditChanges,
 	FileFailure,
 	HistoryRequest,
 	NoteEdit,
@@ -23,7 +24,7 @@ import {
 	prepareHistoryCommand,
 } from "@worker/application/history";
 import { applyNoteEdit } from "@worker/application/note-edits";
-import { appendTextUnderHeading } from "@worker/application/text-files";
+import { appendUnderHeadingWithChanges } from "@worker/application/text-files";
 import {
 	assertPolicyInTransaction,
 	type VaultTransaction,
@@ -62,11 +63,14 @@ type EditCommand = Extract<ReadonlyCommand, { readonly op: "edit" }>;
 
 /**
  * Pure text transform for a computed publication. It reads the current text snapshot and returns
- * the new text, or a typed failure that publishes nothing.
+ * the new text, or a typed failure that publishes nothing. A partial edit also returns bounded
+ * `changes` evidence in the coordinates of the new text.
  */
 type ComputeText = (
 	current: string,
-) => { ok: true; content: string } | { ok: false; failure: FileFailure };
+) =>
+	| { ok: true; content: string; changes?: EditChanges }
+	| { ok: false; failure: FileFailure };
 /** Rename command with a complete source and destination descriptor. */
 type RenameCommand = Extract<ReadonlyCommand, { readonly op: "rename" }>;
 /** Restore command with an exact retained revision and destination precondition. */
@@ -216,13 +220,16 @@ export class SqliteHistoryStore {
 			command.intent.paths[0],
 			operation,
 			(current) => {
-				const content =
-					heading === undefined
-						? current + command.content
-						: appendTextUnderHeading(current, heading, command.content);
-				return content === undefined
+				if (heading === undefined)
+					return { ok: true, content: current + command.content };
+				const appended = appendUnderHeadingWithChanges(
+					current,
+					heading,
+					command.content,
+				);
+				return appended === undefined
 					? { ok: false, failure: { kind: "heading_not_found" } }
-					: { ok: true, content };
+					: { ok: true, ...appended };
 			},
 		);
 	}
@@ -258,6 +265,8 @@ export class SqliteHistoryStore {
 	 * the preconditions again. So an append retries on the new text, and an exact-ETag edit fails
 	 * there with the coordinator's `precondition_failed` details instead of a bare failure.
 	 * Only live text rows qualify. Blob rows return `unsupported_append_kind`.
+	 * The result carries the transform's `changes` only when this call publishes a new revision;
+	 * a replayed receipt never carries them.
 	 */
 	private async commitComputedText(
 		context: AuthorizationContext,
@@ -337,7 +346,7 @@ export class SqliteHistoryStore {
 				byte.toString(16).padStart(2, "0"),
 			).join("");
 			try {
-				return this.coordinator.commit(
+				const result = this.coordinator.commit(
 					context,
 					operation,
 					ticketId,
@@ -369,6 +378,11 @@ export class SqliteHistoryStore {
 						);
 					},
 				);
+				return result.ok &&
+					result.replayed !== true &&
+					computed.changes !== undefined
+					? { ...result, changes: computed.changes }
+					: result;
 			} catch (error) {
 				if (error instanceof RetryAppend) continue;
 				if (

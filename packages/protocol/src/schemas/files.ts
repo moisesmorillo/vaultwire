@@ -4,6 +4,7 @@ import {
 } from "@protocol/schemas/admission";
 import { BlobGcFailureSchema } from "@protocol/schemas/blob-gc";
 import { FullTextContentSchema } from "@protocol/schemas/content";
+import { EditChangesSchema } from "@protocol/schemas/edits";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { PathSchema } from "@protocol/schemas/path";
 import { VaultIdSchema } from "@protocol/schemas/vault";
@@ -512,9 +513,20 @@ export const MutationReceiptSchema = z
 	})
 	.strict();
 
-/** Result of committing a mutation and its compact receipt. */
+/**
+ * Result of committing a mutation and its compact receipt.
+ * `replayed` marks a receipt returned for an earlier commit with the same key. `changes` is the
+ * bounded evidence of a new partial-edit commit. Neither member is stored in the receipt.
+ */
 export const TextMutationResultSchema = z.discriminatedUnion("ok", [
-	z.object({ ok: z.literal(true), response: MutationReceiptSchema }).strict(),
+	z
+		.object({
+			ok: z.literal(true),
+			response: MutationReceiptSchema,
+			replayed: z.literal(true).optional(),
+			changes: EditChangesSchema.optional(),
+		})
+		.strict(),
 	z.object({ ok: z.literal(false), failure: FileFailureSchema }).strict(),
 ]);
 

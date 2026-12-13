@@ -3,6 +3,7 @@ import {
 	callTool,
 	currentEpoch,
 	mutationReceipt,
+	partialEditReceipt,
 	readNote,
 	toolResult,
 } from "@worker/test-fixtures/f2-mcp-tools";
@@ -112,7 +113,7 @@ describe("partial edit benchmark", () => {
 			new_string: done,
 			idempotency_key: `bench-${crypto.randomUUID()}`,
 		};
-		await mutationReceipt(
+		await partialEditReceipt(
 			await callTool(token, "replace_in_note", partialArgs),
 		);
 		const partialMs = performance.now() - partialStart;
