@@ -42,6 +42,12 @@ export interface FlushReport {
 	};
 	/** Entries that stay staged: `uncertain` may have reached the server, `deferred` did not. */
 	pending: { uncertain: number; deferred: number };
+	/**
+	 * Acknowledged entries that stay staged, because the deadline came between the server
+	 * reply and the local delete. They also count in `acknowledged`. The next flush sends
+	 * them again with the same key, and the server answers from its receipt.
+	 */
+	acknowledged_not_deleted: number;
 	/** Entries that moved to the owner list, for example after `operation_expired`. */
 	unresolved: number;
 	/** One line for the user, or `undefined` when there was nothing to report. */
@@ -132,6 +138,10 @@ function reportMessage(
 	const { uncertain, deferred } = report.pending;
 	if (uncertain > 0) parts.push(`${uncertain} uncertain`);
 	if (deferred > 0) parts.push(`${deferred} deferred`);
+	if (report.acknowledged_not_deleted > 0)
+		parts.push(
+			`${report.acknowledged_not_deleted} acknowledged but still staged`,
+		);
 	if (report.unresolved > 0)
 		parts.push(`${report.unresolved} need owner review`);
 	return parts.length > 0
@@ -161,23 +171,37 @@ interface FlushProgress {
 	total: number;
 	/** Entries that have a final fate in this flush. */
 	done: number;
-	/** Whether a capture request of the current entry is on the wire. */
-	sending: boolean;
+	/**
+	 * State of the current entry after its handshake: `sending` while the capture request is
+	 * on the wire, then its fate from the reply until the local store has it. `null` between
+	 * entries.
+	 */
+	current: { kind: "sending" } | Fate | null;
 }
 
 /**
- * Report of `progress` at this moment. The entry on the wire counts as uncertain, because it
- * can reach the server. Every entry that the flush did not finish counts as deferred.
+ * Report of `progress` at this moment. The current entry counts by its state:
+ * - on the wire: uncertain, because it can reach the server;
+ * - acknowledged by the server: acknowledged, and also acknowledged but not deleted;
+ * - `operation_expired`: unresolved, and the next flush finds it again.
+ * Every other entry that the flush did not finish counts as deferred.
  */
 function snapshot(progress: FlushProgress): FlushReport {
 	const report: Omit<FlushReport, "message"> = {
 		acknowledged: { ...progress.report.acknowledged },
 		pending: { ...progress.report.pending },
+		acknowledged_not_deleted: progress.report.acknowledged_not_deleted,
 		unresolved: progress.report.unresolved,
 	};
 	const open = progress.total - progress.done;
-	if (progress.sending && open > 0) report.pending.uncertain += 1;
-	report.pending.deferred += Math.max(0, open - (progress.sending ? 1 : 0));
+	const current = open > 0 ? progress.current : null;
+	if (current?.kind === "sending") report.pending.uncertain += 1;
+	else if (current?.kind === "acknowledged") {
+		report.acknowledged[current.result] += 1;
+		report.acknowledged_not_deleted += 1;
+	} else if (current?.kind === "unresolved") report.unresolved += 1;
+	else if (current?.kind === "pending") report.pending[current.result] += 1;
+	report.pending.deferred += Math.max(0, open - (current ? 1 : 0));
 	return { ...report, message: reportMessage(report) };
 }
 
@@ -209,11 +233,12 @@ export async function flushStaged(
 				failed: 0,
 			},
 			pending: { uncertain: 0, deferred: 0 },
+			acknowledged_not_deleted: 0,
 			unresolved: 0,
 		},
 		total: 0,
 		done: 0,
-		sending: false,
+		current: null,
 	};
 	const controller = new AbortController();
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -281,7 +306,7 @@ async function flushWithin(
 		entry = { ...entry, attempts: entry.attempts + 1 };
 		await replaceEntry(runtime, item, entry);
 		if (signal.aborted) return;
-		progress.sending = true;
+		progress.current = { kind: "sending" };
 		const reply = await capture(runtime, {
 			origin: binding.origin,
 			token,
@@ -289,8 +314,8 @@ async function flushWithin(
 			signal,
 			request: toCaptureRequest(entry, entry.epoch ?? ""),
 		});
-		if (signal.aborted) return;
 		const fate = fateOf(reply);
+		progress.current = fate;
 		if (fate.kind === "acknowledged") {
 			await replaceEntry(runtime, entry, null);
 			if (reply.kind === "reply" && reply.status === 409)
@@ -311,7 +336,7 @@ async function flushWithin(
 			await replaceEntry(runtime, entry, null);
 			report.unresolved += 1;
 		} else report.pending[fate.result] += 1;
-		progress.sending = false;
+		progress.current = null;
 		progress.done += 1;
 	}
 }

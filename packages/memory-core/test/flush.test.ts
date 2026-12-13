@@ -1,4 +1,5 @@
-import { writeFile } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -274,5 +275,28 @@ describe("flushStaged", () => {
 		}));
 		const deferred = await flushStaged(runtime, context);
 		expect(deferred.message).toBe("Vaultwire memory: 1 deferred.");
+	});
+
+	it("reports an acknowledged entry that the deadline kept staged as acknowledged", async () => {
+		let lock = "";
+		const { runtime, context } = await stagedOne(() => {
+			writeFileSync(
+				lock,
+				JSON.stringify({ pid: process.pid, host: hostname(), token: "other" }),
+			);
+			return {
+				status: 200,
+				body: { result: "created", memory_id: MEMORY_A, etag: `"${EPOCH}.1"` },
+			};
+		});
+		lock = join(runtime.directories.state, "staging", "claude-1.json.lock");
+		const report = await flushStaged(runtime, context, { budgetMs: 400 });
+		await rm(lock, { force: true });
+		expect(report.acknowledged.created).toBe(1);
+		expect(report.acknowledged_not_deleted).toBe(1);
+		expect(report.pending).toEqual({ uncertain: 0, deferred: 0 });
+		expect(report.message).toBe(
+			"Vaultwire memory: 1 created, 1 acknowledged but still staged.",
+		);
 	});
 });
