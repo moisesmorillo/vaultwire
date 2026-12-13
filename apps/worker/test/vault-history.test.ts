@@ -507,7 +507,7 @@ describe("native history mutations", () => {
 					replayCommand,
 					replayKey,
 				),
-			).toEqual(first);
+			).toEqual({ ...first, replayed: true });
 			expect(captureTextStoreState(fixture.storage)).toEqual(afterDelete);
 		});
 	});
@@ -588,7 +588,7 @@ describe("native history mutations", () => {
 					command,
 					key,
 				),
-			).toEqual(committed);
+			).toEqual({ ...committed, replayed: true });
 			expect(captureTextStoreState(fixture.storage)).toEqual(afterCommit);
 		});
 	});
@@ -690,7 +690,7 @@ describe("native history mutations", () => {
 					command,
 					key,
 				),
-			).toEqual(committed);
+			).toEqual({ ...committed, replayed: true });
 			expect(captureTextStoreState(fixture.storage)).toEqual(afterCommit);
 		});
 	});
@@ -1117,7 +1117,7 @@ describe("native history mutations", () => {
 					command,
 					key,
 				),
-			).toEqual(first);
+			).toEqual({ ...first, replayed: true });
 			expect(
 				fixture.storage.sql
 					.exec("SELECT seq, op FROM changes ORDER BY seq")

@@ -1,4 +1,8 @@
-import type { FileFailure, NoteEdit } from "@vaultwire/protocol";
+import type { EditChanges, FileFailure, NoteEdit } from "@vaultwire/protocol";
+import {
+	EditEvidenceTracker,
+	singleRegionChanges,
+} from "@worker/application/edit-evidence";
 import {
 	frontmatterLineCount,
 	outlineMarkdown,
@@ -18,11 +22,12 @@ type Replacement = Readonly<{
 type TaskSelector = Readonly<{ text: string }> | Readonly<{ block_id: string }>;
 
 /**
- * Result of one pure edit transform. A failure carries no content, so the caller publishes nothing.
- * Only edit-specific failure kinds appear here.
+ * Result of one pure edit transform. A success carries the new text and its bounded change
+ * evidence in final-text coordinates. A failure carries no content, so the caller publishes
+ * nothing. Only edit-specific failure kinds appear here.
  */
 export type NoteEditResult =
-	| { ok: true; content: string }
+	| { ok: true; content: string; changes: EditChanges }
 	| {
 			ok: false;
 			failure: Extract<
@@ -57,12 +62,14 @@ export function applyNoteEdit(
  * Matching uses UTF-16 code units with no case, line-ending, or Unicode normalization.
  * An item without `replace_all` fails unless its text occurs exactly once at that step.
  * The first failing item returns its zero-based index and no content.
+ * A success returns one change entry for each item, with bounded regions in final coordinates.
  */
 export function applyReplacements(
 	content: string,
 	replacements: readonly Replacement[],
 ): NoteEditResult {
 	let current = content;
+	const tracker = new EditEvidenceTracker();
 	for (const [index, item] of replacements.entries()) {
 		const count = countOccurrences(current, item.old_string);
 		if (count === 0)
@@ -79,9 +86,14 @@ export function applyReplacements(
 					match_count: count,
 				},
 			};
-		current = current.split(item.old_string).join(item.new_string);
+		tracker.startEdit(item.old_string.length, item.new_string.length);
+		current = current.replaceAll(item.old_string, (_match, offset: number) => {
+			tracker.recordMatch(offset);
+			return item.new_string;
+		});
+		tracker.finishEdit();
 	}
-	return { ok: true, content: current };
+	return { ok: true, content: current, changes: tracker.finalize(current) };
 }
 
 /** Count non-overlapping occurrences of a non-empty needle, scanning left to right. */
@@ -169,6 +181,7 @@ type ParsedTask = Readonly<{
  * `done: true` writes `[x]` and exactly one done date: it replaces the first existing token in
  * place, or it puts ` ✅ <date>` before a trailing block id. `done: false` writes `[ ]` and
  * removes every done-date token. A task already in the requested state returns `task_unchanged`.
+ * A success returns the final task line, without its line ending, as its change evidence.
  */
 export function setTask(
 	content: string,
@@ -207,9 +220,11 @@ export function setTask(
 		? writeDoneDate(task.core, date)
 		: removeDoneDates(task.core);
 	const text = `${task.head}${done ? "x" : " "}${task.close}${description}${task.gap}${task.blockSuffix}`;
+	const updated = `${content.slice(0, line.start)}${text}${content.slice(line.start + line.text.length)}`;
 	return {
 		ok: true,
-		content: `${content.slice(0, line.start)}${text}${content.slice(line.start + line.text.length)}`,
+		content: updated,
+		changes: singleRegionChanges(updated, line.start, text.length),
 	};
 }
 

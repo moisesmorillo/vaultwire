@@ -12,6 +12,7 @@ import {
 import type { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import type {
 	AuthorizationContext,
+	EditChanges,
 	FileFailure,
 	McpGetHistoryInput,
 	McpListAttachmentsInput,
@@ -57,6 +58,7 @@ import {
 	McpListNotesOutputSchema,
 	McpListNotesToolSchema,
 	McpMutationOutputToolSchema,
+	McpPartialEditOutputToolSchema,
 	McpQueryNotesInputSchema,
 	McpQueryNotesOutputSchema,
 	McpQueryNotesToolSchema,
@@ -666,6 +668,66 @@ const MCP_KEYED_MUTATIONS = new Set([
 	"set_task",
 ]);
 
+/**
+ * Partial-edit tools whose receipt can carry `replayed` and the bounded `changes` evidence.
+ * Every other mutation tool keeps its strict receipt output.
+ */
+const MCP_PARTIAL_EDIT_TOOLS = new Set([
+	"append_under_heading",
+	"replace_in_note",
+	"set_task",
+]);
+
+/** Return `count` with `noun`, adding `s` when the count is not one. */
+function counted(count: number, noun: string): string {
+	return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * Build a partial-edit tool result. `structuredContent` holds the receipt, `replayed`, and
+ * `changes`. The text copy holds the receipt JSON on its first line and one summary line, so
+ * the change evidence never appears twice and the region text never appears in text.
+ */
+function partialEditResult(outcome: {
+	epoch: string;
+	etag: string;
+	replayed?: true;
+	changes?: EditChanges;
+}) {
+	const receipt = {
+		epoch: outcome.epoch,
+		etag: outcome.etag,
+		...(outcome.replayed === true ? { replayed: true as const } : {}),
+	};
+	const changes = outcome.changes;
+	let summary = "no change evidence: read the note to verify";
+	if (outcome.replayed === true)
+		summary = "replayed: no change evidence, read the note to verify";
+	else if (changes !== undefined) {
+		const regions = changes.reduce(
+			(total, change) => total + change.regions.length,
+			0,
+		);
+		const flags = [
+			changes.some((change) => change.truncated) ? "truncated" : "",
+			changes.some((change) => change.superseded) ? "superseded" : "",
+		].filter(Boolean);
+		summary = `changes: ${counted(changes.length, "edit")}, ${counted(regions, "region")} in structuredContent${flags.length > 0 ? ` (${flags.join(", ")})` : ""}`;
+	}
+	return {
+		content: [
+			{
+				type: "text" as const,
+				text: `${JSON.stringify(receipt)}\n${summary}`,
+			},
+		],
+		structuredContent: {
+			...receipt,
+			...(changes === undefined ? {} : { changes }),
+		},
+	};
+}
+
 /** Size failures that a canonical input schema marks with `params.failure`, in check order. */
 const MCP_INPUT_SIZE_FAILURES = ["text_too_large", "blob_too_large"] as const;
 
@@ -806,6 +868,7 @@ export function createMcpServer(
 			},
 		});
 		if (outcome.ok) {
+			if (MCP_PARTIAL_EDIT_TOOLS.has(tool)) return partialEditResult(outcome);
 			const structuredContent = {
 				epoch: outcome.epoch,
 				etag: outcome.etag,
@@ -950,12 +1013,12 @@ export function createMcpServer(
 		"append_under_heading",
 		{
 			description:
-				"Append UTF-8 text under the first matching heading at the supplied ETag. `heading` is the heading text without `#` markers; one leading marker such as `## ` is tolerated when no heading matches exactly. Only body headings count: leading YAML frontmatter is skipped and stays unchanged. Reuse its key only to retry the same request.",
+				"Append UTF-8 text under the first matching heading at the supplied ETag. `heading` is the heading text without `#` markers; one leading marker such as `## ` is tolerated when no heading matches exactly. Only body headings count: leading YAML frontmatter is skipped and stays unchanged. Returns bounded changes evidence of the appended text in structuredContent; a replay returns replayed true and no changes. Reuse its key only to retry the same request.",
 			inputSchema: fromJsonSchema(
 				AppendUnderHeadingToolSchema as JsonSchemaType,
 			),
 			outputSchema: fromJsonSchema(
-				McpMutationOutputToolSchema as JsonSchemaType,
+				McpPartialEditOutputToolSchema as JsonSchemaType,
 			),
 		},
 		async (input: unknown) =>
@@ -977,10 +1040,10 @@ export function createMcpServer(
 		"replace_in_note",
 		{
 			description:
-				"Replace exact text in a note at its exact current ETag without sending the whole note. Use old_string with new_string (set replace_all to change every match), or edits for an ordered list applied all or nothing. Matching is exact and case-sensitive; old_string must occur once unless replace_all is true. Returns only epoch and etag. Use a fresh idempotency_key and reuse it only to retry the same request.",
+				"Replace exact text in a note at its exact current ETag without sending the whole note. Use old_string with new_string (set replace_all to change every match), or edits for an ordered list applied all or nothing. Matching is exact and case-sensitive; old_string must occur once unless replace_all is true. Returns bounded changes evidence (one entry per edit with match_count and final-note regions) in structuredContent; a replay returns replayed true and no changes. Use a fresh idempotency_key and reuse it only to retry the same request.",
 			inputSchema: fromJsonSchema(McpReplaceInNoteToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(
-				McpMutationOutputToolSchema as JsonSchemaType,
+				McpPartialEditOutputToolSchema as JsonSchemaType,
 			),
 		},
 		async (input: unknown) =>
@@ -1002,10 +1065,10 @@ export function createMcpServer(
 		"set_task",
 		{
 			description:
-				"Check or uncheck one Markdown task at its exact current ETag. Select it with task (the exact task text without the checkbox, done date, or block id) or block_id (without ^). done true writes [x] and a done date such as ✅ 2026-01-31; done false writes [ ] and removes the date. Pass date as the user's local YYYY-MM-DD when the local date matters; without it the server uses the UTC date. Use a fresh idempotency_key and reuse it only to retry the same request.",
+				"Check or uncheck one Markdown task at its exact current ETag. Select it with task (the exact task text without the checkbox, done date, or block id) or block_id (without ^). done true writes [x] and a done date such as ✅ 2026-01-31; done false writes [ ] and removes the date. Pass date as the user's local YYYY-MM-DD when the local date matters; without it the server uses the UTC date. Returns bounded changes evidence of the final task line in structuredContent; a replay returns replayed true and no changes. Use a fresh idempotency_key and reuse it only to retry the same request.",
 			inputSchema: fromJsonSchema(McpSetTaskToolSchema as JsonSchemaType),
 			outputSchema: fromJsonSchema(
-				McpMutationOutputToolSchema as JsonSchemaType,
+				McpPartialEditOutputToolSchema as JsonSchemaType,
 			),
 		},
 		async (input: unknown) =>

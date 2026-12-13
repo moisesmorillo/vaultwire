@@ -1,10 +1,12 @@
+import { env, runInDurableObject } from "cloudflare:test";
 import { parseETag } from "@vaultwire/protocol";
-import { issueToken } from "@worker/test-fixtures/f2-mcp";
+import { issueToken, postMcp } from "@worker/test-fixtures/f2-mcp";
 import {
 	callTool,
 	currentEpoch,
 	localCallTool,
 	mutationReceipt,
+	partialEditReceipt,
 	publishedRows,
 	readNote,
 	toolFailure,
@@ -68,10 +70,11 @@ describe("replace_in_note", () => {
 		const response = await callTool(token, "replace_in_note", args);
 		const result = await toolResult(response.clone());
 		expect(Object.keys(result.structuredContent ?? {}).sort()).toEqual([
+			"changes",
 			"epoch",
 			"etag",
 		]);
-		const receipt = await mutationReceipt(response);
+		const receipt = await partialEditReceipt(response);
 		expect(receipt.epoch).toBe(epoch);
 		expect(parseETag(receipt.etag).rev).toBe(2);
 		expect((await readNote(token, path)).content).toBe(
@@ -112,7 +115,7 @@ describe("replace_in_note", () => {
 		);
 		expect(ambiguous).toMatchObject({ edit_index: 0, match_count: 2 });
 		expect(await publishedRows(path)).toEqual(before);
-		await mutationReceipt(
+		await partialEditReceipt(
 			await callTool(token, "replace_in_note", {
 				path,
 				etag: created.etag,
@@ -148,7 +151,7 @@ describe("replace_in_note", () => {
 		);
 		expect(failed.edit_index).toBe(1);
 		expect(await publishedRows(path)).toEqual(before);
-		await mutationReceipt(
+		await partialEditReceipt(
 			await callTool(token, "replace_in_note", {
 				path,
 				etag: created.etag,
@@ -198,7 +201,7 @@ describe("replace_in_note", () => {
 			new_string: "A",
 			idempotency_key: "replace-replay-01",
 		};
-		const first = await mutationReceipt(
+		const first = await partialEditReceipt(
 			await callTool(token, "replace_in_note", args),
 		);
 		await mutationReceipt(
@@ -210,8 +213,8 @@ describe("replace_in_note", () => {
 		);
 		const before = await publishedRows(path);
 		expect(
-			await mutationReceipt(await callTool(token, "replace_in_note", args)),
-		).toEqual(first);
+			await partialEditReceipt(await callTool(token, "replace_in_note", args)),
+		).toEqual({ epoch: first.epoch, etag: first.etag, replayed: true });
 		expect(await publishedRows(path)).toEqual(before);
 		await toolFailure(
 			await callTool(token, "replace_in_note", {
@@ -242,7 +245,7 @@ describe("replace_in_note", () => {
 				content: "- [x] a\n- [x] b ✅ 2026-12-12\n",
 			}),
 		);
-		const editOne = await mutationReceipt(
+		const editOne = await partialEditReceipt(
 			await callTool(token, "replace_in_note", {
 				path: viaEdit.path,
 				etag: viaEdit.created.etag,
@@ -251,7 +254,7 @@ describe("replace_in_note", () => {
 				idempotency_key: "replace-history-1",
 			}),
 		);
-		await mutationReceipt(
+		await partialEditReceipt(
 			await callTool(token, "set_task", {
 				path: viaEdit.path,
 				etag: editOne.etag,
@@ -419,7 +422,7 @@ describe("set_task", () => {
 			15_000,
 		);
 		const { path, created } = await createNote(token, content, "task");
-		const done = await mutationReceipt(
+		const done = await partialEditReceipt(
 			await callTool(token, "set_task", {
 				path,
 				etag: created.etag,
@@ -435,7 +438,7 @@ describe("set_task", () => {
 				"- [x] Ship release ✅ 2026-12-12\n",
 			),
 		);
-		const byBlock = await mutationReceipt(
+		const byBlock = await partialEditReceipt(
 			await callTool(token, "set_task", {
 				path,
 				etag: done.etag,
@@ -445,7 +448,7 @@ describe("set_task", () => {
 				idempotency_key: "settask-block-01",
 			}),
 		);
-		const undone = await mutationReceipt(
+		const undone = await partialEditReceipt(
 			await callTool(token, "set_task", {
 				path,
 				etag: byBlock.etag,
@@ -476,7 +479,7 @@ describe("set_task", () => {
 			"",
 		].join("\r\n");
 		const { path, created } = await createNote(token, content, "crlf-task");
-		const done = await mutationReceipt(
+		const done = await partialEditReceipt(
 			await callTool(token, "set_task", {
 				path,
 				etag: created.etag,
@@ -494,7 +497,7 @@ describe("set_task", () => {
 		expect(afterDone).toBe(expected);
 		expect(afterDone.split("\r\n")).toHaveLength(content.split("\r\n").length);
 		expect(afterDone.replaceAll("\r\n", "")).not.toMatch(/[\r\n]/);
-		await mutationReceipt(
+		await partialEditReceipt(
 			await callTool(token, "set_task", {
 				path,
 				etag: done.etag,
@@ -510,7 +513,7 @@ describe("set_task", () => {
 		const { token } = await issueToken();
 		const { path, created } = await createNote(token, "- [ ] Today\n", "utc");
 		const before = new Date().toISOString().slice(0, 10);
-		await mutationReceipt(
+		await partialEditReceipt(
 			await callTool(token, "set_task", {
 				path,
 				etag: created.etag,
@@ -718,3 +721,192 @@ describe("read_section", () => {
 		);
 	});
 });
+
+/**
+ * Read the stored receipt row body for one key and the receipt logical payload counter.
+ * The test compares them before and after a replay to prove that a replay stores nothing new.
+ */
+async function storedReceipt(key: string) {
+	const name = env.VAULT_OBJECT_NAME;
+	if (name === undefined)
+		throw new Error("VAULT_OBJECT_NAME is not configured");
+	const vault = env.VAULTS.get(env.VAULTS.idFromName(name));
+	return runInDurableObject(vault, (_instance, state) => ({
+		bodies: state.storage.sql
+			.exec("SELECT body FROM receipts WHERE key = ?", key)
+			.toArray()
+			.map((row) => String(row.body)),
+		bytes: state.storage.sql
+			.exec("SELECT value FROM meta WHERE key = 'history_receipts_bytes'")
+			.toArray()
+			.map((row) => String(row.value)),
+	}));
+}
+
+describe("partial edit change evidence", () => {
+	/** Synthetic note with frontmatter, one heading, one open task, and two replaceable words. */
+	const NOTE =
+		"---\ncreated: 2026-01-31\nsource: test\n---\n# Log\n- [ ] Ship it\nalpha and alpha\n";
+
+	/** The three partial-edit calls and the region text that each one must report. */
+	const calls = (path: string) => [
+		{
+			name: "replace_in_note",
+			args: {
+				path,
+				old_string: "alpha",
+				new_string: "ZEBRA-EVIDENCE",
+				replace_all: true,
+				idempotency_key: `evidence-replace-${crypto.randomUUID()}`,
+			},
+			regionText: "ZEBRA-EVIDENCE",
+			matches: 2,
+		},
+		{
+			name: "set_task",
+			args: {
+				path,
+				task: "Ship it",
+				done: true,
+				date: "2026-01-31",
+				idempotency_key: `evidence-task-${crypto.randomUUID()}`,
+			},
+			regionText: "- [x] Ship it ✅ 2026-01-31",
+			matches: 1,
+		},
+		{
+			name: "append_under_heading",
+			args: {
+				path,
+				heading: "Log",
+				text: "APPENDED-EVIDENCE",
+				idempotency_key: `evidence-append-${crypto.randomUUID()}`,
+			},
+			regionText: "APPENDED-EVIDENCE",
+			matches: 1,
+		},
+	];
+
+	it("returns bounded changes only in structuredContent for each partial-edit tool", async () => {
+		const { token } = await issueToken();
+		const { path } = await createNote(token, NOTE, "evidence");
+		for (const call of calls(path)) {
+			const before = await readNote(token, path);
+			const response = await callTool(token, call.name, {
+				...call.args,
+				etag: before.etag,
+			});
+			const text = textOf(await toolResult(response.clone()));
+			const output = await partialEditReceipt(response);
+			expect(output.replayed, call.name).toBeUndefined();
+			expect(text, call.name).not.toContain(call.regionText);
+			expect(text, call.name).not.toContain('"changes"');
+			const [change] = output.changes ?? [];
+			expect(change, call.name).toMatchObject({
+				edit_index: 0,
+				match_count: call.matches,
+			});
+			expect(change?.regions, call.name).toHaveLength(call.matches);
+			const after = await readNote(token, path);
+			expect(after.etag).toBe(output.etag);
+			for (const region of change?.regions ?? []) {
+				expect(region.text, call.name).toBe(call.regionText);
+				expect(
+					after.content?.slice(region.offset, region.offset + region.length),
+					call.name,
+				).toBe(region.text);
+			}
+		}
+	});
+
+	it("replays with replayed true and no changes, and keeps the stored receipt bytes", async () => {
+		const { token } = await issueToken();
+		const { path } = await createNote(token, NOTE, "evidence-replay");
+		for (const call of calls(path)) {
+			const before = await readNote(token, path);
+			const args = { ...call.args, etag: before.etag };
+			const first = await partialEditReceipt(
+				await callTool(token, call.name, args),
+			);
+			expect(first.changes, call.name).toBeDefined();
+			const stored = await storedReceipt(args.idempotency_key);
+			expect(stored.bodies, call.name).toHaveLength(1);
+			expect(
+				Object.keys(JSON.parse(stored.bodies[0] ?? "{}")).sort(),
+				call.name,
+			).toEqual(["deleted", "etag", "hash", "path", "seq", "size"]);
+			const replay = await partialEditReceipt(
+				await callTool(token, call.name, args),
+			);
+			expect(replay, call.name).toEqual({
+				epoch: first.epoch,
+				etag: first.etag,
+				replayed: true,
+			});
+			expect(await storedReceipt(args.idempotency_key), call.name).toEqual(
+				stored,
+			);
+		}
+	});
+
+	it("keeps the strict update_note receipt, also on a replay", async () => {
+		const { token } = await issueToken();
+		const { path, created } = await createNote(token, NOTE, "evidence-update");
+		const args = {
+			path,
+			etag: created.etag,
+			content: "rewritten",
+			idempotency_key: `evidence-update-${crypto.randomUUID()}`,
+		};
+		for (let attempt = 0; attempt < 2; attempt += 1) {
+			const result = await toolResult(
+				await callTool(token, "update_note", args),
+			);
+			expect(Object.keys(result.structuredContent ?? {}).sort()).toEqual([
+				"epoch",
+				"etag",
+			]);
+			expect(JSON.parse(textOf(result))).toEqual(result.structuredContent);
+		}
+	});
+
+	it("lists the change evidence output schema only for the three partial-edit tools", async () => {
+		const { token } = await issueToken();
+		const listed = (await (
+			await postMcp(token, { jsonrpc: "2.0", id: 1, method: "tools/list" })
+		).json()) as {
+			result?: {
+				tools?: {
+					name: string;
+					outputSchema?: { properties?: Record<string, unknown> };
+				}[];
+			};
+		};
+		/** Return the sorted output schema property names of one listed tool. */
+		const properties = (name: string) =>
+			Object.keys(
+				listed.result?.tools?.find((tool) => tool.name === name)?.outputSchema
+					?.properties ?? {},
+			).sort();
+		for (const name of ["append_under_heading", "replace_in_note", "set_task"])
+			expect(properties(name), name).toEqual([
+				"changes",
+				"epoch",
+				"etag",
+				"replayed",
+			]);
+		for (const name of ["create_note", "update_note", "append_to_note"])
+			expect(properties(name), name).toEqual(["epoch", "etag"]);
+	});
+});
+
+/** Return the single text block of a tool result. */
+function textOf(result: { content: readonly unknown[] }): string {
+	const [block] = result.content;
+	return typeof block === "object" &&
+		block !== null &&
+		"text" in block &&
+		typeof block.text === "string"
+		? block.text
+		: "";
+}

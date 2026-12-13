@@ -211,7 +211,7 @@ describe("executeBlobPut", () => {
 			body,
 			new AbortController().signal,
 		);
-		expect(retry).toEqual(first);
+		expect(retry).toEqual({ ...first, replayed: true });
 		expect(calls).toBe(0);
 		expect(body.locked).toBe(false);
 		const state = await effects();

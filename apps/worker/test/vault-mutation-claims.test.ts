@@ -1077,6 +1077,7 @@ describe("native mutation coordinator", () => {
 			expect.soft(replay).toHaveProperty("value", {
 				ok: true,
 				response: receipt,
+				replayed: true,
 			});
 			expect.soft(callbacks).toBe(1);
 			expect.soft(receiptRows(storage)).toEqual([

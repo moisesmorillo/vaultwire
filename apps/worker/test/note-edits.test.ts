@@ -11,7 +11,7 @@ describe("applyReplacements", () => {
 			applyReplacements("# T\r\n- [ ] a\r\n- [ ] b\r\n", [
 				{ old_string: "- [ ] b", new_string: "- [x] b" },
 			]),
-		).toEqual({ ok: true, content: "# T\r\n- [ ] a\r\n- [x] b\r\n" });
+		).toMatchObject({ ok: true, content: "# T\r\n- [ ] a\r\n- [x] b\r\n" });
 	});
 
 	it("reports the index of a missing match", () => {
@@ -37,7 +37,7 @@ describe("applyReplacements", () => {
 			applyReplacements("x-x-x", [
 				{ old_string: "x", new_string: "y", replace_all: true },
 			]),
-		).toEqual({ ok: true, content: "y-y-y" });
+		).toMatchObject({ ok: true, content: "y-y-y" });
 	});
 
 	it("applies an ordered list on the evolving text", () => {
@@ -46,7 +46,7 @@ describe("applyReplacements", () => {
 				{ old_string: "one", new_string: "three" },
 				{ old_string: "three two", new_string: "done" },
 			]),
-		).toEqual({ ok: true, content: "done" });
+		).toMatchObject({ ok: true, content: "done" });
 	});
 
 	it("matches exact code units without Unicode or case normalization", () => {
@@ -62,12 +62,12 @@ describe("applyReplacements", () => {
 	it("does not interpret replacement patterns", () => {
 		expect(
 			applyReplacements("a", [{ old_string: "a", new_string: "$&$&$'" }]),
-		).toEqual({ ok: true, content: "$&$&$'" });
+		).toMatchObject({ ok: true, content: "$&$&$'" });
 		expect(
 			applyReplacements("a a", [
 				{ old_string: "a", new_string: "$1", replace_all: true },
 			]),
-		).toEqual({ ok: true, content: "$1 $1" });
+		).toMatchObject({ ok: true, content: "$1 $1" });
 	});
 });
 
@@ -92,7 +92,7 @@ describe("setTask", () => {
 
 	it("selects the exact description outside frontmatter and fenced code", () => {
 		const result = setTask(note, { text: "Ship release" }, true, "2026-12-12");
-		expect(result).toEqual({
+		expect(result).toMatchObject({
 			ok: true,
 			content: note.replace(
 				"# Today\n- [ ] Ship release\n",
@@ -118,11 +118,13 @@ describe("setTask", () => {
 		);
 		expect(
 			setTask("- [ ]   Padded  \n", { text: "Padded" }, true, "2026-12-12"),
-		).toEqual({ ok: true, content: "- [x]   Padded ✅ 2026-12-12  \n" });
+		).toMatchObject({ ok: true, content: "- [x]   Padded ✅ 2026-12-12  \n" });
 	});
 
 	it("inserts the done date before a trailing block id", () => {
-		expect(setTask(note, { block_id: "notes-1" }, true, "2026-12-12")).toEqual({
+		expect(
+			setTask(note, { block_id: "notes-1" }, true, "2026-12-12"),
+		).toMatchObject({
 			ok: true,
 			content: note.replace(
 				"- [ ] Ship release notes ^notes-1",
@@ -134,7 +136,7 @@ describe("setTask", () => {
 	it("undoes a done task and removes its done date", () => {
 		expect(
 			setTask(note, { text: "Write report" }, false, "2026-12-12"),
-		).toEqual({
+		).toMatchObject({
 			ok: true,
 			content: note.replace(
 				"* [x] Write report ✅ 2026-12-01",
@@ -145,13 +147,15 @@ describe("setTask", () => {
 		if (!done.ok) throw new Error("expected toggle");
 		expect(
 			setTask(done.content, { block_id: "notes-1" }, false, "2026-12-13"),
-		).toEqual({ ok: true, content: note });
+		).toMatchObject({ ok: true, content: note });
 	});
 
 	it("finds a body task when frontmatter holds a fence opener", () => {
 		const fenced =
 			"---\n# Tasks\nnote: |\n  ```\n---\n# Tasks\n- [ ] ship it\n";
-		expect(setTask(fenced, { text: "ship it" }, true, "2026-12-12")).toEqual({
+		expect(
+			setTask(fenced, { text: "ship it" }, true, "2026-12-12"),
+		).toMatchObject({
 			ok: true,
 			content: fenced.replace("- [ ] ship it", "- [x] ship it ✅ 2026-12-12"),
 		});
@@ -161,7 +165,7 @@ describe("setTask", () => {
 		const line = "- [x] Do X ✅ 2026-01-01 📅 2026-01-05\n";
 		expect(
 			setTask(line, { text: "Do X 📅 2026-01-05" }, false, "2026-12-12"),
-		).toEqual({
+		).toMatchObject({
 			ok: true,
 			content: "- [ ] Do X 📅 2026-01-05\n",
 		});
@@ -172,7 +176,7 @@ describe("setTask", () => {
 				false,
 				"2026-12-12",
 			),
-		).toEqual({ ok: true, content: "- [ ] Do X ^a-1\n" });
+		).toMatchObject({ ok: true, content: "- [ ] Do X ^a-1\n" });
 	});
 
 	it("replaces a stale done date instead of adding a second one", () => {
@@ -183,7 +187,7 @@ describe("setTask", () => {
 				true,
 				"2026-12-12",
 			),
-		).toEqual({
+		).toMatchObject({
 			ok: true,
 			content: "- [x] Do X ✅ 2026-12-12 📅 2026-01-05 ^a-1\n",
 		});
@@ -194,7 +198,7 @@ describe("setTask", () => {
 				true,
 				"2026-12-12",
 			),
-		).toEqual({ ok: true, content: "- [x] Do X ✅ 2026-12-12\n" });
+		).toMatchObject({ ok: true, content: "- [x] Do X ✅ 2026-12-12\n" });
 	});
 
 	it("matches the text selector with a done date anywhere removed", () => {
@@ -205,7 +209,7 @@ describe("setTask", () => {
 				false,
 				"2026-12-12",
 			),
-		).toEqual({ ok: true, content: "- [ ] Pay rent\n" });
+		).toMatchObject({ ok: true, content: "- [ ] Pay rent\n" });
 	});
 
 	it("reports an unchanged task without content", () => {
@@ -218,7 +222,9 @@ describe("setTask", () => {
 		expect(
 			setTask(note, { text: "Numbered task" }, true, "2026-12-12"),
 		).toMatchObject({ ok: true });
-		expect(setTask(note, { text: "Quoted task" }, true, "2026-12-12")).toEqual({
+		expect(
+			setTask(note, { text: "Quoted task" }, true, "2026-12-12"),
+		).toMatchObject({
 			ok: true,
 			content: note.replace(
 				"> - [ ] Quoted task",
@@ -261,7 +267,7 @@ describe("applyNoteEdit", () => {
 				{ kind: "set_task", selector: { text: "a" }, done: true },
 				"2026-12-12",
 			),
-		).toEqual({ ok: true, content: "- [x] a ✅ 2026-12-12" });
+		).toMatchObject({ ok: true, content: "- [x] a ✅ 2026-12-12" });
 		expect(
 			applyNoteEdit(
 				"- [ ] a",
@@ -273,7 +279,7 @@ describe("applyNoteEdit", () => {
 				},
 				"2026-12-12",
 			),
-		).toEqual({ ok: true, content: "- [x] a ✅ 2026-01-02" });
+		).toMatchObject({ ok: true, content: "- [x] a ✅ 2026-01-02" });
 		expect(
 			applyNoteEdit(
 				"abc",
@@ -283,6 +289,6 @@ describe("applyNoteEdit", () => {
 				},
 				"2026-12-12",
 			),
-		).toEqual({ ok: true, content: "aBc" });
+		).toMatchObject({ ok: true, content: "aBc" });
 	});
 });

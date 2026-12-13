@@ -913,7 +913,7 @@ describe("native blob publication", () => {
 					ticket.ticket.id,
 					key,
 				);
-				expect(replay).toEqual(result);
+				expect(replay).toEqual({ ...result, replayed: true });
 				expect(head).toHaveBeenCalledTimes(1);
 				expect(
 					fixture.storage.sql

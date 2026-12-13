@@ -6,6 +6,7 @@ import {
 import {
 	McpListNotesResultSchema,
 	McpMutationOutputSchema,
+	McpPartialEditOutputSchema,
 	McpReadNoteResultSchema,
 	McpToolErrorSchema,
 } from "@vaultwire/protocol";
@@ -85,6 +86,25 @@ export async function mutationReceipt(response: Response) {
 	expect(result.isError).not.toBe(true);
 	expect(JSON.parse(textBlock(result))).toEqual(result.structuredContent);
 	return McpMutationOutputSchema.parse(result.structuredContent);
+}
+
+/**
+ * Assert a successful `append_under_heading`, `replace_in_note`, or `set_task` receipt.
+ * The structured content must match the partial-edit output schema. The text copy is the JSON
+ * of `{epoch, etag, replayed?}` on its first line and one summary line, and it never repeats
+ * `changes`.
+ */
+export async function partialEditReceipt(response: Response) {
+	expect(response.status).toBe(200);
+	const result = await toolResult(response);
+	expect(result.isError).not.toBe(true);
+	const output = McpPartialEditOutputSchema.parse(result.structuredContent);
+	const lines = textBlock(result).split("\n");
+	expect(lines).toHaveLength(2);
+	const { changes: _changes, ...receipt } = output;
+	expect(JSON.parse(lines[0] ?? "")).toEqual(receipt);
+	expect(lines[1]).not.toContain('"changes"');
+	return output;
 }
 
 /**

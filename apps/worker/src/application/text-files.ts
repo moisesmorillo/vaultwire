@@ -79,13 +79,14 @@ export interface TextVaultGateway extends BlobVaultGateway {
  * after leading YAML frontmatter, so frontmatter lines never match and never open a fence, and
  * the frontmatter bytes stay unchanged. When none matches and the request starts with one to six
  * `#` and whitespace, the lookup retries once without that prefix. Returns undefined when
- * neither lookup matches.
+ * neither lookup matches. Otherwise returns the new content and `offset`, the UTF-16 position
+ * of `text` in it.
  */
-export function appendTextUnderHeading(
+export function appendTextUnderHeadingAt(
 	content: string,
 	heading: string,
 	text: string,
-): string | undefined {
+): { content: string; offset: number } | undefined {
 	const outline = outlineMarkdown(content, { skipFrontmatter: true });
 	const { lines } = outline;
 	const first = matchingHeadingLines(outline, heading)[0] ?? -1;
@@ -104,9 +105,15 @@ export function appendTextUnderHeading(
 		}
 	}
 	if (insertion < content.length)
-		return `${content.slice(0, insertion)}${text}${lineEnding}${content.slice(insertion)}`;
+		return {
+			content: `${content.slice(0, insertion)}${text}${lineEnding}${content.slice(insertion)}`,
+			offset: insertion,
+		};
 	const prefix = /(?:\r\n|\n|\r)$/.test(content) ? "" : lineEnding;
-	return `${content}${prefix}${text}`;
+	return {
+		content: `${content}${prefix}${text}`,
+		offset: content.length + prefix.length,
+	};
 }
 
 /**

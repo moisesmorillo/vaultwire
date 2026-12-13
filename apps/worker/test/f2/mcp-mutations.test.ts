@@ -18,6 +18,7 @@ import {
 	issueToken,
 	postMcp,
 } from "@worker/test-fixtures/f2-mcp";
+import { partialEditReceipt } from "@worker/test-fixtures/f2-mcp-tools";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /** Wire argument forms that cannot supply an append key, including an omitted field. */
@@ -504,7 +505,7 @@ describe("production MCP mutation safety", () => {
 				content: "# Main\r\n## Tasks\r\nold\r\n## Tasks\r\nother\r\n",
 			}),
 		);
-		const result = await receipt(
+		const result = await partialEditReceipt(
 			await call(token, "append_under_heading", {
 				path,
 				heading: " Tasks ",
@@ -614,7 +615,7 @@ describe("production MCP mutation safety", () => {
 			epoch,
 			"heading_not_found",
 		);
-		await receipt(
+		await partialEditReceipt(
 			await call(token, "append_under_heading", {
 				path,
 				heading: "### Heading",
@@ -725,7 +726,7 @@ describe("production MCP mutation safety", () => {
 				content: "# Heading\nold\n# Other\n",
 			}),
 		);
-		const first = await receipt(
+		const first = await partialEditReceipt(
 			await call(token, "append_under_heading", {
 				path,
 				heading: "## Heading",
@@ -745,7 +746,7 @@ describe("production MCP mutation safety", () => {
 				content: "# Heading\nplain\n## ## Heading\nliteral\n",
 			}),
 		);
-		await receipt(
+		await partialEditReceipt(
 			await call(token, "append_under_heading", {
 				path: literalPath,
 				heading: "## Heading",
@@ -827,7 +828,7 @@ describe("production MCP mutation safety", () => {
 		);
 		expect(identityBytes.byteLength).toBeGreaterThan(1_000_000);
 		expect(identityBytes.byteLength).toBeLessThanOrEqual(6_100_000);
-		const appended = await receipt(await postMcp(token, envelope));
+		const appended = await partialEditReceipt(await postMcp(token, envelope));
 		expect((await published(path)).files).toEqual([
 			expect.objectContaining({ size: 500_008, content: `# Tasks\n${text}` }),
 		]);
@@ -839,7 +840,11 @@ describe("production MCP mutation safety", () => {
 			}),
 		);
 		const afterEdit = await published(path);
-		expect(await receipt(await postMcp(token, envelope))).toEqual(appended);
+		expect(await partialEditReceipt(await postMcp(token, envelope))).toEqual({
+			epoch: appended.epoch,
+			etag: appended.etag,
+			replayed: true,
+		});
 		expect(await published(path)).toEqual(afterEdit);
 		expect(await note(token, path)).toMatchObject({
 			etag: edited.etag,
