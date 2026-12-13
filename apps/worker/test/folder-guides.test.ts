@@ -99,6 +99,8 @@ describe("guide token requests", () => {
 		["an offset", { offset: 0 }, false],
 		["a length", { length: 10 }, false],
 		["both", { offset: 3, length: 10 }, false],
+		["a body-only read", { exclude_frontmatter: true }, false],
+		["an explicit whole-note read", { exclude_frontmatter: false }, true],
 	])("%s requests a token: %s", (_case, selection, expected) => {
 		expect(requestsGuideToken(selection)).toBe(expected);
 	});

@@ -68,14 +68,20 @@ export function isGuidePath(path: string, config: FolderGuideConfig): boolean {
 }
 
 /**
- * Whether an MCP read selection may receive a guide token: the read must ask for the whole note.
- * This is the single place that decides it. A future body-only read option joins this test.
+ * Whether an MCP read selection may receive a guide token: the read must ask for the whole note,
+ * with no offset, no length, and no `exclude_frontmatter`. A body-only read skips the guide
+ * frontmatter, so it never proves a full read. This is the single place that decides it.
  */
 export function requestsGuideToken(selection: {
 	offset?: number;
 	length?: number;
+	exclude_frontmatter?: boolean;
 }): boolean {
-	return selection.offset === undefined && selection.length === undefined;
+	return (
+		selection.offset === undefined &&
+		selection.length === undefined &&
+		selection.exclude_frontmatter !== true
+	);
 }
 
 /**

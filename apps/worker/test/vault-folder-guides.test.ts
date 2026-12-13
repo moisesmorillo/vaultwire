@@ -359,6 +359,7 @@ describe("guide delivery in the text store", () => {
 		["an offset", { request: { offset: 0 } }],
 		["a length", { request: { length: 100 } }],
 		["a truncating length", { request: { length: 2 } }],
+		["a body-only read", { request: { exclude_frontmatter: true } }],
 		[
 			"a stale ETag",
 			{ selection: { ...TOKEN, etag: `"${TEXT_FIXTURE_EPOCH}.9"` } },
@@ -800,6 +801,50 @@ describe("guide delivery through MCP reads", () => {
 		});
 	});
 
+	it("returns guide without a token on a body-only read_note of a guide", async () => {
+		await withMcp(async (gateway) => {
+			const read = await readMcpNote(
+				gateway,
+				CALLER,
+				{ path: "a/AGENTS.md", include_url: false, exclude_frontmatter: true },
+				NO_BLOBS,
+				undefined,
+				undefined,
+				true,
+			);
+			await read.owner?.finish("settled");
+			expect(read).toMatchObject({
+				ok: true,
+				value: {
+					content: "folder rules",
+					body_offset: 0,
+					guide: { chain: ["AGENTS.md", "a/AGENTS.md"] },
+				},
+			});
+			expect(read.ok && "guide_token" in read.value).toBe(false);
+		});
+	});
+
+	it("returns guide on a body-only read_note of a note", async () => {
+		await withMcp(async (gateway) => {
+			const read = await readMcpNote(
+				gateway,
+				CALLER,
+				{ path: "a/note.md", include_url: false, exclude_frontmatter: true },
+				NO_BLOBS,
+				undefined,
+				undefined,
+				true,
+			);
+			await read.owner?.finish("settled");
+			expect(read).toMatchObject({
+				ok: true,
+				value: { guide: { chain: ["AGENTS.md", "a/AGENTS.md"] } },
+			});
+			expect(read.ok && "guide_token" in read.value).toBe(false);
+		});
+	});
+
 	it("gives a token to a read_note whose ETag matches", async () => {
 		await withMcp(async (gateway) => {
 			const read = await readMcpNote(
@@ -867,6 +912,48 @@ describe("guide delivery through MCP reads", () => {
 				value: { guide: { chain: ["AGENTS.md", "a/AGENTS.md"] } },
 			});
 			expect(read.ok && "guide_token" in read.value).toBe(false);
+		});
+	});
+
+	it("gives a body-only read_notes item guide but no token, and the same path read whole its token", async () => {
+		await withMcp(async (gateway, storage) => {
+			const outcome = await readNotesMcp(
+				gateway,
+				CALLER,
+				{
+					items: [
+						{ path: "a/AGENTS.md", exclude_frontmatter: true },
+						{ path: "a/AGENTS.md" },
+						{ path: "a/AGENTS.md", exclude_frontmatter: true },
+					],
+					include_url: false,
+				},
+				NO_BLOBS,
+			);
+			expect(outcome.ok).toBe(true);
+			if (!outcome.ok) return;
+			const [bodyOnly, whole, repeated] = outcome.value.items as Array<
+				Record<string, unknown>
+			>;
+			expect(bodyOnly).toMatchObject({
+				ok: true,
+				body_offset: 0,
+				guide: { chain: ["AGENTS.md", "a/AGENTS.md"] },
+			});
+			expect(bodyOnly).not.toHaveProperty("guide_token");
+			expect(repeated).toEqual({
+				index: 2,
+				path: "a/AGENTS.md",
+				duplicate_of: 0,
+			});
+			expect(whole).toMatchObject({
+				ok: true,
+				guide: { chain: ["AGENTS.md", "a/AGENTS.md"] },
+			});
+			expect(whole).not.toHaveProperty("body_offset");
+			expect(
+				await verifyStored(storage, whole?.guide_token as string),
+			).toMatchObject({ path: "a/AGENTS.md", rev: 4 });
 		});
 	});
 
