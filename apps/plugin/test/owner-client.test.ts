@@ -9,6 +9,7 @@ import { OwnerSessionUnavailableError } from "../src/memory/owner-session";
 import {
 	deletionPreviewFixture,
 	deletionReceiptFixture,
+	ownerIssuesFixture,
 	ownerStateFixture,
 	promotionPreviewFixture,
 } from "./fixtures/owner-memory";
@@ -51,6 +52,25 @@ describe("owner memory client", () => {
 		expect(test.sent).toEqual([
 			{ path: "/console/v1/memory", method: "GET", body: undefined },
 		]);
+	});
+
+	it("reads and parses the open memory issues", async () => {
+		const test = setup(json(200, ownerIssuesFixture));
+		expect(await test.client.readIssues()).toEqual({
+			ok: true,
+			value: ownerIssuesFixture,
+		});
+		expect(test.sent).toEqual([
+			{ path: "/console/v1/memory/issues", method: "GET", body: undefined },
+		]);
+	});
+
+	it("fails an issue read from a server without the issue route", async () => {
+		const test = setup({ status: 404, headers: {}, text: "Not found" });
+		expect(await test.client.readIssues()).toEqual({
+			ok: false,
+			error: { kind: "failed" },
+		});
 	});
 
 	it("sends the action with its exact expected revision", async () => {

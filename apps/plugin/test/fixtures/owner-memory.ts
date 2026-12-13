@@ -1,6 +1,7 @@
 import {
 	MemoryDeletionPreviewSchema,
 	MemoryDeletionReceiptSchema,
+	MemoryOwnerIssuesSchema,
 	MemoryOwnerStateSchema,
 	MemoryPromotionPreviewSchema,
 } from "@vaultwire/protocol";
@@ -136,4 +137,53 @@ export const promotionPreviewFixture = MemoryPromotionPreviewSchema.parse({
 			conclusion: "Use a disposable test vault",
 		},
 	],
+});
+
+/** Issue list with no open issue and no counted semantic use. */
+export const noIssuesFixture = MemoryOwnerIssuesSchema.parse({
+	issues: [],
+	budget_use: null,
+});
+
+/**
+ * Issue list with one issue of each capacity limit of {@link PROJECT_A} and one issue of each
+ * other kind, parsed by the protocol schema. `budget_use` is `null`.
+ */
+export const ownerIssuesFixture = MemoryOwnerIssuesSchema.parse({
+	issues: [
+		...[
+			"database",
+			"vault_files",
+			"pilot_files",
+			"active_entries",
+			"archive",
+			"conflicts",
+			"reconcile",
+			"future_limit",
+		].map((limit, index) => ({
+			kind: "capacity",
+			scope: PROJECT_A,
+			subject: `${PROJECT_A}:${limit}`,
+			first_seen: 1_700_000_000_000 + index,
+		})),
+		...[
+			["oversized", "Agents/Memory/_pilot/general/big.md"],
+			["invalid", "Agents/Memory/_pilot/general/bad.md"],
+			["mismatch", MEMORY_IDS[0]],
+			["misnamed", "Agents/Memory/_pilot/general/name.md"],
+			["duplicate", MEMORY_IDS[1]],
+			["unbound", "Agents/Memory/_pilot/general/loose.md"],
+			["inactive", "Agents/Memory/_pilot/general/old.md"],
+			["index_debt", MEMORY_IDS[0]],
+			["projection_error", "Agents/Memory/_pilot/general/fail.md"],
+			["configuration", "SERVICE_ORIGIN"],
+			["issue_overflow", "memory_issues"],
+		].map(([kind, subject]) => ({
+			kind,
+			scope: null,
+			subject,
+			first_seen: 1_700_000_000_000,
+		})),
+	],
+	budget_use: null,
 });

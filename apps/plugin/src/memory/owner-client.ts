@@ -14,6 +14,8 @@ import {
 	MemoryOwnerActionResultSchema,
 	MemoryOwnerActionSchema,
 	MemoryOwnerErrorSchema,
+	type MemoryOwnerIssues,
+	MemoryOwnerIssuesSchema,
 	type MemoryOwnerState,
 	MemoryOwnerStateSchema,
 	type MemoryPromotionPreview,
@@ -28,6 +30,11 @@ import {
 
 /** Route of the owner state read. */
 const STATE_PATH = "/console/v1/memory";
+/**
+ * Route of the open memory issues and the semantic budget use. A server before this route
+ * answers `404` with a text body, which the client reports as `failed`.
+ */
+const ISSUES_PATH = "/console/v1/memory/issues";
 /** Route of every owner action. */
 const ACTIONS_PATH = "/console/v1/memory/actions";
 /** Route prefix of the record deletion and promotion contracts. */
@@ -73,6 +80,8 @@ export type OwnerResult<T> =
 export interface OwnerMemoryApi {
 	/** Reads the owner state, with the owner revision that every action must name. */
 	readState(): Promise<OwnerResult<MemoryOwnerState>>;
+	/** Reads the open memory issues and the semantic budget use. It has no owner revision. */
+	readIssues(): Promise<OwnerResult<MemoryOwnerIssues>>;
 	/** Applies one owner action at its `expected_owner_revision`. */
 	act(action: MemoryOwnerAction): Promise<OwnerResult<MemoryOwnerActionResult>>;
 	/** Asks for a deletion preview of one selection. It changes nothing. */
@@ -105,6 +114,11 @@ export class OwnerMemoryClient implements OwnerMemoryApi {
 	/** Reads the owner state. */
 	readState(): Promise<OwnerResult<MemoryOwnerState>> {
 		return this.call(STATE_PATH, null, MemoryOwnerStateSchema);
+	}
+
+	/** Reads the open memory issues and the semantic budget use. */
+	readIssues(): Promise<OwnerResult<MemoryOwnerIssues>> {
+		return this.call(ISSUES_PATH, null, MemoryOwnerIssuesSchema);
 	}
 
 	/** Applies one owner action. */
