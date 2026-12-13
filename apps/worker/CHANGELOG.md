@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.17.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.16.0...worker-v2.17.0) (2026-12-13)
+
+
+### Features
+
+* **worker:** add signed one-use attachment upload and download URLs ([#270](https://github.com/moisesmorillo/vaultwire/issues/270)) ([d38eebe](https://github.com/moisesmorillo/vaultwire/commit/d38eebeef42f6ba907e9951c1eac5d80fc0aa37c))
+
 ## [2.16.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.15.0...worker-v2.16.0) (2026-12-13)
 
 
