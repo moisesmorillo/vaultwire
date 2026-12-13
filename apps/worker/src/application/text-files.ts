@@ -26,6 +26,11 @@ import {
 import type { BlobVaultGateway } from "@worker/application/blobs";
 import { tryAcquireBodySlot } from "@worker/application/body-budget";
 import { FileOperationDenied } from "@worker/application/files";
+import {
+	matchingHeadingLines,
+	outlineMarkdown,
+	sectionEndOffset,
+} from "@worker/application/markdown-sections";
 
 /** Promise-based boundary to the Durable Object text authority. */
 export interface TextVaultGateway extends BlobVaultGateway {
@@ -68,16 +73,6 @@ export interface TextVaultGateway extends BlobVaultGateway {
 	): Promise<TextReadResult>;
 }
 
-/** One original line and its exact terminator from a Markdown source string. */
-type MarkdownSourceLine = Readonly<{
-	text: string;
-	ending: string;
-	start: number;
-}>;
-
-/** A parsed ATX heading outside any fenced code block. */
-type MarkdownHeading = Readonly<{ level: number; text: string }>;
-
 /**
  * Insert text at the end of the first matching heading section without normalizing source bytes.
  * The trimmed heading must match an ATX heading outside fenced code exactly. When none matches
@@ -89,64 +84,11 @@ export function appendTextUnderHeading(
 	heading: string,
 	text: string,
 ): string | undefined {
-	const requested = heading.trim();
-	if (!requested) return undefined;
-	const lines: MarkdownSourceLine[] = [];
-	let offset = 0;
-	while (offset < content.length) {
-		const match = /([^\r\n]*)(\r\n|\n|\r|$)/y;
-		match.lastIndex = offset;
-		const found = match.exec(content);
-		if (!found) break;
-		lines.push({ text: found[1] ?? "", ending: found[2] ?? "", start: offset });
-		offset = match.lastIndex;
-		if (found[2] === "") break;
-	}
-	const headings: (MarkdownHeading | undefined)[] = [];
-	let fence: { marker: "`" | "~"; length: number } | undefined;
-	for (const line of lines) {
-		const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.text);
-		if (fence !== undefined) {
-			if (
-				fenceMatch &&
-				fenceMatch[1]?.[0] === fence.marker &&
-				(fenceMatch[1]?.length ?? 0) >= fence.length &&
-				/^\s*$/.test(fenceMatch[2] ?? "")
-			)
-				fence = undefined;
-			headings.push(undefined);
-			continue;
-		}
-		if (fenceMatch) {
-			const marker = fenceMatch[1]?.[0];
-			if (marker === "`" || marker === "~")
-				fence = { marker, length: fenceMatch[1]?.length ?? 3 };
-			headings.push(undefined);
-			continue;
-		}
-		const match = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$/.exec(line.text);
-		if (!match) {
-			headings.push(undefined);
-			continue;
-		}
-		const value = (match[2] ?? "").replace(/[ \t]+#+[ \t]*$/, "").trim();
-		headings.push({ level: match[1]?.length ?? 1, text: value });
-	}
-	let first = headings.findIndex((item) => item?.text === requested);
-	if (first < 0) {
-		const stripped = requested.replace(/^#{1,6}\s+/, "");
-		if (stripped === requested || !stripped) return undefined;
-		first = headings.findIndex((item) => item?.text === stripped);
-	}
+	const outline = outlineMarkdown(content);
+	const { lines } = outline;
+	const first = matchingHeadingLines(outline, heading)[0] ?? -1;
 	if (first < 0) return undefined;
-	let insertion = content.length;
-	for (let index = first + 1; index < headings.length; index += 1) {
-		const item = headings[index];
-		if (item && item.level <= (headings[first]?.level ?? 1)) {
-			insertion = lines[index]?.start ?? content.length;
-			break;
-		}
-	}
+	const insertion = sectionEndOffset(outline, first, true, content.length);
 	let lineEnding = "\n";
 	const boundaryIndex =
 		insertion === content.length

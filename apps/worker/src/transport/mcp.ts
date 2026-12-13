@@ -51,11 +51,15 @@ import {
 	McpReadNoteInputSchema,
 	McpReadNoteOutputSchema,
 	McpReadNoteToolSchema,
+	McpReplaceInNoteInputSchema,
+	McpReplaceInNoteToolSchema,
 	McpRestoreNoteInputSchema,
 	McpRestoreNoteToolSchema,
 	McpSearchNotesInputSchema,
 	McpSearchNotesOutputSchema,
 	McpSearchNotesToolSchema,
+	McpSetTaskInputSchema,
+	McpSetTaskToolSchema,
 	type McpToolError,
 	McpToolErrorSchema,
 	McpUpdateBaseInputSchema,
@@ -85,7 +89,9 @@ import {
 	appendUnderHeadingMcpNote,
 	createMcpNote,
 	deleteMcpNote,
+	replaceInMcpNote,
 	restoreMcpNote,
+	setTaskMcpNote,
 	updateMcpNote,
 } from "@worker/application/mcp-mutations";
 import type {
@@ -271,6 +277,8 @@ const MCP_MUTATION_SCOPES = new Map<string, "vault:write" | "vault:delete">([
 	["update_note", "vault:write"],
 	["append_to_note", "vault:write"],
 	["append_under_heading", "vault:write"],
+	["replace_in_note", "vault:write"],
+	["set_task", "vault:write"],
 	["delete_note", "vault:delete"],
 	["restore_note", "vault:write"],
 	["create_base", "vault:write"],
@@ -480,30 +488,52 @@ function toolFailure(
 	};
 }
 
+/** The part of a canonical Zod input schema that input classification reads. */
+interface McpInputSchema {
+	/** Validate without throwing. Custom issues may carry a `failure` parameter. */
+	safeParse(input: unknown):
+		| { success: true }
+		| {
+				success: false;
+				error: {
+					issues: readonly { code: string; params?: Record<string, unknown> }[];
+				};
+		  };
+}
+
+/** Canonical input schema of each mutation tool whose invalid input can map to a public condition. */
+const MCP_MUTATION_INPUT_SCHEMAS = new Map<string, McpInputSchema>([
+	["create_base", McpCreateBaseInputSchema],
+	["update_base", McpUpdateBaseInputSchema],
+	["create_note", McpCreateNoteInputSchema],
+	["update_note", McpUpdateNoteInputSchema],
+	["append_to_note", McpAppendToNoteInputSchema],
+	["append_under_heading", AppendUnderHeadingRequestSchema],
+	["replace_in_note", McpReplaceInNoteInputSchema],
+	["set_task", McpSetTaskInputSchema],
+]);
+
+/** Mutation tools whose input schema requires `idempotency_key`. A missing key is a 428 condition. */
+const MCP_KEYED_MUTATIONS = new Set([
+	"append_to_note",
+	"append_under_heading",
+	"replace_in_note",
+	"set_task",
+]);
+
 /** Classify canonical mutation validation failures that need a specific public condition. */
 export function mutationInputFailure(
 	name: unknown,
 	input: unknown,
 ): FileFailure | undefined {
 	const schema =
-		name === "create_base"
-			? McpCreateBaseInputSchema
-			: name === "update_base"
-				? McpUpdateBaseInputSchema
-				: name === "create_note"
-					? McpCreateNoteInputSchema
-					: name === "update_note"
-						? McpUpdateNoteInputSchema
-						: name === "append_to_note"
-							? McpAppendToNoteInputSchema
-							: name === "append_under_heading"
-								? AppendUnderHeadingRequestSchema
-								: undefined;
+		typeof name === "string" ? MCP_MUTATION_INPUT_SCHEMAS.get(name) : undefined;
 	if (!schema) return undefined;
 	const parsed = schema.safeParse(input);
 	if (parsed.success) return undefined;
 	if (
-		(name === "append_to_note" || name === "append_under_heading") &&
+		typeof name === "string" &&
+		MCP_KEYED_MUTATIONS.has(name) &&
 		(typeof input !== "object" ||
 			input === null ||
 			!("idempotency_key" in input))
@@ -744,6 +774,56 @@ export function createMcpServer(
 						mutationGateway,
 						identity,
 						AppendUnderHeadingRequestSchema.parse(input),
+						responseProduction,
+						admissionReservation,
+					),
+				false,
+				input,
+			),
+	);
+	server.registerTool(
+		"replace_in_note",
+		{
+			description:
+				"Replace exact text in a note at its exact current ETag without sending the whole note. Use old_string with new_string (set replace_all to change every match), or edits for an ordered list applied all or nothing. Matching is exact and case-sensitive; old_string must occur once unless replace_all is true. Returns only epoch and etag. Use a fresh idempotency_key and reuse it only to retry the same request.",
+			inputSchema: fromJsonSchema(McpReplaceInNoteToolSchema as JsonSchemaType),
+			outputSchema: fromJsonSchema(
+				McpMutationOutputToolSchema as JsonSchemaType,
+			),
+		},
+		async (input: unknown) =>
+			mutationCall(
+				"replace_in_note",
+				() =>
+					replaceInMcpNote(
+						mutationGateway,
+						identity,
+						McpReplaceInNoteInputSchema.parse(input),
+						responseProduction,
+						admissionReservation,
+					),
+				false,
+				input,
+			),
+	);
+	server.registerTool(
+		"set_task",
+		{
+			description:
+				"Check or uncheck one Markdown task at its exact current ETag. Select it with task (the exact task text without the checkbox, done date, or block id) or block_id (without ^). done true writes [x] and a done date such as ✅ 2026-01-31; done false writes [ ] and removes the date. Pass date as the user's local YYYY-MM-DD when the local date matters; without it the server uses the UTC date. Use a fresh idempotency_key and reuse it only to retry the same request.",
+			inputSchema: fromJsonSchema(McpSetTaskToolSchema as JsonSchemaType),
+			outputSchema: fromJsonSchema(
+				McpMutationOutputToolSchema as JsonSchemaType,
+			),
+		},
+		async (input: unknown) =>
+			mutationCall(
+				"set_task",
+				() =>
+					setTaskMcpNote(
+						mutationGateway,
+						identity,
+						McpSetTaskInputSchema.parse(input),
 						responseProduction,
 						admissionReservation,
 					),

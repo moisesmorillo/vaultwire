@@ -258,7 +258,10 @@ async function executeFileCommandWithSlot(
 	}
 }
 
-/** Validate one source-only rename lease or complete file-operation reservation. */
+/**
+ * Validate one source-only rename lease or complete file-operation reservation.
+ * Append and edit reservations need a key and an explicit epoch.
+ */
 function validateMutationReservation(
 	descriptor: OperationDescriptor | RenameReservation,
 	key: string | undefined,
@@ -278,12 +281,15 @@ function validateMutationReservation(
 	if (
 		normalDescriptor &&
 		normalDescriptor.op !== "append" &&
+		normalDescriptor.op !== "edit" &&
 		normalDescriptor.op !== "restore"
 	)
 		return { ok: false, failure: { kind: "invalid_request" } };
-	if (normalDescriptor?.op === "append" && key === undefined)
+	const keyed =
+		normalDescriptor?.op === "append" || normalDescriptor?.op === "edit";
+	if (keyed && key === undefined)
 		return { ok: false, failure: { kind: "idempotency_key_required" } };
-	if (normalDescriptor?.op === "append" && normalDescriptor.epoch === undefined)
+	if (keyed && normalDescriptor?.epoch === undefined)
 		return { ok: false, failure: { kind: "invalid_request" } };
 	if (renameReservation)
 		return {

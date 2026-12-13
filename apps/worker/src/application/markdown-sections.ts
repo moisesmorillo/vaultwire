@@ -1,0 +1,136 @@
+/** One original line and its exact terminator from a Markdown source string. */
+export type MarkdownSourceLine = Readonly<{
+	/** Line text without its terminator. */
+	text: string;
+	/** Exact terminator: `\r\n`, `\n`, `\r`, or empty for the last line. */
+	ending: string;
+	/** Offset of the first line character in UTF-16 code units. */
+	start: number;
+}>;
+
+/** A parsed ATX heading outside any fenced code block. */
+export type MarkdownHeading = Readonly<{
+	/** Number of `#` markers, from 1 to 6. */
+	level: number;
+	/** Trimmed heading text without the closing `#` sequence. */
+	text: string;
+}>;
+
+/** Line structure of one Markdown source, with one heading entry per line. */
+export type MarkdownOutline = Readonly<{
+	/** Every source line in order. Joining text and endings gives the source back exactly. */
+	lines: readonly MarkdownSourceLine[];
+	/** The heading on each line, or undefined for other lines and fenced code. */
+	headings: readonly (MarkdownHeading | undefined)[];
+	/** True for each line that opens, belongs to, or closes a fenced code block. */
+	fenced: readonly boolean[];
+}>;
+
+/**
+ * Split Markdown into lines and keep each exact terminator and UTF-16 start offset.
+ * An empty source has no lines. A source that ends with a terminator has no empty last line.
+ */
+export function splitMarkdownLines(content: string): MarkdownSourceLine[] {
+	const lines: MarkdownSourceLine[] = [];
+	let offset = 0;
+	while (offset < content.length) {
+		const match = /([^\r\n]*)(\r\n|\n|\r|$)/y;
+		match.lastIndex = offset;
+		const found = match.exec(content);
+		if (!found) break;
+		lines.push({ text: found[1] ?? "", ending: found[2] ?? "", start: offset });
+		offset = match.lastIndex;
+		if (found[2] === "") break;
+	}
+	return lines;
+}
+
+/**
+ * Scan lines for ATX headings outside backtick or tilde fenced code.
+ * A fence closes on a line with the same marker, at least the same length, and no info text.
+ * An unclosed fence runs to the end of the source. Setext headings are not headings here.
+ */
+export function outlineMarkdown(content: string): MarkdownOutline {
+	const lines = splitMarkdownLines(content);
+	const headings: (MarkdownHeading | undefined)[] = [];
+	const fenced: boolean[] = [];
+	let fence: { marker: "`" | "~"; length: number } | undefined;
+	for (const line of lines) {
+		const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.text);
+		if (fence !== undefined) {
+			if (
+				fenceMatch &&
+				fenceMatch[1]?.[0] === fence.marker &&
+				(fenceMatch[1]?.length ?? 0) >= fence.length &&
+				/^\s*$/.test(fenceMatch[2] ?? "")
+			)
+				fence = undefined;
+			headings.push(undefined);
+			fenced.push(true);
+			continue;
+		}
+		if (fenceMatch) {
+			const marker = fenceMatch[1]?.[0];
+			if (marker === "`" || marker === "~")
+				fence = { marker, length: fenceMatch[1]?.length ?? 3 };
+			headings.push(undefined);
+			fenced.push(true);
+			continue;
+		}
+		fenced.push(false);
+		const match = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$/.exec(line.text);
+		if (!match) {
+			headings.push(undefined);
+			continue;
+		}
+		const value = (match[2] ?? "").replace(/[ \t]+#+[ \t]*$/, "").trim();
+		headings.push({ level: match[1]?.length ?? 1, text: value });
+	}
+	return { lines, headings, fenced };
+}
+
+/**
+ * Return the line indexes of every heading that matches the request, in source order.
+ * The trimmed request must equal the heading text exactly. When no heading matches and the request
+ * starts with one to six `#` and whitespace, the lookup retries once without that prefix.
+ * An empty result means no heading matches.
+ */
+export function matchingHeadingLines(
+	outline: MarkdownOutline,
+	heading: string,
+): number[] {
+	const requested = heading.trim();
+	if (!requested) return [];
+	const exact = headingLines(outline, requested);
+	if (exact.length > 0) return exact;
+	const stripped = requested.replace(/^#{1,6}\s+/, "");
+	if (stripped === requested || !stripped) return [];
+	return headingLines(outline, stripped);
+}
+
+/** Return the line indexes of the headings whose text equals `text` exactly. */
+function headingLines(outline: MarkdownOutline, text: string): number[] {
+	return outline.headings.flatMap((item, index) =>
+		item?.text === text ? [index] : [],
+	);
+}
+
+/**
+ * Return the UTF-16 end offset of the section that starts at heading line `first`.
+ * With subheadings, the section ends before the next heading of the same or a higher level.
+ * Without subheadings, it ends before the next heading of any level. Otherwise it ends at the source end.
+ */
+export function sectionEndOffset(
+	outline: MarkdownOutline,
+	first: number,
+	includeSubheadings: boolean,
+	contentLength: number,
+): number {
+	const level = outline.headings[first]?.level ?? 1;
+	for (let index = first + 1; index < outline.headings.length; index += 1) {
+		const item = outline.headings[index];
+		if (item && (!includeSubheadings || item.level <= level))
+			return outline.lines[index]?.start ?? contentLength;
+	}
+	return contentLength;
+}

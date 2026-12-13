@@ -16,6 +16,8 @@ const TOOL_NAMES = [
 	"update_note",
 	"append_to_note",
 	"append_under_heading",
+	"replace_in_note",
+	"set_task",
 	"delete_note",
 	"restore_note",
 	"list_notes",

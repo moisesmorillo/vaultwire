@@ -98,7 +98,7 @@ export class SqliteTextStore {
 		const path = parsed.data.paths[0];
 		if (path === undefined)
 			return { ok: false, failure: { kind: "invalid_request" } };
-		if (parsed.data.op === "append") {
+		if (parsed.data.op === "append" || parsed.data.op === "edit") {
 			if (parsed.data.epoch === undefined)
 				return { ok: false, failure: { kind: "invalid_request" } };
 			if (key === undefined)

@@ -1,0 +1,526 @@
+import { parseETag } from "@vaultwire/protocol";
+import { issueToken } from "@worker/test-fixtures/f2-mcp";
+import {
+	callTool,
+	currentEpoch,
+	localCallTool,
+	mutationReceipt,
+	publishedRows,
+	readNote,
+	toolFailure,
+	toolResult,
+} from "@worker/test-fixtures/f2-mcp-tools";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * Build a synthetic task note of about 17 KB with 200 open checklist lines.
+ * Every line is unique, so one line text selects one task.
+ */
+function syntheticTaskNote(): string {
+	const lines = ["# Weekly plan", ""];
+	for (let index = 0; index < 200; index += 1)
+		lines.push(
+			`- [ ] Task ${String(index).padStart(3, "0")} review synthetic item ${"x".repeat(50)}`,
+		);
+	return `${lines.join("\n")}\n`;
+}
+
+/** Poll a plain condition every millisecond in the caller's own I/O context, for at most 10 s. */
+async function waitFor(condition: () => boolean) {
+	for (let waited = 0; !condition(); waited += 1) {
+		if (waited > 10_000) throw new Error("Condition was not reached");
+		await new Promise((resolve) => setTimeout(resolve, 1));
+	}
+}
+
+/** Create one note with the given content and return its path and first receipt. */
+async function createNote(token: string, content: string, label: string) {
+	const epoch = await currentEpoch(token);
+	const path = `Agents/edits-${label}-${crypto.randomUUID()}.md`;
+	const created = await mutationReceipt(
+		await callTool(token, "create_note", { path, epoch, content }),
+	);
+	return { path, epoch, created };
+}
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
+describe("replace_in_note", () => {
+	it("changes one checkbox in a 17 KB note with less than 1 KB of arguments", async () => {
+		const { token } = await issueToken();
+		const content = syntheticTaskNote();
+		expect(new TextEncoder().encode(content).byteLength).toBeGreaterThan(
+			17_000,
+		);
+		const { path, epoch, created } = await createNote(token, content, "ac1");
+		const args = {
+			path,
+			etag: created.etag,
+			old_string: "- [ ] Task 117 review",
+			new_string: "- [x] Task 117 review",
+			idempotency_key: "replace-ac1-0001",
+		};
+		expect(
+			new TextEncoder().encode(JSON.stringify(args)).byteLength,
+		).toBeLessThan(1_000);
+		const response = await callTool(token, "replace_in_note", args);
+		const result = await toolResult(response.clone());
+		expect(Object.keys(result.structuredContent ?? {}).sort()).toEqual([
+			"epoch",
+			"etag",
+		]);
+		const receipt = await mutationReceipt(response);
+		expect(receipt.epoch).toBe(epoch);
+		expect(parseETag(receipt.etag).rev).toBe(2);
+		expect((await readNote(token, path)).content).toBe(
+			content.replace("- [ ] Task 117 review", "- [x] Task 117 review"),
+		);
+	});
+
+	it("refuses a missing match and an ambiguous match without a revision", async () => {
+		const { token } = await issueToken();
+		const { path, epoch, created } = await createNote(
+			token,
+			"- [ ] a\n- [ ] a\n",
+			"refuse",
+		);
+		const before = await publishedRows(path);
+		const missing = await toolFailure(
+			await callTool(token, "replace_in_note", {
+				path,
+				etag: created.etag,
+				old_string: "- [ ] b",
+				new_string: "- [x] b",
+				idempotency_key: "replace-missing-01",
+			}),
+			epoch,
+			"match_not_found",
+		);
+		expect(missing.edit_index).toBe(0);
+		const ambiguous = await toolFailure(
+			await callTool(token, "replace_in_note", {
+				path,
+				etag: created.etag,
+				old_string: "- [ ] a",
+				new_string: "- [x] a",
+				idempotency_key: "replace-ambiguous-01",
+			}),
+			epoch,
+			"match_not_unique",
+		);
+		expect(ambiguous).toMatchObject({ edit_index: 0, match_count: 2 });
+		expect(await publishedRows(path)).toEqual(before);
+		await mutationReceipt(
+			await callTool(token, "replace_in_note", {
+				path,
+				etag: created.etag,
+				old_string: "- [ ] a",
+				new_string: "- [x] a",
+				replace_all: true,
+				idempotency_key: "replace-all-0001",
+			}),
+		);
+		expect((await readNote(token, path)).content).toBe("- [x] a\n- [x] a\n");
+	});
+
+	it("applies an edit list all or nothing", async () => {
+		const { token } = await issueToken();
+		const { path, epoch, created } = await createNote(
+			token,
+			"alpha beta gamma",
+			"atomic",
+		);
+		const before = await publishedRows(path);
+		const failed = await toolFailure(
+			await callTool(token, "replace_in_note", {
+				path,
+				etag: created.etag,
+				edits: [
+					{ old_string: "alpha", new_string: "ALPHA" },
+					{ old_string: "delta", new_string: "DELTA" },
+				],
+				idempotency_key: "replace-list-fail",
+			}),
+			epoch,
+			"match_not_found",
+		);
+		expect(failed.edit_index).toBe(1);
+		expect(await publishedRows(path)).toEqual(before);
+		await mutationReceipt(
+			await callTool(token, "replace_in_note", {
+				path,
+				etag: created.etag,
+				edits: [
+					{ old_string: "alpha", new_string: "ALPHA" },
+					{ old_string: "gamma", new_string: "GAMMA" },
+				],
+				idempotency_key: "replace-list-ok",
+			}),
+		);
+		expect((await readNote(token, path)).content).toBe("ALPHA beta GAMMA");
+	});
+
+	it("refuses a stale ETag with current details and no revision", async () => {
+		const { token } = await issueToken();
+		const { path, epoch, created } = await createNote(token, "one", "stale");
+		const updated = await mutationReceipt(
+			await callTool(token, "update_note", {
+				path,
+				etag: created.etag,
+				content: "one two",
+			}),
+		);
+		const before = await publishedRows(path);
+		const stale = await toolFailure(
+			await callTool(token, "replace_in_note", {
+				path,
+				etag: created.etag,
+				old_string: "one",
+				new_string: "uno",
+				idempotency_key: "replace-stale-01",
+			}),
+			epoch,
+			"precondition_failed",
+		);
+		expect(stale).toMatchObject({ etag: updated.etag, content: "one two" });
+		expect(await publishedRows(path)).toEqual(before);
+	});
+
+	it("replays a lost receipt after a later edit and rejects key reuse for another edit", async () => {
+		const { token } = await issueToken();
+		const { path, epoch, created } = await createNote(token, "a b", "replay");
+		const args = {
+			path,
+			etag: created.etag,
+			old_string: "a",
+			new_string: "A",
+			idempotency_key: "replace-replay-01",
+		};
+		const first = await mutationReceipt(
+			await callTool(token, "replace_in_note", args),
+		);
+		await mutationReceipt(
+			await callTool(token, "update_note", {
+				path,
+				etag: first.etag,
+				content: "A b c",
+			}),
+		);
+		const before = await publishedRows(path);
+		expect(
+			await mutationReceipt(await callTool(token, "replace_in_note", args)),
+		).toEqual(first);
+		expect(await publishedRows(path)).toEqual(before);
+		await toolFailure(
+			await callTool(token, "replace_in_note", {
+				...args,
+				new_string: "Z",
+			}),
+			epoch,
+			"idempotency_mismatch",
+		);
+		expect(await publishedRows(path)).toEqual(before);
+	});
+
+	it("records the same feed and history shape as update_note", async () => {
+		const { token, clientId } = await issueToken();
+		const viaUpdate = await createNote(token, "- [ ] a\n- [ ] b\n", "hist-a");
+		const viaEdit = await createNote(token, "- [ ] a\n- [ ] b\n", "hist-b");
+		const updateOne = await mutationReceipt(
+			await callTool(token, "update_note", {
+				path: viaUpdate.path,
+				etag: viaUpdate.created.etag,
+				content: "- [x] a\n- [ ] b\n",
+			}),
+		);
+		await mutationReceipt(
+			await callTool(token, "update_note", {
+				path: viaUpdate.path,
+				etag: updateOne.etag,
+				content: "- [x] a\n- [x] b ✅ 2026-12-12\n",
+			}),
+		);
+		const editOne = await mutationReceipt(
+			await callTool(token, "replace_in_note", {
+				path: viaEdit.path,
+				etag: viaEdit.created.etag,
+				old_string: "- [ ] a",
+				new_string: "- [x] a",
+				idempotency_key: "replace-history-1",
+			}),
+		);
+		await mutationReceipt(
+			await callTool(token, "set_task", {
+				path: viaEdit.path,
+				etag: editOne.etag,
+				task: "b",
+				done: true,
+				date: "2026-12-12",
+				idempotency_key: "replace-history-2",
+			}),
+		);
+		const updateRows = await publishedRows(viaUpdate.path);
+		const editRows = await publishedRows(viaEdit.path);
+		expect(editRows.changes).toEqual(updateRows.changes);
+		expect(editRows.revisions).toEqual(updateRows.revisions);
+		expect(editRows.files).toEqual(updateRows.files);
+		expect(editRows.changes).toEqual([
+			{ op: "put", rev: 1, origin: clientId },
+			{ op: "put", rev: 2, origin: clientId },
+			{ op: "put", rev: 3, origin: clientId },
+		]);
+		/** Drop the time member, which differs between the two notes. */
+		const history = async (path: string) =>
+			(
+				(await toolResult(await callTool(token, "get_history", { path })))
+					.structuredContent as { entries: { at?: number }[] }
+			).entries.map(({ at: _at, ...entry }) => entry);
+		expect(await history(viaEdit.path)).toEqual(await history(viaUpdate.path));
+	});
+
+	it("returns 412 when another revision publishes between snapshot and publish", async () => {
+		const { token } = await issueToken();
+		const { path, epoch, created } = await createNote(
+			token,
+			"race base",
+			"race",
+		);
+		const edited = new TextEncoder().encode("race BASE");
+		// The spy runs inside the Durable Object. Promises must not cross I/O contexts, so each side
+		// polls a plain flag with its own timers.
+		const flags = { reached: false, resume: false };
+		const digest = crypto.subtle.digest.bind(crypto.subtle);
+		vi.spyOn(crypto.subtle, "digest").mockImplementation(
+			async (algorithm, data) => {
+				const bytes =
+					data instanceof ArrayBuffer
+						? new Uint8Array(data)
+						: new Uint8Array(
+								(data as ArrayBufferView).buffer,
+								(data as ArrayBufferView).byteOffset,
+								(data as ArrayBufferView).byteLength,
+							);
+				if (
+					bytes.byteLength === edited.byteLength &&
+					bytes.every((byte, index) => byte === edited[index])
+				) {
+					flags.reached = true;
+					await waitFor(() => flags.resume);
+				}
+				return digest(algorithm, data);
+			},
+		);
+		const pending = localCallTool(token, "replace_in_note", {
+			path,
+			etag: created.etag,
+			old_string: "base",
+			new_string: "BASE",
+			idempotency_key: "replace-race-0001",
+		});
+		let concurrent: { etag: string } | undefined;
+		try {
+			await waitFor(() => flags.reached);
+			concurrent = await mutationReceipt(
+				await callTool(token, "update_note", {
+					path,
+					etag: created.etag,
+					content: "race other",
+				}),
+			);
+		} finally {
+			flags.resume = true;
+		}
+		const stale = await toolFailure(
+			await pending,
+			epoch,
+			"precondition_failed",
+		);
+		expect(stale.etag).toBe(concurrent?.etag);
+		vi.restoreAllMocks();
+		const rows = await publishedRows(path);
+		expect(rows.revisions.map((row) => row.content)).toEqual([
+			"race base",
+			"race other",
+		]);
+		expect(rows.receipts).toEqual([]);
+	});
+
+	it("requires write scope, a key, and a Markdown note path", async () => {
+		const { token } = await issueToken();
+		const { path, epoch, created } = await createNote(token, "x y", "scope");
+		const reader = await issueToken("vault:read");
+		for (const [name, args] of [
+			[
+				"replace_in_note",
+				{
+					path,
+					etag: created.etag,
+					old_string: "x",
+					new_string: "z",
+					idempotency_key: "replace-scope-01",
+				},
+			],
+			[
+				"set_task",
+				{
+					path,
+					etag: created.etag,
+					task: "x",
+					done: true,
+					idempotency_key: "settask-scope-01",
+				},
+			],
+		] as const) {
+			const denied = await callTool(reader.token, name, args);
+			expect(denied.status).toBe(403);
+			expect(await denied.text()).toContain("forbidden_scope");
+			const { idempotency_key: _key, ...withoutKey } = args;
+			const missing = await callTool(token, name, withoutKey);
+			expect(missing.status).toBe(428);
+			await toolFailure(missing, epoch, "idempotency_key_required");
+			await toolFailure(
+				await callTool(token, name, { ...args, path: "Views/x.base" }),
+				epoch,
+				"invalid_request",
+			);
+		}
+		expect((await publishedRows(path)).revisions).toHaveLength(1);
+	});
+});
+
+describe("set_task", () => {
+	/** Synthetic large task note with a long JSON frontmatter value and Tasks metadata. */
+	const largeTaskNote = () =>
+		[
+			"---",
+			`metadata: ${JSON.stringify({ ids: Array.from({ length: 400 }, (_, index) => `id-${index}-${"0".repeat(20)}`) })}`,
+			"tags: [synthetic]",
+			"---",
+			"# Tasks",
+			...Array.from(
+				{ length: 150 },
+				(_, index) =>
+					`- [ ] Item ${index} 📅 2026-12-${String((index % 28) + 1).padStart(2, "0")}`,
+			),
+			"- [ ] Ship release",
+			"- [ ] Ship release notes ^notes-1",
+			"- [ ] Duplicate",
+			"- [ ] Duplicate",
+			"",
+		].join("\n");
+
+	it("toggles one exact task with the Tasks date format and undoes it", async () => {
+		const { token } = await issueToken();
+		const content = largeTaskNote();
+		expect(new TextEncoder().encode(content).byteLength).toBeGreaterThan(
+			15_000,
+		);
+		const { path, created } = await createNote(token, content, "task");
+		const done = await mutationReceipt(
+			await callTool(token, "set_task", {
+				path,
+				etag: created.etag,
+				task: "Ship release",
+				done: true,
+				date: "2026-12-12",
+				idempotency_key: "settask-done-01",
+			}),
+		);
+		expect((await readNote(token, path)).content).toBe(
+			content.replace(
+				"- [ ] Ship release\n",
+				"- [x] Ship release ✅ 2026-12-12\n",
+			),
+		);
+		const byBlock = await mutationReceipt(
+			await callTool(token, "set_task", {
+				path,
+				etag: done.etag,
+				block_id: "notes-1",
+				done: true,
+				date: "2026-12-12",
+				idempotency_key: "settask-block-01",
+			}),
+		);
+		const undone = await mutationReceipt(
+			await callTool(token, "set_task", {
+				path,
+				etag: byBlock.etag,
+				task: "Ship release",
+				done: false,
+				idempotency_key: "settask-undo-01",
+			}),
+		);
+		expect((await readNote(token, path)).content).toBe(
+			content.replace(
+				"- [ ] Ship release notes ^notes-1",
+				"- [x] Ship release notes ✅ 2026-12-12 ^notes-1",
+			),
+		);
+		expect(parseETag(undone.etag).rev).toBe(4);
+	});
+
+	it("uses the UTC date when no date is given", async () => {
+		const { token } = await issueToken();
+		const { path, created } = await createNote(token, "- [ ] Today\n", "utc");
+		const before = new Date().toISOString().slice(0, 10);
+		await mutationReceipt(
+			await callTool(token, "set_task", {
+				path,
+				etag: created.etag,
+				task: "Today",
+				done: true,
+				idempotency_key: "settask-utc-0001",
+			}),
+		);
+		const after = new Date().toISOString().slice(0, 10);
+		expect([
+			`- [x] Today ✅ ${before}\n`,
+			`- [x] Today ✅ ${after}\n`,
+		]).toContain((await readNote(token, path)).content);
+	});
+
+	it("refuses not unique, not found, contained text, and unchanged tasks without a revision", async () => {
+		const { token } = await issueToken();
+		const { path, epoch, created } = await createNote(
+			token,
+			largeTaskNote(),
+			"task-refuse",
+		);
+		const before = await publishedRows(path);
+		/** Call set_task at the created ETag with one selector and state. */
+		const attempt = (selector: object, done: boolean, key: string) =>
+			callTool(token, "set_task", {
+				path,
+				etag: created.etag,
+				...selector,
+				done,
+				idempotency_key: key,
+			});
+		expect(
+			await toolFailure(
+				await attempt({ task: "Duplicate" }, true, "settask-dup-0001"),
+				epoch,
+				"task_not_unique",
+			),
+		).toMatchObject({ match_count: 2 });
+		await toolFailure(
+			await attempt({ task: "Ship" }, true, "settask-part-0001"),
+			epoch,
+			"task_not_found",
+		);
+		await toolFailure(
+			await attempt({ block_id: "absent-1" }, true, "settask-miss-0001"),
+			epoch,
+			"task_not_found",
+		);
+		await toolFailure(
+			await attempt({ task: "Ship release" }, false, "settask-same-0001"),
+			epoch,
+			"task_unchanged",
+		);
+		expect(await publishedRows(path)).toEqual(before);
+	});
+});
