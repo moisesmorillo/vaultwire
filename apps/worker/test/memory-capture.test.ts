@@ -936,6 +936,29 @@ describe("memory capture conflict capacity issue", () => {
 			expect(openCapacityIssues(fixture, `${PROJECT}:conflicts`)).toBe(0);
 		});
 	});
+
+	it("refuses an unknown prior at 32 open conflicts without a conflicts issue", async () => {
+		await withCapture((fixture) => {
+			const store = captureStore(fixture);
+			outcome(store.capture(ADAPTER, createRequest(), true));
+			for (let index = 0; index < 32; index += 1)
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_conflicts VALUES (?, ?, ?, 'open', 'x', ?, 1, NULL)",
+					uuidV7(NOW - DAY, 1000 + index),
+					PROJECT,
+					`${PROJECT_DIR}conflicts/seed-${index}.md`,
+					`seed-${index}`,
+				);
+			expect(
+				store.capture(
+					ADAPTER,
+					replaceRequest(uuidV7(NOW - DAY, 8), 1, "Unknown prior."),
+					true,
+				),
+			).toMatchObject({ status: 422, body: { error: "invalid_candidate" } });
+			expect(openCapacityIssues(fixture, `${PROJECT}:conflicts`)).toBe(0);
+		});
+	});
 });
 
 describe("memory capture capacity issue resolution", () => {

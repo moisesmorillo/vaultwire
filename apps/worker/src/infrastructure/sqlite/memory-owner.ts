@@ -104,7 +104,8 @@ export class SqliteMemoryOwner {
 	}
 
 	/**
-	 * Open memory issues, newest first, at most {@link MEMORY_OWNER_ISSUE_LIST_MAX}. The read
+	 * Open memory issues, newest first, at most {@link MEMORY_OWNER_ISSUE_LIST_MAX}. Issues of one
+	 * opening time follow `issue_id` in descending order, so the order is stable. The read
 	 * uses the open range of the `(state, created_at)` index. The projection caps that range at
 	 * the open maximum plus one overflow marker, so the list holds every open issue. An issue
 	 * is a server observation, not an owner change, so it never moves the owner revision.
@@ -113,7 +114,7 @@ export class SqliteMemoryOwner {
 		return this.storage.sql
 			.exec<OpenIssueRow>(
 				`SELECT kind, scope, subject, created_at FROM memory_issues
-					WHERE state = 'open' ORDER BY created_at DESC LIMIT ?`,
+					WHERE state = 'open' ORDER BY created_at DESC, issue_id DESC LIMIT ?`,
 				MEMORY_OWNER_ISSUE_LIST_MAX,
 			)
 			.toArray()

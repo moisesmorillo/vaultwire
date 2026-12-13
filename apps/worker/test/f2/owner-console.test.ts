@@ -1415,6 +1415,37 @@ describe("owner memory issues", () => {
 		expect(await state(bindings, owner)).toEqual(before);
 	});
 
+	it("orders issues of one opening time by issue ID, newest ID first", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		for (const id of ["issue-a", "issue-c", "issue-b"])
+			await seedIssue(bindings, {
+				id,
+				kind: "unbound",
+				scope: null,
+				subject: `Agents/Memory/_pilot/general/${id}.md`,
+				state: "open",
+				createdAt: 5,
+			});
+		const body = MemoryOwnerIssuesSchema.parse(
+			await (await readIssues(bindings, owner)).json(),
+		);
+		expect(body.issues.map((issue) => issue.subject)).toEqual([
+			"Agents/Memory/_pilot/general/issue-c.md",
+			"Agents/Memory/_pilot/general/issue-b.md",
+			"Agents/Memory/_pilot/general/issue-a.md",
+		]);
+	});
+
+	it("refuses an owner token when the configured owner is another Access subject", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		const other = { ...bindings, OWNER_SUBJECT: "synthetic-stranger" };
+		expect((await readState(other, owner)).status).toBe(401);
+		expect((await readIssues(other, owner)).status).toBe(401);
+		expect((await readIssues(bindings, owner)).status).toBe(200);
+	});
+
 	it("bounds the list at the open cap plus the overflow marker", async () => {
 		const bindings = consoleEnv();
 		const owner = (await issueOwnerToken(bindings)).access_token;

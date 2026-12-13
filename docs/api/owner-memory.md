@@ -54,7 +54,7 @@ Returns the open memory issues and the semantic budget use. The owner state does
 | `issues` | Open issues, newest first, at most 513 (512 open issues and one `issue_overflow` marker). Each has `kind`, `scope` (a project ID, `general` or `null`), `subject` and `first_seen` (opening time in Unix milliseconds) |
 | `budget_use` | `today_recalls`, `month_recalls` and `recovery_reserve`, or `null`. It is `null` until the server counts semantic use |
 
-A `capacity` issue has the subject `<project_id>:<limit>`. The limits are `database`, `vault_files`, `pilot_files`, `active_entries`, `archive`, `conflicts` and `reconcile`. The server opens it when it refuses a capture at that limit, and resolves it after a capture that passes the same limit. A repeat of an open issue changes nothing, so the server keeps no repeat count.
+A `capacity` issue has the subject `<project_id>:<limit>`. The limits are `database`, `vault_files`, `pilot_files`, `active_entries`, `archive`, `conflicts` and `reconcile`. The server opens it when it refuses a capture at that limit, and resolves it after a capture that passes the same limit. A `429 conflict_capacity` refusal opens `<project_id>:conflicts`. Only a later `replaced` write of that project resolves it. A repeat of an open issue changes nothing, so the server keeps no repeat count.
 
 An issue is a server observation, not an owner change. Opening or resolving an issue does not change the owner revision.
 
