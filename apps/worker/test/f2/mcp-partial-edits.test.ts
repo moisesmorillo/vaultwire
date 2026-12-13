@@ -463,6 +463,49 @@ describe("set_task", () => {
 		expect(parseETag(undone.etag).rev).toBe(4);
 	});
 
+	it("toggles a task in a CRLF note and keeps every other byte, including each CRLF", async () => {
+		const { token } = await issueToken();
+		const content = [
+			"---",
+			"tags: [synthetic]",
+			"---",
+			"# Tasks",
+			"- [ ] First item",
+			"- [ ] Ship release ^ship-1",
+			"- [ ] Last item",
+			"",
+		].join("\r\n");
+		const { path, created } = await createNote(token, content, "crlf-task");
+		const done = await mutationReceipt(
+			await callTool(token, "set_task", {
+				path,
+				etag: created.etag,
+				block_id: "ship-1",
+				done: true,
+				date: "2026-12-12",
+				idempotency_key: "settask-crlf-done-01",
+			}),
+		);
+		const expected = content.replace(
+			"- [ ] Ship release ^ship-1\r\n",
+			"- [x] Ship release ✅ 2026-12-12 ^ship-1\r\n",
+		);
+		const afterDone = (await readNote(token, path)).content ?? "";
+		expect(afterDone).toBe(expected);
+		expect(afterDone.split("\r\n")).toHaveLength(content.split("\r\n").length);
+		expect(afterDone.replaceAll("\r\n", "")).not.toMatch(/[\r\n]/);
+		await mutationReceipt(
+			await callTool(token, "set_task", {
+				path,
+				etag: done.etag,
+				task: "Ship release",
+				done: false,
+				idempotency_key: "settask-crlf-undo-01",
+			}),
+		);
+		expect((await readNote(token, path)).content).toBe(content);
+	});
+
 	it("uses the UTC date when no date is given", async () => {
 		const { token } = await issueToken();
 		const { path, created } = await createNote(token, "- [ ] Today\n", "utc");
@@ -591,6 +634,62 @@ describe("read_section", () => {
 		);
 		expect(shallow.structuredContent).toMatchObject({
 			content: "## Today\n- [ ] a\n",
+		});
+	});
+
+	it("returns a CRLF section range that a read_note range repeats", async () => {
+		const { token } = await issueToken();
+		const crlfNote = [
+			"# Plan",
+			"intro",
+			"## Today",
+			"- [ ] a",
+			"### Detail",
+			"detail",
+			"## Later",
+			"- [ ] b",
+			"",
+		].join("\r\n");
+		const { path, created } = await createNote(token, crlfNote, "crlf-sect");
+		const offset = crlfNote.indexOf("## Today");
+		const length = crlfNote.indexOf("## Later") - offset;
+		const result = await toolResult(
+			await callTool(token, "read_section", {
+				path,
+				heading: "Today",
+				include_url: false,
+			}),
+		);
+		expect(result.isError).not.toBe(true);
+		expect(result.structuredContent).toMatchObject({
+			etag: created.etag,
+			content: "## Today\r\n- [ ] a\r\n### Detail\r\ndetail\r\n",
+			range: { offset, length },
+		});
+		const ranged = await toolResult(
+			await callTool(token, "read_note", {
+				path,
+				etag: created.etag,
+				offset,
+				length,
+				include_url: false,
+			}),
+		);
+		expect(ranged.structuredContent).toMatchObject({
+			etag: created.etag,
+			content: crlfNote.slice(offset, offset + length),
+		});
+		const shallow = await toolResult(
+			await callTool(token, "read_section", {
+				path,
+				heading: "Today",
+				include_subheadings: false,
+				include_url: false,
+			}),
+		);
+		expect(shallow.structuredContent).toMatchObject({
+			content: "## Today\r\n- [ ] a\r\n",
+			range: { offset, length: "## Today\r\n- [ ] a\r\n".length },
 		});
 	});
 
