@@ -1,0 +1,25 @@
+# Memory host compatibility
+
+This matrix lists the host versions and events that the memory host packages were verified against. Each package README holds the full fact table and the source of each fact (probe, bundled source or docs).
+
+| | Claude Code | Pi | Codex |
+|---|---|---|---|
+| Package | `packages/memory-claude-code` | `packages/memory-pi` | `packages/memory-codex` |
+| Verified version | 2.1.346 | 1.8.0 | 0.175.0 |
+| Install from a built checkout | `--plugin-dir` for one session, or a local marketplace and `claude plugin install` | `pi install ./packages/memory-pi` | A local marketplace and `codex plugin add` |
+| Steps beyond the browser consent | None | None | `features.hooks = true` in `~/.codex/config.toml`, and the Codex hook trust review |
+| Automatic recall | `UserPromptSubmit`, `hookSpecificOutput.additionalContext` | `before_agent_start`, one hidden message | `UserPromptSubmit`, `hookSpecificOutput.additionalContext` (model receipt not confirmed) |
+| Test evidence | `PostToolUse` (exit 0) and `PostToolUseFailure` | `tool_result` of `bash`, `structuredContent.exit_code` | `PostToolUse`, exit code read from the rollout `item_completed` line (undocumented format) |
+| Capture flush | `Stop` | `agent_settled`, and earlier sessions at `session_start` | `Stop`, and stopped threads at the next prompt |
+| Session key | Claude Code process (`CLAUDE_PID` or the `claude` ancestor) | Pi session file, with a liveness file | Codex process and thread (`codex-<pid>-<thread hash>`) |
+| Close | Hooks settle pending writes within their timeout | `session_shutdown` settles at quit only, 10 s budget | Hooks settle pending writes within their timeout |
+| Fork or resume | Open item: a resumed session starts with empty recall state (OAB-76.14) | Recalled facts of the parent branch stay blocked | `memory_propose` refuses in a fork or a resume in a new process |
+| Deliberate tools | `memory_recall`, `memory_propose` (MCP) | `memory_recall`, `memory_propose` (extension tools) | `memory_recall` (read only), `memory_propose` (MCP, need approval) |
+
+## Not verified
+
+- Codex: the interactive TUI and the app-server daemon (probes used `codex exec`), and whether the model receives `additionalContext` under `additionalContextLimit`.
+- Pi: the jiti load path of the built bundle inside the Pi binary.
+- All hosts: enrollment against the deployed service. The real-device pilot covers it.
+
+Update this table when a package changes the host version it targets.
