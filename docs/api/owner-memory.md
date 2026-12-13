@@ -8,15 +8,17 @@ The owner console is the OAuth protected resource `<SERVICE_ORIGIN>/console`, wi
 
 - The plugin starts a separate PKCE authorization with `resource=<SERVICE_ORIGIN>/console` and `scope=owner:memory`. The consent page is behind Cloudflare Access, like every consent page.
 - The Worker refuses the request with `400` unless the request redirect and every registered redirect of the client are the plugin callback. Any client can register that callback, so this check is not authority by itself. Cloudflare Access, the owner approval and PKCE stay the authority.
+- Only a request for the `/console` resource gets the owner consent page. A request for another resource that also asks for `owner:memory`, for example an MCP client that asks for every advertised scope, is not refused. Its consent page and its grant leave `owner:memory` out.
 - The access token lives 900 seconds. The grant has no refresh token. After expiry, the owner approves again. The plugin keeps the token in memory only.
-- Each client keeps at most one owner grant. A new approval removes the grant record of the previous owner grant in the same transaction. The console then refuses the older token with `401`. So repeated approvals do not fill the OAuth grant limit.
-- The consent does not change the client generation. The device vault grant of the same plugin client stays valid.
+- Each client keeps at most one owner grant. A new approval makes the new grant the current owner grant, and the console refuses every older token with `401`. In the same transaction, the Worker removes the grant record of the previous owner grant, so repeated approvals do not fill the OAuth grant limit. A previous record that waits for provider cleanup stays until that cleanup ends.
+- The console accepts a token only while the Vault holds no revocation for its grant. When the owner revokes the plugin client, the owner token stops at once. It does not wait for the provider KV cleanup.
+- The consent does not change the client generation, name or kind. The device vault grant of the same plugin client stays valid, and the device keeps its name.
 - The owner token fails with `401` on `/v1`, `/mcp` and `/memory`. A vault or memory token fails with `401` on `/console`.
 - The routes live under `/console/`, not `/owner/`. Cloudflare Access protects `/owner/*` and would answer a bearer request with a login.
 
 ## Owner revision
 
-One integer, the owner revision, covers the owner-controlled memory authority: projects, aliases, grant kill switches and the semantic budget. Every owner change adds 1 to it in the same transaction as the change. This includes the forms of the Access-protected page `/owner/memory`. Every console action names the revision that the owner observed. A different current revision returns `412 stale_revision` with the current revision and changes nothing. The panel then reads the state again.
+One integer, the owner revision, covers the owner-visible memory state: projects, aliases, live memory grants, grant kill switches and the semantic budget. Every change of that state adds 1 to it in the same transaction as the change. This includes the console actions, the forms of the Access-protected pages `/owner/memory` and `/owner/clients` (revoke and remove), each accepted memory enrollment (a new project or an alias that is active again), and each new memory grant. A handshake does not change the revision, so `last_used_at` can change without it. Every console action names the revision that the owner observed. A different current revision returns `412 stale_revision` with the current revision and changes nothing. The panel then reads the state again.
 
 ## Routes
 
@@ -39,12 +41,14 @@ Body: one action with `expected_owner_revision`.
 | --- | --- | --- |
 | `withdraw_alias` | `remote_key` | Withdraw one active alias. Grants pinned to it stop |
 | `set_project_state` | `project_id`, `state` | Suspend or resume one project |
-| `delete_project` | `project_id` | Delete a project that holds no live grant and no memory record. `409 in_use` otherwise |
-| `revoke_grant` | `grant_id` | Revoke the OAuth client that holds the live memory grant, as `/owner/clients` does: Vault revocation first, then provider cleanup. Every grant of that client stops |
+| `delete_project` | `project_id` | Delete a project that holds no live grant and no memory record. `409 in_use` otherwise. The kill switches of its deleted grants go too |
+| `revoke_client` | `grant_id` | Revoke the whole OAuth client that holds the live memory grant, as `/owner/clients` does. Every grant of that client stops, its vault grants included. The Vault revocation and the new owner revision commit in one transaction. Provider cleanup runs after it. A cleanup failure does not change the result: the grants keep their pending cleanup, and `/owner/clients` can run it again |
 | `set_grant_controls` | `grant_id`, `capture_enabled`, `recall_enabled` | Set the kill switches of one live grant |
 | `set_semantic_budget` | `budget` | Set the daily and monthly recall budget, each from 0 through 1,000,000. The daily value cannot exceed the monthly value |
 
-Results: `200 {owner_revision}` with the new revision, `412 stale_revision`, `404 not_found`, `409 in_use`, `400 invalid_request`, `503 unavailable`.
+Results: `200 {owner_revision}` with the new revision, `412 stale_revision`, `404 not_found`, `409 in_use`, `400 invalid_request`, `503 unavailable`. Every result other than `200` leaves the owner revision and the state as they were.
+
+When the owner removes a client in `/owner/clients`, the Worker also deletes the kill switches and the owner grant record of its grants in the same transaction.
 
 The budget is stored and shown only. Semantic recall and indexing enforce it when they exist.
 
