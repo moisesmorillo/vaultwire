@@ -98,6 +98,8 @@ core `flushCommand` builds. When entries stay staged, the notice names it:
 node "<package folder>/dist/cli.js" flush
 ```
 
+The command skips sessions that were active in the last 5 minutes. Add `--all` to send them too.
+
 The extension never sends at `session_shutdown`.
 
 ## Recall blocks in the session history

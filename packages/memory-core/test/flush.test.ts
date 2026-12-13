@@ -1,8 +1,9 @@
 import { writeFileSync } from "node:fs";
-import { rm, writeFile } from "node:fs/promises";
+import { rm, utimes, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { runCli } from "@memory-core/cli";
 import { flushStaged, settlePendingFlush } from "@memory-core/flush";
 import { proposeCandidate } from "@memory-core/propose";
 import { automaticRecall } from "@memory-core/recall";
@@ -367,5 +368,61 @@ describe("flushStaged", () => {
 		expect(report.message).toBe(
 			"Vaultwire memory: 1 created, 1 acknowledged but still staged.",
 		);
+	});
+});
+
+describe("vaultwire-memory flush", () => {
+	/** Set the core state of `claude-1` to `ageMs` before the runtime clock. */
+	async function stateAge(
+		runtime: Awaited<ReturnType<typeof stagedOne>>["runtime"],
+		ageMs: number,
+	) {
+		const at = new Date(runtime.now() - ageMs);
+		await utimes(
+			join(runtime.directories.state, "sessions", "claude-1.json"),
+			at,
+			at,
+		);
+	}
+
+	/** Capture reply that creates the memory. */
+	const created = () => ({
+		status: 200,
+		body: { result: "created", memory_id: MEMORY_A, etag: `"${EPOCH}.1"` },
+	});
+
+	it("skips a key whose state changed in the last 5 minutes and reports it", async () => {
+		const { runtime, context, service } = await stagedOne(created);
+		await stateAge(runtime, 60_000);
+		const lines: string[] = [];
+		const output = { print: (line: string) => lines.push(line) };
+		expect(await runCli(["flush"], runtime, { cwd: context.cwd, output })).toBe(
+			0,
+		);
+		expect(lines).toEqual([
+			"Skipped 1 session active in the last 5 minutes. Run flush --all to send it too.",
+		]);
+		expect(service.seen).toEqual([]);
+		expect(await listStaged(runtime, "claude-1")).toHaveLength(1);
+	});
+
+	it("sends a key whose state is older than 5 minutes", async () => {
+		const { runtime, context } = await stagedOne(created);
+		await stateAge(runtime, 6 * 60_000);
+		const lines: string[] = [];
+		const output = { print: (line: string) => lines.push(line) };
+		await runCli(["flush"], runtime, { cwd: context.cwd, output });
+		expect(lines).toEqual(["Vaultwire memory: 1 created."]);
+		expect(await listStaged(runtime, "claude-1")).toEqual([]);
+	});
+
+	it("sends a recently active key with --all", async () => {
+		const { runtime, context } = await stagedOne(created);
+		await stateAge(runtime, 1_000);
+		const lines: string[] = [];
+		const output = { print: (line: string) => lines.push(line) };
+		await runCli(["flush", "--all"], runtime, { cwd: context.cwd, output });
+		expect(lines).toEqual(["Vaultwire memory: 1 created."]);
+		expect(await listStaged(runtime, "claude-1")).toEqual([]);
 	});
 });
