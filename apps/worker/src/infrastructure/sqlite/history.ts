@@ -220,14 +220,13 @@ export class SqliteHistoryStore {
 					? { ok: false, failure: { kind: "heading_not_found" } }
 					: { ok: true, content };
 			},
-			true,
 		);
 	}
 
 	/**
 	 * Apply a server-computed edit to the text at the exact observed ETag.
-	 * The edit never retries on a newer revision: a row that changes before publication fails the
-	 * exact-ETag precondition with `precondition_failed`. A `set_task` edit without a date uses the
+	 * The edit never applies to a newer revision: a row that changes before publication fails the
+	 * exact-ETag precondition with the coordinator's `precondition_failed` and current-row details. A `set_task` edit without a date uses the
 	 * UTC date of this commit.
 	 */
 	private commitEdit(
@@ -245,15 +244,15 @@ export class SqliteHistoryStore {
 			operation,
 			// The transform only reads the frozen edit, so the readonly view is safe to pass.
 			(current) => applyNoteEdit(current, command.edit as NoteEdit, today),
-			false,
 		);
 	}
 
 	/**
 	 * Publish text computed from the current text row in four steps: replay a matching receipt, read
 	 * a snapshot under the active ticket and preconditions, compute the new text, and publish it only
-	 * when the row still equals the snapshot. With `retryOnChange`, a changed row restarts the loop.
-	 * Without it, a changed row returns `precondition_failed` and publishes nothing.
+	 * when the row still equals the snapshot. A changed row restarts the loop, and the next pass checks
+	 * the preconditions again. So an append retries on the new text, and an exact-ETag edit fails
+	 * there with the coordinator's `precondition_failed` details instead of a bare failure.
 	 * Only live text rows qualify. Blob rows return `unsupported_append_kind`.
 	 */
 	private async commitComputedText(
@@ -263,7 +262,6 @@ export class SqliteHistoryStore {
 		path: string | undefined,
 		operation: PreparedHistoryOperation,
 		compute: ComputeText,
-		retryOnChange: boolean,
 	): Promise<TextMutationResult> {
 		if (!path) return { ok: false, failure: { kind: "invalid_request" } };
 		const replay = this.coordinator.replayIfPresent(
@@ -368,10 +366,7 @@ export class SqliteHistoryStore {
 					},
 				);
 			} catch (error) {
-				if (error instanceof RetryAppend) {
-					if (retryOnChange) continue;
-					return { ok: false, failure: { kind: "precondition_failed" } };
-				}
+				if (error instanceof RetryAppend) continue;
 				if (
 					error instanceof AdmissionDenied ||
 					error instanceof FileOperationDenied
