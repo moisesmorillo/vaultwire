@@ -23,6 +23,16 @@ describe("compilePathGlob", () => {
 		expect(matches("Projects/**/*.md", "Other/plan.md")).toBe(false);
 	});
 
+	it("lets a double star before a slash end only at a slash", () => {
+		expect(matches("a/**/b", "a/b")).toBe(true);
+		expect(matches("a/**/b", "a/x/b")).toBe(true);
+		expect(matches("a/**/b", "a/x/y/b")).toBe(true);
+		expect(matches("a/**/b", "a/xb")).toBe(false);
+		expect(matches("**/x.md", "abcx.md")).toBe(false);
+		expect(matches("Tasks/**/OAB-*.md", "Tasks/fooOAB-1.md")).toBe(false);
+		expect(matches("Tasks/**/OAB-*.md", "Tasks/2026/OAB-1.md")).toBe(true);
+	});
+
 	it("matches one non-slash character for a question mark", () => {
 		expect(matches("Log/2026-1?-0?.md", "Log/2026-12-05.md")).toBe(true);
 		expect(matches("a?b", "a/b")).toBe(false);
