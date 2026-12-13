@@ -6,6 +6,7 @@ import { BaseValidationResultSchema } from "@protocol/schemas/bases";
 import { MAX_BLOB_BYTES } from "@protocol/schemas/blobs";
 import { FullTextContentSchema } from "@protocol/schemas/content";
 import {
+	EditChangesSchema,
 	MAX_NOTE_REPLACEMENTS,
 	NoteReplacementSchema,
 	TaskBlockIdSchema,
@@ -457,6 +458,28 @@ export const McpMutationOutputToolSchema = z.toJSONSchema(
 	McpMutationOutputSchema,
 );
 
+/**
+ * Receipt of `append_under_heading`, `replace_in_note`, and `set_task`. A new commit adds the
+ * bounded `changes` evidence; a replay of an earlier commit adds `replayed: true` and no `changes`.
+ */
+export const McpPartialEditOutputSchema = McpMutationOutputSchema.extend({
+	replayed: z.literal(true).optional(),
+	changes: EditChangesSchema.optional(),
+})
+	.strict()
+	.superRefine((output, ctx) => {
+		if (output.replayed === true && output.changes !== undefined)
+			ctx.addIssue({
+				code: "custom",
+				message: "a replayed receipt has no changes",
+			});
+	});
+
+/** JSON Schema projection of the partial-edit receipt with its optional change evidence. */
+export const McpPartialEditOutputToolSchema = z.toJSONSchema(
+	McpPartialEditOutputSchema,
+);
+
 /** JSON Schema projection of the canonical Base listing request. */
 export const McpListBasesToolSchema = z.toJSONSchema(McpListBasesInputSchema);
 /** JSON Schema projection of the canonical revision-pinned Base read request. */
@@ -536,6 +559,8 @@ export type McpDeleteNoteInput = z.infer<typeof McpDeleteNoteInputSchema>;
 export type McpRestoreNoteInput = z.infer<typeof McpRestoreNoteInputSchema>;
 /** Epoch-bearing mutation receipt returned without duplicate note content. */
 export type McpMutationOutput = z.infer<typeof McpMutationOutputSchema>;
+/** Partial-edit receipt with its optional replay flag and change evidence. */
+export type McpPartialEditOutput = z.infer<typeof McpPartialEditOutputSchema>;
 
 /**
  * Validate the public HTTPS bridge URL shape used by MCP note results.
