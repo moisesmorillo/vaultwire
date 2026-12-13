@@ -98,6 +98,8 @@ const expectedSharedPaths = {
 	"@memory-core/test-fixtures/*": ["./packages/memory-core/test/fixtures/*"],
 	"@memory-core/*": ["./packages/memory-core/src/*"],
 	"@memory-claude-code/*": ["./packages/memory-claude-code/src/*"],
+	"@memory-pi/test-fixtures/*": ["./packages/memory-pi/test/fixtures/*"],
+	"@memory-pi/*": ["./packages/memory-pi/src/*"],
 	"@tooling/*": ["./tooling/*"],
 	"@worker/*": ["./apps/worker/src/*"],
 	"@plugin/*": ["./apps/plugin/src/*"],

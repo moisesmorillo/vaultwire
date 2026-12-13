@@ -1,0 +1,9 @@
+{
+	"extends": "./tsconfig.json",
+	"include": [
+		"test/**/*.ts",
+		"bundle-test/**/*.ts",
+		"vitest.config.ts",
+		"vitest.bundle.config.ts"
+	]
+}

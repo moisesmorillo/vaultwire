@@ -71,6 +71,15 @@
         "@vaultwire/tooling": "workspace:*",
       },
     },
+    "packages/memory-pi": {
+      "name": "@vaultwire/memory-pi",
+      "dependencies": {
+        "@vaultwire/memory-core": "workspace:*",
+      },
+      "devDependencies": {
+        "@vaultwire/tooling": "workspace:*",
+      },
+    },
     "packages/protocol": {
       "name": "@vaultwire/protocol",
       "version": "0.0.0",
@@ -401,6 +410,8 @@
     "@vaultwire/memory-claude-code": ["@vaultwire/memory-claude-code@workspace:packages/memory-claude-code"],
 
     "@vaultwire/memory-core": ["@vaultwire/memory-core@workspace:packages/memory-core"],
+
+    "@vaultwire/memory-pi": ["@vaultwire/memory-pi@workspace:packages/memory-pi"],
 
     "@vaultwire/plugin": ["@vaultwire/plugin@workspace:apps/plugin"],
 
