@@ -22,6 +22,7 @@ describe("findMemoryTextHazard", () => {
 			"Call normalizeGitRemote before memoryRoleForScopes.",
 		],
 		["an empty string", ""],
+		["the word Basic in prose", "Basic configuration needs care."],
 		[
 			"a long lowercase path",
 			"packages/memory-core/src/codecs/memory-safety/index.ts",
@@ -58,6 +59,12 @@ describe("findMemoryTextHazard", () => {
 			"credential_token",
 		],
 		["a GitLab token", fake("glpat-", 20), "credential_token"],
+		["a bare basic credential", `Basic ${fake("", 16)}==`, "credential_token"],
+		[
+			"a URL with an empty user and a password",
+			"postgres://:pw1234@db.example.test/app",
+			"url_credentials",
+		],
 		[
 			"a basic authorization header",
 			`Authorization: Basic ${fake("", 16)}=`,
@@ -105,6 +112,7 @@ describe("findMemoryTextHazard", () => {
 		["slashes and letters", "aB3/".repeat(1024)],
 		["repeated bearer words", "Bearer ".repeat(585)],
 		["repeated basic headers", "Authorization: Basic ".repeat(195)],
+		["repeated bare basic words", `Basic ${"a".repeat(250)} `.repeat(16)],
 		["repeated override words", "ignore all ".repeat(372)],
 		["repeated assignments", "password=".repeat(455)],
 		["repeated URL starts", "a://b:".repeat(682)],

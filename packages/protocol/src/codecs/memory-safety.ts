@@ -24,7 +24,8 @@ const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 /**
  * Token shapes of common providers: GitHub classic and fine-grained tokens, GitLab personal
  * access tokens, Anthropic and OpenAI keys, Slack tokens, AWS access key IDs, Google API keys,
- * JWTs, and bearer and basic authorization headers. Each pattern has a fixed prefix, so a
+ * JWTs, bearer and basic authorization headers, and a bare `Basic` credential. A bare
+ * credential needs a digit, `+`, `/` or `=`, so a prose word after "Basic" never matches. Each pattern has a fixed prefix, so a
  * match attempt starts only at that prefix and the check stays linear in the text length.
  */
 const CREDENTIAL_TOKENS: readonly RegExp[] = [
@@ -38,6 +39,7 @@ const CREDENTIAL_TOKENS: readonly RegExp[] = [
 	/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
 	/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i,
 	/\bAuthorization:\s*Basic\s+[A-Za-z0-9+/=]{8,}/i,
+	/\bBasic\s+(?=[A-Za-z0-9+/]{0,200}[0-9+/=])[A-Za-z0-9+/]{8,}={0,2}/,
 ];
 
 /**
@@ -48,8 +50,11 @@ const CREDENTIAL_TOKENS: readonly RegExp[] = [
  */
 const BASE64_KEY = /(?<![A-Za-z0-9/+=])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/g;
 
-/** A URL whose user information holds a password: `scheme://user:password@host`. */
-const URL_CREDENTIALS = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/;
+/**
+ * A URL whose user information holds a password: `scheme://user:password@host`, also with an
+ * empty user name such as `postgres://:password@host`.
+ */
+const URL_CREDENTIALS = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@/;
 
 /** A secret-like name followed by `:` or `=` and a value of at least six characters. */
 const SECRET_ASSIGNMENT =
