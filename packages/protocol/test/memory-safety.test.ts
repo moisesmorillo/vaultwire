@@ -141,7 +141,9 @@ describe("findMemoryTextHazard", () => {
 				0.05,
 			);
 		expect(ratio).toBeLessThan(512);
-	});
+		// Twelve scans of 256 KiB can pass the 5 s default on a loaded runner. The ratio is the
+		// claim, so the time limit of the test only has to stop a hang.
+	}, 60_000);
 });
 
 /**
