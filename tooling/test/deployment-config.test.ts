@@ -60,6 +60,21 @@ describe("production Worker configuration", () => {
 		);
 		expect(workflow).toContain("CLOUDFLARE_DEPLOY_TOKEN");
 	});
+
+	it("passes the folder guide name only from the GitHub Actions variable", () => {
+		const workflow = readFileSync(
+			new URL("../../.github/workflows/deploy.yml", import.meta.url),
+			"utf8",
+		);
+		expect(workflow).toMatch(
+			/MCP_FOLDER_GUIDE_NAME: \$\{\{ vars\.MCP_FOLDER_GUIDE_NAME \}\}/,
+		);
+		expect(workflow).toMatch(
+			/if \[ -n "\$\{MCP_FOLDER_GUIDE_NAME:-\}" \]; then\n\s+deploy_args\+=\(--var "MCP_FOLDER_GUIDE_NAME:\$\{MCP_FOLDER_GUIDE_NAME\}"\)\n\s+fi/,
+		);
+		expect(workflow).toMatch(/wrangler deploy "\$\{deploy_args\[@\]\}"/);
+		expect(productionConfig.vars).not.toHaveProperty("MCP_FOLDER_GUIDE_NAME");
+	});
 	it("uses the production Worker name, canonical origin, and disabled alternate routes", () => {
 		expect(productionConfig.name).toBe("vaultwire");
 		expect(productionConfig.account_id).toBe(
