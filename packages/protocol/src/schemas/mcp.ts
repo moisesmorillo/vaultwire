@@ -464,6 +464,84 @@ export const McpBeginAttachmentUploadToolSchema = z.toJSONSchema(
 	McpBeginAttachmentUploadInputSchema,
 );
 
+/** JSON Schema keywords whose value is one subschema. */
+const SUBSCHEMA_KEYWORDS = [
+	"items",
+	"additionalProperties",
+	"not",
+	"if",
+	"then",
+	"else",
+	"contains",
+	"propertyNames",
+	"unevaluatedItems",
+	"unevaluatedProperties",
+] as const;
+/** JSON Schema keywords whose value is a list of subschemas. */
+const SUBSCHEMA_LIST_KEYWORDS = [
+	"prefixItems",
+	"anyOf",
+	"oneOf",
+	"allOf",
+] as const;
+/** JSON Schema keywords whose value maps names to subschemas. Map keys are names, not keywords. */
+const SUBSCHEMA_MAP_KEYWORDS = [
+	"properties",
+	"patternProperties",
+	"$defs",
+	"definitions",
+	"dependentSchemas",
+] as const;
+
+/**
+ * Remove `additionalProperties: false` from one JSON Schema node and from every subschema below
+ * it, in place. The walk follows only schema positions, so a property named like a keyword
+ * stays a name. A schema-valued `additionalProperties` stays and is walked. Boolean and
+ * non-object values are left as they are.
+ */
+function openObjectNodes(node: unknown): void {
+	if (typeof node !== "object" || node === null || Array.isArray(node)) return;
+	const schema = node as Record<string, unknown>;
+	if (schema.additionalProperties === false) delete schema.additionalProperties;
+	for (const keyword of SUBSCHEMA_KEYWORDS) openObjectNodes(schema[keyword]);
+	for (const keyword of SUBSCHEMA_LIST_KEYWORDS) {
+		const list = schema[keyword];
+		if (Array.isArray(list)) for (const child of list) openObjectNodes(child);
+	}
+	for (const keyword of SUBSCHEMA_MAP_KEYWORDS) {
+		const map = schema[keyword];
+		if (typeof map === "object" && map !== null && !Array.isArray(map))
+			for (const child of Object.values(map)) openObjectNodes(child);
+	}
+}
+
+/**
+ * Project a strict Zod result schema to the open JSON Schema that MCP `tools/list` publishes as
+ * an output schema.
+ *
+ * Compatibility rule: output fields are additive. Clients cache the tool list, so a client can
+ * check a new result against an older published schema. So the projection removes
+ * `additionalProperties: false` from every object node: the top level, nested objects, array
+ * items, union branches, and `$defs`. It walks the finished `z.toJSONSchema` document, not the
+ * zod `override` hook, because zod does not run `override` on a schema that is the parent of a
+ * described or identified copy. A schema-valued `additionalProperties` (a `z.record` value
+ * schema) stays. The Zod schema itself stays strict and is the canonical contract. Tests parse
+ * real results against it. Input schemas never use this projection and stay strict.
+ *
+ * The walk assumes the default JSON Schema 2020-12 target of `z.toJSONSchema` and knows only its
+ * subschema keywords. A published output schema must not use `oneOf`: once its branches are
+ * open, one value can match more than one branch, and `oneOf` then rejects it. Unions use
+ * `anyOf`, and a protocol test checks that no published output schema contains `oneOf`.
+ *
+ * @param schema - The strict canonical result schema.
+ * @returns A new JSON Schema document. The Zod schema does not change.
+ */
+export function toAdditiveOutputJsonSchema(schema: z.ZodType) {
+	const projected = z.toJSONSchema(schema);
+	openObjectNodes(projected);
+	return projected;
+}
+
 /** One bounded epoch-bearing mutation receipt. */
 export const McpMutationOutputSchema = z
 	.object({
@@ -472,8 +550,12 @@ export const McpMutationOutputSchema = z
 	})
 	.strict();
 
-/** JSON Schema projection of the epoch-bearing mutation receipt. */
-export const McpMutationOutputToolSchema = z.toJSONSchema(
+/**
+ * Open (additive) JSON Schema projection of the epoch-bearing mutation receipt, published as the
+ * MCP output schema. It allows unknown fields at every object level (see
+ * `toAdditiveOutputJsonSchema`).
+ */
+export const McpMutationOutputToolSchema = toAdditiveOutputJsonSchema(
 	McpMutationOutputSchema,
 );
 
@@ -494,8 +576,12 @@ export const McpPartialEditOutputSchema = McpMutationOutputSchema.extend({
 			});
 	});
 
-/** JSON Schema projection of the partial-edit receipt with its optional change evidence. */
-export const McpPartialEditOutputToolSchema = z.toJSONSchema(
+/**
+ * Open (additive) JSON Schema projection of the partial-edit receipt with its optional change
+ * evidence, published as the MCP output schema. It allows unknown fields at every object level
+ * (see `toAdditiveOutputJsonSchema`).
+ */
+export const McpPartialEditOutputToolSchema = toAdditiveOutputJsonSchema(
 	McpPartialEditOutputSchema,
 );
 
@@ -763,33 +849,68 @@ export const McpReadBaseResultSchema = z
 	})
 	.strict();
 
-/** JSON Schema form of the bounded Base list output. */
-export const McpListBasesOutputSchema = z.toJSONSchema(
+/**
+ * Open (additive) JSON Schema projection of the bounded Base list output, published as the MCP
+ * output schema. It allows unknown fields at every object level (see
+ * `toAdditiveOutputJsonSchema`).
+ */
+export const McpListBasesOutputSchema = toAdditiveOutputJsonSchema(
 	McpListBasesResultSchema,
 );
-/** JSON Schema form of the Base read output. */
-export const McpReadBaseOutputSchema = z.toJSONSchema(McpReadBaseResultSchema);
-/** JSON Schema form of the structural validation output. */
-export const McpValidateBaseOutputSchema = z.toJSONSchema(
+/**
+ * Open (additive) JSON Schema projection of the Base read output, published as the MCP output
+ * schema. It allows unknown fields at every object level (see `toAdditiveOutputJsonSchema`).
+ */
+export const McpReadBaseOutputSchema = toAdditiveOutputJsonSchema(
+	McpReadBaseResultSchema,
+);
+/**
+ * Open (additive) JSON Schema projection of the structural validation output, published as the
+ * MCP output schema. It allows unknown fields at every object level (see
+ * `toAdditiveOutputJsonSchema`).
+ */
+export const McpValidateBaseOutputSchema = toAdditiveOutputJsonSchema(
 	McpValidateBaseResultSchema,
 );
 
-/** JSON Schema form of the bounded list result for MCP output validation. */
-export const McpListNotesOutputSchema = z.toJSONSchema(
+/**
+ * Open (additive) JSON Schema projection of the bounded list result, published as the MCP output
+ * schema. It allows unknown fields at every object level (see `toAdditiveOutputJsonSchema`).
+ */
+export const McpListNotesOutputSchema = toAdditiveOutputJsonSchema(
 	McpListNotesResultSchema,
 );
-/** JSON Schema form of the heading-section result for MCP output validation. */
-export const McpReadSectionOutputSchema = z.toJSONSchema(
+/**
+ * Open (additive) JSON Schema projection of the heading-section result, published as the MCP
+ * output schema. It allows unknown fields at every object level (see
+ * `toAdditiveOutputJsonSchema`).
+ */
+export const McpReadSectionOutputSchema = toAdditiveOutputJsonSchema(
 	McpReadSectionResultSchema,
 );
-/** JSON Schema form of the bounded note result for MCP output validation. */
-export const McpReadNoteOutputSchema = z.toJSONSchema(McpReadNoteResultSchema);
-/** JSON Schema form of the bounded search result for MCP output validation. */
-export const McpSearchNotesOutputSchema = z.toJSONSchema(
+/**
+ * Open (additive) JSON Schema projection of the bounded note result, published as the MCP output
+ * schema. It allows unknown fields at every object level (see `toAdditiveOutputJsonSchema`).
+ */
+export const McpReadNoteOutputSchema = toAdditiveOutputJsonSchema(
+	McpReadNoteResultSchema,
+);
+/**
+ * Open (additive) JSON Schema projection of the bounded search result, published as the MCP
+ * output schema. It allows unknown fields at every object level (see
+ * `toAdditiveOutputJsonSchema`).
+ */
+export const McpSearchNotesOutputSchema = toAdditiveOutputJsonSchema(
 	McpSearchNotesResultSchema,
 );
-/** JSON Schema form of the bounded history result for MCP output validation. */
-export const McpHistoryOutputSchema = z.toJSONSchema(McpHistoryResultSchema);
+/**
+ * Open (additive) JSON Schema projection of the bounded history result, published as the MCP
+ * output schema. It allows unknown fields at every object level (see
+ * `toAdditiveOutputJsonSchema`).
+ */
+export const McpHistoryOutputSchema = toAdditiveOutputJsonSchema(
+	McpHistoryResultSchema,
+);
 
 /** MCP tool error envelope with a canonical failure kind and current epoch. */
 export const McpToolErrorSchema = z
@@ -920,20 +1041,35 @@ export const McpBeginAttachmentUploadResultSchema = z
 	})
 	.strict();
 
-/** JSON Schema form of the signed upload grant. */
-export const McpBeginAttachmentUploadOutputSchema = z.toJSONSchema(
+/**
+ * Open (additive) JSON Schema projection of the signed upload grant, published as the MCP output
+ * schema. It allows unknown fields at every object level (see `toAdditiveOutputJsonSchema`).
+ */
+export const McpBeginAttachmentUploadOutputSchema = toAdditiveOutputJsonSchema(
 	McpBeginAttachmentUploadResultSchema,
 );
 
-/** JSON Schema form of the bounded attachment list result. */
-export const McpListAttachmentsOutputSchema = z.toJSONSchema(
+/**
+ * Open (additive) JSON Schema projection of the bounded attachment list result, published as the
+ * MCP output schema. It allows unknown fields at every object level (see
+ * `toAdditiveOutputJsonSchema`).
+ */
+export const McpListAttachmentsOutputSchema = toAdditiveOutputJsonSchema(
 	McpListAttachmentsResultSchema,
 );
-/** JSON Schema form of the attachment upload receipt. */
-export const McpUploadAttachmentOutputSchema = z.toJSONSchema(
+/**
+ * Open (additive) JSON Schema projection of the attachment upload receipt, published as the MCP
+ * output schema. It allows unknown fields at every object level (see
+ * `toAdditiveOutputJsonSchema`).
+ */
+export const McpUploadAttachmentOutputSchema = toAdditiveOutputJsonSchema(
 	McpUploadAttachmentResultSchema,
 );
-/** JSON Schema form of the whole-attachment read result in either mode. */
-export const McpReadAttachmentOutputSchema = z.toJSONSchema(
+/**
+ * Open (additive) JSON Schema projection of the whole-attachment read result in either mode,
+ * published as the MCP output schema. It allows unknown fields at every object level (see
+ * `toAdditiveOutputJsonSchema`).
+ */
+export const McpReadAttachmentOutputSchema = toAdditiveOutputJsonSchema(
 	McpReadAttachmentAnyResultSchema,
 );
