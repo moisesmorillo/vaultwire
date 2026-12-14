@@ -1,8 +1,12 @@
 import {
 	CLAUDE_REQUIRED_FLAGS,
+	CODEX_REQUIRED_FLAGS,
 	claudeArgs,
 	claudeMcpConfig,
+	claudeProjectFolder,
 	claudeSettings,
+	codexAnswer,
+	codexArgs,
 	isolationGap,
 	PI_REQUIRED_FLAGS,
 	piArgs,
@@ -51,6 +55,16 @@ describe("cross-host smoke isolation", () => {
 		expect(SMOKE_ENV_KEYS).toEqual(["PATH", "HOME", "USER", "LANG", "TMPDIR"]);
 	});
 
+	it("keeps the user HOME and PATH when the memory variables carry their own", () => {
+		const env = smokeEnv(
+			{ PATH: "/usr/bin", HOME: "/home/owner" },
+			{ ...MEMORY, HOME: "/tmp/vw/home", PATH: "/tmp/vw/bin" },
+		);
+		expect(env.HOME).toBe("/home/owner");
+		expect(env.PATH).toBe("/usr/bin");
+		expect(env.VAULTWIRE_MEMORY_HOME).toBe("/tmp/vw/memory");
+	});
+
 	it("drops an allow-listed variable that the user environment does not set", () => {
 		const env = smokeEnv({ PATH: "/usr/bin", HOME: "/home/owner" }, MEMORY);
 		expect("USER" in env).toBe(false);
@@ -73,7 +87,9 @@ describe("cross-host smoke isolation", () => {
 		expect(after("--mcp-config")).toBe("/tmp/vw/mcp.json");
 		expect(after("--plugin-dir")).toBe("/tmp/vw/claude-plugin");
 		expect(args).toContain("--disable-slash-commands");
-		expect(args).toContain("--no-session-persistence");
+		// The memory MCP server reads the session transcript before it stages a candidate, so
+		// Claude Code must write it.
+		expect(args).not.toContain("--no-session-persistence");
 		expect(after("--tools")).toBe("");
 		expect(after("--allowedTools")).toBe(
 			"mcp__vaultwire-memory__memory_propose,mcp__vaultwire-memory__memory_recall",
@@ -164,5 +180,105 @@ describe("cross-host smoke isolation", () => {
 		expect(missing).not.toContain("--setting-sources");
 		expect(isolationGap("pi", help)).not.toContain("--extension");
 		expect(isolationGap("pi", help)).not.toContain("--no-session");
+	});
+
+	it("names the Claude Code project folder of a smoke repository", () => {
+		expect(
+			claudeProjectFolder(
+				"/home/owner/.claude",
+				"/private/var/folders/x/T/vw-measure-smoke-claude-k8PRXn/repos/alpha",
+			),
+		).toBe(
+			"/home/owner/.claude/projects/-private-var-folders-x-T-vw-measure-smoke-claude-k8PRXn-repos-alpha",
+		);
+		expect(
+			claudeProjectFolder("/home/owner/.claude", "/home/owner/work/app.v2"),
+		).toBeNull();
+	});
+
+	it("starts Codex with no user config or rules, only the memory hooks and MCP server", () => {
+		const args = codexArgs({
+			prompt: "Synthetic prompt.",
+			hookPath: "/tmp/vw/codex/dist/hook.js",
+			mcpPath: "/tmp/vw/codex/dist/mcp.js",
+			mcpEnv: { VAULTWIRE_MEMORY_HOME: "/tmp/vw/memory" },
+		});
+		expect(args[0]).toBe("exec");
+		expect(args.at(-1)).toBe("Synthetic prompt.");
+		expect(args.at(-2)).toBe("--");
+		for (const flag of [
+			"--json",
+			"--ignore-user-config",
+			"--ignore-rules",
+			"--dangerously-bypass-hook-trust",
+		])
+			expect(args).toContain(flag);
+		expect(args).not.toContain("--ephemeral");
+		/** Every value that follows `flag` in the arguments. */
+		const values = (flag: string) =>
+			args.flatMap((arg, index) => (arg === flag ? [args[index + 1]] : []));
+		expect(values("--sandbox")).toEqual(["read-only"]);
+		expect(values("--enable")).toEqual(["hooks"]);
+		expect(values("--disable").sort()).toEqual(
+			[
+				"apps",
+				"browser_use",
+				"computer_use",
+				"image_generation",
+				"memories",
+				"multi_agent",
+				"plugins",
+			].sort(),
+		);
+		const config = values("-c");
+		expect(config).toContain(
+			'hooks.UserPromptSubmit=[{hooks=[{type="command",command="node \\"/tmp/vw/codex/dist/hook.js\\" UserPromptSubmit",timeout=15}]}]',
+		);
+		expect(config).toContain(
+			'hooks.PostToolUse=[{matcher="Bash",hooks=[{type="command",command="node \\"/tmp/vw/codex/dist/hook.js\\" PostToolUse",timeout=15}]}]',
+		);
+		expect(config).toContain(
+			'mcp_servers.vaultwire-memory={command="node",args=["/tmp/vw/codex/dist/mcp.js"],env={VAULTWIRE_MEMORY_HOME="/tmp/vw/memory"},default_tools_approval_mode="approve"}',
+		);
+		expect(config.filter((item) => item.startsWith("hooks."))).toHaveLength(3);
+	});
+
+	it("lists the Codex isolation flags that its exec help must hold", () => {
+		expect(CODEX_REQUIRED_FLAGS).toEqual([
+			"--json",
+			"--ignore-user-config",
+			"--ignore-rules",
+			"--sandbox",
+			"--enable",
+			"--disable",
+			"--dangerously-bypass-hook-trust",
+			"--config",
+		]);
+		expect(
+			isolationGap("codex", "  -c, --config <key=value>\n  --json"),
+		).toEqual(
+			CODEX_REQUIRED_FLAGS.filter(
+				(flag) => flag !== "--json" && flag !== "--config",
+			),
+		);
+	});
+
+	it("takes the last agent message of codex exec JSON events as the answer", () => {
+		const events = [
+			{ type: "thread.started", thread_id: "t" },
+			{
+				type: "item.completed",
+				item: { type: "agent_message", text: "first" },
+			},
+			{ type: "item.completed", item: { type: "error", message: "warning" } },
+			{
+				type: "item.completed",
+				item: { type: "agent_message", text: "smk42" },
+			},
+		]
+			.map((event) => JSON.stringify(event))
+			.join("\n");
+		expect(codexAnswer(events)).toBe("smk42");
+		expect(codexAnswer("not json")).toBe("");
 	});
 });

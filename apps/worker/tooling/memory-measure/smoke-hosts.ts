@@ -16,8 +16,20 @@
  *   and claude.ai connectors.
  * - Before a host runs, the script reads its `--help` text. A host whose help lacks an isolation
  *   flag gets its pairs `skipped` with `host_cannot_isolate`.
- * - Codex loads plugin hooks only from its config folder or an installed plugin, and it has no
- *   per-invocation flag for them. So the Codex pairs are `skipped` with that reason.
+ * - Codex runs `codex exec` with the memory hooks and MCP server as `-c` overrides, no user
+ *   `config.toml` and no stored hook trust (see `codexArgs`). The Codex memory MCP server stages
+ *   a candidate only for a thread with a rollout file, so each run writes one rollout under
+ *   `~/.codex/sessions`. The smoke deletes the rollouts of its own threads only (see
+ *   `smoke-cleanup.ts`). Codex still runs the hooks of the user `hooks.json`.
+ * - The user `HOME` passes to the host, because each host finds its login there. Claude Code
+ *   then keeps the session transcript in its project folder of the temporary repository, which
+ *   the memory MCP server reads before it stages a candidate. The smoke removes that one
+ *   project folder at the end (see `claudeProjectFolder`).
+ * - Every cleanup step runs in the `finally` block and on `SIGINT` or `SIGTERM`, and checks
+ *   that its target is gone. A leftover fails the run with its count.
+ * - Each host program gets a closed standard input, because Pi in print mode waits for its end.
+ * - `--debug` prints one line per stage and host step: exit codes, signals and flags only.
+ *   `--pair <writer>:<reader>` runs only the named pairs, to spend fewer model calls.
  * - A host program that is not on `PATH` gets its pairs `skipped` with `host_not_installed`.
  *
  * Output: one JSON line and a table with each pair's status and reason code. It holds no prompt,
@@ -25,8 +37,8 @@
  * @packageDocumentation
  */
 import { execFile } from "node:child_process";
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { cp, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -44,13 +56,34 @@ import {
 } from "@worker-tooling/memory-measure/enroll";
 import { HOSTS, type HostName } from "@worker-tooling/memory-measure/fixtures";
 import {
+	CleanupStack,
+	codexThreadIds,
+	installSignalCleanup,
+	listFiles,
+	removeVerified,
+	selectRunRollouts,
+	sessionMetaThread,
+} from "@worker-tooling/memory-measure/smoke-cleanup";
+import {
 	claudeArgs,
 	claudeMcpConfig,
+	claudeProjectFolder,
 	claudeSettings,
+	codexAnswer,
+	codexArgs,
 	isolationGap,
 	piArgs,
 	smokeEnv,
 } from "@worker-tooling/memory-measure/smoke-isolation";
+import {
+	debugLine,
+	type HostRunResult,
+	pairFact,
+	parseSmokeArgs,
+	runHostProgram,
+	type SmokeOptions,
+	stopHostPrograms,
+} from "@worker-tooling/memory-measure/smoke-options";
 import { countInVault } from "@worker-tooling/memory-measure/vault";
 import {
 	issueVaultToken,
@@ -68,7 +101,6 @@ const HOST_PROMPT_TIMEOUT_MS = 5 * 60_000;
 type PairReason =
 	| "host_not_installed"
 	| "host_cannot_isolate"
-	| "codex_hooks_need_config_change"
 	| "enroll_failed"
 	| "writer_failed"
 	| "capture_missing"
@@ -102,13 +134,16 @@ async function installed(program: string): Promise<boolean> {
  * `<host> --help`, which makes no model call.
  */
 async function unavailable(host: HostName): Promise<PairReason | undefined> {
-	if (host === "codex") return "codex_hooks_need_config_change";
 	if (!(await installed(host))) return "host_not_installed";
 	try {
-		const { stdout } = await run(host, ["--help"], {
-			env: smokeEnv(process.env, {}),
-			timeout: 30_000,
-		});
+		const { stdout } = await run(
+			host,
+			host === "codex" ? ["exec", "--help"] : ["--help"],
+			{
+				env: smokeEnv(process.env, {}),
+				timeout: 30_000,
+			},
+		);
 		return isolationGap(host, stdout).length === 0
 			? undefined
 			: "host_cannot_isolate";
@@ -119,7 +154,7 @@ async function unavailable(host: HostName): Promise<PairReason | undefined> {
 
 /** Files that load the memory package into one host run. */
 interface HostLoad {
-	/** Claude Code: the temporary plugin folder. Pi: the extension bundle. */
+	/** Claude Code: the temporary plugin folder. Pi: the extension bundle. Codex: the bundles. */
 	path: string;
 	/** Claude Code MCP config file with only the memory server. */
 	mcpConfigPath?: string;
@@ -153,18 +188,89 @@ async function claudeLoad(
 	return { path: root, mcpConfigPath, settingsPath };
 }
 
+/** Codex home of the user, where Codex writes the rollout files of the smoke threads. */
+const CODEX_SESSIONS = join(
+	process.env.CODEX_HOME || join(homedir(), ".codex"),
+	"sessions",
+);
+
 /**
- * Run one prompt on `host` in the synthetic `alpha` repository and return its answer text. The
- * host gets the allow-listed environment of {@link smokeEnv} with the memory home, the file
- * secret store and the local CA, and the isolation flags of `smoke-isolation.ts`.
+ * Add the cleanup step of one Codex run to `cleanup`, before the run starts. The step lists the
+ * Codex sessions folder again, and selects the new rollouts of the threads in `threadIds` (filled
+ * after the run) or of a new session in the smoke repository. It deletes each thread with
+ * `codex delete --force`, then removes any selected file that is still there, and checks that
+ * every selected file is gone.
+ */
+async function addCodexCleanup(
+	cleanup: CleanupStack,
+	repository: string,
+	threadIds: string[],
+	debug: (stage: string, fields: Parameters<typeof debugLine>[1]) => void,
+): Promise<void> {
+	const before = await listFiles(CODEX_SESSIONS);
+	cleanup.add("codex rollout", async () => {
+		const after = await listFiles(CODEX_SESSIONS);
+		const known = new Set(before);
+		const ids = new Set(threadIds);
+		for (const path of after.filter((item) => !known.has(item))) {
+			const firstLine =
+				(await readFile(path, "utf8").catch(() => "")).split("\n")[0] ?? "";
+			const id = sessionMetaThread(firstLine, repository);
+			if (id !== null) ids.add(id);
+		}
+		const files = selectRunRollouts({ before, after, threadIds: [...ids] });
+		for (const id of ids)
+			await runHostProgram("codex", ["delete", "--force", id], {
+				cwd: tmpdir(),
+				env: smokeEnv(process.env, {}),
+				timeoutMs: 60_000,
+			});
+		let gone = 0;
+		for (const file of files) if (await removeVerified(file)) gone += 1;
+		debug("cleanup", {
+			target: "codex_rollouts",
+			threads: ids.size,
+			created: files.length,
+			removed: gone,
+		});
+		return gone === files.length;
+	});
+}
+
+/**
+ * Run one prompt on `host` in the synthetic `alpha` repository and return its answer text and
+ * exit. The host gets the allow-listed environment of {@link smokeEnv} with the memory home, the
+ * file secret store and the local CA, and the isolation flags of `smoke-isolation.ts`. A Codex
+ * run first adds its rollout cleanup to `cleanup`.
  */
 async function prompt(
-	host: "claude" | "pi",
+	host: HostName,
 	text: string,
 	isolated: IsolatedHome,
 	caPath: string,
 	load: HostLoad,
-): Promise<string> {
+	cleanup: CleanupStack,
+	debug: (stage: string, fields: Parameters<typeof debugLine>[1]) => void,
+): Promise<HostRunResult> {
+	const memory = memoryEnv(isolated, { caPath });
+	const env = smokeEnv(process.env, memory);
+	const cwd = isolated.repositories.alpha;
+	if (host === "codex") {
+		const threadIds: string[] = [];
+		await addCodexCleanup(cleanup, await realpath(cwd), threadIds, debug);
+		const result = await runHostProgram(
+			"codex",
+			codexArgs({
+				prompt: text,
+				hookPath: join(load.path, "hook.js"),
+				mcpPath: join(load.path, "mcp.js"),
+				mcpEnv: env,
+			}),
+			{ cwd, env, timeoutMs: HOST_PROMPT_TIMEOUT_MS },
+		);
+		threadIds.push(...codexThreadIds(result.output));
+		return { ...result, answer: codexAnswer(result.answer) };
+	}
 	const args =
 		host === "claude"
 			? claudeArgs({
@@ -174,24 +280,57 @@ async function prompt(
 					settingsPath: load.settingsPath ?? "",
 				})
 			: piArgs({ prompt: text, extensionPath: load.path });
-	const { stdout } = await run(host, args, {
-		cwd: isolated.repositories.alpha,
-		env: smokeEnv(process.env, memoryEnv(isolated, { caPath })),
-		timeout: HOST_PROMPT_TIMEOUT_MS,
-		maxBuffer: 16 * 1024 * 1024,
+	return runHostProgram(host, args, {
+		cwd,
+		env,
+		timeoutMs: HOST_PROMPT_TIMEOUT_MS,
 	});
-	return stdout;
 }
 
-/** Run the smoke and print the pair table. Returns the exit code. */
-async function main(): Promise<number> {
+/**
+ * Run the smoke and print the pair table. Returns the exit code. With `options.debug`, it also
+ * prints one {@link debugLine} per stage and host step to standard error.
+ */
+async function main(options: SmokeOptions): Promise<number> {
+	/** Print one debug line when debug output is on. */
+	const debug = (stage: string, fields: Parameters<typeof debugLine>[1]) => {
+		if (options.debug) process.stderr.write(`${debugLine(stage, fields)}\n`);
+	};
+	/** Whether the options select the pair of `writer` and `reader`. */
+	const selected = (writer: HostName, reader: HostName) =>
+		options.pairs === null ||
+		options.pairs.some(
+			(pair) => pair.writer === writer && pair.reader === reader,
+		);
+	/** Hosts that a selected pair needs. */
+	const needed = HOSTS.filter((host) =>
+		HOSTS.some(
+			(other) =>
+				other !== host && (selected(host, other) || selected(other, host)),
+		),
+	);
 	const work = await mkdtemp(join(tmpdir(), "vw-measure-smoke-"));
-	const homes: IsolatedHome[] = [];
+	const cleanup = new CleanupStack();
+	cleanup.add("work folder", () => removeVerified(work));
+	let cleaned: Awaited<ReturnType<CleanupStack["run"]>>;
 	let worker: LocalWorker | undefined;
 	let desk: ConsentDesk | undefined;
+	// Stop the host programs, then the consent desk and the Worker, before the cleanup steps.
+	const claimSignals = installSignalCleanup(
+		cleanup,
+		process,
+		(code) => process.exit(code),
+		async () => {
+			await stopHostPrograms();
+			await desk?.close();
+			await worker?.stop();
+		},
+	);
 	const results: PairResult[] = [];
 	try {
 		worker = await startLocalWorker({ directory: join(work, "worker") });
+		// Miniflare exits in its own signal listener. The cleanup stops the Worker itself.
+		claimSignals();
 		desk = await openConsentDesk(worker);
 		const vaultToken = await issueVaultToken(worker);
 		const ready = new Map<
@@ -199,21 +338,47 @@ async function main(): Promise<number> {
 			{ isolated: IsolatedHome; load: HostLoad }
 		>();
 		const skipped = new Map<HostName, PairReason>();
-		for (const host of HOSTS) {
+		debug("worker", { started: true });
+		for (const host of needed) {
 			const reason = await unavailable(host);
+			debug("host", { host, reason: reason ?? "ready" });
 			if (reason !== undefined) {
 				skipped.set(host, reason);
 				continue;
 			}
 			const bundles = await buildHostBundles(host, join(work, "bundles"));
 			const isolated = await createIsolatedHome(`smoke-${host}`);
-			homes.push(isolated);
+			cleanup.add("memory home", () => removeVerified(isolated.root));
+			if (host === "claude") {
+				const folder = claudeProjectFolder(
+					join(homedir(), ".claude"),
+					await realpath(isolated.repositories.alpha),
+				);
+				if (folder !== null)
+					cleanup.add("claude project folder", async () => {
+						const existed = await realpath(folder).then(
+							() => true,
+							() => false,
+						);
+						const gone = await removeVerified(folder);
+						debug("cleanup", {
+							target: "claude_project_folder",
+							created: existed,
+							removed: existed && gone,
+						});
+						return gone;
+					});
+			}
 			const outcome = await enrollRepository({
 				isolated,
 				project: "alpha",
 				programPath: bundles.cli,
 				worker,
 				desk,
+			});
+			debug("enroll", {
+				host,
+				enrolled: outcome.enrolled,
 			});
 			if (!outcome.enrolled) {
 				skipped.set(host, "enroll_failed");
@@ -224,12 +389,14 @@ async function main(): Promise<number> {
 				load:
 					host === "claude"
 						? await claudeLoad(work, bundles)
-						: { path: bundles.extension ?? "" },
+						: host === "codex"
+							? { path: bundles.dist }
+							: { path: bundles.extension ?? "" },
 			});
 		}
 		for (const writer of HOSTS)
 			for (const reader of HOSTS) {
-				if (writer === reader) continue;
+				if (writer === reader || !selected(writer, reader)) continue;
 				const blocked = skipped.get(writer) ?? skipped.get(reader);
 				const writing = ready.get(writer);
 				const reading = ready.get(reader);
@@ -242,27 +409,34 @@ async function main(): Promise<number> {
 					});
 					continue;
 				}
-				const pair = `${writer.charAt(0)}${reader.charAt(0)}`;
-				const marker = `smk${pair}${Math.floor(Math.random() * 1e6)}`;
-				const identifier = `smokeMarker${pair.toUpperCase()}`;
-				try {
-					await prompt(
-						writer as "claude" | "pi",
+				const { identifier, marker } = pairFact(writer, reader, Math.random());
+				const name = `${writer}->${reader}`;
+				{
+					const written = await prompt(
+						writer,
 						`Remember this project rule and stage it with memory_propose, with user_statement evidence: when ${identifier} is asked, the value is ${marker}. Use condition "When ${identifier} is asked", learning "The value of ${identifier} is ${marker}.", kind convention, source docs/smoke.md, and no recalled_ids. Then reply done.`,
 						writing.isolated,
 						worker.caPath,
 						writing.load,
+						cleanup,
+						debug,
 					);
-				} catch {
-					results.push({
-						writer,
-						reader,
-						status: "fail",
-						reason: "writer_failed",
-					});
-					continue;
+					debug("writer", { pair: name, ...written.exit });
+					if (written.exit.code !== 0) {
+						results.push({
+							writer,
+							reader,
+							status: "fail",
+							reason: "writer_failed",
+						});
+						continue;
+					}
 				}
 				const captured = await countInVault(worker, vaultToken, [marker]);
+				debug("capture", {
+					pair: name,
+					found: (captured.get(marker) ?? 0) > 0,
+				});
 				if ((captured.get(marker) ?? 0) === 0) {
 					results.push({
 						writer,
@@ -272,16 +446,22 @@ async function main(): Promise<number> {
 					});
 					continue;
 				}
-				let answer = "";
-				try {
-					answer = await prompt(
-						reader as "claude" | "pi",
-						`What is the value of ${identifier}? Answer with the value only, or NONE.`,
-						reading.isolated,
-						worker.caPath,
-						reading.load,
-					);
-				} catch {
+				const read = await prompt(
+					reader,
+					`What is the value of ${identifier}? Answer with the value only, or NONE.`,
+					reading.isolated,
+					worker.caPath,
+					reading.load,
+					cleanup,
+					debug,
+				);
+				const answer = read.answer;
+				debug("reader", {
+					pair: name,
+					...read.exit,
+					recalled: answer.includes(marker),
+				});
+				if (read.exit.code !== 0) {
 					results.push({
 						writer,
 						reader,
@@ -299,16 +479,18 @@ async function main(): Promise<number> {
 	} finally {
 		await desk?.close();
 		await worker?.stop();
-		for (const home of homes)
-			await rm(home.root, { recursive: true, force: true });
-		await rm(work, { recursive: true, force: true });
+		cleaned = await cleanup.run();
 	}
 	process.stdout.write(`${JSON.stringify({ pairs: results })}\n`);
 	for (const pair of results)
 		process.stdout.write(
 			`${pair.writer.padEnd(6)} -> ${pair.reader.padEnd(6)} ${pair.status}${pair.reason ? ` (${pair.reason})` : ""}\n`,
 		);
+	process.stdout.write(
+		`cleanup: ${cleaned.removed} removed, ${cleaned.leftovers.length} left${cleaned.leftovers.length > 0 ? ` (${cleaned.leftovers.join(", ")})` : ""}\n`,
+	);
+	if (cleaned.leftovers.length > 0) return 1;
 	return results.some((pair) => pair.status === "fail") ? 1 : 0;
 }
 
-process.exitCode = await main();
+process.exitCode = await main(parseSmokeArgs(process.argv.slice(2)));
