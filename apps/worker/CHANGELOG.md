@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.20.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.19.1...worker-v2.20.0) (2026-12-14)
+
+
+### Features
+
+* **worker:** add literal memory recall (OAB-76.4) ([#283](https://github.com/moisesmorillo/vaultwire/issues/283)) ([800156d](https://github.com/moisesmorillo/vaultwire/commit/800156de780c2f037e3d042658baae5cf304b943))
+
+
+### Bug Fixes
+
+* publish MCP output schemas that tolerate additive fields ([#284](https://github.com/moisesmorillo/vaultwire/issues/284)) ([7fe3e15](https://github.com/moisesmorillo/vaultwire/commit/7fe3e1551d8be90bab37aba217cc48884d4db77c))
+
 ## [2.19.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.19.0...worker-v2.19.1) (2026-12-13)
 
 
