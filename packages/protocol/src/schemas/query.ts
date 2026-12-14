@@ -1,7 +1,10 @@
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { FileFailureSchema } from "@protocol/schemas/files";
 import { FolderGuideSchema, GuideTokenSchema } from "@protocol/schemas/guides";
-import { McpNoteBridgeUrlSchema } from "@protocol/schemas/mcp";
+import {
+	McpNoteBridgeUrlSchema,
+	toAdditiveOutputJsonSchema,
+} from "@protocol/schemas/mcp";
 import { PathSchema } from "@protocol/schemas/path";
 import { z } from "zod";
 
@@ -489,13 +492,20 @@ export const McpQueryNotesToolSchema = z.toJSONSchema(
 		io: "input",
 	},
 );
-/** JSON Schema projection of the `query_notes` result for MCP output validation. */
-export const McpQueryNotesOutputSchema = z.toJSONSchema(
+/**
+ * Open (additive) JSON Schema projection of the `query_notes` result, published as the MCP
+ * output schema. It allows unknown fields at every object level (see
+ * `toAdditiveOutputJsonSchema`).
+ */
+export const McpQueryNotesOutputSchema = toAdditiveOutputJsonSchema(
 	McpQueryNotesResultSchema,
 );
 /** JSON Schema projection of the canonical `read_notes` input. */
 export const McpReadNotesToolSchema = z.toJSONSchema(McpReadNotesInputSchema);
-/** JSON Schema projection of the `read_notes` result for MCP output validation. */
-export const McpReadNotesOutputSchema = z.toJSONSchema(
+/**
+ * Open (additive) JSON Schema projection of the `read_notes` result, published as the MCP output
+ * schema. It allows unknown fields at every object level (see `toAdditiveOutputJsonSchema`).
+ */
+export const McpReadNotesOutputSchema = toAdditiveOutputJsonSchema(
 	McpReadNotesResultSchema,
 );

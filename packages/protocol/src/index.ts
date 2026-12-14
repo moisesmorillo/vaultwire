@@ -320,6 +320,7 @@ export {
 	McpValidateBaseOutputSchema,
 	McpValidateBaseResultSchema,
 	McpValidateBaseToolSchema,
+	toAdditiveOutputJsonSchema,
 } from "@protocol/schemas/mcp";
 export type {
 	FeedPreparationObservation,
