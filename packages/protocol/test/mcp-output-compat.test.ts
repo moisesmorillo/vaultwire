@@ -1,3 +1,4 @@
+import { toAdditiveOutputJsonSchema } from "@protocol/schemas/mcp";
 import * as protocol from "@vaultwire/protocol";
 import {
 	McpBeginAttachmentUploadOutputSchema,
@@ -17,7 +18,6 @@ import {
 	McpSearchNotesOutputSchema,
 	McpUploadAttachmentOutputSchema,
 	McpValidateBaseOutputSchema,
-	toAdditiveOutputJsonSchema,
 } from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -93,6 +93,13 @@ describe("additive MCP output schemas", () => {
 		"%s allows unknown properties at every object level",
 		(_name, schema) => {
 			expect(closedObjectPaths(schema)).toEqual([]);
+		},
+	);
+
+	it.each(Object.entries(OUTPUT_SCHEMAS))(
+		"%s contains no oneOf, because opened oneOf branches can overlap",
+		(_name, schema) => {
+			expect(JSON.stringify(schema)).not.toContain('"oneOf"');
 		},
 	);
 

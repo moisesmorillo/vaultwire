@@ -528,6 +528,11 @@ function openObjectNodes(node: unknown): void {
  * schema) stays. The Zod schema itself stays strict and is the canonical contract. Tests parse
  * real results against it. Input schemas never use this projection and stay strict.
  *
+ * The walk assumes the default JSON Schema 2020-12 target of `z.toJSONSchema` and knows only its
+ * subschema keywords. A published output schema must not use `oneOf`: once its branches are
+ * open, one value can match more than one branch, and `oneOf` then rejects it. Unions use
+ * `anyOf`, and a protocol test checks that no published output schema contains `oneOf`.
+ *
  * @param schema - The strict canonical result schema.
  * @returns A new JSON Schema document. The Zod schema does not change.
  */
