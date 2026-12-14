@@ -1,8 +1,11 @@
+import { HOSTS } from "@worker-tooling/memory-measure/fixtures";
 import {
 	debugLine,
 	hostExit,
+	pairFact,
 	parseSmokeArgs,
 	runHostProgram,
+	stopHostPrograms,
 } from "@worker-tooling/memory-measure/smoke-options";
 import { describe, expect, it } from "vitest";
 
@@ -92,6 +95,7 @@ describe("host program run of the cross-host smoke", () => {
 		);
 		expect(result).toEqual({
 			answer: "eof 0",
+			output: "eof 0",
 			exit: { code: 0, signal: null, timedOut: false },
 		});
 	});
@@ -108,7 +112,57 @@ describe("host program run of the cross-host smoke", () => {
 		);
 		expect(result).toEqual({
 			answer: "",
+			output: "secret answer",
 			exit: { code: 3, signal: null, timedOut: false },
+		});
+	});
+
+	it("stops a running host program on request and reports it as signalled", async () => {
+		const running = runHostProgram(
+			process.execPath,
+			["-e", "setTimeout(() => {}, 60_000)"],
+			{
+				cwd: process.cwd(),
+				env: { PATH: process.env.PATH ?? "" },
+				timeoutMs: 30_000,
+			},
+		);
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		await stopHostPrograms();
+		const result = await running;
+		expect(result.exit.signal).toBe("SIGTERM");
+		expect(result.answer).toBe("");
+	});
+
+	it("starts no host program after a stop", async () => {
+		await stopHostPrograms();
+		const result = await runHostProgram(
+			process.execPath,
+			["-e", "process.stdout.write('ran')"],
+			{
+				cwd: process.cwd(),
+				env: { PATH: process.env.PATH ?? "" },
+				timeoutMs: 30_000,
+			},
+		);
+		expect(result).toEqual({
+			answer: "",
+			output: "",
+			exit: { code: null, signal: "SIGTERM", timedOut: false },
+		});
+	});
+
+	it("gives each of the six pairs its own fact identifier, so two pairs with one reader never share a fact", () => {
+		const facts = HOSTS.flatMap((writer) =>
+			HOSTS.filter((reader) => reader !== writer).map((reader) =>
+				pairFact(writer, reader, 0.5),
+			),
+		);
+		expect(new Set(facts.map((fact) => fact.identifier)).size).toBe(6);
+		expect(new Set(facts.map((fact) => fact.marker)).size).toBe(6);
+		expect(pairFact("codex", "pi", 0.123456789)).toEqual({
+			identifier: "smokeMarkerCodexPi",
+			marker: "smkcodexpi123456",
 		});
 	});
 });

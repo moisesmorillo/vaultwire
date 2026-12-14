@@ -11,6 +11,7 @@
  * no flag can turn off.
  * @packageDocumentation
  */
+import type { HostName } from "@worker-tooling/memory-measure/fixtures";
 
 /** Variables of the user environment that a smoke host run gets, when they are set. */
 export const SMOKE_ENV_KEYS = [
@@ -161,17 +162,133 @@ export function piArgs(options: {
 }
 
 /**
+ * Codex `exec` flags that the isolation needs, with the same rule as
+ * {@link CLAUDE_REQUIRED_FLAGS}. The smoke reads them from `codex exec --help`.
+ */
+export const CODEX_REQUIRED_FLAGS = [
+	"--json",
+	"--ignore-user-config",
+	"--ignore-rules",
+	"--sandbox",
+	"--enable",
+	"--disable",
+	"--dangerously-bypass-hook-trust",
+	"--config",
+] as const;
+
+/** Codex features that the smoke turns off: every feature that could load another tool or source. */
+const CODEX_DISABLED_FEATURES = [
+	"apps",
+	"plugins",
+	"memories",
+	"browser_use",
+	"computer_use",
+	"image_generation",
+	"multi_agent",
+] as const;
+
+/** Codex memory hooks: event, optional tool matcher and timeout in seconds, as in the package. */
+const CODEX_HOOKS = [
+	{ event: "UserPromptSubmit", timeout: 15 },
+	{ event: "Stop", timeout: 20 },
+	{ event: "PostToolUse", matcher: "Bash", timeout: 15 },
+] as const;
+
+/** TOML basic string of `value`. JSON string escapes are valid TOML basic string escapes. */
+function tomlString(value: string): string {
+	return JSON.stringify(value);
+}
+
+/**
+ * Codex arguments of one smoke prompt. `--ignore-user-config` and `--ignore-rules` load no user
+ * `config.toml` and no execpolicy rules, while the login still comes from the Codex home. The
+ * `-c` overrides add the three memory hooks of the package with absolute bundle paths, and the
+ * memory MCP server with the memory variables in its environment and tool approval `approve`
+ * (`codex exec` rejects every approval request). `--dangerously-bypass-hook-trust` runs these
+ * hooks without a stored trust, so the smoke never writes a trust entry. The run is not
+ * `--ephemeral`, because the Codex memory MCP server stages a candidate only for a thread with a
+ * rollout file. `--json` prints the thread ID, which the cleanup needs. `--` ends the options.
+ *
+ * Codex still runs the hooks of the user `hooks.json` in its home: no flag turns them off.
+ */
+export function codexArgs(options: {
+	prompt: string;
+	hookPath: string;
+	mcpPath: string;
+	mcpEnv: Readonly<Record<string, string>>;
+}): string[] {
+	const hooks = CODEX_HOOKS.flatMap((hook) => {
+		const command = tomlString(`node "${options.hookPath}" ${hook.event}`);
+		const matcher =
+			"matcher" in hook ? `matcher=${tomlString(hook.matcher)},` : "";
+		return [
+			"-c",
+			`hooks.${hook.event}=[{${matcher}hooks=[{type="command",command=${command},timeout=${hook.timeout}}]}]`,
+		];
+	});
+	const env = Object.entries(options.mcpEnv)
+		.map(([key, value]) => `${key}=${tomlString(value)}`)
+		.join(",");
+	return [
+		"exec",
+		"--json",
+		"--ignore-user-config",
+		"--ignore-rules",
+		"--sandbox",
+		"read-only",
+		"--enable",
+		"hooks",
+		"--dangerously-bypass-hook-trust",
+		...CODEX_DISABLED_FEATURES.flatMap((feature) => ["--disable", feature]),
+		...hooks,
+		"-c",
+		`mcp_servers.vaultwire-memory={command="node",args=[${tomlString(options.mcpPath)}],env={${env}},default_tools_approval_mode="approve"}`,
+		"--",
+		options.prompt,
+	];
+}
+
+/**
+ * Answer of one `codex exec --json` run: the text of its last `agent_message` item, or `""`.
+ * Lines that are not JSON are skipped.
+ */
+export function codexAnswer(events: string): string {
+	let answer = "";
+	for (const line of events.split("\n")) {
+		try {
+			const event = JSON.parse(line) as {
+				type?: unknown;
+				item?: { type?: unknown; text?: unknown };
+			};
+			if (
+				event.type === "item.completed" &&
+				event.item?.type === "agent_message" &&
+				typeof event.item.text === "string"
+			)
+				answer = event.item.text;
+		} catch {
+			// Not a JSON event line.
+		}
+	}
+	return answer;
+}
+
+/**
  * Required isolation flags of `host` that its help text does not list. A flag counts only as a
  * whole option token: start of text, white space or a comma before it, and the end of text,
  * white space, a comma or `=` after it. So `--extension` does not match inside
  * `--no-extensions`, and `--mcp-config` does not match inside `--strict-mcp-config`.
  */
-export function isolationGap(host: "claude" | "pi", help: string): string[] {
+export function isolationGap(host: HostName, help: string): string[] {
 	const tokens = new Set(
 		help.split(/[\s,=]+/).filter((token) => token.startsWith("--")),
 	);
-	const required =
-		host === "claude" ? CLAUDE_REQUIRED_FLAGS : PI_REQUIRED_FLAGS;
+	const required: readonly string[] =
+		host === "claude"
+			? CLAUDE_REQUIRED_FLAGS
+			: host === "pi"
+				? PI_REQUIRED_FLAGS
+				: CODEX_REQUIRED_FLAGS;
 	return required.filter((flag) => !tokens.has(flag));
 }
 

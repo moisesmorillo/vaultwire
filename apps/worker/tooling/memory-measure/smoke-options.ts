@@ -7,7 +7,7 @@
  * a token.
  * @packageDocumentation
  */
-import { execFile } from "node:child_process";
+import { type ChildProcess, execFile } from "node:child_process";
 import { HOSTS, type HostName } from "@worker-tooling/memory-measure/fixtures";
 
 /** One writer and reader pair. */
@@ -107,8 +107,13 @@ export function debugLine(
 
 /** Answer and exit of one host program run. The answer is `""` when the run failed. */
 export interface HostRunResult {
-	/** Standard output of the program. */
+	/** Standard output of a successful run, else `""`. */
 	answer: string;
+	/**
+	 * Standard output of the run, also of a failed one. Only the cleanup reads it (the Codex
+	 * thread IDs). It never reaches the smoke output.
+	 */
+	output: string;
 	/** Exit of the program. */
 	exit: HostExit;
 }
@@ -116,8 +121,8 @@ export interface HostRunResult {
 /**
  * Run one host program and return its standard output and exit. Standard input is closed at
  * once: Pi in print mode reads standard input to its end before it starts, so an open pipe makes
- * it wait until the time limit. A failed run gives no output, and its exit keeps only the fields
- * of {@link hostExit}. It never rejects.
+ * it wait until the time limit. A failed run gives an empty answer, and its exit keeps only the
+ * fields of {@link hostExit}. {@link stopHostPrograms} can stop the run. It never rejects.
  */
 export function runHostProgram(
 	program: string,
@@ -128,8 +133,15 @@ export function runHostProgram(
 		timeoutMs: number;
 	},
 ): Promise<HostRunResult> {
+	if (stopped)
+		return Promise.resolve({
+			answer: "",
+			output: "",
+			exit: { code: null, signal: "SIGTERM", timedOut: false },
+		});
 	return new Promise((resolve) => {
-		const child = execFile(
+		let child: ChildProcess | undefined;
+		child = execFile(
 			program,
 			[...args],
 			{
@@ -138,13 +150,80 @@ export function runHostProgram(
 				timeout: options.timeoutMs,
 				maxBuffer: 16 * 1024 * 1024,
 			},
-			(error, stdout) =>
+			(error, stdout) => {
+				if (child) RUNNING.delete(child);
 				resolve(
 					error
-						? { answer: "", exit: hostExit(error) }
-						: { answer: stdout, exit: hostExit(undefined) },
-				),
+						? { answer: "", output: stdout ?? "", exit: hostExit(error) }
+						: { answer: stdout, output: stdout, exit: hostExit(undefined) },
+				);
+			},
 		);
+		RUNNING.add(child);
 		child.stdin?.end();
 	});
+}
+
+/**
+ * Host programs that {@link runHostProgram} started and that did not exit yet. The signal
+ * cleanup of the smoke stops them first, so no program writes a new session file after the
+ * cleanup lists its targets.
+ */
+const RUNNING = new Set<ChildProcess>();
+
+/** Whether {@link stopHostPrograms} ran. After it, {@link runHostProgram} starts no program. */
+let stopped = false;
+
+/**
+ * Send `SIGTERM` to every running host program and wait until each one exits, at most
+ * `graceMs` milliseconds. A program that did not stop by then gets `SIGKILL`. Later calls of
+ * {@link runHostProgram} start no program and report `SIGTERM`.
+ */
+export async function stopHostPrograms(graceMs = 5_000): Promise<void> {
+	stopped = true;
+	await Promise.all(
+		[...RUNNING].map(
+			(child) =>
+				new Promise<void>((resolve) => {
+					if (child.exitCode !== null || child.signalCode !== null) {
+						resolve();
+						return;
+					}
+					const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
+					child.once("exit", () => {
+						clearTimeout(timer);
+						resolve();
+					});
+					child.kill("SIGTERM");
+				}),
+		),
+	);
+}
+
+/** Synthetic fact of one smoke pair. */
+export interface PairFact {
+	/** Name that the reader prompt asks for, unique per pair. */
+	identifier: string;
+	/** Value of the fact, unique per pair and run. The reader passes when its answer holds it. */
+	marker: string;
+}
+
+/**
+ * Fact of the pair `writer` to `reader`. The full host names keep the six pairs apart: two
+ * writers with one first letter (`claude`, `codex`) and one reader would otherwise share an
+ * identifier, and the reader could recall the fact of the other pair. `random` is a number in
+ * `[0, 1)`, for example `Math.random()`.
+ */
+export function pairFact(
+	writer: HostName,
+	reader: HostName,
+	random: number,
+): PairFact {
+	/** `name` with an upper-case first letter. */
+	const title = (name: string) =>
+		`${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+	return {
+		identifier: `smokeMarker${title(writer)}${title(reader)}`,
+		marker: `smk${writer}${reader}${Math.floor(random * 1e6)}`,
+	};
 }
