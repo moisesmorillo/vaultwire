@@ -127,6 +127,7 @@ import {
 import { SqliteMemoryOwner } from "@worker/infrastructure/sqlite/memory-owner";
 import { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
 import { SqliteMemoryRecall } from "@worker/infrastructure/sqlite/memory-recall";
+import { MemoryCallRisk } from "@worker/infrastructure/sqlite/memory-semantic";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { SqliteNoteQueryStore } from "@worker/infrastructure/sqlite/note-query";
 import { SqlitePackedExportStore } from "@worker/infrastructure/sqlite/packed-exports";
@@ -302,11 +303,13 @@ export class Vault extends DurableObject<Env> {
 		);
 		const memoryInFlight = new MemoryInFlight();
 		this.memorySemantic = cloudflareMemorySemantic(env);
+		const memoryCallRisk = new MemoryCallRisk();
 		this.memoryIndexer = new SqliteMemoryIndexer(ctx.storage, {
 			projection: memoryProjection,
 			semantic: this.memorySemantic,
 			now: Date.now,
 			instanceId: this.instanceId,
+			callRisk: memoryCallRisk,
 		});
 		this.memoryRecallStore = new SqliteMemoryRecall(ctx.storage, {
 			projection: memoryProjection,
@@ -314,6 +317,7 @@ export class Vault extends DurableObject<Env> {
 			inFlight: memoryInFlight,
 			semantic: this.memorySemantic,
 			instanceId: this.instanceId,
+			callRisk: memoryCallRisk,
 		});
 		this.memoryCaptureStore = new SqliteMemoryCapture(ctx.storage, {
 			projection: memoryProjection,

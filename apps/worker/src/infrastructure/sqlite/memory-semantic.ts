@@ -198,29 +198,71 @@ function recoveryReserve(monthly: number): number {
 }
 
 /**
+ * Calls at risk in one Vault instance: the most calls that the running semantic recalls and
+ * indexer steps can still leave `unconfirmed`. It lives in instance memory, because only this
+ * instance can start such calls. A new instance starts at zero.
+ */
+export class MemoryCallRisk {
+	/** Sum of the worst cases of the running steps. */
+	private atRisk = 0;
+
+	/** Current sum of the worst cases of the running steps. */
+	get count(): number {
+		return this.atRisk;
+	}
+
+	/**
+	 * Add `worstCase` and return its release. The release subtracts it once. A second call does
+	 * nothing.
+	 */
+	add(worstCase: number): () => void {
+		this.atRisk += worstCase;
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			this.atRisk -= worstCase;
+		};
+	}
+}
+
+/**
  * External-call ledger of one Vault instance. A row exists from before a call starts until the
  * call settles. A row is `active` while the Vault waits and `unconfirmed` after the Vault stopped
- * waiting. Only `unconfirmed` rows and the calls that a step plans count toward
- * {@link MEMORY_UNCONFIRMED_CALL_MAX}. The two read slots and the one-call-at-a-time indexer bound
- * the `active` rows.
+ * waiting. The `unconfirmed` rows, the calls at risk of the running steps ({@link MemoryCallRisk})
+ * and the worst case of a new step count toward {@link MEMORY_UNCONFIRMED_CALL_MAX}. So the
+ * `unconfirmed` rows can never pass it.
  */
 export class SqliteMemoryExternalCalls {
 	/**
-	 * @param ports - Clock in Unix milliseconds and the ID of this Vault instance. A row of another
-	 *   instance can never settle, so the ledger deletes it {@link MEMORY_FOREIGN_CALL_GRACE_MS}
-	 *   after it started.
+	 * Bind the ledger to one Vault instance. It writes nothing until a call starts.
+	 *
+	 * @param ports - Clock in Unix milliseconds, the ID of this Vault instance, and the calls at
+	 *   risk that this ledger shares with the other stores of the instance (a new count when
+	 *   absent). A row of another instance can never settle, so the ledger deletes it
+	 *   {@link MEMORY_FOREIGN_CALL_GRACE_MS} after it started.
 	 */
 	constructor(
-		private readonly ports: { now: () => number; instanceId: string },
-	) {}
+		private readonly ports: {
+			now: () => number;
+			instanceId: string;
+			risk?: MemoryCallRisk;
+		},
+	) {
+		this.risk = ports.risk ?? new MemoryCallRisk();
+	}
+
+	/** Calls at risk of this Vault instance. */
+	private readonly risk: MemoryCallRisk;
 
 	/**
-	 * Whether the semantic path or the indexer may start `planned` more calls. First it deletes the
-	 * rows of older instances past the grace time. Then the `unconfirmed` rows plus `planned` must
-	 * stay at or below {@link MEMORY_UNCONFIRMED_CALL_MAX}. So the calls of one step can all
-	 * become `unconfirmed` without passing the limit.
+	 * Reserve room for one step that can leave at most `worstCase` calls `unconfirmed`. First it
+	 * deletes the rows of older instances past the grace time. Then the `unconfirmed` rows, the
+	 * calls at risk and `worstCase` must stay at or below {@link MEMORY_UNCONFIRMED_CALL_MAX}.
+	 * Returns the release, or `null` without room. The caller releases when the step ends, after
+	 * it marked its late calls `unconfirmed`.
 	 */
-	hasRoom(tx: VaultTransaction, planned: number): boolean {
+	reserve(tx: VaultTransaction, worstCase: number): (() => void) | null {
 		tx.delete(memoryExternalCalls)
 			.where(
 				and(
@@ -238,7 +280,9 @@ export class SqliteMemoryExternalCalls {
 				.from(memoryExternalCalls)
 				.where(eq(memoryExternalCalls.state, "unconfirmed"))
 				.all()[0]?.n ?? 0;
-		return unconfirmed + planned <= MEMORY_UNCONFIRMED_CALL_MAX;
+		if (unconfirmed + this.risk.count + worstCase > MEMORY_UNCONFIRMED_CALL_MAX)
+			return null;
+		return this.risk.add(worstCase);
 	}
 
 	/** Record one `active` call before it starts. Returns its call ID. */

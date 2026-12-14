@@ -2241,7 +2241,7 @@ describe("memory recall over the live projection", () => {
 			});
 		});
 
-		it("pauses publication without a budget or when the two planned calls do not fit the ledger", async () => {
+		it("pauses publication without a budget or when its call at risk does not fit the ledger", async () => {
 			await withTextStore(async (fixture) => {
 				setClock(fixture, 10_000);
 				await seedHead(fixture);
@@ -2249,7 +2249,7 @@ describe("memory recall over the live projection", () => {
 				await indexer(fixture, semantic).runBatch();
 				expect(semantic.embedder.calls).toEqual([]);
 				setBudget(fixture);
-				for (let n = 0; n < 3; n += 1)
+				for (let n = 0; n < 4; n += 1)
 					fixture.storage.sql.exec(
 						"INSERT INTO memory_external_calls VALUES (?, 'query', NULL, 'instance-a', 'unconfirmed', 1)",
 						`call-${n}`,
@@ -2258,7 +2258,7 @@ describe("memory recall over the live projection", () => {
 				expect(semantic.embedder.calls).toEqual([]);
 				expect(outbox(fixture)).toEqual([[1, "present", "open"]]);
 				fixture.storage.sql.exec(
-					"DELETE FROM memory_external_calls WHERE call_id = 'call-2'",
+					"DELETE FROM memory_external_calls WHERE call_id = 'call-3'",
 				);
 				await indexer(fixture, semantic).runBatch();
 				expect(outbox(fixture)).toEqual([[1, "present", "settled"]]);
@@ -2327,6 +2327,66 @@ describe("memory recall over the live projection", () => {
 				const semantic = fakeSemantic();
 				await indexer(fixture, semantic).runBatch();
 				expect(semantic.index.ids()).toEqual([vectorIdOf(ID, 1)]);
+			});
+		});
+
+		it("moves rows that wait for the registry behind the other rows", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 100_000);
+				for (let n = 0; n < 8; n += 1)
+					fixture.storage.sql.exec(
+						`INSERT INTO memory_vector_state (vector_id, scope, memory_id, epoch, rev, model_generation, desired, obligation_generation, inflight_ops, uncertain_ops, confirmed_state, reconcile_state, updated_at)
+						VALUES (?, ?, ?, ?, 1, 1, 'present', 1, 0, 0, 'absent', 'open', ?)`,
+						`orphan-${n}`,
+						PROJECT,
+						`0193b8a2-7c4e-7d10-8f00-00000000020${n}`,
+						TEXT_FIXTURE_EPOCH,
+						50_000,
+					);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				const run = indexer(fixture, semantic);
+				await run.runBatch();
+				expect(semantic.index.ids()).toEqual([]);
+				await run.runBatch();
+				expect(semantic.index.ids()).toEqual([vectorIdOf(ID, 1)]);
+			});
+		});
+
+		it("releases a held row when recording its call fails", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				const run = indexer(fixture, semantic);
+				fixture.storage.sql.exec(
+					"CREATE TRIGGER refuse_calls BEFORE INSERT ON memory_external_calls BEGIN SELECT RAISE(ABORT, 'refused'); END",
+				);
+				await expect(run.runBatch()).rejects.toThrow();
+				fixture.storage.sql.exec("DROP TRIGGER refuse_calls");
+				await remove(fixture, HEAD);
+				await drain(run);
+				expect(outbox(fixture)).toEqual([[1, "absent", "open"]]);
+				setClock(fixture, 10_000 + 11 * 60_000);
+				await drain(run);
+				expect(outbox(fixture)).toEqual([[1, "absent", "settled"]]);
+			});
+		});
+
+		it("returns a due time 60 seconds later after a failed delete", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				await drain(indexer(fixture, semantic));
+				semantic.index.deleteBehavior = { mode: "fail" };
+				setClock(fixture, 20_000);
+				await remove(fixture, HEAD);
+				expect(await indexer(fixture, semantic).runBatch()).toBe(80_000);
+				expect(outbox(fixture)).toEqual([[1, "absent", "open"]]);
 			});
 		});
 

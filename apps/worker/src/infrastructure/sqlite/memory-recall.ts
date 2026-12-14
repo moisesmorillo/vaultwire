@@ -41,6 +41,7 @@ import type {
 	MemoryRegistryRow,
 } from "@worker/infrastructure/sqlite/memory-projection";
 import {
+	type MemoryCallRisk,
 	SqliteMemoryExternalCalls,
 	SqliteMemorySemanticBudget,
 } from "@worker/infrastructure/sqlite/memory-semantic";
@@ -128,8 +129,9 @@ export class SqliteMemoryRecall {
 	 *   and the external-call ledger.
 	 * @param ports - The memory projection (flag, registry reads, coverage), the clock in Unix
 	 *   milliseconds, the in-flight slots of the Vault (own slots without it), the semantic ports
-	 *   (`null` or absent turns the semantic path off), and the ID of this Vault instance for the
-	 *   external-call ledger.
+	 *   (`null` or absent turns the semantic path off), the ID of this Vault instance for the
+	 *   external-call ledger, and the calls at risk that the Vault shares with its indexer (own
+	 *   count without it).
 	 */
 	constructor(
 		private readonly storage: DurableObjectStorage,
@@ -139,6 +141,7 @@ export class SqliteMemoryRecall {
 			inFlight?: MemoryInFlight;
 			semantic?: MemorySemanticPorts | null;
 			instanceId?: string;
+			callRisk?: MemoryCallRisk;
 		},
 	) {
 		this.db = drizzle(storage, { schema: vaultSchema });
@@ -147,6 +150,7 @@ export class SqliteMemoryRecall {
 		this.calls = new SqliteMemoryExternalCalls({
 			now: ports.now,
 			instanceId: ports.instanceId ?? crypto.randomUUID(),
+			risk: ports.callRisk,
 		});
 	}
 
@@ -225,7 +229,7 @@ export class SqliteMemoryRecall {
 		admission: RecallAdmissionInput,
 		deadlineMs: number,
 	): Promise<MemoryRecallReply> {
-		const slot: { release?: () => void } = {};
+		const slot: RecallSlots = {};
 		try {
 			const opened = this.db.transaction((tx) =>
 				this.openRecall(
@@ -248,6 +252,7 @@ export class SqliteMemoryRecall {
 			);
 		} finally {
 			slot.release?.();
+			slot.releaseRisk?.();
 		}
 	}
 
@@ -262,7 +267,7 @@ export class SqliteMemoryRecall {
 		recallEnabled: boolean,
 		admission: RecallAdmissionInput,
 		deadlineMs: number,
-		slot: { release?: () => void },
+		slot: RecallSlots,
 	): { reply: MemoryRecallReply } | { plan: RecallPlan } {
 		const authority = this.authorize(tx, context, recallEnabled);
 		if (!authority.ok) return { reply: memoryFailureReply(authority.code) };
@@ -284,7 +289,7 @@ export class SqliteMemoryRecall {
 				projectId,
 				label,
 				terms,
-				semantic: this.openSemantic(tx, terms, deadlineMs),
+				semantic: this.openSemantic(tx, terms, deadlineMs, slot),
 			},
 		};
 	}
@@ -298,15 +303,22 @@ export class SqliteMemoryRecall {
 		tx: VaultTransaction,
 		terms: readonly MemoryQueryTerm[],
 		deadlineMs: number,
+		slot: RecallSlots,
 	): RecallPlan["semantic"] {
 		if (!this.ports.semantic) return { kind: "skipped", coverage: "disabled" };
 		if (terms.length === 0 || deadlineMs < MEMORY_SEMANTIC_MIN_DEADLINE_MS)
 			return { kind: "skipped", coverage: "unavailable" };
-		if (!this.calls.hasRoom(tx, RECALL_PLANNED_CALLS))
-			return { kind: "skipped", coverage: "unavailable" };
+		const releaseRisk = this.calls.reserve(tx, RECALL_AT_RISK_CALLS);
+		if (!releaseRisk) return { kind: "skipped", coverage: "unavailable" };
 		const gate = this.budget.reserveRecall(tx);
-		if (gate === "disabled") return { kind: "skipped", coverage: "disabled" };
-		if (gate === "spent") return { kind: "skipped", coverage: "unavailable" };
+		if (gate !== "reserved") {
+			releaseRisk();
+			return {
+				kind: "skipped",
+				coverage: gate === "disabled" ? "disabled" : "unavailable",
+			};
+		}
+		slot.releaseRisk = releaseRisk;
 		return {
 			kind: "started",
 			embedCallId: this.calls.start(tx, "embed"),
@@ -588,8 +600,17 @@ function candidate(
 /** Hits per namespace query. The join drops hits that do not match a live row. */
 const SEMANTIC_TOP_K = 8;
 
-/** External calls of one semantic recall: one embedding and two namespace queries. */
-const RECALL_PLANNED_CALLS = 3;
+/**
+ * Most calls that one semantic recall can leave `unconfirmed`: a late embedding stops the
+ * recall before the queries, so the worst case is the two namespace queries.
+ */
+const RECALL_AT_RISK_CALLS = 2;
+
+/**
+ * Releases that one recall holds until it ends: its in-flight read slot and its calls at risk.
+ * The calls at risk are released after the semantic search marked its late calls `unconfirmed`.
+ */
+type RecallSlots = { release?: () => void; releaseRisk?: () => void };
 
 /**
  * One deadline timer: `reached` resolves after `ms` milliseconds. `clear` stops the timer, so a

@@ -129,7 +129,36 @@ describe("SqliteMemorySemanticBudget", () => {
 	});
 });
 
+/** Whether a step with `worstCase` calls at risk fits now. It releases the reservation at once. */
+function fits(
+	calls: SqliteMemoryExternalCalls,
+	tx: Parameters<SqliteMemoryExternalCalls["reserve"]>[0],
+	worstCase: number,
+): boolean {
+	const release = calls.reserve(tx, worstCase);
+	release?.();
+	return release !== null;
+}
+
 describe("SqliteMemoryExternalCalls", () => {
+	it("counts the calls at risk of running steps until they release", async () => {
+		await withTextStore(async (fixture) => {
+			const calls = new SqliteMemoryExternalCalls({
+				now: () => NOW,
+				instanceId: "i1",
+			});
+			const first = inTx(fixture, (tx) => calls.reserve(tx, 2));
+			const second = inTx(fixture, (tx) => calls.reserve(tx, 2));
+			expect(first).not.toBeNull();
+			expect(second).not.toBeNull();
+			expect(inTx(fixture, (tx) => fits(calls, tx, 1))).toBe(false);
+			first?.();
+			first?.();
+			expect(inTx(fixture, (tx) => fits(calls, tx, 2))).toBe(true);
+			expect(inTx(fixture, (tx) => fits(calls, tx, 3))).toBe(false);
+		});
+	});
+
 	it("counts only unconfirmed calls and the planned calls toward the limit", async () => {
 		await withTextStore(async (fixture) => {
 			const calls = new SqliteMemoryExternalCalls({
@@ -139,20 +168,20 @@ describe("SqliteMemoryExternalCalls", () => {
 			const active = Array.from({ length: 6 }, () =>
 				inTx(fixture, (tx) => calls.start(tx, "query")),
 			);
-			expect(inTx(fixture, (tx) => calls.hasRoom(tx, 1))).toBe(true);
+			expect(inTx(fixture, (tx) => fits(calls, tx, 1))).toBe(true);
 			inTx(fixture, (tx) => calls.abandon(tx, active.slice(0, 2)));
-			expect(inTx(fixture, (tx) => calls.hasRoom(tx, 2))).toBe(true);
-			expect(inTx(fixture, (tx) => calls.hasRoom(tx, 3))).toBe(false);
+			expect(inTx(fixture, (tx) => fits(calls, tx, 2))).toBe(true);
+			expect(inTx(fixture, (tx) => fits(calls, tx, 3))).toBe(false);
 			inTx(fixture, (tx) =>
 				calls.abandon(tx, active.slice(0, MEMORY_UNCONFIRMED_CALL_MAX - 1)),
 			);
-			expect(inTx(fixture, (tx) => calls.hasRoom(tx, 1))).toBe(true);
+			expect(inTx(fixture, (tx) => fits(calls, tx, 1))).toBe(true);
 			inTx(fixture, (tx) =>
 				calls.abandon(tx, active.slice(MEMORY_UNCONFIRMED_CALL_MAX - 1, 4)),
 			);
-			expect(inTx(fixture, (tx) => calls.hasRoom(tx, 1))).toBe(false);
+			expect(inTx(fixture, (tx) => fits(calls, tx, 1))).toBe(false);
 			inTx(fixture, (tx) => calls.settle(tx, active[0] as string));
-			expect(inTx(fixture, (tx) => calls.hasRoom(tx, 1))).toBe(true);
+			expect(inTx(fixture, (tx) => fits(calls, tx, 1))).toBe(true);
 		});
 	});
 
@@ -171,9 +200,9 @@ describe("SqliteMemoryExternalCalls", () => {
 				now: () => clock.now,
 				instanceId: "new",
 			});
-			expect(inTx(fixture, (tx) => current.hasRoom(tx, 1))).toBe(false);
+			expect(inTx(fixture, (tx) => fits(current, tx, 1))).toBe(false);
 			clock.now = NOW + 60_000;
-			expect(inTx(fixture, (tx) => current.hasRoom(tx, 1))).toBe(true);
+			expect(inTx(fixture, (tx) => fits(current, tx, 1))).toBe(true);
 			expect(
 				fixture.storage.sql
 					.exec("SELECT COUNT(*) AS n FROM memory_external_calls")

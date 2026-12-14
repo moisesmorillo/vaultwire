@@ -1042,12 +1042,12 @@ describe("hybrid memory recall", () => {
 		});
 	});
 
-	it("keeps the semantic path off when the planned calls do not fit the ledger", async () => {
+	it("keeps the semantic path off when its two calls at risk do not fit the ledger", async () => {
 		await withRecall(async (fixture) => {
 			setBudget(fixture);
 			const semantic = fakeSemantic();
 			seedFacts(fixture, semantic);
-			for (let n = 0; n < 2; n += 1)
+			for (let n = 0; n < 3; n += 1)
 				fixture.storage.sql.exec(
 					"INSERT INTO memory_external_calls VALUES (?, 'query', NULL, 'instance-a', 'unconfirmed', ?)",
 					`call-${n}`,
@@ -1064,7 +1064,7 @@ describe("hybrid memory recall", () => {
 			).toEqual({ ids: [], semantic: "unavailable" });
 			expect(semantic.embedder.calls).toEqual([]);
 			fixture.storage.sql.exec(
-				"DELETE FROM memory_external_calls WHERE call_id = 'call-1'",
+				"DELETE FROM memory_external_calls WHERE call_id = 'call-2'",
 			);
 			expect(
 				await hybrid(
@@ -1075,6 +1075,47 @@ describe("hybrid memory recall", () => {
 					),
 				),
 			).toEqual({ ids: [id(1)], semantic: "complete" });
+		});
+	});
+
+	it("keeps at most four unconfirmed calls when two recalls run out of time at once", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			seedFacts(fixture, semantic);
+			semantic.index.defaultQueryBehavior = { mode: "never" };
+			fixture.storage.sql.exec(
+				"INSERT INTO memory_external_calls VALUES ('call-0', 'query', NULL, 'instance-a', 'unconfirmed', ?)",
+				NOW,
+			);
+			const store = hybridStore(fixture, semantic);
+			await Promise.all([
+				store.recall(
+					ADAPTER,
+					request({
+						query: "pruebas",
+						session: "session-0001",
+						budget_ms: 250,
+					}),
+					true,
+				),
+				store.recall(
+					ADAPTER,
+					request({
+						query: "pruebas",
+						session: "session-0002",
+						budget_ms: 250,
+					}),
+					true,
+				),
+			]);
+			expect(
+				fixture.storage.sql
+					.exec(
+						"SELECT COUNT(*) AS n FROM memory_external_calls WHERE state = 'unconfirmed'",
+					)
+					.one().n,
+			).toBeLessThanOrEqual(4);
 		});
 	});
 });
