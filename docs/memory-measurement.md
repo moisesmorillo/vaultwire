@@ -243,11 +243,23 @@ No test runs a live target.
 against the local Worker. The writer captures one synthetic fact in a real prompt. The reader
 passes when its answer holds the fact's marker, which only the automatic recall can give it.
 
+Options:
+
+- `--pair <writer>:<reader>` runs only the named pair. Use it more than once for more pairs.
+  Each pair costs two real model runs.
+- `--debug` prints one line per stage and host step to standard error: the host check, the
+  enrollment, and the exit code, signal and timeout flag of each writer and reader run, and
+  whether the capture reached the vault. It never prints a prompt, a model answer, host output,
+  a path or a token.
+
 What the script reads from the user account:
 
 - From the environment: only `PATH`, `HOME`, `USER`, `LANG` and `TMPDIR`. The host gets these and
   the memory variables of a temporary memory home, plus `ENABLE_CLAUDEAI_MCP_SERVERS=false`. No
-  other variable passes, so no API key, token or `NODE_OPTIONS` reaches the host.
+  other variable passes, so no API key, token or `NODE_OPTIONS` reaches the host. The host gets
+  the user `HOME`, not the temporary home of the harness: with another `HOME`, Claude Code
+  answers "Not logged in" and Pi finds no login. The memory package does not need `HOME`,
+  because `VAULTWIRE_MEMORY_HOME` names its folder.
 - The host programs on `PATH`, and their `--help` text, which makes no model call.
 - Through the host program only: the host's own login. Claude Code reads its login from the
   keychain or its config folder under `HOME`. Pi reads its auth file under `HOME`. Claude Code
@@ -255,11 +267,18 @@ What the script reads from the user account:
 
 What the script never does: copy, read or change a host login or host config file itself.
 
+What the host programs write: Claude Code keeps the session transcript in the project folder of
+the temporary repository, under `~/.claude/projects/`. The memory MCP server reads that
+transcript before it stages a candidate, to refuse a fact that recall injected. Without it,
+every `memory_propose` call gets `session_inherited` (`not_ready`). The script removes that one
+project folder at the end. It removes only a folder whose name holds `vw-measure-smoke-`.
+Pi runs with `--no-session` and writes no session file.
+
 Per-invocation isolation:
 
 - Claude Code: `claude -p --setting-sources "" --settings <file> --strict-mcp-config
-  --mcp-config <file> --plugin-dir <copy> --disable-slash-commands --no-session-persistence
-  --tools "" --allowedTools <memory tools>`. No user, project or local settings load, so no user
+  --mcp-config <file> --plugin-dir <copy> --disable-slash-commands --tools ""
+  --allowedTools <memory tools>`. No user, project or local settings load, so no user
   hook, plugin or permission rule loads. The settings file sets `disableClaudeAiConnectors`. The
   MCP config starts only the memory server. The plugin copy holds only the manifest, the hooks
   and the bundles.
@@ -267,10 +286,23 @@ Per-invocation isolation:
   --no-context-files --no-themes --no-approve -e <extension> --tools memory_propose,memory_recall`.
 - A host whose `--help` text lacks one of these flags gets its pairs `skipped` with
   `host_cannot_isolate`.
-- Codex loads plugin hooks only from its config folder or an installed plugin. It has no
-  per-invocation flag for them, so the Codex pairs are `skipped` with
-  `codex_hooks_need_config_change`.
+- Each host program gets a closed standard input. Pi in print mode reads standard input to its
+  end before it starts, so an open pipe makes it wait until the 5-minute limit.
+- The Codex pairs are `skipped` with `codex_needs_own_codex_home`. Codex 0.177 can take the
+  hooks, the MCP server and the feature flag per invocation: `codex exec --ignore-user-config
+  --enable hooks --dangerously-bypass-hook-trust -c hooks.<event>=[...] -c
+  mcp_servers.vaultwire-memory...` (the config schema has a top-level `hooks` key, and `-c`
+  takes TOML values). But the Codex memory MCP server stages a candidate only when the thread
+  has a rollout file under `$CODEX_HOME/sessions`. With `--ephemeral` there is none, and every
+  `memory_propose` gets `session_inherited` (`no_rollout`). Without `--ephemeral`, Codex writes
+  the rollout into the user's Codex home. A Codex pair needs one of these, which the owner
+  decides: a temporary `CODEX_HOME` with its own Codex login (for example `codex login` with
+  that `CODEX_HOME`), or leave to write session rollouts into the user's Codex home and remove
+  them afterwards. The script does not run Codex.
 - A host program that is not on `PATH` gets its pairs `skipped` with `host_not_installed`.
 
 The memory homes, plugin copies and synthetic repositories are temporary folders. The output
 holds each pair's status and reason code only.
+
+Last owner-authorized run (Claude Code 2.1.346, Pi 1.10.0, Codex 0.177.4): `claude -> pi` and
+`pi -> claude` pass. The four Codex pairs are skipped with `codex_needs_own_codex_home`.

@@ -16,6 +16,16 @@ This matrix lists the host versions and events that the memory host packages wer
 | Fork or resume | Probed: `--resume`, `--continue`, `--fork-session` (with `-p`), `/resume` and `/clear`. Recalled facts of the transcript stay blocked. `memory_propose` refuses in the first turn of a fork, and when the plugin cannot check the transcript | Recalled facts of the parent branch stay blocked | `memory_propose` refuses in a fork or a resume in a new process |
 | Deliberate tools | `memory_recall`, `memory_propose` (MCP) | `memory_recall`, `memory_propose` (extension tools) | `memory_recall` (read only), `memory_propose` (MCP, need approval) |
 
+## Facts from the cross-host smoke
+
+- Claude Code 2.1.346: `memory_propose` needs the session transcript. With
+  `--no-session-persistence`, it refuses every candidate with `session_inherited`
+  (`not_ready`). The host finds its login only under the user `HOME`.
+- Pi 1.10.0: `pi -p` reads standard input to its end before it starts. A caller must close it.
+- Codex 0.177.4: `codex exec` takes hooks and MCP servers through `-c` overrides, with
+  `--enable hooks` and `--dangerously-bypass-hook-trust`. `memory_propose` needs a rollout file
+  under `$CODEX_HOME/sessions`, so it refuses in an `--ephemeral` session.
+
 ## Not verified
 
 - Codex: the interactive TUI and the app-server daemon (probes used `codex exec`), and whether the model receives `additionalContext` under `additionalContextLimit`.
