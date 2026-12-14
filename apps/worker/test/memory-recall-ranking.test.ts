@@ -308,3 +308,71 @@ describe("decideMemoryRecallAdmission", () => {
 		});
 	});
 });
+
+describe("rankMemoryRecall identifier boundaries", () => {
+	it("does not match an identifier followed by a dotted continuation", () => {
+		const rows = [
+			row(1, "Task OAB-76.4 owns recall", "It is a subtask."),
+			row(2, "The parent task is OAB-76.", "It ends the sentence."),
+		];
+		expect(ranked("OAB-76", rows)).toEqual([id(2)]);
+	});
+
+	it("matches a path or dotted identifier after `/` or `.`", () => {
+		const rows = [
+			row(1, "When apps/worker/src/memory.ts changes", "Run the tests."),
+			row(2, "When env.MEMORY_ENABLED is unset", "Memory is off."),
+			row(3, "When other-memory.ts changes", "Not the same file."),
+		];
+		expect(ranked("memory.ts", rows)).toEqual([id(1)]);
+		expect(ranked("MEMORY_ENABLED", rows)).toEqual([id(2)]);
+	});
+
+	it("keeps the right boundary strict", () => {
+		const rows = [
+			row(1, "See OAB-761 and OAB-76.4", "Neither is OAB 76."),
+			row(2, "See src/memory.tsx", "Another file."),
+		];
+		expect(ranked("OAB-76", rows)).toEqual([]);
+		expect(ranked("memory.ts", rows)).toEqual([]);
+	});
+});
+
+describe("rankMemoryRecall content term folding", () => {
+	it("counts accent variants of one content term once", () => {
+		const rows = [
+			row(1, "Cuando cambia la configuración", "Revisa todo."),
+			row(2, "Cuando cambia el archivo", "Revisa el registro."),
+		];
+		// Row 1 matches one folded term, row 2 matches two. A double count of the accent
+		// variants would tie them, and the lower memory ID would rank row 1 first.
+		expect(
+			ranked("configuracion configuración archivo registro", rows),
+		).toEqual([id(2), id(1)]);
+	});
+});
+
+/**
+ * Time `run` as the fastest of five calls after one warm-up call, the pattern of
+ * `packages/protocol/test/memory-safety.test.ts`. The minimum drops scheduler noise.
+ */
+function fastestRunMs(run: () => unknown): number {
+	run();
+	const runs = Array.from({ length: 5 }, () => {
+		const started = performance.now();
+		run();
+		return performance.now() - started;
+	});
+	return Math.min(...runs);
+}
+
+describe("rankMemoryRecall cost", () => {
+	it("ranks 256 candidates of 1 KiB with 32 accented terms within the bound", () => {
+		const body = "configuración sincronización ".repeat(18).slice(0, 500);
+		const rows = Array.from({ length: 256 }, (_, n) => row(n + 1, body, body));
+		const query = Array.from({ length: 32 }, (_, n) => `acción${n}é`).join(" ");
+		const terms = memoryQueryTerms(query);
+		expect(terms).toHaveLength(32);
+		expect(fastestRunMs(() => rankMemoryRecall(terms, rows))).toBeLessThan(50);
+	});
+});

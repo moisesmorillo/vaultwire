@@ -40,8 +40,18 @@ export type MemoryRecallCandidate = Readonly<{
 	conclusion: string;
 }>;
 
-/** Characters that continue an identifier token. A `.` continues it only before such a character. */
+/**
+ * Characters that continue an identifier token on its right side. A `.` continues it only before
+ * such a character, so `OAB-76.4` continues `OAB-76`, and `OAB-76.` at a sentence end does not.
+ */
 const TOKEN_CHAR = "\\p{L}\\p{N}_$/\\-";
+
+/**
+ * Characters that continue an identifier token on its left side. `/` and `.` are not among them,
+ * so `memory.ts` matches `apps/worker/src/memory.ts` and `MEMORY_ENABLED` matches
+ * `env.MEMORY_ENABLED`.
+ */
+const LEFT_TOKEN_CHAR = "\\p{L}\\p{N}_$\\-";
 
 /** Escape `text` for use outside a character class of a `u`-flag regular expression. */
 function escapeRegExp(text: string): string {
@@ -56,25 +66,50 @@ export function foldMemoryText(text: string): string {
 	return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 
+/** One candidate text in both forms that the matchers read: raw and folded. */
+type CandidateText = Readonly<{ raw: string; folded: string }>;
+
+/** One compiled query term: an exact identifier or a folded content word. */
+type TermMatcher = Readonly<{
+	identifier: boolean;
+	matches: (text: CandidateText) => boolean;
+}>;
+
 /**
- * Matcher of one query term. An identifier matches case-sensitively as a whole token: the
- * characters around it are not letters, digits, `_`, `$`, `/`, `-` or `.`, except a `.` that
- * ends a sentence. So `OAB-76` does not match `OAB-761`. Another term matches the folded text as
- * a whole word.
+ * Compile the matchers of one query. An identifier matches the raw text case-sensitively as a
+ * whole token. On its left the character is not a letter, digit, `_`, `$` or `-`. On its right
+ * it is none of these, nor `/`, nor a `.` before such a character. So `OAB-76` matches neither
+ * `OAB-761` nor `OAB-76.4`. Another term matches the folded text as a whole word. Content terms
+ * with the same folded form compile once, so `configuracion configuración` counts once.
  */
-function termMatcher(term: MemoryQueryTerm): (text: string) => boolean {
-	if (term.identifier) {
+function termMatchers(terms: readonly MemoryQueryTerm[]): TermMatcher[] {
+	const matchers: TermMatcher[] = [];
+	const folded = new Set<string>();
+	for (const term of terms) {
+		if (term.identifier) {
+			const pattern = new RegExp(
+				`(?<![${LEFT_TOKEN_CHAR}])${escapeRegExp(term.text)}(?![${TOKEN_CHAR}]|\\.[${TOKEN_CHAR}])`,
+				"u",
+			);
+			matchers.push({
+				identifier: true,
+				matches: (text) => pattern.test(text.raw),
+			});
+			continue;
+		}
+		const key = foldMemoryText(term.text);
+		if (folded.has(key)) continue;
+		folded.add(key);
 		const pattern = new RegExp(
-			`(?<![${TOKEN_CHAR}.])${escapeRegExp(term.text)}(?![${TOKEN_CHAR}]|\\.[${TOKEN_CHAR}])`,
+			`(?<![\\p{L}\\p{N}])${escapeRegExp(key)}(?![\\p{L}\\p{N}])`,
 			"u",
 		);
-		return (text) => pattern.test(text);
+		matchers.push({
+			identifier: false,
+			matches: (text) => pattern.test(text.folded),
+		});
 	}
-	const pattern = new RegExp(
-		`(?<![\\p{L}\\p{N}])${escapeRegExp(foldMemoryText(term.text))}(?![\\p{L}\\p{N}])`,
-		"u",
-	);
-	return (text) => pattern.test(foldMemoryText(text));
+	return matchers;
 }
 
 /** Literal match counts of one candidate. */
@@ -112,17 +147,15 @@ export function rankMemoryRecall(
 	candidates: readonly MemoryRecallCandidate[],
 	semantic: readonly string[] = [],
 ): MemoryRecallCandidate[] {
-	const matchers = terms.map((term) => ({
-		identifier: term.identifier,
-		matches: termMatcher(term),
-	}));
+	const matchers = termMatchers(terms);
 	const unique = new Map<string, MemoryRecallCandidate>();
 	for (const candidate of candidates)
 		if (!unique.has(candidate.memoryId))
 			unique.set(candidate.memoryId, candidate);
 	const scores = new Map<string, LiteralScore>();
 	for (const candidate of unique.values()) {
-		const text = `${candidate.condition}\n${candidate.conclusion}`;
+		const raw = `${candidate.condition}\n${candidate.conclusion}`;
+		const text = { raw, folded: foldMemoryText(raw) };
 		const score = { identifiers: 0, words: 0 };
 		for (const matcher of matchers)
 			if (matcher.matches(text))
