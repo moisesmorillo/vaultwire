@@ -262,17 +262,38 @@ What the script reads from the user account:
   because `VAULTWIRE_MEMORY_HOME` names its folder.
 - The host programs on `PATH`, and their `--help` text, which makes no model call.
 - Through the host program only: the host's own login. Claude Code reads its login from the
-  keychain or its config folder under `HOME`. Pi reads its auth file under `HOME`. Claude Code
-  also applies the managed settings of the organization, which no flag turns off.
+  keychain or its config folder under `HOME`. Pi reads its auth file under `HOME`. Codex reads
+  its login from `~/.codex`. Claude Code also applies the managed settings of the organization,
+  which no flag turns off.
+- The file names under `~/.codex/sessions`, before and after each Codex run, and the first line
+  of each new file there, to find the rollouts of the smoke threads.
 
 What the script never does: copy, read or change a host login or host config file itself.
 
-What the host programs write: Claude Code keeps the session transcript in the project folder of
-the temporary repository, under `~/.claude/projects/`. The memory MCP server reads that
-transcript before it stages a candidate, to refuse a fact that recall injected. Without it,
-every `memory_propose` call gets `session_inherited` (`not_ready`). The script removes that one
-project folder at the end. It removes only a folder whose name holds `vw-measure-smoke-`.
-Pi runs with `--no-session` and writes no session file.
+What the host programs write outside the temporary folders, and how the script removes it:
+
+- Claude Code keeps the session transcript in the project folder of the temporary repository,
+  under `~/.claude/projects/`. The memory MCP server reads that transcript before it stages a
+  candidate, to refuse a fact that recall injected. Without it, every `memory_propose` call gets
+  `session_inherited` (`not_ready`). The script removes that one project folder. It removes
+  only a folder whose name holds `vw-measure-smoke-`.
+- Codex writes one rollout file per run under `~/.codex/sessions/YYYY/MM/DD/`, named
+  `rollout-<time>-<thread ID>.jsonl`, and a thread entry in its state database. The Codex memory
+  MCP server stages a candidate only for a thread with a rollout file, so the run cannot use
+  `--ephemeral`. Before each run, the script lists the sessions folder. After the run, it
+  selects only the new files whose name holds a thread ID from the `thread.started` event of
+  `codex exec --json`, or whose first line is the `session_meta` of a session in the smoke
+  repository. A new file of another session stays. For each selected thread it runs
+  `codex delete --force <thread ID>`, then it removes each selected file that is still there.
+- Pi runs with `--no-session` and writes no session file.
+
+Every removal, the temporary folders included, is one step of a cleanup stack. The stack runs in
+the `finally` block, also after a failed pair, and on `SIGINT` or `SIGTERM`. On a signal, the
+script first stops the running host programs, the consent desk and the local Worker. Miniflare
+exits in its own signal listener, so the script removes that listener after the Worker starts.
+Each step checks that its target is gone. The script prints `cleanup: <n> removed, <n> left`,
+and a leftover makes the run fail with exit code 1. With `--debug`, each Claude Code and Codex
+step also prints what the run created and what it removed, without a path.
 
 Per-invocation isolation:
 
@@ -288,21 +309,23 @@ Per-invocation isolation:
   `host_cannot_isolate`.
 - Each host program gets a closed standard input. Pi in print mode reads standard input to its
   end before it starts, so an open pipe makes it wait until the 5-minute limit.
-- The Codex pairs are `skipped` with `codex_needs_own_codex_home`. Codex 0.177 can take the
-  hooks, the MCP server and the feature flag per invocation: `codex exec --ignore-user-config
-  --enable hooks --dangerously-bypass-hook-trust -c hooks.<event>=[...] -c
-  mcp_servers.vaultwire-memory...` (the config schema has a top-level `hooks` key, and `-c`
-  takes TOML values). But the Codex memory MCP server stages a candidate only when the thread
-  has a rollout file under `$CODEX_HOME/sessions`. With `--ephemeral` there is none, and every
-  `memory_propose` gets `session_inherited` (`no_rollout`). Without `--ephemeral`, Codex writes
-  the rollout into the user's Codex home. A Codex pair needs one of these, which the owner
-  decides: a temporary `CODEX_HOME` with its own Codex login (for example `codex login` with
-  that `CODEX_HOME`), or leave to write session rollouts into the user's Codex home and remove
-  them afterwards. The script does not run Codex.
+- Codex: `codex exec --json --ignore-user-config --ignore-rules --sandbox read-only --enable
+  hooks --dangerously-bypass-hook-trust --disable <feature> ... -c hooks.<event>=[...] -c
+  mcp_servers.vaultwire-memory={...}`. No user `config.toml` and no execpolicy rule loads. The
+  login still comes from `~/.codex`. The `-c` overrides add the three memory hooks with the
+  absolute paths of the fresh bundles, and the memory MCP server with the memory variables in
+  its environment and `default_tools_approval_mode="approve"` (`codex exec` rejects every
+  approval request). `--dangerously-bypass-hook-trust` runs these hooks without a stored trust,
+  so the run writes no trust entry. The run turns off the `apps`, `plugins`, `memories`,
+  `browser_use`, `computer_use`, `image_generation` and `multi_agent` features. Limit: Codex
+  still runs the hooks of the user `hooks.json` in `~/.codex`. No flag turns them off, and an
+  empty `-c hooks.<event>=[]` does not replace them.
 - A host program that is not on `PATH` gets its pairs `skipped` with `host_not_installed`.
 
 The memory homes, plugin copies and synthetic repositories are temporary folders. The output
-holds each pair's status and reason code only.
+holds each pair's status and reason code only. Each pair uses its own fact identifier
+(`smokeMarker<Writer><Reader>`), so the two pairs of one reader never share a fact.
 
-Last owner-authorized run (Claude Code 2.1.346, Pi 1.10.0, Codex 0.177.4): `claude -> pi` and
-`pi -> claude` pass. The four Codex pairs are skipped with `codex_needs_own_codex_home`.
+Last owner-authorized run (Claude Code 2.1.346, Pi 1.10.0, Codex 0.177.4): all six pairs pass.
+The cleanup removed four Codex rollouts, one Claude Code project folder and the temporary
+folders, with no leftover.

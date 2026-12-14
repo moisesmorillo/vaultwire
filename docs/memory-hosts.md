@@ -23,8 +23,12 @@ This matrix lists the host versions and events that the memory host packages wer
   (`not_ready`). The host finds its login only under the user `HOME`.
 - Pi 1.10.0: `pi -p` reads standard input to its end before it starts. A caller must close it.
 - Codex 0.177.4: `codex exec` takes hooks and MCP servers through `-c` overrides, with
-  `--enable hooks` and `--dangerously-bypass-hook-trust`. `memory_propose` needs a rollout file
-  under `$CODEX_HOME/sessions`, so it refuses in an `--ephemeral` session.
+  `--enable hooks` and `--dangerously-bypass-hook-trust`. `--ignore-user-config` keeps the login.
+  `memory_propose` needs a rollout file under `$CODEX_HOME/sessions`, so it refuses in an
+  `--ephemeral` session. The MCP server needs `default_tools_approval_mode="approve"`, because
+  `codex exec` rejects every approval request. The hooks of the user `hooks.json` still run with
+  `--ignore-user-config`. `codex exec --json` prints the thread ID, and
+  `codex delete --force <thread ID>` removes the thread and its rollout.
 
 ## Not verified
 
