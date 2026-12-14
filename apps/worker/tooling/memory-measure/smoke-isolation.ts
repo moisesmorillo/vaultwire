@@ -35,7 +35,6 @@ export const CLAUDE_REQUIRED_FLAGS = [
 	"--mcp-config",
 	"--plugin-dir",
 	"--disable-slash-commands",
-	"--no-session-persistence",
 	"--tools",
 	"--allowedTools",
 ] as const;
@@ -59,6 +58,11 @@ export const PI_REQUIRED_FLAGS = [
  * variables of the isolated home, and `ENABLE_CLAUDEAI_MCP_SERVERS=false`, which turns off the
  * claude.ai connectors of Claude Code. No other variable of `user` passes, so no API key, token,
  * `NODE_OPTIONS` or host config folder override reaches the host.
+ *
+ * The user `HOME` and `PATH` win over the same keys of `memory`. A real host finds its login
+ * under `HOME`: with the isolated `HOME` of the harness, Claude Code answers "Not logged in"
+ * and Pi finds no auth file. The memory package needs no `HOME`, because
+ * `VAULTWIRE_MEMORY_HOME` names its folder.
  */
 export function smokeEnv(
 	user: Readonly<Record<string, string | undefined>>,
@@ -69,7 +73,8 @@ export function smokeEnv(
 		const value = user[key];
 		if (value !== undefined) env[key] = value;
 	}
-	return { ...env, ...memory, ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
+	const { HOME: _home, PATH: _path, ...memoryOnly } = memory;
+	return { ...env, ...memoryOnly, ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
 }
 
 /** Claude Code settings of the smoke: the claude.ai connectors stay off. */
@@ -92,6 +97,11 @@ export function claudeMcpConfig(mcpPath: string) {
  * {@link claudeSettings}. `--strict-mcp-config` with `--mcp-config` starts only the memory MCP
  * server. `--plugin-dir` loads the memory hooks from the temporary copy. `--tools ""` turns off
  * every built-in tool, and only the two memory tools are allowed.
+ *
+ * The session transcript stays on (no `--no-session-persistence`). The memory MCP server reads
+ * the transcript before it stages a candidate, to refuse a fact that recall injected. Without a
+ * transcript it refuses every candidate with `session_inherited` (`not_ready`). The smoke removes
+ * the project folder of its repository afterwards: see {@link claudeProjectFolder}.
  */
 export function claudeArgs(options: {
 	prompt: string;
@@ -112,7 +122,6 @@ export function claudeArgs(options: {
 		"--plugin-dir",
 		options.pluginDir,
 		"--disable-slash-commands",
-		"--no-session-persistence",
 		"--tools",
 		"",
 		"--allowedTools",
@@ -164,4 +173,21 @@ export function isolationGap(host: "claude" | "pi", help: string): string[] {
 	const required =
 		host === "claude" ? CLAUDE_REQUIRED_FLAGS : PI_REQUIRED_FLAGS;
 	return required.filter((flag) => !tokens.has(flag));
+}
+
+/** Folder name part that every smoke repository path holds, from `createIsolatedHome`. */
+const SMOKE_PATH_MARK = "vw-measure-smoke-";
+
+/**
+ * Project folder in which Claude Code keeps the transcripts and the auto memory of a session in
+ * `repository`: `<configDir>/projects/<path>`, where `<path>` is the real repository path with
+ * each character other than a letter or a digit changed to `-`. Returns `null` for a path that
+ * is not a smoke repository, so the smoke never removes another project folder.
+ */
+export function claudeProjectFolder(
+	configDir: string,
+	repository: string,
+): string | null {
+	if (!repository.includes(SMOKE_PATH_MARK)) return null;
+	return `${configDir}/projects/${repository.replace(/[^A-Za-z0-9]/g, "-")}`;
 }

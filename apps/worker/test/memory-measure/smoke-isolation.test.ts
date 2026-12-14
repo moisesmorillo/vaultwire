@@ -2,6 +2,7 @@ import {
 	CLAUDE_REQUIRED_FLAGS,
 	claudeArgs,
 	claudeMcpConfig,
+	claudeProjectFolder,
 	claudeSettings,
 	isolationGap,
 	PI_REQUIRED_FLAGS,
@@ -51,6 +52,16 @@ describe("cross-host smoke isolation", () => {
 		expect(SMOKE_ENV_KEYS).toEqual(["PATH", "HOME", "USER", "LANG", "TMPDIR"]);
 	});
 
+	it("keeps the user HOME and PATH when the memory variables carry their own", () => {
+		const env = smokeEnv(
+			{ PATH: "/usr/bin", HOME: "/home/owner" },
+			{ ...MEMORY, HOME: "/tmp/vw/home", PATH: "/tmp/vw/bin" },
+		);
+		expect(env.HOME).toBe("/home/owner");
+		expect(env.PATH).toBe("/usr/bin");
+		expect(env.VAULTWIRE_MEMORY_HOME).toBe("/tmp/vw/memory");
+	});
+
 	it("drops an allow-listed variable that the user environment does not set", () => {
 		const env = smokeEnv({ PATH: "/usr/bin", HOME: "/home/owner" }, MEMORY);
 		expect("USER" in env).toBe(false);
@@ -73,7 +84,9 @@ describe("cross-host smoke isolation", () => {
 		expect(after("--mcp-config")).toBe("/tmp/vw/mcp.json");
 		expect(after("--plugin-dir")).toBe("/tmp/vw/claude-plugin");
 		expect(args).toContain("--disable-slash-commands");
-		expect(args).toContain("--no-session-persistence");
+		// The memory MCP server reads the session transcript before it stages a candidate, so
+		// Claude Code must write it.
+		expect(args).not.toContain("--no-session-persistence");
 		expect(after("--tools")).toBe("");
 		expect(after("--allowedTools")).toBe(
 			"mcp__vaultwire-memory__memory_propose,mcp__vaultwire-memory__memory_recall",
@@ -164,5 +177,19 @@ describe("cross-host smoke isolation", () => {
 		expect(missing).not.toContain("--setting-sources");
 		expect(isolationGap("pi", help)).not.toContain("--extension");
 		expect(isolationGap("pi", help)).not.toContain("--no-session");
+	});
+
+	it("names the Claude Code project folder of a smoke repository", () => {
+		expect(
+			claudeProjectFolder(
+				"/home/owner/.claude",
+				"/private/var/folders/x/T/vw-measure-smoke-claude-k8PRXn/repos/alpha",
+			),
+		).toBe(
+			"/home/owner/.claude/projects/-private-var-folders-x-T-vw-measure-smoke-claude-k8PRXn-repos-alpha",
+		);
+		expect(
+			claudeProjectFolder("/home/owner/.claude", "/home/owner/work/app.v2"),
+		).toBeNull();
 	});
 });
