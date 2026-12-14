@@ -28,6 +28,17 @@ interface WorkerBindings {
 	 */
 	MEMORY_ENABLED?: string;
 	/**
+	 * Workers AI binding of the semantic memory path (`@cf/baai/bge-m3`). Without it, or without
+	 * `MEMORY_VECTORS`, recall is literal-only with `semantic_coverage: "disabled"`, and the
+	 * indexer does nothing. The test configurations have no such binding.
+	 */
+	AI?: Ai;
+	/**
+	 * Vectorize binding of the shared memory index `vaultwire-memory-bge-m3-v1`, one namespace per
+	 * scope. It holds only memory ID, revision and epoch as metadata, never note text.
+	 */
+	MEMORY_VECTORS?: Vectorize;
+	/**
 	 * Optional MCP folder-guide file name, such as `AGENTS.md`. Unset or empty turns folder guides
 	 * off. A valid value is one path segment that ends in `.md` and is not a conflict copy name.
 	 * Every live note with that name, by path key, is a guide for its folder and the folders below.
