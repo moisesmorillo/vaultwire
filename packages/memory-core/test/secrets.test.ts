@@ -1,5 +1,6 @@
-import { stat } from "node:fs/promises";
+import { chmod, mkdir, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
+import { MemoryStoreError } from "@memory-core/files";
 import {
 	type CommandRunner,
 	FileSecretStore,
@@ -128,5 +129,101 @@ describe("selectSecretStore", () => {
 		expect(
 			await selectSecretStore("linux", directory, withoutTool),
 		).toBeInstanceOf(FileSecretStore);
+	});
+});
+
+describe("selectSecretStore with the file store opt-in", () => {
+	/** Runner that fails the test when the selection runs any command. */
+	const noCommand: CommandRunner = async () => {
+		throw new Error("The file store opt-in must not run a command.");
+	};
+
+	it("uses the file store on macOS when the opt-in and the memory home are both set", async () => {
+		const home = await tempDir();
+		const directory = join(home, "state", "secrets");
+		const store = await selectSecretStore("darwin", directory, noCommand, {
+			VAULTWIRE_MEMORY_SECRET_STORE: "file",
+			VAULTWIRE_MEMORY_HOME: home,
+		});
+		expect(store).toBeInstanceOf(FileSecretStore);
+		await store.set("binding1", SECRET);
+		expect((await stat(join(directory, "binding1.secret"))).mode & 0o777).toBe(
+			0o600,
+		);
+	});
+
+	it("keeps the keychain on macOS when the opt-in is absent", async () => {
+		const { run } = fakeRunner();
+		expect(
+			await selectSecretStore("darwin", await tempDir(), run, {
+				VAULTWIRE_MEMORY_HOME: await tempDir(),
+			}),
+		).toBeInstanceOf(KeychainSecretStore);
+	});
+
+	it("refuses the opt-in without a memory home", async () => {
+		await expect(
+			selectSecretStore("darwin", await tempDir(), noCommand, {
+				VAULTWIRE_MEMORY_SECRET_STORE: "file",
+			}),
+		).rejects.toThrow(MemoryStoreError);
+	});
+
+	it("refuses an unknown store name", async () => {
+		const home = await tempDir();
+		await expect(
+			selectSecretStore("linux", join(home, "state", "secrets"), noCommand, {
+				VAULTWIRE_MEMORY_SECRET_STORE: "keychain",
+				VAULTWIRE_MEMORY_HOME: home,
+			}),
+		).rejects.toThrow(MemoryStoreError);
+	});
+
+	it("refuses a store folder outside the memory home", async () => {
+		await expect(
+			selectSecretStore("darwin", join(await tempDir(), "secrets"), noCommand, {
+				VAULTWIRE_MEMORY_SECRET_STORE: "file",
+				VAULTWIRE_MEMORY_HOME: await tempDir(),
+			}),
+		).rejects.toThrow(MemoryStoreError);
+	});
+
+	it("refuses a symbolic link on the path of the store folder", async () => {
+		const home = await tempDir();
+		const target = await tempDir();
+		await symlink(target, join(home, "state"));
+		await expect(
+			selectSecretStore("darwin", join(home, "state", "secrets"), noCommand, {
+				VAULTWIRE_MEMORY_SECRET_STORE: "file",
+				VAULTWIRE_MEMORY_HOME: home,
+			}),
+		).rejects.toThrow(MemoryStoreError);
+	});
+
+	it("refuses a memory home that is a symbolic link", async () => {
+		const parent = await tempDir();
+		const home = join(parent, "home");
+		await symlink(await tempDir(), home);
+		await expect(
+			selectSecretStore("darwin", join(home, "state", "secrets"), noCommand, {
+				VAULTWIRE_MEMORY_SECRET_STORE: "file",
+				VAULTWIRE_MEMORY_HOME: home,
+			}),
+		).rejects.toThrow(MemoryStoreError);
+	});
+
+	it("refuses a folder on the path that other users can write", async () => {
+		for (const mode of [0o770, 0o707]) {
+			const home = await tempDir();
+			const state = join(home, "state");
+			await mkdir(join(state, "secrets"), { recursive: true });
+			await chmod(state, mode);
+			await expect(
+				selectSecretStore("darwin", join(state, "secrets"), noCommand, {
+					VAULTWIRE_MEMORY_SECRET_STORE: "file",
+					VAULTWIRE_MEMORY_HOME: home,
+				}),
+			).rejects.toThrow(MemoryStoreError);
+		}
 	});
 });

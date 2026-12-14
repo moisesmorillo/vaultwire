@@ -59,6 +59,23 @@ with the same key.
 The `vaultwire-memory` program follows the same contract: `main` does step 3 before it returns
 the exit code.
 
+## File secret store for tests and harnesses
+
+The adapter keeps grant tokens in the macOS login keychain, in the Linux Secret Service, or in a
+`0600` file when Linux has no Secret Service. Tests and the memory measurement harness
+(`docs/memory-measurement.md`) must not write to the keychain of the person who runs them. For
+them, `VAULTWIRE_MEMORY_SECRET_STORE=file` selects the file store on every platform:
+
+- It works only when `VAULTWIRE_MEMORY_HOME` is also set. The secret files go to
+  `$VAULTWIRE_MEMORY_HOME/state/secrets`, with mode `0600` in a `0700` folder.
+- The adapter refuses the store when a folder from `VAULTWIRE_MEMORY_HOME` down to the secret
+  folder is a symbolic link, is not a folder, or is writable by the group or other users.
+- Any other value, or the option without `VAULTWIRE_MEMORY_HOME`, stops the adapter with an
+  error. It never falls back to another store.
+
+This is a test and harness option, not a user option. Users keep the default store of their
+platform.
+
 ## Test export
 
 `@vaultwire/memory-core/testing` gives the fake memory service, `testRuntime`,
