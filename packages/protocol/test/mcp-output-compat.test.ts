@@ -139,6 +139,31 @@ describe("additive MCP output schemas", () => {
 		).toBe(false);
 	});
 
+	it("opens a strict object that zod also reuses as the parent of a described or identified copy", () => {
+		const Shared = z.object({ id: z.string() }).strict();
+		const Described = z
+			.object({ a: Shared, b: Shared.describe("described copy") })
+			.strict();
+		const Identified = z
+			.object({ a: Shared, b: Shared.meta({ id: "OutputCompatShared" }) })
+			.strict();
+		const KeywordNames = z
+			.object({
+				properties: z.object({ items: Shared }).strict(),
+				not: z.array(Shared),
+			})
+			.strict();
+		for (const schema of [Described, Identified, KeywordNames]) {
+			expect(closedObjectPaths(z.toJSONSchema(schema)).length).toBeGreaterThan(
+				1,
+			);
+			expect(closedObjectPaths(toAdditiveOutputJsonSchema(schema))).toEqual([]);
+		}
+		expect(toAdditiveOutputJsonSchema(Described).properties?.b).toMatchObject({
+			description: "described copy",
+		});
+	});
+
 	it.each(inputToolSchemas())(
 		"%s keeps a strict top-level input object",
 		(_name, schema) => {

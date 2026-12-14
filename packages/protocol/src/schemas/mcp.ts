@@ -464,27 +464,77 @@ export const McpBeginAttachmentUploadToolSchema = z.toJSONSchema(
 	McpBeginAttachmentUploadInputSchema,
 );
 
+/** JSON Schema keywords whose value is one subschema. */
+const SUBSCHEMA_KEYWORDS = [
+	"items",
+	"additionalProperties",
+	"not",
+	"if",
+	"then",
+	"else",
+	"contains",
+	"propertyNames",
+	"unevaluatedItems",
+	"unevaluatedProperties",
+] as const;
+/** JSON Schema keywords whose value is a list of subschemas. */
+const SUBSCHEMA_LIST_KEYWORDS = [
+	"prefixItems",
+	"anyOf",
+	"oneOf",
+	"allOf",
+] as const;
+/** JSON Schema keywords whose value maps names to subschemas. Map keys are names, not keywords. */
+const SUBSCHEMA_MAP_KEYWORDS = [
+	"properties",
+	"patternProperties",
+	"$defs",
+	"definitions",
+	"dependentSchemas",
+] as const;
+
+/**
+ * Remove `additionalProperties: false` from one JSON Schema node and from every subschema below
+ * it, in place. The walk follows only schema positions, so a property named like a keyword
+ * stays a name. A schema-valued `additionalProperties` stays and is walked. Boolean and
+ * non-object values are left as they are.
+ */
+function openObjectNodes(node: unknown): void {
+	if (typeof node !== "object" || node === null || Array.isArray(node)) return;
+	const schema = node as Record<string, unknown>;
+	if (schema.additionalProperties === false) delete schema.additionalProperties;
+	for (const keyword of SUBSCHEMA_KEYWORDS) openObjectNodes(schema[keyword]);
+	for (const keyword of SUBSCHEMA_LIST_KEYWORDS) {
+		const list = schema[keyword];
+		if (Array.isArray(list)) for (const child of list) openObjectNodes(child);
+	}
+	for (const keyword of SUBSCHEMA_MAP_KEYWORDS) {
+		const map = schema[keyword];
+		if (typeof map === "object" && map !== null && !Array.isArray(map))
+			for (const child of Object.values(map)) openObjectNodes(child);
+	}
+}
+
 /**
  * Project a strict Zod result schema to the open JSON Schema that MCP `tools/list` publishes as
  * an output schema.
  *
  * Compatibility rule: output fields are additive. Clients cache the tool list, so a client can
  * check a new result against an older published schema. So the projection removes
- * `additionalProperties: false` from every object node: the top level, nested objects, union
- * branches, and `$defs`. A schema-valued `additionalProperties` (a `z.record` value schema)
- * stays. The Zod schema itself stays strict and is the canonical contract. Tests parse real
- * results against it. Input schemas never use this projection and stay strict.
+ * `additionalProperties: false` from every object node: the top level, nested objects, array
+ * items, union branches, and `$defs`. It walks the finished `z.toJSONSchema` document, not the
+ * zod `override` hook, because zod does not run `override` on a schema that is the parent of a
+ * described or identified copy. A schema-valued `additionalProperties` (a `z.record` value
+ * schema) stays. The Zod schema itself stays strict and is the canonical contract. Tests parse
+ * real results against it. Input schemas never use this projection and stay strict.
  *
  * @param schema - The strict canonical result schema.
  * @returns A new JSON Schema document. The Zod schema does not change.
  */
 export function toAdditiveOutputJsonSchema(schema: z.ZodType) {
-	return z.toJSONSchema(schema, {
-		override: ({ jsonSchema }) => {
-			if (jsonSchema.additionalProperties === false)
-				delete jsonSchema.additionalProperties;
-		},
-	});
+	const projected = z.toJSONSchema(schema);
+	openObjectNodes(projected);
+	return projected;
 }
 
 /** One bounded epoch-bearing mutation receipt. */
