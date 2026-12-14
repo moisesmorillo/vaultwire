@@ -88,7 +88,7 @@ The semantic gate opens the semantic search only when all of these are true:
 - The Worker has both bindings.
 - The query has at least one term.
 - The deadline is at least 150 ms.
-- The external-call ledger has room for the three planned calls: the `unconfirmed` calls plus 3 are at most 4.
+- The external-call ledger has room: the `unconfirmed` calls, the calls at risk of the running steps, and the 2 calls at risk of this recall are at most 4.
 - The owner budget reserves one recall.
 
 The deadline is `min(550, budget_ms - 100)` ms from the time the Vault receives the request. A deliberate recall has no `budget_ms` and uses 550 ms. One timer covers the whole semantic search.
@@ -97,7 +97,7 @@ The search embeds the query terms once with `@cf/baai/bge-m3` (1024 dimensions).
 
 ### External-call ledger
 
-The Vault records each embedding and Vectorize call in `memory_external_calls` (schema 18) before the call starts. A call that settles deletes its row. A call that misses the deadline becomes `unconfirmed` and keeps its row until it settles. A step that plans calls starts only when the `unconfirmed` rows plus its planned calls are at most 4. A recall plans 3 calls, a publication 2, a delete 1, and a delete after an uncertain upsert 2. `active` rows do not count, because the two read slots and the one-call-at-a-time indexer bound them. An `active` or `unconfirmed` row of another Vault instance is deleted 60 seconds after its start, because that instance can no longer settle it.
+The Vault records each embedding and Vectorize call in `memory_external_calls` (schema 18) before the call starts. A call that settles deletes its row. A call that misses the deadline becomes `unconfirmed` and keeps its row until it settles. At most four calls per vault are `unconfirmed`. Each step reserves its worst case of calls that can become `unconfirmed`, its calls at risk. A recall has 2: a late embedding stops it before the queries, so only the two queries can stay open. An indexer step has 1, because its calls run one after another and a late call ends the step. A step starts only when the `unconfirmed` rows, the calls at risk of the running steps and its own worst case are at most 4. A step gives back its calls at risk when it ends, after it marked its late calls `unconfirmed`. The calls at risk live in the memory of the Vault instance. An `active` or `unconfirmed` row of another Vault instance is deleted 60 seconds after its start, because that instance can no longer settle it.
 
 ### Budget
 
@@ -118,7 +118,7 @@ One batch handles at most eight due open rows, one external call at a time. It s
 - An upsert that misses its wait counts as uncertain. The row then waits ten minutes after its last change. Then the indexer deletes again, reads the index, and closes the row only when the index no longer holds the vector.
 - A stopped Vault instance can leave an upsert in flight. Each batch moves such a count to the uncertain count, so the row follows the same ten-minute rule.
 
-A publication uses the normal budget, and a row with uncertain operations uses the recovery reserve. A spent budget skips only that row, so the deletes still run. A full ledger stops the batch.
+A publication uses the normal budget, and a row with uncertain operations uses the recovery reserve. A spent budget skips only that row, so the deletes still run. A full ledger stops the batch. A failed or late call keeps its row open and sets a retry 60 seconds later.
 
 After each batch the Vault sets the next alarm at the earliest due time of the indexer, but not earlier than 60 seconds from now. Work that is due now gives 60 seconds. A row in its settle wait gives the end of its wait. A row that waits for the budget gives the next UTC day.
 
