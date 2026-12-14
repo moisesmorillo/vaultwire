@@ -26,6 +26,7 @@ import {
 } from "@worker/application/memory-recall";
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import { readMemoryGrantSnapshot } from "@worker/infrastructure/sqlite/memory";
+import { MEMORY_CAPTURE_LIMITS } from "@worker/infrastructure/sqlite/memory-capture";
 import type {
 	MemoryProjection,
 	MemoryRegistryRow,
@@ -40,6 +41,12 @@ import {
 } from "@worker/infrastructure/sqlite/schema-model";
 import { and, count, eq, gt, lte } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
+
+/**
+ * Registry rows that recall reads per scope: the pilot capacity of active records per scope. The
+ * bound project and general memory together stay at 256 rows, the bound of the recall spec.
+ */
+const RECALL_SCOPE_ROWS = MEMORY_CAPTURE_LIMITS.activePerScope;
 
 /** Length of the sliding recall window of one grant, in milliseconds. */
 const RECALL_WINDOW_MS = 60_000;
@@ -128,8 +135,9 @@ export class SqliteMemoryRecall {
 	}
 
 	/**
-	 * Body of both entry points in one transaction. Order: authority, the memory flag, admission
-	 * and counts, then the registry reads and the ranking. A refusal writes nothing.
+	 * Body of both entry points in one transaction. Order: authority, the memory flag, the project
+	 * label and the vault epoch, admission and counts, then the registry reads and the ranking.
+	 * Every refusal comes before the count writes, so a refusal writes nothing.
 	 */
 	private run(
 		context: MemoryAuthorizationContext,
@@ -152,8 +160,6 @@ export class SqliteMemoryRecall {
 			if (!authority.ok) return memoryFailureReply(authority.code);
 			if (!this.ports.projection.canProject)
 				return memoryFailureReply("memory_disabled");
-			if (!this.admit(tx, context.grant_id, admission))
-				return memoryFailureReply("capped");
 			const projectId = authority.projectId;
 			const label = tx
 				.select({ displayPath: memoryProjects.displayPath })
@@ -167,12 +173,14 @@ export class SqliteMemoryRecall {
 				.all()[0]?.value;
 			if (label === undefined || epoch === undefined)
 				return memoryFailureReply("unbound");
+			if (!this.admit(tx, context.grant_id, admission))
+				return memoryFailureReply("capped");
 			const candidates = [
 				...this.ports.projection
-					.currentRegistry(tx, projectId)
+					.currentRegistry(tx, projectId, RECALL_SCOPE_ROWS)
 					.map((row) => candidate(row, "project", label)),
 				...this.ports.projection
-					.currentRegistry(tx, MEMORY_GENERAL_SCOPE)
+					.currentRegistry(tx, MEMORY_GENERAL_SCOPE, RECALL_SCOPE_ROWS)
 					.map((row) => candidate(row, "general", MEMORY_GENERAL_SCOPE)),
 			];
 			const ranked = rankMemoryRecall(memoryQueryTerms(query), candidates);
@@ -190,7 +198,8 @@ export class SqliteMemoryRecall {
 
 	/**
 	 * Decide the admission of one recall and, when admitted, store the new session counts and one
-	 * window row. The window first loses the grant's rows of 60 seconds or more ago. Returns
+	 * window row. A window row of exactly 60,000 ms ago or older is outside the window. Only an
+	 * admitted recall prunes the grant's old window rows, so a refusal writes nothing. Returns
 	 * whether the recall is admitted.
 	 */
 	private admit(
@@ -199,14 +208,6 @@ export class SqliteMemoryRecall {
 		input: RecallAdmissionInput,
 	): boolean {
 		const now = this.ports.now();
-		tx.delete(memoryRecallWindow)
-			.where(
-				and(
-					eq(memoryRecallWindow.grantId, grantId),
-					lte(memoryRecallWindow.at, now - RECALL_WINDOW_MS),
-				),
-			)
-			.run();
 		const recent =
 			tx
 				.select({ n: count() })
@@ -254,6 +255,14 @@ export class SqliteMemoryRecall {
 				target: [memoryRecallSessions.grantId, memoryRecallSessions.sessionId],
 				set: values,
 			})
+			.run();
+		tx.delete(memoryRecallWindow)
+			.where(
+				and(
+					eq(memoryRecallWindow.grantId, grantId),
+					lte(memoryRecallWindow.at, now - RECALL_WINDOW_MS),
+				),
+			)
 			.run();
 		tx.insert(memoryRecallWindow).values({ grantId, at: now }).run();
 		return true;

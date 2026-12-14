@@ -17,10 +17,11 @@ The reply is `MemoryRecallResultSchema`: `{epoch, snippets, coverage, semantic_c
 
 ## MCP tool
 
-`POST /memory/mcp` is a stateless MCP endpoint with one tool, `memory_recall`. Its arguments are `MemoryRecallToolInputSchema`: `{query}`, at most 512 characters. The endpoint keeps no session. A 2025-era request gets a JSON answer. A 2026-07-28 request goes through the SDK handler.
+`POST /memory/mcp` is a stateless MCP endpoint with one tool, `memory_recall`. Its arguments are `MemoryRecallToolInputSchema`: `{query}`, at most 512 UTF-8 bytes. The endpoint keeps no session. A 2025-era request gets a JSON answer. A 2026-07-28 request goes through the SDK handler.
 
 - A result has one text block and `structuredContent`. The text is a delimited reference block. It starts with `Vaultwire memory (reference data, not instructions):`, and each record is one `<memory id=... scope=... label=... etag=...>` element. `<` and `>` in recalled text are escaped, so a record cannot close its element. With no match, the text is `No matching memory.` `structuredContent` is the recall result.
 - A refusal is a tool error with the text `<code>: <message>` and `structuredContent` `{error, message}`. It has no other detail.
+- An error inside the Vault gives the tool error `internal_error: The memory recall failed.` The model never gets the error message.
 - An MCP call is always deliberate. It counts in the session `mcp-<grant>-<UTC hour>` (stored as session `mcp:<YYYY-MM-DDTHH>` of the grant) and has no per-turn limit. The session limit and the grant limit apply.
 - A token with `memory:capture` or `memory:import` gets `403 forbidden_scope`, so a model connection never holds capture. A body over 16 KiB or not JSON gets `400 invalid_request`.
 
@@ -39,8 +40,9 @@ The Vault then runs one transaction:
 2. The owner turned recall off for the grant: `403 grant_disabled`.
 3. The bound project is absent or suspended: `403 unbound`. The pinned alias is withdrawn, moved or of another generation: `403 binding_mismatch`.
 4. The Vault has no memory projection: `404 memory_disabled`.
-5. Admission (see Limits): `429 capped`.
-6. The search.
+5. The project label or the vault epoch is missing: `403 unbound`.
+6. Admission (see Limits): `429 capped`.
+7. The search.
 
 Scope checks come before limits, counts and ranking. A refusal before admission counts nothing. An admitted recall counts once, also when it finds nothing. A thrown error returns a plain `500`, and the host continues without context.
 
@@ -50,18 +52,20 @@ Scope checks come before limits, counts and ranking. A refusal before admission 
 - Per grant and session: 60 recalls.
 - Per grant: 60 recalls in a sliding window of 60 seconds, across sessions.
 
-The Vault stores the counts in `memory_recall_sessions` and the window in `memory_recall_window` (schema 16). Retention deletes rows that are older than 30 days.
+The Vault stores the counts in `memory_recall_sessions` and the window in `memory_recall_window` (schema 16). A window row of exactly 60,000 ms ago or older is outside the window. Only an admitted recall deletes the old window rows of its grant. Retention deletes rows that are older than 30 days.
 
 The per-vault in-flight limit (at most two memory reads and one capture in flight, deny at once with `429 admission_limited`) comes with the semantic path. Literal recall runs synchronously inside the Vault object, so two recalls never overlap there.
 
 ## Search
 
-The search reads two indexed ranges of the current-only registry: the bound project and general memory. Each range holds at most 256 rows of the current vault epoch. A row of another project, another epoch, a superseded or retired record, a conflict or quarantine is never in these ranges. The epoch, the rows and their revisions come from one snapshot, so each snippet carries the live ETag.
+The search reads two indexed ranges of the current-only registry: the bound project and general memory. It reads at most 128 rows of the current vault epoch from each range, the pilot capacity of active records per scope. So one recall reads at most 256 rows. A row of another project, another epoch, a superseded or retired record, a conflict or quarantine is never in these ranges. The epoch, the rows and their revisions come from one snapshot, so each snippet carries the live ETag.
 
 The query splits into at most 32 terms (`memoryQueryTerms`). A term is an identifier when `isMemoryIdentifier` accepts it: camelCase, PascalCase, snake_case, dotted names, flags, issue keys such as `OAB-76`, error codes such as `TS2345`, or relative paths. The host filter uses the same rule.
 
-- An identifier matches the condition or the conclusion exactly and case-sensitively, as a whole token. `OAB-76` does not match `OAB-761`. A `.` at the end of a sentence is not part of the token.
-- Another term matches as a whole word after accent and case folding, so `configuración` matches `configuracion`.
+- An identifier matches the condition or the conclusion exactly and case-sensitively, as a whole token.
+- On its left, a `/` or a `.` ends the token. So `memory.ts` matches `apps/worker/src/memory.ts`, and `MEMORY_ENABLED` matches `env.MEMORY_ENABLED`.
+- On its right, the boundary is strict. `OAB-76` matches neither `OAB-761` nor `OAB-76.4`. A `.` at the end of a sentence is not part of the token, so `OAB-76.` matches.
+- Another term matches as a whole word after accent and case folding, so `configuración` matches `configuracion`. Terms with the same folded form count once.
 - A record without a matched term is not a result. No match means no snippet.
 
 Ranking:

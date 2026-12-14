@@ -261,6 +261,33 @@ describe("memory recall scope and ranking", () => {
 		});
 	});
 
+	it("reads at most 128 rows per scope, so the total stays at 256", async () => {
+		await withRecall((fixture) => {
+			for (let n = 1; n <= 129; n += 1) {
+				seedRow(fixture, {
+					n,
+					condition: n === 129 ? "When OAB-129 changes" : "When docs change",
+					conclusion: "Project.",
+				});
+				seedRow(fixture, {
+					n: 1000 + n,
+					scope: "general",
+					condition: n === 129 ? "When OAB-1129 changes" : "When docs change",
+					conclusion: "General.",
+				});
+			}
+			const store = recallStore(fixture);
+			expect(
+				ids(store.recall(ADAPTER, request({ query: "OAB-129" }), true)),
+			).toEqual([]);
+			expect(
+				ids(
+					store.recall(ADAPTER, request({ query: "OAB-1129", turn: 2 }), true),
+				),
+			).toEqual([]);
+		});
+	});
+
 	it("returns zero snippets and still counts the recall when nothing matches", async () => {
 		await withRecall((fixture) => {
 			seedRow(fixture, {
@@ -381,6 +408,26 @@ describe("memory recall admission", () => {
 		});
 	});
 
+	it("drops a window row exactly 60,000 ms old and keeps one 59,999 ms old", async () => {
+		await withRecall((fixture) => {
+			const clock = { now: NOW };
+			const store = recallStore(fixture, clock);
+			for (let n = 0; n < 60; n += 1)
+				store.recall(
+					ADAPTER,
+					request({ session: `session-${String(n).padStart(4, "0")}` }),
+					true,
+				);
+			const next = request({ session: "session-next" });
+			clock.now = NOW + 59_999;
+			expect(store.recall(ADAPTER, next, true).status).toBe(429);
+			expect(rows(fixture, "memory_recall_window")).toBe(60);
+			clock.now = NOW + 60_000;
+			expect(store.recall(ADAPTER, next, true).status).toBe(200);
+			expect(rows(fixture, "memory_recall_window")).toBe(1);
+		});
+	});
+
 	it("does not count a refused recall", async () => {
 		await withRecall((fixture) => {
 			const store = recallStore(fixture);
@@ -493,6 +540,17 @@ describe("memory recall authority", () => {
 			},
 			{ aliasState: "withdrawn" },
 		);
+	});
+
+	it("refuses unbound without a count when the vault epoch is missing", async () => {
+		await withRecall((fixture) => {
+			fixture.storage.sql.exec("DELETE FROM meta WHERE key = 'epoch'");
+			expect(
+				recallStore(fixture).recall(ADAPTER, request(), true),
+			).toMatchObject({ status: 403, body: { error: "unbound" } });
+			expect(rows(fixture, "memory_recall_sessions")).toBe(0);
+			expect(rows(fixture, "memory_recall_window")).toBe(0);
+		});
 	});
 
 	it("refuses with memory_disabled when memory is off and reads no row", async () => {
