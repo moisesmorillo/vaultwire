@@ -310,6 +310,7 @@ export class SqliteMemoryRecall {
 			return { kind: "skipped", coverage: "unavailable" };
 		const releaseRisk = this.calls.reserve(tx, RECALL_AT_RISK_CALLS);
 		if (!releaseRisk) return { kind: "skipped", coverage: "unavailable" };
+		slot.releaseRisk = releaseRisk;
 		const gate = this.budget.reserveRecall(tx);
 		if (gate !== "reserved") {
 			releaseRisk();
@@ -318,7 +319,6 @@ export class SqliteMemoryRecall {
 				coverage: gate === "disabled" ? "disabled" : "unavailable",
 			};
 		}
-		slot.releaseRisk = releaseRisk;
 		return {
 			kind: "started",
 			embedCallId: this.calls.start(tx, "embed"),

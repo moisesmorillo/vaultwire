@@ -366,8 +366,15 @@ export class SqliteMemoryIndexer {
 			this.ports.now() - row.updatedAt < MEMORY_UNCERTAIN_SETTLE_MS
 		)
 			return "waiting";
-		const releaseRisk = this.db.transaction((tx) =>
-			this.calls.reserve(tx, INDEX_STEP_AT_RISK_CALLS),
+		const risk: { release?: () => void } = {};
+		const releaseRisk = this.guard(
+			() => risk.release?.(),
+			() =>
+				this.db.transaction((tx) => {
+					risk.release =
+						this.calls.reserve(tx, INDEX_STEP_AT_RISK_CALLS) ?? undefined;
+					return risk.release;
+				}),
 		);
 		if (!releaseRisk) return "blocked";
 		try {

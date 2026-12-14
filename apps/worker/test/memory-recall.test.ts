@@ -10,6 +10,7 @@ import {
 	type MemoryRecallReply,
 	SqliteMemoryRecall,
 } from "@worker/infrastructure/sqlite/memory-recall";
+import { MemoryCallRisk } from "@worker/infrastructure/sqlite/memory-semantic";
 import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
 import {
 	type FakeVectorIndex,
@@ -670,6 +671,7 @@ function hybridStore(
 	fixture: TextStoreFixture,
 	semantic: ReturnType<typeof fakeSemantic> | null,
 	inFlight = new MemoryInFlight(),
+	callRisk?: MemoryCallRisk,
 ): SqliteMemoryRecall {
 	return new SqliteMemoryRecall(fixture.storage, {
 		projection: fixture.projection,
@@ -677,6 +679,7 @@ function hybridStore(
 		inFlight,
 		semantic: semantic?.ports ?? null,
 		instanceId: "instance-a",
+		callRisk,
 	});
 }
 
@@ -1116,6 +1119,43 @@ describe("hybrid memory recall", () => {
 					)
 					.one().n,
 			).toBeLessThanOrEqual(4);
+		});
+	});
+
+	it("gives the semantic path to three recalls in a row and frees their calls at risk", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			seedFacts(fixture, semantic);
+			const risk = new MemoryCallRisk();
+			const store = hybridStore(fixture, semantic, new MemoryInFlight(), risk);
+			for (const session of ["session-0001", "session-0002", "session-0003"])
+				expect(
+					await hybrid(
+						store.recall(ADAPTER, request({ query: "pruebas", session }), true),
+					),
+				).toEqual({ ids: [id(1)], semantic: "complete" });
+			expect(risk.count).toBe(0);
+		});
+	});
+
+	it("frees the calls at risk when the semantic gate throws after the reservation", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			seedFacts(fixture, semantic);
+			const risk = new MemoryCallRisk();
+			fixture.storage.sql.exec(
+				"CREATE TRIGGER refuse_use BEFORE INSERT ON memory_semantic_use BEGIN SELECT RAISE(ABORT, 'refused'); END",
+			);
+			await expect(
+				hybridStore(fixture, semantic, new MemoryInFlight(), risk).recall(
+					ADAPTER,
+					request({ query: "pruebas" }),
+					true,
+				),
+			).rejects.toThrow();
+			expect(risk.count).toBe(0);
 		});
 	});
 });
