@@ -130,4 +130,39 @@ describe("cross-host smoke isolation", () => {
 			"--no-extensions",
 		]);
 	});
+
+	it("matches whole option tokens, not text inside a longer option", () => {
+		const piHelp = [
+			...PI_REQUIRED_FLAGS.filter((flag) => flag !== "--extension"),
+			"--no-extensions, -ne  Disable extension discovery",
+		].join("\n");
+		expect(isolationGap("pi", piHelp)).toEqual(["--extension"]);
+		const claudeHelp = [
+			...CLAUDE_REQUIRED_FLAGS.filter(
+				(flag) => flag !== "--mcp-config" && flag !== "--settings",
+			),
+			"--strict-mcp-config  Only use MCP servers",
+			"--settings-file <path>",
+		].join("\n");
+		expect(isolationGap("claude", claudeHelp)).toEqual([
+			"--settings",
+			"--mcp-config",
+		]);
+	});
+
+	it("accepts the option forms of real help texts", () => {
+		const help = [
+			"  --extension, -e <path>         Load an extension file",
+			"  --allowedTools, --allowed-tools <tools...>",
+			"  --tools <tools...>  Built-in tools",
+			"  --setting-sources <sources>  Comma-separated list",
+			"  --no-session   Don't save session (ephemeral)",
+		].join("\n");
+		const missing = isolationGap("claude", help);
+		expect(missing).not.toContain("--allowedTools");
+		expect(missing).not.toContain("--tools");
+		expect(missing).not.toContain("--setting-sources");
+		expect(isolationGap("pi", help)).not.toContain("--extension");
+		expect(isolationGap("pi", help)).not.toContain("--no-session");
+	});
 });

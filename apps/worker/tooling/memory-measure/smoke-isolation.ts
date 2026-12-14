@@ -151,9 +151,17 @@ export function piArgs(options: {
 	];
 }
 
-/** Required isolation flags of `host` that its help text does not list. */
+/**
+ * Required isolation flags of `host` that its help text does not list. A flag counts only as a
+ * whole option token: start of text, white space or a comma before it, and the end of text,
+ * white space, a comma or `=` after it. So `--extension` does not match inside
+ * `--no-extensions`, and `--mcp-config` does not match inside `--strict-mcp-config`.
+ */
 export function isolationGap(host: "claude" | "pi", help: string): string[] {
+	const tokens = new Set(
+		help.split(/[\s,=]+/).filter((token) => token.startsWith("--")),
+	);
 	const required =
 		host === "claude" ? CLAUDE_REQUIRED_FLAGS : PI_REQUIRED_FLAGS;
-	return required.filter((flag) => !help.includes(flag));
+	return required.filter((flag) => !tokens.has(flag));
 }
