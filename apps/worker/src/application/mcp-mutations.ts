@@ -84,7 +84,8 @@ function settledMutationOwner(): McpReadOwner {
 /**
  * Run one mutation only after its own scope, epoch, and revocation checks pass.
  * `guideTokens` are the `guide_tokens` input of the tool. The per-call gateway passes them to
- * every commit RPC, so the Vault can run the folder-guide write gate. They never choose the
+ * every commit RPC and to the blob authorization, so the Vault can run the folder-guide write
+ * gate. They never choose the
  * route; the gateway carries the route of the matched Worker route.
  */
 async function runMutation(
@@ -123,6 +124,9 @@ async function runMutation(
 		/** Commit text with the tool's guide tokens. */
 		commitText: (context, intent, ticketId, content, key) =>
 			gateway.commitText(context, intent, ticketId, content, key, guideTokens),
+		/** Authorize blob bytes with the tool's guide tokens, so a refusal stores no bytes. */
+		authorizeBlob: (context, intent, admissionId, key) =>
+			gateway.authorizeBlob(context, intent, admissionId, key, guideTokens),
 		/** Commit blob bytes with the tool's guide tokens. */
 		commitBlob: (context, intent, ticketId, key) =>
 			gateway.commitBlob(context, intent, ticketId, key, guideTokens),

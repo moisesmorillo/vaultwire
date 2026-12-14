@@ -1,6 +1,7 @@
 /**
- * SQLite storage of signed attachment transfer grants (schema 14). Each call runs in one
- * synchronous transaction, so a lookup, a policy check, and a state change see one state.
+ * SQLite storage of signed attachment transfer grants (schema 14, guide records since schema 17).
+ * Each call runs in one synchronous transaction, so a lookup, a policy check, and a state change
+ * see one state.
  * @packageDocumentation
  */
 import type {
@@ -12,7 +13,10 @@ import {
 	AuthorizationContextSchema,
 	classifyFilePath,
 	EMPTY_PAYLOAD_HASH,
+	EpochSchema,
+	FOLDER_GUIDE_LIMITS,
 	formatETag,
+	PathSchema,
 	parseETag,
 	TransferGrantIssueRequestSchema,
 	TransferGrantKindSchema,
@@ -28,10 +32,15 @@ import {
 	TRANSFER_GRANT_LIFETIME_MS,
 } from "@worker/application/attachment-transfers";
 import { FileOperationDenied } from "@worker/application/files";
+import type {
+	GuideDeliveryRecord,
+	GuideWriteGate,
+} from "@worker/application/folder-guides";
 import {
 	assertPolicyInTransaction,
 	type SqliteAdmissionAuthority,
 } from "@worker/infrastructure/sqlite/admission";
+import { passGuideGateInTransaction } from "@worker/infrastructure/sqlite/folder-guides";
 import {
 	files,
 	revokedGrants,
@@ -68,10 +77,17 @@ export class SqliteTransferGrants {
 	 * deletes expired rows. This is the only pruning step, so dead rows stay until the next issue;
 	 * the per-client cap bounds the open rows. It then refuses a client that holds `MAX_OPEN_TRANSFER_GRANTS` open
 	 * grants with `admission_limited` until its first grant expires.
+	 *
+	 * An upload grant with `gate` runs the write gate on its path after the policy check and before
+	 * the create-only check: `guide_config_invalid`, `guide_protected`, `guide_unusable`, or
+	 * `guide_required` stores nothing. On a pass the row stores the live chain records as JSON in
+	 * `guide_records`, the records that a later `PUT` must still match. An upload grant without a
+	 * gate stores `[]`. A download grant ignores `gate` and stores `NULL`.
 	 */
 	async issue(
 		context: unknown,
 		input: unknown,
+		gate?: GuideWriteGate,
 	): Promise<TransferGrantIssueResult> {
 		const identity = AuthorizationContextSchema.safeParse(context);
 		const request = TransferGrantIssueRequestSchema.safeParse(input);
@@ -115,7 +131,15 @@ export class SqliteTransferGrants {
 					.where(lte(transferGrants.expiresAt, now))
 					.run();
 				let epoch: string;
+				let guideRecords: GuideDeliveryRecord[] | null = null;
 				if (grant.kind === "upload") {
+					assertPolicyInTransaction(tx, identity.data, prepared);
+					guideRecords = [];
+					if (gate !== undefined) {
+						const checked = passGuideGateInTransaction(tx, gate, grant.path);
+						if (!checked.ok) return { ok: false, failure: checked.failure };
+						guideRecords = checked.records;
+					}
 					this.admissions.assertPreconditionsInTransaction(
 						tx,
 						identity.data,
@@ -200,6 +224,8 @@ export class SqliteTransferGrants {
 						createdAt: now,
 						expiresAt,
 						usedAt: null,
+						guideRecords:
+							guideRecords === null ? null : JSON.stringify(guideRecords),
 					})
 					.run();
 				return { ok: true, expires_at: expiresAt };
@@ -274,6 +300,28 @@ export class SqliteTransferGrants {
 	}
 
 	/**
+	 * Return the folder-guide records that the upload grant of `tokenHash` stored at issue, for the
+	 * write gate of its `PUT`. The lookup ignores expiry and state, because the caller already
+	 * found the grant live, and the records never change after issue. It fails closed: a missing
+	 * row, a download grant, a row of another client, a legacy `NULL` value, and a stored value
+	 * that is not a valid record list all return no records. With no records, the gate passes only
+	 * for an empty guide chain.
+	 */
+	guideRecords(tokenHash: string, clientId: string): GuideDeliveryRecord[] {
+		const row = this.db
+			.select({
+				kind: transferGrants.kind,
+				clientId: transferGrants.clientId,
+				guideRecords: transferGrants.guideRecords,
+			})
+			.from(transferGrants)
+			.where(eq(transferGrants.tokenHash, tokenHash))
+			.all()[0];
+		if (row?.kind !== "upload" || row.clientId !== clientId) return [];
+		return parseStoredGuideRecords(row.guideRecords);
+	}
+
+	/**
 	 * Mark one unexpired grant used. A download changes only from `open`, so exactly one caller
 	 * gets `true`. An upload stores `etag` as its receipt and returns `true` for a first mark or
 	 * the same ETag again. Anything else returns `false` and changes nothing.
@@ -317,4 +365,44 @@ export class SqliteTransferGrants {
 			return true;
 		});
 	}
+}
+
+/**
+ * Parse the stored `guide_records` JSON of an upload grant. A valid value is an array of at most 8
+ * objects with exactly `epoch` (a vault epoch), `path` (a canonical protocol path), and `rev` (a
+ * positive safe integer). `NULL`, malformed JSON, and any other shape return an empty list, so a
+ * damaged row never widens what the gate accepts.
+ */
+function parseStoredGuideRecords(value: string | null): GuideDeliveryRecord[] {
+	if (value === null) return [];
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(value);
+	} catch {
+		return [];
+	}
+	if (
+		!Array.isArray(parsed) ||
+		parsed.length > FOLDER_GUIDE_LIMITS.maxChain ||
+		!parsed.every(isStoredGuideRecord)
+	)
+		return [];
+	return parsed;
+}
+
+/** Whether one stored item is exactly a valid `{epoch, path, rev}` delivery record. */
+function isStoredGuideRecord(item: unknown): item is GuideDeliveryRecord {
+	if (typeof item !== "object" || item === null || Array.isArray(item))
+		return false;
+	const record = item as Record<string, unknown>;
+	const path = PathSchema.safeParse(record.path);
+	return (
+		Object.keys(record).length === 3 &&
+		EpochSchema.safeParse(record.epoch).success &&
+		path.success &&
+		path.data === record.path &&
+		typeof record.rev === "number" &&
+		Number.isSafeInteger(record.rev) &&
+		record.rev > 0
+	);
 }

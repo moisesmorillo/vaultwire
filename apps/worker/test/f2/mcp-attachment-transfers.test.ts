@@ -560,6 +560,7 @@ describe("attachment transfer URLs", () => {
 				hash: "a".repeat(64),
 				size: 1,
 			},
+			"mcp",
 		);
 		expect(refused).toEqual({
 			ok: false,

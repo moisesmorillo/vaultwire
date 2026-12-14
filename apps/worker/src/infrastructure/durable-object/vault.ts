@@ -5,6 +5,7 @@ import type {
 	AdmissionResult,
 	AdmissionRoute,
 	AuthorizationContext,
+	BlobAuthorizationResult,
 	BlobGcPreview,
 	BlobGcStatus,
 	ClientKind,
@@ -69,6 +70,7 @@ import {
 	RenameClientRequestSchema,
 	RequestObservationSchema,
 	RevokeClientRequestSchema,
+	TransferGrantIssueRequestSchema,
 } from "@vaultwire/protocol";
 import { AdmissionDenied } from "@worker/application/admission";
 import { BlobGcService } from "@worker/application/blob-gc";
@@ -78,6 +80,7 @@ import {
 	type FolderGuideConfig,
 	type GuideReadSelection,
 	type GuideWriteGate,
+	guideRecordKey,
 	parseFolderGuideConfig,
 } from "@worker/application/folder-guides";
 import {
@@ -1119,9 +1122,10 @@ export class Vault extends DurableObject<Env> {
 		if (!tokens.success)
 			return { ok: false, failure: { kind: "invalid_request" } };
 		if (this.folderGuides.kind === "invalid")
-			return { ok: true, gate: { kind: "invalid" } };
+			return { ok: true, gate: { kind: "invalid", source: "tokens" } };
 		const keyText = this.textStore.guideTokenKey();
-		if (keyText === undefined) return { ok: true, gate: { kind: "invalid" } };
+		if (keyText === undefined)
+			return { ok: true, gate: { kind: "invalid", source: "tokens" } };
 		const verified =
 			tokens.data.length === 0
 				? new Set<string>()
@@ -1132,8 +1136,65 @@ export class Vault extends DurableObject<Env> {
 					);
 		return {
 			ok: true,
-			gate: { kind: "on", config: this.folderGuides, verified },
+			gate: {
+				kind: "on",
+				source: "tokens",
+				config: this.folderGuides,
+				verified,
+			},
 		};
+	}
+
+	/**
+	 * Prepare the write gate of one signed upload `PUT` from the stored grant, never from request
+	 * input. `tokenHash` is the stored key of the URL token, which the Worker derived from the
+	 * capability URL. There is no gate while the feature is off. An invalid configuration or a bad
+	 * stored token key gives an `invalid` gate. Otherwise the verified set is the records that the
+	 * grant stored at issue (see `SqliteTransferGrants.guideRecords`), so the upload publishes only
+	 * while the live chain still matches the chain that the caller proved at issue.
+	 */
+	private uploadGrantGate(
+		context: AuthorizationContext,
+		tokenHash: string,
+	): GuideWriteGate | undefined {
+		if (this.folderGuides.kind === "off") return undefined;
+		if (
+			this.folderGuides.kind === "invalid" ||
+			this.textStore.guideTokenKey() === undefined
+		)
+			return { kind: "invalid", source: "upload_grant" };
+		return {
+			kind: "on",
+			source: "upload_grant",
+			config: this.folderGuides,
+			verified: new Set(
+				this.transferGrants
+					.guideRecords(tokenHash, context.client_id)
+					.map(guideRecordKey),
+			),
+		};
+	}
+
+	/**
+	 * Prepare the write gate of one blob upload RPC. On the `rest` route with `uploadGrant` (the
+	 * token hash of a signed upload), the gate comes from the stored grant (see
+	 * {@link Vault.uploadGrantGate}). Otherwise it is the token gate of `guideTokens` (see
+	 * {@link Vault.guideWriteGate}), which only the `mcp` route gets.
+	 */
+	private async blobGuideGate(
+		context: AuthorizationContext,
+		route: AdmissionRoute,
+		guideTokens: readonly string[] | undefined,
+		uploadGrant: string | undefined,
+	): Promise<
+		| { ok: true; gate?: GuideWriteGate }
+		| { ok: false; failure: { kind: "invalid_request" } }
+	> {
+		if (route === "rest" && uploadGrant !== undefined) {
+			const gate = this.uploadGrantGate(context, uploadGrant);
+			return gate === undefined ? { ok: true } : { ok: true, gate };
+		}
+		return this.guideWriteGate(context, route, guideTokens);
 	}
 
 	/**
@@ -1263,26 +1324,42 @@ export class Vault extends DurableObject<Env> {
 		return this.textStore.readHistory(context, request);
 	}
 
-	/** Authorize declared bytes on `route` or replay a matching current-policy receipt in one authority call. */
-	authorizeBlob(
+	/**
+	 * Authorize declared bytes on `route` or replay a matching current-policy receipt in one
+	 * authority call. After the replay and the ticket check, the write gate of the upload runs
+	 * before any bytes reach storage: the MCP gate of `guideTokens`, or on `rest` the stored gate
+	 * of the signed upload grant `uploadGrant` (see {@link Vault.blobGuideGate}).
+	 */
+	async authorizeBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		admissionId: string,
 		route: AdmissionRoute,
 		key?: IdempotencyKey,
-	) {
+		guideTokens?: readonly string[],
+		uploadGrant?: string,
+	): Promise<BlobAuthorizationResult> {
+		const gate = await this.blobGuideGate(
+			context,
+			route,
+			guideTokens,
+			uploadGrant,
+		);
+		if (!gate.ok) return gate;
 		return this.mutationCoordinator.authorizeBlob(
 			context,
 			intent,
 			admissionId,
 			route,
 			key,
+			gate.gate,
 		);
 	}
 
 	/**
 	 * Verify storage evidence and atomically publish a blob reference, under the ticket on
-	 * `route`, with the MCP write gate of `guideTokens` (see {@link Vault.guideWriteGate}).
+	 * `route`, with the write gate of `guideTokens` or of the signed upload grant `uploadGrant`
+	 * (see {@link Vault.blobGuideGate}).
 	 */
 	async commitBlob(
 		context: AuthorizationContext,
@@ -1291,8 +1368,14 @@ export class Vault extends DurableObject<Env> {
 		route: AdmissionRoute,
 		key?: IdempotencyKey,
 		guideTokens?: readonly string[],
+		uploadGrant?: string,
 	): Promise<TextMutationResult> {
-		const gate = await this.guideWriteGate(context, route, guideTokens);
+		const gate = await this.blobGuideGate(
+			context,
+			route,
+			guideTokens,
+			uploadGrant,
+		);
 		if (!gate.ok) return gate;
 		return this.withMemoryRepair(
 			this.textStore.commitBlob(
@@ -1403,13 +1486,24 @@ export class Vault extends DurableObject<Env> {
 
 	/**
 	 * Store one signed transfer grant for the issuing context under its token hash. Returns the
-	 * expiry, or the policy, precondition, or per-client cap refusal. See `SqliteTransferGrants.issue`.
+	 * expiry, or the policy, write gate, precondition, or per-client cap refusal. See
+	 * `SqliteTransferGrants.issue`. An upload grant on `route` gets the write gate of
+	 * `guideTokens` (see {@link Vault.guideWriteGate}), so only the `mcp` route with the feature
+	 * on meets it. A download grant gets no gate.
 	 */
-	issueTransferGrant(
+	async issueTransferGrant(
 		context: AuthorizationContext,
 		request: unknown,
+		route: AdmissionRoute,
+		guideTokens?: readonly string[],
 	): Promise<TransferGrantIssueResult> {
-		return this.transferGrants.issue(context, request);
+		if (
+			TransferGrantIssueRequestSchema.safeParse(request).data?.kind !== "upload"
+		)
+			return this.transferGrants.issue(context, request);
+		const gate = await this.guideWriteGate(context, route, guideTokens);
+		if (!gate.ok) return gate;
+		return this.transferGrants.issue(context, request, gate.gate);
 	}
 
 	/**

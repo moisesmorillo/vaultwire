@@ -157,15 +157,25 @@ export function guideRecordKey(record: GuideDeliveryRecord): string {
 }
 
 /**
- * Write gate of one MCP mutation, prepared by the Vault before its transactions. There is no
- * gate for the REST route or while the feature is off. `invalid`: the configuration or the
- * stored token key is not valid, so the gate refuses with `guide_config_invalid`. `on`: the
- * configuration and the verified token records (see {@link guideRecordKey}) of the caller grant.
+ * Where the verified records of a write gate come from. `tokens`: the MCP `guide_tokens` of the
+ * call, verified for the caller grant. The gate runs only on the `mcp` route. `upload_grant`: the
+ * records that a signed upload grant stored at issue. Only the Vault builds this source, from the
+ * stored grant row of the URL token, and the gate runs only on the `rest` capability route.
+ */
+export type GuideGateSource = "tokens" | "upload_grant";
+
+/**
+ * Write gate of one mutation, prepared by the Vault before its transactions. There is no gate
+ * while the feature is off, and none for a REST write other than a signed upload. `invalid`: the
+ * configuration or the stored token key is not valid, so the gate refuses with
+ * `guide_config_invalid`. `on`: the configuration and the verified records (see
+ * {@link guideRecordKey}). `source` selects the route on which the gate runs.
  */
 export type GuideWriteGate =
-	| { kind: "invalid" }
+	| { kind: "invalid"; source: GuideGateSource }
 	| {
 			kind: "on";
+			source: GuideGateSource;
 			config: ActiveFolderGuideConfig;
 			verified: ReadonlySet<string>;
 	  };

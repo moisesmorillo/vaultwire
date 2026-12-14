@@ -58,6 +58,26 @@ describe("attachment transfer schemas", () => {
 		).toBe(true);
 	});
 
+	it("accepts optional guide tokens within the guide token bounds", () => {
+		expect(
+			McpBeginAttachmentUploadInputSchema.safeParse({
+				...BEGIN,
+				guide_tokens: ["gt1.a.b", "x".repeat(1_024)],
+			}).success,
+		).toBe(true);
+		for (const guide_tokens of [
+			Array.from({ length: 9 }, () => "gt1.a.b"),
+			["x".repeat(1_025)],
+			"gt1.a.b",
+		])
+			expect(
+				McpBeginAttachmentUploadInputSchema.safeParse({
+					...BEGIN,
+					guide_tokens,
+				}).success,
+			).toBe(false);
+	});
+
 	it("binds the returned headers and URL to the grant", () => {
 		const result = {
 			epoch: BEGIN.epoch,
