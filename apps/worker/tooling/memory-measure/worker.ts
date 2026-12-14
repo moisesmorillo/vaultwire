@@ -215,6 +215,41 @@ async function createLoopbackTls(directory: string): Promise<LoopbackTls> {
 export interface StartOptions {
 	/** Work folder for the bundle, TLS files and local persistence. The caller removes it. */
 	directory: string;
+	/**
+	 * Test only: hold every `POST /memory/v1/recall` request for this many milliseconds before
+	 * the Worker gets it. A front Worker of the harness does the hold, so the Worker code does
+	 * not change. Absent: no front Worker.
+	 */
+	recallDelayMs?: number;
+}
+
+/**
+ * Script of the test-only front Worker. It forwards every request to the `api` Worker through
+ * a service binding, and holds a recall request for `RECALL_DELAY_MS` first.
+ */
+const DELAY_FRONT_SCRIPT = `export default {
+	async fetch(request, env) {
+		if (new URL(request.url).pathname === "/memory/v1/recall")
+			await new Promise((resolve) => setTimeout(resolve, Number(env.RECALL_DELAY_MS)));
+		return env.API.fetch(request);
+	},
+};
+`;
+
+/** Front Worker that delays recall requests, first in the list so that it gets the requests. */
+function delayFront(options: StartOptions, compatibilityDate: string) {
+	return options.recallDelayMs === undefined
+		? []
+		: [
+				{
+					name: "recall-delay-front",
+					modules: true,
+					script: DELAY_FRONT_SCRIPT,
+					compatibilityDate,
+					bindings: { RECALL_DELAY_MS: String(options.recallDelayMs) },
+					serviceBindings: { API: "api" },
+				},
+			];
 }
 
 /**
@@ -298,6 +333,7 @@ export async function startLocalWorker(
 				httpsCert: tls.cert,
 				resourcePersistencePath: join(options.directory, "state"),
 				workers: [
+					...delayFront(options, config.compatibility_date),
 					{
 						...shared,
 						name: "api",
