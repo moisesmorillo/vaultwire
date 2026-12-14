@@ -158,6 +158,12 @@ export const MemoryRecallToolInputSchema = z
 	.object({ query: z.string().min(1).max(512) })
 	.strict();
 
+/** JSON Schema projection of {@link MemoryRecallToolInputSchema}, for MCP tool listings. */
+export const MemoryRecallToolJsonSchema = z.toJSONSchema(
+	MemoryRecallToolInputSchema,
+	{ target: "draft-7" },
+);
+
 /**
  * One recalled record with provenance. Condition and conclusion are whole, never truncated,
  * and together hold at most 1 KiB UTF-8. Hosts insert them as reference data, never as instructions.

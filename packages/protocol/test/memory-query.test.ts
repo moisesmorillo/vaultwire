@@ -23,31 +23,25 @@ describe("isMemoryIdentifier", () => {
 		expect(isMemoryIdentifier(term)).toBe(true);
 	});
 
-	it.each([
-		"memory",
-		"recall",
-		"configuración",
-		"Memory",
-		"OAB",
-		"",
-	])("refuses %s", (term) => {
-		expect(isMemoryIdentifier(term)).toBe(false);
-	});
+	it.each(["memory", "recall", "configuración", "Memory", "OAB", ""])(
+		"refuses %s",
+		(term) => {
+			expect(isMemoryIdentifier(term)).toBe(false);
+		},
+	);
 });
 
 describe("memoryQueryTerms", () => {
 	it("splits on white space, trims punctuation and marks identifiers", () => {
-		expect(memoryQueryTerms("  (OAB-76), recall\tmemory_registry.  ")).toEqual(
-			[
-				{ text: "OAB-76", identifier: true },
-				{ text: "recall", identifier: false },
-				{ text: "memory_registry", identifier: true },
-			],
-		);
+		expect(memoryQueryTerms("  (OAB-76), recall\tmemory_registry.  ")).toEqual([
+			{ text: "OAB-76", identifier: true },
+			{ text: "recall", identifier: false },
+			{ text: "memory_registry", identifier: true },
+		]);
 	});
 
 	it("normalizes to NFC", () => {
-		const decomposed = "configuración";
+		const decomposed = "configuracio\u0301n";
 		expect(memoryQueryTerms(decomposed)).toEqual([
 			{ text: "configuración", identifier: false },
 		]);

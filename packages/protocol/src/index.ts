@@ -374,6 +374,7 @@ export {
 	MemoryRecallRequestSchema,
 	MemoryRecallResultSchema,
 	MemoryRecallToolInputSchema,
+	MemoryRecallToolJsonSchema,
 	MemoryRemoteKeySchema,
 	MemoryRemoteSchema,
 	MemoryRoleSchema,
