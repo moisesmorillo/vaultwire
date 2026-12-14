@@ -120,6 +120,10 @@ import {
 	SqliteMemoryAuthority,
 } from "@worker/infrastructure/sqlite/memory";
 import { SqliteMemoryCapture } from "@worker/infrastructure/sqlite/memory-capture";
+import {
+	type MemoryIndexBatch,
+	SqliteMemoryIndexer,
+} from "@worker/infrastructure/sqlite/memory-indexer";
 import { SqliteMemoryOwner } from "@worker/infrastructure/sqlite/memory-owner";
 import { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
 import { SqliteMemoryRecall } from "@worker/infrastructure/sqlite/memory-recall";
@@ -211,6 +215,8 @@ export class Vault extends DurableObject<Env> {
 	 * missing. Then recall is literal-only and the indexer does nothing.
 	 */
 	private readonly memorySemantic: MemorySemanticPorts | null;
+	/** Outbox indexer of the semantic memory index. The alarm runs one batch per run. */
+	private readonly memoryIndexer: SqliteMemoryIndexer;
 	/**
 	 * Random ID of this Vault instance. The external-call ledger tags each call with it, so a new
 	 * instance can tell the calls of an older instance, which never settle.
@@ -289,6 +295,12 @@ export class Vault extends DurableObject<Env> {
 		);
 		const memoryInFlight = new MemoryInFlight();
 		this.memorySemantic = cloudflareMemorySemantic(env);
+		this.memoryIndexer = new SqliteMemoryIndexer(ctx.storage, {
+			projection: memoryProjection,
+			semantic: this.memorySemantic,
+			now: Date.now,
+			instanceId: this.instanceId,
+		});
 		this.memoryRecallStore = new SqliteMemoryRecall(ctx.storage, {
 			projection: memoryProjection,
 			now: Date.now,
@@ -372,10 +384,11 @@ export class Vault extends DurableObject<Env> {
 			const gcMore =
 				gcStatus.phase !== "idle" && gcStatus.delete_state === "idle";
 			const memoryMore = this.mutationCoordinator.reconcileMemoryBatch();
+			const indexMore = (await this.runMemoryIndexBatch()) === "more";
 			await this.ctx.storage.setAlarm(
 				exportsPending
 					? now + EXPORT_CONTINUATION_MS
-					: retention.more || gcMore || memoryMore
+					: retention.more || gcMore || memoryMore || indexMore
 						? now + RETENTION_CONTINUATION_MS
 						: nextRetentionNightly(now),
 			);
@@ -674,6 +687,7 @@ export class Vault extends DurableObject<Env> {
 		);
 		if (this.memoryCaptureStore.takeReconcileRequest())
 			await this.requestMemoryReconcileAlarm();
+		if (reply.status === 200) await this.requestMemoryIndexAlarm();
 		return reply;
 	}
 
@@ -897,6 +911,32 @@ export class Vault extends DurableObject<Env> {
 			await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
 		} catch {
 			console.warn("memory reconcile alarm request failed");
+		}
+	}
+
+	/**
+	 * Request an alarm within 60 seconds so the indexer publishes a new capture, when the semantic
+	 * ports exist. A failure is logged and never changes the capture reply.
+	 */
+	private async requestMemoryIndexAlarm(): Promise<void> {
+		if (!this.memorySemantic) return;
+		try {
+			await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
+		} catch {
+			console.warn("memory index alarm request failed");
+		}
+	}
+
+	/**
+	 * Run one indexer batch from the alarm. A thrown error is logged and reported as `blocked`, so
+	 * the other alarm work still schedules its next run.
+	 */
+	private async runMemoryIndexBatch(): Promise<MemoryIndexBatch> {
+		try {
+			return await this.memoryIndexer.runBatch();
+		} catch {
+			console.warn("memory index batch failed");
+			return "blocked";
 		}
 	}
 

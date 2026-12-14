@@ -19,6 +19,7 @@ import { createVaultMemoryProjection } from "@worker/infrastructure/durable-obje
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import { SQLITE_CAPACITY_LIMITS } from "@worker/infrastructure/sqlite/capacity";
 import { SqliteMemoryAuthority } from "@worker/infrastructure/sqlite/memory";
+import { SqliteMemoryIndexer } from "@worker/infrastructure/sqlite/memory-indexer";
 import {
 	MEMORY_EPOCH_SWEEP_BATCH,
 	MEMORY_ISSUES_OPEN_MAX,
@@ -28,6 +29,7 @@ import {
 } from "@worker/infrastructure/sqlite/memory-projection";
 import { SqliteMemoryRecall } from "@worker/infrastructure/sqlite/memory-recall";
 import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
+import { fakeSemantic } from "@worker/test-fixtures/memory-semantic-fakes";
 import type { TextStoreFixture } from "@worker/test-fixtures/text-files";
 import {
 	TEXT_FIXTURE_CONTEXT,
@@ -1882,6 +1884,281 @@ describe("memory recall over the live projection", () => {
 			);
 			expect(registry(fixture)).toHaveLength(1);
 			expect(await recall(fixture)).toEqual([]);
+		});
+	});
+
+	describe("memory vector indexer", () => {
+		/** Shared clock of the projection and the indexer. */
+		let clockNow = 10_000;
+
+		/** Move the shared clock of the fixture and the indexer to `value`. */
+		function setClock(fixture: TextStoreFixture, value: number): void {
+			clockNow = value;
+			fixture.setNow(value);
+		}
+
+		/** Indexer of one fixture with fake semantic ports and a 20 ms call wait. */
+		function indexer(
+			fixture: TextStoreFixture,
+			semantic: ReturnType<typeof fakeSemantic>,
+		): SqliteMemoryIndexer {
+			return new SqliteMemoryIndexer(fixture.storage, {
+				projection: fixture.projection,
+				semantic: semantic.ports,
+				now: () => clockNow,
+				instanceId: "instance-a",
+				callTimeoutMs: 20,
+			});
+		}
+
+		/** Set the owner semantic budget. */
+		function setBudget(fixture: TextStoreFixture, daily = 100, monthly = 1000) {
+			fixture.storage.sql.exec(
+				"INSERT INTO memory_owner_state VALUES (1, 1, ?, ?, 1) ON CONFLICT(singleton) DO UPDATE SET daily_recalls = excluded.daily_recalls, monthly_recalls = excluded.monthly_recalls",
+				daily,
+				monthly,
+			);
+		}
+
+		/**
+		 * Hybrid recall of the Spanish query "pruebas", which matches no literal word of the
+		 * fixture note. Returns `[memory_id, etag]` per snippet and the semantic coverage.
+		 */
+		async function hybridRecall(
+			fixture: TextStoreFixture,
+			semantic: ReturnType<typeof fakeSemantic>,
+		) {
+			turn += 1;
+			const reply = await new SqliteMemoryRecall(fixture.storage, {
+				projection: fixture.projection,
+				now: () => 1_000_000 + turn * 61_000,
+				semantic: semantic.ports,
+				instanceId: "instance-a",
+			}).recall(
+				RECALLER,
+				{ query: "pruebas", session: "session-0001", turn },
+				true,
+			);
+			if (reply.status !== 200) throw new Error(JSON.stringify(reply));
+			const body = reply.body as {
+				snippets: { memory_id: string; etag: string }[];
+				semantic_coverage: string;
+			};
+			return {
+				snippets: body.snippets.map((s) => [s.memory_id, s.etag]),
+				semantic: body.semantic_coverage,
+			};
+		}
+
+		/** Run batches until the indexer reports no more work, at most 8. */
+		async function drain(run: SqliteMemoryIndexer): Promise<void> {
+			for (let batch = 0; batch < 8; batch += 1)
+				if ((await run.runBatch()) !== "more") return;
+		}
+
+		/** Wait `ms` milliseconds of real time, so a slow fake call can settle. */
+		function wait(ms: number): Promise<void> {
+			return new Promise((resolve) => setTimeout(resolve, ms));
+		}
+
+		/** Every outbox row as `[rev, desired, reconcile_state]`. */
+		function outbox(fixture: TextStoreFixture) {
+			return vectors(fixture, ID).map((row) => [
+				row.rev,
+				row.desired,
+				row.reconcile_state,
+			]);
+		}
+
+		it("publishes the live revision with identity metadata only", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				await drain(indexer(fixture, semantic));
+				expect(semantic.index.ids()).toEqual([vectorIdOf(ID, 1)]);
+				expect(
+					semantic.index.calls.filter((call) => call.method === "upsert"),
+				).toEqual([
+					{
+						method: "upsert",
+						detail: [
+							{
+								vectorId: vectorIdOf(ID, 1),
+								namespace: PROJECT,
+								metadata: { memory_id: ID, rev: 1, epoch: TEXT_FIXTURE_EPOCH },
+							},
+						],
+					},
+				]);
+				expect(semantic.embedder.calls).toEqual([
+					[`${NOTE.condition}\n${NOTE.learning}`],
+				]);
+				expect(outbox(fixture)).toEqual([[1, "present", "settled"]]);
+				expect(await hybridRecall(fixture, semantic)).toEqual({
+					snippets: [[ID, formatETag(TEXT_FIXTURE_EPOCH, 1)]],
+					semantic: "complete",
+				});
+			});
+		});
+
+		it("replaces the vector after an edit and deletes the old one", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				await drain(indexer(fixture, semantic));
+				await put(
+					fixture,
+					HEAD,
+					noteText({ learning: "Run the tests twice." }),
+				);
+				await drain(indexer(fixture, semantic));
+				expect(semantic.index.ids()).toEqual([vectorIdOf(ID, 2)]);
+				expect(outbox(fixture)).toEqual([
+					[1, "absent", "settled"],
+					[2, "present", "settled"],
+				]);
+				expect(await hybridRecall(fixture, semantic)).toEqual({
+					snippets: [[ID, formatETag(TEXT_FIXTURE_EPOCH, 2)]],
+					semantic: "complete",
+				});
+			});
+		});
+
+		it("deletes the vector after a delete, even with a zero budget", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				await drain(indexer(fixture, semantic));
+				setBudget(fixture, 0, 0);
+				await remove(fixture, HEAD);
+				await drain(indexer(fixture, semantic));
+				expect(semantic.index.ids()).toEqual([]);
+				expect(outbox(fixture)).toEqual([[1, "absent", "settled"]]);
+				setBudget(fixture);
+				expect(await hybridRecall(fixture, semantic)).toEqual({
+					snippets: [],
+					semantic: "complete",
+				});
+			});
+		});
+
+		it("deletes the vector of a misnamed rename and publishes the rename back", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				await drain(indexer(fixture, semantic));
+				await rename(fixture, HEAD, HEAD2);
+				await drain(indexer(fixture, semantic));
+				expect(semantic.index.ids()).toEqual([]);
+				expect((await hybridRecall(fixture, semantic)).snippets).toEqual([]);
+				await rename(fixture, HEAD2, HEAD);
+				await drain(indexer(fixture, semantic));
+				expect(semantic.index.ids()).toEqual([vectorIdOf(ID, 3)]);
+				expect((await hybridRecall(fixture, semantic)).snippets).toEqual([
+					[ID, formatETag(TEXT_FIXTURE_EPOCH, 3)],
+				]);
+			});
+		});
+
+		it("deletes old-epoch vectors after an epoch change and publishes the new epoch", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				await drain(indexer(fixture, semantic));
+				const next = "fedcba9876543210fedcba9876543210";
+				fixture.storage.sql.exec(
+					"UPDATE meta SET value = ? WHERE key = 'epoch'",
+					next,
+				);
+				reconcileAll(fixture);
+				await drain(indexer(fixture, semantic));
+				const fresh = memoryVectorId({
+					environment: TEXT_FIXTURE_MEMORY_ENVIRONMENT,
+					scope: PROJECT,
+					memoryId: ID,
+					epoch: next,
+					rev: 1,
+					modelGeneration: 1,
+				});
+				expect(semantic.index.ids()).toEqual([fresh]);
+				expect((await hybridRecall(fixture, semantic)).snippets).toEqual([
+					[ID, formatETag(next, 1)],
+				]);
+			});
+		});
+
+		it("deletes in the same batch when a retirement lands during an upsert", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				semantic.index.upsertBehavior = { delayMs: 10 };
+				const run = new SqliteMemoryIndexer(fixture.storage, {
+					projection: fixture.projection,
+					semantic: semantic.ports,
+					now: () => clockNow,
+					instanceId: "instance-a",
+					callTimeoutMs: 1_000,
+				});
+				const batch = run.runBatch();
+				await remove(fixture, HEAD);
+				await batch;
+				expect(semantic.index.ids()).toEqual([]);
+				expect(outbox(fixture)).toEqual([[1, "absent", "settled"]]);
+			});
+		});
+
+		it("repairs a late upsert that lands after the retirement delete", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				semantic.index.upsertBehavior = { delayMs: 60 };
+				await indexer(fixture, semantic).runBatch();
+				expect(vectors(fixture, ID)).toMatchObject([
+					{ desired: "present", reconcile_state: "open" },
+				]);
+				await remove(fixture, HEAD);
+				await drain(indexer(fixture, semantic));
+				expect(outbox(fixture)).toEqual([[1, "absent", "open"]]);
+				await wait(80);
+				expect(semantic.index.ids()).toEqual([vectorIdOf(ID, 1)]);
+				setClock(fixture, 10_000 + 10 * 60_000);
+				await drain(indexer(fixture, semantic));
+				expect(semantic.index.ids()).toEqual([]);
+				expect(outbox(fixture)).toEqual([[1, "absent", "settled"]]);
+				expect((await hybridRecall(fixture, semantic)).snippets).toEqual([]);
+			});
+		});
+
+		it("pauses publication without a budget or at four unconfirmed calls", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				const semantic = fakeSemantic();
+				expect(await indexer(fixture, semantic).runBatch()).toBe("blocked");
+				setBudget(fixture);
+				for (let n = 0; n < 4; n += 1)
+					fixture.storage.sql.exec(
+						"INSERT INTO memory_external_calls VALUES (?, 'query', NULL, 'instance-a', 'unconfirmed', 1)",
+						`call-${n}`,
+					);
+				expect(await indexer(fixture, semantic).runBatch()).toBe("blocked");
+				expect(semantic.embedder.calls).toEqual([]);
+				expect(outbox(fixture)).toEqual([[1, "present", "open"]]);
+			});
 		});
 	});
 });
