@@ -13,6 +13,8 @@
 		"test": "bun run --filter '@vaultwire/*' test",
 		"build": "bun run --filter '@vaultwire/*' build",
 		"docs:check": "bun tooling/check-documentation.ts",
+		"memory:measure": "bun apps/worker/tooling/memory-measure/cli.ts",
+		"memory:smoke-hosts": "bun apps/worker/tooling/memory-measure/smoke-hosts.ts",
 		"check": "bun run lint && bun run docs:check && bun run typecheck && bun run test && bun run build"
 	},
 	"devDependencies": {

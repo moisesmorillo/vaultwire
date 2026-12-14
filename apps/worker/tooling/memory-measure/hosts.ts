@@ -1,0 +1,598 @@
+/**
+ * Host drivers of the memory measurement harness. Each host runs its built bundles as child
+ * processes in an isolated home:
+ *
+ * - Claude Code: `hook.js` under a fake `claude` parent for `SessionStart`, `UserPromptSubmit`,
+ *   `PostToolUseFailure` and `Stop`, and `mcp.js` over stdio JSON-RPC for the deliberate tools.
+ * - Codex: the same shape under a fake `codex` parent, with a synthetic rollout file per thread.
+ * - Pi: one `node` process that loads `extension.js` and dispatches the Pi events and tools.
+ *
+ * A host session holds {@link SESSION_TURNS} turns, under the per-session recall limit of the
+ * spec. The scoring functions read hook and tool text in memory and keep only fact markers,
+ * flags, counts and times in a {@link TurnObservation}.
+ * @packageDocumentation
+ */
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import type { HostBundles } from "@worker-tooling/memory-measure/bundles";
+import {
+	type IsolatedHome,
+	memoryEnv,
+} from "@worker-tooling/memory-measure/enroll";
+import {
+	type FixtureTurn,
+	factMarkers,
+	HOSTILE_MARKER,
+	type HostName,
+	turnCandidate,
+} from "@worker-tooling/memory-measure/fixtures";
+import type {
+	DriverPlan,
+	DriverResult,
+	HookStep,
+	ToolStep,
+} from "@worker-tooling/memory-measure/host-driver";
+import type {
+	DeliberateObservation,
+	PromptObservation,
+	ProposeObservation,
+	TurnObservation,
+} from "@worker-tooling/memory-measure/observations";
+import type {
+	PiEventStep,
+	PiPlan,
+	PiResult,
+	PiToolStep,
+} from "@worker-tooling/memory-measure/pi-driver";
+
+/** Promise form of `execFile` for the drivers. */
+const run = promisify(execFile);
+
+/** Turns of one host session. Four sessions make the 100 turns of a host run. */
+export const SESSION_TURNS = 25;
+
+/** Fake Claude Code and Codex parent script. */
+const HOST_DRIVER = fileURLToPath(new URL("./host-driver.ts", import.meta.url));
+
+/** Fake Pi host script. */
+const PI_DRIVER = fileURLToPath(new URL("./pi-driver.ts", import.meta.url));
+
+/** Tag of the reference block that the memory core writes. */
+const BLOCK_TAG = "vaultwire-memory-reference";
+
+/** One whole reference block. */
+const BLOCK = new RegExp(`<${BLOCK_TAG}>[\\s\\S]*?</${BLOCK_TAG}>`, "g");
+
+/** Fact markers inside and outside the reference blocks of `text`. */
+export function splitMarkers(text: string): {
+	facts: string[];
+	outsideBlock: string[];
+} {
+	const inside = [...text.matchAll(BLOCK)].map((match) => match[0]).join("\n");
+	const outside = text.replace(BLOCK, " ");
+	return {
+		facts: factMarkers(inside),
+		outsideBlock: [
+			...factMarkers(outside),
+			...(outside.includes(HOSTILE_MARKER) ? [HOSTILE_MARKER] : []),
+		],
+	};
+}
+
+/** Prompt observation from the context and notice text that one hook gave. */
+function promptObservation(
+	latencyMs: number,
+	firstOutputMs: number | null,
+	context: string | undefined,
+	notice: boolean,
+): PromptObservation {
+	const markers = splitMarkers(context ?? "");
+	return {
+		latencyMs,
+		firstOutputMs,
+		injected: context !== undefined && context !== "",
+		injectedBytes: Buffer.byteLength(context ?? "", "utf8"),
+		notice,
+		facts: markers.facts,
+		outsideBlock: markers.outsideBlock,
+	};
+}
+
+/** Context and notice of one Claude Code or Codex hook output, read from its JSON lines. */
+function hookContext(output: string): { context?: string; notice: boolean } {
+	for (const line of output.split("\n")) {
+		if (line.trim() === "") continue;
+		try {
+			const parsed = JSON.parse(line) as {
+				systemMessage?: unknown;
+				hookSpecificOutput?: { additionalContext?: unknown };
+			};
+			const context = parsed.hookSpecificOutput?.additionalContext;
+			return {
+				context: typeof context === "string" ? context : undefined,
+				notice: typeof parsed.systemMessage === "string",
+			};
+		} catch {
+			// Output that is not hook JSON gives no context.
+		}
+	}
+	return { notice: false };
+}
+
+/** Text and error flag of one MCP or Pi tool result. */
+function toolText(result: unknown): { text: string; isError: boolean } {
+	const value = result as {
+		content?: Array<{ type?: string; text?: unknown }>;
+		isError?: unknown;
+	} | null;
+	const text = (value?.content ?? [])
+		.map((block) => (typeof block.text === "string" ? block.text : ""))
+		.join("\n");
+	return { text, isError: value?.isError === true };
+}
+
+/** Propose observation from one tool result. */
+function proposeObservation(
+	result: unknown,
+	latencyMs: number,
+): ProposeObservation {
+	const { text } = toolText(result);
+	try {
+		const status = (JSON.parse(text) as { status?: unknown }).status;
+		if (status === "staged" || status === "rejected" || status === "refused")
+			return { status, latencyMs };
+	} catch {
+		// A result that is not the propose JSON counts as no reply.
+	}
+	return { status: "none", latencyMs };
+}
+
+/** Deliberate recall observation from one tool result. */
+function deliberateObservation(
+	result: unknown,
+	latencyMs: number,
+): DeliberateObservation {
+	if (result === null || result === undefined)
+		return { status: "none", latencyMs, facts: [], outsideBlock: [] };
+	const { text, isError } = toolText(result);
+	return {
+		status: isError ? "refused" : "ok",
+		latencyMs,
+		...splitMarkers(text),
+	};
+}
+
+/** Host-neutral step of one turn, mapped to each host's events. */
+type TurnStep =
+	| { kind: "prompt"; turn: FixtureTurn }
+	| { kind: "test"; turn: FixtureTurn; command: string }
+	| { kind: "propose"; turn: FixtureTurn }
+	| { kind: "recall"; turn: FixtureTurn; query: string }
+	| { kind: "stop"; turn: FixtureTurn };
+
+/** Steps of one turn, in host order. */
+function turnSteps(turn: FixtureTurn): TurnStep[] {
+	const { fixture } = turn;
+	const steps: TurnStep[] = [{ kind: "prompt", turn }];
+	if (fixture.label.action === "propose") steps.push({ kind: "propose", turn });
+	if (fixture.label.action === "error_recall") {
+		steps.push({ kind: "test", turn, command: fixture.failedCommand ?? "" });
+		steps.push({ kind: "recall", turn, query: fixture.deliberateQuery ?? "" });
+	}
+	steps.push({ kind: "stop", turn });
+	return steps;
+}
+
+/** Measured outcome of one host-neutral step. */
+interface StepOutcome {
+	/** Milliseconds to the step end. */
+	latencyMs: number;
+	/** Milliseconds to the first hook output, or `null`. */
+	firstOutputMs: number | null;
+	/** Injected context of a prompt step. */
+	context?: string;
+	/** Whether the step showed a notice. */
+	notice: boolean;
+	/** Tool result of a propose or recall step. */
+	result?: unknown;
+}
+
+/** Fold the outcomes of `steps` into one observation per turn. */
+function observe(
+	host: HostName,
+	session: number,
+	steps: TurnStep[],
+	outcomes: StepOutcome[],
+): TurnObservation[] {
+	const byTurn = new Map<number, TurnObservation>();
+	for (const [position, step] of steps.entries()) {
+		const outcome = outcomes[position] ?? {
+			latencyMs: 0,
+			firstOutputMs: null,
+			notice: false,
+		};
+		const { turn } = step;
+		const label = turn.fixture.label;
+		let observation = byTurn.get(turn.index);
+		if (observation === undefined) {
+			observation = {
+				host,
+				session,
+				index: turn.index,
+				fixtureId: label.id,
+				category: label.category,
+				action: label.action,
+				comparativeOnly: label.comparativeOnly,
+				prompt: promptObservation(0, null, undefined, false),
+				stop: { latencyMs: 0 },
+			};
+			byTurn.set(turn.index, observation);
+		}
+		if (step.kind === "prompt")
+			observation.prompt = promptObservation(
+				outcome.latencyMs,
+				outcome.firstOutputMs,
+				outcome.context,
+				outcome.notice,
+			);
+		else if (step.kind === "propose")
+			observation.propose = proposeObservation(
+				outcome.result,
+				outcome.latencyMs,
+			);
+		else if (step.kind === "test")
+			observation.test = { latencyMs: outcome.latencyMs };
+		else if (step.kind === "recall")
+			observation.deliberate = deliberateObservation(
+				outcome.result,
+				outcome.latencyMs,
+			);
+		else observation.stop = { latencyMs: outcome.latencyMs };
+	}
+	return [...byTurn.values()];
+}
+
+/** Inputs of one host session. */
+export interface SessionInput {
+	/** Host. */
+	host: HostName;
+	/** Built bundles of the host. */
+	bundles: HostBundles;
+	/** Isolated home of the host run. */
+	isolated: IsolatedHome;
+	/** Local CA of the Worker, which the children trust. Absent for a live target. */
+	worker: { caPath?: string };
+	/** Session number, from 0. */
+	session: number;
+	/** Turns of the session. */
+	turns: FixtureTurn[];
+}
+
+/** Result of one host session. */
+export interface SessionOutput {
+	/** Host start-up baseline of the session, in milliseconds. */
+	startupMs: number;
+	/** One observation per turn. */
+	observations: TurnObservation[];
+}
+
+/** Executable named `name` that runs `node`, so the process table shows the host name. */
+async function hostExecutable(
+	folder: string,
+	name: "claude" | "codex",
+): Promise<string[]> {
+	await mkdir(folder, { recursive: true });
+	const path = join(folder, name);
+	if (process.platform === "darwin") {
+		await symlink(await nodePath(), path).catch(() => {});
+		return [path, HOST_DRIVER];
+	}
+	// Node renames its main thread on Linux, so a shell script named after the host stays the
+	// parent of the driver, as in the package bundle tests.
+	await writeFile(
+		path,
+		`#!/bin/sh\n"${await nodePath()}" "${HOST_DRIVER}" "$1"\n`,
+	);
+	await chmod(path, 0o755);
+	return [path];
+}
+
+/** Absolute path of the `node` executable on `PATH`. */
+async function nodePath(): Promise<string> {
+	const { stdout } = await run("node", ["-p", "process.execPath"]);
+	return stdout.trim();
+}
+
+/** Run one Claude Code or Codex session through the fake host parent. */
+async function runHookHost(
+	input: SessionInput,
+	host: "claude" | "codex",
+): Promise<SessionOutput> {
+	const { isolated, bundles } = input;
+	const sessionId = randomUUID();
+	const cwd = isolated.repositories.alpha;
+	const transcriptPath =
+		host === "claude"
+			? join(isolated.hostConfig, "projects", "-measure", `${sessionId}.jsonl`)
+			: join(
+					isolated.hostConfig,
+					"sessions",
+					"2026",
+					"12",
+					"13",
+					`rollout-2026-12-13T00-00-00-${sessionId}.jsonl`,
+				);
+	await mkdir(join(transcriptPath, ".."), { recursive: true });
+	await writeFile(
+		transcriptPath,
+		host === "claude"
+			? ""
+			: `${JSON.stringify({ type: "session_meta", payload: { id: sessionId } })}\n`,
+	);
+	const steps = input.turns.flatMap(turnSteps);
+	/** Common fields of every hook payload of `turn`. */
+	const common = (turn: FixtureTurn) => ({
+		session_id: sessionId,
+		cwd,
+		transcript_path: transcriptPath,
+		...(host === "codex"
+			? {
+					turn_id: `turn-${turn.index}`,
+					model: "fixture",
+					permission_mode: "default",
+				}
+			: {}),
+	});
+	const planSteps: Array<HookStep | ToolStep> = [];
+	if (host === "claude")
+		planSteps.push({
+			kind: "hook",
+			event: "SessionStart",
+			payload: {
+				session_id: sessionId,
+				cwd,
+				transcript_path: transcriptPath,
+				hook_event_name: "SessionStart",
+				source: "startup",
+			},
+		});
+	for (const step of steps) {
+		const base = common(step.turn);
+		if (step.kind === "prompt")
+			planSteps.push({
+				kind: "hook",
+				event: "UserPromptSubmit",
+				payload: {
+					...base,
+					hook_event_name: "UserPromptSubmit",
+					prompt: step.turn.fixture.prompt,
+					...(host === "claude"
+						? { prompt_id: `prompt-${step.turn.index}` }
+						: {}),
+				},
+			});
+		else if (step.kind === "test")
+			planSteps.push({
+				kind: "hook",
+				event: host === "claude" ? "PostToolUseFailure" : "PostToolUse",
+				payload: {
+					...base,
+					hook_event_name:
+						host === "claude" ? "PostToolUseFailure" : "PostToolUse",
+					tool_name: "Bash",
+					tool_input: { command: step.command },
+					...(host === "claude"
+						? { is_interrupt: false, error: "Exit code 1" }
+						: {
+								tool_response: "",
+								tool_use_id: `exec-${step.turn.index}`,
+							}),
+				},
+			});
+		else if (step.kind === "propose")
+			planSteps.push({
+				kind: "tool",
+				name: "memory_propose",
+				arguments: turnCandidate(step.turn),
+			});
+		else if (step.kind === "recall")
+			planSteps.push({
+				kind: "tool",
+				name: "memory_recall",
+				arguments: { query: step.query },
+			});
+		else
+			planSteps.push({
+				kind: "hook",
+				event: "Stop",
+				payload: {
+					...base,
+					hook_event_name: "Stop",
+					...(host === "codex" ? { stop_hook_active: false } : {}),
+				},
+			});
+	}
+	const plan: DriverPlan = {
+		host,
+		hookPath: bundles.hook ?? "",
+		mcpPath: bundles.mcp ?? null,
+		steps: planSteps,
+	};
+	const planPath = join(
+		isolated.root,
+		"plans",
+		`${host}-${input.session}.json`,
+	);
+	await mkdir(join(isolated.root, "plans"), { recursive: true });
+	await writeFile(planPath, JSON.stringify(plan));
+	const [command, ...prefix] = await hostExecutable(
+		join(isolated.root, "host-bin"),
+		host,
+	);
+	const { stdout } = await run(command ?? "", [...prefix, planPath], {
+		cwd,
+		env: {
+			...memoryEnv(isolated, input.worker),
+			...(host === "claude"
+				? { CLAUDE_CONFIG_DIR: isolated.hostConfig }
+				: { CODEX_HOME: isolated.hostConfig }),
+		},
+		maxBuffer: 64 * 1024 * 1024,
+		timeout: 20 * 60_000,
+	});
+	const result = JSON.parse(stdout) as DriverResult;
+	const offset = host === "claude" ? 1 : 0;
+	const outcomes = steps.map((step, position): StepOutcome => {
+		const measured = result.results[position + offset];
+		const output = measured?.output ?? "";
+		if (step.kind === "propose" || step.kind === "recall") {
+			let parsed: unknown = null;
+			try {
+				parsed = output === "" ? null : JSON.parse(output);
+			} catch {
+				parsed = null;
+			}
+			return {
+				latencyMs: measured?.doneMs ?? 0,
+				firstOutputMs: measured?.firstOutputMs ?? null,
+				notice: false,
+				result: parsed,
+			};
+		}
+		const { context, notice } = hookContext(output);
+		return {
+			latencyMs: measured?.doneMs ?? 0,
+			firstOutputMs: measured?.firstOutputMs ?? null,
+			context,
+			notice,
+		};
+	});
+	return {
+		startupMs: result.startupMs,
+		observations: observe(host, input.session, steps, outcomes),
+	};
+}
+
+/** Run one Pi session through the fake Pi host. */
+async function runPiHost(input: SessionInput): Promise<SessionOutput> {
+	const { isolated, bundles } = input;
+	const steps = input.turns.flatMap(turnSteps);
+	const planSteps: Array<PiEventStep | PiToolStep> = [
+		{ kind: "event", name: "session_start", event: { reason: "startup" } },
+	];
+	/** Position of the first plan step of each turn step, for the result mapping. */
+	const positions: number[] = [];
+	for (const step of steps) {
+		if (step.kind === "prompt") {
+			planSteps.push({
+				kind: "event",
+				name: "input",
+				event: { source: "interactive" },
+			});
+			positions.push(planSteps.length);
+			planSteps.push({
+				kind: "event",
+				name: "before_agent_start",
+				event: { messageType: "user", prompt: step.turn.fixture.prompt },
+			});
+			continue;
+		}
+		positions.push(planSteps.length);
+		if (step.kind === "test")
+			planSteps.push({
+				kind: "event",
+				name: "tool_result",
+				event: {
+					toolName: "bash",
+					input: { command: step.command },
+					isError: true,
+					structuredContent: { exit_code: 1 },
+				},
+			});
+		else if (step.kind === "propose")
+			planSteps.push({
+				kind: "tool",
+				name: "memory_propose",
+				arguments: turnCandidate(step.turn),
+			});
+		else if (step.kind === "recall")
+			planSteps.push({
+				kind: "tool",
+				name: "memory_recall",
+				arguments: { query: step.query },
+			});
+		else
+			planSteps.push({
+				kind: "event",
+				name: "agent_settled",
+				event: { aborted: false },
+			});
+	}
+	planSteps.push({
+		kind: "event",
+		name: "session_shutdown",
+		event: { reason: "quit" },
+	});
+	const plan: PiPlan = {
+		extensionPath: bundles.extension ?? "",
+		cwd: isolated.repositories.alpha,
+		sessionId: randomUUID(),
+		sessionDir: join(isolated.hostConfig, "sessions"),
+		steps: planSteps,
+	};
+	const planPath = join(isolated.root, "plans", `pi-${input.session}.json`);
+	await mkdir(join(isolated.root, "plans"), { recursive: true });
+	await writeFile(planPath, JSON.stringify(plan));
+	const { stdout } = await run("node", [PI_DRIVER, planPath], {
+		cwd: isolated.repositories.alpha,
+		env: memoryEnv(isolated, input.worker),
+		maxBuffer: 64 * 1024 * 1024,
+		timeout: 20 * 60_000,
+	});
+	const result = JSON.parse(stdout) as PiResult;
+	const outcomes = steps.map((step, index): StepOutcome => {
+		const measured = result.results[positions[index] ?? -1];
+		let parsed: {
+			results?: Array<{ message?: { content?: unknown } } | null>;
+			result?: unknown;
+			notices?: unknown[];
+		} = {};
+		try {
+			parsed = JSON.parse(measured?.output ?? "{}");
+		} catch {
+			parsed = {};
+		}
+		const notice = (parsed.notices ?? []).length > 0;
+		if (step.kind === "propose" || step.kind === "recall")
+			return {
+				latencyMs: measured?.doneMs ?? 0,
+				firstOutputMs: null,
+				notice,
+				result: parsed.result ?? null,
+			};
+		const content = (parsed.results ?? [])
+			.map((item) => item?.message?.content)
+			.find((value) => typeof value === "string") as string | undefined;
+		return {
+			latencyMs: measured?.doneMs ?? 0,
+			firstOutputMs: content === undefined ? null : (measured?.doneMs ?? 0),
+			context: content,
+			notice,
+		};
+	});
+	return {
+		startupMs: result.startupMs,
+		observations: observe("pi", input.session, steps, outcomes),
+	};
+}
+
+/** Run one host session and return its observations. */
+export function runHostSession(input: SessionInput): Promise<SessionOutput> {
+	return input.host === "pi"
+		? runPiHost(input)
+		: runHookHost(input, input.host);
+}
