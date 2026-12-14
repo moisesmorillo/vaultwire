@@ -1100,7 +1100,8 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Prepare the MCP write gate of one commit RPC before its transactions. There is no gate on
+	 * Prepare the MCP write gate of one RPC before its transactions: a commit, a blob
+	 * authorization (the preflight before storage), or an upload grant issue. There is no gate on
 	 * the `rest` route or while the feature is off, so `guideTokens` are ignored there. An invalid
 	 * configuration gives an `invalid` gate. Otherwise the Vault reads or creates the token key in a
 	 * short transaction (a bad stored key also gives an `invalid` gate), then verifies each token

@@ -638,6 +638,28 @@ describe("signed upload PUT gate", () => {
 		});
 	});
 
+	it("fails with epoch_mismatch before the gate after an epoch change between issue and PUT", async () => {
+		await withGateVault("AGENTS.md", async (fixture) => {
+			await seed(fixture, "a/AGENTS.md", "folder rules");
+			const { store, putVerified } = spyStore();
+			const bytes = uniqueBytes();
+			const url = await beginOk(fixture, "a/file.png", bytes, [
+				await tokenOf(fixture, "a/AGENTS.md"),
+			]);
+			const nextEpoch = "f".repeat(32);
+			fixture.storage.sql.exec(
+				"UPDATE meta SET value = ? WHERE key = 'epoch'",
+				nextEpoch,
+			);
+			const put = await putGranted(fixture, store, url, bytes);
+			expect(put.status).toBe(409);
+			expect(put.body).toMatchObject({ error: "epoch_mismatch" });
+			expect(put.body).not.toHaveProperty("missing");
+			expect(putVerified).not.toHaveBeenCalled();
+			expect(isLive(fixture.storage, "a/file.png")).toBe(false);
+		});
+	});
+
 	it("refuses when a new guide appears in a parent folder after issue", async () => {
 		await withGateVault("AGENTS.md", async (fixture) => {
 			await seed(fixture, "a/AGENTS.md", "folder rules");
