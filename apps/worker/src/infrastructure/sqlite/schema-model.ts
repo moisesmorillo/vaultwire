@@ -622,6 +622,49 @@ export const memoryCaptureSessions = sqliteTable(
 );
 
 /**
+ * Recall counts per memory grant and host session (schema 16). `turn` is the latest host turn
+ * of the session. `turn_automatic` and `turn_deliberate` count the recalls of each kind in that
+ * turn. `total` counts every admitted recall of the session. A refusal does not count. The memory
+ * MCP endpoint uses one session per grant and UTC hour. Retention deletes rows older than 30 days
+ * by `updated_at`.
+ */
+export const memoryRecallSessions = sqliteTable(
+	"memory_recall_sessions",
+	{
+		grantId: text("grant_id").notNull(),
+		sessionId: text("session_id").notNull(),
+		turn: integer("turn").notNull(),
+		turnAutomatic: integer("turn_automatic").notNull(),
+		turnDeliberate: integer("turn_deliberate").notNull(),
+		total: integer("total").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.grantId, table.sessionId] }),
+		check(
+			"memory_recall_sessions_counts_check",
+			sql`${table.turn} >= 0 AND ${table.turnAutomatic} >= 0 AND ${table.turnDeliberate} >= 0 AND ${table.total} >= 0`,
+		),
+		index("memory_recall_sessions_updated").on(table.updatedAt),
+	],
+);
+
+/**
+ * Sliding 60-second recall window per memory grant (schema 16): one row per admitted recall,
+ * `at` in Unix milliseconds. Each admission first deletes the rows of its grant older than 60
+ * seconds, so the table holds at most 60 rows per grant.
+ */
+export const memoryRecallWindow = sqliteTable(
+	"memory_recall_window",
+	{
+		id: integer("id").primaryKey().notNull(),
+		grantId: text("grant_id").notNull(),
+		at: integer("at").notNull(),
+	},
+	(table) => [index("memory_recall_window_grant_at").on(table.grantId, table.at)],
+);
+
+/**
  * Signed one-use attachment transfer grants (schema 14). `token_hash` is the SHA-256 hex digest of
  * the capability token; the token itself is never stored. `client_id`, `grant_id`, and `scopes`
  * (space-separated, sorted) are the issuing authorization context, which every use checks again.
@@ -771,5 +814,7 @@ export const vaultSchema = {
 	memoryOwnerGrants,
 	memoryDeletionReceipts,
 	memoryCaptureSessions,
+	memoryRecallSessions,
+	memoryRecallWindow,
 	transferGrants,
 };

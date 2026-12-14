@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { dropAdmissionRoute } from "@worker/test-fixtures/admission";
+import { dropRecallTables } from "@worker/test-fixtures/memory-schema";
 import { describe, expect, it, vi } from "vitest";
 
 /** Every catalog table that schema 11 adds for agent memory, in name order. */
@@ -28,6 +29,8 @@ const OWNER_MEMORY_TABLES = [
 
 /** Catalog table that schema 13 adds for capture session counts. */
 const CAPTURE_SESSION_TABLES = ["memory_capture_sessions"];
+/** Schema-16 recall count tables. */
+const RECALL_TABLES = ["memory_recall_sessions", "memory_recall_window"];
 
 /** Catalog table that schema 14 adds for transfer grants; not a memory table. */
 const TRANSFER_GRANT_TABLES = ["transfer_grants"];
@@ -58,9 +61,10 @@ function metaValue(storage: DurableObjectStorage, key: string): unknown {
 		.toArray()[0]?.value;
 }
 
-/** Turn an initialized vault into an exact schema-10 store by removing every memory object and the schema-15 route column. */
+/** Turn an initialized vault into an exact schema-10 store by removing every memory object and the schema-15 route column, including the schema-16 recall tables. */
 function downgradeToSchema10(storage: DurableObjectStorage): void {
 	dropAdmissionRoute(storage);
+	dropRecallTables(storage);
 	for (const table of [
 		...MEMORY_TABLES,
 		...OWNER_MEMORY_TABLES,
@@ -89,14 +93,15 @@ function freshVault(label: string) {
 }
 
 describe("schema-11 memory tables", () => {
-	it("creates a fresh vault at schema 15 with every memory table", async () => {
+	it("creates a fresh vault at schema 16 with every memory table", async () => {
 		await runInDurableObject(freshVault("memory-fresh"), (_instance, state) => {
-			expect(metaValue(state.storage, "schema_version")).toBe("15");
+			expect(metaValue(state.storage, "schema_version")).toBe("16");
 			expect(memoryTables(state.storage)).toEqual(
 				[
 					...MEMORY_TABLES,
 					...OWNER_MEMORY_TABLES,
 					...CAPTURE_SESSION_TABLES,
+					...RECALL_TABLES,
 				].sort(),
 			);
 		});
@@ -124,14 +129,14 @@ describe("schema-11 memory tables", () => {
 						.toArray(),
 				};
 				initializeVaultStorage(storage, ...keepIdentity);
-				expect(metaValue(storage, "schema_version")).toBe("15");
+				expect(metaValue(storage, "schema_version")).toBe("16");
 				expect(
 					storage.sql
 						.exec("SELECT key, value FROM meta ORDER BY key")
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "15" } : row,
+						row.key === "schema_version" ? { ...row, value: "16" } : row,
 					),
 				);
 				expect(

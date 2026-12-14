@@ -1,5 +1,5 @@
 /**
- * Remove every table that schemas 11 to 14 added (the memory tables and the transfer grants,
+ * Remove every table that schemas 11 to 16 added (the memory tables and the transfer grants,
  * and with them their indexes) from an initialized vault, so a test can form an exact schema-10
  * or older upgrade fixture.
  */
@@ -10,4 +10,14 @@ export function dropTablesAfterSchema10(storage: DurableObjectStorage): void {
 		)
 		.toArray();
 	for (const { name } of tables) storage.sql.exec(`DROP TABLE ${name}`);
+}
+
+/**
+ * Remove the schema-16 recall tables (`memory_recall_sessions` and `memory_recall_window`, and
+ * with them their indexes) from an initialized vault. A test that forms an exact schema-15 or
+ * older fixture calls it before it lowers the stored version.
+ */
+export function dropRecallTables(storage: DurableObjectStorage): void {
+	storage.sql.exec("DROP TABLE IF EXISTS memory_recall_sessions");
+	storage.sql.exec("DROP TABLE IF EXISTS memory_recall_window");
 }

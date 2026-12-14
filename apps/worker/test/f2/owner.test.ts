@@ -350,7 +350,7 @@ describe("production owner console", () => {
 		expect(summaryHtml).toContain("coverage partial");
 		expect(summaryHtml).toContain("Observed lower bound. observed, stale.");
 		expect(summaryHtml).toContain("Latency observation: observed, stale.");
-		expect(summaryHtml).toContain("0.5 MB");
+		expect(summaryHtml).toContain("0.6 MB");
 		expect(summaryHtml).toContain("Request observation window:");
 		expect(summaryHtml).toContain("unknown (out-of-order requests)");
 		expect(summaryHtml).toContain("device-&lt;script&gt;");

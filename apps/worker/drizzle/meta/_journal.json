@@ -57,6 +57,13 @@
 			"when": 1797192684639,
 			"tag": "0007_robust_george_stacy",
 			"breakpoints": true
+		},
+		{
+			"idx": 8,
+			"version": "6",
+			"when": 1797220020213,
+			"tag": "0008_lyrical_vector",
+			"breakpoints": true
 		}
 	]
 }

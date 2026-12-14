@@ -33,6 +33,7 @@ import {
 	testMemoryProjection,
 } from "@worker/test-fixtures/text-files";
 import { drizzle } from "drizzle-orm/durable-sqlite";
+import { dropRecallTables } from "@worker/test-fixtures/memory-schema";
 import { describe, expect, it } from "vitest";
 
 /** Clock value of every fresh fixture, in Unix milliseconds. */
@@ -603,6 +604,7 @@ describe("admission route", () => {
 			);
 			expect(committed).toMatchObject({ ok: true });
 			dropAdmissionRoute(storage);
+			dropRecallTables(storage);
 			storage.sql.exec(
 				"UPDATE meta SET value = '14' WHERE key = 'schema_version'",
 			);
