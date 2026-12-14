@@ -1,5 +1,5 @@
 import { McpSearchNotesResultSchema } from "@vaultwire/protocol";
-import { issueToken } from "@worker/test-fixtures/f2-mcp";
+import { issueToken, postMcp } from "@worker/test-fixtures/f2-mcp";
 import {
 	callTool,
 	currentEpoch,
@@ -16,6 +16,20 @@ async function searchNotes(token: string, args: object) {
 }
 
 describe("search_notes filters", () => {
+	it("tells agents that matched_query needs a filter", async () => {
+		const { token } = await issueToken();
+		const reply = (await (
+			await postMcp(token, { jsonrpc: "2.0", id: 1, method: "tools/list" })
+		).json()) as { result: { tools: { name: string; description: string }[] } };
+		const description = reply.result.tools.find(
+			(tool) => tool.name === "search_notes",
+		)?.description;
+		expect(description).toContain(
+			"Without a filter, matched_query is always null because no term is confirmed",
+		);
+		expect(description).not.toContain("or null when none was confirmed)");
+	});
+
 	it("finds the issue number as a word inside one folder without UUID matches", async () => {
 		const { token } = await issueToken();
 		const epoch = await currentEpoch(token);
