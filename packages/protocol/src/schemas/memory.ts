@@ -152,10 +152,16 @@ export const MemoryRecallRequestSchema = z
 
 /**
  * Arguments of the model-facing `memory_recall` tool: one short query of identifiers, paths or
- * error codes, at most 512 characters. The host and the memory MCP endpoint both check it.
+ * error codes, at most 512 UTF-8 bytes. The host and the memory MCP endpoint both check it.
  */
 export const MemoryRecallToolInputSchema = z
-	.object({ query: z.string().min(1).max(512) })
+	.object({
+		query: z
+			.string()
+			.min(1)
+			.max(MEMORY_QUERY_MAX_BYTES)
+			.refine((value) => utf8Bytes(value) <= MEMORY_QUERY_MAX_BYTES),
+	})
 	.strict();
 
 /** JSON Schema projection of {@link MemoryRecallToolInputSchema}, for MCP tool listings. */

@@ -3,6 +3,7 @@ import {
 	MEMORY_QUERY_MAX_TERMS,
 	memoryQueryTerms,
 } from "@protocol/codecs/memory-query";
+import { MemoryRecallToolInputSchema } from "@protocol/schemas/memory";
 import { describe, expect, it } from "vitest";
 
 describe("isMemoryIdentifier", () => {
@@ -66,5 +67,22 @@ describe("memoryQueryTerms", () => {
 
 	it("returns no term for punctuation only", () => {
 		expect(memoryQueryTerms(" ... ¿? ")).toEqual([]);
+	});
+});
+
+describe("MemoryRecallToolInputSchema", () => {
+	it("caps the query at 512 UTF-8 bytes, not characters", () => {
+		expect(
+			MemoryRecallToolInputSchema.safeParse({ query: "a".repeat(512) }).success,
+		).toBe(true);
+		expect(
+			MemoryRecallToolInputSchema.safeParse({ query: "a".repeat(513) }).success,
+		).toBe(false);
+		expect(
+			MemoryRecallToolInputSchema.safeParse({ query: "é".repeat(300) }).success,
+		).toBe(false);
+		expect(
+			MemoryRecallToolInputSchema.safeParse({ query: "é".repeat(256) }).success,
+		).toBe(true);
 	});
 });
