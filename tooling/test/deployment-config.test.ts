@@ -123,6 +123,20 @@ describe("production Worker configuration", () => {
 		expect(config.migrations?.[0]).not.toHaveProperty("new_sqlite_classes");
 	});
 
+	it("binds Workers AI and the memory vector index", () => {
+		const config = productionConfig as {
+			ai?: Record<string, unknown>;
+			vectorize?: Array<Record<string, unknown>>;
+			vars?: Record<string, string>;
+		};
+
+		expect(config.ai).toEqual({ binding: "AI" });
+		expect(config.vectorize).toEqual([
+			{ binding: "MEMORY_VECTORS", index_name: "vaultwire-memory-bge-m3-v1" },
+		]);
+		expect(config.vars).not.toHaveProperty("MEMORY_ENABLED");
+	});
+
 	it("uses isolated development scripts and local namespace creation", () => {
 		const development = JSON.parse(
 			readFileSync(
