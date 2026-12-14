@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.22.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.22.0...worker-v2.22.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **worker:** run all six cross-host memory smoke pairs with the real hosts ([#295](https://github.com/moisesmorillo/vaultwire/issues/295)) ([1b5eb07](https://github.com/moisesmorillo/vaultwire/commit/1b5eb07d489613b6d1bd78a0447f8141e0a9a107))
+
 ## [2.22.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.21.0...worker-v2.22.0) (2026-12-14)
 
 
