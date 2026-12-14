@@ -71,6 +71,7 @@ describe("production Worker configuration", () => {
 			ACCESS_TEAM_DOMAIN: "https://mmorillo.cloudflareaccess.com",
 			ACCESS_AUDIENCE:
 				"1ccdb36c95194c63eeb487eb666285ab5832e35cd0e10eb74a4cdd3141a3ed95",
+			MEMORY_ENABLED: "true",
 		});
 		expect(productionConfig.vars).not.toHaveProperty("OWNER_SUBJECT");
 		const authVars = productionConfig.vars as Record<string, string>;
@@ -134,7 +135,7 @@ describe("production Worker configuration", () => {
 		expect(config.vectorize).toEqual([
 			{ binding: "MEMORY_VECTORS", index_name: "vaultwire-memory-bge-m3-v1" },
 		]);
-		expect(config.vars).not.toHaveProperty("MEMORY_ENABLED");
+		expect(config.vars?.MEMORY_ENABLED).toBe("true");
 	});
 
 	it("uses isolated development scripts and local namespace creation", () => {
