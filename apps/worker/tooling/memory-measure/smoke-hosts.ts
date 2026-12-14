@@ -8,10 +8,14 @@
  * a real prompt. The reader host then gets a prompt that names the fact's identifier, and passes
  * when its answer holds the fact's marker, which only the automatic recall can give it.
  *
- * Isolation:
+ * Isolation (see `smoke-isolation.ts` for the flags and the environment):
  * - The memory homes, the plugin copies and the synthetic repositories are temporary folders.
- * - The run never copies, reads or writes a host login or host config. Each host loads the
- *   package with a per-invocation flag: `claude -p --plugin-dir`, `pi -p -e <extension>`.
+ * - The run never copies or writes a host login or host config. Each host gets an allow-listed
+ *   environment, not the user's environment. Each host loads only the memory package, with
+ *   per-invocation flags that turn off user settings, hooks, plugins, extensions, MCP servers
+ *   and claude.ai connectors.
+ * - Before a host runs, the script reads its `--help` text. A host whose help lacks an isolation
+ *   flag gets its pairs `skipped` with `host_cannot_isolate`.
  * - Codex loads plugin hooks only from its config folder or an installed plugin, and it has no
  *   per-invocation flag for them. So the Codex pairs are `skipped` with that reason.
  * - A host program that is not on `PATH` gets its pairs `skipped` with `host_not_installed`.
@@ -21,7 +25,7 @@
  * @packageDocumentation
  */
 import { execFile } from "node:child_process";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -31,6 +35,7 @@ import {
 	type HostBundles,
 } from "@worker-tooling/memory-measure/bundles";
 import {
+	type ConsentDesk,
 	createIsolatedHome,
 	enrollRepository,
 	type IsolatedHome,
@@ -38,9 +43,18 @@ import {
 	openConsentDesk,
 } from "@worker-tooling/memory-measure/enroll";
 import { HOSTS, type HostName } from "@worker-tooling/memory-measure/fixtures";
+import {
+	claudeArgs,
+	claudeMcpConfig,
+	claudeSettings,
+	isolationGap,
+	piArgs,
+	smokeEnv,
+} from "@worker-tooling/memory-measure/smoke-isolation";
 import { countInVault } from "@worker-tooling/memory-measure/vault";
 import {
 	issueVaultToken,
+	type LocalWorker,
 	startLocalWorker,
 } from "@worker-tooling/memory-measure/worker";
 
@@ -53,6 +67,7 @@ const HOST_PROMPT_TIMEOUT_MS = 5 * 60_000;
 /** Reason codes of a skipped or failed pair. */
 type PairReason =
 	| "host_not_installed"
+	| "host_cannot_isolate"
 	| "codex_hooks_need_config_change"
 	| "enroll_failed"
 	| "writer_failed"
@@ -82,62 +97,86 @@ async function installed(program: string): Promise<boolean> {
 	}
 }
 
-/** Why `host` cannot run in this smoke, or `undefined` when it can. */
+/**
+ * Why `host` cannot run isolated in this smoke, or `undefined` when it can. It runs only
+ * `<host> --help`, which makes no model call.
+ */
 async function unavailable(host: HostName): Promise<PairReason | undefined> {
 	if (host === "codex") return "codex_hooks_need_config_change";
-	return (await installed(host)) ? undefined : "host_not_installed";
+	if (!(await installed(host))) return "host_not_installed";
+	try {
+		const { stdout } = await run(host, ["--help"], {
+			env: smokeEnv(process.env, {}),
+			timeout: 30_000,
+		});
+		return isolationGap(host, stdout).length === 0
+			? undefined
+			: "host_cannot_isolate";
+	} catch {
+		return "host_cannot_isolate";
+	}
+}
+
+/** Files that load the memory package into one host run. */
+interface HostLoad {
+	/** Claude Code: the temporary plugin folder. Pi: the extension bundle. */
+	path: string;
+	/** Claude Code MCP config file with only the memory server. */
+	mcpConfigPath?: string;
+	/** Claude Code settings file that turns off claude.ai connectors. */
+	settingsPath?: string;
 }
 
 /**
- * Copy the Claude Code plugin files of the package (manifest, hooks, MCP entry and skills) and
- * the fresh bundles into a temporary plugin folder for `--plugin-dir`.
+ * Copy the Claude Code plugin manifest, the hooks and the fresh bundles into a temporary plugin
+ * folder for `--plugin-dir`, and write the MCP config and the settings file next to it. The
+ * copy has no `.mcp.json` and no skills: the MCP config starts the memory server, and the run
+ * turns off slash commands.
  */
-async function claudePluginDir(
+async function claudeLoad(
 	work: string,
 	bundles: HostBundles,
-): Promise<string> {
+): Promise<HostLoad> {
 	const root = join(work, "claude-plugin");
-	for (const name of [".claude-plugin", "hooks", ".mcp.json", "skills"])
+	for (const name of [".claude-plugin", "hooks"])
 		await cp(join(HOST_PACKAGES.claude, name), join(root, name), {
 			recursive: true,
 		});
 	await cp(bundles.dist, join(root, "dist"), { recursive: true });
-	return root;
+	const mcpConfigPath = join(work, "claude-mcp.json");
+	await writeFile(
+		mcpConfigPath,
+		JSON.stringify(claudeMcpConfig(join(root, "dist", "mcp.js"))),
+	);
+	const settingsPath = join(work, "claude-settings.json");
+	await writeFile(settingsPath, JSON.stringify(claudeSettings()));
+	return { path: root, mcpConfigPath, settingsPath };
 }
 
 /**
  * Run one prompt on `host` in the synthetic `alpha` repository and return its answer text. The
- * host gets the user's environment for its login, plus the memory home, the file secret store
- * and the local CA. Only the memory tools are allowed.
+ * host gets the allow-listed environment of {@link smokeEnv} with the memory home, the file
+ * secret store and the local CA, and the isolation flags of `smoke-isolation.ts`.
  */
 async function prompt(
 	host: "claude" | "pi",
 	text: string,
 	isolated: IsolatedHome,
 	caPath: string,
-	load: string,
+	load: HostLoad,
 ): Promise<string> {
-	const env = { ...process.env, ...memoryEnv(isolated, { caPath }) };
-	env.HOME = process.env.HOME;
 	const args =
 		host === "claude"
-			? [
-					"-p",
-					text,
-					"--plugin-dir",
-					load,
-					"--allowedTools",
-					"mcp__plugin_vaultwire-memory_vaultwire-memory__memory_propose",
-					"mcp__plugin_vaultwire-memory_vaultwire-memory__memory_recall",
-					"--disallowedTools",
-					"Bash",
-					"Edit",
-					"Write",
-				]
-			: ["-p", "--no-session", "--no-builtin-tools", "-e", load, text];
+			? claudeArgs({
+					prompt: text,
+					pluginDir: load.path,
+					mcpConfigPath: load.mcpConfigPath ?? "",
+					settingsPath: load.settingsPath ?? "",
+				})
+			: piArgs({ prompt: text, extensionPath: load.path });
 	const { stdout } = await run(host, args, {
 		cwd: isolated.repositories.alpha,
-		env,
+		env: smokeEnv(process.env, memoryEnv(isolated, { caPath })),
 		timeout: HOST_PROMPT_TIMEOUT_MS,
 		maxBuffer: 16 * 1024 * 1024,
 	});
@@ -148,12 +187,17 @@ async function prompt(
 async function main(): Promise<number> {
 	const work = await mkdtemp(join(tmpdir(), "vw-measure-smoke-"));
 	const homes: IsolatedHome[] = [];
-	const worker = await startLocalWorker({ directory: join(work, "worker") });
-	const desk = await openConsentDesk(worker);
+	let worker: LocalWorker | undefined;
+	let desk: ConsentDesk | undefined;
 	const results: PairResult[] = [];
 	try {
+		worker = await startLocalWorker({ directory: join(work, "worker") });
+		desk = await openConsentDesk(worker);
 		const vaultToken = await issueVaultToken(worker);
-		const ready = new Map<HostName, { isolated: IsolatedHome; load: string }>();
+		const ready = new Map<
+			HostName,
+			{ isolated: IsolatedHome; load: HostLoad }
+		>();
 		const skipped = new Map<HostName, PairReason>();
 		for (const host of HOSTS) {
 			const reason = await unavailable(host);
@@ -179,8 +223,8 @@ async function main(): Promise<number> {
 				isolated,
 				load:
 					host === "claude"
-						? await claudePluginDir(work, bundles)
-						: (bundles.extension ?? ""),
+						? await claudeLoad(work, bundles)
+						: { path: bundles.extension ?? "" },
 			});
 		}
 		for (const writer of HOSTS)
@@ -253,8 +297,8 @@ async function main(): Promise<number> {
 				);
 			}
 	} finally {
-		await desk.close();
-		await worker.stop();
+		await desk?.close();
+		await worker?.stop();
 		for (const home of homes)
 			await rm(home.root, { recursive: true, force: true });
 		await rm(work, { recursive: true, force: true });
