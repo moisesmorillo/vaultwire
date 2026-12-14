@@ -76,3 +76,14 @@ export function captureVaultState(storage: DurableObjectStorage) {
 export function dropAdmissionRoute(storage: DurableObjectStorage): void {
 	storage.sql.exec("ALTER TABLE operation_admissions DROP COLUMN route");
 }
+
+/**
+ * Remove the schema-17 `transfer_grants.guide_records` column from an initialized vault, so a
+ * test can form an exact schema-16 or older upgrade fixture. SQLite restores the pre-17 catalog
+ * text exactly.
+ */
+export function dropTransferGrantGuideRecords(
+	storage: DurableObjectStorage,
+): void {
+	storage.sql.exec("ALTER TABLE transfer_grants DROP COLUMN guide_records");
+}

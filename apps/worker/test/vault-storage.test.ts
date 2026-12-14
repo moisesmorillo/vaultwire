@@ -52,14 +52,20 @@ describe("Vault SQLite persistence", () => {
 	it("uses generated relational DDL and keeps engine-specific FTS DDL separate", () => {
 		const routeStatement =
 			"ALTER TABLE `operation_admissions` ADD `route` text;";
+		const recordsStatement =
+			"ALTER TABLE `transfer_grants` ADD `guide_records` text;";
 		const created = RELATIONAL_SCHEMA_STATEMENTS.filter(
-			(statement) => statement !== routeStatement,
+			(statement) =>
+				statement !== routeStatement && statement !== recordsStatement,
 		);
 		const admissions = created.find((statement) =>
 			statement.startsWith("CREATE TABLE `operation_admissions`"),
 		);
-		if (admissions === undefined)
-			throw new Error("Generated admission table is missing");
+		const grants = created.find((statement) =>
+			statement.startsWith("CREATE TABLE `transfer_grants`"),
+		);
+		if (admissions === undefined || grants === undefined)
+			throw new Error("Generated admission or grant table is missing");
 		const relationalDdl = created
 			.join("\n")
 			.replace(
@@ -68,6 +74,13 @@ describe("Vault SQLite persistence", () => {
 					"`state` text NOT NULL,\n",
 					"`state` text NOT NULL, route TEXT CHECK (route IN ('mcp','rest')),\n",
 				),
+			)
+			.replace(
+				grants,
+				grants.replace(
+					"`used_at` integer,\n",
+					"`used_at` integer, guide_records TEXT,\n",
+				),
 			);
 		expect(SCHEMA.startsWith(relationalDdl)).toBe(true);
 		const ftsDdl = SCHEMA.slice(relationalDdl.length).trim();
@@ -75,13 +88,14 @@ describe("Vault SQLite persistence", () => {
 		expect(ftsDdl).toContain(
 			"tokenize = 'trigram case_sensitive 0 remove_diacritics 1'",
 		);
-		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(60);
-		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-5)).toBe(routeStatement);
+		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(61);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-6)).toBe(routeStatement);
 		expect(
-			RELATIONAL_SCHEMA_STATEMENTS.slice(-4).every((statement) =>
+			RELATIONAL_SCHEMA_STATEMENTS.slice(-5, -1).every((statement) =>
 				/^CREATE (TABLE|INDEX) `memory_recall_/.test(statement),
 			),
 		).toBe(true);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-1)).toBe(recordsStatement);
 	});
 
 	it("initializes the frozen schema and canonical metadata", async () => {

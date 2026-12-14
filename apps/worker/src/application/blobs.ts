@@ -57,7 +57,9 @@ export type BlobMetadataReadResult =
 export interface BlobVaultGateway {
 	/**
 	 * Check current policy and ticket state before using external stored bytes. `guideTokens` are
-	 * the MCP `guide_tokens` of the call. Only an MCP gateway forwards them.
+	 * the MCP `guide_tokens` of the call. Only an MCP gateway forwards them. `uploadGrant` is the
+	 * token hash of the signed upload grant whose `PUT` this is. Only a REST gateway forwards it,
+	 * and the Vault then gates the publication on the records that the grant stored at issue.
 	 */
 	commitBlob(
 		context: AuthorizationContext,
@@ -65,13 +67,20 @@ export interface BlobVaultGateway {
 		ticketId: string,
 		key?: IdempotencyKey,
 		guideTokens?: readonly string[],
+		uploadGrant?: string,
 	): Promise<TextMutationResult>;
-	/** Bind the full intent and replay a matching receipt under current policy before storage. */
+	/**
+	 * Bind the full intent and replay a matching receipt under current policy before storage.
+	 * Then the write gate runs, so a refusal stores no bytes. `guideTokens` and `uploadGrant` have
+	 * the same meaning and route rules as in {@link BlobVaultGateway.commitBlob}.
+	 */
 	authorizeBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		admissionId: string,
 		key?: IdempotencyKey,
+		guideTokens?: readonly string[],
+		uploadGrant?: string,
 	): Promise<BlobAuthorizationResult>;
 	/**
 	 * Select immutable blob metadata under the active response ticket and current read policy.

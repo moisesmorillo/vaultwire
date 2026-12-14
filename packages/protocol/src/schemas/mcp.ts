@@ -436,7 +436,8 @@ const McpTransferSizeSchema = z
 
 /**
  * Ask for one signed upload URL. The grant is create-only at `path` in `epoch` and binds the
- * declared `sha256` digest and `size` in bytes.
+ * declared `sha256` digest and `size` in bytes. `guide_tokens` prove the folder guides of `path`;
+ * the grant keeps that proof, and the upload publishes only while the guides are unchanged.
  */
 export const McpBeginAttachmentUploadInputSchema = z
 	.object({
@@ -444,6 +445,7 @@ export const McpBeginAttachmentUploadInputSchema = z
 		epoch: EpochSchema,
 		sha256: McpAttachmentDigestSchema,
 		size: McpTransferSizeSchema,
+		guide_tokens: GuideTokensInputSchema.optional(),
 	})
 	.strict();
 

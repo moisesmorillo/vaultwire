@@ -3,6 +3,7 @@ import {
 	type ActiveFolderGuideConfig,
 	compareGuideChain,
 	type GuideChain,
+	type GuideDeliveryRecord,
 	type GuideGateFailure,
 	type GuideWriteGate,
 	isGuidePath,
@@ -104,8 +105,8 @@ export function ensureGuideTokenKey(tx: VaultTransaction): string | undefined {
 }
 
 /**
- * Run the MCP write gate for `path` inside the caller transaction. It is synchronous: the Vault
- * verified the tokens before the transaction. The order is fixed. An `invalid` gate refuses with
+ * Run the write gate for `path` inside the caller transaction. It is synchronous: the Vault
+ * verified the records before the transaction. The order is fixed. An `invalid` gate refuses with
  * `guide_config_invalid`. A guide path, live or not, refuses with `guide_protected`. Otherwise the
  * live chain of `path` and the current epoch, both read here, go to {@link compareGuideChain}.
  * Returns `undefined` when the write may continue. It writes nothing.
@@ -115,17 +116,43 @@ export function checkGuideGateInTransaction(
 	gate: GuideWriteGate,
 	path: string,
 ): GuideGateFailure | undefined {
-	if (gate.kind === "invalid") return { kind: "guide_config_invalid" };
-	if (isGuidePath(path, gate.config)) return { kind: "guide_protected" };
+	const checked = passGuideGateInTransaction(tx, gate, path);
+	return checked.ok ? undefined : checked.failure;
+}
+
+/**
+ * Run the write gate for `path` as {@link checkGuideGateInTransaction} does, and on a pass return
+ * the delivery record of each guide in the live chain: the current epoch, the guide path, and the
+ * revision that this transaction selected, nearest the root first, at most 8. An empty chain
+ * returns no records. A passing gate verified every returned record, so a signed upload grant can
+ * store them as the chain that the caller proved at issue. It writes nothing.
+ */
+export function passGuideGateInTransaction(
+	tx: VaultTransaction,
+	gate: GuideWriteGate,
+	path: string,
+):
+	| { ok: true; records: GuideDeliveryRecord[] }
+	| { ok: false; failure: GuideGateFailure } {
+	if (gate.kind === "invalid")
+		return { ok: false, failure: { kind: "guide_config_invalid" } };
+	if (isGuidePath(path, gate.config))
+		return { ok: false, failure: { kind: "guide_protected" } };
 	const epoch = tx
 		.select({ value: meta.value })
 		.from(meta)
 		.where(eq(meta.key, "epoch"))
 		.all()[0]?.value;
 	if (epoch === undefined) throw new Error("Missing vault epoch metadata");
-	return compareGuideChain(
-		readGuideChain(tx, path, gate.config),
-		gate.verified,
-		epoch,
-	);
+	const chain = readGuideChain(tx, path, gate.config);
+	const failure = compareGuideChain(chain, gate.verified, epoch);
+	if (failure !== undefined) return { ok: false, failure };
+	return {
+		ok: true,
+		records: chain.guides.map((guide) => ({
+			epoch,
+			path: guide.path,
+			rev: guide.rev,
+		})),
+	};
 }

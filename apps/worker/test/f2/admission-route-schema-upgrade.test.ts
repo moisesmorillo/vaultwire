@@ -3,7 +3,10 @@ import {
 	initializeVaultStorage,
 	SCHEMA_VERSION,
 } from "@worker/infrastructure/sqlite/schema";
-import { dropAdmissionRoute } from "@worker/test-fixtures/admission";
+import {
+	dropAdmissionRoute,
+	dropTransferGrantGuideRecords,
+} from "@worker/test-fixtures/admission";
 import { dropRecallTables } from "@worker/test-fixtures/memory-schema";
 import { describe, expect, it, vi } from "vitest";
 
@@ -30,10 +33,14 @@ function metaValue(storage: DurableObjectStorage, key: string): unknown {
 		.toArray()[0]?.value;
 }
 
-/** Turn an initialized vault into an exact schema-14 store by removing the route column. */
+/**
+ * Turn an initialized vault into an exact schema-14 store by removing the route column, the
+ * schema-16 recall tables, and the schema-17 grant guide records column.
+ */
 function downgradeToSchema14(storage: DurableObjectStorage): void {
 	dropAdmissionRoute(storage);
 	dropRecallTables(storage);
+	dropTransferGrantGuideRecords(storage);
 	storage.sql.exec("UPDATE meta SET value = '14' WHERE key = 'schema_version'");
 }
 
@@ -68,11 +75,11 @@ function freshVault(label: string) {
 }
 
 describe("schema-15 admission route", () => {
-	it("creates a fresh vault at schema 16 with a nullable, checked route column", async () => {
-		expect(SCHEMA_VERSION).toBe(16);
+	it("creates a fresh vault with a nullable, checked route column", async () => {
+		expect(SCHEMA_VERSION).toBe(17);
 		await runInDurableObject(freshVault("route-fresh"), (_instance, state) => {
 			const storage = state.storage;
-			expect(metaValue(storage, "schema_version")).toBe("16");
+			expect(metaValue(storage, "schema_version")).toBe("17");
 			expect(admissionsSql(storage)).toContain(
 				"route TEXT CHECK (route IN ('mcp','rest'))",
 			);
@@ -124,7 +131,7 @@ describe("schema-15 admission route", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "16" } : row,
+						row.key === "schema_version" ? { ...row, value: "17" } : row,
 					),
 				);
 				expect(
@@ -179,6 +186,7 @@ describe("schema-15 admission route", () => {
 			(_instance, state) => {
 				const storage = state.storage;
 				dropRecallTables(storage);
+				dropTransferGrantGuideRecords(storage);
 				storage.sql.exec(
 					"UPDATE meta SET value = '14' WHERE key = 'schema_version'",
 				);
@@ -199,7 +207,7 @@ describe("schema-15 admission route", () => {
 				expect(() => initializeVaultStorage(storage, ...keepIdentity)).toThrow(
 					/Incompatible vault table: operation_admissions/,
 				);
-				expect(metaValue(storage, "schema_version")).toBe("16");
+				expect(metaValue(storage, "schema_version")).toBe("17");
 			},
 		);
 	});

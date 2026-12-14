@@ -170,7 +170,7 @@ const worker = createWorker(
 			},
 			queryNotes: async (...args) => await stub.queryNotes(...args),
 			issueTransferGrant: async (...args) =>
-				await stub.issueTransferGrant(...args),
+				await vault.issueTransferGrant(...args),
 			findTransferGrant: async (...args) =>
 				await stub.findTransferGrant(...args),
 			markTransferGrantUsed: async (...args) =>

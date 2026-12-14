@@ -1,0 +1,1 @@
+ALTER TABLE `transfer_grants` ADD `guide_records` text;

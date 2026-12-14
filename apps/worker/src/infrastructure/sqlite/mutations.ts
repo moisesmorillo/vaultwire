@@ -286,13 +286,18 @@ export class SqliteMutationCoordinator {
 		});
 	}
 
-	/** Bind the upload ticket on `route` and check receipts in one RPC, before external content effects. */
+	/**
+	 * Bind the upload ticket on `route` and check receipts in one RPC, before external content
+	 * effects. `gate` is the write gate of the upload. It runs in the preflight transaction after
+	 * any receipt replay and the ticket check, so a refusal stores no bytes.
+	 */
 	async authorizeBlob(
 		context: AuthorizationContext,
 		intent: TextMutationIntent,
 		admissionId: string,
 		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		gate?: GuideWriteGate,
 	): Promise<BlobAuthorizationResult> {
 		if (intent.op !== "put")
 			return { ok: false, failure: { kind: "invalid_request" } };
@@ -306,8 +311,14 @@ export class SqliteMutationCoordinator {
 		try {
 			const operation = await prepareOperation(context, intent);
 			return (
-				this.preflight(context, operation, authorized.ticket.id, route, key) ??
-				authorized
+				this.preflight(
+					context,
+					operation,
+					authorized.ticket.id,
+					route,
+					key,
+					gate,
+				) ?? authorized
 			);
 		} catch (error) {
 			if (error instanceof AdmissionDenied)
@@ -415,13 +426,19 @@ export class SqliteMutationCoordinator {
 		this.admissions.assertPreconditionsInTransaction(tx, context, operation);
 	}
 
-	/** Recheck current policy, active ticket, and route before a blob adapter performs asynchronous metadata I/O. */
+	/**
+	 * Recheck current policy, active ticket, and route before a blob adapter performs asynchronous
+	 * storage or metadata I/O. A matching receipt replays first. With `gate`, the write gate then
+	 * runs on the first operation path after the ticket check (see
+	 * {@link SqliteMutationCoordinator.guideGateInTransaction}).
+	 */
 	preflight(
 		context: AuthorizationContext,
 		operation: PreparedOperation,
 		ticketId: string,
 		route: AdmissionRoute,
 		key?: IdempotencyKey,
+		gate?: GuideWriteGate,
 	): TextMutationResult | undefined {
 		return this.db.transaction((tx) => {
 			try {
@@ -458,7 +475,15 @@ export class SqliteMutationCoordinator {
 					return { ok: false, failure: error.failure };
 				throw error;
 			}
-			return undefined;
+			return this.guideGateInTransaction(
+				tx,
+				context,
+				ticketId,
+				route,
+				key,
+				gate,
+				operation.descriptor.paths[0],
+			);
 		});
 	}
 
@@ -551,9 +576,10 @@ export class SqliteMutationCoordinator {
 	}
 
 	/**
-	 * Run the MCP write gate for the target `path` inside `tx`, after the ticket checks and before
-	 * the precondition. It runs only on the `mcp` route with a `gate`, so REST and a disabled
-	 * feature never meet it. A definitive refusal (`guide_required`, `guide_protected`,
+	 * Run the write gate for the target `path` inside `tx`, after the ticket checks and before the
+	 * precondition. A `tokens` gate runs only on the `mcp` route, and an `upload_grant` gate only on
+	 * the `rest` route of a signed upload. Without a gate (a disabled feature, or any other REST
+	 * write) nothing runs. A definitive refusal (`guide_required`, `guide_protected`,
 	 * `guide_unusable`) deletes only the claim row of this exact admission, client, and key, so an
 	 * immediate retry with the same key can claim it again. The admission row stays until
 	 * response settlement, and its later cleanup cannot remove a newer claim. The caller must
@@ -571,8 +597,8 @@ export class SqliteMutationCoordinator {
 		gate: GuideWriteGate | undefined,
 		path: string | undefined,
 	): TextMutationResult | undefined {
-		if (gate === undefined || route !== "mcp" || path === undefined)
-			return undefined;
+		if (gate === undefined || path === undefined) return undefined;
+		if (route !== (gate.source === "tokens" ? "mcp" : "rest")) return undefined;
 		const failure = checkGuideGateInTransaction(tx, gate, path);
 		if (failure === undefined) return undefined;
 		if (key !== undefined && isDefinitiveGuideRefusal(failure))
@@ -591,7 +617,7 @@ export class SqliteMutationCoordinator {
 	/**
 	 * Check policy, replay receipts, and atomically consume, publish, and store successful
 	 * results. A replay returns before the ticket checks; the ticket must then carry `route`.
-	 * With `gate`, the MCP write gate runs on the first operation path after the ticket checks and
+	 * With `gate`, the write gate runs on the first operation path after the ticket checks and
 	 * before the precondition (see {@link SqliteMutationCoordinator.guideGateInTransaction}).
 	 */
 	commit(

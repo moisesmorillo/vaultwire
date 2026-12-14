@@ -30,6 +30,7 @@ A tool error has `isError: true` and a `code` in `structuredContent`. Each error
 - `scan_limited` true (in `search_notes` or in `query_notes` coverage): the scan stopped early, so more notes can match. Use a narrower `prefix` or `glob`.
 - `frontmatter_invalid`, `frontmatter_too_large`, or `frontmatter_not_mapping` in `query_notes` errors: that note never matches. Tell the user if the note is important.
 - `guide_required`: you did not pass a current `guide_token` for each guide that `missing` names. Read the `missing` guides with one `read_notes` call. Then send the same write again with the new tokens in `guide_tokens` and the same key.
+- `guide_required` from the `PUT` to an `upload_url` (HTTP `428`): the same URL fails again until it expires. Read the `missing` guides with one `read_notes` call. Then call `begin_attachment_upload` again with the new tokens in `guide_tokens`, and send the file to the new `upload_url`.
 - `guide_protected`: the path is a folder guide. Only the owner edits guides, in Obsidian. Do not retry.
 - `guide_unusable`: a guide of this folder cannot be used. Do not write there. Tell the user that the owner must fix the guide.
 - `guide_config_invalid`: the server configuration is not valid. Stop, and tell the user that the server configuration is invalid.

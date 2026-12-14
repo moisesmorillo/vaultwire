@@ -35,13 +35,15 @@ const TRANSFER_TOKEN_BYTES = 32;
 export interface AttachmentTransferGateway {
 	/**
 	 * Store one grant under `request.token_hash` for the issuing `context`. An upload checks the
-	 * create-only precondition, scope, revocation, and epoch. A download checks that `etag` is
-	 * still current. Both prune expired rows and refuse a client above
-	 * `MAX_OPEN_TRANSFER_GRANTS` with `admission_limited`.
+	 * create-only precondition, scope, revocation, and epoch. On the MCP route with folder guides
+	 * on, it also runs the write gate with `guideTokens` and stores the proven chain records. A
+	 * download checks that `etag` is still current. Both prune expired rows and refuse a client
+	 * above `MAX_OPEN_TRANSFER_GRANTS` with `admission_limited`.
 	 */
 	issueTransferGrant(
 		context: AuthorizationContext,
 		request: TransferGrantIssueRequest,
+		guideTokens?: readonly string[],
 	): Promise<TransferGrantIssueResult>;
 	/**
 	 * Find a live grant of `kind` by token hash. Unknown, expired, other-kind, and used download
@@ -145,8 +147,9 @@ export type BeginAttachmentUploadOutcome =
 /**
  * Issue one signed create-only upload URL. The order is: scope `vault:write`, the current epoch
  * against `input.epoch`, a configured public origin (else `not_implemented`), then the durable
- * grant with the create-only path check and the per-client cap. Only the token hash reaches
- * storage. The final create-only check runs again at commit.
+ * grant with the folder-guide write gate of `input.guide_tokens`, the create-only path check, and
+ * the per-client cap. Only the token hash reaches storage. The gate and the final create-only
+ * check run again at the `PUT`.
  */
 export async function beginMcpAttachmentUpload(
 	gateway: Pick<TextVaultGateway, "getCurrentEpoch"> &
@@ -172,14 +175,18 @@ export async function beginMcpAttachmentUpload(
 		return { ok: false, failure: { kind: "not_implemented" }, epoch };
 	let issued: TransferGrantIssueResult;
 	try {
-		issued = await gateway.issueTransferGrant(identity, {
-			kind: "upload",
-			token_hash: tokenHash,
-			path: input.path,
-			epoch: input.epoch,
-			hash: input.sha256,
-			size: input.size,
-		});
+		issued = await gateway.issueTransferGrant(
+			identity,
+			{
+				kind: "upload",
+				token_hash: tokenHash,
+				path: input.path,
+				epoch: input.epoch,
+				hash: input.sha256,
+				size: input.size,
+			},
+			input.guide_tokens,
+		);
 	} catch (error) {
 		return { ok: false, failure: unexpectedFailure(error), epoch };
 	}
@@ -252,8 +259,11 @@ export async function issueAttachmentDownloadUrl(
  * blob path (`executeBlobPut`) with the grant declaration, the create-only precondition, the grant
  * epoch, and the grant idempotency key. So a retry after a commit replays the stored receipt and
  * reads no body. A failure before the commit, such as `blob_integrity_mismatch`, leaves the grant
- * open until it expires. A create-only conflict at commit returns `path_occupied`, as in MCP. The
- * grant is marked used only after a successful commit. That mark is best effort: a lost mark
+ * open until it expires. A create-only conflict at commit returns `path_occupied`, as in MCP.
+ * The blob authorization and the commit carry `tokenHash`, so the Vault gates both on the
+ * folder-guide records that the grant stored at issue. A guide refusal also leaves the grant open
+ * until it expires; a new `begin_attachment_upload` with fresh tokens gets a new grant. The grant
+ * is marked used only after a successful commit. That mark is best effort: a lost mark
  * leaves the replay path intact.
  */
 export async function executeGrantedUpload(
@@ -272,8 +282,25 @@ export async function executeGrantedUpload(
 		precondition: { kind: "absent" },
 		epoch: grant.epoch,
 	});
+	const granted: BlobPutGateway = {
+		beginMutation: (...args) => gateway.beginMutation(...args),
+		finishAdmission: (...args) => gateway.finishAdmission(...args),
+		/** Authorize the bytes under the guide records of this grant. */
+		authorizeBlob: (context, intent, admissionId, key) =>
+			gateway.authorizeBlob(
+				context,
+				intent,
+				admissionId,
+				key,
+				undefined,
+				tokenHash,
+			),
+		/** Publish the bytes under the guide records of this grant. */
+		commitBlob: (context, intent, ticketId, key) =>
+			gateway.commitBlob(context, intent, ticketId, key, undefined, tokenHash),
+	};
 	const result = await executeBlobPut(
-		gateway,
+		granted,
 		store,
 		grant.context,
 		descriptor,

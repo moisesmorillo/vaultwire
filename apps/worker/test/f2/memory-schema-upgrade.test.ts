@@ -93,9 +93,9 @@ function freshVault(label: string) {
 }
 
 describe("schema-11 memory tables", () => {
-	it("creates a fresh vault at schema 16 with every memory table", async () => {
+	it("creates a fresh vault at schema 17 with every memory table", async () => {
 		await runInDurableObject(freshVault("memory-fresh"), (_instance, state) => {
-			expect(metaValue(state.storage, "schema_version")).toBe("16");
+			expect(metaValue(state.storage, "schema_version")).toBe("17");
 			expect(memoryTables(state.storage)).toEqual(
 				[
 					...MEMORY_TABLES,
@@ -129,14 +129,14 @@ describe("schema-11 memory tables", () => {
 						.toArray(),
 				};
 				initializeVaultStorage(storage, ...keepIdentity);
-				expect(metaValue(storage, "schema_version")).toBe("16");
+				expect(metaValue(storage, "schema_version")).toBe("17");
 				expect(
 					storage.sql
 						.exec("SELECT key, value FROM meta ORDER BY key")
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "16" } : row,
+						row.key === "schema_version" ? { ...row, value: "17" } : row,
 					),
 				);
 				expect(

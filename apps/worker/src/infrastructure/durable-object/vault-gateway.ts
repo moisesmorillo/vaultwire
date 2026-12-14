@@ -21,8 +21,11 @@ export type VaultGateway = TextVaultGateway &
  * from the matched Worker route, so no request or tool argument can set it. Other calls pass
  * through unchanged.
  *
- * The three commit RPCs also carry the MCP `guide_tokens` that the application passes, but only on
- * the `mcp` route. A REST gateway drops them, so `/v1` never sends tokens to the Vault.
+ * The three commit RPCs, `authorizeBlob`, and `issueTransferGrant` also carry the MCP
+ * `guide_tokens` that the application passes, but only on the `mcp` route. A REST gateway drops
+ * them, so `/v1` never sends tokens to the Vault. The two blob RPCs carry the token hash of a
+ * signed upload grant only on the `rest` route, where the capability upload runs; an MCP gateway
+ * drops it.
  *
  * @param stub - Vault Durable Object stub, or an object with the same RPC methods.
  * @param route - Authenticated Worker route of every call made through the returned gateway.
@@ -50,9 +53,42 @@ export function bindVaultRoute(
 						guideTokens,
 					)
 				: await stub.commitText(context, intent, ticketId, content, route, key),
-		authorizeBlob: async (context, intent, admissionId, key) =>
-			await stub.authorizeBlob(context, intent, admissionId, route, key),
-		commitBlob: async (context, intent, ticketId, key, guideTokens) =>
+		authorizeBlob: async (
+			context,
+			intent,
+			admissionId,
+			key,
+			guideTokens,
+			uploadGrant,
+		) =>
+			route === "mcp" && guideTokens !== undefined
+				? await stub.authorizeBlob(
+						context,
+						intent,
+						admissionId,
+						route,
+						key,
+						guideTokens,
+					)
+				: route === "rest" && uploadGrant !== undefined
+					? await stub.authorizeBlob(
+							context,
+							intent,
+							admissionId,
+							route,
+							key,
+							undefined,
+							uploadGrant,
+						)
+					: await stub.authorizeBlob(context, intent, admissionId, route, key),
+		commitBlob: async (
+			context,
+			intent,
+			ticketId,
+			key,
+			guideTokens,
+			uploadGrant,
+		) =>
 			route === "mcp" && guideTokens !== undefined
 				? await stub.commitBlob(
 						context,
@@ -62,7 +98,17 @@ export function bindVaultRoute(
 						key,
 						guideTokens,
 					)
-				: await stub.commitBlob(context, intent, ticketId, route, key),
+				: route === "rest" && uploadGrant !== undefined
+					? await stub.commitBlob(
+							context,
+							intent,
+							ticketId,
+							route,
+							key,
+							undefined,
+							uploadGrant,
+						)
+					: await stub.commitBlob(context, intent, ticketId, route, key),
 		readBlobMetadata: async (context, request, admissionId, guide) =>
 			await stub.readBlobMetadata(context, request, route, admissionId, guide),
 		finishAdmission: async (...args: Parameters<typeof stub.finishAdmission>) =>
@@ -118,9 +164,10 @@ export function bindVaultRoute(
 			await stub.search(...args),
 		queryNotes: async (...args: Parameters<typeof stub.queryNotes>) =>
 			await stub.queryNotes(...args),
-		issueTransferGrant: async (
-			...args: Parameters<typeof stub.issueTransferGrant>
-		) => await stub.issueTransferGrant(...args),
+		issueTransferGrant: async (context, request, guideTokens) =>
+			route === "mcp" && guideTokens !== undefined
+				? await stub.issueTransferGrant(context, request, route, guideTokens)
+				: await stub.issueTransferGrant(context, request, route),
 		findTransferGrant: async (
 			...args: Parameters<typeof stub.findTransferGrant>
 		) => await stub.findTransferGrant(...args),
