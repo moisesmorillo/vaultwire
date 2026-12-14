@@ -6,8 +6,10 @@ import {
 import {
 	decideMemoryRecallAdmission,
 	foldMemoryText,
+	joinMemorySemanticHits,
 	MEMORY_RRF_K,
 	type MemoryRecallCandidate,
+	memoryRecallDeadline,
 	memoryRecallSnippet,
 	rankMemoryRecall,
 } from "@worker/application/memory-recall";
@@ -382,5 +384,64 @@ describe("rankMemoryRecall cost", () => {
 		const terms = memoryQueryTerms(query);
 		expect(terms).toHaveLength(32);
 		expect(fastestRunMs(() => rankMemoryRecall(terms, rows))).toBeLessThan(50);
+	});
+});
+
+describe("memoryRecallDeadline", () => {
+	it("uses the smaller of 550 ms and the host budget less 100 ms", () => {
+		expect(memoryRecallDeadline(undefined)).toBe(550);
+		expect(memoryRecallDeadline(700)).toBe(550);
+		expect(memoryRecallDeadline(600)).toBe(500);
+		expect(memoryRecallDeadline(250)).toBe(150);
+		expect(memoryRecallDeadline(50)).toBe(0);
+	});
+});
+
+describe("joinMemorySemanticHits", () => {
+	/** One hit of `n` in `epoch` at `rev` with `score`. */
+	function hit(n: number, score: number, rev = 1, epoch = "e") {
+		return {
+			vectorId: `v${n}`,
+			score,
+			metadata: { memory_id: id(n), rev, epoch },
+		};
+	}
+
+	const candidates = [
+		{ ...row(1, "c", "c"), epoch: "e", rev: 1 },
+		{ ...row(2, "c", "c"), epoch: "e", rev: 2 },
+		{ ...row(3, "c", "c"), scope: "general" as const, epoch: "e", rev: 1 },
+	];
+
+	it("keeps hits of the live revision and epoch in their own scope, best score first", () => {
+		expect(
+			joinMemorySemanticHits(candidates, {
+				project: [hit(1, 0.7), hit(2, 0.9, 2)],
+				general: [hit(3, 0.8)],
+			}),
+		).toEqual([id(2), id(3), id(1)]);
+	});
+
+	it("drops a stale revision, another epoch, another scope and a low score", () => {
+		expect(
+			joinMemorySemanticHits(candidates, {
+				project: [
+					hit(2, 0.9, 1),
+					hit(1, 0.9, 1, "old"),
+					hit(3, 0.9),
+					hit(1, 0.5),
+				],
+				general: [hit(1, 0.9)],
+			}),
+		).toEqual([]);
+	});
+
+	it("keeps the first hit of a duplicate memory ID", () => {
+		expect(
+			joinMemorySemanticHits(candidates, {
+				project: [hit(1, 0.9), hit(1, 0.6)],
+				general: null,
+			}),
+		).toEqual([id(1)]);
 	});
 });

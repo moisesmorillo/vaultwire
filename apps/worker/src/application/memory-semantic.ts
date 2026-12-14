@@ -11,6 +11,12 @@ export const MEMORY_EMBEDDING_DIMENSIONS = 1024;
 /** Embedding model of the shared memory index `vaultwire-memory-bge-m3-v1`. */
 export const MEMORY_EMBEDDING_MODEL = "@cf/baai/bge-m3";
 
+/**
+ * Lowest cosine score of a semantic hit that recall uses (owner decision B-3). The measured
+ * no-match maximum of bge-m3 on the synthetic fixtures is 0.508.
+ */
+export const MEMORY_SEMANTIC_MIN_SCORE = 0.55;
+
 /** Embedding model port. */
 export interface MemoryEmbedder {
 	/**

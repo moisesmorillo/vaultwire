@@ -1772,9 +1772,9 @@ describe("memory recall over the live projection", () => {
 	 * Recall `query` in a new turn as the fixture grant. Returns one array of memory ID, ETag
 	 * and conclusion per snippet. A refusal fails the test.
 	 */
-	function recall(fixture: TextStoreFixture, query = "worker runtime") {
+	async function recall(fixture: TextStoreFixture, query = "worker runtime") {
 		turn += 1;
-		const reply = new SqliteMemoryRecall(fixture.storage, {
+		const reply = await new SqliteMemoryRecall(fixture.storage, {
 			projection: fixture.projection,
 			now: () => 1_000_000 + turn * 61_000,
 		}).recall(RECALLER, { query, session: "session-0001", turn }, true);
@@ -1796,7 +1796,7 @@ describe("memory recall over the live projection", () => {
 	it("returns the live revision after an edit", async () => {
 		await withTextStore(async (fixture) => {
 			await seedHead(fixture);
-			expect(recall(fixture)).toEqual([
+			expect(await recall(fixture)).toEqual([
 				[ID, formatETag(TEXT_FIXTURE_EPOCH, 1), NOTE.learning],
 			]);
 			await put(
@@ -1804,7 +1804,7 @@ describe("memory recall over the live projection", () => {
 				HEAD,
 				noteText({ learning: "Use the Workers runtime again." }),
 			);
-			expect(recall(fixture)).toEqual([
+			expect(await recall(fixture)).toEqual([
 				[
 					ID,
 					formatETag(TEXT_FIXTURE_EPOCH, 2),
@@ -1826,7 +1826,7 @@ describe("memory recall over the live projection", () => {
 				[[1, "absent"]],
 			);
 			expect(openIssues(fixture)).toEqual([["invalid", PROJECT, ID]]);
-			expect(recall(fixture)).toEqual([
+			expect(await recall(fixture)).toEqual([
 				[ID, formatETag(TEXT_FIXTURE_EPOCH, 2), secret],
 			]);
 			await put(
@@ -1848,9 +1848,9 @@ describe("memory recall over the live projection", () => {
 		await withTextStore(async (fixture) => {
 			await seedHead(fixture);
 			await remove(fixture, HEAD);
-			expect(recall(fixture)).toEqual([]);
+			expect(await recall(fixture)).toEqual([]);
 			await restore(fixture, HEAD, 1, "restore-key-0002");
-			expect(recall(fixture)).toEqual([]);
+			expect(await recall(fixture)).toEqual([]);
 		});
 	});
 
@@ -1858,9 +1858,9 @@ describe("memory recall over the live projection", () => {
 		await withTextStore(async (fixture) => {
 			await seedHead(fixture);
 			await rename(fixture, HEAD, HEAD2);
-			expect(recall(fixture)).toEqual([]);
+			expect(await recall(fixture)).toEqual([]);
 			await rename(fixture, HEAD2, HEAD);
-			expect(recall(fixture)).toEqual([
+			expect(await recall(fixture)).toEqual([
 				[ID, formatETag(TEXT_FIXTURE_EPOCH, 3), NOTE.learning],
 			]);
 		});
@@ -1881,7 +1881,7 @@ describe("memory recall over the live projection", () => {
 				noteText({ memoryId: ID2, scope: OTHER_PROJECT }),
 			);
 			expect(registry(fixture)).toHaveLength(1);
-			expect(recall(fixture)).toEqual([]);
+			expect(await recall(fixture)).toEqual([]);
 		});
 	});
 });

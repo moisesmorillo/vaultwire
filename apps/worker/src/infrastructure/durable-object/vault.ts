@@ -104,8 +104,10 @@ import type {
 	MemoryClientRevocation,
 	MemoryOwnerActionOutcome,
 } from "@worker/application/memory-owner";
+import type { MemorySemanticPorts } from "@worker/application/memory-semantic";
 import type { Env } from "@worker/env";
 import { isMemoryEnabled } from "@worker/infrastructure/auth/oauth";
+import { cloudflareMemorySemantic } from "@worker/infrastructure/cloudflare/memory-semantic";
 import { R2BlobGcStore } from "@worker/infrastructure/r2/blob-gc";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { R2PackedArchiveStore } from "@worker/infrastructure/r2/packed-export";
@@ -204,6 +206,16 @@ export class Vault extends DurableObject<Env> {
 	private readonly memoryCaptureStore: SqliteMemoryCapture;
 	/** Literal recall over the registry, with the recall counts. */
 	private readonly memoryRecallStore: SqliteMemoryRecall;
+	/**
+	 * Workers AI and Vectorize ports of the semantic memory path, or `null` when a binding is
+	 * missing. Then recall is literal-only and the indexer does nothing.
+	 */
+	private readonly memorySemantic: MemorySemanticPorts | null;
+	/**
+	 * Random ID of this Vault instance. The external-call ledger tags each call with it, so a new
+	 * instance can tell the calls of an older instance, which never settle.
+	 */
+	private readonly instanceId = crypto.randomUUID();
 	private readonly mutationCoordinator: SqliteMutationCoordinator;
 	private readonly textStore: SqliteTextStore;
 	private readonly measurementStore: SqliteMeasurementsStore;
@@ -276,10 +288,13 @@ export class Vault extends DurableObject<Env> {
 			},
 		);
 		const memoryInFlight = new MemoryInFlight();
+		this.memorySemantic = cloudflareMemorySemantic(env);
 		this.memoryRecallStore = new SqliteMemoryRecall(ctx.storage, {
 			projection: memoryProjection,
 			now: Date.now,
 			inFlight: memoryInFlight,
+			semantic: this.memorySemantic,
+			instanceId: this.instanceId,
 		});
 		this.memoryCaptureStore = new SqliteMemoryCapture(ctx.storage, {
 			projection: memoryProjection,
@@ -663,11 +678,10 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Run one recall of `POST /memory/v1/recall` in one transaction (see
-	 * `SqliteMemoryRecall.recall`). The owner recall switch of the grant is read in the same
-	 * synchronous call.
+	 * Run one hybrid recall of `POST /memory/v1/recall` (see `SqliteMemoryRecall.recall`). The
+	 * owner recall switch of the grant is read when the call starts.
 	 */
-	memoryRecall(context: unknown, request: unknown): MemoryRecallReply {
+	memoryRecall(context: unknown, request: unknown): Promise<MemoryRecallReply> {
 		const identity = MemoryAuthorizationContextSchema.parse(context);
 		const parsed = MemoryRecallRequestSchema.parse(request);
 		return this.memoryRecallStore.recall(
@@ -678,10 +692,13 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Run one `memory_recall` call of the memory MCP endpoint in one transaction (see
+	 * Run one hybrid `memory_recall` call of the memory MCP endpoint (see
 	 * `SqliteMemoryRecall.recallForMcp`).
 	 */
-	memoryRecallForMcp(context: unknown, query: unknown): MemoryRecallReply {
+	memoryRecallForMcp(
+		context: unknown,
+		query: unknown,
+	): Promise<MemoryRecallReply> {
 		const identity = MemoryAuthorizationContextSchema.parse(context);
 		const parsed = MemoryRecallToolInputSchema.parse({ query });
 		return this.memoryRecallStore.recallForMcp(
