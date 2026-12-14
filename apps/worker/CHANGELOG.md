@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.22.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.21.0...worker-v2.22.0) (2026-12-14)
+
+
+### Features
+
+* **worker:** add hybrid memory recall (OAB-76.4) ([#289](https://github.com/moisesmorillo/vaultwire/issues/289)) ([91f7310](https://github.com/moisesmorillo/vaultwire/commit/91f7310f14a6432aefae6c50b875df96a04d0aa6))
+
 ## [2.21.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.20.0...worker-v2.21.0) (2026-12-14)
 
 
