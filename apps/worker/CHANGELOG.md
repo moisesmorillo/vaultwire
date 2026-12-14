@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.21.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.20.0...worker-v2.21.0) (2026-12-14)
+
+
+### Features
+
+* **worker:** gate signed attachment uploads on folder guide tokens ([#291](https://github.com/moisesmorillo/vaultwire/issues/291)) ([20a07c2](https://github.com/moisesmorillo/vaultwire/commit/20a07c25ed2c384bbd1bb4a4167810041fd04edc))
+
 ## [2.20.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.19.1...worker-v2.20.0) (2026-12-14)
 
 
