@@ -15,8 +15,11 @@ Code: `apps/worker/tooling/memory-measure/`. Tests: `apps/worker/test/memory-mea
 | `bun run memory:measure --target <https origin> --confirm-live` | Live pilot run against a deployed service. Only the owner runs it. See "Live target". |
 | `bun run memory:smoke-hosts` | Cross-host smoke with the real host programs. Not part of `bun run check`. See "Cross-host smoke". |
 
-`bun run check` runs the harness test (`vitest.memory-measure.config.ts`) inside the Worker
-`test` script. A local run takes about 135 seconds.
+`bun run check` runs the harness tests (`vitest.memory-measure.config.ts`) inside the Worker
+`test` script. Measured on an Apple silicon laptop, they add about 150 to 160 seconds to the
+Worker test step: about 135 seconds for the 100-turn harness run and about 12 seconds for the
+late-injection control. Most of the harness time is the recall pace, not CPU work. The time on
+a hosted CI runner is not measured yet. Expect it to be longer.
 
 ## What a local run touches
 
@@ -148,11 +151,26 @@ The `admission_denials_under_mixed_load` gate stays skipped until OAB-76.4 PR B 
 per-vault limit of two memory reads and one capture in flight. Today the report shows the
 observed 429 replies only.
 
-Late injection: the hook starts its 700 ms recall deadline when its code starts, after the
-`node` process start. So the `no_late_injection` gate subtracts the measured start-up of the
-session, and then allows a margin of 300 ms. The margin covers the process exit and the pipe
-close after the hook decided, and the scheduler jitter of a loaded hosted CI runner. The report
-still counts every prompt over the raw 700 ms as a timeout.
+### Deviation from the spec: late injection
+
+The spec sets 700 ms end to end from hook invocation. The `no_late_injection` gate does not use
+that number as it stands. It deviates in two ways:
+
+- It subtracts the measured `node` start-up of the session from each prompt latency. The hook
+  starts its 700 ms recall deadline when its code starts, after the process start, so the wall
+  time from the spawn is longer than the time that the hook controls.
+- It then allows a margin of 300 ms. The margin covers the process exit and the pipe close after
+  the hook decided, and the scheduler jitter of a loaded hosted CI runner. Without it, a slow
+  runner fails the gate on timing noise, not on a late injection.
+
+So the statistical gate fails only when a hook injects more than 1000 ms after its code starts.
+The report still counts every prompt over the raw 700 ms as a timeout, so the spec number stays
+visible.
+
+A deterministic control checks the deadline itself (`test/memory-measure/late-injection.test.ts`).
+A test-only front Worker holds every recall request for 1200 ms before the Worker gets it. The
+production Worker code does not change. The Claude Code and Pi hooks must then inject nothing,
+and the control checks that the hold took place.
 
 ## Live target
 
