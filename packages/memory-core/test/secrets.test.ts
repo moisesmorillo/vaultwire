@@ -1,4 +1,4 @@
-import { chmod, mkdir, stat, symlink } from "node:fs/promises";
+import { chmod, lstat, mkdir, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { MemoryStoreError } from "@memory-core/files";
 import {
@@ -225,5 +225,21 @@ describe("selectSecretStore with the file store opt-in", () => {
 				}),
 			).rejects.toThrow(MemoryStoreError);
 		}
+	});
+
+	it("refuses a folder on the path that another user owns", async () => {
+		const home = await tempDir();
+		const secrets = join(home, "state", "secrets");
+		const env = {
+			VAULTWIRE_MEMORY_SECRET_STORE: "file",
+			VAULTWIRE_MEMORY_HOME: home,
+		};
+		const owner = (await lstat(home)).uid;
+		await expect(
+			selectSecretStore("darwin", secrets, noCommand, env, owner + 1),
+		).rejects.toThrow(MemoryStoreError);
+		await expect(
+			selectSecretStore("darwin", secrets, noCommand, env, owner),
+		).resolves.toBeDefined();
 	});
 });

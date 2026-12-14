@@ -243,14 +243,17 @@ function fileErrorCode(error: unknown): string | undefined {
 
 /**
  * Check the folders from `home` down to `directory` before the file store uses them. Each
- * folder that exists must be a real directory, not a symbolic link, and no group or other user
- * may write it, because such a user could swap a secret file. A folder that does not exist yet
- * passes: the store creates it with mode `0700`. Throws {@link MemoryStoreError} when
- * `directory` is not inside `home` or a folder fails. The message names the failure class only.
+ * folder that exists must be a real directory, not a symbolic link. The user `uid` must own it,
+ * and no group or other user may write it, because another user could swap a secret file. A
+ * folder that does not exist yet passes: the store creates it with mode `0700`. With `uid`
+ * `undefined` (a platform without user IDs), the owner check does not run. Throws
+ * {@link MemoryStoreError} when `directory` is not inside `home` or a folder fails. The message
+ * names the failure class only.
  */
 async function checkFileStoreFolders(
 	home: string,
 	directory: string,
+	uid: number | undefined,
 ): Promise<void> {
 	const inside = relative(home, directory);
 	if (inside === "" || inside.startsWith("..") || isAbsolute(inside))
@@ -271,6 +274,10 @@ async function checkFileStoreFolders(
 			throw new MemoryStoreError(
 				"The secret folder path holds a symbolic link or a file.",
 			);
+		if (uid !== undefined && info.uid !== uid)
+			throw new MemoryStoreError(
+				"Another user owns a folder of the secret folder path.",
+			);
 		if ((info.mode & 0o022) !== 0)
 			throw new MemoryStoreError(
 				"Other users can write a folder of the secret folder path.",
@@ -286,13 +293,15 @@ async function checkFileStoreFolders(
  * tests and the measurement harness only. It needs `VAULTWIRE_MEMORY_HOME`, and `fileDirectory`
  * must be inside that folder (see {@link checkFileStoreFolders}). Without the memory home, with
  * another value, or with an unsafe folder, the selection throws {@link MemoryStoreError} and
- * never falls back to another store.
+ * never falls back to another store. `uid` is the user that must own each folder, this
+ * process's user by default. Tests pass another user ID to check the refusal.
  */
 export async function selectSecretStore(
 	platform: NodeJS.Platform,
 	fileDirectory: string,
 	run: CommandRunner,
 	env: NodeJS.ProcessEnv = process.env,
+	uid: number | undefined = process.getuid?.(),
 ): Promise<SecretStore> {
 	const requested = env[SECRET_STORE_ENV];
 	if (requested !== undefined && requested !== "") {
@@ -305,7 +314,7 @@ export async function selectSecretStore(
 			throw new MemoryStoreError(
 				`${SECRET_STORE_ENV}=file needs VAULTWIRE_MEMORY_HOME.`,
 			);
-		await checkFileStoreFolders(home, fileDirectory);
+		await checkFileStoreFolders(home, fileDirectory, uid);
 		return new FileSecretStore(fileDirectory);
 	}
 	if (platform === "darwin") return new KeychainSecretStore(run);

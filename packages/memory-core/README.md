@@ -69,7 +69,8 @@ them, `VAULTWIRE_MEMORY_SECRET_STORE=file` selects the file store on every platf
 - It works only when `VAULTWIRE_MEMORY_HOME` is also set. The secret files go to
   `$VAULTWIRE_MEMORY_HOME/state/secrets`, with mode `0600` in a `0700` folder.
 - The adapter refuses the store when a folder from `VAULTWIRE_MEMORY_HOME` down to the secret
-  folder is a symbolic link, is not a folder, or is writable by the group or other users.
+  folder is a symbolic link, is not a folder, belongs to another user, or is writable by the
+  group or other users.
 - Any other value, or the option without `VAULTWIRE_MEMORY_HOME`, stops the adapter with an
   error. It never falls back to another store.
 
