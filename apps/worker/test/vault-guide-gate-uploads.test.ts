@@ -15,6 +15,10 @@ import {
 	transferTokenHash,
 } from "@worker/application/attachment-transfers";
 import type { BlobContentStore } from "@worker/application/blobs";
+import type {
+	GuideGateSource,
+	GuideWriteGate,
+} from "@worker/application/folder-guides";
 import {
 	createMcpNote,
 	deleteMcpNote,
@@ -28,11 +32,15 @@ import { prepareTextPayload } from "@worker/application/text-payload";
 import { Vault } from "@worker/infrastructure/durable-object/vault";
 import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
+import type { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
+import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
+import type { SqliteTransferGrants } from "@worker/infrastructure/sqlite/transfer-grants";
 import { clearTestVault } from "@worker/test-fixtures/admission";
 import { TEXT_FIXTURE_EPOCH } from "@worker/test-fixtures/text-files";
 import { createTransferHandler } from "@worker/transport/attachment-transfers";
 import { createWorker } from "@worker/transport/worker";
+import { drizzle } from "drizzle-orm/durable-sqlite";
 import { describe, expect, it, vi } from "vitest";
 
 /** Vault epoch of every scenario. */
@@ -323,6 +331,39 @@ function isLive(storage: DurableObjectStorage, path: string): boolean {
 	);
 }
 
+/** Count the idempotency claims of `key` for the caller client. */
+function claimCount(storage: DurableObjectStorage, key: string): number {
+	return storage.sql
+		.exec<{ n: number }>(
+			"SELECT COUNT(*) AS n FROM mutation_claims WHERE client_id = ? AND key = ?",
+			CALLER.client_id,
+			key,
+		)
+		.one().n;
+}
+
+/** Whether the admission row `id` still exists, so its claim has not cascaded away. */
+function admissionExists(storage: DurableObjectStorage, id: string): boolean {
+	return (
+		storage.sql
+			.exec<{ n: number }>(
+				"SELECT COUNT(*) AS n FROM operation_admissions WHERE id = ?",
+				id,
+			)
+			.one().n === 1
+	);
+}
+
+/** Number of admission rows of the caller client that response settlement has not removed. */
+function unsettledAdmissions(storage: DurableObjectStorage): number {
+	return storage.sql
+		.exec<{ n: number }>(
+			"SELECT COUNT(*) AS n FROM operation_admissions WHERE client_id = ?",
+			CALLER.client_id,
+		)
+		.one().n;
+}
+
 /** Number of stored transfer grant rows. */
 function grantCount(storage: DurableObjectStorage): number {
 	return storage.sql
@@ -503,13 +544,97 @@ describe("signed upload PUT gate", () => {
 			const hash = await transferTokenHash(url.slice(url.lastIndexOf("/") + 1));
 			expect(
 				fixture.storage.sql
-					.exec<{ state: string; n: number }>(
-						"SELECT state, (SELECT COUNT(*) FROM mutation_claims WHERE key = ?) AS n FROM transfer_grants WHERE token_hash = ?",
-						`upload-grant:${hash}`,
+					.exec<{ state: string }>(
+						"SELECT state FROM transfer_grants WHERE token_hash = ?",
 						hash,
 					)
 					.one(),
-			).toEqual({ state: "open", n: 0 });
+			).toEqual({ state: "open" });
+		});
+	});
+
+	it("deletes only the exact upload-grant claim before settlement, in the preflight and at publication", async () => {
+		await withGateVault("AGENTS.md", async (fixture) => {
+			await seed(fixture, "a/AGENTS.md", "folder rules");
+			const bytes = uniqueBytes();
+			const url = await beginOk(fixture, "a/file.png", bytes, [
+				await tokenOf(fixture, "a/AGENTS.md"),
+			]);
+			const hash = await transferTokenHash(url.slice(url.lastIndexOf("/") + 1));
+			const key = `upload-grant:${hash}`;
+			const declaration = {
+				payload_hash: await digestHex(bytes),
+				size: bytes.byteLength,
+			};
+			const intent = {
+				op: "put" as const,
+				paths: ["a/file.png"],
+				precondition: { kind: "absent" as const },
+				epoch: EPOCH,
+				...declaration,
+			};
+			/** Reserve the grant key on the REST route and return the admission. */
+			const reserve = async () => {
+				const lease = await fixture.rest.beginMutation(
+					CALLER,
+					{
+						op: "put",
+						paths: ["a/file.png"],
+						precondition: { kind: "absent" },
+						epoch: EPOCH,
+					},
+					key,
+				);
+				if (!lease.ok) throw new Error(lease.failure.kind);
+				expect(claimCount(fixture.storage, key)).toBe(1);
+				return lease.lease.admission_id;
+			};
+			// Publication: authorize under the unchanged chain, store the bytes, then change the guide.
+			const first = await reserve();
+			const authorized = await fixture.rest.authorizeBlob(
+				CALLER,
+				intent,
+				first,
+				key,
+				undefined,
+				hash,
+			);
+			if (!authorized.ok || "response" in authorized)
+				throw new Error("authorization did not return a ticket");
+			await new R2BlobStore(env.R2_BUCKET).putVerified(
+				declaration,
+				new Blob([bytes]).stream(),
+				new AbortController().signal,
+			);
+			await restUpdate(fixture, "a/AGENTS.md", "changed rules");
+			expect(
+				await fixture.rest.commitBlob(
+					CALLER,
+					intent,
+					authorized.ticket.id,
+					key,
+					undefined,
+					hash,
+				),
+			).toMatchObject({ ok: false, failure: { kind: "guide_required" } });
+			expect(claimCount(fixture.storage, key)).toBe(0);
+			expect(admissionExists(fixture.storage, first)).toBe(true);
+			await fixture.rest.finishAdmission(CALLER, first, "settled");
+			// Preflight: a new reservation of the same key is refused before the bytes move.
+			const second = await reserve();
+			expect(
+				await fixture.rest.authorizeBlob(
+					CALLER,
+					intent,
+					second,
+					key,
+					undefined,
+					hash,
+				),
+			).toMatchObject({ ok: false, failure: { kind: "guide_required" } });
+			expect(claimCount(fixture.storage, key)).toBe(0);
+			expect(admissionExists(fixture.storage, second)).toBe(true);
+			await fixture.rest.finishAdmission(CALLER, second, "settled");
 		});
 	});
 
@@ -671,6 +796,53 @@ describe("signed upload PUT gate", () => {
 });
 
 describe("upload_attachment preflight gate", () => {
+	it("deletes only the exact claim of a keyed preflight refusal before settlement", async () => {
+		await withGateVault("AGENTS.md", async (fixture) => {
+			await seed(fixture, "a/AGENTS.md", "folder rules");
+			const { store, putVerified } = spyStore();
+			const key = crypto.randomUUID();
+			const other = crypto.randomUUID();
+			const held = await fixture.mcp.beginMutation(
+				CALLER,
+				{
+					op: "put",
+					paths: ["b/other.png"],
+					precondition: { kind: "absent" },
+					epoch: EPOCH,
+				},
+				other,
+			);
+			if (!held.ok) throw new Error(held.failure.kind);
+			const refused = await uploadMcpAttachment(
+				fixture.mcp,
+				store,
+				CALLER,
+				{
+					path: "a/keyed.png",
+					epoch: EPOCH,
+					content_base64: btoa(`keyed ${crypto.randomUUID()}`),
+					idempotency_key: key,
+				},
+				DONE,
+				new AbortController().signal,
+			);
+			expect(refused).toMatchObject({
+				ok: false,
+				failure: { kind: "guide_required", missing: ["a/AGENTS.md"] },
+			});
+			expect(putVerified).not.toHaveBeenCalled();
+			expect(claimCount(fixture.storage, key)).toBe(0);
+			expect(claimCount(fixture.storage, other)).toBe(1);
+			expect(unsettledAdmissions(fixture.storage)).toBe(2);
+			await settle(refused);
+			await fixture.mcp.finishAdmission(
+				CALLER,
+				held.lease.admission_id,
+				"settled",
+			);
+		});
+	});
+
 	it("refuses before the R2 put without a valid token and stores bytes with one", async () => {
 		await withGateVault("AGENTS.md", async (fixture) => {
 			await seed(fixture, "a/AGENTS.md", "folder rules");
@@ -813,3 +985,116 @@ async function callTool(
 		throw new Error(`Expected tool result: ${JSON.stringify(message)}`);
 	return message.result;
 }
+
+describe("guide gate trust paths", () => {
+	it.each([
+		["tokens", "mcp", "guide_required"],
+		["tokens", "rest", undefined],
+		["upload_grant", "rest", "guide_required"],
+		["upload_grant", "mcp", undefined],
+	] as const)(
+		"a %s gate on the %s route gives %s",
+		async (source: GuideGateSource, route, expected) => {
+			await withGateVault("AGENTS.md", async (fixture) => {
+				await seed(fixture, "a/AGENTS.md", "folder rules");
+				const coordinator = Reflect.get(
+					fixture.vault,
+					"mutationCoordinator",
+				) as SqliteMutationCoordinator;
+				const gate: GuideWriteGate = {
+					kind: "on",
+					source,
+					config: { kind: "on", name: "AGENTS.md", nameKey: "agents.md" },
+					verified: new Set(),
+				};
+				const result = drizzle(fixture.storage, {
+					schema: vaultSchema,
+				}).transaction((tx) =>
+					coordinator.guideGateInTransaction(
+						tx,
+						CALLER,
+						"ticket",
+						route,
+						undefined,
+						gate,
+						"a/file.png",
+					),
+				);
+				expect(result?.ok === false ? result.failure.kind : undefined).toBe(
+					expected,
+				);
+			});
+		},
+	);
+
+	it("drops the upload grant on an MCP gateway and guide tokens on a REST gateway", async () => {
+		const calls: Array<[string, unknown[]]> = [];
+		/** Record each RPC name and its arguments. */
+		const record =
+			(name: string) =>
+			async (...args: unknown[]) => {
+				calls.push([name, args]);
+				return { ok: false, failure: { kind: "invalid_request" } };
+			};
+		const stub = {
+			authorizeBlob: record("authorizeBlob"),
+			commitBlob: record("commitBlob"),
+			issueTransferGrant: record("issueTransferGrant"),
+		} as unknown as DurableObjectStub<Vault>;
+		const intent = {
+			op: "put" as const,
+			paths: ["a/file.png"],
+			precondition: { kind: "absent" as const },
+			epoch: EPOCH,
+			payload_hash: "a".repeat(64),
+			size: 1,
+		};
+		const request = {
+			kind: "upload" as const,
+			token_hash: "b".repeat(64),
+			path: "a/file.png",
+			epoch: EPOCH,
+			hash: "a".repeat(64),
+			size: 1,
+		};
+		for (const route of ["mcp", "rest"] as const) {
+			const gateway = bindVaultRoute(stub, route);
+			await gateway.authorizeBlob(CALLER, intent, "adm", "key", ["t"], "hash");
+			await gateway.commitBlob(CALLER, intent, "tic", "key", ["t"], "hash");
+			await gateway.issueTransferGrant(CALLER, request, ["t"]);
+		}
+		expect(calls).toEqual([
+			["authorizeBlob", [CALLER, intent, "adm", "mcp", "key", ["t"]]],
+			["commitBlob", [CALLER, intent, "tic", "mcp", "key", ["t"]]],
+			["issueTransferGrant", [CALLER, request, "mcp", ["t"]]],
+			[
+				"authorizeBlob",
+				[CALLER, intent, "adm", "rest", "key", undefined, "hash"],
+			],
+			["commitBlob", [CALLER, intent, "tic", "rest", "key", undefined, "hash"]],
+			["issueTransferGrant", [CALLER, request, "rest"]],
+		]);
+	});
+
+	it("returns no guide records for another client's token hash", async () => {
+		await withGateVault("AGENTS.md", async (fixture) => {
+			await seed(fixture, "a/AGENTS.md", "folder rules");
+			const url = await beginOk(fixture, "a/file.png", uniqueBytes(), [
+				await tokenOf(fixture, "a/AGENTS.md"),
+			]);
+			const hash = await transferTokenHash(url.slice(url.lastIndexOf("/") + 1));
+			const grants = Reflect.get(
+				fixture.vault,
+				"transferGrants",
+			) as SqliteTransferGrants;
+			expect(grants.guideRecords(hash, CALLER.client_id)).toEqual([
+				{
+					epoch: EPOCH,
+					path: "a/AGENTS.md",
+					rev: revOf(fixture.storage, "a/AGENTS.md"),
+				},
+			]);
+			expect(grants.guideRecords(hash, "another-client")).toEqual([]);
+		});
+	});
+});
