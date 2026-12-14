@@ -11,6 +11,7 @@ import {
 	type MemoryProjection,
 } from "@worker/infrastructure/sqlite/memory-projection";
 import {
+	MEMORY_FOREIGN_CALL_GRACE_MS,
 	type MemoryExternalCallKind,
 	SqliteMemoryExternalCalls,
 	SqliteMemorySemanticBudget,
@@ -20,7 +21,7 @@ import {
 	memoryVectorState,
 	vaultSchema,
 } from "@worker/infrastructure/sqlite/schema-model";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, not, type SQL, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
 /** Most open rows that one batch handles. */
@@ -28,6 +29,18 @@ const INDEX_BATCH_ROWS = 8;
 
 /** Default wait for one external call of the indexer, in milliseconds. */
 const INDEX_CALL_TIMEOUT_MS = 10_000;
+
+/**
+ * Default time budget of one batch, in milliseconds. After it, the batch starts no new row. A row
+ * already started runs to its end, so one batch can take this time plus about three call waits.
+ */
+const INDEX_BATCH_TIME_MS = 15_000;
+
+/** External calls that one publication plans: the embedding and the upsert. */
+const PUBLISH_PLANNED_CALLS = 2;
+
+/** One UTC day in milliseconds. */
+const DAY_MS = 24 * 60 * 60_000;
 
 /**
  * Wait after the last change of a row with uncertain operations before the sweep checks the
@@ -39,11 +52,13 @@ export const MEMORY_UNCERTAIN_SETTLE_MS = 10 * 60_000;
 type VectorRow = typeof memoryVectorState.$inferSelect;
 
 /**
- * Result of one batch: `more` when open rows remain that the next alarm can handle now, `idle`
- * when no open row remains or every remaining row waits, and `blocked` when the budget, the
- * external-call ledger or a missing binding stops the work.
+ * Result of one batch: the earliest Unix millisecond at which the indexer has due work, or `null`
+ * when it has none. A value at or before the batch start means that work is due now.
  */
-export type MemoryIndexBatch = "more" | "idle" | "blocked";
+export type MemoryIndexBatch = number | null;
+
+/** Result of one row step: external work done, nothing to do now, a budget gate, or a ledger gate. */
+type RowStep = "worked" | "waiting" | "budget" | "blocked";
 
 /** Outcome of one external call: settled in time with a value, failed, or not settled in time. */
 type CallOutcome<T> =
@@ -63,13 +78,19 @@ export class SqliteMemoryIndexer {
 	private readonly calls: SqliteMemoryExternalCalls;
 
 	/**
+	 * Vector IDs with an operation of this indexer in flight. An `inflight_ops` count of a row not
+	 * in this set comes from a stopped instance. Each batch moves it to `uncertain_ops`.
+	 */
+	private readonly holding = new Set<string>();
+
+	/**
 	 * Bind the indexer to one Vault storage. It writes nothing until a batch runs.
 	 *
 	 * @param storage - Vault storage. The indexer writes the outbox state, the semantic use and the
 	 *   external-call ledger.
 	 * @param ports - The memory projection (flag), the semantic ports (`null` turns indexing off),
-	 *   the clock in Unix milliseconds, the ID of this Vault instance, and an optional shorter wait
-	 *   per external call for tests.
+	 *   the clock in Unix milliseconds, the ID of this Vault instance, and optional shorter waits for
+	 *   tests: per external call, and per batch before it starts no new row.
 	 */
 	constructor(
 		storage: DurableObjectStorage,
@@ -79,6 +100,7 @@ export class SqliteMemoryIndexer {
 			now: () => number;
 			instanceId: string;
 			callTimeoutMs?: number;
+			batchTimeMs?: number;
 		},
 	) {
 		this.db = drizzle(storage, { schema: vaultSchema });
@@ -90,54 +112,134 @@ export class SqliteMemoryIndexer {
 	}
 
 	/**
-	 * Handle at most {@link INDEX_BATCH_ROWS} open rows, oldest change first, one external call at
-	 * a time.
+	 * Handle at most {@link INDEX_BATCH_ROWS} due open rows, one external call at a time. Returns the
+	 * next due time ({@link MemoryIndexBatch}).
+	 *
+	 * First the batch moves the in-flight operations of stopped instances to `uncertain_ops`. Then
+	 * it selects `absent` rows before `present` rows, and rows with uncertain operations before the
+	 * others, oldest change first. A row in its settle wait is not due, so it never blocks the rows
+	 * behind it. After {@link INDEX_BATCH_TIME_MS} the batch starts no new row.
 	 *
 	 * - `present`: embed the live registry row of the same scope, memory ID, epoch and revision,
 	 *   then upsert it with identity metadata only. The row closes only when it still carries the
 	 *   starting obligation generation. If the row became `absent` during the upsert, the indexer
-	 *   deletes the vector in the same batch.
-	 * - `absent`: delete the vector by ID. The delete is verified only when no upsert of the row is
-	 *   in flight or uncertain. A row with uncertain upserts waits
-	 *   {@link MEMORY_UNCERTAIN_SETTLE_MS}, then the sweep reads the index, deletes a found vector
-	 *   again, and closes the row when the index no longer holds it.
+	 *   deletes the vector in the same batch. A budget gate skips only this row.
+	 * - `absent`: delete the vector by ID. Deletes use no budget. A completed delete closes the row
+	 *   only when no upsert of the row is in flight or uncertain. A row with uncertain upserts waits
+	 *   {@link MEMORY_UNCERTAIN_SETTLE_MS}, then deletes again, reads the index, and closes when the
+	 *   index no longer holds the vector.
 	 *
 	 * A failed or late call leaves the row open for a later batch. A late upsert counts as
-	 * uncertain.
+	 * uncertain. A full external-call ledger stops the batch.
 	 */
 	async runBatch(): Promise<MemoryIndexBatch> {
 		const semantic = this.ports.semantic;
-		if (!semantic || !this.ports.projection.canProject) return "blocked";
+		if (!semantic || !this.ports.projection.canProject) return null;
+		const started = this.ports.now();
+		this.recoverStoppedOperations();
 		const rows = this.db.transaction((tx) =>
 			tx
 				.select()
 				.from(memoryVectorState)
-				.where(eq(memoryVectorState.reconcileState, "open"))
+				.where(
+					and(
+						eq(memoryVectorState.reconcileState, "open"),
+						not(this.settling(started)),
+					),
+				)
 				.orderBy(
+					desc(eq(memoryVectorState.desired, "absent")),
+					desc(gt(memoryVectorState.uncertainOps, 0)),
 					asc(memoryVectorState.updatedAt),
 					asc(memoryVectorState.vectorId),
 				)
 				.limit(INDEX_BATCH_ROWS)
 				.all(),
 		);
-		if (rows.length === 0) return "idle";
+		let budgetWait = false;
 		let worked = false;
-		for (const row of rows) {
+		let cut = false;
+		for (const [position, row] of rows.entries()) {
+			if (
+				position > 0 &&
+				this.ports.now() - started >=
+					(this.ports.batchTimeMs ?? INDEX_BATCH_TIME_MS)
+			) {
+				cut = true;
+				break;
+			}
 			const step =
 				row.desired === "present"
 					? await this.publish(row, semantic)
 					: await this.retire(row, semantic);
-			if (step === "blocked") return "blocked";
+			if (step === "blocked")
+				return Math.min(
+					started + MEMORY_FOREIGN_CALL_GRACE_MS,
+					this.nextDue(started) ?? Number.POSITIVE_INFINITY,
+				);
+			if (step === "budget") budgetWait = true;
 			if (step === "worked") worked = true;
 		}
-		return worked ? "more" : "idle";
+		const due = [
+			cut || (worked && rows.length === INDEX_BATCH_ROWS) ? started : null,
+			budgetWait ? Math.floor(started / DAY_MS + 1) * DAY_MS : null,
+			this.nextDue(started),
+		].filter((value): value is number => value !== null);
+		return due.length === 0 ? null : Math.min(...due);
+	}
+
+	/**
+	 * Earliest due time of the open rows without counting rows that wait for the budget: the end of
+	 * the earliest settle wait, or `null` when no row waits.
+	 */
+	private nextDue(now: number): number | null {
+		const row = this.db.transaction((tx) =>
+			tx
+				.select({ at: sql<number | null>`min(${memoryVectorState.updatedAt})` })
+				.from(memoryVectorState)
+				.where(
+					and(eq(memoryVectorState.reconcileState, "open"), this.settling(now)),
+				)
+				.all(),
+		)[0];
+		return row?.at == null ? null : row.at + MEMORY_UNCERTAIN_SETTLE_MS;
+	}
+
+	/** SQL condition: an `absent` row with uncertain upserts inside its settle wait at `now`. */
+	private settling(now: number): SQL {
+		return sql`(${memoryVectorState.desired} = 'absent' AND ${memoryVectorState.uncertainOps} > 0 AND ${memoryVectorState.updatedAt} > ${now - MEMORY_UNCERTAIN_SETTLE_MS})`;
+	}
+
+	/**
+	 * Move the `inflight_ops` of rows that this indexer does not hold to `uncertain_ops`. Only a
+	 * stopped instance can leave such a count, and its call can still land. The row then waits
+	 * {@link MEMORY_UNCERTAIN_SETTLE_MS} like after a late upsert.
+	 */
+	private recoverStoppedOperations(): void {
+		this.inTx((tx) => {
+			const stale = tx
+				.select({ vectorId: memoryVectorState.vectorId })
+				.from(memoryVectorState)
+				.where(gt(memoryVectorState.inflightOps, 0))
+				.all()
+				.filter((row) => !this.holding.has(row.vectorId));
+			for (const row of stale)
+				tx.update(memoryVectorState)
+					.set({
+						uncertainOps: sql`${memoryVectorState.uncertainOps} + ${memoryVectorState.inflightOps}`,
+						inflightOps: 0,
+						updatedAt: this.ports.now(),
+					})
+					.where(eq(memoryVectorState.vectorId, row.vectorId))
+					.run();
+		});
 	}
 
 	/** Upsert the vector of one `present` row, then delete it if the row became `absent`. */
 	private async publish(
 		start: VectorRow,
 		semantic: MemorySemanticPorts,
-	): Promise<"worked" | "waiting" | "blocked"> {
+	): Promise<RowStep> {
 		const opened = this.db.transaction((tx) => {
 			const row = this.read(tx, start.vectorId);
 			if (row?.desired !== "present" || row.reconcileState !== "open")
@@ -157,17 +259,17 @@ export class SqliteMemoryIndexer {
 			if (
 				!registry ||
 				!isMemoryVectorEligible(registry.condition, registry.conclusion)
-			)
+			) {
+				this.touch(tx, row.vectorId);
 				return "waiting" as const;
-			if (!this.calls.hasRoom(tx)) return "blocked" as const;
-			const use =
-				row.uncertainOps > 0 ||
-				this.ports.now() - row.updatedAt >= MEMORY_UNCERTAIN_SETTLE_MS
-					? "recovery"
-					: "normal";
-			if (this.budget.reserveIndexing(tx, use) !== "reserved")
+			}
+			if (!this.calls.hasRoom(tx, PUBLISH_PLANNED_CALLS))
 				return "blocked" as const;
+			const use = row.uncertainOps > 0 ? "recovery" : "normal";
+			if (this.budget.reserveIndexing(tx, use) !== "reserved")
+				return "budget" as const;
 			this.changeOps(tx, row.vectorId, 1, 0);
+			this.holding.add(row.vectorId);
 			return {
 				row,
 				text: `${registry.condition}\n${registry.conclusion}`,
@@ -180,6 +282,7 @@ export class SqliteMemoryIndexer {
 		);
 		const values = embedded.state === "done" ? embedded.value[0] : undefined;
 		if (values === undefined) {
+			this.holding.delete(row.vectorId);
 			this.inTx((tx) => this.changeOps(tx, row.vectorId, -1, 0));
 			return "worked";
 		}
@@ -193,6 +296,7 @@ export class SqliteMemoryIndexer {
 				},
 			]),
 		);
+		this.holding.delete(row.vectorId);
 		const after = this.db.transaction((tx) => {
 			this.changeOps(tx, row.vectorId, -1, upserted.state === "done" ? 0 : 1);
 			const current = this.read(tx, row.vectorId);
@@ -204,8 +308,10 @@ export class SqliteMemoryIndexer {
 				this.close(tx, row.vectorId, "present");
 			return this.read(tx, row.vectorId);
 		});
-		if (after?.desired === "absent" && after.reconcileState === "open")
-			await this.retire(after, semantic);
+		if (after?.desired === "absent" && after.reconcileState === "open") {
+			const step = await this.retire(after, semantic);
+			if (step === "blocked") return step;
+		}
 		return "worked";
 	}
 
@@ -218,7 +324,7 @@ export class SqliteMemoryIndexer {
 	private async retire(
 		start: VectorRow,
 		semantic: MemorySemanticPorts,
-	): Promise<"worked" | "waiting" | "blocked"> {
+	): Promise<RowStep> {
 		const row = this.db.transaction((tx) => this.read(tx, start.vectorId));
 		if (row?.desired !== "absent" || row.reconcileState !== "open")
 			return "waiting";
@@ -228,12 +334,16 @@ export class SqliteMemoryIndexer {
 			this.ports.now() - row.updatedAt < MEMORY_UNCERTAIN_SETTLE_MS
 		)
 			return "waiting";
-		if (!this.db.transaction((tx) => this.calls.hasRoom(tx))) return "blocked";
+		const planned = row.uncertainOps > 0 ? 2 : 1;
+		if (!this.db.transaction((tx) => this.calls.hasRoom(tx, planned)))
+			return "blocked";
 		const deleted = await this.call("delete", row.vectorId, () =>
 			semantic.index.deleteByIds([row.vectorId]),
 		);
 		if (deleted.state !== "done") return "worked";
 		if (row.uncertainOps > 0) {
+			if (!this.db.transaction((tx) => this.calls.hasRoom(tx, 1)))
+				return "blocked";
 			const found = await this.call("get", row.vectorId, () =>
 				semantic.index.getByIds([row.vectorId]),
 			);
@@ -298,6 +408,18 @@ export class SqliteMemoryIndexer {
 				uncertainOps: sql`max(0, ${memoryVectorState.uncertainOps} + ${uncertain})`,
 				updatedAt: this.ports.now(),
 			})
+			.where(eq(memoryVectorState.vectorId, vectorId))
+			.run();
+	}
+
+	/**
+	 * Set the last-change time of one row to now, so the next batches select the rows behind it
+	 * first. Only rows that wait for the registry use it. A row in its settle wait never does,
+	 * because the time starts its wait again.
+	 */
+	private touch(tx: VaultTransaction, vectorId: string): void {
+		tx.update(memoryVectorState)
+			.set({ updatedAt: this.ports.now() })
 			.where(eq(memoryVectorState.vectorId, vectorId))
 			.run();
 	}

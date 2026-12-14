@@ -150,13 +150,17 @@ export type MemoryFileChange =
  * When it is `false`, the projection runs no query and writes nothing. `environment` is the
  * service origin, part of every vector ID. When it is `undefined`, the projection writes only one
  * `configuration` issue. `now` gives Unix milliseconds for row timestamps. `newIssueId` returns a
- * fresh unique issue ID. A reused ID fails the insert.
+ * fresh unique issue ID. A reused ID fails the insert. `onVectorWork`, when set, runs each time
+ * the projection opens an outbox row, so the Vault can request an indexer alarm. It runs inside
+ * the caller's transaction, which can still roll back. So it must only request work, never
+ * write.
  */
 export type MemoryProjectionPorts = Readonly<{
 	enabled: boolean;
 	environment: string | undefined;
 	now: () => number;
 	newIssueId: () => string;
+	onVectorWork?: () => void;
 }>;
 
 /** One current registry row of a scope, as recall reads it. */
@@ -934,6 +938,7 @@ export class MemoryProjection {
 				})
 				.where(eq(memoryVectorState.vectorId, row.vectorId))
 				.run();
+			this.ports.onVectorWork?.();
 		}
 	}
 
@@ -1007,6 +1012,7 @@ export class MemoryProjection {
 						updatedAt: at,
 					})
 					.run();
+			this.ports.onVectorWork?.();
 		}
 		this.retireVectors(tx, head, vectorId);
 		this.resolveIssues(tx, head.memoryId, ["index_debt"]);
@@ -1109,7 +1115,7 @@ export class MemoryProjection {
 			.limit(MEMORY_EPOCH_SWEEP_BATCH)
 			.all();
 		const at = this.ports.now();
-		for (const row of vectors)
+		for (const row of vectors) {
 			tx.update(memoryVectorState)
 				.set({
 					desired: "absent",
@@ -1119,6 +1125,8 @@ export class MemoryProjection {
 				})
 				.where(eq(memoryVectorState.vectorId, row.vectorId))
 				.run();
+			this.ports.onVectorWork?.();
+		}
 		const registryRows = tx
 			.select({
 				scope: memoryRegistry.scope,

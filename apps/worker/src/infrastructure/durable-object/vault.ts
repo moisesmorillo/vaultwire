@@ -170,16 +170,19 @@ function nextRetentionNightly(now: number): number {
  * `MEMORY_ENABLED` is exactly `"true"`, the same rule as the memory OAuth resource. Otherwise
  * ordinary writes under the pilot root write no memory row, issue or outbox entry. The vector
  * environment is `SERVICE_ORIGIN`. When it is unset or empty, the projection gets `undefined` and
- * writes only one `configuration` issue.
+ * writes only one `configuration` issue. `onVectorWork` runs each time the projection opens an
+ * outbox row (see `MemoryProjectionPorts`).
  */
 export function createVaultMemoryProjection(
 	env: Pick<Env, "MEMORY_ENABLED" | "SERVICE_ORIGIN">,
+	onVectorWork?: () => void,
 ): MemoryProjection {
 	return new MemoryProjection({
 		enabled: isMemoryEnabled(env),
 		environment: env.SERVICE_ORIGIN || undefined,
 		now: Date.now,
 		newIssueId: () => crypto.randomUUID(),
+		onVectorWork,
 	});
 }
 
@@ -217,6 +220,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly memorySemantic: MemorySemanticPorts | null;
 	/** Outbox indexer of the semantic memory index. The alarm runs one batch per run. */
 	private readonly memoryIndexer: SqliteMemoryIndexer;
+	/** True while an indexer alarm request of {@link noteMemoryIndexWork} is not done. */
+	private memoryIndexAlarmPending = false;
 	/**
 	 * Random ID of this Vault instance. The external-call ledger tags each call with it, so a new
 	 * instance can tell the calls of an older instance, which never settle.
@@ -284,7 +289,9 @@ export class Vault extends DurableObject<Env> {
 			// closed instead of passing a gate that it never met.
 			guidesEnabled: () => this.folderGuides.kind !== "off",
 		});
-		const memoryProjection = createVaultMemoryProjection(env);
+		const memoryProjection = createVaultMemoryProjection(env, () =>
+			this.noteMemoryIndexWork(),
+		);
 		this.mutationCoordinator = new SqliteMutationCoordinator(
 			ctx.storage,
 			this.admissionAuthority,
@@ -371,8 +378,10 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Run one retention, export, blob-GC and memory reconcile batch, then schedule continuation or
-	 * the next nightly cycle. Memory reconcile runs last, so it never delays the other work.
+	 * Run one retention, export, blob-GC, memory reconcile and memory index batch, then schedule
+	 * continuation or the next nightly cycle. The memory index batch runs last, so it never delays
+	 * the other work. Its next due time can bring the alarm earlier, but never to less than the
+	 * continuation delay from now.
 	 */
 	async alarm(): Promise<void> {
 		await this.initialization;
@@ -384,13 +393,16 @@ export class Vault extends DurableObject<Env> {
 			const gcMore =
 				gcStatus.phase !== "idle" && gcStatus.delete_state === "idle";
 			const memoryMore = this.mutationCoordinator.reconcileMemoryBatch();
-			const indexMore = (await this.runMemoryIndexBatch()) === "more";
+			const indexDue = await this.runMemoryIndexBatch();
+			const next = exportsPending
+				? now + EXPORT_CONTINUATION_MS
+				: retention.more || gcMore || memoryMore
+					? now + RETENTION_CONTINUATION_MS
+					: nextRetentionNightly(now);
 			await this.ctx.storage.setAlarm(
-				exportsPending
-					? now + EXPORT_CONTINUATION_MS
-					: retention.more || gcMore || memoryMore || indexMore
-						? now + RETENTION_CONTINUATION_MS
-						: nextRetentionNightly(now),
+				indexDue === null
+					? next
+					: Math.min(next, Math.max(indexDue, now + RETENTION_CONTINUATION_MS)),
 			);
 		} catch (error) {
 			await this.ctx.storage.setAlarm(now + RETENTION_CONTINUATION_MS);
@@ -687,7 +699,6 @@ export class Vault extends DurableObject<Env> {
 		);
 		if (this.memoryCaptureStore.takeReconcileRequest())
 			await this.requestMemoryReconcileAlarm();
-		if (reply.status === 200) await this.requestMemoryIndexAlarm();
 		return reply;
 	}
 
@@ -915,28 +926,33 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Request an alarm within 60 seconds so the indexer publishes a new capture, when the semantic
-	 * ports exist. A failure is logged and never changes the capture reply.
+	 * Called by the memory projection each time it opens an outbox row: a capture, a synced edit,
+	 * delete or move, or an epoch retirement. When the semantic ports exist, it requests an alarm
+	 * within 60 seconds after the current transaction, at most one request at a time. A failed
+	 * request is logged. The nightly alarm still runs the indexer.
 	 */
-	private async requestMemoryIndexAlarm(): Promise<void> {
-		if (!this.memorySemantic) return;
-		try {
-			await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
-		} catch {
-			console.warn("memory index alarm request failed");
-		}
+	private noteMemoryIndexWork(): void {
+		if (!this.memorySemantic || this.memoryIndexAlarmPending) return;
+		this.memoryIndexAlarmPending = true;
+		queueMicrotask(() => {
+			this.requestAlarmWithin(RETENTION_CONTINUATION_MS)
+				.catch(() => console.warn("memory index alarm request failed"))
+				.finally(() => {
+					this.memoryIndexAlarmPending = false;
+				});
+		});
 	}
 
 	/**
-	 * Run one indexer batch from the alarm. A thrown error is logged and reported as `blocked`, so
-	 * the other alarm work still schedules its next run.
+	 * Run one indexer batch from the alarm and return its next due time. A thrown error is logged
+	 * and gives `now`, so the alarm runs the indexer again after the continuation delay.
 	 */
 	private async runMemoryIndexBatch(): Promise<MemoryIndexBatch> {
 		try {
 			return await this.memoryIndexer.runBatch();
 		} catch {
 			console.warn("memory index batch failed");
-			return "blocked";
+			return Date.now();
 		}
 	}
 
