@@ -4,8 +4,14 @@
  * these JSON Schemas at call time. The adapter checks them again with the Zod schemas.
  * @packageDocumentation
  */
-import { MemoryCandidateSchema } from "@vaultwire/protocol";
+import {
+	MemoryCandidateSchema,
+	MemoryRecallToolInputSchema,
+} from "@vaultwire/protocol";
 import { z } from "zod";
+
+// The protocol defines the `memory_recall` arguments once, for the host and the server.
+export { MemoryRecallToolInputSchema };
 
 /** One tool definition in the shape that MCP `tools/list` and Pi `registerTool` both accept. */
 export interface MemoryToolDefinition {
@@ -16,11 +22,6 @@ export interface MemoryToolDefinition {
 	/** JSON Schema of the arguments. */
 	inputSchema: Record<string, unknown>;
 }
-
-/** Arguments of `memory_recall`: one short query of identifiers, paths or error codes. */
-export const MemoryRecallToolInputSchema = z
-	.object({ query: z.string().min(1).max(512) })
-	.strict();
 
 /**
  * Definition of `memory_propose`. The description states that the tool only stages, that the

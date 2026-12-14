@@ -32,6 +32,18 @@ export const MEMORY_RECALL_MAX_SNIPPETS = 3;
  */
 export const MEMORY_RECALLED_IDS_MAX = 9;
 
+/** Most automatic recalls in one host turn. An automatic recall sends `budget_ms`. */
+export const MEMORY_RECALL_AUTOMATIC_PER_TURN = 1;
+
+/** Most deliberate recalls in one host turn. A deliberate recall sends no `budget_ms`. */
+export const MEMORY_RECALL_DELIBERATE_PER_TURN = 2;
+
+/** Most recalls of one grant and host session, over the life of the session. */
+export const MEMORY_RECALL_SESSION_MAX = 60;
+
+/** Most recalls of one grant in 60 seconds, across sessions. */
+export const MEMORY_RECALL_GRANT_PER_MINUTE = 60;
+
 /** The OAuth scopes of the memory resource. They never appear in a vault grant. */
 export const MemoryScopeSchema = z.enum([
 	"memory:recall",
@@ -136,6 +148,14 @@ export const MemoryRecallRequestSchema = z
 		turn: z.number().int().nonnegative().safe(),
 		budget_ms: z.number().int().min(0).max(700).optional(),
 	})
+	.strict();
+
+/**
+ * Arguments of the model-facing `memory_recall` tool: one short query of identifiers, paths or
+ * error codes, at most 512 characters. The host and the memory MCP endpoint both check it.
+ */
+export const MemoryRecallToolInputSchema = z
+	.object({ query: z.string().min(1).max(512) })
 	.strict();
 
 /**

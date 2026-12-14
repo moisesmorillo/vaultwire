@@ -7,6 +7,7 @@
  */
 import {
 	findMemoryTextHazard,
+	isMemoryIdentifier,
 	MEMORY_QUERY_MAX_BYTES,
 	type MemoryTextHazard,
 } from "@vaultwire/protocol";
@@ -64,26 +65,6 @@ function isSecretHazard(hazard: MemoryTextHazard | null): boolean {
 
 /** Characters that trim from both ends of a candidate term. */
 const TRIM = /^[\s"'`()[\]{}<>,;:!?¿¡.]+|[\s"'`()[\]{}<>,;:!?¿¡.]+$/g;
-
-/**
- * Whether `term` is an identifier or a file path worth a literal match: camelCase,
- * PascalCase with two capitals, snake_case, dotted names, `--flags`, issue keys such as
- * `OAB-76`, error codes such as `ENOENT` or `TS2345`, or a relative path with `/` or an
- * extension.
- */
-function isIdentifier(term: string): boolean {
-	return (
-		/^[a-z]+[A-Z][A-Za-z0-9]*$/.test(term) ||
-		/^[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*$/.test(term) ||
-		/^[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+$/.test(term) ||
-		/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(term) ||
-		/^--?[a-z][a-z0-9-]+$/.test(term) ||
-		/^[A-Z]{2,}-\d+(?:\.\d+)*$/.test(term) ||
-		/^(?:E[A-Z]{3,}|[A-Z]{2,4}\d{3,5})$/.test(term) ||
-		/^[\w.-]+(?:\/[\w.-]+)+$/.test(term) ||
-		/^[\w-]+\.[A-Za-z0-9]{1,8}$/.test(term)
-	);
-}
 
 /**
  * Whether `term` looks like a path but can be a secret: it holds `/`, mixes upper and lower
@@ -168,7 +149,7 @@ export function extractQueryTerms(prompt: string): string | null {
 				continue;
 			const key = term.toLowerCase();
 			if (seen.has(key)) continue;
-			if (isIdentifier(term)) {
+			if (isMemoryIdentifier(term)) {
 				seen.add(key);
 				identifiers.push(term);
 			} else if (isContentWord(term) && words.length < MAX_CONTENT_WORDS) {
