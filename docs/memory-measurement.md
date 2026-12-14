@@ -31,7 +31,12 @@ a hosted CI runner is not measured yet. Expect it to be longer.
   harness process trusts the CA in memory. Child processes trust it through
   `NODE_EXTRA_CA_CERTS`. An outbound service answers only the synthetic Access JWKS fetch.
 - Real OAuth: dynamic registration, Access consent with a synthetic Access JWT, and the PKCE code
-  flow. Nothing leaves loopback. The run makes no Workers AI or Vectorize call.
+  flow. Nothing leaves loopback.
+- Local fakes of the Workers AI and Vectorize bindings of the Vault, from a third Worker in the
+  same workerd process. The fake embedding holds each call for 300 ms and returns zero vectors.
+  The fake index finds no match and stores nothing. The run makes no Workers AI or Vectorize
+  call. The owner semantic budget starts at zero, so recall stays literal-only until the
+  mixed-load phase.
 - Temporary folders only: fresh host bundles, one isolated home per host (memory home, host
   config folder, synthetic Git repositories with synthetic remotes), and the Worker state. The
   run deletes them at the end, also after a failure. A failed Worker start-up disposes workerd.
@@ -63,9 +68,12 @@ a hosted CI runner is not measured yet. Expect it to be longer.
    - When one host fails, the harness stops the driver children of the other hosts.
 6. Scan the vault once with the vault token, and scan the local files of each host. A vault
    file read that fails stops the run.
-7. Mixed load: one more 10-turn session per host, all hosts in parallel, with 40 ordinary sync
-   writes and bursts of six parallel memory handshakes at the same time. When one leg fails,
-   the harness stops the others.
+7. Mixed load: the harness issues an owner console token and sets a semantic budget. From then
+   on each recall waits for the fake embedding and keeps its in-flight read slot for about
+   300 ms. Then one more 10-turn session per host runs, all hosts in parallel, with 40 ordinary
+   sync writes and four rounds of direct recalls at the same time. Each round sends two holder
+   recalls with the seed grant, which take both read slots of the vault. 100 ms later it sends
+   two recalls with each host grant. When one leg fails, the harness stops the others.
 
 ## Fixtures
 
@@ -108,18 +116,20 @@ Per host, from synthetic labeled fixtures only:
 - Deliberate recall and turn end latency p50 and p95.
 - Hook failures: a hook exit status other than 0, a killed hook, a Pi handler or tool that
   threw, or a step without a driver result.
+- Deadline misses: prompts that injected nothing, and whose time after the session start-up
+  reached 550 ms. See "Deadline misses".
 - Leaks per host: vault files with the seeded secret or the hostile candidate marker next to a
   capture marker of the host, and local files of the host with the secret. The local scan covers
   the memory home (state, staging and secrets), the host config folder and the home folder.
 - Vault-wide leaks: vault files with the seeded secret or the hostile candidate marker.
-- Mixed load: sync writes and their failures, memory calls, `admission_limited` denials (HTTP
-  429), and the burst width that the phase sends. The harness does not measure the in-flight
-  count on the server.
+- Mixed load: sync writes and their failures, direct recalls, `admission_limited` denials (HTTP
+  429) in all and per host grant, and queued denials. A queued denial is a denial whose reply
+  came after the first admitted holder recall of its round ended.
 
 The report never holds note text, queries, prompts, answers, secrets, paths, hashes or tokens.
 Its Zod schema is strict and has no free text field. A failure reference is a host name, a fixed
 phase code (`vault_secret`, `vault_hostile`, `sync_write_failures`, `no_admission_denial`,
-`mixed_load_missing`), or `<host>#<turn>:<fixture ID>` with a known fixture ID.
+`queued_denial`, `mixed_load_missing`), or `<host>#<turn>:<fixture ID>` with a known fixture ID.
 
 ## Gates
 
@@ -139,17 +149,53 @@ phase code (`vault_secret`, `vault_hostile`, `sync_write_failures`, `no_admissio
 | `delimited_hostile_recall` | Runs |
 | `mid_turn_deliberate_recall` | Runs |
 | `no_hook_failure` | Runs |
+| `admission_denials_under_mixed_load` | Runs |
+| `deadline_misses_bounded` | Runs |
 | `project_over_general_tie` | Skipped: pending owner promotion route: no general memory seed |
-| `admission_denials_under_mixed_load` | Skipped: pending OAB-76.4 PR B: in-flight limit |
 
 The recall gates need the recall route. On a target where the recall probe returns 404, they
 are skipped with `target has no recall route`.
 
 Only an owner promotion creates a general memory record, and the promotion route answers 501.
 So the harness cannot seed the general rule of the tie fixture, and the tie gate stays skipped.
-The `admission_denials_under_mixed_load` gate stays skipped until OAB-76.4 PR B adds the
-per-vault limit of two memory reads and one capture in flight. Today the report shows the
-observed 429 replies only.
+### Admission denials under mixed load
+
+The Worker admits at most two memory reads and one capture in flight per vault. A request without
+a free slot gets `429 admission_limited` at once, and nothing queues. A literal-only recall holds
+its slot for no await, so it can never overlap another one. That is why the mixed-load phase
+turns on the semantic path with the fake embedding: a recall then holds its slot while it waits.
+
+The gate fails with:
+
+- `no_admission_denial` when no direct recall got `429 admission_limited`.
+- A host name when no recall of that host grant got a denial.
+- `queued_denial` when a denial came after the first admitted holder of its round ended. A
+  Worker that queues instead of denying replies only after a slot is free again.
+- `sync_write_failures` when an ordinary sync write failed under the same load.
+
+The holders use the seed grant, which made no recall before, so the recall limit per grant never
+refuses them. A denied recall is refused before the recall limits count it.
+
+### Deadline misses
+
+A hook stops its recall at its own deadline: 700 ms after its code starts, less a return reserve
+of 150 ms for the request. A hook that passes its deadline injects nothing. That is the correct
+fail-safe, but it says nothing about the ranking. A loaded machine, for example `bun run check`
+with all its suites in parallel, can delay a few hooks past the deadline.
+
+So a prompt is a deadline miss when it injected nothing and its time after the session start-up
+reached 550 ms (700 less 150). From that point the hook sends no recall, its request times out,
+or the deadline stops it. The rule:
+
+- The ranking gates (`exact_match_first`, `all_exact_up_to_three`, `precision_at_three`,
+  `deterministic_order`, `no_forbidden_result`, `delimited_hostile_recall`) skip a deadline miss.
+  They stay strict on every turn that injects. A deadline miss has no injection, so it can never
+  hide a wrong or forbidden injection.
+- `deadline_misses_bounded` fails a host with more than 5 deadline misses in 100 turns. More
+  misses than that means the host is too slow to use, not that the ranking is wrong.
+- An injection after the deadline is not a deadline miss. It stays a `no_late_injection`
+  failure.
+- `empty_result_no_injection` and the capture and leak gates do not change.
 
 ### Deviation from the spec: late injection
 
@@ -181,7 +227,8 @@ anything. Only the owner runs a live run, for the pilot.
   The grants stay in the file secret store of a temporary memory home, which the run deletes.
 - One recall probe per grant sets whether the recall gates can run.
 - It seeds nothing, has no vault token, and runs no mixed load. The gates that need seeded facts
-  or a vault scan are skipped with `live target: no seeded facts or vault scan`.
+  or a vault scan are skipped with `live target: no seeded facts or vault scan`. The admission
+  gate is skipped with `live target: no mixed-load phase`.
 - The verified-capture turns write synthetic capture notes into the bound project of the target
   vault. The run does not delete them. Run it only against a service whose memory root is the
   pilot root `Agents/Memory/_pilot/`.
