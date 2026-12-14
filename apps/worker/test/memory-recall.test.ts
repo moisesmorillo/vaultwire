@@ -431,9 +431,22 @@ describe("memory recall admission", () => {
 	it("does not count a refused recall", async () => {
 		await withRecall((fixture) => {
 			const store = recallStore(fixture);
-			store.recall(ADAPTER, request({ budget_ms: 550 }), true);
+			fixture.storage.sql.exec(
+				"INSERT INTO memory_recall_window (grant_id, at) VALUES (?, ?)",
+				ADAPTER.grant_id,
+				NOW - 120_000,
+			);
 			store.recall(ADAPTER, request({ budget_ms: 550 }), true);
 			expect(rows(fixture, "memory_recall_window")).toBe(1);
+			fixture.storage.sql.exec(
+				"INSERT INTO memory_recall_window (grant_id, at) VALUES (?, ?)",
+				ADAPTER.grant_id,
+				NOW - 120_000,
+			);
+			expect(
+				store.recall(ADAPTER, request({ budget_ms: 550 }), true).status,
+			).toBe(429);
+			expect(rows(fixture, "memory_recall_window")).toBe(2);
 			expect(
 				fixture.storage.sql
 					.exec("SELECT total FROM memory_recall_sessions")
