@@ -45,7 +45,7 @@ The Vault then runs a first transaction:
 7. Admission (see Limits): `429 capped`.
 8. The semantic gate (see Semantic search). It records the semantic reservation and the embedding call.
 
-Outside a transaction, the semantic search runs if the gate opened it. A second transaction then checks steps 1 to 5 again and reads the registry. A project that changed during the wait gives `403 binding_mismatch`. So a result never holds a row that changed during the semantic wait.
+Outside a transaction, the semantic search runs if the gate opened it. A second transaction then checks steps 1 to 5 again, with the owner recall switch read again from storage, and reads the registry. A switch turned off during the wait gives `403 grant_disabled` without snippets. A project that changed during the wait gives `403 binding_mismatch`. So a result never holds a row that changed during the semantic wait.
 
 Scope checks come before limits, counts and ranking. A refusal before admission counts nothing. An admitted recall counts once, also when it finds nothing. A thrown error returns a plain `500`, and the host continues without context.
 
@@ -88,7 +88,7 @@ The semantic gate opens the semantic search only when all of these are true:
 - The Worker has both bindings.
 - The query has at least one term.
 - The deadline is at least 150 ms.
-- The external-call ledger has fewer than four `unconfirmed` calls.
+- The external-call ledger has room for the three planned calls: the `unconfirmed` calls plus 3 are at most 4.
 - The owner budget reserves one recall.
 
 The deadline is `min(550, budget_ms - 100)` ms from the time the Vault receives the request. A deliberate recall has no `budget_ms` and uses 550 ms. One timer covers the whole semantic search.
@@ -97,7 +97,7 @@ The search embeds the query terms once with `@cf/baai/bge-m3` (1024 dimensions).
 
 ### External-call ledger
 
-The Vault records each embedding and Vectorize call in `memory_external_calls` (schema 18) before the call starts. A call that settles deletes its row. A call that misses the deadline becomes `unconfirmed` and keeps its row until it settles. Four `unconfirmed` rows close the semantic gate and pause the indexer. An `active` or `unconfirmed` row of another Vault instance is deleted 60 seconds after its start, because that instance can no longer settle it.
+The Vault records each embedding and Vectorize call in `memory_external_calls` (schema 18) before the call starts. A call that settles deletes its row. A call that misses the deadline becomes `unconfirmed` and keeps its row until it settles. A step that plans calls starts only when the `unconfirmed` rows plus its planned calls are at most 4. A recall plans 3 calls, a publication 2, a delete 1, and a delete after an uncertain upsert 2. `active` rows do not count, because the two read slots and the one-call-at-a-time indexer bound them. An `active` or `unconfirmed` row of another Vault instance is deleted 60 seconds after its start, because that instance can no longer settle it.
 
 ### Budget
 
@@ -107,14 +107,20 @@ A zero daily or monthly value is the owner switch for the semantic index. It tur
 
 ## Indexer
 
-The memory projection writes one `memory_vector_state` row per vector in the commit transaction. The Vault alarm runs the indexer after the projection reconcile. One batch handles at most eight open rows, oldest change first, one external call at a time.
+The memory projection writes one `memory_vector_state` row per vector in the commit transaction. Each time it opens a row (a capture, a synced edit, delete or move, or an epoch retirement), the Vault requests an alarm within 60 seconds. The alarm runs the indexer after the projection reconcile. The indexer runs only when `MEMORY_ENABLED` is `true` and both bindings exist.
+
+One batch handles at most eight due open rows, one external call at a time. It selects `absent` rows first, then rows with uncertain operations, then the oldest change. A row in its settle wait is not due, so it never blocks the rows behind it. After 15 seconds a batch starts no new row.
 
 - A `present` row embeds the live registry row of the same scope, memory ID, epoch and revision, then upserts it. The indexer checks eligibility again before the embedding. The row closes only when its obligation generation did not change during the call.
 - An `absent` row deletes the vector. An edit, a delete, a misnamed rename and an epoch change make the old vector `absent`. A rename back to the memory ID name publishes the new revision.
 - If a row became `absent` during its upsert, the indexer deletes the vector in the same batch.
+- A delete closes the row only when no upsert of the row is in flight or uncertain.
 - An upsert that misses its wait counts as uncertain. The row then waits ten minutes after its last change. Then the indexer deletes again, reads the index, and closes the row only when the index no longer holds the vector.
+- A stopped Vault instance can leave an upsert in flight. Each batch moves such a count to the uncertain count, so the row follows the same ten-minute rule.
 
-A capture requests an alarm within 60 seconds so the indexer publishes it. The indexer runs only when `MEMORY_ENABLED` is `true` and both bindings exist.
+A publication uses the normal budget, and a row with uncertain operations uses the recovery reserve. A spent budget skips only that row, so the deletes still run. A full ledger stops the batch.
+
+After each batch the Vault sets the next alarm at the earliest due time of the indexer, but not earlier than 60 seconds from now. Work that is due now gives 60 seconds. A row in its settle wait gives the end of its wait. A row that waits for the budget gives the next UTC day.
 
 ## Coverage
 
