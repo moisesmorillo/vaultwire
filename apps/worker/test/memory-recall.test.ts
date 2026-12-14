@@ -1016,4 +1016,65 @@ describe("hybrid memory recall", () => {
 			});
 		});
 	});
+
+	it("refuses with grant_disabled when the owner turns recall off while the semantic path waits", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			seedFacts(fixture, semantic);
+			semantic.embedder.behavior = { delayMs: 20 };
+			const pending = hybridStore(fixture, semantic).recall(
+				ADAPTER,
+				request({ query: "pruebas" }),
+				true,
+			);
+			fixture.storage.sql.exec(
+				"INSERT INTO memory_grant_controls (grant_id, capture_enabled, recall_enabled, updated_at) VALUES (?, 1, 0, ?)",
+				ADAPTER.grant_id,
+				NOW,
+			);
+			const reply = await pending;
+			expect(reply).toMatchObject({
+				status: 403,
+				body: { error: "grant_disabled" },
+			});
+			expect(reply.body).not.toHaveProperty("snippets");
+		});
+	});
+
+	it("keeps the semantic path off when the planned calls do not fit the ledger", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			seedFacts(fixture, semantic);
+			for (let n = 0; n < 2; n += 1)
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_external_calls VALUES (?, 'query', NULL, 'instance-a', 'unconfirmed', ?)",
+					`call-${n}`,
+					NOW,
+				);
+			expect(
+				await hybrid(
+					hybridStore(fixture, semantic).recall(
+						ADAPTER,
+						request({ query: "pruebas" }),
+						true,
+					),
+				),
+			).toEqual({ ids: [], semantic: "unavailable" });
+			expect(semantic.embedder.calls).toEqual([]);
+			fixture.storage.sql.exec(
+				"DELETE FROM memory_external_calls WHERE call_id = 'call-1'",
+			);
+			expect(
+				await hybrid(
+					hybridStore(fixture, semantic).recall(
+						ADAPTER,
+						request({ query: "pruebas", session: "session-0002" }),
+						true,
+					),
+				),
+			).toEqual({ ids: [id(1)], semantic: "complete" });
+		});
+	});
 });

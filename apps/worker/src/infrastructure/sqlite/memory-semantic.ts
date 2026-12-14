@@ -200,8 +200,9 @@ function recoveryReserve(monthly: number): number {
 /**
  * External-call ledger of one Vault instance. A row exists from before a call starts until the
  * call settles. A row is `active` while the Vault waits and `unconfirmed` after the Vault stopped
- * waiting. Only `unconfirmed` rows count toward {@link MEMORY_UNCONFIRMED_CALL_MAX}: the two read
- * slots and the one-call-at-a-time indexer bound the `active` rows.
+ * waiting. Only `unconfirmed` rows and the calls that a step plans count toward
+ * {@link MEMORY_UNCONFIRMED_CALL_MAX}. The two read slots and the one-call-at-a-time indexer bound
+ * the `active` rows.
  */
 export class SqliteMemoryExternalCalls {
 	/**
@@ -214,10 +215,12 @@ export class SqliteMemoryExternalCalls {
 	) {}
 
 	/**
-	 * Whether the semantic path and the indexer may start a call: fewer than four `unconfirmed`
-	 * rows remain after the rows of older instances past the grace time are deleted.
+	 * Whether the semantic path or the indexer may start `planned` more calls. First it deletes the
+	 * rows of older instances past the grace time. Then the `unconfirmed` rows plus `planned` must
+	 * stay at or below {@link MEMORY_UNCONFIRMED_CALL_MAX}. So the calls of one step can all
+	 * become `unconfirmed` without passing the limit.
 	 */
-	hasRoom(tx: VaultTransaction): boolean {
+	hasRoom(tx: VaultTransaction, planned: number): boolean {
 		tx.delete(memoryExternalCalls)
 			.where(
 				and(
@@ -235,7 +238,7 @@ export class SqliteMemoryExternalCalls {
 				.from(memoryExternalCalls)
 				.where(eq(memoryExternalCalls.state, "unconfirmed"))
 				.all()[0]?.n ?? 0;
-		return unconfirmed < MEMORY_UNCONFIRMED_CALL_MAX;
+		return unconfirmed + planned <= MEMORY_UNCONFIRMED_CALL_MAX;
 	}
 
 	/** Record one `active` call before it starts. Returns its call ID. */

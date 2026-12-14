@@ -130,7 +130,7 @@ describe("SqliteMemorySemanticBudget", () => {
 });
 
 describe("SqliteMemoryExternalCalls", () => {
-	it("counts only unconfirmed calls toward the limit", async () => {
+	it("counts only unconfirmed calls and the planned calls toward the limit", async () => {
 		await withTextStore(async (fixture) => {
 			const calls = new SqliteMemoryExternalCalls({
 				now: () => NOW,
@@ -139,17 +139,20 @@ describe("SqliteMemoryExternalCalls", () => {
 			const active = Array.from({ length: 6 }, () =>
 				inTx(fixture, (tx) => calls.start(tx, "query")),
 			);
-			expect(inTx(fixture, (tx) => calls.hasRoom(tx))).toBe(true);
+			expect(inTx(fixture, (tx) => calls.hasRoom(tx, 1))).toBe(true);
+			inTx(fixture, (tx) => calls.abandon(tx, active.slice(0, 2)));
+			expect(inTx(fixture, (tx) => calls.hasRoom(tx, 2))).toBe(true);
+			expect(inTx(fixture, (tx) => calls.hasRoom(tx, 3))).toBe(false);
 			inTx(fixture, (tx) =>
 				calls.abandon(tx, active.slice(0, MEMORY_UNCONFIRMED_CALL_MAX - 1)),
 			);
-			expect(inTx(fixture, (tx) => calls.hasRoom(tx))).toBe(true);
+			expect(inTx(fixture, (tx) => calls.hasRoom(tx, 1))).toBe(true);
 			inTx(fixture, (tx) =>
 				calls.abandon(tx, active.slice(MEMORY_UNCONFIRMED_CALL_MAX - 1, 4)),
 			);
-			expect(inTx(fixture, (tx) => calls.hasRoom(tx))).toBe(false);
+			expect(inTx(fixture, (tx) => calls.hasRoom(tx, 1))).toBe(false);
 			inTx(fixture, (tx) => calls.settle(tx, active[0] as string));
-			expect(inTx(fixture, (tx) => calls.hasRoom(tx))).toBe(true);
+			expect(inTx(fixture, (tx) => calls.hasRoom(tx, 1))).toBe(true);
 		});
 	});
 
@@ -168,9 +171,9 @@ describe("SqliteMemoryExternalCalls", () => {
 				now: () => clock.now,
 				instanceId: "new",
 			});
-			expect(inTx(fixture, (tx) => current.hasRoom(tx))).toBe(false);
+			expect(inTx(fixture, (tx) => current.hasRoom(tx, 1))).toBe(false);
 			clock.now = NOW + 60_000;
-			expect(inTx(fixture, (tx) => current.hasRoom(tx))).toBe(true);
+			expect(inTx(fixture, (tx) => current.hasRoom(tx, 1))).toBe(true);
 			expect(
 				fixture.storage.sql
 					.exec("SELECT COUNT(*) AS n FROM memory_external_calls")

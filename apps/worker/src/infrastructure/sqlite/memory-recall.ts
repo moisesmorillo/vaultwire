@@ -45,6 +45,7 @@ import {
 	SqliteMemorySemanticBudget,
 } from "@worker/infrastructure/sqlite/memory-semantic";
 import {
+	memoryGrantControls,
 	memoryProjects,
 	memoryRecallSessions,
 	memoryRecallWindow,
@@ -301,7 +302,7 @@ export class SqliteMemoryRecall {
 		if (!this.ports.semantic) return { kind: "skipped", coverage: "disabled" };
 		if (terms.length === 0 || deadlineMs < MEMORY_SEMANTIC_MIN_DEADLINE_MS)
 			return { kind: "skipped", coverage: "unavailable" };
-		if (!this.calls.hasRoom(tx))
+		if (!this.calls.hasRoom(tx, RECALL_PLANNED_CALLS))
 			return { kind: "skipped", coverage: "unavailable" };
 		const gate = this.budget.reserveRecall(tx);
 		if (gate === "disabled") return { kind: "skipped", coverage: "disabled" };
@@ -443,12 +444,23 @@ export class SqliteMemoryRecall {
 		return { status: 200, body };
 	}
 
-	/** Recall authority of the caller in the open transaction. */
+	/**
+	 * Recall authority of the caller in the open transaction. The owner recall switch counts only
+	 * when both `recallEnabled` (read by the Vault at the start) and the stored grant control allow
+	 * recall. Transaction B calls this again, so a switch turned off during the semantic wait
+	 * refuses the recall.
+	 */
 	private authorize(
 		tx: VaultTransaction,
 		context: MemoryAuthorizationContext,
 		recallEnabled: boolean,
 	) {
+		const switchOn =
+			tx
+				.select({ on: memoryGrantControls.recallEnabled })
+				.from(memoryGrantControls)
+				.where(eq(memoryGrantControls.grantId, context.grant_id))
+				.all()[0]?.on !== 0;
 		return decideMemoryRecallAuthority({
 			revoked:
 				tx
@@ -458,7 +470,7 @@ export class SqliteMemoryRecall {
 					.all().length > 0,
 			grant: readMemoryGrantSnapshot(this.storage, context),
 			tokenScopes: context.scopes,
-			recallEnabled,
+			recallEnabled: recallEnabled && switchOn,
 		});
 	}
 
@@ -575,6 +587,9 @@ function candidate(
 
 /** Hits per namespace query. The join drops hits that do not match a live row. */
 const SEMANTIC_TOP_K = 8;
+
+/** External calls of one semantic recall: one embedding and two namespace queries. */
+const RECALL_PLANNED_CALLS = 3;
 
 /**
  * One deadline timer: `reached` resolves after `ms` milliseconds. `clear` stops the timer, so a
