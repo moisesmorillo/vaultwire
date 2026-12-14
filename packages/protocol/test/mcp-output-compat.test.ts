@@ -140,13 +140,17 @@ describe("additive MCP output schemas", () => {
 	});
 
 	it("opens a strict object that zod also reuses as the parent of a described or identified copy", () => {
+		/** Strict object that zod records as the parent of each copy below. */
 		const Shared = z.object({ id: z.string() }).strict();
+		/** Uses `Shared` once as is and once as a described copy. */
 		const Described = z
 			.object({ a: Shared, b: Shared.describe("described copy") })
 			.strict();
+		/** Uses `Shared` once as is and once as a copy with a registry id. */
 		const Identified = z
 			.object({ a: Shared, b: Shared.meta({ id: "OutputCompatShared" }) })
 			.strict();
+		/** Uses property names that are also JSON Schema keywords. */
 		const KeywordNames = z
 			.object({
 				properties: z.object({ items: Shared }).strict(),
