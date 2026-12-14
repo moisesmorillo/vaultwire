@@ -34,6 +34,30 @@ const NODE = execFileSync("node", ["-p", "process.execPath"], {
 /** Fake Claude Code parent script. */
 const FAKE_CLAUDE = join(pluginRoot, "test/fixtures/fake-claude.mjs");
 
+/**
+ * Most user turns that the enroll notice test sends before the notice must show. The core keeps
+ * the 700 ms recall deadline from hook start, also for the local enroll check: a late turn gives
+ * no output and leaves the notice unmarked, so a later turn shows it. On a loaded hosted runner
+ * the first bundle run can miss the deadline. Later runs start warm.
+ */
+const MAX_NOTICE_TURNS = 4;
+
+/** Status and standard output of one child process of the fake Claude Code parent. */
+interface StepResult {
+	/** Exit status, or `null` after a kill. */
+	status: number | null;
+	/** Standard output text. */
+	stdout: string;
+	/** Results of the steps of an `attempts` step, up to the first one with output. */
+	attempts?: StepResult[];
+}
+
+/** Step of the fake Claude Code parent that runs `attempts` in order until one writes output. */
+interface Attempts {
+	/** Steps to try in order. */
+	attempts: Step[];
+}
+
 /** One step of the fake Claude Code parent: `node <args>` with input lines or text. */
 interface Step {
 	args: string[];
@@ -60,7 +84,7 @@ function claudeConfigDir(home: string): string {
  * Run `steps` under a fake Claude Code process: a symlink to `node` named `claude`. Returns
  * the PID of that process and the exit status and output of each step.
  */
-async function underClaude(steps: Step[], home: string) {
+async function underClaude(steps: Array<Step | Attempts>, home: string) {
 	const bin = await tempDir();
 	await symlink(NODE, join(bin, "claude"));
 	const result = spawnSync(
@@ -69,10 +93,7 @@ async function underClaude(steps: Step[], home: string) {
 		{ encoding: "utf8", timeout: 60_000, env: bundleEnv(home) },
 	);
 	expect(result.status).toBe(0);
-	return JSON.parse(result.stdout) as {
-		pid: number;
-		results: Array<{ status: number | null; stdout: string }>;
-	};
+	return JSON.parse(result.stdout) as { pid: number; results: StepResult[] };
 }
 
 /** One hook bundle step for `event` with `payload` on standard input. */
@@ -228,15 +249,25 @@ describe("built bundles", () => {
 		const payload = promptPayload(path, "0193b2c4-0000-7000-8000-000000000003");
 		const { results } = await underClaude(
 			[
-				hookStep("UserPromptSubmit", payload),
+				{
+					attempts: Array.from({ length: MAX_NOTICE_TURNS }, () =>
+						hookStep("UserPromptSubmit", payload),
+					),
+				},
 				hookStep("UserPromptSubmit", payload),
 				hookStep("Stop", "not json"),
 			],
 			home,
 		);
-		const [first, second, broken] = results;
+		const [turns, second, broken] = results;
+		const attempts = turns?.attempts ?? [];
+		const first = attempts.at(-1);
+		// Each turn that missed the deadline ended cleanly with no output, and left the notice
+		// unmarked, so a later turn of the same session showed it.
+		for (const late of attempts.slice(0, -1))
+			expect(late).toEqual({ status: 0, stdout: "" });
 		expect(first?.status).toBe(0);
-		const output = JSON.parse(first?.stdout ?? "") as {
+		const output = JSON.parse(first?.stdout || "{}") as {
 			systemMessage: string;
 			hookSpecificOutput: { hookEventName: string; additionalContext: string };
 		};
@@ -244,6 +275,7 @@ describe("built bundles", () => {
 			`\`node "${join(pluginRoot, "dist", "cli.js")}" enroll\``,
 		);
 		expect(output.hookSpecificOutput.hookEventName).toBe("UserPromptSubmit");
+		// The shown notice is marked, so the next turn of the session does not repeat it.
 		expect(second).toEqual({ status: 0, stdout: "" });
 		expect(broken).toEqual({ status: 0, stdout: "" });
 	});
