@@ -61,4 +61,8 @@ export const RELATIONAL_SCHEMA_STATEMENTS = [
 	"CREATE TABLE `memory_recall_window` (\n\t`id` integer PRIMARY KEY NOT NULL,\n\t`grant_id` text NOT NULL,\n\t`at` integer NOT NULL\n);",
 	"CREATE INDEX `memory_recall_window_grant_at` ON `memory_recall_window` (`grant_id`,`at`);",
 	"ALTER TABLE `transfer_grants` ADD `guide_records` text;",
+	"CREATE TABLE `memory_external_calls` (\n\t`call_id` text PRIMARY KEY NOT NULL,\n\t`kind` text NOT NULL,\n\t`vector_id` text,\n\t`instance_id` text NOT NULL,\n\t`state` text NOT NULL,\n\t`started_at` integer NOT NULL,\n\tCONSTRAINT \"memory_external_calls_kind_check\" CHECK(\"memory_external_calls\".\"kind\" IN ('embed', 'query', 'upsert', 'delete', 'get')),\n\tCONSTRAINT \"memory_external_calls_state_check\" CHECK(\"memory_external_calls\".\"state\" IN ('active', 'unconfirmed'))\n);",
+	"CREATE INDEX `memory_external_calls_state` ON `memory_external_calls` (`state`);",
+	'CREATE TABLE `memory_semantic_use` (\n\t`period` text PRIMARY KEY NOT NULL,\n\t`recalls` integer NOT NULL,\n\t`embeddings` integer NOT NULL,\n\t`queried_dimensions` integer NOT NULL,\n\t`stored_dimensions` integer NOT NULL,\n\t`updated_at` integer NOT NULL,\n\tCONSTRAINT "memory_semantic_use_counts_check" CHECK("memory_semantic_use"."recalls" >= 0 AND "memory_semantic_use"."embeddings" >= 0 AND "memory_semantic_use"."queried_dimensions" >= 0 AND "memory_semantic_use"."stored_dimensions" >= 0)\n);',
+	"CREATE INDEX `memory_semantic_use_updated` ON `memory_semantic_use` (`updated_at`);",
 ] as const;

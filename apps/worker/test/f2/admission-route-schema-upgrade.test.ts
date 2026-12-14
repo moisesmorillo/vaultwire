@@ -76,10 +76,10 @@ function freshVault(label: string) {
 
 describe("schema-15 admission route", () => {
 	it("creates a fresh vault with a nullable, checked route column", async () => {
-		expect(SCHEMA_VERSION).toBe(17);
+		expect(SCHEMA_VERSION).toBe(18);
 		await runInDurableObject(freshVault("route-fresh"), (_instance, state) => {
 			const storage = state.storage;
-			expect(metaValue(storage, "schema_version")).toBe("17");
+			expect(metaValue(storage, "schema_version")).toBe("18");
 			expect(admissionsSql(storage)).toContain(
 				"route TEXT CHECK (route IN ('mcp','rest'))",
 			);
@@ -131,7 +131,7 @@ describe("schema-15 admission route", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "17" } : row,
+						row.key === "schema_version" ? { ...row, value: "18" } : row,
 					),
 				);
 				expect(
@@ -207,7 +207,7 @@ describe("schema-15 admission route", () => {
 				expect(() => initializeVaultStorage(storage, ...keepIdentity)).toThrow(
 					/Incompatible vault table: operation_admissions/,
 				);
-				expect(metaValue(storage, "schema_version")).toBe("17");
+				expect(metaValue(storage, "schema_version")).toBe("18");
 			},
 		);
 	});

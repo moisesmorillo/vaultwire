@@ -16,9 +16,10 @@ import {
  * attachment transfer grants (`transfer_grants`). Version 15 adds the nullable admission route
  * to `operation_admissions`. Version 16 adds the recall counts (`memory_recall_sessions` and
  * `memory_recall_window`). Version 17 adds the nullable folder-guide records to
- * `transfer_grants`.
+ * `transfer_grants`. Version 18 adds the semantic budget use and the external call ledger
+ * (`memory_semantic_use` and `memory_external_calls`).
  */
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 
 /** Narrow FTS5 DDL unsupported by the relational model and kept at its engine-specific seam. */
 const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
@@ -133,11 +134,21 @@ const OPERATION_ADMISSIONS_SCHEMA = (() => {
 	);
 })();
 
+/** Relational DDL introduced by schema 18 for the semantic budget use and external calls. */
+const SEMANTIC_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
+	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_(?:external_calls|semantic_use)/.test(
+		statement,
+	),
+);
+
 /**
- * Schema-16 relational DDL: every generated table and index with the schema-15 admission table
- * and the pre-17 transfer grant table. Schema 15 is this list without the recall objects.
+ * Schema-16 relational DDL: every generated table and index except the schema-18 semantic
+ * objects, with the schema-15 admission table and the pre-17 transfer grant table. Schema 15
+ * is this list without the recall objects.
  */
-const RELATIONAL_SCHEMA_16 = RELATIONAL_CREATE_STATEMENTS.map((statement) =>
+const RELATIONAL_SCHEMA_16 = RELATIONAL_CREATE_STATEMENTS.filter(
+	(statement) => !SEMANTIC_SCHEMA.includes(statement),
+).map((statement) =>
 	statement === OPERATION_ADMISSIONS_SCHEMA_14
 		? OPERATION_ADMISSIONS_SCHEMA
 		: statement,
@@ -176,10 +187,13 @@ const TRANSFER_GRANTS_SCHEMA = (() => {
 	);
 })();
 
-/** Current relational DDL: the schema-16 DDL with the schema-17 transfer grant table. */
-const RELATIONAL_SCHEMA = RELATIONAL_SCHEMA_16.map((statement) =>
+/** Schema-17 relational DDL: the schema-16 DDL with the schema-17 transfer grant table. */
+const RELATIONAL_SCHEMA_17 = RELATIONAL_SCHEMA_16.map((statement) =>
 	statement === TRANSFER_GRANTS_SCHEMA_16 ? TRANSFER_GRANTS_SCHEMA : statement,
 );
+
+/** Current relational DDL: the schema-17 DDL and the schema-18 semantic objects. */
+const RELATIONAL_SCHEMA = [...RELATIONAL_SCHEMA_17, ...SEMANTIC_SCHEMA];
 
 /** Relational DDL introduced only by schema 8. */
 const PACKED_EXPORT_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
@@ -224,15 +238,16 @@ const RECALL_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
 
 /**
  * Relational DDL introduced by schema 11 for agent memory: every `memory_*` table and index
- * except the schema-12 owner memory objects, the schema-13 capture session objects and the
- * schema-16 recall objects.
+ * except the schema-12 owner memory objects, the schema-13 capture session objects, the
+ * schema-16 recall objects and the schema-18 semantic objects.
  */
 const MEMORY_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter(
 	(statement) =>
 		/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_/.test(statement) &&
 		!OWNER_MEMORY_SCHEMA.includes(statement) &&
 		!CAPTURE_SESSION_SCHEMA.includes(statement) &&
-		!RECALL_SCHEMA.includes(statement),
+		!RECALL_SCHEMA.includes(statement) &&
+		!SEMANTIC_SCHEMA.includes(statement),
 );
 
 /**
@@ -245,7 +260,8 @@ const RELATIONAL_SCHEMA_10 = RELATIONAL_CREATE_STATEMENTS.filter(
 		!OWNER_MEMORY_SCHEMA.includes(statement) &&
 		!CAPTURE_SESSION_SCHEMA.includes(statement) &&
 		!TRANSFER_GRANT_SCHEMA.includes(statement) &&
-		!RECALL_SCHEMA.includes(statement),
+		!RECALL_SCHEMA.includes(statement) &&
+		!SEMANTIC_SCHEMA.includes(statement),
 );
 
 /** Schema-7 DDL excludes the later packed-export, blob-GC, and memory objects. */
@@ -318,7 +334,9 @@ const SCHEMA_13 = [
 /** Exact schema-14 catalog before the admission route column. */
 const SCHEMA_14 = [
 	...RELATIONAL_CREATE_STATEMENTS.filter(
-		(statement) => !RECALL_SCHEMA.includes(statement),
+		(statement) =>
+			!RECALL_SCHEMA.includes(statement) &&
+			!SEMANTIC_SCHEMA.includes(statement),
 	),
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
@@ -336,6 +354,13 @@ const SCHEMA_15 = [
 /** Exact schema-16 catalog before the transfer grant guide records. */
 const SCHEMA_16 = [
 	...RELATIONAL_SCHEMA_16,
+	FTS_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA,
+].join("\n");
+
+/** Exact schema-17 catalog before the semantic budget use and external call tables. */
+const SCHEMA_17 = [
+	...RELATIONAL_SCHEMA_17,
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");
@@ -438,7 +463,7 @@ function isCanonicalSafeInteger(value: string, nonNegative: boolean): boolean {
 }
 
 /**
- * Creates a fresh schema-17 vault, upgrades exact schema-6 through schema-16 stores, or validates schema 17.
+ * Creates a fresh schema-18 vault, upgrades exact schema-6 through schema-17 stores, or validates schema 18.
  * Older and unsupported stores fail without repair, replacement, or epoch changes.
  * All DDL and initial metadata writes run synchronously in one Durable SQLite transaction.
  * @param storage - The native storage belonging to this vault Durable Object.
@@ -508,6 +533,8 @@ export function initializeVaultStorage(
 			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA_16, "16");
 			upgradeSchema16(tx);
+			validateCurrentSchema(tx, SCHEMA_17, "17");
+			upgradeSchema17(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -534,6 +561,8 @@ export function initializeVaultStorage(
 			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA_16, "16");
 			upgradeSchema16(tx);
+			validateCurrentSchema(tx, SCHEMA_17, "17");
+			upgradeSchema17(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -558,6 +587,8 @@ export function initializeVaultStorage(
 			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA_16, "16");
 			upgradeSchema16(tx);
+			validateCurrentSchema(tx, SCHEMA_17, "17");
+			upgradeSchema17(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -580,6 +611,8 @@ export function initializeVaultStorage(
 			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA_16, "16");
 			upgradeSchema16(tx);
+			validateCurrentSchema(tx, SCHEMA_17, "17");
+			upgradeSchema17(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -600,6 +633,8 @@ export function initializeVaultStorage(
 			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA_16, "16");
 			upgradeSchema16(tx);
+			validateCurrentSchema(tx, SCHEMA_17, "17");
+			upgradeSchema17(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -618,6 +653,8 @@ export function initializeVaultStorage(
 			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA_16, "16");
 			upgradeSchema16(tx);
+			validateCurrentSchema(tx, SCHEMA_17, "17");
+			upgradeSchema17(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -634,6 +671,8 @@ export function initializeVaultStorage(
 			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA_16, "16");
 			upgradeSchema16(tx);
+			validateCurrentSchema(tx, SCHEMA_17, "17");
+			upgradeSchema17(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -648,6 +687,8 @@ export function initializeVaultStorage(
 			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA_16, "16");
 			upgradeSchema16(tx);
+			validateCurrentSchema(tx, SCHEMA_17, "17");
+			upgradeSchema17(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -660,6 +701,8 @@ export function initializeVaultStorage(
 			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA_16, "16");
 			upgradeSchema16(tx);
+			validateCurrentSchema(tx, SCHEMA_17, "17");
+			upgradeSchema17(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -670,6 +713,8 @@ export function initializeVaultStorage(
 			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA_16, "16");
 			upgradeSchema16(tx);
+			validateCurrentSchema(tx, SCHEMA_17, "17");
+			upgradeSchema17(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -678,6 +723,16 @@ export function initializeVaultStorage(
 			readAndValidateMetadata(tx, "16");
 			validateExpectedObjects(actualObjects, SCHEMA_16);
 			upgradeSchema16(tx);
+			validateCurrentSchema(tx, SCHEMA_17, "17");
+			upgradeSchema17(tx);
+			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
+			return;
+		}
+		if (version === "17") {
+			rejectUnexpectedCatalogObjects(catalogObjects, tableKinds, SCHEMA_17);
+			readAndValidateMetadata(tx, "17");
+			validateExpectedObjects(actualObjects, SCHEMA_17);
+			upgradeSchema17(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -895,6 +950,16 @@ function upgradeSchema16(tx: VaultTransaction): void {
 		sql.raw(`ALTER TABLE transfer_grants ADD COLUMN ${GUIDE_RECORDS_COLUMN}`),
 	);
 	tx.run(sql`UPDATE meta SET value = '17' WHERE key = 'schema_version'`);
+}
+
+/**
+ * Upgrade schema 17 to 18: create the semantic budget use and external call tables with their
+ * indexes and set the version. It changes no existing table or row. A Worker built for schema 17
+ * rejects the upgraded store, so recovery after deployment is roll-forward only.
+ */
+function upgradeSchema17(tx: VaultTransaction): void {
+	for (const statement of SEMANTIC_SCHEMA) tx.run(sql.raw(statement));
+	tx.run(sql`UPDATE meta SET value = '18' WHERE key = 'schema_version'`);
 }
 
 /** Validate catalog objects and metadata after one atomic version upgrade. */

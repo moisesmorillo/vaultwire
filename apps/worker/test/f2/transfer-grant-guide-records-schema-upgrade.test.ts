@@ -4,6 +4,7 @@ import {
 	SCHEMA_VERSION,
 } from "@worker/infrastructure/sqlite/schema";
 import { dropTransferGrantGuideRecords } from "@worker/test-fixtures/admission";
+import { dropSemanticTables } from "@worker/test-fixtures/memory-schema";
 import { describe, expect, it, vi } from "vitest";
 
 /** Catalog rows of application objects, ordered, for exact comparison with a fresh vault. */
@@ -29,8 +30,12 @@ function metaValue(storage: DurableObjectStorage, key: string): unknown {
 		.toArray()[0]?.value;
 }
 
-/** Turn an initialized vault into an exact schema-16 store by removing the record column. */
+/**
+ * Turn an initialized vault into an exact schema-16 store by removing the schema-18 semantic
+ * tables and the record column.
+ */
 function downgradeToSchema16(storage: DurableObjectStorage): void {
+	dropSemanticTables(storage);
 	dropTransferGrantGuideRecords(storage);
 	storage.sql.exec("UPDATE meta SET value = '16' WHERE key = 'schema_version'");
 }
@@ -63,13 +68,13 @@ function freshVault(label: string) {
 }
 
 describe("schema-17 transfer grant guide records", () => {
-	it("creates a fresh vault at schema 17 with a nullable guide_records column", async () => {
-		expect(SCHEMA_VERSION).toBe(17);
+	it("creates a fresh vault with a nullable guide_records column", async () => {
+		expect(SCHEMA_VERSION).toBe(18);
 		await runInDurableObject(
 			freshVault("records-fresh"),
 			(_instance, state) => {
 				const storage = state.storage;
-				expect(metaValue(storage, "schema_version")).toBe("17");
+				expect(metaValue(storage, "schema_version")).toBe("18");
 				expect(grantsSql(storage)).toContain("guide_records TEXT");
 				seedSchema16Grants(storage);
 				expect(
@@ -107,7 +112,7 @@ describe("schema-17 transfer grant guide records", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "17" } : row,
+						row.key === "schema_version" ? { ...row, value: "18" } : row,
 					),
 				);
 				expect(
@@ -156,6 +161,7 @@ describe("schema-17 transfer grant guide records", () => {
 			freshVault("records-unexpected"),
 			(_instance, state) => {
 				const storage = state.storage;
+				dropSemanticTables(storage);
 				storage.sql.exec(
 					"UPDATE meta SET value = '16' WHERE key = 'schema_version'",
 				);
@@ -172,7 +178,11 @@ describe("schema-17 transfer grant guide records", () => {
 			freshVault("records-missing"),
 			(_instance, state) => {
 				const storage = state.storage;
+				dropSemanticTables(storage);
 				dropTransferGrantGuideRecords(storage);
+				storage.sql.exec(
+					"UPDATE meta SET value = '17' WHERE key = 'schema_version'",
+				);
 				expect(() => initializeVaultStorage(storage, ...keepIdentity)).toThrow(
 					/Incompatible vault table: transfer_grants/,
 				);
