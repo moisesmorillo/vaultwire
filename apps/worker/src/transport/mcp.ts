@@ -1614,7 +1614,7 @@ export function createMcpServer(
 		"begin_attachment_upload",
 		{
 			description:
-				"Get a signed one-use URL to upload one attachment of up to 25,000,000 bytes, only at an absent path and current epoch. Give sha256 (lowercase hex) and size (bytes) of the file. Then send the raw bytes once with an HTTP PUT to upload_url with the returned headers, before expires_at (Unix milliseconds, 10 minutes). The PUT returns the etag. The path must not end with .md, .canvas, or .base.",
+				"Get a signed one-use URL to upload one attachment of up to 25,000,000 bytes, only at an absent path and current epoch. Give sha256 (lowercase hex) and size (bytes) of the file. Then send the raw bytes once with an HTTP PUT to upload_url with the returned headers, before expires_at (Unix milliseconds, 10 minutes). The PUT returns the etag. Pass guide_tokens as for the other writes; the PUT fails if a guide changes. The path must not end with .md, .canvas, or .base.",
 			inputSchema: fromJsonSchema(
 				McpBeginAttachmentUploadToolSchema as JsonSchemaType,
 			),

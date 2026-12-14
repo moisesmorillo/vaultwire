@@ -111,7 +111,7 @@ source: agent
 ### Add an attachment
 
 1. Up to 1,000,000 bytes: encode the bytes as standard base64, optionally compute the SHA-256 digest as lowercase hex, and call `upload_attachment` with `path`, the current `epoch`, `content_base64`, `sha256`, and a fresh `idempotency_key`.
-2. Larger, when you can run a shell command: compute `sha256` and `size` (for example `shasum -a 256 scan.pdf` and `wc -c < scan.pdf`), call `begin_attachment_upload`, and send the file one time with the returned `method`, `headers`, and `upload_url`, for example `curl -X PUT --data-binary @scan.pdf -H "X-Content-SHA256: $sha256" -H "X-Content-Size: $size" "$upload_url"`. A `201` has the new `etag`. After a lost connection, send the same file to the same URL again. A completed upload returns the same `etag`. Verify with `list_attachments` or `read_attachment` with `mode: "url"`.
+2. Larger, when you can run a shell command: compute `sha256` and `size` (for example `shasum -a 256 scan.pdf` and `wc -c < scan.pdf`), call `begin_attachment_upload` (with `guide_tokens` when the folder has a guide), and send the file one time with the returned `method`, `headers`, and `upload_url`, for example `curl -X PUT --data-binary @scan.pdf -H "X-Content-SHA256: $sha256" -H "X-Content-Size: $size" "$upload_url"`. A `201` has the new `etag`. After a lost connection, send the same file to the same URL again. A completed upload returns the same `etag`. Verify with `list_attachments` or `read_attachment` with `mode: "url"`.
 3. To read a large attachment, call `read_attachment` with `mode: "url"` and download `download_url` one time before `expires_at`. For a second download, get a new URL.
 4. To link the file from a note, add an Obsidian link such as `![[scan.pdf]]` with a note edit.
 
