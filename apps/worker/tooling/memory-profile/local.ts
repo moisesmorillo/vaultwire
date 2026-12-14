@@ -54,6 +54,15 @@ const {
 	new URL("./workloads.ts", import.meta.url).href
 )) as typeof import("@worker/../tooling/memory-profile/workloads");
 
+/**
+ * Shared Miniflare module list, loaded by URL for the same reason as the workload module. The
+ * bundle imports image and Markdown assets, and Miniflare 5 starts it only with an explicit
+ * module list.
+ */
+const { bundleModules } = (await import(
+	new URL("../miniflare-modules.ts", import.meta.url).href
+)) as typeof import("@worker-tooling/miniflare-modules");
+
 /** Promise form of `execFile` for `ps`, `lsof`, and the dry-run build. */
 const run = promisify(execFile);
 /** Synthetic service origin from `wrangler.f2.jsonc`. */
@@ -245,7 +254,11 @@ async function startRuntime(
 			"--config",
 			configPath,
 		],
-		{ cwd: dirname(configPath), maxBuffer: 16 * 1024 * 1024 },
+		{
+			cwd: dirname(configPath),
+			env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
+			maxBuffer: 16 * 1024 * 1024,
+		},
 	);
 	const config = JSON.parse(readFileSync(configPath, "utf8")) as {
 		compatibility_date: string;
@@ -265,8 +278,8 @@ async function startRuntime(
 	process.chdir(options.out);
 	/** Bindings and settings shared by both Workers. */
 	const shared = {
-		modules: true,
-		scriptPath: join(bundle, "index.js"),
+		modules: await bundleModules(bundle),
+		modulesRoot: bundle,
 		compatibilityDate: config.compatibility_date,
 		compatibilityFlags: config.compatibility_flags,
 		bindings: config.vars,
