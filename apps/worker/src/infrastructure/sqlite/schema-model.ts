@@ -667,6 +667,66 @@ export const memoryRecallWindow = sqliteTable(
 );
 
 /**
+ * External calls of the semantic path to Workers AI or Vectorize (schema 18): one row per call,
+ * written before the call starts and deleted when the call settles, in time or late. `state` is
+ * `active` while the Vault waits and `unconfirmed` after the Vault stopped waiting at a deadline.
+ * A timeout frees nothing: an `unconfirmed` row stays until its call settles. At most four
+ * `unconfirmed` rows per vault keep the semantic path and the indexer on. `instance_id` names the
+ * Vault instance that started the call. A row of an older instance can never settle, so the Vault
+ * deletes it 60 seconds after `started_at` (Unix milliseconds). `vector_id` names the vector of an
+ * upsert, delete or get, and is `NULL` for an embedding or a query.
+ */
+export const memoryExternalCalls = sqliteTable(
+	"memory_external_calls",
+	{
+		callId: text("call_id").primaryKey().notNull(),
+		kind: text("kind").notNull(),
+		vectorId: text("vector_id"),
+		instanceId: text("instance_id").notNull(),
+		state: text("state").notNull(),
+		startedAt: integer("started_at").notNull(),
+	},
+	(table) => [
+		check(
+			"memory_external_calls_kind_check",
+			sql`${table.kind} IN ('embed', 'query', 'upsert', 'delete', 'get')`,
+		),
+		check(
+			"memory_external_calls_state_check",
+			sql`${table.state} IN ('active', 'unconfirmed')`,
+		),
+		index("memory_external_calls_state").on(table.state),
+	],
+);
+
+/**
+ * Semantic budget use per UTC period (schema 18). `period` is `day:YYYY-MM-DD` or
+ * `month:YYYY-MM`. `recalls` counts recalls that reserved the semantic path. `embeddings` counts
+ * record embeddings of the indexer. `queried_dimensions` and `stored_dimensions` count vector
+ * dimensions sent to Vectorize queries and upserts. A reservation is written before the external
+ * call and never given back. Retention deletes day rows after 40 days and month rows after 400
+ * days, by `updated_at` (Unix milliseconds).
+ */
+export const memorySemanticUse = sqliteTable(
+	"memory_semantic_use",
+	{
+		period: text("period").primaryKey().notNull(),
+		recalls: integer("recalls").notNull(),
+		embeddings: integer("embeddings").notNull(),
+		queriedDimensions: integer("queried_dimensions").notNull(),
+		storedDimensions: integer("stored_dimensions").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		check(
+			"memory_semantic_use_counts_check",
+			sql`${table.recalls} >= 0 AND ${table.embeddings} >= 0 AND ${table.queriedDimensions} >= 0 AND ${table.storedDimensions} >= 0`,
+		),
+		index("memory_semantic_use_updated").on(table.updatedAt),
+	],
+);
+
+/**
  * Signed one-use attachment transfer grants (schema 14). `token_hash` is the SHA-256 hex digest of
  * the capability token; the token itself is never stored. `client_id`, `grant_id`, and `scopes`
  * (space-separated, sorted) are the issuing authorization context, which every use checks again.
@@ -827,5 +887,7 @@ export const vaultSchema = {
 	memoryCaptureSessions,
 	memoryRecallSessions,
 	memoryRecallWindow,
+	memoryExternalCalls,
+	memorySemanticUse,
 	transferGrants,
 };

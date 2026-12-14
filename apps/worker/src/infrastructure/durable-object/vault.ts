@@ -99,12 +99,15 @@ import type {
 	MemoryReply,
 } from "@worker/application/memory";
 import { memoryUuidV7 } from "@worker/application/memory-capture";
+import { MemoryInFlight } from "@worker/application/memory-in-flight";
 import type {
 	MemoryClientRevocation,
 	MemoryOwnerActionOutcome,
 } from "@worker/application/memory-owner";
+import type { MemorySemanticPorts } from "@worker/application/memory-semantic";
 import type { Env } from "@worker/env";
 import { isMemoryEnabled } from "@worker/infrastructure/auth/oauth";
+import { cloudflareMemorySemantic } from "@worker/infrastructure/cloudflare/memory-semantic";
 import { R2BlobGcStore } from "@worker/infrastructure/r2/blob-gc";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { R2PackedArchiveStore } from "@worker/infrastructure/r2/packed-export";
@@ -117,9 +120,14 @@ import {
 	SqliteMemoryAuthority,
 } from "@worker/infrastructure/sqlite/memory";
 import { SqliteMemoryCapture } from "@worker/infrastructure/sqlite/memory-capture";
+import {
+	type MemoryIndexBatch,
+	SqliteMemoryIndexer,
+} from "@worker/infrastructure/sqlite/memory-indexer";
 import { SqliteMemoryOwner } from "@worker/infrastructure/sqlite/memory-owner";
 import { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
 import { SqliteMemoryRecall } from "@worker/infrastructure/sqlite/memory-recall";
+import { MemoryCallRisk } from "@worker/infrastructure/sqlite/memory-semantic";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { SqliteNoteQueryStore } from "@worker/infrastructure/sqlite/note-query";
 import { SqlitePackedExportStore } from "@worker/infrastructure/sqlite/packed-exports";
@@ -163,16 +171,19 @@ function nextRetentionNightly(now: number): number {
  * `MEMORY_ENABLED` is exactly `"true"`, the same rule as the memory OAuth resource. Otherwise
  * ordinary writes under the pilot root write no memory row, issue or outbox entry. The vector
  * environment is `SERVICE_ORIGIN`. When it is unset or empty, the projection gets `undefined` and
- * writes only one `configuration` issue.
+ * writes only one `configuration` issue. `onVectorWork` runs each time the projection opens an
+ * outbox row (see `MemoryProjectionPorts`).
  */
 export function createVaultMemoryProjection(
 	env: Pick<Env, "MEMORY_ENABLED" | "SERVICE_ORIGIN">,
+	onVectorWork?: () => void,
 ): MemoryProjection {
 	return new MemoryProjection({
 		enabled: isMemoryEnabled(env),
 		environment: env.SERVICE_ORIGIN || undefined,
 		now: Date.now,
 		newIssueId: () => crypto.randomUUID(),
+		onVectorWork,
 	});
 }
 
@@ -203,6 +214,20 @@ export class Vault extends DurableObject<Env> {
 	private readonly memoryCaptureStore: SqliteMemoryCapture;
 	/** Literal recall over the registry, with the recall counts. */
 	private readonly memoryRecallStore: SqliteMemoryRecall;
+	/**
+	 * Workers AI and Vectorize ports of the semantic memory path, or `null` when a binding is
+	 * missing. Then recall is literal-only and the indexer does nothing.
+	 */
+	private readonly memorySemantic: MemorySemanticPorts | null;
+	/** Outbox indexer of the semantic memory index. The alarm runs one batch per run. */
+	private readonly memoryIndexer: SqliteMemoryIndexer;
+	/** True while an indexer alarm request of {@link noteMemoryIndexWork} is not done. */
+	private memoryIndexAlarmPending = false;
+	/**
+	 * Random ID of this Vault instance. The external-call ledger tags each call with it, so a new
+	 * instance can tell the calls of an older instance, which never settle.
+	 */
+	private readonly instanceId = crypto.randomUUID();
 	private readonly mutationCoordinator: SqliteMutationCoordinator;
 	private readonly textStore: SqliteTextStore;
 	private readonly measurementStore: SqliteMeasurementsStore;
@@ -265,7 +290,9 @@ export class Vault extends DurableObject<Env> {
 			// closed instead of passing a gate that it never met.
 			guidesEnabled: () => this.folderGuides.kind !== "off",
 		});
-		const memoryProjection = createVaultMemoryProjection(env);
+		const memoryProjection = createVaultMemoryProjection(env, () =>
+			this.noteMemoryIndexWork(),
+		);
 		this.mutationCoordinator = new SqliteMutationCoordinator(
 			ctx.storage,
 			this.admissionAuthority,
@@ -274,13 +301,28 @@ export class Vault extends DurableObject<Env> {
 				memory: memoryProjection,
 			},
 		);
+		const memoryInFlight = new MemoryInFlight();
+		this.memorySemantic = cloudflareMemorySemantic(env);
+		const memoryCallRisk = new MemoryCallRisk();
+		this.memoryIndexer = new SqliteMemoryIndexer(ctx.storage, {
+			projection: memoryProjection,
+			semantic: this.memorySemantic,
+			now: Date.now,
+			instanceId: this.instanceId,
+			callRisk: memoryCallRisk,
+		});
 		this.memoryRecallStore = new SqliteMemoryRecall(ctx.storage, {
 			projection: memoryProjection,
 			now: Date.now,
+			inFlight: memoryInFlight,
+			semantic: this.memorySemantic,
+			instanceId: this.instanceId,
+			callRisk: memoryCallRisk,
 		});
 		this.memoryCaptureStore = new SqliteMemoryCapture(ctx.storage, {
 			projection: memoryProjection,
 			now: Date.now,
+			inFlight: memoryInFlight,
 			newMemoryId: () =>
 				memoryUuidV7(Date.now(), (bytes) => {
 					bytes.set(crypto.getRandomValues(new Uint8Array(bytes.length)));
@@ -340,8 +382,10 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Run one retention, export, blob-GC and memory reconcile batch, then schedule continuation or
-	 * the next nightly cycle. Memory reconcile runs last, so it never delays the other work.
+	 * Run one retention, export, blob-GC, memory reconcile and memory index batch, then schedule
+	 * continuation or the next nightly cycle. The memory index batch runs last, so it never delays
+	 * the other work. Its next due time can bring the alarm earlier, but never to less than the
+	 * continuation delay from now.
 	 */
 	async alarm(): Promise<void> {
 		await this.initialization;
@@ -353,12 +397,16 @@ export class Vault extends DurableObject<Env> {
 			const gcMore =
 				gcStatus.phase !== "idle" && gcStatus.delete_state === "idle";
 			const memoryMore = this.mutationCoordinator.reconcileMemoryBatch();
+			const indexDue = await this.runMemoryIndexBatch();
+			const next = exportsPending
+				? now + EXPORT_CONTINUATION_MS
+				: retention.more || gcMore || memoryMore
+					? now + RETENTION_CONTINUATION_MS
+					: nextRetentionNightly(now);
 			await this.ctx.storage.setAlarm(
-				exportsPending
-					? now + EXPORT_CONTINUATION_MS
-					: retention.more || gcMore || memoryMore
-						? now + RETENTION_CONTINUATION_MS
-						: nextRetentionNightly(now),
+				indexDue === null
+					? next
+					: Math.min(next, Math.max(indexDue, now + RETENTION_CONTINUATION_MS)),
 			);
 		} catch (error) {
 			await this.ctx.storage.setAlarm(now + RETENTION_CONTINUATION_MS);
@@ -659,11 +707,10 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Run one recall of `POST /memory/v1/recall` in one transaction (see
-	 * `SqliteMemoryRecall.recall`). The owner recall switch of the grant is read in the same
-	 * synchronous call.
+	 * Run one hybrid recall of `POST /memory/v1/recall` (see `SqliteMemoryRecall.recall`). The
+	 * owner recall switch of the grant is read when the call starts.
 	 */
-	memoryRecall(context: unknown, request: unknown): MemoryRecallReply {
+	memoryRecall(context: unknown, request: unknown): Promise<MemoryRecallReply> {
 		const identity = MemoryAuthorizationContextSchema.parse(context);
 		const parsed = MemoryRecallRequestSchema.parse(request);
 		return this.memoryRecallStore.recall(
@@ -674,10 +721,13 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Run one `memory_recall` call of the memory MCP endpoint in one transaction (see
+	 * Run one hybrid `memory_recall` call of the memory MCP endpoint (see
 	 * `SqliteMemoryRecall.recallForMcp`).
 	 */
-	memoryRecallForMcp(context: unknown, query: unknown): MemoryRecallReply {
+	memoryRecallForMcp(
+		context: unknown,
+		query: unknown,
+	): Promise<MemoryRecallReply> {
 		const identity = MemoryAuthorizationContextSchema.parse(context);
 		const parsed = MemoryRecallToolInputSchema.parse({ query });
 		return this.memoryRecallStore.recallForMcp(
@@ -699,14 +749,14 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Open memory issues, newest first, and the semantic budget use. `budget_use` is `null`,
-	 * because the Vault does not count semantic use yet. `null` for another caller.
+	 * Open memory issues, newest first, and the semantic budget use of the current UTC day and
+	 * month with the recovery reserve. `null` for another caller.
 	 */
 	readMemoryOwnerIssues(ownerSubject: string): MemoryOwnerIssues | null {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		return this.ctx.storage.transactionSync(() => ({
 			issues: this.memoryOwner.openIssues(),
-			budget_use: null,
+			budget_use: this.memoryRecallStore.semanticBudgetUse(),
 		}));
 	}
 
@@ -876,6 +926,37 @@ export class Vault extends DurableObject<Env> {
 			await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
 		} catch {
 			console.warn("memory reconcile alarm request failed");
+		}
+	}
+
+	/**
+	 * Called by the memory projection each time it opens an outbox row: a capture, a synced edit,
+	 * delete or move, or an epoch retirement. When the semantic ports exist, it requests an alarm
+	 * within 60 seconds after the current transaction, at most one request at a time. A failed
+	 * request is logged. The nightly alarm still runs the indexer.
+	 */
+	private noteMemoryIndexWork(): void {
+		if (!this.memorySemantic || this.memoryIndexAlarmPending) return;
+		this.memoryIndexAlarmPending = true;
+		queueMicrotask(() => {
+			this.requestAlarmWithin(RETENTION_CONTINUATION_MS)
+				.catch(() => console.warn("memory index alarm request failed"))
+				.finally(() => {
+					this.memoryIndexAlarmPending = false;
+				});
+		});
+	}
+
+	/**
+	 * Run one indexer batch from the alarm and return its next due time. A thrown error is logged
+	 * and gives `now`, so the alarm runs the indexer again after the continuation delay.
+	 */
+	private async runMemoryIndexBatch(): Promise<MemoryIndexBatch> {
+		try {
+			return await this.memoryIndexer.runBatch();
+		} catch {
+			console.warn("memory index batch failed");
+			return Date.now();
 		}
 	}
 

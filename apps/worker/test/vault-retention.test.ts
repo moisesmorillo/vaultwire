@@ -328,6 +328,34 @@ describe("SQLite bounded durable retention", () => {
 		});
 	});
 
+	it("removes day use rows after 40 days and month use rows after 400 days", async () => {
+		await withTextStore(async (fixture) => {
+			for (const [period, age] of [
+				["day:a", 39 * DAY],
+				["day:b", 41 * DAY],
+				["month:a", 399 * DAY],
+				["month:b", 401 * DAY],
+			] as const)
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_semantic_use VALUES (?, 1, 0, 0, 0, ?)",
+					period,
+					NOW - age,
+				);
+			fixture.storage.sql.exec(
+				"UPDATE meta SET value = 'receipts' WHERE key = 'retention_category'",
+			);
+			const retention = new SqliteRetentionStore(fixture.storage);
+			let result = retention.runBatch(NOW);
+			for (let batch = 0; result.more && batch < 8; batch += 1)
+				result = retention.runBatch(NOW);
+			expect(
+				fixture.storage.sql
+					.exec("SELECT period FROM memory_semantic_use ORDER BY period")
+					.toArray(),
+			).toEqual([{ period: "day:a" }, { period: "month:a" }]);
+		});
+	});
+
 	it("removes recall session counts and window rows after 30 days", async () => {
 		await withTextStore(async (fixture) => {
 			for (const [session, age] of [

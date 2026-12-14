@@ -5,6 +5,7 @@
  * `docs/api/memory-recall.md`.
  * @packageDocumentation
  */
+
 import {
 	formatETag,
 	MEMORY_RECALL_AUTOMATIC_PER_TURN,
@@ -15,6 +16,10 @@ import {
 	type MemoryQueryTerm,
 	type MemorySnippet,
 } from "@vaultwire/protocol";
+import {
+	MEMORY_SEMANTIC_MIN_SCORE,
+	type MemoryVectorHit,
+} from "@worker/application/memory-semantic";
 
 /** Constant `k` of reciprocal rank fusion: a row at rank `r` of one list adds `1 / (k + r)`. */
 export const MEMORY_RRF_K = 60;
@@ -312,4 +317,67 @@ export function decideMemoryRecallAdmission(input: {
 			total: session.total + 1,
 		},
 	};
+}
+
+/** Server deadline of a recall without a host budget, in milliseconds. */
+const MEMORY_RECALL_DEADLINE_MS = 550;
+
+/** Time in milliseconds that the server keeps back from the host budget for the return. */
+const MEMORY_RECALL_RETURN_MS = 100;
+
+/** Shortest deadline in milliseconds that still starts the semantic path. */
+export const MEMORY_SEMANTIC_MIN_DEADLINE_MS = 150;
+
+/**
+ * Server deadline of one recall in milliseconds, measured from Vault receipt: the smaller of
+ * 550 and the host budget less 100, never below zero. A recall without `budget_ms` (deliberate
+ * or MCP) gets 550. Below {@link MEMORY_SEMANTIC_MIN_DEADLINE_MS} the recall is literal-only.
+ */
+export function memoryRecallDeadline(budgetMs: number | undefined): number {
+	if (budgetMs === undefined) return MEMORY_RECALL_DEADLINE_MS;
+	return Math.max(
+		0,
+		Math.min(MEMORY_RECALL_DEADLINE_MS, budgetMs - MEMORY_RECALL_RETURN_MS),
+	);
+}
+
+/**
+ * Query hits of the two namespaces. `null` means the query failed or missed the deadline, so
+ * the namespace contributes nothing.
+ */
+export type MemoryNamespaceHits = Readonly<{
+	project: readonly MemoryVectorHit[] | null;
+	general: readonly MemoryVectorHit[] | null;
+}>;
+
+/**
+ * Join semantic hits to the current registry candidates and return memory IDs in semantic rank
+ * order (best score first). A hit stays only when a candidate of the same scope has its memory
+ * ID, and the hit's epoch and revision equal the candidate's live epoch and revision, and the
+ * score is at least {@link MEMORY_SEMANTIC_MIN_SCORE}. So a stale, deleted, superseded or
+ * foreign vector never returns. A repeated memory ID keeps its best hit.
+ */
+export function joinMemorySemanticHits(
+	candidates: readonly MemoryRecallCandidate[],
+	hits: MemoryNamespaceHits,
+): string[] {
+	const live = new Map(
+		candidates.map((candidate) => [
+			`${candidate.scope}:${candidate.memoryId}`,
+			candidate,
+		]),
+	);
+	const joined = (["project", "general"] as const).flatMap((scope) =>
+		(hits[scope] ?? []).filter((hit) => {
+			const candidate = live.get(`${scope}:${hit.metadata.memory_id}`);
+			return (
+				candidate !== undefined &&
+				hit.score >= MEMORY_SEMANTIC_MIN_SCORE &&
+				hit.metadata.epoch === candidate.epoch &&
+				hit.metadata.rev === candidate.rev
+			);
+		}),
+	);
+	const ordered = joined.sort((a, b) => b.score - a.score);
+	return [...new Set(ordered.map((hit) => hit.metadata.memory_id))];
 }

@@ -48,6 +48,18 @@ export function localizeDurableObjectMigrations(
 	];
 }
 
+/**
+ * Return a copy of a Wrangler config without the Workers AI and Vectorize bindings. Wrangler runs
+ * both remotely even in local mode, and the preflight has no Cloudflare credentials. Without
+ * them, the Worker keeps semantic recall off.
+ */
+export function removeRemoteOnlyBindings<T extends Record<string, unknown>>(
+	config: T,
+): Omit<T, "ai" | "vectorize"> {
+	const { ai: _ai, vectorize: _vectorize, ...local } = config;
+	return local;
+}
+
 /** Return a private temporary root with isolated Wrangler state and home directories. */
 export function createTemporaryRoot(): string {
 	const root = mkdtempSync(join(tmpdir(), "oab-worker-preflight-"));
@@ -202,7 +214,7 @@ export function startLocalWorker(
 		OWNER_SUBJECT: "preflight-test-owner",
 	};
 	config.migrations = localizeDurableObjectMigrations(config.migrations);
-	writeFileSync(configPath, JSON.stringify(config));
+	writeFileSync(configPath, JSON.stringify(removeRemoteOnlyBindings(config)));
 	const launch = createLocalWorkerLaunch(root, port);
 	return spawn("node", launch.args, {
 		cwd: workerDirectory,

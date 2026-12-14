@@ -22,6 +22,7 @@ import {
 	createTemporaryRoot,
 	filterLocalCompatibilityFlags,
 	localizeDurableObjectMigrations,
+	removeRemoteOnlyBindings,
 	safePreflightFailure,
 	startLocalWorker,
 	stopLocalWorker,
@@ -66,6 +67,14 @@ async function main(): Promise<void> {
 			},
 		]),
 		[{ tag: "preflight-local-v1", new_sqlite_classes: ["Vault"] }],
+	);
+	assert.deepEqual(
+		removeRemoteOnlyBindings({
+			main: "src/index.ts",
+			ai: { binding: "AI" },
+			vectorize: [{ binding: "MEMORY_VECTORS", index_name: "x" }],
+		}),
+		{ main: "src/index.ts" },
 	);
 	assert.deepEqual(classifyWranglerFailure("ordinary Wrangler error"), [
 		"unknown_wrangler_failure",

@@ -8,6 +8,7 @@
  * @packageDocumentation
  */
 import {
+	findMemoryTextHazard,
 	MEMORY_ISSUES_OPEN_MAX,
 	type MemoryIssueKind,
 } from "@vaultwire/protocol";
@@ -111,6 +112,21 @@ type ProjectionMarker = {
 // The protocol schema `MemoryIssueKindSchema` defines each owner issue kind.
 export type { MemoryIssueKind };
 
+/**
+ * External processing policy of one revision (agent-memory spec, eligibility policy): the same
+ * secret, credential and instruction checks as capture. Only an eligible revision may reach
+ * Workers AI and Vectorize. Read authority and recall eligibility are separate checks.
+ */
+export function isMemoryVectorEligible(
+	condition: string,
+	conclusion: string,
+): boolean {
+	return (
+		findMemoryTextHazard(condition) === null &&
+		findMemoryTextHazard(conclusion) === null
+	);
+}
+
 /** Issue kinds that a later valid edit of the same record resolves. */
 const SUPPRESSION_ISSUES: MemoryIssueKind[] = [
 	"oversized",
@@ -134,13 +150,17 @@ export type MemoryFileChange =
  * When it is `false`, the projection runs no query and writes nothing. `environment` is the
  * service origin, part of every vector ID. When it is `undefined`, the projection writes only one
  * `configuration` issue. `now` gives Unix milliseconds for row timestamps. `newIssueId` returns a
- * fresh unique issue ID. A reused ID fails the insert.
+ * fresh unique issue ID. A reused ID fails the insert. `onVectorWork`, when set, runs each time
+ * the projection opens an outbox row, so the Vault can request an indexer alarm. It runs inside
+ * the caller's transaction, which can still roll back. So it must only request work, never
+ * write.
  */
 export type MemoryProjectionPorts = Readonly<{
 	enabled: boolean;
 	environment: string | undefined;
 	now: () => number;
 	newIssueId: () => string;
+	onVectorWork?: () => void;
 }>;
 
 /** One current registry row of a scope, as recall reads it. */
@@ -696,8 +716,10 @@ export class MemoryProjection {
 
 	/**
 	 * Make one valid head current: update the ledger only when its state, head revision or
-	 * fingerprint changes, write the registry row, publish the vector and resolve the suppression
-	 * issues of the record.
+	 * fingerprint changes, write the registry row and resolve the suppression issues of the
+	 * record. Then apply the external processing policy: an eligible revision publishes its
+	 * vector. An ineligible one keeps its Markdown and its registry row (literal recall reads
+	 * it), retires every vector of the record and opens an `invalid` issue with the memory ID.
 	 */
 	private makeCurrent(
 		tx: VaultTransaction,
@@ -725,8 +747,18 @@ export class MemoryProjection {
 				)
 				.run();
 		this.writeRegistry(tx, head, evaluation);
-		this.publishVector(tx, head, evaluation.rev);
 		this.resolveIssues(tx, head.memoryId, SUPPRESSION_ISSUES);
+		if (
+			isMemoryVectorEligible(
+				evaluation.note.condition,
+				evaluation.note.learning,
+			)
+		)
+			this.publishVector(tx, head, evaluation.rev);
+		else {
+			this.retireVectors(tx, head, null);
+			this.openIssue(tx, "invalid", head.scope, head.memoryId);
+		}
 	}
 
 	/**
@@ -906,6 +938,7 @@ export class MemoryProjection {
 				})
 				.where(eq(memoryVectorState.vectorId, row.vectorId))
 				.run();
+			this.ports.onVectorWork?.();
 		}
 	}
 
@@ -979,6 +1012,7 @@ export class MemoryProjection {
 						updatedAt: at,
 					})
 					.run();
+			this.ports.onVectorWork?.();
 		}
 		this.retireVectors(tx, head, vectorId);
 		this.resolveIssues(tx, head.memoryId, ["index_debt"]);
@@ -1081,7 +1115,7 @@ export class MemoryProjection {
 			.limit(MEMORY_EPOCH_SWEEP_BATCH)
 			.all();
 		const at = this.ports.now();
-		for (const row of vectors)
+		for (const row of vectors) {
 			tx.update(memoryVectorState)
 				.set({
 					desired: "absent",
@@ -1091,6 +1125,8 @@ export class MemoryProjection {
 				})
 				.where(eq(memoryVectorState.vectorId, row.vectorId))
 				.run();
+			this.ports.onVectorWork?.();
+		}
 		const registryRows = tx
 			.select({
 				scope: memoryRegistry.scope,

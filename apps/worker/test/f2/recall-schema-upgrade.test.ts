@@ -62,9 +62,11 @@ function freshVault(label: string) {
 
 describe("schema-16 recall tables", () => {
 	it("creates both tables in a fresh vault at schema 17", async () => {
-		expect(SCHEMA_VERSION).toBe(17);
+		expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(16);
 		await runInDurableObject(freshVault("recall-fresh"), (_instance, state) => {
-			expect(metaValue(state.storage, "schema_version")).toBe("17");
+			expect(metaValue(state.storage, "schema_version")).toBe(
+				String(SCHEMA_VERSION),
+			);
 			expect(recallTables(state.storage)).toEqual([
 				"memory_recall_sessions",
 				"memory_recall_window",
@@ -100,7 +102,9 @@ describe("schema-16 recall tables", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "17" } : row,
+						row.key === "schema_version"
+							? { ...row, value: String(SCHEMA_VERSION) }
+							: row,
 					),
 				);
 				expect(

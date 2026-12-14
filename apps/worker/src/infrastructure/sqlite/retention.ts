@@ -15,13 +15,14 @@ import {
 	memoryRecallSessions,
 	memoryRecallWindow,
 	memoryReceipts,
+	memorySemanticUse,
 	meta,
 	receipts,
 	revisions,
 	vaultSchema,
 } from "@worker/infrastructure/sqlite/schema-model";
 import type { Logger } from "drizzle-orm";
-import { and, asc, eq, lt, notExists, sql } from "drizzle-orm";
+import { and, asc, eq, like, lt, notExists, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
 /** Milliseconds in one policy day for UTC retention comparisons. */
@@ -164,12 +165,18 @@ export class SqliteRetentionStore {
 				cutoff30,
 				BATCH_SIZE - selected.length - memory - issues - sessions,
 			);
+			const uses = deleteSemanticUseRows(
+				tx,
+				now,
+				BATCH_SIZE - selected.length - memory - issues - sessions - recalls,
+			);
 			if (
 				selected.length === 0 &&
 				memory === 0 &&
 				issues === 0 &&
 				sessions === 0 &&
-				recalls === 0
+				recalls === 0 &&
+				uses === 0
 			)
 				return null;
 			let bytes = 0;
@@ -420,6 +427,41 @@ function deleteRecallRows(
 			.where(eq(memoryRecallWindow.id, row.id))
 			.run();
 	return sessions.length + windowRows.length;
+}
+
+/**
+ * Delete at most `limit` semantic use rows: day rows last updated more than 40 days before
+ * `now`, and month rows last updated more than 400 days before `now`. Returns the count.
+ */
+function deleteSemanticUseRows(
+	tx: VaultTransaction,
+	now: number,
+	limit: number,
+): number {
+	if (limit <= 0) return 0;
+	const rows = tx
+		.select({ period: memorySemanticUse.period })
+		.from(memorySemanticUse)
+		.where(
+			or(
+				and(
+					like(memorySemanticUse.period, "day:%"),
+					lt(memorySemanticUse.updatedAt, now - 40 * DAY_MS),
+				),
+				and(
+					like(memorySemanticUse.period, "month:%"),
+					lt(memorySemanticUse.updatedAt, now - 400 * DAY_MS),
+				),
+			),
+		)
+		.orderBy(asc(memorySemanticUse.updatedAt), asc(memorySemanticUse.period))
+		.limit(limit)
+		.all();
+	for (const row of rows)
+		tx.delete(memorySemanticUse)
+			.where(eq(memorySemanticUse.period, row.period))
+			.run();
+	return rows.length;
 }
 
 /** SQL condition: a `resolved` memory issue created and resolved before `cutoff`. */

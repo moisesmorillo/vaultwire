@@ -36,6 +36,10 @@
 		{ "binding": "R2_BUCKET", "bucket_name": "vaultwire-blobs" },
 		{ "binding": "BACKUP_BUCKET", "bucket_name": "vaultwire-backups" }
 	],
+	"ai": { "binding": "AI" },
+	"vectorize": [
+		{ "binding": "MEMORY_VECTORS", "index_name": "vaultwire-memory-bge-m3-v1" }
+	],
 	"migrations": [
 		{
 			"tag": "vaultwire-transfer-v1",
