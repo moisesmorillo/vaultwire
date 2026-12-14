@@ -704,8 +704,8 @@ export const memoryExternalCalls = sqliteTable(
  * `month:YYYY-MM`. `recalls` counts recalls that reserved the semantic path. `embeddings` counts
  * record embeddings of the indexer. `queried_dimensions` and `stored_dimensions` count vector
  * dimensions sent to Vectorize queries and upserts. A reservation is written before the external
- * call and never given back. Retention deletes day rows after 40 days and month rows after 13
- * months, by `updated_at` (Unix milliseconds).
+ * call and never given back. Retention deletes day rows after 40 days and month rows after 400
+ * days, by `updated_at` (Unix milliseconds).
  */
 export const memorySemanticUse = sqliteTable(
 	"memory_semantic_use",

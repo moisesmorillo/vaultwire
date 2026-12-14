@@ -734,14 +734,14 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Open memory issues, newest first, and the semantic budget use. `budget_use` is `null`,
-	 * because the Vault does not count semantic use yet. `null` for another caller.
+	 * Open memory issues, newest first, and the semantic budget use of the current UTC day and
+	 * month with the recovery reserve. `null` for another caller.
 	 */
 	readMemoryOwnerIssues(ownerSubject: string): MemoryOwnerIssues | null {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		return this.ctx.storage.transactionSync(() => ({
 			issues: this.memoryOwner.openIssues(),
-			budget_use: null,
+			budget_use: this.memoryRecallStore.semanticBudgetUse(),
 		}));
 	}
 

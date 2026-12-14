@@ -1352,7 +1352,7 @@ async function seedIssue(
 }
 
 describe("owner memory issues", () => {
-	it("lists no issue and a null budget use on a new vault", async () => {
+	it("lists no issue and a zero budget use on a new vault", async () => {
 		const bindings = consoleEnv();
 		const owner = (await issueOwnerToken(bindings)).access_token;
 		const response = await readIssues(bindings, owner);
@@ -1360,7 +1360,32 @@ describe("owner memory issues", () => {
 		expect(response.headers.get("cache-control")).toBe("no-store");
 		expect(MemoryOwnerIssuesSchema.parse(await response.json())).toEqual({
 			issues: [],
-			budget_use: null,
+			budget_use: { today_recalls: 0, month_recalls: 0, recovery_reserve: 0 },
+		});
+	});
+
+	it("reports the semantic recalls of the current UTC day and month and the reserve", async () => {
+		const bindings = consoleEnv();
+		const owner = (await issueOwnerToken(bindings)).access_token;
+		const iso = new Date().toISOString();
+		await runInDurableObject(vaultOf(bindings), (_instance, durable) => {
+			const sql = durable.storage.sql;
+			sql.exec(
+				"INSERT INTO memory_owner_state VALUES (1, 1, 100, 1000, 1) ON CONFLICT(singleton) DO UPDATE SET daily_recalls = 100, monthly_recalls = 1000",
+			);
+			sql.exec(
+				"INSERT INTO memory_semantic_use VALUES (?, 3, 1, 6144, 1024, 1), (?, 7, 1, 14336, 1024, 1), ('day:2000-01-01', 9, 0, 0, 0, 1)",
+				`day:${iso.slice(0, 10)}`,
+				`month:${iso.slice(0, 7)}`,
+			);
+		});
+		const response = await readIssues(bindings, owner);
+		expect(
+			MemoryOwnerIssuesSchema.parse(await response.json()).budget_use,
+		).toEqual({
+			today_recalls: 3,
+			month_recalls: 7,
+			recovery_reserve: 100,
 		});
 	});
 
@@ -1410,7 +1435,7 @@ describe("owner memory issues", () => {
 					first_seen: 10,
 				},
 			],
-			budget_use: null,
+			budget_use: { today_recalls: 0, month_recalls: 0, recovery_reserve: 0 },
 		});
 		expect(await state(bindings, owner)).toEqual(before);
 	});

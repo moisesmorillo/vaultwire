@@ -8,6 +8,7 @@
  */
 import type {
 	MemoryAuthorizationContext,
+	MemoryBudgetUse,
 	MemoryQueryTerm,
 	MemoryRecallRequest,
 	MemoryRecallResult,
@@ -146,6 +147,14 @@ export class SqliteMemoryRecall {
 			now: ports.now,
 			instanceId: ports.instanceId ?? crypto.randomUUID(),
 		});
+	}
+
+	/**
+	 * Semantic budget use of the current UTC day and month and the recovery reserve, for the owner
+	 * console. It reads in its own transaction and writes nothing.
+	 */
+	semanticBudgetUse(): MemoryBudgetUse {
+		return this.db.transaction((tx) => this.budget.use(tx));
 	}
 
 	/**
