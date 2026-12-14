@@ -57,6 +57,8 @@ import {
 	MemoryOwnerActionSchema,
 	MemoryProjectIdSchema,
 	MemoryProjectSummarySchema,
+	MemoryRecallRequestSchema,
+	MemoryRecallToolInputSchema,
 	MemoryRemoteKeySchema,
 	MemoryRemoteSchema,
 	normalizeGitRemote,
@@ -90,6 +92,7 @@ import {
 } from "@worker/application/measurements";
 import type {
 	MemoryHandshakeOutcome,
+	MemoryRecallReply,
 	MemoryReply,
 } from "@worker/application/memory";
 import { memoryUuidV7 } from "@worker/application/memory-capture";
@@ -113,6 +116,7 @@ import {
 import { SqliteMemoryCapture } from "@worker/infrastructure/sqlite/memory-capture";
 import { SqliteMemoryOwner } from "@worker/infrastructure/sqlite/memory-owner";
 import { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
+import { SqliteMemoryRecall } from "@worker/infrastructure/sqlite/memory-recall";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { SqliteNoteQueryStore } from "@worker/infrastructure/sqlite/note-query";
 import { SqlitePackedExportStore } from "@worker/infrastructure/sqlite/packed-exports";
@@ -194,6 +198,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly memoryOwner: SqliteMemoryOwner;
 	/** Memory capture: one transaction per capture, with the shared memory projection. */
 	private readonly memoryCaptureStore: SqliteMemoryCapture;
+	/** Literal recall over the registry, with the recall counts. */
+	private readonly memoryRecallStore: SqliteMemoryRecall;
 	private readonly mutationCoordinator: SqliteMutationCoordinator;
 	private readonly textStore: SqliteTextStore;
 	private readonly measurementStore: SqliteMeasurementsStore;
@@ -265,6 +271,10 @@ export class Vault extends DurableObject<Env> {
 				memory: memoryProjection,
 			},
 		);
+		this.memoryRecallStore = new SqliteMemoryRecall(ctx.storage, {
+			projection: memoryProjection,
+			now: Date.now,
+		});
 		this.memoryCaptureStore = new SqliteMemoryCapture(ctx.storage, {
 			projection: memoryProjection,
 			now: Date.now,
@@ -643,6 +653,35 @@ export class Vault extends DurableObject<Env> {
 		if (this.memoryCaptureStore.takeReconcileRequest())
 			await this.requestMemoryReconcileAlarm();
 		return reply;
+	}
+
+	/**
+	 * Run one recall of `POST /memory/v1/recall` in one transaction (see
+	 * `SqliteMemoryRecall.recall`). The owner recall switch of the grant is read in the same
+	 * synchronous call.
+	 */
+	memoryRecall(context: unknown, request: unknown): MemoryRecallReply {
+		const identity = MemoryAuthorizationContextSchema.parse(context);
+		const parsed = MemoryRecallRequestSchema.parse(request);
+		return this.memoryRecallStore.recall(
+			identity,
+			parsed,
+			this.memoryOwner.controls(identity.grant_id).recall_enabled,
+		);
+	}
+
+	/**
+	 * Run one `memory_recall` call of the memory MCP endpoint in one transaction (see
+	 * `SqliteMemoryRecall.recallForMcp`).
+	 */
+	memoryRecallForMcp(context: unknown, query: unknown): MemoryRecallReply {
+		const identity = MemoryAuthorizationContextSchema.parse(context);
+		const parsed = MemoryRecallToolInputSchema.parse({ query });
+		return this.memoryRecallStore.recallForMcp(
+			identity,
+			parsed.query,
+			this.memoryOwner.controls(identity.grant_id).recall_enabled,
+		);
 	}
 
 	/** Owner state: binding overview, live grants, budget and owner revision. `null` for another caller. */

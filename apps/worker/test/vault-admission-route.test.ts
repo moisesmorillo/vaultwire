@@ -26,6 +26,7 @@ import {
 	clearTestVault,
 	dropAdmissionRoute,
 } from "@worker/test-fixtures/admission";
+import { dropRecallTables } from "@worker/test-fixtures/memory-schema";
 import {
 	seedLiveTextState,
 	TEXT_FIXTURE_CONTEXT,
@@ -33,7 +34,6 @@ import {
 	testMemoryProjection,
 } from "@worker/test-fixtures/text-files";
 import { drizzle } from "drizzle-orm/durable-sqlite";
-import { dropRecallTables } from "@worker/test-fixtures/memory-schema";
 import { describe, expect, it } from "vitest";
 
 /** Clock value of every fresh fixture, in Unix milliseconds. */

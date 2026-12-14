@@ -1,0 +1,310 @@
+import {
+	formatETag,
+	MemoryRecallResultSchema,
+	memoryQueryTerms,
+} from "@vaultwire/protocol";
+import {
+	decideMemoryRecallAdmission,
+	foldMemoryText,
+	MEMORY_RRF_K,
+	type MemoryRecallCandidate,
+	memoryRecallSnippet,
+	rankMemoryRecall,
+} from "@worker/application/memory-recall";
+import { describe, expect, it } from "vitest";
+
+/** Fixture epoch of the candidates. */
+const EPOCH = "0123456789abcdef0123456789abcdef";
+
+/** Canonical UUIDv7 memory ID number `n`. */
+function id(n: number): string {
+	return `0193b8a2-7c4e-7d10-8f00-${n.toString(16).padStart(12, "0")}`;
+}
+
+/** One project candidate. Tests change what they need. */
+function row(
+	n: number,
+	condition: string,
+	conclusion: string,
+	overrides: Partial<MemoryRecallCandidate> = {},
+): MemoryRecallCandidate {
+	return {
+		memoryId: id(n),
+		scope: "project",
+		scopeLabel: "github.com/Org/Repo",
+		epoch: EPOCH,
+		rev: 1,
+		condition,
+		conclusion,
+		...overrides,
+	};
+}
+
+/** Rank `candidates` for `query` and return the memory IDs in order. */
+function ranked(
+	query: string,
+	candidates: MemoryRecallCandidate[],
+	semantic: string[] = [],
+): string[] {
+	return rankMemoryRecall(memoryQueryTerms(query), candidates, semantic).map(
+		(candidate) => candidate.memoryId,
+	);
+}
+
+describe("foldMemoryText", () => {
+	it("removes accents and case", () => {
+		expect(foldMemoryText("Configuración ÚNICA")).toBe("configuracion unica");
+	});
+});
+
+describe("rankMemoryRecall in English", () => {
+	const rows = [
+		row(1, "When the worker tests run", "Use the local Workers runtime."),
+		row(2, "When a protocol shape changes", "Define it once with Zod."),
+		row(3, "When the release runs", "Merge the Release Please pull request."),
+	];
+
+	it("returns the rows that match content words, most matches first", () => {
+		expect(ranked("worker tests runtime release", rows)).toEqual([
+			id(1),
+			id(3),
+		]);
+	});
+
+	it("returns no row when no term matches", () => {
+		expect(ranked("database migration", rows)).toEqual([]);
+	});
+
+	it("matches whole words only", () => {
+		expect(ranked("work", rows)).toEqual([]);
+	});
+});
+
+describe("rankMemoryRecall in Spanish", () => {
+	const rows = [
+		row(1, "Cuando cambia la configuración", "Ejecuta bun run check antes."),
+		row(2, "Cuando falla la sincronización", "Revisa el ETag observado."),
+	];
+
+	it("matches with and without accents", () => {
+		expect(ranked("configuracion", rows)).toEqual([id(1)]);
+		expect(ranked("sincronización ETag", rows)).toEqual([id(2)]);
+	});
+});
+
+describe("rankMemoryRecall exact identifiers", () => {
+	it("ranks a single exact identifier match first", () => {
+		const rows = [
+			row(1, "When the memory recall route runs", "Recall reads the registry."),
+			row(2, "When MEMORY_ENABLED is unset", "The memory route is off."),
+		];
+		expect(ranked("memory recall route registry MEMORY_ENABLED", rows)).toEqual(
+			[id(2), id(1)],
+		);
+	});
+
+	it("matches an identifier case-sensitively and as a whole token", () => {
+		const rows = [
+			row(1, "OAB-761 is another task", "It is not this one."),
+			row(2, "oab-76 in lower case", "Not an exact identifier."),
+			row(3, "Task OAB-76 owns memory", "It adds recall."),
+			row(4, "When the task is OAB-76.", "A sentence can end after it."),
+		];
+		expect(ranked("OAB-76", rows)).toEqual([id(3), id(4)]);
+	});
+
+	it("ranks a project exception above a general rule on an exact tie", () => {
+		const rows = [
+			row(1, "When normalizeGitRemote runs", "Use the general rule.", {
+				scope: "general",
+				scopeLabel: "general",
+			}),
+			row(2, "When normalizeGitRemote runs", "Use the project exception."),
+		];
+		expect(ranked("normalizeGitRemote", rows)).toEqual([id(2), id(1)]);
+	});
+
+	it("ranks more identifier matches first", () => {
+		const rows = [
+			row(1, "When normalizeGitRemote runs", "Check it."),
+			row(2, "When normalizeGitRemote and memoryRoleForScopes run", "Check."),
+		];
+		expect(ranked("normalizeGitRemote memoryRoleForScopes", rows)).toEqual([
+			id(2),
+			id(1),
+		]);
+	});
+
+	it("keeps every exact match when three or fewer exist", () => {
+		const rows = [1, 2, 3, 4].map((n) =>
+			row(n, n === 4 ? "Unrelated" : "When TS2345 appears", "Fix the type."),
+		);
+		expect(ranked("TS2345", rows)).toEqual([id(1), id(2), id(3)]);
+	});
+});
+
+describe("rankMemoryRecall ties and limits", () => {
+	it("ranks the lower memory ID first on a full tie", () => {
+		const rows = [9, 3, 5].map((n) => row(n, "When tests run", "Run them."));
+		expect(ranked("tests", rows)).toEqual([id(3), id(5), id(9)]);
+	});
+
+	it("returns at most three rows", () => {
+		const rows = [1, 2, 3, 4, 5].map((n) => row(n, "When tests run", "Run."));
+		expect(ranked("tests", rows)).toHaveLength(3);
+	});
+
+	it("keeps one row per memory ID", () => {
+		const rows = [
+			row(1, "When tests run", "Run."),
+			row(1, "When tests run", "Run."),
+		];
+		expect(ranked("tests", rows)).toEqual([id(1)]);
+	});
+});
+
+describe("rankMemoryRecall reciprocal rank fusion", () => {
+	it(`fuses the literal and semantic lists with k = ${MEMORY_RRF_K}`, () => {
+		const rows = [
+			row(1, "When tests run", "Run them all."),
+			row(2, "When tests run", "Run them."),
+			row(3, "Pruebas lentas", "Usa el modo rápido."),
+		];
+		// Literal: 1 and 2 (tie, lower ID first). Semantic: 3, then 2.
+		// 1: 1/61. 2: 1/62 + 1/62. 3: 1/61.
+		expect(ranked("tests", rows, [id(3), id(2)])).toEqual([
+			id(2),
+			id(1),
+			id(3),
+		]);
+	});
+
+	it("keeps exact identifier matches above fused rows", () => {
+		const rows = [
+			row(1, "When TS2345 appears", "Fix the type."),
+			row(2, "When tests fail", "Read the log."),
+		];
+		expect(ranked("TS2345 tests", rows, [id(2)])).toEqual([id(1), id(2)]);
+	});
+
+	it("ignores a semantic ID without a candidate row", () => {
+		const rows = [row(1, "When tests run", "Run them.")];
+		expect(ranked("tests", rows, [id(7)])).toEqual([id(1)]);
+	});
+});
+
+describe("memoryRecallSnippet", () => {
+	it("builds a snippet with the live ETag that the result schema accepts", () => {
+		const snippet = memoryRecallSnippet(
+			row(1, "When tests run", "Run them.", { rev: 4 }),
+		);
+		expect(snippet).toEqual({
+			memory_id: id(1),
+			scope: "project",
+			scope_label: "github.com/Org/Repo",
+			etag: formatETag(EPOCH, 4),
+			condition: "When tests run",
+			conclusion: "Run them.",
+		});
+		expect(
+			MemoryRecallResultSchema.safeParse({
+				epoch: EPOCH,
+				snippets: [snippet],
+				coverage: "complete",
+				semantic_coverage: "disabled",
+			}).success,
+		).toBe(true);
+	});
+});
+
+describe("decideMemoryRecallAdmission", () => {
+	const fresh = { turn: 0, automatic: 0, deliberate: 0, total: 0 };
+
+	it("admits one automatic and two deliberate recalls per turn", () => {
+		let counts = fresh;
+		const kinds = ["automatic", "deliberate", "deliberate"] as const;
+		for (const kind of kinds) {
+			const decision = decideMemoryRecallAdmission({
+				kind,
+				turn: 1,
+				session: counts,
+				grantRecent: 0,
+				turnLimits: true,
+			});
+			if (!decision.ok) throw new Error(`refused ${kind}`);
+			counts = decision.next;
+		}
+		expect(counts).toEqual({ turn: 1, automatic: 1, deliberate: 2, total: 3 });
+		for (const kind of ["automatic", "deliberate"] as const)
+			expect(
+				decideMemoryRecallAdmission({
+					kind,
+					turn: 1,
+					session: counts,
+					grantRecent: 0,
+					turnLimits: true,
+				}).ok,
+			).toBe(false);
+	});
+
+	it("resets the turn counts on a new turn and refuses an old turn", () => {
+		const session = { turn: 2, automatic: 1, deliberate: 2, total: 3 };
+		const next = decideMemoryRecallAdmission({
+			kind: "automatic",
+			turn: 3,
+			session,
+			grantRecent: 0,
+			turnLimits: true,
+		});
+		expect(next).toEqual({
+			ok: true,
+			next: { turn: 3, automatic: 1, deliberate: 0, total: 4 },
+		});
+		expect(
+			decideMemoryRecallAdmission({
+				kind: "deliberate",
+				turn: 1,
+				session,
+				grantRecent: 0,
+				turnLimits: true,
+			}).ok,
+		).toBe(false);
+	});
+
+	it("refuses at 60 per session and 60 per grant per minute", () => {
+		expect(
+			decideMemoryRecallAdmission({
+				kind: "deliberate",
+				turn: 9,
+				session: { turn: 8, automatic: 0, deliberate: 0, total: 60 },
+				grantRecent: 0,
+				turnLimits: true,
+			}).ok,
+		).toBe(false);
+		expect(
+			decideMemoryRecallAdmission({
+				kind: "deliberate",
+				turn: 1,
+				session: fresh,
+				grantRecent: 60,
+				turnLimits: true,
+			}).ok,
+		).toBe(false);
+	});
+
+	it("applies no turn limit without turn limits", () => {
+		const session = { turn: 0, automatic: 0, deliberate: 5, total: 5 };
+		expect(
+			decideMemoryRecallAdmission({
+				kind: "deliberate",
+				turn: 0,
+				session,
+				grantRecent: 0,
+				turnLimits: false,
+			}),
+		).toEqual({
+			ok: true,
+			next: { turn: 0, automatic: 0, deliberate: 6, total: 6 },
+		});
+	});
+});

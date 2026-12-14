@@ -328,6 +328,42 @@ describe("SQLite bounded durable retention", () => {
 		});
 	});
 
+	it("removes recall session counts and window rows after 30 days", async () => {
+		await withTextStore(async (fixture) => {
+			for (const [session, age] of [
+				["session-day-29", 29 * DAY],
+				["session-day-31", 31 * DAY],
+			] as const) {
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_recall_sessions (grant_id, session_id, turn, turn_automatic, turn_deliberate, total, updated_at) VALUES ('memory-grant', ?, 1, 1, 0, 1, ?)",
+					session,
+					NOW - age,
+				);
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_recall_window (grant_id, at) VALUES ('memory-grant', ?)",
+					NOW - age,
+				);
+			}
+			fixture.storage.sql.exec(
+				"UPDATE meta SET value = 'receipts' WHERE key = 'retention_category'",
+			);
+			const retention = new SqliteRetentionStore(fixture.storage);
+			let result = retention.runBatch(NOW);
+			for (let batch = 0; result.more && batch < 8; batch += 1)
+				result = retention.runBatch(NOW);
+			expect(
+				fixture.storage.sql
+					.exec("SELECT session_id FROM memory_recall_sessions")
+					.toArray(),
+			).toEqual([{ session_id: "session-day-29" }]);
+			expect(
+				fixture.storage.sql
+					.exec("SELECT at FROM memory_recall_window")
+					.toArray(),
+			).toEqual([{ at: NOW - 29 * DAY }]);
+		});
+	});
+
 	it("shares the 49-row receipt budget between ordinary and memory receipts", async () => {
 		await withTextStore(async (fixture) => {
 			const at = NOW - 31 * DAY;

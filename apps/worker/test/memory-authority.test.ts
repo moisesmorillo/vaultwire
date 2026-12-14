@@ -1,5 +1,6 @@
 import {
 	decideMemoryHandshake,
+	decideMemoryRecallAuthority,
 	type MemoryGrantSnapshot,
 	memoryDisplayPath,
 } from "@worker/application/memory";
@@ -133,5 +134,64 @@ describe("memoryDisplayPath", () => {
 				taken.has(path),
 			),
 		).toBeNull();
+	});
+});
+
+describe("decideMemoryRecallAuthority", () => {
+	/** Decide one recall with defaults for a valid adapter request. */
+	function recall(
+		overrides: Partial<Parameters<typeof decideMemoryRecallAuthority>[0]> = {},
+	) {
+		return decideMemoryRecallAuthority({
+			revoked: false,
+			grant: BOUND,
+			tokenScopes: ["memory:capture", "memory:recall"],
+			recallEnabled: true,
+			...overrides,
+		});
+	}
+
+	it("accepts an adapter or recall grant with the pinned alias", () => {
+		expect(recall()).toEqual({ ok: true, projectId: PROJECT });
+		expect(
+			recall({
+				grant: { ...BOUND, role: "recall" },
+				tokenScopes: ["memory:recall"],
+			}),
+		).toEqual({ ok: true, projectId: PROJECT });
+	});
+
+	it("refuses in the binding order", () => {
+		expect(recall({ revoked: true, grant: null })).toEqual({
+			ok: false,
+			code: "revoked",
+		});
+		expect(recall({ grant: null, recallEnabled: false })).toEqual({
+			ok: false,
+			code: "unbound",
+		});
+		expect(
+			recall({ tokenScopes: ["memory:capture"], recallEnabled: false }),
+		).toEqual({ ok: false, code: "forbidden_scope" });
+		expect(
+			recall({
+				grant: { ...BOUND, role: "importer" },
+				tokenScopes: ["memory:recall"],
+			}),
+		).toEqual({ ok: false, code: "forbidden_scope" });
+		expect(
+			recall({
+				recallEnabled: false,
+				grant: { ...BOUND, projectState: "suspended" },
+			}),
+		).toEqual({ ok: false, code: "grant_disabled" });
+		expect(recall({ grant: { ...BOUND, projectState: "suspended" } })).toEqual({
+			ok: false,
+			code: "unbound",
+		});
+		expect(recall({ grant: { ...BOUND, aliasState: "withdrawn" } })).toEqual({
+			ok: false,
+			code: "binding_mismatch",
+		});
 	});
 });

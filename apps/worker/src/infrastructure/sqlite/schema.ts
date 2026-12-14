@@ -269,7 +269,9 @@ const SCHEMA_14 = [
 
 /** Exact schema-15 catalog before the recall tables. */
 const SCHEMA_15 = [
-	...RELATIONAL_SCHEMA.filter((statement) => !RECALL_SCHEMA.includes(statement)),
+	...RELATIONAL_SCHEMA.filter(
+		(statement) => !RECALL_SCHEMA.includes(statement),
+	),
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");

@@ -661,7 +661,9 @@ export const memoryRecallWindow = sqliteTable(
 		grantId: text("grant_id").notNull(),
 		at: integer("at").notNull(),
 	},
-	(table) => [index("memory_recall_window_grant_at").on(table.grantId, table.at)],
+	(table) => [
+		index("memory_recall_window_grant_at").on(table.grantId, table.at),
+	],
 );
 
 /**

@@ -75,8 +75,13 @@ describe("Vault SQLite persistence", () => {
 		expect(ftsDdl).toContain(
 			"tokenize = 'trigram case_sensitive 0 remove_diacritics 1'",
 		);
-		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(56);
-		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-1)).toBe(routeStatement);
+		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(60);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-5)).toBe(routeStatement);
+		expect(
+			RELATIONAL_SCHEMA_STATEMENTS.slice(-4).every((statement) =>
+				/^CREATE (TABLE|INDEX) `memory_recall_/.test(statement),
+			),
+		).toBe(true);
 	});
 
 	it("initializes the frozen schema and canonical metadata", async () => {

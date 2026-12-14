@@ -5,17 +5,23 @@
  * @packageDocumentation
  */
 import {
+	createMcpHandler,
+	isLegacyRequest,
+	WebStandardStreamableHTTPServerTransport,
+} from "@modelcontextprotocol/server";
+import {
 	type MemoryAuthorizationContext,
 	MemoryCaptureRequestSchema,
 	type MemoryErrorCode,
 	MemoryHandshakeRequestSchema,
+	MemoryRecallRequestSchema,
 } from "@vaultwire/protocol";
 import {
-	type MemoryReply,
 	type MemoryVaultGateway,
 	memoryFailureReply,
 } from "@worker/application/memory";
 import type { Env } from "@worker/env";
+import { createMemoryMcpServer } from "@worker/transport/memory-mcp";
 import { Hono } from "hono";
 
 /** Largest JSON body, in bytes, that a memory route reads. A handshake needs far less. */
@@ -26,6 +32,9 @@ const MEMORY_JSON_BODY_LIMIT = 4_096;
  * session, key, turn, attestation and recalled IDs.
  */
 const MEMORY_CAPTURE_BODY_LIMIT = 16_384;
+
+/** Largest JSON-RPC body, in bytes, that the memory MCP endpoint reads. */
+const MEMORY_MCP_BODY_LIMIT = 16_384;
 
 /** Request fields whose failure is a candidate refusal (`422`), not a malformed request. */
 const CANDIDATE_FIELDS = new Set<PropertyKey>(["candidate", "attestation"]);
@@ -39,7 +48,7 @@ function unauthorized(): Response {
 }
 
 /** Return one memory reply as `no-store` JSON with its status. */
-function memoryJson(reply: MemoryReply): Response {
+function memoryJson(reply: { status: number; body: unknown }): Response {
 	return Response.json(reply.body, {
 		status: reply.status,
 		headers: { "cache-control": "no-store" },
@@ -101,6 +110,34 @@ async function readBoundedJson(
 }
 
 /**
+ * Serve one parsed JSON-RPC message of the memory MCP endpoint without session state. A
+ * 2025-era message gets a fresh server on a stateless transport that answers with JSON, as the
+ * vault MCP endpoint does. A 2026-07-28 message goes through the SDK handler, which rejects
+ * legacy traffic. The server closes after the answer.
+ */
+async function serveMemoryMcp(
+	request: Request,
+	message: unknown,
+	createServer: () => ReturnType<typeof createMemoryMcpServer>,
+): Promise<Response> {
+	if (!(await isLegacyRequest(request, message)))
+		return createMcpHandler(createServer, { legacy: "reject" }).fetch(request, {
+			parsedBody: message,
+		});
+	const server = createServer();
+	const transport = new WebStandardStreamableHTTPServerTransport({
+		sessionIdGenerator: undefined,
+		enableJsonResponse: true,
+	});
+	await server.connect(transport);
+	try {
+		return await transport.handleRequest(request, { parsedBody: message });
+	} finally {
+		await server.close();
+	}
+}
+
+/**
  * Build the memory router.
  *
  * - `POST /memory/v1/handshake`: checks grant, enrollment, project and pinned remote in the
@@ -111,9 +148,15 @@ async function readBoundedJson(
  *   malformed envelope gets `400 invalid_request`, and a failing candidate or attestation gets
  *   `422 invalid_candidate`. The Vault runs every other check in one transaction. A failed
  *   write returns a plain `500`, so the adapter reports the operation as uncertain.
- * - `POST /memory/mcp`: the model-facing endpoint. A token with `memory:capture` or
- *   `memory:import` gets `403 forbidden_scope`, so a model connection never holds capture.
- *   A recall token gets `501 not_implemented` until `memory_recall` exists (OAB-76.4).
+ * - `POST /memory/v1/recall`: one recall of the adapter or a recall client, at most 4 KiB of
+ *   JSON. A revoked grant gets `401` and a token without `memory:recall` gets `403` before the
+ *   body is read. A malformed request gets `400 invalid_request`. The Vault runs authority,
+ *   the owner switch, admission and the search in one transaction. A thrown error returns a
+ *   plain `500`, and the host continues without context.
+ * - `POST /memory/mcp`: the model-facing endpoint, a stateless MCP server with the one tool
+ *   `memory_recall`. A token with `memory:capture` or `memory:import` gets
+ *   `403 forbidden_scope`, so a model connection never holds capture. A body over 16 KiB or
+ *   not JSON gets `400 invalid_request`.
  * - Every other memory path returns `404`.
  *
  * @param resolveIdentity - Reads the provider-verified memory context, or `null`.
@@ -171,6 +214,27 @@ export function createMemoryWorker(
 			});
 		}
 	});
+	app.post("/memory/v1/recall", async (context) => {
+		const identity = await resolveIdentity(context.req.raw);
+		if (identity === null) return unauthorized();
+		const gateway = resolveMemory(context.env, context.req.raw);
+		if (await gateway.memoryGrantRevoked(identity))
+			return memoryFailure("revoked");
+		if (!identity.scopes.includes("memory:recall"))
+			return memoryFailure("forbidden_scope");
+		const parsed = MemoryRecallRequestSchema.safeParse(
+			await readBoundedJson(context.req.raw),
+		);
+		if (!parsed.success) return memoryFailure("invalid_request");
+		try {
+			return memoryJson(await gateway.memoryRecall(identity, parsed.data));
+		} catch {
+			return new Response("Internal error", {
+				status: 500,
+				headers: { "cache-control": "no-store" },
+			});
+		}
+	});
 	app.all("/memory/mcp", async (context) => {
 		if (context.req.method !== "POST")
 			return new Response(null, { status: 405, headers: { allow: "POST" } });
@@ -188,8 +252,18 @@ export function createMemoryWorker(
 			!identity.scopes.includes("memory:recall")
 		)
 			return memoryFailure("forbidden_scope");
-		await context.req.raw.body?.cancel();
-		return memoryFailure("not_implemented");
+		const message = await readBoundedJson(
+			context.req.raw,
+			MEMORY_MCP_BODY_LIMIT,
+		);
+		if (message === undefined) return memoryFailure("invalid_request");
+		const gateway = resolveMemory(context.env, context.req.raw);
+		const response = await serveMemoryMcp(context.req.raw, message, () =>
+			createMemoryMcpServer(identity, gateway),
+		);
+		const headers = new Headers(response.headers);
+		headers.set("cache-control", "no-store");
+		return new Response(response.body, { status: response.status, headers });
 	});
 	app.all(
 		"*",

@@ -12,6 +12,8 @@ import {
 	exportPins,
 	memoryCaptureSessions,
 	memoryIssues,
+	memoryRecallSessions,
+	memoryRecallWindow,
 	memoryReceipts,
 	meta,
 	receipts,
@@ -157,11 +159,17 @@ export class SqliteRetentionStore {
 				cutoff30,
 				BATCH_SIZE - selected.length - memory - issues,
 			);
+			const recalls = deleteRecallRows(
+				tx,
+				cutoff30,
+				BATCH_SIZE - selected.length - memory - issues - sessions,
+			);
 			if (
 				selected.length === 0 &&
 				memory === 0 &&
 				issues === 0 &&
-				sessions === 0
+				sessions === 0 &&
+				recalls === 0
 			)
 				return null;
 			let bytes = 0;
@@ -361,6 +369,57 @@ function deleteCaptureSessionRows(
 			)
 			.run();
 	return selected.length;
+}
+
+/**
+ * Delete at most `limit` recall rows older than the 30-day cutoff: session counts by the
+ * `memory_recall_sessions_updated` index first, then window rows. A recall session that saw no
+ * recall for 30 days is over, and a window row guards only its first 60 seconds. Returns the
+ * count of deleted rows.
+ */
+function deleteRecallRows(
+	tx: VaultTransaction,
+	cutoff: number,
+	limit: number,
+): number {
+	if (limit <= 0) return 0;
+	const sessions = tx
+		.select({
+			grantId: memoryRecallSessions.grantId,
+			sessionId: memoryRecallSessions.sessionId,
+		})
+		.from(memoryRecallSessions)
+		.where(lt(memoryRecallSessions.updatedAt, cutoff))
+		.orderBy(
+			asc(memoryRecallSessions.updatedAt),
+			asc(memoryRecallSessions.grantId),
+			asc(memoryRecallSessions.sessionId),
+		)
+		.limit(limit)
+		.all();
+	for (const row of sessions)
+		tx.delete(memoryRecallSessions)
+			.where(
+				and(
+					eq(memoryRecallSessions.grantId, row.grantId),
+					eq(memoryRecallSessions.sessionId, row.sessionId),
+				),
+			)
+			.run();
+	const room = limit - sessions.length;
+	if (room <= 0) return sessions.length;
+	const windowRows = tx
+		.select({ id: memoryRecallWindow.id })
+		.from(memoryRecallWindow)
+		.where(lt(memoryRecallWindow.at, cutoff))
+		.orderBy(asc(memoryRecallWindow.id))
+		.limit(room)
+		.all();
+	for (const row of windowRows)
+		tx.delete(memoryRecallWindow)
+			.where(eq(memoryRecallWindow.id, row.id))
+			.run();
+	return sessions.length + windowRows.length;
 }
 
 /** SQL condition: a `resolved` memory issue created and resolved before `cutoff`. */
