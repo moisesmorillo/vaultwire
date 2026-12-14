@@ -25,6 +25,26 @@ const BUNDLE_RUN_TIMEOUT_MS = 60_000;
 /** Fake Codex parent script. */
 const FAKE_CODEX = join(pluginRoot, "test/fixtures/fake-codex.mjs");
 
+/**
+ * Most user turns that the enroll notice test sends before the notice must show. The core keeps
+ * the 700 ms recall deadline from hook start, also for the local enroll check: a late turn gives
+ * no output and leaves the notice unmarked, so a later turn shows it. On a loaded hosted runner
+ * the first bundle run can miss the deadline (OAB-106); later runs start warm.
+ */
+const MAX_NOTICE_TURNS = 4;
+
+/** Status and standard output of one child process of the fake Codex parent. */
+interface StepResult {
+	/** Exit status, or `null` after a kill. */
+	status: number | null;
+	/** Standard output text. */
+	stdout: string;
+	/** Results of the nested steps. */
+	nested?: StepResult[];
+	/** Results of the steps of an `attempts` step, up to the first one with output. */
+	attempts?: StepResult[];
+}
+
 /** One step of the fake Codex parent: `node <args>` with input text or lines. */
 interface Step {
 	/** Arguments of `node`. */
@@ -35,6 +55,12 @@ interface Step {
 	lines?: Array<string | { awaitResponses: number } | { step: Step }>;
 	/** Number of JSON-RPC responses after which the fake parent stops the child. */
 	responses?: number;
+}
+
+/** Step of the fake Codex parent that runs `attempts` in order until one writes output. */
+interface Attempts {
+	/** Steps to try in order. */
+	attempts: Step[];
 }
 
 /**
@@ -67,7 +93,7 @@ async function codexExecutable(): Promise<string[]> {
 }
 
 /** Run `steps` under a fake Codex process and return the status and output of each step. */
-async function underCodex(steps: Step[], home: string) {
+async function underCodex(steps: Array<Step | Attempts>, home: string) {
 	const [command, ...prefix] = await codexExecutable();
 	const result = spawnSync(
 		command ?? "",
@@ -75,13 +101,7 @@ async function underCodex(steps: Step[], home: string) {
 		{ encoding: "utf8", timeout: BUNDLE_RUN_TIMEOUT_MS, env: bundleEnv(home) },
 	);
 	expect(result.status).toBe(0);
-	return JSON.parse(result.stdout) as {
-		results: Array<{
-			status: number | null;
-			stdout: string;
-			nested?: Array<{ status: number | null; stdout: string }>;
-		}>;
-	};
+	return JSON.parse(result.stdout) as { results: StepResult[] };
 }
 
 /** One hook bundle step for `event` with `payload` on standard input. */
@@ -102,11 +122,14 @@ function rpc(id: number | undefined, method: string, params: unknown = {}) {
 	});
 }
 
-/** `UserPromptSubmit` input of the Codex 0.175.0 shape in `cwd`. */
-function promptInput(cwd: string) {
+/** `UserPromptSubmit` input of the Codex 0.175.0 shape in `cwd`, for turn `turnId`. */
+function promptInput(
+	cwd: string,
+	turnId = "01a27070-8f51-7021-993c-f5daccfde345",
+) {
 	return {
 		session_id: "01a27070-89f7-7832-a0d6-6b45c63c89dd",
-		turn_id: "01a27070-8f51-7021-993c-f5daccfde345",
+		turn_id: turnId,
 		transcript_path: "/nowhere/rollout.jsonl",
 		cwd,
 		hook_event_name: "UserPromptSubmit",
@@ -127,18 +150,36 @@ describe("bundles under node", { timeout: BUNDLE_RUN_TIMEOUT_MS }, () => {
 			expect(result).toEqual({ status: 0, stdout: "" });
 	});
 
-	it("shows the enroll notice with the bundled program in an unbound repository", async () => {
+	it("shows the enroll notice once with the bundled program in an unbound repository", async () => {
 		const home = await tempDir();
 		const { path } = await makeRepository();
+		/** Prompt hook step of user turn `index` of one thread. */
+		const turn = (index: number) =>
+			hookStep("UserPromptSubmit", promptInput(path, `turn-${index}`));
 		const { results } = await underCodex(
-			[hookStep("UserPromptSubmit", promptInput(path))],
+			[
+				{
+					attempts: Array.from({ length: MAX_NOTICE_TURNS }, (_, index) =>
+						turn(index),
+					),
+				},
+				turn(MAX_NOTICE_TURNS),
+			],
 			home,
 		);
-		expect(results[0]?.status).toBe(0);
-		const output = JSON.parse(results[0]?.stdout ?? "{}");
+		const attempts = results[0]?.attempts ?? [];
+		const shown = attempts.at(-1);
+		// Each turn that missed the deadline ended cleanly with no output, and left the notice
+		// unmarked, so a later turn of the same thread showed it.
+		for (const late of attempts.slice(0, -1))
+			expect(late).toEqual({ status: 0, stdout: "" });
+		expect(shown?.status).toBe(0);
+		const output = JSON.parse(shown?.stdout || "{}");
 		expect(output.systemMessage).toContain(
 			`node "${join(pluginRoot, "dist/cli.js")}" enroll`,
 		);
+		// The shown notice is marked, so the next turn of the thread does not repeat it.
+		expect(results[1]).toEqual({ status: 0, stdout: "" });
 	});
 
 	it("lets the MCP bundle find the thread that a hook of the same Codex process stored", async () => {
