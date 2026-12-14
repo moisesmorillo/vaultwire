@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.23.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.22.1...worker-v2.23.0) (2026-12-14)
+
+
+### Features
+
+* **worker:** enable agent memory in production for the pilot (OAB-76.7) ([#297](https://github.com/moisesmorillo/vaultwire/issues/297)) ([aab9253](https://github.com/moisesmorillo/vaultwire/commit/aab9253a72bbb8e620f95f091f37d1277ff14fe7))
+
 ## [2.22.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.22.0...worker-v2.22.1) (2026-12-14)
 
 
