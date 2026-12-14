@@ -15,7 +15,7 @@ import {
 } from "@memory-core/store";
 import { z } from "zod";
 
-/** Service paths that the adapter calls. `recall` waits for OAB-76.4 to confirm it. */
+/** Service paths that the adapter calls. `docs/api/memory-recall.md` describes `recall`. */
 export const MEMORY_PATHS = {
 	register: "/oauth/register",
 	authorize: "/authorize",

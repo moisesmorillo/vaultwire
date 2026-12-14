@@ -12,6 +12,8 @@ import {
 	type MemoryErrorCode,
 	type MemoryHandshakeRequest,
 	type MemoryHandshakeResult,
+	type MemoryRecallRequest,
+	type MemoryRecallResult,
 	type MemoryRole,
 	type MemoryScope,
 	normalizeGitRemote,
@@ -147,6 +149,36 @@ export function decideMemoryCaptureAuthority(input: {
 	return { ok: true, projectId: grant.projectId };
 }
 
+/** Recall authority decision: the bound project, or one refusal code without detail. */
+export type MemoryRecallAuthority = MemoryCaptureAuthority;
+
+/**
+ * Decide the authority of one recall. The recall request carries no remote, so the pinned
+ * alias of the enrollment decides the binding, as for capture. Order:
+ * 1. A revoked grant gets `revoked`. A grant without enrollment gets `unbound`.
+ * 2. A token without `memory:recall`, or an importer enrollment, gets `forbidden_scope`.
+ * 3. A grant whose recall the owner turned off gets `grant_disabled`.
+ * 4. A project that is absent or not `active` gets `unbound`.
+ * 5. A pinned alias that is withdrawn, moved or of another generation gets `binding_mismatch`.
+ */
+export function decideMemoryRecallAuthority(input: {
+	revoked: boolean;
+	grant: MemoryGrantSnapshot | null;
+	tokenScopes: readonly MemoryScope[];
+	recallEnabled: boolean;
+}): MemoryRecallAuthority {
+	const { grant } = input;
+	if (input.revoked) return { ok: false, code: "revoked" };
+	if (grant === null) return { ok: false, code: "unbound" };
+	if (!input.tokenScopes.includes("memory:recall") || grant.role === "importer")
+		return { ok: false, code: "forbidden_scope" };
+	if (!input.recallEnabled) return { ok: false, code: "grant_disabled" };
+	if (grant.projectId === null || grant.projectState !== "active")
+		return { ok: false, code: "unbound" };
+	if (!hasPinnedAlias(grant)) return { ok: false, code: "binding_mismatch" };
+	return { ok: true, projectId: grant.projectId };
+}
+
 /** HTTP status and fixed safe message of each memory refusal. Messages carry no detail. */
 export const MEMORY_FAILURES: Readonly<
 	Record<MemoryErrorCode, { status: number; message: string }>
@@ -191,7 +223,7 @@ export const MEMORY_FAILURES: Readonly<
 		status: 409,
 		message: "The operation is in progress.",
 	},
-	capped: { status: 429, message: "The capture limit is reached." },
+	capped: { status: 429, message: "The memory limit is reached." },
 	conflict_capacity: {
 		status: 429,
 		message: "The project has no free conflict slot.",
@@ -221,13 +253,22 @@ export type MemoryReply = {
 };
 
 /**
+ * One recall reply: the HTTP status and the JSON body, a recall result or a refusal. A recall
+ * stores no receipt, so a retry is a new recall.
+ */
+export type MemoryRecallReply = {
+	status: number;
+	body: MemoryRecallResult | MemoryError;
+};
+
+/**
  * The reply of one refusal: its fixed status and message, and `retry_after` in seconds when the
  * caller can retry after a known time.
  */
 export function memoryFailureReply(
 	code: MemoryErrorCode,
 	retryAfter?: number,
-): MemoryReply {
+): { status: number; body: MemoryError } {
 	const failure = MEMORY_FAILURES[code];
 	return {
 		status: failure.status,
@@ -299,4 +340,21 @@ export interface MemoryVaultGateway {
 		context: MemoryAuthorizationContext,
 		request: MemoryCaptureRequest,
 	): Promise<MemoryReply>;
+	/**
+	 * Run one recall of `POST /memory/v1/recall` in one Vault transaction: authority, the owner
+	 * recall switch, the memory flag, admission and counts, then the literal search. A request
+	 * with `budget_ms` counts as automatic, one without it as deliberate.
+	 */
+	memoryRecall(
+		context: MemoryAuthorizationContext,
+		request: MemoryRecallRequest,
+	): Promise<MemoryRecallReply>;
+	/**
+	 * Run one `memory_recall` call of the memory MCP endpoint. It counts as deliberate in the
+	 * session of the grant and the current UTC hour, without per-turn limits.
+	 */
+	memoryRecallForMcp(
+		context: MemoryAuthorizationContext,
+		query: string,
+	): Promise<MemoryRecallReply>;
 }

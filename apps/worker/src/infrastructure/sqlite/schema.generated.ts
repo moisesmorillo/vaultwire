@@ -56,4 +56,8 @@ export const RELATIONAL_SCHEMA_STATEMENTS = [
 	"CREATE INDEX `transfer_grants_client_expiry` ON `transfer_grants` (`client_id`,`expires_at`);",
 	"CREATE INDEX `transfer_grants_expiry` ON `transfer_grants` (`expires_at`);",
 	"ALTER TABLE `operation_admissions` ADD `route` text;",
+	'CREATE TABLE `memory_recall_sessions` (\n\t`grant_id` text NOT NULL,\n\t`session_id` text NOT NULL,\n\t`turn` integer NOT NULL,\n\t`turn_automatic` integer NOT NULL,\n\t`turn_deliberate` integer NOT NULL,\n\t`total` integer NOT NULL,\n\t`updated_at` integer NOT NULL,\n\tPRIMARY KEY(`grant_id`, `session_id`),\n\tCONSTRAINT "memory_recall_sessions_counts_check" CHECK("memory_recall_sessions"."turn" >= 0 AND "memory_recall_sessions"."turn_automatic" >= 0 AND "memory_recall_sessions"."turn_deliberate" >= 0 AND "memory_recall_sessions"."total" >= 0)\n);',
+	"CREATE INDEX `memory_recall_sessions_updated` ON `memory_recall_sessions` (`updated_at`);",
+	"CREATE TABLE `memory_recall_window` (\n\t`id` integer PRIMARY KEY NOT NULL,\n\t`grant_id` text NOT NULL,\n\t`at` integer NOT NULL\n);",
+	"CREATE INDEX `memory_recall_window_grant_at` ON `memory_recall_window` (`grant_id`,`at`);",
 ] as const;

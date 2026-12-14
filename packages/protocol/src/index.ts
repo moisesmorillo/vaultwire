@@ -17,6 +17,12 @@ export {
 	normalizeGitRemote,
 } from "@protocol/codecs/memory";
 export {
+	isMemoryIdentifier,
+	MEMORY_QUERY_MAX_TERMS,
+	type MemoryQueryTerm,
+	memoryQueryTerms,
+} from "@protocol/codecs/memory-query";
+export {
 	findMemoryTextHazard,
 	type MemoryTextHazard,
 } from "@protocol/codecs/memory-safety";
@@ -342,7 +348,11 @@ export {
 export {
 	MEMORY_PROJECT_LIST_MAX,
 	MEMORY_QUERY_MAX_BYTES,
+	MEMORY_RECALL_AUTOMATIC_PER_TURN,
+	MEMORY_RECALL_DELIBERATE_PER_TURN,
+	MEMORY_RECALL_GRANT_PER_MINUTE,
 	MEMORY_RECALL_MAX_SNIPPETS,
+	MEMORY_RECALL_SESSION_MAX,
 	MEMORY_RECALLED_IDS_MAX,
 	MEMORY_SNIPPET_MAX_BYTES,
 	MemoryAliasSummarySchema,
@@ -363,6 +373,8 @@ export {
 	MemoryProjectSummarySchema,
 	MemoryRecallRequestSchema,
 	MemoryRecallResultSchema,
+	MemoryRecallToolInputSchema,
+	MemoryRecallToolJsonSchema,
 	MemoryRemoteKeySchema,
 	MemoryRemoteSchema,
 	MemoryRoleSchema,

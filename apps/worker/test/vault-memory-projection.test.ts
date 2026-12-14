@@ -26,6 +26,7 @@ import {
 	MEMORY_PUBLICATION_OPEN_MAX,
 	MemoryProjection,
 } from "@worker/infrastructure/sqlite/memory-projection";
+import { SqliteMemoryRecall } from "@worker/infrastructure/sqlite/memory-recall";
 import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
 import type { TextStoreFixture } from "@worker/test-fixtures/text-files";
 import {
@@ -1735,5 +1736,122 @@ describe("memory projection repair requests and watermark cost", () => {
 			undefined,
 			{ projection: (now) => testMemoryProjection(now, () => enabled) },
 		);
+	});
+});
+
+describe("memory recall over the live projection", () => {
+	/** Recall identity of the fixture grant, bound to {@link PROJECT}. */
+	const RECALLER = {
+		client_id: "recall-client",
+		grant_id: "recall-grant",
+		scopes: ["memory:recall" as const],
+	};
+
+	/** Enroll a recall grant on {@link PROJECT} with an active pinned alias. */
+	function seedRecallGrant(fixture: TextStoreFixture): void {
+		const sql = fixture.storage.sql;
+		sql.exec(
+			"INSERT INTO memory_aliases VALUES ('github.com/org/repo', ?, 'github.com/org/repo', 'active', 1, 1, NULL)",
+			PROJECT,
+		);
+		sql.exec(
+			"INSERT INTO memory_enrollments VALUES ('consent-r', ?, 'owner', 'recall', ?, 'github.com/org/repo', 1, 1)",
+			RECALLER.client_id,
+			PROJECT,
+		);
+		sql.exec(
+			"INSERT INTO memory_grants VALUES (?, ?, 'consent-r', 1, NULL)",
+			RECALLER.grant_id,
+			RECALLER.client_id,
+		);
+	}
+
+	/** Turn counter of {@link recall}. Each recall uses a new turn, 61 seconds later. */
+	let turn = 0;
+	/**
+	 * Recall `query` in a new turn as the fixture grant. Returns one array of memory ID, ETag
+	 * and conclusion per snippet. A refusal fails the test.
+	 */
+	function recall(fixture: TextStoreFixture, query = "worker runtime") {
+		turn += 1;
+		const reply = new SqliteMemoryRecall(fixture.storage, {
+			projection: fixture.projection,
+			now: () => 1_000_000 + turn * 61_000,
+		}).recall(RECALLER, { query, session: "session-0001", turn }, true);
+		if (reply.status !== 200) throw new Error(JSON.stringify(reply));
+		const body = reply.body as {
+			snippets: { memory_id: string; etag: string; conclusion: string }[];
+		};
+		return body.snippets.map((s) => [s.memory_id, s.etag, s.conclusion]);
+	}
+
+	/** Bound projects, the recall grant and one current head at {@link HEAD}. */
+	async function seedHead(fixture: TextStoreFixture): Promise<void> {
+		seedProjects(fixture);
+		seedRecallGrant(fixture);
+		seedLedger(fixture, { memoryId: ID, path: HEAD });
+		await put(fixture, HEAD, noteText());
+	}
+
+	it("returns the live revision after an edit", async () => {
+		await withTextStore(async (fixture) => {
+			await seedHead(fixture);
+			expect(recall(fixture)).toEqual([
+				[ID, formatETag(TEXT_FIXTURE_EPOCH, 1), NOTE.learning],
+			]);
+			await put(
+				fixture,
+				HEAD,
+				noteText({ learning: "Use the Workers runtime again." }),
+			);
+			expect(recall(fixture)).toEqual([
+				[
+					ID,
+					formatETag(TEXT_FIXTURE_EPOCH, 2),
+					"Use the Workers runtime again.",
+				],
+			]);
+		});
+	});
+
+	it("returns nothing after a delete, and a restore does not bring it back", async () => {
+		await withTextStore(async (fixture) => {
+			await seedHead(fixture);
+			await remove(fixture, HEAD);
+			expect(recall(fixture)).toEqual([]);
+			await restore(fixture, HEAD, 1, "restore-key-0002");
+			expect(recall(fixture)).toEqual([]);
+		});
+	});
+
+	it("returns nothing for a misnamed rename and the new revision after a rename back", async () => {
+		await withTextStore(async (fixture) => {
+			await seedHead(fixture);
+			await rename(fixture, HEAD, HEAD2);
+			expect(recall(fixture)).toEqual([]);
+			await rename(fixture, HEAD2, HEAD);
+			expect(recall(fixture)).toEqual([
+				[ID, formatETag(TEXT_FIXTURE_EPOCH, 3), NOTE.learning],
+			]);
+		});
+	});
+
+	it("never returns a head of another project", async () => {
+		await withTextStore(async (fixture) => {
+			seedProjects(fixture);
+			seedRecallGrant(fixture);
+			seedLedger(fixture, {
+				memoryId: ID2,
+				path: `${OTHER_DIR}${ID2}.md`,
+				scope: OTHER_PROJECT,
+			});
+			await put(
+				fixture,
+				`${OTHER_DIR}${ID2}.md`,
+				noteText({ memoryId: ID2, scope: OTHER_PROJECT }),
+			);
+			expect(registry(fixture)).toHaveLength(1);
+			expect(recall(fixture)).toEqual([]);
+		});
 	});
 });

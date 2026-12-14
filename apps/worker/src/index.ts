@@ -88,6 +88,10 @@ function resolveMemory(env: Env, _request: Request): MemoryVaultGateway {
 			await stub.memoryCaptureEnabled(context),
 		memoryCapture: async (context, request) =>
 			await stub.memoryCapture(context, request),
+		memoryRecall: async (context, request) =>
+			await stub.memoryRecall(context, request),
+		memoryRecallForMcp: async (context, query) =>
+			await stub.memoryRecallForMcp(context, query),
 	};
 }
 

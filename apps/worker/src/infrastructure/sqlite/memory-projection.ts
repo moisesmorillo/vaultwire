@@ -539,11 +539,15 @@ export class MemoryProjection {
 	}
 
 	/**
-	 * Current registry rows of one scope in memory ID order, at most 256. One indexed range read
-	 * of the primary key. It never returns a row of another epoch, so a restore that changed the
-	 * vault epoch serves nothing until reconcile runs.
+	 * Current registry rows of one scope in memory ID order, at most `limit` (default 256). One
+	 * indexed range read of the primary key. It never returns a row of another epoch, so a restore
+	 * that changed the vault epoch serves nothing until reconcile runs.
 	 */
-	currentRegistry(tx: VaultTransaction, scope: string): MemoryRegistryRow[] {
+	currentRegistry(
+		tx: VaultTransaction,
+		scope: string,
+		limit = MEMORY_REGISTRY_READ_MAX,
+	): MemoryRegistryRow[] {
 		return tx
 			.select()
 			.from(memoryRegistry)
@@ -554,7 +558,7 @@ export class MemoryProjection {
 				),
 			)
 			.orderBy(asc(memoryRegistry.memoryId))
-			.limit(MEMORY_REGISTRY_READ_MAX)
+			.limit(Math.min(limit, MEMORY_REGISTRY_READ_MAX))
 			.all();
 	}
 

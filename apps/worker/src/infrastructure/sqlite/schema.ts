@@ -14,9 +14,10 @@ import {
  * controls: owner state, grant kill switches, owner grants and deletion receipts. Version 13
  * adds the capture session counts (`memory_capture_sessions`). Version 14 adds the signed
  * attachment transfer grants (`transfer_grants`). Version 15 adds the nullable admission route
- * to `operation_admissions`.
+ * to `operation_admissions`. Version 16 adds the recall counts (`memory_recall_sessions` and
+ * `memory_recall_window`).
  */
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 
 /** Narrow FTS5 DDL unsupported by the relational model and kept at its engine-specific seam. */
 const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
@@ -157,15 +158,24 @@ const TRANSFER_GRANT_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
 	),
 );
 
+/** Relational DDL introduced by schema 16 for recall counts. */
+const RECALL_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
+	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_recall_/.test(
+		statement,
+	),
+);
+
 /**
  * Relational DDL introduced by schema 11 for agent memory: every `memory_*` table and index
- * except the schema-12 owner memory objects and the schema-13 capture session objects.
+ * except the schema-12 owner memory objects, the schema-13 capture session objects and the
+ * schema-16 recall objects.
  */
 const MEMORY_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter(
 	(statement) =>
 		/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_/.test(statement) &&
 		!OWNER_MEMORY_SCHEMA.includes(statement) &&
-		!CAPTURE_SESSION_SCHEMA.includes(statement),
+		!CAPTURE_SESSION_SCHEMA.includes(statement) &&
+		!RECALL_SCHEMA.includes(statement),
 );
 
 /**
@@ -177,7 +187,8 @@ const RELATIONAL_SCHEMA_10 = RELATIONAL_CREATE_STATEMENTS.filter(
 		!MEMORY_SCHEMA.includes(statement) &&
 		!OWNER_MEMORY_SCHEMA.includes(statement) &&
 		!CAPTURE_SESSION_SCHEMA.includes(statement) &&
-		!TRANSFER_GRANT_SCHEMA.includes(statement),
+		!TRANSFER_GRANT_SCHEMA.includes(statement) &&
+		!RECALL_SCHEMA.includes(statement),
 );
 
 /** Schema-7 DDL excludes the later packed-export, blob-GC, and memory objects. */
@@ -249,7 +260,18 @@ const SCHEMA_13 = [
 
 /** Exact schema-14 catalog before the admission route column. */
 const SCHEMA_14 = [
-	...RELATIONAL_CREATE_STATEMENTS,
+	...RELATIONAL_CREATE_STATEMENTS.filter(
+		(statement) => !RECALL_SCHEMA.includes(statement),
+	),
+	FTS_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA,
+].join("\n");
+
+/** Exact schema-15 catalog before the recall tables. */
+const SCHEMA_15 = [
+	...RELATIONAL_SCHEMA.filter(
+		(statement) => !RECALL_SCHEMA.includes(statement),
+	),
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");
@@ -352,7 +374,7 @@ function isCanonicalSafeInteger(value: string, nonNegative: boolean): boolean {
 }
 
 /**
- * Creates a fresh schema-15 vault, upgrades exact schema-6 through schema-14 stores, or validates schema 15.
+ * Creates a fresh schema-16 vault, upgrades exact schema-6 through schema-15 stores, or validates schema 16.
  * Older and unsupported stores fail without repair, replacement, or epoch changes.
  * All DDL and initial metadata writes run synchronously in one Durable SQLite transaction.
  * @param storage - The native storage belonging to this vault Durable Object.
@@ -418,6 +440,8 @@ export function initializeVaultStorage(
 			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA_14, "14");
 			upgradeSchema14(tx);
+			validateCurrentSchema(tx, SCHEMA_15, "15");
+			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -440,6 +464,8 @@ export function initializeVaultStorage(
 			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA_14, "14");
 			upgradeSchema14(tx);
+			validateCurrentSchema(tx, SCHEMA_15, "15");
+			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -460,6 +486,8 @@ export function initializeVaultStorage(
 			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA_14, "14");
 			upgradeSchema14(tx);
+			validateCurrentSchema(tx, SCHEMA_15, "15");
+			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -478,6 +506,8 @@ export function initializeVaultStorage(
 			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA_14, "14");
 			upgradeSchema14(tx);
+			validateCurrentSchema(tx, SCHEMA_15, "15");
+			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -494,6 +524,8 @@ export function initializeVaultStorage(
 			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA_14, "14");
 			upgradeSchema14(tx);
+			validateCurrentSchema(tx, SCHEMA_15, "15");
+			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -508,6 +540,8 @@ export function initializeVaultStorage(
 			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA_14, "14");
 			upgradeSchema14(tx);
+			validateCurrentSchema(tx, SCHEMA_15, "15");
+			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -520,6 +554,8 @@ export function initializeVaultStorage(
 			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA_14, "14");
 			upgradeSchema14(tx);
+			validateCurrentSchema(tx, SCHEMA_15, "15");
+			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -530,6 +566,8 @@ export function initializeVaultStorage(
 			upgradeSchema13(tx);
 			validateCurrentSchema(tx, SCHEMA_14, "14");
 			upgradeSchema14(tx);
+			validateCurrentSchema(tx, SCHEMA_15, "15");
+			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -538,6 +576,16 @@ export function initializeVaultStorage(
 			readAndValidateMetadata(tx, "14");
 			validateExpectedObjects(actualObjects, SCHEMA_14);
 			upgradeSchema14(tx);
+			validateCurrentSchema(tx, SCHEMA_15, "15");
+			upgradeSchema15(tx);
+			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
+			return;
+		}
+		if (version === "15") {
+			rejectUnexpectedCatalogObjects(catalogObjects, tableKinds, SCHEMA_15);
+			readAndValidateMetadata(tx, "15");
+			validateExpectedObjects(actualObjects, SCHEMA_15);
+			upgradeSchema15(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -731,6 +779,16 @@ function upgradeSchema14(tx: VaultTransaction): void {
 		),
 	);
 	tx.run(sql`UPDATE meta SET value = '15' WHERE key = 'schema_version'`);
+}
+
+/**
+ * Upgrade one exact schema-15 store to schema 16: add the recall count tables and their
+ * indexes. No row, epoch, or other metadata changes. A Worker built before schema 16 rejects the
+ * upgraded store, so recovery after deployment is roll-forward only.
+ */
+function upgradeSchema15(tx: VaultTransaction): void {
+	for (const statement of RECALL_SCHEMA) tx.run(sql.raw(statement));
+	tx.run(sql`UPDATE meta SET value = '16' WHERE key = 'schema_version'`);
 }
 
 /** Validate catalog objects and metadata after one atomic version upgrade. */

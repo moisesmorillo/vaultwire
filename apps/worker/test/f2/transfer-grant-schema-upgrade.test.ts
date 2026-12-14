@@ -4,6 +4,7 @@ import {
 	SCHEMA_VERSION,
 } from "@worker/infrastructure/sqlite/schema";
 import { dropAdmissionRoute } from "@worker/test-fixtures/admission";
+import { dropRecallTables } from "@worker/test-fixtures/memory-schema";
 import { describe, expect, it, vi } from "vitest";
 
 /** Catalog rows of application objects, ordered, for exact comparison with a fresh vault. */
@@ -36,6 +37,7 @@ function metaValue(storage: DurableObjectStorage, key: string): unknown {
 /** Turn an initialized vault into an exact schema-13 store by removing the schema-14 table and the schema-15 route column. */
 function downgradeToSchema13(storage: DurableObjectStorage): void {
 	dropAdmissionRoute(storage);
+	dropRecallTables(storage);
 	storage.sql.exec("DROP TABLE IF EXISTS transfer_grants");
 	storage.sql.exec("UPDATE meta SET value = '13' WHERE key = 'schema_version'");
 }
@@ -90,12 +92,12 @@ function insertGrant(
 }
 
 describe("schema-14 transfer grant table", () => {
-	it("creates the table in a fresh vault at schema 15", async () => {
-		expect(SCHEMA_VERSION).toBe(15);
+	it("creates the table in a fresh vault at schema 16", async () => {
+		expect(SCHEMA_VERSION).toBe(16);
 		await runInDurableObject(
 			freshVault("transfer-fresh"),
 			(_instance, state) => {
-				expect(metaValue(state.storage, "schema_version")).toBe("15");
+				expect(metaValue(state.storage, "schema_version")).toBe("16");
 				expect(hasGrantTable(state.storage)).toBe(true);
 			},
 		);
@@ -129,7 +131,7 @@ describe("schema-14 transfer grant table", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "15" } : row,
+						row.key === "schema_version" ? { ...row, value: "16" } : row,
 					),
 				);
 				expect(
@@ -190,12 +192,12 @@ describe("schema-14 transfer grant table", () => {
 			(_instance, state) => {
 				const storage = state.storage;
 				storage.sql.exec(
-					"UPDATE meta SET value = '16' WHERE key = 'schema_version'",
+					"UPDATE meta SET value = '17' WHERE key = 'schema_version'",
 				);
 				expect(() =>
 					initializeVaultStorage(storage, ...keepIdentity),
 				).toThrow();
-				expect(metaValue(storage, "schema_version")).toBe("16");
+				expect(metaValue(storage, "schema_version")).toBe("17");
 			},
 		);
 	});

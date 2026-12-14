@@ -1,0 +1,587 @@
+import {
+	formatETag,
+	type MemoryAuthorizationContext,
+	type MemoryRecallRequest,
+	MemoryRecallResultSchema,
+} from "@vaultwire/protocol";
+import { MEMORY_GENERAL_SCOPE } from "@worker/application/memory-notes";
+import {
+	type MemoryRecallReply,
+	SqliteMemoryRecall,
+} from "@worker/infrastructure/sqlite/memory-recall";
+import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
+import {
+	TEXT_FIXTURE_EPOCH,
+	type TextStoreFixture,
+	testMemoryProjection,
+	withTextStore,
+} from "@worker/test-fixtures/text-files";
+import { drizzle } from "drizzle-orm/durable-sqlite";
+import { describe, expect, it } from "vitest";
+
+/** Fixed server clock of the tests: 2026-12-13 12:00 UTC. */
+const NOW = Date.UTC(2026, 11, 13, 12);
+/** Bound fixture project. */
+const PROJECT = "a".repeat(32);
+/** Another enrolled project. */
+const OTHER = "b".repeat(32);
+/** Display folder of the fixture project. */
+const DISPLAY = "github.com/Org/Repo";
+/** Verified identity of the fixture adapter. */
+const ADAPTER: MemoryAuthorizationContext = {
+	client_id: "client-a",
+	grant_id: "grant-a",
+	scopes: ["memory:capture", "memory:recall"],
+};
+/** Another epoch than the vault epoch. */
+const OLD_EPOCH = "f".repeat(32);
+
+/** Canonical UUIDv7 memory ID number `n`. */
+function id(n: number): string {
+	return `0193b8a2-7c4e-7d10-8f00-${n.toString(16).padStart(12, "0")}`;
+}
+
+/** Seed the bound project, another project, the alias, the enrollment and the grant. */
+function seedBinding(
+	fixture: TextStoreFixture,
+	options: {
+		role?: "adapter" | "recall" | "importer";
+		projectState?: "active" | "suspended";
+		aliasState?: "active" | "withdrawn";
+	} = {},
+): void {
+	const sql = fixture.storage.sql;
+	sql.exec(
+		"INSERT INTO memory_projects VALUES (?, ?, ?, 1, 1)",
+		PROJECT,
+		DISPLAY,
+		options.projectState ?? "active",
+	);
+	sql.exec(
+		"INSERT INTO memory_projects VALUES (?, 'github.com/org/other', 'active', 1, 1)",
+		OTHER,
+	);
+	sql.exec(
+		"INSERT INTO memory_aliases VALUES ('github.com/org/repo', ?, ?, ?, 1, 1, NULL)",
+		PROJECT,
+		DISPLAY,
+		options.aliasState ?? "active",
+	);
+	const role = options.role ?? "adapter";
+	sql.exec(
+		"INSERT INTO memory_enrollments VALUES ('consent-a', ?, 'owner', ?, ?, ?, ?, 1)",
+		ADAPTER.client_id,
+		role,
+		role === "importer" ? null : PROJECT,
+		role === "importer" ? null : "github.com/org/repo",
+		role === "importer" ? null : 1,
+	);
+	sql.exec(
+		"INSERT INTO memory_grants VALUES (?, ?, 'consent-a', 1, NULL)",
+		ADAPTER.grant_id,
+		ADAPTER.client_id,
+	);
+}
+
+/** Insert one registry row directly, as the projection would write it. */
+function seedRow(
+	fixture: TextStoreFixture,
+	input: {
+		n: number;
+		scope?: string;
+		epoch?: string;
+		rev?: number;
+		condition: string;
+		conclusion: string;
+	},
+): void {
+	fixture.storage.sql.exec(
+		"INSERT INTO memory_registry (scope, memory_id, path, epoch, rev, kind, condition, conclusion, updated_at) VALUES (?, ?, ?, ?, ?, 'convention', ?, ?, 1)",
+		input.scope ?? PROJECT,
+		id(input.n),
+		`Agents/Memory/_pilot/x/${id(input.n)}.md`,
+		input.epoch ?? TEXT_FIXTURE_EPOCH,
+		input.rev ?? 1,
+		input.condition,
+		input.conclusion,
+	);
+}
+
+/** Valid recall request. Each test changes what it needs. */
+function request(
+	overrides: Partial<MemoryRecallRequest> = {},
+): MemoryRecallRequest {
+	return {
+		query: "tests",
+		session: "session-0001",
+		turn: 1,
+		...overrides,
+	};
+}
+
+/** Recall store of one fixture with a mutable clock. */
+function recallStore(
+	fixture: TextStoreFixture,
+	clock: { now: number } = { now: NOW },
+	projection = fixture.projection,
+): SqliteMemoryRecall {
+	return new SqliteMemoryRecall(fixture.storage, {
+		projection,
+		now: () => clock.now,
+	});
+}
+
+/** Body of a successful reply checked against the result schema, or fail the test. */
+function result(reply: MemoryRecallReply) {
+	if (reply.status !== 200) throw new Error(JSON.stringify(reply));
+	return MemoryRecallResultSchema.parse(reply.body);
+}
+
+/** Memory IDs of a successful reply, in order. */
+function ids(reply: MemoryRecallReply): string[] {
+	return result(reply).snippets.map((snippet) => snippet.memory_id);
+}
+
+/** Count rows of one table. */
+function rows(fixture: TextStoreFixture, table: string): number {
+	return fixture.storage.sql
+		.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`)
+		.one().n;
+}
+
+/** Run the projection reconcile until it reports no more work, so coverage is complete. */
+function settleProjection(fixture: TextStoreFixture): void {
+	const db = drizzle(fixture.storage, { schema: vaultSchema });
+	for (let batch = 0; batch < 32; batch += 1) {
+		const more = db.transaction((tx) =>
+			fixture.projection.reconcileBatch(tx, {
+				hasMemoryRoom: () => true,
+				keepsMemoryRows: () => true,
+			}),
+		);
+		if (!more) break;
+	}
+	expect(db.transaction((tx) => fixture.projection.needsReconcile(tx))).toBe(
+		false,
+	);
+}
+
+/** Run one test with a bound adapter and the fixed clock. */
+async function withRecall(
+	assert: (fixture: TextStoreFixture) => Promise<void> | void,
+	binding: Parameters<typeof seedBinding>[1] = {},
+): Promise<void> {
+	await withTextStore(async (fixture) => {
+		fixture.setNow(NOW);
+		seedBinding(fixture, binding);
+		await assert(fixture);
+	});
+}
+
+describe("memory recall scope and ranking", () => {
+	it("returns the bound project and general rows with the live ETag", async () => {
+		await withRecall((fixture) => {
+			seedRow(fixture, {
+				n: 1,
+				rev: 3,
+				condition: "When tests run",
+				conclusion: "Run all.",
+			});
+			seedRow(fixture, {
+				n: 2,
+				scope: MEMORY_GENERAL_SCOPE,
+				condition: "When tests fail",
+				conclusion: "Read the log.",
+			});
+			const body = result(
+				recallStore(fixture).recall(ADAPTER, request(), true),
+			);
+			expect(body).toMatchObject({
+				epoch: TEXT_FIXTURE_EPOCH,
+				semantic_coverage: "disabled",
+			});
+			expect(body.snippets).toEqual([
+				{
+					memory_id: id(1),
+					scope: "project",
+					scope_label: DISPLAY,
+					etag: formatETag(TEXT_FIXTURE_EPOCH, 3),
+					condition: "When tests run",
+					conclusion: "Run all.",
+				},
+				{
+					memory_id: id(2),
+					scope: "general",
+					scope_label: "general",
+					etag: formatETag(TEXT_FIXTURE_EPOCH, 1),
+					condition: "When tests fail",
+					conclusion: "Read the log.",
+				},
+			]);
+		});
+	});
+
+	it("never returns a row of another project or another epoch", async () => {
+		await withRecall((fixture) => {
+			seedRow(fixture, {
+				n: 1,
+				scope: OTHER,
+				condition: "When tests run",
+				conclusion: "Other.",
+			});
+			seedRow(fixture, {
+				n: 2,
+				epoch: OLD_EPOCH,
+				condition: "When tests run",
+				conclusion: "Old epoch.",
+			});
+			expect(
+				ids(recallStore(fixture).recall(ADAPTER, request(), true)),
+			).toEqual([]);
+		});
+	});
+
+	it("filters by scope before the limit", async () => {
+		await withRecall((fixture) => {
+			for (let n = 1; n <= 256; n += 1)
+				seedRow(fixture, {
+					n,
+					scope: OTHER,
+					condition: "When tests run",
+					conclusion: "Other.",
+				});
+			seedRow(fixture, {
+				n: 999,
+				condition: "When tests run",
+				conclusion: "Mine.",
+			});
+			expect(
+				ids(recallStore(fixture).recall(ADAPTER, request(), true)),
+			).toEqual([id(999)]);
+		});
+	});
+
+	it("reads at most 128 rows per scope, so the total stays at 256", async () => {
+		await withRecall((fixture) => {
+			for (let n = 1; n <= 129; n += 1) {
+				seedRow(fixture, {
+					n,
+					condition: n === 129 ? "When OAB-129 changes" : "When docs change",
+					conclusion: "Project.",
+				});
+				seedRow(fixture, {
+					n: 1000 + n,
+					scope: "general",
+					condition: n === 129 ? "When OAB-1129 changes" : "When docs change",
+					conclusion: "General.",
+				});
+			}
+			const store = recallStore(fixture);
+			expect(
+				ids(store.recall(ADAPTER, request({ query: "OAB-129" }), true)),
+			).toEqual([]);
+			expect(
+				ids(
+					store.recall(ADAPTER, request({ query: "OAB-1129", turn: 2 }), true),
+				),
+			).toEqual([]);
+		});
+	});
+
+	it("returns zero snippets and still counts the recall when nothing matches", async () => {
+		await withRecall((fixture) => {
+			seedRow(fixture, {
+				n: 1,
+				condition: "When tests run",
+				conclusion: "Run.",
+			});
+			const reply = recallStore(fixture).recall(
+				ADAPTER,
+				request({ query: "database" }),
+				true,
+			);
+			expect(result(reply).snippets).toEqual([]);
+			expect(rows(fixture, "memory_recall_window")).toBe(1);
+		});
+	});
+
+	it("ranks a single exact identifier match first", async () => {
+		await withRecall((fixture) => {
+			seedRow(fixture, {
+				n: 1,
+				condition: "When tests run often",
+				conclusion: "Run tests.",
+			});
+			seedRow(fixture, {
+				n: 2,
+				condition: "When TS2345 appears",
+				conclusion: "Fix types.",
+			});
+			expect(
+				ids(
+					recallStore(fixture).recall(
+						ADAPTER,
+						request({ query: "TS2345 tests often" }),
+						true,
+					),
+				),
+			).toEqual([id(2), id(1)]);
+		});
+	});
+});
+
+describe("memory recall coverage", () => {
+	it("reports partial while the projection needs reconcile, then complete", async () => {
+		await withRecall((fixture) => {
+			fixture.storage.sql.exec(
+				"DELETE FROM meta WHERE key = 'memory_projection'",
+			);
+			expect(
+				result(recallStore(fixture).recall(ADAPTER, request(), true)).coverage,
+			).toBe("partial");
+			settleProjection(fixture);
+			expect(
+				result(recallStore(fixture).recall(ADAPTER, request({ turn: 2 }), true))
+					.coverage,
+			).toBe("complete");
+		});
+	});
+});
+
+describe("memory recall admission", () => {
+	it("admits one automatic and two deliberate recalls per turn", async () => {
+		await withRecall((fixture) => {
+			const store = recallStore(fixture);
+			expect(
+				store.recall(ADAPTER, request({ budget_ms: 550 }), true).status,
+			).toBe(200);
+			expect(
+				store.recall(ADAPTER, request({ budget_ms: 550 }), true),
+			).toMatchObject({
+				status: 429,
+				body: { error: "capped" },
+			});
+			expect(store.recall(ADAPTER, request(), true).status).toBe(200);
+			expect(store.recall(ADAPTER, request(), true).status).toBe(200);
+			expect(store.recall(ADAPTER, request(), true).status).toBe(429);
+			expect(store.recall(ADAPTER, request({ turn: 2 }), true).status).toBe(
+				200,
+			);
+			expect(store.recall(ADAPTER, request({ turn: 1 }), true).status).toBe(
+				429,
+			);
+		});
+	});
+
+	it("refuses the 61st recall of a session", async () => {
+		await withRecall((fixture) => {
+			const clock = { now: NOW };
+			const store = recallStore(fixture, clock);
+			for (let turn = 1; turn <= 60; turn += 1) {
+				clock.now += 61_000;
+				expect(store.recall(ADAPTER, request({ turn }), true).status).toBe(200);
+			}
+			clock.now += 61_000;
+			expect(store.recall(ADAPTER, request({ turn: 61 }), true).status).toBe(
+				429,
+			);
+		});
+	});
+
+	it("allows 60 recalls per grant in 60 seconds across sessions, then slides", async () => {
+		await withRecall((fixture) => {
+			const clock = { now: NOW };
+			const store = recallStore(fixture, clock);
+			for (let n = 0; n < 60; n += 1)
+				expect(
+					store.recall(
+						ADAPTER,
+						request({ session: `session-${String(n).padStart(4, "0")}` }),
+						true,
+					).status,
+				).toBe(200);
+			const next = request({ session: "session-next" });
+			expect(store.recall(ADAPTER, next, true).status).toBe(429);
+			clock.now += 60_001;
+			expect(store.recall(ADAPTER, next, true).status).toBe(200);
+			expect(rows(fixture, "memory_recall_window")).toBe(1);
+		});
+	});
+
+	it("drops a window row exactly 60,000 ms old and keeps one 59,999 ms old", async () => {
+		await withRecall((fixture) => {
+			const clock = { now: NOW };
+			const store = recallStore(fixture, clock);
+			for (let n = 0; n < 60; n += 1)
+				store.recall(
+					ADAPTER,
+					request({ session: `session-${String(n).padStart(4, "0")}` }),
+					true,
+				);
+			const next = request({ session: "session-next" });
+			clock.now = NOW + 59_999;
+			expect(store.recall(ADAPTER, next, true).status).toBe(429);
+			expect(rows(fixture, "memory_recall_window")).toBe(60);
+			clock.now = NOW + 60_000;
+			expect(store.recall(ADAPTER, next, true).status).toBe(200);
+			expect(rows(fixture, "memory_recall_window")).toBe(1);
+		});
+	});
+
+	it("does not count a refused recall", async () => {
+		await withRecall((fixture) => {
+			const store = recallStore(fixture);
+			fixture.storage.sql.exec(
+				"INSERT INTO memory_recall_window (grant_id, at) VALUES (?, ?)",
+				ADAPTER.grant_id,
+				NOW - 120_000,
+			);
+			store.recall(ADAPTER, request({ budget_ms: 550 }), true);
+			expect(rows(fixture, "memory_recall_window")).toBe(1);
+			fixture.storage.sql.exec(
+				"INSERT INTO memory_recall_window (grant_id, at) VALUES (?, ?)",
+				ADAPTER.grant_id,
+				NOW - 120_000,
+			);
+			expect(
+				store.recall(ADAPTER, request({ budget_ms: 550 }), true).status,
+			).toBe(429);
+			expect(rows(fixture, "memory_recall_window")).toBe(2);
+			expect(
+				fixture.storage.sql
+					.exec("SELECT total FROM memory_recall_sessions")
+					.one().total,
+			).toBe(1);
+		});
+	});
+});
+
+describe("memory recall MCP sessions", () => {
+	it("counts MCP calls as deliberate in one session per grant and UTC hour", async () => {
+		await withRecall((fixture) => {
+			const clock = { now: NOW };
+			const store = recallStore(fixture, clock);
+			for (let n = 0; n < 5; n += 1) {
+				clock.now += 1_001;
+				expect(store.recallForMcp(ADAPTER, "tests", true).status).toBe(200);
+			}
+			expect(
+				fixture.storage.sql
+					.exec(
+						"SELECT session_id, turn_automatic, turn_deliberate, total FROM memory_recall_sessions",
+					)
+					.toArray(),
+			).toEqual([
+				{
+					session_id: "mcp:2026-12-13T12",
+					turn_automatic: 0,
+					turn_deliberate: 5,
+					total: 5,
+				},
+			]);
+		});
+	});
+});
+
+describe("memory recall authority", () => {
+	it.each([
+		["a revoked grant", "revoked", 401],
+		["an unbound grant", "unbound", 403],
+	] as const)("refuses %s before any count", async (_name, code, status) => {
+		await withRecall((fixture) => {
+			if (code === "revoked")
+				fixture.storage.sql.exec(
+					"INSERT INTO revoked_grants VALUES (?, 1)",
+					ADAPTER.grant_id,
+				);
+			else fixture.storage.sql.exec("DELETE FROM memory_grants");
+			expect(
+				recallStore(fixture).recall(ADAPTER, request(), true),
+			).toMatchObject({ status, body: { error: code } });
+			expect(rows(fixture, "memory_recall_window")).toBe(0);
+			expect(rows(fixture, "memory_recall_sessions")).toBe(0);
+		});
+	});
+
+	it("refuses a token without memory:recall and an importer", async () => {
+		await withRecall((fixture) => {
+			expect(
+				recallStore(fixture).recall(
+					{ ...ADAPTER, scopes: ["memory:capture"] },
+					request(),
+					true,
+				),
+			).toMatchObject({ status: 403, body: { error: "forbidden_scope" } });
+		});
+		await withRecall(
+			(fixture) => {
+				expect(
+					recallStore(fixture).recall(
+						{ ...ADAPTER, scopes: ["memory:recall"] },
+						request(),
+						true,
+					),
+				).toMatchObject({ status: 403, body: { error: "forbidden_scope" } });
+			},
+			{ role: "importer" },
+		);
+	});
+
+	it("refuses a grant whose recall the owner turned off", async () => {
+		await withRecall((fixture) => {
+			expect(
+				recallStore(fixture).recall(ADAPTER, request(), false),
+			).toMatchObject({ status: 403, body: { error: "grant_disabled" } });
+			expect(rows(fixture, "memory_recall_window")).toBe(0);
+		});
+	});
+
+	it("refuses a suspended project and a withdrawn alias", async () => {
+		await withRecall(
+			(fixture) => {
+				expect(
+					recallStore(fixture).recall(ADAPTER, request(), true),
+				).toMatchObject({ status: 403, body: { error: "unbound" } });
+			},
+			{ projectState: "suspended" },
+		);
+		await withRecall(
+			(fixture) => {
+				expect(
+					recallStore(fixture).recall(ADAPTER, request(), true),
+				).toMatchObject({ status: 403, body: { error: "binding_mismatch" } });
+			},
+			{ aliasState: "withdrawn" },
+		);
+	});
+
+	it("refuses unbound without a count when the vault epoch is missing", async () => {
+		await withRecall((fixture) => {
+			fixture.storage.sql.exec("DELETE FROM meta WHERE key = 'epoch'");
+			expect(
+				recallStore(fixture).recall(ADAPTER, request(), true),
+			).toMatchObject({ status: 403, body: { error: "unbound" } });
+			expect(rows(fixture, "memory_recall_sessions")).toBe(0);
+			expect(rows(fixture, "memory_recall_window")).toBe(0);
+		});
+	});
+
+	it("refuses with memory_disabled when memory is off and reads no row", async () => {
+		await withRecall((fixture) => {
+			seedRow(fixture, {
+				n: 1,
+				condition: "When tests run",
+				conclusion: "Run.",
+			});
+			const off = testMemoryProjection(() => NOW, false);
+			expect(
+				recallStore(fixture, { now: NOW }, off).recall(
+					ADAPTER,
+					request(),
+					true,
+				),
+			).toMatchObject({ status: 404, body: { error: "memory_disabled" } });
+			expect(rows(fixture, "memory_recall_window")).toBe(0);
+		});
+	});
+});

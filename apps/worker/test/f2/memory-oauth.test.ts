@@ -267,7 +267,7 @@ describe("memory issuance matrix", () => {
 		expect(
 			(await mcp(bindings, "/memory/mcp", recall.access_token, "tools/list"))
 				.status,
-		).toBe(501);
+		).toBe(200);
 
 		const importer = await issueMemoryToken(
 			bindings,
@@ -450,7 +450,7 @@ describe("memory credential separation", () => {
 		expect(
 			(await mcp(bindings, "/memory/mcp", second.access_token, "tools/list"))
 				.status,
-		).toBe(501);
+		).toBe(200);
 	});
 
 	it("refuses a malformed project choice at consent without a server error", async () => {
@@ -996,7 +996,7 @@ describe("memory binding durability", () => {
 		expect(
 			(await mcp(bindings, "/memory/mcp", recall.access_token, "tools/list"))
 				.status,
-		).toBe(501);
+		).toBe(200);
 	});
 
 	it("keeps a withdrawal generation after the project of a rebound alias is deleted", async () => {

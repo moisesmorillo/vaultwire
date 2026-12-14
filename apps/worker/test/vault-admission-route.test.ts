@@ -26,6 +26,7 @@ import {
 	clearTestVault,
 	dropAdmissionRoute,
 } from "@worker/test-fixtures/admission";
+import { dropRecallTables } from "@worker/test-fixtures/memory-schema";
 import {
 	seedLiveTextState,
 	TEXT_FIXTURE_CONTEXT,
@@ -603,6 +604,7 @@ describe("admission route", () => {
 			);
 			expect(committed).toMatchObject({ ok: true });
 			dropAdmissionRoute(storage);
+			dropRecallTables(storage);
 			storage.sql.exec(
 				"UPDATE meta SET value = '14' WHERE key = 'schema_version'",
 			);
