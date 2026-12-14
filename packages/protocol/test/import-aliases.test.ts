@@ -102,6 +102,7 @@ const expectedSharedPaths = {
 	"@memory-pi/*": ["./packages/memory-pi/src/*"],
 	"@memory-codex/*": ["./packages/memory-codex/src/*"],
 	"@tooling/*": ["./tooling/*"],
+	"@worker-tooling/*": ["./apps/worker/tooling/*"],
 	"@worker/*": ["./apps/worker/src/*"],
 	"@plugin/*": ["./apps/plugin/src/*"],
 	"@plugin-tools/build": ["./apps/plugin/build.ts"],

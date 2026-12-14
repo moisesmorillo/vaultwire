@@ -23,3 +23,6 @@ This matrix lists the host versions and events that the memory host packages wer
 - All hosts: enrollment against the deployed service. The real-device pilot covers it.
 
 Update this table when a package changes the host version it targets.
+
+The synthetic measurement harness and the cross-host smoke run the three packages against a
+local Worker. See [Memory measurement harness](memory-measurement.md).

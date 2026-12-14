@@ -1,0 +1,86 @@
+/**
+ * Command-line options of `bun run memory:measure`. The default target is the local Worker on
+ * loopback. A live target is a bare HTTPS origin and needs `--confirm-live`, so no run reaches
+ * a deployed service by accident. No test passes a live target to the harness.
+ * @packageDocumentation
+ */
+
+/** Where the harness runs the fixture turns. */
+export type MeasureTarget =
+	| { kind: "local" }
+	| {
+			kind: "live";
+			/** Bare HTTPS origin of the live service. */
+			origin: string;
+	  };
+
+/** Parsed options. */
+export interface MeasureOptions {
+	/** Target of the run. */
+	target: MeasureTarget;
+	/** Folder of the JSON report, or `undefined` for a new temporary folder. */
+	out?: string;
+}
+
+/** Options that take a value. */
+const VALUE_OPTIONS = new Set(["--target", "--out"]);
+
+/** Flags without a value. */
+const FLAG_OPTIONS = new Set(["--confirm-live"]);
+
+/**
+ * Parse a live target. It must be a bare HTTPS origin: no user information, path, query or
+ * fragment. Returns the normalized origin, or throws naming the rule.
+ */
+function liveOrigin(value: string): string {
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		throw new Error("--target must be local or a bare https origin.");
+	}
+	if (
+		url.protocol !== "https:" ||
+		url.username !== "" ||
+		url.password !== "" ||
+		url.search !== "" ||
+		url.hash !== "" ||
+		(url.pathname !== "/" && url.pathname !== "") ||
+		value.includes("?") ||
+		value.includes("#")
+	)
+		throw new Error("--target must be local or a bare https origin.");
+	return url.origin;
+}
+
+/**
+ * Parse `argv` (the arguments after the script). `--target local` is the default. A live
+ * target throws unless `--confirm-live` is also given. An unknown option or a missing value
+ * throws.
+ */
+export function parseMeasureOptions(argv: readonly string[]): MeasureOptions {
+	const values = new Map<string, string>();
+	const flags = new Set<string>();
+	for (let index = 0; index < argv.length; index += 1) {
+		const name = argv[index] ?? "";
+		if (FLAG_OPTIONS.has(name)) {
+			flags.add(name);
+			continue;
+		}
+		if (!VALUE_OPTIONS.has(name)) throw new Error(`Unknown option ${name}.`);
+		const value = argv[index + 1];
+		if (value === undefined || value.startsWith("--"))
+			throw new Error(`${name} needs a value.`);
+		values.set(name, value);
+		index += 1;
+	}
+	const raw = values.get("--target") ?? "local";
+	const out = values.get("--out");
+	if (raw === "local") return { target: { kind: "local" }, out };
+	const origin = liveOrigin(raw);
+	if (!flags.has("--confirm-live"))
+		throw new Error(
+			"A live --target needs --confirm-live. The run enrolls real hosts against that service.",
+		);
+	return { target: { kind: "live", origin }, out };
+}

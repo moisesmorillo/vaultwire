@@ -4,12 +4,14 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p test/tsconfig.json && tsc --noEmit -p tooling/tsconfig.json && bun tooling/generate-runtime-schema.ts --check",
-		"test": "bun test/deploy-preflight.bun.ts && vitest run --config vitest.config.ts && vitest run --config vitest.http.config.ts && vitest run --config vitest.f2.config.ts && vitest run --config vitest.f2-memory.config.ts",
+		"typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p test/tsconfig.json && tsc --noEmit -p tooling/tsconfig.json && tsc --noEmit -p test/memory-measure/tsconfig.json && bun tooling/generate-runtime-schema.ts --check",
+		"test": "bun test/deploy-preflight.bun.ts && vitest run --config vitest.config.ts && vitest run --config vitest.http.config.ts && vitest run --config vitest.f2.config.ts && vitest run --config vitest.f2-memory.config.ts && vitest run --config vitest.memory-measure.config.ts",
 		"bench:queries": "vitest run --config vitest.bench.config.ts && bun tooling/bench-note-query.ts",
 		"preflight": "bun tooling/deploy-preflight.ts",
 		"favicon:generate": "bun tooling/generate-favicon-ico.ts",
 		"build": "wrangler deploy --dry-run --outdir dist",
+		"memory:measure": "bun tooling/memory-measure/cli.ts",
+		"memory:smoke-hosts": "bun tooling/memory-measure/smoke-hosts.ts",
 		"db:generate": "drizzle-kit generate --config tooling/drizzle.config.ts && bun ../../node_modules/.bin/biome format --write drizzle/meta/*.json && bun tooling/generate-runtime-schema.ts"
 	},
 	"dependencies": {
@@ -27,6 +29,7 @@
 		"@vaultwire/tooling": "workspace:*",
 		"drizzle-kit": "0.31.11",
 		"fflate": "0.8.2",
-		"wrangler": "4.45.0"
+		"wrangler": "4.45.0",
+		"zod": "4.1.5"
 	}
 }

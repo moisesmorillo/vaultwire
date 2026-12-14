@@ -3,13 +3,18 @@
  * Linux uses the Secret Service through `secret-tool` when it exists. Otherwise, the store is
  * a `0600` file in a `0700` directory, the "user-only secret mount" case of the spec. No secret
  * ever goes into a command argument, because other local users can read process arguments.
+ *
+ * Tests and the measurement harness can select the file store on every platform with
+ * `VAULTWIRE_MEMORY_SECRET_STORE=file`. This option is not for users: it works only together
+ * with `VAULTWIRE_MEMORY_HOME`, so it never puts grants in the default user folders.
  * @packageDocumentation
  */
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readFile } from "node:fs/promises";
+import { isAbsolute, join, relative, sep } from "node:path";
 import {
 	ensurePrivateDirectory,
+	MemoryStoreError,
 	removeFile,
 	writePrivateFile,
 } from "@memory-core/files";
@@ -226,15 +231,92 @@ export class FileSecretStore implements SecretStore {
 	}
 }
 
+/** Environment variable that selects the file store for tests and the measurement harness. */
+export const SECRET_STORE_ENV = "VAULTWIRE_MEMORY_SECRET_STORE";
+
+/** Error code of a Node file system error, or `undefined`. */
+function fileErrorCode(error: unknown): string | undefined {
+	return typeof error === "object" && error !== null && "code" in error
+		? String((error as { code: unknown }).code)
+		: undefined;
+}
+
+/**
+ * Check the folders from `home` down to `directory` before the file store uses them. Each
+ * folder that exists must be a real directory, not a symbolic link. The user `uid` must own it,
+ * and no group or other user may write it, because another user could swap a secret file. A
+ * folder that does not exist yet passes: the store creates it with mode `0700`. With `uid`
+ * `undefined` (a platform without user IDs), the owner check does not run. Throws
+ * {@link MemoryStoreError} when `directory` is not inside `home` or a folder fails. The message
+ * names the failure class only.
+ */
+async function checkFileStoreFolders(
+	home: string,
+	directory: string,
+	uid: number | undefined,
+): Promise<void> {
+	const inside = relative(home, directory);
+	if (inside === "" || inside.startsWith("..") || isAbsolute(inside))
+		throw new MemoryStoreError(
+			"The secret folder is not inside VAULTWIRE_MEMORY_HOME.",
+		);
+	let path = home;
+	for (const segment of ["", ...inside.split(sep)]) {
+		path = segment === "" ? path : join(path, segment);
+		let info: Awaited<ReturnType<typeof lstat>>;
+		try {
+			info = await lstat(path);
+		} catch (error) {
+			if (fileErrorCode(error) === "ENOENT") return;
+			throw error;
+		}
+		if (info.isSymbolicLink() || !info.isDirectory())
+			throw new MemoryStoreError(
+				"The secret folder path holds a symbolic link or a file.",
+			);
+		if (uid !== undefined && info.uid !== uid)
+			throw new MemoryStoreError(
+				"Another user owns a folder of the secret folder path.",
+			);
+		if ((info.mode & 0o022) !== 0)
+			throw new MemoryStoreError(
+				"Other users can write a folder of the secret folder path.",
+			);
+	}
+}
+
 /**
  * Pick the secret store of this platform: the keychain on macOS, `secret-tool` on Linux when
  * `command -v secret-tool` finds it, else the file store under `fileDirectory`.
+ *
+ * `VAULTWIRE_MEMORY_SECRET_STORE=file` in `env` selects the file store on every platform, for
+ * tests and the measurement harness only. It needs `VAULTWIRE_MEMORY_HOME`, and `fileDirectory`
+ * must be inside that folder (see {@link checkFileStoreFolders}). Without the memory home, with
+ * another value, or with an unsafe folder, the selection throws {@link MemoryStoreError} and
+ * never falls back to another store. `uid` is the user that must own each folder, this
+ * process's user by default. Tests pass another user ID to check the refusal.
  */
 export async function selectSecretStore(
 	platform: NodeJS.Platform,
 	fileDirectory: string,
 	run: CommandRunner,
+	env: NodeJS.ProcessEnv = process.env,
+	uid: number | undefined = process.getuid?.(),
 ): Promise<SecretStore> {
+	const requested = env[SECRET_STORE_ENV];
+	if (requested !== undefined && requested !== "") {
+		if (requested !== "file")
+			throw new MemoryStoreError(
+				`${SECRET_STORE_ENV} accepts only the value "file".`,
+			);
+		const home = env.VAULTWIRE_MEMORY_HOME;
+		if (!home)
+			throw new MemoryStoreError(
+				`${SECRET_STORE_ENV}=file needs VAULTWIRE_MEMORY_HOME.`,
+			);
+		await checkFileStoreFolders(home, fileDirectory, uid);
+		return new FileSecretStore(fileDirectory);
+	}
 	if (platform === "darwin") return new KeychainSecretStore(run);
 	const probe = await run("/bin/sh", ["-c", "command -v secret-tool"], {
 		timeoutMs: 1_000,
