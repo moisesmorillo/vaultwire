@@ -3,9 +3,11 @@ import {
 	type JsonSchemaType,
 } from "@modelcontextprotocol/server";
 import {
+	McpHistoryResultSchema,
 	McpMutationOutputSchema,
 	McpPartialEditOutputSchema,
 	McpReadNotesResultSchema,
+	McpReadSectionResultSchema,
 	McpSearchNotesResultSchema,
 } from "@vaultwire/protocol";
 import { issueToken, postMcp } from "@worker/test-fixtures/f2-mcp";
@@ -159,6 +161,56 @@ describe("additive MCP output fields (cached tool lists)", () => {
 				...search,
 				future_field: 1,
 				results: search.results.map((hit) => ({ ...hit, future_field: 1 })),
+			}),
+		).toEqual([]);
+	});
+
+	it("parses real get_history and read_section results strictly and accepts extra fields under the published schemas", async () => {
+		const { token } = await issueToken();
+		const tools = await listTools(token);
+		const epoch = await currentEpoch(token);
+		const path = `Agents/output-compat-${crypto.randomUUID()}.md`;
+		McpMutationOutputSchema.parse(
+			(
+				await toolResult(
+					await callTool(token, "create_note", {
+						path,
+						epoch,
+						content: "# Log\nfirst line\n",
+					}),
+				)
+			).structuredContent,
+		);
+
+		const history = McpHistoryResultSchema.parse(
+			(await toolResult(await callTool(token, "get_history", { path })))
+				.structuredContent,
+		);
+		expect(history.entries.length).toBeGreaterThan(0);
+		expect(
+			await clientIssues(outputSchemaOf(tools, "get_history"), {
+				...history,
+				future_field: 1,
+				entries: history.entries.map((entry) => ({
+					...entry,
+					future_field: 1,
+				})),
+			}),
+		).toEqual([]);
+
+		const section = McpReadSectionResultSchema.parse(
+			(
+				await toolResult(
+					await callTool(token, "read_section", { path, heading: "Log" }),
+				)
+			).structuredContent,
+		);
+		expect(section.content).toContain("first line");
+		expect(
+			await clientIssues(outputSchemaOf(tools, "read_section"), {
+				...section,
+				future_field: 1,
+				range: { ...section.range, future_field: 1 },
 			}),
 		).toEqual([]);
 	});
