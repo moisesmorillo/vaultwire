@@ -328,6 +328,14 @@ describe("rankMemoryRecall identifier boundaries", () => {
 		expect(ranked("MEMORY_ENABLED", rows)).toEqual([id(2)]);
 	});
 
+	it("ranks a full-token identifier match above a suffix match", () => {
+		const rows = [
+			row(1, "When app.config.ts changes", "Rebuild the app."),
+			row(2, "When config.ts changes", "Reload the config."),
+		];
+		expect(ranked("config.ts", rows)).toEqual([id(2), id(1)]);
+	});
+
 	it("keeps the right boundary strict", () => {
 		const rows = [
 			row(1, "See OAB-761 and OAB-76.4", "Neither is OAB 76."),

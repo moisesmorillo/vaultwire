@@ -69,10 +69,15 @@ export function foldMemoryText(text: string): string {
 /** One candidate text in both forms that the matchers read: raw and folded. */
 type CandidateText = Readonly<{ raw: string; folded: string }>;
 
-/** One compiled query term: an exact identifier or a folded content word. */
+/**
+ * One compiled query term: an exact identifier or a folded content word. `full` tells whether
+ * an identifier also matches as a whole token with a strict left side, not only as a path or
+ * dotted suffix. It is `false` for a content word.
+ */
 type TermMatcher = Readonly<{
 	identifier: boolean;
 	matches: (text: CandidateText) => boolean;
+	full: (text: CandidateText) => boolean;
 }>;
 
 /**
@@ -87,13 +92,20 @@ function termMatchers(terms: readonly MemoryQueryTerm[]): TermMatcher[] {
 	const folded = new Set<string>();
 	for (const term of terms) {
 		if (term.identifier) {
+			const right = `(?![${TOKEN_CHAR}]|\\.[${TOKEN_CHAR}])`;
+			const escaped = escapeRegExp(term.text);
 			const pattern = new RegExp(
-				`(?<![${LEFT_TOKEN_CHAR}])${escapeRegExp(term.text)}(?![${TOKEN_CHAR}]|\\.[${TOKEN_CHAR}])`,
+				`(?<![${LEFT_TOKEN_CHAR}])${escaped}${right}`,
+				"u",
+			);
+			const fullPattern = new RegExp(
+				`(?<![${TOKEN_CHAR}.])${escaped}${right}`,
 				"u",
 			);
 			matchers.push({
 				identifier: true,
 				matches: (text) => pattern.test(text.raw),
+				full: (text) => fullPattern.test(text.raw),
 			});
 			continue;
 		}
@@ -107,13 +119,17 @@ function termMatchers(terms: readonly MemoryQueryTerm[]): TermMatcher[] {
 		matchers.push({
 			identifier: false,
 			matches: (text) => pattern.test(text.folded),
+			full: () => false,
 		});
 	}
 	return matchers;
 }
 
-/** Literal match counts of one candidate. */
-type LiteralScore = { identifiers: number; words: number };
+/**
+ * Literal match counts of one candidate. `full` counts the identifier matches that are whole
+ * tokens, not only path or dotted suffixes.
+ */
+type LiteralScore = { identifiers: number; full: number; words: number };
 
 /** Order of two candidates by scope: project before general. */
 function scopeOrder(a: MemoryRecallCandidate, b: MemoryRecallCandidate) {
@@ -129,7 +145,8 @@ function idOrder(a: MemoryRecallCandidate, b: MemoryRecallCandidate) {
  * Rank the candidates of one recall and keep at most three.
  *
  * 1. Exact tier: candidates with at least one identifier match, by identifier match count
- *    (high first), then project before general, then the lower memory ID.
+ *    (high first), then by whole-token matches (high first, so a full match ranks above a path
+ *    or dotted suffix match), then project before general, then the lower memory ID.
  * 2. Fused tier: other candidates with a literal match or a semantic rank, by reciprocal rank
  *    fusion of the literal list and `semantic`, then the lower memory ID.
  *
@@ -156,10 +173,15 @@ export function rankMemoryRecall(
 	for (const candidate of unique.values()) {
 		const raw = `${candidate.condition}\n${candidate.conclusion}`;
 		const text = { raw, folded: foldMemoryText(raw) };
-		const score = { identifiers: 0, words: 0 };
-		for (const matcher of matchers)
-			if (matcher.matches(text))
-				matcher.identifier ? score.identifiers++ : score.words++;
+		const score = { identifiers: 0, full: 0, words: 0 };
+		for (const matcher of matchers) {
+			if (!matcher.matches(text)) continue;
+			if (!matcher.identifier) score.words++;
+			else {
+				score.identifiers++;
+				if (matcher.full(text)) score.full++;
+			}
+		}
 		scores.set(candidate.memoryId, score);
 	}
 	/** Literal match count of one candidate. */
@@ -176,6 +198,8 @@ export function rankMemoryRecall(
 			(a, b) =>
 				(scores.get(b.memoryId)?.identifiers ?? 0) -
 					(scores.get(a.memoryId)?.identifiers ?? 0) ||
+				(scores.get(b.memoryId)?.full ?? 0) -
+					(scores.get(a.memoryId)?.full ?? 0) ||
 				scopeOrder(a, b) ||
 				idOrder(a, b),
 		);

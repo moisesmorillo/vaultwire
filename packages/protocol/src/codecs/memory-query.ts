@@ -41,7 +41,8 @@ export type MemoryQueryTerm = Readonly<{
 
 /**
  * Split one recall query into terms, in query order: NFC, split on white space, trim
- * surrounding punctuation, and drop empty terms. An identifier is a duplicate only when its
+ * surrounding punctuation, remove a leading `./` or `/`, and drop empty terms. So `./src/x.ts`
+ * and `/src/x.ts` give the identifier `src/x.ts`. An identifier is a duplicate only when its
  * text is identical. Another term is a duplicate when it is equal in lower case. At most
  * {@link MEMORY_QUERY_MAX_TERMS} terms remain. The function applies no secret check: the host
  * filter runs before the query leaves the machine.
@@ -51,7 +52,7 @@ export function memoryQueryTerms(query: string): MemoryQueryTerm[] {
 	const seen = new Set<string>();
 	for (const raw of query.normalize("NFC").split(/\s+/)) {
 		if (terms.length >= MEMORY_QUERY_MAX_TERMS) break;
-		const text = raw.replace(TRIM, "");
+		const text = raw.replace(TRIM, "").replace(/^\/+/, "");
 		if (text === "") continue;
 		const identifier = isMemoryIdentifier(text);
 		const key = identifier ? `i:${text}` : `w:${text.toLowerCase()}`;

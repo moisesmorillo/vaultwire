@@ -64,13 +64,15 @@ The query splits into at most 32 terms (`memoryQueryTerms`). A term is an identi
 
 - An identifier matches the condition or the conclusion exactly and case-sensitively, as a whole token.
 - On its left, a `/` or a `.` ends the token. So `memory.ts` matches `apps/worker/src/memory.ts`, and `MEMORY_ENABLED` matches `env.MEMORY_ENABLED`.
+- An identifier also matches as a path or dotted suffix, and a full match ranks first. So for `config.ts`, a record with `config.ts` ranks above a record with `app.config.ts`.
+- The server removes a leading `./` or `/` from a term before the identifier check, so `./src/x.ts` and `/src/x.ts` give the identifier `src/x.ts`. The host filter drops a term that starts with `/`, because it can show a local path.
 - On its right, the boundary is strict. `OAB-76` matches neither `OAB-761` nor `OAB-76.4`. A `.` at the end of a sentence is not part of the token, so `OAB-76.` matches.
 - Another term matches as a whole word after accent and case folding, so `configuración` matches `configuracion`. Terms with the same folded form count once.
 - A record without a matched term is not a result. No match means no snippet.
 
 Ranking:
 
-1. Exact tier: records with at least one identifier match, by the count of matched identifiers (high first), then project before general (a project exception ranks above a general rule), then the lower memory ID.
+1. Exact tier: records with at least one identifier match, by the count of matched identifiers (high first), then by the count of full-token matches (high first), then project before general (a project exception ranks above a general rule), then the lower memory ID.
 2. Fused tier: the other matched records, by reciprocal rank fusion with `k = 60`. The literal list orders by matched term count, then project before general, then the lower memory ID. The semantic list joins this fusion when it exists.
 3. On a full tie, the lower memory ID ranks first.
 

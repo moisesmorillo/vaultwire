@@ -41,6 +41,13 @@ describe("memoryQueryTerms", () => {
 		]);
 	});
 
+	it("strips a leading ./ or / so a path term stays an identifier", () => {
+		expect(memoryQueryTerms("./src/x.ts /src/y.ts")).toEqual([
+			{ text: "src/x.ts", identifier: true },
+			{ text: "src/y.ts", identifier: true },
+		]);
+	});
+
 	it("normalizes to NFC", () => {
 		const decomposed = "configuracio\u0301n";
 		expect(memoryQueryTerms(decomposed)).toEqual([
