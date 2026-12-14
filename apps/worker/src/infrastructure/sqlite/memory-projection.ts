@@ -8,6 +8,7 @@
  * @packageDocumentation
  */
 import {
+	findMemoryTextHazard,
 	MEMORY_ISSUES_OPEN_MAX,
 	type MemoryIssueKind,
 } from "@vaultwire/protocol";
@@ -110,6 +111,21 @@ type ProjectionMarker = {
 
 // The protocol schema `MemoryIssueKindSchema` defines each owner issue kind.
 export type { MemoryIssueKind };
+
+/**
+ * External processing policy of one revision (agent-memory spec, eligibility policy): the same
+ * secret, credential and instruction checks as capture. Only an eligible revision may reach
+ * Workers AI and Vectorize. Read authority and recall eligibility are separate checks.
+ */
+export function isMemoryVectorEligible(
+	condition: string,
+	conclusion: string,
+): boolean {
+	return (
+		findMemoryTextHazard(condition) === null &&
+		findMemoryTextHazard(conclusion) === null
+	);
+}
 
 /** Issue kinds that a later valid edit of the same record resolves. */
 const SUPPRESSION_ISSUES: MemoryIssueKind[] = [
@@ -696,8 +712,10 @@ export class MemoryProjection {
 
 	/**
 	 * Make one valid head current: update the ledger only when its state, head revision or
-	 * fingerprint changes, write the registry row, publish the vector and resolve the suppression
-	 * issues of the record.
+	 * fingerprint changes, write the registry row and resolve the suppression issues of the
+	 * record. Then apply the external processing policy: an eligible revision publishes its
+	 * vector. An ineligible one keeps its Markdown and its registry row (literal recall reads
+	 * it), retires every vector of the record and opens an `invalid` issue with the memory ID.
 	 */
 	private makeCurrent(
 		tx: VaultTransaction,
@@ -725,8 +743,18 @@ export class MemoryProjection {
 				)
 				.run();
 		this.writeRegistry(tx, head, evaluation);
-		this.publishVector(tx, head, evaluation.rev);
 		this.resolveIssues(tx, head.memoryId, SUPPRESSION_ISSUES);
+		if (
+			isMemoryVectorEligible(
+				evaluation.note.condition,
+				evaluation.note.learning,
+			)
+		)
+			this.publishVector(tx, head, evaluation.rev);
+		else {
+			this.retireVectors(tx, head, null);
+			this.openIssue(tx, "invalid", head.scope, head.memoryId);
+		}
 	}
 
 	/**

@@ -1814,6 +1814,36 @@ describe("memory recall over the live projection", () => {
 		});
 	});
 
+	it("keeps an ineligible revision out of the vector index but in literal recall", async () => {
+		await withTextStore(async (fixture) => {
+			await seedHead(fixture);
+			expect(vectors(fixture, ID).map((row) => row.desired)).toEqual([
+				"present",
+			]);
+			const secret = "Use the Workers runtime with AKIAABCDEFGHIJKLMNOP here.";
+			await put(fixture, HEAD, noteText({ learning: secret }));
+			expect(vectors(fixture, ID).map((row) => [row.rev, row.desired])).toEqual(
+				[[1, "absent"]],
+			);
+			expect(openIssues(fixture)).toEqual([["invalid", PROJECT, ID]]);
+			expect(recall(fixture)).toEqual([
+				[ID, formatETag(TEXT_FIXTURE_EPOCH, 2), secret],
+			]);
+			await put(
+				fixture,
+				HEAD,
+				noteText({ learning: "Use the Workers runtime again." }),
+			);
+			expect(vectors(fixture, ID).map((row) => [row.rev, row.desired])).toEqual(
+				[
+					[1, "absent"],
+					[3, "present"],
+				],
+			);
+			expect(openIssues(fixture)).toEqual([]);
+		});
+	});
+
 	it("returns nothing after a delete, and a restore does not bring it back", async () => {
 		await withTextStore(async (fixture) => {
 			await seedHead(fixture);
