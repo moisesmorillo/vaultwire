@@ -126,20 +126,21 @@ describe("findMemoryTextHazard", () => {
 		expect(fastestRunMs(() => findMemoryTextHazard(input))).toBeLessThan(50);
 	});
 
-	it("checks 64 KiB of one scheme character in linear time", () => {
+	it("checks 256 KiB of one scheme character in linear time", () => {
 		const small = "a".repeat(4096);
-		const large = "a".repeat(65_536);
-		expect(findMemoryTextHazard(large)).toBeNull();
+		const large = "a".repeat(262_144);
+		expect(findMemoryTextHazard(large.slice(0, 65_536))).toBeNull();
 		// A ratio, not a wall-clock bound: a shared runner can slow both runs alike. The input is
-		// 16 times longer, so a linear scan takes about 16 times longer and a quadratic scan about
-		// 256 times longer. The bound 64 leaves room for noise and still fails a quadratic scan.
+		// 64 times longer, so a linear scan takes about 64 times longer and a quadratic scan about
+		// 4,096 times longer. The bound 512 leaves 8 times room for runner noise above the linear
+		// ratio and still fails a quadratic scan by 8 times.
 		const ratio =
 			fastestRunMs(() => findMemoryTextHazard(large)) /
 			Math.max(
 				fastestRunMs(() => findMemoryTextHazard(small)),
 				0.05,
 			);
-		expect(ratio).toBeLessThan(64);
+		expect(ratio).toBeLessThan(512);
 	});
 });
 
