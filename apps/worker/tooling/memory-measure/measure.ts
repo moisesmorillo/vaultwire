@@ -9,8 +9,11 @@
  *    check the binding with `status`, and run 100 fixture turns in four sessions of 25.
  * 4. Scan the vault and the local memory state for capture markers, the seeded secret and the
  *    hostile marker.
- * 5. Mixed load: one more session per host, all hosts in parallel, with ordinary sync writes and
- *    bursts of direct memory calls at the same time.
+ * 5. Mixed load: turn on the semantic recall path as the owner, so a recall holds its read slot
+ *    while the fake embedding waits. Then run one more session per host, all hosts in parallel,
+ *    with ordinary sync writes and bursts of direct recalls at the same time. The bursts take
+ *    both read slots of the vault with a holder grant and then send recalls with each host
+ *    grant, which the Worker must deny at once.
  *
  * The run returns observations only (see `observations.ts`). Every temporary folder is deleted
  * at the end, also after a failure.
@@ -42,6 +45,7 @@ import {
 	hostMarkerPrefix,
 	seededSecret,
 } from "@worker-tooling/memory-measure/fixtures";
+import { MEMORY_READS_IN_FLIGHT } from "@worker-tooling/memory-measure/gates";
 import {
 	runHostSession,
 	SESSION_TURNS,
@@ -53,6 +57,7 @@ import type {
 	TurnObservation,
 } from "@worker-tooling/memory-measure/observations";
 import {
+	bindingToken,
 	countInLocalState,
 	countInTexts,
 	hasRecallRoute,
@@ -62,6 +67,7 @@ import {
 	vaultTexts,
 } from "@worker-tooling/memory-measure/vault";
 import {
+	enableSemanticRecall,
 	issueVaultToken,
 	type LocalWorker,
 	startLocalWorker,
@@ -76,8 +82,18 @@ export const MIXED_TURNS = 10;
 /** Ordinary sync writes of the mixed-load phase. */
 export const MIXED_SYNC_WRITES = 40;
 
-/** Bursts and width of the direct memory calls of the mixed-load phase. */
-export const MIXED_MEMORY_BURSTS = { rounds: 4, width: 6 } as const;
+/**
+ * Shape of the direct recall bursts of the mixed-load phase: four rounds, each with one holder
+ * recall per read slot of the vault, then two recalls per host grant 100 ms later. The fake
+ * embedding holds a recall for 300 ms, so the holders still hold both slots when the host
+ * recalls come.
+ */
+export const MIXED_MEMORY_BURSTS = {
+	rounds: 4,
+	holders: MEMORY_READS_IN_FLIGHT,
+	perHost: 2,
+	staggerMs: 100,
+} as const;
 
 /** Options of one local run. */
 export interface LocalRunOptions {
@@ -318,6 +334,23 @@ export async function runLocalMeasurement(
 		let mixed: MixedLoadResult | null = null;
 		if (options.mixedLoad !== false) {
 			progress("mixed load");
+			await enableSemanticRecall(context.worker);
+			const burstGrants = {
+				holder: await bindingToken(seeds.alpha.memoryHome),
+				hosts: await Promise.all(
+					hosts.flatMap((host) => {
+						const isolated = homesByHost.get(host);
+						return isolated
+							? [
+									bindingToken(isolated.memoryHome).then((token) => ({
+										host,
+										token,
+									})),
+								]
+							: [];
+					}),
+				),
+			};
 			const sessions = Math.ceil(turnsPerHost / SESSION_TURNS);
 			const hostLegs = allOrStop(
 				hosts.map(async (host) => {
@@ -344,10 +377,8 @@ export async function runLocalMeasurement(
 			);
 			const burstsLeg = memoryBursts(
 				context.worker,
-				seeds.alpha.memoryHome,
-				SYNTHETIC_REMOTES.alpha,
-				MIXED_MEMORY_BURSTS.rounds,
-				MIXED_MEMORY_BURSTS.width,
+				burstGrants,
+				MIXED_MEMORY_BURSTS,
 			);
 			const [hostTurns, writes, bursts] = (await allOrStop<unknown>(
 				[hostLegs, writesLeg, burstsLeg],
@@ -357,9 +388,7 @@ export async function runLocalMeasurement(
 				hostTurns: hostTurns.reduce((sum, count) => sum + count, 0),
 				syncWrites: writes.writes,
 				syncWriteFailures: writes.failures,
-				memoryCalls: bursts.calls,
-				memoryDenials: bursts.denials,
-				memoryBurstWidth: MIXED_MEMORY_BURSTS.width,
+				...bursts,
 			};
 		}
 		return {

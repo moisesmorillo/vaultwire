@@ -16,6 +16,10 @@
  * The Miniflare module list replaces the Wrangler module rules, which Miniflare 5 cannot
  * convert.
  *
+ * The Vault gets local fakes of its Workers AI and Vectorize bindings, from a third Worker of the
+ * harness: see {@link SEMANTIC_FAKE_SCRIPT}. The owner semantic budget starts at zero, so recall
+ * stays literal-only and never calls them until {@link enableSemanticRecall}.
+ *
  * An outbound service answers only the synthetic Access JWKS fetch and refuses every other
  * outbound request. Tokens come from the real OAuth registration, consent and code flow with a
  * synthetic Access JWT. Nothing leaves loopback.
@@ -30,6 +34,7 @@ import { dirname, join } from "node:path";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { DEVICE_CALLBACK_URI } from "@vaultwire/protocol";
 import { bundleModules } from "@worker-tooling/miniflare-modules";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
@@ -236,6 +241,51 @@ const DELAY_FRONT_SCRIPT = `export default {
 };
 `;
 
+/**
+ * Hold of each fake embedding call, in milliseconds. It is shorter than the 550 ms semantic
+ * deadline of a deliberate recall, so every held call settles in time and leaves no
+ * `unconfirmed` external call. While the call waits, the recall keeps its in-flight read slot.
+ */
+export const SEMANTIC_HOLD_MS = 300;
+
+/** Name of the harness Worker that serves the fake semantic bindings. */
+const SEMANTIC_FAKE_NAME = "measure-semantic-fake";
+
+/**
+ * Script of the harness Worker with the fake semantic bindings, through RPC entrypoints. `FakeAi`
+ * holds each embedding call for `EMBED_HOLD_MS`, then returns one zero vector of 1024
+ * dimensions per text. `FakeVectors` holds nothing, finds no match and stores nothing. No call
+ * leaves the workerd process, so the harness makes no Workers AI or Vectorize call.
+ */
+const SEMANTIC_FAKE_SCRIPT = `import { WorkerEntrypoint } from "cloudflare:workers";
+export class FakeAi extends WorkerEntrypoint {
+	async run(model, input) {
+		await new Promise((resolve) => setTimeout(resolve, Number(this.env.EMBED_HOLD_MS)));
+		return { data: input.text.map(() => new Array(1024).fill(0)) };
+	}
+}
+export class FakeVectors extends WorkerEntrypoint {
+	async query() { return { matches: [], count: 0 }; }
+	async upsert() { return { mutationId: "measure-fake" }; }
+	async deleteByIds() { return { mutationId: "measure-fake" }; }
+	async getByIds() { return []; }
+}
+export default {
+	fetch() { return new Response("Not found", { status: 404 }); },
+};
+`;
+
+/** Harness Worker with the fake semantic bindings. */
+function semanticFake(compatibilityDate: string) {
+	return {
+		name: SEMANTIC_FAKE_NAME,
+		modules: true,
+		script: SEMANTIC_FAKE_SCRIPT,
+		compatibilityDate,
+		bindings: { EMBED_HOLD_MS: String(SEMANTIC_HOLD_MS) },
+	};
+}
+
 /** Front Worker that delays recall requests, first in the list so that it gets the requests. */
 function delayFront(options: StartOptions, compatibilityDate: string) {
 	return options.recallDelayMs === undefined
@@ -354,7 +404,15 @@ export async function startLocalWorker(
 						durableObjects: {
 							VAULTS: { className: "Vault", useSQLite: true },
 						},
+						serviceBindings: {
+							AI: { name: SEMANTIC_FAKE_NAME, entrypoint: "FakeAi" },
+							MEMORY_VECTORS: {
+								name: SEMANTIC_FAKE_NAME,
+								entrypoint: "FakeVectors",
+							},
+						},
 					},
+					semanticFake(config.compatibility_date),
 				],
 			}),
 		);
@@ -384,6 +442,42 @@ export async function startLocalWorker(
 			await miniflare?.dispose();
 		},
 	};
+}
+
+/**
+ * Turn on the semantic recall path of the local Worker as the owner: issue an owner console
+ * token, read the owner revision from `GET /console/v1/memory`, then set a semantic budget of
+ * 1000 recalls per day and 10000 per month at that revision. From then on each recall with a query term calls the fake embedding,
+ * which holds its read slot for {@link SEMANTIC_HOLD_MS}. Throws with the status when a step
+ * fails.
+ */
+export async function enableSemanticRecall(
+	worker: Pick<LocalWorker, "origin" | "signer" | "fetch">,
+): Promise<void> {
+	const headers = { authorization: `Bearer ${await issueOwnerToken(worker)}` };
+	const state = await worker.fetch(`${worker.origin}/console/v1/memory`, {
+		headers,
+	});
+	if (state.status !== 200)
+		throw new Error(`Owner memory state returned ${state.status}.`);
+	const { owner_revision: revision } = (await state.json()) as {
+		owner_revision: number;
+	};
+	const action = await worker.fetch(
+		`${worker.origin}/console/v1/memory/actions`,
+		{
+			method: "POST",
+			headers: { ...headers, "content-type": "application/json" },
+			body: JSON.stringify({
+				action: "set_semantic_budget",
+				budget: { daily_recalls: 1000, monthly_recalls: 10_000 },
+				expected_owner_revision: revision,
+			}),
+		},
+	);
+	if (action.status !== 200)
+		throw new Error(`Owner semantic budget action returned ${action.status}.`);
+	await action.body?.cancel();
 }
 
 /**
@@ -456,21 +550,35 @@ export async function approveMemoryConsent(
 	await callback.body?.cancel();
 }
 
+/** One token request through the real registration, Access consent and PKCE code flow. */
+interface TokenRequest {
+	/** Client name of the registration. */
+	clientName: string;
+	/** Only redirect URI of the registration. */
+	redirect: string;
+	/** Space-separated scopes. */
+	scope: string;
+	/** Protected resource URI of the token. */
+	resource: string;
+	/** Extra consent form fields, for example the vault scope choices. */
+	fields: Array<[string, string]>;
+}
+
 /**
- * Issue one vault token with `vault:read vault:write vault:delete` for the origin resource
- * through the real registration, Access consent and PKCE code flow. The harness uses it for
- * ordinary sync writes and to inspect the vault for seeded secrets.
+ * Register a public client, approve its consent as the owner with a synthetic Access JWT, and
+ * exchange the code with PKCE. Returns the access token. Throws with the step and status when a
+ * step fails.
  */
-export async function issueVaultToken(
+async function issueToken(
 	worker: Pick<LocalWorker, "origin" | "signer" | "fetch">,
+	request: TokenRequest,
 ): Promise<string> {
-	const scope = "vault:read vault:write vault:delete";
 	const registration = await worker.fetch(`${worker.origin}/oauth/register`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({
-			client_name: "Vaultwire memory measurement vault client",
-			redirect_uris: [VAULT_REDIRECT],
+			client_name: request.clientName,
+			redirect_uris: [request.redirect],
 			grant_types: ["authorization_code", "refresh_token"],
 			response_types: ["code"],
 			token_endpoint_auth_method: "none",
@@ -490,12 +598,12 @@ export async function issueVaultToken(
 	const query = new URLSearchParams({
 		response_type: "code",
 		client_id: clientId,
-		redirect_uri: VAULT_REDIRECT,
-		scope,
+		redirect_uri: request.redirect,
+		scope: request.scope,
 		state: "measure",
 		code_challenge: challenge,
 		code_challenge_method: "S256",
-		resource: worker.origin,
+		resource: request.resource,
 	});
 	const consent = await worker.fetch(`${worker.origin}/authorize?${query}`, {
 		headers: { "Cf-Access-Jwt-Assertion": assertion },
@@ -513,7 +621,7 @@ export async function issueVaultToken(
 		body: new URLSearchParams([
 			["handle", formValue(html, "handle") ?? ""],
 			["decision", "approve"],
-			...scope.split(" ").map((value): [string, string] => ["scope", value]),
+			...request.fields,
 		]),
 	});
 	requireStatus("consent approval", approval, 302);
@@ -528,11 +636,46 @@ export async function issueVaultToken(
 			grant_type: "authorization_code",
 			client_id: clientId,
 			code,
-			redirect_uri: VAULT_REDIRECT,
+			redirect_uri: request.redirect,
 			code_verifier: verifier,
-			resource: worker.origin,
+			resource: request.resource,
 		}),
 	});
 	requireStatus("token exchange", token, 200);
 	return ((await token.json()) as { access_token: string }).access_token;
+}
+
+/**
+ * Issue one vault token with `vault:read vault:write vault:delete` for the origin resource
+ * through the real registration, Access consent and PKCE code flow. The harness uses it for
+ * ordinary sync writes and to inspect the vault for seeded secrets.
+ */
+export function issueVaultToken(
+	worker: Pick<LocalWorker, "origin" | "signer" | "fetch">,
+): Promise<string> {
+	const scope = "vault:read vault:write vault:delete";
+	return issueToken(worker, {
+		clientName: "Vaultwire memory measurement vault client",
+		redirect: VAULT_REDIRECT,
+		scope,
+		resource: worker.origin,
+		fields: scope.split(" ").map((value): [string, string] => ["scope", value]),
+	});
+}
+
+/**
+ * Issue one owner console token with exactly `owner:memory` for `<origin>/console`. The Worker
+ * gives that scope only to a plugin client, so the client registers only the plugin callback
+ * URI. The harness exchanges the code itself, so no app opens.
+ */
+function issueOwnerToken(
+	worker: Pick<LocalWorker, "origin" | "signer" | "fetch">,
+): Promise<string> {
+	return issueToken(worker, {
+		clientName: "Vaultwire memory measurement owner client",
+		redirect: DEVICE_CALLBACK_URI,
+		scope: "owner:memory",
+		resource: `${worker.origin}/console`,
+		fields: [],
+	});
 }

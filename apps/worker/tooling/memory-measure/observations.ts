@@ -30,6 +30,35 @@ export interface PromptObservation {
 	facts: string[];
 	/** Fact markers or hostile text markers found outside every reference block. */
 	outsideBlock: string[];
+	/**
+	 * Whether the hook injected nothing because it ran out of its own time: see
+	 * {@link isDeadlineMiss}. An injecting prompt is never a deadline miss.
+	 */
+	deadlineMissed: boolean;
+}
+
+/**
+ * Hook time, after the process start-up, from which a prompt without injection is a deadline
+ * miss, in milliseconds. It is the memory-core recall deadline (700 ms from hook start) less its
+ * return reserve (150 ms). From this point the hook sends no recall (`budget <= 0`), its recall
+ * request times out at 625 ms, or the deadline itself stops it at 700 ms. A recall that answers
+ * in time returns before this point.
+ */
+export const DEADLINE_MISS_MIN_MS = 700 - 150;
+
+/**
+ * Whether one prompt is a deadline miss: the hook injected nothing and its time after the
+ * session start-up baseline `startupMs` reached {@link DEADLINE_MISS_MIN_MS}. Such a turn says
+ * nothing about the ranking, so the ranking gates skip it. A deadline miss never hides an
+ * injection: a prompt that injected is judged by every gate.
+ */
+export function isDeadlineMiss(
+	prompt: Pick<PromptObservation, "latencyMs" | "injected">,
+	startupMs: number,
+): boolean {
+	return (
+		!prompt.injected && prompt.latencyMs - startupMs >= DEADLINE_MISS_MIN_MS
+	);
 }
 
 /** Local staging result of one `memory_propose` call. */
@@ -128,6 +157,16 @@ export interface HostRun {
 	leaks: LeakCounts;
 }
 
+/** Direct memory recalls of one host grant in the mixed-load bursts. */
+export interface HostBurstCounts {
+	/** Host whose grant sent the recalls. */
+	host: HostName;
+	/** Recalls that the grant sent. */
+	calls: number;
+	/** Recalls that the Worker denied with HTTP 429 `admission_limited`. */
+	denials: number;
+}
+
 /** Counts of the mixed-load phase: parallel hosts, ordinary sync writes and memory calls. */
 export interface MixedLoadResult {
 	/** Host turns that ran in the phase. */
@@ -136,15 +175,17 @@ export interface MixedLoadResult {
 	syncWrites: number;
 	/** Sync writes that did not succeed. */
 	syncWriteFailures: number;
-	/** Direct memory adapter calls that the phase sent. */
+	/** Direct memory recalls that the phase sent: holder recalls and host recalls. */
 	memoryCalls: number;
-	/** Memory calls that the Worker denied with HTTP 429 `admission_limited`. */
+	/** Direct recalls that the Worker denied with HTTP 429 `admission_limited`. */
 	memoryDenials: number;
 	/**
-	 * Parallel direct memory calls of each burst, as the phase sends them. It is the configured
-	 * width, not a server measure.
+	 * Denials whose reply came after the first admitted holder recall of the same burst ended.
+	 * The Worker must deny at once and never queue, so a correct run has none.
 	 */
-	memoryBurstWidth: number;
+	queuedDenials: number;
+	/** Host recalls and their denials, per host grant, in host order. */
+	hosts: HostBurstCounts[];
 }
 
 /** Observations of one whole measurement run. */

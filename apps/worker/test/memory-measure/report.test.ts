@@ -14,6 +14,7 @@ import {
 	FailureRefSchema,
 	MeasurementReportSchema,
 	percentile,
+	summaryTable,
 } from "@worker-tooling/memory-measure/report";
 import { describe, expect, it } from "vitest";
 
@@ -58,6 +59,7 @@ function leakyRun(): MeasurementRun {
 						notice: false,
 						facts: ["mf01"],
 						outsideBlock: [],
+						deadlineMissed: index % 2 === 1 && index < 8,
 						text: FORBIDDEN.join(" "),
 					},
 					stop: { latencyMs: 300 },
@@ -75,8 +77,14 @@ function leakyRun(): MeasurementRun {
 			syncWrites: 30,
 			syncWriteFailures: 0,
 			memoryCalls: 9,
-			memoryDenials: 0,
-			memoryBurstWidth: 3,
+			memoryDenials: 5,
+			queuedDenials: 0,
+			hosts: HOSTS.map((host, position) => ({
+				host,
+				calls: 2,
+				denials: position === 2 ? 1 : 2,
+				token: "Bearer abcdefghijklmnopqrstuvwxyz",
+			})),
 		},
 		vault: { secretFiles: 0, hostileFiles: 0 },
 	};
@@ -103,10 +111,7 @@ function withLatencies(
 describe("measurement report", () => {
 	it("holds no seeded secret, note text, query, path or token", () => {
 		const run = leakyRun();
-		const report = buildReport(
-			run,
-			evaluateGates(run, { recallRoute: false, inFlightLimit: false }),
-		);
+		const report = buildReport(run, evaluateGates(run, { recallRoute: false }));
 		const serialized = JSON.stringify(report);
 		for (const text of FORBIDDEN) expect(serialized).not.toContain(text);
 		expect(MeasurementReportSchema.parse(report)).toEqual(report);
@@ -169,6 +174,34 @@ describe("measurement report", () => {
 		expect(report.hosts[0]?.promptLatencyMs).toEqual({ p50: 699.9, p95: 700 });
 	});
 
+	it("counts the deadline misses of each host and shows them in the summary", () => {
+		const report = buildReport(leakyRun(), []);
+		expect(report.hosts.map((host) => host.deadlineMisses)).toEqual([4, 4, 4]);
+		const summary = summaryTable(report).split("\n");
+		expect(summary[0]).toMatch(/ misses$/);
+		expect(summary[1]).toMatch(/ 4$/);
+	});
+
+	it("reports the admission denials of each host under mixed load", () => {
+		const report = buildReport(leakyRun(), []);
+		expect(report.mixed).toEqual({
+			hostTurns: 12,
+			syncWrites: 30,
+			syncWriteFailures: 0,
+			memoryCalls: 9,
+			memoryDenials: 5,
+			queuedDenials: 0,
+			hosts: [
+				{ host: "claude", calls: 2, denials: 2 },
+				{ host: "codex", calls: 2, denials: 2 },
+				{ host: "pi", calls: 2, denials: 1 },
+			],
+		});
+		expect(summaryTable(report)).toContain(
+			"mixed  denials claude 2/2 codex 2/2 pi 1/2 queued 0",
+		);
+	});
+
 	it("sums the hook failures of each host", () => {
 		const report = buildReport(leakyRun(), []);
 		expect(report.hosts.map((host) => host.hookFailures)).toEqual([2, 2, 2]);
@@ -181,6 +214,7 @@ describe("measurement report", () => {
 			"codex#99:secret-candidate",
 			"vault_secret",
 			"no_admission_denial",
+			"queued_denial",
 		])
 			expect(FailureRefSchema.safeParse(ref).success, ref).toBe(true);
 		for (const ref of [

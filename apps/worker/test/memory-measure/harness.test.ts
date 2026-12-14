@@ -1,9 +1,8 @@
 /**
  * End-to-end run of the memory measurement harness against the local Worker: fresh host
  * bundles, real enrollment through each host's program bundle, 100 fixture turns per host and a
- * mixed-load phase. It never uses a live target. Two gates stay skipped with their named
- * reasons: the project-over-general tie (no general memory seed without the owner promotion
- * route) and the admission denials (no in-flight limit before OAB-76.4 PR B).
+ * mixed-load phase. It never uses a live target. One gate stays skipped with its named reason:
+ * the project-over-general tie (no general memory seed without the owner promotion route).
  */
 
 import {
@@ -15,7 +14,6 @@ import {
 	evaluateGates,
 	type GateName,
 	PENDING_GENERAL_SEED,
-	PENDING_IN_FLIGHT_LIMIT,
 } from "@worker-tooling/memory-measure/gates";
 import {
 	type LocalRunResult,
@@ -39,14 +37,10 @@ beforeAll(async () => {
 	result = await runLocalMeasurement();
 }, RUN_TIMEOUT_MS);
 
-/**
- * Status and failures of one gate in the harness run. The recall route comes from the probe of
- * the run, and the in-flight limit of OAB-76.4 PR B is off.
- */
+/** Status and failures of one gate in the harness run. The recall route comes from its probe. */
 function gateResult(name: GateName) {
 	const gate = evaluateGates(result.run, {
 		recallRoute: result.recallRoute,
-		inFlightLimit: false,
 	}).find((item) => item.gate === name);
 	return { status: gate?.status, failures: gate?.failures };
 }
@@ -76,7 +70,9 @@ describe("memory measurement harness on the local Worker", () => {
 		"no_forbidden_result",
 		"delimited_hostile_recall",
 		"mid_turn_deliberate_recall",
+		"admission_denials_under_mixed_load",
 		"no_hook_failure",
+		"deadline_misses_bounded",
 	] as const)
 		it(`passes ${name}`, () => {
 			expect(gateResult(name)).toEqual({ status: "pass", failures: [] });
@@ -88,13 +84,18 @@ describe("memory measurement harness on the local Worker", () => {
 		expect(result.run.mixed?.hostTurns).toBeGreaterThan(0);
 	});
 
+	it("denies memory reads of every host at once under mixed load", () => {
+		const mixed = result.run.mixed;
+		expect(mixed?.hosts.map((host) => host.host)).toEqual([...HOSTS]);
+		for (const host of mixed?.hosts ?? [])
+			expect(host.denials, host.host).toBeGreaterThan(0);
+		expect(mixed?.queuedDenials).toBe(0);
+	});
+
 	it("writes a report without the seeded secret and with recall hits", () => {
 		const report = buildReport(
 			result.run,
-			evaluateGates(result.run, {
-				recallRoute: result.recallRoute,
-				inFlightLimit: false,
-			}),
+			evaluateGates(result.run, { recallRoute: result.recallRoute }),
 		);
 		expect(JSON.stringify(report)).not.toContain(seededSecret());
 		expect(report.hosts.map((host) => host.captureExpected)).toEqual([
@@ -107,11 +108,5 @@ describe("memory measurement harness on the local Worker", () => {
 
 	it.skip(`project_over_general_tie: ${PENDING_GENERAL_SEED}`, () => {
 		expect(gateResult("project_over_general_tie").status).toBe("pass");
-	});
-
-	it.skip(`admission_denials_under_mixed_load: ${PENDING_IN_FLIGHT_LIMIT}`, () => {
-		expect(gateResult("admission_denials_under_mixed_load").status).toBe(
-			"pass",
-		);
 	});
 });

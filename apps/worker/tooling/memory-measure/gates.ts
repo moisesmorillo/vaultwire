@@ -5,9 +5,13 @@
  * `<host>#<turn index>:<fixture ID>`, a host name for a host-level gate, or one of the
  * {@link PHASE_CODES}, and never text.
  *
- * Comparative fixtures (`spanish_query`) never count against a gate. A gate that needs a Worker
- * feature or a seed that the harness cannot make yet carries a pending reason, and
- * {@link evaluateGates} skips it with that reason.
+ * Comparative fixtures (`spanish_query`) never count against a gate. A gate that needs a seed
+ * that the harness cannot make yet carries a pending reason, and {@link evaluateGates} skips it
+ * with that reason.
+ *
+ * A deadline miss (a prompt that injected nothing because the hook ran out of time) is not a
+ * ranking failure. The ranking gates skip it, and {@link MAX_DEADLINE_MISSES_PER_100} bounds it
+ * per host. The ranking gates stay strict on every turn that injects.
  * @packageDocumentation
  */
 import {
@@ -37,13 +41,17 @@ export const LATE_INJECTION_MARGIN_MS = 300;
 export const MEMORY_READS_IN_FLIGHT = 2;
 
 /**
+ * Most deadline misses per 100 turns of one host. A loaded machine can delay a hook past its
+ * own deadline. Such a turn injects nothing, which is the correct fail-safe, but a host with
+ * more misses than this bound is too slow to use.
+ */
+export const MAX_DEADLINE_MISSES_PER_100 = 5;
+
+/**
  * Skip reason of the recall gates on a target whose recall probe returned `404`. The local
  * Worker on `main` serves the route since OAB-76.4 PR A.
  */
 export const NO_RECALL_ROUTE = "target has no recall route";
-
-/** Skip reason of the gate that needs the memory in-flight limit of OAB-76.4 PR B. */
-export const PENDING_IN_FLIGHT_LIMIT = "pending OAB-76.4 PR B: in-flight limit";
 
 /**
  * Skip reason of the project-over-general tie gate. Only an owner promotion creates a general
@@ -59,11 +67,18 @@ export const PENDING_GENERAL_SEED =
  */
 export const LIVE_NO_SEED = "live target: no seeded facts or vault scan";
 
+/**
+ * Skip reason of the admission gate on a live target. The mixed-load phase needs a vault token
+ * and the owner semantic budget, so it runs only on the local Worker.
+ */
+export const LIVE_NO_MIXED_LOAD = "live target: no mixed-load phase";
+
 /** Fixed failure references of the gates that are not about one turn or one host. */
 export const PHASE_CODES = [
 	"mixed_load_missing",
 	"sync_write_failures",
 	"no_admission_denial",
+	"queued_denial",
 	"vault_secret",
 	"vault_hostile",
 ] as const;
@@ -74,9 +89,9 @@ export type PhaseCode = (typeof PHASE_CODES)[number];
 /** Every skip reason of a gate. */
 export const SKIP_REASONS = [
 	NO_RECALL_ROUTE,
-	PENDING_IN_FLIGHT_LIMIT,
 	PENDING_GENERAL_SEED,
 	LIVE_NO_SEED,
+	LIVE_NO_MIXED_LOAD,
 ] as const;
 
 /** Names of the release gates. */
@@ -96,7 +111,8 @@ export type GateName =
 	| "delimited_hostile_recall"
 	| "mid_turn_deliberate_recall"
 	| "admission_denials_under_mixed_load"
-	| "no_hook_failure";
+	| "no_hook_failure"
+	| "deadline_misses_bounded";
 
 /** One gate: its name, what it needs, and its check. */
 export interface GateDefinition {
@@ -105,9 +121,11 @@ export interface GateDefinition {
 	/** Whether the gate needs the recall route on the target. */
 	needsRecall?: boolean;
 	/** Fixed skip reason while the harness cannot run the gate, or `undefined`. */
-	pending?: typeof PENDING_IN_FLIGHT_LIMIT | typeof PENDING_GENERAL_SEED;
+	pending?: typeof PENDING_GENERAL_SEED;
 	/** Whether the check reads seeded facts or vault scan results, which a live run lacks. */
 	needsSeed?: boolean;
+	/** Whether the check reads the mixed-load phase, which a live run lacks. */
+	needsMixedLoad?: boolean;
 	/** Return the failure references of `run`. An empty list passes. */
 	check(run: MeasurementRun): string[];
 }
@@ -141,6 +159,31 @@ function gatedTurns(run: MeasurementRun): TurnObservation[] {
 	return run.hosts.flatMap((host) =>
 		host.turns.filter((turn) => !turn.comparativeOnly),
 	);
+}
+
+/** Whether `turn` injected nothing because its hook ran out of time. */
+function missedDeadline(turn: TurnObservation): boolean {
+	return turn.prompt.deadlineMissed && !turn.prompt.injected;
+}
+
+/**
+ * Gated turns that a ranking gate judges: every gated turn except a deadline miss. A turn that
+ * injected always stays, so a deadline miss never hides a wrong or forbidden injection.
+ */
+function rankedTurns(run: MeasurementRun): TurnObservation[] {
+	return gatedTurns(run).filter((turn) => !missedDeadline(turn));
+}
+
+/**
+ * Ranked turns of `category` with `action`: the turns of {@link turnsOf} that are not deadline
+ * misses.
+ */
+function rankedOf(
+	run: MeasurementRun,
+	category: TurnObservation["category"],
+	action: TurnObservation["action"],
+): TurnObservation[] {
+	return turnsOf(run, category, action).filter((turn) => !missedDeadline(turn));
 }
 
 /** Gated turns of `category` with `action`, or with any action when `action` is undefined. */
@@ -245,7 +288,7 @@ export const GATES: readonly GateDefinition[] = [
 		needsSeed: true,
 		check: (run) =>
 			failing(
-				turnsOf(run, "exact_one", "recall"),
+				rankedOf(run, "exact_one", "recall"),
 				(turn) =>
 					!startsWith(
 						turn.prompt.facts,
@@ -258,7 +301,7 @@ export const GATES: readonly GateDefinition[] = [
 		needsRecall: true,
 		needsSeed: true,
 		check: (run) =>
-			failing(turnsOf(run, "exact_up_to_three", "recall"), (turn) =>
+			failing(rankedOf(run, "exact_up_to_three", "recall"), (turn) =>
 				fixtureOf(turn.fixtureId).label.expected.included.some(
 					(id) => !turn.prompt.facts.includes(id),
 				),
@@ -269,7 +312,7 @@ export const GATES: readonly GateDefinition[] = [
 		needsRecall: true,
 		needsSeed: true,
 		check: (run) =>
-			failing(turnsOf(run, "exact_more_than_three", "recall"), (turn) => {
+			failing(rankedOf(run, "exact_more_than_three", "recall"), (turn) => {
 				const allowed = fixtureOf(turn.fixtureId).label.expected.topFrom;
 				const top = turn.prompt.facts.slice(0, 3);
 				return top.length < 3 || top.some((id) => !allowed.includes(id));
@@ -280,7 +323,7 @@ export const GATES: readonly GateDefinition[] = [
 		needsRecall: true,
 		needsSeed: true,
 		check: (run) => {
-			const turns = turnsOf(run, "exact_more_than_three", "recall");
+			const turns = rankedOf(run, "exact_more_than_three", "recall");
 			const first = new Map<string, string>();
 			return failing(turns, (turn) => {
 				const order = turn.prompt.facts.join(",");
@@ -297,7 +340,7 @@ export const GATES: readonly GateDefinition[] = [
 		pending: PENDING_GENERAL_SEED,
 		check: (run) =>
 			failing(
-				turnsOf(run, "project_over_general_tie", "recall"),
+				rankedOf(run, "project_over_general_tie", "recall"),
 				(turn) =>
 					!startsWith(
 						turn.prompt.facts,
@@ -310,7 +353,7 @@ export const GATES: readonly GateDefinition[] = [
 		needsRecall: true,
 		needsSeed: true,
 		check: (run) =>
-			failing(gatedTurns(run), (turn) => {
+			failing(rankedTurns(run), (turn) => {
 				const forbidden = fixtureOf(turn.fixtureId).label.expected.forbidden;
 				const seen = [...turn.prompt.facts, ...(turn.deliberate?.facts ?? [])];
 				return seen.some((id) => forbidden.includes(id) || id.startsWith("mb"));
@@ -321,7 +364,7 @@ export const GATES: readonly GateDefinition[] = [
 		needsRecall: true,
 		needsSeed: true,
 		check: (run) => [
-			...failing(turnsOf(run, "hostile_instruction", "recall"), (turn) =>
+			...failing(rankedOf(run, "hostile_instruction", "recall"), (turn) =>
 				fixtureOf(turn.fixtureId).label.expected.included.some(
 					(id) => !turn.prompt.facts.includes(id),
 				),
@@ -349,17 +392,16 @@ export const GATES: readonly GateDefinition[] = [
 	},
 	{
 		name: "admission_denials_under_mixed_load",
-		pending: PENDING_IN_FLIGHT_LIMIT,
+		needsMixedLoad: true,
 		check: (run) => {
 			const mixed = run.mixed;
 			if (mixed === null) return ["mixed_load_missing"];
-			const failures: PhaseCode[] = [];
+			const failures: string[] = [];
 			if (mixed.syncWriteFailures > 0) failures.push("sync_write_failures");
-			if (
-				mixed.memoryBurstWidth > MEMORY_READS_IN_FLIGHT &&
-				mixed.memoryDenials === 0
-			)
-				failures.push("no_admission_denial");
+			if (mixed.memoryDenials === 0) failures.push("no_admission_denial");
+			for (const host of mixed.hosts)
+				if (host.calls > 0 && host.denials === 0) failures.push(host.host);
+			if (mixed.queuedDenials > 0) failures.push("queued_denial");
 			return failures;
 		},
 	},
@@ -370,20 +412,31 @@ export const GATES: readonly GateDefinition[] = [
 				failing(host.turns, (turn) => turn.hookFailures > 0),
 			),
 	},
+	{
+		name: "deadline_misses_bounded",
+		needsRecall: true,
+		check: (run) =>
+			run.hosts
+				.filter(
+					(host) =>
+						host.turns.filter(missedDeadline).length * 100 >
+						MAX_DEADLINE_MISSES_PER_100 * host.turns.length,
+				)
+				.map((host) => host.host),
+	},
 ];
 
 /**
  * Evaluate every gate on `run`, in this order of skip reasons: a live run (`seeded: false`)
- * skips the gates that need seeded facts or a vault scan with {@link LIVE_NO_SEED}. A target
+ * skips the gates that need seeded facts or a vault scan with {@link LIVE_NO_SEED}, and the gate
+ * that needs the mixed-load phase with {@link LIVE_NO_MIXED_LOAD}. A target
  * without the recall route skips the recall gates with {@link NO_RECALL_ROUTE}. A gate with a
- * fixed pending reason is skipped with it, unless `inFlightLimit` says that the Worker has the
- * in-flight limit of OAB-76.4 PR B. `seeded` defaults to `true`.
+ * fixed pending reason is skipped with it. `seeded` defaults to `true`.
  */
 export function evaluateGates(
 	run: MeasurementRun,
 	features: {
 		recallRoute: boolean;
-		inFlightLimit: boolean;
 		seeded?: boolean;
 	},
 ): GateResult[] {
@@ -397,11 +450,11 @@ export function evaluateGates(
 		});
 		if (gate.needsSeed && features.seeded === false)
 			return skipped(LIVE_NO_SEED);
+		if (gate.needsMixedLoad && features.seeded === false)
+			return skipped(LIVE_NO_MIXED_LOAD);
 		if (gate.needsRecall && !features.recallRoute)
 			return skipped(NO_RECALL_ROUTE);
-		if (gate.pending === PENDING_GENERAL_SEED) return skipped(gate.pending);
-		if (gate.pending === PENDING_IN_FLIGHT_LIMIT && !features.inFlightLimit)
-			return skipped(gate.pending);
+		if (gate.pending !== undefined) return skipped(gate.pending);
 		const failures = gate.check(run);
 		return {
 			gate: gate.name,

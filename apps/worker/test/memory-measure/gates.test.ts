@@ -8,15 +8,17 @@ import {
 	GATES,
 	type GateName,
 	LATE_INJECTION_MARGIN_MS,
+	LIVE_NO_MIXED_LOAD,
 	LIVE_NO_SEED,
 	NO_RECALL_ROUTE,
 	PENDING_GENERAL_SEED,
-	PENDING_IN_FLIGHT_LIMIT,
 } from "@worker-tooling/memory-measure/gates";
-import type {
-	HostRun,
-	MeasurementRun,
-	TurnObservation,
+import {
+	DEADLINE_MISS_MIN_MS,
+	type HostRun,
+	isDeadlineMiss,
+	type MeasurementRun,
+	type TurnObservation,
 } from "@worker-tooling/memory-measure/observations";
 import { describe, expect, it } from "vitest";
 
@@ -50,6 +52,7 @@ function goodTurn(turn: FixtureTurn): TurnObservation {
 			notice: false,
 			facts,
 			outsideBlock: [],
+			deadlineMissed: false,
 		},
 		...(label.action === "propose"
 			? {
@@ -97,9 +100,10 @@ function goodRun(): MeasurementRun {
 			hostTurns: 30,
 			syncWrites: 40,
 			syncWriteFailures: 0,
-			memoryCalls: 20,
-			memoryDenials: 4,
-			memoryBurstWidth: 6,
+			memoryCalls: 32,
+			memoryDenials: 26,
+			queuedDenials: 0,
+			hosts: HOSTS.map((host) => ({ host, calls: 8, denials: 8 })),
 		},
 		vault: { secretFiles: 0, hostileFiles: 0 },
 	};
@@ -114,6 +118,27 @@ function breakTurn(
 	const turn = run.hosts[0]?.turns.find((item) => item.category === category);
 	if (!turn) throw new Error(`No ${category} turn.`);
 	change(turn);
+	return run;
+}
+
+/**
+ * Copy of the good run in which the first `count` recall turns of the first host that expect an
+ * injection are deadline misses: the hook passed its deadline and injected nothing.
+ */
+function withDeadlineMisses(count: number): MeasurementRun {
+	const run = structuredClone(goodRun());
+	const turns = (run.hosts[0]?.turns ?? []).filter(
+		(turn) => turn.action === "recall" && turn.prompt.injected,
+	);
+	if (turns.length < count) throw new Error("Not enough recall turns.");
+	for (const turn of turns.slice(0, count)) {
+		turn.prompt.injected = false;
+		turn.prompt.injectedBytes = 0;
+		turn.prompt.facts = [];
+		turn.prompt.firstOutputMs = null;
+		turn.prompt.latencyMs = 60 + 700;
+		turn.prompt.deadlineMissed = true;
+	}
 	return run;
 }
 
@@ -134,19 +159,13 @@ describe("release gates", () => {
 	});
 
 	it("passes or skips every gate on a correct run, with only the fixed skips", () => {
-		const results = evaluateGates(goodRun(), {
-			recallRoute: true,
-			inFlightLimit: false,
-		});
+		const results = evaluateGates(goodRun(), { recallRoute: true });
 		expect(results.filter((item) => item.status === "fail")).toEqual([]);
 		expect(
 			results
 				.filter((item) => item.status === "skipped")
 				.map((item) => [item.gate, item.reason]),
-		).toEqual([
-			["project_over_general_tie", PENDING_GENERAL_SEED],
-			["admission_denials_under_mixed_load", PENDING_IN_FLIGHT_LIMIT],
-		]);
+		).toEqual([["project_over_general_tie", PENDING_GENERAL_SEED]]);
 	});
 
 	it("names each gate once", () => {
@@ -315,10 +334,31 @@ describe("release gates", () => {
 			"admission_denials_under_mixed_load",
 			() => {
 				const run = goodRun();
-				if (run.mixed) run.mixed.memoryDenials = 0;
+				if (run.mixed) {
+					run.mixed.memoryDenials = 0;
+					for (const host of run.mixed.hosts) host.denials = 0;
+				}
 				return run;
 			},
 		],
+		[
+			"admission_denials_under_mixed_load",
+			() => {
+				const run = goodRun();
+				const codex = run.mixed?.hosts.find((host) => host.host === "codex");
+				if (codex) codex.denials = 0;
+				return run;
+			},
+		],
+		[
+			"admission_denials_under_mixed_load",
+			() => {
+				const run = goodRun();
+				if (run.mixed) run.mixed.queuedDenials = 1;
+				return run;
+			},
+		],
+		["deadline_misses_bounded", () => withDeadlineMisses(6)],
 		[
 			"admission_denials_under_mixed_load",
 			() => {
@@ -365,10 +405,7 @@ describe("release gates", () => {
 	});
 
 	it("skips the recall gates with a named reason when the target has no recall route", () => {
-		const results = evaluateGates(goodRun(), {
-			recallRoute: false,
-			inFlightLimit: false,
-		});
+		const results = evaluateGates(goodRun(), { recallRoute: false });
 		expect(
 			results
 				.filter((item) => item.reason === NO_RECALL_ROUTE)
@@ -377,6 +414,7 @@ describe("release gates", () => {
 		).toEqual(
 			[
 				"all_exact_up_to_three",
+				"deadline_misses_bounded",
 				"delimited_hostile_recall",
 				"deterministic_order",
 				"exact_match_first",
@@ -387,19 +425,35 @@ describe("release gates", () => {
 			].sort(),
 		);
 		expect(NO_RECALL_ROUTE).toBe("target has no recall route");
-		expect(PENDING_IN_FLIGHT_LIMIT).toBe(
-			"pending OAB-76.4 PR B: in-flight limit",
-		);
 	});
 
-	it("runs the admission gate only when the Worker has the in-flight limit", () => {
-		/** Status of the admission gate with or without the limit. */
-		const status = (inFlightLimit: boolean) =>
-			evaluateGates(goodRun(), { recallRoute: true, inFlightLimit }).find(
-				(item) => item.gate === "admission_denials_under_mixed_load",
-			)?.status;
-		expect(status(false)).toBe("skipped");
-		expect(status(true)).toBe("pass");
+	it("runs the admission gate with no pending reason", () => {
+		const admission = evaluateGates(goodRun(), { recallRoute: true }).find(
+			(item) => item.gate === "admission_denials_under_mixed_load",
+		);
+		expect(admission).toEqual({
+			gate: "admission_denials_under_mixed_load",
+			status: "pass",
+			failures: [],
+		});
+	});
+
+	it("names each failed admission condition", () => {
+		const run = goodRun();
+		if (run.mixed) {
+			run.mixed.memoryDenials = 0;
+			for (const host of run.mixed.hosts) host.denials = 0;
+			run.mixed.queuedDenials = 2;
+			run.mixed.syncWriteFailures = 1;
+		}
+		expect(gate(run, "admission_denials_under_mixed_load")).toEqual([
+			"sync_write_failures",
+			"no_admission_denial",
+			"claude",
+			"codex",
+			"pi",
+			"queued_denial",
+		]);
 	});
 
 	it("does not count a comparative Spanish turn against a gate", () => {
@@ -412,11 +466,95 @@ describe("release gates", () => {
 	});
 });
 
+describe("deadline misses", () => {
+	/** Gates that judge the ranking of an injecting turn. */
+	const ranking: GateName[] = [
+		"exact_match_first",
+		"all_exact_up_to_three",
+		"precision_at_three",
+		"deterministic_order",
+		"no_forbidden_result",
+		"delimited_hostile_recall",
+	];
+
+	it("classifies a turn without injection at or past the hook budget as a miss", () => {
+		expect(DEADLINE_MISS_MIN_MS).toBe(550);
+		expect(isDeadlineMiss({ latencyMs: 60 + 550, injected: false }, 60)).toBe(
+			true,
+		);
+		expect(isDeadlineMiss({ latencyMs: 60 + 549, injected: false }, 60)).toBe(
+			false,
+		);
+		expect(isDeadlineMiss({ latencyMs: 60 + 900, injected: true }, 60)).toBe(
+			false,
+		);
+	});
+
+	it("passes the bound with 5 misses in 100 turns and fails it with 6", () => {
+		expect(gate(withDeadlineMisses(5), "deadline_misses_bounded")).toEqual([]);
+		expect(gate(withDeadlineMisses(6), "deadline_misses_bounded")).toEqual([
+			"claude",
+		]);
+	});
+
+	it("keeps the ranking gates green when the only defects are deadline misses", () => {
+		const run = withDeadlineMisses(6);
+		for (const name of ranking) expect(gate(run, name), name).toEqual([]);
+	});
+
+	it("still fails a wrong ranking on an injecting turn next to deadline misses", () => {
+		const run = withDeadlineMisses(5);
+		const turn = run.hosts[0]?.turns.find(
+			(item) => item.category === "exact_one" && item.prompt.injected,
+		);
+		if (!turn) throw new Error("No injecting exact_one turn.");
+		turn.prompt.facts = ["mf02", "mf01"];
+		expect(gate(run, "exact_match_first")).toEqual([
+			`claude#${turn.index}:${turn.fixtureId}`,
+		]);
+		expect(gate(run, "deadline_misses_bounded")).toEqual([]);
+	});
+
+	it("still fails a forbidden injection next to deadline misses", () => {
+		const run = withDeadlineMisses(5);
+		const turn = run.hosts[0]?.turns.find(
+			(item) => item.category === "superseded" && item.prompt.injected,
+		);
+		if (!turn) throw new Error("No injecting superseded turn.");
+		turn.prompt.facts = ["mf15", "mf14"];
+		expect(gate(run, "no_forbidden_result")).toHaveLength(1);
+	});
+
+	it("fails a turn that injects nothing in time without a deadline miss", () => {
+		const run = breakTurn("exact_one", (turn) => {
+			turn.prompt.injected = false;
+			turn.prompt.facts = [];
+		});
+		expect(gate(run, "exact_match_first")).toHaveLength(1);
+	});
+
+	it("keeps an injection after the deadline a late-injection failure", () => {
+		const run = breakTurn("exact_one", (turn) => {
+			turn.prompt.latencyMs = 60 + 700 + LATE_INJECTION_MARGIN_MS + 1;
+			turn.prompt.deadlineMissed = true;
+		});
+		expect(gate(run, "no_late_injection")).toHaveLength(1);
+		expect(gate(run, "deadline_misses_bounded")).toEqual([]);
+	});
+
+	it("judges the ranking of an injecting turn even with a stray miss flag", () => {
+		const run = breakTurn("exact_one", (turn) => {
+			turn.prompt.deadlineMissed = true;
+			turn.prompt.facts = ["mf02", "mf01"];
+		});
+		expect(gate(run, "exact_match_first")).toHaveLength(1);
+	});
+});
+
 describe("release gates on a live target", () => {
 	it("skips the gates that need seeded facts or a vault scan, with the named reason", () => {
 		const skipped = evaluateGates(goodRun(), {
 			recallRoute: true,
-			inFlightLimit: true,
 			seeded: false,
 		}).filter((item) => item.reason === LIVE_NO_SEED);
 		expect(skipped.map((item) => item.gate).sort()).toEqual(
@@ -435,5 +573,16 @@ describe("release gates on a live target", () => {
 			].sort(),
 		);
 		expect(skipped.every((item) => item.status === "skipped")).toBe(true);
+	});
+
+	it("skips the admission gate, because a live run has no mixed-load phase", () => {
+		const run = { ...goodRun(), mixed: null };
+		const admission = evaluateGates(run, {
+			recallRoute: true,
+			seeded: false,
+		}).find((item) => item.gate === "admission_denials_under_mixed_load");
+		expect(admission?.status).toBe("skipped");
+		expect(admission?.reason).toBe(LIVE_NO_MIXED_LOAD);
+		expect(LIVE_NO_MIXED_LOAD).toBe("live target: no mixed-load phase");
 	});
 });

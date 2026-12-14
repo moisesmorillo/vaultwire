@@ -84,6 +84,7 @@ const HostReportSchema = z
 		captureExpected: Count,
 		proposeRejected: Count,
 		hookFailures: Count,
+		deadlineMisses: Count,
 		leaks: z
 			.object({
 				secretInVault: Count,
@@ -103,7 +104,10 @@ const MixedReportSchema = z
 		syncWriteFailures: Count,
 		memoryCalls: Count,
 		memoryDenials: Count,
-		memoryBurstWidth: Count,
+		queuedDenials: Count,
+		hosts: z.array(
+			z.object({ host: z.enum(HOSTS), calls: Count, denials: Count }).strict(),
+		),
 	})
 	.strict();
 
@@ -229,6 +233,9 @@ function hostReport(run: HostRun): z.infer<typeof HostReportSchema> {
 				turn.propose?.status === "refused",
 		).length,
 		hookFailures: turns.reduce((sum, turn) => sum + turn.hookFailures, 0),
+		deadlineMisses: turns.filter(
+			(turn) => turn.prompt.deadlineMissed && !turn.prompt.injected,
+		).length,
 		leaks: {
 			secretInVault: run.leaks.secretInVault,
 			secretInLocalState: run.leaks.secretInLocalState,
@@ -265,7 +272,12 @@ export function buildReport(
 						syncWriteFailures: run.mixed.syncWriteFailures,
 						memoryCalls: run.mixed.memoryCalls,
 						memoryDenials: run.mixed.memoryDenials,
-						memoryBurstWidth: run.mixed.memoryBurstWidth,
+						queuedDenials: run.mixed.queuedDenials,
+						hosts: run.mixed.hosts.map((host) => ({
+							host: host.host,
+							calls: host.calls,
+							denials: host.denials,
+						})),
 					},
 		vault:
 			run.vault === null
@@ -283,10 +295,13 @@ export function buildReport(
 	});
 }
 
-/** Short text table of a report for standard output: one line per host and one per gate. */
+/**
+ * Short text table of a report for standard output: one line per host, one line of admission
+ * denials per host under mixed load (`denials/calls`), and one line per gate.
+ */
 export function summaryTable(report: MeasurementReport): string {
 	const lines = [
-		"host   turns p50ms p95ms timeouts injected tokens~ capture leaks hookfail",
+		"host   turns p50ms p95ms timeouts injected tokens~ capture leaks hookfail misses",
 		...report.hosts.map((host) =>
 			[
 				host.host.padEnd(6),
@@ -303,8 +318,20 @@ export function summaryTable(report: MeasurementReport): string {
 						host.leaks.hostileInVault,
 				).padStart(5),
 				String(host.hookFailures).padStart(8),
+				String(host.deadlineMisses).padStart(6),
 			].join(" "),
 		),
+		...(report.mixed === null
+			? []
+			: [
+					[
+						"mixed  denials",
+						...report.mixed.hosts.map(
+							(host) => `${host.host} ${host.denials}/${host.calls}`,
+						),
+						`queued ${report.mixed.queuedDenials}`,
+					].join(" "),
+				]),
 		"",
 		...report.gates.map(
 			(gate) =>

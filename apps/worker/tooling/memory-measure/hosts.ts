@@ -37,11 +37,12 @@ import type {
 	HookStep,
 	ToolStep,
 } from "@worker-tooling/memory-measure/host-driver";
-import type {
-	DeliberateObservation,
-	PromptObservation,
-	ProposeObservation,
-	TurnObservation,
+import {
+	type DeliberateObservation,
+	isDeadlineMiss,
+	type PromptObservation,
+	type ProposeObservation,
+	type TurnObservation,
 } from "@worker-tooling/memory-measure/observations";
 import type {
 	PiEventStep,
@@ -96,22 +97,28 @@ export function splitMarkers(text: string): {
 	};
 }
 
-/** Prompt observation from the context and notice text that one hook gave. */
+/**
+ * Prompt observation from the context and notice text that one hook gave. `startupMs` is the
+ * start-up baseline of the session, which {@link isDeadlineMiss} subtracts.
+ */
 function promptObservation(
 	latencyMs: number,
 	firstOutputMs: number | null,
 	context: string | undefined,
 	notice: boolean,
+	startupMs: number,
 ): PromptObservation {
 	const markers = splitMarkers(context ?? "");
+	const injected = context !== undefined && context !== "";
 	return {
 		latencyMs,
 		firstOutputMs,
-		injected: context !== undefined && context !== "",
+		injected,
 		injectedBytes: Buffer.byteLength(context ?? "", "utf8"),
 		notice,
 		facts: markers.facts,
 		outsideBlock: markers.outsideBlock,
+		deadlineMissed: isDeadlineMiss({ latencyMs, injected }, startupMs),
 	};
 }
 
@@ -222,7 +229,8 @@ interface StepOutcome {
 /**
  * Fold the outcomes of `steps` into one observation per turn. `sessionFailures` counts the
  * failed session steps that belong to no turn (start, input and shutdown events). The first
- * turn of the session carries them.
+ * turn of the session carries them. `startupMs` is the start-up baseline of the session, which
+ * the deadline-miss flag of each prompt subtracts.
  */
 function observe(
 	host: HostName,
@@ -230,6 +238,7 @@ function observe(
 	steps: TurnStep[],
 	outcomes: StepOutcome[],
 	sessionFailures: number,
+	startupMs: number,
 ): TurnObservation[] {
 	const byTurn = new Map<number, TurnObservation>();
 	for (const [position, step] of steps.entries()) {
@@ -251,7 +260,7 @@ function observe(
 				category: label.category,
 				action: label.action,
 				comparativeOnly: label.comparativeOnly,
-				prompt: promptObservation(0, null, undefined, false),
+				prompt: promptObservation(0, null, undefined, false, startupMs),
 				stop: { latencyMs: 0 },
 				hookFailures: byTurn.size === 0 ? sessionFailures : 0,
 			};
@@ -264,6 +273,7 @@ function observe(
 				outcome.firstOutputMs,
 				outcome.context,
 				outcome.notice,
+				startupMs,
 			);
 		else if (step.kind === "propose")
 			observation.propose = proposeObservation(
@@ -521,6 +531,7 @@ async function runHookHost(
 			steps,
 			outcomes,
 			sessionFailures,
+			result.startupMs,
 		),
 	};
 }
@@ -651,6 +662,7 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 			steps,
 			outcomes,
 			sessionFailures,
+			result.startupMs,
 		),
 	};
 }

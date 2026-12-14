@@ -11,9 +11,11 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { IsolatedHome } from "@worker-tooling/memory-measure/enroll";
 import {
+	type HostName,
 	SEED_FACTS,
 	type SeedFact,
 } from "@worker-tooling/memory-measure/fixtures";
+import type { MixedLoadResult } from "@worker-tooling/memory-measure/observations";
 import type { LocalWorker } from "@worker-tooling/memory-measure/worker";
 
 /** Folder of the ordinary sync notes of the mixed-load phase. */
@@ -306,45 +308,114 @@ export async function syncWrites(
 	return { writes: count, failures };
 }
 
-/** Counts of one burst of direct memory calls. */
-export interface MemoryBurstCounts {
-	/** Calls sent. */
-	calls: number;
-	/** Calls denied with HTTP 429 `admission_limited`. */
-	denials: number;
+/** Grants of the mixed-load bursts: access tokens, never written to a report. */
+export interface BurstGrants {
+	/** Token of the holder grant, which takes the read slots first in each round. */
+	holder: string;
+	/** Token of each host grant, in host order. */
+	hosts: ReadonlyArray<{ host: HostName; token: string }>;
+}
+
+/** Shape of the mixed-load bursts. */
+export interface BurstShape {
+	/** Bursts, one after the other. */
+	rounds: number;
+	/** Holder recalls at the start of each round. */
+	holders: number;
+	/** Recalls of each host grant in each round, after the stagger. */
+	perHost: number;
+	/** Milliseconds between the holder recalls and the host recalls of a round. */
+	staggerMs: number;
+}
+
+/** Counts of the mixed-load bursts. */
+export type BurstCounts = Pick<
+	MixedLoadResult,
+	"memoryCalls" | "memoryDenials" | "queuedDenials" | "hosts"
+>;
+
+/** End of one burst recall: whether it was an admission denial, and when its reply came. */
+interface BurstReply {
+	/** Whether the reply was `429` with `admission_limited`. */
+	denied: boolean;
+	/** Whether the reply was `200`. */
+	admitted: boolean;
+	/** Reply time on the `performance.now` clock. */
+	endedAt: number;
+}
+
+/** Send one direct deliberate recall in a fresh session and classify its reply. */
+async function burstRecall(
+	worker: Pick<LocalWorker, "origin" | "fetch">,
+	token: string,
+): Promise<BurstReply> {
+	const reply = await memoryCall(worker, token, "/memory/v1/recall", {
+		query: "measure burst admission",
+		session: `measure-burst-${randomBytes(6).toString("hex")}`,
+		turn: 1,
+	});
+	return {
+		denied:
+			reply.status === 429 &&
+			(reply.body as { error?: unknown } | undefined)?.error ===
+				"admission_limited",
+		admitted: reply.status === 200,
+		endedAt: performance.now(),
+	};
 }
 
 /**
- * Send `rounds` bursts of `width` parallel memory handshakes with the adapter grant of
- * `memoryHome`, and count the `admission_limited` denials. A handshake reads the grant and the
- * enrollment and counts against no recall limit, so the bursts never spend the recall budget
- * of a grant.
+ * Send the direct memory recalls of the mixed-load phase and count the admission denials. Each
+ * round first sends `holders` recalls with the holder grant. When the semantic path holds them,
+ * they take the read slots of the vault. After `staggerMs` the round sends `perHost` recalls
+ * with each host grant, all in parallel. Those recalls find no free slot and must get
+ * `429 admission_limited` at once. A denial whose reply comes after the first admitted holder
+ * of its round ended counts as queued, because a Worker that denies at once replies before any
+ * slot is free again.
  */
 export async function memoryBursts(
 	worker: Pick<LocalWorker, "origin" | "fetch">,
-	memoryHome: string,
-	remote: string,
-	rounds: number,
-	width: number,
-): Promise<MemoryBurstCounts> {
-	const token = await bindingToken(memoryHome);
-	let denials = 0;
-	for (let round = 0; round < rounds; round += 1)
-		await Promise.all(
-			Array.from({ length: width }, async () => {
-				const reply = await memoryCall(worker, token, "/memory/v1/handshake", {
-					remote,
-					session: `measure-burst-${randomBytes(6).toString("hex")}`,
-				});
-				if (
-					reply.status === 429 &&
-					(reply.body as { error?: unknown } | undefined)?.error ===
-						"admission_limited"
-				)
-					denials += 1;
-			}),
+	grants: BurstGrants,
+	shape: BurstShape,
+): Promise<BurstCounts> {
+	const hosts = grants.hosts.map(({ host }) => ({
+		host,
+		calls: 0,
+		denials: 0,
+	}));
+	let memoryCalls = 0;
+	let memoryDenials = 0;
+	let queuedDenials = 0;
+	for (let round = 0; round < shape.rounds; round += 1) {
+		const holders = Array.from({ length: shape.holders }, () =>
+			burstRecall(worker, grants.holder),
 		);
-	return { calls: rounds * width, denials };
+		await new Promise((resolve) => setTimeout(resolve, shape.staggerMs));
+		const hostReplies = grants.hosts.map(({ token }) =>
+			Promise.all(
+				Array.from({ length: shape.perHost }, () => burstRecall(worker, token)),
+			),
+		);
+		const held = await Promise.all(holders);
+		const perHost = await Promise.all(hostReplies);
+		const firstRelease = Math.min(
+			...held.filter((reply) => reply.admitted).map((reply) => reply.endedAt),
+		);
+		const replies = [...held, ...perHost.flat()];
+		memoryCalls += replies.length;
+		for (const reply of replies) {
+			if (!reply.denied) continue;
+			memoryDenials += 1;
+			if (reply.endedAt > firstRelease) queuedDenials += 1;
+		}
+		for (const [position, list] of perHost.entries()) {
+			const counts = hosts[position];
+			if (!counts) continue;
+			counts.calls += list.length;
+			counts.denials += list.filter((reply) => reply.denied).length;
+		}
+	}
+	return { memoryCalls, memoryDenials, queuedDenials, hosts };
 }
 
 /**

@@ -35,7 +35,6 @@ async function main(argv: readonly string[]): Promise<number> {
 			: await runLiveMeasurement(options.target.origin, { progress });
 	const gates = evaluateGates(result.run, {
 		recallRoute: result.recallRoute,
-		inFlightLimit: false,
 		seeded: options.target.kind === "local",
 	});
 	const report = buildReport(result.run, gates);
