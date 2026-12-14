@@ -323,8 +323,10 @@ async function main(): Promise<void> {
 		}
 	}
 
-	const temporaryRootBefore = (await readdir(tmpdir())).filter((entry) =>
-		entry.startsWith("oab-worker-preflight-"),
+	// The preflight gets a private temporary root, so a concurrent run on the same machine
+	// cannot add or remove a folder that this check sees.
+	const preflightTemporaryRoot = await mkdtemp(
+		join(tmpdir(), "oab-preflight-root-"),
 	);
 	const preflightResult = Bun.spawnSync(
 		[process.execPath, "run", "tooling/deploy-preflight.ts"],
@@ -334,6 +336,7 @@ async function main(): Promise<void> {
 				PATH: process.env.PATH,
 				CLOUDFLARE_API_TOKEN: "test-only-token-value",
 				OWNER_SUBJECT: "test-only-real-identity-marker",
+				TMPDIR: preflightTemporaryRoot,
 			},
 			stdout: "pipe",
 			stderr: "pipe",
@@ -354,12 +357,11 @@ async function main(): Promise<void> {
 			.includes("test-only-real-identity-marker"),
 		false,
 	);
-	assert.deepEqual(
-		(await readdir(tmpdir())).filter((entry) =>
-			entry.startsWith("oab-worker-preflight-"),
-		),
-		temporaryRootBefore,
-	);
+	try {
+		assert.deepEqual(await readdir(preflightTemporaryRoot), []);
+	} finally {
+		await rm(preflightTemporaryRoot, { recursive: true, force: true });
+	}
 
 	const temporaryDirectory = await mkdtemp(
 		join(tmpdir(), "oab-preflight-test-"),
