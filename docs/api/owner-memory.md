@@ -52,7 +52,7 @@ Returns the open memory issues and the semantic budget use. The owner state does
 | Field | Meaning |
 | --- | --- |
 | `issues` | Open issues, newest first, at most 513 (512 open issues and one `issue_overflow` marker). Each has `kind`, `scope` (a project ID, `general` or `null`), `subject` and `first_seen` (opening time in Unix milliseconds) |
-| `budget_use` | `today_recalls`, `month_recalls` and `recovery_reserve`, or `null`. It is `null` until the server counts semantic use |
+| `budget_use` | `today_recalls` and `month_recalls`: semantic recalls reserved in the current UTC day and month. `recovery_reserve`: recalls of the monthly value that stay back for the recovery sweep (10 %). The schema also allows `null`, which this server no longer sends |
 
 A `capacity` issue has the subject `<project_id>:<limit>`. The limits are `database`, `vault_files`, `pilot_files`, `active_entries`, `archive`, `conflicts` and `reconcile`. The server opens it when it refuses a capture at that limit, and resolves it after a capture that passes the same limit. A `429 conflict_capacity` refusal opens `<project_id>:conflicts`. Only a later `replaced` write of that project resolves it. A repeat of an open issue changes nothing, so the server keeps no repeat count.
 
@@ -75,7 +75,7 @@ Results: `200 {owner_revision}` with the new revision, `412 stale_revision`, `40
 
 When the owner removes a client in `/owner/clients`, the Worker also deletes the kill switches and the owner grant record of its grants in the same transaction.
 
-The budget is stored and shown only. Semantic recall and indexing enforce it when they exist.
+Semantic recall and indexing enforce the budget (see `docs/api/memory-recall.md`). A zero value turns semantic recall and indexing off. Vector deletes still run.
 
 ### Record deletion and promotion
 

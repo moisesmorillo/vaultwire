@@ -2,7 +2,7 @@
 
 Memory recall returns at most three current memory records for a short query. It has two entry points on the memory resource `<SERVICE_ORIGIN>/memory`: the adapter route `POST /memory/v1/recall` and the `memory_recall` tool of the MCP endpoint `POST /memory/mcp`. Both exist only when `MEMORY_ENABLED` is `true`. Every response has `Cache-Control: no-store`. The Zod schemas in `packages/protocol/src/schemas/memory.ts` define every body.
 
-This version is literal recall. The semantic path (Workers AI and Vectorize) comes in a later change. Until then every result has `semantic_coverage: "disabled"`.
+Recall is hybrid. A literal search of the registry always runs. A semantic search (Workers AI and Vectorize) joins it when the Worker has the `AI` and `MEMORY_VECTORS` bindings and the owner budget allows it. The semantic search never adds a record that the literal registry ranges do not hold.
 
 ## Adapter route
 
@@ -34,15 +34,18 @@ The route checks, in this order, and refuses at the first failure:
 3. A token without `memory:recall`: `403 forbidden_scope`, before the body is read.
 4. A malformed body: `400 invalid_request`.
 
-The Vault then runs one transaction:
+The Vault then runs a first transaction:
 
 1. A grant without enrollment: `403 unbound`. An importer enrollment: `403 forbidden_scope`.
 2. The owner turned recall off for the grant: `403 grant_disabled`.
 3. The bound project is absent or suspended: `403 unbound`. The pinned alias is withdrawn, moved or of another generation: `403 binding_mismatch`.
 4. The Vault has no memory projection: `404 memory_disabled`.
 5. The project label or the vault epoch is missing: `403 unbound`.
-6. Admission (see Limits): `429 capped`.
-7. The search.
+6. The in-flight limit (see Limits): `429 admission_limited`.
+7. Admission (see Limits): `429 capped`.
+8. The semantic gate (see Semantic search). It records the semantic reservation and the embedding call.
+
+Outside a transaction, the semantic search runs if the gate opened it. A second transaction then checks steps 1 to 5 again and reads the registry. A project that changed during the wait gives `403 binding_mismatch`. So a result never holds a row that changed during the semantic wait.
 
 Scope checks come before limits, counts and ranking. A refusal before admission counts nothing. An admitted recall counts once, also when it finds nothing. A thrown error returns a plain `500`, and the host continues without context.
 
@@ -54,7 +57,7 @@ Scope checks come before limits, counts and ranking. A refusal before admission 
 
 The Vault stores the counts in `memory_recall_sessions` and the window in `memory_recall_window` (schema 16). A window row of exactly 60,000 ms ago or older is outside the window. Only an admitted recall deletes the old window rows of its grant. Retention deletes rows that are older than 30 days.
 
-The per-vault in-flight limit (at most two memory reads and one capture in flight, deny at once with `429 admission_limited`) comes with the semantic path. Literal recall runs synchronously inside the Vault object, so two recalls never overlap there.
+Per vault, at most two memory reads and one capture are in flight. A request over this limit gets `429 admission_limited` at once and counts nothing. The limit lives in the memory of the Vault instance, so a new instance starts with free slots.
 
 ## Search
 
@@ -73,11 +76,53 @@ The query splits into at most 32 terms (`memoryQueryTerms`). A term is an identi
 Ranking:
 
 1. Exact tier: records with at least one identifier match, by the count of matched identifiers (high first), then by the count of full-token matches (high first), then project before general (a project exception ranks above a general rule), then the lower memory ID.
-2. Fused tier: the other matched records, by reciprocal rank fusion with `k = 60`. The literal list orders by matched term count, then project before general, then the lower memory ID. The semantic list joins this fusion when it exists.
+2. Fused tier: the other matched records, by reciprocal rank fusion with `k = 60`. The literal list orders by matched term count, then project before general, then the lower memory ID. The semantic list joins this fusion when it exists. It orders by score (high first).
 3. On a full tie, the lower memory ID ranks first.
 
 The result keeps the first three records.
 
+## Semantic search
+
+The semantic gate opens the semantic search only when all of these are true:
+
+- The Worker has both bindings.
+- The query has at least one term.
+- The deadline is at least 150 ms.
+- The external-call ledger has fewer than four `unconfirmed` calls.
+- The owner budget reserves one recall.
+
+The deadline is `min(550, budget_ms - 100)` ms from the time the Vault receives the request. A deliberate recall has no `budget_ms` and uses 550 ms. One timer covers the whole semantic search.
+
+The search embeds the query terms once with `@cf/baai/bge-m3` (1024 dimensions). Then it queries the bound project namespace and the `general` namespace in parallel, with 8 hits per namespace. A hit joins a registry row only when the scope, the memory ID, the vault epoch and the revision of its metadata match the live row, and its score is at least 0.55. Vector metadata holds only `memory_id`, `rev` and `epoch`, never note text.
+
+### External-call ledger
+
+The Vault records each embedding and Vectorize call in `memory_external_calls` (schema 18) before the call starts. A call that settles deletes its row. A call that misses the deadline becomes `unconfirmed` and keeps its row until it settles. Four `unconfirmed` rows close the semantic gate and pause the indexer. An `active` or `unconfirmed` row of another Vault instance is deleted 60 seconds after its start, because that instance can no longer settle it.
+
+### Budget
+
+The owner sets semantic recalls per UTC day and per UTC month with the console action `set_semantic_budget` (see `docs/api/owner-memory.md`). Each semantic recall reserves one recall unit and two queries of 1024 dimensions in `memory_semantic_use` (schema 18). A reservation is never given back. When the day or the month is spent, the gate stays closed until the next period. Indexing may use as many record embeddings per period as recalls. 10 % of the monthly value stays back for the recovery sweep. Deletes use no budget. Retention deletes day rows after 40 days and month rows after 400 days.
+
+A zero daily or monthly value is the owner switch for the semantic index. It turns the semantic search and all indexing off. Vector deletes still run, so a retired record still leaves the index.
+
+## Indexer
+
+The memory projection writes one `memory_vector_state` row per vector in the commit transaction. The Vault alarm runs the indexer after the projection reconcile. One batch handles at most eight open rows, oldest change first, one external call at a time.
+
+- A `present` row embeds the live registry row of the same scope, memory ID, epoch and revision, then upserts it. The indexer checks eligibility again before the embedding. The row closes only when its obligation generation did not change during the call.
+- An `absent` row deletes the vector. An edit, a delete, a misnamed rename and an epoch change make the old vector `absent`. A rename back to the memory ID name publishes the new revision.
+- If a row became `absent` during its upsert, the indexer deletes the vector in the same batch.
+- An upsert that misses its wait counts as uncertain. The row then waits ten minutes after its last change. Then the indexer deletes again, reads the index, and closes the row only when the index no longer holds the vector.
+
+A capture requests an alarm within 60 seconds so the indexer publishes it. The indexer runs only when `MEMORY_ENABLED` is `true` and both bindings exist.
+
 ## Coverage
 
-`coverage` is `partial` while the memory projection needs reconcile (after a restore, a projection version change or an unfinished pass), else `complete`. `semantic_coverage` is `disabled` until the semantic path exists. A semantic failure never changes `coverage`.
+`coverage` is `partial` while the memory projection needs reconcile (after a restore, a projection version change or an unfinished pass), else `complete`. A semantic failure never changes `coverage`.
+
+`semantic_coverage`:
+
+- `disabled`: the Worker has no semantic bindings, or the owner budget is zero.
+- `unavailable`: the gate stayed closed (no term, a deadline below 150 ms, a full ledger or a spent budget), or no namespace answered before the deadline.
+- `project_only` or `general_only`: one namespace answered before the deadline.
+- `complete`: both namespaces answered before the deadline.
