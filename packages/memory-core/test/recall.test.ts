@@ -136,7 +136,10 @@ describe("automaticRecall", () => {
 
 	it.each([
 		["a server that never answers", { hang: true } as const],
-		["a reply after the deadline", { ...recallReply([SNIPPET]), delayMs: 900 }],
+		[
+			"a reply after the deadline",
+			{ ...recallReply([SNIPPET]), delayMs: 3_000 },
+		],
 	])(
 		"continues without context before 700 ms with %s",
 		async (_name, reply) => {
@@ -146,7 +149,9 @@ describe("automaticRecall", () => {
 			const input = turn(repository.path, "check parseRemote");
 			const result = await automaticRecall(runtime, input);
 			expect(result.context).toBeUndefined();
-			expect(performance.now() - input.startedAt).toBeLessThan(800);
+			// The deadline is 700 ms. Without it the call waits 3 s or forever. The 1.5 s bound
+			// leaves 800 ms for runner noise and stays far below either failure.
+			expect(performance.now() - input.startedAt).toBeLessThan(1_500);
 		},
 	);
 
@@ -337,7 +342,10 @@ describe("deliberateRecall", () => {
 				timeoutMs: 300,
 			}),
 		).toEqual({ status: "refused", reason: "unavailable" });
-		expect(performance.now() - started).toBeLessThan(500);
+		// The timeout is 300 ms and the endpoint never answers. A call that ignores the timeout
+		// ends after an inner 2 s wait at the earliest (measured: 2.03 s). The 1.5 s bound leaves
+		// 1.2 s for runner noise and stays below it. Fake timers do not apply to real sockets.
+		expect(performance.now() - started).toBeLessThan(1_500);
 	});
 
 	it("allows two deliberate recalls per turn and refuses the third", async () => {

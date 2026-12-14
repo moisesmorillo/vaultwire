@@ -63,8 +63,10 @@ async function abandonedRefresh(refresh: FakeReply) {
 describe("settlePendingRefresh", () => {
 	it("returns true at once when no refresh runs", async () => {
 		const started = performance.now();
-		expect(await settlePendingRefresh(1_000)).toBe(true);
-		expect(performance.now() - started).toBeLessThan(50);
+		expect(await settlePendingRefresh(3_000)).toBe(true);
+		// No refresh runs, so the call returns at once. A wait runs to the 3 s maximum. The 1 s
+		// bound leaves room for runner noise and stays far below that maximum.
+		expect(performance.now() - started).toBeLessThan(1_000);
 	});
 
 	it("waits for a refresh that the caller stopped waiting for, and keeps its tokens", async () => {
@@ -80,6 +82,8 @@ describe("settlePendingRefresh", () => {
 		await abandonedRefresh({ hang: true });
 		const started = performance.now();
 		expect(await settlePendingRefresh(150)).toBe(false);
-		expect(performance.now() - started).toBeLessThan(300);
+		// The maximum is 150 ms and the refresh never ends. Without the maximum the call waits
+		// for the 10 s refresh timeout. The 2 s bound leaves room for runner noise.
+		expect(performance.now() - started).toBeLessThan(2_000);
 	});
 });

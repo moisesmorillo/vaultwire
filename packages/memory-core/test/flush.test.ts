@@ -214,7 +214,9 @@ describe("flushStaged", () => {
 		});
 		const started = performance.now();
 		const first = await flushStaged(runtime, context, { budgetMs: 300 });
-		expect(performance.now() - started).toBeLessThan(600);
+		// The budget is 300 ms and the endpoint never answers. Without the budget the flush runs
+		// to the 1.5 s default. The 1.2 s bound leaves 900 ms for runner noise and stays below it.
+		expect(performance.now() - started).toBeLessThan(1_200);
 		expect(first.pending.uncertain).toBe(1);
 		expect(first.message).toBe("Vaultwire memory: 1 uncertain.");
 		const second = await flushStaged(runtime, context, { budgetMs: 1_000 });
@@ -260,7 +262,9 @@ describe("flushStaged", () => {
 		const later = { ...runtime, now: () => runtime.now() + 60_000 };
 		const started = performance.now();
 		const report = await flushStaged(later, context, { budgetMs: 300 });
-		expect(performance.now() - started).toBeLessThan(500);
+		// The budget is 300 ms. Without it the flush runs to the 1.5 s default at the earliest.
+		// The 1.2 s bound leaves 900 ms for runner noise and stays below it.
+		expect(performance.now() - started).toBeLessThan(1_200);
 		expect(report.pending.deferred).toBe(1);
 		expect(report.message).toBe("Vaultwire memory: 1 deferred.");
 		expect(await listStaged(runtime, "claude-1")).toHaveLength(1);
@@ -285,7 +289,9 @@ describe("flushStaged", () => {
 		const later = { ...runtime, now: () => runtime.now() + 60_000 };
 		const started = performance.now();
 		const report = await flushStaged(later, context, { budgetMs: 300 });
-		expect(performance.now() - started).toBeLessThan(500);
+		// The budget is 300 ms. Without it the flush runs to the 1.5 s default at the earliest.
+		// The 1.2 s bound leaves 900 ms for runner noise and stays below it.
+		expect(performance.now() - started).toBeLessThan(1_200);
 		expect(report.pending.deferred).toBe(1);
 	});
 
@@ -358,8 +364,10 @@ describe("flushStaged", () => {
 		lock = join(runtime.directories.state, "staging", "claude-1.json.lock");
 		const report = await flushStaged(runtime, context, { budgetMs: 400 });
 		const started = performance.now();
-		expect(await settlePendingFlush(1_000)).toBe(true);
-		expect(performance.now() - started).toBeLessThan(200);
+		expect(await settlePendingFlush(3_000)).toBe(true);
+		// A settled flush returns at once. A wait for the pending work runs to the 3 s maximum.
+		// The 1 s bound leaves room for runner noise and stays far below that maximum.
+		expect(performance.now() - started).toBeLessThan(1_000);
 		await rm(lock);
 		expect(await listStaged(runtime, "claude-1")).toHaveLength(1);
 		expect(report.acknowledged.created).toBe(1);

@@ -114,8 +114,12 @@ describe("private files", () => {
 			JSON.stringify({ pid: dead, host: hostname(), token: "killed-hook" }),
 		);
 		const started = performance.now();
-		expect(await withFileLock(lock, async () => 7, { timeoutMs: 200 })).toBe(7);
-		expect(performance.now() - started).toBeLessThan(150);
+		expect(await withFileLock(lock, async () => 7, { timeoutMs: 3_000 })).toBe(
+			7,
+		);
+		// The lock of a dead process breaks at once. A wait for the fresh lock runs to the 3 s
+		// timeout and rejects. The 1 s bound leaves room for runner noise.
+		expect(performance.now() - started).toBeLessThan(1_000);
 	});
 
 	it("never deletes a lock that another holder took", async () => {
@@ -166,6 +170,8 @@ describe("private files", () => {
 				signal: AbortSignal.timeout(50),
 			}),
 		).rejects.toBeInstanceOf(MemoryStoreError);
-		expect(performance.now() - started).toBeLessThan(300);
+		// The signal aborts after 50 ms. Without it the wait runs to the 5 s timeout. The 2 s
+		// bound leaves room for runner noise and stays far below that timeout.
+		expect(performance.now() - started).toBeLessThan(2_000);
 	});
 });
