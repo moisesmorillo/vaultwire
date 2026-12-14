@@ -135,7 +135,10 @@ describe("findMemoryTextHazard", () => {
 		// 256 times longer. The bound 64 leaves room for noise and still fails a quadratic scan.
 		const ratio =
 			fastestRunMs(() => findMemoryTextHazard(large)) /
-			Math.max(fastestRunMs(() => findMemoryTextHazard(small)), 0.05);
+			Math.max(
+				fastestRunMs(() => findMemoryTextHazard(small)),
+				0.05,
+			);
 		expect(ratio).toBeLessThan(64);
 	});
 });
