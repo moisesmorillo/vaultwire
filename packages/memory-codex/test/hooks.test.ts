@@ -280,6 +280,21 @@ describe("handleHook in an unbound repository", () => {
 			false,
 		);
 	});
+
+	it("gives no output for a turn past the recall deadline, and shows the notice on the next turn", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		const codex = await codexHome();
+		const late = await prompt(
+			environment(runtime, codex, { startedAt: performance.now() - 10_000 }),
+			path,
+			SID_A,
+			codex,
+		);
+		expect(late).toBeUndefined();
+		const next = await prompt(environment(runtime, codex), path, SID_A, codex);
+		expect(next?.systemMessage).toContain(`\`${ENROLL}\``);
+	});
 });
 
 describe("handleHook in a bound repository", () => {
