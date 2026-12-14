@@ -9,7 +9,7 @@ import {
 import { describe, expect, it } from "vitest";
 
 describe("automaticRecall pending work", () => {
-	it("lets the settle wait for the turn-start write, and marks the notice only when returned", async () => {
+	it("returns a notice that ends after the deadline, and lets the settle wait for its mark", async () => {
 		const runtime = await testRuntime();
 		const { path: unbound } = await makeRepository();
 		const turn = {
@@ -23,23 +23,15 @@ describe("automaticRecall pending work", () => {
 			...turn,
 			startedAt: performance.now() - 10_000,
 		});
-		expect(late).toEqual({});
+		expect(late.notice).toContain("vaultwire-memory enroll");
 		expect(await settlePendingFlush(5_000)).toBe(true);
 		const afterLate = await readSession(runtime, "claude-1");
 		expect(afterLate?.turn).toEqual({ index: 1, id: "turn-1" });
-		expect(afterLate?.notice_shown).toBe(false);
-		const shown = await automaticRecall(runtime, {
-			...turn,
-			turnId: "turn-2",
-			startedAt: freezeMonotonic(runtime),
-		});
-		expect(shown.notice).toContain("vaultwire-memory enroll");
-		expect(await settlePendingFlush(5_000)).toBe(true);
-		expect((await readSession(runtime, "claude-1"))?.notice_shown).toBe(true);
+		expect(afterLate?.notice_shown).toBe(true);
 		expect(
 			await automaticRecall(runtime, {
 				...turn,
-				turnId: "turn-3",
+				turnId: "turn-2",
 				startedAt: freezeMonotonic(runtime),
 			}),
 		).toEqual({});

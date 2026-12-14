@@ -280,6 +280,17 @@ describe("handleHook in an unbound repository", () => {
 			false,
 		);
 	});
+
+	it("shows the enroll notice when a slow host start used the whole recall budget", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		const codex = await codexHome();
+		const env = environment(runtime, codex, {
+			startedAt: performance.now() - 10_000,
+		});
+		const output = await prompt(env, path, SID_A, codex);
+		expect(output?.systemMessage).toContain(`\`${ENROLL}\``);
+	});
 });
 
 describe("handleHook in a bound repository", () => {

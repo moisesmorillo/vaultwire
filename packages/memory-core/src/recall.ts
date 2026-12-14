@@ -2,11 +2,16 @@
  * Automatic recall before the first model response of a user turn, and deliberate recall for
  * the memory tool (agent-memory spec, "Recall when needed"). Automatic recall has one 700 ms
  * deadline measured from hook start. At the deadline it aborts the request, discards any late
- * result and returns no context.
+ * result and returns no context. The local turn start and the enroll notice are not network
+ * work, so the deadline does not drop them.
  * @packageDocumentation
  */
 import { performance } from "node:perf_hooks";
-import { activeBinding, sessionIdentity } from "@memory-core/binding";
+import {
+	type ActiveBinding,
+	activeBinding,
+	sessionIdentity,
+} from "@memory-core/binding";
 import { trackPendingWork } from "@memory-core/flush";
 import { formatReference } from "@memory-core/format";
 import { wireTurnId } from "@memory-core/ids";
@@ -25,6 +30,7 @@ import {
 	textFingerprint,
 	updateSession,
 } from "@memory-core/session";
+import type { RepositoryBinding } from "@memory-core/store";
 import type { MemorySnippet } from "@vaultwire/protocol";
 
 /** End-to-end deadline of automatic recall, from hook start, in milliseconds. */
@@ -116,6 +122,12 @@ function rememberRecalled(
  * the binding and the session identity, filters the prompt to terms, and recalls with the
  * remaining budget minus the return reserve. Returns `{}` on every failure, timeout, or empty
  * result. The first call in an unbound repository returns a notice once per session.
+ *
+ * The deadline covers only the network phase: the handshake, the token and the recall. The
+ * turn start is local (a git read and one session write, each with its own timeout), so it
+ * runs to its end even after the deadline. A slow host start therefore never drops the enroll
+ * notice (OAB-106). It only drops the recalled context: after the deadline no network call
+ * starts.
  */
 export async function automaticRecall(
 	runtime: MemoryRuntime,
@@ -125,6 +137,15 @@ export async function automaticRecall(
 	const deadline = turn.startedAt + RECALL_DEADLINE_MS;
 	/** Milliseconds left until the hook deadline. Negative after it. */
 	const remaining = () => deadline - clock();
+	const opened = await openTurn(runtime, turn).catch(() => undefined);
+	if (opened === undefined) return {};
+	if (opened.notice !== undefined) {
+		trackPendingWork(markNoticeShown(runtime, turn));
+		return { notice: opened.notice };
+	}
+	if (!opened.active.ok || opened.state.stopped !== null) return {};
+	const binding = opened.active.binding;
+	if (remaining() <= 0) return {};
 	const controller = new AbortController();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const expired = new Promise<RecallOutcome>((resolve) => {
@@ -144,18 +165,17 @@ export async function automaticRecall(
 		};
 		timer = setTimeout(arm, Math.max(0, remaining()));
 	});
-	const work = recallWithin(runtime, turn, remaining, controller.signal).catch(
-		(): RecallOutcome => ({}),
-	);
+	const work = recallWithin(
+		runtime,
+		turn,
+		binding,
+		opened.state,
+		remaining,
+		controller.signal,
+	).catch((): RecallOutcome => ({}));
 	trackPendingWork(work);
 	try {
-		const winner = await Promise.race([
-			work.then((outcome) => ({ outcome, inTime: true })),
-			expired.then((outcome) => ({ outcome, inTime: false })),
-		]);
-		if (winner.inTime && winner.outcome.notice)
-			trackPendingWork(markNoticeShown(runtime, turn));
-		return winner.outcome;
+		return await Promise.race([work, expired]);
 	} finally {
 		clearTimeout(timer);
 		controller.abort();
@@ -163,9 +183,8 @@ export async function automaticRecall(
 }
 
 /**
- * Record that the enroll notice reached the host. It runs only after the notice is returned
- * in time, so a late notice is never marked as shown. A failed write is ignored: the notice
- * then shows once more.
+ * Record that the enroll notice reached the host. A failed write is ignored: the notice then
+ * shows once more.
  */
 async function markNoticeShown(
 	runtime: MemoryRuntime,
@@ -177,13 +196,25 @@ async function markNoticeShown(
 	}));
 }
 
-/** Body of {@link automaticRecall}. It checks `signal` before each state write. */
-async function recallWithin(
+/** Result of the local turn start: the binding check, the new session state and any notice. */
+interface OpenedTurn {
+	/** Binding of the checkout, or why memory stays off. */
+	active: ActiveBinding;
+	/** Session state after the turn start. */
+	state: SessionState;
+	/** Enroll notice to show once, for an unbound repository. */
+	notice: string | undefined;
+}
+
+/**
+ * Open a new turn in the session state of `turn` and decide the enroll notice. It is local
+ * work only, bounded by the git and file lock timeouts, so no recall deadline applies to it.
+ * A session that moved to another binding stops.
+ */
+async function openTurn(
 	runtime: MemoryRuntime,
 	turn: RecallTurn,
-	remaining: () => number,
-	signal: AbortSignal,
-): Promise<RecallOutcome> {
+): Promise<OpenedTurn> {
 	const active = await activeBinding(runtime, turn.cwd);
 	let notice: string | undefined;
 	const state = await updateSession(runtime, turn, (current) => {
@@ -203,23 +234,36 @@ async function recallWithin(
 			notice = enrollNotice(turn.enrollCommand ?? DEFAULT_ENROLL_COMMAND);
 		return { ...next, binding_id: bindingId };
 	});
-	if (!active.ok || state.stopped !== null || signal.aborted)
-		return notice ? { notice } : {};
+	return { active, state, notice };
+}
+
+/**
+ * Network phase of {@link automaticRecall} for an open turn of an active binding. It checks
+ * `signal` before each state write.
+ */
+async function recallWithin(
+	runtime: MemoryRuntime,
+	turn: RecallTurn,
+	binding: RepositoryBinding,
+	state: SessionState,
+	remaining: () => number,
+	signal: AbortSignal,
+): Promise<RecallOutcome> {
 	const query = extractQueryTerms(turn.prompt);
 	if (query === null) return {};
 	const identity = await sessionIdentity(
 		runtime,
 		turn,
-		active.binding,
+		binding,
 		remaining() - RECALL_RETURN_RESERVE_MS,
 		signal,
 	);
 	if (identity === null || signal.aborted) return {};
-	const token = await accessToken(runtime, active.binding, signal);
+	const token = await accessToken(runtime, binding, signal);
 	const budget = Math.floor(remaining() - RECALL_RETURN_RESERVE_MS);
 	if (token === null || budget <= 0 || signal.aborted) return {};
 	const result = await recall(runtime, {
-		origin: active.binding.origin,
+		origin: binding.origin,
 		token,
 		timeoutMs: budget + RECALL_RETURN_RESERVE_MS / 2,
 		signal,

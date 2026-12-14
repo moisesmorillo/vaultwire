@@ -220,6 +220,37 @@ describe("automaticRecall", () => {
 		expect(second.context).toBeUndefined();
 	});
 
+	it("shows the enroll notice when a slow host start used the whole recall budget", async () => {
+		const { path } = await makeRepository();
+		const runtime = await testRuntime();
+		// The hook started 10 s ago on the runtime clock, so the deadline is over before the
+		// local binding check ends, as on a loaded hosted runner.
+		runtime.monotonic = () => 10_000;
+		const first = await automaticRecall(runtime, {
+			...turn(path, "parseRemote", "t1"),
+			startedAt: 0,
+		});
+		expect(first.notice).toContain("vaultwire-memory enroll");
+		const second = await automaticRecall(runtime, {
+			...turn(path, "parseRemote", "t2"),
+			startedAt: 0,
+		});
+		expect(second).toEqual({});
+	});
+
+	it("sends nothing to the service when the local checks end after the deadline", async () => {
+		const { service, runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([SNIPPET]),
+		});
+		runtime.monotonic = () => 10_000;
+		const result = await automaticRecall(runtime, {
+			...turn(repository.path, "check parseRemote"),
+			startedAt: 0,
+		});
+		expect(result).toEqual({});
+		expect(service.seen).toEqual([]);
+	});
+
 	it("stops memory for the session after a change to another repository", async () => {
 		const { service, runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([SNIPPET]),
