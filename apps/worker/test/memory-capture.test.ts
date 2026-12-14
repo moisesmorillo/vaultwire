@@ -7,6 +7,7 @@ import {
 	MemoryCaptureRequestSchema,
 } from "@vaultwire/protocol";
 import { memoryUuidV7 } from "@worker/application/memory-capture";
+import { MemoryInFlight } from "@worker/application/memory-in-flight";
 import {
 	MEMORY_PILOT_ROOT,
 	memoryFingerprint,
@@ -162,6 +163,7 @@ function captureStore(
 		now?: () => number;
 		projection?: MemoryProjection;
 		idBase?: number;
+		inFlight?: MemoryInFlight;
 	} = {},
 ): SqliteMemoryCapture {
 	let id = options.idBase ?? 0;
@@ -171,6 +173,7 @@ function captureStore(
 		now,
 		newMemoryId: () => uuidV7(now(), 0xf00000 + ++id),
 		limits: options.limits,
+		inFlight: options.inFlight,
 	});
 }
 
@@ -270,6 +273,23 @@ describe("memory capture transitions", () => {
 					.exec("SELECT admitted FROM memory_capture_sessions")
 					.one().admitted,
 			).toBe(1);
+		});
+	});
+
+	it("denies a capture at once while the capture slot is held, and writes nothing", async () => {
+		await withCapture((fixture) => {
+			const inFlight = new MemoryInFlight();
+			const held = inFlight.tryAcquire("capture");
+			const store = captureStore(fixture, { inFlight });
+			expect(store.capture(ADAPTER, createRequest(), true)).toMatchObject({
+				status: 429,
+				body: { error: "admission_limited" },
+			});
+			expect(pilotFiles(fixture)).toHaveLength(0);
+			expect(rows(fixture, "memory_capture_sessions")).toBe(0);
+			held?.();
+			expect(store.capture(ADAPTER, createRequest(), true).status).toBe(200);
+			expect(inFlight.tryAcquire("capture")).not.toBeNull();
 		});
 	});
 

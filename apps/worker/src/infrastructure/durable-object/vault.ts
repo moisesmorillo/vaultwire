@@ -99,6 +99,7 @@ import type {
 	MemoryReply,
 } from "@worker/application/memory";
 import { memoryUuidV7 } from "@worker/application/memory-capture";
+import { MemoryInFlight } from "@worker/application/memory-in-flight";
 import type {
 	MemoryClientRevocation,
 	MemoryOwnerActionOutcome,
@@ -274,13 +275,16 @@ export class Vault extends DurableObject<Env> {
 				memory: memoryProjection,
 			},
 		);
+		const memoryInFlight = new MemoryInFlight();
 		this.memoryRecallStore = new SqliteMemoryRecall(ctx.storage, {
 			projection: memoryProjection,
 			now: Date.now,
+			inFlight: memoryInFlight,
 		});
 		this.memoryCaptureStore = new SqliteMemoryCapture(ctx.storage, {
 			projection: memoryProjection,
 			now: Date.now,
+			inFlight: memoryInFlight,
 			newMemoryId: () =>
 				memoryUuidV7(Date.now(), (bytes) => {
 					bytes.set(crypto.getRandomValues(new Uint8Array(bytes.length)));

@@ -4,6 +4,7 @@ import {
 	type MemoryRecallRequest,
 	MemoryRecallResultSchema,
 } from "@vaultwire/protocol";
+import { MemoryInFlight } from "@worker/application/memory-in-flight";
 import { MEMORY_GENERAL_SCOPE } from "@worker/application/memory-notes";
 import {
 	type MemoryRecallReply,
@@ -124,10 +125,12 @@ function recallStore(
 	fixture: TextStoreFixture,
 	clock: { now: number } = { now: NOW },
 	projection = fixture.projection,
+	inFlight = new MemoryInFlight(),
 ): SqliteMemoryRecall {
 	return new SqliteMemoryRecall(fixture.storage, {
 		projection,
 		now: () => clock.now,
+		inFlight,
 	});
 }
 
@@ -425,6 +428,29 @@ describe("memory recall admission", () => {
 			clock.now = NOW + 60_000;
 			expect(store.recall(ADAPTER, next, true).status).toBe(200);
 			expect(rows(fixture, "memory_recall_window")).toBe(1);
+		});
+	});
+
+	it("denies a recall at once while two reads are in flight, and counts nothing", async () => {
+		await withRecall((fixture) => {
+			const inFlight = new MemoryInFlight();
+			const first = inFlight.tryAcquire("read");
+			inFlight.tryAcquire("read");
+			const store = recallStore(
+				fixture,
+				{ now: NOW },
+				fixture.projection,
+				inFlight,
+			);
+			expect(store.recall(ADAPTER, request(), true)).toMatchObject({
+				status: 429,
+				body: { error: "admission_limited" },
+			});
+			expect(rows(fixture, "memory_recall_sessions")).toBe(0);
+			expect(rows(fixture, "memory_recall_window")).toBe(0);
+			first?.();
+			expect(store.recall(ADAPTER, request(), true).status).toBe(200);
+			expect(inFlight.tryAcquire("read")).not.toBeNull();
 		});
 	});
 

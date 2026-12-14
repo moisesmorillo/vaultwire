@@ -5,6 +5,7 @@
  * note with its projection, and stores the receipt. A thrown error rolls back every row.
  * @packageDocumentation
  */
+
 import {
 	formatETag,
 	isMemoryCaptureKeyInWindow,
@@ -27,6 +28,7 @@ import {
 	passesCaptureContentChecks,
 	type RecalledText,
 } from "@worker/application/memory-capture";
+import { MemoryInFlight } from "@worker/application/memory-in-flight";
 import {
 	MEMORY_GENERAL_SCOPE,
 	MEMORY_NOTE_MAX_BYTES,
@@ -170,7 +172,7 @@ export class SqliteMemoryCapture {
 	 * @param storage - Native storage of the Vault. Schema 13 must be current.
 	 * @param ports - The projection that ordinary writes use (shared, so its watermark stays
 	 *   in step), the clock in Unix milliseconds, a source of fresh UUIDv7 memory and conflict
-	 *   IDs, and optional smaller limits.
+	 *   IDs, optional smaller limits, and the in-flight slots of the Vault (own slots without it).
 	 */
 	constructor(
 		private readonly storage: DurableObjectStorage,
@@ -179,16 +181,25 @@ export class SqliteMemoryCapture {
 			now: () => number;
 			newMemoryId: () => string;
 			limits?: Partial<MemoryCaptureLimits>;
+			inFlight?: MemoryInFlight;
 		},
 	) {
 		this.db = drizzle(storage, { schema: vaultSchema });
 		this.limits = { ...MEMORY_CAPTURE_LIMITS, ...ports.limits };
+		this.inFlight = ports.inFlight ?? new MemoryInFlight();
 	}
+
+	/** In-flight slots of the Vault. A new capture holds the capture slot while it runs. */
+	private readonly inFlight: MemoryInFlight;
+
+	/** Release of the capture slot that the running capture holds, if any. */
+	private releaseSlot?: () => void;
 
 	/**
 	 * Run one capture in one transaction and return its reply. The check order is the binding
 	 * order of the spec: authority, operation identity (already parsed), receipt, key window,
-	 * epoch, content, rate admission, capacity admission, then the transition table. A refusal
+	 * epoch, content, the in-flight capture slot, rate admission, capacity admission, then the
+	 * transition table. A refusal
 	 * writes nothing except an owner `capacity` issue. The receipt stores every `200` and `412`
 	 * reply, and the reply counts once for the session. Throws, after a full rollback, when the write
 	 * or its projection fails.
@@ -212,6 +223,9 @@ export class SqliteMemoryCapture {
 			if (capacity)
 				this.recordCapacityIssue(capacity.projectId, capacity.limit);
 			return error.reply;
+		} finally {
+			this.releaseSlot?.();
+			this.releaseSlot = undefined;
 		}
 	}
 
@@ -296,6 +310,9 @@ export class SqliteMemoryCapture {
 			)
 		)
 			return memoryFailureReply("invalid_candidate");
+		const release = this.inFlight.tryAcquire("capture");
+		if (release === null) return memoryFailureReply("admission_limited");
+		this.releaseSlot = release;
 		const rate = this.rateRefusal(tx, context, request.session, now);
 		if (rate) return rate;
 		let prior: PriorHead | null = null;

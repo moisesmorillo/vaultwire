@@ -16,6 +16,7 @@ import {
 	type MemoryRecallReply,
 	memoryFailureReply,
 } from "@worker/application/memory";
+import { MemoryInFlight } from "@worker/application/memory-in-flight";
 import { MEMORY_GENERAL_SCOPE } from "@worker/application/memory-notes";
 import {
 	decideMemoryRecallAdmission,
@@ -83,18 +84,24 @@ export class SqliteMemoryRecall {
 	 * runs.
 	 *
 	 * @param storage - Vault storage. The store writes only the recall count tables.
-	 * @param ports - The memory projection (flag, registry reads, coverage) and the clock in Unix
-	 *   milliseconds.
+	 * @param ports - The memory projection (flag, registry reads, coverage), the clock in Unix
+	 *   milliseconds, and the in-flight slots of the Vault. Without `inFlight`, the store uses its
+	 *   own slots.
 	 */
 	constructor(
 		private readonly storage: DurableObjectStorage,
 		private readonly ports: {
 			projection: MemoryProjection;
 			now: () => number;
+			inFlight?: MemoryInFlight;
 		},
 	) {
 		this.db = drizzle(storage, { schema: vaultSchema });
+		this.inFlight = ports.inFlight ?? new MemoryInFlight();
 	}
+
+	/** In-flight slots of the Vault. A recall holds one read slot while it runs. */
+	private readonly inFlight: MemoryInFlight;
 
 	/**
 	 * Run one recall of `POST /memory/v1/recall`. A request with `budget_ms` is automatic, one
@@ -136,7 +143,8 @@ export class SqliteMemoryRecall {
 
 	/**
 	 * Body of both entry points in one transaction. Order: authority, the memory flag, the project
-	 * label and the vault epoch, admission and counts, then the registry reads and the ranking.
+	 * label and the vault epoch, one in-flight read slot, admission and counts, then the registry
+	 * reads and the ranking.
 	 * Every refusal comes before the count writes, so a refusal writes nothing.
 	 */
 	private run(
@@ -144,6 +152,31 @@ export class SqliteMemoryRecall {
 		query: string,
 		recallEnabled: boolean,
 		admission: RecallAdmissionInput,
+	): MemoryRecallReply {
+		const slot: { release?: () => void } = {};
+		try {
+			return this.runInTransaction(
+				context,
+				query,
+				recallEnabled,
+				admission,
+				slot,
+			);
+		} finally {
+			slot.release?.();
+		}
+	}
+
+	/**
+	 * Transaction of {@link run}. It stores the release of the read slot in `slot`, so the caller
+	 * frees the slot after the transaction ends.
+	 */
+	private runInTransaction(
+		context: MemoryAuthorizationContext,
+		query: string,
+		recallEnabled: boolean,
+		admission: RecallAdmissionInput,
+		slot: { release?: () => void },
 	): MemoryRecallReply {
 		return this.db.transaction((tx) => {
 			const authority = decideMemoryRecallAuthority({
@@ -173,6 +206,9 @@ export class SqliteMemoryRecall {
 				.all()[0]?.value;
 			if (label === undefined || epoch === undefined)
 				return memoryFailureReply("unbound");
+			const release = this.inFlight.tryAcquire("read");
+			if (release === null) return memoryFailureReply("admission_limited");
+			slot.release = release;
 			if (!this.admit(tx, context.grant_id, admission))
 				return memoryFailureReply("capped");
 			const candidates = [
