@@ -15,9 +15,10 @@ import {
  * adds the capture session counts (`memory_capture_sessions`). Version 14 adds the signed
  * attachment transfer grants (`transfer_grants`). Version 15 adds the nullable admission route
  * to `operation_admissions`. Version 16 adds the recall counts (`memory_recall_sessions` and
- * `memory_recall_window`).
+ * `memory_recall_window`). Version 17 adds the nullable folder-guide records to
+ * `transfer_grants`.
  */
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
 
 /** Narrow FTS5 DDL unsupported by the relational model and kept at its engine-specific seam. */
 const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
@@ -66,18 +67,33 @@ const GENERATED_ROUTE_STATEMENT =
 	"ALTER TABLE `operation_admissions` ADD `route` text;";
 
 /**
- * Generated `CREATE` statements in chain order, without the route statement. Schemas 6 to 14
- * derive from these, so they keep the exact pre-15 `operation_admissions` DDL.
+ * The generated chain's statement that adds the grant guide records. The runtime never runs it:
+ * it runs {@link GUIDE_RECORDS_COLUMN} instead, with the same column type.
+ */
+const GENERATED_GUIDE_RECORDS_STATEMENT =
+	"ALTER TABLE `transfer_grants` ADD `guide_records` text;";
+
+/** Generated `ALTER` statements that the runtime replaces with its own column definitions. */
+const GENERATED_ALTER_STATEMENTS: readonly string[] = [
+	GENERATED_ROUTE_STATEMENT,
+	GENERATED_GUIDE_RECORDS_STATEMENT,
+];
+
+/**
+ * Generated `CREATE` statements in chain order, without the two `ALTER` statements. Schemas 6
+ * to 16 derive from these, so they keep the exact pre-15 `operation_admissions` DDL and the
+ * exact pre-17 `transfer_grants` DDL.
  *
  * @throws At module load when the chain holds any other non-`CREATE` statement, so a new
  * migration cannot be dropped silently.
  */
 const RELATIONAL_CREATE_STATEMENTS: readonly string[] = (() => {
 	const statements = RELATIONAL_SCHEMA_STATEMENTS.filter(
-		(statement) => statement !== GENERATED_ROUTE_STATEMENT,
+		(statement) => !GENERATED_ALTER_STATEMENTS.includes(statement),
 	);
 	if (
-		statements.length !== RELATIONAL_SCHEMA_STATEMENTS.length - 1 ||
+		statements.length !==
+			RELATIONAL_SCHEMA_STATEMENTS.length - GENERATED_ALTER_STATEMENTS.length ||
 		statements.some((statement) => !/^CREATE\s/.test(statement))
 	)
 		throw new Error("Unexpected relational migration statement");
@@ -117,11 +133,52 @@ const OPERATION_ADMISSIONS_SCHEMA = (() => {
 	);
 })();
 
-/** Current relational DDL: every generated table and index with the schema-15 admission table. */
-const RELATIONAL_SCHEMA = RELATIONAL_CREATE_STATEMENTS.map((statement) =>
+/**
+ * Schema-16 relational DDL: every generated table and index with the schema-15 admission table
+ * and the pre-17 transfer grant table. Schema 15 is this list without the recall objects.
+ */
+const RELATIONAL_SCHEMA_16 = RELATIONAL_CREATE_STATEMENTS.map((statement) =>
 	statement === OPERATION_ADMISSIONS_SCHEMA_14
 		? OPERATION_ADMISSIONS_SCHEMA
 		: statement,
+);
+
+/**
+ * Schema-17 column definition of the folder-guide records of a transfer grant. `NULL` marks a
+ * download grant or a legacy upload grant from before schema 17.
+ */
+const GUIDE_RECORDS_COLUMN = "guide_records TEXT";
+
+/** Frozen schema-14 through schema-16 transfer grant table, as generated. */
+const TRANSFER_GRANTS_SCHEMA_16 = RELATIONAL_CREATE_STATEMENTS.find(
+	(statement) => statement.startsWith("CREATE TABLE `transfer_grants`"),
+);
+
+/** Text in the frozen transfer grant table after which SQLite places an added column. */
+const GRANT_COLUMNS_END = "`used_at` integer,\n\tCONSTRAINT";
+
+/**
+ * Current transfer grant table. SQLite stores `ALTER TABLE ... ADD COLUMN` by inserting the
+ * column definition before the first table constraint, so this exact spelling equals an
+ * upgraded schema-16 catalog.
+ *
+ * @throws At module load when the generated table no longer has the expected shape.
+ */
+const TRANSFER_GRANTS_SCHEMA = (() => {
+	if (
+		TRANSFER_GRANTS_SCHEMA_16 === undefined ||
+		TRANSFER_GRANTS_SCHEMA_16.split(GRANT_COLUMNS_END).length !== 2
+	)
+		throw new Error("Unexpected transfer grant DDL");
+	return TRANSFER_GRANTS_SCHEMA_16.replace(
+		GRANT_COLUMNS_END,
+		`\`used_at\` integer, ${GUIDE_RECORDS_COLUMN},\n\tCONSTRAINT`,
+	);
+})();
+
+/** Current relational DDL: the schema-16 DDL with the schema-17 transfer grant table. */
+const RELATIONAL_SCHEMA = RELATIONAL_SCHEMA_16.map((statement) =>
+	statement === TRANSFER_GRANTS_SCHEMA_16 ? TRANSFER_GRANTS_SCHEMA : statement,
 );
 
 /** Relational DDL introduced only by schema 8. */
@@ -269,9 +326,16 @@ const SCHEMA_14 = [
 
 /** Exact schema-15 catalog before the recall tables. */
 const SCHEMA_15 = [
-	...RELATIONAL_SCHEMA.filter(
+	...RELATIONAL_SCHEMA_16.filter(
 		(statement) => !RECALL_SCHEMA.includes(statement),
 	),
+	FTS_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA,
+].join("\n");
+
+/** Exact schema-16 catalog before the transfer grant guide records. */
+const SCHEMA_16 = [
+	...RELATIONAL_SCHEMA_16,
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");
@@ -374,7 +438,7 @@ function isCanonicalSafeInteger(value: string, nonNegative: boolean): boolean {
 }
 
 /**
- * Creates a fresh schema-16 vault, upgrades exact schema-6 through schema-15 stores, or validates schema 16.
+ * Creates a fresh schema-17 vault, upgrades exact schema-6 through schema-16 stores, or validates schema 17.
  * Older and unsupported stores fail without repair, replacement, or epoch changes.
  * All DDL and initial metadata writes run synchronously in one Durable SQLite transaction.
  * @param storage - The native storage belonging to this vault Durable Object.
@@ -442,6 +506,8 @@ export function initializeVaultStorage(
 			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA_15, "15");
 			upgradeSchema15(tx);
+			validateCurrentSchema(tx, SCHEMA_16, "16");
+			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -466,6 +532,8 @@ export function initializeVaultStorage(
 			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA_15, "15");
 			upgradeSchema15(tx);
+			validateCurrentSchema(tx, SCHEMA_16, "16");
+			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -488,6 +556,8 @@ export function initializeVaultStorage(
 			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA_15, "15");
 			upgradeSchema15(tx);
+			validateCurrentSchema(tx, SCHEMA_16, "16");
+			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -508,6 +578,8 @@ export function initializeVaultStorage(
 			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA_15, "15");
 			upgradeSchema15(tx);
+			validateCurrentSchema(tx, SCHEMA_16, "16");
+			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -526,6 +598,8 @@ export function initializeVaultStorage(
 			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA_15, "15");
 			upgradeSchema15(tx);
+			validateCurrentSchema(tx, SCHEMA_16, "16");
+			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -542,6 +616,8 @@ export function initializeVaultStorage(
 			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA_15, "15");
 			upgradeSchema15(tx);
+			validateCurrentSchema(tx, SCHEMA_16, "16");
+			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -556,6 +632,8 @@ export function initializeVaultStorage(
 			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA_15, "15");
 			upgradeSchema15(tx);
+			validateCurrentSchema(tx, SCHEMA_16, "16");
+			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -568,6 +646,8 @@ export function initializeVaultStorage(
 			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA_15, "15");
 			upgradeSchema15(tx);
+			validateCurrentSchema(tx, SCHEMA_16, "16");
+			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -578,6 +658,8 @@ export function initializeVaultStorage(
 			upgradeSchema14(tx);
 			validateCurrentSchema(tx, SCHEMA_15, "15");
 			upgradeSchema15(tx);
+			validateCurrentSchema(tx, SCHEMA_16, "16");
+			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -586,6 +668,16 @@ export function initializeVaultStorage(
 			readAndValidateMetadata(tx, "15");
 			validateExpectedObjects(actualObjects, SCHEMA_15);
 			upgradeSchema15(tx);
+			validateCurrentSchema(tx, SCHEMA_16, "16");
+			upgradeSchema16(tx);
+			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
+			return;
+		}
+		if (version === "16") {
+			rejectUnexpectedCatalogObjects(catalogObjects, tableKinds, SCHEMA_16);
+			readAndValidateMetadata(tx, "16");
+			validateExpectedObjects(actualObjects, SCHEMA_16);
+			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -789,6 +881,20 @@ function upgradeSchema14(tx: VaultTransaction): void {
 function upgradeSchema15(tx: VaultTransaction): void {
 	for (const statement of RECALL_SCHEMA) tx.run(sql.raw(statement));
 	tx.run(sql`UPDATE meta SET value = '16' WHERE key = 'schema_version'`);
+}
+
+/**
+ * Upgrade one exact schema-16 store to schema 17: add the nullable folder-guide records of a
+ * transfer grant. Existing grant rows read `NULL`. An upload grant with `NULL` reads as an empty
+ * record set, so it publishes only under an empty guide chain. No row, epoch, or other metadata
+ * changes. A Worker built before schema 17 rejects the upgraded store, so recovery after
+ * deployment is roll-forward only.
+ */
+function upgradeSchema16(tx: VaultTransaction): void {
+	tx.run(
+		sql.raw(`ALTER TABLE transfer_grants ADD COLUMN ${GUIDE_RECORDS_COLUMN}`),
+	);
+	tx.run(sql`UPDATE meta SET value = '17' WHERE key = 'schema_version'`);
 }
 
 /** Validate catalog objects and metadata after one atomic version upgrade. */

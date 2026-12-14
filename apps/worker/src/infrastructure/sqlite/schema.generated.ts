@@ -60,4 +60,5 @@ export const RELATIONAL_SCHEMA_STATEMENTS = [
 	"CREATE INDEX `memory_recall_sessions_updated` ON `memory_recall_sessions` (`updated_at`);",
 	"CREATE TABLE `memory_recall_window` (\n\t`id` integer PRIMARY KEY NOT NULL,\n\t`grant_id` text NOT NULL,\n\t`at` integer NOT NULL\n);",
 	"CREATE INDEX `memory_recall_window_grant_at` ON `memory_recall_window` (`grant_id`,`at`);",
+	"ALTER TABLE `transfer_grants` ADD `guide_records` text;",
 ] as const;

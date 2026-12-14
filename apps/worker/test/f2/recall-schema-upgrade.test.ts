@@ -3,6 +3,7 @@ import {
 	initializeVaultStorage,
 	SCHEMA_VERSION,
 } from "@worker/infrastructure/sqlite/schema";
+import { dropTransferGrantGuideRecords } from "@worker/test-fixtures/admission";
 import { dropRecallTables } from "@worker/test-fixtures/memory-schema";
 import { describe, expect, it, vi } from "vitest";
 
@@ -32,9 +33,13 @@ function metaValue(storage: DurableObjectStorage, key: string): unknown {
 		.toArray()[0]?.value;
 }
 
-/** Turn an initialized vault into an exact schema-15 store by removing the recall tables. */
+/**
+ * Turn an initialized vault into an exact schema-15 store by removing the recall tables and the
+ * schema-17 grant guide records column.
+ */
 function downgradeToSchema15(storage: DurableObjectStorage): void {
 	dropRecallTables(storage);
+	dropTransferGrantGuideRecords(storage);
 	storage.sql.exec("UPDATE meta SET value = '15' WHERE key = 'schema_version'");
 }
 
@@ -56,10 +61,10 @@ function freshVault(label: string) {
 }
 
 describe("schema-16 recall tables", () => {
-	it("creates both tables in a fresh vault at schema 16", async () => {
-		expect(SCHEMA_VERSION).toBe(16);
+	it("creates both tables in a fresh vault at schema 17", async () => {
+		expect(SCHEMA_VERSION).toBe(17);
 		await runInDurableObject(freshVault("recall-fresh"), (_instance, state) => {
-			expect(metaValue(state.storage, "schema_version")).toBe("16");
+			expect(metaValue(state.storage, "schema_version")).toBe("17");
 			expect(recallTables(state.storage)).toEqual([
 				"memory_recall_sessions",
 				"memory_recall_window",
@@ -95,7 +100,7 @@ describe("schema-16 recall tables", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "16" } : row,
+						row.key === "schema_version" ? { ...row, value: "17" } : row,
 					),
 				);
 				expect(
@@ -139,6 +144,7 @@ describe("schema-16 recall tables", () => {
 			freshVault("recall-unexpected"),
 			(_instance, state) => {
 				const storage = state.storage;
+				dropTransferGrantGuideRecords(storage);
 				storage.sql.exec(
 					"UPDATE meta SET value = '15' WHERE key = 'schema_version'",
 				);

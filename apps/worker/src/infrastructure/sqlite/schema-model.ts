@@ -692,6 +692,15 @@ export const transferGrants = sqliteTable(
 		createdAt: integer("created_at").notNull(),
 		expiresAt: integer("expires_at").notNull(),
 		usedAt: integer("used_at"),
+		/**
+		 * Folder-guide records of an upload grant (schema 17), as a JSON array. It holds the
+		 * `{epoch, path, rev}` of each guide in the live chain of `path` when the grant passed the
+		 * write gate at issue. At most 8, nearest the root first. `[]` when no gate ran or the
+		 * chain was empty.
+		 * A download grant stores `NULL`. `NULL` on an upload grant marks a legacy row from before
+		 * schema 17 and reads as an empty record set.
+		 */
+		guideRecords: text("guide_records"),
 	},
 	(table) => [
 		check(

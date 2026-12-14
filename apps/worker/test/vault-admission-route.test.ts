@@ -25,6 +25,7 @@ import { SqliteTextStore } from "@worker/infrastructure/sqlite/text-files";
 import {
 	clearTestVault,
 	dropAdmissionRoute,
+	dropTransferGrantGuideRecords,
 } from "@worker/test-fixtures/admission";
 import { dropRecallTables } from "@worker/test-fixtures/memory-schema";
 import {
@@ -605,6 +606,7 @@ describe("admission route", () => {
 			expect(committed).toMatchObject({ ok: true });
 			dropAdmissionRoute(storage);
 			dropRecallTables(storage);
+			dropTransferGrantGuideRecords(storage);
 			storage.sql.exec(
 				"UPDATE meta SET value = '14' WHERE key = 'schema_version'",
 			);

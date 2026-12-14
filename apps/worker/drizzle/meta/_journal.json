@@ -64,6 +64,13 @@
 			"when": 1797220020213,
 			"tag": "0008_lyrical_vector",
 			"breakpoints": true
+		},
+		{
+			"idx": 9,
+			"version": "6",
+			"when": 1797225697692,
+			"tag": "0009_wide_killraven",
+			"breakpoints": true
 		}
 	]
 }
