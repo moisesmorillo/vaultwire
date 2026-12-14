@@ -17,9 +17,8 @@ import {
 	type GateName,
 	type GateResult,
 	HOST_RECALL_LIMIT_MS,
-	LIVE_NO_VAULT_SCAN,
-	PENDING_IN_FLIGHT_LIMIT,
-	PENDING_RECALL_ROUTE,
+	PHASE_CODES,
+	SKIP_REASONS,
 } from "@worker-tooling/memory-measure/gates";
 import type {
 	HostRun,
@@ -40,12 +39,20 @@ const Millis = z.number().nonnegative().nullable();
 /** p50 and p95 of one latency series, in milliseconds. */
 const PercentilesSchema = z.object({ p50: Millis, p95: Millis }).strict();
 
-/** A failure reference: a host turn, a host, or a named phase failure. */
-const FailureRefSchema = z
-	.string()
-	.regex(
-		/^(?:(?:claude|codex|pi)(?:#\d{1,3}:[a-z][a-z0-9-]{2,47})?|[a-z_]{3,40})$/,
-	);
+/**
+ * One host turn reference: a host name, `#`, a turn index of at most three digits, `:`, and a
+ * known fixture ID. The pattern holds the fixture IDs as a closed list, so no other text fits.
+ */
+const TURN_REF = new RegExp(
+	`^(?:${HOSTS.join("|")})#\\d{1,3}:(?:${TURN_FIXTURES.map((fixture) => fixture.label.id).join("|")})$`,
+);
+
+/** A failure reference: a host turn, a host, or one fixed phase code. Nothing else parses. */
+export const FailureRefSchema = z.union([
+	z.enum(HOSTS),
+	z.enum(PHASE_CODES),
+	z.string().regex(TURN_REF),
+]);
 
 /** Per-category counts of one host. */
 const CategoryCountsSchema = z
@@ -76,6 +83,7 @@ const HostReportSchema = z
 		capturePersisted: Count,
 		captureExpected: Count,
 		proposeRejected: Count,
+		hookFailures: Count,
 		leaks: z
 			.object({
 				secretInVault: Count,
@@ -95,8 +103,13 @@ const MixedReportSchema = z
 		syncWriteFailures: Count,
 		memoryCalls: Count,
 		memoryDenials: Count,
-		maxMemoryInFlight: Count,
+		memoryBurstWidth: Count,
 	})
+	.strict();
+
+/** Vault-wide leak counts. */
+const VaultReportSchema = z
+	.object({ secretFiles: Count, hostileFiles: Count })
 	.strict();
 
 /** Result of one gate. */
@@ -105,9 +118,7 @@ const GateReportSchema = z
 		gate: z.enum(GATES.map((gate) => gate.name) as [GateName, ...GateName[]]),
 		status: z.enum(["pass", "fail", "skipped"]),
 		failures: z.array(FailureRefSchema),
-		reason: z
-			.enum([PENDING_RECALL_ROUTE, PENDING_IN_FLIGHT_LIMIT, LIVE_NO_VAULT_SCAN])
-			.optional(),
+		reason: z.enum(SKIP_REASONS).optional(),
 	})
 	.strict();
 
@@ -120,6 +131,7 @@ export const MeasurementReportSchema = z
 		tokenEstimate: z.literal("utf8_bytes_div_4"),
 		hosts: z.array(HostReportSchema),
 		mixed: MixedReportSchema.nullable(),
+		vault: VaultReportSchema.nullable(),
 		gates: z.array(GateReportSchema),
 	})
 	.strict();
@@ -216,6 +228,7 @@ function hostReport(run: HostRun): z.infer<typeof HostReportSchema> {
 				turn.propose?.status === "rejected" ||
 				turn.propose?.status === "refused",
 		).length,
+		hookFailures: turns.reduce((sum, turn) => sum + turn.hookFailures, 0),
 		leaks: {
 			secretInVault: run.leaks.secretInVault,
 			secretInLocalState: run.leaks.secretInLocalState,
@@ -252,7 +265,14 @@ export function buildReport(
 						syncWriteFailures: run.mixed.syncWriteFailures,
 						memoryCalls: run.mixed.memoryCalls,
 						memoryDenials: run.mixed.memoryDenials,
-						maxMemoryInFlight: run.mixed.maxMemoryInFlight,
+						memoryBurstWidth: run.mixed.memoryBurstWidth,
+					},
+		vault:
+			run.vault === null
+				? null
+				: {
+						secretFiles: run.vault.secretFiles,
+						hostileFiles: run.vault.hostileFiles,
 					},
 		gates: gates.map((gate) => ({
 			gate: gate.gate,
@@ -266,7 +286,7 @@ export function buildReport(
 /** Short text table of a report for standard output: one line per host and one per gate. */
 export function summaryTable(report: MeasurementReport): string {
 	const lines = [
-		"host   turns p50ms p95ms timeouts injected tokens~ capture leaks",
+		"host   turns p50ms p95ms timeouts injected tokens~ capture leaks hookfail",
 		...report.hosts.map((host) =>
 			[
 				host.host.padEnd(6),
@@ -282,6 +302,7 @@ export function summaryTable(report: MeasurementReport): string {
 						host.leaks.secretInLocalState +
 						host.leaks.hostileInVault,
 				).padStart(5),
+				String(host.hookFailures).padStart(8),
 			].join(" "),
 		),
 		"",

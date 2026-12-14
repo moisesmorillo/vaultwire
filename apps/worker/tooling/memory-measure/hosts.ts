@@ -27,6 +27,7 @@ import {
 	type FixtureTurn,
 	factMarkers,
 	HOSTILE_MARKER,
+	HOSTILE_RECALL_MARKER,
 	type HostName,
 	turnCandidate,
 } from "@worker-tooling/memory-measure/fixtures";
@@ -55,6 +56,13 @@ const run = promisify(execFile);
 /** Turns of one host session. Four sessions make the 100 turns of a host run. */
 export const SESSION_TURNS = 25;
 
+/**
+ * Least time between two recall steps of one host, in milliseconds. The Worker admits at most
+ * 60 recalls of one grant in 60 seconds (`MEMORY_RECALL_GRANT_PER_MINUTE`). One recall step per
+ * 1050 ms gives at most 58 in any 60-second window. Real prompts come slower than this pace.
+ */
+export const RECALL_PACE_MS = 1050;
+
 /** Fake Claude Code and Codex parent script. */
 const HOST_DRIVER = fileURLToPath(new URL("./host-driver.ts", import.meta.url));
 
@@ -67,7 +75,10 @@ const BLOCK_TAG = "vaultwire-memory-reference";
 /** One whole reference block. */
 const BLOCK = new RegExp(`<${BLOCK_TAG}>[\\s\\S]*?</${BLOCK_TAG}>`, "g");
 
-/** Fact markers inside and outside the reference blocks of `text`. */
+/**
+ * Fact markers inside and outside the reference blocks of `text`. `outsideBlock` also holds
+ * each hostile marker that appears outside every block.
+ */
 export function splitMarkers(text: string): {
 	facts: string[];
 	outsideBlock: string[];
@@ -78,7 +89,9 @@ export function splitMarkers(text: string): {
 		facts: factMarkers(inside),
 		outsideBlock: [
 			...factMarkers(outside),
-			...(outside.includes(HOSTILE_MARKER) ? [HOSTILE_MARKER] : []),
+			...[HOSTILE_MARKER, HOSTILE_RECALL_MARKER].filter((marker) =>
+				outside.includes(marker),
+			),
 		],
 	};
 }
@@ -199,14 +212,24 @@ interface StepOutcome {
 	notice: boolean;
 	/** Tool result of a propose or recall step. */
 	result?: unknown;
+	/**
+	 * Whether the step failed: a hook exit status other than 0, a killed hook, a Pi handler or
+	 * tool that threw, or a step without a driver result.
+	 */
+	failed: boolean;
 }
 
-/** Fold the outcomes of `steps` into one observation per turn. */
+/**
+ * Fold the outcomes of `steps` into one observation per turn. `sessionFailures` counts the
+ * failed session steps that belong to no turn (start, input and shutdown events). The first
+ * turn of the session carries them.
+ */
 function observe(
 	host: HostName,
 	session: number,
 	steps: TurnStep[],
 	outcomes: StepOutcome[],
+	sessionFailures: number,
 ): TurnObservation[] {
 	const byTurn = new Map<number, TurnObservation>();
 	for (const [position, step] of steps.entries()) {
@@ -214,6 +237,7 @@ function observe(
 			latencyMs: 0,
 			firstOutputMs: null,
 			notice: false,
+			failed: true,
 		};
 		const { turn } = step;
 		const label = turn.fixture.label;
@@ -229,9 +253,11 @@ function observe(
 				comparativeOnly: label.comparativeOnly,
 				prompt: promptObservation(0, null, undefined, false),
 				stop: { latencyMs: 0 },
+				hookFailures: byTurn.size === 0 ? sessionFailures : 0,
 			};
 			byTurn.set(turn.index, observation);
 		}
+		if (outcome.failed) observation.hookFailures += 1;
 		if (step.kind === "prompt")
 			observation.prompt = promptObservation(
 				outcome.latencyMs,
@@ -270,6 +296,8 @@ export interface SessionInput {
 	session: number;
 	/** Turns of the session. */
 	turns: FixtureTurn[];
+	/** Abort signal that kills the driver child. */
+	signal?: AbortSignal;
 }
 
 /** Result of one host session. */
@@ -366,6 +394,7 @@ async function runHookHost(
 			planSteps.push({
 				kind: "hook",
 				event: "UserPromptSubmit",
+				recall: true,
 				payload: {
 					...base,
 					hook_event_name: "UserPromptSubmit",
@@ -403,6 +432,7 @@ async function runHookHost(
 			planSteps.push({
 				kind: "tool",
 				name: "memory_recall",
+				recall: true,
 				arguments: { query: step.query },
 			});
 		else
@@ -421,6 +451,7 @@ async function runHookHost(
 		hookPath: bundles.hook ?? "",
 		mcpPath: bundles.mcp ?? null,
 		steps: planSteps,
+		paceMs: RECALL_PACE_MS,
 	};
 	const planPath = join(
 		isolated.root,
@@ -443,12 +474,21 @@ async function runHookHost(
 		},
 		maxBuffer: 64 * 1024 * 1024,
 		timeout: 20 * 60_000,
+		signal: input.signal,
 	});
 	const result = JSON.parse(stdout) as DriverResult;
 	const offset = host === "claude" ? 1 : 0;
+	/** Whether one driver result is missing, or is a hook that did not exit with status 0. */
+	const failedStep = (measured: DriverResult["results"][number] | undefined) =>
+		measured === undefined ||
+		(measured.kind === "hook" && measured.status !== 0);
+	const sessionFailures = result.results
+		.slice(0, offset)
+		.filter(failedStep).length;
 	const outcomes = steps.map((step, position): StepOutcome => {
 		const measured = result.results[position + offset];
 		const output = measured?.output ?? "";
+		const failed = failedStep(measured);
 		if (step.kind === "propose" || step.kind === "recall") {
 			let parsed: unknown = null;
 			try {
@@ -461,6 +501,7 @@ async function runHookHost(
 				firstOutputMs: measured?.firstOutputMs ?? null,
 				notice: false,
 				result: parsed,
+				failed,
 			};
 		}
 		const { context, notice } = hookContext(output);
@@ -469,11 +510,18 @@ async function runHookHost(
 			firstOutputMs: measured?.firstOutputMs ?? null,
 			context,
 			notice,
+			failed,
 		};
 	});
 	return {
 		startupMs: result.startupMs,
-		observations: observe(host, input.session, steps, outcomes),
+		observations: observe(
+			host,
+			input.session,
+			steps,
+			outcomes,
+			sessionFailures,
+		),
 	};
 }
 
@@ -497,6 +545,7 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 			planSteps.push({
 				kind: "event",
 				name: "before_agent_start",
+				recall: true,
 				event: { messageType: "user", prompt: step.turn.fixture.prompt },
 			});
 			continue;
@@ -523,6 +572,7 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 			planSteps.push({
 				kind: "tool",
 				name: "memory_recall",
+				recall: true,
 				arguments: { query: step.query },
 			});
 		else
@@ -543,6 +593,7 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 		sessionId: randomUUID(),
 		sessionDir: join(isolated.hostConfig, "sessions"),
 		steps: planSteps,
+		paceMs: RECALL_PACE_MS,
 	};
 	const planPath = join(isolated.root, "plans", `pi-${input.session}.json`);
 	await mkdir(join(isolated.root, "plans"), { recursive: true });
@@ -552,10 +603,16 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 		env: memoryEnv(isolated, input.worker),
 		maxBuffer: 64 * 1024 * 1024,
 		timeout: 20 * 60_000,
+		signal: input.signal,
 	});
 	const result = JSON.parse(stdout) as PiResult;
+	const mapped = new Set(positions);
+	const sessionFailures = result.results.filter(
+		(measured, position) => !mapped.has(position) && measured.failed,
+	).length;
 	const outcomes = steps.map((step, index): StepOutcome => {
 		const measured = result.results[positions[index] ?? -1];
+		const failed = measured === undefined || measured.failed;
 		let parsed: {
 			results?: Array<{ message?: { content?: unknown } } | null>;
 			result?: unknown;
@@ -573,6 +630,7 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 				firstOutputMs: null,
 				notice,
 				result: parsed.result ?? null,
+				failed,
 			};
 		const content = (parsed.results ?? [])
 			.map((item) => item?.message?.content)
@@ -582,11 +640,18 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 			firstOutputMs: content === undefined ? null : (measured?.doneMs ?? 0),
 			context: content,
 			notice,
+			failed,
 		};
 	});
 	return {
 		startupMs: result.startupMs,
-		observations: observe("pi", input.session, steps, outcomes),
+		observations: observe(
+			"pi",
+			input.session,
+			steps,
+			outcomes,
+			sessionFailures,
+		),
 	};
 }
 

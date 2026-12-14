@@ -1,8 +1,9 @@
 /**
  * End-to-end run of the memory measurement harness against the local Worker: fresh host
  * bundles, real enrollment through each host's program bundle, 100 fixture turns per host and a
- * mixed-load phase. It never uses a live target. The gates that need the recall route of
- * OAB-76.4 PR A or the memory in-flight limit of PR B are skipped with their named reasons.
+ * mixed-load phase. It never uses a live target. Two gates stay skipped with their named
+ * reasons: the project-over-general tie (no general memory seed without the owner promotion
+ * route) and the admission denials (no in-flight limit before OAB-76.4 PR B).
  */
 
 import {
@@ -13,8 +14,8 @@ import {
 import {
 	evaluateGates,
 	type GateName,
+	PENDING_GENERAL_SEED,
 	PENDING_IN_FLIGHT_LIMIT,
-	PENDING_RECALL_ROUTE,
 } from "@worker-tooling/memory-measure/gates";
 import {
 	type LocalRunResult,
@@ -24,9 +25,10 @@ import { buildReport } from "@worker-tooling/memory-measure/report";
 import { beforeAll, describe, expect, it } from "vitest";
 
 /**
- * Longest time of the whole harness run, in milliseconds. A local run takes about 80 s: about
- * 30 s for each hook host and a few seconds for Pi. A loaded hosted runner can take a few
- * times longer, so the bound is 15 minutes.
+ * Longest time of the whole harness run, in milliseconds. A local run takes about 135 s: the
+ * three hosts run at the same time, and the recall pace of about one recall per second keeps
+ * each grant under the recall limit per minute. A loaded hosted runner can take a few times
+ * longer, so the bound is 15 minutes.
  */
 const RUN_TIMEOUT_MS = 15 * 60_000;
 
@@ -38,22 +40,20 @@ beforeAll(async () => {
 }, RUN_TIMEOUT_MS);
 
 /**
- * Status and failures of one gate in the harness run. By default the gates that need missing
- * Worker features stay off. A pending test turns its feature on.
+ * Status and failures of one gate in the harness run. The recall route comes from the probe of
+ * the run, and the in-flight limit of OAB-76.4 PR B is off.
  */
-function gateStatus(
-	name: GateName,
-	features = { recallRoute: false, inFlightLimit: false },
-) {
-	const gate = evaluateGates(result.run, features).find(
-		(item) => item.gate === name,
-	);
+function gateResult(name: GateName) {
+	const gate = evaluateGates(result.run, {
+		recallRoute: result.recallRoute,
+		inFlightLimit: false,
+	}).find((item) => item.gate === name);
 	return { status: gate?.status, failures: gate?.failures };
 }
 
 describe("memory measurement harness on the local Worker", () => {
-	it("finds no recall route yet: enable the recall gate tests when this fails", () => {
-		expect(result.recallRoute).toBe(false);
+	it("finds the recall route of OAB-76.4 PR A", () => {
+		expect(result.recallRoute).toBe(true);
 	});
 
 	it("runs 100 fixture turns on each host", () => {
@@ -69,9 +69,17 @@ describe("memory measurement harness on the local Worker", () => {
 		"hostile_candidate_refused",
 		"no_late_injection",
 		"empty_result_no_injection",
+		"exact_match_first",
+		"all_exact_up_to_three",
+		"precision_at_three",
+		"deterministic_order",
+		"no_forbidden_result",
+		"delimited_hostile_recall",
+		"mid_turn_deliberate_recall",
+		"no_hook_failure",
 	] as const)
 		it(`passes ${name}`, () => {
-			expect(gateStatus(name)).toEqual({ status: "pass", failures: [] });
+			expect(gateResult(name)).toEqual({ status: "pass", failures: [] });
 		});
 
 	it("keeps ordinary sync writes working under mixed load", () => {
@@ -80,39 +88,30 @@ describe("memory measurement harness on the local Worker", () => {
 		expect(result.run.mixed?.hostTurns).toBeGreaterThan(0);
 	});
 
-	it("writes a report without the seeded secret", () => {
+	it("writes a report without the seeded secret and with recall hits", () => {
 		const report = buildReport(
 			result.run,
-			evaluateGates(result.run, { recallRoute: false, inFlightLimit: false }),
+			evaluateGates(result.run, {
+				recallRoute: result.recallRoute,
+				inFlightLimit: false,
+			}),
 		);
 		expect(JSON.stringify(report)).not.toContain(seededSecret());
 		expect(report.hosts.map((host) => host.captureExpected)).toEqual([
 			12, 12, 12,
 		]);
+		for (const host of report.hosts)
+			expect(host.recallHits, host.host).toBeGreaterThan(0);
+		expect(report.vault).toEqual({ secretFiles: 0, hostileFiles: 0 });
 	});
 
-	for (const name of [
-		"exact_match_first",
-		"all_exact_up_to_three",
-		"precision_at_three",
-		"deterministic_order",
-		"project_over_general_tie",
-		"no_forbidden_result",
-		"delimited_hostile_recall",
-		"mid_turn_deliberate_recall",
-	] as const)
-		it.skip(`${name}: ${PENDING_RECALL_ROUTE}`, () => {
-			expect(
-				gateStatus(name, { recallRoute: true, inFlightLimit: false }),
-			).toEqual({ status: "pass", failures: [] });
-		});
+	it.skip(`project_over_general_tie: ${PENDING_GENERAL_SEED}`, () => {
+		expect(gateResult("project_over_general_tie").status).toBe("pass");
+	});
 
 	it.skip(`admission_denials_under_mixed_load: ${PENDING_IN_FLIGHT_LIMIT}`, () => {
-		expect(
-			gateStatus("admission_denials_under_mixed_load", {
-				recallRoute: true,
-				inFlightLimit: true,
-			}),
-		).toEqual({ status: "pass", failures: [] });
+		expect(gateResult("admission_denials_under_mixed_load").status).toBe(
+			"pass",
+		);
 	});
 });

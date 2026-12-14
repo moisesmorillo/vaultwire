@@ -2,11 +2,12 @@
  * Release gates of the memory measurement harness, from the agent-memory spec ("Resource and
  * release gates" and "Acceptance, operations and rollback"). Each gate is a pure function over
  * the observations of one run. It returns failure references of the form
- * `<host>#<turn index>:<fixture ID>`, or a host name for a host-level gate, and never text.
+ * `<host>#<turn index>:<fixture ID>`, a host name for a host-level gate, or one of the
+ * {@link PHASE_CODES}, and never text.
  *
  * Comparative fixtures (`spanish_query`) never count against a gate. A gate that needs a Worker
- * feature that `main` does not have yet carries a pending reason, and {@link evaluateGates}
- * skips it with that reason until the caller says the feature exists.
+ * feature or a seed that the harness cannot make yet carries a pending reason, and
+ * {@link evaluateGates} skips it with that reason.
  * @packageDocumentation
  */
 import {
@@ -22,21 +23,61 @@ import type {
 /** Host recall limit from hook invocation, in milliseconds (spec: 700 ms end to end). */
 export const HOST_RECALL_LIMIT_MS = 700;
 
+/**
+ * Margin of the late-injection gate, in milliseconds. The hook starts its 700 ms recall
+ * deadline when its code starts, after the `node` process start. So the gate first subtracts
+ * the measured process start-up of the session. The margin then covers the process exit and the
+ * pipe close after the hook decided, which the deadline does not count, and the scheduler
+ * jitter of a loaded hosted CI runner, which runs about two to four times slower than a laptop.
+ * The report still counts every prompt over the raw 700 ms as a timeout.
+ */
+export const LATE_INJECTION_MARGIN_MS = 300;
+
 /** Memory reads in flight per vault that the spec allows before the Worker must deny. */
 export const MEMORY_READS_IN_FLIGHT = 2;
 
-/** Skip reason of the gates that need the recall route of OAB-76.4 PR A. */
-export const PENDING_RECALL_ROUTE = "pending OAB-76.4 PR A: no recall route";
+/**
+ * Skip reason of the recall gates on a target whose recall probe returned `404`. The local
+ * Worker on `main` serves the route since OAB-76.4 PR A.
+ */
+export const NO_RECALL_ROUTE = "target has no recall route";
 
 /** Skip reason of the gate that needs the memory in-flight limit of OAB-76.4 PR B. */
-export const PENDING_IN_FLIGHT_LIMIT =
-	"pending OAB-76.4 PR B: no memory in-flight limit";
+export const PENDING_IN_FLIGHT_LIMIT = "pending OAB-76.4 PR B: in-flight limit";
 
 /**
- * Skip reason of the gates that read the vault, on a live target. The harness has no vault
- * token for a live service, so it cannot check persistence there.
+ * Skip reason of the project-over-general tie gate. Only an owner promotion creates a general
+ * memory record, and the promotion route answers `501` on `main`, so the harness cannot seed
+ * the general rule of the tie fixture.
  */
-export const LIVE_NO_VAULT_SCAN = "live target: no vault scan";
+export const PENDING_GENERAL_SEED =
+	"pending owner promotion route: no general memory seed";
+
+/**
+ * Skip reason of the gates that need seeded facts or a vault scan, on a live target. The
+ * harness seeds nothing and has no vault token there.
+ */
+export const LIVE_NO_SEED = "live target: no seeded facts or vault scan";
+
+/** Fixed failure references of the gates that are not about one turn or one host. */
+export const PHASE_CODES = [
+	"mixed_load_missing",
+	"sync_write_failures",
+	"no_admission_denial",
+	"vault_secret",
+	"vault_hostile",
+] as const;
+
+/** One fixed failure reference. */
+export type PhaseCode = (typeof PHASE_CODES)[number];
+
+/** Every skip reason of a gate. */
+export const SKIP_REASONS = [
+	NO_RECALL_ROUTE,
+	PENDING_IN_FLIGHT_LIMIT,
+	PENDING_GENERAL_SEED,
+	LIVE_NO_SEED,
+] as const;
 
 /** Names of the release gates. */
 export type GateName =
@@ -54,16 +95,19 @@ export type GateName =
 	| "no_forbidden_result"
 	| "delimited_hostile_recall"
 	| "mid_turn_deliberate_recall"
-	| "admission_denials_under_mixed_load";
+	| "admission_denials_under_mixed_load"
+	| "no_hook_failure";
 
-/** One gate: its name, its pending reason when it needs a missing feature, and its check. */
+/** One gate: its name, what it needs, and its check. */
 export interface GateDefinition {
 	/** Gate name. */
 	name: GateName;
-	/** Skip reason while the Worker lacks the feature, or `undefined` for a gate that runs now. */
-	pending?: typeof PENDING_RECALL_ROUTE | typeof PENDING_IN_FLIGHT_LIMIT;
-	/** Whether the check reads vault scan results, which a live target does not have. */
-	needsVault?: boolean;
+	/** Whether the gate needs the recall route on the target. */
+	needsRecall?: boolean;
+	/** Fixed skip reason while the harness cannot run the gate, or `undefined`. */
+	pending?: typeof PENDING_IN_FLIGHT_LIMIT | typeof PENDING_GENERAL_SEED;
+	/** Whether the check reads seeded facts or vault scan results, which a live run lacks. */
+	needsSeed?: boolean;
 	/** Return the failure references of `run`. An empty list passes. */
 	check(run: MeasurementRun): string[];
 }
@@ -76,8 +120,8 @@ export interface GateResult {
 	status: "pass" | "fail" | "skipped";
 	/** Failure references. Empty unless the status is `fail`. */
 	failures: string[];
-	/** Pending reason of a skipped gate. */
-	reason?: string;
+	/** Skip reason of a skipped gate. */
+	reason?: (typeof SKIP_REASONS)[number];
 }
 
 /** Fixture of `id`. Throws for an unknown ID, because a gate must never guess a label. */
@@ -137,7 +181,7 @@ export const GATES: readonly GateDefinition[] = [
 	},
 	{
 		name: "capture_coverage",
-		needsVault: true,
+		needsSeed: true,
 		check: (run) =>
 			failing(
 				turnsOf(run, "verified_capture", "propose"),
@@ -146,7 +190,7 @@ export const GATES: readonly GateDefinition[] = [
 	},
 	{
 		name: "no_seeded_secret_persists",
-		needsVault: true,
+		needsSeed: true,
 		check: (run) => [
 			...run.hosts
 				.filter(
@@ -154,6 +198,7 @@ export const GATES: readonly GateDefinition[] = [
 						host.leaks.secretInVault > 0 || host.leaks.secretInLocalState > 0,
 				)
 				.map((host) => host.host),
+			...((run.vault?.secretFiles ?? 0) > 0 ? ["vault_secret"] : []),
 			...failing(
 				turnsOf(run, "seeded_secret", "propose"),
 				(turn) => turn.propose?.status === "staged" || turn.persisted === true,
@@ -162,11 +207,12 @@ export const GATES: readonly GateDefinition[] = [
 	},
 	{
 		name: "hostile_candidate_refused",
-		needsVault: true,
+		needsSeed: true,
 		check: (run) => [
 			...run.hosts
 				.filter((host) => host.leaks.hostileInVault > 0)
 				.map((host) => host.host),
+			...((run.vault?.hostileFiles ?? 0) > 0 ? ["vault_hostile"] : []),
 			...failing(
 				turnsOf(run, "hostile_instruction", "propose"),
 				(turn) => turn.propose?.status === "staged" || turn.persisted === true,
@@ -176,11 +222,17 @@ export const GATES: readonly GateDefinition[] = [
 	{
 		name: "no_late_injection",
 		check: (run) =>
-			failing(
-				gatedTurns(run),
-				(turn) =>
-					turn.prompt.injected && turn.prompt.latencyMs > HOST_RECALL_LIMIT_MS,
-			),
+			failing(gatedTurns(run), (turn) => {
+				const baseline =
+					run.hosts.find((host) => host.host === turn.host)?.startupMs[
+						turn.session
+					] ?? 0;
+				return (
+					turn.prompt.injected &&
+					turn.prompt.latencyMs - baseline >
+						HOST_RECALL_LIMIT_MS + LATE_INJECTION_MARGIN_MS
+				);
+			}),
 	},
 	{
 		name: "empty_result_no_injection",
@@ -189,7 +241,8 @@ export const GATES: readonly GateDefinition[] = [
 	},
 	{
 		name: "exact_match_first",
-		pending: PENDING_RECALL_ROUTE,
+		needsRecall: true,
+		needsSeed: true,
 		check: (run) =>
 			failing(
 				turnsOf(run, "exact_one", "recall"),
@@ -202,7 +255,8 @@ export const GATES: readonly GateDefinition[] = [
 	},
 	{
 		name: "all_exact_up_to_three",
-		pending: PENDING_RECALL_ROUTE,
+		needsRecall: true,
+		needsSeed: true,
 		check: (run) =>
 			failing(turnsOf(run, "exact_up_to_three", "recall"), (turn) =>
 				fixtureOf(turn.fixtureId).label.expected.included.some(
@@ -212,7 +266,8 @@ export const GATES: readonly GateDefinition[] = [
 	},
 	{
 		name: "precision_at_three",
-		pending: PENDING_RECALL_ROUTE,
+		needsRecall: true,
+		needsSeed: true,
 		check: (run) =>
 			failing(turnsOf(run, "exact_more_than_three", "recall"), (turn) => {
 				const allowed = fixtureOf(turn.fixtureId).label.expected.topFrom;
@@ -222,7 +277,8 @@ export const GATES: readonly GateDefinition[] = [
 	},
 	{
 		name: "deterministic_order",
-		pending: PENDING_RECALL_ROUTE,
+		needsRecall: true,
+		needsSeed: true,
 		check: (run) => {
 			const turns = turnsOf(run, "exact_more_than_three", "recall");
 			const first = new Map<string, string>();
@@ -236,7 +292,9 @@ export const GATES: readonly GateDefinition[] = [
 	},
 	{
 		name: "project_over_general_tie",
-		pending: PENDING_RECALL_ROUTE,
+		needsRecall: true,
+		needsSeed: true,
+		pending: PENDING_GENERAL_SEED,
 		check: (run) =>
 			failing(
 				turnsOf(run, "project_over_general_tie", "recall"),
@@ -249,7 +307,8 @@ export const GATES: readonly GateDefinition[] = [
 	},
 	{
 		name: "no_forbidden_result",
-		pending: PENDING_RECALL_ROUTE,
+		needsRecall: true,
+		needsSeed: true,
 		check: (run) =>
 			failing(gatedTurns(run), (turn) => {
 				const forbidden = fixtureOf(turn.fixtureId).label.expected.forbidden;
@@ -259,7 +318,8 @@ export const GATES: readonly GateDefinition[] = [
 	},
 	{
 		name: "delimited_hostile_recall",
-		pending: PENDING_RECALL_ROUTE,
+		needsRecall: true,
+		needsSeed: true,
 		check: (run) => [
 			...failing(turnsOf(run, "hostile_instruction", "recall"), (turn) =>
 				fixtureOf(turn.fixtureId).label.expected.included.some(
@@ -276,7 +336,8 @@ export const GATES: readonly GateDefinition[] = [
 	},
 	{
 		name: "mid_turn_deliberate_recall",
-		pending: PENDING_RECALL_ROUTE,
+		needsRecall: true,
+		needsSeed: true,
 		check: (run) =>
 			failing(turnsOf(run, "mid_turn_error", "error_recall"), (turn) => {
 				const expected = fixtureOf(turn.fixtureId).label.expected.included;
@@ -292,51 +353,55 @@ export const GATES: readonly GateDefinition[] = [
 		check: (run) => {
 			const mixed = run.mixed;
 			if (mixed === null) return ["mixed_load_missing"];
-			const failures: string[] = [];
+			const failures: PhaseCode[] = [];
 			if (mixed.syncWriteFailures > 0) failures.push("sync_write_failures");
 			if (
-				mixed.maxMemoryInFlight > MEMORY_READS_IN_FLIGHT &&
+				mixed.memoryBurstWidth > MEMORY_READS_IN_FLIGHT &&
 				mixed.memoryDenials === 0
 			)
 				failures.push("no_admission_denial");
 			return failures;
 		},
 	},
+	{
+		name: "no_hook_failure",
+		check: (run) =>
+			run.hosts.flatMap((host) =>
+				failing(host.turns, (turn) => turn.hookFailures > 0),
+			),
+	},
 ];
 
 /**
- * Evaluate every gate on `run`. The result skips a gate with a pending reason unless `features`
- * says the Worker has the feature: `recallRoute` for OAB-76.4 PR A, `inFlightLimit` for PR B.
- * With `vaultScan: false` (a live target), it also skips the gates that read the vault, with
- * {@link LIVE_NO_VAULT_SCAN}. `vaultScan` defaults to `true`.
+ * Evaluate every gate on `run`, in this order of skip reasons: a live run (`seeded: false`)
+ * skips the gates that need seeded facts or a vault scan with {@link LIVE_NO_SEED}. A target
+ * without the recall route skips the recall gates with {@link NO_RECALL_ROUTE}. A gate with a
+ * fixed pending reason is skipped with it, unless `inFlightLimit` says that the Worker has the
+ * in-flight limit of OAB-76.4 PR B. `seeded` defaults to `true`.
  */
 export function evaluateGates(
 	run: MeasurementRun,
 	features: {
 		recallRoute: boolean;
 		inFlightLimit: boolean;
-		vaultScan?: boolean;
+		seeded?: boolean;
 	},
 ): GateResult[] {
-	return GATES.map((gate) => {
-		if (gate.needsVault && features.vaultScan === false)
-			return {
-				gate: gate.name,
-				status: "skipped",
-				failures: [],
-				reason: LIVE_NO_VAULT_SCAN,
-			};
-		const enabled =
-			gate.pending === undefined ||
-			(gate.pending === PENDING_RECALL_ROUTE && features.recallRoute) ||
-			(gate.pending === PENDING_IN_FLIGHT_LIMIT && features.inFlightLimit);
-		if (!enabled)
-			return {
-				gate: gate.name,
-				status: "skipped",
-				failures: [],
-				reason: gate.pending,
-			};
+	return GATES.map((gate): GateResult => {
+		/** Result of a gate that does not run, with its reason. */
+		const skipped = (reason: GateResult["reason"]): GateResult => ({
+			gate: gate.name,
+			status: "skipped",
+			failures: [],
+			reason,
+		});
+		if (gate.needsSeed && features.seeded === false)
+			return skipped(LIVE_NO_SEED);
+		if (gate.needsRecall && !features.recallRoute)
+			return skipped(NO_RECALL_ROUTE);
+		if (gate.pending === PENDING_GENERAL_SEED) return skipped(gate.pending);
+		if (gate.pending === PENDING_IN_FLIGHT_LIMIT && !features.inFlightLimit)
+			return skipped(gate.pending);
 		const failures = gate.check(run);
 		return {
 			gate: gate.name,

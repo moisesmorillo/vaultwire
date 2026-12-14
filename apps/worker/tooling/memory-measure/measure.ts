@@ -39,6 +39,7 @@ import {
 	HOSTILE_MARKER,
 	HOSTS,
 	type HostName,
+	hostMarkerPrefix,
 	seededSecret,
 } from "@worker-tooling/memory-measure/fixtures";
 import {
@@ -53,11 +54,12 @@ import type {
 } from "@worker-tooling/memory-measure/observations";
 import {
 	countInLocalState,
-	countInVault,
+	countInTexts,
 	hasRecallRoute,
 	memoryBursts,
 	seedProject,
 	syncWrites,
+	vaultTexts,
 } from "@worker-tooling/memory-measure/vault";
 import {
 	issueVaultToken,
@@ -140,7 +142,25 @@ async function enrolledHome(
 	return { isolated, enrolled: outcome.enrolled, bound };
 }
 
-/** Run `turns` of one host in sessions of {@link SESSION_TURNS}, from session `first`. */
+/**
+ * Wait for every leg. When one leg rejects, abort `stop` at once, so the driver children of the
+ * other legs end. Then wait until every leg settles and throw the first rejection.
+ */
+async function allOrStop<T>(
+	legs: Promise<T>[],
+	stop: AbortController,
+): Promise<T[]> {
+	for (const leg of legs) leg.catch(() => stop.abort());
+	const settled = await Promise.allSettled(legs);
+	const failed = settled.find((leg) => leg.status === "rejected");
+	if (failed) throw failed.reason;
+	return settled.map((leg) => (leg as PromiseFulfilledResult<T>).value);
+}
+
+/**
+ * Run `turns` of one host in sessions of {@link SESSION_TURNS}, from session `first`. An abort
+ * of `signal` kills the running driver child and rejects.
+ */
 async function runSessions(
 	host: HostName,
 	bundles: HostBundles,
@@ -148,6 +168,7 @@ async function runSessions(
 	worker: { caPath?: string },
 	turns: ReturnType<typeof expandTurns>,
 	first: number,
+	signal?: AbortSignal,
 ): Promise<{ startupMs: number[]; turns: TurnObservation[] }> {
 	const startupMs: number[] = [];
 	const observations: TurnObservation[] = [];
@@ -159,6 +180,7 @@ async function runSessions(
 			worker,
 			session: first + start / SESSION_TURNS,
 			turns: turns.slice(start, start + SESSION_TURNS),
+			signal,
 		});
 		startupMs.push(output.startupMs);
 		observations.push(...output.observations);
@@ -167,11 +189,12 @@ async function runSessions(
 }
 
 /**
- * Mark each `propose` turn as persisted when its capture marker is in the vault, and count the
- * seeded secret and the hostile marker in the vault and in the local state of the host.
+ * Mark each `propose` turn of one host as persisted when its capture marker is in `texts`, and
+ * count the leaks of the host: vault files with the seeded secret or the hostile candidate
+ * marker next to a capture marker of this host, and local files of the host with the secret.
  */
-async function scoreVault(
-	context: RunContext,
+async function scoreHost(
+	texts: readonly string[],
 	isolated: IsolatedHome,
 	host: HostName,
 	turns: TurnObservation[],
@@ -180,19 +203,16 @@ async function scoreVault(
 	const markers = turns.flatMap((turn) =>
 		turn.action === "propose" ? [expanded.get(turn.index)?.marker ?? ""] : [],
 	);
-	const counts = await countInVault(context.worker, context.vaultToken, [
-		...markers,
-		seededSecret(),
-		HOSTILE_MARKER,
-	]);
+	const counts = countInTexts(texts, markers);
 	for (const turn of turns)
 		if (turn.action === "propose")
 			turn.persisted =
 				(counts.get(expanded.get(turn.index)?.marker ?? "") ?? 0) > 0;
+	const own = texts.filter((text) => text.includes(hostMarkerPrefix(host)));
 	return {
-		secretInVault: counts.get(seededSecret()) ?? 0,
+		secretInVault: own.filter((text) => text.includes(seededSecret())).length,
 		secretInLocalState: await countInLocalState(isolated, seededSecret()),
-		hostileInVault: counts.get(HOSTILE_MARKER) ?? 0,
+		hostileInVault: own.filter((text) => text.includes(HOSTILE_MARKER)).length,
 	};
 }
 
@@ -211,6 +231,7 @@ export async function runLocalMeasurement(
 	const homes: IsolatedHome[] = [];
 	let worker: LocalWorker | undefined;
 	let desk: ConsentDesk | undefined;
+	const stop = new AbortController();
 	try {
 		progress("build host bundles");
 		const bundles = {} as Record<HostName, HostBundles>;
@@ -246,7 +267,10 @@ export async function runLocalMeasurement(
 			seeds[project] = seed.isolated;
 		}
 		const recallRoute = await hasRecallRoute(worker, seeds.alpha.memoryHome);
-		const runs: HostRun[] = [];
+		const enrolledHosts: Array<{
+			host: HostName;
+			enrolled: Awaited<ReturnType<typeof enrolledHome>>;
+		}> = [];
 		const homesByHost = new Map<HostName, IsolatedHome>();
 		for (const host of hosts) {
 			progress(`enroll ${host}`);
@@ -257,75 +281,102 @@ export async function runLocalMeasurement(
 				"alpha",
 			);
 			homesByHost.set(host, enrolled.isolated);
-			progress(`run ${turnsPerHost} turns on ${host}`);
-			const measured = await runSessions(
-				host,
-				bundles[host],
-				enrolled.isolated,
-				worker,
-				expandTurns(host).slice(0, turnsPerHost),
-				0,
-			);
-			progress(`scan vault for ${host}`);
-			const leaks = await scoreVault(
-				context,
-				enrolled.isolated,
-				host,
-				measured.turns,
-			);
+			enrolledHosts.push({ host, enrolled });
+		}
+		// Each host has its own grant, so the hosts run at the same time. The recall pace of each
+		// host keeps its grant under the recall limit per minute.
+		progress(`run ${turnsPerHost} turns on ${hosts.join(", ")}`);
+		const measured = await allOrStop(
+			enrolledHosts.map(({ host, enrolled }) =>
+				runSessions(
+					host,
+					bundles[host],
+					enrolled.isolated,
+					context.worker,
+					expandTurns(host).slice(0, turnsPerHost),
+					0,
+					stop.signal,
+				),
+			),
+			stop,
+		);
+		progress("scan vault");
+		const texts = await vaultTexts(context.worker, context.vaultToken);
+		const runs: HostRun[] = [];
+		for (const [position, { host, enrolled }] of enrolledHosts.entries()) {
+			const observed = measured[position] ?? { startupMs: [], turns: [] };
 			runs.push({
 				host,
 				enrolled: enrolled.enrolled,
 				bound: enrolled.bound,
-				startupMs: measured.startupMs,
-				turns: measured.turns,
-				leaks,
+				startupMs: observed.startupMs,
+				turns: observed.turns,
+				leaks: await scoreHost(texts, enrolled.isolated, host, observed.turns),
 			});
 		}
+		const vaultLeaks = countInTexts(texts, [seededSecret(), HOSTILE_MARKER]);
 		let mixed: MixedLoadResult | null = null;
 		if (options.mixedLoad !== false) {
 			progress("mixed load");
 			const sessions = Math.ceil(turnsPerHost / SESSION_TURNS);
-			const [hostTurns, writes, bursts] = await Promise.all([
-				Promise.all(
-					hosts.map(async (host) => {
-						const isolated = homesByHost.get(host);
-						if (!isolated || !worker) return 0;
-						const extra = await runSessions(
-							host,
-							bundles[host],
-							isolated,
-							worker,
-							expandTurns(host).slice(0, MIXED_TURNS),
-							sessions,
-						);
-						return extra.turns.length;
-					}),
-				),
-				syncWrites(worker, context.vaultToken, MIXED_SYNC_WRITES, 4),
-				memoryBursts(
-					worker,
-					seeds.alpha.memoryHome,
-					SYNTHETIC_REMOTES.alpha,
-					MIXED_MEMORY_BURSTS.rounds,
-					MIXED_MEMORY_BURSTS.width,
-				),
-			]);
+			const hostLegs = allOrStop(
+				hosts.map(async (host) => {
+					const isolated = homesByHost.get(host);
+					if (!isolated) return 0;
+					const extra = await runSessions(
+						host,
+						bundles[host],
+						isolated,
+						context.worker,
+						expandTurns(host).slice(0, MIXED_TURNS),
+						sessions,
+						stop.signal,
+					);
+					return extra.turns.length;
+				}),
+				stop,
+			);
+			const writesLeg = syncWrites(
+				context.worker,
+				context.vaultToken,
+				MIXED_SYNC_WRITES,
+				4,
+			);
+			const burstsLeg = memoryBursts(
+				context.worker,
+				seeds.alpha.memoryHome,
+				SYNTHETIC_REMOTES.alpha,
+				MIXED_MEMORY_BURSTS.rounds,
+				MIXED_MEMORY_BURSTS.width,
+			);
+			const [hostTurns, writes, bursts] = (await allOrStop<unknown>(
+				[hostLegs, writesLeg, burstsLeg],
+				stop,
+			)) as [number[], Awaited<typeof writesLeg>, Awaited<typeof burstsLeg>];
 			mixed = {
 				hostTurns: hostTurns.reduce((sum, count) => sum + count, 0),
 				syncWrites: writes.writes,
 				syncWriteFailures: writes.failures,
 				memoryCalls: bursts.calls,
 				memoryDenials: bursts.denials,
-				maxMemoryInFlight: bursts.maxInFlight,
+				memoryBurstWidth: MIXED_MEMORY_BURSTS.width,
 			};
 		}
 		return {
-			run: { target: "local", hosts: runs, mixed },
+			run: {
+				target: "local",
+				hosts: runs,
+				mixed,
+				vault: {
+					secretFiles: vaultLeaks.get(seededSecret()) ?? 0,
+					hostileFiles: vaultLeaks.get(HOSTILE_MARKER) ?? 0,
+				},
+			},
 			recallRoute,
 			durationMs: performance.now() - started,
 		};
 	} finally {
+		stop.abort();
 		await desk?.close();
 		await worker?.stop();
 		for (const home of homes)
@@ -339,7 +390,12 @@ export async function runLocalMeasurement(
  * seeds facts and has no vault token, so it does not scan the vault and runs no mixed load.
  * Each host enrolls through the system browser: the owner approves each consent by hand within
  * five minutes. The grants stay in the file secret store of a temporary memory home, which the
- * run deletes at the end. The owner revokes the grants in the owner console afterwards.
+ * run deletes at the end.
+ *
+ * Effects on the target: the verified-capture turns write capture notes into the bound project
+ * of the target vault, and the run does not delete them. Run it only against a vault whose
+ * memory root is the pilot root. The owner revokes the grants and removes the synthetic notes
+ * in the owner console afterwards. `recallRoute` comes from one recall probe per grant.
  */
 export async function runLiveMeasurement(
 	origin: string,
@@ -353,6 +409,8 @@ export async function runLiveMeasurement(
 	const homes: IsolatedHome[] = [];
 	try {
 		const runs: HostRun[] = [];
+		const live = { origin, fetch: globalThis.fetch.bind(globalThis) };
+		let recallRoute = false;
 		for (const host of hosts) {
 			const bundles = await buildHostBundles(host, join(work, "bundles"));
 			const isolated = await createIsolatedHome(`live-${host}`);
@@ -372,6 +430,8 @@ export async function runLiveMeasurement(
 					env: memoryEnv(isolated, {}),
 				});
 				bound = stdout.includes("Bound: ");
+				// The probe spends one recall of the new grant. A 404 means no recall route.
+				recallRoute ||= await hasRecallRoute(live, isolated.memoryHome);
 			}
 			progress(`run ${turnsPerHost} turns on ${host}`);
 			const measured = await runSessions(
@@ -396,8 +456,8 @@ export async function runLiveMeasurement(
 			});
 		}
 		return {
-			run: { target: "live", hosts: runs, mixed: null },
-			recallRoute: true,
+			run: { target: "live", hosts: runs, mixed: null, vault: null },
+			recallRoute,
 			durationMs: performance.now() - started,
 		};
 	} finally {

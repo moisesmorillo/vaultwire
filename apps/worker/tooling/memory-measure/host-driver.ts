@@ -24,6 +24,8 @@ export interface HookStep {
 	event: string;
 	/** Payload that the host writes to standard input. */
 	payload: unknown;
+	/** Whether the step can make a recall, so the plan pace applies before it. */
+	recall?: boolean;
 }
 
 /** One deliberate tool call on the open MCP server. */
@@ -34,6 +36,8 @@ export interface ToolStep {
 	name: string;
 	/** Tool arguments. */
 	arguments: unknown;
+	/** Whether the step can make a recall, so the plan pace applies before it. */
+	recall?: boolean;
 }
 
 /** Plan of one driver run. */
@@ -46,6 +50,12 @@ export interface DriverPlan {
 	mcpPath: string | null;
 	/** Steps in order. */
 	steps: Array<HookStep | ToolStep>;
+	/**
+	 * Least time between the starts of two recall steps, in milliseconds, counted from the driver
+	 * start for the first one. It keeps one grant under the recall limit per minute. The wait is
+	 * outside every measured time.
+	 */
+	paceMs: number;
 }
 
 /** Measured result of one step. Times are milliseconds from the child spawn or the request write. */
@@ -211,11 +221,33 @@ function toolOutput(line: string): string {
 	}
 }
 
+/** Pace of the recall steps of one plan. */
+interface Pace {
+	/**
+	 * Resolve when `paceMs` passed since the previous recall step started, or since the pace
+	 * started for the first one. Then mark this recall step as started.
+	 */
+	wait(): Promise<void>;
+}
+
+/** Create the {@link Pace} of one plan. Its clock starts now. */
+function createPace(paceMs: number): Pace {
+	let last = performance.now();
+	return {
+		wait: async () => {
+			const delay = last + paceMs - performance.now();
+			if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+			last = performance.now();
+		},
+	};
+}
+
 /** Run the plan of the file named by the first argument and print the result. */
 async function main(): Promise<void> {
 	const plan = JSON.parse(
 		readFileSync(process.argv[2] ?? "", "utf8"),
 	) as DriverPlan;
+	const pace = createPace(plan.paceMs);
 	const baseline = performance.now();
 	await runHook(plan, ["-e", ""], "");
 	const startupMs = performance.now() - baseline;
@@ -225,6 +257,7 @@ async function main(): Promise<void> {
 	const results: StepResult[] = [];
 	try {
 		for (const step of plan.steps) {
+			if (step.recall) await pace.wait();
 			if (step.kind === "hook") {
 				results.push(
 					await runHook(

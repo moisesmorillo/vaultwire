@@ -36,7 +36,7 @@ async function main(argv: readonly string[]): Promise<number> {
 	const gates = evaluateGates(result.run, {
 		recallRoute: result.recallRoute,
 		inFlightLimit: false,
-		vaultScan: options.target.kind === "local",
+		seeded: options.target.kind === "local",
 	});
 	const report = buildReport(result.run, gates);
 	const out =

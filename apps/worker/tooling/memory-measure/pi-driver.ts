@@ -25,6 +25,8 @@ export interface PiEventStep {
 	name: string;
 	/** Event object. */
 	event: unknown;
+	/** Whether the step can make a recall, so the plan pace applies before it. */
+	recall?: boolean;
 }
 
 /** One registered tool call. */
@@ -35,6 +37,8 @@ export interface PiToolStep {
 	name: string;
 	/** Tool arguments. */
 	arguments: unknown;
+	/** Whether the step can make a recall, so the plan pace applies before it. */
+	recall?: boolean;
 }
 
 /** Plan of one Pi driver run: one Pi session. */
@@ -49,6 +53,8 @@ export interface PiPlan {
 	sessionDir: string;
 	/** Steps in order. */
 	steps: Array<PiEventStep | PiToolStep>;
+	/** Least time between the starts of two recall steps, as in the host driver plan. */
+	paceMs: number;
 }
 
 /** Measured result of one step. */
@@ -57,6 +63,8 @@ export interface PiStepResult {
 	kind: "event" | "tool";
 	/** Milliseconds from the dispatch to the settled result. */
 	doneMs: number;
+	/** Whether a handler or the tool threw, which a real Pi host reports as an extension error. */
+	failed: boolean;
 	/**
 	 * JSON of the handler results or the tool result, plus the notices that the step showed:
 	 * `{ results, notices }` for an event, `{ result, notices }` for a tool.
@@ -129,34 +137,53 @@ async function main(): Promise<void> {
 	const startupMs = performance.now() - started;
 	const results: PiStepResult[] = [];
 	let call = 0;
+	let last = performance.now();
 	for (const step of plan.steps) {
+		if (step.recall) {
+			const delay = last + plan.paceMs - performance.now();
+			if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+			last = performance.now();
+		}
 		notices = [];
 		const dispatched = performance.now();
 		if (step.kind === "event") {
 			const outputs: unknown[] = [];
+			let failed = false;
 			for (const handler of handlers.get(step.name) ?? [])
-				outputs.push(await handler(step.event, ctx));
+				try {
+					outputs.push(await handler(step.event, ctx));
+				} catch {
+					failed = true;
+				}
 			results.push({
 				kind: "event",
 				doneMs: performance.now() - dispatched,
+				failed,
 				output: JSON.stringify({ results: outputs, notices }),
 			});
 			continue;
 		}
 		call += 1;
 		const tool = tools.get(step.name);
-		const result = tool
-			? await tool.execute(
-					`call-${call}`,
-					step.arguments,
-					undefined,
-					undefined,
-					ctx,
-				)
-			: null;
+		let result: unknown = null;
+		let failed = tool === undefined;
+		try {
+			result = tool
+				? await tool.execute(
+						`call-${call}`,
+						step.arguments,
+						undefined,
+						undefined,
+						ctx,
+					)
+				: null;
+		} catch {
+			failed = true;
+		}
 		results.push({
 			kind: "tool",
 			doneMs: performance.now() - dispatched,
+			failed,
 			output: JSON.stringify({ result, notices }),
 		});
 	}

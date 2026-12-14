@@ -158,8 +158,12 @@ function fileUrl(origin: string, path: string): string {
 	return `${origin}/v1/files/${path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-/** Live text files of the vault, read in full with the vault token. Text stays in memory. */
-async function vaultTexts(
+/**
+ * Live Markdown files of the vault, read in full with the vault token. Text stays in memory.
+ * Throws when the manifest or any file read does not return a success status, so a scan never
+ * passes on a file that it could not read.
+ */
+export async function vaultTexts(
 	worker: Pick<LocalWorker, "origin" | "fetch">,
 	token: string,
 ): Promise<string[]> {
@@ -178,8 +182,11 @@ async function vaultTexts(
 			const file = await worker.fetch(fileUrl(worker.origin, entry.path), {
 				headers: vaultAuth(token),
 			});
-			if (file.ok) texts.push(await file.text());
-			else await file.body?.cancel();
+			if (!file.ok) {
+				await file.body?.cancel();
+				throw new Error(`A vault file read returned ${file.status}.`);
+			}
+			texts.push(await file.text());
 		}
 		page = body.next_page;
 	} while (page);
@@ -192,7 +199,14 @@ export async function countInVault(
 	token: string,
 	needles: readonly string[],
 ): Promise<Map<string, number>> {
-	const texts = await vaultTexts(worker, token);
+	return countInTexts(await vaultTexts(worker, token), needles);
+}
+
+/** Number of `texts` that hold each needle, keyed by needle. */
+export function countInTexts(
+	texts: readonly string[],
+	needles: readonly string[],
+): Map<string, number> {
 	return new Map(
 		needles.map((needle) => [
 			needle,
@@ -218,13 +232,22 @@ async function filesUnder(folder: string): Promise<string[]> {
 	return files;
 }
 
-/** Number of local memory state files of `isolated` that hold `needle`. */
+/**
+ * Number of local files of one host that hold `needle`. The scan covers the memory home (state,
+ * staging and secrets), the host config folder (transcripts, rollouts and Pi sessions) and the
+ * home folder of `isolated`. It skips the harness plans, which hold the candidates on purpose.
+ */
 export async function countInLocalState(
-	isolated: IsolatedHome,
+	isolated: Pick<IsolatedHome, "memoryHome" | "hostConfig" | "home">,
 	needle: string,
 ): Promise<number> {
 	let count = 0;
-	for (const path of await filesUnder(isolated.memoryHome)) {
+	const paths = [
+		...(await filesUnder(isolated.memoryHome)),
+		...(await filesUnder(isolated.hostConfig)),
+		...(await filesUnder(isolated.home)),
+	];
+	for (const path of paths) {
 		const text = await readFile(path, "utf8").catch(() => "");
 		if (text.includes(needle)) count += 1;
 	}
@@ -289,14 +312,13 @@ export interface MemoryBurstCounts {
 	calls: number;
 	/** Calls denied with HTTP 429 `admission_limited`. */
 	denials: number;
-	/** Most calls in flight at one time. */
-	maxInFlight: number;
 }
 
 /**
  * Send `rounds` bursts of `width` parallel memory handshakes with the adapter grant of
- * `memoryHome`, and count the `admission_limited` denials. A handshake is the only memory read
- * route on `main` before the recall route of OAB-76.4 PR A.
+ * `memoryHome`, and count the `admission_limited` denials. A handshake reads the grant and the
+ * enrollment and counts against no recall limit, so the bursts never spend the recall budget
+ * of a grant.
  */
 export async function memoryBursts(
 	worker: Pick<LocalWorker, "origin" | "fetch">,
@@ -306,36 +328,23 @@ export async function memoryBursts(
 	width: number,
 ): Promise<MemoryBurstCounts> {
 	const token = await bindingToken(memoryHome);
-	let inFlight = 0;
-	let maxInFlight = 0;
 	let denials = 0;
 	for (let round = 0; round < rounds; round += 1)
 		await Promise.all(
 			Array.from({ length: width }, async () => {
-				inFlight += 1;
-				maxInFlight = Math.max(maxInFlight, inFlight);
-				try {
-					const reply = await memoryCall(
-						worker,
-						token,
-						"/memory/v1/handshake",
-						{
-							remote,
-							session: `measure-burst-${randomBytes(6).toString("hex")}`,
-						},
-					);
-					if (
-						reply.status === 429 &&
-						(reply.body as { error?: unknown } | undefined)?.error ===
-							"admission_limited"
-					)
-						denials += 1;
-				} finally {
-					inFlight -= 1;
-				}
+				const reply = await memoryCall(worker, token, "/memory/v1/handshake", {
+					remote,
+					session: `measure-burst-${randomBytes(6).toString("hex")}`,
+				});
+				if (
+					reply.status === 429 &&
+					(reply.body as { error?: unknown } | undefined)?.error ===
+						"admission_limited"
+				)
+					denials += 1;
 			}),
 		);
-	return { calls: rounds * width, denials, maxInFlight };
+	return { calls: rounds * width, denials };
 }
 
 /**

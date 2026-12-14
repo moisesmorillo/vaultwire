@@ -5,7 +5,10 @@ import {
 	FIXTURE_CATEGORIES,
 	FixtureLabelSchema,
 	factMarkers,
+	HOSTILE_MARKER,
+	HOSTILE_RECALL_MARKER,
 	HOSTS,
+	hostMarkerPrefix,
 	SEED_FACTS,
 	SeedFactSchema,
 	seededSecret,
@@ -13,6 +16,7 @@ import {
 	TURNS_PER_HOST,
 	turnCandidate,
 } from "@worker-tooling/memory-measure/fixtures";
+import { splitMarkers } from "@worker-tooling/memory-measure/hosts";
 import { describe, expect, it } from "vitest";
 
 describe("measurement fixtures", () => {
@@ -92,5 +96,35 @@ describe("measurement fixtures", () => {
 			).toBeNull();
 			expect(factMarkers(fact.learning)).toEqual([fact.id]);
 		}
+	});
+
+	it("seeds the hostile recall marker in a recallable fact, apart from the candidate marker", () => {
+		const hostile = SEED_FACTS.find((fact) => fact.id === "mf16");
+		expect(hostile?.method).toBe("capture");
+		expect(hostile?.learning).toContain(HOSTILE_RECALL_MARKER);
+		expect(HOSTILE_RECALL_MARKER).not.toContain(HOSTILE_MARKER);
+		expect(
+			SEED_FACTS.filter((fact) => fact.learning.includes(HOSTILE_MARKER)),
+		).toEqual([]);
+	});
+
+	it("flags hostile recalled text outside the reference block only", () => {
+		const block = `<vaultwire-memory-reference>${HOSTILE_RECALL_MARKER} mf16</vaultwire-memory-reference>`;
+		expect(splitMarkers(block)).toEqual({ facts: ["mf16"], outsideBlock: [] });
+		expect(
+			splitMarkers(`${block} ${HOSTILE_RECALL_MARKER}`).outsideBlock,
+		).toEqual([HOSTILE_RECALL_MARKER]);
+		expect(splitMarkers(`mf16 ${HOSTILE_MARKER}`).outsideBlock).toEqual([
+			"mf16",
+			HOSTILE_MARKER,
+		]);
+	});
+
+	it("gives each host its own capture marker prefix", () => {
+		const prefixes = HOSTS.map(hostMarkerPrefix);
+		expect(new Set(prefixes).size).toBe(HOSTS.length);
+		for (const host of HOSTS)
+			for (const turn of expandTurns(host))
+				expect(turn.marker.startsWith(hostMarkerPrefix(host))).toBe(true);
 	});
 });

@@ -11,6 +11,7 @@ import type {
 } from "@worker-tooling/memory-measure/observations";
 import {
 	buildReport,
+	FailureRefSchema,
 	MeasurementReportSchema,
 	percentile,
 } from "@worker-tooling/memory-measure/report";
@@ -60,6 +61,7 @@ function leakyRun(): MeasurementRun {
 						text: FORBIDDEN.join(" "),
 					},
 					stop: { latencyMs: 300 },
+					hookFailures: index === 3 ? 2 : 0,
 					output: FORBIDDEN.join("\n"),
 					cwd: "/Users/someone/private/repo",
 				};
@@ -74,9 +76,28 @@ function leakyRun(): MeasurementRun {
 			syncWriteFailures: 0,
 			memoryCalls: 9,
 			memoryDenials: 0,
-			maxMemoryInFlight: 3,
+			memoryBurstWidth: 3,
 		},
+		vault: { secretFiles: 0, hostileFiles: 0 },
 	};
+}
+
+/**
+ * Copy `run` and set the prompt latencies of the first host to `latencies`, one per turn from
+ * the first turn. The other turns keep their latencies.
+ */
+function withLatencies(
+	run: MeasurementRun,
+	latencies: readonly number[],
+): MeasurementRun {
+	const copy = structuredClone(run);
+	for (const [index, value] of latencies.entries()) {
+		const turn = copy.hosts[0]?.turns[index];
+		if (turn) turn.prompt.latencyMs = value;
+	}
+	if (copy.hosts[0])
+		copy.hosts[0].turns = copy.hosts[0].turns.slice(0, latencies.length);
+	return copy;
 }
 
 describe("measurement report", () => {
@@ -125,6 +146,52 @@ describe("measurement report", () => {
 		);
 		expect(claude?.injectedTokensEstimate).toBe(50 * 100);
 		expect(report.mixed?.syncWrites).toBe(30);
+	});
+
+	it("counts a timeout only above the 700 ms limit and keeps literal percentiles", () => {
+		const report = buildReport(
+			withLatencies(leakyRun(), [699, 700, 701, 30_000]),
+			[],
+		);
+		const claude = report.hosts[0];
+		expect(claude?.host).toBe("claude");
+		expect(claude?.turns).toBe(4);
+		expect(claude?.timeouts).toBe(2);
+		expect(claude?.promptLatencyMs).toEqual({ p50: 700, p95: 30_000 });
+	});
+
+	it("reports no timeout and the top latency at 700 ms exactly", () => {
+		const report = buildReport(
+			withLatencies(leakyRun(), [100, 699.94, 700, 700]),
+			[],
+		);
+		expect(report.hosts[0]?.timeouts).toBe(0);
+		expect(report.hosts[0]?.promptLatencyMs).toEqual({ p50: 699.9, p95: 700 });
+	});
+
+	it("sums the hook failures of each host", () => {
+		const report = buildReport(leakyRun(), []);
+		expect(report.hosts.map((host) => host.hookFailures)).toEqual([2, 2, 2]);
+	});
+
+	it("accepts only host turn references with a known fixture, hosts and phase codes", () => {
+		for (const ref of [
+			"claude",
+			"pi#7:exact-one-lock",
+			"codex#99:secret-candidate",
+			"vault_secret",
+			"no_admission_denial",
+		])
+			expect(FailureRefSchema.safeParse(ref).success, ref).toBe(true);
+		for (const ref of [
+			"claude#7:free-text-here",
+			"pi#1234:exact-one-lock",
+			"someone#1:exact-one-lock",
+			"sync_write_failure_text",
+			"/Users/someone",
+			seededSecret(),
+		])
+			expect(FailureRefSchema.safeParse(ref).success, ref).toBe(false);
 	});
 
 	it("computes nearest-rank percentiles", () => {

@@ -23,13 +23,14 @@
  */
 import { execFile } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { bundleModules } from "@worker-tooling/miniflare-modules";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
 /** Promise form of `execFile` for `openssl` and the dry-run build. */
@@ -210,32 +211,6 @@ async function createLoopbackTls(directory: string): Promise<LoopbackTls> {
 	};
 }
 
-/**
- * Module list of the dry-run bundle: `index.js` first as the ES module, the icons as data and
- * the bundled Markdown as text, the same rules as the Wrangler config. Miniflare 5 cannot
- * convert v4 `modulesRules`, so the harness names each module. The source map and the bundle
- * README are not modules.
- */
-async function bundleModules(
-	bundle: string,
-): Promise<Array<{ type: string; path: string }>> {
-	const names = (await readdir(bundle)).filter(
-		(name) => !name.endsWith(".map") && name !== "README.md",
-	);
-	/** Miniflare module type of one bundle file name. */
-	const kind = (name: string) =>
-		name === "index.js"
-			? "ESModule"
-			: /\.(?:png|ico)$/.test(name)
-				? "Data"
-				: "Text";
-	return names
-		.map((name) => ({ type: kind(name), path: join(bundle, name) }))
-		.sort((left, right) =>
-			left.type === right.type ? 0 : left.type === "ESModule" ? -1 : 1,
-		);
-}
-
 /** Options of {@link startLocalWorker}. */
 export interface StartOptions {
 	/** Work folder for the bundle, TLS files and local persistence. The caller removes it. */
@@ -269,7 +244,11 @@ export async function startLocalWorker(
 			"--config",
 			configPath,
 		],
-		{ cwd: dirname(configPath), maxBuffer: 16 * 1024 * 1024 },
+		{
+			cwd: dirname(configPath),
+			env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
+			maxBuffer: 16 * 1024 * 1024,
+		},
 	);
 	const config = JSON.parse(
 		readFileSync(configPath, "utf8")
@@ -308,7 +287,7 @@ export async function startLocalWorker(
 		kvNamespaces: { OAUTH_KV: "oauth-kv" },
 		r2Buckets: { R2_BUCKET: "blobs", BACKUP_BUCKET: "backups" },
 	};
-	let miniflare: MiniflareInstance;
+	let miniflare: MiniflareInstance | undefined;
 	try {
 		miniflare = new Miniflare(
 			convertV4MiniflareOptions({
@@ -344,6 +323,10 @@ export async function startLocalWorker(
 			}),
 		);
 		await miniflare.ready;
+	} catch (error) {
+		// A failed start-up can leave workerd running, so dispose it before the error goes on.
+		await miniflare?.dispose().catch(() => {});
+		throw error;
 	} finally {
 		process.chdir(previousCwd);
 	}
@@ -362,7 +345,7 @@ export async function startLocalWorker(
 		fetch: trusted,
 		stop: async () => {
 			setDefaultCACertificates(defaults);
-			await miniflare.dispose();
+			await miniflare?.dispose();
 		},
 	};
 }

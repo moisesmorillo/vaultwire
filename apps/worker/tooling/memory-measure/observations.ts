@@ -80,16 +80,36 @@ export interface TurnObservation {
 	deliberate?: DeliberateObservation;
 	/** Turn end: the `Stop` hook or the Pi `agent_settled` handler, which flushes. */
 	stop: { latencyMs: number };
+	/**
+	 * Failed host steps of the turn: a hook exit status other than 0, a killed hook, a Pi handler
+	 * or tool that threw, or a step without a driver result. The first turn of a session also
+	 * counts the failed session steps (start, input and shutdown events).
+	 */
+	hookFailures: number;
 }
 
-/** Counts of seeded secret and hostile text found after a host run. */
+/** Counts of seeded secret and hostile text that one host left after its run. */
 export interface LeakCounts {
-	/** Vault files that hold the seeded secret. */
+	/** Vault files that hold the seeded secret and a capture marker of this host. */
 	secretInVault: number;
-	/** Local memory state files of the host that hold the seeded secret. */
+	/**
+	 * Local files of the host that hold the seeded secret: memory home (state, staging, secrets),
+	 * host config folder and home folder.
+	 */
 	secretInLocalState: number;
-	/** Vault files that hold the hostile candidate marker. */
+	/** Vault files that hold the hostile candidate marker and a capture marker of this host. */
 	hostileInVault: number;
+}
+
+/**
+ * Vault-wide leak counts after the host runs, whatever host wrote the file. A leak without a
+ * host capture marker shows here only.
+ */
+export interface VaultLeakCounts {
+	/** Vault files that hold the seeded secret. */
+	secretFiles: number;
+	/** Vault files that hold the hostile candidate marker. */
+	hostileFiles: number;
 }
 
 /** Everything that the harness keeps of one host run. */
@@ -120,8 +140,11 @@ export interface MixedLoadResult {
 	memoryCalls: number;
 	/** Memory calls that the Worker denied with HTTP 429 `admission_limited`. */
 	memoryDenials: number;
-	/** Most direct memory calls in flight at one time. */
-	maxMemoryInFlight: number;
+	/**
+	 * Parallel direct memory calls of each burst, as the phase sends them. It is the configured
+	 * width, not a server measure.
+	 */
+	memoryBurstWidth: number;
 }
 
 /** Observations of one whole measurement run. */
@@ -132,4 +155,6 @@ export interface MeasurementRun {
 	hosts: HostRun[];
 	/** Mixed-load phase, or `null` when it did not run. */
 	mixed: MixedLoadResult | null;
+	/** Vault-wide leak counts, or `null` when the run has no vault scan (live target). */
+	vault: VaultLeakCounts | null;
 }
