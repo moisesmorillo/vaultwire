@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.23.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.23.0...worker-v2.23.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **worker:** say that matched_query needs a search filter ([#300](https://github.com/moisesmorillo/vaultwire/issues/300)) ([4908268](https://github.com/moisesmorillo/vaultwire/commit/4908268e8c919ab339bd6286a23edc14211c48c1))
+
 ## [2.23.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.22.1...worker-v2.23.0) (2026-12-14)
 
 
