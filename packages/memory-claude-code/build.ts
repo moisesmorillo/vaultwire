@@ -1,7 +1,7 @@
 /**
- * Bundle the hook entry, the MCP server entry and the program entry for Node into
- * `dist/hook.js`, `dist/mcp.js` and `dist/cli.js`. Each bundle holds all its code, so a plugin install needs no package
- * install. Run with Bun: `bun build.ts`.
+ * Bundle the hook entry, the MCP server entry, the program entry and the retry entry for Node
+ * into `dist/hook.js`, `dist/mcp.js`, `dist/cli.js` and `dist/retry.js`. Each bundle holds all its
+ * code, so a plugin install needs no package install. Run with Bun: `bun build.ts`.
  * @packageDocumentation
  */
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,7 @@ const ENTRIES = [
 	{ entry: "src/hook-main.ts", name: "hook.js" },
 	{ entry: "src/mcp-main.ts", name: "mcp.js" },
 	{ entry: "src/cli-main.ts", name: "cli.js" },
+	{ entry: "src/retry-main.ts", name: "retry.js" },
 ];
 
 for (const { entry, name } of ENTRIES) {

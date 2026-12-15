@@ -36,7 +36,7 @@ const FAKE_CLAUDE = join(pluginRoot, "test/fixtures/fake-claude.mjs");
 
 /**
  * Most user turns that the enroll notice test sends before the notice must show. The core keeps
- * the 700 ms recall deadline from hook start, also for the local enroll check: a late turn gives
+ * the 1,500 ms recall deadline from hook start, also for the local enroll check: a late turn gives
  * no output and leaves the notice unmarked, so a later turn shows it. On a loaded hosted runner
  * the first bundle run can miss the deadline. Later runs start warm.
  */
@@ -238,8 +238,8 @@ describe("source imports", () => {
 });
 
 describe("built bundles", () => {
-	it("builds the hook, MCP server and program bundles", () => {
-		for (const file of ["hook.js", "mcp.js", "cli.js"])
+	it("builds the hook, MCP server, program and retry bundles", () => {
+		for (const file of ["hook.js", "mcp.js", "cli.js", "retry.js"])
 			expect(existsSync(join(pluginRoot, "dist", file))).toBe(true);
 	});
 

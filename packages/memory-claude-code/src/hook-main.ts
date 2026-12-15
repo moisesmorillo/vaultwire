@@ -1,8 +1,10 @@
 /**
  * Process entry of every hook command: `node dist/hook.js <event>`. It follows the hook exit
  * contract of the core: await the result, write it, settle pending core work, then exit 0.
- * Worst case before exit: process table 1 s (two reads), the core call (recall 0.7 s, flush 1.5 s,
- * observer lock wait 2 s), then two settle waits of 5 s each. The transcript read of the first
+ * The process table read and the runtime build start at module load, in parallel with the input
+ * read. Worst case before exit: process table 1 s (two reads), the core call (recall, session
+ * preparation and flush 1.5 s each, observer lock wait 2 s), then two settle waits of 5 s each.
+ * The transcript read of the first
  * prompt of a host session runs in parallel with the recall and ends 1 s after its own start.
  * @packageDocumentation
  */
@@ -15,10 +17,19 @@ import {
 	defaultRuntime,
 	settlePendingFlush,
 	settlePendingRefresh,
+	startRetryProcess,
 } from "@vaultwire/memory-core";
 
 /** Start of the recall deadline: module evaluation of this entry. */
 const startedAt = performance.now();
+
+/** Session key of the Claude Code process above this hook. The read starts now. */
+const sessionLookup = hookSessionKey();
+sessionLookup.catch(() => {});
+
+/** Memory runtime of this hook. The build starts now. */
+const runtimeBuild = defaultRuntime();
+runtimeBuild.catch(() => {});
 
 /** Largest hook input that the entry reads, in bytes. A larger input gives no output. */
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
@@ -48,12 +59,18 @@ async function run(): Promise<void> {
 		const input = await readInput();
 		if (input === undefined) return;
 		const output = await handleHook(process.argv[2] ?? "", input, {
-			runtime: await defaultRuntime(),
-			session: await hookSessionKey(),
+			runtime: await runtimeBuild,
+			session: await sessionLookup,
 			startedAt,
 			enrollCommand: pluginEnrollCommand(
 				fileURLToPath(new URL("./cli.js", import.meta.url)),
 			),
+			startRetry: (request, cwd) =>
+				startRetryProcess(
+					fileURLToPath(new URL("./retry.js", import.meta.url)),
+					request,
+					cwd,
+				),
 		});
 		if (output !== undefined)
 			await new Promise<void>((resolve) =>
