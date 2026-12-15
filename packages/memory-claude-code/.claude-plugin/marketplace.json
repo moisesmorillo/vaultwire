@@ -1,0 +1,12 @@
+{
+	"name": "vaultwire-local",
+	"description": "Vaultwire project memory for Claude Code, from a built checkout.",
+	"owner": { "name": "Vaultwire" },
+	"plugins": [
+		{
+			"name": "vaultwire-memory",
+			"source": "./",
+			"description": "Recall before each prompt, staged candidates sent at turn end."
+		}
+	]
+}
