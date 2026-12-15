@@ -232,12 +232,14 @@ and the local Worker:
 Each host runs 12 new sessions, one after the other. A session has its start event, one prompt
 that expects an injection, and one capture. The table shows the first prompts that injected, the
 time of the session start, of the prompt and of the turn end, and the entries that stay staged
-before and after the background retry. The numbers are synthetic. They are not a latency promise.
+before and after the background retry. Pi runs as `pi -p`: `ctx.hasUI` is `false`, and the first
+prompt follows the session start without the recall pace. The numbers are synthetic. They are not a latency promise.
 
 The test `test/memory-measure/delayed-network.test.ts` holds the handshake for 900 ms and the
 recall for 700 ms. Both do not fit one prompt. With a session start event each host injects. A
 control without that event injects nothing. The test also holds each capture for 1,500 ms, so the
 flush at the turn end of Claude Code and Codex leaves the entry, and the retry must send it.
+A second test runs Pi alone with a handshake of 600 ms and a recall of 1,000 ms.
 
 ## Live target
 

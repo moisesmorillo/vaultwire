@@ -67,6 +67,19 @@ describe("first prompt on a delayed network", () => {
 		expect(delayedTable(prepared)).toContain("1/1");
 	}, 240_000);
 
+	it("injects in Pi print mode, where the prompt follows the session start at once", async () => {
+		const [host] = await runDelayedNetwork({
+			hosts: ["pi"],
+			network: {
+				rttMs: 0,
+				holdMs: { "/memory/v1/handshake": 600, "/memory/v1/recall": 1_000 },
+			},
+			sessions: 1,
+		});
+		expect(host?.firstPromptInjected).toBe(1);
+		expect(host?.failures).toBe(0);
+	}, 120_000);
+
 	it("delays the connection and each direction with the round-trip time", async () => {
 		const [host] = await runDelayedNetwork({
 			hosts: ["pi"],

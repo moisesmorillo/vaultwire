@@ -38,7 +38,7 @@ extension never opens a browser.
 |---|---|
 | `input` | Keeps the source of the latest input. |
 | `before_agent_start`, `messageType: "user"` | Automatic recall within 1,500 ms. It joins a session preparation that is still open. A prompt that another extension sent (`input` source `extension`) starts no turn and no recall. A match becomes one hidden message for the model. A notice goes to the user only. Esc stops the wait. |
-| `session_start` | Starts the session preparation (token refresh and handshake, 1,500 ms) without a wait, so the first prompt sends one request only. Writes the liveness file of this session. Flushes the entries that ended Pi sessions left staged, oldest first, within one 1,500 ms budget. See "Earlier sessions". |
+| `session_start` | Starts the session preparation (token refresh and handshake, 1,500 ms), so the first prompt sends one request only. In print and JSON modes it waits for the preparation. See "Session start without a UI". Writes the liveness file of this session. Flushes the entries that ended Pi sessions left staged, oldest first, within one 1,500 ms budget. See "Earlier sessions". |
 | `agent_settled` | Flushes the staged candidates of this session within 1,500 ms, also after an abort. The user sees only acknowledged results and the pending counts. Entries that stay get one retry of at most 10 seconds in the background. |
 | `tool_result`, tool `bash` | Passes the raw fields to the core `observeTest`, whose `classifyTestRun` decides whether the run is test evidence. The outcome comes from `structuredContent.exit_code`. A run without an exit code (abort, timeout) or one that Esc stopped is `interrupted`, so the core records nothing. Never records output and never changes the result. See "Extension load order". |
 | `session_shutdown` | Sends nothing and removes the liveness file. At quit only, waits for pending flush writes and then a token refresh, within one shared budget of 10 seconds. |
@@ -46,6 +46,18 @@ extension never opens a browser.
 | Tool `memory_recall` | Deliberate recall, two calls in each turn. Returns the reference block, or the core refusal as JSON with an error result. Esc stops the wait. The token never reaches the model. |
 
 The skill `memory-recall` tells the model when to call the two tools.
+
+## Session start without a UI
+
+In print mode (`pi -p`) and JSON mode, Pi sends the first prompt as soon as the `session_start`
+handlers end. A prompt that joins an open preparation shares its 1,500 ms with the handshake,
+so the recall can miss the deadline. So when `ctx.hasUI` is `false`, `session_start` ends only
+after the preparation ends, which takes at most 1,500 ms. The flush of earlier sessions runs at
+the same time, so the two limits overlap and do not add up. A preparation that fails does not
+stop the session.
+
+In the TUI and RPC modes, the handler does not wait for the preparation. A first prompt that
+comes before its end joins it.
 
 ## Extension load order
 
@@ -124,6 +136,17 @@ within one shared budget of 10 seconds. At a reload or a session replacement, th
 continues, so the handler does not wait. A
 deliberate or automatic recall that Esc stops also continues in the background inside its own
 deadline. A propose is never stopped early, because the core can already stage the entry.
+
+## Pi 1.10.0 facts
+
+Read from the Pi 1.10.0 bundled source, not probed:
+
+| Fact | Source |
+|---|---|
+| Pi awaits each `session_start` handler before the first prompt in print and JSON modes. | `runPrintMode` awaits `bindExtensions` before `session.prompt`. `bindExtensions` awaits the extension runner `emit`, which awaits each handler. |
+
+Taken from the Pi docs: `ctx.hasUI` is `false` in print and JSON modes, and `true` in TUI and
+RPC modes (`docs/extensions.md`, "Mode Behavior").
 
 ## Pi 1.8.0 facts
 

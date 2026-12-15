@@ -127,10 +127,12 @@ function recallResult(outcome: DeliberateOutcome): PiToolResult {
  *   joins a preparation that is still open, and that wait uses the time of the deadline. A
  *   prompt from another extension starts no turn, no recall and no user statement. A context
  *   becomes one hidden message. A notice goes to the user only, and no handler opens a browser.
- * - `session_start`: start the core session preparation without a wait, write the liveness file
- *   of this session, then flush the entries that
- *   ended Pi sessions left staged for the binding of this repository, oldest first, within one
- *   flush budget. Entries of other repositories stay for a session there.
+ * - `session_start`: start the core session preparation, write the liveness file of this
+ *   session, then flush the entries that ended Pi sessions left staged for the binding of this
+ *   repository, oldest first, within one flush budget. Entries of other repositories stay for a
+ *   session there. Without a UI (print and JSON modes) Pi sends the first prompt as soon as the
+ *   handler ends, so the handler also waits for the preparation. The flush and the preparation
+ *   run at the same time, so their budgets overlap. With a UI there is no wait.
  * - `agent_settled`: flush within the core budget, also after an abort, because the staged
  *   entries belong to the finished turn. The user sees only the line that the core reports.
  *   Entries that stay get one retry with a longer budget in the background. The quit wait
@@ -231,11 +233,14 @@ export function registerMemoryExtension(
 	});
 
 	pi.on("session_start", async (event, ctx) => {
+		/** Preparation that a start without a UI waits for, also after a failed flush. */
+		let held: Promise<unknown> | undefined;
 		try {
 			const memory = await runtime();
 			if (!memory) return undefined;
 			const context = sessionContext(ctx);
 			preparing = core.prepareSession(memory, context).catch(() => {});
+			if (!ctx.hasUI) held = preparing;
 			const currentKey = context.sessionKey;
 			await markLive(memory, currentKey, owner).catch(() => {});
 			const deadline = core.clock() + FLUSH_BUDGET_MS;
@@ -272,6 +277,7 @@ export function registerMemoryExtension(
 		} catch {
 			// Entries that stay staged go at a later session start or with the flush command.
 		}
+		await held;
 		return undefined;
 	});
 
