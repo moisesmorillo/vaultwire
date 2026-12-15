@@ -136,7 +136,7 @@ function withDeadlineMisses(count: number): MeasurementRun {
 		turn.prompt.injectedBytes = 0;
 		turn.prompt.facts = [];
 		turn.prompt.firstOutputMs = null;
-		turn.prompt.latencyMs = 60 + 700;
+		turn.prompt.latencyMs = 60 + 1_500;
 		turn.prompt.deadlineMissed = true;
 	}
 	return run;
@@ -219,7 +219,7 @@ describe("release gates", () => {
 			() =>
 				breakTurn("exact_one", (turn) => {
 					// Session 0 has a start-up baseline of 60 ms on the good run.
-					turn.prompt.latencyMs = 60 + 700 + LATE_INJECTION_MARGIN_MS + 1;
+					turn.prompt.latencyMs = 60 + 1_500 + LATE_INJECTION_MARGIN_MS + 1;
 				}),
 		],
 		[
@@ -382,7 +382,7 @@ describe("release gates", () => {
 	});
 
 	it("subtracts the session start-up before the late-injection limit", () => {
-		const limit = 700 + LATE_INJECTION_MARGIN_MS;
+		const limit = 1_500 + LATE_INJECTION_MARGIN_MS;
 		const onTime = breakTurn("exact_one", (turn) => {
 			turn.prompt.latencyMs = 60 + limit;
 		});
@@ -478,14 +478,14 @@ describe("deadline misses", () => {
 	];
 
 	it("classifies a turn without injection at or past the hook budget as a miss", () => {
-		expect(DEADLINE_MISS_MIN_MS).toBe(550);
-		expect(isDeadlineMiss({ latencyMs: 60 + 550, injected: false }, 60)).toBe(
+		expect(DEADLINE_MISS_MIN_MS).toBe(1_350);
+		expect(isDeadlineMiss({ latencyMs: 60 + 1_350, injected: false }, 60)).toBe(
 			true,
 		);
-		expect(isDeadlineMiss({ latencyMs: 60 + 549, injected: false }, 60)).toBe(
+		expect(isDeadlineMiss({ latencyMs: 60 + 1_349, injected: false }, 60)).toBe(
 			false,
 		);
-		expect(isDeadlineMiss({ latencyMs: 60 + 900, injected: true }, 60)).toBe(
+		expect(isDeadlineMiss({ latencyMs: 60 + 1_400, injected: true }, 60)).toBe(
 			false,
 		);
 	});
@@ -535,7 +535,7 @@ describe("deadline misses", () => {
 
 	it("keeps an injection after the deadline a late-injection failure", () => {
 		const run = breakTurn("exact_one", (turn) => {
-			turn.prompt.latencyMs = 60 + 700 + LATE_INJECTION_MARGIN_MS + 1;
+			turn.prompt.latencyMs = 60 + 1_500 + LATE_INJECTION_MARGIN_MS + 1;
 			turn.prompt.deadlineMissed = true;
 		});
 		expect(gate(run, "no_late_injection")).toHaveLength(1);

@@ -14,16 +14,24 @@ export type MeasureTarget =
 			origin: string;
 	  };
 
+/**
+ * Network of a local run. `loopback` runs the full measurement. `delayed` runs only the first
+ * prompts of new sessions, on a synthetic delay profile.
+ */
+export type MeasureNetwork = "loopback" | "delayed";
+
 /** Parsed options. */
 export interface MeasureOptions {
 	/** Target of the run. */
 	target: MeasureTarget;
+	/** Network of a local run. Always `loopback` for a live target. */
+	network: MeasureNetwork;
 	/** Folder of the JSON report, or `undefined` for a new temporary folder. */
 	out?: string;
 }
 
 /** Options that take a value. */
-const VALUE_OPTIONS = new Set(["--target", "--out"]);
+const VALUE_OPTIONS = new Set(["--target", "--out", "--network"]);
 
 /** Flags without a value. */
 const FLAG_OPTIONS = new Set(["--confirm-live"]);
@@ -76,11 +84,16 @@ export function parseMeasureOptions(argv: readonly string[]): MeasureOptions {
 	}
 	const raw = values.get("--target") ?? "local";
 	const out = values.get("--out");
-	if (raw === "local") return { target: { kind: "local" }, out };
+	const network = values.get("--network") ?? "loopback";
+	if (network !== "loopback" && network !== "delayed")
+		throw new Error("--network must be loopback or delayed.");
+	if (raw === "local") return { target: { kind: "local" }, network, out };
+	if (network === "delayed")
+		throw new Error("--network delayed needs the local target.");
 	const origin = liveOrigin(raw);
 	if (!flags.has("--confirm-live"))
 		throw new Error(
 			"A live --target needs --confirm-live. The run enrolls real hosts against that service.",
 		);
-	return { target: { kind: "live", origin }, out };
+	return { target: { kind: "live", origin }, network, out };
 }

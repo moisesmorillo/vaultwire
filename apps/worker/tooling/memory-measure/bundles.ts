@@ -37,6 +37,8 @@ export interface HostBundles {
 	hook?: string;
 	/** MCP server bundle of Claude Code and Codex. */
 	mcp?: string;
+	/** Detached retry bundle of Claude Code and Codex, which `hook.js` starts from its folder. */
+	retry?: string;
 	/** Pi extension bundle. */
 	extension?: string;
 }
@@ -47,11 +49,13 @@ const ENTRIES: Readonly<Record<HostName, Record<string, string>>> = {
 		hook: "src/hook-main.ts",
 		mcp: "src/mcp-main.ts",
 		cli: "src/cli-main.ts",
+		retry: "src/retry-main.ts",
 	},
 	codex: {
 		hook: "src/hook-main.ts",
 		mcp: "src/mcp-main.ts",
 		cli: "src/cli-main.ts",
+		retry: "src/retry-main.ts",
 	},
 	pi: { extension: "src/extension.ts", cli: "src/cli-main.ts" },
 };
