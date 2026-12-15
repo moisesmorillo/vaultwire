@@ -311,6 +311,11 @@ export interface SessionInput {
 	 * the session preparation.
 	 */
 	sessionStart?: boolean;
+	/**
+	 * Whether a Pi session starts in print mode, with no gap between `session_start` and the first
+	 * prompt. Default `false`. The other hosts ignore it.
+	 */
+	piPrintMode?: boolean;
 	/** Abort signal that kills the driver child. */
 	signal?: AbortSignal;
 }
@@ -623,6 +628,7 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 		sessionDir: join(isolated.hostConfig, "sessions"),
 		steps: planSteps,
 		paceMs: RECALL_PACE_MS,
+		printMode: input.piPrintMode ?? false,
 	};
 	const planPath = join(isolated.root, "plans", `pi-${input.session}.json`);
 	await mkdir(join(isolated.root, "plans"), { recursive: true });

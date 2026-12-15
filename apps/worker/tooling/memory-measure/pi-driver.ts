@@ -55,6 +55,12 @@ export interface PiPlan {
 	steps: Array<PiEventStep | PiToolStep>;
 	/** Least time between the starts of two recall steps, as in the host driver plan. */
 	paceMs: number;
+	/**
+	 * Whether the session starts as `pi -p`: `ctx.hasUI` is `false`, and the first recall step
+	 * starts at once, without the pace. Pi waits for the `session_start` handlers, then sends the
+	 * prompt without a gap.
+	 */
+	printMode: boolean;
 }
 
 /** Measured result of one step. */
@@ -108,7 +114,7 @@ async function main(): Promise<void> {
 	let notices: string[] = [];
 	const ctx = {
 		cwd: plan.cwd,
-		hasUI: true,
+		hasUI: !plan.printMode,
 		ui: {
 			notify: (message: string) => {
 				notices.push(message);
@@ -137,7 +143,7 @@ async function main(): Promise<void> {
 	const startupMs = performance.now() - started;
 	const results: PiStepResult[] = [];
 	let call = 0;
-	let last = performance.now();
+	let last = plan.printMode ? Number.NEGATIVE_INFINITY : performance.now();
 	for (const step of plan.steps) {
 		if (step.recall) {
 			const delay = last + plan.paceMs - performance.now();

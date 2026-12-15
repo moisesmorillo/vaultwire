@@ -2,7 +2,8 @@
  * First-prompt run on a delayed network (OAB-76.17). On plain loopback each request costs almost
  * nothing, so a host that sends three requests in sequence still meets its recall deadline. This
  * run adds the round-trip time and the service time of a deployed Worker, and starts each host
- * many times. Each session holds one prompt that expects an injection and one capture.
+ * many times. Each session holds one prompt that expects an injection and one capture. Pi runs in
+ * print mode, so its first prompt follows the session start without a gap.
  *
  * The result holds host names, counts and times only. The run starts its own local Worker and
  * deletes every temporary folder at the end, also after a failure.
@@ -164,6 +165,7 @@ async function runHost(
 			session,
 			turns: sessionTurns(host, session),
 			sessionStart: options.sessionStart,
+			piPrintMode: true,
 		});
 		const [first, capture] = output.observations;
 		if (first?.prompt.injected) result.firstPromptInjected += 1;

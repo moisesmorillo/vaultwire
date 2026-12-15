@@ -363,6 +363,71 @@ describe("registerMemoryExtension", () => {
 		expect(core.automaticRecall).toHaveBeenCalledTimes(1);
 	});
 
+	it("holds session_start without a UI until the preparation ends, next to the stranded flush", async () => {
+		const pi = fakePi();
+		/** End the open preparation. */
+		let finish: (result: "ready") => void = () => {};
+		const core = fakeCore({
+			prepareSession: vi.fn(
+				() =>
+					new Promise<"ready">((resolve) => {
+						finish = resolve;
+					}),
+			),
+			stagedSessionKeys: vi.fn(async () => [sessionKeyOf("old-1")]),
+		});
+		registerMemoryExtension(pi, core);
+		let ended = false;
+		const start = pi
+			.emit(
+				"session_start",
+				{ reason: "startup" },
+				fakeContext(SESSION, { hasUI: false }),
+			)
+			.then(() => {
+				ended = true;
+			});
+		// The flush runs while the preparation is open, so the two budgets overlap.
+		await vi.waitFor(() => expect(core.flushStaged).toHaveBeenCalledTimes(1));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(ended).toBe(false);
+		finish("ready");
+		await start;
+	});
+
+	it("holds session_start without a UI also when the stranded flush fails", async () => {
+		const pi = fakePi();
+		/** End the open preparation. */
+		let finish: (result: "ready") => void = () => {};
+		const core = fakeCore({
+			prepareSession: vi.fn(
+				() =>
+					new Promise<"ready">((resolve) => {
+						finish = resolve;
+					}),
+			),
+			stagedSessionKeys: vi.fn(async () => {
+				throw new Error("boom");
+			}),
+		});
+		registerMemoryExtension(pi, core);
+		let ended = false;
+		const start = pi
+			.emit(
+				"session_start",
+				{ reason: "startup" },
+				fakeContext(SESSION, { hasUI: false }),
+			)
+			.then(() => {
+				ended = true;
+			});
+		await vi.waitFor(() => expect(core.stagedSessionKeys).toHaveBeenCalled());
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(ended).toBe(false);
+		finish("ready");
+		await start;
+	});
+
 	it("recalls after a failed preparation, and stops the wait when the run aborts", async () => {
 		const failing = fakeCore({
 			prepareSession: vi.fn(async () => {
