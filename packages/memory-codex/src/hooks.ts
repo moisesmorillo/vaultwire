@@ -28,20 +28,16 @@ import {
 } from "@memory-codex/test-runs";
 import {
 	automaticRecall,
-	FLUSH_BUDGET_MS,
 	flushStaged,
+	hasStrandedEntries,
 	hostSessionOf,
+	leftStaged,
 	type MemoryRuntime,
+	PREPARE_BUDGET_MS,
+	prepareSession,
+	type RetryRequest,
 	type SessionContext,
-	sessionWrittenAt,
-	stagedSessionKeys,
 } from "@vaultwire/memory-core";
-
-/**
- * A staged key of a live Codex PID counts as stranded when its core state is older than this
- * many milliseconds: 24 hours. The PID then most likely names another process.
- */
-export const STRANDED_EXPIRY_MS = 24 * 60 * 60_000;
 
 /** Hook JSON output that Codex reads from standard output on exit 0. */
 export interface HookOutput {
@@ -68,11 +64,8 @@ export interface HookEnvironment extends TestRunOptions {
 	flushCommand: string;
 	/** Liveness check of a Codex PID. The default is a signal 0 probe. */
 	alive?: (pid: number) => boolean;
-	/**
-	 * Run `work` after the hook output is written, before the process ends. Without it, the
-	 * handler awaits the work before it returns.
-	 */
-	defer?: (work: () => Promise<void>) => void;
+	/** Start the detached retry process of this plugin in `cwd`. It returns at once. */
+	startRetry: (request: RetryRequest, cwd: string) => void;
 }
 
 /** Context of one thread: its session key, its host session ID and its directory. */
@@ -113,7 +106,8 @@ export async function handleHook(
 				sessionKey: threadSessionKey(environment.codex.pid, parsed.sessionId),
 				hostSessionId: parsed.sessionId,
 				cwd: parsed.cwd,
-				transcriptPath: parsed.transcriptPath,
+				transcriptPath:
+					parsed.event === "SessionStart" ? undefined : parsed.transcriptPath,
 			},
 			environment,
 		);
@@ -130,6 +124,9 @@ async function dispatch(
 ): Promise<HookOutput | undefined> {
 	const { runtime } = environment;
 	switch (input.event) {
+		case "SessionStart":
+			await startSession(context, environment);
+			return undefined;
 		case "UserPromptSubmit":
 			return promptSubmit(input.turnId, input.prompt, context, environment);
 		case "Stop": {
@@ -141,6 +138,11 @@ async function dispatch(
 				context.sessionKey,
 				context.hostSessionId,
 			).catch(() => {});
+			if (leftStaged(report))
+				environment.startRetry(
+					{ kind: "session", sessionKey: context.sessionKey },
+					context.cwd,
+				);
 			if (report.message === undefined) return undefined;
 			const staged = report.pending.uncertain + report.pending.deferred;
 			return {
@@ -168,10 +170,46 @@ async function dispatch(
 }
 
 /**
- * Automatic recall of one user turn, and the open project record of the thread. A thread that
- * this process sees for the first time gets its inherited cause from its rollout, in parallel
- * with the recall, so the check costs no recall time. At that first prompt, the hook also
- * sends the staged entries of stopped Codex processes, after the output.
+ * Prepare the thread before its first prompt, within {@link PREPARE_BUDGET_MS} from the start of
+ * the hook process. In an enrolled repository it then starts a retry for the staged entries of
+ * stopped Codex processes. It writes no project record, so the first prompt still reads the
+ * inherited cause from the rollout.
+ */
+async function startSession(
+	context: ThreadContext,
+	environment: HookEnvironment,
+): Promise<void> {
+	const { runtime, startedAt } = environment;
+	const clock = runtime.monotonic ?? (() => performance.now());
+	const prepared = await prepareSession(runtime, context, {
+		budgetMs: startedAt + PREPARE_BUDGET_MS - clock(),
+	});
+	if (prepared !== "unbound") await retryStranded(context, environment);
+}
+
+/** Start a detached retry when a stopped Codex process left staged entries. */
+async function retryStranded(
+	context: ThreadContext,
+	environment: HookEnvironment,
+): Promise<void> {
+	const found = await hasStrandedEntries(
+		environment.runtime,
+		context.sessionKey,
+		environment.alive ?? processAlive,
+	);
+	if (found)
+		environment.startRetry(
+			{ kind: "stranded", sessionKey: context.sessionKey },
+			context.cwd,
+		);
+}
+
+/**
+ * Automatic recall of one user turn, and the open project record of the thread. A thread
+ * without a project record gets its inherited cause from its rollout, in parallel with the
+ * recall, so the check costs no recall time. A session state alone proves no earlier prompt,
+ * because `SessionStart` can write it. When no state exists, the `SessionStart` hook did not run,
+ * for example without its hook trust. The prompt then starts the retry of stranded entries.
  */
 async function promptSubmit(
 	turnId: string,
@@ -180,16 +218,10 @@ async function promptSubmit(
 	environment: HookEnvironment,
 ): Promise<HookOutput | undefined> {
 	const { runtime } = environment;
-	const known =
-		(await hostSessionOf(runtime, context.sessionKey)) ===
-		context.hostSessionId;
-	const previous = known
-		? await readProjectRecord(
-				runtime,
-				context.sessionKey,
-				context.hostSessionId,
-			)
-		: undefined;
+	const [stored, previous] = await Promise.all([
+		hostSessionOf(runtime, context.sessionKey),
+		readProjectRecord(runtime, context.sessionKey, context.hostSessionId),
+	]);
 	const [outcome, inherited] = await Promise.all([
 		automaticRecall(runtime, {
 			...context,
@@ -200,14 +232,12 @@ async function promptSubmit(
 		}),
 		previous !== undefined
 			? previous.inherited
-			: known
-				? null
-				: rolloutInheritance({
-						codexHome: environment.codexHome,
-						transcriptPath: context.transcriptPath,
-						sessionId: context.hostSessionId,
-						turnId,
-					}).then((cause) => cause ?? null),
+			: rolloutInheritance({
+					codexHome: environment.codexHome,
+					transcriptPath: context.transcriptPath,
+					sessionId: context.hostSessionId,
+					turnId,
+				}).then((cause) => cause ?? null),
 	]);
 	await writeProjectRecord(runtime, context.sessionKey, {
 		host_session_id: context.hostSessionId,
@@ -215,15 +245,9 @@ async function promptSubmit(
 		inherited,
 		open: true,
 	}).catch(() => {});
-	const alive = environment.alive ?? processAlive;
-	await pruneDeadThreads(runtime, alive);
-	if (!known) {
-		/** Flush of stopped Codex processes. It never rejects. */
-		const work = () =>
-			flushStrandedThreads(runtime, context, alive).catch(() => {});
-		if (environment.defer) environment.defer(work);
-		else await work();
-	}
+	await pruneDeadThreads(runtime, environment.alive ?? processAlive);
+	if (stored !== context.hostSessionId)
+		await retryStranded(context, environment);
 	if (outcome.notice) return noticeOutput(outcome.notice);
 	return outcome.context
 		? {
@@ -233,48 +257,4 @@ async function promptSubmit(
 				},
 			}
 		: undefined;
-}
-
-/** Codex PID in a thread session key, or `undefined` for a key of another form. */
-function pidOfKey(sessionKey: string): number | undefined {
-	const match = /^codex-(\d{1,10})-[0-9a-f]{16}$/.exec(sessionKey);
-	return match ? Number(match[1]) : undefined;
-}
-
-/**
- * Send the staged entries of threads whose Codex process stopped, within the core flush
- * budget. A key is stranded when its PID is gone, or when its core state is older than
- * {@link STRANDED_EXPIRY_MS}. The current key never counts. The flush sends only entries of
- * the binding of `context.cwd`, so entries of other repositories wait for a thread there.
- */
-async function flushStrandedThreads(
-	runtime: MemoryRuntime,
-	context: ThreadContext,
-	alive: (pid: number) => boolean,
-): Promise<void> {
-	const deadline = performance.now() + FLUSH_BUDGET_MS;
-	/** True when the flush budget is over. */
-	const expired = () => performance.now() >= deadline;
-	const keys = await stagedSessionKeys(runtime, { prefix: "codex-", expired });
-	for (const key of keys) {
-		if (expired()) return;
-		const pid = pidOfKey(key);
-		if (pid === undefined || key === context.sessionKey) continue;
-		if (alive(pid)) {
-			const writtenAt = await sessionWrittenAt(runtime, key);
-			if (
-				writtenAt === undefined ||
-				runtime.now() - writtenAt < STRANDED_EXPIRY_MS
-			)
-				continue;
-		}
-		await flushStaged(
-			runtime,
-			{ sessionKey: key, hostSessionId: key, cwd: context.cwd },
-			{
-				budgetMs: Math.max(1, Math.floor(deadline - performance.now())),
-				currentBindingOnly: true,
-			},
-		);
-	}
 }

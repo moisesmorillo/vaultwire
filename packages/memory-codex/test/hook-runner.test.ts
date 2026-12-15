@@ -25,9 +25,6 @@ function loggingSteps(
 		write: async (text: string) => {
 			steps.push(`write ${text}`);
 		},
-		afterWrite: async () => {
-			steps.push("after write");
-		},
 		settleFlush: async () => {
 			steps.push("settle flush");
 		},
@@ -38,14 +35,13 @@ function loggingSteps(
 }
 
 describe("runHookProcess", () => {
-	it("writes the output before the deferred work and the settle waits, flush first", async () => {
+	it("writes the output before the settle waits, flush first", async () => {
 		const steps: string[] = [];
 		await runHookProcess(loggingSteps(steps, { systemMessage: "hi" }));
 		expect(steps).toEqual([
 			"read",
 			"handle {}",
 			'write {"systemMessage":"hi"}\n',
-			"after write",
 			"settle flush",
 			"settle refresh",
 		]);
@@ -68,7 +64,7 @@ describe("runHookProcess", () => {
 		const steps: string[] = [];
 		const deps = loggingSteps(steps, { systemMessage: "x" });
 		await runHookProcess({ ...deps, readInput: async () => undefined });
-		expect(steps).toEqual(["after write", "settle flush", "settle refresh"]);
+		expect(steps).toEqual(["settle flush", "settle refresh"]);
 	});
 });
 

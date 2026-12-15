@@ -1,6 +1,6 @@
 /**
- * Bundle the hook entry, the MCP server entry and the program entry of the Codex plugin for
- * Node into `dist/`. Each bundle holds all its code, so a plugin install needs no package
+ * Bundle the hook entry, the MCP server entry, the program entry and the retry entry of the
+ * Codex plugin for Node into `dist/`. Each bundle holds all its code, so a plugin install needs no package
  * install. Run with Bun: `bun scripts/build.ts`.
  * @packageDocumentation
  */

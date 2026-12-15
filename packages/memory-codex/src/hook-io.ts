@@ -43,8 +43,18 @@ const PostToolUseSchema = CommonSchema.extend({
 	tool_use_id: z.string().min(1),
 });
 
+/**
+ * `SessionStart` input: a new, resumed, cleared, compacted or forked thread. It has no turn ID,
+ * and its `transcript_path` can be null, so the schema does not read it (Codex hook docs).
+ */
+const SessionStartSchema = CommonSchema.pick({
+	session_id: true,
+	cwd: true,
+}).extend({ hook_event_name: z.literal("SessionStart") });
+
 /** One Codex hook input of an event that the memory package handles. */
 const HookInputSchema = z.discriminatedUnion("hook_event_name", [
+	SessionStartSchema,
 	PromptSubmitSchema,
 	StopSchema,
 	PostToolUseSchema,
@@ -54,19 +64,24 @@ const HookInputSchema = z.discriminatedUnion("hook_event_name", [
 const ShellInputSchema = z.object({ command: z.string().min(1) });
 
 /** Fields of a parsed hook input that every event has. */
-interface HookBase {
+interface SessionBase {
 	/** Codex session ID (thread ID). */
 	sessionId: string;
-	/** Codex turn ID. */
-	turnId: string;
 	/** Working directory of the Codex session. */
 	cwd: string;
+}
+
+/** Fields of a parsed hook input of one turn. */
+interface HookBase extends SessionBase {
+	/** Codex turn ID. */
+	turnId: string;
 	/** Codex rollout file of the session. `undefined` for an ephemeral session. */
 	transcriptPath: string | undefined;
 }
 
 /** Parsed Codex hook input, one variant for each handled event. */
 export type CodexHookInput =
+	| (SessionBase & { event: "SessionStart" })
 	| (HookBase & { event: "UserPromptSubmit"; prompt: string })
 	| (HookBase & { event: "Stop"; stopHookActive: boolean })
 	| (HookBase & {
@@ -95,10 +110,12 @@ export function parseHookInput(raw: string): CodexHookInput | undefined {
 	const parsed = HookInputSchema.safeParse(json);
 	if (!parsed.success) return undefined;
 	const input = parsed.data;
+	const session = { sessionId: input.session_id, cwd: input.cwd };
+	if (input.hook_event_name === "SessionStart")
+		return { event: "SessionStart", ...session };
 	const base = {
-		sessionId: input.session_id,
+		...session,
 		turnId: input.turn_id,
-		cwd: input.cwd,
 		transcriptPath: input.transcript_path,
 	};
 	switch (input.hook_event_name) {
