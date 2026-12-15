@@ -88,21 +88,24 @@ describe("Vault SQLite persistence", () => {
 		expect(ftsDdl).toContain(
 			"tokenize = 'trigram case_sensitive 0 remove_diacritics 1'",
 		);
-		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(65);
-		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-10)).toBe(routeStatement);
+		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(66);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-11)).toBe(routeStatement);
 		expect(
-			RELATIONAL_SCHEMA_STATEMENTS.slice(-9, -5).every((statement) =>
+			RELATIONAL_SCHEMA_STATEMENTS.slice(-10, -6).every((statement) =>
 				/^CREATE (TABLE|INDEX) `memory_recall_/.test(statement),
 			),
 		).toBe(true);
-		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-5)).toBe(recordsStatement);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-6)).toBe(recordsStatement);
 		expect(
-			RELATIONAL_SCHEMA_STATEMENTS.slice(-4).every((statement) =>
+			RELATIONAL_SCHEMA_STATEMENTS.slice(-5, -1).every((statement) =>
 				/^CREATE (TABLE|INDEX) `memory_(external_calls|semantic_use)/.test(
 					statement,
 				),
 			),
 		).toBe(true);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-1)).toMatch(
+			/^CREATE TABLE `memory_semantic_budget`/,
+		);
 	});
 
 	it("initializes the frozen schema and canonical metadata", async () => {

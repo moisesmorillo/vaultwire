@@ -1,5 +1,5 @@
 /**
- * Owner memory administration through the owner console resource (OAB-76.6). The Vault checks
+ * Owner memory administration through the owner web page and the owner console resource. The Vault checks
  * the owner subject and the observed owner revision. Transport maps outcomes to HTTP.
  * @packageDocumentation
  */
@@ -32,6 +32,47 @@ export type MemoryOwnerActionOutcome =
 	  }
 	| { ok: false; code: "stale_revision"; ownerRevision: number }
 	| { ok: false; code: "not_found" | "in_use" };
+
+/** One open memory conflict: the note of a refused replacement that waits for the owner. */
+export interface MemoryOpenConflict {
+	/** Conflict record ID, the target of `resolve_conflict`. */
+	conflictId: string;
+	/** Project that owns the conflict. */
+	projectId: string;
+	/** Vault path of the conflict note at creation, unescaped. */
+	path: string;
+	/** Creation time in Unix milliseconds. */
+	createdAt: number;
+}
+
+/**
+ * Everything that the owner memory page shows, read in one transaction, so each form of the page
+ * names the owner revision of the facts next to it. The `/console` bodies are strict and released
+ * plugins reject a new field, so the page-only facts stay here.
+ */
+export interface MemoryAdminView {
+	/** Owner state with its owner revision. */
+	state: MemoryOwnerState;
+	/** Open issues and the semantic budget use. */
+	issues: MemoryOwnerIssues;
+	/** `default` while the owner never set a semantic budget. */
+	budgetSource: "default" | "owner";
+	/** Open conflicts of every project, newest first, at most {@link MEMORY_ADMIN_LIST_MAX}. */
+	conflicts: MemoryOpenConflict[];
+	/** Live files under the quarantine folder in path order. `more` is `true` past the limit. */
+	quarantine: {
+		/** At most {@link MEMORY_ADMIN_LIST_MAX} vault paths, unescaped. */
+		paths: string[];
+		/** Whether the folder holds more files than `paths`. */
+		more: boolean;
+	};
+}
+
+/**
+ * Most conflicts and most quarantine paths of one admin view. It holds every open conflict of the
+ * pilot: 32 for each of two projects.
+ */
+export const MEMORY_ADMIN_LIST_MAX = 64;
 
 /** Owner memory operations that the owner console can call on the selected Vault. */
 export interface MemoryOwnerGateway {

@@ -637,7 +637,7 @@ describe("memory recall authority", () => {
 /** Set the owner semantic budget in recalls per UTC day and month. */
 function setBudget(fixture: TextStoreFixture, daily = 100, monthly = 1000) {
 	fixture.storage.sql.exec(
-		"INSERT INTO memory_owner_state VALUES (1, 1, ?, ?, 1) ON CONFLICT(singleton) DO UPDATE SET daily_recalls = excluded.daily_recalls, monthly_recalls = excluded.monthly_recalls",
+		"INSERT INTO memory_semantic_budget VALUES (1, ?, ?, 1) ON CONFLICT(singleton) DO UPDATE SET daily_recalls = excluded.daily_recalls, monthly_recalls = excluded.monthly_recalls",
 		daily,
 		monthly,
 	);
@@ -882,6 +882,7 @@ describe("hybrid memory recall", () => {
 		await withRecall(async (fixture) => {
 			const semantic = fakeSemantic();
 			seedFacts(fixture, semantic);
+			setBudget(fixture, 0, 0);
 			const store = hybridStore(fixture, semantic);
 			expect(
 				(
@@ -915,6 +916,29 @@ describe("hybrid memory recall", () => {
 			).toBe("disabled");
 			expect(semantic.embedder.calls).toEqual([]);
 			expect(rows(fixture, "memory_semantic_use")).toBe(0);
+		});
+	});
+
+	it("falls back to literal recall when the default budget is spent and no owner row exists", async () => {
+		await withRecall(async (fixture) => {
+			const semantic = fakeSemantic();
+			seedFacts(fixture, semantic);
+			const store = hybridStore(fixture, semantic);
+			expect(rows(fixture, "memory_semantic_budget")).toBe(0);
+			expect(
+				await hybrid(
+					store.recall(ADAPTER, request({ query: "pruebas", turn: 1 }), true),
+				),
+			).toEqual({ ids: [id(1)], semantic: "complete" });
+			fixture.storage.sql.exec(
+				"UPDATE memory_semantic_use SET recalls = 1000 WHERE period LIKE 'day:%'",
+			);
+			expect(
+				await hybrid(
+					store.recall(ADAPTER, request({ query: "tests", turn: 2 }), true),
+				),
+			).toEqual({ ids: [id(1)], semantic: "unavailable" });
+			expect(semantic.embedder.calls).toHaveLength(1);
 		});
 	});
 

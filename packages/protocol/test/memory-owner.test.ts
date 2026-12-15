@@ -81,6 +81,10 @@ describe("owner memory contracts", () => {
 				action: "set_semantic_budget",
 				budget: { daily_recalls: 1, monthly_recalls: 2 },
 			},
+			{
+				action: "resolve_conflict",
+				conflict_id: "01890000-0000-7000-8000-000000000001",
+			},
 		];
 		for (const action of actions) {
 			expect(

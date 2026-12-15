@@ -101,7 +101,7 @@ The Vault records each embedding and Vectorize call in `memory_external_calls` (
 
 ### Budget
 
-The owner sets semantic recalls per UTC day and per UTC month with the console action `set_semantic_budget` (see `docs/api/owner-memory.md`). Each semantic recall reserves one recall unit and two queries of 1024 dimensions in `memory_semantic_use` (schema 18). A reservation is never given back. When the day or the month is spent, the gate stays closed until the next period. Indexing may use as many record embeddings per period as recalls. 10 % of the monthly value stays back for the recovery sweep. Deletes use no budget. Retention deletes day rows after 40 days and month rows after 400 days.
+The budget caps semantic recalls per UTC day and per UTC month. The default is 1,000 per day and 25,000 per month. The owner sets another value on `/owner/memory` or with the action `set_semantic_budget` (see `docs/api/owner-memory.md`). Each semantic recall reserves one recall unit and two queries of 1024 dimensions in `memory_semantic_use` (schema 18). A reservation is never given back. When the day or the month is spent, the gate stays closed until the next period. Indexing may use as many record embeddings per period as recalls. 10 % of the monthly value stays back for the recovery sweep. Deletes use no budget. Retention deletes day rows after 40 days and month rows after 400 days.
 
 A zero daily or monthly value is the owner switch for the semantic index. It turns the semantic search and all indexing off. Vector deletes still run, so a retired record still leaves the index.
 
@@ -128,7 +128,7 @@ After each batch the Vault sets the next alarm at the earliest due time of the i
 
 `semantic_coverage`:
 
-- `disabled`: the Worker has no semantic bindings, or the owner budget is zero.
+- `disabled`: the Worker has no semantic bindings, or the owner set a zero budget.
 - `unavailable`: the gate stayed closed (no term, a deadline below 150 ms, a full ledger or a spent budget), or no namespace answered before the deadline.
 - `project_only` or `general_only`: one namespace answered before the deadline.
 - `complete`: both namespaces answered before the deadline.

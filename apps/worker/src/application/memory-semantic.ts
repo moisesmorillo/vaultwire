@@ -5,6 +5,18 @@
  * cancel signal: the caller can stop waiting, but the call continues until it settles.
  */
 
+import type { MemorySemanticBudget } from "@vaultwire/protocol";
+
+/**
+ * Semantic budget of a vault whose owner never set one (owner decision, 2026-12-14). Semantic
+ * recall is on by default, and this budget is its safety cap. An owner value replaces it, zero
+ * included.
+ */
+export const MEMORY_SEMANTIC_BUDGET_DEFAULT: Readonly<MemorySemanticBudget> = {
+	daily_recalls: 1_000,
+	monthly_recalls: 25_000,
+};
+
 /** Dimensions of one `@cf/baai/bge-m3` embedding. */
 export const MEMORY_EMBEDDING_DIMENSIONS = 1024;
 

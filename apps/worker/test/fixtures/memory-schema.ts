@@ -13,13 +13,22 @@ export function dropTablesAfterSchema10(storage: DurableObjectStorage): void {
 }
 
 /**
- * Drop the schema-18 semantic budget and external call tables (and with them their indexes) from
- * an initialized vault. A test that forms an exact schema-16 fixture calls it before it lowers the
+ * Drop the schema-19 owner budget table from an initialized vault, so a test can form an exact
+ * schema-18 fixture.
+ */
+export function dropBudgetTable(storage: DurableObjectStorage): void {
+	storage.sql.exec("DROP TABLE IF EXISTS memory_semantic_budget");
+}
+
+/**
+ * Drop the schema-18 semantic use and external call tables (and with them their indexes) and
+ * the later schema-19 table from an initialized vault. A test that forms an exact schema-16 fixture calls it before it lowers the
  * stored version.
  */
 export function dropSemanticTables(storage: DurableObjectStorage): void {
 	storage.sql.exec("DROP TABLE IF EXISTS memory_external_calls");
 	storage.sql.exec("DROP TABLE IF EXISTS memory_semantic_use");
+	dropBudgetTable(storage);
 }
 
 /**

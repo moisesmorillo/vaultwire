@@ -67,9 +67,9 @@ import {
 	vaultTexts,
 } from "@worker-tooling/memory-measure/vault";
 import {
-	enableSemanticRecall,
 	issueVaultToken,
 	type LocalWorker,
+	setSemanticBudget,
 	startLocalWorker,
 } from "@worker-tooling/memory-measure/worker";
 
@@ -255,6 +255,8 @@ export async function runLocalMeasurement(
 			bundles[host] = await buildHostBundles(host, join(work, "bundles"));
 		progress("start local Worker");
 		worker = await startLocalWorker({ directory: join(work, "worker") });
+		// Recall stays literal-only until the mixed-load phase, so the turn gates measure one path.
+		await setSemanticBudget(worker, { daily_recalls: 0, monthly_recalls: 0 });
 		desk = await openConsentDesk(worker);
 		const context: RunContext = {
 			worker,
@@ -334,7 +336,10 @@ export async function runLocalMeasurement(
 		let mixed: MixedLoadResult | null = null;
 		if (options.mixedLoad !== false) {
 			progress("mixed load");
-			await enableSemanticRecall(context.worker);
+			await setSemanticBudget(context.worker, {
+				daily_recalls: 1_000,
+				monthly_recalls: 10_000,
+			});
 			const burstGrants = {
 				holder: await bindingToken(seeds.alpha.memoryHome),
 				hosts: await Promise.all(

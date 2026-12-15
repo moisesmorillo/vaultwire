@@ -18,6 +18,7 @@ import {
 	type MemoryCaptureReply,
 	SqliteMemoryCapture,
 } from "@worker/infrastructure/sqlite/memory-capture";
+import { SqliteMemoryOwner } from "@worker/infrastructure/sqlite/memory-owner";
 import type { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
 import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
 import { publishTextAt } from "@worker/infrastructure/sqlite/text-publication";
@@ -941,9 +942,10 @@ describe("memory capture conflict capacity issue", () => {
 				).toMatchObject({ status: 429, body: { error: "conflict_capacity" } });
 			expect(pilotFiles(fixture)).toEqual(files);
 			expect(openCapacityIssues(fixture, `${PROJECT}:conflicts`)).toBe(1);
-			fixture.storage.sql.exec(
-				"UPDATE memory_conflicts SET state = 'resolved' WHERE key = 'seed-0'",
-			);
+			const owner = new SqliteMemoryOwner(fixture.storage, () => NOW);
+			expect(owner.resolveConflict(uuidV7(NOW - DAY, 1000))).toBe(true);
+			expect(owner.resolveConflict(uuidV7(NOW - DAY, 1000))).toBe(false);
+			expect(pilotFiles(fixture)).toEqual(files);
 			expect(
 				outcome(
 					store.capture(

@@ -2019,7 +2019,7 @@ describe("memory recall over the live projection", () => {
 		/** Set the owner semantic budget. */
 		function setBudget(fixture: TextStoreFixture, daily = 100, monthly = 1000) {
 			fixture.storage.sql.exec(
-				"INSERT INTO memory_owner_state VALUES (1, 1, ?, ?, 1) ON CONFLICT(singleton) DO UPDATE SET daily_recalls = excluded.daily_recalls, monthly_recalls = excluded.monthly_recalls",
+				"INSERT INTO memory_semantic_budget VALUES (1, ?, ?, 1) ON CONFLICT(singleton) DO UPDATE SET daily_recalls = excluded.daily_recalls, monthly_recalls = excluded.monthly_recalls",
 				daily,
 				monthly,
 			);
@@ -2251,6 +2251,7 @@ describe("memory recall over the live projection", () => {
 			await withTextStore(async (fixture) => {
 				setClock(fixture, 10_000);
 				await seedHead(fixture);
+				setBudget(fixture, 0, 0);
 				const semantic = fakeSemantic();
 				await indexer(fixture, semantic).runBatch();
 				expect(semantic.embedder.calls).toEqual([]);

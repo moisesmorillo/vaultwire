@@ -17,8 +17,8 @@
  * convert.
  *
  * The Vault gets local fakes of its Workers AI and Vectorize bindings, from a third Worker of the
- * harness: see {@link SEMANTIC_FAKE_SCRIPT}. The owner semantic budget starts at zero, so recall
- * stays literal-only and never calls them until {@link enableSemanticRecall}.
+ * harness: see {@link SEMANTIC_FAKE_SCRIPT}. The harness first sets a zero budget with
+ * {@link setSemanticBudget}, so recall stays literal-only until the mixed-load phase.
  *
  * An outbound service answers only the synthetic Access JWKS fetch and refuses every other
  * outbound request. Tokens come from the real OAuth registration, consent and code flow with a
@@ -34,7 +34,10 @@ import { dirname, join } from "node:path";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { DEVICE_CALLBACK_URI } from "@vaultwire/protocol";
+import {
+	DEVICE_CALLBACK_URI,
+	type MemorySemanticBudget,
+} from "@vaultwire/protocol";
 import { bundleModules } from "@worker-tooling/miniflare-modules";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
@@ -445,14 +448,15 @@ export async function startLocalWorker(
 }
 
 /**
- * Turn on the semantic recall path of the local Worker as the owner: issue an owner console
- * token, read the owner revision from `GET /console/v1/memory`, then set a semantic budget of
- * 1000 recalls per day and 10000 per month at that revision. From then on each recall with a query term calls the fake embedding,
- * which holds its read slot for {@link SEMANTIC_HOLD_MS}. Throws with the status when a step
- * fails.
+ * Set the semantic budget of the local Worker as the owner: issue an owner console token, read
+ * the owner revision from `GET /console/v1/memory`, then set `budget` at that revision. With a
+ * budget above zero, each recall with a query term calls the fake embedding, which holds its
+ * read slot for {@link SEMANTIC_HOLD_MS}. With zero, recall stays literal-only. Throws with the
+ * status when a step fails.
  */
-export async function enableSemanticRecall(
+export async function setSemanticBudget(
 	worker: Pick<LocalWorker, "origin" | "signer" | "fetch">,
+	budget: MemorySemanticBudget,
 ): Promise<void> {
 	const headers = { authorization: `Bearer ${await issueOwnerToken(worker)}` };
 	const state = await worker.fetch(`${worker.origin}/console/v1/memory`, {
@@ -470,7 +474,7 @@ export async function enableSemanticRecall(
 			headers: { ...headers, "content-type": "application/json" },
 			body: JSON.stringify({
 				action: "set_semantic_budget",
-				budget: { daily_recalls: 1000, monthly_recalls: 10_000 },
+				budget,
 				expected_owner_revision: revision,
 			}),
 		},

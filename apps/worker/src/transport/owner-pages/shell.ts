@@ -19,6 +19,8 @@ export interface OwnerServiceMetadata {
 	workerVersion?: string;
 	/** Current epoch for the selected vault when the handler can prove it. */
 	vaultEpoch?: string;
+	/** Whether the deployment serves the memory page. The navigation links it only then. */
+	memoryEnabled?: boolean;
 }
 
 /** Escape dynamic service facts before they enter the inline HTML shell. */
@@ -52,6 +54,9 @@ export function renderOwnerShell(
 		["measurements", "/owner/measurements?format=html", "Measurements"],
 		["exports", "/owner/exports", "Backups"],
 		["blob-gc", "/owner/blob-gc", "Blob cleanup"],
+		...(metadata.memoryEnabled
+			? ([["memory", "/owner/memory", "Memory"]] as const)
+			: []),
 	] as const;
 	const activeSection = active === "grants" ? "clients" : active;
 	const nav = links

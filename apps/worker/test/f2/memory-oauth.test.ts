@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import type { Env } from "@worker/env";
 import {
+	applyOwnerAction,
 	approveMemoryConsent,
 	call,
 	epochOf,
@@ -666,11 +667,11 @@ describe("memory project binding", () => {
 			remote,
 			project: "new",
 		});
-		const vault = bindings.VAULTS.get(
-			bindings.VAULTS.idFromName(bindings.VAULT_OBJECT_NAME ?? ""),
-		);
 		expect(
-			await vault.withdrawMemoryAlias("synthetic-owner", "github.com/org/repo"),
+			await applyOwnerAction(bindings, {
+				action: "withdraw_alias",
+				remote_key: "github.com/org/repo",
+			}),
 		).toBe(true);
 		const next = await issueMemoryToken(
 			bindings,
@@ -705,15 +706,12 @@ describe("memory project binding", () => {
 				session: SESSION,
 			})
 		).json()) as { project_id: string };
-		const vault = bindings.VAULTS.get(
-			bindings.VAULTS.idFromName(bindings.VAULT_OBJECT_NAME ?? ""),
-		);
 		expect(
-			await vault.setMemoryProjectState(
-				"synthetic-owner",
+			await applyOwnerAction(bindings, {
+				action: "set_project_state",
 				project_id,
-				"suspended",
-			),
+				state: "suspended",
+			}),
 		).toBe(true);
 		const denied = await handshake(bindings, token.access_token, {
 			remote,
@@ -837,7 +835,7 @@ describe("owner memory page", () => {
 		expect(response.status).toBe(403);
 	});
 
-	it("answers 404 for an alias key that is not a normalized remote", async () => {
+	it("refuses an alias key that is not a normalized remote", async () => {
 		const bindings = memoryEnv();
 		await issueMemoryToken(bindings, await registerClient(bindings), {
 			scope: "memory:recall",
@@ -849,8 +847,7 @@ describe("owner memory page", () => {
 			"/owner/memory/aliases/withdraw",
 			{ remote_key: "x".repeat(600) },
 		);
-		expect(await response.text()).toBe("Alias not found");
-		expect(response.status).toBe(404);
+		expect(response.status).toBe(400);
 	});
 
 	it("is absent when memory is disabled", async () => {
@@ -875,10 +872,10 @@ describe("memory binding durability", () => {
 		);
 		const project = await projectIdOf(bindings, "github.com/org/repo");
 		expect(
-			await vaultOf(bindings).withdrawMemoryAlias(
-				"synthetic-owner",
-				"github.com/org/repo",
-			),
+			await applyOwnerAction(bindings, {
+				action: "withdraw_alias",
+				remote_key: "github.com/org/repo",
+			}),
 		).toBe(true);
 		const renewed = await issueMemoryToken(
 			bindings,
@@ -1014,7 +1011,10 @@ describe("memory binding durability", () => {
 		);
 		const first = await projectIdOf(bindings, key);
 		expect(
-			await vaultOf(bindings).withdrawMemoryAlias("synthetic-owner", key),
+			await applyOwnerAction(bindings, {
+				action: "withdraw_alias",
+				remote_key: key,
+			}),
 		).toBe(true);
 		const reboundClient = await registerClient(bindings);
 		await issueMemoryToken(bindings, reboundClient, {

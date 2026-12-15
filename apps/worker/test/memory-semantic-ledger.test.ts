@@ -21,7 +21,7 @@ function setBudget(
 	monthly: number,
 ): void {
 	fixture.storage.sql.exec(
-		"INSERT INTO memory_owner_state VALUES (1, 1, ?, ?, 1) ON CONFLICT(singleton) DO UPDATE SET daily_recalls = excluded.daily_recalls, monthly_recalls = excluded.monthly_recalls",
+		"INSERT INTO memory_semantic_budget VALUES (1, ?, ?, 1) ON CONFLICT(singleton) DO UPDATE SET daily_recalls = excluded.daily_recalls, monthly_recalls = excluded.monthly_recalls",
 		daily,
 		monthly,
 	);
@@ -63,9 +63,27 @@ function useRows(fixture: TextStoreFixture) {
 }
 
 describe("SqliteMemorySemanticBudget", () => {
+	it("uses the default budget as a cap when the owner never set one", async () => {
+		await withTextStore(async (fixture) => {
+			const budget = new SqliteMemorySemanticBudget({ now: () => NOW });
+			expect(inTx(fixture, (tx) => budget.reserveRecall(tx))).toBe("reserved");
+			expect(inTx(fixture, (tx) => budget.reserveIndexing(tx, "normal"))).toBe(
+				"reserved",
+			);
+			expect(inTx(fixture, (tx) => budget.use(tx)).recovery_reserve).toBe(
+				2_500,
+			);
+			fixture.storage.sql.exec(
+				"UPDATE memory_semantic_use SET recalls = 1000 WHERE period = 'day:2026-12-13'",
+			);
+			expect(inTx(fixture, (tx) => budget.reserveRecall(tx))).toBe("spent");
+		});
+	});
+
 	it("is off while the owner budget is zero, and writes nothing", async () => {
 		await withTextStore(async (fixture) => {
 			const budget = new SqliteMemorySemanticBudget({ now: () => NOW });
+			setBudget(fixture, 0, 0);
 			expect(inTx(fixture, (tx) => budget.reserveRecall(tx))).toBe("disabled");
 			setBudget(fixture, 0, 10);
 			expect(inTx(fixture, (tx) => budget.reserveRecall(tx))).toBe("disabled");

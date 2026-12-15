@@ -419,9 +419,9 @@ export class SqliteMemoryAuthority {
 	}
 
 	/**
-	 * Delete one project that holds nothing: no live grant and no ledger, registry, conflict or
-	 * archive row. It removes the project, its enrollments and the links of its revoked or
-	 * removed grants in one transaction. So an abandoned consent no longer holds a pilot slot.
+	 * Delete one project that holds nothing: no live grant, no open conflict and no ledger, registry
+	 * or archive row. It removes the project, its enrollments, its resolved conflict rows and the
+	 * links of its revoked or removed grants in one transaction. So an abandoned consent no longer holds a pilot slot.
 	 * Alias rows stay as withdrawn tombstones, and an active alias gets a new generation. A key
 	 * never loses its withdrawal generation, so an old grant never matches a later binding.
 	 * In the same transaction, issues of the project lose their scope, and the memory projection
@@ -441,7 +441,7 @@ export class SqliteMemoryAuthority {
 						EXISTS (SELECT 1 FROM memory_grants g JOIN memory_enrollments e ON e.consent_id = g.consent_id WHERE e.project_id = ?1 AND ${LIVE_GRANT})
 						OR EXISTS (SELECT 1 FROM memory_ledger WHERE scope = ?1)
 						OR EXISTS (SELECT 1 FROM memory_registry WHERE scope = ?1)
-						OR EXISTS (SELECT 1 FROM memory_conflicts WHERE project_id = ?1)
+						OR EXISTS (SELECT 1 FROM memory_conflicts WHERE project_id = ?1 AND state = 'open')
 						OR EXISTS (SELECT 1 FROM memory_archive WHERE project_id = ?1) AS held`,
 					projectId,
 				)
@@ -458,6 +458,10 @@ export class SqliteMemoryAuthority {
 			this.storage.sql.exec(
 				"UPDATE memory_aliases SET state = 'withdrawn', generation = generation + 1, withdrawn_at = ? WHERE project_id = ? AND state = 'active'",
 				this.now(),
+				projectId,
+			);
+			this.storage.sql.exec(
+				"DELETE FROM memory_conflicts WHERE project_id = ?",
 				projectId,
 			);
 			this.storage.sql.exec(
