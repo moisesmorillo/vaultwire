@@ -136,7 +136,8 @@ export const MemoryHandshakeResultSchema = z
 
 /**
  * Recall request. `query` holds locally filtered terms, at most 512 UTF-8 bytes. `budget_ms` is
- * the remaining host budget in milliseconds, at most the 700 ms trial deadline.
+ * the remaining host budget in milliseconds. A host deadline can be longer than the maximum of
+ * 700. The adapter then sends 700, because a released Worker refuses a larger number.
  */
 export const MemoryRecallRequestSchema = z
 	.object({
