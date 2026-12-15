@@ -192,6 +192,34 @@ describe("Vault retention alarm lifecycle", () => {
 		},
 	);
 
+	it.each([
+		["the batches end", false],
+		["a batch throws", true],
+	])(
+		"keeps an earlier alarm that was requested while the alarm ran when %s",
+		async (_case, fails) => {
+			const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+			await runInDurableObject(stub, async (instance, state) => {
+				setAlarmWork(instance, {});
+				await state.storage.deleteAlarm();
+				const requested = Date.now() + 5_000;
+				Reflect.set(instance, "blobGcService", {
+					collectBatch: async () => {
+						await state.storage.setAlarm(requested);
+						if (fails) throw new Error("synthetic batch failure");
+						return { phase: "idle", delete_state: "idle" };
+					},
+				});
+
+				const run = instance.alarm();
+
+				if (fails) await expect(run).rejects.toThrow("synthetic");
+				else await run;
+				expect(await state.storage.getAlarm()).toBe(requested);
+			});
+		},
+	);
+
 	it("keeps the nightly alarm when no export, retention, or GC work remains", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 		await runInDurableObject(stub, async (instance, state) => {
@@ -239,6 +267,8 @@ describe("Vault retention alarm lifecycle", () => {
 			expect(initialAlarm).toBeGreaterThan(Date.now());
 			seedExpiredFeed(state.storage, 65, Date.now());
 
+			// The runtime consumes the pending alarm before it calls the handler.
+			await state.storage.deleteAlarm();
 			await instance.alarm();
 
 			expect(
@@ -256,6 +286,7 @@ describe("Vault retention alarm lifecycle", () => {
 			expect(continuation).toBeLessThanOrEqual(Date.now() + 60_000);
 
 			const beforeNightlyAlarm = Date.now();
+			await state.storage.deleteAlarm();
 			await instance.alarm();
 			const afterNightlyAlarm = Date.now();
 

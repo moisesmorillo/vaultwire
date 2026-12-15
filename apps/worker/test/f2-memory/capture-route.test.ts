@@ -14,6 +14,7 @@ import {
 	SESSION,
 	vaultOf,
 } from "@worker/test-fixtures/f2-memory-oauth";
+import { fakeSemantic } from "@worker/test-fixtures/memory-semantic-fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(() => {
@@ -151,6 +152,95 @@ describe("memory capture route", () => {
 			body: "{}",
 		});
 		expect(response.status).toBe(404);
+	});
+});
+
+describe("memory index alarm", () => {
+	it("indexes a capture that commits while the index batch waits for Vectorize", async () => {
+		const bindings = memoryEnv();
+		const adapter = await issueMemoryToken(
+			bindings,
+			await registerClient(bindings),
+			{
+				scope: "memory:recall memory:capture",
+				remote: "git@github.com:org/repo.git",
+				project: "new",
+			},
+		);
+		const epoch = await epochOf(bindings);
+		const vault = vaultOf(bindings);
+		const semantic = fakeSemantic();
+		// The test bindings hold no semantic ports, so give the live Vault the fakes.
+		await runInDurableObject(vault, (instance) => {
+			Reflect.set(instance, "memorySemantic", semantic.ports);
+			const indexer = Reflect.get(instance, "memoryIndexer") as object;
+			const ports = Reflect.get(indexer, "ports") as object;
+			Reflect.set(indexer, "ports", { ...ports, semantic: semantic.ports });
+		});
+		/** Capture one learning and check that the Vault created it. */
+		const capture = async (learning: string) => {
+			const body = captureBody(epoch);
+			const reply = await captureCall(bindings, adapter.access_token, {
+				...body,
+				candidate: { ...(body.candidate as object), learning },
+			});
+			expect(((await reply.json()) as { result: string }).result).toBe(
+				"created",
+			);
+		};
+		await capture("The first learning opens the first outbox row.");
+
+		// The first upsert ends only after the second capture committed. Plain flags cross the
+		// Durable Object border, because a promise of one object cannot resume another.
+		const hold = { waiting: false, released: false };
+		const upsert = semantic.index.upsert.bind(semantic.index);
+		semantic.index.upsert = async (records) => {
+			hold.waiting = true;
+			while (!hold.released) await scheduler.wait(5);
+			await upsert(records);
+		};
+		const running = runInDurableObject(vault, async (instance, state) => {
+			await state.storage.deleteAlarm();
+			await instance.alarm();
+			return state.storage.getAlarm();
+		});
+		await vi.waitFor(() => expect(hold.waiting).toBe(true));
+		await capture("The second learning commits during the batch.");
+		hold.released = true;
+
+		const next = (await running) ?? Number.POSITIVE_INFINITY;
+		expect(semantic.index.ids()).toHaveLength(1);
+		expect(next).toBeLessThanOrEqual(Date.now() + 60_000);
+		await runInDurableObject(vault, (instance) => instance.alarm());
+		expect(semantic.index.ids()).toHaveLength(2);
+	});
+
+	it("indexes a row that an earlier alarm left open, without a new capture", async () => {
+		const bindings = memoryEnv();
+		const adapter = await issueMemoryToken(
+			bindings,
+			await registerClient(bindings),
+			{
+				scope: "memory:recall memory:capture",
+				remote: "git@github.com:org/repo.git",
+				project: "new",
+			},
+		);
+		const vault = vaultOf(bindings);
+		// No semantic ports at the capture: the row opens and no index alarm follows.
+		await captureCall(
+			bindings,
+			adapter.access_token,
+			captureBody(await epochOf(bindings)),
+		);
+		const semantic = fakeSemantic();
+		await runInDurableObject(vault, async (instance) => {
+			const indexer = Reflect.get(instance, "memoryIndexer") as object;
+			const ports = Reflect.get(indexer, "ports") as object;
+			Reflect.set(indexer, "ports", { ...ports, semantic: semantic.ports });
+			await instance.alarm();
+		});
+		expect(semantic.index.ids()).toHaveLength(1);
 	});
 });
 

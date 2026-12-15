@@ -379,7 +379,8 @@ export class Vault extends DurableObject<Env> {
 	 * Run one retention, export, blob-GC, memory reconcile and memory index batch, then schedule
 	 * continuation or the next nightly cycle. The memory index batch runs last, so it never delays
 	 * the other work. Its next due time can bring the alarm earlier, but never to less than the
-	 * continuation delay from now.
+	 * continuation delay from now. An event that runs while a batch waits, such as a capture, can
+	 * request its own alarm. The schedule never delays that request, also after a failed batch.
 	 */
 	async alarm(): Promise<void> {
 		await this.initialization;
@@ -397,13 +398,13 @@ export class Vault extends DurableObject<Env> {
 				: retention.more || gcMore || memoryMore
 					? now + RETENTION_CONTINUATION_MS
 					: nextRetentionNightly(now);
-			await this.ctx.storage.setAlarm(
+			await this.scheduleAlarmBy(
 				indexDue === null
 					? next
 					: Math.min(next, Math.max(indexDue, now + RETENTION_CONTINUATION_MS)),
 			);
 		} catch (error) {
-			await this.ctx.storage.setAlarm(now + RETENTION_CONTINUATION_MS);
+			await this.scheduleAlarmBy(now + RETENTION_CONTINUATION_MS);
 			throw error;
 		}
 	}
@@ -915,8 +916,15 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/** Set the alarm to `min(pending alarm, now + delayMs)`. */
-	private async requestAlarmWithin(delayMs: number): Promise<void> {
-		const target = Date.now() + delayMs;
+	private requestAlarmWithin(delayMs: number): Promise<void> {
+		return this.scheduleAlarmBy(Date.now() + delayMs);
+	}
+
+	/**
+	 * Set the alarm to `min(pending alarm, target)`, in Unix milliseconds. While the alarm
+	 * handler runs, the pending alarm is only one that another event requested in that time.
+	 */
+	private async scheduleAlarmBy(target: number): Promise<void> {
 		const pending = await this.ctx.storage.getAlarm();
 		if (pending === null || pending > target)
 			await this.ctx.storage.setAlarm(target);
