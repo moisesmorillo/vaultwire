@@ -161,6 +161,20 @@ function rpc(id: number | undefined, method: string, params: unknown = {}) {
 }
 
 describe("plugin manifests", () => {
+	it("ships a local marketplace that lists this package as the plugin", () => {
+		const marketplace = readJson<{
+			name: string;
+			plugins: Array<{ name: string; source: string }>;
+		}>(".claude-plugin/marketplace.json");
+		expect(marketplace.name).toBe("vaultwire-local");
+		expect(marketplace.plugins).toEqual([
+			expect.objectContaining({
+				name: readJson<{ name: string }>(".claude-plugin/plugin.json").name,
+				source: "./",
+			}),
+		]);
+	});
+
 	it("names the plugin and wraps the hook events in the top-level hooks key", () => {
 		expect(readJson<{ name: string }>(".claude-plugin/plugin.json").name).toBe(
 			"vaultwire-memory",

@@ -37,8 +37,17 @@ bun run --filter @vaultwire/memory-claude-code build
 claude --plugin-dir "$HOME/path/to/vaultwire/packages/memory-claude-code"
 ```
 
-`--plugin-dir` loads the plugin for one session. For every session, add a local marketplace
-that lists this folder, then use `claude plugin install`.
+`--plugin-dir` loads the plugin for one session. For every session, add the local marketplace of
+this folder (`.claude-plugin/marketplace.json`), then install the plugin from it:
+
+```sh
+claude plugin marketplace add "$HOME/path/to/vaultwire/packages/memory-claude-code"
+claude plugin install vaultwire-memory@vaultwire-local
+```
+
+Claude Code reads a plugin of a local marketplace from its folder (checked with
+`claude plugin list`). So keep the checkout, and after each rebuild start a new session or run
+`/reload-plugins`. No new install is necessary.
 
 ## Enroll a repository
 
@@ -199,5 +208,5 @@ margin. In normal use, `ps` takes some milliseconds and the settle waits end at 
 ## Remove
 
 Run `node "<plugin folder>/dist/cli.js" disconnect` in the checkout to revoke the grant. Then
-remove the plugin with `claude plugin uninstall vaultwire-memory`, or stop passing
-`--plugin-dir`.
+remove the plugin with `claude plugin uninstall vaultwire-memory@vaultwire-local` and
+`claude plugin marketplace remove vaultwire-local`, or stop passing `--plugin-dir`.
