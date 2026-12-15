@@ -110,6 +110,7 @@ async function startSession(
 			session: { ok: true, key: sessionKey },
 			startedAt: freezeMonotonic(runtime),
 			enrollCommand: "vaultwire-memory enroll",
+			startRetry: () => {},
 			claudeConfigDir: configDir,
 		},
 	);

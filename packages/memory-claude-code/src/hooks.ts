@@ -32,8 +32,13 @@ import {
 	automaticRecall,
 	enrollCommand,
 	flushStaged,
+	hasStrandedEntries,
+	leftStaged,
 	type MemoryRuntime,
 	observeTest,
+	PREPARE_BUDGET_MS,
+	prepareSession,
+	type RetryRequest,
 	type SessionContext,
 } from "@vaultwire/memory-core";
 
@@ -87,6 +92,8 @@ export interface HookEnvironment {
 	startedAt: number;
 	/** Enroll command of this plugin, which the enroll notice names. */
 	enrollCommand: string;
+	/** Start the detached retry process of this plugin in `cwd`. It returns at once. */
+	startRetry: (request: RetryRequest, cwd: string) => void;
 	/** Turn ID when the payload has no `prompt_id`. Defaults to a random UUID. */
 	turnId?: () => string;
 	/**
@@ -317,6 +324,30 @@ async function settleInherited(
 	}
 }
 
+/**
+ * Prepare the session before its first prompt, within {@link PREPARE_BUDGET_MS} from the start
+ * of the hook process. Claude Code waits for the hook before that prompt. In an enrolled
+ * repository it then starts a retry process when a stopped session left staged entries.
+ */
+async function startSession(
+	context: SessionContext,
+	environment: HookEnvironment,
+): Promise<void> {
+	const { runtime, startedAt } = environment;
+	const clock = runtime.monotonic ?? (() => performance.now());
+	const prepared = await prepareSession(runtime, context, {
+		budgetMs: startedAt + PREPARE_BUDGET_MS - clock(),
+	});
+	if (
+		prepared !== "unbound" &&
+		(await hasStrandedEntries(runtime, context.sessionKey))
+	)
+		environment.startRetry(
+			{ kind: "stranded", sessionKey: context.sessionKey },
+			context.cwd,
+		);
+}
+
 /** Run the core call of one parsed payload and build its output. */
 async function dispatch(
 	payload: HookPayload,
@@ -333,6 +364,7 @@ async function dispatch(
 					context.hostSessionId,
 					payload.transcript_path,
 				);
+			await startSession(context, environment);
 			return undefined;
 		}
 		case "UserPromptSubmit": {
@@ -361,6 +393,11 @@ async function dispatch(
 				flushStaged(runtime, context),
 				settleInherited(payload.transcript_path, context, environment),
 			]);
+			if (leftStaged(report))
+				environment.startRetry(
+					{ kind: "session", sessionKey: context.sessionKey },
+					context.cwd,
+				);
 			await pruneNotices(runtime);
 			return report.message ? { systemMessage: report.message } : undefined;
 		}

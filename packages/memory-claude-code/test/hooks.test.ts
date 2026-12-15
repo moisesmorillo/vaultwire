@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
 	mkdir,
 	mkdtemp,
@@ -18,11 +19,17 @@ import {
 } from "@memory-claude-code/hooks";
 import type { SessionKeyResult } from "@memory-claude-code/host-process";
 import { readInheritedRecord } from "@memory-claude-code/inherited";
-import { proposeCandidate, textFingerprint } from "@vaultwire/memory-core";
+import {
+	hostSessionOf,
+	proposeCandidate,
+	type RetryRequest,
+	textFingerprint,
+} from "@vaultwire/memory-core";
 import {
 	EPOCH,
 	enrolledService,
 	freezeMonotonic,
+	handshakeReply,
 	MEMORY_A,
 	makeRepository,
 	recallReply,
@@ -61,6 +68,7 @@ function environment(
 		session: { ok: true, key: "claude-4242" } as SessionKeyResult,
 		startedAt: overrides.startedAt ?? freezeMonotonic(runtime),
 		enrollCommand: ENROLL_COMMAND,
+		startRetry: () => {},
 		...overrides,
 	};
 }
@@ -344,7 +352,8 @@ describe("handleHook in a bound repository", () => {
 			environment(runtime, { startedAt: started }),
 		);
 		expect(output).toBeUndefined();
-		expect(performance.now() - started).toBeLessThan(1_000);
+		// The deadline is 1.5 s and the service never answers. The bound leaves 1.5 s for noise.
+		expect(performance.now() - started).toBeLessThan(3_000);
 	});
 
 	it("observes Bash outcomes so that test evidence stages, and Stop reports acknowledged results", async () => {
@@ -727,5 +736,129 @@ describe("handleHook after a resume", () => {
 			(await readInheritedRecord(runtime, "claude-4242", SESSION_ID))
 				?.fingerprints,
 		).toContain(textFingerprint("It is in the file at Stop."));
+	});
+});
+
+/** Candidate that cites one statement of the user. */
+const STATEMENT = {
+	...testCandidate("bun run test", "pass"),
+	evidence: [{ type: "user_statement", observation: "The owner said so." }],
+};
+
+/** Enrolled service whose capture route answers with `status`, and the retries that a hook starts. */
+async function retryFixture(status: 200 | 503) {
+	const fixture = await enrolledService({
+		"POST /memory/v1/recall": () => recallReply([]),
+		"POST /memory/v1/capture": () =>
+			status === 200
+				? {
+						status,
+						body: {
+							result: "created",
+							memory_id: MEMORY_A,
+							etag: `"${EPOCH}.1"`,
+						},
+					}
+				: { status },
+	});
+	const started: [RetryRequest, string][] = [];
+	const env = environment(fixture.runtime, {
+		startRetry: (request, cwd) => started.push([request, cwd]),
+	});
+	const cwd = fixture.repository.path;
+	/** Send one prompt and stage one candidate under `key`. */
+	const stage = async (key: string) => {
+		await handleHook(
+			"UserPromptSubmit",
+			payload("UserPromptSubmit", cwd, { prompt: "fix parseRemote" }),
+			{ ...env, session: { ok: true, key } },
+		);
+		const context = { sessionKey: key, hostSessionId: SESSION_ID, cwd };
+		expect(
+			(await proposeCandidate(fixture.runtime, context, STATEMENT)).status,
+		).toBe("staged");
+	};
+	return { ...fixture, started, env, cwd, stage };
+}
+
+describe("session preparation and retry", () => {
+	it("runs the handshake at SessionStart, so the first prompt sends only the recall", async () => {
+		const { service, env, cwd } = await retryFixture(200);
+		for (const source of ["startup", "resume"])
+			expect(
+				await handleHook(
+					"SessionStart",
+					payload("SessionStart", cwd, { source }),
+					{ ...env, startedAt: env.runtime.monotonic?.() ?? 0 },
+				),
+			).toBeUndefined();
+		expect(service.seen.map((request) => request.path)).toEqual([
+			"/memory/v1/handshake",
+		]);
+		service.seen.length = 0;
+		await handleHook(
+			"UserPromptSubmit",
+			payload("UserPromptSubmit", cwd, { prompt: "fix parseRemote" }),
+			env,
+		);
+		expect(service.seen.map((request) => request.path)).toEqual([
+			"/memory/v1/recall",
+		]);
+	});
+
+	it("ends SessionStart at 1,500 ms from the process start when the service hangs", async () => {
+		let hang = false;
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/handshake": () =>
+				hang ? { hang: true } : handshakeReply(),
+		});
+		hang = true;
+		const begin = performance.now();
+		await handleHook(
+			"SessionStart",
+			payload("SessionStart", repository.path, { source: "startup" }),
+			environment(runtime, { startedAt: performance.now() - 1_200 }),
+		);
+		// 300 ms are left. A handler that starts a new budget ends after 1.5 s.
+		expect(performance.now() - begin).toBeLessThan(1_300);
+	});
+
+	it.each([
+		[503, [{ kind: "session", sessionKey: "claude-4242" }]],
+		[200, []],
+	] as const)(
+		"starts a retry only for an entry that Stop leaves (capture %s)",
+		async (status, requests) => {
+			const { started, env, cwd, stage } = await retryFixture(status);
+			await stage("claude-4242");
+			await handleHook("Stop", payload("Stop", cwd), env);
+			expect(started).toEqual(requests.map((request) => [request, cwd]));
+		},
+	);
+
+	it("starts a stranded retry at SessionStart only when a stopped session left entries", async () => {
+		const { started, env, cwd, stage } = await retryFixture(200);
+		const input = payload("SessionStart", cwd, { source: "startup" });
+		await handleHook("SessionStart", input, env);
+		expect(started).toEqual([]);
+		// A process that ended, so its PID is free.
+		await stage(`claude-${spawnSync(process.execPath, ["-e", ""]).pid}`);
+		await handleHook("SessionStart", input, env);
+		expect(started).toEqual([
+			[{ kind: "stranded", sessionKey: "claude-4242" }, cwd],
+		]);
+	});
+
+	it("does nothing at SessionStart in a repository without enrollment", async () => {
+		const runtime = await testRuntime();
+		const { path } = await makeRepository();
+		const started: unknown[] = [];
+		await handleHook(
+			"SessionStart",
+			payload("SessionStart", path, { source: "startup" }),
+			environment(runtime, { startRetry: (request) => started.push(request) }),
+		);
+		expect(started).toEqual([]);
+		expect(await hostSessionOf(runtime, "claude-4242")).toBeUndefined();
 	});
 });

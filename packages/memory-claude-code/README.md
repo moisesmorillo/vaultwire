@@ -3,6 +3,9 @@
 Claude Code plugin `vaultwire-memory`. It connects Claude Code to Vaultwire project memory
 through the shared core `@vaultwire/memory-core`:
 
+- `SessionStart` prepares the session within 1,500 ms: it refreshes the grant token and runs the
+  handshake, so the first prompt sends one request only. Claude Code waits for this hook before
+  the first prompt. See "Retry process" for staged entries of stopped sessions.
 - `SessionStart` of a fork stores a record that keeps `memory_propose` off until `Stop` reads
   the transcript (see Resume guard).
 - `UserPromptSubmit` runs the automatic recall and adds the reference block as context.
@@ -147,6 +150,22 @@ pipeline counts only after `set -o pipefail &&` (or `set -euo pipefail &&`,
 
 Hooks use `CLAUDE_PID` only when the process table shows that PID above them.
 
+## Retry process
+
+A slow connection can leave entries after the `Stop` flush. The hook then starts
+`node dist/retry.js session <session key>` as a detached process and ends. At `SessionStart` in an
+enrolled repository, the hook starts `node dist/retry.js stranded <session key>` when a stopped
+Claude Code process left entries. That process sends only entries of the current repository.
+
+- The process has one 10 s send budget and ends after 30 s at the latest.
+- Its arguments are the kind and the session key. The hook adds no environment variable, and the
+  process has no standard streams. So no token and no candidate text reaches a process list or
+  a log.
+- An entry keeps the operation key that it got when it was staged. A lock lets one process at a
+  time send the entries of a session key.
+- An entry that still stays goes with the next `Stop`, the next session start or the flush
+  command.
+
 ## Exit contract and timeouts
 
 Each process follows the hook exit contract of `@vaultwire/memory-core`. The hook entry writes
@@ -156,14 +175,14 @@ in a hook can lose its rotated token. The repository then needs a new enroll. Th
 waits 10 s each after each tool call.
 
 Worst case of each hook before exit, against its timeout in `hooks/hooks.json`. The recall
-deadline (700 ms) starts when the hook process starts, before `ps` runs. So `ps` and the recall
+deadline (1,500 ms) starts when the hook process starts, before `ps` runs. So `ps` and the recall
 share that time: when `ps` is slow, the recall gets less time or none. The recall never
 extends past the end of `ps` and its own deadline, whichever comes last.
 
 | Hook | `ps` (two reads) | Core call | Settle waits | Worst case | Timeout |
 |---|---|---|---|---|---|
-| `SessionStart` | 1 s | one record write for a fork | 10 s | 11 s | 15 s |
-| `UserPromptSubmit` | 1 s, overlaps the recall | recall ends by max(1 s, 0.7 s), and the transcript read (first prompt of a host session) 1 s after its start, plus one 64 KiB read | 10 s | 11 s | 15 s |
+| `SessionStart` | 1 s | one record write for a fork, and the preparation, which ends 1.5 s after the process start | 10 s | 11.5 s | 15 s |
+| `UserPromptSubmit` | 1 s, overlaps the recall | recall ends by 1.5 s, and the transcript read (first prompt of a host session) 1 s after its start, plus one 64 KiB read | 10 s | 12 s | 15 s |
 | `Stop` | 1 s | flush 1.5 s, in parallel with a pending transcript read of 1 s, then marker and record pruning | 10 s | 12.5 s | 20 s |
 | `PostToolUse`, `PostToolUseFailure` | 1 s | state lock wait 2 s | 10 s | 13 s | 15 s |
 
