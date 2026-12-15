@@ -93,7 +93,7 @@ The semantic gate opens the semantic search only when all of these are true:
 
 The deadline is `min(550, budget_ms - 100)` ms from the time the Vault receives the request. A deliberate recall has no `budget_ms` and uses 550 ms. One timer covers the whole semantic search.
 
-The search embeds the query terms once with `@cf/baai/bge-m3` (1024 dimensions). Then it queries the bound project namespace and the `general` namespace in parallel, with 8 hits per namespace. A hit joins a registry row only when the scope, the memory ID, the vault epoch and the revision of its metadata match the live row, and its score is at least 0.55. Vector metadata holds only `memory_id`, `rev` and `epoch`, never note text.
+The search embeds the query terms once with `@cf/baai/bge-m3` (1024 dimensions). Then it queries the bound project namespace and the `general` namespace in parallel, with 8 hits per namespace. A hit joins a registry row only when the scope, the memory ID, the vault epoch and the revision of its metadata match the live row, and its score is at least 0.50. Vector metadata holds only `memory_id`, `rev` and `epoch`, never note text.
 
 ### External-call ledger
 

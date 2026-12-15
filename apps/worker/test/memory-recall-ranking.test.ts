@@ -429,11 +429,20 @@ describe("joinMemorySemanticHits", () => {
 					hit(2, 0.9, 1),
 					hit(1, 0.9, 1, "old"),
 					hit(3, 0.9),
-					hit(1, 0.5),
+					hit(1, 0.499),
 				],
 				general: [hit(1, 0.9)],
 			}),
 		).toEqual([]);
+	});
+
+	it("keeps a hit at the minimum score of 0.50", () => {
+		expect(
+			joinMemorySemanticHits(candidates, {
+				project: [hit(1, 0.5)],
+				general: [hit(3, 0.508)],
+			}),
+		).toEqual([id(3), id(1)]);
 	});
 
 	it("keeps the first hit of a duplicate memory ID", () => {

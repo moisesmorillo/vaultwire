@@ -24,10 +24,13 @@ export const MEMORY_EMBEDDING_DIMENSIONS = 1024;
 export const MEMORY_EMBEDDING_MODEL = "@cf/baai/bge-m3";
 
 /**
- * Lowest cosine score of a semantic hit that recall uses (owner decision B-3). The measured
- * no-match maximum of bge-m3 on the synthetic fixtures is 0.508.
+ * Lowest cosine score of a semantic hit that recall uses. Two synthetic bge-m3 measurements
+ * set it. With filtered prompt terms, 0.50 finds 16 of 20 Spanish and 15 of 20 English
+ * prompts, and 0.55 finds 9 of 20 for each language. The no-match maximum is 0.498 there and
+ * 0.508 in the model comparison. So a rare weak result can pass. Recall gives it to the model as
+ * delimited reference data only.
  */
-export const MEMORY_SEMANTIC_MIN_SCORE = 0.55;
+export const MEMORY_SEMANTIC_MIN_SCORE = 0.5;
 
 /** Embedding model port. */
 export interface MemoryEmbedder {
