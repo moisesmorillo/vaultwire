@@ -582,7 +582,7 @@ describe("2026-07-28 MCP traffic", () => {
 			"Read only the notes that the task needs",
 			"read_notes",
 			"exact ETag",
-			"After a partial edit, check changes.",
+			"After a partial edit, check changes, or its text summary when you see no structuredContent.",
 			"Read the note again when changes is absent, replayed, superseded, or unclear, or when truncated lost a region.",
 			"After other writes, read the note to verify.",
 			"When a write result fails output schema validation, the write can already be in the vault.",

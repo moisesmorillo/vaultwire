@@ -107,6 +107,7 @@ describe("the vaultwire usage skill", () => {
 			"`truncated`",
 			"`superseded`",
 			"do not read the note again for `truncated` alone",
+			"When you see only the text of the result, use its summary",
 			"`whole_word: true`",
 			'`scope: "body"`',
 			"load `read_notes` first",

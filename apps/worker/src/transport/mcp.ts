@@ -152,6 +152,7 @@ import {
 	BRAND_ICON_SVG_PATH,
 	BRAND_ICON_VERSION,
 } from "@worker/transport/brand-assets";
+import { editSummary } from "@worker/transport/edit-summary";
 import { logMcpSkillsUnavailable } from "@worker/transport/mcp-skills";
 
 /**
@@ -168,7 +169,7 @@ const MCP_INSTRUCTIONS = [
 	"Read only the notes that the task needs. Prefer one read_notes batch to many parallel reads.",
 	"Pass the exact ETag from read_note to update_note and append_under_heading.",
 	"When a result has guide, read each guide in its chain in full with read_notes before you change notes there. Pass their guide_token values in guide_tokens. When guide.problems is not empty, do not write there, and tell the user that the owner must fix the guide.",
-	"After a partial edit, check changes. Read the note again when changes is absent, replayed, superseded, or unclear, or when truncated lost a region. After other writes, read the note to verify.",
+	"After a partial edit, check changes, or its text summary when you see no structuredContent. Read the note again when changes is absent, replayed, superseded, or unclear, or when truncated lost a region. After other writes, read the note to verify.",
 	"On precondition_failed, read the note again, merge your change with the current text, and retry. Never force a write over a newer revision.",
 	"Always generate a fresh idempotency key for each append. Reuse that key only to retry the same append with the same text. Receipts last 30 days. A retry after receipt expiry can append the text again.",
 	"When a write result fails output schema validation, the write can already be in the vault. Read the note before you retry, and keep the same key and arguments. Then ask the user to start a new session.",
@@ -680,15 +681,11 @@ const MCP_PARTIAL_EDIT_TOOLS = new Set([
 	"set_task",
 ]);
 
-/** Return `count` with `noun`, adding `s` when the count is not one. */
-function counted(count: number, noun: string): string {
-	return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
-
 /**
  * Build a partial-edit tool result. `structuredContent` holds the receipt, `replayed`, and
- * `changes`. The text copy holds the receipt JSON on its first line and one summary line, so
- * the change evidence never appears twice and the region text never appears in text.
+ * `changes`. The text copy holds the receipt JSON on its first line and then the change summary
+ * with match counts and ranges, because some clients show only text. Region text never appears
+ * in the text copy.
  */
 function partialEditResult(outcome: {
 	epoch: string;
@@ -705,17 +702,7 @@ function partialEditResult(outcome: {
 	let summary = "no change evidence: read the note to verify";
 	if (outcome.replayed === true)
 		summary = "replayed: no change evidence, read the note to verify";
-	else if (changes !== undefined) {
-		const regions = changes.reduce(
-			(total, change) => total + change.regions.length,
-			0,
-		);
-		const flags = [
-			changes.some((change) => change.truncated) ? "truncated" : "",
-			changes.some((change) => change.superseded) ? "superseded" : "",
-		].filter(Boolean);
-		summary = `changes: ${counted(changes.length, "edit")}, ${counted(regions, "region")} in structuredContent${flags.length > 0 ? ` (${flags.join(", ")})` : ""}`;
-	}
+	else if (changes !== undefined) summary = editSummary(changes);
 	return {
 		content: [
 			{
