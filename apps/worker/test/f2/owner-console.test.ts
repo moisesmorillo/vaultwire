@@ -334,7 +334,7 @@ describe("owner console credential", () => {
 			owner_revision: 0,
 			projects: [],
 			grants: [],
-			budget: { daily_recalls: 0, monthly_recalls: 0 },
+			budget: { daily_recalls: 1_000, monthly_recalls: 25_000 },
 		});
 	});
 
@@ -461,7 +461,7 @@ describe("owner memory actions", () => {
 	it("applies an action only at the observed owner revision", async () => {
 		const bindings = consoleEnv();
 		const owner = (await issueOwnerToken(bindings)).access_token;
-		const budget = { daily_recalls: 1_000, monthly_recalls: 25_000 };
+		const budget = { daily_recalls: 0, monthly_recalls: 0 };
 		const stale = await act(bindings, owner, {
 			action: "set_semantic_budget",
 			budget,
@@ -473,8 +473,8 @@ describe("owner memory actions", () => {
 			owner_revision: 0,
 		});
 		expect((await state(bindings, owner)).budget).toEqual({
-			daily_recalls: 0,
-			monthly_recalls: 0,
+			daily_recalls: 1_000,
+			monthly_recalls: 25_000,
 		});
 		const applied = await act(bindings, owner, {
 			action: "set_semantic_budget",
@@ -637,12 +637,15 @@ describe("owner memory actions", () => {
 		await issueAdapterToken(bindings);
 		const before = await state(bindings, owner);
 		expect(
-			await vaultOf(bindings).setMemoryProjectState(
-				"synthetic-owner",
-				before.projects[0]?.project_id ?? "",
-				"suspended",
-			),
-		).toBe(true);
+			(
+				await postOwnerForm(
+					bindings,
+					"/owner/memory",
+					`/owner/memory/projects/${before.projects[0]?.project_id}/state`,
+					{ project_state: "suspended" },
+				)
+			).status,
+		).toBe(303);
 		expect((await state(bindings, owner)).owner_revision).toBe(
 			before.owner_revision + 1,
 		);
@@ -681,7 +684,7 @@ describe("record deletion and promotion routes", () => {
 				durable.storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'schema_version'")
 					.toArray(),
-			).toEqual([{ value: "18" }]);
+			).toEqual([{ value: "19" }]);
 		});
 	});
 });
@@ -719,8 +722,8 @@ async function countRows(
 }
 
 /**
- * Post one Access-protected owner form. It opens `page` for a fresh CSRF value and the browser
- * cookie, then posts `fields` to `path` with the same-origin header.
+ * Post one Access-protected owner form. It opens `page` for a fresh CSRF value, the owner
+ * revision (memory page only) and the browser cookie, then posts `fields` to `path` with the same-origin header.
  */
 async function postOwnerForm(
 	bindings: Env,
@@ -744,6 +747,8 @@ async function postOwnerForm(
 		},
 		body: new URLSearchParams({
 			csrf: html.match(/name="csrf" value="([^"]+)"/)?.[1] ?? "",
+			expected_owner_revision:
+				html.match(/name="expected_owner_revision" value="(\d+)"/)?.[1] ?? "",
 			...fields,
 		}),
 	});
@@ -1352,7 +1357,7 @@ async function seedIssue(
 }
 
 describe("owner memory issues", () => {
-	it("lists no issue and a zero budget use on a new vault", async () => {
+	it("lists no issue and no semantic use on a new vault", async () => {
 		const bindings = consoleEnv();
 		const owner = (await issueOwnerToken(bindings)).access_token;
 		const response = await readIssues(bindings, owner);
@@ -1360,7 +1365,11 @@ describe("owner memory issues", () => {
 		expect(response.headers.get("cache-control")).toBe("no-store");
 		expect(MemoryOwnerIssuesSchema.parse(await response.json())).toEqual({
 			issues: [],
-			budget_use: { today_recalls: 0, month_recalls: 0, recovery_reserve: 0 },
+			budget_use: {
+				today_recalls: 0,
+				month_recalls: 0,
+				recovery_reserve: 2_500,
+			},
 		});
 	});
 
@@ -1370,9 +1379,7 @@ describe("owner memory issues", () => {
 		const iso = new Date().toISOString();
 		await runInDurableObject(vaultOf(bindings), (_instance, durable) => {
 			const sql = durable.storage.sql;
-			sql.exec(
-				"INSERT INTO memory_owner_state VALUES (1, 1, 100, 1000, 1) ON CONFLICT(singleton) DO UPDATE SET daily_recalls = 100, monthly_recalls = 1000",
-			);
+			sql.exec("INSERT INTO memory_semantic_budget VALUES (1, 100, 1000, 1)");
 			sql.exec(
 				"INSERT INTO memory_semantic_use VALUES (?, 3, 1, 6144, 1024, 1), (?, 7, 1, 14336, 1024, 1), ('day:2000-01-01', 9, 0, 0, 0, 1)",
 				`day:${iso.slice(0, 10)}`,
@@ -1435,7 +1442,11 @@ describe("owner memory issues", () => {
 					first_seen: 10,
 				},
 			],
-			budget_use: { today_recalls: 0, month_recalls: 0, recovery_reserve: 0 },
+			budget_use: {
+				today_recalls: 0,
+				month_recalls: 0,
+				recovery_reserve: 2_500,
+			},
 		});
 		expect(await state(bindings, owner)).toEqual(before);
 	});

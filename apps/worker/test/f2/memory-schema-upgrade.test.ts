@@ -32,8 +32,15 @@ const CAPTURE_SESSION_TABLES = ["memory_capture_sessions"];
 /** Schema-16 recall count tables. */
 const RECALL_TABLES = ["memory_recall_sessions", "memory_recall_window"];
 
-/** Catalog tables that schema 18 adds for the semantic budget and external calls. */
-const SEMANTIC_TABLES = ["memory_external_calls", "memory_semantic_use"];
+/**
+ * Catalog tables that schema 18 adds for the semantic use and external calls, and the owner
+ * budget table of schema 19.
+ */
+const SEMANTIC_TABLES = [
+	"memory_external_calls",
+	"memory_semantic_budget",
+	"memory_semantic_use",
+];
 
 /** Catalog table that schema 14 adds for transfer grants; not a memory table. */
 const TRANSFER_GRANT_TABLES = ["transfer_grants"];
@@ -96,9 +103,9 @@ function freshVault(label: string) {
 }
 
 describe("schema-11 memory tables", () => {
-	it("creates a fresh vault at schema 18 with every memory table", async () => {
+	it("creates a fresh vault at schema 19 with every memory table", async () => {
 		await runInDurableObject(freshVault("memory-fresh"), (_instance, state) => {
-			expect(metaValue(state.storage, "schema_version")).toBe("18");
+			expect(metaValue(state.storage, "schema_version")).toBe("19");
 			expect(memoryTables(state.storage)).toEqual(
 				[
 					...MEMORY_TABLES,
@@ -133,14 +140,14 @@ describe("schema-11 memory tables", () => {
 						.toArray(),
 				};
 				initializeVaultStorage(storage, ...keepIdentity);
-				expect(metaValue(storage, "schema_version")).toBe("18");
+				expect(metaValue(storage, "schema_version")).toBe("19");
 				expect(
 					storage.sql
 						.exec("SELECT key, value FROM meta ORDER BY key")
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "18" } : row,
+						row.key === "schema_version" ? { ...row, value: "19" } : row,
 					),
 				);
 				expect(

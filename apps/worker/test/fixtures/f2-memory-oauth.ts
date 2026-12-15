@@ -8,6 +8,7 @@ import {
 	runInDurableObject,
 	waitOnExecutionContext,
 } from "cloudflare:test";
+import type { MemoryOwnerAction } from "@vaultwire/protocol";
 import type { Env } from "@worker/env";
 import productionWorker from "@worker/index";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -65,10 +66,11 @@ export async function call(
 	bindings: Env,
 	path: string,
 	init: RequestInit = {},
+	origin = ORIGIN,
 ): Promise<Response> {
 	const context = createExecutionContext();
 	const response = await productionWorker.fetch(
-		new Request(`${ORIGIN}${path}`, init),
+		new Request(`${origin}${path}`, init),
 		bindings,
 		context,
 	);
@@ -369,7 +371,7 @@ export async function projectIdOf(
 	prefix = false,
 ): Promise<string> {
 	const overview =
-		await vaultOf(bindings).readMemoryOverview("synthetic-owner");
+		await vaultOf(bindings).readMemoryOwnerState("synthetic-owner");
 	const project = overview?.projects.find((item) =>
 		prefix
 			? item.display_path.startsWith(displayPath)
@@ -379,11 +381,38 @@ export async function projectIdOf(
 	return project.project_id;
 }
 
-/** Open the owner memory page and return its body, CSRF value and browser cookie. */
+/** Owner action of a test, without its revision. */
+type UnrevisionedAction = MemoryOwnerAction extends infer Action
+	? Action extends MemoryOwnerAction
+		? Omit<Action, "expected_owner_revision">
+		: never
+	: never;
+
+/** Apply one owner action in the Vault at the current owner revision. Returns its success. */
+export async function applyOwnerAction(
+	bindings: Env,
+	action: UnrevisionedAction,
+): Promise<boolean> {
+	const vault = vaultOf(bindings);
+	const state = await vault.readMemoryOwnerState("synthetic-owner");
+	const outcome = await vault.applyMemoryOwnerAction("synthetic-owner", {
+		...action,
+		expected_owner_revision: state?.owner_revision,
+	});
+	return outcome.ok;
+}
+
+/** Open the owner memory page and return its body, form guards and browser cookie. */
 export async function openOwnerMemory(
 	bindings: Env,
 	assertion: string,
-): Promise<{ response: Response; html: string; csrf: string; cookie: string }> {
+): Promise<{
+	response: Response;
+	html: string;
+	csrf: string;
+	revision: string;
+	cookie: string;
+}> {
 	const response = await call(bindings, "/owner/memory", {
 		headers: { "Cf-Access-Jwt-Assertion": assertion },
 	});
@@ -392,11 +421,16 @@ export async function openOwnerMemory(
 		response,
 		html,
 		csrf: html.match(/name="csrf" value="([^"]+)"/)?.[1] ?? "",
+		revision:
+			html.match(/name="expected_owner_revision" value="(\d+)"/)?.[1] ?? "",
 		cookie: response.headers.get("set-cookie")?.split(";")[0] ?? "",
 	};
 }
 
-/** Post one owner memory form with a fresh CSRF value and the same-origin header. */
+/**
+ * Post one owner memory form with a fresh CSRF value, the owner revision of the page and the
+ * same-origin header. `fields` can replace the revision.
+ */
 export async function postOwnerMemory(
 	bindings: Env,
 	path: string,
@@ -413,6 +447,10 @@ export async function postOwnerMemory(
 			cookie: page.cookie,
 			"Cf-Access-Jwt-Assertion": assertion,
 		},
-		body: new URLSearchParams({ csrf: page.csrf, ...fields }),
+		body: new URLSearchParams({
+			csrf: page.csrf,
+			expected_owner_revision: page.revision,
+			...fields,
+		}),
 	});
 }

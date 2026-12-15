@@ -1,7 +1,7 @@
 /**
- * SQLite storage of the owner memory controls (schema 12): the owner revision, the semantic
- * budget and the kill switches per grant. The caller runs each owner change in one synchronous
- * transaction, so the revision check, the change and the new revision commit together.
+ * SQLite storage of the owner memory controls: the owner revision and the kill switches per grant
+ * (schema 12), and the semantic budget (schema 19). The caller runs each owner change in one
+ * synchronous transaction, so the revision check, the change and the new revision commit together.
  * @packageDocumentation
  */
 import type {
@@ -14,14 +14,14 @@ import {
 	MEMORY_OWNER_GRANT_LIST_MAX,
 	MEMORY_OWNER_ISSUE_LIST_MAX,
 } from "@vaultwire/protocol";
+import { MEMORY_PILOT_ROOT } from "@worker/application/memory-notes";
+import {
+	MEMORY_ADMIN_LIST_MAX,
+	type MemoryAdminView,
+	type MemoryOpenConflict,
+} from "@worker/application/memory-owner";
+import { MEMORY_SEMANTIC_BUDGET_DEFAULT } from "@worker/application/memory-semantic";
 import { LIVE_GRANT } from "@worker/infrastructure/sqlite/memory";
-
-/** The one `memory_owner_state` row as SQLite returns it. */
-type OwnerStateRow = {
-	owner_revision: number;
-	daily_recalls: number;
-	monthly_recalls: number;
-};
 
 /** One open `memory_issues` row as SQLite returns it. */
 type OpenIssueRow = {
@@ -47,7 +47,7 @@ type OwnerGrantRow = {
 /** Owner revision, budget, live grants and kill switches of the memory authority. */
 export class SqliteMemoryOwner {
 	/**
-	 * @param storage - Native storage of the Vault Durable Object. Schema 12 must be current.
+	 * @param storage - Native storage of the Vault Durable Object. The current schema must be ready.
 	 * @param now - Clock in Unix milliseconds for row timestamps.
 	 */
 	constructor(
@@ -55,49 +55,50 @@ export class SqliteMemoryOwner {
 		private readonly now: () => number,
 	) {}
 
-	/** Stored owner row, or the defaults (revision 0, zero budget) when the row is absent. */
-	private row(): OwnerStateRow {
+	/** Current owner revision. `0` before the first owner change. */
+	revision(): number {
 		return (
 			this.storage.sql
-				.exec<OwnerStateRow>(
-					"SELECT owner_revision, daily_recalls, monthly_recalls FROM memory_owner_state WHERE singleton = 1",
+				.exec<{ owner_revision: number }>(
+					"SELECT owner_revision FROM memory_owner_state WHERE singleton = 1",
 				)
-				.toArray()[0] ?? {
-				owner_revision: 0,
-				daily_recalls: 0,
-				monthly_recalls: 0,
-			}
+				.toArray()[0]?.owner_revision ?? 0
 		);
 	}
 
-	/** Current owner revision. `0` before the first owner change. */
-	revision(): number {
-		return this.row().owner_revision;
+	/** Budget that the owner set, or `null` when the owner never set one. */
+	private ownerBudget(): MemorySemanticBudget | null {
+		return (
+			this.storage.sql
+				.exec<MemorySemanticBudget>(
+					"SELECT daily_recalls, monthly_recalls FROM memory_semantic_budget WHERE singleton = 1",
+				)
+				.toArray()[0] ?? null
+		);
 	}
 
-	/** Current semantic budget. Zero for both periods until the owner sets a number. */
+	/** Current semantic budget: the owner value, zero included, or the default. */
 	budget(): MemorySemanticBudget {
-		const row = this.row();
-		return {
-			daily_recalls: row.daily_recalls,
-			monthly_recalls: row.monthly_recalls,
-		};
+		return this.ownerBudget() ?? { ...MEMORY_SEMANTIC_BUDGET_DEFAULT };
+	}
+
+	/** Origin of {@link budget}: `owner` after the owner set a value, else `default`. */
+	budgetSource(): "default" | "owner" {
+		return this.ownerBudget() === null ? "default" : "owner";
 	}
 
 	/**
 	 * Add 1 to the owner revision and return the new value. Call it inside the transaction of
-	 * the owner change, so a failed change keeps the old revision.
+	 * the owner change, so a failed change keeps the old revision. The zero values fill the two
+	 * budget columns that schema 19 replaced.
 	 */
 	bump(): number {
-		const row = this.row();
-		const next = row.owner_revision + 1;
+		const next = this.revision() + 1;
 		this.storage.sql.exec(
 			`INSERT INTO memory_owner_state (singleton, owner_revision, daily_recalls, monthly_recalls, updated_at)
-				VALUES (1, ?, ?, ?, ?)
+				VALUES (1, ?, 0, 0, ?)
 				ON CONFLICT(singleton) DO UPDATE SET owner_revision = excluded.owner_revision, updated_at = excluded.updated_at`,
 			next,
-			row.daily_recalls,
-			row.monthly_recalls,
 			this.now(),
 		);
 		return next;
@@ -126,13 +127,76 @@ export class SqliteMemoryOwner {
 			}));
 	}
 
+	/**
+	 * Open conflicts of the enrolled projects, newest first, at most
+	 * {@link MEMORY_ADMIN_LIST_MAX}. The read uses one open range of the
+	 * `(project_id, state)` index per project.
+	 */
+	openConflicts(): MemoryOpenConflict[] {
+		return this.storage.sql
+			.exec<{
+				conflict_id: string;
+				project_id: string;
+				path: string;
+				created_at: number;
+			}>(
+				`SELECT conflict_id, project_id, path, created_at FROM memory_conflicts
+					WHERE project_id IN (SELECT project_id FROM memory_projects) AND state = 'open'
+					ORDER BY created_at DESC, conflict_id DESC LIMIT ?`,
+				MEMORY_ADMIN_LIST_MAX,
+			)
+			.toArray()
+			.map((row) => ({
+				conflictId: row.conflict_id,
+				projectId: row.project_id,
+				path: row.path,
+				createdAt: row.created_at,
+			}));
+	}
+
+	/**
+	 * Mark one open conflict as resolved, so its slot is free. It changes no file: the note of the
+	 * current head and the conflict note both stay. Returns `false` and writes nothing when the
+	 * conflict is absent or already resolved.
+	 */
+	resolveConflict(conflictId: string): boolean {
+		return (
+			this.storage.sql
+				.exec(
+					"UPDATE memory_conflicts SET state = 'resolved', resolved_at = ? WHERE conflict_id = ? AND state = 'open' RETURNING 1",
+					this.now(),
+					conflictId,
+				)
+				.toArray().length > 0
+		);
+	}
+
+	/**
+	 * Live files under the quarantine folder in path order. It reads one primary-key range of
+	 * `files` and at most one row more than {@link MEMORY_ADMIN_LIST_MAX} live rows.
+	 */
+	quarantineFiles(): MemoryAdminView["quarantine"] {
+		const paths = this.storage.sql
+			.exec<{ path: string }>(
+				"SELECT path FROM files WHERE path >= ? AND path < ? AND deleted = 0 ORDER BY path LIMIT ?",
+				`${MEMORY_PILOT_ROOT}quarantine/`,
+				`${MEMORY_PILOT_ROOT}quarantine0`,
+				MEMORY_ADMIN_LIST_MAX + 1,
+			)
+			.toArray()
+			.map((row) => row.path);
+		return {
+			paths: paths.slice(0, MEMORY_ADMIN_LIST_MAX),
+			more: paths.length > MEMORY_ADMIN_LIST_MAX,
+		};
+	}
+
 	/** Store a new semantic budget. The caller validated it and bumps the revision. */
 	setBudget(budget: MemorySemanticBudget): void {
 		this.storage.sql.exec(
-			`INSERT INTO memory_owner_state (singleton, owner_revision, daily_recalls, monthly_recalls, updated_at)
-				VALUES (1, ?, ?, ?, ?)
+			`INSERT INTO memory_semantic_budget (singleton, daily_recalls, monthly_recalls, updated_at)
+				VALUES (1, ?, ?, ?)
 				ON CONFLICT(singleton) DO UPDATE SET daily_recalls = excluded.daily_recalls, monthly_recalls = excluded.monthly_recalls, updated_at = excluded.updated_at`,
-			this.row().owner_revision,
 			budget.daily_recalls,
 			budget.monthly_recalls,
 			this.now(),

@@ -157,7 +157,7 @@ function contentState(storage: DurableObjectStorage) {
 
 describe("Vault durable admission", () => {
 	it("uses canonical schema version 17", () => {
-		expect(SCHEMA_VERSION).toBe(18);
+		expect(SCHEMA_VERSION).toBe(19);
 	});
 
 	it("creates an admission table in native storage", async () => {

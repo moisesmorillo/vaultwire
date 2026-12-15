@@ -36,8 +36,8 @@ import {
 	OWNER_CLEANUP_EXTERNAL_CALL_LIMIT,
 	type OwnerBlobGcResolver,
 	type OwnerExportResolver,
-	type OwnerMemoryResolver,
 } from "@worker/transport/owner";
+import type { OwnerMemoryResolver } from "@worker/transport/owner-memory";
 import { createWorker } from "@worker/transport/worker";
 
 /** Read the provider-validated client, grant, and token scopes for each REST request. */
@@ -118,15 +118,16 @@ function resolveOwnerMemory(
 }
 
 /**
- * Run the provider cleanup of one client that the owner console revoked in the Vault, with the
- * bounded call budget of the owner clients page less the one Vault call already spent. Without
+ * Run the provider cleanup of one client that an owner memory action revoked in the Vault, with
+ * the bounded call budget of the owner clients page less the `spentCalls` of this request. Without
  * an owner subject or the OAuth KV binding it does nothing: the grants keep `cleanup_pending`,
  * and the owner clients page can finish the cleanup.
  */
-async function cleanupOwnerConsoleRevocation(
+async function cleanupOwnerRevocation(
 	env: Env,
 	request: Request,
 	revocation: MemoryClientRevocation,
+	spentCalls: number,
 ): Promise<void> {
 	const owner = env.OWNER_SUBJECT;
 	if (!owner || !env.OAUTH_KV) return;
@@ -136,7 +137,7 @@ async function cleanupOwnerConsoleRevocation(
 		owner,
 		revocation.clientId,
 		revocation.grants,
-		{ remainingCalls: OWNER_CLEANUP_EXTERNAL_CALL_LIMIT - 1 },
+		{ remainingCalls: OWNER_CLEANUP_EXTERNAL_CALL_LIMIT - spentCalls },
 	);
 }
 
@@ -244,21 +245,20 @@ function resolveBlobGc(
 /** Select the owner memory operations of the configured Vault, or `null` when memory is off. */
 function resolveMemoryOwner(
 	env: Env,
-	_request: Request,
+	request: Request,
 ): ReturnType<OwnerMemoryResolver> {
-	if (!isMemoryEnabled(env)) return null;
+	const gateway = resolveOwnerMemory(env, request);
+	if (!gateway) return null;
 	const stub = env.VAULTS.get(
 		env.VAULTS.idFromName(configuredVaultObjectName(env)),
 	);
 	return {
-		readMemoryOverview: async (ownerSubject) =>
-			await stub.readMemoryOverview(ownerSubject),
-		withdrawMemoryAlias: async (ownerSubject, remoteKey) =>
-			await stub.withdrawMemoryAlias(ownerSubject, remoteKey),
-		setMemoryProjectState: async (ownerSubject, projectId, state) =>
-			await stub.setMemoryProjectState(ownerSubject, projectId, state),
-		deleteMemoryProject: async (ownerSubject, projectId) =>
-			await stub.deleteMemoryProject(ownerSubject, projectId),
+		...gateway,
+		readMemoryAdminView: async (ownerSubject) =>
+			await stub.readMemoryAdminView(ownerSubject),
+		// The form already spent two calls: the CSRF value and the Vault action.
+		cleanupRevokedGrants: (revocation) =>
+			cleanupOwnerRevocation(env, request, revocation, 2),
 	};
 }
 
@@ -351,7 +351,8 @@ const worker = {
 			createConsoleMemoryWorker({
 				resolveIdentity: readVerifiedOwnerAuthorization,
 				resolveOwnerMemory,
-				cleanupRevokedGrants: cleanupOwnerConsoleRevocation,
+				cleanupRevokedGrants: (env, request, revocation) =>
+					cleanupOwnerRevocation(env, request, revocation, 1),
 			}),
 			createTransferHandler(
 				// The capability routes are Worker HTTP routes under `/v1`, not `/mcp`.

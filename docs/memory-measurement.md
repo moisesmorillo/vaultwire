@@ -35,8 +35,8 @@ a hosted CI runner is not measured yet. Expect it to be longer.
 - Local fakes of the Workers AI and Vectorize bindings of the Vault, from a third Worker in the
   same workerd process. The fake embedding holds each call for 300 ms and returns zero vectors.
   The fake index finds no match and stores nothing. The run makes no Workers AI or Vectorize
-  call. The owner semantic budget starts at zero, so recall stays literal-only until the
-  mixed-load phase.
+  call. The harness sets the semantic budget to zero after the Worker starts, so recall stays
+  literal-only until the mixed-load phase.
 - Temporary folders only: fresh host bundles, one isolated home per host (memory home, host
   config folder, synthetic Git repositories with synthetic remotes), and the Worker state. The
   run deletes them at the end, also after a failure. A failed Worker start-up disposes workerd.
@@ -68,7 +68,7 @@ a hosted CI runner is not measured yet. Expect it to be longer.
    - When one host fails, the harness stops the driver children of the other hosts.
 6. Scan the vault once with the vault token, and scan the local files of each host. A vault
    file read that fails stops the run.
-7. Mixed load: the harness issues an owner console token and sets a semantic budget. From then
+7. Mixed load: the harness issues an owner console token and raises the semantic budget. From then
    on each recall waits for the fake embedding and keeps its in-flight read slot for about
    300 ms. Then one more 10-turn session per host runs, all hosts in parallel, with 40 ordinary
    sync writes and four rounds of direct recalls at the same time. Each round sends two holder

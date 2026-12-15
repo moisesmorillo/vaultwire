@@ -95,7 +95,7 @@ describe("schema-12 owner memory tables", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "18" } : row,
+						row.key === "schema_version" ? { ...row, value: "19" } : row,
 					),
 				);
 				expect(

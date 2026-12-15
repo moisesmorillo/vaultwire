@@ -40,10 +40,14 @@ const FAILURES: Readonly<
 		{ status: number; message: string }
 	>
 > = {
-	not_found: { status: 404, message: "No such project, alias or live grant." },
+	not_found: {
+		status: 404,
+		message: "No such project, alias, live grant or open conflict.",
+	},
 	in_use: {
 		status: 409,
-		message: "The project holds a live grant or memory records.",
+		message:
+			"The project holds a live grant, an open conflict or memory records. Revoke its clients and resolve its conflicts first.",
 	},
 	invalid_request: { status: 400, message: "Invalid request." },
 	not_implemented: {

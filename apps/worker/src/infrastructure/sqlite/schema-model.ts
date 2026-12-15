@@ -783,8 +783,8 @@ export const transferGrants = sqliteTable(
 /**
  * Owner state of memory (schema 12): one row, `singleton` = 1. `owner_revision` covers
  * projects, aliases, grant controls and the semantic budget. Every owner change adds 1 to it in
- * the same transaction. The budget counts recalls per UTC day and month. `0` means no semantic
- * work. An absent row reads as revision 0 and a zero budget.
+ * the same transaction. An absent row reads as revision 0. Since schema 19, the two budget
+ * columns have no effect: `memory_semantic_budget` holds the owner budget.
  */
 export const memoryOwnerState = sqliteTable(
 	"memory_owner_state",
@@ -799,6 +799,31 @@ export const memoryOwnerState = sqliteTable(
 		check("memory_owner_state_singleton_check", sql`${table.singleton} = 1`),
 		check(
 			"memory_owner_state_budget_check",
+			sql`${table.dailyRecalls} >= 0 AND ${table.dailyRecalls} <= ${table.monthlyRecalls}`,
+		),
+	],
+);
+
+/**
+ * Semantic budget that the owner set (schema 19): one row, `singleton` = 1, in recalls per UTC
+ * day and month. An absent row means that the owner never set a budget, so the default applies.
+ * A stored `0` is an owner decision and turns semantic work off.
+ */
+export const memorySemanticBudget = sqliteTable(
+	"memory_semantic_budget",
+	{
+		singleton: integer("singleton").primaryKey().notNull(),
+		dailyRecalls: integer("daily_recalls").notNull(),
+		monthlyRecalls: integer("monthly_recalls").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		check(
+			"memory_semantic_budget_singleton_check",
+			sql`${table.singleton} = 1`,
+		),
+		check(
+			"memory_semantic_budget_values_check",
 			sql`${table.dailyRecalls} >= 0 AND ${table.dailyRecalls} <= ${table.monthlyRecalls}`,
 		),
 	],
@@ -889,5 +914,6 @@ export const vaultSchema = {
 	memoryRecallWindow,
 	memoryExternalCalls,
 	memorySemanticUse,
+	memorySemanticBudget,
 	transferGrants,
 };

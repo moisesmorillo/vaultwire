@@ -21,7 +21,6 @@ import type {
 	MemoryEnrollmentResult,
 	MemoryOwnerAction,
 	MemoryOwnerIssues,
-	MemoryOwnerOverview,
 	MemoryOwnerState,
 	MetadataBatchRequest,
 	MetadataBatchResponse,
@@ -56,11 +55,8 @@ import {
 	MemoryEnrollmentRequestSchema,
 	MemoryHandshakeRequestSchema,
 	MemoryOwnerActionSchema,
-	MemoryProjectIdSchema,
-	MemoryProjectSummarySchema,
 	MemoryRecallRequestSchema,
 	MemoryRecallToolInputSchema,
-	MemoryRemoteKeySchema,
 	MemoryRemoteSchema,
 	normalizeGitRemote,
 	OwnerCsrfConsumeRequestSchema,
@@ -101,6 +97,7 @@ import type {
 import { memoryUuidV7 } from "@worker/application/memory-capture";
 import { MemoryInFlight } from "@worker/application/memory-in-flight";
 import type {
+	MemoryAdminView,
 	MemoryClientRevocation,
 	MemoryOwnerActionOutcome,
 } from "@worker/application/memory-owner";
@@ -115,10 +112,7 @@ import { SqliteAdmissionAuthority } from "@worker/infrastructure/sqlite/admissio
 import { SqliteBlobGcStore } from "@worker/infrastructure/sqlite/blob-gc";
 import { SqliteClientRegistry } from "@worker/infrastructure/sqlite/clients";
 import { SqliteMeasurementsStore } from "@worker/infrastructure/sqlite/measurements";
-import {
-	type MemoryProjectDeletion,
-	SqliteMemoryAuthority,
-} from "@worker/infrastructure/sqlite/memory";
+import { SqliteMemoryAuthority } from "@worker/infrastructure/sqlite/memory";
 import { SqliteMemoryCapture } from "@worker/infrastructure/sqlite/memory-capture";
 import {
 	type MemoryIndexBatch,
@@ -761,6 +755,26 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
+	 * Everything that the owner memory page shows, in one transaction: the owner state and issues,
+	 * the origin of the budget, the open conflicts and the quarantine files. `null` for another
+	 * caller.
+	 */
+	readMemoryAdminView(ownerSubject: string): MemoryAdminView | null {
+		return this.ctx.storage.transactionSync(() => {
+			const state = this.readMemoryOwnerState(ownerSubject);
+			const issues = this.readMemoryOwnerIssues(ownerSubject);
+			if (state === null || issues === null) return null;
+			return {
+				state,
+				issues,
+				budgetSource: this.memoryOwner.budgetSource(),
+				conflicts: this.memoryOwner.openConflicts(),
+				quarantine: this.memoryOwner.quarantineFiles(),
+			};
+		});
+	}
+
+	/**
 	 * Apply one owner action in one transaction: check the observed owner revision, change the
 	 * target, and add 1 to the revision. Another caller, an absent target, a busy project and a
 	 * stale revision change nothing. For `revoke_client` it revokes the OAuth client that holds
@@ -843,76 +857,16 @@ export class Vault extends DurableObject<Env> {
 				case "set_semantic_budget":
 					this.memoryOwner.setBudget(action.budget);
 					break;
+				case "resolve_conflict":
+					if (!this.memoryOwner.resolveConflict(action.conflict_id))
+						return { ok: false, code: "not_found" };
+					break;
 			}
 			const ownerRevision = this.memoryOwner.bump();
 			return revocation === undefined
 				? { ok: true, ownerRevision }
 				: { ok: true, ownerRevision, revocation };
 		});
-	}
-
-	/** Owner overview of memory projects, aliases and grants. `null` for another caller. */
-	readMemoryOverview(ownerSubject: string): MemoryOwnerOverview | null {
-		return this.isConfiguredOwner(ownerSubject)
-			? this.memoryAuthority.overview()
-			: null;
-	}
-
-	/**
-	 * Withdraw one active remote alias for the owner. `false` for another caller, a malformed
-	 * key, or no active alias.
-	 */
-	withdrawMemoryAlias(ownerSubject: string, remoteKey: string): boolean {
-		const key = MemoryRemoteKeySchema.safeParse(remoteKey);
-		if (!this.isConfiguredOwner(ownerSubject) || !key.success) return false;
-		return this.ctx.storage.transactionSync(() =>
-			this.bumpOwnerRevisionIf(this.memoryAuthority.withdrawAlias(key.data)),
-		);
-	}
-
-	/**
-	 * Suspend or resume one memory project for the owner. `false` for another caller, a
-	 * malformed ID or state, or no project. A resume that needs a memory reconcile requests an
-	 * alarm at once.
-	 */
-	async setMemoryProjectState(
-		ownerSubject: string,
-		projectId: string,
-		state: "active" | "suspended",
-	): Promise<boolean> {
-		const id = MemoryProjectIdSchema.safeParse(projectId);
-		const next = MemoryProjectSummarySchema.shape.state.safeParse(state);
-		if (!this.isConfiguredOwner(ownerSubject) || !id.success || !next.success)
-			return false;
-		const changed = this.ctx.storage.transactionSync(() =>
-			this.bumpOwnerRevisionIf(
-				this.memoryAuthority.setProjectState(id.data, next.data),
-			),
-		);
-		if (changed && this.mutationCoordinator.memoryReconcilePending())
-			await this.ctx.storage.setAlarm(Date.now() + 1);
-		return changed;
-	}
-
-	/**
-	 * Delete one memory project that holds no live grant and no memory record, for the owner.
-	 * `absent` for another caller, a malformed ID, or no project. `in_use` when it holds anything.
-	 * A deletion that leaves reconcile work requests an alarm within 60 seconds.
-	 */
-	async deleteMemoryProject(
-		ownerSubject: string,
-		projectId: string,
-	): Promise<MemoryProjectDeletion> {
-		const id = MemoryProjectIdSchema.safeParse(projectId);
-		if (!this.isConfiguredOwner(ownerSubject) || !id.success) return "absent";
-		const deletion = this.ctx.storage.transactionSync(() => {
-			const deletion = this.memoryAuthority.deleteProject(id.data);
-			if (this.bumpOwnerRevisionIf(deletion === "deleted"))
-				this.memoryOwner.pruneDetachedRows();
-			return deletion;
-		});
-		if (deletion === "deleted") await this.requestMemoryReconcileAlarm();
-		return deletion;
 	}
 
 	/**
@@ -970,8 +924,8 @@ export class Vault extends DurableObject<Env> {
 
 	/**
 	 * Add 1 to the owner revision when an owner-visible change applied, inside the caller's
-	 * transaction: an owner page form, a memory enrollment or grant, or a client revocation or
-	 * removal. So the owner console sees every such change. Returns `changed`.
+	 * transaction: a memory enrollment or grant, or a client revocation or removal. An owner
+	 * memory action adds its own revision in `applyMemoryOwnerAction`. So the owner console sees every such change. Returns `changed`.
 	 */
 	private bumpOwnerRevisionIf(changed: boolean): boolean {
 		if (changed) this.memoryOwner.bump();

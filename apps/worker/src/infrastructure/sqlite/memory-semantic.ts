@@ -6,11 +6,14 @@
  * @packageDocumentation
  */
 import type { MemoryBudgetUse } from "@vaultwire/protocol";
-import { MEMORY_EMBEDDING_DIMENSIONS } from "@worker/application/memory-semantic";
+import {
+	MEMORY_EMBEDDING_DIMENSIONS,
+	MEMORY_SEMANTIC_BUDGET_DEFAULT,
+} from "@worker/application/memory-semantic";
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import {
 	memoryExternalCalls,
-	memoryOwnerState,
+	memorySemanticBudget,
 	memorySemanticUse,
 } from "@worker/infrastructure/sqlite/schema-model";
 import { and, count, eq, lte, ne, sql } from "drizzle-orm";
@@ -49,7 +52,8 @@ export type MemoryExternalCallKind =
 	| "get";
 
 /**
- * Semantic budget of one Vault. The owner sets recalls per UTC day and per UTC month. The other
+ * Semantic budget of one Vault in recalls per UTC day and per UTC month. The default applies
+ * until the owner sets a value. The other
  * limits derive from them: each recall unit covers one query embedding and two queries of
  * {@link MEMORY_EMBEDDING_DIMENSIONS} dimensions, and indexing may use as many record embeddings
  * per period as recalls. {@link MEMORY_RECOVERY_RESERVE_PERCENT} of the monthly value stays back
@@ -123,16 +127,24 @@ export class SqliteMemorySemanticBudget {
 		};
 	}
 
-	/** Owner budget in recalls per day and month. Zero while the owner set no number. */
+	/**
+	 * Budget in recalls per day and month: the owner value, or
+	 * {@link MEMORY_SEMANTIC_BUDGET_DEFAULT} when the owner never set one.
+	 */
 	private limits(tx: VaultTransaction): { daily: number; monthly: number } {
 		const row = tx
 			.select({
-				daily: memoryOwnerState.dailyRecalls,
-				monthly: memoryOwnerState.monthlyRecalls,
+				daily: memorySemanticBudget.dailyRecalls,
+				monthly: memorySemanticBudget.monthlyRecalls,
 			})
-			.from(memoryOwnerState)
+			.from(memorySemanticBudget)
 			.all()[0];
-		return { daily: row?.daily ?? 0, monthly: row?.monthly ?? 0 };
+		return (
+			row ?? {
+				daily: MEMORY_SEMANTIC_BUDGET_DEFAULT.daily_recalls,
+				monthly: MEMORY_SEMANTIC_BUDGET_DEFAULT.monthly_recalls,
+			}
+		);
 	}
 
 	/** Period keys of the current UTC day and month. */

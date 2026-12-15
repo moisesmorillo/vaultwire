@@ -17,9 +17,10 @@ import {
  * to `operation_admissions`. Version 16 adds the recall counts (`memory_recall_sessions` and
  * `memory_recall_window`). Version 17 adds the nullable folder-guide records to
  * `transfer_grants`. Version 18 adds the semantic budget use and the external call ledger
- * (`memory_semantic_use` and `memory_external_calls`).
+ * (`memory_semantic_use` and `memory_external_calls`). Version 19 adds the semantic budget that
+ * the owner set (`memory_semantic_budget`).
  */
-export const SCHEMA_VERSION = 18;
+export const SCHEMA_VERSION = 19;
 
 /** Narrow FTS5 DDL unsupported by the relational model and kept at its engine-specific seam. */
 const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
@@ -134,6 +135,11 @@ const OPERATION_ADMISSIONS_SCHEMA = (() => {
 	);
 })();
 
+/** Relational DDL introduced by schema 19 for the semantic budget that the owner set. */
+const BUDGET_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
+	statement.startsWith("CREATE TABLE `memory_semantic_budget`"),
+);
+
 /** Relational DDL introduced by schema 18 for the semantic budget use and external calls. */
 const SEMANTIC_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
 	/^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+[`"]?memory_(?:external_calls|semantic_use)/.test(
@@ -143,11 +149,12 @@ const SEMANTIC_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
 
 /**
  * Schema-16 relational DDL: every generated table and index except the schema-18 semantic
- * objects, with the schema-15 admission table and the pre-17 transfer grant table. Schema 15
+ * objects and the schema-19 budget table, with the schema-15 admission table and the pre-17 transfer grant table. Schema 15
  * is this list without the recall objects.
  */
 const RELATIONAL_SCHEMA_16 = RELATIONAL_CREATE_STATEMENTS.filter(
-	(statement) => !SEMANTIC_SCHEMA.includes(statement),
+	(statement) =>
+		!SEMANTIC_SCHEMA.includes(statement) && !BUDGET_SCHEMA.includes(statement),
 ).map((statement) =>
 	statement === OPERATION_ADMISSIONS_SCHEMA_14
 		? OPERATION_ADMISSIONS_SCHEMA
@@ -192,8 +199,11 @@ const RELATIONAL_SCHEMA_17 = RELATIONAL_SCHEMA_16.map((statement) =>
 	statement === TRANSFER_GRANTS_SCHEMA_16 ? TRANSFER_GRANTS_SCHEMA : statement,
 );
 
-/** Current relational DDL: the schema-17 DDL and the schema-18 semantic objects. */
-const RELATIONAL_SCHEMA = [...RELATIONAL_SCHEMA_17, ...SEMANTIC_SCHEMA];
+/** Schema-18 relational DDL: the schema-17 DDL and the semantic use and call objects. */
+const RELATIONAL_SCHEMA_18 = [...RELATIONAL_SCHEMA_17, ...SEMANTIC_SCHEMA];
+
+/** Current relational DDL: the schema-18 DDL and the schema-19 budget table. */
+const RELATIONAL_SCHEMA = [...RELATIONAL_SCHEMA_18, ...BUDGET_SCHEMA];
 
 /** Relational DDL introduced only by schema 8. */
 const PACKED_EXPORT_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
@@ -239,7 +249,7 @@ const RECALL_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
 /**
  * Relational DDL introduced by schema 11 for agent memory: every `memory_*` table and index
  * except the schema-12 owner memory objects, the schema-13 capture session objects, the
- * schema-16 recall objects and the schema-18 semantic objects.
+ * schema-16 recall objects, the schema-18 semantic objects and the schema-19 budget table.
  */
 const MEMORY_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter(
 	(statement) =>
@@ -247,7 +257,8 @@ const MEMORY_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter(
 		!OWNER_MEMORY_SCHEMA.includes(statement) &&
 		!CAPTURE_SESSION_SCHEMA.includes(statement) &&
 		!RECALL_SCHEMA.includes(statement) &&
-		!SEMANTIC_SCHEMA.includes(statement),
+		!SEMANTIC_SCHEMA.includes(statement) &&
+		!BUDGET_SCHEMA.includes(statement),
 );
 
 /**
@@ -261,7 +272,8 @@ const RELATIONAL_SCHEMA_10 = RELATIONAL_CREATE_STATEMENTS.filter(
 		!CAPTURE_SESSION_SCHEMA.includes(statement) &&
 		!TRANSFER_GRANT_SCHEMA.includes(statement) &&
 		!RECALL_SCHEMA.includes(statement) &&
-		!SEMANTIC_SCHEMA.includes(statement),
+		!SEMANTIC_SCHEMA.includes(statement) &&
+		!BUDGET_SCHEMA.includes(statement),
 );
 
 /** Schema-7 DDL excludes the later packed-export, blob-GC, and memory objects. */
@@ -336,7 +348,8 @@ const SCHEMA_14 = [
 	...RELATIONAL_CREATE_STATEMENTS.filter(
 		(statement) =>
 			!RECALL_SCHEMA.includes(statement) &&
-			!SEMANTIC_SCHEMA.includes(statement),
+			!SEMANTIC_SCHEMA.includes(statement) &&
+			!BUDGET_SCHEMA.includes(statement),
 	),
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
@@ -361,6 +374,13 @@ const SCHEMA_16 = [
 /** Exact schema-17 catalog before the semantic budget use and external call tables. */
 const SCHEMA_17 = [
 	...RELATIONAL_SCHEMA_17,
+	FTS_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA,
+].join("\n");
+
+/** Exact schema-18 catalog before the owner budget table. */
+const SCHEMA_18 = [
+	...RELATIONAL_SCHEMA_18,
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");
@@ -463,7 +483,7 @@ function isCanonicalSafeInteger(value: string, nonNegative: boolean): boolean {
 }
 
 /**
- * Creates a fresh schema-18 vault, upgrades exact schema-6 through schema-17 stores, or validates schema 18.
+ * Creates a fresh schema-19 vault, upgrades exact schema-6 through schema-18 stores, or validates schema 19.
  * Older and unsupported stores fail without repair, replacement, or epoch changes.
  * All DDL and initial metadata writes run synchronously in one Durable SQLite transaction.
  * @param storage - The native storage belonging to this vault Durable Object.
@@ -535,6 +555,8 @@ export function initializeVaultStorage(
 			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA_17, "17");
 			upgradeSchema17(tx);
+			validateCurrentSchema(tx, SCHEMA_18, "18");
+			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -563,6 +585,8 @@ export function initializeVaultStorage(
 			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA_17, "17");
 			upgradeSchema17(tx);
+			validateCurrentSchema(tx, SCHEMA_18, "18");
+			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -589,6 +613,8 @@ export function initializeVaultStorage(
 			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA_17, "17");
 			upgradeSchema17(tx);
+			validateCurrentSchema(tx, SCHEMA_18, "18");
+			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -613,6 +639,8 @@ export function initializeVaultStorage(
 			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA_17, "17");
 			upgradeSchema17(tx);
+			validateCurrentSchema(tx, SCHEMA_18, "18");
+			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -635,6 +663,8 @@ export function initializeVaultStorage(
 			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA_17, "17");
 			upgradeSchema17(tx);
+			validateCurrentSchema(tx, SCHEMA_18, "18");
+			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -655,6 +685,8 @@ export function initializeVaultStorage(
 			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA_17, "17");
 			upgradeSchema17(tx);
+			validateCurrentSchema(tx, SCHEMA_18, "18");
+			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -673,6 +705,8 @@ export function initializeVaultStorage(
 			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA_17, "17");
 			upgradeSchema17(tx);
+			validateCurrentSchema(tx, SCHEMA_18, "18");
+			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -689,6 +723,8 @@ export function initializeVaultStorage(
 			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA_17, "17");
 			upgradeSchema17(tx);
+			validateCurrentSchema(tx, SCHEMA_18, "18");
+			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -703,6 +739,8 @@ export function initializeVaultStorage(
 			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA_17, "17");
 			upgradeSchema17(tx);
+			validateCurrentSchema(tx, SCHEMA_18, "18");
+			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -715,6 +753,8 @@ export function initializeVaultStorage(
 			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA_17, "17");
 			upgradeSchema17(tx);
+			validateCurrentSchema(tx, SCHEMA_18, "18");
+			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -725,6 +765,8 @@ export function initializeVaultStorage(
 			upgradeSchema16(tx);
 			validateCurrentSchema(tx, SCHEMA_17, "17");
 			upgradeSchema17(tx);
+			validateCurrentSchema(tx, SCHEMA_18, "18");
+			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -733,6 +775,16 @@ export function initializeVaultStorage(
 			readAndValidateMetadata(tx, "17");
 			validateExpectedObjects(actualObjects, SCHEMA_17);
 			upgradeSchema17(tx);
+			validateCurrentSchema(tx, SCHEMA_18, "18");
+			upgradeSchema18(tx);
+			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
+			return;
+		}
+		if (version === "18") {
+			rejectUnexpectedCatalogObjects(catalogObjects, tableKinds, SCHEMA_18);
+			readAndValidateMetadata(tx, "18");
+			validateExpectedObjects(actualObjects, SCHEMA_18);
+			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -960,6 +1012,24 @@ function upgradeSchema16(tx: VaultTransaction): void {
 function upgradeSchema17(tx: VaultTransaction): void {
 	for (const statement of SEMANTIC_SCHEMA) tx.run(sql.raw(statement));
 	tx.run(sql`UPDATE meta SET value = '18' WHERE key = 'schema_version'`);
+}
+
+/**
+ * Upgrade schema 18 to 19: create the owner budget table and copy the budget that the owner
+ * set. An older store cannot tell a zero that the owner saved from the zero of a row that only
+ * counts owner changes. So a zero budget is copied only when semantic use exists, because that
+ * use proves an earlier budget above zero. Every other zero counts as never set and gets the
+ * default. No existing row changes. A Worker built for schema 18 rejects the upgraded store, so
+ * recovery after deployment is roll-forward only.
+ */
+function upgradeSchema18(tx: VaultTransaction): void {
+	for (const statement of BUDGET_SCHEMA) tx.run(sql.raw(statement));
+	tx.run(
+		sql`INSERT INTO memory_semantic_budget (singleton, daily_recalls, monthly_recalls, updated_at)
+			SELECT singleton, daily_recalls, monthly_recalls, updated_at FROM memory_owner_state
+			WHERE monthly_recalls > 0 OR EXISTS (SELECT 1 FROM memory_semantic_use)`,
+	);
+	tx.run(sql`UPDATE meta SET value = '19' WHERE key = 'schema_version'`);
 }
 
 /** Validate catalog objects and metadata after one atomic version upgrade. */

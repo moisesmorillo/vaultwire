@@ -78,6 +78,13 @@
 			"when": 1797227536536,
 			"tag": "0010_graceful_doctor_spectrum",
 			"breakpoints": true
+		},
+		{
+			"idx": 11,
+			"version": "6",
+			"when": 1797354706123,
+			"tag": "0011_omniscient_tombstone",
+			"breakpoints": true
 		}
 	]
 }

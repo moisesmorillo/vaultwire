@@ -32,3 +32,17 @@ export function formatUtcTime(
 	if (Number.isNaN(date.getTime())) return "Unknown";
 	return date.toISOString().slice(11, 16);
 }
+
+/** Escape provider-controlled and owner-controlled strings before HTML rendering. */
+export function escapeHtml(value: string): string {
+	return value.replace(/[&<>"']/g, (character) => {
+		const entities: Record<string, string> = {
+			"&": "&amp;",
+			"<": "&lt;",
+			">": "&gt;",
+			'"': "&quot;",
+			"'": "&#39;",
+		};
+		return entities[character] ?? character;
+	});
+}

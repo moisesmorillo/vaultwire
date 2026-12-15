@@ -832,6 +832,7 @@ const GONE_MESSAGES: Readonly<Record<PendingAction["action"], string>> = {
 	revoke_client: "The grant is no longer live.",
 	set_grant_controls: "The grant is no longer live.",
 	set_semantic_budget: "The target no longer exists.",
+	resolve_conflict: "The conflict is no longer open.",
 };
 
 /**

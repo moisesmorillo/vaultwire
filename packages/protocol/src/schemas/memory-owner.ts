@@ -1,7 +1,8 @@
 /**
- * Owner memory administration contracts (OAB-76.6). The owner reaches them only through the
- * owner console resource `<SERVICE_ORIGIN>/console` with the `owner:memory` scope. A vault
- * token or a memory token never reaches them. Every owner change names the exact revision that
+ * Owner memory administration contracts (OAB-76.6). The owner reaches them through the web page
+ * `/owner/memory` behind Cloudflare Access, or through the owner console resource
+ * `<SERVICE_ORIGIN>/console` with the `owner:memory` scope. A vault token or a memory token never
+ * reaches them. Every owner change names the exact revision that
  * the owner observed.
  * @packageDocumentation
  */
@@ -64,8 +65,8 @@ const BudgetValueSchema = z
 	.default(0);
 
 /**
- * Global semantic budget that the owner approves, in recalls per UTC day and per UTC month.
- * Both values are zero until the owner sets a number. Zero means no semantic work: recall is
+ * Global semantic budget in recalls per UTC day and per UTC month. The server applies its default
+ * until the owner sets a number. Zero means no semantic work: recall is
  * literal-only and indexing pauses. The daily value cannot exceed the monthly value.
  */
 export const MemorySemanticBudgetSchema = z
@@ -93,7 +94,7 @@ export const MemoryGrantControlsSchema = z
 export const MemoryOwnerGrantSchema = MemoryGrantControlsSchema.safeExtend({
 	grant_id: z.string().min(1).max(2048),
 	client_id: z.string().min(1).max(2048),
-	/** Stored client name, unescaped. The plugin renders it as text. */
+	/** Stored client name, unescaped. A client must render it as text. */
 	client_name: z.string().max(80),
 	role: MemoryRoleSchema,
 	/** Bound project, `null` for an importer. */
@@ -251,6 +252,15 @@ export const MemoryOwnerActionSchema = z.discriminatedUnion("action", [
 			...Expected,
 		})
 		.strict(),
+	// `resolve_conflict` closes the record of one open conflict and frees its slot. It changes no
+	// note, so both versions stay in the vault.
+	z
+		.object({
+			action: z.literal("resolve_conflict"),
+			conflict_id: MemoryIdSchema,
+			...Expected,
+		})
+		.strict(),
 ]);
 
 /** Result of an applied owner action: the new owner revision. */
@@ -261,8 +271,8 @@ export const MemoryOwnerActionResultSchema = z
 /**
  * Owner console error codes and their HTTP status:
  * - 412 `stale_revision`: the owner revision changed. The body carries the current revision.
- * - 404 `not_found`: no such project, alias or live grant. Also 404 `memory_disabled`.
- * - 409 `in_use`: the project still holds a live grant or memory records.
+ * - 404 `not_found`: no such project, alias, live grant or open conflict. Also 404 `memory_disabled`.
+ * - 409 `in_use`: the project still holds a live grant, an open conflict or memory records.
  * - 400 `invalid_request`. 501 `not_implemented`. 503 `unavailable`.
  */
 export const MemoryOwnerErrorCodeSchema = z.enum([
