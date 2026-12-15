@@ -23,6 +23,7 @@ import {
 	hostSessionOf,
 	proposeCandidate,
 	type RetryRequest,
+	recordRetryReport,
 	textFingerprint,
 } from "@vaultwire/memory-core";
 import {
@@ -847,6 +848,51 @@ describe("session preparation and retry", () => {
 		expect(started).toEqual([
 			[{ kind: "stranded", sessionKey: "claude-4242" }, cwd],
 		]);
+	});
+
+	it("shows the report of a background retry once, at the next prompt or Stop", async () => {
+		const { runtime, env, cwd, stage } = await retryFixture(200);
+		const report = {
+			acknowledged: {
+				created: 0,
+				replaced: 0,
+				duplicate: 0,
+				retired: 0,
+				conflict: 0,
+				failed: 1,
+			},
+			pending: { uncertain: 0, deferred: 0 },
+			acknowledged_not_deleted: 0,
+			unresolved: 0,
+		};
+		const line = "Vaultwire memory, background retry: 1 failed.";
+		const input = payload("UserPromptSubmit", cwd, {
+			prompt: "fix parseRemote",
+		});
+		await recordRetryReport(runtime, "claude-4242", report);
+		// The user sees the line. The model does not get it.
+		expect(await handleHook("UserPromptSubmit", input, env)).toEqual({
+			systemMessage: line,
+		});
+		expect(await handleHook("UserPromptSubmit", input, env)).toBeUndefined();
+		await stage("claude-4242");
+		await recordRetryReport(runtime, "claude-4242", report);
+		expect(
+			(await handleHook("Stop", payload("Stop", cwd), env))?.systemMessage,
+		).toBe(`Vaultwire memory: 1 created. ${line}`);
+		expect(await handleHook("Stop", payload("Stop", cwd), env)).toBeUndefined();
+	});
+
+	it("starts no stranded retry at SessionStart in an unbound checkout", async () => {
+		const { started, env, stage } = await retryFixture(200);
+		await stage(`claude-${spawnSync(process.execPath, ["-e", ""]).pid}`);
+		const { path } = await makeRepository("git@github.com:example/other.git");
+		await handleHook(
+			"SessionStart",
+			payload("SessionStart", path, { source: "startup" }),
+			env,
+		);
+		expect(started).toEqual([]);
 	});
 
 	it("does nothing at SessionStart in a repository without enrollment", async () => {

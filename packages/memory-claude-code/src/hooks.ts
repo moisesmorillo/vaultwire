@@ -40,6 +40,7 @@ import {
 	prepareSession,
 	type RetryRequest,
 	type SessionContext,
+	takeRetryReport,
 } from "@vaultwire/memory-core";
 
 /** Notice when no Claude Code process is found above the hook process. */
@@ -129,6 +130,19 @@ function noticeOutput(notice: string): HookOutput {
 			hookEventName: "UserPromptSubmit",
 			additionalContext: notice,
 		},
+	};
+}
+
+/** Add the retry report `line` to the user text of `output`. The model does not get it. */
+function withRetryReport(
+	output: HookOutput | undefined,
+	line: string | undefined,
+): HookOutput | undefined {
+	if (line === undefined) return output;
+	const text = output?.systemMessage;
+	return {
+		...output,
+		systemMessage: text === undefined ? line : `${text} ${line}`,
 	};
 }
 
@@ -368,7 +382,7 @@ async function dispatch(
 			return undefined;
 		}
 		case "UserPromptSubmit": {
-			const [outcome] = await Promise.all([
+			const [outcome, , line] = await Promise.all([
 				automaticRecall(runtime, {
 					...context,
 					turnId: payload.prompt_id ?? (environment.turnId ?? randomUUID)(),
@@ -377,9 +391,11 @@ async function dispatch(
 					enrollCommand: environment.enrollCommand,
 				}),
 				recordInherited(payload.transcript_path, context, environment),
+				takeRetryReport(runtime, context.sessionKey),
 			]);
-			if (outcome.notice) return noticeOutput(outcome.notice);
-			return outcome.context
+			if (outcome.notice)
+				return withRetryReport(noticeOutput(outcome.notice), line);
+			const output: HookOutput | undefined = outcome.context
 				? {
 						hookSpecificOutput: {
 							hookEventName: "UserPromptSubmit",
@@ -387,6 +403,7 @@ async function dispatch(
 						},
 					}
 				: undefined;
+			return withRetryReport(output, line);
 		}
 		case "Stop": {
 			const [report] = await Promise.all([
@@ -399,7 +416,10 @@ async function dispatch(
 					context.cwd,
 				);
 			await pruneNotices(runtime);
-			return report.message ? { systemMessage: report.message } : undefined;
+			return withRetryReport(
+				report.message ? { systemMessage: report.message } : undefined,
+				await takeRetryReport(runtime, context.sessionKey),
+			);
 		}
 		case "PostToolUse":
 		case "PostToolUseFailure": {
