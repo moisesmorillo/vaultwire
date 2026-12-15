@@ -7,7 +7,9 @@ import { runCli } from "@memory-core/cli";
 import { flushStaged, settlePendingFlush } from "@memory-core/flush";
 import { proposeCandidate } from "@memory-core/propose";
 import { automaticRecall } from "@memory-core/recall";
-import { listStaged, listUnresolved } from "@memory-core/staging";
+import type { MemoryRuntime } from "@memory-core/runtime";
+import { updateSession } from "@memory-core/session";
+import { listStaged, listUnresolved, updateStaged } from "@memory-core/staging";
 import {
 	EPOCH,
 	enrolledService,
@@ -62,6 +64,20 @@ async function stagedOne(
 	if (staged.status !== "staged") throw new Error(staged.reason);
 	fixture.service.seen.length = 0;
 	return { ...fixture, context };
+}
+
+/** Capture reply that creates the memory. */
+const CREATED = () => ({
+	status: 200,
+	body: { result: "created", memory_id: MEMORY_A, etag: `"${EPOCH}.1"` },
+});
+
+/** Remove the epoch of every staged entry, as a propose before the first handshake does. */
+async function withoutEpoch(runtime: MemoryRuntime): Promise<void> {
+	await updateStaged(runtime, "claude-1", (entries) => ({
+		entries: entries.map((entry) => ({ ...entry, epoch: null })),
+		result: undefined,
+	}));
 }
 
 describe("flushStaged", () => {
@@ -226,6 +242,87 @@ describe("flushStaged", () => {
 			.map((request) => (request.body as { key: string }).key);
 		expect(keys).toHaveLength(2);
 		expect(keys[0]).toBe(keys[1]);
+	});
+
+	it("sends an entry with no epoch under the ready identity, without a handshake", async () => {
+		const { service, runtime, context } = await stagedOne(CREATED);
+		await withoutEpoch(runtime);
+		const report = await flushStaged(runtime, context);
+		expect(report.acknowledged.created).toBe(1);
+		expect(service.seen.map((request) => request.path)).toEqual([
+			"/memory/v1/capture",
+		]);
+	});
+
+	it.each([
+		["another binding", { binding_id: "f".repeat(32) }],
+		["another grant", { client_id: "client2" }],
+	])("runs a handshake when the identity has %s", async (_name, other) => {
+		const { service, runtime, context } = await stagedOne(CREATED);
+		await withoutEpoch(runtime);
+		await updateSession(runtime, context, (state) => ({
+			...state,
+			identity: state.identity && { ...state.identity, ...other },
+		}));
+		await flushStaged(runtime, context);
+		expect(service.seen.map((request) => request.path)).toEqual([
+			"/memory/v1/handshake",
+			"/memory/v1/capture",
+		]);
+	});
+
+	it("keeps the identity of its handshake for the next prompt", async () => {
+		const { service, runtime, context } = await stagedOne(CREATED);
+		await withoutEpoch(runtime);
+		await updateSession(runtime, context, (state) => ({
+			...state,
+			identity: null,
+		}));
+		await flushStaged(runtime, context);
+		await automaticRecall(runtime, {
+			...context,
+			turnId: "turn-2",
+			prompt: "check parseRemote",
+			startedAt: performance.now(),
+		});
+		expect(
+			service.seen.filter((request) => request.path === "/memory/v1/handshake"),
+		).toHaveLength(1);
+	});
+
+	it("sends an entry once when two flushes of one session key run together", async () => {
+		const { service, runtime, context } = await stagedOne(() => ({
+			...CREATED(),
+			delayMs: 150,
+		}));
+		const reports = await Promise.all([
+			flushStaged(runtime, context),
+			flushStaged(runtime, context),
+		]);
+		expect(
+			service.seen.filter((request) => request.path === "/memory/v1/capture"),
+		).toHaveLength(1);
+		expect(reports.map((report) => report.message).sort()).toEqual([
+			"Vaultwire memory: 1 created.",
+			undefined,
+		]);
+		expect(await listStaged(runtime, "claude-1")).toEqual([]);
+	});
+
+	it("reports the entries as deferred when another flush holds the key past the budget", async () => {
+		const { service, runtime, context } = await stagedOne(CREATED);
+		const lock = join(
+			runtime.directories.state,
+			"staging",
+			"claude-1.flush.lock",
+		);
+		await writeFile(
+			lock,
+			JSON.stringify({ pid: process.pid, host: hostname(), token: "other" }),
+		);
+		const report = await flushStaged(runtime, context, { budgetMs: 200 });
+		expect(report.pending).toEqual({ uncertain: 0, deferred: 1 });
+		expect(service.seen).toEqual([]);
 	});
 
 	it("reports nothing when nothing is staged", async () => {

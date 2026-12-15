@@ -176,7 +176,7 @@ async function readOwner(lockPath: string): Promise<LockOwner | undefined> {
  * Whether process `pid` runs on this host. `EPERM` means that it runs under another user, so
  * it counts as running.
  */
-function processRuns(pid: number): boolean {
+export function processRuns(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
 		return true;

@@ -6,18 +6,24 @@
  * @packageDocumentation
  */
 import { performance } from "node:perf_hooks";
-import { activeBinding } from "@memory-core/binding";
+import { activeBinding, identityOf } from "@memory-core/binding";
+import { withFileLock } from "@memory-core/files";
 import { accessToken } from "@memory-core/oauth";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { capture, handshake, type ServiceReply } from "@memory-core/service";
-import { patchSession, type SessionContext } from "@memory-core/session";
+import {
+	patchSession,
+	readSession,
+	type SessionContext,
+} from "@memory-core/session";
 import {
 	addUnresolved,
+	flushLockPath,
 	listStaged,
 	type StagedEntry,
 	updateStaged,
 } from "@memory-core/staging";
-import { findBindingById } from "@memory-core/store";
+import { findBindingById, type RepositoryBinding } from "@memory-core/store";
 import {
 	MemoryCaptureOutcomeSchema,
 	type MemoryCaptureRequest,
@@ -53,6 +59,19 @@ export interface FlushReport {
 	unresolved: number;
 	/** One line for the user, or `undefined` when there was nothing to report. */
 	message?: string;
+}
+
+/**
+ * Whether a flush left entries that a later flush can send: uncertain, deferred or not yet
+ * deleted ones. A host then starts a retry.
+ */
+export function leftStaged(report: FlushReport): boolean {
+	return (
+		report.pending.uncertain +
+			report.pending.deferred +
+			report.acknowledged_not_deleted >
+		0
+	);
 }
 
 /** What the flush does with one entry after its call. */
@@ -279,8 +298,12 @@ function snapshot(progress: FlushProgress): FlushReport {
  * - With `currentBindingOnly`, the flush sends and counts only the entries of the binding that
  *   is active in `context.cwd`. It leaves the other entries as they are. Without an active
  *   binding it sends nothing.
- * - Before the first send, the entry gets its epoch from a handshake and is written back, so
- *   the key, payload and preconditions stay fixed across retries.
+ * - One process at a time sends the entries of a session key, under a lock file. A second flush
+ *   waits inside its budget and then reads the entries again, so it never sends one that the
+ *   first flush finished.
+ * - Before the first send, the entry gets its epoch and is written back, so the key, payload and
+ *   preconditions stay fixed across retries. The epoch comes from the session identity, or from
+ *   a handshake, which then also fixes the identity for the next prompt.
  * - The function never throws for a network, server or local store failure.
  */
 export async function flushStaged(
@@ -338,7 +361,28 @@ export async function flushStaged(
 	}
 }
 
-/** Body of {@link flushStaged}. It records each final fate in `progress`. */
+/**
+ * Epoch of the stored session identity for `entry`, or `null` when the host session of the
+ * entry has no identity for the same binding and grant.
+ */
+async function readyEpoch(
+	runtime: MemoryRuntime,
+	entry: StagedEntry,
+	binding: RepositoryBinding,
+): Promise<string | null> {
+	const state = await readSession(runtime, entry.session_key);
+	return state?.host_session_id === entry.host_session_id &&
+		state.identity?.binding_id === binding.binding_id &&
+		state.identity.client_id === binding.client_id
+		? state.identity.epoch
+		: null;
+}
+
+/**
+ * Wait for the flush lock of the session key, and then send its entries with
+ * {@link sendStaged}. Without an entry it takes no lock. While it waits, the entries count as
+ * deferred, except with `currentBindingOnly`, where they can belong to another repository.
+ */
 async function flushWithin(
 	runtime: MemoryRuntime,
 	context: SessionContext,
@@ -349,6 +393,37 @@ async function flushWithin(
 ): Promise<void> {
 	const clock = runtime.monotonic ?? (() => performance.now());
 	const deadline = clock() + budgetMs;
+	const waiting = await listStaged(runtime, context.sessionKey);
+	if (waiting.length === 0) return;
+	if (!currentBindingOnly) progress.total = waiting.length;
+	await withFileLock(
+		flushLockPath(runtime, context.sessionKey),
+		() =>
+			sendStaged(
+				runtime,
+				context,
+				deadline,
+				progress,
+				signal,
+				currentBindingOnly,
+			),
+		{ signal, timeoutMs: budgetMs },
+	);
+}
+
+/**
+ * Send the staged entries under the flush lock. It records each final fate in `progress`.
+ * `deadline` is a time on the runtime's monotonic clock.
+ */
+async function sendStaged(
+	runtime: MemoryRuntime,
+	context: SessionContext,
+	deadline: number,
+	progress: FlushProgress,
+	signal: AbortSignal,
+	currentBindingOnly: boolean,
+): Promise<void> {
+	const clock = runtime.monotonic ?? (() => performance.now());
 	const { report } = progress;
 	const current = currentBindingOnly
 		? await activeBinding(runtime, context.cwd)
@@ -383,6 +458,8 @@ async function flushWithin(
 			continue;
 		}
 		let entry = item;
+		if (entry.epoch === null)
+			entry = { ...entry, epoch: await readyEpoch(runtime, entry, binding) };
 		if (entry.epoch === null) {
 			const shake = await handshake(runtime, {
 				origin: binding.origin,
@@ -399,6 +476,19 @@ async function flushWithin(
 				continue;
 			}
 			entry = { ...entry, epoch: shake.value.epoch };
+			const identity = await identityOf(runtime, binding, shake.value);
+			await patchSession(
+				runtime,
+				entry.session_key,
+				entry.host_session_id,
+				(current) =>
+					current.identity === null &&
+					current.stopped === null &&
+					current.binding_id === binding.binding_id
+						? { ...current, identity }
+						: current,
+				signal,
+			);
 		}
 		entry = { ...entry, attempts: entry.attempts + 1 };
 		await replaceEntry(runtime, item, entry, signal);

@@ -1,6 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { commitExists, resolveRepository } from "@memory-core/repository";
+import { runCommand } from "@memory-core/secrets";
 import {
 	git,
 	makeRepository,
@@ -30,6 +31,21 @@ describe("resolveRepository", () => {
 		const a = await resolveRepository(first.path);
 		const b = await resolveRepository(second.path);
 		expect(a.ok && b.ok && a.commonDir !== b.commonDir).toBe(true);
+	});
+
+	it("starts both Git reads before either one ends", async () => {
+		const { path } = await makeRepository();
+		let running = 0;
+		let most = 0;
+		const result = await resolveRepository(path, async (...call) => {
+			running += 1;
+			most = Math.max(most, running);
+			const output = await runCommand(...call);
+			running -= 1;
+			return output;
+		});
+		expect(result.ok).toBe(true);
+		expect(most).toBe(2);
 	});
 
 	it("resolves from a subdirectory", async () => {
