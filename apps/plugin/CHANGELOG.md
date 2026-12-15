@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.6.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.5.0...vaultwire-v1.6.0) (2026-12-15)
+
+
+### Features
+
+* **plugin:** move memory administration to the web owner console ([e0af1e6](https://github.com/moisesmorillo/vaultwire/commit/e0af1e62bfdfdcaa7c5e2117f8240879b42bb028))
+* **worker:** administer memory in the web owner console and turn semantic recall on by default ([0767a07](https://github.com/moisesmorillo/vaultwire/commit/0767a07bb0ac0981180fb2c4284b936374382302))
+
+
+### Bug Fixes
+
+* **plugin:** return to connected after a temporary refresh failure (OAB-113) ([#303](https://github.com/moisesmorillo/vaultwire/issues/303)) ([6b8d524](https://github.com/moisesmorillo/vaultwire/commit/6b8d5242b0f5458ef6179e39896df96d756dd725))
+
 ## [1.5.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.4.0...vaultwire-v1.5.0) (2026-12-13)
 
 
