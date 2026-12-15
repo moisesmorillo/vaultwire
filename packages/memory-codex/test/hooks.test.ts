@@ -12,6 +12,7 @@ import {
 	enroll,
 	type MemoryRuntime,
 	proposeCandidate,
+	type RetryRequest,
 	stagedSessionKeys,
 } from "@vaultwire/memory-core";
 import {
@@ -127,6 +128,7 @@ function environment(
 		flushCommand: FLUSH,
 		codexHome: codex?.home ?? "/nowhere",
 		retryDelayMs: 1,
+		startRetry: () => {},
 		alive: (pid) => pid === CODEX_PID,
 		...overrides,
 	};
@@ -144,6 +146,19 @@ function prompt(
 		payload("UserPromptSubmit", cwd, sessionId, {
 			prompt: "fix parseRemote",
 			...(codex ? { transcript_path: codex.transcript(sessionId) } : {}),
+		}),
+		env,
+	);
+}
+
+/** Run the `SessionStart` hook of `sessionId` in `cwd`. Its input has no turn ID. */
+function sessionStart(env: HookEnvironment, cwd: string, sessionId: string) {
+	return handleHook(
+		"SessionStart",
+		payload("SessionStart", cwd, sessionId, {
+			turn_id: undefined,
+			transcript_path: null,
+			source: "startup",
 		}),
 		env,
 	);
@@ -335,7 +350,8 @@ describe("handleHook in a bound repository", () => {
 			codex,
 		);
 		expect(output).toBeUndefined();
-		expect(performance.now() - started).toBeLessThan(1_000);
+		// The deadline is 1.5 s and the service never answers. The bound leaves 1.5 s for noise.
+		expect(performance.now() - started).toBeLessThan(3_000);
 	});
 
 	it("stores the fork as the inherited cause", async () => {
@@ -443,7 +459,7 @@ describe("handleHook in a bound repository", () => {
 		expect(EXIT_CODE_RETRY_MS).toBe(150);
 	});
 
-	it("sends the staged entries of a stopped Codex process at the first prompt of a thread", async () => {
+	it("starts a retry for the staged entries of a stopped Codex process, one time per thread", async () => {
 		const counter = { calls: 0 };
 		const { runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([]),
@@ -479,27 +495,100 @@ describe("handleHook in a bound repository", () => {
 				).status,
 			).toBe("staged");
 		}
-		const deferred: Array<() => Promise<void>> = [];
+		const retries: [RetryRequest, string][] = [];
 		const env = environment(runtime, codex, {
-			defer: (work) => deferred.push(work),
+			startRetry: (request, cwd) => retries.push([request, cwd]),
 		});
 		const third = "01a27070-89f7-7832-a0d6-6b45c63ccccc";
 		await writeFile(
 			codex.transcript(third),
 			`${JSON.stringify({ type: "session_meta", payload: { id: third } })}\n`,
 		);
+		const request = { kind: "stranded", sessionKey: keyOf(third) };
+		await sessionStart(env, repository.path, third);
+		expect(retries).toEqual([[request, repository.path]]);
+		// The prompt starts it only for a thread whose SessionStart hook did not run.
 		await prompt(env, repository.path, third, codex);
-		expect(counter.calls).toBe(0);
-		expect(deferred).toHaveLength(1);
-		for (const work of deferred) await work();
-		expect(counter.calls).toBe(1);
-		expect(await stagedSessionKeys(runtime, { prefix: "codex-" })).toEqual([
-			liveKey,
+		expect(retries).toHaveLength(1);
+		const fourth = "01a27070-89f7-7832-a0d6-6b45c63cdddd";
+		await prompt(env, repository.path, fourth, undefined);
+		await prompt(env, repository.path, fourth, undefined);
+		expect(retries.slice(1)).toEqual([
+			[{ kind: "stranded", sessionKey: keyOf(fourth) }, repository.path],
 		]);
-		deferred.length = 0;
-		await prompt(env, repository.path, third, codex);
-		expect(deferred).toEqual([]);
+		// No hook sends the entries itself.
+		expect(counter.calls).toBe(0);
+		expect(await stagedSessionKeys(runtime, { prefix: "codex-" })).toEqual(
+			[deadKey, liveKey].sort(),
+		);
 	});
+
+	it("runs the handshake at SessionStart, so the first prompt sends only the recall", async () => {
+		const { service, runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const codex = await codexHome();
+		const env = environment(runtime, codex);
+		expect(await sessionStart(env, repository.path, SID_A)).toBeUndefined();
+		expect(service.seen.map((request) => request.path)).toEqual([
+			"/memory/v1/handshake",
+		]);
+		service.seen.length = 0;
+		await prompt(env, repository.path, SID_A, codex);
+		expect(service.seen.map((request) => request.path)).toEqual([
+			"/memory/v1/recall",
+		]);
+		expect(
+			(await readProjectRecord(runtime, keyOf(SID_A), SID_A))?.inherited,
+		).toBeNull();
+	});
+
+	it("still finds the earlier turns of a thread that SessionStart prepared", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const codex = await codexHome([SID_A], (id) => ({
+			id,
+			forked_from_id: SID_B,
+		}));
+		const env = environment(runtime, codex);
+		await sessionStart(env, repository.path, SID_A);
+		await prompt(env, repository.path, SID_A, codex);
+		expect(
+			(await readProjectRecord(runtime, keyOf(SID_A), SID_A))?.inherited,
+		).toBe("forked");
+	});
+
+	it.each([
+		[429, 1],
+		[200, 0],
+	])(
+		"starts a retry only for an entry that Stop leaves (capture %s)",
+		async (status, count) => {
+			const { runtime, repository } = await enrolledService({
+				"POST /memory/v1/recall": () => recallReply([]),
+				"POST /memory/v1/capture": () =>
+					status === 200 ? countingCapture({ calls: 0 })() : { status },
+			});
+			const codex = await codexHome();
+			await codex.complete(SID_A, [["exec-pass", 0]]);
+			const retries: unknown[] = [];
+			const env = environment(runtime, codex, {
+				startRetry: (request, cwd) => retries.push([request, cwd]),
+			});
+			const cwd = repository.path;
+			await prompt(env, cwd, SID_A, codex);
+			await post(env, cwd, SID_A, "bun run test", "exec-pass", codex);
+			await proposal(runtime, cwd, SID_A, "bun run test", "pass");
+			await stop(env, cwd, SID_A);
+			expect(retries).toEqual(
+				Array.from({ length: count }, () => [
+					{ kind: "session", sessionKey: keyOf(SID_A) },
+					cwd,
+				]),
+			);
+		},
+	);
 
 	it("keeps a test run without an exit code as pending, and resolves it on the next hook", async () => {
 		const { runtime, repository } = await enrolledService({

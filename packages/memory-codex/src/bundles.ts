@@ -13,9 +13,13 @@ export interface BundleSpec {
 	output: string;
 }
 
-/** The three bundles: the hook process, the stdio MCP server and the `vaultwire-memory` program. */
+/**
+ * The four bundles: the hook process, the stdio MCP server, the `vaultwire-memory` program and the
+ * detached retry.
+ */
 export const BUNDLES = {
 	hook: { entry: "src/hook-main.ts", output: "hook.js" },
 	mcp: { entry: "src/mcp-main.ts", output: "mcp.js" },
 	cli: { entry: "src/cli-main.ts", output: "cli.js" },
+	retry: { entry: "src/retry-main.ts", output: "retry.js" },
 } as const satisfies Record<string, BundleSpec>;

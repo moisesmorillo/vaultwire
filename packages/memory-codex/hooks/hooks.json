@@ -1,5 +1,16 @@
 {
 	"hooks": {
+		"SessionStart": [
+			{
+				"hooks": [
+					{
+						"type": "command",
+						"command": "command -v node >/dev/null 2>&1 && node \"$PLUGIN_ROOT/dist/hook.js\" SessionStart || true",
+						"timeout": 15
+					}
+				]
+			}
+		],
 		"UserPromptSubmit": [
 			{
 				"hooks": [

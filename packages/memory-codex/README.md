@@ -27,7 +27,8 @@ marketplace file, `.agents/plugins/marketplace.json`. It names the marketplace
 
 Codex runs a copy of the plugin from its plugin cache. After each rebuild, run
 `codex plugin add vaultwire-memory@vaultwire-local` again to refresh that copy. A changed hook
-file can need a new hook trust.
+file can need a new hook trust. The `SessionStart` hook is new, so trust it once. Without it,
+memory still works, but the first prompt also runs the handshake.
 
 To remove the plugin, run `codex plugin remove vaultwire-memory@vaultwire-local`.
 
@@ -59,6 +60,7 @@ app-server daemon were not probed.
 | A plugin can ship hooks | Yes: `.codex-plugin/plugin.json` key `hooks`. | Probe |
 | Hook trust | Plugin hooks need the normal Codex hook trust and `features.hooks = true`. | Probe |
 | Hook environment | `PLUGIN_ROOT` (installed plugin directory) and `PLUGIN_DATA`. | Probe |
+| `SessionStart` input | `session_id`, `cwd`, `source`, `transcript_path` (can be null). No `turn_id`. | Docs |
 | `UserPromptSubmit` input | `session_id`, `turn_id`, `cwd`, `prompt`, `transcript_path`. | Probe |
 | `Stop` input | `session_id`, `turn_id`, `cwd`, `stop_hook_active`, `last_assistant_message`. | Probe |
 | `PostToolUse` input | `tool_name` `Bash`, `tool_input.command`, `tool_use_id`, `tool_response`. It fires for a command that passed and for one that failed. | Probe |
@@ -136,12 +138,28 @@ each kind per prompt.
 
 ### Entries of stopped Codex processes
 
-At the first prompt of a thread, after the hook output, the hook sends the staged entries of
-threads whose Codex process stopped. It uses the core `stagedSessionKeys` with the `codex-`
-prefix and the 1.5 s core flush budget. A key counts as stopped when its PID is gone, or when
+At `SessionStart` in an enrolled repository, the hook starts the retry process when a stopped
+Codex process left staged entries. When `SessionStart` did not run for a thread, its first
+prompt starts the process. A key counts as stopped when its PID is gone, or when
 its core state is older than 24 hours, because the PID then most likely names another process.
-The flush sends only entries of the binding of the current repository. Other entries wait for a
+The process sends only entries of the binding of the current repository. Other entries wait for a
 thread in their repository, or for the flush command.
+
+### Retry process
+
+A slow connection can leave entries after the `Stop` flush. The hook then starts
+`node dist/retry.js session <session key>` as a detached process and ends. For stopped processes it
+starts `node dist/retry.js stranded <session key>`.
+
+- The process has one 10 s send budget and ends after 30 s at the latest.
+- Its arguments are the kind and the session key. The hook adds no environment variable, and the
+  process has no standard streams. So no token and no candidate text reaches a process list or
+  a log.
+- An entry keeps the operation key that it got when it was staged. A lock lets one process at a
+  time send the entries of a session key.
+
+No probe examined whether Codex stops a detached process of a hook. If it does, the entries stay
+staged for the next `Stop` or the next session start.
 
 ### Inherited threads
 
@@ -167,7 +185,7 @@ decides whether the run is evidence.
 ## Hook exit contract
 
 Each hook follows the exit contract of `@vaultwire/memory-core`. It reads at most 4 MiB of
-input. It writes its output, then runs the work that it deferred (the flush of stopped
-processes), then waits for pending flush work and then for token refresh before the process
+input. It writes its output, then waits for pending flush work and then for token refresh before the process
 ends. The Codex process lookup starts when the hook starts, in parallel with the input read, so
-it uses little of the 0.7 s recall deadline. A hook never fails the Codex turn. On an error it writes nothing and exits with code 0.
+it uses little of the 1.5 s recall deadline. The `SessionStart` hook refreshes the grant token
+and runs the handshake within 1.5 s, so the first prompt sends one request only. A hook never fails the Codex turn. On an error it writes nothing and exits with code 0.

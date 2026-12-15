@@ -27,7 +27,7 @@ const FAKE_CODEX = join(pluginRoot, "test/fixtures/fake-codex.mjs");
 
 /**
  * Most user turns that the enroll notice test sends before the notice must show. The core keeps
- * the 700 ms recall deadline from hook start, also for the local enroll check: a late turn gives
+ * the 1,500 ms recall deadline from hook start, also for the local enroll check: a late turn gives
  * no output and leaves the notice unmarked, so a later turn shows it. On a loaded hosted runner
  * the first bundle run can miss the deadline (OAB-106); later runs start warm.
  */
@@ -65,7 +65,7 @@ interface Attempts {
 
 /**
  * Environment of every bundle run: a scratch memory home, a scratch Codex home, and no other
- * user state. The bundles run with the real 0.7 s recall deadline.
+ * user state. The bundles run with the real 1.5 s recall deadline.
  */
 function bundleEnv(home: string): NodeJS.ProcessEnv {
 	return {

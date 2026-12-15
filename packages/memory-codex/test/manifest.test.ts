@@ -39,7 +39,7 @@ describe("Codex plugin manifests", () => {
 		).toBe(true);
 	});
 
-	it("runs the hook bundle for the three memory events", () => {
+	it("runs the hook bundle for the four memory events", () => {
 		const hooks = readJson(plugin.hooks as string).hooks as Record<
 			string,
 			{
@@ -49,6 +49,7 @@ describe("Codex plugin manifests", () => {
 		>;
 		expect(Object.keys(hooks).sort()).toEqual([
 			"PostToolUse",
+			"SessionStart",
 			"Stop",
 			"UserPromptSubmit",
 		]);

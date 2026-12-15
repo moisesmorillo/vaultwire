@@ -22,6 +22,29 @@ describe("parseHookInput", () => {
 		});
 	});
 
+	it("parses a SessionStart payload, which has no turn ID", () => {
+		const {
+			turn_id: _turn,
+			prompt: _prompt,
+			...common
+		} = probe.userPromptSubmit ?? {};
+		for (const transcript_path of [common.transcript_path, null])
+			expect(
+				parseHookInput(
+					JSON.stringify({
+						...common,
+						transcript_path,
+						hook_event_name: "SessionStart",
+						source: "startup",
+					}),
+				),
+			).toEqual({
+				event: "SessionStart",
+				sessionId: "01a27070-89f7-7832-a0d6-6b45c63c89dd",
+				cwd: "/work/repo",
+			});
+	});
+
 	it("parses the recorded Stop payload", () => {
 		expect(parseHookInput(JSON.stringify(probe.stop))).toEqual({
 			event: "Stop",

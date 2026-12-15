@@ -4,9 +4,8 @@
  *
  * The Codex process lookup starts at module load, in parallel with the input read, so the
  * `ps` calls use little of the recall deadline. Worst case before exit: the lookup (300 ms per
- * ancestor), the core call (recall 0.7 s, flush 1.5 s, observer lock wait 2 s), one exit code
- * retry of 150 ms, the stranded flush after the output (1.5 s), then two settle waits of 5 s
- * each.
+ * ancestor), the core call (recall, session preparation and flush 1.5 s each, observer lock
+ * wait 2 s), one exit code retry of 150 ms, then two settle waits of 5 s each.
  * @packageDocumentation
  */
 import "@memory-codex/stdout-guard";
@@ -20,6 +19,7 @@ import {
 	defaultRuntime,
 	settlePendingFlush,
 	settlePendingRefresh,
+	startRetryProcess,
 } from "@vaultwire/memory-core";
 
 /** Start of the recall deadline: module evaluation of this entry. */
@@ -34,9 +34,6 @@ const codexLookup = findCodexProcess(process.pid).catch(() => undefined);
  */
 const SETTLE_MS = 5_000;
 
-/** Work that the handler deferred until after the output. */
-const deferred: Array<() => Promise<void>> = [];
-
 await runHookProcess({
 	readInput: () => readLimitedInput(process.stdin),
 	handle: async (input) => {
@@ -49,14 +46,16 @@ await runHookProcess({
 			startedAt,
 			enrollCommand: commands.enroll,
 			flushCommand: commands.flush,
-			defer: (work) => deferred.push(work),
+			startRetry: (request, cwd) =>
+				startRetryProcess(
+					fileURLToPath(new URL("./retry.js", import.meta.url)),
+					request,
+					cwd,
+				),
 		});
 	},
 	write: (text) =>
 		new Promise<void>((resolve) => process.stdout.write(text, () => resolve())),
-	afterWrite: async () => {
-		for (const work of deferred) await work();
-	},
 	settleFlush: async () => {
 		await settlePendingFlush(SETTLE_MS);
 	},
