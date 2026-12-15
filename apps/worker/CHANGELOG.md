@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.23.2](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.23.1...worker-v2.23.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **worker:** do not ask for a new read when only region text is cut (OAB-112) ([#302](https://github.com/moisesmorillo/vaultwire/issues/302)) ([cac77b4](https://github.com/moisesmorillo/vaultwire/commit/cac77b4ba9a440afc48db02d537dc2740218199a))
+
 ## [2.23.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.23.0...worker-v2.23.1) (2026-12-14)
 
 
