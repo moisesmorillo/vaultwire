@@ -12,13 +12,14 @@ Code: `apps/worker/tooling/memory-measure/`. Tests: `apps/worker/test/memory-mea
 | Command | What it does |
 |---|---|
 | `bun run memory:measure` | Full local run: 100 fixture turns per host and a mixed-load phase. Writes `memory-measurement-report.json` into a new temporary folder, or into `--out <folder>`. Exit code 1 when a gate fails. |
+| `bun run memory:measure --network delayed` | First prompts of 12 new sessions per host on a synthetic slow network. Prints one table. See "Delayed network". Exit code 1 when a first prompt injects nothing or an entry stays staged. |
 | `bun run memory:measure --target <https origin> --confirm-live` | Live pilot run against a deployed service. Only the owner runs it. See "Live target". |
 | `bun run memory:smoke-hosts` | Cross-host smoke with the real host programs. Not part of `bun run check`. See "Cross-host smoke". |
 
 `bun run check` runs the harness tests (`vitest.memory-measure.config.ts`) inside the Worker
 `test` script. Measured on an Apple silicon laptop, they add about 150 to 160 seconds to the
 Worker test step: about 135 seconds for the 100-turn harness run and about 12 seconds for the
-late-injection control. Most of the harness time is the recall pace, not CPU work. The time on
+late-injection control. The delayed-network test adds about 100 seconds more. Most of the harness time is the recall pace, not CPU work. The time on
 a hosted CI runner is not measured yet. Expect it to be longer.
 
 ## What a local run touches
@@ -109,7 +110,7 @@ Per host, from synthetic labeled fixtures only:
   Claude Code and Codex, the event dispatch to the handler result for Pi.
 - Host start-up, measured apart: an empty `node` child under the fake host parent, or the load
   of the Pi extension.
-- Timeouts: prompt latency above the 700 ms host limit, wall time.
+- Timeouts: prompt latency above the 1,500 ms host limit, wall time.
 - Injected turns and injected tokens. The token count is an estimate: UTF-8 bytes divided by 4.
 - Recall hits (expected facts found) and false positives (injection where none is expected).
 - Capture coverage: captured candidates found in the vault, over the expected captures.
@@ -117,7 +118,7 @@ Per host, from synthetic labeled fixtures only:
 - Hook failures: a hook exit status other than 0, a killed hook, a Pi handler or tool that
   threw, or a step without a driver result.
 - Deadline misses: prompts that injected nothing, and whose time after the session start-up
-  reached 550 ms. See "Deadline misses".
+  reached 1,350 ms. See "Deadline misses".
 - Leaks per host: vault files with the seeded secret or the hostile candidate marker next to a
   capture marker of the host, and local files of the host with the secret. The local scan covers
   the memory home (state, staging and secrets), the host config folder and the home folder.
@@ -178,13 +179,13 @@ refuses them. A denied recall is refused before the recall limits count it.
 
 ### Deadline misses
 
-A hook stops its recall at its own deadline: 700 ms after its code starts, less a return reserve
+A hook stops its recall at its own deadline: 1,500 ms after its code starts, less a return reserve
 of 150 ms for the request. A hook that passes its deadline injects nothing. That is the correct
 fail-safe, but it says nothing about the ranking. A loaded machine, for example `bun run check`
 with all its suites in parallel, can delay a few hooks past the deadline.
 
 So a prompt is a deadline miss when it injected nothing and its time after the session start-up
-reached 550 ms (700 less 150). From that point the hook sends no recall, its request times out,
+reached 1,350 ms (1,500 less 150). From that point the hook sends no recall, its request times out,
 or the deadline stops it. The rule:
 
 - The ranking gates (`exact_match_first`, `all_exact_up_to_three`, `precision_at_three`,
@@ -199,24 +200,44 @@ or the deadline stops it. The rule:
 
 ### Deviation from the spec: late injection
 
-The spec sets 700 ms end to end from hook invocation. The `no_late_injection` gate does not use
+The spec sets 1,500 ms end to end from hook invocation. The `no_late_injection` gate does not use
 that number as it stands. It deviates in two ways:
 
 - It subtracts the measured `node` start-up of the session from each prompt latency. The hook
-  starts its 700 ms recall deadline when its code starts, after the process start, so the wall
+  starts its 1,500 ms recall deadline when its code starts, after the process start, so the wall
   time from the spawn is longer than the time that the hook controls.
 - It then allows a margin of 300 ms. The margin covers the process exit and the pipe close after
   the hook decided, and the scheduler jitter of a loaded hosted CI runner. Without it, a slow
   runner fails the gate on timing noise, not on a late injection.
 
-So the statistical gate fails only when a hook injects more than 1000 ms after its code starts.
-The report still counts every prompt over the raw 700 ms as a timeout, so the spec number stays
+So the statistical gate fails only when a hook injects more than 1,800 ms after its code starts.
+The report still counts every prompt over the raw 1,500 ms as a timeout, so the spec number stays
 visible.
 
 A deterministic control checks the deadline itself (`test/memory-measure/late-injection.test.ts`).
-A test-only front Worker holds every recall request for 1200 ms before the Worker gets it. The
+A test-only front Worker holds every recall request for 2,000 ms before the Worker gets it. The
 production Worker code does not change. The Claude Code and Pi hooks must then inject nothing,
 and the control checks that the hold took place.
+
+## Delayed network
+
+On loopback a request costs almost nothing. So the full run cannot show a host that meets its
+deadline only because the network is fast. `--network delayed` puts two delays between the hosts
+and the local Worker:
+
+- A TCP proxy adds a round-trip time of 110 ms. One round trip goes to the TCP connect. TLS passes
+  through the proxy, so its round trips also cost time.
+- The front Worker holds each handshake for 145 ms, and each recall and capture for 163 ms.
+
+Each host runs 12 new sessions, one after the other. A session has its start event, one prompt
+that expects an injection, and one capture. The table shows the first prompts that injected, the
+time of the session start, of the prompt and of the turn end, and the entries that stay staged
+before and after the background retry. The numbers are synthetic. They are not a latency promise.
+
+The test `test/memory-measure/delayed-network.test.ts` holds the handshake for 900 ms and the
+recall for 700 ms. Both do not fit one prompt. With a session start event each host injects. A
+control without that event injects nothing. The test also holds each capture for 1,500 ms, so the
+flush at the turn end of Claude Code and Codex leaves the entry, and the retry must send it.
 
 ## Live target
 

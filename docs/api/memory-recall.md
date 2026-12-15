@@ -11,7 +11,7 @@ Recall is hybrid. A literal search of the registry always runs. A semantic searc
 - `query`: locally filtered terms, at most 512 UTF-8 bytes. The host never sends a whole prompt.
 - `session`: the host session ID.
 - `turn`: the host turn index of the session. It only goes up.
-- `budget_ms`: optional. A host sends it only with its automatic recall before the first model response of a turn. A request with `budget_ms` is an automatic recall. A request without it is a deliberate recall.
+- `budget_ms`: optional, from 0 through 700. A host whose remaining time is longer sends 700. A host sends it only with its automatic recall before the first model response of a turn. A request with `budget_ms` is an automatic recall. A request without it is a deliberate recall.
 
 The reply is `MemoryRecallResultSchema`: `{epoch, snippets, coverage, semantic_coverage}`, also for zero matches.
 
