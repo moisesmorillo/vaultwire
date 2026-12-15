@@ -573,6 +573,30 @@ describe("DeviceSession", () => {
 		).toHaveLength(0);
 	});
 
+	it("returns to connected when a refresh succeeds after a temporary failure", async () => {
+		const test = createSession(() => 10_000);
+		test.credentials.value = {
+			service_origin: origin,
+			client_id: "synthetic-client",
+			access_token: "expired-access-token",
+			refresh_token: "synthetic-refresh-token",
+			token_type: "Bearer",
+			expires_at: 10_000,
+			scope: ["vault:read", "vault:write", "vault:delete"],
+		};
+		test.setStoredClientId("synthetic-client");
+		await test.session.restore();
+		test.transport.failTokenRequests = true;
+		await expect(test.session.request("/v1/vault")).rejects.toThrow();
+		expect(test.statuses()).toEqual(["connected", "reconnect"]);
+
+		test.transport.failTokenRequests = false;
+		await test.session.request("/v1/vault");
+		await test.session.request("/v1/vault");
+
+		expect(test.statuses()).toEqual(["connected", "reconnect", "connected"]);
+	});
+
 	it("blocks authorization when rotated credentials cannot persist", async () => {
 		const test = createSession(() => 10_000);
 		test.credentials.value = {

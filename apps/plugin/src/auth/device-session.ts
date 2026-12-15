@@ -83,6 +83,8 @@ export class DeviceSession {
 	private pending: PendingConsent | null = null;
 	private credential: DeviceCredential | null = null;
 	private closed = false;
+	/** Last status sent to the host. A good refresh reads it to clear an old `reconnect`. */
+	private status: DeviceSessionStatus = "disconnected";
 	private generation = 0;
 	private refreshTail: Promise<void> = Promise.resolve();
 	private readonly serviceOrigin: string;
@@ -451,6 +453,9 @@ export class DeviceSession {
 			throw new Error("Reconnect is required");
 		}
 		if (!this.credential) throw new Error("Reconnect is required");
+		// A failed refresh reports `reconnect`. A later good refresh proves that the grant still works.
+		if (this.ownsGeneration(generation) && this.status === "reconnect")
+			this.setStatus("connected");
 		return this.credential;
 	}
 
@@ -506,9 +511,11 @@ export class DeviceSession {
 		if (this.closed) throw new Error("Device session is closed");
 	}
 
-	/** Publishes only a fixed safe status enum to the settings adapter. */
+	/** Keeps and publishes only a fixed safe status enum. Does nothing after close. */
 	private setStatus(status: DeviceSessionStatus): void {
-		if (!this.closed) this.host.statusChanged(status);
+		if (this.closed) return;
+		this.status = status;
+		this.host.statusChanged(status);
 	}
 }
 
