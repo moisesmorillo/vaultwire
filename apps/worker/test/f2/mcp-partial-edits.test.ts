@@ -787,7 +787,7 @@ describe("partial edit change evidence", () => {
 		},
 	];
 
-	it("returns bounded changes only in structuredContent for each partial-edit tool", async () => {
+	it("returns changes in structuredContent and only their counts and ranges in text", async () => {
 		const { token } = await issueToken();
 		const { path } = await createNote(token, NOTE, "evidence");
 		for (const call of calls(path)) {
@@ -801,6 +801,16 @@ describe("partial edit change evidence", () => {
 			expect(output.replayed, call.name).toBeUndefined();
 			expect(text, call.name).not.toContain(call.regionText);
 			expect(text, call.name).not.toContain('"changes"');
+			expect(JSON.parse(text.split("\n")[0] ?? ""), call.name).toEqual({
+				epoch: output.epoch,
+				etag: output.etag,
+			});
+			const ranges = (output.changes?.[0]?.regions ?? [])
+				.map((region) => `offset ${region.offset} length ${region.length}`)
+				.join(", ");
+			expect(text, call.name).toContain(
+				`edit 0: match_count ${call.matches}, ${call.matches} region${call.matches === 1 ? "" : "s"}: ${ranges}`,
+			);
 			const [change] = output.changes ?? [];
 			expect(change, call.name).toMatchObject({
 				edit_index: 0,

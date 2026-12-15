@@ -34,7 +34,7 @@ A tool error has `isError: true` and a `code` in `structuredContent`. Each error
 - `guide_protected`: the path is a folder guide. Only the owner edits guides, in Obsidian. Do not retry.
 - `guide_unusable`: a guide of this folder cannot be used. Do not write there. Tell the user that the owner must fix the guide.
 - `guide_config_invalid`: the server configuration is not valid. Stop, and tell the user that the server configuration is invalid.
-- `changes` absent, `replayed: true`, a `superseded` entry, or a `truncated` entry with fewer `regions` than `match_count` after a partial edit: the evidence does not show each change. Read the note again to verify the change. A `truncated` entry with all its regions only has a cut `text`, so it needs no new read.
+- `changes` absent, `replayed: true`, a `superseded` entry, or a `truncated` entry with fewer `regions` than `match_count` after a partial edit: the evidence does not show each change. Read the note again to verify the change. A `truncated` entry with all its regions only has a cut `text`, so it needs no new read. The text summary of the result counts as evidence when you do not see `changes`.
 
 Some failures are HTTP failures, not tool errors:
 

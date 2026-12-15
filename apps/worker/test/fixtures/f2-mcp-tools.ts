@@ -91,8 +91,8 @@ export async function mutationReceipt(response: Response) {
 /**
  * Assert a successful `append_under_heading`, `replace_in_note`, or `set_task` receipt.
  * The structured content must match the partial-edit output schema. The text copy is the JSON
- * of `{epoch, etag, replayed?}` on its first line and one summary line, and it never repeats
- * `changes`.
+ * of `{epoch, etag, replayed?}` on its first line. Then it has one heading line and one line for
+ * each edit, or one line when there is no evidence. It never repeats the `changes` JSON.
  */
 export async function partialEditReceipt(response: Response) {
 	expect(response.status).toBe(200);
@@ -100,10 +100,10 @@ export async function partialEditReceipt(response: Response) {
 	expect(result.isError).not.toBe(true);
 	const output = McpPartialEditOutputSchema.parse(result.structuredContent);
 	const lines = textBlock(result).split("\n");
-	expect(lines).toHaveLength(2);
-	const { changes: _changes, ...receipt } = output;
+	const { changes, ...receipt } = output;
+	expect(lines).toHaveLength(2 + (changes?.length ?? 0));
 	expect(JSON.parse(lines[0] ?? "")).toEqual(receipt);
-	expect(lines[1]).not.toContain('"changes"');
+	expect(lines.slice(1).join("\n")).not.toContain('"changes"');
 	return output;
 }
 
