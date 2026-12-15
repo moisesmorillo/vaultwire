@@ -2,6 +2,7 @@ import type { SpawnOptions } from "node:child_process";
 import { utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { trackPendingWork } from "@memory-core/flush";
 import { proposeCandidate } from "@memory-core/propose";
 import { automaticRecall } from "@memory-core/recall";
 import {
@@ -11,8 +12,10 @@ import {
 	STRANDED_EXPIRY_MS,
 	startRetryProcess,
 } from "@memory-core/retry";
+import { takeRetryReport } from "@memory-core/retry-report";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { listStaged } from "@memory-core/staging";
+import { readTokens } from "@memory-core/store";
 import {
 	EPOCH,
 	enrolledService,
@@ -154,6 +157,93 @@ describe("runRetryProcess", () => {
 			.map((request) => (request.body as { key: string }).key);
 		expect(keys).toHaveLength(2);
 		expect(new Set(keys).size).toBe(1);
+	});
+
+	it.each([
+		[400, "invalid_request", "1 failed"],
+		[409, "epoch_mismatch", "1 failed"],
+		[412, "conflict", "1 conflict"],
+		[422, "invalid_candidate", "1 failed"],
+	])(
+		"leaves a report for the host when the server refuses an entry with %s",
+		async (status, error, part) => {
+			const { runtime, repository } = await service(() => ({
+				status,
+				body: {
+					error,
+					message: "x",
+					...(status === 412 ? { conflict_id: MEMORY_A } : {}),
+				},
+			}));
+			for (const [kind, key] of [
+				["session", CURRENT],
+				["stranded", DEAD],
+			] as const) {
+				await stage(runtime, repository.path, key);
+				await retry(runtime, [kind, CURRENT], repository.path);
+				expect(await listStaged(runtime, key)).toEqual([]);
+				expect(await takeRetryReport(runtime, CURRENT, alive)).toBe(
+					`Vaultwire memory, background retry: ${part}.`,
+				);
+				expect(await takeRetryReport(runtime, CURRENT, alive)).toBe(undefined);
+			}
+		},
+	);
+
+	it("waits for core work that its flush budget left open", async () => {
+		let settled = false;
+		const { runtime, repository } = await service(() => {
+			trackPendingWork(
+				new Promise<void>((resolve) =>
+					setTimeout(() => {
+						settled = true;
+						resolve();
+					}, 400),
+				),
+			);
+			return created();
+		});
+		await stage(runtime, repository.path, CURRENT);
+		await retry(runtime, ["session", CURRENT], repository.path);
+		expect(settled).toBe(true);
+	});
+
+	it("waits for a token refresh that its flush budget left open, and keeps its tokens", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+			"POST /oauth/token": (request) => {
+				const refresh =
+					(request.body as { grant_type?: string }).grant_type ===
+					"refresh_token";
+				const suffix = refresh ? "-new" : "";
+				return {
+					status: 200,
+					delayMs: refresh ? 600 : 0,
+					body: {
+						access_token: `${FIXTURE_ACCESS}${suffix}`,
+						refresh_token: `${FIXTURE_REFRESH}${suffix}`,
+						token_type: "bearer",
+						expires_in: 3_600,
+						scope: "memory:recall memory:capture",
+					},
+				};
+			},
+		});
+		await stage(runtime, repository.path, CURRENT);
+		const later = runtime.now() + 2 * 3_600_000;
+		await runRetryProcess(["session", CURRENT], {
+			cwd: repository.path,
+			runtime: async () => ({
+				...runtime,
+				monotonic: undefined,
+				now: () => later,
+			}),
+			budgetMs: 200,
+		});
+		const [bindingId] = [...runtime.secrets.secrets.keys()];
+		expect((await readTokens(runtime, bindingId ?? ""))?.refresh_token).toBe(
+			`${FIXTURE_REFRESH}-new`,
+		);
 	});
 
 	it("sends only stranded entries of the current repository", async () => {

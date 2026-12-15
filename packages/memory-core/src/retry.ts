@@ -7,7 +7,7 @@
  * It has no standard streams. So no token and no candidate text reaches a process list, an
  * environment or a log. Each entry keeps the key that it got when it was staged, and one
  * process at a time sends the entries of a session key, so two processes never send one entry
- * under two keys.
+ * under two keys. The final counts go to a local report that the next hook shows.
  * @packageDocumentation
  */
 import { type SpawnOptions, spawn } from "node:child_process";
@@ -15,9 +15,14 @@ import { performance } from "node:perf_hooks";
 import { processRuns } from "@memory-core/files";
 import { flushStaged, settlePendingFlush } from "@memory-core/flush";
 import { settlePendingRefresh } from "@memory-core/oauth";
+import { recordRetryReport } from "@memory-core/retry-report";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { defaultRuntime } from "@memory-core/runtime";
-import { isSessionKey, sessionWrittenAt } from "@memory-core/session";
+import {
+	hostOfKey,
+	isSessionKey,
+	sessionWrittenAt,
+} from "@memory-core/session";
 import { stagedSessionKeys } from "@memory-core/staging";
 
 /** Total flush budget of one retry process, in milliseconds. */
@@ -101,16 +106,6 @@ function parseRequest(args: readonly string[]): RetryRequest | undefined {
 /** Liveness check of a host PID. */
 type Liveness = (pid: number) => boolean;
 
-/** Host prefix and host PID of a hook session key, or `undefined` for another form. */
-function hostOfKey(
-	sessionKey: string,
-): { prefix: string; pid: number } | undefined {
-	const match = /^([a-z]+-)(\d{1,10})(?:-[0-9a-f]{16})?$/.exec(sessionKey);
-	return match?.[1] && match[2]
-		? { prefix: match[1], pid: Number(match[2]) }
-		: undefined;
-}
-
 /**
  * Keys with staged entries whose session of the same host as `currentKey` ended. A key is
  * stranded when its host PID is gone, or when its core state is older than
@@ -173,7 +168,7 @@ export interface RetryProcessOptions {
  * Body of a retry process: send the entries that `args` name, one time each, and wait for
  * pending local writes and a token refresh. It returns at the process limit also when work is
  * still open. The caller then ends the process. Invalid arguments do nothing. It never throws
- * and writes no output.
+ * and writes no output. `takeRetryReport` gives its final counts to a later hook.
  */
 export async function runRetryProcess(
 	args: readonly string[],
@@ -192,7 +187,10 @@ export async function runRetryProcess(
 	}
 }
 
-/** Send the entries of `request` within one flush budget, then settle the core work. */
+/**
+ * Send the entries of `request` within one flush budget, store the counts for the next hook of
+ * the session that started the process, then settle the core work.
+ */
 async function sendRequest(
 	request: RetryRequest,
 	options: RetryProcessOptions,
@@ -213,13 +211,17 @@ async function sendRequest(
 		: [request.sessionKey];
 	for (const key of keys) {
 		if (expired()) break;
-		await flushStaged(
+		const report = await flushStaged(
 			runtime,
 			{ sessionKey: key, hostSessionId: key, cwd },
 			{
 				budgetMs: Math.max(1, Math.floor(deadline - performance.now())),
 				currentBindingOnly: stranded,
 			},
+		);
+		// A failed report write must not skip the next key or the settle waits.
+		await recordRetryReport(runtime, request.sessionKey, report).catch(
+			() => {},
 		);
 	}
 	await settlePendingFlush(SETTLE_MS);

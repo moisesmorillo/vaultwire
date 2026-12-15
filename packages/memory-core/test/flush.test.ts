@@ -4,11 +4,15 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { runCli } from "@memory-core/cli";
-import { flushStaged, settlePendingFlush } from "@memory-core/flush";
+import {
+	flushStaged,
+	leftStaged,
+	settlePendingFlush,
+} from "@memory-core/flush";
 import { proposeCandidate } from "@memory-core/propose";
 import { automaticRecall } from "@memory-core/recall";
 import type { MemoryRuntime } from "@memory-core/runtime";
-import { updateSession } from "@memory-core/session";
+import { readSession, updateSession } from "@memory-core/session";
 import { listStaged, listUnresolved, updateStaged } from "@memory-core/staging";
 import {
 	EPOCH,
@@ -271,6 +275,59 @@ describe("flushStaged", () => {
 		]);
 	});
 
+	it("runs a handshake when the state belongs to another host session", async () => {
+		const { service, runtime, context } = await stagedOne(CREATED);
+		await withoutEpoch(runtime);
+		const identity = (await readSession(runtime, "claude-1"))?.identity ?? null;
+		expect(identity).not.toBeNull();
+		await updateSession(
+			runtime,
+			{ ...context, hostSessionId: "session-0002" },
+			(state) => ({ ...state, identity }),
+		);
+		await flushStaged(runtime, context);
+		expect(service.seen.map((request) => request.path)).toEqual([
+			"/memory/v1/handshake",
+			"/memory/v1/capture",
+		]);
+	});
+
+	it("stores the identity of its handshake only for the binding of the session", async () => {
+		const { runtime, context } = await stagedOne(CREATED);
+		await withoutEpoch(runtime);
+		await updateSession(runtime, context, (state) => ({
+			...state,
+			binding_id: "f".repeat(32),
+			identity: null,
+		}));
+		expect((await flushStaged(runtime, context)).acknowledged.created).toBe(1);
+		expect((await readSession(runtime, "claude-1"))?.identity).toBeNull();
+	});
+
+	it("never replaces a fixed identity or the identity of a stopped session", async () => {
+		for (const change of ["fixed", "stopped"] as const) {
+			const { runtime, context } = await stagedOne(CREATED);
+			await withoutEpoch(runtime);
+			const before = await updateSession(runtime, context, (state) =>
+				change === "fixed"
+					? {
+							...state,
+							identity: state.identity && {
+								...state.identity,
+								client_id: "client2",
+							},
+						}
+					: { ...state, identity: null, stopped: "project_changed" },
+			);
+			expect((await flushStaged(runtime, context)).acknowledged.created).toBe(
+				1,
+			);
+			expect((await readSession(runtime, "claude-1"))?.identity).toEqual(
+				before.identity,
+			);
+		}
+	});
+
 	it("keeps the identity of its handshake for the next prompt", async () => {
 		const { service, runtime, context } = await stagedOne(CREATED);
 		await withoutEpoch(runtime);
@@ -473,6 +530,31 @@ describe("flushStaged", () => {
 		expect(report.message).toBe(
 			"Vaultwire memory: 1 created, 1 acknowledged but still staged.",
 		);
+	});
+});
+
+describe("leftStaged", () => {
+	it.each([
+		["nothing", { uncertain: 0, deferred: 0 }, 0, false],
+		["only uncertain", { uncertain: 1, deferred: 0 }, 0, true],
+		["only deferred", { uncertain: 0, deferred: 1 }, 0, true],
+		["only not deleted", { uncertain: 0, deferred: 0 }, 1, true],
+	])("reports %s", (_name, pending, notDeleted, expected) => {
+		expect(
+			leftStaged({
+				acknowledged: {
+					created: 1,
+					replaced: 0,
+					duplicate: 0,
+					retired: 0,
+					conflict: 0,
+					failed: 0,
+				},
+				pending,
+				acknowledged_not_deleted: notDeleted,
+				unresolved: 1,
+			}),
+		).toBe(expected);
 	});
 });
 

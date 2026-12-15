@@ -142,6 +142,16 @@ export function isSessionKey(sessionKey: string): boolean {
 	return /^[A-Za-z0-9_-]{1,128}$/.test(sessionKey);
 }
 
+/** Host prefix and host PID of a hook session key, or `undefined` for another form. */
+export function hostOfKey(
+	sessionKey: string,
+): { prefix: string; pid: number } | undefined {
+	const match = /^([a-z]+-)(\d{1,10})(?:-[0-9a-f]{16})?$/.exec(sessionKey);
+	return match?.[1] && match[2]
+		? { prefix: match[1], pid: Number(match[2]) }
+		: undefined;
+}
+
 /** Refuse a session key that could leave the sessions directory. */
 function checkSessionKey(sessionKey: string): string {
 	if (!isSessionKey(sessionKey)) throw new Error("Invalid session key.");
