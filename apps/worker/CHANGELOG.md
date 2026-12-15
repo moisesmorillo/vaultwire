@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.24.2](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.24.1...worker-v2.24.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **worker:** keep an alarm that a capture requests during an index batch (OAB-76.17) ([fc853ef](https://github.com/moisesmorillo/vaultwire/commit/fc853effa6a01242548760256bd2049871f54f20))
+* **worker:** lower the minimum semantic recall score to 0.50 (OAB-76.17) ([66eb973](https://github.com/moisesmorillo/vaultwire/commit/66eb973298d50d3f15c8e2d60bedf3f00a1dba2e))
+
 ## [2.24.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.24.0...worker-v2.24.1) (2026-12-15)
 
 
