@@ -75,7 +75,7 @@ source: agent
 3. For a task, call `set_task` with `task` or `block_id`, `done`, and the user's local date in `date` (`YYYY-MM-DD`).
 4. To add text under a heading, call `append_under_heading` with `heading` (the text without `#` markers), `text`, and the exact `etag`. Only body headings count. Start `text` with a line break when it must start on a new line.
 5. Check `changes` in the result. Each entry has `edit_index`, `match_count`, and `regions`. A region has `offset` and `length` in the final note, its `text`, and `before` and `after` context. Adjacent deletions of one edit share one zero-length region, so `regions` can be fewer than `match_count` without `truncated`.
-6. Read the note again when `changes` is absent, `replayed` is true, an entry is `truncated` or `superseded`, or the regions do not show the result that you intended.
+6. Read the note again when `changes` is absent, `replayed` is true, an entry is `superseded`, a `truncated` entry has fewer `regions` than `match_count`, or the regions do not show the result that you intended. When each match has its region, do not read the note again for `truncated` alone. Then only the region `text` is cut: the server wrote your exact text, and the region shows its start and its place.
 
 ### Append text
 

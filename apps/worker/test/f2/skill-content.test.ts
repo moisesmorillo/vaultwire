@@ -106,6 +106,7 @@ describe("the vaultwire usage skill", () => {
 			"`replayed`",
 			"`truncated`",
 			"`superseded`",
+			"do not read the note again for `truncated` alone",
 			"`whole_word: true`",
 			'`scope: "body"`',
 			"load `read_notes` first",
@@ -144,6 +145,7 @@ describe("the vaultwire usage skill", () => {
 			"`guide_protected`",
 			"`guide_unusable`",
 			"`guide_config_invalid`",
+			"fewer `regions` than `match_count`",
 		])
 			expect(failuresText, name).toContain(name);
 	});
