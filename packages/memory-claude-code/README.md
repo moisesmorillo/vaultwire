@@ -3,13 +3,16 @@
 Claude Code plugin `vaultwire-memory`. It connects Claude Code to Vaultwire project memory
 through the shared core `@vaultwire/memory-core`:
 
-- `SessionStart` prepares the session within 1,500 ms: it refreshes the grant token and runs the
-  handshake, so the first prompt sends one request only. Claude Code waits for this hook before
-  the first prompt. See "Retry process" for staged entries of stopped sessions.
+- `SessionStart` prepares the session: it refreshes the grant token and runs the handshake, so the
+  first prompt sends one request only. Claude Code waits for this hook before the first prompt.
+  The preparation ends after 1,500 ms. A token refresh that is still open then gets up to 5 s more,
+  so the hook does not lose a rotated token. With an expired token and a token endpoint that does
+  not answer, the hook took 6.6 s in a test. See "Retry process" for staged entries of stopped sessions.
 - `SessionStart` of a fork stores a record that keeps `memory_propose` off until `Stop` reads
   the transcript (see Resume guard).
 - `UserPromptSubmit` runs the automatic recall and adds the reference block as context.
 - `Stop` sends the staged candidates (1,500 ms budget) and shows the acknowledged results.
+- The next prompt or `Stop` shows the result of a background retry one time.
 - `PostToolUse` and `PostToolUseFailure` for `Bash` record each finished command and its
   outcome, as evidence for `test` candidates. The plugin keeps no tool output.
 - The plugin MCP server gives the model `memory_propose` (staging only) and `memory_recall`.
@@ -163,6 +166,10 @@ Claude Code process left entries. That process sends only entries of the current
   a log.
 - An entry keeps the operation key that it got when it was staged. A lock lets one process at a
   time send the entries of a session key.
+- The process stores its final counts in `<state>/retry-reports.json`: session keys, counts and
+  times, for at most 32 sessions. The next prompt or `Stop` shows them one time, for example
+  "Vaultwire memory, background retry: 1 failed." A new session also shows the counts of stopped
+  Claude Code processes.
 - An entry that still stays goes with the next `Stop`, the next session start or the flush
   command.
 
