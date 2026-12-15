@@ -168,7 +168,7 @@ const MCP_INSTRUCTIONS = [
 	"Read only the notes that the task needs. Prefer one read_notes batch to many parallel reads.",
 	"Pass the exact ETag from read_note to update_note and append_under_heading.",
 	"When a result has guide, read each guide in its chain in full with read_notes before you change notes there. Pass their guide_token values in guide_tokens. When guide.problems is not empty, do not write there, and tell the user that the owner must fix the guide.",
-	"After a partial edit, check changes. Read the note again when changes is absent, replayed, truncated, superseded, or unclear. After other writes, read the note to verify.",
+	"After a partial edit, check changes. Read the note again when changes is absent, replayed, superseded, or unclear, or when truncated lost a region. After other writes, read the note to verify.",
 	"On precondition_failed, read the note again, merge your change with the current text, and retry. Never force a write over a newer revision.",
 	"Always generate a fresh idempotency key for each append. Reuse that key only to retry the same append with the same text. Receipts last 30 days. A retry after receipt expiry can append the text again.",
 	"When a write result fails output schema validation, the write can already be in the vault. Read the note before you retry, and keep the same key and arguments. Then ask the user to start a new session.",

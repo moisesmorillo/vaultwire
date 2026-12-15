@@ -583,7 +583,7 @@ describe("2026-07-28 MCP traffic", () => {
 			"read_notes",
 			"exact ETag",
 			"After a partial edit, check changes.",
-			"Read the note again when changes is absent, replayed, truncated, superseded, or unclear.",
+			"Read the note again when changes is absent, replayed, superseded, or unclear, or when truncated lost a region.",
 			"After other writes, read the note to verify.",
 			"When a write result fails output schema validation, the write can already be in the vault.",
 			"Read the note before you retry, and keep the same key and arguments.",
