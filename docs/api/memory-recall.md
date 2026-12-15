@@ -131,4 +131,4 @@ After each batch the Vault sets the next alarm at the earliest due time of the i
 - `disabled`: the Worker has no semantic bindings, or the owner set a zero budget.
 - `unavailable`: the gate stayed closed (no term, a deadline below 150 ms, a full ledger or a spent budget), or no namespace answered before the deadline.
 - `project_only` or `general_only`: one namespace answered before the deadline.
-- `complete`: both namespaces answered before the deadline.
+- `complete`: both namespaces answered before the deadline. It does not prove that every record has a vector. A new record waits for the indexer, usually less than two minutes, and only the literal search finds it in that time.
