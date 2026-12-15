@@ -15,7 +15,7 @@
  * @packageDocumentation
  */
 import { execFile, execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -91,6 +91,19 @@ export async function createIsolatedHome(label: string): Promise<IsolatedHome> {
 		repositories[project] = path;
 	}
 	return { root, home, memoryHome, hostConfig, repositories };
+}
+
+/**
+ * Delete one isolated home. A detached retry of a host can still write a state file while the
+ * delete runs, so the delete repeats for a short time when a folder is not empty.
+ */
+export async function removeHome(home: IsolatedHome): Promise<void> {
+	await rm(home.root, {
+		recursive: true,
+		force: true,
+		maxRetries: 10,
+		retryDelay: 100,
+	});
 }
 
 /**

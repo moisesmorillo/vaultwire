@@ -43,6 +43,28 @@ describe("measurement target options", () => {
 		expect(() => parseMeasureOptions(["--out"])).toThrow();
 	});
 
+	it("uses the loopback network by default and refuses an unknown one", () => {
+		expect(parseMeasureOptions([]).network).toBe("loopback");
+		expect(parseMeasureOptions(["--network", "delayed"]).network).toBe(
+			"delayed",
+		);
+		expect(() => parseMeasureOptions(["--network", "slow"])).toThrow(
+			/--network/,
+		);
+	});
+
+	it("refuses the delayed network on a live target", () => {
+		expect(() =>
+			parseMeasureOptions([
+				"--network",
+				"delayed",
+				"--target",
+				"https://memory.example.test",
+				"--confirm-live",
+			]),
+		).toThrow(/local/);
+	});
+
 	it("reads the report folder", () => {
 		expect(parseMeasureOptions(["--out", "/tmp/report"]).out).toBe(
 			"/tmp/report",

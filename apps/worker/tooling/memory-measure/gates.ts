@@ -24,16 +24,16 @@ import type {
 	TurnObservation,
 } from "@worker-tooling/memory-measure/observations";
 
-/** Host recall limit from hook invocation, in milliseconds (spec: 700 ms end to end). */
-export const HOST_RECALL_LIMIT_MS = 700;
+/** Host recall limit from hook invocation, in milliseconds (spec: 1,500 ms end to end). */
+export const HOST_RECALL_LIMIT_MS = 1_500;
 
 /**
- * Margin of the late-injection gate, in milliseconds. The hook starts its 700 ms recall
+ * Margin of the late-injection gate, in milliseconds. The hook starts its 1,500 ms recall
  * deadline when its code starts, after the `node` process start. So the gate first subtracts
  * the measured process start-up of the session. The margin then covers the process exit and the
  * pipe close after the hook decided, which the deadline does not count, and the scheduler
  * jitter of a loaded hosted CI runner, which runs about two to four times slower than a laptop.
- * The report still counts every prompt over the raw 700 ms as a timeout.
+ * The report still counts every prompt over the raw 1,500 ms as a timeout.
  */
 export const LATE_INJECTION_MARGIN_MS = 300;
 

@@ -1,7 +1,7 @@
 /**
  * Deterministic negative control of the late-injection gate. The local Worker gets a test-only
- * front Worker that holds every recall request for 1200 ms before it forwards it, so every
- * automatic recall misses the 700 ms hook deadline. The hooks of Claude Code and Pi must then
+ * front Worker that holds every recall request for 2,000 ms before it forwards it, so every
+ * automatic recall misses the 1,500 ms hook deadline. The hooks of Claude Code and Pi must then
  * inject nothing. The production Worker code does not change.
  */
 import { mkdtemp, rm } from "node:fs/promises";
@@ -35,8 +35,8 @@ import {
 } from "@worker-tooling/memory-measure/worker";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-/** Hold time of each recall request, well past the 700 ms hook deadline. */
-const RECALL_DELAY_MS = 1200;
+/** Hold time of each recall request, well past the 1,500 ms hook deadline. */
+const RECALL_DELAY_MS = 2_000;
 
 /** Work folder of the test. */
 let work: string;
@@ -86,7 +86,7 @@ beforeAll(async () => {
 		bundles[host] = await buildHostBundles(host, join(work, "bundles"));
 	worker = await startLocalWorker({
 		directory: join(work, "worker"),
-		recallDelayMs: RECALL_DELAY_MS,
+		network: { rttMs: 0, holdMs: { "/memory/v1/recall": RECALL_DELAY_MS } },
 	});
 	desk = await openConsentDesk(worker);
 	seed = await enrolled("pi");

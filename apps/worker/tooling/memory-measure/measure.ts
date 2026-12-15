@@ -35,6 +35,7 @@ import {
 	type IsolatedHome,
 	memoryEnv,
 	openConsentDesk,
+	removeHome,
 	SYNTHETIC_REMOTES,
 } from "@worker-tooling/memory-measure/enroll";
 import {
@@ -413,8 +414,7 @@ export async function runLocalMeasurement(
 		stop.abort();
 		await desk?.close();
 		await worker?.stop();
-		for (const home of homes)
-			await rm(home.root, { recursive: true, force: true });
+		for (const home of homes) await removeHome(home);
 		await rm(work, { recursive: true, force: true });
 	}
 }
@@ -495,8 +495,7 @@ export async function runLiveMeasurement(
 			durationMs: performance.now() - started,
 		};
 	} finally {
-		for (const home of homes)
-			await rm(home.root, { recursive: true, force: true });
+		for (const home of homes) await removeHome(home);
 		await rm(work, { recursive: true, force: true });
 	}
 }

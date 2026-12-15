@@ -4,7 +4,7 @@
  *
  * - Claude Code: `hook.js` under a fake `claude` parent for `SessionStart`, `UserPromptSubmit`,
  *   `PostToolUseFailure` and `Stop`, and `mcp.js` over stdio JSON-RPC for the deliberate tools.
- * - Codex: the same shape under a fake `codex` parent, with a synthetic rollout file per thread.
+ * - Codex: the same shape, with `PostToolUse`, under a fake `codex` parent, with a synthetic rollout file per thread.
  * - Pi: one `node` process that loads `extension.js` and dispatches the Pi events and tools.
  *
  * A host session holds {@link SESSION_TURNS} turns, under the per-session recall limit of the
@@ -306,6 +306,11 @@ export interface SessionInput {
 	session: number;
 	/** Turns of the session. */
 	turns: FixtureTurn[];
+	/**
+	 * Whether the session sends its start event. Default `true`. `false` is the negative control of
+	 * the session preparation.
+	 */
+	sessionStart?: boolean;
 	/** Abort signal that kills the driver child. */
 	signal?: AbortSignal;
 }
@@ -314,6 +319,8 @@ export interface SessionInput {
 export interface SessionOutput {
 	/** Host start-up baseline of the session, in milliseconds. */
 	startupMs: number;
+	/** Milliseconds of the session start event, or `null` when the session sent none. */
+	sessionStartMs: number | null;
 	/** One observation per turn. */
 	observations: TurnObservation[];
 }
@@ -386,7 +393,7 @@ async function runHookHost(
 			: {}),
 	});
 	const planSteps: Array<HookStep | ToolStep> = [];
-	if (host === "claude")
+	if (input.sessionStart !== false)
 		planSteps.push({
 			kind: "hook",
 			event: "SessionStart",
@@ -396,6 +403,9 @@ async function runHookHost(
 				transcript_path: transcriptPath,
 				hook_event_name: "SessionStart",
 				source: "startup",
+				...(host === "codex"
+					? { model: "fixture", permission_mode: "default" }
+					: {}),
 			},
 		});
 	for (const step of steps) {
@@ -487,7 +497,7 @@ async function runHookHost(
 		signal: input.signal,
 	});
 	const result = JSON.parse(stdout) as DriverResult;
-	const offset = host === "claude" ? 1 : 0;
+	const offset = input.sessionStart === false ? 0 : 1;
 	/** Whether one driver result is missing, or is a hook that did not exit with status 0. */
 	const failedStep = (measured: DriverResult["results"][number] | undefined) =>
 		measured === undefined ||
@@ -525,6 +535,7 @@ async function runHookHost(
 	});
 	return {
 		startupMs: result.startupMs,
+		sessionStartMs: offset === 0 ? null : (result.results[0]?.doneMs ?? null),
 		observations: observe(
 			host,
 			input.session,
@@ -540,9 +551,16 @@ async function runHookHost(
 async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 	const { isolated, bundles } = input;
 	const steps = input.turns.flatMap(turnSteps);
-	const planSteps: Array<PiEventStep | PiToolStep> = [
-		{ kind: "event", name: "session_start", event: { reason: "startup" } },
-	];
+	const planSteps: Array<PiEventStep | PiToolStep> =
+		input.sessionStart === false
+			? []
+			: [
+					{
+						kind: "event",
+						name: "session_start",
+						event: { reason: "startup" },
+					},
+				];
 	/** Position of the first plan step of each turn step, for the result mapping. */
 	const positions: number[] = [];
 	for (const step of steps) {
@@ -656,6 +674,8 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 	});
 	return {
 		startupMs: result.startupMs,
+		sessionStartMs:
+			input.sessionStart === false ? null : (result.results[0]?.doneMs ?? null),
 		observations: observe(
 			"pi",
 			input.session,

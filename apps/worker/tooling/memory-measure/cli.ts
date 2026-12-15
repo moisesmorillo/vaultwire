@@ -4,6 +4,10 @@
  * new temporary folder). The command prints progress and a summary table, writes
  * `memory-measurement-report.json`, and exits with code 1 when a gate fails.
  *
+ * `--network delayed` runs the first prompts of new sessions on a synthetic network instead. It
+ * prints one table, writes no report, and exits with code 1 when a first prompt injects nothing
+ * or an entry stays staged.
+ *
  * The local target starts the Worker on loopback, and nothing leaves the machine. A live target
  * enrolls each host through the system browser against that service. Only the owner runs it,
  * for the pilot. No test runs it.
@@ -12,6 +16,11 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+	delayedTable,
+	passesDelayedNetwork,
+	runDelayedNetwork,
+} from "@worker-tooling/memory-measure/delayed-network";
 import { evaluateGates } from "@worker-tooling/memory-measure/gates";
 import {
 	runLiveMeasurement,
@@ -29,6 +38,11 @@ async function main(argv: readonly string[]): Promise<number> {
 	/** Write one progress line to standard error. */
 	const progress = (line: string) =>
 		process.stderr.write(`[measure] ${line}\n`);
+	if (options.network === "delayed") {
+		const hosts = await runDelayedNetwork({ progress });
+		process.stdout.write(`${delayedTable(hosts)}\n`);
+		return hosts.every(passesDelayedNetwork) ? 0 : 1;
+	}
 	const result =
 		options.target.kind === "local"
 			? await runLocalMeasurement({ progress })

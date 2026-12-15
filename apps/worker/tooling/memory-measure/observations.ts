@@ -39,12 +39,12 @@ export interface PromptObservation {
 
 /**
  * Hook time, after the process start-up, from which a prompt without injection is a deadline
- * miss, in milliseconds. It is the memory-core recall deadline (700 ms from hook start) less its
+ * miss, in milliseconds. It is the memory-core recall deadline (1,500 ms from hook start) less its
  * return reserve (150 ms). From this point the hook sends no recall (`budget <= 0`), its recall
- * request times out at 625 ms, or the deadline itself stops it at 700 ms. A recall that answers
+ * request times out at 1,425 ms, or the deadline itself stops it at 1,500 ms. A recall that answers
  * in time returns before this point.
  */
-export const DEADLINE_MISS_MIN_MS = 700 - 150;
+export const DEADLINE_MISS_MIN_MS = 1_500 - 150;
 
 /**
  * Whether one prompt is a deadline miss: the hook injected nothing and its time after the

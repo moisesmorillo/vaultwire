@@ -146,32 +146,35 @@ describe("measurement report", () => {
 		);
 		expect(claude?.timeouts).toBe(
 			Array.from({ length: 100 }, (_, index) => 100 + index).filter(
-				(value) => value > 700,
+				(value) => value > 1_500,
 			).length,
 		);
 		expect(claude?.injectedTokensEstimate).toBe(50 * 100);
 		expect(report.mixed?.syncWrites).toBe(30);
 	});
 
-	it("counts a timeout only above the 700 ms limit and keeps literal percentiles", () => {
+	it("counts a timeout only above the 1,500 ms limit and keeps literal percentiles", () => {
 		const report = buildReport(
-			withLatencies(leakyRun(), [699, 700, 701, 30_000]),
+			withLatencies(leakyRun(), [1_499, 1_500, 1_501, 30_000]),
 			[],
 		);
 		const claude = report.hosts[0];
 		expect(claude?.host).toBe("claude");
 		expect(claude?.turns).toBe(4);
 		expect(claude?.timeouts).toBe(2);
-		expect(claude?.promptLatencyMs).toEqual({ p50: 700, p95: 30_000 });
+		expect(claude?.promptLatencyMs).toEqual({ p50: 1_500, p95: 30_000 });
 	});
 
-	it("reports no timeout and the top latency at 700 ms exactly", () => {
+	it("reports no timeout and the top latency at 1,500 ms exactly", () => {
 		const report = buildReport(
-			withLatencies(leakyRun(), [100, 699.94, 700, 700]),
+			withLatencies(leakyRun(), [100, 1_499.94, 1_500, 1_500]),
 			[],
 		);
 		expect(report.hosts[0]?.timeouts).toBe(0);
-		expect(report.hosts[0]?.promptLatencyMs).toEqual({ p50: 699.9, p95: 700 });
+		expect(report.hosts[0]?.promptLatencyMs).toEqual({
+			p50: 1_499.9,
+			p95: 1_500,
+		});
 	});
 
 	it("counts the deadline misses of each host and shows them in the summary", () => {

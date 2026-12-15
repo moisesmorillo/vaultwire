@@ -29,7 +29,7 @@ import { execFile } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { createServer } from "node:net";
+import { connect, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { fileURLToPath } from "node:url";
@@ -219,26 +219,84 @@ async function createLoopbackTls(directory: string): Promise<LoopbackTls> {
 	};
 }
 
+/** Synthetic network between a host and the local Worker. */
+export interface NetworkDelay {
+	/** Round-trip time of the TCP proxy in milliseconds. `0` starts no proxy. */
+	rttMs: number;
+	/**
+	 * Hold of each request by URL path, in milliseconds, before the Worker gets it. A front Worker
+	 * of the harness does the hold. It stands for the service time of a deployed Worker.
+	 */
+	holdMs: Readonly<Record<string, number>>;
+}
+
+/**
+ * Start a TCP proxy on loopback port `port` that forwards to `target` with a round-trip time of
+ * `rttMs`. The first client bytes wait one round trip for the TCP connect, and each direction
+ * then costs half of one. Equal delays keep the byte order. TLS passes through, so its round
+ * trips also cost time. Resolves with the function that closes the proxy and its connections.
+ */
+async function startDelayProxy(
+	port: number,
+	target: number,
+	rttMs: number,
+): Promise<() => Promise<void>> {
+	const sockets = new Set<Socket>();
+	const server = createServer((client) => {
+		const connected = performance.now() + rttMs;
+		const upstream = connect(target, "127.0.0.1");
+		for (const [socket, peer] of [
+			[client, upstream],
+			[upstream, client],
+		] as const) {
+			sockets.add(socket);
+			socket.on("error", () => peer.destroy());
+			socket.on("close", () => sockets.delete(socket));
+		}
+		/** Run `deliver` half a round trip after the time `sent`. */
+		const after = (sent: number, deliver: () => void) =>
+			setTimeout(deliver, sent + rttMs / 2 - performance.now());
+		/** Send time of client bytes: now, or the end of the TCP connect. */
+		const clientTime = () => Math.max(performance.now(), connected);
+		client.on("data", (chunk) =>
+			after(clientTime(), () => upstream.write(chunk)),
+		);
+		client.on("end", () => after(clientTime(), () => upstream.end()));
+		upstream.on("data", (chunk) =>
+			after(performance.now(), () => client.write(chunk)),
+		);
+		upstream.on("end", () => after(performance.now(), () => client.end()));
+	});
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(port, "127.0.0.1", resolve);
+	});
+	return () =>
+		new Promise((resolve) => {
+			server.close(() => resolve());
+			for (const socket of sockets) socket.destroy();
+		});
+}
+
 /** Options of {@link startLocalWorker}. */
 export interface StartOptions {
 	/** Work folder for the bundle, TLS files and local persistence. The caller removes it. */
 	directory: string;
 	/**
-	 * Test only: hold every `POST /memory/v1/recall` request for this many milliseconds before
-	 * the Worker gets it. A front Worker of the harness does the hold, so the Worker code does
-	 * not change. Absent: no front Worker.
+	 * Test only: delays between the host and the Worker. The Worker code does not change. Absent:
+	 * plain loopback, without a front Worker or a proxy.
 	 */
-	recallDelayMs?: number;
+	network?: NetworkDelay;
 }
 
 /**
  * Script of the test-only front Worker. It forwards every request to the `api` Worker through
- * a service binding, and holds a recall request for `RECALL_DELAY_MS` first.
+ * a service binding. It first holds a request whose path has an entry in `HOLD_MS`.
  */
 const DELAY_FRONT_SCRIPT = `export default {
 	async fetch(request, env) {
-		if (new URL(request.url).pathname === "/memory/v1/recall")
-			await new Promise((resolve) => setTimeout(resolve, Number(env.RECALL_DELAY_MS)));
+		const holdMs = env.HOLD_MS[new URL(request.url).pathname] ?? 0;
+		if (holdMs > 0) await new Promise((resolve) => setTimeout(resolve, holdMs));
 		return env.API.fetch(request);
 	},
 };
@@ -289,17 +347,18 @@ function semanticFake(compatibilityDate: string) {
 	};
 }
 
-/** Front Worker that delays recall requests, first in the list so that it gets the requests. */
+/** Front Worker that holds requests by path, first in the list so that it gets the requests. */
 function delayFront(options: StartOptions, compatibilityDate: string) {
-	return options.recallDelayMs === undefined
+	const holdMs = options.network?.holdMs ?? {};
+	return Object.keys(holdMs).length === 0
 		? []
 		: [
 				{
-					name: "recall-delay-front",
+					name: "delay-front",
 					modules: true,
 					script: DELAY_FRONT_SCRIPT,
 					compatibilityDate,
-					bindings: { RECALL_DELAY_MS: String(options.recallDelayMs) },
+					bindings: { HOLD_MS: holdMs },
 					serviceBindings: { API: "api" },
 				},
 			];
@@ -350,6 +409,10 @@ export async function startLocalWorker(
 	};
 	const port = await freePort();
 	const origin = `https://127.0.0.1:${port}`;
+	const rttMs = options.network?.rttMs ?? 0;
+	// With a proxy, the service origin is the proxy port and the Worker gets its own port.
+	const workerPort = rttMs > 0 ? await freePort() : port;
+	let closeProxy: (() => Promise<void>) | undefined;
 	const miniflareEntry = createRequire(wrangler).resolve("miniflare");
 	const { Miniflare, convertV4MiniflareOptions } = (await import(
 		miniflareEntry
@@ -380,7 +443,7 @@ export async function startLocalWorker(
 		miniflare = new Miniflare(
 			convertV4MiniflareOptions({
 				host: "127.0.0.1",
-				port,
+				port: workerPort,
 				https: true,
 				httpsKey: tls.key,
 				httpsCert: tls.cert,
@@ -420,6 +483,7 @@ export async function startLocalWorker(
 			}),
 		);
 		await miniflare.ready;
+		if (rttMs > 0) closeProxy = await startDelayProxy(port, workerPort, rttMs);
 	} catch (error) {
 		// A failed start-up can leave workerd running, so dispose it before the error goes on.
 		await miniflare?.dispose().catch(() => {});
@@ -442,6 +506,7 @@ export async function startLocalWorker(
 		fetch: trusted,
 		stop: async () => {
 			setDefaultCACertificates(defaults);
+			await closeProxy?.();
 			await miniflare?.dispose();
 		},
 	};
