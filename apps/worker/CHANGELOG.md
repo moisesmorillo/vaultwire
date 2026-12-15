@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.24.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.23.2...worker-v2.24.0) (2026-12-15)
+
+
+### Features
+
+* **worker:** administer memory in the web owner console and turn semantic recall on by default ([0767a07](https://github.com/moisesmorillo/vaultwire/commit/0767a07bb0ac0981180fb2c4284b936374382302))
+
 ## [2.23.2](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.23.1...worker-v2.23.2) (2026-12-15)
 
 
