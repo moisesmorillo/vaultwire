@@ -37,9 +37,9 @@ extension never opens a browser.
 | Pi event or tool | Action |
 |---|---|
 | `input` | Keeps the source of the latest input. |
-| `before_agent_start`, `messageType: "user"` | Automatic recall within 700 ms. A prompt that another extension sent (`input` source `extension`) starts no turn and no recall. A match becomes one hidden message for the model. A notice goes to the user only. Esc stops the wait. |
-| `session_start` | Writes the liveness file of this session. Flushes the entries that ended Pi sessions left staged, oldest first, within one 1,500 ms budget. See "Earlier sessions". |
-| `agent_settled` | Flushes the staged candidates of this session within 1,500 ms, also after an abort. The user sees only acknowledged results and the pending counts. |
+| `before_agent_start`, `messageType: "user"` | Automatic recall within 1,500 ms. It joins a session preparation that is still open. A prompt that another extension sent (`input` source `extension`) starts no turn and no recall. A match becomes one hidden message for the model. A notice goes to the user only. Esc stops the wait. |
+| `session_start` | Starts the session preparation (token refresh and handshake, 1,500 ms) without a wait, so the first prompt sends one request only. Writes the liveness file of this session. Flushes the entries that ended Pi sessions left staged, oldest first, within one 1,500 ms budget. See "Earlier sessions". |
+| `agent_settled` | Flushes the staged candidates of this session within 1,500 ms, also after an abort. The user sees only acknowledged results and the pending counts. Entries that stay get one retry of at most 10 seconds in the background. |
 | `tool_result`, tool `bash` | Passes the raw fields to the core `observeTest`, whose `classifyTestRun` decides whether the run is test evidence. The outcome comes from `structuredContent.exit_code`. A run without an exit code (abort, timeout) or one that Esc stopped is `interrupted`, so the core records nothing. Never records output and never changes the result. See "Extension load order". |
 | `session_shutdown` | Sends nothing and removes the liveness file. At quit only, waits for pending flush writes and then a token refresh, within one shared budget of 10 seconds. |
 | Tool `memory_propose` | Stages one candidate on this machine. Returns the core result as JSON. A rejection is an error result. |

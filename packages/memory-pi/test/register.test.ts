@@ -16,7 +16,11 @@ import {
 	registerMemoryExtension,
 } from "@memory-pi/register";
 import { fakeContext, fakePi } from "@memory-pi/test-fixtures/fake-pi";
-import type { FlushReport, MemoryRuntime } from "@vaultwire/memory-core";
+import {
+	type FlushReport,
+	type MemoryRuntime,
+	RETRY_BUDGET_MS,
+} from "@vaultwire/memory-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** Session ID of the fixture Pi session, a UUIDv7 like Pi gives. */
@@ -80,6 +84,7 @@ function fakeCore(overrides: Partial<MemoryCore> = {}): MemoryCore {
 		flushCommand: 'node "/pkg/dist/cli.js" flush',
 		automaticRecall: vi.fn(async () => ({})),
 		flushStaged: vi.fn(async () => emptyReport()),
+		prepareSession: vi.fn(async () => "ready" as const),
 		proposeCandidate: vi.fn(async () => ({
 			status: "staged" as const,
 			staging_id: "abcd",
@@ -325,6 +330,95 @@ describe("registerMemoryExtension", () => {
 		expect(ctx.notices).toEqual([
 			{ message: "Vaultwire memory: 1 created.", level: "info" },
 		]);
+	});
+
+	it("prepares the session at session_start without a wait, and the first prompt joins it", async () => {
+		const pi = fakePi();
+		/** End the open preparation. */
+		let finish: (result: "ready") => void = () => {};
+		const core = fakeCore({
+			prepareSession: vi.fn(
+				() =>
+					new Promise<"ready">((resolve) => {
+						finish = resolve;
+					}),
+			),
+		});
+		registerMemoryExtension(pi, core);
+		const ctx = fakeContext(SESSION);
+		// The handler ends while the preparation is open.
+		await pi.emit("session_start", { reason: "startup" }, ctx);
+		expect(vi.mocked(core.prepareSession).mock.calls[0]?.[1]).toEqual(
+			sessionContext(ctx),
+		);
+		const prompt = pi.emit(
+			"before_agent_start",
+			{ messageType: "user", prompt: "fix ERR_42" },
+			ctx,
+		);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(core.automaticRecall).not.toHaveBeenCalled();
+		finish("ready");
+		await prompt;
+		expect(core.automaticRecall).toHaveBeenCalledTimes(1);
+	});
+
+	it("recalls after a failed preparation, and stops the wait when the run aborts", async () => {
+		const failing = fakeCore({
+			prepareSession: vi.fn(async () => {
+				throw new Error("boom");
+			}),
+		});
+		const hanging = fakeCore({
+			prepareSession: vi.fn(() => new Promise<never>(() => {})),
+		});
+		for (const [core, signal] of [
+			[failing, undefined],
+			[hanging, AbortSignal.abort()],
+		] as const) {
+			const pi = fakePi();
+			registerMemoryExtension(pi, core);
+			const ctx = fakeContext(SESSION, { signal });
+			await pi.emit("session_start", { reason: "startup" }, ctx);
+			await pi.emit(
+				"before_agent_start",
+				{ messageType: "user", prompt: "fix ERR_42" },
+				ctx,
+			);
+			expect(core.automaticRecall).toHaveBeenCalledTimes(1);
+		}
+	});
+
+	it("retries the entries that the settle flush leaves, in the background", async () => {
+		const pi = fakePi();
+		const core = fakeCore();
+		const left = emptyReport("Vaultwire memory: 1 uncertain.");
+		left.pending.uncertain = 1;
+		/** End the open retry with a report. */
+		let finish: (report: FlushReport) => void = () => {};
+		vi.mocked(core.flushStaged)
+			.mockResolvedValueOnce(left)
+			.mockReturnValueOnce(
+				new Promise((resolve) => {
+					finish = resolve;
+				}),
+			);
+		registerMemoryExtension(pi, core);
+		const ctx = fakeContext(SESSION);
+		// The handler ends while the retry is open.
+		await pi.emit("agent_settled", { aborted: false }, ctx);
+		expect(vi.mocked(core.flushStaged).mock.calls[1]?.slice(1)).toEqual([
+			sessionContext(ctx),
+			{ budgetMs: RETRY_BUDGET_MS },
+		]);
+		finish(emptyReport("Vaultwire memory: 1 created."));
+		await vi.waitFor(() =>
+			expect(ctx.notices.map((notice) => notice.message)).toEqual([
+				"Vaultwire memory: 1 uncertain.",
+				"Vaultwire memory: 1 created.",
+			]),
+		);
+		expect(core.flushStaged).toHaveBeenCalledTimes(2);
 	});
 
 	it("flushes stranded keys oldest first, skips live and recent ones, and includes ephemeral ones", async () => {
