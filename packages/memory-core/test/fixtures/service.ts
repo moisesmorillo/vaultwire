@@ -10,10 +10,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { settlePendingFlush } from "@memory-core/flush";
 import type { MemoryRuntime } from "@memory-core/runtime";
-import type { SecretStore } from "@memory-core/secrets";
+import { FileSecretStore, type SecretStore } from "@memory-core/secrets";
 import { afterEach } from "vitest";
 
 /** Fixture service origin. Tests replace it with the fake server origin. */
@@ -238,6 +238,22 @@ export function freezeMonotonic(runtime: MemoryRuntime): number {
 	const start = 0;
 	runtime.monotonic = () => start;
 	return start;
+}
+
+/**
+ * Write the secrets of `runtime` to the file store of its memory home, and return the variables
+ * that let a real process use that home. The home and its files go away at the test end.
+ */
+export async function processEnvironment(
+	runtime: MemoryRuntime & { secrets: FakeSecretStore },
+): Promise<Record<string, string>> {
+	const files = new FileSecretStore(join(runtime.directories.state, "secrets"));
+	for (const [account, secret] of runtime.secrets.secrets)
+		await files.set(account, secret);
+	return {
+		VAULTWIRE_MEMORY_HOME: dirname(runtime.directories.config),
+		VAULTWIRE_MEMORY_SECRET_STORE: "file",
+	};
 }
 
 /** Access token that {@link enrolledService} issues. */

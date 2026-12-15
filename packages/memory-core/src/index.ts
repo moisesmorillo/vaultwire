@@ -21,11 +21,17 @@ export {
 	FLUSH_BUDGET_MS,
 	type FlushReport,
 	flushStaged,
+	leftStaged,
 	settlePendingFlush,
 } from "@memory-core/flush";
 export { referenceFingerprints } from "@memory-core/format";
 export { main } from "@memory-core/main";
 export { settlePendingRefresh } from "@memory-core/oauth";
+export {
+	PREPARE_BUDGET_MS,
+	type PrepareResult,
+	prepareSession,
+} from "@memory-core/prepare";
 export {
 	DEFAULT_ENROLL_COMMAND,
 	enrollCommand,
@@ -46,6 +52,13 @@ export {
 	type RecallOutcome,
 	type RecallTurn,
 } from "@memory-core/recall";
+export {
+	hasStrandedEntries,
+	RETRY_BUDGET_MS,
+	type RetryRequest,
+	runRetryProcess,
+	startRetryProcess,
+} from "@memory-core/retry";
 export {
 	defaultRuntime,
 	type MemoryDirectories,

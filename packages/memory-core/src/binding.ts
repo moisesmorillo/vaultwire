@@ -4,7 +4,6 @@
  * @packageDocumentation
  */
 
-import { accessToken } from "@memory-core/oauth";
 import { resolveRepository } from "@memory-core/repository";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { handshake } from "@memory-core/service";
@@ -56,15 +55,38 @@ export async function activeBinding(
 }
 
 /**
+ * Build the session identity of `binding` from a successful handshake result. It creates the
+ * local configuration when none exists, because the identity names the installation.
+ */
+export async function identityOf(
+	runtime: MemoryRuntime,
+	binding: RepositoryBinding,
+	result: Readonly<{ project_id: string; epoch: string; scope_label: string }>,
+): Promise<SessionIdentity> {
+	const config = await ensureConfig(runtime);
+	return {
+		origin: binding.origin,
+		installation_id: config.installation_id,
+		binding_id: binding.binding_id,
+		project_id: result.project_id,
+		client_id: binding.client_id,
+		epoch: result.epoch,
+		scope_label: result.scope_label,
+	};
+}
+
+/**
  * Return the identity of the session of `context`, and run one handshake to fix it when the
- * session has none. Returns `null` when no token is usable, the handshake fails or times out,
- * or the session belongs to another binding. A handshake result never replaces a fixed
+ * session has none. `token` is the access token of `binding`, or `null` when none is usable.
+ * Returns `null` when the session has no identity and `token` is `null`, the handshake fails or
+ * times out, or the session belongs to another binding. A handshake result never replaces a fixed
  * identity, so a session keeps one project for its whole life.
  */
 export async function sessionIdentity(
 	runtime: MemoryRuntime,
 	context: SessionContext,
 	binding: RepositoryBinding,
+	token: string | null,
 	timeoutMs: number,
 	signal?: AbortSignal,
 ): Promise<SessionIdentity | null> {
@@ -74,7 +96,6 @@ export async function sessionIdentity(
 		return state.identity.binding_id === binding.binding_id
 			? state.identity
 			: null;
-	const token = await accessToken(runtime, binding, signal);
 	if (token === null || signal?.aborted) return null;
 	const result = await handshake(runtime, {
 		origin: binding.origin,
@@ -85,16 +106,7 @@ export async function sessionIdentity(
 		signal,
 	});
 	if (!result.ok || signal?.aborted) return null;
-	const config = await ensureConfig(runtime);
-	const identity: SessionIdentity = {
-		origin: binding.origin,
-		installation_id: config.installation_id,
-		binding_id: binding.binding_id,
-		project_id: result.value.project_id,
-		client_id: binding.client_id,
-		epoch: result.value.epoch,
-		scope_label: result.value.scope_label,
-	};
+	const identity = await identityOf(runtime, binding, result.value);
 	const updated = await updateSession(runtime, context, (current) =>
 		current.identity || current.stopped ? current : { ...current, identity },
 	);

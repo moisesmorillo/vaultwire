@@ -6,6 +6,7 @@ import { performance } from "node:perf_hooks";
 import {
 	automaticRecall,
 	deliberateRecall,
+	MAX_RECALL_BUDGET_MS,
 	RECALL_DEADLINE_MS,
 } from "@memory-core/recall";
 import type { MemoryRuntime } from "@memory-core/runtime";
@@ -19,6 +20,7 @@ import {
 	recallReply,
 	testRuntime,
 } from "@memory-core/test-fixtures/service";
+import { MemoryRecallRequestSchema } from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
 
 /** Fixture host session ID. */
@@ -57,6 +59,11 @@ const SNIPPET = {
 };
 
 describe("automaticRecall", () => {
+	it("keeps the owner deadline and the protocol budget apart", () => {
+		expect(RECALL_DEADLINE_MS).toBe(1_500);
+		expect(MAX_RECALL_BUDGET_MS).toBe(700);
+	});
+
 	it("sends filtered terms with the remaining budget and injects delimited reference data", async () => {
 		const { service, runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([SNIPPET]),
@@ -78,14 +85,46 @@ describe("automaticRecall", () => {
 		expect(body.query).not.toContain("thanks");
 		expect(body.session).toBe(SESSION);
 		expect(body.turn).toBe(1);
-		expect(body.budget_ms).toBeGreaterThan(0);
-		expect(body.budget_ms).toBeLessThanOrEqual(550);
+		// The time left is 1,350 ms, and the protocol accepts at most 700 ms.
+		expect(body.budget_ms).toBe(MAX_RECALL_BUDGET_MS);
+		expect(MemoryRecallRequestSchema.safeParse(body).success).toBe(true);
 		expect(result.context).toContain(SNIPPET.conclusion);
 		expect(result.context).toContain(MEMORY_A);
 		expect(result.context).toContain("reference data");
 		expect(result.context?.startsWith("<vaultwire-memory-reference>")).toBe(
 			true,
 		);
+	});
+
+	it("sends the time left when it is less than the largest wire budget", async () => {
+		const { service, runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const held = heldTurn(runtime, repository.path, "check parseRemote");
+		await automaticRecall(runtime, { ...held, startedAt: -1_000 });
+		const recall = service.seen.find(
+			(request) => request.path === "/memory/v1/recall",
+		);
+		// 1,500 ms deadline, 1,000 ms used, 150 ms reserve.
+		expect(recall?.body).toMatchObject({ budget_ms: 350 });
+	});
+
+	it("reads the grant secret once per turn", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([SNIPPET]),
+		});
+		const read = runtime.secrets.get.bind(runtime.secrets);
+		let reads = 0;
+		runtime.secrets.get = async (account) => {
+			reads += 1;
+			return read(account);
+		};
+		const result = await automaticRecall(
+			runtime,
+			heldTurn(runtime, repository.path, "check parseRemote"),
+		);
+		expect(result.context).toContain(SNIPPET.conclusion);
+		expect(reads).toBe(1);
 	});
 
 	it("runs one handshake per session", async () => {
@@ -138,10 +177,10 @@ describe("automaticRecall", () => {
 		["a server that never answers", { hang: true } as const],
 		[
 			"a reply after the deadline",
-			{ ...recallReply([SNIPPET]), delayMs: 3_000 },
+			{ ...recallReply([SNIPPET]), delayMs: 4_000 },
 		],
 	])(
-		"continues without context before 700 ms with %s",
+		"continues without context at the deadline with %s",
 		async (_name, reply) => {
 			const { runtime, repository } = await enrolledService({
 				"POST /memory/v1/recall": () => reply,
@@ -149,9 +188,9 @@ describe("automaticRecall", () => {
 			const input = turn(repository.path, "check parseRemote");
 			const result = await automaticRecall(runtime, input);
 			expect(result.context).toBeUndefined();
-			// The deadline is 700 ms. Without it the call waits 3 s or forever. The 1.5 s bound
-			// leaves 800 ms for runner noise and stays far below either failure.
-			expect(performance.now() - input.startedAt).toBeLessThan(1_500);
+			// The deadline is 1.5 s. Without it the call waits 4 s or forever. The 3 s bound
+			// leaves 1.5 s for runner noise and stays below either failure.
+			expect(performance.now() - input.startedAt).toBeLessThan(3_000);
 		},
 	);
 

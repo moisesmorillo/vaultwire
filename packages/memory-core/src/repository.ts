@@ -66,22 +66,21 @@ export async function resolveCommonDir(
 
 /**
  * Resolve the repository of `cwd`. Runs `git rev-parse --git-common-dir` and
- * `git config --get-all remote.origin.url`. The config read applies no `insteadOf` rule.
+ * `git config --get-all remote.origin.url` together, because every prompt waits for both. The
+ * config read applies no `insteadOf` rule.
  */
 export async function resolveRepository(
 	cwd: string,
 	run: CommandRunner = runCommand,
 ): Promise<RepositoryResolution> {
-	const commonDir = await resolveCommonDir(cwd, run);
-	if (commonDir === null) return { ok: false, reason: "not_a_repository" };
-	const urls = await run(
-		"git",
-		["config", "--get-all", `remote.${PINNED_REMOTE}.url`],
-		{
+	const [commonDir, urls] = await Promise.all([
+		resolveCommonDir(cwd, run),
+		run("git", ["config", "--get-all", `remote.${PINNED_REMOTE}.url`], {
 			cwd,
 			timeoutMs: GIT_TIMEOUT_MS,
-		},
-	);
+		}),
+	]);
+	if (commonDir === null) return { ok: false, reason: "not_a_repository" };
 	const values = urls.stdout.split("\n").filter((line) => line !== "");
 	if (urls.code !== 0 || values.length === 0)
 		return { ok: false, reason: "no_origin" };

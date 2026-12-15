@@ -1,6 +1,6 @@
 /**
  * Automatic recall before the first model response of a user turn, and deliberate recall for
- * the memory tool (agent-memory spec, "Recall when needed"). Automatic recall has one 700 ms
+ * the memory tool (agent-memory spec, "Recall when needed"). Automatic recall has one 1,500 ms
  * deadline measured from hook start. At the deadline it aborts the request, discards any late
  * result and returns no context.
  * @packageDocumentation
@@ -27,8 +27,17 @@ import {
 } from "@memory-core/session";
 import type { MemorySnippet } from "@vaultwire/protocol";
 
-/** End-to-end deadline of automatic recall, from hook start, in milliseconds. */
-export const RECALL_DEADLINE_MS = 700;
+/**
+ * End-to-end deadline of automatic recall, from hook start, in milliseconds (owner decision,
+ * 2026-12-15). It holds the local reads, the connection setup and the server time.
+ */
+export const RECALL_DEADLINE_MS = 1_500;
+
+/**
+ * Largest `budget_ms` that the adapter sends, the maximum of `MemoryRecallRequestSchema`. The
+ * server refuses a larger value, so this limit stays apart from {@link RECALL_DEADLINE_MS}.
+ */
+export const MAX_RECALL_BUDGET_MS = 700;
 
 /** Time kept for the adapter and the transport return, in milliseconds. */
 export const RECALL_RETURN_RESERVE_MS = 150;
@@ -185,6 +194,12 @@ async function recallWithin(
 	signal: AbortSignal,
 ): Promise<RecallOutcome> {
 	const active = await activeBinding(runtime, turn.cwd);
+	const query = extractQueryTerms(turn.prompt);
+	// One secret read serves the handshake and the recall. It runs with the state write.
+	const reading =
+		active.ok && query !== null
+			? accessToken(runtime, active.binding, signal)
+			: Promise.resolve(null);
 	let notice: string | undefined;
 	const state = await updateSession(runtime, turn, (current) => {
 		const next = {
@@ -197,6 +212,14 @@ async function recallWithin(
 			recalled: [],
 		};
 		const bindingId = active.ok ? active.binding.binding_id : null;
+		// A prepared identity fixes no project. Only the first prompt does, so a prepared
+		// identity of another repository goes away here.
+		if (
+			current.binding_id === null &&
+			next.identity !== null &&
+			next.identity.binding_id !== bindingId
+		)
+			next.identity = null;
 		if (current.binding_id !== null && current.binding_id !== bindingId)
 			return { ...next, stopped: "project_changed" as const };
 		if (!active.ok && active.reason === "unbound" && !current.notice_shown)
@@ -205,19 +228,18 @@ async function recallWithin(
 	});
 	if (!active.ok || state.stopped !== null || signal.aborted)
 		return notice ? { notice } : {};
-	const query = extractQueryTerms(turn.prompt);
-	if (query === null) return {};
+	const token = await reading;
+	if (query === null || token === null || signal.aborted) return {};
 	const identity = await sessionIdentity(
 		runtime,
 		turn,
 		active.binding,
+		token,
 		remaining() - RECALL_RETURN_RESERVE_MS,
 		signal,
 	);
-	if (identity === null || signal.aborted) return {};
-	const token = await accessToken(runtime, active.binding, signal);
 	const budget = Math.floor(remaining() - RECALL_RETURN_RESERVE_MS);
-	if (token === null || budget <= 0 || signal.aborted) return {};
+	if (identity === null || budget <= 0 || signal.aborted) return {};
 	const result = await recall(runtime, {
 		origin: active.binding.origin,
 		token,
@@ -227,7 +249,7 @@ async function recallWithin(
 			query,
 			session: turn.hostSessionId,
 			turn: state.turn?.index ?? 1,
-			budget_ms: Math.min(RECALL_DEADLINE_MS, budget),
+			budget_ms: Math.min(MAX_RECALL_BUDGET_MS, budget),
 		},
 	});
 	if (!result.ok || signal.aborted) return {};
@@ -294,18 +316,16 @@ export async function deliberateRecall(
 	if (refusal) return refusal;
 	const timeoutMs = options.timeoutMs ?? DELIBERATE_TIMEOUT_MS;
 	const signal = AbortSignal.timeout(timeoutMs);
+	const token = await accessToken(runtime, active.binding, signal);
 	const identity = await sessionIdentity(
 		runtime,
 		context,
 		active.binding,
+		token,
 		timeoutMs,
 		signal,
 	);
-	const token =
-		identity && !signal.aborted
-			? await accessToken(runtime, active.binding, signal)
-			: null;
-	if (token === null || signal.aborted)
+	if (token === null || identity === null || signal.aborted)
 		return { status: "refused", reason: "unavailable" };
 	const result = await recall(runtime, {
 		origin: active.binding.origin,

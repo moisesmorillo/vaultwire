@@ -22,7 +22,13 @@ The core gives:
 - `enrollCommand` and `flushCommand` for the commands that a host shows to the user. Without an
   argument they name the program on `PATH`. With the absolute path of a host program bundle,
   they give `node "<path>" enroll` and `node "<path>" flush`.
-- `flushStaged` for the turn-end flush.
+- `prepareSession` at session start. It refreshes the token and runs the handshake, so the first
+  automatic recall sends one request only. It starts no turn and writes nothing in a checkout
+  without enrollment.
+- `flushStaged` for the turn-end flush. One process at a time sends the entries of a session key.
+- `startRetryProcess`, `hasStrandedEntries` and `runRetryProcess` for a detached process that
+  sends the entries that a turn-end flush left. It gets only a kind and a session key, writes no
+  output and ends by itself within 30 seconds.
 - `enroll`, `disconnect` and the `vaultwire-memory` program (`enroll`, `status`, `disconnect`, `flush`).
   `flush` skips each session whose core state changed in the last 5 minutes, because a live
   host session can still own it, and prints the count. `flush --all` sends every session.
@@ -40,7 +46,7 @@ quickly, but it must not lose a token that the server rotated. Each hook wrapper
 steps in this order:
 
 1. Await the core result, for example `await automaticRecall(...)` or `await flushStaged(...)`.
-   The core keeps its own time budget, 700 ms for recall and 1,500 ms for the flush.
+   The core keeps its own time budget, 1,500 ms each for recall, session preparation and the flush.
 2. Write the result to the host, for example the hook JSON on standard output.
 3. Await `settlePendingFlush(10_000)`, then `settlePendingRefresh(10_000)`. Work can outlive
    the call that started it, because the call returns at its deadline:

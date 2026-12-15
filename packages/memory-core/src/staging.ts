@@ -98,6 +98,17 @@ function stagingPath(runtime: MemoryRuntime, sessionKey: string): string {
 	return join(stagingDirectory(runtime), `${sessionKey}.json`);
 }
 
+/**
+ * Lock file of the flush of one session key. One process at a time sends the entries of a key.
+ * The name never counts as a staging file. Throws for an invalid key.
+ */
+export function flushLockPath(
+	runtime: MemoryRuntime,
+	sessionKey: string,
+): string {
+	return stagingPath(runtime, sessionKey).replace(/\.json$/, ".flush.lock");
+}
+
 /** Path of the unresolved list. */
 function unresolvedPath(runtime: MemoryRuntime): string {
 	return join(runtime.directories.state, "unresolved.json");
