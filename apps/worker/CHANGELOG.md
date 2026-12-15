@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.24.3](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.24.2...worker-v2.24.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* **memory-pi:** finish the session preparation before the first print mode prompt (OAB-76.17) ([cd0de11](https://github.com/moisesmorillo/vaultwire/commit/cd0de11475f4fd509d81497502a9208a51fec20a))
+* **worker:** keep an alarm that a capture requests during an index batch (OAB-76.17) ([fc853ef](https://github.com/moisesmorillo/vaultwire/commit/fc853effa6a01242548760256bd2049871f54f20))
+* **worker:** lower the minimum semantic recall score to 0.50 (OAB-76.17) ([66eb973](https://github.com/moisesmorillo/vaultwire/commit/66eb973298d50d3f15c8e2d60bedf3f00a1dba2e))
+* **worker:** show counts and ranges in the text of partial edits (OAB-114) ([#309](https://github.com/moisesmorillo/vaultwire/issues/309)) ([a01a7e3](https://github.com/moisesmorillo/vaultwire/commit/a01a7e3b26f89a4860e866bfb1e6c3e779ef8f8c))
+
 ## [2.24.2](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.24.1...worker-v2.24.2) (2026-12-15)
 
 
