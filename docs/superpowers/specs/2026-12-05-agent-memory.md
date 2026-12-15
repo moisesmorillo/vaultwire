@@ -74,6 +74,17 @@ A measured comparison chose the model. It used live Workers AI calls with synthe
 
 Quality differs by one or two fixture queries, which is within noise for this set. bge-m3 has the largest margin from distractors and from no-match queries, so a score threshold for "no relevant match" is simple. It also has the lowest p50 latency, which matters for the 700 ms recall deadline. The endpoint did not apply the qwen3 query instruction, so qwen3 can do better than this table shows. The literal tie rule preferred `embeddinggemma-2` at 256 dimensions for its cost. The selection set that outcome aside, because its no-match scores are near its relevant scores. At 1,000 recalls per day, bge-m3 costs about $0.14 per month above the Workers Paid quotas.
 
+The minimum cosine score of a semantic hit is 0.50 (measurement of 2026-12-15, before that 0.55). The model comparison used whole queries, but automatic recall sends only filtered terms, which score lower. The measurement used 20 synthetic engineering facts, 20 Spanish and 20 English prompts through the term filter, and 20 prompts with no match. A hit is the relevant fact in the first three results at or above the score.
+
+| Minimum score | ES hits | EN hits | No-match prompts with a result | Wrong facts per matching prompt |
+|---|---|---|---|---|
+| 0.55 | 9 of 20 | 9 of 20 | 0 of 20 | 0.10 |
+| 0.52 | 13 of 20 | 14 of 20 | 0 of 20 | 0.25 |
+| **0.50** | 16 of 20 | 15 of 20 | 0 of 20 (maximum 0.498) | 0.53 |
+| 0.48 | 17 of 20 | 16 of 20 | 5 of 20 | 0.78 |
+
+The no-match maximum of the model comparison is 0.508, so 0.50 can let in a rare weak result. That is acceptable, because a snippet is delimited reference data.
+
 The Durable Object owns the desired index state, one row per external vector ID that can exist. Each row holds the desired state (`present` or `absent`), an obligation generation, the external operations still in flight or uncertain, the last confirmed external state and a reconciliation state. The memory commit writes these rows in the same SQLite transaction (a transactional outbox). The indexer reads the live projection, embeds, and calls Vectorize. It closes an obligation only if the row still carries the generation that started the work. After every upsert, the indexer reads the desired state again. If it is now `absent`, it records and runs a new delete, so a late upsert cannot leave a retired vector behind. A delete counts as verified only when no older upsert for that vector ID remains in flight or uncertain. A bounded periodic sweep repairs rows that a crash or restart left open, and deletes any vector that a sweep finds for an `absent` row. A retirement, supersession, cross-scope move or restore sets the old vector ID to `absent`. Test the order: upsert starts, retirement, delete completes, late upsert completes.
 
 Outbox capacity has two parts. The publication part holds at most 256 open rows. The retirement reserve has one slot for every vector that can be present, so every present vector always has room for its delete. New publications stop when the publication part is full. Ordinary edits, retirements and scope changes still commit and use the reserve. Recall then uses literal results, and the owner sees the open rows as index debt. Outbox rows count in the SQLite capacity accounting. Test an ordinary edit, a retirement and a scope change with a full publication part.
