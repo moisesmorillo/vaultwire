@@ -220,6 +220,22 @@ describe("Vault retention alarm lifecycle", () => {
 		},
 	);
 
+	it("waits 60 seconds at least for index work that is already due", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (instance, state) => {
+			setAlarmWork(instance, {});
+			await state.storage.deleteAlarm();
+			Reflect.set(instance, "runMemoryIndexBatch", async () => Date.now());
+			const before = Date.now();
+
+			await instance.alarm();
+
+			const alarm = await state.storage.getAlarm();
+			expect(alarm).toBeGreaterThanOrEqual(before + 60_000);
+			expect(alarm).toBeLessThanOrEqual(Date.now() + 60_000);
+		});
+	});
+
 	it("keeps the nightly alarm when no export, retention, or GC work remains", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 		await runInDurableObject(stub, async (instance, state) => {
