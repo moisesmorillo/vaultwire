@@ -65,24 +65,10 @@ const host = vi.hoisted(() => ({
 		  }) => Promise<void>)
 		| null,
 	syncActions: null as CapturedSyncActions | null,
-	/** Memory panel opener passed to the settings tab. */
-	openMemoryPanel: null as (() => void) | null,
-	/** View types and factories registered by the plugin. */
-	views: new Map<string, (leaf: unknown) => unknown>(),
-	/** Commands registered by the plugin, by ID. */
-	commands: new Map<string, { name: string; callback: () => void }>(),
-	/** View states set on workspace leaves. */
-	viewStates: [] as unknown[],
-	/** Count of every local storage write, credential and journal keys included. */
-	localStorageWrites: 0,
-	/** Answers host requests in owner console tests. Without it, a request throws. */
-	requestUrl: null as
-		| ((request: { url: string; method?: string; body?: string }) => {
-				status: number;
-				json?: unknown;
-				text?: string;
-		  })
-		| null,
+	/** View types that the plugin registered. */
+	registeredViews: [] as string[],
+	/** Command IDs that the plugin registered. */
+	registeredCommands: [] as string[],
 	saveDataAction: null as ((data: unknown) => Promise<void>) | null,
 	state: null as unknown,
 	payloads: new Map<string, Uint8Array>(),
@@ -123,20 +109,10 @@ vi.mock("obsidian", () => ({
 		}
 	},
 	TFile: class {},
-	ItemView: class {},
-	Modal: class {},
 	PluginSettingTab: class {},
 	Setting: class {},
-	requestUrl: (request: { url: string; method?: string; body?: string }) => {
-		if (!host.requestUrl)
-			throw new Error("requestUrl should not run in lifecycle tests");
-		const response = host.requestUrl(request);
-		return Promise.resolve({
-			status: response.status,
-			headers: {},
-			json: response.json,
-			text: response.text ?? JSON.stringify(response.json ?? null),
-		});
+	requestUrl: () => {
+		throw new Error("requestUrl should not run in lifecycle tests");
 	},
 	Plugin: class {
 		loadData = async () => host.settingsData;
@@ -153,17 +129,13 @@ vi.mock("obsidian", () => ({
 		addSettingTab = (tab: unknown) => {
 			host.settingsTab = tab;
 		};
-		/** Captures each registered view factory by view type. */
-		registerView = (type: string, factory: (leaf: unknown) => unknown) => {
-			host.views.set(type, factory);
+		/** Records each registered view type. */
+		registerView = (type: string) => {
+			host.registeredViews.push(type);
 		};
-		/** Captures each registered command by ID. */
-		addCommand = (command: {
-			id: string;
-			name: string;
-			callback: () => void;
-		}) => {
-			host.commands.set(command.id, command);
+		/** Records each registered command ID. */
+		addCommand = (command: { id: string }) => {
+			host.registeredCommands.push(command.id);
 		};
 		app = {
 			workspace: {
@@ -175,13 +147,6 @@ vi.mock("obsidian", () => ({
 						host.openedFiles.push(file.path);
 					},
 				}),
-				getLeavesOfType: () => [],
-				getRightLeaf: () => ({
-					setViewState: async (state: unknown) => {
-						host.viewStates.push(state);
-					},
-				}),
-				revealLeaf: async () => undefined,
 			},
 			vault: {
 				/** Exposes the test-selected active Obsidian configuration root. */
@@ -273,7 +238,6 @@ vi.mock("obsidian", () => ({
 				return host.loadState ? host.loadState() : host.state;
 			},
 			saveLocalStorage: (_key: string, value: unknown) => {
-				host.localStorageWrites += 1;
 				if (_key.includes(":device-name:")) {
 					if (host.failDeviceNameSave) throw new Error(host.failDeviceNameSave);
 					host.deviceNameRecord = structuredClone(value);
@@ -381,7 +345,6 @@ vi.mock("../src/settings", () => ({
 			host.syncActions = args[10] as CapturedSyncActions;
 			host.settingsSyncPolicyChange =
 				args[11] as typeof host.settingsSyncPolicyChange;
-			host.openMemoryPanel = args[12] as () => void;
 		}
 
 		/** Rebuilds settings controls after one-time settings data import. */
@@ -402,18 +365,11 @@ import {
 } from "../src/auth/device-session";
 import { VaultEventAdapter } from "../src/infrastructure/vault-events";
 import VaultwirePlugin from "../src/main";
-import { MemoryPanel } from "../src/memory/memory-panel";
-import { OwnerMemoryClient } from "../src/memory/owner-client";
-import {
-	type OwnerSession,
-	OwnerSessionUnavailableError,
-} from "../src/memory/owner-session";
 import { getAttentionKey } from "../src/sync/attention";
 import { DesktopSyncController } from "../src/sync/desktop-sync";
 import { DeviceJournal } from "../src/sync/device-journal";
 import { SyncTransportError } from "../src/sync/remote-text";
 import type { SyncStatusProjection } from "../src/sync/sync-status";
-import { ownerStateFixture, PROJECT_A } from "./fixtures/owner-memory";
 
 /** Starts a plugin with real controller and vault-event owners. */
 async function startConnectedPlugin(
@@ -505,12 +461,8 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		host.layoutReady = null;
 		host.openedFiles.splice(0);
 		host.settingsTab = null;
-		host.openMemoryPanel = null;
-		host.views.clear();
-		host.commands.clear();
-		host.viewStates.splice(0);
-		host.localStorageWrites = 0;
-		host.requestUrl = null;
+		host.registeredViews.splice(0);
+		host.registeredCommands.splice(0);
 		host.statusRefreshes = 0;
 		host.settingsData = null;
 		host.deviceNameRecord = null;
@@ -1311,141 +1263,22 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		callback.mockRestore();
 	});
 
-	it("registers the memory view, its command and the settings opener", async () => {
+	it("shows a notice for a callback that no pending enrollment accepts", async () => {
 		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
 		await plugin.onload();
-		expect([...host.views.keys()]).toEqual(["vaultwire-memory"]);
-		expect(host.commands.get("open-memory-panel")?.name).toBe(
-			"Open memory panel",
+		host.protocolHandler?.({ code: "synthetic-code", state: "unknown" });
+		await vi.waitFor(() =>
+			expect(host.notices).toContain("Device authorization failed"),
 		);
-		host.openMemoryPanel?.();
-		host.commands.get("open-memory-panel")?.callback();
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(host.viewStates).toEqual([
-			{ type: "vaultwire-memory", active: true },
-			{ type: "vaultwire-memory", active: true },
-		]);
 		plugin.onunload();
 	});
 
-	it("routes callbacks with the real owner claim and never writes the owner token", async () => {
-		const origin = "https://vaultwire.mmorillo.dev";
-		host.requestUrl = (request) => {
-			if (request.url.endsWith("/.well-known/oauth-authorization-server"))
-				return {
-					status: 200,
-					json: {
-						issuer: origin,
-						registration_endpoint: `${origin}/oauth/register`,
-						authorization_endpoint: `${origin}/authorize`,
-						token_endpoint: `${origin}/oauth/token`,
-						response_types_supported: ["code"],
-						grant_types_supported: ["authorization_code", "refresh_token"],
-						code_challenge_methods_supported: ["S256"],
-					},
-				};
-			if (request.url === `${origin}/oauth/token`)
-				return {
-					status: 200,
-					json: {
-						access_token: "synthetic-owner-token",
-						token_type: "Bearer",
-						expires_in: 900,
-						scope: "owner:memory",
-					},
-				};
-			if (request.url === `${origin}/console/v1/memory`)
-				return { status: 200, text: JSON.stringify(ownerStateFixture) };
-			if (request.url === `${origin}/console/v1/memory/actions`)
-				return { status: 200, text: JSON.stringify({ owner_revision: 8 }) };
-			throw new Error(`unexpected request ${request.url}`);
-		};
-		const clientId = vi
-			.spyOn(DeviceSession.prototype, "getClientId")
-			.mockReturnValue("device-client");
-		const deviceCallback = vi
-			.spyOn(DeviceSession.prototype, "callback")
-			.mockResolvedValue();
+	it("registers no memory view and no memory command", async () => {
 		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
 		await plugin.onload();
-		const owner = Reflect.apply(
-			Reflect.get(plugin, "currentOwnerSession") as () => OwnerSession,
-			plugin,
-			[],
-		);
-		const credentialBefore = structuredClone(host.credentialValue);
-		const filesBefore = new Map(host.files);
-		host.calls.splice(0);
-		host.localStorageWrites = 0;
-
-		const replaced = new URL(await owner.approve()).searchParams.get("state");
-		const ownerState = new URL(await owner.approve()).searchParams.get("state");
-		host.protocolHandler?.({ code: "device-code", state: "device-state" });
-		host.protocolHandler?.({ code: "stale-code", state: replaced ?? "" });
-		host.protocolHandler?.({ code: "owner-code", state: ownerState ?? "" });
-		await new Promise((resolve) => setTimeout(resolve, 0));
-
-		expect(deviceCallback).toHaveBeenCalledTimes(1);
-		expect(deviceCallback).toHaveBeenCalledWith({
-			code: "device-code",
-			state: "device-state",
-		});
-		expect(host.notices).toContain(
-			"Owner approval is no longer pending. Approve again in the memory panel.",
-		);
-		expect(owner.status()).toBe("approved");
-
-		const client = new OwnerMemoryClient((path, options) =>
-			owner.request(path, options),
-		);
-		expect((await client.readState()).ok).toBe(true);
-		expect(
-			await client.act({
-				action: "set_project_state",
-				project_id: PROJECT_A,
-				state: "suspended",
-				expected_owner_revision: 7,
-			}),
-		).toEqual({ ok: true, value: { owner_revision: 8 } });
-
-		expect(host.calls).toEqual([]);
-		expect(host.localStorageWrites).toBe(0);
-		expect(host.credentialValue).toEqual(credentialBefore);
-		expect(host.files).toEqual(filesBefore);
-
+		expect(host.registeredViews).toEqual([]);
+		expect(host.registeredCommands).toEqual([]);
 		plugin.onunload();
-		expect(Reflect.get(plugin, "ownerSession")).toBeNull();
-		expect(() =>
-			Reflect.apply(
-				Reflect.get(plugin, "currentOwnerSession") as () => OwnerSession,
-				plugin,
-				[],
-			),
-		).toThrow(OwnerSessionUnavailableError);
-		clientId.mockRestore();
-		deviceCallback.mockRestore();
-	});
-
-	it("closes the owner session when the server URL changes", async () => {
-		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
-		await plugin.onload();
-		const owner = Reflect.apply(
-			Reflect.get(plugin, "currentOwnerSession") as () => OwnerSession,
-			plugin,
-			[],
-		);
-		const close = vi.spyOn(owner, "close");
-		const serverChanged = vi.spyOn(MemoryPanel.prototype, "serverChanged");
-		const load = vi.spyOn(MemoryPanel.prototype, "load");
-		host.views.get("vaultwire-memory")?.({});
-		await host.serverUrlChange?.("https://other.test");
-		expect(close).toHaveBeenCalledOnce();
-		expect(serverChanged).toHaveBeenCalledOnce();
-		expect(load).not.toHaveBeenCalled();
-		expect(Reflect.get(plugin, "ownerSession")).toBeNull();
-		plugin.onunload();
-		serverChanged.mockRestore();
-		load.mockRestore();
 	});
 
 	it("holds an early action until asynchronous session restore completes", async () => {

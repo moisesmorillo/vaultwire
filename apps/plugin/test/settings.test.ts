@@ -285,7 +285,7 @@ import {
 } from "../src/settings";
 
 /** Creates a settings tab with safe synthetic controller and storage effects. */
-function createTab(openMemoryPanel?: () => void) {
+function createTab() {
 	host.controls.splice(0);
 	host.elements.splice(0);
 	host.isMobile = true;
@@ -353,7 +353,6 @@ function createTab(openMemoryPanel?: () => void) {
 			if (rejectSettingsPolicyUpdate)
 				throw new Error("synthetic settings policy save failure");
 		},
-		openMemoryPanel,
 	);
 	tab.display();
 	return {
@@ -524,16 +523,9 @@ describe("VaultwireSettingTab", () => {
 		expect(server?.description).toContain("/v1");
 	});
 
-	it("renders one memory panel button that opens the memory view", () => {
-		const openMemoryPanel = vi.fn();
-		createTab(openMemoryPanel);
-		const rows = host.controls.filter((row) => row.name === "Memory");
-		expect(rows).toHaveLength(1);
-		expect(rows[0]?.buttons.map((button) => button.label)).toEqual([
-			"Open memory panel",
-		]);
-		rows[0]?.buttons[0]?.onClick?.();
-		expect(openMemoryPanel).toHaveBeenCalledOnce();
+	it("has no memory setting", () => {
+		createTab();
+		expect(host.controls.some((row) => row.name === "Memory")).toBe(false);
 	});
 
 	it("renders safe status and connect and cancel actions", async () => {
