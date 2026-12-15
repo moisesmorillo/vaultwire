@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.24.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.24.0...worker-v2.24.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **worker:** show counts and ranges in the text of partial edits (OAB-114) ([#309](https://github.com/moisesmorillo/vaultwire/issues/309)) ([a01a7e3](https://github.com/moisesmorillo/vaultwire/commit/a01a7e3b26f89a4860e866bfb1e6c3e779ef8f8c))
+
 ## [2.24.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.23.2...worker-v2.24.0) (2026-12-15)
 
 
