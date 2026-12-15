@@ -37,6 +37,7 @@ import {
 	prepareSession,
 	type RetryRequest,
 	type SessionContext,
+	takeRetryReport,
 } from "@vaultwire/memory-core";
 
 /** Hook JSON output that Codex reads from standard output on exit 0. */
@@ -82,6 +83,19 @@ function noticeOutput(notice: string): HookOutput {
 			hookEventName: "UserPromptSubmit",
 			additionalContext: notice,
 		},
+	};
+}
+
+/** Add the retry report `line` to the user text of `output`. The model does not get it. */
+function withRetryReport(
+	output: HookOutput | undefined,
+	line: string | undefined,
+): HookOutput | undefined {
+	if (line === undefined) return output;
+	const text = output?.systemMessage;
+	return {
+		...output,
+		systemMessage: text === undefined ? line : `${text} ${line}`,
 	};
 }
 
@@ -143,14 +157,22 @@ async function dispatch(
 					{ kind: "session", sessionKey: context.sessionKey },
 					context.cwd,
 				);
-			if (report.message === undefined) return undefined;
+			const line = await takeRetryReport(
+				runtime,
+				context.sessionKey,
+				environment.alive ?? processAlive,
+			);
+			if (report.message === undefined) return withRetryReport(undefined, line);
 			const staged = report.pending.uncertain + report.pending.deferred;
-			return {
-				systemMessage:
-					staged > 0
-						? `${report.message} Run \`${environment.flushCommand} --all\` to send the staged entries now.`
-						: report.message,
-			};
+			return withRetryReport(
+				{
+					systemMessage:
+						staged > 0
+							? `${report.message} Run \`${environment.flushCommand} --all\` to send the staged entries now.`
+							: report.message,
+				},
+				line,
+			);
 		}
 		case "PostToolUse":
 			await resolvePendingRuns(runtime, context, environment, "keep");
@@ -222,7 +244,7 @@ async function promptSubmit(
 		hostSessionOf(runtime, context.sessionKey),
 		readProjectRecord(runtime, context.sessionKey, context.hostSessionId),
 	]);
-	const [outcome, inherited] = await Promise.all([
+	const [outcome, inherited, line] = await Promise.all([
 		automaticRecall(runtime, {
 			...context,
 			turnId,
@@ -238,6 +260,11 @@ async function promptSubmit(
 					sessionId: context.hostSessionId,
 					turnId,
 				}).then((cause) => cause ?? null),
+		takeRetryReport(
+			runtime,
+			context.sessionKey,
+			environment.alive ?? processAlive,
+		),
 	]);
 	await writeProjectRecord(runtime, context.sessionKey, {
 		host_session_id: context.hostSessionId,
@@ -248,8 +275,9 @@ async function promptSubmit(
 	await pruneDeadThreads(runtime, environment.alive ?? processAlive);
 	if (stored !== context.hostSessionId)
 		await retryStranded(context, environment);
-	if (outcome.notice) return noticeOutput(outcome.notice);
-	return outcome.context
+	if (outcome.notice)
+		return withRetryReport(noticeOutput(outcome.notice), line);
+	const output: HookOutput | undefined = outcome.context
 		? {
 				hookSpecificOutput: {
 					hookEventName: "UserPromptSubmit",
@@ -257,4 +285,5 @@ async function promptSubmit(
 				},
 			}
 		: undefined;
+	return withRetryReport(output, line);
 }

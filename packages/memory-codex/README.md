@@ -157,6 +157,9 @@ starts `node dist/retry.js stranded <session key>`.
   a log.
 - An entry keeps the operation key that it got when it was staged. A lock lets one process at a
   time send the entries of a session key.
+- The process stores its final counts in `<state>/retry-reports.json`: session keys, counts and
+  times, for at most 32 sessions. The next prompt or `Stop` shows them one time. A new thread also
+  shows the counts of stopped Codex processes.
 
 No probe examined whether Codex stops a detached process of a hook. If it does, the entries stay
 staged for the next `Stop` or the next session start.
@@ -188,4 +191,6 @@ Each hook follows the exit contract of `@vaultwire/memory-core`. It reads at mos
 input. It writes its output, then waits for pending flush work and then for token refresh before the process
 ends. The Codex process lookup starts when the hook starts, in parallel with the input read, so
 it uses little of the 1.5 s recall deadline. The `SessionStart` hook refreshes the grant token
-and runs the handshake within 1.5 s, so the first prompt sends one request only. A hook never fails the Codex turn. On an error it writes nothing and exits with code 0.
+and runs the handshake within 1.5 s, so the first prompt sends one request only. A token refresh that
+is still open then gets up to 5 s more, so the hook does not lose a rotated token. With an expired
+token and a token endpoint that does not answer, the hook can take about 6.6 s. A hook never fails the Codex turn. On an error it writes nothing and exits with code 0.
