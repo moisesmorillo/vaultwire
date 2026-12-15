@@ -75,7 +75,6 @@ export class VaultwireSettingTab extends PluginSettingTab {
 		private readonly onSettingsSyncPolicyChange: (
 			policy: SettingsSyncPolicy,
 		) => Promise<void> = async () => undefined,
-		private readonly openMemoryPanel?: () => void,
 	) {
 		super(app, plugin);
 	}
@@ -155,16 +154,6 @@ export class VaultwireSettingTab extends PluginSettingTab {
 		this.renderSyncStatus();
 		if (this.credentials.warning)
 			containerEl.createEl("p", { text: this.credentials.warning });
-		const openMemoryPanel = this.openMemoryPanel;
-		if (openMemoryPanel)
-			new Setting(containerEl)
-				.setName("Memory")
-				.setDesc(
-					"Review agent memory projects, grants and the semantic budget. Needs a connected device and an owner approval.",
-				)
-				.addButton((button) =>
-					button.setButtonText("Open memory panel").onClick(openMemoryPanel),
-				);
 	}
 
 	/**
