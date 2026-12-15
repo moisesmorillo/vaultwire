@@ -13,12 +13,14 @@ import {
 	type MemoryRuntime,
 	proposeCandidate,
 	type RetryRequest,
+	recordRetryReport,
 	stagedSessionKeys,
 } from "@vaultwire/memory-core";
 import {
 	EPOCH,
 	enrolledService,
 	freezeMonotonic,
+	handshakeReply,
 	MEMORY_A,
 	makeRepository,
 	recallReply,
@@ -541,6 +543,87 @@ describe("handleHook in a bound repository", () => {
 		expect(
 			(await readProjectRecord(runtime, keyOf(SID_A), SID_A))?.inherited,
 		).toBeNull();
+	});
+
+	it("ends SessionStart at 1,500 ms from the process start when the service hangs", async () => {
+		let hang = false;
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/handshake": () =>
+				hang ? { hang: true } : handshakeReply(),
+		});
+		hang = true;
+		const begin = performance.now();
+		await sessionStart(
+			environment(runtime, undefined, {
+				startedAt: performance.now() - 1_200,
+			}),
+			repository.path,
+			SID_A,
+		);
+		// 300 ms are left. A handler that starts a new budget ends after 1.5 s.
+		expect(performance.now() - begin).toBeLessThan(1_300);
+	});
+
+	it("starts no stranded retry at SessionStart in an unbound checkout", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const context = {
+			sessionKey: threadSessionKey(DEAD_PID, SID_A),
+			hostSessionId: SID_A,
+			cwd: repository.path,
+		};
+		await automaticRecall(runtime, {
+			...context,
+			turnId: TURN,
+			prompt: "x",
+			startedAt: freezeMonotonic(runtime),
+		});
+		const staged = await proposeCandidate(runtime, context, {
+			...testCandidate("bun run test", "pass"),
+			evidence: [{ type: "user_statement", observation: "The owner said so." }],
+		});
+		expect(staged.status).toBe("staged");
+		const retries: RetryRequest[] = [];
+		const env = environment(runtime, undefined, {
+			startRetry: (request) => retries.push(request),
+		});
+		const { path } = await makeRepository("git@github.com:example/other.git");
+		await sessionStart(env, path, SID_B);
+		expect(retries).toEqual([]);
+		await sessionStart(env, repository.path, SID_B);
+		expect(retries).toHaveLength(1);
+	});
+
+	it("shows the report of a background retry once, at the next prompt or Stop", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const codex = await codexHome();
+		const env = environment(runtime, codex);
+		const report = {
+			acknowledged: {
+				created: 0,
+				replaced: 0,
+				duplicate: 0,
+				retired: 0,
+				conflict: 1,
+				failed: 0,
+			},
+			pending: { uncertain: 0, deferred: 0 },
+			acknowledged_not_deleted: 0,
+			unresolved: 0,
+		};
+		const shown = {
+			systemMessage: "Vaultwire memory, background retry: 1 conflict.",
+		};
+		const cwd = repository.path;
+		await recordRetryReport(runtime, keyOf(SID_A), report);
+		expect(await prompt(env, cwd, SID_A, codex)).toEqual(shown);
+		expect(await prompt(env, cwd, SID_A, codex)).toBeUndefined();
+		await recordRetryReport(runtime, keyOf(SID_A), report);
+		expect(await stop(env, cwd, SID_A)).toEqual(shown);
+		expect(await stop(env, cwd, SID_A)).toBeUndefined();
 	});
 
 	it("still finds the earlier turns of a thread that SessionStart prepared", async () => {
