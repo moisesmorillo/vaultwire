@@ -60,6 +60,10 @@ export {
 	startRetryProcess,
 } from "@memory-core/retry";
 export {
+	recordRetryReport,
+	takeRetryReport,
+} from "@memory-core/retry-report";
+export {
 	defaultRuntime,
 	type MemoryDirectories,
 	type MemoryRuntime,

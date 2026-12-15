@@ -149,9 +149,10 @@ export function fateOf(reply: ServiceReply): Fate {
 	return { kind: "pending", result: "uncertain" };
 }
 
-/** One user line from the counts of a report, or `undefined` for no counts. */
-function reportMessage(
+/** One user line from the counts of a report after `label`, or `undefined` for no counts. */
+export function reportMessage(
 	report: Omit<FlushReport, "message">,
+	label = "Vaultwire memory",
 ): string | undefined {
 	const parts: string[] = [];
 	for (const name of ["created", "replaced", "duplicate", "retired"] as const)
@@ -170,9 +171,7 @@ function reportMessage(
 		);
 	if (report.unresolved > 0)
 		parts.push(`${report.unresolved} need owner review`);
-	return parts.length > 0
-		? `Vaultwire memory: ${parts.join(", ")}.`
-		: undefined;
+	return parts.length > 0 ? `${label}: ${parts.join(", ")}.` : undefined;
 }
 
 /**

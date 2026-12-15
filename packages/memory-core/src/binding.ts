@@ -79,7 +79,8 @@ export async function identityOf(
  * Return the identity of the session of `context`, and run one handshake to fix it when the
  * session has none. `token` is the access token of `binding`, or `null` when none is usable.
  * Returns `null` when the session has no identity and `token` is `null`, the handshake fails or
- * times out, or the session belongs to another binding. A handshake result never replaces a fixed
+ * times out, or the session belongs to another binding, also when a prompt fixed that binding
+ * during the handshake. A handshake result never replaces a fixed
  * identity, so a session keeps one project for its whole life.
  */
 export async function sessionIdentity(
@@ -108,7 +109,11 @@ export async function sessionIdentity(
 	if (!result.ok || signal?.aborted) return null;
 	const identity = await identityOf(runtime, binding, result.value);
 	const updated = await updateSession(runtime, context, (current) =>
-		current.identity || current.stopped ? current : { ...current, identity },
+		current.identity ||
+		current.stopped ||
+		(current.binding_id !== null && current.binding_id !== binding.binding_id)
+			? current
+			: { ...current, identity },
 	);
 	return updated.identity?.binding_id === binding.binding_id
 		? updated.identity

@@ -29,6 +29,8 @@ The core gives:
 - `startRetryProcess`, `hasStrandedEntries` and `runRetryProcess` for a detached process that
   sends the entries that a turn-end flush left. It gets only a kind and a session key, writes no
   output and ends by itself within 30 seconds.
+- `takeRetryReport` for the next prompt or turn end. It returns the final counts of those retries
+  as one user line, one time. The retry process stores them with `recordRetryReport`.
 - `enroll`, `disconnect` and the `vaultwire-memory` program (`enroll`, `status`, `disconnect`, `flush`).
   `flush` skips each session whose core state changed in the last 5 minutes, because a live
   host session can still own it, and prints the count. `flush --all` sends every session.
@@ -47,6 +49,7 @@ steps in this order:
 
 1. Await the core result, for example `await automaticRecall(...)` or `await flushStaged(...)`.
    The core keeps its own time budget, 1,500 ms each for recall, session preparation and the flush.
+   Step 3 can add time: an open token refresh holds the process until its settle limit.
 2. Write the result to the host, for example the hook JSON on standard output.
 3. Await `settlePendingFlush(10_000)`, then `settlePendingRefresh(10_000)`. Work can outlive
    the call that started it, because the call returns at its deadline:
