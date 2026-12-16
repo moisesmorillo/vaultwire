@@ -324,7 +324,8 @@ describe("workRecall", () => {
 		);
 		const { fetch } = runtime;
 		// A network that does not stop for a signal still gives the late answer.
-		runtime.fetch = (input, init) => fetch(input, { ...init, signal: null });
+		runtime.fetch = ((input, init) =>
+			fetch(input, { ...init, signal: null })) as typeof fetch;
 		expect(
 			await workRecall(runtime, {
 				...session,
