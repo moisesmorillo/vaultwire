@@ -52,10 +52,11 @@ The skill `memory-recall` tells the model when to call the two tools.
 The extension keeps one connection open and refreshes the token 10 minutes before it expires, in
 the Pi process. So a prompt sends one request on an open connection. The refresh stops 2 hours
 after the last prompt or turn end. After a wake from sleep, the extension refreshes an expired
-token within 30 seconds. A prompt that comes earlier does the refresh in its own 1,500 ms, so it can
+token within 30 seconds, and tries again every 30 seconds when that fails. A prompt that comes earlier does the refresh in its own 1,500 ms, so it can
 miss its recall. "Resident process" in the README of `@vaultwire/memory-core` has the complete rules.
 
-When the service refuses more recalls in a session, the user sees one line, one time.
+When memory stops in a session, for example at a recall limit or after a revoked grant, the user
+sees one line, one time for each reason.
 
 ## Session start without a UI
 

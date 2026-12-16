@@ -6,6 +6,11 @@
  */
 import { join } from "node:path";
 import { withFileLock } from "@memory-core/files";
+import {
+	grantRefused,
+	refuseGrant,
+	tokenStale,
+} from "@memory-core/grant-state";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import {
 	type RepositoryBinding,
@@ -247,29 +252,51 @@ function untilAborted<T>(
 	});
 }
 
+/** Result of {@link grantToken} for a failure that can pass. */
+const UNAVAILABLE: GrantToken = { ok: false, reason: "unavailable" };
+
 /**
- * Return a usable access token for `binding`, or `null`. Refreshes under a per-binding lock
- * when the token expires within `marginMs` (default 30 seconds). After the lock, it reads the tokens again, so two
- * processes never spend one refresh token twice. A refused refresh keeps the old secret and
- * returns `null`, so the owner sees the grant in `status` and can disconnect it.
+ * Access token of a binding, or why there is none. `refused` is final: the owner revoked the
+ * grant, or the service refused its refresh, and only a new enrollment helps. `unavailable` can
+ * pass: a network failure, a busy lock, an abort or a missing secret.
+ */
+export type GrantToken =
+	| { ok: true; token: string }
+	| { ok: false; reason: "refused" | "unavailable" };
+
+/**
+ * Return a usable access token for `binding`. Refreshes under a per-binding lock when the token
+ * expires within `marginMs` (default 30 seconds), or when the service did not accept it. After
+ * the lock, it reads the tokens again, so two processes never spend one refresh token twice. A
+ * refused refresh keeps the old secret, so the owner sees the grant in `status` and can
+ * disconnect it. The process then sends that refresh token no second time.
  *
  * `signal` bounds the wait of the caller: the lock wait stops when it aborts, and the call
- * then returns `null` at once. A refresh request that already started is not aborted. It
+ * then returns at once. A refresh request that already started is not aborted. It
  * finishes under the lock within 10 seconds and stores the new tokens, because the server can
  * rotate the refresh token. {@link settlePendingRefresh} waits for it. The function never
  * throws.
  */
-export async function accessToken(
+export async function grantToken(
 	runtime: MemoryRuntime,
 	binding: RepositoryBinding,
 	signal?: AbortSignal,
 	marginMs: number = REFRESH_MARGIN_MS,
-): Promise<string | null> {
+): Promise<GrantToken> {
+	/** Result for stored tokens that need no refresh, or `undefined`. */
+	const settled = (tokens: StoredTokens): GrantToken | undefined => {
+		if (grantRefused(runtime, tokens.access_token))
+			return { ok: false, reason: "refused" };
+		return tokens.expires_at - marginMs > runtime.now() &&
+			!tokenStale(runtime, tokens.access_token)
+			? { ok: true, token: tokens.access_token }
+			: undefined;
+	};
 	try {
 		const current = await readTokens(runtime, binding.binding_id);
-		if (!current || signal?.aborted) return null;
-		if (current.expires_at - marginMs > runtime.now())
-			return current.access_token;
+		if (!current || signal?.aborted) return UNAVAILABLE;
+		const ready = settled(current);
+		if (ready) return ready;
 		const lock = join(
 			runtime.directories.state,
 			"locks",
@@ -277,11 +304,11 @@ export async function accessToken(
 		);
 		const refresh = withFileLock(
 			lock,
-			async () => {
+			async (): Promise<GrantToken> => {
 				const latest = await readTokens(runtime, binding.binding_id);
-				if (!latest) return null;
-				if (latest.expires_at - marginMs > runtime.now())
-					return latest.access_token;
+				if (!latest) return UNAVAILABLE;
+				const renewed = settled(latest);
+				if (renewed) return renewed;
 				const refreshed = await requestTokens(
 					runtime,
 					binding.origin,
@@ -294,9 +321,13 @@ export async function accessToken(
 					latest.client_id,
 					AbortSignal.timeout(REFRESH_TIMEOUT_MS),
 				);
-				if (typeof refreshed === "string") return null;
+				if (refreshed === "unavailable") return UNAVAILABLE;
+				if (typeof refreshed === "string") {
+					refuseGrant(runtime, latest.access_token);
+					return { ok: false, reason: "refused" };
+				}
 				await saveTokens(runtime, binding.binding_id, refreshed);
-				return refreshed.access_token;
+				return { ok: true, token: refreshed.access_token };
 			},
 			{ signal },
 		);
@@ -306,10 +337,21 @@ export async function accessToken(
 			.finally(() => {
 				pendingRefreshes.delete(refresh);
 			});
-		return await untilAborted(refresh, signal);
+		return (await untilAborted(refresh, signal)) ?? UNAVAILABLE;
 	} catch {
-		return null;
+		return UNAVAILABLE;
 	}
+}
+
+/** Token of {@link grantToken}, or `null` for each reason. */
+export async function accessToken(
+	runtime: MemoryRuntime,
+	binding: RepositoryBinding,
+	signal?: AbortSignal,
+	marginMs?: number,
+): Promise<string | null> {
+	const grant = await grantToken(runtime, binding, signal, marginMs);
+	return grant.ok ? grant.token : null;
 }
 
 /**

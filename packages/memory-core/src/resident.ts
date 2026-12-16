@@ -19,10 +19,10 @@ import {
 } from "@memory-core/connection";
 import { settlePendingFlush } from "@memory-core/flush";
 import { claimNotice, noticeShown } from "@memory-core/notices";
-import { accessToken, settlePendingRefresh } from "@memory-core/oauth";
+import { grantToken, settlePendingRefresh } from "@memory-core/oauth";
 import { turnStarted } from "@memory-core/recall";
 import { defaultRuntime, type MemoryRuntime } from "@memory-core/runtime";
-import type { SessionContext } from "@memory-core/session";
+import { type SessionContext, sessionWrittenAt } from "@memory-core/session";
 import { readTokens } from "@memory-core/store";
 
 /** Name of the MCP tool that the plugin hooks call. `tools/list` never shows it. */
@@ -50,8 +50,11 @@ const WAKE_WINDOW_MS = 3 * 60_000;
 /** Wait after a failed refresh of a session in use, in milliseconds. */
 const RETRY_MS = 4 * 60_000;
 
-/** Wait after a failed refresh in the wake window, in milliseconds. */
-const WAKE_RETRY_MS = 20_000;
+/**
+ * Wait after a failed refresh when no prompt can use the token: after its expiry, and in the
+ * wake window. It is shorter than {@link CHECK_INTERVAL_MS}, so each check tries again.
+ */
+const SHORT_RETRY_MS = 20_000;
 
 /** Environment variable with the absolute path of the request time log. Absent in normal use. */
 export const TIMINGS_ENV = "VAULTWIRE_MEMORY_TIMINGS";
@@ -68,28 +71,34 @@ export interface TokenKeeper {
 	stop: () => void;
 }
 
+/** Result of one refresh check. */
+interface RefreshCheck {
+	/** Whether the stored token is good for more than {@link REFRESH_AHEAD_MS}. */
+	ready: boolean;
+	/** Expiry time of the stored token, or `undefined` without a token that can work. */
+	expiresAt?: number;
+}
+
 /**
  * Refresh the token of the checkout at `cwd` when it expires within {@link REFRESH_AHEAD_MS}.
- * Returns the expiry time of the stored token, or `null` when the checkout has no binding or
- * the refresh failed. It uses the same lock file as every other refresh, and it reads the
+ * A checkout without a binding, and a grant that the service refused, have no expiry time. It uses the same lock file as every other refresh, and it reads the
  * stored token again under that lock. So two processes never spend one refresh token twice.
  */
 async function refreshAhead(
 	runtime: MemoryRuntime,
 	cwd: string,
-): Promise<number | null> {
+): Promise<RefreshCheck> {
 	const active = await activeBinding(runtime, cwd);
-	if (!active.ok) return null;
-	const token = await accessToken(
+	if (!active.ok) return { ready: false };
+	const grant = await grantToken(
 		runtime,
 		active.binding,
 		undefined,
 		REFRESH_AHEAD_MS,
 	);
-	if (token === null) return null;
-	return (
-		(await readTokens(runtime, active.binding.binding_id))?.expires_at ?? null
-	);
+	if (!grant.ok && grant.reason === "refused") return { ready: false };
+	const tokens = await readTokens(runtime, active.binding.binding_id);
+	return { ready: grant.ok, expiresAt: tokens?.expires_at };
 }
 
 /**
@@ -100,6 +109,8 @@ async function refreshAhead(
  * - After a sleep of the machine, an idle session gets one successful refresh. The next one
  *   needs a host event, so a machine that wakes for maintenance at night does not refresh for
  *   ever.
+ * - After a failed refresh it tries again in 4 minutes while the token is still good, and at
+ *   each check after its expiry. A grant that the service refused gets no more requests.
  * - It keeps no token. Only the expiry time stays in memory.
  *
  * @param onWake - Runs at the first check after a sleep of the machine. A caller closes its idle
@@ -129,18 +140,22 @@ export function createTokenKeeper(
 		if (cwd === undefined || now < due) return;
 		const idle = now - lastEvent > IDLE_REFRESH_LIMIT_MS;
 		if (idle && (wakeUsed || now > wakeUntil)) return;
-		due = now + (idle ? WAKE_RETRY_MS : RETRY_MS);
-		const expires = await refreshAhead(runtime, cwd).catch(() => null);
-		if (expires === null) return;
-		due = expires - REFRESH_AHEAD_MS;
-		if (idle) wakeUsed = true;
+		due = now + (idle ? SHORT_RETRY_MS : RETRY_MS);
+		const { ready, expiresAt } = await refreshAhead(runtime, cwd);
+		if (expiresAt === undefined) return;
+		if (ready) {
+			due = expiresAt - REFRESH_AHEAD_MS;
+			if (idle) wakeUsed = true;
+		} else if (expiresAt <= now) due = now + SHORT_RETRY_MS;
 	};
 
-	/** Run one check, or join the open one. */
+	/** Run one check, or join the open one. A failure waits for the next check. */
 	const check = (): Promise<void> => {
-		running ??= run().finally(() => {
-			running = undefined;
-		});
+		running ??= run()
+			.catch(() => {})
+			.finally(() => {
+				running = undefined;
+			});
 		return running;
 	};
 
@@ -177,6 +192,12 @@ const FIRST_TURN_WAIT_MS = 3_200;
 /** Wait for a later turn, in milliseconds. A server that runs opens a turn in some 30 ms. */
 const NEXT_TURN_WAIT_MS = 1_000;
 
+/**
+ * Age of a turn at the start of {@link checkResident} that still proves a living server, in
+ * milliseconds. The server can open a turn while the check process starts.
+ */
+const RECENT_TURN_MS = 1_000;
+
 /** Time between two reads of the session state in {@link checkResident}, in milliseconds. */
 const TURN_POLL_MS = 25;
 
@@ -185,6 +206,9 @@ const TURN_POLL_MS = 25;
  * beside the prompt event, so it adds no wait while the server works. It finds each way to stop:
  * a server that ended, a host without MCP tool hooks, and a server of an older plugin version
  * that does not know the event.
+ *
+ * A server that opens another turn of the session during the check lives too, so it gives no
+ * line. The host can send two prompts with one session ID at the same time.
  *
  * Returns one line for the user, or `undefined`. A first prompt without an answer gives
  * {@link LATE_START_NOTICE}, because the server can still start. The next prompt without an
@@ -203,9 +227,16 @@ export async function checkResident(
 	if (!(await activeBinding(runtime, context.cwd)).ok) return undefined;
 	const late = await noticeShown(runtime, "late_start", hostSessionId);
 	const started = performance.now();
+	const recent = Date.now() - RECENT_TURN_MS;
 	for (;;) {
 		const turn = await turnStarted(runtime, context, turnId);
 		if (turn === "started") return undefined;
+		// The session start also writes the state, but it opens no turn.
+		if (
+			turn === "other_turn" &&
+			((await sessionWrittenAt(runtime, context.sessionKey)) ?? 0) >= recent
+		)
+			return undefined;
 		const first = turn === "no_turn" && !late;
 		const limit = first
 			? (limits.firstMs ?? FIRST_TURN_WAIT_MS)
@@ -286,7 +317,11 @@ export function exitWithHost(stop: () => void): void {
 	const end = async (): Promise<void> => {
 		if (ending) return;
 		ending = true;
-		stop();
+		try {
+			stop();
+		} catch {
+			// The process ends in each case.
+		}
 		await settlePendingFlush(END_SETTLE_MS);
 		await settlePendingRefresh(END_SETTLE_MS);
 		process.exit(0);
@@ -310,34 +345,52 @@ interface HostEventCall {
 	/** JSON-RPC request ID. */
 	id: string | number;
 	/** Call parameters. */
-	params: { arguments?: unknown };
+	params: { arguments?: unknown; _meta?: { threadId?: unknown } };
 }
 
-/** Whether `message` is a `tools/call` request for {@link HOST_EVENT_TOOL}. */
+/**
+ * Metadata keys that mark a call from the model: the first one from Claude Code, the others from
+ * Codex. A hook call has none of them (probe with Claude Code 2.1.348 and Codex 0.177.4,
+ * 2026-12-15).
+ */
+const MODEL_CALL_KEYS = [
+	"claudecode/toolUseId",
+	"callId",
+	"x-codex-turn-metadata",
+] as const;
+
+/** Whether `message` is a `tools/call` request of a hook for {@link HOST_EVENT_TOOL}. */
 function isHostEventCall(message: unknown): message is HostEventCall {
 	const call = message as {
 		id?: unknown;
 		method?: unknown;
-		params?: { name?: unknown };
+		params?: { name?: unknown; _meta?: object };
 	} | null;
 	return (
 		(typeof call?.id === "string" || typeof call?.id === "number") &&
 		call.method === "tools/call" &&
-		call.params?.name === HOST_EVENT_TOOL
+		call.params?.name === HOST_EVENT_TOOL &&
+		!MODEL_CALL_KEYS.some((key) => key in (call.params?._meta ?? {}))
 	);
 }
 
 /**
  * Take the {@link HOST_EVENT_TOOL} calls of the connected `transport` before its MCP server sees
  * them. Every other message goes to the server. So the tool is not in `tools/list`, and a host
- * refuses a model call to it (probe with Claude Code 2.1.348 and Codex 0.177.4, 2026-12-15).
+ * refuses a model call to it (probe with Claude Code 2.1.348 and Codex 0.177.4, 2026-12-15). As a
+ * second barrier, a call with the marks of a model call also goes to the server, which does not
+ * know the tool.
  *
- * `handle` gets the raw arguments. The reply is one text block with the JSON of its output, or
+ * `handle` gets the raw arguments, and the thread of the call when the host names one. Codex
+ * does, and the thread of a subagent is not its `session_id`. The reply is one text block with the JSON of its output, or
  * `{}` for no output and for a failure, so a hook never gets an error text.
  */
 export function serveHostEvents(
 	transport: HostEventTransport,
-	handle: (input: unknown) => Promise<object | undefined>,
+	handle: (
+		input: unknown,
+		threadId: string | undefined,
+	) => Promise<object | undefined>,
 ): void {
 	const next = transport.onmessage as
 		| ((message: unknown, extra?: unknown) => void)
@@ -347,7 +400,11 @@ export function serveHostEvents(
 	) => Promise<void>;
 	/** Run one event and send its reply. */
 	const answer = async (call: HostEventCall): Promise<void> => {
-		const output = await handle(call.params.arguments).catch(() => undefined);
+		const thread = call.params._meta?.threadId;
+		const output = await handle(
+			call.params.arguments,
+			typeof thread === "string" ? thread : undefined,
+		).catch(() => undefined);
 		await send({
 			jsonrpc: "2.0",
 			id: call.id,

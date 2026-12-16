@@ -10,6 +10,7 @@ import {
 	lstat,
 	mkdir,
 	open,
+	readdir,
 	readFile,
 	rename,
 	stat,
@@ -17,7 +18,7 @@ import {
 	utimes,
 } from "node:fs/promises";
 import { hostname } from "node:os";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { z } from "zod";
 
 /**
@@ -125,6 +126,22 @@ export async function removeFile(path: string): Promise<boolean> {
 	} catch (error) {
 		if (errorCode(error) === "ENOENT") return false;
 		throw error;
+	}
+}
+
+/** Age after which {@link pruneOldFiles} removes a file, in milliseconds: 30 days. */
+const OLD_FILE_MS = 30 * 24 * 60 * 60_000;
+
+/** Remove the files of `directory` that did not change for 30 days before `now`. */
+export async function pruneOldFiles(
+	directory: string,
+	now: number,
+): Promise<void> {
+	for (const name of await readdir(directory)) {
+		const path = join(directory, name);
+		const info = await stat(path).catch(() => undefined);
+		if (info && now - info.mtimeMs > OLD_FILE_MS)
+			await unlink(path).catch(() => {});
 	}
 }
 

@@ -5,6 +5,7 @@
  * @packageDocumentation
  */
 
+import { noteUnauthorized } from "@memory-core/grant-state";
 import { MEMORY_PATHS } from "@memory-core/oauth";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import {
@@ -126,6 +127,17 @@ interface CallOptions {
 	signal?: AbortSignal;
 }
 
+/** Keep a `401` of `result` for the next token read of this process, and return `result`. */
+function noted<T>(
+	runtime: MemoryRuntime,
+	token: string,
+	result: ServiceResult<T>,
+): ServiceResult<T> {
+	if (!result.ok && result.status === 401)
+		noteUnauthorized(runtime, token, result.error?.error);
+	return result;
+}
+
 /** Run one handshake for the pinned remote and the host session. */
 export async function handshake(
 	runtime: MemoryRuntime,
@@ -136,7 +148,11 @@ export async function handshake(
 		path: MEMORY_PATHS.handshake,
 		body: { remote: options.remote, session: options.session },
 	});
-	return typedResult(reply, MemoryHandshakeResultSchema);
+	return noted(
+		runtime,
+		options.token,
+		typedResult(reply, MemoryHandshakeResultSchema),
+	);
 }
 
 /** Run one recall with locally filtered terms. */
@@ -149,7 +165,11 @@ export async function recall(
 		path: MEMORY_PATHS.recall,
 		body: options.request,
 	});
-	return typedResult(reply, MemoryRecallResultSchema);
+	return noted(
+		runtime,
+		options.token,
+		typedResult(reply, MemoryRecallResultSchema),
+	);
 }
 
 /** Send one persisted capture request and return the raw reply for result mapping. */

@@ -5,32 +5,28 @@
  * @packageDocumentation
  */
 import { createHash } from "node:crypto";
-import { readdir, stat, unlink, writeFile } from "node:fs/promises";
+import { stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { ensurePrivateDirectory } from "@memory-core/files";
+import { ensurePrivateDirectory, pruneOldFiles } from "@memory-core/files";
 import type { MemoryRuntime } from "@memory-core/runtime";
 
-/** Age after which a marker goes, in milliseconds: 30 days. */
-const MARKER_TTL_MS = 30 * 24 * 60 * 60_000;
-
 /**
- * What stopped: `recall_limit` for a refused recall allowance, `server_missing` for a memory
- * server that does not answer, and `late_start` for a first prompt that came before the server.
+ * What stopped:
+ *
+ * - `recall_limit`: the service refused a recall at one of its limits.
+ * - `grant_refused`: the owner revoked the grant, or its refresh failed for good.
+ * - `project_changed`: the session moved to another repository.
+ * - `remote_changed`: the `origin` URL is not the enrolled one.
+ * - `server_missing`: the memory server does not answer.
+ * - `late_start`: a first prompt came before the memory server was ready.
  */
-export type NoticeKind = "recall_limit" | "server_missing" | "late_start";
-
-/** Remove the markers of `directory` that are older than {@link MARKER_TTL_MS}. */
-async function pruneMarkers(
-	runtime: MemoryRuntime,
-	directory: string,
-): Promise<void> {
-	for (const name of await readdir(directory)) {
-		const path = join(directory, name);
-		const info = await stat(path).catch(() => undefined);
-		if (info && runtime.now() - info.mtimeMs > MARKER_TTL_MS)
-			await unlink(path).catch(() => {});
-	}
-}
+export type NoticeKind =
+	| "recall_limit"
+	| "grant_refused"
+	| "project_changed"
+	| "remote_changed"
+	| "server_missing"
+	| "late_start";
 
 /** Path of the marker of one notice. */
 function markerPath(
@@ -60,7 +56,8 @@ export async function noticeShown(
 /**
  * Claim the notice `kind` of one host session. Returns `true` for the first caller only: the
  * marker is an exclusive create, so two processes cannot both show it. A failed write gives
- * `false`, because a notice at each prompt is worse than no notice. It also removes old markers.
+ * `false`, because a notice at each prompt is worse than no notice. It also removes the markers
+ * that are older than 30 days. Call it only when the line can still reach the user.
  */
 export async function claimNotice(
 	runtime: MemoryRuntime,
@@ -72,7 +69,7 @@ export async function claimNotice(
 		const directory = join(runtime.directories.state, "notices");
 		await ensurePrivateDirectory(directory);
 		await writeFile(path, "", { flag: "wx", mode: 0o600 });
-		await pruneMarkers(runtime, directory);
+		await pruneOldFiles(directory, runtime.now());
 		return true;
 	} catch {
 		return false;

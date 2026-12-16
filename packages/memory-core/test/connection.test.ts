@@ -1,12 +1,16 @@
-import type { Socket } from "node:net";
+import { execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { createServer as createTlsServer } from "node:https";
+import { type AddressInfo, createServer, type Socket } from "node:net";
+import { join } from "node:path";
 import {
 	createKeptClient,
 	KEEP_CONNECTION_MS,
 	type RequestTiming,
 } from "@memory-core/connection";
 import { MEMORY_PATHS } from "@memory-core/oauth";
-import { startFakeService } from "@memory-core/test-fixtures/service";
-import { describe, expect, it } from "vitest";
+import { startFakeService, tempDir } from "@memory-core/test-fixtures/service";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 /** Start a service that answers the memory routes, and count its connections. */
 async function countedService() {
@@ -125,6 +129,90 @@ describe("createKeptClient", () => {
 		client.close();
 		expect(timings[0]?.status).toBeNull();
 		expect(timings[0]?.wait_ms).toBeGreaterThan(0);
+	});
+
+	it("does not send again after an abort on a kept connection", async () => {
+		const service = await countedService();
+		const timings: RequestTiming[] = [];
+		const client = createKeptClient({ onTiming: (item) => timings.push(item) });
+		await post(client, service.origin + MEMORY_PATHS.recall);
+		service.server.removeAllListeners("request");
+		service.server.on("request", () => {});
+		await expect(
+			post(
+				client,
+				service.origin + MEMORY_PATHS.recall,
+				AbortSignal.timeout(100),
+			),
+		).rejects.toThrow();
+		client.close();
+		expect(timings.map((item) => [item.reused, item.status])).toEqual([
+			[false, 200],
+			[true, null],
+		]);
+	});
+
+	it("rejects a reply with a status that no Response can hold", async () => {
+		// The HTTP parser of Node accepts any three digits.
+		const server = createServer((socket) => {
+			socket.on("error", () => {});
+			socket.once("data", () =>
+				socket.end("HTTP/1.1 999 Odd\r\ncontent-length: 2\r\n\r\n{}"),
+			);
+		});
+		onTestFinished(() => void server.close());
+		await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+		const { port } = server.address() as AddressInfo;
+		const client = createKeptClient();
+		await expect(
+			post(client, `http://127.0.0.1:${port}${MEMORY_PATHS.recall}`),
+		).rejects.toThrow("status");
+		client.close();
+	});
+
+	it("stops at a reply that is too large", async () => {
+		const service = await startFakeService({
+			[`POST ${MEMORY_PATHS.recall}`]: () => ({
+				status: 200,
+				body: "x".repeat(4 * 1024 * 1024),
+			}),
+		});
+		const client = createKeptClient();
+		await expect(
+			post(client, service.origin + MEMORY_PATHS.recall),
+		).rejects.toThrow("too large");
+		client.close();
+	});
+
+	it("refuses a server whose certificate is not trusted", async () => {
+		const folder = await tempDir();
+		const [key, cert] = [join(folder, "key.pem"), join(folder, "cert.pem")];
+		execFileSync(
+			"openssl",
+			`req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -keyout ${key} -out ${cert}`.split(
+				" ",
+			),
+			{ stdio: "ignore" },
+		);
+		let requests = 0;
+		const server = createTlsServer(
+			{ key: await readFile(key), cert: await readFile(cert) },
+			(_request, response) => {
+				requests += 1;
+				response.end("{}");
+			},
+		);
+		onTestFinished(() => void server.close());
+		await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+		const { port } = server.address() as AddressInfo;
+		const client = createKeptClient();
+		// A kept connection and a connection of its own both check the certificate.
+		for (const path of [MEMORY_PATHS.recall, MEMORY_PATHS.token])
+			await expect(
+				post(client, `https://localhost:${port}${path}`),
+			).rejects.toThrow(/certificate/);
+		client.close();
+		expect(requests).toBe(0);
 	});
 
 	it("follows no redirect", async () => {
