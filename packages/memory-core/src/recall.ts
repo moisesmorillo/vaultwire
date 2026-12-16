@@ -34,6 +34,7 @@ import {
 	updateSession,
 } from "@memory-core/session";
 import { lastTurn, storeTurn } from "@memory-core/turn-count";
+import { claimTerms } from "@memory-core/work-state";
 import type { MemorySnippet } from "@vaultwire/protocol";
 
 /**
@@ -82,7 +83,7 @@ export interface RecallTurn extends SessionContext {
 }
 
 /** Why memory gave nothing, for the notices that {@link automaticRecall} can give. */
-type StopReason = Extract<
+export type StopReason = Extract<
 	NoticeKind,
 	"recall_limit" | "grant_refused" | "project_changed" | "remote_changed"
 >;
@@ -94,7 +95,7 @@ type StopReason = Extract<
  */
 const STOP_LINES: Record<StopReason, (enroll: string) => string> = {
 	recall_limit: () =>
-		"Vaultwire memory reached one of its recall limits and gave no memory for this prompt. Later prompts can get memory again. If they do not, start a new session.",
+		"Vaultwire memory reached one of its recall limits and gave no memory this time. Later prompts can get memory again. If they do not, start a new session.",
 	grant_refused: (enroll) =>
 		`Vaultwire memory is off: this repository no longer has access to the vault. To turn memory on, run \`${enroll}\` in this checkout.`,
 	project_changed: () =>
@@ -102,6 +103,34 @@ const STOP_LINES: Record<StopReason, (enroll: string) => string> = {
 	remote_changed: (enroll) =>
 		`Vaultwire memory is off: the origin remote of this repository changed after the enrollment. To turn memory on, run \`${enroll}\` in this checkout.`,
 };
+
+/**
+ * Reason for a user line after a call with `token` that gave nothing, or `undefined` for a
+ * failure that can pass. `result` is the refused recall, when there was one.
+ */
+export function refusalStop(
+	runtime: MemoryRuntime,
+	token: string,
+	result?: Extract<Awaited<ReturnType<typeof recall>>, { ok: false }>,
+): StopReason | undefined {
+	if (result?.error?.error === "capped") return "recall_limit";
+	return grantRefused(runtime, token) ? "grant_refused" : undefined;
+}
+
+/**
+ * User line for `stop`, one time per host session, or `undefined`. Call it only after the
+ * deadline check, so a late line stays for the next event.
+ */
+export async function stopLine(
+	runtime: MemoryRuntime,
+	context: SessionContext,
+	stop: StopReason | undefined,
+	enrollCommand: string = DEFAULT_ENROLL_COMMAND,
+): Promise<string | undefined> {
+	return stop && (await claimNotice(runtime, stop, context.hostSessionId))
+		? STOP_LINES[stop](enrollCommand)
+		: undefined;
+}
 
 /** Output of one automatic recall. Each field is absent when there is nothing to give. */
 export interface RecallOutcome {
@@ -142,7 +171,7 @@ function mergeRecalled(
  * Keep `snippets` in `state`: merge them into the recalled list of the turn, and add the
  * fingerprints of their conditions and conclusions to the session list, newest last.
  */
-function rememberRecalled(
+export function rememberRecalled(
 	state: SessionState,
 	snippets: readonly MemorySnippet[],
 ): SessionState {
@@ -205,15 +234,8 @@ export async function automaticRecall(
 		if (winner.inTime && winner.outcome.notice)
 			trackPendingWork(markNoticeShown(runtime, turn));
 		const { stop, ...outcome } = winner.outcome;
-		// The claim comes after the deadline check, so a late line stays for the next prompt.
-		return stop && (await claimNotice(runtime, stop, turn.hostSessionId))
-			? {
-					...outcome,
-					warning: STOP_LINES[stop](
-						turn.enrollCommand ?? DEFAULT_ENROLL_COMMAND,
-					),
-				}
-			: outcome;
+		const warning = await stopLine(runtime, turn, stop, turn.enrollCommand);
+		return warning ? { ...outcome, warning } : outcome;
 	} finally {
 		clearTimeout(timer);
 		controller.abort();
@@ -368,9 +390,6 @@ async function recallWithin(
 	if (!grant.ok)
 		return grant.reason === "refused" ? { stop: "grant_refused" } : {};
 	const { token } = grant;
-	/** Output for a call that gave nothing: a stop when the service refused the grant. */
-	const nothing = (): RecallWork =>
-		grantRefused(runtime, token) ? { stop: "grant_refused" } : {};
 	const identity = await sessionIdentity(
 		runtime,
 		turn,
@@ -380,7 +399,7 @@ async function recallWithin(
 		signal,
 	);
 	const budget = Math.floor(remaining() - RECALL_RETURN_RESERVE_MS);
-	if (identity === null) return nothing();
+	if (identity === null) return { stop: refusalStop(runtime, token) };
 	if (budget <= 0 || signal.aborted) return {};
 	const result = await recall(runtime, {
 		origin: active.binding.origin,
@@ -394,11 +413,10 @@ async function recallWithin(
 			budget_ms: Math.min(MAX_RECALL_BUDGET_MS, budget),
 		},
 	});
-	if (!result.ok)
-		return result.error?.error === "capped"
-			? { stop: "recall_limit" }
-			: nothing();
+	if (!result.ok) return { stop: refusalStop(runtime, token, result) };
 	if (signal.aborted) return {};
+	// A failure with a term of this prompt needs no second recall.
+	await claimTerms(runtime, turn, query.split(" ")).catch(() => {});
 	const snippets = result.value.snippets;
 	if (snippets.length === 0) return {};
 	await updateSession(runtime, turn, (current) =>
@@ -422,6 +440,40 @@ export type DeliberateOutcome =
 				| "unavailable";
 	  };
 
+/** Why a turn has no deliberate recall left to use. */
+type DeliberateRefusal = Extract<
+	DeliberateOutcome,
+	{ status: "refused" }
+>["reason"];
+
+/**
+ * Use one of the two deliberate recalls of the open turn, under the lock of the session state.
+ * Returns the index of the turn, or the reason of the refusal. The memory tool and the recall
+ * during work share this count, because the server counts both as deliberate.
+ */
+export async function claimDeliberate(
+	runtime: MemoryRuntime,
+	context: SessionContext,
+	bindingId: string,
+): Promise<
+	{ ok: true; turn: number } | { ok: false; reason: DeliberateRefusal }
+> {
+	let reason: DeliberateRefusal | undefined;
+	const state = await updateSession(runtime, context, (current) => {
+		if (current.stopped !== null || current.binding_id !== bindingId)
+			reason = "memory_unavailable";
+		else if (current.turn === null) reason = "no_turn";
+		else if (current.deliberate >= MAX_DELIBERATE_PER_TURN)
+			reason = "turn_limit";
+		return reason === undefined
+			? { ...current, deliberate: current.deliberate + 1 }
+			: current;
+	});
+	return reason === undefined
+		? { ok: true, turn: state.turn?.index ?? 1 }
+		: { ok: false, reason };
+}
+
 /**
  * Run one deliberate recall for the memory tool. Allows two per turn, filters `query` with the
  * same local rules, and keeps the recalled IDs for `memory_propose`. The token never reaches
@@ -440,26 +492,12 @@ export async function deliberateRecall(
 	if (terms === null) return { status: "refused", reason: "no_terms" };
 	const active = await activeBinding(runtime, context.cwd);
 	if (!active.ok) return { status: "refused", reason: "memory_unavailable" };
-	let refusal: DeliberateOutcome | undefined;
-	const state = await updateSession(runtime, context, (current) => {
-		if (
-			current.stopped !== null ||
-			current.binding_id !== active.binding.binding_id
-		) {
-			refusal = { status: "refused", reason: "memory_unavailable" };
-			return current;
-		}
-		if (current.turn === null) {
-			refusal = { status: "refused", reason: "no_turn" };
-			return current;
-		}
-		if (current.deliberate >= MAX_DELIBERATE_PER_TURN) {
-			refusal = { status: "refused", reason: "turn_limit" };
-			return current;
-		}
-		return { ...current, deliberate: current.deliberate + 1 };
-	});
-	if (refusal) return refusal;
+	const claim = await claimDeliberate(
+		runtime,
+		context,
+		active.binding.binding_id,
+	);
+	if (!claim.ok) return { status: "refused", reason: claim.reason };
 	const timeoutMs = options.timeoutMs ?? DELIBERATE_TIMEOUT_MS;
 	const signal = AbortSignal.timeout(timeoutMs);
 	const token = await accessToken(runtime, active.binding, signal);
@@ -481,11 +519,13 @@ export async function deliberateRecall(
 		request: {
 			query: terms,
 			session: context.hostSessionId,
-			turn: state.turn?.index ?? 1,
+			turn: claim.turn,
 		},
 	});
 	if (!result.ok || signal.aborted)
 		return { status: "refused", reason: "unavailable" };
+	// The model asked for these terms, so a failure with one of them needs no second recall.
+	await claimTerms(runtime, context, terms.split(" ")).catch(() => {});
 	await updateSession(runtime, context, (current) =>
 		rememberRecalled(current, result.value.snippets),
 	);

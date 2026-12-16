@@ -63,6 +63,41 @@ function isSecretHazard(hazard: MemoryTextHazard | null): boolean {
 	return hazard !== null && hazard !== "tool_instruction";
 }
 
+/** Whether `text` holds a secret or a credential shape, so no part of it can leave the machine. */
+export function holdsSecret(text: string): boolean {
+	return isSecretHazard(findMemoryTextHazard(text));
+}
+
+/**
+ * Whether one term can leave the machine: no location outside the checkout, no opaque path and
+ * no secret shape.
+ */
+export function isSafeTerm(term: string): boolean {
+	return (
+		term !== "" &&
+		!isLocationLeak(term) &&
+		!isOpaquePath(term) &&
+		!holdsSecret(term)
+	);
+}
+
+/**
+ * Reader of raw words in text order. It returns `true` for a word that a secret label names as
+ * its value, also with a link word such as `is` between them.
+ */
+export function secretValueFilter(): (raw: string) => boolean {
+	let afterLabel = false;
+	return (raw) => {
+		const label = labelKey(raw);
+		if (afterLabel) {
+			afterLabel = LABEL_LINKS.has(label);
+			return true;
+		}
+		afterLabel = SECRET_LABELS.has(label);
+		return false;
+	};
+}
+
 /** Characters that trim from both ends of a candidate term. */
 const TRIM = /^[\s"'`()[\]{}<>,;:!?¿¡.]+|[\s"'`()[\]{}<>,;:!?¿¡.]+$/g;
 
@@ -160,26 +195,15 @@ export function extractPromptTerms(prompt: string): string | null {
 function safeTerms(prompt: string): SafeTerms | null {
 	try {
 		const text = prompt.normalize("NFC");
-		if (isSecretHazard(findMemoryTextHazard(text))) return null;
+		if (holdsSecret(text)) return null;
 		const identifiers: string[] = [];
 		const words: string[] = [];
 		const seen = new Set<string>();
-		let afterLabel = false;
+		const isSecretValue = secretValueFilter();
 		for (const raw of text.split(/\s+/)) {
-			const label = labelKey(raw);
-			if (afterLabel) {
-				afterLabel = LABEL_LINKS.has(label);
-				continue;
-			}
-			if (SECRET_LABELS.has(label)) afterLabel = true;
+			if (isSecretValue(raw)) continue;
 			const term = raw.replace(TRIM, "");
-			if (
-				term === "" ||
-				isLocationLeak(term) ||
-				isOpaquePath(term) ||
-				isSecretHazard(findMemoryTextHazard(term))
-			)
-				continue;
+			if (!isSafeTerm(term)) continue;
 			const key = term.toLowerCase();
 			if (seen.has(key)) continue;
 			if (isMemoryIdentifier(term)) {
@@ -198,11 +222,20 @@ function safeTerms(prompt: string): SafeTerms | null {
 
 /** Join `terms`, identifiers first, up to 512 UTF-8 bytes. `null` for no term. */
 function joinTerms(terms: SafeTerms | null): string | null {
-	if (terms === null) return null;
+	return terms === null
+		? null
+		: joinQuery([...terms.identifiers, ...terms.words]);
+}
+
+/**
+ * Join `terms` in order with single spaces, up to 512 UTF-8 bytes on a term boundary. `null` for
+ * no term.
+ */
+export function joinQuery(terms: readonly string[]): string | null {
 	const encoder = new TextEncoder();
 	const kept: string[] = [];
 	let bytes = 0;
-	for (const term of [...terms.identifiers, ...terms.words]) {
+	for (const term of terms) {
 		const size = encoder.encode(term).byteLength + (kept.length > 0 ? 1 : 0);
 		if (bytes + size > MEMORY_QUERY_MAX_BYTES) break;
 		kept.push(term);

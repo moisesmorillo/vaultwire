@@ -1,0 +1,308 @@
+import { performance } from "node:perf_hooks";
+import { automaticRecall, deliberateRecall } from "@memory-core/recall";
+import { currentSession } from "@memory-core/session";
+import {
+	enrolledService,
+	type FakeHandler,
+	freezeMonotonic,
+	MEMORY_A,
+	MEMORY_B,
+	recallReply,
+} from "@memory-core/test-fixtures/service";
+import { WORK_RECALL_DEADLINE_MS, workRecall } from "@memory-core/work-recall";
+import { describe, expect, it } from "vitest";
+import { FACTS, FAILURES } from "./fixtures/failures";
+
+/** Path of the recall route. */
+const RECALL = "/memory/v1/recall";
+
+/** Memory that names the fixture failure. */
+const SNIPPET = {
+	memory_id: MEMORY_A,
+	condition: "When ERR_VALVE_SHUT stops the build",
+	conclusion: "Run the build with the valve flag.",
+};
+
+/** Output of the fixture failure. */
+const OUTPUT = "Exit code 1\nERR_VALVE_SHUT at src/valve/open.ts:12";
+
+/** Enrolled session with one open turn, whose prompt names no failure. */
+async function openTurn(
+	reply: FakeHandler,
+	prompt = "Please build the greenhouse project",
+) {
+	const { service, runtime, repository } = await enrolledService({
+		[`POST ${RECALL}`]: reply,
+	});
+	const session = {
+		sessionKey: "claude-1",
+		hostSessionId: "session-0001",
+		cwd: repository.path,
+	};
+	const startedAt = freezeMonotonic(runtime);
+	/** Open the turn `turnId` with `text`. */
+	const turn = (turnId: string, text = prompt) =>
+		automaticRecall(runtime, { ...session, turnId, prompt: text, startedAt });
+	/** Run one recall for the failed command output `output`. */
+	const fail = (output = OUTPUT, failed?: () => Promise<boolean>) =>
+		workRecall(runtime, { ...session, output, startedAt, failed });
+	await turn("turn-1");
+	/** Bodies of the recall requests after the prompt of the first turn. */
+	const requests = () =>
+		service.seen
+			.filter((item) => item.path === RECALL)
+			.slice(1)
+			.map((item) => item.body as { query: string; budget_ms?: number });
+	return { runtime, session, turn, fail, requests };
+}
+
+/** Reply that gives no match to the first request and `snippets` to the others. */
+function afterPrompt(...snippets: Array<typeof SNIPPET>): FakeHandler {
+	let calls = 0;
+	return () => recallReply(calls++ === 0 ? [] : snippets);
+}
+
+describe("workRecall", () => {
+	it("injects the memory of a new failure and sends only its terms", async () => {
+		const { runtime, session, fail, requests } = await openTurn(
+			afterPrompt(SNIPPET),
+		);
+		const { context } = await fail();
+		expect(context).toContain(SNIPPET.conclusion);
+		expect(context).toMatch(/^<vaultwire-memory-reference>/);
+		expect(requests()).toHaveLength(1);
+		expect(requests()[0]?.query).toBe("ERR_VALVE_SHUT src/valve/open.ts");
+		expect(requests()[0]).not.toHaveProperty("budget_ms");
+		const state = await currentSession(runtime, session);
+		expect(state?.recalled.map((item) => item.memory_id)).toEqual([MEMORY_A]);
+		expect(state?.recalled_fingerprints).toHaveLength(2);
+		expect(state?.deliberate).toBe(1);
+	});
+
+	it("makes no second request for the same failure, also in a later turn", async () => {
+		const { turn, fail, requests } = await openTurn(afterPrompt(SNIPPET));
+		await fail();
+		expect(await fail(`${OUTPUT}:99`)).toEqual({});
+		await turn("turn-2", "ok");
+		expect(await fail()).toEqual({});
+		expect(requests()).toHaveLength(1);
+	});
+
+	it("makes one request for two equal failures at the same time", async () => {
+		const { fail, requests } = await openTurn(afterPrompt(SNIPPET));
+		const results = await Promise.all([fail(), fail()]);
+		expect(requests()).toHaveLength(1);
+		expect(results.filter((item) => item.context)).toHaveLength(1);
+	});
+
+	it("does not repeat the terms of a prompt that had its recall", async () => {
+		const { fail, requests } = await openTurn(
+			() => recallReply([]),
+			"Fix ERR_VALVE_SHUT in src/valve/open.ts",
+		);
+		expect(await fail()).toEqual({});
+		expect(requests()).toHaveLength(0);
+	});
+
+	it("recalls the terms of a prompt whose recall failed", async () => {
+		let calls = 0;
+		const { fail } = await openTurn(
+			() =>
+				calls++ === 0
+					? { status: 503, body: { error: "unavailable" } }
+					: recallReply([SNIPPET]),
+			"Fix ERR_VALVE_SHUT",
+		);
+		expect((await fail()).context).toContain(SNIPPET.conclusion);
+	});
+
+	it("gives a snippet that the session already has no second time", async () => {
+		const { fail } = await openTurn(() => recallReply([SNIPPET]));
+		expect(await fail()).toEqual({});
+	});
+
+	it("drops a snippet that holds no term of the failure", async () => {
+		const other = {
+			memory_id: MEMORY_B,
+			condition: "When a build stops in the greenhouse",
+			conclusion: "Look at the water pressure.",
+		};
+		const { runtime, session, fail } = await openTurn(
+			afterPrompt(other, SNIPPET),
+		);
+		const { context } = await fail();
+		expect(context).toContain(SNIPPET.conclusion);
+		expect(context).not.toContain(other.conclusion);
+		const state = await currentSession(runtime, session);
+		expect(state?.recalled.map((item) => item.memory_id)).toEqual([MEMORY_A]);
+	});
+
+	it("shares two requests of a turn with the memory tool", async () => {
+		const { runtime, session, turn, fail, requests } = await openTurn(
+			afterPrompt(SNIPPET),
+		);
+		await deliberateRecall(runtime, session, "src/other.ts");
+		await fail("ERR_CASE_ONE");
+		expect(await fail("ERR_CASE_TWO")).toEqual({});
+		expect(requests()).toHaveLength(2);
+		// The refused failure is still new in the next turn.
+		await turn("turn-2", "ok");
+		await fail("ERR_CASE_TWO");
+		expect(requests()).toHaveLength(3);
+	});
+
+	it("gives at most three snippets in one turn", async () => {
+		/** Memory number `index` about the failure `code`. */
+		const about = (code: string, index: number) => ({
+			memory_id: `${MEMORY_A.slice(0, -2)}c${index}`,
+			condition: `When ${code} happens`,
+			conclusion: `Do step ${index}.`,
+		});
+		let calls = 0;
+		const { fail } = await openTurn(() =>
+			recallReply(
+				[
+					[],
+					[about("ERR_CASE_ONE", 1), about("ERR_CASE_ONE", 2)],
+					[about("ERR_CASE_TWO", 3), about("ERR_CASE_TWO", 4)],
+				][calls++] ?? [],
+			),
+		);
+		await fail("ERR_CASE_ONE");
+		const { context } = await fail("ERR_CASE_TWO");
+		expect(context).toContain("Do step 3.");
+		expect(context).not.toContain("Do step 4.");
+	});
+
+	it("asks for the exit status only for a new signature", async () => {
+		const { fail, requests } = await openTurn(afterPrompt(SNIPPET));
+		let asked = 0;
+		/** Exit status reader that counts its calls. */
+		const failed = (value: boolean) => async () => {
+			asked += 1;
+			return value;
+		};
+		expect(await fail("all good", failed(true))).toEqual({});
+		expect(asked).toBe(0);
+		expect(await fail(OUTPUT, failed(false))).toEqual({});
+		expect(asked).toBe(1);
+		expect(requests()).toHaveLength(0);
+		// A passed command does not use up the signature.
+		expect((await fail(OUTPUT, failed(true))).context).toBeDefined();
+		await fail(OUTPUT, failed(true));
+		expect(asked).toBe(2);
+	});
+
+	it("stays silent without an open turn, without enrollment and after a failure", async () => {
+		const { runtime, session, fail } = await openTurn(() => ({
+			status: 500,
+			body: {},
+		}));
+		expect(await fail()).toEqual({});
+		const input = { output: OUTPUT, startedAt: 0 };
+		expect(
+			await workRecall(runtime, {
+				...session,
+				...input,
+				hostSessionId: "session-0002",
+			}),
+		).toEqual({});
+		// The call for another session did not replace the state of this one.
+		expect(await currentSession(runtime, session)).toBeDefined();
+	});
+
+	it("tells the user one time that the recall limit is reached", async () => {
+		let calls = 0;
+		const { fail } = await openTurn(() =>
+			calls++ === 0
+				? recallReply([])
+				: { status: 429, body: { error: "capped", message: "No." } },
+		);
+		expect((await fail()).warning).toContain("recall limit");
+		expect(await fail("ERR_CASE_TWO")).toEqual({});
+	});
+
+	it("tells the user that the owner revoked the grant during the turn", async () => {
+		let calls = 0;
+		const { runtime, session } = await openTurn(() =>
+			calls++ === 0
+				? recallReply([])
+				: { status: 401, body: { error: "revoked", message: "No." } },
+		);
+		const input = { ...session, startedAt: 0, enrollCommand: "node x enroll" };
+		const first = await workRecall(runtime, { ...input, output: OUTPUT });
+		expect(first.warning).toContain("node x enroll");
+		const output = "error: ERR_CASE_TWO";
+		expect(await workRecall(runtime, { ...input, output })).toEqual({});
+		// The process sends nothing more with a refused grant.
+		expect(calls).toBe(2);
+	});
+
+	it("stops at its own deadline and discards a late result", async () => {
+		let calls = 0;
+		const { runtime, session } = await openTurn(() =>
+			calls++ === 0 ? recallReply([]) : { hang: true },
+		);
+		runtime.monotonic = undefined;
+		const startedAt = performance.now() - WORK_RECALL_DEADLINE_MS + 200;
+		expect(
+			await workRecall(runtime, { ...session, output: OUTPUT, startedAt }),
+		).toEqual({});
+		expect(performance.now() - startedAt).toBeLessThan(
+			WORK_RECALL_DEADLINE_MS + 300,
+		);
+	});
+});
+
+describe("precision of recall during work", () => {
+	/**
+	 * Reply like the service: the facts that share most words with the query first, then other
+	 * facts up to three, as a semantic match can give them.
+	 */
+	const service: FakeHandler = (request) => {
+		const words = (request.body as { query: string }).query.split(" ");
+		/** Number of query words that `fact` holds. */
+		const score = (fact: (typeof FACTS)[number]) =>
+			words.filter((word) =>
+				`${fact.condition} ${fact.conclusion}`.includes(word),
+			).length;
+		return recallReply(
+			[...FACTS].sort((a, b) => score(b) - score(a)).slice(0, 3),
+		);
+	};
+
+	/** Conclusions that one failure injects in a new session. */
+	async function injected(output: string): Promise<string[]> {
+		let calls = 0;
+		const { fail } = await openTurn((request) =>
+			calls++ === 0 ? recallReply([]) : service(request),
+		);
+		const { context } = await fail(output);
+		return FACTS.filter((fact) => context?.includes(fact.conclusion)).map(
+			(fact) => fact.conclusion,
+		);
+	}
+
+	it("finds at least 18 of 20 failures with a memory, and nothing wrong", async () => {
+		const known = FAILURES.filter((item) => item.fact !== null);
+		expect(known).toHaveLength(20);
+		let hits = 0;
+		for (const { output, fact } of known) {
+			const found = await injected(output);
+			const expected = FACTS[fact ?? -1]?.conclusion;
+			expect(found.filter((text) => text !== expected)).toEqual([]);
+			hits += found.length;
+		}
+		expect(hits).toBeGreaterThanOrEqual(18);
+	}, 60_000);
+
+	it("injects nothing in 20 failures without a memory", async () => {
+		const unknown = FAILURES.filter((item) => item.fact === null);
+		expect(unknown).toHaveLength(20);
+		for (const { output } of unknown)
+			expect({ output, found: await injected(output) }).toEqual({
+				output,
+				found: [],
+			});
+	}, 60_000);
+});

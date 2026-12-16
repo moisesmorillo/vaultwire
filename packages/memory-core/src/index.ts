@@ -107,3 +107,8 @@ export {
 	MemoryRecallToolInputSchema,
 	type MemoryToolDefinition,
 } from "@memory-core/tools";
+export {
+	type FailedCommand,
+	WORK_RECALL_DEADLINE_MS,
+	workRecall,
+} from "@memory-core/work-recall";
