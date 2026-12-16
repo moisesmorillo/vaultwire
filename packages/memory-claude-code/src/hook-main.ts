@@ -1,11 +1,10 @@
 /**
- * Process entry of every hook command: `node dist/hook.js <event>`. It follows the hook exit
- * contract of the core: await the result, write it, settle pending core work, then exit 0.
- * The process table read and the runtime build start at module load, in parallel with the input
- * read. Worst case before exit: process table 1 s (two reads), the core call (recall, session
- * preparation and flush 1.5 s each, observer lock wait 2 s), then two settle waits of 5 s each.
- * The transcript read of the first
- * prompt of a host session runs in parallel with the recall and ends 1 s after its own start.
+ * Process entry of the two command hooks: `node dist/hook.js SessionStart` and
+ * `node dist/hook.js PromptCheck`. Every other event goes to the memory server. It follows the
+ * hook exit contract of the core: await the result, write it, settle pending core work, then
+ * exit 0. The process table read and the runtime build start at module load, in parallel with
+ * the input read. Worst case before exit: process table 1 s (two reads), then the session
+ * preparation (1.5 s) or the server check (3.2 s), then two settle waits of 5 s each.
  * @packageDocumentation
  */
 import "@memory-claude-code/stdout-guard";
@@ -20,7 +19,7 @@ import {
 	startRetryProcess,
 } from "@vaultwire/memory-core";
 
-/** Start of the recall deadline: module evaluation of this entry. */
+/** Start of the preparation budget: module evaluation of this entry. */
 const startedAt = performance.now();
 
 /** Session key of the Claude Code process above this hook. The read starts now. */

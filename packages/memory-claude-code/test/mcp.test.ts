@@ -255,7 +255,7 @@ describe("memory MCP server", () => {
 		}
 	});
 
-	it("resolves the session key again on each call until it finds one, then keeps it", async () => {
+	it("resolves the session key again on each call, because a first key can be a guess", async () => {
 		const runtime = await testRuntime();
 		const { path } = await makeRepository();
 		await startSession(runtime, path, "claude-9");
@@ -279,7 +279,7 @@ describe("memory MCP server", () => {
 		expect((await call()).reason).toBe("session_not_started");
 		expect((await call()).reason).toBe("memory_unavailable");
 		expect((await call()).reason).toBe("memory_unavailable");
-		expect(calls).toBe(2);
+		expect(calls).toBe(3);
 	});
 
 	it("refuses memory_propose with memory_unavailable in a repository without enrollment", async () => {

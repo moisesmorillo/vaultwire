@@ -1,9 +1,18 @@
+import { utimes } from "node:fs/promises";
+import { join } from "node:path";
+import {
+	hostMarkedAt,
+	hostMarkerDirectory,
+	markHost,
+} from "@memory-claude-code/host-marker";
 import {
 	claudeAncestor,
+	createServerKeys,
 	hookSessionKey,
 	parseProcessTable,
 	serverSessionKey,
 } from "@memory-claude-code/host-process";
+import { testRuntime } from "@vaultwire/memory-core/testing";
 import { describe, expect, it } from "vitest";
 
 /** Process table text in the `ps -A -o pid=,ppid=,comm=` format. */
@@ -180,5 +189,88 @@ describe("serverSessionKey", () => {
 		expect(
 			await serverSessionKey(810, async () => undefined, files(), NOW),
 		).toEqual({ ok: false, reason: "process_table" });
+	});
+});
+
+describe("createServerKeys", () => {
+	/** Tree of a host that is not named `claude`, inside an outer Claude Code session. */
+	const NESTED =
+		"  500 1 10:00 claude\n  700 500 05:00 host\n  810 700 01:00 node\n";
+
+	/** Times of the marker and of the state file by session key, and the read count. */
+	function keysFixture(table = NESTED) {
+		const marked = new Map<string, number>();
+		const written = new Map<string, number>();
+		const reads = { count: 0 };
+		const keys = createServerKeys({
+			pid: 810,
+			read: async () => {
+				reads.count += 1;
+				return table;
+			},
+			markedAt: async (key) => marked.get(key),
+			writtenAt: async (key) => written.get(key),
+		});
+		return { keys, marked, written, reads };
+	}
+
+	it("gives an event the nearest process name, and keeps no key without a marker", async () => {
+		const { keys, marked, written } = keysFixture();
+		expect(await keys.proved()).toBeUndefined();
+		expect(await keys.forEvent()).toBe("claude-500");
+		// The event writes the state file of that key. It proves nothing about the host.
+		written.set("claude-500", Date.now());
+		expect(await keys.forEvent()).toBe("claude-500");
+		// The late `SessionStart` hook then names the real host.
+		marked.set("claude-700", Date.now());
+		expect(await keys.forEvent()).toBe("claude-700");
+		expect(await keys.proved()).toBe("claude-700");
+	});
+
+	it("keeps the key of a marker and reads no process table again", async () => {
+		const { keys, marked, reads } = keysFixture();
+		marked.set("claude-700", Date.now());
+		expect(await keys.forEvent()).toBe("claude-700");
+		expect(await keys.forEvent()).toBe("claude-700");
+		expect(await keys.proved()).toBe("claude-700");
+		expect(reads.count).toBe(1);
+	});
+
+	it("ignores a marker that is older than its process", async () => {
+		const { keys, marked } = keysFixture();
+		marked.set("claude-700", Date.now() - 60 * 60_000);
+		expect(await keys.proved()).toBeUndefined();
+	});
+
+	it("ignores the inherited CLAUDE_PID of an outer session", async () => {
+		const { keys } = keysFixture(
+			"  400 1 20:00 claude\n  500 400 10:00 claude\n  810 500 01:00 node\n",
+		);
+		const before = process.env.CLAUDE_PID;
+		process.env.CLAUDE_PID = "400";
+		try {
+			expect(await keys.forEvent()).toBe("claude-500");
+		} finally {
+			if (before === undefined) delete process.env.CLAUDE_PID;
+			else process.env.CLAUDE_PID = before;
+		}
+	});
+});
+
+describe("hostMarkedAt", () => {
+	it("gives the time of the marker, and each new mark renews it", async () => {
+		const runtime = await testRuntime();
+		expect(await hostMarkedAt(runtime, "claude-1")).toBeUndefined();
+		await markHost(runtime, "claude-1");
+		const old = new Date(Date.now() - 60_000);
+		await utimes(join(hostMarkerDirectory(runtime), "claude-1"), old, old);
+		expect(await hostMarkedAt(runtime, "claude-1")).toBeCloseTo(
+			old.getTime(),
+			-2,
+		);
+		await markHost(runtime, "claude-1");
+		expect(await hostMarkedAt(runtime, "claude-1")).toBeGreaterThan(
+			Date.now() - 30_000,
+		);
 	});
 });
