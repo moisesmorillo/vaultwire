@@ -25,7 +25,8 @@ The core gives:
   `observeTest` returns the reason of a skip.
 - `enrollCommand` and `flushCommand` for the commands that a host shows to the user. Without an
   argument they name the program on `PATH`. With the absolute path of a host program bundle,
-  they give `node "<path>" enroll` and `node "<path>" flush`.
+  they give `node "<path>" enroll` and `node "<path>" flush`. In the bundles of a published
+  package, the build sets `VAULTWIRE_MEMORY_PACKAGE`, and both give `npx` with the exact version.
 - `prepareSession` at session start. It refreshes the token and runs the handshake, so the first
   automatic recall sends one request only. It starts no turn and writes nothing in a checkout
   without enrollment.
@@ -43,6 +44,8 @@ The core gives:
 - `enroll`, `disconnect` and the `vaultwire-memory` program (`enroll`, `status`, `disconnect`, `flush`).
   `flush` skips each session whose core state changed in the last 5 minutes, because a live
   host session can still own it, and prints the count. `flush --all` sends every session.
+  `enroll` asks for the service address one time on each computer and stores it. Without a
+  terminal, it prints the complete command with `--origin` and ends with exit code 1.
 - `settlePendingFlush` and `settlePendingRefresh` for the hook exit contract below.
   `settlePendingFlush` also waits for the local state writes of an automatic recall.
 - `hostSessionOf` for a process that shares the session key with the hooks but never sees the
