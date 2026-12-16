@@ -156,6 +156,10 @@ function recallResult(outcome: DeliberateOutcome): PiToolResult {
  * - Tools `memory_propose` and `memory_recall`: local staging and deliberate recall, with the
  *   core result shapes. A refusal is an error result for the model.
  *
+ * Pi makes every getter of `ctx` throw after `/new`, `/resume`, `/fork` or `/reload`, and an
+ * unhandled rejection ends Pi. So each handler reads the session context before its first wait,
+ * and no background promise reads `ctx` outside a `try`.
+ *
  * Esc stops the wait for a recall. It does not stop a propose, because the core may already
  * stage the entry.
  */
@@ -216,13 +220,14 @@ export function registerMemoryExtension(
 		if (source === "extension") return undefined;
 		const startedAt = core.clock();
 		try {
+			const context = sessionContext(ctx);
 			const memory = await runtime();
 			if (!memory) return undefined;
-			core.readiness(memory).touch(ctx.cwd);
+			core.readiness(memory).touch(context.cwd);
 			await untilAborted(preparing, ctx.signal, undefined);
 			const outcome = await untilAborted(
 				core.automaticRecall(memory, {
-					...sessionContext(ctx),
+					...context,
 					turnId: core.newTurnId(),
 					prompt: event.prompt,
 					startedAt,
@@ -251,13 +256,15 @@ export function registerMemoryExtension(
 		/** Preparation that a start without a UI waits for, also after a failed flush. */
 		let held: Promise<unknown> | undefined;
 		try {
+			const context = sessionContext(ctx);
 			const memory = await runtime();
 			if (!memory) return undefined;
-			const context = sessionContext(ctx);
 			preparing = core.prepareSession(memory, context).catch(() => {});
 			if (!ctx.hasUI) held = preparing;
 			// The handshake of the preparation opens the connection that the start then keeps.
-			void preparing.then(() => core.readiness(memory).start(ctx.cwd));
+			void preparing
+				.then(() => core.readiness(memory).start(context.cwd))
+				.catch(() => {});
 			const currentKey = context.sessionKey;
 			await markLive(memory, currentKey, owner).catch(() => {});
 			const deadline = core.clock() + FLUSH_BUDGET_MS;
@@ -279,7 +286,7 @@ export function registerMemoryExtension(
 				if (budgetMs <= 0) break;
 				const report = await core.flushStaged(
 					memory,
-					{ sessionKey: key, hostSessionId: key, cwd: ctx.cwd },
+					{ sessionKey: key, hostSessionId: key, cwd: context.cwd },
 					{ budgetMs, currentBindingOnly: true },
 				);
 				if (!report.message) continue;
@@ -300,10 +307,10 @@ export function registerMemoryExtension(
 
 	pi.on("agent_settled", async (_event, ctx) => {
 		try {
+			const context = sessionContext(ctx);
 			const memory = await runtime();
 			if (!memory) return undefined;
-			const context = sessionContext(ctx);
-			core.readiness(memory).touch(ctx.cwd);
+			core.readiness(memory).touch(context.cwd);
 			void sendStaged(memory, context, ctx);
 		} catch {
 			// The entries stay staged for the next turn end.
@@ -316,13 +323,10 @@ export function registerMemoryExtension(
 		const command = (event.input as { command?: unknown } | null)?.command;
 		if (typeof command !== "string") return undefined;
 		try {
+			const context = sessionContext(ctx);
+			const run = bashRun(command, event.structuredContent, ctx.signal);
 			const memory = await runtime();
-			if (memory)
-				await core.observeTest(
-					memory,
-					sessionContext(ctx),
-					bashRun(command, event.structuredContent, ctx.signal),
-				);
+			if (memory) await core.observeTest(memory, context, run);
 		} catch {
 			// A lost observation only makes a later test citation fail attestation.
 		}
