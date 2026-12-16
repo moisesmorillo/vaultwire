@@ -3,7 +3,7 @@
  * request costs almost nothing, so a host that sends three requests in sequence still meets its
  * recall deadline. This run adds the round-trip time and the service time of a deployed Worker.
  * Each session holds prompts that expect an injection and captures, in turns, and one plain Bash
- * command in each turn. Pi runs in print mode, so its first prompt follows the session start
+ * command in each turn, then a failed command with a new error signature. Pi runs in print mode, so its first prompt follows the session start
  * without a gap. One more session per host has an idle gap and then an expired token.
  *
  * The result holds host names, route paths, counts and times only. The run starts its own local Worker and
@@ -70,6 +70,7 @@ export const DELAYED_LIMITS = {
 	promptP95: 1_000,
 	turnEndP95: 150,
 	bashP95: 30,
+	failedP95: 1_000,
 } as const;
 
 /** Options of {@link runDelayedNetwork}. */
@@ -138,6 +139,10 @@ export interface DelayedHostResult {
 	stopMs: number[];
 	/** Wall time of each plain Bash command event, in milliseconds. */
 	bashMs: number[];
+	/** Wall time of each failed command event, in milliseconds. Each one makes a recall. */
+	failedMs: number[];
+	/** Sessions in which a failed command injected its fact. */
+	failuresInjected: number;
 	/** Entries that stay staged when the last session ends. */
 	stagedAtEnd: number;
 	/** Entries that stay staged after the wait for the background retry. */
@@ -214,6 +219,8 @@ async function runHost(
 		promptMs: [],
 		stopMs: [],
 		bashMs: [],
+		failedMs: [],
+		failuresInjected: 0,
 		stagedAtEnd: 0,
 		stagedAfterRetry: 0,
 		failures: 0,
@@ -231,16 +238,20 @@ async function runHost(
 			sessionStart: options.sessionStart,
 			piPrintMode: true,
 			plainBash: true,
+			failedBash: true,
 			timingsPath,
 		});
 		if (output.observations[0]?.prompt.injected)
 			result.firstPromptInjected += 1;
 		if (output.sessionStartMs !== null)
 			result.sessionStartMs.push(output.sessionStartMs);
+		if (output.observations.some((turn) => turn.test?.facts.includes("mf17")))
+			result.failuresInjected += 1;
 		for (const turn of output.observations) {
 			result.promptMs.push(turn.prompt.latencyMs);
 			result.stopMs.push(turn.stop.latencyMs);
 			if (turn.bash) result.bashMs.push(turn.bash.latencyMs);
+			if (turn.test) result.failedMs.push(turn.test.latencyMs);
 			result.failures += turn.hookFailures;
 			if (turn.action !== "recall") continue;
 			result.expectedInjections += 1;
@@ -383,6 +394,11 @@ export function failedDelayedGates(result: DelayedHostResult): string[] {
 			percentile(result.stopMs, 0.95) < DELAYED_LIMITS.turnEndP95,
 		],
 		["bash_p95", percentile(result.bashMs, 0.95) < DELAYED_LIMITS.bashP95],
+		[
+			"failed_p95",
+			percentile(result.failedMs, 0.95) < DELAYED_LIMITS.failedP95,
+		],
+		["failed_injected", result.failuresInjected === result.sessions],
 		["staged", result.stagedAfterRetry === 0],
 		["failures", result.failures === 0],
 		["gaps", result.gaps?.injected.every(Boolean) ?? true],
@@ -402,11 +418,11 @@ function spread(values: readonly number[]): string {
 /** Markdown table of the results, with one row per host and no text from a host. */
 export function delayedTable(results: readonly DelayedHostResult[]): string {
 	return [
-		"| Host | First prompt injected | All injected | Session start ms (p50 / p95 / max) | Prompt ms | Turn end ms | Plain Bash ms | Staged at end | Staged after send | Failed gates |",
-		"|---|---|---|---|---|---|---|---|---|---|",
+		"| Host | First prompt injected | All injected | Session start ms (p50 / p95 / max) | Prompt ms | Turn end ms | Plain Bash ms | Failed command ms | Failure injected | Staged at end | Staged after send | Failed gates |",
+		"|---|---|---|---|---|---|---|---|---|---|---|---|",
 		...results.map(
 			(result) =>
-				`| ${result.host} | ${result.firstPromptInjected}/${result.sessions} | ${result.injections}/${result.expectedInjections} | ${spread(result.sessionStartMs)} | ${spread(result.promptMs)} | ${spread(result.stopMs)} | ${spread(result.bashMs)} | ${result.stagedAtEnd} | ${result.stagedAfterRetry} | ${failedDelayedGates(result).join(", ") || "none"} |`,
+				`| ${result.host} | ${result.firstPromptInjected}/${result.sessions} | ${result.injections}/${result.expectedInjections} | ${spread(result.sessionStartMs)} | ${spread(result.promptMs)} | ${spread(result.stopMs)} | ${spread(result.bashMs)} | ${spread(result.failedMs)} | ${result.failuresInjected}/${result.sessions} | ${result.stagedAtEnd} | ${result.stagedAfterRetry} | ${failedDelayedGates(result).join(", ") || "none"} |`,
 		),
 	].join("\n");
 }
