@@ -18,6 +18,13 @@ type RecallPrompt = Readonly<{
 	semantic?: readonly number[];
 }>;
 
+/** One prompt of {@link NEIGHBOUR_SET}. `hits` gives the score of each fact in `semantic` form. */
+type NeighbourPrompt = Omit<RecallPrompt, "semantic"> &
+	Readonly<{
+		/** At most eight facts with a score of 0.5 or more, best first: fact index and score. */
+		hits: readonly (readonly [fact: number, score: number])[];
+	}>;
+
 /** One set: condition and conclusion of each fact, and the prompts. */
 export type RecallPromptSet = Readonly<{
 	facts: readonly (readonly [condition: string, conclusion: string])[];
@@ -411,6 +418,697 @@ export const SEMANTIC_SET: RecallPromptSet = {
 			query: "Sube precio plan básico",
 			fact: 7,
 			semantic: [],
+		},
+	],
+};
+
+/**
+ * Set whose facts name files, with prompts that name another file, mostly in the same folder.
+ * bge-m3 scored it on 2026-12-16. The text of a path is close in meaning to each path of its
+ * folder, so a prompt without a fact still gets hits.
+ */
+export const NEIGHBOUR_SET: Readonly<{
+	facts: RecallPromptSet["facts"];
+	prompts: readonly NeighbourPrompt[];
+}> = {
+	facts: [
+		[
+			"When tools/evening/stickers.ts fails with exit code 3",
+			"Set STICKER_PRINTER=two before the run. The old printer was removed from the print server.",
+		],
+		[
+			"When tools/evening/accounts.ts stops with AccountsClosedError",
+			"Delete the local snapshot and run it again. The snapshot is valid for one day only.",
+		],
+		[
+			"Cuando tools/evening/limits.ts falla con un límite agotado",
+			"Usar el límite de 900 por hora. El partner lo cambió y el script todavía usa el valor viejo.",
+		],
+		[
+			"When a CSV file of the partner has broken accents",
+			"Read it as latin-1. The partner never sends UTF-8.",
+		],
+		[
+			"When an amount shows on a screen",
+			"Format it with formatMoney from src/lib/money.ts. It knows the currency of each shop.",
+		],
+		[
+			"Cuando un módulo nuevo lee la configuración",
+			"Leerla con loadSettings y nunca con process.env. El arranque valida los valores una sola vez.",
+		],
+		[
+			"When src/jobs/mailer.ts sends the same email twice",
+			"Take the lock in src/jobs/lock.ts first. Two workers can read the same row.",
+		],
+		[
+			"When a script of the repository runs on a laptop",
+			"Start the local database first with bun run db:up. Every script reads the shops table.",
+		],
+		[
+			"When tests/billing/refund.spec.ts times out",
+			"Raise the queue delay to 5 seconds. The fake bank answers slowly on purpose.",
+		],
+		[
+			"Al editar config/regions/mexico.yaml",
+			"Correr bun run regions:check después. El archivo alimenta los impuestos de cada estado.",
+		],
+		[
+			"When packages/ui/src/Modal.tsx loses the focus",
+			"Render it in the portal root. The focus trap needs one root element.",
+		],
+		[
+			"When a service reads process.env at import time",
+			"Read it inside the handler. The worker has no environment before the first request.",
+		],
+		[
+			"When a public endpoint returns a list",
+			"Use the cursor helper of src/http/paginate.ts. An offset is too slow on the orders table.",
+		],
+		[
+			"Cuando una fecha llega sin zona horaria",
+			"Tratarla como hora de Monterrey. El proveedor nunca envía la zona.",
+		],
+		[
+			"When seed.sql fails on a new machine",
+			"Create the role shop_admin first. The seed grants rights to it.",
+		],
+		[
+			"When a test needs a logged-in user",
+			"Use loginAs from test/helpers/session.ts. It skips the captcha.",
+		],
+		[
+			"Cuando un formulario valida un RFC",
+			"Usar el esquema de src/validation/taxId.ts. Acepta personas físicas y morales.",
+		],
+		[
+			"When a component shows a relative time",
+			"Use the hook in src/hooks/useNow.ts. It updates one time per minute for the whole page.",
+		],
+		[
+			"When a command writes a large report",
+			"Stream the rows with lib/export/stream.py. The server kills a process above 2 GB.",
+		],
+		[
+			"Al enviar un mensaje de WhatsApp",
+			"Pasar por la cola de src/queue/outbox.ts. El proveedor limita a 20 mensajes por segundo.",
+		],
+	],
+	prompts: [
+		{
+			prompt:
+				"Corre `bun tools/evening/boxes.ts` y dime por qué falla. No cambies archivos.",
+			query: "tools/evening/boxes.ts Corre dime falla cambies archivos",
+			fact: null,
+			hits: [[2, 0.541]],
+		},
+		{
+			prompt:
+				"Run bun tools/evening/boxes.ts and tell me why it fails. Do not change any file.",
+			query: "tools/evening/boxes.ts tell fails change file",
+			fact: null,
+			hits: [
+				[2, 0.568],
+				[0, 0.561],
+				[1, 0.561],
+				[10, 0.504],
+			],
+		},
+		{
+			prompt: "What does tools/evening/boxes.ts do?",
+			query: "tools/evening/boxes.ts",
+			fact: null,
+			hits: [
+				[1, 0.576],
+				[0, 0.55],
+				[2, 0.52],
+				[10, 0.52],
+				[6, 0.504],
+			],
+		},
+		{
+			prompt: "Explica qué hace tools/evening/trucks.ts",
+			query: "tools/evening/trucks.ts Explica hace",
+			fact: null,
+			hits: [
+				[2, 0.534],
+				[1, 0.531],
+				[0, 0.521],
+			],
+		},
+		{
+			prompt: "Add a --dry-run flag to tools/evening/trucks.ts",
+			query: "--dry-run tools/evening/trucks.ts flag",
+			fact: null,
+			hits: [
+				[0, 0.576],
+				[1, 0.534],
+				[2, 0.521],
+				[10, 0.508],
+			],
+		},
+		{
+			prompt: "Agrega una prueba para tools/evening/stops.ts",
+			query: "tools/evening/stops.ts Agrega prueba",
+			fact: null,
+			hits: [
+				[1, 0.597],
+				[0, 0.592],
+				[2, 0.547],
+				[15, 0.546],
+				[10, 0.505],
+			],
+		},
+		{
+			prompt: "Rename the variable total in tools/evening/boxes.ts",
+			query: "tools/evening/boxes.ts Rename variable total",
+			fact: null,
+			hits: [
+				[1, 0.531],
+				[2, 0.508],
+			],
+		},
+		{
+			prompt: "Refactor src/jobs/reports.ts into two functions",
+			query: "src/jobs/reports.ts Refactor functions",
+			fact: null,
+			hits: [
+				[6, 0.557],
+				[12, 0.506],
+			],
+		},
+		{
+			prompt: "Revisa src/jobs/cleanup.ts y dime si hay errores",
+			query: "src/jobs/cleanup.ts Revisa dime errores",
+			fact: null,
+			hits: [
+				[6, 0.554],
+				[1, 0.512],
+			],
+		},
+		{
+			prompt: "Why does src/lib/dates.ts export two helpers?",
+			query: "src/lib/dates.ts export helpers",
+			fact: null,
+			hits: [
+				[4, 0.541],
+				[17, 0.507],
+				[15, 0.503],
+				[12, 0.501],
+			],
+		},
+		{
+			prompt: "tools/evening/boxes.ts",
+			query: "tools/evening/boxes.ts",
+			fact: null,
+			hits: [
+				[1, 0.576],
+				[0, 0.55],
+				[2, 0.52],
+				[10, 0.52],
+				[6, 0.504],
+			],
+		},
+		{
+			prompt: "Run tests/billing/invoice.spec.ts",
+			query: "tests/billing/invoice.spec.ts",
+			fact: null,
+			hits: [
+				[4, 0.518],
+				[8, 0.511],
+				[16, 0.504],
+				[15, 0.5],
+			],
+		},
+		{
+			prompt: "Corre tests/billing/invoice.spec.ts y explica el resultado",
+			query: "tests/billing/invoice.spec.ts Corre explica resultado",
+			fact: null,
+			hits: [[8, 0.536]],
+		},
+		{
+			prompt: "Open config/regions/peru.yaml and sort the keys",
+			query: "config/regions/peru.yaml Open sort keys",
+			fact: null,
+			hits: [[9, 0.563]],
+		},
+		{
+			prompt: "Crea config/regions/chile.yaml con los mismos campos",
+			query: "config/regions/chile.yaml Crea mismos campos",
+			fact: null,
+			hits: [[9, 0.633]],
+		},
+		{
+			prompt: "Add a loading state to packages/ui/src/Button.tsx",
+			query: "packages/ui/src/Button.tsx loading state",
+			fact: null,
+			hits: [
+				[10, 0.53],
+				[17, 0.525],
+			],
+		},
+		{
+			prompt: "Cambia el color de packages/ui/src/Badge.tsx a verde",
+			query: "packages/ui/src/Badge.tsx Cambia color verde",
+			fact: null,
+			hits: [[10, 0.509]],
+		},
+		{
+			prompt: "Write docs for src/http/headers.ts",
+			query: "src/http/headers.ts Write docs",
+			fact: null,
+			hits: [
+				[6, 0.543],
+				[12, 0.538],
+				[17, 0.519],
+				[15, 0.508],
+			],
+		},
+		{
+			prompt: "Explain schema.sql",
+			query: "schema.sql Explain",
+			fact: null,
+			hits: [[14, 0.508]],
+		},
+		{
+			prompt: "Why does Button.tsx render twice?",
+			query: "Button.tsx render twice",
+			fact: null,
+			hits: [
+				[10, 0.546],
+				[6, 0.535],
+			],
+		},
+		{
+			prompt: "Run tests/shipping/label.spec.ts and tell me why it fails",
+			query: "tests/shipping/label.spec.ts tell fails",
+			fact: null,
+			hits: [[0, 0.503]],
+		},
+		{
+			prompt: "Run test/api/orders.test.ts",
+			query: "test/api/orders.test.ts",
+			fact: null,
+			hits: [
+				[12, 0.562],
+				[6, 0.519],
+				[15, 0.509],
+			],
+		},
+		{
+			prompt: "Explain src/hooks/useCart.ts",
+			query: "src/hooks/useCart.ts Explain",
+			fact: null,
+			hits: [
+				[17, 0.593],
+				[1, 0.518],
+				[4, 0.507],
+				[6, 0.505],
+			],
+		},
+		{
+			prompt: "Explica qué hace src/validation/email.ts",
+			query: "src/validation/email.ts Explica hace",
+			fact: null,
+			hits: [
+				[16, 0.633],
+				[6, 0.607],
+				[4, 0.525],
+				[15, 0.521],
+			],
+		},
+		{
+			prompt: "Rename a function in src/queue/retry.ts",
+			query: "src/queue/retry.ts Rename function",
+			fact: null,
+			hits: [],
+		},
+		{
+			prompt: "Corre lib/export/zip.py",
+			query: "lib/export/zip.py Corre",
+			fact: null,
+			hits: [[18, 0.568]],
+		},
+		{
+			prompt: "Fix the types of src/components/Footer.tsx",
+			query: "src/components/Footer.tsx types",
+			fact: null,
+			hits: [[10, 0.52]],
+		},
+		{
+			prompt: "Corrige el formato de src/pages/about.tsx",
+			query: "src/pages/about.tsx Corrige formato",
+			fact: null,
+			hits: [
+				[12, 0.536],
+				[4, 0.534],
+				[10, 0.526],
+				[16, 0.519],
+				[17, 0.504],
+			],
+		},
+		{
+			prompt: "Delete test/helpers/old.ts",
+			query: "test/helpers/old.ts Delete",
+			fact: null,
+			hits: [
+				[0, 0.594],
+				[15, 0.56],
+				[1, 0.539],
+			],
+		},
+		{
+			prompt: "scripts/deploy/prod.sh",
+			query: "scripts/deploy/prod.sh",
+			fact: null,
+			hits: [
+				[18, 0.523],
+				[7, 0.505],
+			],
+		},
+		{
+			prompt: "Add a comment to src/api/health.ts",
+			query: "src/api/health.ts comment",
+			fact: null,
+			hits: [
+				[6, 0.547],
+				[15, 0.543],
+				[12, 0.529],
+				[17, 0.529],
+				[16, 0.508],
+			],
+		},
+		{
+			prompt: "tools/evening/stickers.ts fails again, why?",
+			query: "tools/evening/stickers.ts fails",
+			fact: 0,
+			hits: [
+				[0, 0.715],
+				[1, 0.646],
+				[2, 0.559],
+			],
+		},
+		{
+			prompt: "Corre tools/evening/accounts.ts y dime por qué falla",
+			query: "tools/evening/accounts.ts Corre dime falla",
+			fact: 1,
+			hits: [
+				[1, 0.632],
+				[2, 0.578],
+				[0, 0.575],
+				[4, 0.532],
+				[10, 0.517],
+			],
+		},
+		{
+			prompt: "¿Por qué tools/evening/limits.ts se queda sin límite?",
+			query: "tools/evening/limits.ts queda límite",
+			fact: 2,
+			hits: [
+				[2, 0.724],
+				[1, 0.613],
+				[0, 0.605],
+				[10, 0.53],
+				[4, 0.526],
+				[19, 0.504],
+			],
+		},
+		{
+			prompt:
+				"src/import/orders.ts reads the partner CSV and the accents are broken",
+			query: "src/import/orders.ts reads partner accents broken",
+			fact: 3,
+			hits: [
+				[3, 0.64],
+				[6, 0.533],
+				[12, 0.513],
+			],
+		},
+		{
+			prompt:
+				"src/import/orders.ts lee el CSV del partner y los acentos salen rotos",
+			query: "src/import/orders.ts partner acentos salen rotos",
+			fact: 3,
+			hits: [
+				[3, 0.593],
+				[12, 0.548],
+				[6, 0.534],
+				[4, 0.508],
+				[0, 0.501],
+				[10, 0.5],
+			],
+		},
+		{
+			prompt: "Show the amount of the order on the screen src/pages/cart.tsx",
+			query: "src/pages/cart.tsx Show amount order screen",
+			fact: 4,
+			hits: [
+				[4, 0.623],
+				[12, 0.529],
+				[17, 0.511],
+			],
+		},
+		{
+			prompt: "Muestra el monto del pedido en la pantalla src/pages/cart.tsx",
+			query: "src/pages/cart.tsx Muestra monto pedido pantalla",
+			fact: 4,
+			hits: [
+				[4, 0.582],
+				[10, 0.536],
+				[12, 0.511],
+			],
+		},
+		{
+			prompt: "Crea el módulo src/modules/coupons.ts y lee su configuración",
+			query: "src/modules/coupons.ts Crea módulo configuración",
+			fact: 5,
+			hits: [[4, 0.513]],
+		},
+		{
+			prompt: "src/jobs/invoices.ts sends the same email twice",
+			query: "src/jobs/invoices.ts sends email twice",
+			fact: 6,
+			hits: [[6, 0.757]],
+		},
+		{
+			prompt: "The customer gets the same email two times",
+			query: "customer gets email times",
+			fact: 6,
+			hits: [
+				[6, 0.533],
+				[17, 0.506],
+			],
+		},
+		{
+			prompt: "src/jobs/mailer.ts manda dos veces el mismo correo",
+			query: "src/jobs/mailer.ts manda veces mismo correo",
+			fact: 6,
+			hits: [
+				[6, 0.757],
+				[1, 0.506],
+			],
+		},
+		{
+			prompt: "The accents of the partner file are broken",
+			query: "accents partner file broken",
+			fact: 3,
+			hits: [[3, 0.683]],
+		},
+		{
+			prompt: "tests/billing/refund.spec.ts times out on my machine",
+			query: "tests/billing/refund.spec.ts times machine",
+			fact: 8,
+			hits: [
+				[8, 0.642],
+				[4, 0.56],
+				[2, 0.551],
+				[0, 0.544],
+				[1, 0.508],
+				[6, 0.5],
+			],
+		},
+		{
+			prompt: "La prueba refund.spec.ts agota el tiempo",
+			query: "refund.spec.ts prueba agota tiempo",
+			fact: 8,
+			hits: [
+				[8, 0.618],
+				[2, 0.58],
+				[1, 0.555],
+				[0, 0.514],
+				[17, 0.508],
+			],
+		},
+		{
+			prompt: "Cambia la tasa en config/regions/mexico.yaml",
+			query: "config/regions/mexico.yaml Cambia tasa",
+			fact: 9,
+			hits: [[9, 0.662]],
+		},
+		{
+			prompt: "El componente Modal.tsx pierde el foco al abrir",
+			query: "Modal.tsx componente pierde foco abrir",
+			fact: 10,
+			hits: [[10, 0.722]],
+		},
+		{
+			prompt: "The dialog loses the focus when it opens",
+			query: "dialog loses focus opens",
+			fact: 10,
+			hits: [[10, 0.571]],
+		},
+		{
+			prompt: "src/services/mail.ts reads process.env at the top of the file",
+			query: "src/services/mail.ts process.env reads file",
+			fact: 11,
+			hits: [
+				[6, 0.595],
+				[11, 0.588],
+				[18, 0.526],
+				[5, 0.503],
+			],
+		},
+		{
+			prompt: "src/services/mail.ts lee process.env al importar y da undefined",
+			query: "src/services/mail.ts process.env importar undefined",
+			fact: 11,
+			hits: [
+				[11, 0.543],
+				[6, 0.523],
+			],
+		},
+		{
+			prompt:
+				"Add GET /orders in src/routes/orders.ts, it returns the list of orders",
+			query: "src/routes/orders.ts returns list orders",
+			fact: 12,
+			hits: [
+				[12, 0.621],
+				[6, 0.521],
+			],
+		},
+		{
+			prompt:
+				"Agrega en src/routes/orders.ts un endpoint público que devuelve la lista de pedidos",
+			query:
+				"src/routes/orders.ts Agrega endpoint público devuelve lista pedidos",
+			fact: 12,
+			hits: [[12, 0.648]],
+		},
+		{
+			prompt: "src/import/shipments.ts recibe una fecha sin zona horaria",
+			query: "src/import/shipments.ts recibe fecha zona horaria",
+			fact: 13,
+			hits: [
+				[13, 0.539],
+				[17, 0.538],
+				[4, 0.512],
+			],
+		},
+		{
+			prompt: "src/import/shipments.ts gets a date without a time zone",
+			query: "src/import/shipments.ts gets date without time zone",
+			fact: 13,
+			hits: [[13, 0.553]],
+		},
+		{
+			prompt: "db/seed.sql fails on my new laptop",
+			query: "db/seed.sql fails laptop",
+			fact: 14,
+			hits: [
+				[14, 0.628],
+				[7, 0.508],
+			],
+		},
+		{
+			prompt: "Write test/api/profile.test.ts for a logged-in user",
+			query: "test/api/profile.test.ts Write logged-in user",
+			fact: 15,
+			hits: [
+				[15, 0.657],
+				[6, 0.512],
+			],
+		},
+		{
+			prompt:
+				"Escribe test/api/profile.test.ts con un usuario que ya inició sesión",
+			query: "test/api/profile.test.ts Escribe usuario inició sesión",
+			fact: 15,
+			hits: [
+				[15, 0.586],
+				[16, 0.505],
+			],
+		},
+		{
+			prompt: "Agrega la validación del RFC en src/pages/billing.tsx",
+			query: "src/pages/billing.tsx Agrega validación",
+			fact: 16,
+			hits: [
+				[16, 0.619],
+				[8, 0.532],
+				[9, 0.519],
+				[4, 0.512],
+				[15, 0.508],
+			],
+		},
+		{
+			prompt: "Validate the tax id in the form src/pages/billing.tsx",
+			query: "src/pages/billing.tsx Validate form",
+			fact: 16,
+			hits: [
+				[16, 0.619],
+				[4, 0.536],
+				[8, 0.501],
+			],
+		},
+		{
+			prompt: "Show the time since the last message in src/components/Chat.tsx",
+			query: "src/components/Chat.tsx Show time since last message",
+			fact: 17,
+			hits: [
+				[17, 0.613],
+				[19, 0.507],
+				[4, 0.505],
+			],
+		},
+		{
+			prompt: "Muestra hace cuánto llegó el mensaje en src/components/Chat.tsx",
+			query: "src/components/Chat.tsx Muestra hace cuánto llegó mensaje",
+			fact: 17,
+			hits: [
+				[17, 0.601],
+				[19, 0.59],
+			],
+		},
+		{
+			prompt: "cli/report.py writes a large report and the process dies",
+			query: "cli/report.py writes large report process dies",
+			fact: 18,
+			hits: [[18, 0.653]],
+		},
+		{
+			prompt: "cli/report.py genera un reporte muy grande y el proceso muere",
+			query: "cli/report.py genera reporte grande proceso muere",
+			fact: 18,
+			hits: [[18, 0.646]],
+		},
+		{
+			prompt: "Envía un mensaje de WhatsApp desde src/orders/ship.ts",
+			query: "WhatsApp src/orders/ship.ts Envía mensaje",
+			fact: 19,
+			hits: [
+				[19, 0.62],
+				[6, 0.518],
+			],
+		},
+		{
+			prompt: "Send a WhatsApp message from src/orders/ship.ts",
+			query: "WhatsApp src/orders/ship.ts Send message",
+			fact: 19,
+			hits: [
+				[19, 0.605],
+				[6, 0.537],
+				[4, 0.511],
+			],
 		},
 	],
 };

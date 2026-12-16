@@ -76,6 +76,8 @@ The query splits into at most 32 terms (`memoryQueryTerms`). A term is an identi
 - Another term matches as a whole word after accent and case folding, so `configuración` matches `configuracion`. Terms with the same folded form count once.
 - A record without a matched term is not a result. No match means no snippet.
 - An automatic recall needs more than one common word. A record without an identifier match needs two different matched words, or one matched word and a place in the semantic list. A place in the semantic list alone is enough, as in each kind of recall.
+- When the query names a file, a record that names only other files needs more for a place in the semantic list, in each kind of recall. The text of a path is close in meaning to other paths, so a query with `tools/evening/boxes.ts` would find each record about a file in `tools/evening`. A record whose condition names another file gets no place, because it applies to that file. A record whose conclusion names another file in the folder of a query file gets no place. A record whose conclusion names only files of other folders, such as a helper, needs a score of 0.57. Each of them still returns by its matched words. A record without a file name keeps the limit of 0.50, or needs 0.57 when the query holds only file names.
+- A file name is a path whose last segment has an extension, or a bare name with a common source extension. `process.env`, `Node.js` and a URL are not file names. `seed.sql` and `db/seed.sql` count as one file.
 - A deliberate recall needs one matched word, because the model chose the words. A `work` recall needs one too: its terms name a failure, a code such as `42P01` is one word here, and the host drops each record that does not name the failure.
 
 Ranking:
@@ -98,7 +100,7 @@ The semantic gate opens the semantic search only when all of these are true:
 
 The deadline is `min(550, budget_ms - 100)` ms from the time the Vault receives the request. A deliberate recall has no `budget_ms` and uses 550 ms. One timer covers the whole semantic search.
 
-The search embeds the query terms once with `@cf/baai/bge-m3` (1024 dimensions). Then it compares the query with the local vectors of both scopes (see Local vectors). It queries the Vectorize namespace of each scope whose local vectors are not complete, in parallel, with 8 hits per namespace. A hit joins a registry row only when the scope, the memory ID, the vault epoch and the revision of its metadata match the live row, and its score is at least 0.50. Vector metadata holds only `memory_id`, `rev` and `epoch`, never note text.
+The search embeds the query terms once with `@cf/baai/bge-m3` (1024 dimensions). Then it compares the query with the local vectors of both scopes (see Local vectors). It queries the Vectorize namespace of each scope whose local vectors are not complete, in parallel, with 8 hits per namespace. A hit joins a registry row only when the scope, the memory ID, the vault epoch and the revision of its metadata match the live row, and its score is at least 0.50. A query that names a file needs more on some records (see Search). Vector metadata holds only `memory_id`, `rev` and `epoch`, never note text.
 
 ### Local vectors
 

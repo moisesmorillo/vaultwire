@@ -19,6 +19,7 @@ import {
 } from "@worker/application/memory-recall";
 import {
 	LITERAL_SET,
+	NEIGHBOUR_SET,
 	type RecallPromptSet,
 	SEMANTIC_SET,
 } from "@worker/test-fixtures/recall-prompts";
@@ -49,6 +50,33 @@ function row(
 		conclusion,
 		...overrides,
 	};
+}
+
+/** Memory IDs of the project `hits` (candidate index and score) that join for `query`. */
+function joined(
+	query: string,
+	candidates: MemoryRecallCandidate[],
+	hits: readonly (readonly [index: number, score: number])[],
+): string[] {
+	return joinMemorySemanticHits(memoryQueryTerms(query), candidates, {
+		project: hits.flatMap(([index, score]) => {
+			const found = candidates[index];
+			return found
+				? [
+						{
+							vectorId: `vector-${index}`,
+							score,
+							metadata: {
+								memory_id: found.memoryId,
+								rev: found.rev,
+								epoch: found.epoch,
+							},
+						},
+					]
+				: [];
+		}),
+		general: [],
+	});
 }
 
 /** Rank `candidates` for `query` and return the memory IDs in order. The default is deliberate. */
@@ -302,9 +330,128 @@ describe("rankMemoryRecall precision", () => {
 		expect(kept(recalls(SEMANTIC_SET, true))).toBe(16);
 	});
 
+	/** Results of {@link NEIGHBOUR_SET} as fact indexes, with the measured scores. */
+	const nextToFiles = (kind: MemoryRecallKind) => {
+		const facts = NEIGHBOUR_SET.facts.map(([condition, conclusion], index) =>
+			row(index, condition, conclusion),
+		);
+		return NEIGHBOUR_SET.prompts.map(({ prompt, query, fact, hits }) => ({
+			prompt,
+			fact,
+			found: ranked(query, facts, joined(query, facts, hits), kind),
+		}));
+	};
+
+	it("gives no memory to a prompt about a file that no memory names", () => {
+		const results = nextToFiles("automatic");
+		expect(results.filter(({ fact }) => fact === null)).toHaveLength(31);
+		expect(noisy(results)).toEqual([]);
+	});
+
+	it("keeps the fact of each related prompt next to facts about files", () => {
+		const results = nextToFiles("automatic");
+		expect(results.filter(({ fact }) => fact !== null)).toHaveLength(34);
+		expect(kept(results)).toBe(34);
+	});
+
+	it("gives no memory to a deliberate query that is only another path", () => {
+		const paths = NEIGHBOUR_SET.prompts
+			.filter(({ query, fact }) => fact === null && !query.includes(" "))
+			.map(({ prompt }) => prompt);
+		expect(paths.length).toBeGreaterThanOrEqual(3);
+		expect(
+			noisy(nextToFiles("deliberate")).filter((prompt) =>
+				paths.includes(prompt),
+			),
+		).toEqual([]);
+	});
+
 	it("loses few related prompts when the search by meaning is late", () => {
 		expect(kept(recalls(LITERAL_SET, false))).toBeGreaterThanOrEqual(12);
 		expect(kept(recalls(SEMANTIC_SET, false))).toBeGreaterThanOrEqual(9);
+	});
+});
+
+describe("semantic hits and file names", () => {
+	/** Whether `query` keeps a semantic hit of `score` on the fact of both texts. */
+	const hit = (
+		query: string,
+		condition: string,
+		conclusion = "Do it.",
+		score = 0.6,
+	) =>
+		joined(query, [row(1, condition, conclusion)], [[0, score]]).length === 1;
+
+	it("refuses a hit about another file", () => {
+		const about = "When tools/evening/stickers.ts stops";
+		expect(hit("tools/evening/boxes.ts", about)).toBe(false);
+		expect(hit("tools/weekend/boxes.ts", about)).toBe(false);
+		expect(hit("boxes.ts", about)).toBe(false);
+		expect(hit("./tools/evening/boxes.ts", `${about}.`)).toBe(false);
+	});
+
+	it("refuses a hit whose conclusion names only a file of the same folder", () => {
+		const use = "Use formatMoney from src/lib/money.ts.";
+		expect(hit("src/lib/dates.ts", "When a total shows", use, 0.9)).toBe(false);
+	});
+
+	it("needs a higher score when the conclusion names a file of another folder", () => {
+		const use = "Use formatMoney from src/lib/money.ts.";
+		const page = "src/pages/cart.tsx total";
+		expect(hit(page, "When a total shows", use, 0.57)).toBe(true);
+		expect(hit(page, "When a total shows", use, 0.56)).toBe(false);
+		expect(hit(page, "When a total shows", "Use cents.", 0.5)).toBe(true);
+		expect(hit("show the total", "When a total shows", use, 0.5)).toBe(true);
+	});
+
+	it("needs a higher score on a fact without a file when the query is only a path", () => {
+		const fact = "When a script runs on a laptop";
+		expect(hit("scripts/deploy/prod.sh", fact, undefined, 0.56)).toBe(false);
+		expect(hit("scripts/deploy/prod.sh", fact, undefined, 0.57)).toBe(true);
+		expect(hit("scripts/deploy/prod.sh laptop", fact, undefined, 0.5)).toBe(
+			true,
+		);
+	});
+
+	it("keeps a hit that names the file of the query, in a longer or shorter form", () => {
+		expect(hit("db/seed.sql", "When seed.sql stops")).toBe(true);
+		expect(hit("seed.sql", "When db/seed.sql stops")).toBe(true);
+		expect(
+			hit("a/x.ts b/y.ts", "When b/y.ts stops", "Do not edit a/z.ts."),
+		).toBe(true);
+	});
+
+	it("keeps a hit without a file, and each hit of a query without a file", () => {
+		const about = "When tools/evening/stickers.ts stops";
+		expect(hit("src/import/orders.ts", "When a CSV has bad accents")).toBe(
+			true,
+		);
+		expect(hit("etiquetas paradas", about)).toBe(true);
+		expect(hit("Node.js update", about)).toBe(true);
+		expect(hit("org/repo release", about)).toBe(true);
+	});
+
+	it("does not take a dotted name, a version or a URL for a file", () => {
+		for (const name of [
+			"process.env",
+			"Node.js",
+			"1.5/2.5",
+			"https://example.com/a/page.html",
+		])
+			expect(hit("src/mail/send.ts", `When ${name} changes`), name).toBe(true);
+	});
+
+	it("finds a file name after the first 32 words of a fact", () => {
+		const long = `When ${"a b c d ".repeat(10)} scripts/stickers.ts stops`;
+		expect(hit("scripts/boxes.ts", long)).toBe(false);
+	});
+
+	it("keeps a fact about another file that matches by its words", () => {
+		const facts = [row(1, "When src/jobs/mailer.ts sends an email twice", "")];
+		const query = "src/jobs/bills.ts sends email";
+		expect(
+			ranked(query, facts, joined(query, facts, [[0, 0.7]]), "automatic"),
+		).toEqual([id(1)]);
 	});
 });
 
@@ -603,7 +750,7 @@ describe("joinMemorySemanticHits", () => {
 
 	it("keeps hits of the live revision and epoch in their own scope, best score first", () => {
 		expect(
-			joinMemorySemanticHits(candidates, {
+			joinMemorySemanticHits([], candidates, {
 				project: [hit(1, 0.7), hit(2, 0.9, 2)],
 				general: [hit(3, 0.8)],
 			}),
@@ -612,7 +759,7 @@ describe("joinMemorySemanticHits", () => {
 
 	it("drops a stale revision, another epoch, another scope and a low score", () => {
 		expect(
-			joinMemorySemanticHits(candidates, {
+			joinMemorySemanticHits([], candidates, {
 				project: [
 					hit(2, 0.9, 1),
 					hit(1, 0.9, 1, "old"),
@@ -626,7 +773,7 @@ describe("joinMemorySemanticHits", () => {
 
 	it("keeps a hit at the minimum score of 0.50", () => {
 		expect(
-			joinMemorySemanticHits(candidates, {
+			joinMemorySemanticHits([], candidates, {
 				project: [hit(1, 0.5)],
 				general: [hit(3, 0.508)],
 			}),
@@ -635,7 +782,7 @@ describe("joinMemorySemanticHits", () => {
 
 	it("keeps the first hit of a duplicate memory ID", () => {
 		expect(
-			joinMemorySemanticHits(candidates, {
+			joinMemorySemanticHits([], candidates, {
 				project: [hit(1, 0.9), hit(1, 0.6)],
 				general: null,
 			}),

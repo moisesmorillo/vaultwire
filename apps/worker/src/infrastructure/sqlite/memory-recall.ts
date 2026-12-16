@@ -536,7 +536,7 @@ export class SqliteMemoryRecall {
 				.map((row) => candidate(row, "general", MEMORY_GENERAL_SCOPE)),
 		];
 		const semanticIds = outcome
-			? joinMemorySemanticHits(candidates, {
+			? joinMemorySemanticHits(plan.terms, candidates, {
 					project: [
 						...(outcome.index.project ?? []),
 						...outcome.local.project.hits,
