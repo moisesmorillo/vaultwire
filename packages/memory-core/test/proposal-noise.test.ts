@@ -57,6 +57,7 @@ describe("onlyAsksForWork", () => {
 		],
 		["Run the script and tell me why it fails. Do not change any file."],
 		["Corre el script y dime por qué falla. No cambies archivos."],
+		["The user asked why the script is now broken."],
 	])("is true for a request: %s", (...observations) => {
 		expect(onlyAsksForWork(observations.map(said))).toBe(true);
 	});
@@ -76,6 +77,8 @@ describe("onlyAsksForWork", () => {
 			"The owner asked that refunds go through the queue.",
 			"The user asked to avoid default exports.",
 			"El usuario pidió usar la zona UTC en la API.",
+			"The user asked why it fails and said the limit is now 3600.",
+			"El usuario pidió un diagnóstico y dijo que el límite ahora es de 3600.",
 			"El usuario pidió que los reembolsos pasen por la cola.",
 			...DOMAIN_RULES,
 		])

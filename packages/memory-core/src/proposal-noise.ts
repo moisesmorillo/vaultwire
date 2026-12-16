@@ -96,6 +96,15 @@ const STANDING = anyOf(
 	"decidio|decidimos|decidieron|decision|regla|acordo|acordamos|acordaron|quedamos",
 );
 
+/**
+ * A new value that the user stated, such as "the limit is now 3600". It needs a digit, because "the
+ * script is now broken" only reports the failure.
+ */
+const NEW_VALUE = anyOf(
+	"(?:is|are) now [^ ]*[0-9][^ ]*",
+	"ahora (?:es|son) (?:de )?[^ ]*[0-9][^ ]*",
+);
+
 /** An explicit request to keep a fact. "Save the file" and "out of memory" are not one. */
 const REMEMBER = anyOf(
 	"remember|memorize|(?:save|store|keep|put) .*\\b(?:in|to) (?:the |project )*memory",
@@ -135,7 +144,7 @@ export function statesRule(evidence: MemoryCandidate["evidence"]): boolean {
 
 /**
  * Whether the evidence only says that the user asked for some work. Each item is then a user
- * statement that reports a request and holds no word of a rule or a decision.
+ * statement that reports a request and holds no word of a rule or a decision, and no new value.
  */
 export function onlyAsksForWork(
 	evidence: MemoryCandidate["evidence"],
@@ -143,7 +152,11 @@ export function onlyAsksForWork(
 	return evidence.every((item) => {
 		if (item.type !== "user_statement") return false;
 		const observation = fold(item.observation);
-		return REQUEST.test(observation) && !STANDING.test(observation);
+		return (
+			REQUEST.test(observation) &&
+			!STANDING.test(observation) &&
+			!NEW_VALUE.test(observation)
+		);
 	});
 }
 

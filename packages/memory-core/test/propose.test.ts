@@ -318,6 +318,125 @@ describe("proposeCandidate", () => {
 		});
 	});
 
+	it.each([
+		"The user requested a diagnosis without file changes.",
+		"The user asked to run the command and explain why it fails.",
+		"El usuario pidió un diagnóstico sin cambiar archivos.",
+	])(
+		"never replaces a memory when the only evidence is: %s",
+		async (observation) => {
+			const { runtime, repository } = await recalledTurn();
+			const context = session(repository.path);
+			const input = candidate({
+				learning: "The limit can be wrong, so check it before use.",
+				replaces: MEMORY_A,
+				recalled_ids: [MEMORY_A],
+				evidence: [{ type: "user_statement", observation }],
+			});
+			const refusal = {
+				status: "rejected",
+				reason: "request_is_no_evidence",
+				message: expect.stringMatching(
+					/The old memory stays as it is\. Do not call .+ again for it\.$/,
+				),
+			};
+			expect(await proposeCandidate(runtime, context, input)).toEqual(refusal);
+			await writeFile(join(repository.path, "fix.ts"), "export {};\n");
+			expect(await proposeCandidate(runtime, context, input)).toEqual(refusal);
+			expect(await listStaged(runtime, context.sessionKey)).toEqual([]);
+		},
+	);
+
+	it("says that the old memory stays when a correction is about one request", async () => {
+		const { runtime, repository } = await recalledTurn();
+		expect(
+			await proposeCandidate(
+				runtime,
+				session(repository.path),
+				candidate({
+					learning: "The user asked not to change files.",
+					replaces: MEMORY_A,
+					recalled_ids: [MEMORY_A],
+				}),
+			),
+		).toMatchObject({
+			reason: "one_request_only",
+			message: expect.stringContaining("The old memory stays as it is."),
+		});
+	});
+
+	it("replaces a memory with a stated fact, a test or a commit in a changed checkout", async () => {
+		const { runtime, repository } = await recalledTurn();
+		const context = session(repository.path);
+		await writeFile(join(repository.path, "fix.ts"), "export {};\n");
+		await observeTest(runtime, context, {
+			command: "bun run check",
+			outcome: "pass",
+		});
+		/** The request for work that comes with each item. */
+		const asked = {
+			type: "user_statement",
+			observation: "The user asked why it fails.",
+		};
+		for (const evidence of [
+			[{ type: "user_statement", observation: "The limit is now 3600." }],
+			[
+				{
+					type: "user_statement",
+					observation: "The user said that the limit is now 3600.",
+				},
+			],
+			[
+				{
+					type: "user_statement",
+					observation:
+						"The user asked for a diagnosis and said that the limit is now 3600.",
+				},
+			],
+			[
+				{
+					type: "user_statement",
+					observation:
+						"El usuario pidió un diagnóstico y dijo que el límite ahora es 3600.",
+				},
+			],
+			[
+				asked,
+				{
+					type: "test",
+					command: "bun run check",
+					outcome: "pass",
+					observation: "It passes with 3600.",
+				},
+			],
+			[
+				asked,
+				{
+					type: "commit",
+					sha: repository.commit,
+					observation: "It sets 3600.",
+				},
+			],
+		])
+			expect(
+				await proposeCandidate(
+					runtime,
+					context,
+					candidate({
+						learning: "The limit is now 3600.",
+						replaces: MEMORY_A,
+						recalled_ids: [MEMORY_A],
+						evidence,
+					}),
+				),
+				JSON.stringify(evidence),
+			).toMatchObject({ status: "staged" });
+		const staged = await listStaged(runtime, context.sessionKey);
+		expect(staged.map((entry) => entry.intent)).toEqual(
+			Array.from({ length: 6 }, () => "replace"),
+		);
+	});
+
 	it.each(DOMAIN_RULES)("stages the stated decision: %s", async (rule) => {
 		const { runtime, repository } = await recalledTurn();
 		const said = { type: "user_statement", observation: "The owner said so." };
