@@ -7,7 +7,12 @@
 import type { MemoryIndexBatch } from "@worker/application/memory-index-schedule";
 import type { MemorySemanticPorts } from "@worker/application/memory-semantic";
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
-import { storeLocalVector } from "@worker/infrastructure/sqlite/memory-local-vectors";
+import {
+	FILL_ROWS_LAST,
+	findLocalVectorGaps,
+	reopenForLocalVector,
+	storeLocalVector,
+} from "@worker/infrastructure/sqlite/memory-local-vectors";
 import {
 	isMemoryVectorEligible,
 	type MemoryProjection,
@@ -73,6 +78,11 @@ type CallOutcome<T> =
 	| { state: "failed" }
 	| { state: "late" };
 
+/** Eligibility check of a registry row for {@link findLocalVectorGaps}. */
+const mayHaveVector = (
+	row: Readonly<{ condition: string; conclusion: string }>,
+): boolean => isMemoryVectorEligible(row.condition, row.conclusion);
+
 /** Outbox indexer of one Vault instance. */
 export class SqliteMemoryIndexer {
 	/** Drizzle view of the Vault storage. */
@@ -134,6 +144,10 @@ export class SqliteMemoryIndexer {
 	 * others, oldest change first. A row in its settle wait is not due, so it never blocks the rows
 	 * behind it. After {@link INDEX_BATCH_TIME_MS} the batch starts no new row.
 	 *
+	 * Places that stay free go to current records without a local vector. The batch opens the closed
+	 * row of each one time only, and these rows run last. Without a free place it opens none, so
+	 * these rows never use the publication limit.
+	 *
 	 * - `present`: embed the live registry row of the same scope, memory ID, epoch and revision,
 	 *   store the local vector, then upsert it with identity metadata only. The row closes only when
 	 *   it still carries the starting obligation generation. If the row became `absent` during the
@@ -153,25 +167,16 @@ export class SqliteMemoryIndexer {
 		const started = this.ports.now();
 		this.callTrouble = false;
 		this.recoverStoppedOperations();
-		const rows = this.db.transaction((tx) =>
-			tx
-				.select()
-				.from(memoryVectorState)
-				.where(
-					and(
-						eq(memoryVectorState.reconcileState, "open"),
-						not(this.settling(started)),
-					),
-				)
-				.orderBy(
-					desc(eq(memoryVectorState.desired, "absent")),
-					desc(gt(memoryVectorState.uncertainOps, 0)),
-					asc(memoryVectorState.updatedAt),
-					asc(memoryVectorState.vectorId),
-				)
-				.limit(INDEX_BATCH_ROWS)
-				.all(),
-		);
+		const rows = this.db.transaction((tx) => {
+			const open = this.dueRows(tx, started);
+			const gaps = findLocalVectorGaps(
+				tx,
+				INDEX_BATCH_ROWS - open.length,
+				mayHaveVector,
+			);
+			for (const vectorId of gaps) reopenForLocalVector(tx, vectorId, started);
+			return gaps.length === 0 ? open : this.dueRows(tx, started);
+		});
 		let budgetWait = false;
 		let worked = false;
 		let cut = false;
@@ -209,6 +214,45 @@ export class SqliteMemoryIndexer {
 			dueAt: due.length === 0 ? null : Math.min(...due),
 			trouble: this.callTrouble,
 		};
+	}
+
+	/**
+	 * Whether a batch now can open a row for a current record without a local vector. The Vault
+	 * asks at its start, because such a record opens no work of its own. `false` when indexing is
+	 * off, and after a storage failure, which must not stop the Vault start.
+	 */
+	hasFillWork(): boolean {
+		if (!this.ports.semantic || !this.ports.projection.canProject) return false;
+		try {
+			return this.db.transaction(
+				(tx) => findLocalVectorGaps(tx, 1, mayHaveVector).length > 0,
+			);
+		} catch {
+			console.warn("memory local vector check failed");
+			return false;
+		}
+	}
+
+	/** The first {@link INDEX_BATCH_ROWS} due open rows at `now`, in the order of {@link runBatch}. */
+	private dueRows(tx: VaultTransaction, now: number): VectorRow[] {
+		return tx
+			.select()
+			.from(memoryVectorState)
+			.where(
+				and(
+					eq(memoryVectorState.reconcileState, "open"),
+					not(this.settling(now)),
+				),
+			)
+			.orderBy(
+				desc(eq(memoryVectorState.desired, "absent")),
+				desc(gt(memoryVectorState.uncertainOps, 0)),
+				asc(FILL_ROWS_LAST),
+				asc(memoryVectorState.updatedAt),
+				asc(memoryVectorState.vectorId),
+			)
+			.limit(INDEX_BATCH_ROWS)
+			.all();
 	}
 
 	/**

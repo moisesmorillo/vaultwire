@@ -163,6 +163,45 @@ describe("Vault retention alarm lifecycle", () => {
 		});
 	});
 
+	it("requests an alarm at once when a record lacks its local vector at startup", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (_instance, state) => {
+			const memoryEnv = {
+				...env,
+				MEMORY_ENABLED: "true",
+				SERVICE_ORIGIN: "https://service.test",
+				AI: {} as Ai,
+				MEMORY_VECTORS: {} as Vectorize,
+			};
+			/** Start a new instance with a far alarm and return the alarm that it leaves. */
+			const alarmAfterStart = async () => {
+				await state.storage.setAlarm(FAR_START);
+				const vault = new Vault(state, memoryEnv);
+				await Reflect.get(vault, "initialization");
+				return { vault, alarm: await state.storage.getAlarm() };
+			};
+			const { vault } = await alarmAfterStart();
+			const coordinator = Reflect.get(vault, "mutationCoordinator") as {
+				/** Run one reconcile page and return whether more pages remain. */
+				reconcileMemoryBatch(): boolean;
+			};
+			while (coordinator.reconcileMemoryBatch());
+			expect((await alarmAfterStart()).alarm).toBe(FAR_START);
+
+			state.storage.sql.exec(
+				"INSERT INTO memory_registry SELECT 'general', 'old', 'old.md', value, 1, 'fact', 'When tests run', 'Use bun.', 1 FROM meta WHERE key = 'epoch'",
+			);
+			state.storage.sql.exec(
+				"INSERT INTO memory_vector_state SELECT 'old', 'general', 'old', value, 1, 1, 'present', 1, 0, 0, 'present', 'settled', 1 FROM meta WHERE key = 'epoch'",
+			);
+			const before = Date.now();
+			const { alarm } = await alarmAfterStart();
+			expect(alarm).toBeGreaterThanOrEqual(before + 1);
+			expect(alarm).toBeLessThanOrEqual(Date.now() + 1);
+			await state.storage.setAlarm(FAR_START);
+		});
+	});
+
 	it.each([
 		["a later nightly alarm", 24 * 60 * 60 * 1000, true, "repair"],
 		["an earlier pending alarm", 1_000, true, "kept"],

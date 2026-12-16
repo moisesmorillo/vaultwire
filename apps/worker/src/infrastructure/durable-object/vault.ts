@@ -379,11 +379,14 @@ export class Vault extends DurableObject<Env> {
 			const gcPending =
 				gcStatus.phase !== "idle" && gcStatus.delete_state === "idle";
 			const memoryPending = this.mutationCoordinator.memoryReconcilePending();
-			if (alarm === null || exportPending || gcPending || memoryPending)
+			const workPending =
+				exportPending ||
+				gcPending ||
+				memoryPending ||
+				this.memoryIndexer.hasFillWork();
+			if (alarm === null || workPending)
 				await ctx.storage.setAlarm(
-					exportPending || gcPending || memoryPending
-						? Date.now() + 1
-						: nextRetentionNightly(Date.now()),
+					workPending ? Date.now() + 1 : nextRetentionNightly(Date.now()),
 				);
 		});
 		this.textStore = new SqliteTextStore(

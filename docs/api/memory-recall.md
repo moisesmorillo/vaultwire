@@ -110,7 +110,11 @@ A scope is complete when each current record that recall reads has a local vecto
 
 A local hit joins the registry with the same checks as a Vectorize hit: scope, memory ID, epoch, revision and the minimum score. A record in both lists counts once, with its best score. The second authority check applies too, so a grant revoked during the search gets no result. When the query embedding is late, recall uses no local vector.
 
-The indexer writes the local vector after the embedding and before the upsert, so a slow or failed upsert does not hide the record. A local vector stays while its record is current. An edit, a replacement, a delete, a suppression or a failed eligibility check deletes it in the same commit. The sweep of an old epoch deletes the vectors of that epoch. A scope keeps at most 128 local vectors. A record above that limit, or one that was indexed before schema 20, is found through Vectorize only.
+The indexer writes the local vector after the embedding and before the upsert, so a slow or failed upsert does not hide the record. A local vector stays while its record is current. An edit, a replacement, a delete, a suppression or a failed eligibility check deletes it in the same commit. The sweep of an old epoch deletes the vectors of that epoch. A scope keeps at most 128 local vectors. A record above that limit is found through Vectorize only.
+
+A current record can lack its local vector, for example when it was indexed before schema 20. The indexer gives it one. A batch uses its free places for such records, after all other due rows. It opens the closed row of the record with a new obligation generation, and the normal step embeds, stores the local vector and upserts again. A row gets this try one time, also when the vector has no direction. A record above the limit of 128 keeps its try until its scope has room. Until the try ends, recall finds the record through Vectorize.
+
+When a Vault instance starts and such a record exists, it requests an alarm at once. So the work starts with the first request or alarm after a deploy. Recall never waits for it. Each try counts as one embedding in the budget.
 
 ### External-call ledger
 
@@ -126,7 +130,7 @@ A zero daily or monthly value is the owner switch for the semantic index. It tur
 
 The memory projection writes one `memory_vector_state` row per vector in the commit transaction. Each time it opens a row (a capture, a synced edit, delete or move, or an epoch retirement), the Vault requests an alarm. It comes after about one second, and at least five seconds after the start of the previous batch, so a burst of captures shares an alarm. So a record that changes all the time can get a new embedding about every five seconds. Each embedding counts in the same daily and monthly caps. The alarm runs the indexer after the projection reconcile. The indexer runs only when `MEMORY_ENABLED` is `true` and both bindings exist.
 
-One batch handles at most eight due open rows, one external call at a time. It selects `absent` rows first, then rows with uncertain operations, then the oldest change. A row in its settle wait is not due, so it never blocks the rows behind it. After 15 seconds a batch starts no new row.
+One batch handles at most eight due open rows, one external call at a time. It selects `absent` rows first, then rows with uncertain operations, then the oldest change. Rows that were opened again for a local vector come after the other `present` rows. A row in its settle wait is not due, so it never blocks the rows behind it. After 15 seconds a batch starts no new row.
 
 - A `present` row embeds the live registry row of the same scope, memory ID, epoch and revision, stores the local vector, then upserts it. The indexer checks eligibility again before the embedding. The row closes only when its obligation generation did not change during the call.
 - An `absent` row deletes the vector. An edit, a delete, a misnamed rename and an epoch change make the old vector `absent`. A rename back to the memory ID name publishes the new revision.

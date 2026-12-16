@@ -13,9 +13,11 @@ import {
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import {
 	memoryLocalVectors,
-	type memoryVectorState,
+	memoryRegistry,
+	memoryVectorState,
+	meta,
 } from "@worker/infrastructure/sqlite/schema-model";
-import { and, count, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 
 /** Most local vectors per scope. It equals the active records that recall reads per scope. */
 export const MEMORY_LOCAL_VECTORS_PER_SCOPE = 128;
@@ -77,6 +79,108 @@ export function storeLocalVector(
 			target: [memoryLocalVectors.scope, memoryLocalVectors.memoryId],
 			set: stored,
 		})
+		.run();
+}
+
+/**
+ * Odd obligation generation. Each change of `desired` adds one, and the first `present` has 1, so
+ * a `present` row is odd. {@link reopenForLocalVector} adds one without a change of `desired`, so
+ * an even `present` row already had its one try.
+ */
+const NOT_TRIED = sql`${memoryVectorState.obligationGeneration} % 2 = 1`;
+
+/** Last place in an ascending order for the `present` rows that had their try. */
+export const FILL_ROWS_LAST = sql`${memoryVectorState.desired} = 'present' AND NOT (${NOT_TRIED})`;
+
+/**
+ * At most `limit` vector IDs of current records without a local vector whose outbox row is closed,
+ * such as a record that was indexed before schema 20. The registry must hold the same epoch and
+ * revision, and `mayHaveVector` must accept the record. A row that had its try does not count. A
+ * scope gives only as many rows as it has room for, so a record above
+ * {@link MEMORY_LOCAL_VECTORS_PER_SCOPE} keeps its try until the scope has room. It reads the
+ * registry once, with one key lookup per record in the other tables.
+ */
+export function findLocalVectorGaps(
+	tx: VaultTransaction,
+	limit: number,
+	mayHaveVector: (
+		record: Readonly<{ condition: string; conclusion: string }>,
+	) => boolean,
+): string[] {
+	if (limit <= 0) return [];
+	const rows = tx
+		.select({
+			vectorId: memoryVectorState.vectorId,
+			scope: memoryVectorState.scope,
+			condition: memoryRegistry.condition,
+			conclusion: memoryRegistry.conclusion,
+		})
+		.from(memoryRegistry)
+		.innerJoin(
+			meta,
+			and(eq(meta.key, "epoch"), eq(meta.value, memoryRegistry.epoch)),
+		)
+		// SQLite never moves the right table of a cross join to the left. Else it reads each retired
+		// row of the outbox first, and their number only grows.
+		.crossJoin(memoryVectorState)
+		.leftJoin(
+			memoryLocalVectors,
+			and(
+				eq(memoryLocalVectors.scope, memoryRegistry.scope),
+				eq(memoryLocalVectors.memoryId, memoryRegistry.memoryId),
+			),
+		)
+		.where(
+			and(
+				eq(memoryVectorState.scope, memoryRegistry.scope),
+				eq(memoryVectorState.memoryId, memoryRegistry.memoryId),
+				eq(memoryVectorState.epoch, memoryRegistry.epoch),
+				eq(memoryVectorState.rev, memoryRegistry.rev),
+				eq(memoryVectorState.desired, "present"),
+				eq(memoryVectorState.reconcileState, "settled"),
+				NOT_TRIED,
+				isNull(memoryLocalVectors.vectorId),
+			),
+		)
+		.orderBy(asc(memoryVectorState.updatedAt), asc(memoryVectorState.vectorId))
+		.all();
+	if (rows.length === 0) return [];
+	const room = new Map(
+		tx
+			.select({ scope: memoryLocalVectors.scope, n: count() })
+			.from(memoryLocalVectors)
+			.groupBy(memoryLocalVectors.scope)
+			.all()
+			.map((row) => [row.scope, MEMORY_LOCAL_VECTORS_PER_SCOPE - row.n]),
+	);
+	const found: string[] = [];
+	for (const row of rows) {
+		if (found.length === limit) break;
+		const left = room.get(row.scope) ?? MEMORY_LOCAL_VECTORS_PER_SCOPE;
+		if (left <= 0 || !mayHaveVector(row)) continue;
+		room.set(row.scope, left - 1);
+		found.push(row.vectorId);
+	}
+	return found;
+}
+
+/**
+ * Open one closed `present` row again for its one try to get a local vector, with a new obligation
+ * generation ({@link NOT_TRIED}). The normal indexer step embeds, stores the local vector and
+ * upserts. Until then the index keeps the old vector, so recall still finds the record.
+ */
+export function reopenForLocalVector(
+	tx: VaultTransaction,
+	vectorId: string,
+	at: number,
+): void {
+	tx.update(memoryVectorState)
+		.set({
+			obligationGeneration: sql`${memoryVectorState.obligationGeneration} + 1`,
+			reconcileState: "open",
+			updatedAt: at,
+		})
+		.where(eq(memoryVectorState.vectorId, vectorId))
 		.run();
 }
 
