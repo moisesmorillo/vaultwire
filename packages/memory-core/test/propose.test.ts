@@ -273,6 +273,57 @@ describe("proposeCandidate", () => {
 		).toMatchObject({ status: "rejected", reason });
 	});
 
+	it("accepts an evidence item with empty or foreign fields of the tool schema", async () => {
+		const { runtime, repository } = await recalledTurn();
+		const input = candidate({
+			replaces: "",
+			evidence: [
+				{
+					type: "user_statement",
+					observation: "The user said so.",
+					command: "",
+					outcome: "pass",
+					sha: "",
+				},
+			],
+		});
+		expect(
+			await proposeCandidate(runtime, session(repository.path), input),
+		).toMatchObject({ status: "staged" });
+		const [entry] = await listStaged(runtime, "claude-1");
+		expect(entry?.candidate.evidence).toEqual([
+			{ type: "user_statement", observation: "The user said so." },
+		]);
+		expect(entry?.intent).toBe("create");
+	});
+
+	it("names the wrong key of a rejected candidate, and never its value", async () => {
+		const { runtime, repository } = await recalledTurn();
+		/** Issues of a candidate with `patch`. */
+		const issues = async (patch: Record<string, unknown>) => {
+			const result = await proposeCandidate(
+				runtime,
+				session(repository.path),
+				candidate(patch),
+			);
+			return result.status === "rejected" ? result.issues : undefined;
+		};
+		expect(await issues({ extra: "secret value" })).toEqual([
+			"extra: unrecognized_keys",
+		]);
+		expect(
+			await issues({
+				evidence: [{ type: "user_statement", observation: "x", quote: "y" }],
+			}),
+		).toEqual(["evidence.0.quote: unrecognized_keys"]);
+		expect(await issues({ ["a long key ".repeat(9)]: 1 })).toEqual([
+			": unrecognized_keys",
+		]);
+		expect(
+			await issues({ evidence: [{ type: "commit", observation: "x" }] }),
+		).toEqual(["evidence.0.sha: invalid_type"]);
+	});
+
 	it("rejects secret shapes and does not echo them", async () => {
 		const { runtime, repository } = await recalledTurn();
 		const secret = `ghp_${"aB3".repeat(12)}`;

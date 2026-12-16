@@ -33,6 +33,7 @@ import {
 	type MemoryCandidate,
 	MemoryCandidateSchema,
 } from "@vaultwire/protocol";
+import type { z } from "zod";
 
 /**
  * Why `memory_propose` refused a candidate. Each reason is safe to show to the model, because
@@ -132,19 +133,64 @@ async function attest(
 	return attestation;
 }
 
+/** Fields of the flat evidence object of the tool that each evidence type does not use. */
+const UNUSED_EVIDENCE_FIELDS: ReadonlyMap<unknown, readonly string[]> = new Map(
+	[
+		["user_statement", ["command", "outcome", "sha"]],
+		["test", ["sha"]],
+		["commit", ["command", "outcome"]],
+	],
+);
+
+/**
+ * Evidence item `item` without the fields that belong to another evidence type. The tool shows
+ * one flat object for all types, so a model can fill each field. An unknown field stays, and the
+ * schema then rejects it.
+ */
+function ownEvidenceFields(item: unknown): unknown {
+	if (typeof item !== "object" || item === null) return item;
+	const unused =
+		UNUSED_EVIDENCE_FIELDS.get((item as { type?: unknown }).type) ?? [];
+	return Object.fromEntries(
+		Object.entries(item).filter(([key]) => !unused.includes(key)),
+	);
+}
+
+/**
+ * Schema issues as paths and codes. An unknown key is part of the path when it looks like a field
+ * name. No input value is in the result.
+ */
+function issueList(error: z.ZodError): string[] {
+	return error.issues.flatMap((issue) => {
+		const keys =
+			issue.code === "unrecognized_keys"
+				? issue.keys.map((key) => (/^\w{1,40}$/.test(key) ? [key] : []))
+				: [[]];
+		return keys.map(
+			(key) => `${[...issue.path, ...key].join(".")}: ${issue.code}`,
+		);
+	});
+}
+
 /**
  * Tool input with the two candidate fields that the tool does not ask for: the schema version,
  * and the recalled IDs, which are the ID in `replaces` or none. A value of the model stays, so
- * a call in the older form still works and gets the same checks.
+ * a call in the older form still works and gets the same checks. An empty `replaces` counts as
+ * absent, and an evidence item keeps only its own fields ({@link ownEvidenceFields}).
  */
 function withAdapterFields(input: unknown): unknown {
 	if (typeof input !== "object" || input === null || Array.isArray(input))
 		return input;
-	const { replaces } = input as { replaces?: unknown };
+	const { replaces, evidence, ...rest } = input as Record<string, unknown>;
+	const replaced = replaces === undefined || replaces === "" ? [] : [replaces];
 	return {
 		schema_version: MEMORY_CANDIDATE_SCHEMA_VERSION,
-		recalled_ids: replaces === undefined ? [] : [replaces],
-		...input,
+		recalled_ids: replaced,
+		...rest,
+		...(replaced.length > 0 ? { replaces } : {}),
+		evidence: Array.isArray(evidence)
+			? evidence.map(ownEvidenceFields)
+			: evidence,
 	};
 }
 
@@ -179,9 +225,7 @@ export async function proposeCandidate(
 		return {
 			status: "rejected",
 			reason: "invalid_candidate",
-			issues: parsed.error.issues.map(
-				(issue) => `${issue.path.join(".")}: ${issue.code}`,
-			),
+			issues: issueList(parsed.error),
 		};
 	const candidate = parsed.data;
 	const unsafe = textFields(candidate).find(
