@@ -76,9 +76,13 @@ export type ProposeResult =
 			issues?: string[];
 	  };
 
-/** Text for a refusal after which the model must not try again. `why` is one sentence. */
-function nothingToSave(why: string): string {
-	return `${why} Do not call memory_propose again for it.`;
+/**
+ * Text for a refusal after which the model must not try again. `why` is one sentence. With
+ * `replaces`, the text also says that the old memory stays, so the model does not report a change.
+ */
+function nothingToSave(why: string, replaces?: string): string {
+	const stays = replaces === undefined ? "" : " The old memory stays as it is.";
+	return `${why}${stays} Do not call memory_propose again for it.`;
 }
 
 /** Refusal of a candidate that no later session needs. */
@@ -89,7 +93,9 @@ type NoiseRefusal = Extract<ProposeResult, { status: "rejected" }>;
  * - The condition or the learning speaks about one request ({@link aboutOneRequest}), and no user
  *   statement holds a rule ({@link statesRule}).
  * - The evidence only asks for work ({@link onlyAsksForWork}), and the checkout has no change. A
- *   changed file can be a fix that no test shows.
+ *   changed file can be a fix that no test shows. A candidate with `replaces` gets this refusal also
+ *   with a changed checkout, because a wrong correction removes a memory. It needs a rule or a fact
+ *   that the user stated, a test or a commit.
  * - A memory that this turn recalled holds the same specific name ({@link recalledNameIn}). A candidate with
  *   `replaces` corrects that memory, and a user statement can bring a new fact, so both pass.
  *
@@ -108,14 +114,19 @@ async function noiseRefusal(
 			reason: "one_request_only",
 			message: nothingToSave(
 				"This is about one request or one run, so no later task needs it.",
+				candidate.replaces,
 			),
 		};
-	if (onlyAsksForWork(candidate.evidence) && !(await hasChanges(cwd)))
+	if (
+		onlyAsksForWork(candidate.evidence) &&
+		(candidate.replaces !== undefined || !(await hasChanges(cwd)))
+	)
 		return {
 			status: "rejected",
 			reason: "request_is_no_evidence",
 			message: nothingToSave(
 				"The user asked for work and stated no rule, so there is nothing to save.",
+				candidate.replaces,
 			),
 		};
 	if (
