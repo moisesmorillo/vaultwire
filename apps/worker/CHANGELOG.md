@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.27.4](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.27.3...worker-v2.27.4) (2026-12-16)
+
+
+### Bug Fixes
+
+* **worker:** let eight recalls run at the same time (OAB-76.20) ([5e2ace8](https://github.com/moisesmorillo/vaultwire/commit/5e2ace8868424daa2b41ba4db63eb41f7a9414cf))
+
 ## [2.27.3](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.27.2...worker-v2.27.3) (2026-12-16)
 
 
