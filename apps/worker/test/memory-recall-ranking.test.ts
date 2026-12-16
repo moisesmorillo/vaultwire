@@ -411,28 +411,58 @@ describe("rankMemoryRecall content term folding", () => {
 });
 
 /**
- * Time `run` as the fastest of five calls after one warm-up call, the pattern of
- * `packages/protocol/test/memory-safety.test.ts`. The minimum drops scheduler noise.
+ * Fastest time of `whole` divided by the fastest time of `parts`, from eight rounds, the pattern
+ * of `packages/protocol/test/memory-safety.test.ts`. One round runs both, so a load that comes or
+ * goes in the middle does not hit only one of them.
  */
-function fastestRunMs(run: () => unknown): number {
-	run();
-	const runs = Array.from({ length: 5 }, () => {
+function fastestRatio(whole: () => unknown, parts: () => unknown): number {
+	const rounds = Array.from({ length: 8 }, () => {
 		const started = performance.now();
-		run();
-		return performance.now() - started;
+		whole();
+		const between = performance.now();
+		parts();
+		return [between - started, performance.now() - between] as const;
 	});
-	return Math.min(...runs);
+	return (
+		Math.min(...rounds.map(([time]) => time)) /
+		Math.min(...rounds.map(([, time]) => time))
+	);
 }
 
 describe("rankMemoryRecall cost", () => {
-	it("ranks 256 candidates of 1 KiB with 32 accented terms within the bound", () => {
-		const body = "configuración sincronización ".repeat(18).slice(0, 500);
-		const rows = Array.from({ length: 256 }, (_, n) => row(n + 1, body, body));
-		const query = Array.from({ length: 32 }, (_, n) => `acción${n}é`).join(" ");
-		const terms = memoryQueryTerms(query);
+	const body = "configuración sincronización ".repeat(18).slice(0, 500);
+	const rows = Array.from({ length: 256 }, (_, n) => row(n + 1, body, body));
+	const query = Array.from({ length: 32 }, (_, n) => `acción${n}é`).join(" ");
+	const terms = memoryQueryTerms(query);
+
+	// Each test gives the same rows, terms and text to both sides, so a linear cost gives a ratio
+	// near 1 on any machine. A quadratic cost gives a ratio near the number of parts. The time
+	// limit of a test only has to stop a hang.
+
+	it("ranks 256 candidates with 32 accented terms in linear time", () => {
 		expect(terms).toHaveLength(32);
-		expect(fastestRunMs(() => rankMemoryRecall(terms, rows))).toBeLessThan(50);
-	});
+		const parts = Array.from({ length: 32 }, (_, n) =>
+			rows.slice(n * 8, n * 8 + 8),
+		);
+		expect(
+			fastestRatio(
+				() => rankMemoryRecall(terms, rows),
+				() => {
+					for (const part of parts) rankMemoryRecall(terms, part);
+				},
+			),
+		).toBeLessThan(6);
+	}, 60_000);
+
+	it("reads the text of a candidate in linear time", () => {
+		const long = [row(1, body.repeat(256), body.repeat(256))];
+		expect(
+			fastestRatio(
+				() => rankMemoryRecall(terms, long),
+				() => rankMemoryRecall(terms, rows),
+			),
+		).toBeLessThan(8);
+	}, 60_000);
 });
 
 describe("memoryRecallDeadline", () => {

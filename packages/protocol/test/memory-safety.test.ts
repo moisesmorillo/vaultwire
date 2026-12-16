@@ -121,50 +121,31 @@ describe("findMemoryTextHazard", () => {
 		["repeated override words", "ignore all ".repeat(372)],
 		["repeated assignments", "password=".repeat(455)],
 		["repeated URL starts", "a://b:".repeat(682)],
-	])("checks 4 KiB of %s in linear time", (_name, text) => {
-		const input = text.slice(0, 4096);
-		expect(fastestRunMs(() => findMemoryTextHazard(input))).toBeLessThan(50);
-	});
-
-	it("checks 256 KiB of one scheme character in linear time", () => {
-		const parts = 64;
-		const part = "a".repeat(4096);
-		const whole = part.repeat(parts);
-		expect(findMemoryTextHazard(whole)).toBeNull();
-		// Both sides scan 256 KiB: one whole text, and 64 parts of it. A linear scan takes the
-		// same time for both, and a quadratic scan takes about 64 times longer for the whole. The
-		// two sides run for the same time, so a loaded machine slows both alike. The bound 8 is as
-		// far from the linear ratio as from the quadratic one.
-		expect(
-			fastestRatio(
-				() => findMemoryTextHazard(whole),
-				() => {
-					for (let index = 0; index < parts; index += 1)
-						findMemoryTextHazard(part);
-				},
-			),
-		).toBeLessThan(8);
-		// The ratio is the claim, so the time limit of the test only has to stop a hang.
-	}, 60_000);
+	])(
+		"checks 256 KiB of %s in linear time",
+		(_name, text) => {
+			const parts = 64;
+			const part = text.slice(0, 4096);
+			const whole = part.repeat(parts);
+			expect(findMemoryTextHazard(whole)).toBe(findMemoryTextHazard(part));
+			// Both sides scan 256 KiB: one whole text, and 64 parts of it. A linear scan takes the
+			// same time for both, and a quadratic scan takes about 64 times longer for the whole. The
+			// two sides run for the same time, so a loaded machine slows both alike. The bound 8 is as
+			// far from the linear ratio as from the quadratic one.
+			expect(
+				fastestRatio(
+					() => findMemoryTextHazard(whole),
+					() => {
+						for (let index = 0; index < parts; index += 1)
+							findMemoryTextHazard(part);
+					},
+				),
+			).toBeLessThan(8);
+			// The ratio is the claim, so the time limit of the test only has to stop a hang.
+		},
+		60_000,
+	);
 });
-
-/**
- * Time `run` as the fastest of five calls after one warm-up call. The warm-up keeps cold
- * compilation out of the measurement, and the minimum drops scheduler noise from parallel
- * workspace tests on a shared runner. A quadratic scan stays far above the bound on every run.
- *
- * @param run - The call to time.
- * @returns The fastest run in milliseconds.
- */
-function fastestRunMs(run: () => unknown): number {
-	run();
-	const runs = Array.from({ length: 5 }, () => {
-		const started = performance.now();
-		run();
-		return performance.now() - started;
-	});
-	return Math.min(...runs);
-}
 
 /**
  * Fastest time of `whole` divided by the fastest time of `parts`, from eight rounds. One round
