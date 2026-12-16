@@ -29,6 +29,7 @@ import type { MemoryRuntime } from "@memory-core/runtime";
 import { recall } from "@memory-core/service";
 import {
 	type SessionContext,
+	type SessionState,
 	textFingerprint,
 	updateSession,
 } from "@memory-core/session";
@@ -66,8 +67,11 @@ export interface FailedCommand extends SessionContext {
 
 /** Result of the work before the deadline check. */
 interface FailureWork {
-	/** Memory of the failure, and the index of the turn that can receive it. */
-	found?: { turn: number; snippets: MemorySnippet[] };
+	/**
+	 * Memory of the failure, the index of the turn that can receive it, and the new terms that the
+	 * recall covered.
+	 */
+	found?: { turn: number; snippets: MemorySnippet[]; terms: string[] };
 	/** Why the service gave nothing, when the user must know it. */
 	stop?: StopReason;
 }
@@ -80,7 +84,8 @@ interface FailureWork {
  *   failure of the session is not new.
  * - The request uses one of the two deliberate recalls of the turn.
  * - A snippet enters only when it passes {@link matchesFailure} and the session does not have it.
- * - A request without an answer before the deadline makes the terms new again.
+ * - A request without an answer before the deadline makes the terms new again. The same applies
+ *   when the session state cannot take the snippets before the deadline.
  *
  * It opens no turn and it starts no session state. It never throws.
  */
@@ -101,7 +106,7 @@ export async function workRecall(
 	});
 	const winner: FailureWork = await Promise.race([work, expired]);
 	const context = winner.found
-		? await deliver(runtime, command, winner.found).catch(() => undefined)
+		? await deliver(runtime, command, winner.found, signal)
 		: undefined;
 	const warning = await stopLine(
 		runtime,
@@ -116,15 +121,20 @@ export async function workRecall(
  * Record the snippets of `found` in the session and return their reference block. It runs only
  * for a result before the deadline, so a late snippet never counts as seen. It leaves out a
  * snippet that the session got in the meantime, and each one over {@link MAX_WORK_SNIPPETS}.
+ *
+ * Each lock wait stops when `signal` aborts. Then, and after any other failure, it returns
+ * `undefined` and makes the terms new again in the background. It never throws.
  */
 async function deliver(
 	runtime: MemoryRuntime,
 	command: FailedCommand,
 	found: NonNullable<FailureWork["found"]>,
+	signal: AbortSignal,
 ): Promise<string | undefined> {
 	const context: SessionContext = { ...sessionOf(command), attach: true };
 	let snippets: MemorySnippet[] = [];
-	await updateSession(runtime, context, async (current) => {
+	/** Take the snippets that the session can still get, and add them to its state. */
+	const record = async (current: SessionState) => {
 		const unseen = found.snippets.filter(
 			(snippet) =>
 				!current.recalled_fingerprints.includes(
@@ -137,10 +147,19 @@ async function deliver(
 			found.turn,
 			unseen.length,
 			MAX_WORK_SNIPPETS,
+			signal,
 		);
 		snippets = unseen.slice(0, given);
 		return rememberRecalled(current, snippets);
-	});
+	};
+	try {
+		await updateSession(runtime, context, record, signal);
+	} catch {
+		trackPendingWork(
+			releaseTerms(runtime, context, found.terms).catch(() => {}),
+		);
+		return undefined;
+	}
 	return formatReference(snippets);
 }
 
@@ -226,7 +245,7 @@ async function recallFailure(
 		if (signal.aborted) return giveBack();
 		return snippets.length === 0
 			? {}
-			: { found: { turn: claim.turn, snippets } };
+			: { found: { turn: claim.turn, snippets, terms: fresh } };
 	} catch {
 		return giveBack();
 	}

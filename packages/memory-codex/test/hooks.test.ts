@@ -37,6 +37,7 @@ import {
 	recallReply,
 	tempDir,
 	testRuntime,
+	trackFiles,
 } from "@vaultwire/memory-core/testing";
 import { describe, expect, it } from "vitest";
 
@@ -1002,6 +1003,9 @@ describe("recall during work", () => {
 		let calls = 0;
 		const fixture = await enrolledService({
 			"POST /memory/v1/recall": () => (calls++ === 0 ? recallReply([]) : reply),
+		});
+		await trackFiles(fixture.repository.path, {
+			"src/valve.ts": "fail('ERR_VALVE_SHUT');\n",
 		});
 		const codex = await codexHome();
 		let reads = 0;

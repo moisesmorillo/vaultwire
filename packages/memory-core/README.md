@@ -56,12 +56,14 @@ the matching memory.
 **What leaves the machine.** Only the terms that one of these rules allows. All other text stays
 local.
 
-1. A public failure name with a closed shape: a system error such as `ENOENT`, an `ERR_*` or
-   `SQLITE_*` code, the code after `SQLSTATE`, a compiler or lint code with a known prefix such as
-   `TS2345`, or a class name that ends in `Error` or `Exception`.
+1. A failure name that is public: a system error such as `ENOENT`, an `SQLITE_*` code of the SQLite
+   manual, the code after `SQLSTATE`, or a compiler or lint code with a known prefix such as
+   `TS2345`. An `ERR_*` code and a class name that ends in `Error` or `Exception` are public only
+   when the list in `src/failure-names.ts` holds them. Another one needs a tracked source file that
+   holds it as a whole word.
 2. The path of a file that Git tracks in the checkout.
 3. The name of a failed test, when the command is a known test runner and a tracked test file holds
-   the name as text. A test file has `test` or `spec` in its path, or it is Rust source. A name with
+   the name as text. A test file is a source file with `test` or `spec` in its path, or Rust source. A name with
    data of the run is not in a file, so it stays local.
 
 The terms go to the Worker as the recall query, and the Worker gives them to Workers AI for the
@@ -73,8 +75,12 @@ One hit sends nothing. Then each name with a secret word as one part, such as `D
 `--password` or `authToken`, hides the rest of its line. A value on the next line also goes away.
 
 **The check of Git.** It runs `git ls-files` and `git grep` at the same time, at most 500 ms, and only
-after a failure. When Git fails or is late, nothing leaves the machine. A rule 1 name can still
-hold a private word when a program puts one in a class name, for example `JaneDoeError`.
+after a failure. When Git fails or is late, nothing leaves the machine. The search reads only source
+files by their extension, so a tracked `json`, `csv`, `sql` or `md` file makes no name public. A name
+that a program makes at run time, for example `JaneDoeError`, stays local. The exception class of a
+library that no source file names also stays local.
+The search of names reads each source file. In a checkout of 20,000 files it takes about 0.4 seconds,
+so a larger one can pass the limit and send nothing.
 
 **What stays on the machine.** `state/work/<session key>.json` holds hashes of the covered terms, at
 most 256, and the snippet count of the turn. It holds no output text. A file that did not change for

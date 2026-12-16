@@ -41,11 +41,15 @@ export const FACTS = [
 	fact(13, "When a migration changes a table", "Write the down step."),
 ] as const;
 
-/** Tracked files of the fixture checkout. They hold the test names of {@link FAILURES}. */
+/**
+ * Tracked files of the fixture checkout. They hold the test names, the classes and the `ERR_*`
+ * codes of {@link FAILURES} and of the tests of recall during work.
+ */
 export const FILES: Readonly<Record<string, string>> = {
-	"src/valve/open.ts": "open();\n",
-	"src/ledger/post.ts": "post();\n",
-	"src/other/file.ts": "other();\n",
+	"src/valve/open.ts": "fail('ERR_VALVE_SHUT');\n",
+	"src/ledger/post.ts":
+		"class LedgerLockedError {}\nclass PaymentRefusedError {}\n",
+	"src/other/file.ts": "fail('ERR_CASE_ONE', 'ERR_CASE_TWO');\n",
 	"src/main.rs": "fn main() {}\n",
 	"fixtures/seed.json": "{}\n",
 	"remote_test.go":

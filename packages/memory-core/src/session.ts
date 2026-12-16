@@ -212,15 +212,17 @@ export async function readSession(
  * A missing state, or a state of another host session under the same key (a reused process
  * ID, or a new session in the same host process), starts fresh. With `context.attach`, it
  * throws {@link SessionNotFoundError} instead and writes nothing. `change` returns the new
- * state.
+ * state. When `signal` aborts, the wait for the lock stops with an error and nothing is written.
  */
 export async function updateSession(
 	runtime: MemoryRuntime,
 	context: SessionContext,
 	change: (state: SessionState) => SessionState | Promise<SessionState>,
+	signal?: AbortSignal,
 ): Promise<SessionState> {
 	const path = sessionPath(runtime, context.sessionKey);
-	return withFileLock(`${path}.lock`, async () => {
+	/** Read, change and write the state. It runs under the lock. */
+	const update = async () => {
 		const stored = await readPrivateJson(path, SessionSchema);
 		const matches = stored?.host_session_id === context.hostSessionId;
 		if (context.attach === true && !matches)
@@ -229,7 +231,8 @@ export async function updateSession(
 		const next = SessionSchema.parse(await change(current));
 		await writePrivateJson(path, next);
 		return next;
-	});
+	};
+	return withFileLock(`${path}.lock`, update, { signal });
 }
 
 /**

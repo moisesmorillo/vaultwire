@@ -3,12 +3,13 @@
  * decides what can leave the machine, because no list of forbidden texts is complete. A term is
  * one of these:
  *
- * 1. a public failure name with a closed shape ({@link isFailureCode}, {@link isFailureClass});
+ * 1. a failure name with a closed shape ({@link isFailureCode}, {@link isFailureClass}) that is
+ *    public ({@link isPublicFailureName}) or that a tracked source file holds;
  * 2. the path of a file that Git tracks in the checkout;
  * 3. the name of a failed test of a known test runner that a tracked test file holds as text.
  *
  * {@link failureCandidates} reads the output and starts no process. {@link failureSignature}
- * then asks Git about the paths and the test names. No model call takes part.
+ * then asks Git about the paths, the test names and the failure names that are not public. No model call takes part.
  * @packageDocumentation
  */
 import { runsTestRunner } from "@memory-core/commands";
@@ -16,12 +17,14 @@ import {
 	isCommonFailureName,
 	isFailureClass,
 	isFailureCode,
+	isPublicFailureName,
 	isSqlState,
 } from "@memory-core/failure-names";
 import {
 	holdsSecret,
 	isSafeTerm,
 	isSecretLabel,
+	joinLabelPhrases,
 } from "@memory-core/query-terms";
 import type { CommandRunner } from "@memory-core/secrets";
 import { trackedTexts } from "@memory-core/tracked-text";
@@ -33,7 +36,7 @@ const MAX_OUTPUT_CHARS = 16 * 1024;
 /** Most terms of one signature. */
 const MAX_TERMS = 8;
 
-/** Most paths, and most test names, that one check sends to Git. */
+/** Most texts of each kind (paths, test names, failure names) that one check sends to Git. */
 const MAX_CHECKED = 32;
 
 /** Longest failed test name, in characters. A longer name is most likely another text. */
@@ -61,13 +64,13 @@ export interface FailureTerm {
 	common: boolean;
 }
 
-/** Possible terms of one failure. The paths and the tests still need the check of Git. */
+/** Possible terms of one failure. Only public failure names need no check of Git. */
 export interface FailureCandidates {
-	/** Public error codes, in text order. */
+	/** Error codes, in text order. */
 	codes: readonly string[];
 	/** Names of failed tests. Empty when the command is no known test runner. */
 	tests: readonly string[];
-	/** Public exception classes. */
+	/** Exception classes. */
 	classes: readonly string[];
 	/** File paths relative to the folder of the command. */
 	paths: readonly string[];
@@ -228,12 +231,14 @@ function readableEnd(output: string, cwd: string): string {
 	const cut = output.length > MAX_OUTPUT_CHARS;
 	const end = cut ? output.slice(-MAX_OUTPUT_CHARS) : output;
 	const folder = `${cwd.replace(/\/+$/, "")}/`;
-	return (cut ? end.slice(end.indexOf("\n") + 1) : end)
-		.replace(ANSI, "")
-		.replace(/\r\n?/g, "\n")
-		.normalize("NFC")
-		.replaceAll(`file://${folder}`, "")
-		.replaceAll(folder, "");
+	return joinLabelPhrases(
+		(cut ? end.slice(end.indexOf("\n") + 1) : end)
+			.replace(ANSI, "")
+			.replace(/\r\n?/g, "\n")
+			.normalize("NFC")
+			.replaceAll(`file://${folder}`, "")
+			.replaceAll(folder, ""),
+	);
 }
 
 /**
@@ -320,8 +325,8 @@ function candidateTerms(candidates: FailureCandidates): FailureTerm[] {
 
 /**
  * Signature of a failure, at most eight terms: codes first, then test names, classes and paths.
- * Git must know each path and each test name in the checkout of `cwd`. It gives no term at all
- * when Git fails or passes `timeoutMs`, and when no memory could pass {@link matchesFailure}.
+ * Git must know each path, each test name and each failure name that is not public in the checkout
+ * of `cwd`. It gives no term at all when Git fails or passes `timeoutMs`, and when no memory could pass {@link matchesFailure}.
  */
 export async function failureSignature(
 	candidates: FailureCandidates,
@@ -329,15 +334,18 @@ export async function failureSignature(
 	timeoutMs: number,
 	run?: CommandRunner,
 ): Promise<FailureTerm[]> {
-	const { tests, paths } = candidates;
+	const { codes, classes, tests, paths } = candidates;
+	const names = [...codes, ...classes].filter(
+		(name) => !isPublicFailureName(name),
+	);
 	const tracked = await trackedTexts(
 		cwd,
-		{ paths, names: tests },
+		{ paths, tests, names: names.slice(0, MAX_CHECKED) },
 		timeoutMs,
 		run,
 	);
 	if (tracked === null) return [];
-	const local = new Set([...tests, ...paths]);
+	const local = new Set([...tests, ...paths, ...names]);
 	const signature = candidateTerms(candidates)
 		.filter(({ text }) => !local.has(text) || tracked.has(text))
 		.slice(0, MAX_TERMS);

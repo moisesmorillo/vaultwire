@@ -82,6 +82,26 @@ export const LEAKS: Readonly<Record<string, Leak>> = {
 		output: "FAILED tests/t.py::test_login[jane-hunter2]",
 		secret: ["jane", "hunter2"],
 	},
+	"person in a class name": {
+		output: "JaneDoeError: no such record",
+		secret: ["Jane", "Doe"],
+	},
+	"person in an error code": {
+		output: "ERR_JANE_DOE and ERR_INVALID_JANE_DOE",
+		secret: ["JANE", "DOE"],
+	},
+	"person in an SQLite code": {
+		output: "SQLITE_ERROR_JANE_DOE",
+		secret: ["JANE", "DOE"],
+	},
+	"German label": {
+		output: "Passwort:\nERR_WINTER_SNOW",
+		secret: ["WINTER"],
+	},
+	"French label": {
+		output: "Le mot de passe : ERR_WINTER_SNOW",
+		secret: ["WINTER"],
+	},
 	"Go subtest data": {
 		output: "    --- FAIL: TestLogin/jane_doe_hunter2 (0.00s)",
 		secret: ["jane", "doe", "hunter2"],

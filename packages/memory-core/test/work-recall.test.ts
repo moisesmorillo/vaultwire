@@ -1,4 +1,6 @@
+import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { withFileLock } from "@memory-core/files";
 import { settlePendingFlush } from "@memory-core/flush";
 import { automaticRecall, deliberateRecall } from "@memory-core/recall";
 import { currentSession } from "@memory-core/session";
@@ -337,6 +339,47 @@ describe("workRecall", () => {
 		await settlePendingFlush(5_000);
 		expect((await fail()).context).toContain(SNIPPET.conclusion);
 	});
+
+	it.each(["sessions", "work"])(
+		"does not wait for the %s lock after the deadline, and gives the terms back",
+		async (folder) => {
+			const gate = Promise.withResolvers<void>();
+			let calls = 0;
+			const { runtime, session, fail } = await openTurn(() =>
+				recallReply(calls++ === 0 ? [] : [SNIPPET]),
+			);
+			const lock = join(
+				runtime.directories.state,
+				folder,
+				`${session.sessionKey}.json.lock`,
+			);
+			const { fetch } = runtime;
+			let holder: Promise<void> | undefined;
+			// Another process takes the lock while the answer is on its way.
+			runtime.fetch = (async (input, init) => {
+				const reply = await fetch(input, init);
+				const held = Promise.withResolvers<void>();
+				holder ??= withFileLock(lock, () => {
+					held.resolve();
+					return gate.promise;
+				});
+				await held.promise;
+				return reply;
+			}) as typeof fetch;
+			const start = performance.now();
+			expect(await fail()).toEqual({});
+			expect(performance.now() - start).toBeLessThan(
+				WORK_RECALL_DEADLINE_MS + 400,
+			);
+			gate.resolve();
+			await holder;
+			await settlePendingFlush(5_000);
+			runtime.fetch = fetch;
+			const state = await currentSession(runtime, session);
+			expect(state?.recalled_fingerprints).toEqual([]);
+			expect((await fail()).context).toContain(SNIPPET.conclusion);
+		},
+	);
 
 	it("sends nothing for a test name or a path that Git does not track", async () => {
 		const { fail, requests } = await openTurn(afterPrompt(SNIPPET));

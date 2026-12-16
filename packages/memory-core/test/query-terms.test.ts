@@ -1,6 +1,7 @@
 import {
 	extractPromptTerms,
 	extractQueryTerms,
+	isSecretLabel,
 } from "@memory-core/query-terms";
 import { describe, expect, it } from "vitest";
 
@@ -155,6 +156,11 @@ describe("extractQueryTerms", () => {
 	it.each([
 		["la contraseña es MiClaveSecreta9 en parseRemote", "MiClaveSecreta9"],
 		["my pass is Hunter2Hunter2 for parseRemote", "Hunter2Hunter2"],
+		["mein Passwort ist Hunter2Hunter2 in parseRemote", "Hunter2Hunter2"],
+		["mon mot de passe est Hunter2Hunter2", "Hunter2Hunter2"],
+		["Mot de passe : Hunter2Hunter2 parseRemote", "Hunter2Hunter2"],
+		["motDePasse=Hunter2Hunter2 parseRemote", "Hunter2Hunter2"],
+		["la contrasena es Hunter2Hunter2", "Hunter2Hunter2"],
 		["credentials: AbcDef123Ghi for parseRemote", "AbcDef123Ghi"],
 		["PAT AbcDef123GhiJkl for parseRemote", "AbcDef123GhiJkl"],
 		["la clave MiClave9 y parseRemote", "MiClave9"],
@@ -171,5 +177,37 @@ describe("extractQueryTerms", () => {
 		"grant access to parseRemote",
 	])("still sends a query for an instruction-like prompt: %s", (prompt) => {
 		expect(extractQueryTerms(prompt)?.split(" ")).toContain("parseRemote");
+	});
+});
+
+describe("isSecretLabel", () => {
+	it.each([
+		"authToken",
+		"clientSecret",
+		"apiKey",
+		"dbPASSWORD2",
+		"AWSSecretKey",
+		"DB_PASSWORD",
+		"--db-password",
+		"userPat",
+		"Passwort",
+		"dbPasswort",
+		"contraseña",
+		"contrasena",
+		"motDePasse",
+		"MOT_DE_PASSE",
+	])("takes %s as a label", (name) => {
+		expect(isSecretLabel(name)).toBe(true);
+	});
+
+	it.each([
+		"keyboard",
+		"monkey",
+		"author",
+		"patternMatch",
+		"compass",
+		"DePasse",
+	])("takes %s as no label", (name) => {
+		expect(isSecretLabel(name)).toBe(false);
 	});
 });
