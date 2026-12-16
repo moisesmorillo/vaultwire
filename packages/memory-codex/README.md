@@ -23,11 +23,10 @@ marketplace file, `.agents/plugins/marketplace.json`. It names the marketplace
 2. Add the marketplace and install the plugin from the repository root:
    `codex plugin marketplace add packages/memory-codex` and
    `codex plugin add vaultwire-memory@vaultwire-local`.
-3. Turn on Codex hooks in `~/.codex/config.toml`: `[features]` `hooks = true`. The package
-   never edits this file.
-4. Start Codex and trust the plugin hooks once in the Codex hook review. Codex does not run
-   hooks that are not trusted.
-5. In each repository, run the enroll command once: `node "<plugin folder>/dist/cli.js" enroll`.
+3. Start Codex and trust the plugin hooks once with `/hooks`. Codex does not run hooks that are
+   not trusted. The hooks feature is on by default from Codex 0.124.0. If your
+   `~/.codex/config.toml` turns it off, remove that line.
+4. In each repository, run the enroll command once: `node "<plugin folder>/dist/cli.js" enroll`.
    Until then, the first prompt of a thread shows one notice with that command, and memory
    stays off. To send staged entries by hand, run `node "<plugin folder>/dist/cli.js" flush --all`.
    Without `--all`, the command skips threads that were active in the last 5 minutes.
@@ -89,7 +88,7 @@ app-server daemon were not probed.
 | Fact | Result | Source |
 |---|---|---|
 | A plugin can ship hooks | Yes: `.codex-plugin/plugin.json` key `hooks`. | Probe |
-| Hook trust | Plugin hooks need the normal Codex hook trust and `features.hooks = true`. | Probe |
+| Hook trust | Plugin hooks need the normal Codex hook trust. The feature `hooks` is stable and on by default from 0.124.0. | Probe, and the Codex source |
 | Hook environment | `PLUGIN_ROOT` (installed plugin directory) and `PLUGIN_DATA`. | Probe |
 | `SessionStart` input | `session_id`, `cwd`, `source`, `transcript_path` (can be null). No `turn_id`. | Docs |
 | `UserPromptSubmit` input | `session_id`, `turn_id`, `cwd`, `prompt`, `transcript_path`. | Probe |
