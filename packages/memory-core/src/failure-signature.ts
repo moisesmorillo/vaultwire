@@ -78,8 +78,7 @@ const FAILED_TESTS: readonly RegExp[] = [
 ];
 
 /** Terminal color and style codes. */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: the escape character starts each code.
-const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
+const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, "g");
 
 /** Whether `text` alone does not name one failure. */
 function isCommon(text: string): boolean {

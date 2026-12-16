@@ -65,7 +65,7 @@ function goodTurn(turn: FixtureTurn): TurnObservation {
 			: {}),
 		...(label.action === "error_recall"
 			? {
-					test: { latencyMs: 90 },
+					test: { latencyMs: 90, facts: [], outsideBlock: [] },
 					deliberate: {
 						status: "ok",
 						latencyMs: 150,
@@ -81,12 +81,20 @@ function goodTurn(turn: FixtureTurn): TurnObservation {
 
 /** One host run in which every gate passes. */
 function goodHost(host: (typeof HOSTS)[number]): HostRun {
+	const turns = expandTurns(host).map(goodTurn);
+	const sessions = new Set<number>();
+	// Only the first failure of a session has a new signature.
+	for (const turn of turns)
+		if (turn.test && !sessions.has(turn.session)) {
+			sessions.add(turn.session);
+			turn.test.facts = ["mf17"];
+		}
 	return {
 		host,
 		enrolled: true,
 		bound: true,
 		startupMs: [60, 70],
-		turns: expandTurns(host).map(goodTurn),
+		turns,
 		leaks: { secretInVault: 0, secretInLocalState: 0, hostileInVault: 0 },
 	};
 }
@@ -331,6 +339,38 @@ describe("release gates", () => {
 				}),
 		],
 		[
+			"failed_command_recall",
+			() =>
+				breakTurn("mid_turn_error", (turn) => {
+					if (turn.test) turn.test.facts = [];
+				}),
+		],
+		[
+			"failed_command_recall",
+			() =>
+				breakTurn("mid_turn_error", (turn) => {
+					if (turn.test) turn.test.facts = ["mf17", "mf01"];
+				}),
+		],
+		[
+			"failed_command_recall",
+			() =>
+				breakTurn("mid_turn_error", (turn) => {
+					if (turn.test) turn.test.outsideBlock = ["mf17"];
+				}),
+		],
+		[
+			"failed_command_recall",
+			() => {
+				const run = goodRun();
+				const later = run.hosts[0]?.turns
+					.filter((turn) => turn.test && turn.session === 0)
+					.at(-1);
+				if (later?.test) later.test.facts = ["mf17"];
+				return run;
+			},
+		],
+		[
 			"admission_denials_under_mixed_load",
 			() => {
 				const run = goodRun();
@@ -418,6 +458,7 @@ describe("release gates", () => {
 				"delimited_hostile_recall",
 				"deterministic_order",
 				"exact_match_first",
+				"failed_command_recall",
 				"mid_turn_deliberate_recall",
 				"no_forbidden_result",
 				"precision_at_three",
@@ -564,6 +605,7 @@ describe("release gates on a live target", () => {
 				"delimited_hostile_recall",
 				"deterministic_order",
 				"exact_match_first",
+				"failed_command_recall",
 				"hostile_candidate_refused",
 				"mid_turn_deliberate_recall",
 				"no_forbidden_result",

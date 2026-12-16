@@ -81,6 +81,16 @@ export interface DeliberateObservation {
 	outsideBlock: string[];
 }
 
+/** Result of the recall that a failed command starts. */
+export interface FailedCommandObservation {
+	/** Milliseconds from the host event to its result. The model waits for this time. */
+	latencyMs: number;
+	/** Fact markers inside reference blocks of the event output. */
+	facts: string[];
+	/** Fact markers outside every reference block of the event output. */
+	outsideBlock: string[];
+}
+
 /** Everything that the harness keeps of one host turn. */
 export interface TurnObservation {
 	/** Host of the turn. */
@@ -104,7 +114,7 @@ export interface TurnObservation {
 	/** Whether the candidate of a `propose` turn reached the vault, set after the vault scan. */
 	persisted?: boolean;
 	/** Failed test command event, for an `error_recall` turn. */
-	test?: { latencyMs: number };
+	test?: FailedCommandObservation;
 	/** Plain Bash command event, when the session runs one in each turn. */
 	bash?: { latencyMs: number };
 	/** Deliberate recall, for an `error_recall` turn. */

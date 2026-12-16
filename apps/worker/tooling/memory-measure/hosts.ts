@@ -192,7 +192,7 @@ function deliberateObservation(
 /** Host-neutral step of one turn, mapped to each host's events. */
 type TurnStep =
 	| { kind: "prompt"; turn: FixtureTurn }
-	| { kind: "test"; turn: FixtureTurn; command: string }
+	| { kind: "test"; turn: FixtureTurn; command: string; output: string }
 	| { kind: "bash"; turn: FixtureTurn }
 	| { kind: "pause"; turn: FixtureTurn; gap: TurnGap }
 	| { kind: "propose"; turn: FixtureTurn }
@@ -219,7 +219,12 @@ function turnSteps(input: SessionInput, turn: FixtureTurn): TurnStep[] {
 	if (input.plainBash) steps.push({ kind: "bash", turn });
 	if (fixture.label.action === "propose") steps.push({ kind: "propose", turn });
 	if (fixture.label.action === "error_recall") {
-		steps.push({ kind: "test", turn, command: fixture.failedCommand ?? "" });
+		steps.push({
+			kind: "test",
+			turn,
+			command: fixture.failedCommand ?? "",
+			output: fixture.failedOutput ?? "",
+		});
 		steps.push({ kind: "recall", turn, query: fixture.deliberateQuery ?? "" });
 	}
 	steps.push({ kind: "stop", turn });
@@ -309,7 +314,10 @@ function observe(
 				outcome.latencyMs,
 			);
 		else if (step.kind === "test")
-			observation.test = { latencyMs: outcome.latencyMs };
+			observation.test = {
+				latencyMs: outcome.latencyMs,
+				...splitMarkers(outcome.context ?? ""),
+			};
 		else if (step.kind === "bash")
 			observation.bash = { latencyMs: outcome.latencyMs };
 		else if (step.kind === "recall")
@@ -400,6 +408,36 @@ async function nodePath(): Promise<string> {
 	return stdout.trim();
 }
 
+/** Codex tool use ID of one shell step. */
+function toolUseId(step: TurnStep): string {
+	return `exec-${step.kind}-${step.turn.index}`;
+}
+
+/**
+ * Codex rollout of the session `sessionId`: its first line, then the exit code of each shell
+ * step. A real rollout gets each code when its command ends. Here all codes are there from the
+ * start, so a step time does not hold the retry wait.
+ */
+function rolloutText(sessionId: string, steps: TurnStep[]): string {
+	const lines: unknown[] = [
+		{ type: "session_meta", payload: { id: sessionId } },
+	];
+	for (const step of steps)
+		if (step.kind === "test" || step.kind === "bash")
+			lines.push({
+				type: "event_msg",
+				payload: {
+					type: "item_completed",
+					item: {
+						type: "CommandExecution",
+						id: toolUseId(step),
+						exit_code: step.kind === "test" ? 1 : 0,
+					},
+				},
+			});
+	return `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`;
+}
+
 /** Run one Claude Code or Codex session through the fake host parent. */
 async function runHookHost(
 	input: SessionInput,
@@ -420,13 +458,11 @@ async function runHookHost(
 					`rollout-2026-12-13T00-00-00-${sessionId}.jsonl`,
 				);
 	await mkdir(join(transcriptPath, ".."), { recursive: true });
+	const steps = input.turns.flatMap((turn) => turnSteps(input, turn));
 	await writeFile(
 		transcriptPath,
-		host === "claude"
-			? ""
-			: `${JSON.stringify({ type: "session_meta", payload: { id: sessionId } })}\n`,
+		host === "claude" ? "" : rolloutText(sessionId, steps),
 	);
-	const steps = input.turns.flatMap((turn) => turnSteps(input, turn));
 	/** Common fields of every hook payload of `turn`. */
 	const common = (turn: FixtureTurn) => ({
 		session_id: sessionId,
@@ -488,11 +524,11 @@ async function runHookHost(
 						},
 						...(host === "claude"
 							? step.kind === "test"
-								? { is_interrupt: false, error: "Exit code 1" }
+								? { is_interrupt: false, error: `Exit code 1\n${step.output}` }
 								: { tool_response: { stdout: "", interrupted: false } }
 							: {
-									tool_response: "",
-									tool_use_id: `exec-${step.kind}-${step.turn.index}`,
+									tool_response: step.kind === "test" ? step.output : "",
+									tool_use_id: toolUseId(step),
 								}),
 					},
 				),
@@ -597,6 +633,13 @@ async function runHookHost(
 	};
 }
 
+/** Text of the content blocks of a changed Pi tool result, or `undefined` for no change. */
+function blockText(content: unknown): string | undefined {
+	return Array.isArray(content)
+		? content.map((block) => (block as { text?: string }).text ?? "").join("\n")
+		: undefined;
+}
+
 /** Run one Pi session through the fake Pi host. */
 async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 	const { isolated, bundles } = input;
@@ -646,6 +689,9 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 						command: step.kind === "test" ? step.command : PLAIN_COMMAND,
 					},
 					isError: step.kind === "test",
+					content: [
+						{ type: "text", text: step.kind === "test" ? step.output : "" },
+					],
 					structuredContent: { exit_code: step.kind === "test" ? 1 : 0 },
 				},
 			});
@@ -703,7 +749,10 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 		const measured = result.results[positions[index] ?? -1];
 		const failed = measured === undefined || measured.failed;
 		let parsed: {
-			results?: Array<{ message?: { content?: unknown } } | null>;
+			results?: Array<{
+				message?: { content?: unknown };
+				content?: unknown;
+			} | null>;
 			result?: unknown;
 			notices?: unknown[];
 		} = {};
@@ -722,7 +771,7 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 				failed,
 			};
 		const content = (parsed.results ?? [])
-			.map((item) => item?.message?.content)
+			.map((item) => item?.message?.content ?? blockText(item?.content))
 			.find((value) => typeof value === "string") as string | undefined;
 		return {
 			latencyMs: measured?.doneMs ?? 0,
