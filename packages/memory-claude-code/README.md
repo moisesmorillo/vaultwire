@@ -15,7 +15,12 @@ through the shared core `@vaultwire/memory-core`:
   network. The next prompt shows the results one time.
 - `PostToolUse` and `PostToolUseFailure` for `Bash` record each finished command and its
   outcome, as evidence for `test` candidates. The plugin keeps no tool output.
-- The plugin MCP server gives the model `memory_propose` (staging only) and `memory_recall`.
+- `PostToolUseFailure` also recalls the memory of a new error and adds it as context. **Filtered
+  terms of the failed output go to your Worker and to Workers AI.** See "Recall after a failed
+  command" in the README of `@vaultwire/memory-core`.
+- The plugin MCP server gives the model `memory_propose` (staging only) and `memory_recall`. Both
+  tools ask Claude Code to load them always (`anthropic/alwaysLoad`). Without that, Claude Code
+  shows the model only their names.
 - The skill `memory-recall` tells the model when to use the two tools.
 
 A hook never blocks Claude Code. Every failure gives exit 0 and no output.
@@ -178,6 +183,8 @@ The probes with 2.1.348 (2026-12-15) used a local fake model and covered the `mc
 | `UserPromptSubmit` has `prompt`. `hookSpecificOutput.additionalContext` reaches the model. | Docs, probe |
 | `systemMessage` shows a notice to the user. | Docs, probe |
 | `PostToolUse` fires for a Bash exit 0. `PostToolUseFailure` fires for a non-zero exit, with `error` and `is_interrupt`, and no exit code field. | Docs, probe |
+| `error` holds `Exit code <n>` and then the output. `additionalContext` of `PostToolUseFailure` reaches the model in its next request. | Probe, 2.1.348 |
+| With a default tool set, Claude Code hides the description of an MCP tool behind `ToolSearch`. `_meta` with `"anthropic/alwaysLoad": true` on the tool shows it in the first request. The server `instructions` also reach the model. | Probe, 2.1.348 |
 | A background Bash call fires `PostToolUse` at once, with `tool_input.run_in_background: true` and `tool_response.backgroundTaskId`. | Probe |
 | `hooks/hooks.json` needs the top-level `hooks` key. `timeout` is in seconds. | Docs |
 | Plugin MCP servers get `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA` and `CLAUDE_PROJECT_DIR`. | Docs |
@@ -235,7 +242,8 @@ use.
 | `UserPromptSubmit` | Server event | Recall deadline 1.5 s, and the transcript read (first prompt of a host session) 1 s after its start, in parallel | 3 s |
 | `PromptCheck` | Command | Wait for the turn, 3.2 s at the first prompt and 1 s later | 15 s |
 | `Stop` | Server event | Local files only | 1 s |
-| `PostToolUse`, `PostToolUseFailure` | Server event | State lock wait 2 s. The server ends the work after the timeout | 1 s |
+| `PostToolUse` | Server event | State lock wait 2 s. The server ends the work after the timeout | 1 s |
+| `PostToolUseFailure` | Server event | State lock wait 2 s, and in parallel the recall, 1 s. The server ends the work after the timeout | 2 s |
 
 In normal use, the check ends when the turn opens, and the settle waits end at once.
 

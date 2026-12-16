@@ -4,6 +4,12 @@ Codex plugin for Vaultwire project memory. It recalls project memory before each
 stages verified learnings through the `memory_propose` tool, and sends them in the background at
 turn end. It uses the shared core `@vaultwire/memory-core` through its public export only.
 
+After a shell command that fails with a new error, it also recalls the matching memory and adds it
+as context. **Filtered terms of the failed output go to your Worker and to Workers AI.** See
+"Recall after a failed command" in the README of `@vaultwire/memory-core`. Codex gives no exit
+code in the event, so the plugin reads it from the rollout, and only for an output with a new
+error. Without an exit code it recalls nothing.
+
 ## Install from a built checkout
 
 Only a local install from a built checkout is available now. The package ships a local
@@ -98,6 +104,9 @@ Probes with Codex 0.177.4 (2026-12-15, `codex exec`, local fake model):
 |---|---|
 | `mcp_tool` hook | It reaches a tool that `tools/list` does not show. A model call to that tool is refused. |
 | Templates | A template that is the whole value keeps its JSON type, also `null`. An absent field stops the hook with no message. So the hook file uses only fields that each event always has. |
+| `tool_response` | For the shell tool it is the output text. It is there also for a command without output. |
+| `PostToolUse` context | `additionalContext` reaches the model as a developer message before the tool output. |
+| MCP tool text | Codex hides the description of an MCP tool until the model searches for it. It shows the first 250 characters of the server `instructions`. So the server gives the rule for `memory_propose` there. |
 | Late server | A prompt waits for a server that still starts. With a start of 8 s, the turn kept its event. |
 | Detached process | A detached process of the MCP server survives the end of `codex exec`. |
 

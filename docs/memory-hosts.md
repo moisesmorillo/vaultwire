@@ -9,7 +9,9 @@ This matrix lists the host versions and events that the memory host packages wer
 | Process of the events | Plugin MCP server (`mcp_tool` hooks). `SessionStart` is a command | Pi process | Plugin MCP server (`mcp_tool` hooks). `SessionStart` is a command |
 | Install from a built checkout | `--plugin-dir` for one session, or a local marketplace and `claude plugin install` | `pi install ./packages/memory-pi` | A local marketplace and `codex plugin add` |
 | Steps beyond the browser consent | None | None | `features.hooks = true` in `~/.codex/config.toml`, and the Codex hook trust review |
-| Automatic recall | `UserPromptSubmit`, `hookSpecificOutput.additionalContext` | `before_agent_start`, one hidden message | `UserPromptSubmit`, `hookSpecificOutput.additionalContext` (model receipt not confirmed) |
+| Automatic recall | `UserPromptSubmit`, `hookSpecificOutput.additionalContext` | `before_agent_start`, one hidden message | `UserPromptSubmit`, `hookSpecificOutput.additionalContext` |
+| Recall after a failed command | `PostToolUseFailure`, `error` text | `tool_result` of `bash`, one more text block | `PostToolUse`, `tool_response` text and the exit code of the rollout |
+| How the model sees the tools | Loaded always (`anthropic/alwaysLoad`) | In each request | Server `instructions`, 250 characters. The description only after a search |
 | Test evidence | `PostToolUse` (exit 0) and `PostToolUseFailure` | `tool_result` of `bash`, `structuredContent.exit_code` | `PostToolUse`, exit code read from the rollout `item_completed` line (undocumented format) |
 | Capture send, in the background | `Stop`, and stopped processes at `SessionStart` | `agent_settled`, and earlier sessions at `session_start` | `Stop`, and stopped processes at `SessionStart` or the first prompt |
 | Message when memory stops | One line at a prompt | One line at a prompt | One line at a prompt. None without hook trust |
@@ -34,7 +36,7 @@ This matrix lists the host versions and events that the memory host packages wer
 
 ## Not verified
 
-- Codex: the interactive TUI and the app-server daemon (probes used `codex exec`), and whether the model receives `additionalContext` under `additionalContextLimit`.
+- Codex: the interactive TUI and the app-server daemon (probes used `codex exec`), and the effect of `additionalContextLimit` on a long `additionalContext`.
 - Pi: the jiti load path of the built bundle inside the Pi binary.
 - All hosts: enrollment against the deployed service. The real-device pilot covers it.
 
