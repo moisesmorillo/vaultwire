@@ -345,6 +345,7 @@ export function registerMemoryExtension(
 					? await untilAborted(
 							core.workRecall(memory, {
 								...context,
+								command,
 								output: contentText(content),
 								startedAt,
 								enrollCommand: core.enrollCommand,

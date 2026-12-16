@@ -5,10 +5,12 @@ stages verified learnings through the `memory_propose` tool, and sends them in t
 turn end. It uses the shared core `@vaultwire/memory-core` through its public export only.
 
 After a shell command that fails with a new error, it also recalls the matching memory and adds it
-as context. **Filtered terms of the failed output go to your Worker and to Workers AI.** See
-"Recall after a failed command" in the README of `@vaultwire/memory-core`. Codex gives no exit
-code in the event, so the plugin reads it from the rollout, and only for an output with a new
-error. Without an exit code it recalls nothing.
+as context. **Public error names, tracked paths and tracked test names of the failed output go to
+your Worker and to Workers AI.** No other output text does. See "Recall after a failed command" in
+the README of `@vaultwire/memory-core`. Codex gives no exit code in the event, so the plugin reads
+it from the rollout one time, and only for an output with a new error. Codex writes the code before
+it sends the event (40 of 40 commands in a probe with 0.177.4). Without a code the plugin does not
+wait and recalls nothing.
 
 ## Install from a built checkout
 
@@ -138,7 +140,7 @@ undocumented Codex format.** The hook uses these limits:
   different codes or a path outside the directory.
 
 A long test command can end after its `PostToolUse` hook. When the rollout has no exit code
-yet, the hook tries once more after 150 ms. Then it stores a pending run: the `tool_use_id`,
+yet, the hook does not wait. It stores a pending run: the `tool_use_id`,
 the command text and the rollout path. The next `PostToolUse` hook of the thread reads the
 pending runs again, and so does `memory_propose` before it stages a candidate. So a long test
 run with no later shell command still counts. The `Stop` hook reads them one last time and then

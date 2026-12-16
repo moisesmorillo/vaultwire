@@ -6,7 +6,7 @@
  * @packageDocumentation
  */
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -74,6 +74,18 @@ export async function makeRepository(
 	if (remote !== null) git(path, "remote", "add", "origin", remote);
 	git(path, "commit", "-q", "--allow-empty", "-m", "fixture");
 	return { path, commit: git(path, "rev-parse", "HEAD") };
+}
+
+/** Write `files`, by relative path, in the checkout `path`, and let Git track them. */
+export async function trackFiles(
+	path: string,
+	files: Readonly<Record<string, string>>,
+): Promise<void> {
+	for (const [name, text] of Object.entries(files)) {
+		await mkdir(dirname(join(path, name)), { recursive: true });
+		await writeFile(join(path, name), text);
+	}
+	git(path, "add", "--", ...Object.keys(files));
 }
 
 /** In-memory secret store that records every secret, for leak and lifecycle checks. */

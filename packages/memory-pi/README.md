@@ -43,12 +43,12 @@ extension never opens a browser.
 | `tool_result`, tool `bash` | Passes the raw fields to the core `observeTest`, whose `classifyTestRun` decides whether the run is test evidence. The outcome comes from `structuredContent.exit_code`. A run without an exit code (abort, timeout) or one that Esc stopped is `interrupted`, so the core records nothing. Never records output. A run with an exit code other than 0 and a new error also makes one recall (at most 1,000 ms, Esc stops the wait). A match becomes one text block after the output, and the original blocks and `structuredContent` stay. See "Extension load order". |
 | `session_shutdown` | Sends nothing and removes the liveness file. At quit only, waits for pending flush writes and then a token refresh, within one shared budget of 10 seconds. |
 | Tool `memory_propose` | Stages one candidate on this machine. Returns the core result as JSON. A rejection is an error result. |
-| Tool `memory_recall` | Deliberate recall, two calls in each turn. Returns the reference block, or the core refusal as JSON with an error result. Esc stops the wait. The token never reaches the model. |
+| Tool `memory_recall` | Deliberate recall. A turn has two, and a recall after a failed command uses one of them. Returns the reference block, or the core refusal as JSON with an error result. Esc stops the wait. The token never reaches the model. |
 
 The skill `memory-recall` tells the model when to call the two tools.
 
-**Filtered terms of the output of a failed command go to your Worker and to Workers AI.** See "Recall
-after a failed command" in the README of `@vaultwire/memory-core`.
+**Public error names, tracked paths and tracked test names of the output of a failed command go to
+your Worker and to Workers AI.** No other output text does. See "Recall after a failed command" in the README of `@vaultwire/memory-core`.
 
 ## Open connection and token
 

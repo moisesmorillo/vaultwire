@@ -49,23 +49,43 @@ The core gives:
 
 ## Recall after a failed command
 
-A host passes the output of each failed shell command to `workRecall`. The function takes the
-error codes, exception classes, failed test names and repository paths out of it, at most 8 terms.
-When one of them is new in the session, it makes one recall and returns the matching memory.
+A host passes each failed shell command and its output to `workRecall`. The function takes at most
+8 terms out of the output. When one of them is new in the session, it makes one recall and returns
+the matching memory.
 
-**What leaves the machine.** Only these filtered terms. They go to the Worker as the recall query,
-and the Worker gives them to Workers AI for the search by meaning. The core first checks the text
-that it reads for secrets and credentials. One hit sends nothing. It never sends the output, the
-command or the exit code. To stop this flow, turn off memory for the repository with the
-`disconnect` command.
+**What leaves the machine.** Only the terms that one of these rules allows. All other text stays
+local.
+
+1. A public failure name with a closed shape: a system error such as `ENOENT`, an `ERR_*` or
+   `SQLITE_*` code, the code after `SQLSTATE`, a compiler or lint code with a known prefix such as
+   `TS2345`, or a class name that ends in `Error` or `Exception`.
+2. The path of a file that Git tracks in the checkout.
+3. The name of a failed test, when the command is a known test runner and a tracked test file holds
+   the name as text. A test file has `test` or `spec` in its path, or it is Rust source. A name with
+   data of the run is not in a file, so it stays local.
+
+The terms go to the Worker as the recall query, and the Worker gives them to Workers AI for the
+search by meaning. The core never sends the output, the command or the exit code. To stop this flow,
+turn off memory for the repository with the `disconnect` command.
+
+**Secrets.** Before these rules, the core checks the text that it reads for secrets and credentials.
+One hit sends nothing. Then each name with a secret word as one part, such as `DB_PASSWORD`,
+`--password` or `authToken`, hides the rest of its line. A value on the next line also goes away.
+
+**The check of Git.** It runs `git ls-files` and `git grep` at the same time, at most 500 ms, and only
+after a failure. When Git fails or is late, nothing leaves the machine. A rule 1 name can still
+hold a private word when a program puts one in a class name, for example `JaneDoeError`.
 
 **What stays on the machine.** `state/work/<session key>.json` holds hashes of the covered terms, at
 most 256, and the snippet count of the turn. It holds no output text. A file that did not change for
 30 days goes away.
 
-**When nothing enters.** A snippet must hold a new term of the failure as a whole word. A common
-term such as `ENOENT` or `TypeError` needs a second one. The recall waits at most 1,000 ms, uses one
-of the two deliberate recalls of the turn, and adds at most three snippets to a turn.
+**When nothing enters.** A snippet must hold a new term of the failure as a whole word. It must also
+hold one specific name, or a path together with a name of the same failure. Common names such as
+`ENOENT`, `TypeError` or `TS2345` alone are never enough, and a path alone is not enough. When the
+terms of a failure cannot meet this rule, the core makes no request. The recall waits at most
+1,000 ms, uses one of the two deliberate recalls of the turn, and adds at most three snippets to a
+turn. A late answer counts as no answer, so a later failure can ask again.
 
 ## Resident process
 

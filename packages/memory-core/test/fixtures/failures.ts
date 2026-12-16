@@ -14,11 +14,15 @@ function fact(index: number, condition: string, conclusion: string) {
 /** Synthetic project facts. */
 export const FACTS = [
 	fact(0, "When ERR_VALVE_SHUT stops a build", "Start the valve daemon."),
-	fact(1, "When PAY-1042 appears in checkout", "Rotate the sandbox card."),
+	fact(
+		1,
+		"When PaymentRefusedError appears in checkout",
+		"Rotate the sandbox card.",
+	),
 	fact(2, "When LedgerLockedError is thrown", "Close the other ledger first."),
 	fact(3, "When TestParsesRemote fails", "Set the fixture remote."),
 	fact(4, "When test_quota_resets fails", "Freeze the clock at noon."),
-	fact(5, "When src/valve/open.ts fails", "Regenerate the valve table."),
+	fact(5, "When TS2339 names src/valve/open.ts", "Regenerate the valve table."),
 	fact(6, "When ENOENT names fixtures/seed.json", "Run the seed script."),
 	fact(
 		7,
@@ -30,12 +34,26 @@ export const FACTS = [
 		"When the test refuses a stale etag fails",
 		"Update the revision fixture.",
 	),
-	fact(9, "When VW4417 appears", "Clear the local index folder."),
+	fact(9, "When SQLITE_LOCKED appears", "Clear the local index folder."),
 	fact(10, "When a type error appears in a test", "Read the test twice."),
 	fact(11, "When the build is slow", "Use the remote cache."),
 	fact(12, "When ENOENT appears in a hook", "Install the hook again."),
 	fact(13, "When a migration changes a table", "Write the down step."),
 ] as const;
+
+/** Tracked files of the fixture checkout. They hold the test names of {@link FAILURES}. */
+export const FILES: Readonly<Record<string, string>> = {
+	"src/valve/open.ts": "open();\n",
+	"src/ledger/post.ts": "post();\n",
+	"src/other/file.ts": "other();\n",
+	"src/main.rs": "fn main() {}\n",
+	"fixtures/seed.json": "{}\n",
+	"remote_test.go":
+		"func TestParsesRemote(t *testing.T) {}\nfunc TestParsesRemotes(t *testing.T) {}\n",
+	"tests/test_quota.py": "def test_quota_resets():\n",
+	"tests/test_other.py": "def test_other_thing():\n",
+	"test/revisions.test.ts": 'it("refuses a stale etag", () => {});\n',
+};
 
 /** One failed command output, and the index of its fact or `null`. */
 export interface Failure {
@@ -50,8 +68,11 @@ export const FAILURES: readonly Failure[] = [
 	{ output: "Exit code 1\nError: ERR_VALVE_SHUT", fact: 0 },
 	{ output: "{ code: 'ERR_VALVE_SHUT', errno: -2 }", fact: 0 },
 	{ output: "[build] step 3/9\n[ERR_VALVE_SHUT]: no reply", fact: 0 },
-	{ output: "declined (PAY-1042) for order 7", fact: 1 },
-	{ output: "Error: PAY-1042: card refused\n    at run (a.js:1:1)", fact: 1 },
+	{ output: "declined (PaymentRefusedError) for order 7", fact: 1 },
+	{
+		output: "PaymentRefusedError: card refused\n    at run (a.js:1:1)",
+		fact: 1,
+	},
 	{ output: "LedgerLockedError: locked by 12", fact: 2 },
 	{ output: "app.errors.LedgerLockedError: locked", fact: 2 },
 	{ output: "Uncaught LedgerLockedError\n  at post", fact: 2 },
@@ -65,9 +86,9 @@ export const FAILURES: readonly Failure[] = [
 		fact: 4,
 	},
 	{ output: "FAILED tests/q.py::test_quota_resets[utc]", fact: 4 },
-	{ output: "src/valve/open.ts:14:3 - error: no table", fact: 5 },
+	{ output: "src/valve/open.ts:14:3 - error TS2339: no table", fact: 5 },
 	{
-		output: "TypeError: x is undefined\n  at f (src/valve/open.ts:2:9)",
+		output: "src/valve/open.ts(2,9): error TS2339: x",
 		fact: 5,
 	},
 	{
@@ -81,8 +102,8 @@ export const FAILURES: readonly Failure[] = [
 	},
 	{ output: "(fail) revisions > refuses a stale etag [1.20ms]", fact: 8 },
 	{ output: " × refuses a stale etag 12ms", fact: 8 },
-	{ output: "\u001b[31merror VW4417\u001b[0m: index is dirty", fact: 9 },
-	{ output: "fatal VW4417.", fact: 9 },
+	{ output: "\u001b[31merror SQLITE_LOCKED\u001b[0m: index is dirty", fact: 9 },
+	{ output: "fatal SQLITE_LOCKED.", fact: 9 },
 	{ output: "Exit code 1", fact: null },
 	{ output: "", fact: null },
 	{ output: "grep: no match", fact: null },
@@ -101,6 +122,6 @@ export const FAILURES: readonly Failure[] = [
 	{ output: "--- FAIL: TestParsesRemotes (0.01s)", fact: null },
 	{ output: "FAILED tests/test_other.py::test_other_thing", fact: null },
 	{ output: "bash: valve: command not found", fact: null },
-	{ output: "PAY-10421 is not an order", fact: null },
+	{ output: "src/valve/open.ts:14:3 - error: no table", fact: null },
 	{ output: "thread 'main' panicked at src/main.rs:3:5: boom", fact: null },
 ];
