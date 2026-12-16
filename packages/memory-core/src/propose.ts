@@ -12,7 +12,13 @@ import {
 	type TestRunRefusal,
 } from "@memory-core/commands";
 import { randomHexId, uuidV7 } from "@memory-core/ids";
-import { commitExists } from "@memory-core/repository";
+import {
+	aboutOneRequest,
+	asksToRemember,
+	onlyAsksForWork,
+	recalledNameIn,
+} from "@memory-core/proposal-noise";
+import { commitExists, hasChanges } from "@memory-core/repository";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import {
 	currentSession,
@@ -48,6 +54,9 @@ export type ProposeRefusal =
 	| "recalled_ids_unknown"
 	| "injected_fact"
 	| "recalled_only_evidence"
+	| "one_request_only"
+	| "request_is_no_evidence"
+	| "already_in_memory"
 	| "evidence_unattested"
 	| "staging_full"
 	| "staging_failed";
@@ -58,11 +67,71 @@ export type ProposeResult =
 	| {
 			status: "rejected";
 			reason: ProposeRefusal;
+			/** What the model must do now. It holds no text of the candidate. */
+			message?: string;
 			/** Field that failed the safety check, for `unsafe_text`. */
 			field?: string;
 			/** Schema issue paths and codes, for `invalid_candidate`. Never input values. */
 			issues?: string[];
 	  };
+
+/** Text for a refusal after which the model must not try again. `why` is one sentence. */
+function nothingToSave(why: string): string {
+	return `${why} Do not call memory_propose again for it.`;
+}
+
+/** Refusal of a candidate that no later session needs. */
+type NoiseRefusal = Extract<ProposeResult, { status: "rejected" }>;
+
+/**
+ * Refuse a candidate that no later session needs, or return `undefined`:
+ * - The condition or the learning speaks about one request ({@link aboutOneRequest}).
+ * - The evidence only asks for work ({@link onlyAsksForWork}), and the checkout has no change. A
+ *   changed file can be a fix that no test shows.
+ * - A recalled memory holds the same specific name ({@link recalledNameIn}). A candidate with
+ *   `replaces` corrects that memory, and a user statement can bring a new fact, so both pass.
+ *
+ * A candidate that the user asked to remember ({@link asksToRemember}) always passes.
+ */
+async function noiseRefusal(
+	candidate: MemoryCandidate,
+	state: SessionState,
+	cwd: string,
+): Promise<NoiseRefusal | undefined> {
+	if (asksToRemember(candidate.evidence)) return undefined;
+	const text = `${candidate.condition}\n${candidate.learning}`;
+	if (aboutOneRequest(text))
+		return {
+			status: "rejected",
+			reason: "one_request_only",
+			message: nothingToSave(
+				"This is about one request or one run, so no later task needs it.",
+			),
+		};
+	if (onlyAsksForWork(candidate.evidence) && !(await hasChanges(cwd)))
+		return {
+			status: "rejected",
+			reason: "request_is_no_evidence",
+			message: nothingToSave(
+				"The user asked for work and stated no rule, so there is nothing to save.",
+			),
+		};
+	if (
+		candidate.replaces !== undefined ||
+		candidate.evidence.some((item) => item.type === "user_statement")
+	)
+		return undefined;
+	const known = recalledNameIn(text, state.recalled);
+	return known === undefined
+		? undefined
+		: {
+				status: "rejected",
+				reason: "already_in_memory",
+				message: nothingToSave(
+					`Memory ${known} already covers this, and only a correction with that ID in replaces can change it.`,
+				),
+			};
+}
 
 /** Lower-case text with collapsed white space, for equality checks against recalled text. */
 function comparable(text: string): string {
@@ -133,6 +202,10 @@ async function attest(
 	}
 	return attestation;
 }
+
+/** Help for `evidence_unattested`. One wrong item refuses the candidate, so it names the repair. */
+const UNATTESTED =
+	"The adapter did not see one of these items. Keep only a test command that ran alone with that exact outcome, or a commit of this repository, and call one more time.";
 
 /** Fields of the flat evidence object of the tool that each evidence type does not use. */
 const UNUSED_EVIDENCE_FIELDS: ReadonlyMap<unknown, readonly string[]> = new Map(
@@ -222,8 +295,9 @@ function wireRecalledIds(
  * 5. A `learning` that is not the condition or conclusion of a snippet that this session
  *    recalled in any turn.
  * 6. Evidence that is not only recalled text.
- * 7. Adapter attestation of each evidence item.
- * 8. The limit of 32 candidates for each session. Every candidate that the session ever
+ * 7. A candidate that no later session needs ({@link noiseRefusal}).
+ * 8. Adapter attestation of each evidence item.
+ * 9. The limit of 32 candidates for each session. Every candidate that the session ever
  *    staged counts, also one that a flush already sent. The count and the entry change in
  *    one locked write, so a failed write uses no slot and gives `staging_failed`.
  *
@@ -273,9 +347,15 @@ export async function proposeCandidate(
 		return { status: "rejected", reason: "injected_fact" };
 	if (onlyRecalledEvidence(candidate, state))
 		return { status: "rejected", reason: "recalled_only_evidence" };
+	const noise = await noiseRefusal(candidate, state, context.cwd);
+	if (noise) return noise;
 	const attestation = await attest(candidate, state, context.cwd);
 	if (attestation === null)
-		return { status: "rejected", reason: "evidence_unattested" };
+		return {
+			status: "rejected",
+			reason: "evidence_unattested",
+			message: UNATTESTED,
+		};
 	const prior = state.recalled.find(
 		(snippet) => snippet.memory_id === candidate.replaces,
 	);

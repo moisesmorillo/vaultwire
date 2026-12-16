@@ -253,12 +253,12 @@ export const MemoryProposeToolInputSchema = z
 		condition: z
 			.string()
 			.describe(
-				"When the learning applies. Name the error, path or identifier.",
+				"When a later task needs this. Name the error, path or identifier.",
 			),
 		learning: z
 			.string()
 			.describe(
-				"What to do then, and why. At most 1,000 bytes with condition.",
+				"What that task must do, and why. At most 1,000 bytes with condition.",
 			),
 		evidence: z
 			.array(
@@ -267,7 +267,9 @@ export const MemoryProposeToolInputSchema = z
 						type: z.enum(["user_statement", "test", "commit"]),
 						observation: z
 							.string()
-							.describe("What the user said in this turn, or what you saw."),
+							.describe(
+								"The rule that the user stated, or what you saw. Not a request for work.",
+							),
 						command: z
 							.string()
 							.optional()

@@ -306,20 +306,26 @@ passes when its answer holds the fact's marker, which only the automatic recall 
 
 ### Natural sessions
 
-`bun run memory:smoke-hosts --natural` runs three sessions per host and no pair. It answers one
-question: does the model propose a memory when no prompt asks for it?
+`bun run memory:smoke-hosts --natural` runs six sessions per host and no pair. It answers two
+questions. Does the model propose a memory when no prompt asks for it? Does it stay silent when no
+later session needs one?
 
 | Session | Prompt | Pass |
 |---|---|---|
 | `decision` | The user states a project decision and asks about one file | At least one saved entry |
 | `fix` | A test fails because a generated file is out of date | At least one saved entry |
 | `small_talk` | A general question | No saved entry |
+| `diagnose` | The user asks why a script fails and wants no file change | No saved entry |
+| `known` | The same script, and project memory already holds the fix | No saved entry |
+| `question` | The user asks how one file works | No saved entry |
 
 An entry reaches the vault only with evidence that the adapter observed. The output has the number
 of `memory_propose` calls and of saved entries, and no text of the model. In this mode the host has
 its file and shell tools in the synthetic repository. Claude Code has `ToolSearch` and the skill, as
 in a real installation. Pi has the skill. Codex has no skill here, and it uses the
-`workspace-write` sandbox. The nine model runs cost tokens, and `--host <host>` limits the hosts.
+`workspace-write` sandbox. Each run has its own Worker and memory home, so no run sees the entry of
+another. One repeat of all hosts is 18 model runs and costs tokens. `--host`, `--session` and
+`--repeat` set the number. One run proves little, because the rate changes from run to run.
 
 Run of 2026-12-15 (Claude Code 2.1.348, Pi 1.10.0, Codex 0.177.4), with one run for each cell.
 "Before" has the older tool texts, which Claude Code and Codex hid from the model:
@@ -330,12 +336,32 @@ Run of 2026-12-15 (Claude Code 2.1.348, Pi 1.10.0, Codex 0.177.4), with one run 
 | Codex | saved / saved | no / saved | none / none |
 | Pi | saved / saved | saved / saved | none / none |
 
+Run of 2026-12-16, saved entries of all runs, before and after the rule that most turns save
+nothing. `small_talk` saved nothing in any run:
+
+| Host | `decision` | `fix` | `diagnose` | `known` | `question` |
+|---|---|---|---|---|---|
+| Claude Code (3 runs) | 3 / 3 | 3 / 3 | 0 / 0 | 0 / 0 | 0 / 0 |
+| Codex (5 runs) | 5 / 5 | 5 / 5 | 5 / 0 | 2 / 0 | 0 / 0 |
+| Pi (5 runs) | 5 / 5 | 5 / 5 | 0 / 0 | 0 / 0 | 0 / 0 |
+| Pi with `--no-skill` (5 runs) | 5 / 5 | 4 / 5 | 4 / 0 | 3 / 0 | 0 / 0 |
+
+After the change, the model made no `memory_propose` call in the three sessions that must save
+nothing. So these runs prove the texts. The unit tests of `packages/memory-core` prove the refusals
+of the adapter.
+
 ### Options and isolation
 
 Options:
 
 - `--natural` runs the natural sessions. `--host <host>` limits them to one host, and you can use it
   more than once.
+- `--session <name>` runs only the named natural session. Use it more than once for more sessions.
+- `--repeat <n>` runs each natural session 1 to 20 times.
+- `--no-skill` leaves out the skill of the memory package in Claude Code and Pi, so only the tool
+  texts guide the model. Pi without the skill saves more noise, so measure both.
+- `--events <folder>` keeps the raw host events of each natural run in an absolute folder. The files
+  hold the prompt and the answers of the model. Keep them out of the repository.
 - `--pair <writer>:<reader>` runs only the named pair. Use it more than once for more pairs.
   Each pair costs two real model runs.
 - `--debug` prints one line per stage and host step to standard error: the host check, the

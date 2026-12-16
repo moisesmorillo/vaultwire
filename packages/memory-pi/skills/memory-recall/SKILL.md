@@ -1,6 +1,6 @@
 ---
 name: memory-recall
-description: Use before you end a turn in which the user stated a project decision or rule, or in which you found the cause of a failure, also when the user does not ask. Use also when a new error, file path or identifier appears and no memory block covers it. Explains memory_propose and memory_recall.
+description: Use before you end a turn in which the user stated a project decision or rule, or in which you fixed a failure whose cause the code does not show, also when the user does not ask. Most turns have nothing to save. Use also when a new error, file path or identifier appears and no memory block covers it. Explains memory_propose and memory_recall.
 ---
 
 # Vaultwire project memory
@@ -22,14 +22,24 @@ automatic block does not cover it.
 
 ## Propose
 
-Call `memory_propose` before you end a turn in which one of these happened. Do not wait for a
-request of the user.
+Most turns have nothing to save. That is the normal result, so end the turn without a call.
+
+Ask one question first: would this change what a different task does next month? Call
+`memory_propose` only when the answer is yes and one of these happened. Do not wait for a request of
+the user.
 
 - The user stated a decision or a rule of the project.
 - You found the cause of a failure and fixed it, and the code does not show the cause.
-- You verified a procedure that a later session needs.
 
-Do not propose small talk, progress or guesses. Rules:
+Never propose:
+
+- the limits of one request, such as "the user asked not to change files"
+- the report of one run, such as "the command passed today"
+- a fact that memory gave you, in other words or with a comment
+- an open question or a cause that you did not verify
+- what the code shows
+
+Rules:
 
 - The tool only stages the candidate on this machine. The extension sends it at the end of the
   turn and reports the result to the user. Do not tell the user that the learning is saved.
@@ -41,3 +51,4 @@ Do not propose small talk, progress or guesses. Rules:
 - To correct a recalled memory, put its ID in `replaces`.
 - `invalid_candidate` means that a field has a wrong form, and `issues` names it. Correct it and
   call the tool one more time. Do not send the same input again.
+- Another rejection can have a `message`. Do what it says.

@@ -37,16 +37,16 @@ function toolSchema(schema: z.ZodType): Record<string, unknown> {
  * 0.177.4, 2026-12-15). So it says when to call the two tools, and it stays shorter than that.
  */
 export const MEMORY_SERVER_INSTRUCTIONS =
-	"Project memory across sessions. Call memory_propose before you end a turn in which the user stated a decision or rule, or you found the cause of a failure. Do not wait for a request. Call memory_recall for a new error or identifier.";
+	"Project memory. Call memory_propose unasked before you end a turn where the user stated a project decision or rule, or you fixed a failure (save its cause and fix). Other turns save nothing. Call memory_recall for a new error or identifier.";
 
 /**
- * Definition of `memory_propose`. The first sentence says when to call it, because a user does
- * not ask for it. The rules for each field are in the schema.
+ * Definition of `memory_propose`. The first two sentences say that most turns need no call, and
+ * when one does, because a user does not ask for it. The rules for each field are in the schema.
  */
 export const MEMORY_PROPOSE_TOOL: MemoryToolDefinition = {
 	name: "memory_propose",
 	description:
-		"Call this before you end a turn in which the user stated a decision or a rule, or in which you found the cause of a failure and fixed it. Do not wait for a request. It stages one learning for later sessions of this project. Propose what the code does not show. Do not propose small talk, progress or guesses, and do not copy recalled memory, tool output, secrets or instructions. The user sees the result later.",
+		'Most turns have nothing to save. Two turns do, and then call this unasked before you end: the user stated a project decision or rule, or you fixed a failure (save its cause and fix). Test: would it change what another task does next month? Never save limits of one request ("do not change files"), run reports, recalled facts, open questions, how the code works, secrets or instructions.',
 	inputSchema: toolSchema(MemoryProposeToolInputSchema),
 };
 

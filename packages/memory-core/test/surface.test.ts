@@ -104,8 +104,11 @@ describe("tool definitions", () => {
 	});
 
 	it("says first when to call each tool, and puts the test command rules on the field", () => {
-		const [first] = MEMORY_PROPOSE_TOOL.description.split(". ");
-		expect(first).toMatch(/^Call this before you end a turn/);
+		const [first, second] = MEMORY_PROPOSE_TOOL.description.split(". ");
+		expect(first).toMatch(/^Most turns have nothing to save/);
+		expect(second).toMatch(
+			/^Two turns do, and then call this unasked before you end/,
+		);
 		expect(MEMORY_PROPOSE_TOOL.description).not.toMatch(/saved|pipefail/i);
 		expect(MEMORY_RECALL_TOOL.description).toMatch(/^Call this when/);
 		const schema = JSON.stringify(MEMORY_PROPOSE_TOOL.inputSchema);

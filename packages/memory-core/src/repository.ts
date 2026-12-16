@@ -110,3 +110,20 @@ export async function commitExists(
 	});
 	return result.code === 0;
 }
+
+/**
+ * Whether the checkout at `cwd` has a changed or a new file that Git does not ignore. A failure or
+ * a late answer counts as a change, so a caller that refuses on "no change" never refuses without
+ * proof. It takes no lock in the repository.
+ */
+export async function hasChanges(
+	cwd: string,
+	run: CommandRunner = runCommand,
+): Promise<boolean> {
+	const result = await run(
+		"git",
+		["--no-optional-locks", "status", "--porcelain"],
+		{ cwd, timeoutMs: GIT_TIMEOUT_MS },
+	);
+	return result.code !== 0 || result.stdout.trim() !== "";
+}

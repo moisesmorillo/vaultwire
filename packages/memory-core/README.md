@@ -17,6 +17,9 @@ The core gives:
   runner (`not_a_test_runner` otherwise), after assignments, one `cd <dir> &&` and `env` with
   assignments. A runner path counts only in a `node_modules/.bin` folder. Runner arguments
   may not hold shell text. See `TEST_RUNNERS` in `src/commands.ts`.
+  `proposeCandidate` also refuses what no later session needs: `one_request_only`,
+  `request_is_no_evidence` and `already_in_memory`. See `src/proposal-noise.ts`. A refusal can have
+  a `message` for the model. It never holds text of the candidate.
 - `sessionWrittenAt` gives the last write time of a session state, so a host can reject a
   state file from an earlier process with the same PID.
   `observeTest` returns the reason of a skip.

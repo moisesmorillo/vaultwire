@@ -211,9 +211,7 @@ const CANDIDATE = {
 	kind: "convention",
 	condition: "When a Codex hook changes",
 	learning: "Keep the hook output empty on every failure.",
-	evidence: [
-		{ type: "user_statement", observation: "The user asked for empty output." },
-	],
+	evidence: [{ type: "user_statement", observation: "The owner said so." }],
 	source: "packages/memory-codex/src/hooks.ts",
 	recalled_ids: [],
 };
