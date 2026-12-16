@@ -17,10 +17,22 @@ const SAFE_PROGRAM_PATH = /^\/[^"$`\\\n]*$/;
 declare const VAULTWIRE_MEMORY_PACKAGE: string | undefined;
 
 /**
+ * Version of the published package that holds this code, or `0.0.0` in a checkout. The MCP
+ * servers report it.
+ */
+export function packageVersion(): string {
+	return typeof VAULTWIRE_MEMORY_PACKAGE === "string"
+		? VAULTWIRE_MEMORY_PACKAGE.slice(
+				VAULTWIRE_MEMORY_PACKAGE.lastIndexOf("@") + 1,
+			)
+		: "0.0.0";
+}
+
+/**
  * Command line of one program command. In a published package, `npx` with the exact version, so
  * the command is short and runs the same code as the plugin. In a checkout without `program`,
- * the program on `PATH`. With
- * `program`, the absolute path of a host program bundle, run with `node` in double quotes.
+ * the program on `PATH`. With `program`, the absolute path of a host program bundle, run with
+ * `node` in double quotes.
  * Throws for a relative path, or a path with `"`, `$`, a backquote, a backslash or a line break.
  */
 function programCommand(command: string, program?: string): string {
@@ -36,7 +48,8 @@ function programCommand(command: string, program?: string): string {
 
 /**
  * Enroll command that a host shows: `vaultwire-memory enroll`, or `node "<program>" enroll`
- * for the absolute path of a host program bundle. A published package gives `npx` instead. See {@link programCommand} for the path rule.
+ * for the absolute path of a host program bundle. A published package gives `npx` instead. See
+ * {@link programCommand} for the path rule.
  */
 export function enrollCommand(program?: string): string {
 	return programCommand("enroll", program);

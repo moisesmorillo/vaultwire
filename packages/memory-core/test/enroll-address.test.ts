@@ -1,7 +1,11 @@
 import { PassThrough } from "node:stream";
 import { runCli } from "@memory-core/cli";
 import { main, terminalQuestion } from "@memory-core/main";
-import { enrollCommand, flushCommand } from "@memory-core/program";
+import {
+	enrollCommand,
+	flushCommand,
+	packageVersion,
+} from "@memory-core/program";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { ensureConfig } from "@memory-core/store";
 import {
@@ -159,11 +163,13 @@ describe("program command of a published package", () => {
 		expect(enrollCommand(path)).toBe("npx -y example-memory@1.2.3 enroll");
 		expect(flushCommand(path)).toBe("npx -y example-memory@1.2.3 flush");
 		expect(enrollCommand()).toBe("npx -y example-memory@1.2.3 enroll");
+		expect(packageVersion()).toBe("1.2.3");
 	});
 
 	it("keeps the path in a checkout", () => {
 		expect(enrollCommand("/opt/plugin/dist/cli.js")).toBe(
 			'node "/opt/plugin/dist/cli.js" enroll',
 		);
+		expect(packageVersion()).toBe("0.0.0");
 	});
 });

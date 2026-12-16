@@ -38,6 +38,7 @@ import {
 	MemoryRecallToolInputSchema,
 	type MemoryRuntime,
 	type MemoryToolDefinition,
+	packageVersion,
 	proposeCandidate,
 	type SessionContext,
 	SessionNotFoundError,
@@ -46,7 +47,7 @@ import {
 } from "@vaultwire/memory-core";
 
 /** Name and version that the server reports in `initialize`. */
-const SERVER_INFO = { name: "vaultwire-memory", version: "0.0.0" };
+const SERVER_INFO = { name: "vaultwire-memory", version: packageVersion() };
 
 /** Longest wait for core work after a tool call, in milliseconds, per the core exit contract. */
 const SETTLE_MS = 10_000;

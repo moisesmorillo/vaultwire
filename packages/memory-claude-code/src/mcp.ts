@@ -27,6 +27,7 @@ import {
 	MEMORY_SERVER_INSTRUCTIONS,
 	MemoryRecallToolInputSchema,
 	type MemoryRuntime,
+	packageVersion,
 	proposeCandidate,
 	type SessionContext,
 	SessionNotFoundError,
@@ -36,7 +37,7 @@ import {
 } from "@vaultwire/memory-core";
 
 /** Name and version that the server reports in `initialize`. */
-const SERVER_INFO = { name: "vaultwire-memory", version: "0.0.0" };
+const SERVER_INFO = { name: "vaultwire-memory", version: packageVersion() };
 
 /**
  * Tool metadata that keeps the description and the schema in each model request. Without it,
