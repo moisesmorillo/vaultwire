@@ -653,7 +653,7 @@ describe("owner memory actions", () => {
 });
 
 describe("record deletion and promotion routes", () => {
-	it("return not_implemented until memory records exist", async () => {
+	it("return not_implemented, because verified erasure and promotion do not exist", async () => {
 		const bindings = consoleEnv();
 		const owner = (await issueOwnerToken(bindings)).access_token;
 		for (const path of [

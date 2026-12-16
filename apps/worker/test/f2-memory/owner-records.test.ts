@@ -14,7 +14,10 @@ import {
 	seedRecords,
 	sql,
 } from "@worker/test-fixtures/f2-memory-records";
-import { renderMemoryRecordsPage } from "@worker/transport/owner-pages/memory-records";
+import {
+	renderMemoryDeletionPreview,
+	renderMemoryRecordsPage,
+} from "@worker/transport/owner-pages/memory-records";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(() => {
@@ -160,29 +163,33 @@ describe("owner memory records page", () => {
 				},
 			],
 		};
-		const html = renderMemoryRecordsPage({ view });
-		const plain = renderMemoryRecordsPage({
-			view: {
-				...view,
-				label: "l",
-				records: view.records.map((record) => ({
-					...record,
-					kind: "k",
-					condition: "c",
-					learning: "l",
-					writer: "w",
-				})),
-			},
-		});
+		const plainView: MemoryRecordsView = {
+			...view,
+			label: "l",
+			records: view.records.map((record) => ({
+				...record,
+				kind: "k",
+				condition: "c",
+				learning: "l",
+				writer: "w",
+			})),
+		};
 		/** Names of all tags in order. Stored text must add none. */
 		const tags = (page: string) => page.match(/<\/?[a-z][a-z0-9]*/gi);
-		expect(tags(html)).toEqual(tags(plain));
-		expect(html.split("href=").length).toBe(plain.split("href=").length);
-		expect(html).not.toContain("<script");
-		for (const field of ["condition", "learning", "writer", "kind"])
-			expect(html).toMatch(
-				new RegExp(`<bdi[^>]*>${field} &lt;script&gt;[^<]*</bdi>`),
-			);
+		for (const render of [
+			renderMemoryRecordsPage,
+			renderMemoryDeletionPreview,
+		]) {
+			const html = render({ csrf: "csrf", view });
+			const plain = render({ csrf: "csrf", view: plainView });
+			expect(tags(html)).toEqual(tags(plain));
+			expect(html.split("href=").length).toBe(plain.split("href=").length);
+			expect(html).not.toContain("<script");
+			for (const field of ["condition", "learning", "writer", "kind"])
+				expect(html).toMatch(
+					new RegExp(`<bdi[^>]*>${field} &lt;script&gt;[^<]*</bdi>`),
+				);
+		}
 	});
 
 	it("sends a policy that stops scripts and keeps the page out of every cache", async () => {

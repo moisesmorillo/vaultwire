@@ -3,11 +3,17 @@
  * the owner subject and the observed owner revision. Transport maps outcomes to HTTP.
  * @packageDocumentation
  */
-import type {
-	MemoryOwnerAction,
-	MemoryOwnerIssues,
-	MemoryOwnerState,
+import {
+	EpochSchema,
+	MEMORY_RECORD_SELECTION_MAX,
+	type MemoryOwnerAction,
+	type MemoryOwnerIssues,
+	type MemoryOwnerState,
+	MemoryProjectIdSchema,
+	type MemoryRecordRef,
+	MemoryRecordRefSchema,
 } from "@vaultwire/protocol";
+import { MEMORY_GENERAL_SCOPE } from "@worker/application/memory-notes";
 
 /**
  * Durable revocation that one `revoke_client` action committed in the Vault: the revoked OAuth
@@ -102,6 +108,52 @@ export interface MemoryRecordsView {
 	suppressed: number;
 	/** Current records, newest first. */
 	records: MemoryRecordEntry[];
+}
+
+/** Records of one scope that the owner selected, each at its observed ledger revision. */
+export interface MemoryDeletion {
+	/** Project ID or `general`. */
+	scope: string;
+	/** Vault epoch of the page that the owner saw. */
+	epoch: string;
+	/** From 1 through {@link MEMORY_RECORD_SELECTION_MAX} different records. */
+	items: MemoryRecordRef[];
+}
+
+/**
+ * Outcome of one deletion. `changed`: the epoch or at least one record is not as the owner saw it,
+ * or is already deleted. `suspended`: the project is suspended, and its records do not change.
+ * Every refusal deletes nothing.
+ */
+export type MemoryDeletionOutcome =
+	| { ok: true; deleted: number }
+	| { ok: false; code: "not_found" | "suspended" | "changed" };
+
+/**
+ * Validate one untrusted selection with the protocol schemas. `null` for an unknown field form,
+ * an empty or too large selection, and a record that occurs two times.
+ */
+export function parseMemoryDeletion(input: {
+	scope: unknown;
+	epoch: unknown;
+	items: unknown;
+}): MemoryDeletion | null {
+	const general = input.scope === MEMORY_GENERAL_SCOPE;
+	const project = MemoryProjectIdSchema.safeParse(input.scope);
+	const epoch = EpochSchema.safeParse(input.epoch);
+	const items = MemoryRecordRefSchema.array()
+		.min(1)
+		.max(MEMORY_RECORD_SELECTION_MAX)
+		.safeParse(input.items);
+	if (!(general || project.success) || !epoch.success || !items.success)
+		return null;
+	const ids = new Set(items.data.map((item) => item.memory_id));
+	if (ids.size !== items.data.length) return null;
+	return {
+		scope: project.success ? project.data : MEMORY_GENERAL_SCOPE,
+		epoch: epoch.data,
+		items: items.data,
+	};
 }
 
 /**

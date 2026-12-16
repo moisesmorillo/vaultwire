@@ -9,6 +9,7 @@ import {
 	call,
 	epochOf,
 	issueMemoryToken,
+	ORIGIN,
 	ownerAssertion,
 	projectIdOf,
 	registerClient,
@@ -139,7 +140,7 @@ export async function seedRecords(
 				);
 			}
 			store.exec(
-				"UPDATE meta SET value = CAST(CAST(value AS INTEGER) + ? AS TEXT) WHERE key = 'live_file_count'",
+				"UPDATE meta SET value = CAST(CAST(value AS INTEGER) + CAST(? AS INTEGER) AS TEXT) WHERE key = 'live_file_count'",
 				count,
 			);
 		});
@@ -161,5 +162,63 @@ export async function openRecords(
 		response,
 		html: await response.clone().text(),
 		cookie: response.headers.get("set-cookie")?.split(";")[0] ?? "",
+	};
+}
+
+/** Hidden and selected values of one rendered record form. */
+export interface RecordForm {
+	/** CSRF value, scope and epoch of the form. */
+	fields: Record<string, string>;
+	/** Values of all `record` fields in page order. */
+	records: string[];
+	/** Cookie that binds the CSRF value to this browser. */
+	cookie: string;
+}
+
+/** Read the record form of one page. Absent fields give empty text. */
+export function recordForm(html: string, cookie: string): RecordForm {
+	const form = html.match(/<form[^>]*records[^>]*>.*?<\/form>/s)?.[0] ?? "";
+	/** Value of the first hidden field `name`. */
+	const value = (name: string) =>
+		form.match(new RegExp(`name="${name}" value="([^"]*)"`))?.[1] ?? "";
+	return {
+		fields: {
+			csrf: value("csrf"),
+			scope: value("scope"),
+			epoch: value("epoch"),
+		},
+		records: [...form.matchAll(/name="record" value="([^"]*)"/g)].map(
+			(match) => match[1] ?? "",
+		),
+		cookie,
+	};
+}
+
+/** Post one record form as the owner browser does. `headers` replaces single headers. */
+export async function postRecords(
+	bindings: Env,
+	step: "preview" | "delete",
+	form: RecordForm,
+	headers: Record<string, string> = {},
+): Promise<{ response: Response; html: string; cookie: string }> {
+	const response = await call(bindings, `/owner/memory/records/${step}`, {
+		method: "POST",
+		redirect: "manual",
+		headers: {
+			"content-type": "application/x-www-form-urlencoded",
+			origin: ORIGIN,
+			cookie: form.cookie,
+			"Cf-Access-Jwt-Assertion": await ownerAssertion(),
+			...headers,
+		},
+		body: new URLSearchParams([
+			...Object.entries(form.fields),
+			...form.records.map((record) => ["record", record]),
+		]),
+	});
+	return {
+		response,
+		html: await response.clone().text(),
+		cookie: response.headers.get("set-cookie")?.split(";")[0] ?? form.cookie,
 	};
 }

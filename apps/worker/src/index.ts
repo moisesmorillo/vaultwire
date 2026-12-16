@@ -258,6 +258,8 @@ function resolveMemoryOwner(
 			await stub.readMemoryAdminView(ownerSubject),
 		readMemoryRecords: async (ownerSubject, scope) =>
 			await stub.readMemoryRecords(ownerSubject, scope),
+		deleteMemoryRecords: async (ownerSubject, request) =>
+			await stub.deleteMemoryRecords(ownerSubject, request),
 		// The form already spent two calls: the CSRF value and the Vault action.
 		cleanupRevokedGrants: (revocation) =>
 			cleanupOwnerRevocation(env, request, revocation, 2),
