@@ -7,7 +7,9 @@ import {
 	automaticRecall,
 	deliberateRecall,
 	MAX_RECALL_BUDGET_MS,
+	openMissedTurn,
 	RECALL_DEADLINE_MS,
+	turnStarted,
 } from "@memory-core/recall";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import {
@@ -418,5 +420,80 @@ describe("deliberateRecall", () => {
 			status: "refused",
 			reason: "no_terms",
 		});
+	});
+});
+
+describe("automaticRecall without a useful term", () => {
+	it.each(["continúa", "ok, do it", "sigue con eso"])(
+		"sends nothing for %j and still opens the turn",
+		async (prompt) => {
+			const { service, runtime, repository } = await enrolledService({
+				"POST /memory/v1/recall": () => recallReply([SNIPPET]),
+			});
+			const input = heldTurn(runtime, repository.path, prompt, "t1");
+			expect(await automaticRecall(runtime, input)).toEqual({});
+			expect(service.seen).toEqual([]);
+			expect(await turnStarted(runtime, input, "t1")).toBe("started");
+		},
+	);
+
+	it.each(["parseRemote", "release worker"])(
+		"sends a recall for %j",
+		async (prompt) => {
+			const { service, runtime, repository } = await enrolledService({
+				"POST /memory/v1/recall": () => recallReply([SNIPPET]),
+			});
+			await automaticRecall(
+				runtime,
+				heldTurn(runtime, repository.path, prompt),
+			);
+			expect(service.seen.map((request) => request.path)).toContain(
+				"/memory/v1/recall",
+			);
+		},
+	);
+});
+
+describe("automaticRecall at a recall limit", () => {
+	it("warns the user one time in each session", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => ({
+				status: 429,
+				body: { error: "capped", message: "Recall limit." },
+			}),
+		});
+		const first = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		expect((await automaticRecall(runtime, first)).warning).toContain(
+			"recall limit",
+		);
+		expect(await automaticRecall(runtime, { ...first, turnId: "t2" })).toEqual(
+			{},
+		);
+		const other = { ...first, hostSessionId: "session-0002" };
+		expect((await automaticRecall(runtime, other)).warning).toContain(
+			"recall limit",
+		);
+	});
+});
+
+describe("openMissedTurn", () => {
+	it("opens the first turn of a session without a request", async () => {
+		const { service, runtime, repository } = await enrolledService({});
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		expect(await turnStarted(runtime, input, "t1")).toBe("no_turn");
+		expect(await openMissedTurn(runtime, input, "t1")).toBe(true);
+		expect(await turnStarted(runtime, input, "t1")).toBe("started");
+		expect(service.seen).toEqual([]);
+	});
+
+	it("never replaces an open turn", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		await automaticRecall(runtime, input);
+		expect(await openMissedTurn(runtime, input, "t2")).toBe(false);
+		expect(await turnStarted(runtime, input, "t1")).toBe("started");
+		expect(await turnStarted(runtime, input, "t2")).toBe("other_turn");
 	});
 });

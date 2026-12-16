@@ -2,19 +2,22 @@ import type { SpawnOptions } from "node:child_process";
 import { utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { withFileLock } from "@memory-core/files";
 import { trackPendingWork } from "@memory-core/flush";
 import { proposeCandidate } from "@memory-core/propose";
 import { automaticRecall } from "@memory-core/recall";
 import {
+	handOffStaged,
 	hasStrandedEntries,
 	type RetryRequest,
 	runRetryProcess,
 	STRANDED_EXPIRY_MS,
 	startRetryProcess,
+	takeSendReport,
 } from "@memory-core/retry";
 import { takeRetryReport } from "@memory-core/retry-report";
 import type { MemoryRuntime } from "@memory-core/runtime";
-import { listStaged } from "@memory-core/staging";
+import { flushLockPath, listStaged } from "@memory-core/staging";
 import { readTokens } from "@memory-core/store";
 import {
 	EPOCH,
@@ -183,7 +186,7 @@ describe("runRetryProcess", () => {
 				await retry(runtime, [kind, CURRENT], repository.path);
 				expect(await listStaged(runtime, key)).toEqual([]);
 				expect(await takeRetryReport(runtime, CURRENT, alive)).toBe(
-					`Vaultwire memory, background retry: ${part}.`,
+					`Vaultwire memory: ${part}.`,
 				);
 				expect(await takeRetryReport(runtime, CURRENT, alive)).toBe(undefined);
 			}
@@ -307,5 +310,69 @@ describe("hasStrandedEntries", () => {
 			old,
 		);
 		expect(await hasStrandedEntries(runtime, CURRENT, () => true)).toBe(true);
+	});
+});
+
+describe("handOffStaged", () => {
+	it("starts one sender for staged entries and keeps them on disk", async () => {
+		const { runtime, repository, service: fake } = await service();
+		await stage(runtime, repository.path, CURRENT);
+		fake.seen.length = 0;
+		const started: RetryRequest[] = [];
+		expect(
+			await handOffStaged(runtime, CURRENT, (request) => started.push(request)),
+		).toBe(true);
+		expect(started).toEqual([{ kind: "session", sessionKey: CURRENT }]);
+		expect(await listStaged(runtime, CURRENT)).toHaveLength(1);
+		expect(fake.seen).toEqual([]);
+	});
+
+	it("starts nothing without a staged entry", async () => {
+		const { runtime } = await service();
+		const started: RetryRequest[] = [];
+		expect(
+			await handOffStaged(runtime, CURRENT, (request) => started.push(request)),
+		).toBe(false);
+		expect(started).toEqual([]);
+	});
+});
+
+describe("takeSendReport", () => {
+	it("gives the result of a background send at the next prompt", async () => {
+		const { runtime, repository } = await service();
+		await stage(runtime, repository.path, CURRENT);
+		await runRetryProcess(["session", CURRENT], {
+			cwd: repository.path,
+			runtime: async () => runtime,
+		});
+		expect(await takeSendReport(runtime, CURRENT, alive)).toBe(
+			"Vaultwire memory: 1 created.",
+		);
+		expect(await takeSendReport(runtime, CURRENT, alive)).toBeUndefined();
+	});
+
+	it("names the entries that still wait, but not while a sender works", async () => {
+		const { runtime, repository } = await service();
+		await stage(runtime, repository.path, CURRENT);
+		await withFileLock(flushLockPath(runtime, CURRENT), async () => {
+			expect(await takeSendReport(runtime, CURRENT, alive)).toBeUndefined();
+		});
+		expect(await takeSendReport(runtime, CURRENT, alive)).toBe(
+			"Vaultwire memory: 1 entry waits on this machine. The next turn end sends it again.",
+		);
+	});
+
+	it("names waiting entries again only when their number changes", async () => {
+		const { runtime, repository } = await service();
+		await stage(runtime, repository.path, CURRENT);
+		expect(await takeSendReport(runtime, CURRENT, alive)).toContain("1 entry");
+		expect(await takeSendReport(runtime, CURRENT, alive)).toBeUndefined();
+	});
+
+	it("does not name the entries that a process just got", async () => {
+		const { runtime, repository } = await service();
+		await stage(runtime, repository.path, CURRENT);
+		await handOffStaged(runtime, CURRENT, () => {});
+		expect(await takeSendReport(runtime, CURRENT, alive)).toBeUndefined();
 	});
 });

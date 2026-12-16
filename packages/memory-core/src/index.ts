@@ -23,9 +23,15 @@ export {
 	flushStaged,
 	leftStaged,
 	settlePendingFlush,
+	trackPendingWork,
 } from "@memory-core/flush";
 export { referenceFingerprints } from "@memory-core/format";
 export { main } from "@memory-core/main";
+export {
+	claimNotice,
+	type NoticeKind,
+	noticeShown,
+} from "@memory-core/notices";
 export { settlePendingRefresh } from "@memory-core/oauth";
 export {
 	PREPARE_BUDGET_MS,
@@ -48,16 +54,32 @@ export {
 	automaticRecall,
 	type DeliberateOutcome,
 	deliberateRecall,
+	openMissedTurn,
 	RECALL_DEADLINE_MS,
 	type RecallOutcome,
 	type RecallTurn,
+	turnStarted,
 } from "@memory-core/recall";
 export {
+	checkResident,
+	createTokenKeeper,
+	exitWithHost,
+	HOST_EVENT_TOOL,
+	LATE_START_NOTICE,
+	type ResidentRuntime,
+	residentRuntime,
+	SERVER_MISSING_NOTICE,
+	serveHostEvents,
+	type TokenKeeper,
+} from "@memory-core/resident";
+export {
+	handOffStaged,
 	hasStrandedEntries,
 	RETRY_BUDGET_MS,
 	type RetryRequest,
 	runRetryProcess,
 	startRetryProcess,
+	takeSendReport,
 } from "@memory-core/retry";
 export {
 	recordRetryReport,

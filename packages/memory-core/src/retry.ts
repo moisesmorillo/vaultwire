@@ -1,7 +1,7 @@
 /**
- * Detached retry of staged entries, for hosts whose hooks are short processes. A turn-end flush
- * has 1,500 ms and can leave an entry. The hook then starts one process that outlives it, sends
- * the entries with a longer budget and ends by itself.
+ * Detached send of staged entries, for the plugin hosts. The turn end starts one process that
+ * outlives the hook and the host, sends the entries and ends by itself. So the user does not
+ * wait for the network at the turn end. The entries of stopped sessions go the same way.
  *
  * The process gets only a request kind and a session key as arguments, and the host environment.
  * It has no standard streams. So no token and no candidate text reaches a process list, an
@@ -11,11 +11,12 @@
  * @packageDocumentation
  */
 import { type SpawnOptions, spawn } from "node:child_process";
+import { stat } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { processRuns } from "@memory-core/files";
 import { flushStaged, settlePendingFlush } from "@memory-core/flush";
 import { settlePendingRefresh } from "@memory-core/oauth";
-import { recordRetryReport } from "@memory-core/retry-report";
+import { recordRetryReport, takeRetryReport } from "@memory-core/retry-report";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { defaultRuntime } from "@memory-core/runtime";
 import {
@@ -23,7 +24,11 @@ import {
 	isSessionKey,
 	sessionWrittenAt,
 } from "@memory-core/session";
-import { stagedSessionKeys } from "@memory-core/staging";
+import {
+	flushLockPath,
+	listStaged,
+	stagedSessionKeys,
+} from "@memory-core/staging";
 
 /** Total flush budget of one retry process, in milliseconds. */
 export const RETRY_BUDGET_MS = 10_000;
@@ -92,6 +97,86 @@ export function startRetryProcess(
 	} catch {
 		// The entries stay staged.
 	}
+}
+
+/** Time in which a started sender must take its lock, in milliseconds. */
+const SENDER_START_MS = 10_000;
+
+/** What one resident process remembers about the sends of one session key. */
+interface SendMemory {
+	/** Time of the last hand-off to a sender. */
+	handedOff?: number;
+	/** Number of waiting entries that the user saw last. */
+	named?: number;
+}
+
+/** Send memory by session key, for each runtime of this process. */
+const sendMemories = new WeakMap<MemoryRuntime, Map<string, SendMemory>>();
+
+/** Send memory of `sessionKey`, created when it is absent. */
+function sendMemory(runtime: MemoryRuntime, sessionKey: string): SendMemory {
+	const keys = sendMemories.get(runtime) ?? new Map<string, SendMemory>();
+	sendMemories.set(runtime, keys);
+	const memory = keys.get(sessionKey) ?? {};
+	keys.set(sessionKey, memory);
+	return memory;
+}
+
+/**
+ * Give the staged entries of `sessionKey` to a background process through `start`, and return at
+ * once. It does nothing without an entry. Returns whether it started a process.
+ *
+ * No entry can be lost: `memory_propose` answers only after the entry is on disk, and only an
+ * acknowledged result deletes it. A process that never starts leaves the entry for the next turn
+ * end or the next session start.
+ */
+export async function handOffStaged(
+	runtime: MemoryRuntime,
+	sessionKey: string,
+	start: (request: RetryRequest) => void,
+): Promise<boolean> {
+	if ((await listStaged(runtime, sessionKey)).length === 0) return false;
+	sendMemory(runtime, sessionKey).handedOff = runtime.now();
+	start({ kind: "session", sessionKey });
+	return true;
+}
+
+/**
+ * One user line about the background sends of `sessionKey`, or `undefined`: the final counts
+ * ({@link takeRetryReport}) and the entries that still wait. A host calls it when a prompt
+ * starts, so a waiting entry comes from an earlier turn. While a sender holds the flush lock,
+ * its entries are not named, because their result comes at the next prompt. The same is true
+ * for a sender that this process started less than {@link SENDER_START_MS} ago. A resident
+ * process names the waiting entries again only when their number changes. It never throws.
+ */
+export async function takeSendReport(
+	runtime: MemoryRuntime,
+	sessionKey: string,
+	alive: Liveness = processRuns,
+): Promise<string | undefined> {
+	const lines = [await takeRetryReport(runtime, sessionKey, alive)];
+	try {
+		const { length } = await listStaged(runtime, sessionKey);
+		const sending = await stat(flushLockPath(runtime, sessionKey)).then(
+			() => true,
+			() => false,
+		);
+		const memory = sendMemory(runtime, sessionKey);
+		const starting =
+			memory.handedOff !== undefined &&
+			runtime.now() - memory.handedOff < SENDER_START_MS;
+		if (length === 0) memory.named = undefined;
+		else if (memory.named !== length && !sending && !starting) {
+			memory.named = length;
+			lines.push(
+				`Vaultwire memory: ${length} ${length === 1 ? "entry waits" : "entries wait"} on this machine. The next turn end sends ${length === 1 ? "it" : "them"} again.`,
+			);
+		}
+	} catch {
+		// An unreadable staging file gives no line here. The status command names it.
+	}
+	const text = lines.filter((line) => line !== undefined).join(" ");
+	return text === "" ? undefined : text;
 }
 
 /** Parse the arguments of a retry process, or `undefined` for any other text. */

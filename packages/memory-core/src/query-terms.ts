@@ -110,6 +110,17 @@ function isContentWord(term: string): boolean {
 	);
 }
 
+/** Safe terms of one text, each list in text order and without case-insensitive duplicates. */
+interface SafeTerms {
+	/** Terms that `isMemoryIdentifier` accepts. */
+	identifiers: string[];
+	/** Content words, at most {@link MAX_CONTENT_WORDS}. */
+	words: string[];
+}
+
+/** Fewest content words of a prompt without an identifier that justify an automatic recall. */
+const MIN_AUTOMATIC_WORDS = 2;
+
 /**
  * Extract the query terms of one prompt, joined by single spaces and capped at 512 UTF-8
  * bytes on a term boundary. Identifiers come first, then content words, each in prompt order,
@@ -125,6 +136,28 @@ function isContentWord(term: string): boolean {
  * link word such as `is` between them. A mixed-case path-like term without an extension drops.
  */
 export function extractQueryTerms(prompt: string): string | null {
+	return joinTerms(safeTerms(prompt));
+}
+
+/**
+ * Query terms of one user prompt for the automatic recall, or `null` when the prompt names no
+ * topic. The rules of {@link extractQueryTerms} apply. A prompt without an identifier also
+ * needs two content words, so a short reply such as "go on" makes no request.
+ */
+export function extractPromptTerms(prompt: string): string | null {
+	const terms = safeTerms(prompt);
+	return terms !== null &&
+		terms.identifiers.length === 0 &&
+		terms.words.length < MIN_AUTOMATIC_WORDS
+		? null
+		: joinTerms(terms);
+}
+
+/**
+ * Safe terms of `prompt` by the rules of {@link extractQueryTerms}, or `null` when the text
+ * holds a secret or the extraction fails.
+ */
+function safeTerms(prompt: string): SafeTerms | null {
 	try {
 		const text = prompt.normalize("NFC");
 		if (isSecretHazard(findMemoryTextHazard(text))) return null;
@@ -157,17 +190,23 @@ export function extractQueryTerms(prompt: string): string | null {
 				words.push(term);
 			}
 		}
-		const encoder = new TextEncoder();
-		const kept: string[] = [];
-		let bytes = 0;
-		for (const term of [...identifiers, ...words]) {
-			const size = encoder.encode(term).byteLength + (kept.length > 0 ? 1 : 0);
-			if (bytes + size > MEMORY_QUERY_MAX_BYTES) break;
-			kept.push(term);
-			bytes += size;
-		}
-		return kept.length > 0 ? kept.join(" ") : null;
+		return { identifiers, words };
 	} catch {
 		return null;
 	}
+}
+
+/** Join `terms`, identifiers first, up to 512 UTF-8 bytes. `null` for no term. */
+function joinTerms(terms: SafeTerms | null): string | null {
+	if (terms === null) return null;
+	const encoder = new TextEncoder();
+	const kept: string[] = [];
+	let bytes = 0;
+	for (const term of [...terms.identifiers, ...terms.words]) {
+		const size = encoder.encode(term).byteLength + (kept.length > 0 ? 1 : 0);
+		if (bytes + size > MEMORY_QUERY_MAX_BYTES) break;
+		kept.push(term);
+		bytes += size;
+	}
+	return kept.length > 0 ? kept.join(" ") : null;
 }
