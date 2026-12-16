@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.26.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.25.0...worker-v2.26.0) (2026-12-16)
+
+
+### Features
+
+* **memory:** give the memory of a failed command to the model on each host (OAB-76.20) ([895a5a6](https://github.com/moisesmorillo/vaultwire/commit/895a5a6e8d37571e5c74dbce0c6bbea8470cde17))
+
+
+### Bug Fixes
+
+* **memory-core:** send a class or an ERR code only from tracked source (OAB-76.20) ([c5128d2](https://github.com/moisesmorillo/vaultwire/commit/c5128d2abbcf71617b0c0ae84753650d97a5fc2e))
+* **worker:** need more than one common word in automatic recall (OAB-76.20) ([7b73827](https://github.com/moisesmorillo/vaultwire/commit/7b738272b6a842ac3bcd5130a9a563555363b379))
+
 ## [2.25.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.24.4...worker-v2.25.0) (2026-12-16)
 
 
