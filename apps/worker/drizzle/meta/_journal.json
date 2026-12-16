@@ -85,6 +85,13 @@
 			"when": 1797354706123,
 			"tag": "0011_omniscient_tombstone",
 			"breakpoints": true
+		},
+		{
+			"idx": 12,
+			"version": "6",
+			"when": 1797378298946,
+			"tag": "0012_fearless_ironclad",
+			"breakpoints": true
 		}
 	]
 }

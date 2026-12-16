@@ -13,13 +13,14 @@ Code: `apps/worker/tooling/memory-measure/`. Tests: `apps/worker/test/memory-mea
 |---|---|
 | `bun run memory:measure` | Full local run: 100 fixture turns per host and a mixed-load phase. Writes `memory-measurement-report.json` into a new temporary folder, or into `--out <folder>`. Exit code 1 when a gate fails. |
 | `bun run memory:measure --network delayed` | First prompts of 12 new sessions per host on a synthetic slow network. Prints one table. See "Delayed network". Exit code 1 when a first prompt injects nothing or an entry stays staged. |
+| `bun run memory:measure --index late` | Time from a capture to its first semantic match, with an index that serves late. Prints one table. See "Late index". Exit code 1 when a capture has no match in 10 seconds. |
 | `bun run memory:measure --target <https origin> --confirm-live` | Live pilot run against a deployed service. Only the owner runs it. See "Live target". |
 | `bun run memory:smoke-hosts` | Cross-host smoke with the real host programs. Not part of `bun run check`. See "Cross-host smoke". |
 
 `bun run check` runs the harness tests (`vitest.memory-measure.config.ts`) inside the Worker
 `test` script. Measured on an Apple silicon laptop, they add about 150 to 160 seconds to the
 Worker test step: about 135 seconds for the 100-turn harness run and about 12 seconds for the
-late-injection control. The delayed-network test adds about 100 seconds more. Most of the harness time is the recall pace, not CPU work. The time on
+late-injection control. The delayed-network test adds about 100 seconds more, and the late-index test about 25 seconds. Most of the harness time is the recall pace, not CPU work. The time on
 a hosted CI runner is not measured yet. Expect it to be longer.
 
 ## What a local run touches
@@ -240,6 +241,19 @@ recall for 700 ms. Both do not fit one prompt. With a session start event each h
 control without that event injects nothing. The test also holds each capture for 1,500 ms, so the
 flush at the turn end of Claude Code and Codex leaves the entry, and the retry must send it.
 A second test runs Pi alone with a handshake of 600 ms and a recall of 1,000 ms.
+
+## Late index
+
+Vectorize accepts a vector at once, but its queries can serve it minutes later. `--index late`
+gives the fake index the same behavior: it accepts each upsert and serves it only 180 seconds
+later. The fake embedding gives each text the same vector. The run enrolls one host, sends three
+captures one after the other, and recalls every 250 ms until the reply holds the new memory ID.
+The query shares no word with the captures, so only the semantic path can match. The times hold
+the native alarm, the fake embedding of 300 ms and the recall. They hold no real provider call.
+
+Measured on an Apple silicon laptop: 4.9 to 5.5 seconds per capture, mostly the five-second
+spacing between index batches. The Worker before schema 20 gives no match in 10 seconds.
+The test `test/memory-measure/index-lag.test.ts` checks the goal.
 
 ## Live target
 

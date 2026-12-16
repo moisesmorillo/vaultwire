@@ -103,6 +103,13 @@ export class FakeVectorIndex implements MemoryVectorIndex {
 	readonly queryBehavior = new Map<string, FakeCallMode>();
 	/** Default query behavior. */
 	defaultQueryBehavior: FakeCallMode = {};
+	/**
+	 * Whether queries serve the vectors of later upserts. While `false`, the index accepts an
+	 * upsert and {@link getByIds} sees it, but no query returns it, as Vectorize does for minutes.
+	 */
+	servesUpserts = true;
+	/** Accepted vector IDs that no query returns yet. */
+	private readonly unserved = new Set<string>();
 	/** Behavior of upserts. */
 	upsertBehavior: FakeCallMode = {};
 	/** Behavior of deletes. */
@@ -116,6 +123,12 @@ export class FakeVectorIndex implements MemoryVectorIndex {
 		metadata: MemoryVectorMetadata,
 	) {
 		this.space(namespace).set(vectorId, { values, metadata });
+	}
+
+	/** Let queries return every accepted vector, as Vectorize does at last. */
+	serveAll(): void {
+		this.servesUpserts = true;
+		this.unserved.clear();
 	}
 
 	/** IDs of every stored vector, sorted. */
@@ -135,6 +148,7 @@ export class FakeVectorIndex implements MemoryVectorIndex {
 			this.queryBehavior.get(options.namespace) ?? this.defaultQueryBehavior,
 			() =>
 				[...this.space(options.namespace).entries()]
+					.filter(([vectorId]) => !this.unserved.has(vectorId))
 					.map(([vectorId, stored]) => ({
 						vectorId,
 						score: cosine(vector, stored.values),
@@ -156,13 +170,15 @@ export class FakeVectorIndex implements MemoryVectorIndex {
 			})),
 		});
 		return settle(this.upsertBehavior, () => {
-			for (const record of records)
+			for (const record of records) {
+				if (!this.servesUpserts) this.unserved.add(record.vectorId);
 				this.put(
 					record.namespace,
 					record.vectorId,
 					record.values,
 					record.metadata,
 				);
+			}
 		});
 	}
 

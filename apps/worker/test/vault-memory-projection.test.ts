@@ -2107,6 +2107,205 @@ describe("memory recall over the live projection", () => {
 			});
 		});
 
+		it("finds a record whose vector the index accepted but does not serve yet", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				semantic.index.servesUpserts = false;
+				await drain(indexer(fixture, semantic));
+				expect(await semantic.index.getByIds([vectorIdOf(ID, 1)])).toHaveLength(
+					1,
+				);
+				const found = {
+					snippets: [[ID, formatETag(TEXT_FIXTURE_EPOCH, 1)]],
+					semantic: "complete",
+				};
+				expect(await hybridRecall(fixture, semantic)).toEqual(found);
+				semantic.index.serveAll();
+				expect(await hybridRecall(fixture, semantic)).toEqual(found);
+			});
+		});
+
+		/** Local vector rows as `[memory_id, vector_id, epoch, rev]`. */
+		function localRows(fixture: TextStoreFixture) {
+			return fixture.storage.sql
+				.exec(
+					"SELECT memory_id, vector_id, epoch, rev FROM memory_local_vectors ORDER BY memory_id",
+				)
+				.toArray()
+				.map((row) => Object.values(row));
+		}
+
+		/** A settled head with a local vector, in an index that serves no upsert. */
+		async function lagging(fixture: TextStoreFixture) {
+			setClock(fixture, 10_000);
+			await seedHead(fixture);
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			semantic.index.servesUpserts = false;
+			await drain(indexer(fixture, semantic));
+			expect(localRows(fixture)).toEqual([
+				[ID, vectorIdOf(ID, 1), TEXT_FIXTURE_EPOCH, 1],
+			]);
+			return semantic;
+		}
+
+		it("gives no local hit after an edit until the new revision has its vector", async () => {
+			await withTextStore(async (fixture) => {
+				const semantic = await lagging(fixture);
+				await put(
+					fixture,
+					HEAD,
+					noteText({ learning: "Run the tests twice." }),
+				);
+				expect(localRows(fixture)).toEqual([]);
+				expect((await hybridRecall(fixture, semantic)).snippets).toEqual([]);
+				await drain(indexer(fixture, semantic));
+				expect((await hybridRecall(fixture, semantic)).snippets).toEqual([
+					[ID, formatETag(TEXT_FIXTURE_EPOCH, 2)],
+				]);
+			});
+		});
+
+		it.each([
+			["a delete", (fixture: TextStoreFixture) => remove(fixture, HEAD)],
+			[
+				"a misnamed rename",
+				(fixture: TextStoreFixture) => rename(fixture, HEAD, HEAD2),
+			],
+			[
+				"an ineligible edit",
+				(fixture: TextStoreFixture) =>
+					put(
+						fixture,
+						HEAD,
+						noteText({
+							learning: `Use the token ghp_${"a1B2".repeat(9)} for the tests.`,
+						}),
+					),
+			],
+			[
+				"a capture replacement",
+				async (fixture: TextStoreFixture) => {
+					drizzle(fixture.storage, { schema: vaultSchema }).transaction((tx) =>
+						expect(fixture.projection.supersedeHead(tx, PROJECT, ID)).toBe(
+							true,
+						),
+					);
+				},
+			],
+		])(
+			"deletes the local vector in the commit of %s",
+			async (_case, change) => {
+				await withTextStore(async (fixture) => {
+					const semantic = await lagging(fixture);
+					await change(fixture);
+					expect(localRows(fixture)).toEqual([]);
+					expect((await hybridRecall(fixture, semantic)).snippets).toEqual([]);
+				});
+			},
+		);
+
+		it("gives no local hit for an old epoch, before and after the epoch sweep", async () => {
+			await withTextStore(async (fixture) => {
+				const semantic = await lagging(fixture);
+				fixture.storage.sql.exec(
+					"UPDATE meta SET value = 'fedcba9876543210fedcba9876543210' WHERE key = 'epoch'",
+				);
+				expect((await hybridRecall(fixture, semantic)).snippets).toEqual([]);
+				reconcileAll(fixture);
+				expect(localRows(fixture)).toEqual([]);
+				expect((await hybridRecall(fixture, semantic)).snippets).toEqual([]);
+			});
+		});
+
+		it("stores no local vector for a record retired during its embedding", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				semantic.embedder.behavior = { delayMs: 30 };
+				const batch = indexer(fixture, semantic, {
+					callTimeoutMs: 1_000,
+				}).runBatch();
+				await wait(5);
+				await remove(fixture, HEAD);
+				await batch;
+				expect(localRows(fixture)).toEqual([]);
+			});
+		});
+
+		it.each([
+			["fails", { mode: "fail" as const }],
+			["is late", { mode: "never" as const }],
+		])("finds the record when its upsert %s", async (_case, behavior) => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				semantic.index.upsertBehavior = behavior;
+				expect(await indexer(fixture, semantic).runBatch()).toMatchObject({
+					trouble: true,
+				});
+				expect(outbox(fixture)).toEqual([[1, "present", "open"]]);
+				expect((await hybridRecall(fixture, semantic)).snippets).toEqual([
+					[ID, formatETag(TEXT_FIXTURE_EPOCH, 1)],
+				]);
+			});
+		});
+
+		it("counts one embedding per indexed record and one unit per recall, as before", async () => {
+			await withTextStore(async (fixture) => {
+				const semantic = await lagging(fixture);
+				await hybridRecall(fixture, semantic);
+				expect(
+					fixture.storage.sql
+						.exec(
+							"SELECT sum(recalls) AS recalls, sum(embeddings) AS embeddings, sum(queried_dimensions) AS queried, sum(stored_dimensions) AS stored FROM memory_semantic_use WHERE period LIKE 'month:%'",
+						)
+						.one(),
+				).toEqual({ recalls: 1, embeddings: 1, queried: 2_048, stored: 1_024 });
+				expect(semantic.embedder.calls).toHaveLength(2);
+				expect(ledgerCalls(fixture)).toEqual([]);
+			});
+		});
+
+		it("lets a new record pass deletes that the index still shows, without a delete loop", async () => {
+			await withTextStore(async (fixture) => {
+				const now = 10_000 + 11 * 60_000;
+				setClock(fixture, now);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				for (let n = 0; n < 8; n += 1)
+					fixture.storage.sql.exec(
+						`INSERT INTO memory_vector_state (vector_id, scope, memory_id, epoch, rev, model_generation, desired, obligation_generation, inflight_ops, uncertain_ops, confirmed_state, reconcile_state, updated_at)
+						VALUES (?, ?, ?, ?, 1, 1, 'absent', 2, 0, 1, 'present', 'open', 10000)`,
+						`shown-${n}`,
+						PROJECT,
+						`0193b8a2-7c4e-7d10-8f00-00000000040${n}`,
+						TEXT_FIXTURE_EPOCH,
+					);
+				semantic.index.getByIds = async (ids) => [...ids];
+				const run = indexer(fixture, semantic);
+				expect(await run.runBatch()).toEqual({ dueAt: now, trouble: false });
+				expect(localRows(fixture)).toEqual([]);
+				// The shown rows wait again, so the next batch reaches the new record.
+				expect(await run.runBatch()).toEqual({
+					dueAt: now + 10 * 60_000,
+					trouble: false,
+				});
+				expect(localRows(fixture)).toHaveLength(1);
+				expect(
+					semantic.index.calls.filter((call) => call.method === "deleteByIds"),
+				).toHaveLength(8);
+			});
+		});
+
 		it("replaces the vector after an edit and deletes the old one", async () => {
 			await withTextStore(async (fixture) => {
 				setClock(fixture, 10_000);
@@ -2287,9 +2486,10 @@ describe("memory recall over the live projection", () => {
 				await drain(indexer(fixture, semantic));
 				expect(semantic.index.ids()).toEqual([]);
 				expect(outbox(fixture)).toEqual([[1, "absent", "settled"]]);
-				expect(await indexer(fixture, semantic).runBatch()).toBe(
-					24 * 60 * 60_000,
-				);
+				expect(await indexer(fixture, semantic).runBatch()).toEqual({
+					dueAt: 24 * 60 * 60_000,
+					trouble: false,
+				});
 			});
 		});
 
@@ -2392,7 +2592,10 @@ describe("memory recall over the live projection", () => {
 				semantic.index.deleteBehavior = { mode: "fail" };
 				setClock(fixture, 20_000);
 				await remove(fixture, HEAD);
-				expect(await indexer(fixture, semantic).runBatch()).toBe(80_000);
+				expect(await indexer(fixture, semantic).runBatch()).toEqual({
+					dueAt: 80_000,
+					trouble: true,
+				});
 				expect(outbox(fixture)).toEqual([[1, "absent", "open"]]);
 			});
 		});
@@ -2472,20 +2675,27 @@ describe("memory recall over the live projection", () => {
 				setBudget(fixture);
 				const semantic = fakeSemantic();
 				const limited = indexer(fixture, semantic, { batchTimeMs: 0 });
-				expect(await limited.runBatch()).toBe(10_000);
+				expect(await limited.runBatch()).toEqual({
+					dueAt: 10_000,
+					trouble: false,
+				});
 				expect(semantic.index.ids()).toHaveLength(1);
 				await limited.runBatch();
 				expect(semantic.index.ids()).toHaveLength(2);
-				expect(await limited.runBatch()).toBeNull();
+				expect(await limited.runBatch()).toEqual({
+					dueAt: null,
+					trouble: false,
+				});
 				fixture.storage.sql.exec(
 					"UPDATE memory_vector_state SET inflight_ops = 1 WHERE memory_id = ?",
 					ID,
 				);
 				setClock(fixture, 20_000);
 				await remove(fixture, HEAD);
-				expect(await indexer(fixture, semantic).runBatch()).toBe(
-					20_000 + 10 * 60_000,
-				);
+				expect(await indexer(fixture, semantic).runBatch()).toEqual({
+					dueAt: 20_000 + 10 * 60_000,
+					trouble: false,
+				});
 			});
 		});
 

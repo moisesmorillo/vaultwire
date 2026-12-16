@@ -318,7 +318,7 @@ function publishMetadata(tx: VaultTransaction) {
 
 describe("vault mutation claim bootstrap", () => {
 	it("uses schema version 17", () => {
-		expect(SCHEMA_VERSION).toBe(19);
+		expect(SCHEMA_VERSION).toBe(20);
 	});
 
 	it("stores schema version 17 on fresh native storage", async () => {
@@ -335,7 +335,7 @@ describe("vault mutation claim bootstrap", () => {
 						"SELECT value FROM meta WHERE key = 'schema_version'",
 					)
 					.toArray(),
-			).toEqual([{ value: "19" }]);
+			).toEqual([{ value: "20" }]);
 		});
 	});
 

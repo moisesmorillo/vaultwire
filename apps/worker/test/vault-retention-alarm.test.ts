@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { Vault } from "@worker/infrastructure/durable-object/vault";
 import { changeLogicalPayloadBytes } from "@worker/infrastructure/sqlite/capacity";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 /** Milliseconds in one retention day for the alarm continuation fixture. */
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -220,19 +220,86 @@ describe("Vault retention alarm lifecycle", () => {
 		},
 	);
 
-	it("waits 60 seconds at least for index work that is already due", async () => {
+	it.each([
+		["more rows are due", { trouble: false }, 1_000],
+		["a call failed", { trouble: true }, 60_000],
+		["the batch throws", null, 60_000],
+	])("sets the index alarm when %s", async (_case, result, delay) => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 		await runInDurableObject(stub, async (instance, state) => {
 			setAlarmWork(instance, {});
 			await state.storage.deleteAlarm();
-			Reflect.set(instance, "runMemoryIndexBatch", async () => Date.now());
+			Reflect.set(instance, "memoryIndexer", {
+				runBatch: async () => {
+					if (result === null) throw new Error("synthetic index failure");
+					return { dueAt: Date.now(), ...result };
+				},
+			});
 			const before = Date.now();
 
 			await instance.alarm();
 
 			const alarm = await state.storage.getAlarm();
-			expect(alarm).toBeGreaterThanOrEqual(before + 60_000);
-			expect(alarm).toBeLessThanOrEqual(Date.now() + 60_000);
+			expect(alarm).toBeGreaterThanOrEqual(before + delay);
+			expect(alarm).toBeLessThanOrEqual(Date.now() + delay);
+		});
+	});
+
+	it("runs no index batch for other work inside the retry wait, and runs it after the wait", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (instance, state) => {
+			const clock = vi.spyOn(Date, "now");
+			try {
+				const start = 1_800_000_000_000;
+				clock.mockReturnValue(start);
+				let batches = 0;
+				let trouble = true;
+				Reflect.set(instance, "memorySemantic", {});
+				Reflect.set(instance, "memoryIndexer", {
+					runBatch: async () => {
+						batches += 1;
+						return { dueAt: null, trouble };
+					},
+				});
+				setAlarmWork(instance, {});
+				await state.storage.deleteAlarm();
+				await instance.alarm();
+				expect(batches).toBe(1);
+				expect(await state.storage.getAlarm()).toBe(start + 60_000);
+
+				// New index work in the wait does not move the alarm earlier.
+				clock.mockReturnValue(start + 2_000);
+				(Reflect.get(instance, "noteMemoryIndexWork") as () => void).call(
+					instance,
+				);
+				await vi.waitFor(() =>
+					expect(Reflect.get(instance, "memoryIndexAlarmPending")).toBe(false),
+				);
+				expect(await state.storage.getAlarm()).toBe(start + 60_000);
+
+				// Export alarms run in the wait. They skip the index batch.
+				setAlarmWork(instance, { exportsPending: true });
+				for (const now of [start + 3_000, start + 59_999]) {
+					clock.mockReturnValue(now);
+					await state.storage.deleteAlarm();
+					await instance.alarm();
+					expect(batches).toBe(1);
+				}
+
+				// The last export alarm leaves the index time, and the index work runs then.
+				setAlarmWork(instance, {});
+				await state.storage.deleteAlarm();
+				await instance.alarm();
+				expect(batches).toBe(1);
+				expect(await state.storage.getAlarm()).toBe(start + 60_000);
+				clock.mockReturnValue(start + 60_000);
+				trouble = false;
+				await state.storage.deleteAlarm();
+				await instance.alarm();
+				expect(batches).toBe(2);
+			} finally {
+				clock.mockRestore();
+			}
 		});
 	});
 

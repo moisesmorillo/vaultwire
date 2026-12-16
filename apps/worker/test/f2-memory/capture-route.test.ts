@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import type { Env } from "@worker/env";
 import {
 	approveMemoryConsent,
@@ -153,6 +153,156 @@ describe("memory capture route", () => {
 		});
 		expect(response.status).toBe(404);
 	});
+});
+
+/**
+ * Give the live Vault fake semantic ports for its alarm requests, its indexer and its recall.
+ * The test bindings hold none. An eviction removes the fakes, so a test calls this again.
+ */
+function useSemantic(
+	vault: ReturnType<typeof vaultOf>,
+	semantic: ReturnType<typeof fakeSemantic>,
+): Promise<void> {
+	return runInDurableObject(vault, (instance) => {
+		Reflect.set(instance, "memorySemantic", semantic.ports);
+		for (const name of ["memoryIndexer", "memoryRecallStore"]) {
+			const store = Reflect.get(instance, name) as object;
+			const ports = Reflect.get(store, "ports") as object;
+			Reflect.set(store, "ports", { ...ports, semantic: semantic.ports });
+		}
+	});
+}
+
+/** Native alarm time of a Vault in Unix milliseconds, or `null`. */
+function alarmOf(vault: ReturnType<typeof vaultOf>): Promise<number | null> {
+	return runInDurableObject(vault, (_instance, state) =>
+		state.storage.getAlarm(),
+	);
+}
+
+/** An adapter token on a new project of `bindings`, with recall and capture. */
+async function adapterToken(bindings: Env): Promise<string> {
+	const adapter = await issueMemoryToken(
+		bindings,
+		await registerClient(bindings),
+		{
+			scope: "memory:recall memory:capture",
+			remote: "git@github.com:org/repo.git",
+			project: "new",
+		},
+	);
+	return adapter.access_token;
+}
+
+/** Capture one learning through the route and check that the Vault created it. */
+async function captureLearning(
+	bindings: Env,
+	token: string,
+	epoch: unknown,
+	learning: string,
+): Promise<void> {
+	const body = captureBody(epoch);
+	const reply = await captureCall(bindings, token, {
+		...body,
+		candidate: { ...(body.candidate as object), learning },
+	});
+	expect(((await reply.json()) as { result: string }).result).toBe("created");
+}
+
+/** Semantic recall of "pruebas" through the route: the conclusions of the snippets. */
+async function recallTests(
+	bindings: Env,
+	token: string,
+	turn: number,
+): Promise<string[]> {
+	const response = await call(bindings, "/memory/v1/recall", {
+		method: "POST",
+		headers: {
+			authorization: `Bearer ${token}`,
+			"content-type": "application/json",
+		},
+		body: JSON.stringify({ query: "pruebas", session: SESSION, turn }),
+	});
+	expect(response.status).toBe(200);
+	const body = (await response.json()) as {
+		snippets: { conclusion: string }[];
+	};
+	return body.snippets.map((snippet) => snippet.conclusion);
+}
+
+describe("memory index lag", () => {
+	it("requests one alarm within about a second for a burst of captures", async () => {
+		const bindings = memoryEnv();
+		const token = await adapterToken(bindings);
+		const epoch = await epochOf(bindings);
+		const vault = vaultOf(bindings);
+		const semantic = fakeSemantic();
+		// A new instance has no earlier index batch, so the five-second spacing does not apply.
+		await evictDurableObject(vault);
+		await useSemantic(vault, semantic);
+		await runInDurableObject(vault, (_instance, state) =>
+			state.storage.deleteAlarm(),
+		);
+		const before = Date.now();
+		await captureLearning(bindings, token, epoch, "Learning number 0 here.");
+		const first = (await alarmOf(vault)) ?? Number.POSITIVE_INFINITY;
+		expect(first).toBeGreaterThanOrEqual(before + 1_000);
+		expect(first).toBeLessThanOrEqual(Date.now() + 1_000);
+		for (let n = 1; n < 4; n += 1)
+			await captureLearning(
+				bindings,
+				token,
+				epoch,
+				`Learning number ${n} here.`,
+			);
+		const pending = await alarmOf(vault);
+		// The alarm can already have run on a slow machine. Else it is the first one.
+		if (pending !== null && Date.now() < first) expect(pending).toBe(first);
+	});
+
+	it("finds a capture by meaning in ten seconds while the index serves nothing", async () => {
+		const bindings = memoryEnv();
+		const token = await adapterToken(bindings);
+		const epoch = await epochOf(bindings);
+		const vault = vaultOf(bindings);
+		const semantic = fakeSemantic();
+		semantic.index.servesUpserts = false;
+		await useSemantic(vault, semantic);
+		await captureLearning(bindings, token, epoch, "Run the tests twice.");
+		// The native alarm runs the indexer. The test never calls it.
+		await vi.waitFor(() => expect(semantic.index.ids()).toHaveLength(1), {
+			timeout: 10_000,
+			interval: 50,
+		});
+		expect(await recallTests(bindings, token, 1)).toEqual([
+			"Run the tests twice.",
+		]);
+	}, 15_000);
+
+	it("gives a capture its vector after an eviction before the alarm", async () => {
+		const bindings = memoryEnv();
+		const token = await adapterToken(bindings);
+		const epoch = await epochOf(bindings);
+		const vault = vaultOf(bindings);
+		await useSemantic(vault, fakeSemantic());
+		await captureLearning(bindings, token, epoch, "Run the tests twice.");
+		const requested = await alarmOf(vault);
+		expect(requested).not.toBeNull();
+		await evictDurableObject(vault);
+		const semantic = fakeSemantic();
+		semantic.index.servesUpserts = false;
+		await useSemantic(vault, semantic);
+		expect(await alarmOf(vault)).toBe(requested);
+		await vi.waitFor(() => expect(semantic.index.ids()).toHaveLength(1), {
+			timeout: 10_000,
+			interval: 50,
+		});
+		await evictDurableObject(vault);
+		await useSemantic(vault, semantic);
+		expect(await recallTests(bindings, token, 1)).toEqual([
+			"Run the tests twice.",
+		]);
+	}, 15_000);
 });
 
 describe("memory index alarm", () => {

@@ -69,12 +69,12 @@ function freshVault(label: string) {
 
 describe("schema-17 transfer grant guide records", () => {
 	it("creates a fresh vault with a nullable guide_records column", async () => {
-		expect(SCHEMA_VERSION).toBe(19);
+		expect(SCHEMA_VERSION).toBe(20);
 		await runInDurableObject(
 			freshVault("records-fresh"),
 			(_instance, state) => {
 				const storage = state.storage;
-				expect(metaValue(storage, "schema_version")).toBe("19");
+				expect(metaValue(storage, "schema_version")).toBe("20");
 				expect(grantsSql(storage)).toContain("guide_records TEXT");
 				seedSchema16Grants(storage);
 				expect(
@@ -112,7 +112,7 @@ describe("schema-17 transfer grant guide records", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "19" } : row,
+						row.key === "schema_version" ? { ...row, value: "20" } : row,
 					),
 				);
 				expect(

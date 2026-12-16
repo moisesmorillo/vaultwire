@@ -8,6 +8,10 @@
  * prints one table, writes no report, and exits with code 1 when a first prompt injects nothing
  * or an entry stays staged.
  *
+ * `--index late` measures the time from a capture to its first semantic match, with an index
+ * that serves late. It prints one table, writes no report, and exits with code 1 when a capture
+ * misses the goal of 10 seconds.
+ *
  * The local target starts the Worker on loopback, and nothing leaves the machine. A live target
  * enrolls each host through the system browser against that service. Only the owner runs it,
  * for the pilot. No test runs it.
@@ -22,6 +26,10 @@ import {
 	runDelayedNetwork,
 } from "@worker-tooling/memory-measure/delayed-network";
 import { evaluateGates } from "@worker-tooling/memory-measure/gates";
+import {
+	indexLagTable,
+	runIndexLag,
+} from "@worker-tooling/memory-measure/index-lag";
 import {
 	runLiveMeasurement,
 	runLocalMeasurement,
@@ -42,6 +50,11 @@ async function main(argv: readonly string[]): Promise<number> {
 		const hosts = await runDelayedNetwork({ progress });
 		process.stdout.write(`${delayedTable(hosts)}\n`);
 		return hosts.every(passesDelayedNetwork) ? 0 : 1;
+	}
+	if (options.index === "late") {
+		const times = await runIndexLag({ progress });
+		process.stdout.write(`${indexLagTable(times)}\n`);
+		return times.includes(null) ? 1 : 0;
 	}
 	const result =
 		options.target.kind === "local"

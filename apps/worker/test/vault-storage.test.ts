@@ -88,23 +88,26 @@ describe("Vault SQLite persistence", () => {
 		expect(ftsDdl).toContain(
 			"tokenize = 'trigram case_sensitive 0 remove_diacritics 1'",
 		);
-		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(66);
-		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-11)).toBe(routeStatement);
+		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(67);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-12)).toBe(routeStatement);
 		expect(
-			RELATIONAL_SCHEMA_STATEMENTS.slice(-10, -6).every((statement) =>
+			RELATIONAL_SCHEMA_STATEMENTS.slice(-11, -7).every((statement) =>
 				/^CREATE (TABLE|INDEX) `memory_recall_/.test(statement),
 			),
 		).toBe(true);
-		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-6)).toBe(recordsStatement);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-7)).toBe(recordsStatement);
 		expect(
-			RELATIONAL_SCHEMA_STATEMENTS.slice(-5, -1).every((statement) =>
+			RELATIONAL_SCHEMA_STATEMENTS.slice(-6, -2).every((statement) =>
 				/^CREATE (TABLE|INDEX) `memory_(external_calls|semantic_use)/.test(
 					statement,
 				),
 			),
 		).toBe(true);
-		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-1)).toMatch(
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-2)).toMatch(
 			/^CREATE TABLE `memory_semantic_budget`/,
+		);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-1)).toMatch(
+			/^CREATE TABLE `memory_local_vectors`/,
 		);
 	});
 
@@ -161,9 +164,10 @@ describe("Vault SQLite persistence", () => {
 			expect(data.retention_category).toBe("changes");
 			expect(data.retention_pruned_feed_seq).toBe("0");
 			expect(Number.isSafeInteger(Number(data.created_at))).toBe(true);
-			// Review guard on bootstrap DDL size. Schema 11 memory tables raised it from 8 KiB.
+			// Review guard on bootstrap DDL size. Schema 11 memory tables raised it from 8 KiB,
+			// and the schema 20 table from 16 KiB.
 			expect(new TextEncoder().encode(SCHEMA).byteLength).toBeLessThanOrEqual(
-				16_384,
+				20_480,
 			);
 		});
 	});

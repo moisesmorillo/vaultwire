@@ -598,6 +598,50 @@ export const memoryVectorState = sqliteTable(
 	],
 );
 
+/** Bytes of one stored local vector: 1024 dimensions of 4 bytes. */
+export const MEMORY_LOCAL_VECTOR_BYTES = 4_096;
+
+/** Maps SQLite blob driver bytes to a Float32Array in platform byte order (little-endian). */
+const localVectorData = customType<{
+	data: Float32Array;
+	driverData: ArrayBuffer | Uint8Array;
+}>({
+	dataType: () => "blob",
+	toDriver: (value) =>
+		new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
+	fromDriver: (value) =>
+		new Float32Array(
+			value instanceof ArrayBuffer ? value : new Uint8Array(value).buffer,
+		),
+});
+
+/**
+ * Local vectors of current memory records (schema 20), at most one per record. Recall compares
+ * the query with them, because the index can serve an accepted vector minutes later. `vector`
+ * has length one. The indexer writes a row after the embedding. The commit that retires the
+ * vector `vector_id` deletes the row. `epoch`, `rev` and `model_generation` name the embedded
+ * revision, so recall can refuse a row that does not match the live record.
+ */
+export const memoryLocalVectors = sqliteTable(
+	"memory_local_vectors",
+	{
+		scope: text("scope").notNull(),
+		memoryId: text("memory_id").notNull(),
+		vectorId: text("vector_id").notNull(),
+		epoch: text("epoch").notNull(),
+		rev: integer("rev").notNull(),
+		modelGeneration: integer("model_generation").notNull(),
+		vector: localVectorData("vector").notNull(),
+	},
+	(table) => [
+		check(
+			"memory_local_vectors_size_check",
+			sql.raw(`length(vector) = ${MEMORY_LOCAL_VECTOR_BYTES}`),
+		),
+		primaryKey({ columns: [table.scope, table.memoryId] }),
+	],
+);
+
 /**
  * Admitted capture operations per memory grant and host session (schema 13). `admitted` counts
  * the operations that stored a receipt. A replay and a refusal do not count. The server refuses
@@ -905,6 +949,7 @@ export const vaultSchema = {
 	memoryArchive,
 	memoryIssues,
 	memoryVectorState,
+	memoryLocalVectors,
 	memoryOwnerState,
 	memoryGrantControls,
 	memoryOwnerGrants,

@@ -95,6 +95,14 @@ The deadline is `min(550, budget_ms - 100)` ms from the time the Vault receives 
 
 The search embeds the query terms once with `@cf/baai/bge-m3` (1024 dimensions). Then it queries the bound project namespace and the `general` namespace in parallel, with 8 hits per namespace. A hit joins a registry row only when the scope, the memory ID, the vault epoch and the revision of its metadata match the live row, and its score is at least 0.50. Vector metadata holds only `memory_id`, `rev` and `epoch`, never note text.
 
+### Local vectors
+
+Vectorize accepts a vector at once, but its queries can serve it minutes later. So the Vault also keeps the vector of each current record in `memory_local_vectors` (schema 20). While the two Vectorize queries run, recall compares the query vector with the local vectors of the bound project and of general memory. It reads at most 128 rows per scope, only of the current vault epoch and model generation, and keeps the best 8 per scope. This adds no provider call and no budget use.
+
+A local hit joins the registry with the same checks as a Vectorize hit: scope, memory ID, epoch, revision and the minimum score. A record in both lists counts once, with its best score. The second authority check applies too, so a grant revoked during the search gets no result. When the query embedding is late, recall uses no local vector.
+
+The indexer writes the local vector after the embedding and before the upsert, so a slow or failed upsert does not hide the record. A local vector stays while its record is current. An edit, a replacement, a delete, a suppression or a failed eligibility check deletes it in the same commit. The sweep of an old epoch deletes the vectors of that epoch. A scope keeps at most 128 local vectors. A record above that limit, or one that was indexed before schema 20, is found through Vectorize only.
+
 ### External-call ledger
 
 The Vault records each embedding and Vectorize call in `memory_external_calls` (schema 18) before the call starts. A call that settles deletes its row. A call that misses the deadline becomes `unconfirmed` and keeps its row until it settles. At most four calls per vault are `unconfirmed`. Each step reserves its worst case of calls that can become `unconfirmed`, its calls at risk. A recall has 2: a late embedding stops it before the queries, so only the two queries can stay open. An indexer step has 1, because its calls run one after another and a late call ends the step. A step starts only when the `unconfirmed` rows, the calls at risk of the running steps and its own worst case are at most 4. A step gives back its calls at risk when it ends, after it marked its late calls `unconfirmed`. The calls at risk live in the memory of the Vault instance. An `active` or `unconfirmed` row of another Vault instance is deleted 60 seconds after its start, because that instance can no longer settle it.
@@ -107,20 +115,20 @@ A zero daily or monthly value is the owner switch for the semantic index. It tur
 
 ## Indexer
 
-The memory projection writes one `memory_vector_state` row per vector in the commit transaction. Each time it opens a row (a capture, a synced edit, delete or move, or an epoch retirement), the Vault requests an alarm within 60 seconds. The alarm runs the indexer after the projection reconcile. The indexer runs only when `MEMORY_ENABLED` is `true` and both bindings exist.
+The memory projection writes one `memory_vector_state` row per vector in the commit transaction. Each time it opens a row (a capture, a synced edit, delete or move, or an epoch retirement), the Vault requests an alarm. It comes after about one second, and at least five seconds after the start of the previous batch, so a burst of captures shares an alarm. The alarm runs the indexer after the projection reconcile. The indexer runs only when `MEMORY_ENABLED` is `true` and both bindings exist.
 
 One batch handles at most eight due open rows, one external call at a time. It selects `absent` rows first, then rows with uncertain operations, then the oldest change. A row in its settle wait is not due, so it never blocks the rows behind it. After 15 seconds a batch starts no new row.
 
-- A `present` row embeds the live registry row of the same scope, memory ID, epoch and revision, then upserts it. The indexer checks eligibility again before the embedding. The row closes only when its obligation generation did not change during the call.
+- A `present` row embeds the live registry row of the same scope, memory ID, epoch and revision, stores the local vector, then upserts it. The indexer checks eligibility again before the embedding. The row closes only when its obligation generation did not change during the call.
 - An `absent` row deletes the vector. An edit, a delete, a misnamed rename and an epoch change make the old vector `absent`. A rename back to the memory ID name publishes the new revision.
 - If a row became `absent` during its upsert, the indexer deletes the vector in the same batch.
 - A delete closes the row only when no upsert of the row is in flight or uncertain.
-- An upsert that misses its wait counts as uncertain. The row then waits ten minutes after its last change. Then the indexer deletes again, reads the index, and closes the row only when the index no longer holds the vector.
+- An upsert that misses its wait counts as uncertain. The row then waits ten minutes after its last change. Then the indexer deletes again, reads the index, and closes the row only when the index no longer holds the vector. Else the ten minutes start again, so such a row does not block the rows behind it.
 - A stopped Vault instance can leave an upsert in flight. Each batch moves such a count to the uncertain count, so the row follows the same ten-minute rule.
 
-A publication uses the normal budget, and a row with uncertain operations uses the recovery reserve. A spent budget skips only that row, so the deletes still run. A full ledger stops the batch. A failed or late call keeps its row open and sets a retry 60 seconds later.
+A publication uses the normal budget, and a row with uncertain operations uses the recovery reserve. A spent budget skips only that row, so the deletes still run. A full ledger stops the batch. A failed or late call keeps its row open.
 
-After each batch the Vault sets the next alarm at the earliest due time of the indexer, but not earlier than 60 seconds from now. Work that is due now gives 60 seconds. A row in its settle wait gives the end of its wait. A row that waits for the budget gives the next UTC day.
+After a batch with a failed or late call, a full ledger or an error, no batch runs for 60 seconds. New index work does not shorten that wait, and an alarm for other work skips the indexer. Else the Vault sets the next alarm at the earliest due time of the indexer, at least one second from now. A full batch that moved a row on continues after one second. A row in its settle wait gives the end of its wait. A row that waits for the budget gives the next UTC day.
 
 ## Coverage
 
@@ -131,4 +139,6 @@ After each batch the Vault sets the next alarm at the earliest due time of the i
 - `disabled`: the Worker has no semantic bindings, or the owner set a zero budget.
 - `unavailable`: the gate stayed closed (no term, a deadline below 150 ms, a full ledger or a spent budget), or no namespace answered before the deadline.
 - `project_only` or `general_only`: one namespace answered before the deadline.
-- `complete`: both namespaces answered before the deadline. It does not prove that every record has a vector. A new record waits for the indexer, usually less than two minutes, and only the literal search finds it in that time.
+- `complete`: both namespaces answered before the deadline. It does not prove that every record has a vector. A new record waits for the indexer, usually a few seconds and more than a minute after a failed call. Only the literal search finds it in that time.
+
+`semantic_coverage` describes the Vectorize queries only. A local vector can give a semantic match while the value is `unavailable`, `project_only` or `general_only`.

@@ -287,6 +287,11 @@ export interface StartOptions {
 	 * plain loopback, without a front Worker or a proxy.
 	 */
 	network?: NetworkDelay;
+	/**
+	 * Delay in milliseconds before the fake index serves an accepted vector in queries. Absent: the
+	 * fake index stores nothing and each embedding is a zero vector.
+	 */
+	indexServeMs?: number;
 }
 
 /**
@@ -315,35 +320,57 @@ const SEMANTIC_FAKE_NAME = "measure-semantic-fake";
 /**
  * Script of the harness Worker with the fake semantic bindings, through RPC entrypoints. `FakeAi`
  * holds each embedding call for `EMBED_HOLD_MS`, then returns one zero vector of 1024
- * dimensions per text. `FakeVectors` holds nothing, finds no match and stores nothing. No call
- * leaves the workerd process, so the harness makes no Workers AI or Vectorize call.
+ * dimensions per text. `FakeVectors` holds nothing, finds no match and stores nothing. With
+ * `INDEX_SERVE_MS`, each text gets the same unit vector, and the index accepts an upsert at once
+ * but serves it in queries only that many milliseconds later. No call leaves the workerd
+ * process, so the harness makes no Workers AI or Vectorize call.
  */
 const SEMANTIC_FAKE_SCRIPT = `import { WorkerEntrypoint } from "cloudflare:workers";
 export class FakeAi extends WorkerEntrypoint {
 	async run(model, input) {
 		await new Promise((resolve) => setTimeout(resolve, Number(this.env.EMBED_HOLD_MS)));
-		return { data: input.text.map(() => new Array(1024).fill(0)) };
+		const first = this.env.INDEX_SERVE_MS === "" ? 0 : 1;
+		return { data: input.text.map(() => new Array(1024).fill(0).fill(first, 0, 1)) };
 	}
 }
+const accepted = new Map();
 export class FakeVectors extends WorkerEntrypoint {
-	async query() { return { matches: [], count: 0 }; }
-	async upsert() { return { mutationId: "measure-fake" }; }
-	async deleteByIds() { return { mutationId: "measure-fake" }; }
-	async getByIds() { return []; }
+	async query(vector, options) {
+		const served = Date.now() - Number(this.env.INDEX_SERVE_MS);
+		const matches = [...accepted.values()]
+			.filter((item) => item.at <= served && item.namespace === options.namespace)
+			.map((item) => ({ id: item.id, score: 1, metadata: item.metadata }))
+			.slice(0, options.topK);
+		return { matches, count: matches.length };
+	}
+	async upsert(vectors) {
+		if (this.env.INDEX_SERVE_MS !== "")
+			for (const { id, namespace, metadata } of vectors)
+				accepted.set(id, { id, namespace, metadata, at: Date.now() });
+		return { mutationId: "measure-fake" };
+	}
+	async deleteByIds(ids) {
+		for (const id of ids) accepted.delete(id);
+		return { mutationId: "measure-fake" };
+	}
+	async getByIds(ids) { return ids.filter((id) => accepted.has(id)).map((id) => ({ id })); }
 }
 export default {
 	fetch() { return new Response("Not found", { status: 404 }); },
 };
 `;
 
-/** Harness Worker with the fake semantic bindings. */
-function semanticFake(compatibilityDate: string) {
+/** Harness Worker with the fake semantic bindings, see {@link StartOptions.indexServeMs}. */
+function semanticFake(options: StartOptions, compatibilityDate: string) {
 	return {
 		name: SEMANTIC_FAKE_NAME,
 		modules: true,
 		script: SEMANTIC_FAKE_SCRIPT,
 		compatibilityDate,
-		bindings: { EMBED_HOLD_MS: String(SEMANTIC_HOLD_MS) },
+		bindings: {
+			EMBED_HOLD_MS: String(SEMANTIC_HOLD_MS),
+			INDEX_SERVE_MS: String(options.indexServeMs ?? ""),
+		},
 	};
 }
 
@@ -478,7 +505,7 @@ export async function startLocalWorker(
 							},
 						},
 					},
-					semanticFake(config.compatibility_date),
+					semanticFake(options, config.compatibility_date),
 				],
 			}),
 		);

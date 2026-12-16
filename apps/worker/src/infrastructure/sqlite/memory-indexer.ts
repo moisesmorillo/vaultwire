@@ -4,8 +4,10 @@
  * and makes Vectorize match them. It runs one external call at a time from the Vault alarm.
  * @packageDocumentation
  */
+import type { MemoryIndexBatch } from "@worker/application/memory-index-schedule";
 import type { MemorySemanticPorts } from "@worker/application/memory-semantic";
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
+import { storeLocalVector } from "@worker/infrastructure/sqlite/memory-local-vectors";
 import {
 	isMemoryVectorEligible,
 	type MemoryProjection,
@@ -59,12 +61,10 @@ export const MEMORY_UNCERTAIN_SETTLE_MS = 10 * 60_000;
 type VectorRow = typeof memoryVectorState.$inferSelect;
 
 /**
- * Result of one batch: the earliest Unix millisecond at which the indexer has due work, or `null`
- * when it has none. A value at or before the batch start means that work is due now.
+ * Result of one row step: `worked` (external work that moved the row on, or a failed or late
+ * call), `waiting` (the row did not move and has nothing to do now), a budget gate, or a ledger
+ * gate.
  */
-export type MemoryIndexBatch = number | null;
-
-/** Result of one row step: external work done, nothing to do now, a budget gate, or a ledger gate. */
 type RowStep = "worked" | "waiting" | "budget" | "blocked";
 
 /** Outcome of one external call: settled in time with a value, failed, or not settled in time. */
@@ -90,7 +90,7 @@ export class SqliteMemoryIndexer {
 	 */
 	private readonly holding = new Set<string>();
 
-	/** True when a call of the running batch failed or was late. It gives a retry due time. */
+	/** True when a call of the running batch failed or was late. It starts the retry wait. */
 	private callTrouble = false;
 
 	/**
@@ -126,7 +126,8 @@ export class SqliteMemoryIndexer {
 
 	/**
 	 * Handle at most {@link INDEX_BATCH_ROWS} due open rows, one external call at a time. Returns the
-	 * next due time ({@link MemoryIndexBatch}).
+	 * next due time and whether a call or the ledger gave trouble ({@link MemoryIndexBatch}). More
+	 * rows are due now only when a full batch moved at least one row on.
 	 *
 	 * First the batch moves the in-flight operations of stopped instances to `uncertain_ops`. Then
 	 * it selects `absent` rows before `present` rows, and rows with uncertain operations before the
@@ -134,20 +135,21 @@ export class SqliteMemoryIndexer {
 	 * behind it. After {@link INDEX_BATCH_TIME_MS} the batch starts no new row.
 	 *
 	 * - `present`: embed the live registry row of the same scope, memory ID, epoch and revision,
-	 *   then upsert it with identity metadata only. The row closes only when it still carries the
-	 *   starting obligation generation. If the row became `absent` during the upsert, the indexer
-	 *   deletes the vector in the same batch. A budget gate skips only this row.
+	 *   store the local vector, then upsert it with identity metadata only. The row closes only when
+	 *   it still carries the starting obligation generation. If the row became `absent` during the
+	 *   upsert, the indexer deletes the vector in the same batch. A budget gate skips only this row.
 	 * - `absent`: delete the vector by ID. Deletes use no budget. A completed delete closes the row
 	 *   only when no upsert of the row is in flight or uncertain. A row with uncertain upserts waits
 	 *   {@link MEMORY_UNCERTAIN_SETTLE_MS}, then deletes again, reads the index, and closes when the
-	 *   index no longer holds the vector.
+	 *   index no longer holds the vector. Else it waits that time again.
 	 *
 	 * A failed or late call leaves the row open for a later batch. A late upsert counts as
 	 * uncertain. A full external-call ledger stops the batch.
 	 */
 	async runBatch(): Promise<MemoryIndexBatch> {
 		const semantic = this.ports.semantic;
-		if (!semantic || !this.ports.projection.canProject) return null;
+		if (!semantic || !this.ports.projection.canProject)
+			return { dueAt: null, trouble: false };
 		const started = this.ports.now();
 		this.callTrouble = false;
 		this.recoverStoppedOperations();
@@ -187,10 +189,13 @@ export class SqliteMemoryIndexer {
 					? await this.publish(row, semantic)
 					: await this.retire(row, semantic);
 			if (step === "blocked")
-				return Math.min(
-					started + MEMORY_FOREIGN_CALL_GRACE_MS,
-					this.nextDue(started) ?? Number.POSITIVE_INFINITY,
-				);
+				return {
+					dueAt: Math.min(
+						started + MEMORY_FOREIGN_CALL_GRACE_MS,
+						this.nextDue(started) ?? Number.POSITIVE_INFINITY,
+					),
+					trouble: true,
+				};
 			if (step === "budget") budgetWait = true;
 			if (step === "worked") worked = true;
 		}
@@ -200,7 +205,10 @@ export class SqliteMemoryIndexer {
 			budgetWait ? Math.floor(started / DAY_MS + 1) * DAY_MS : null,
 			this.nextDue(started),
 		].filter((value): value is number => value !== null);
-		return due.length === 0 ? null : Math.min(...due);
+		return {
+			dueAt: due.length === 0 ? null : Math.min(...due),
+			trouble: this.callTrouble,
+		};
 	}
 
 	/**
@@ -309,8 +317,10 @@ export class SqliteMemoryIndexer {
 			const values = embedded.state === "done" ? embedded.value[0] : undefined;
 			if (values === undefined) {
 				this.inTx((tx) => this.changeOps(tx, row.vectorId, -1, 0));
+				this.callTrouble = true;
 				return "worked";
 			}
+			this.inTx((tx) => this.keepLocal(tx, row, values));
 			const upserted = await this.call("upsert", row.vectorId, () =>
 				semantic.index.upsert([
 					{
@@ -345,6 +355,24 @@ export class SqliteMemoryIndexer {
 			if (step === "blocked") return step;
 		}
 		return "worked";
+	}
+
+	/**
+	 * Store the embedding of `start` as the local vector of its record, before the upsert, so a
+	 * slow or failed upsert does not hide the record from recall. It writes nothing when the row
+	 * was retired or opened again during the embedding.
+	 */
+	private keepLocal(
+		tx: VaultTransaction,
+		start: VectorRow,
+		values: readonly number[],
+	): void {
+		const row = this.read(tx, start.vectorId);
+		if (
+			row?.desired === "present" &&
+			row.obligationGeneration === start.obligationGeneration
+		)
+			storeLocalVector(tx, row, values);
 	}
 
 	/**
@@ -386,7 +414,9 @@ export class SqliteMemoryIndexer {
 
 	/**
 	 * Delete the vector of one due `absent` row, and with uncertain upserts read the index after
-	 * it. The two calls run one after another under the caller's one call at risk.
+	 * it. The two calls run one after another under the caller's one call at risk. When the index
+	 * still shows the deleted vector, the settle wait of the row starts again, because the index
+	 * can apply a delete minutes later. So such rows neither loop nor block the rows behind them.
 	 */
 	private async deleteAndConfirm(
 		row: VectorRow,
@@ -400,7 +430,11 @@ export class SqliteMemoryIndexer {
 			const found = await this.call("get", row.vectorId, () =>
 				semantic.index.getByIds([row.vectorId]),
 			);
-			if (found.state !== "done" || found.value.length > 0) return "worked";
+			if (found.state !== "done") return "worked";
+			if (found.value.length > 0) {
+				this.inTx((tx) => this.touch(tx, row.vectorId));
+				return "worked";
+			}
 			this.inTx((tx) => this.changeOps(tx, row.vectorId, 0, -row.uncertainOps));
 		}
 		this.inTx((tx) => this.closeIf(tx, row));
@@ -468,8 +502,8 @@ export class SqliteMemoryIndexer {
 
 	/**
 	 * Set the last-change time of one row to now, so the next batches select the rows behind it
-	 * first. Only rows that wait for the registry use it. A row in its settle wait never does,
-	 * because the time starts its wait again.
+	 * first. Rows that wait for the registry use it, and rows whose deleted vector the index still
+	 * shows, to start their settle wait again. A row inside its settle wait never does.
 	 */
 	private touch(tx: VaultTransaction, vectorId: string): void {
 		tx.update(memoryVectorState)

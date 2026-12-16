@@ -20,18 +20,26 @@ export type MeasureTarget =
  */
 export type MeasureNetwork = "loopback" | "delayed";
 
+/**
+ * Index of a local run. `none` serves no vector and runs the full measurement. `late` measures
+ * only the time from a capture to its first semantic match, with an index that serves late.
+ */
+export type MeasureIndex = "none" | "late";
+
 /** Parsed options. */
 export interface MeasureOptions {
 	/** Target of the run. */
 	target: MeasureTarget;
 	/** Network of a local run. Always `loopback` for a live target. */
 	network: MeasureNetwork;
+	/** Index of a local run. Always `none` for a live target. */
+	index: MeasureIndex;
 	/** Folder of the JSON report, or `undefined` for a new temporary folder. */
 	out?: string;
 }
 
 /** Options that take a value. */
-const VALUE_OPTIONS = new Set(["--target", "--out", "--network"]);
+const VALUE_OPTIONS = new Set(["--target", "--out", "--network", "--index"]);
 
 /** Flags without a value. */
 const FLAG_OPTIONS = new Set(["--confirm-live"]);
@@ -87,13 +95,20 @@ export function parseMeasureOptions(argv: readonly string[]): MeasureOptions {
 	const network = values.get("--network") ?? "loopback";
 	if (network !== "loopback" && network !== "delayed")
 		throw new Error("--network must be loopback or delayed.");
-	if (raw === "local") return { target: { kind: "local" }, network, out };
+	const index = values.get("--index") ?? "none";
+	if (index !== "none" && index !== "late")
+		throw new Error("--index must be none or late.");
+	if (index === "late" && network === "delayed")
+		throw new Error("--index late needs the loopback network.");
+	if (raw === "local")
+		return { target: { kind: "local" }, network, index, out };
 	if (network === "delayed")
 		throw new Error("--network delayed needs the local target.");
+	if (index === "late") throw new Error("--index late needs the local target.");
 	const origin = liveOrigin(raw);
 	if (!flags.has("--confirm-live"))
 		throw new Error(
 			"A live --target needs --confirm-live. The run enrolls real hosts against that service.",
 		);
-	return { target: { kind: "live", origin }, network, out };
+	return { target: { kind: "live", origin }, network, index, out };
 }
