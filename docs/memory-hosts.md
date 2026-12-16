@@ -5,14 +5,16 @@ This matrix lists the host versions and events that the memory host packages wer
 | | Claude Code | Pi | Codex |
 |---|---|---|---|
 | Package | `packages/memory-claude-code` | `packages/memory-pi` | `packages/memory-codex` |
-| Verified version | 2.1.346 | 1.8.0 | 0.175.0 |
+| Verified version | 2.1.348 | 1.10.0 | 0.177.4 |
+| Process of the events | Plugin MCP server (`mcp_tool` hooks). `SessionStart` is a command | Pi process | Plugin MCP server (`mcp_tool` hooks). `SessionStart` is a command |
 | Install from a built checkout | `--plugin-dir` for one session, or a local marketplace and `claude plugin install` | `pi install ./packages/memory-pi` | A local marketplace and `codex plugin add` |
 | Steps beyond the browser consent | None | None | `features.hooks = true` in `~/.codex/config.toml`, and the Codex hook trust review |
 | Automatic recall | `UserPromptSubmit`, `hookSpecificOutput.additionalContext` | `before_agent_start`, one hidden message | `UserPromptSubmit`, `hookSpecificOutput.additionalContext` (model receipt not confirmed) |
 | Test evidence | `PostToolUse` (exit 0) and `PostToolUseFailure` | `tool_result` of `bash`, `structuredContent.exit_code` | `PostToolUse`, exit code read from the rollout `item_completed` line (undocumented format) |
-| Capture flush | `Stop` | `agent_settled`, and earlier sessions at `session_start` | `Stop`, and stopped threads at the next prompt |
+| Capture send, in the background | `Stop`, and stopped processes at `SessionStart` | `agent_settled`, and earlier sessions at `session_start` | `Stop`, and stopped processes at `SessionStart` or the first prompt |
+| Message when memory stops | One line at a prompt | One line at a prompt | One line at a prompt. None without hook trust |
 | Session key | Claude Code process (`CLAUDE_PID` or the `claude` ancestor) | Pi session file, with a liveness file | Codex process and thread (`codex-<pid>-<thread hash>`) |
-| Close | Hooks settle pending writes within their timeout | `session_shutdown` settles at quit only, 10 s budget | Hooks settle pending writes within their timeout |
+| Close | The server settles open work when its input ends, 5 s for each kind | `session_shutdown` settles at quit only, 10 s budget | The server settles open work when its input ends, 5 s for each kind |
 | Fork or resume | Probed: `--resume`, `--continue`, `--fork-session` (with `-p`), `/resume` and `/clear`. Recalled facts of the transcript stay blocked. `memory_propose` refuses in the first turn of a fork, and when the plugin cannot check the transcript | Recalled facts of the parent branch stay blocked | `memory_propose` refuses in a fork or a resume in a new process |
 | Deliberate tools | `memory_recall`, `memory_propose` (MCP) | `memory_recall`, `memory_propose` (extension tools) | `memory_recall` (read only), `memory_propose` (MCP, need approval) |
 

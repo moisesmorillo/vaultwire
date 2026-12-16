@@ -1,7 +1,7 @@
 /**
  * Make the stored access token of each binding in one isolated memory home look expired, as after
- * a long sleep of the machine. A driver runs it between two steps: `node expire-tokens.ts
- * <memory home>`. The refresh token stays valid. It changes only the file secret store that the
+ * a long sleep of the machine. A driver runs it between two steps, with the memory home as its
+ * only argument. The refresh token stays valid. It changes only the file secret store that the
  * harness selected, and it prints nothing.
  * @packageDocumentation
  */

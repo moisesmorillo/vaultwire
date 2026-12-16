@@ -1,8 +1,8 @@
 # @vaultwire/memory-codex
 
 Codex plugin for Vaultwire project memory. It recalls project memory before each user turn,
-stages verified learnings through the `memory_propose` tool, and sends them at turn end. It
-uses the shared core `@vaultwire/memory-core` through its public export only.
+stages verified learnings through the `memory_propose` tool, and sends them in the background at
+turn end. It uses the shared core `@vaultwire/memory-core` through its public export only.
 
 ## Install from a built checkout
 
@@ -21,14 +21,29 @@ marketplace file, `.agents/plugins/marketplace.json`. It names the marketplace
    hooks that are not trusted.
 5. In each repository, run the enroll command once: `node "<plugin folder>/dist/cli.js" enroll`.
    Until then, the first prompt of a thread shows one notice with that command, and memory
-   stays off. When entries stay staged at turn end, the Stop report names the flush command,
-   `node "<plugin folder>/dist/cli.js" flush --all`. Without `--all`, the command skips
-   threads that were active in the last 5 minutes, and the current thread is one of them.
+   stays off. To send staged entries by hand, run `node "<plugin folder>/dist/cli.js" flush --all`.
+   Without `--all`, the command skips threads that were active in the last 5 minutes.
 
 Codex runs a copy of the plugin from its plugin cache. After each rebuild, run
-`codex plugin add vaultwire-memory@vaultwire-local` again to refresh that copy. A changed hook
-file can need a new hook trust. The `SessionStart` hook is new, so trust it once. Without it,
-memory still works, but the first prompt also runs the handshake.
+`codex plugin add vaultwire-memory@vaultwire-local` again to refresh that copy. Then start a new
+Codex process. **The hook file changed, so Codex asks for the hook trust again.** Until you give it,
+Codex runs no hook of the plugin, and memory stays off with no message.
+
+## Where each event runs
+
+`SessionStart` is a command hook. `UserPromptSubmit`, `Stop` and `PostToolUse` are `mcp_tool` hooks:
+Codex calls the hidden tool `host_event` of the plugin MCP server, which already runs. So an event
+starts no `node` process, and the recall uses an open connection. The server also refreshes the
+token before it expires. See "Resident process" in the README of `@vaultwire/memory-core` for the
+limits.
+
+The server does not know the project directory before its first event. So the first prompt of a
+Codex process opens a new connection, and later prompts use it again.
+
+`UserPromptSubmit` also runs the command `hook.js PromptCheck`, in parallel. It looks for the turn
+that the server opened, and it ends when it finds it. When the server does not answer, the user
+sees one line: at the first prompt after at most 3.2 s, and at the next one after at most 1 s. Then
+the check waits no more in that thread.
 
 To remove the plugin, run `codex plugin remove vaultwire-memory@vaultwire-local`.
 
@@ -36,7 +51,7 @@ To remove the plugin, run `codex plugin remove vaultwire-memory@vaultwire-local`
 
 Codex asks for approval before it runs a plugin MCP tool. Approve `memory_propose` and
 `memory_recall` when Codex asks. With `approval_policy = "never"`, Codex refuses each MCP
-tool call, so only automatic recall and the turn-end flush work.
+tool call, so only automatic recall and the turn-end send work.
 
 `memory_recall` has the MCP annotation `readOnlyHint: true`. `memory_propose` does not, because
 it writes to the local staging store. To change the approval of this server, you can add a
@@ -72,6 +87,15 @@ app-server daemon were not probed.
 | MCP tool approval | A plugin MCP tool call needs approval. | Probe |
 | Fork and resume | A fork writes a new rollout whose `session_meta` has `forked_from_id`. A resume appends to the same rollout. | Probe |
 | Rollout file name | `rollout-<timestamp>-<session_id>.jsonl` | Probe |
+
+Probes with Codex 0.177.4 (2026-12-15, `codex exec`, local fake model):
+
+| Fact | Result |
+|---|---|
+| `mcp_tool` hook | It reaches a tool that `tools/list` does not show. A model call to that tool is refused. |
+| Templates | A template that is the whole value keeps its JSON type, also `null`. An absent field stops the hook with no message. So the hook file uses only fields that each event always has. |
+| Late server | A prompt waits for a server that still starts. With a start of 8 s, the turn kept its event. |
+| Detached process | A detached process of the MCP server survives the end of `codex exec`. |
 
 ### Open questions
 
@@ -138,31 +162,31 @@ each kind per prompt.
 
 ### Entries of stopped Codex processes
 
-At `SessionStart` in an enrolled repository, the hook starts the retry process when a stopped
+At `SessionStart` in an enrolled repository, the hook starts the background process when a stopped
 Codex process left staged entries. When `SessionStart` did not run for a thread, its first
 prompt starts the process. A key counts as stopped when its PID is gone, or when
 its core state is older than 24 hours, because the PID then most likely names another process.
 The process sends only entries of the binding of the current repository. Other entries wait for a
 thread in their repository, or for the flush command.
 
-### Retry process
+### Background send
 
-A slow connection can leave entries after the `Stop` flush. The hook then starts
-`node dist/retry.js session <session key>` as a detached process and ends. For stopped processes it
-starts `node dist/retry.js stranded <session key>`.
+At `Stop`, the server starts `node dist/retry.js session <session key>` as a detached process and does
+not wait. For stopped processes, the hook starts `node dist/retry.js stranded <session key>`.
 
 - The process has one 10 s send budget and ends after 30 s at the latest.
-- Its arguments are the kind and the session key. The hook adds no environment variable, and the
+- Its arguments are the kind and the session key. The server adds no environment variable, and the
   process has no standard streams. So no token and no candidate text reaches a process list or
   a log.
 - An entry keeps the operation key that it got when it was staged. A lock lets one process at a
   time send the entries of a session key.
 - The process stores its final counts in `<state>/retry-reports.json`: session keys, counts and
-  times, for at most 32 sessions. The next prompt or `Stop` shows them one time. A new thread also
-  shows the counts of stopped Codex processes.
+  times, for at most 32 sessions. The next prompt shows them one time. A new thread also shows
+  the counts of stopped Codex processes.
 
-No probe examined whether Codex stops a detached process of a hook. If it does, the entries stay
-staged for the next `Stop` or the next session start.
+`memory_propose` answers only after the entry is on disk, and only an acknowledged result deletes
+it. So a killed process loses no entry. The entry goes with the next `Stop` or the next session
+start, and the next prompt says how many entries wait.
 
 ### Inherited threads
 
@@ -187,10 +211,9 @@ decides whether the run is evidence.
 
 ## Hook exit contract
 
-Each hook follows the exit contract of `@vaultwire/memory-core`. It reads at most 4 MiB of
-input. It writes its output, then waits for pending flush work and then for token refresh before the process
-ends. The Codex process lookup starts when the hook starts, in parallel with the input read, so
-it uses little of the 1.5 s recall deadline. The `SessionStart` hook refreshes the grant token
+The two commands, `SessionStart` and `PromptCheck`, follow the exit contract of
+`@vaultwire/memory-core`. A command reads at most 4 MiB of input. It writes its output, then waits for pending flush work and then for token refresh before the process
+ends. The MCP server does the same when its standard input ends. The `SessionStart` hook refreshes the grant token
 and runs the handshake within 1.5 s, so the first prompt sends one request only. A token refresh that
 is still open then gets up to 5 s more, so the hook does not lose a rotated token. With an expired
 token and a token endpoint that does not answer, the hook can take about 6.6 s. A hook never fails the Codex turn. On an error it writes nothing and exits with code 0.

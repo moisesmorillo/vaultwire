@@ -101,7 +101,7 @@ function fakeCore(overrides: Partial<MemoryCore> = {}): MemoryCore {
 		pid: OWN_PID,
 		newToken: vi.fn(() => "runtime-token"),
 		isAlive: vi.fn((pid: number) => pid === LIVE_PID || pid === OWN_PID),
-		readiness: vi.fn(() => ({ start() {}, touch() {}, stop() {} })),
+		readiness: vi.fn(() => ({ start: vi.fn(), touch: vi.fn(), stop: vi.fn() })),
 		...overrides,
 	};
 }

@@ -39,13 +39,23 @@ extension never opens a browser.
 | `input` | Keeps the source of the latest input. |
 | `before_agent_start`, `messageType: "user"` | Automatic recall within 1,500 ms. It joins a session preparation that is still open. A prompt that another extension sent (`input` source `extension`) starts no turn and no recall. A match becomes one hidden message for the model. A notice goes to the user only. Esc stops the wait. |
 | `session_start` | Starts the session preparation (token refresh and handshake, 1,500 ms), so the first prompt sends one request only. In print and JSON modes it waits for the preparation. See "Session start without a UI". Writes the liveness file of this session. Flushes the entries that ended Pi sessions left staged, oldest first, within one 1,500 ms budget. See "Earlier sessions". |
-| `agent_settled` | Flushes the staged candidates of this session within 1,500 ms, also after an abort. The user sees only acknowledged results and the pending counts. Entries that stay get one retry of at most 10 seconds in the background. |
+| `agent_settled` | Starts the send of the staged candidates of this session in the background, also after an abort. The turn end does not wait for it. The send has one limit of 10 seconds. The user sees the acknowledged results and the pending counts when it ends. |
 | `tool_result`, tool `bash` | Passes the raw fields to the core `observeTest`, whose `classifyTestRun` decides whether the run is test evidence. The outcome comes from `structuredContent.exit_code`. A run without an exit code (abort, timeout) or one that Esc stopped is `interrupted`, so the core records nothing. Never records output and never changes the result. See "Extension load order". |
 | `session_shutdown` | Sends nothing and removes the liveness file. At quit only, waits for pending flush writes and then a token refresh, within one shared budget of 10 seconds. |
 | Tool `memory_propose` | Stages one candidate on this machine. Returns the core result as JSON. A rejection is an error result. |
 | Tool `memory_recall` | Deliberate recall, two calls in each turn. Returns the reference block, or the core refusal as JSON with an error result. Esc stops the wait. The token never reaches the model. |
 
 The skill `memory-recall` tells the model when to call the two tools.
+
+## Open connection and token
+
+The extension keeps one connection open and refreshes the token 10 minutes before it expires, in
+the Pi process. So a prompt sends one request on an open connection. The refresh stops 2 hours
+after the last prompt or turn end. After a wake from sleep, the extension refreshes an expired
+token within 30 seconds. A prompt that comes earlier does the refresh in its own 1,500 ms, so it can
+miss its recall. "Resident process" in the README of `@vaultwire/memory-core` has the complete rules.
+
+When the service refuses more recalls in a session, the user sees one line, one time.
 
 ## Session start without a UI
 
@@ -130,7 +140,7 @@ keeps it, and the model sees it again on later requests of the same session.
 ## In-process exit contract
 
 Pi runs the extension in its own long-lived process. The extension never calls `process.exit`.
-Work that outlives its call, such as a token refresh, finishes in the background. At quit,
+Work that outlives its call, such as the send of a turn end or a token refresh, finishes in the background. At quit,
 the `session_shutdown` handler does step 3 of the core hook exit contract before Pi exits,
 within one shared budget of 10 seconds. At a reload or a session replacement, the process
 continues, so the handler does not wait. A

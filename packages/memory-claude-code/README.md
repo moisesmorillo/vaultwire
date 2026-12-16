@@ -11,8 +11,8 @@ through the shared core `@vaultwire/memory-core`:
 - `SessionStart` of a fork stores a record that keeps `memory_propose` off until `Stop` reads
   the transcript (see Resume guard).
 - `UserPromptSubmit` runs the automatic recall and adds the reference block as context.
-- `Stop` sends the staged candidates (1,500 ms budget) and shows the acknowledged results.
-- The next prompt or `Stop` shows the result of a background retry one time.
+- `Stop` gives the staged candidates to a background process. The turn end does not wait for the
+  network. The next prompt shows the results one time.
 - `PostToolUse` and `PostToolUseFailure` for `Bash` record each finished command and its
   outcome, as evidence for `test` candidates. The plugin keeps no tool output.
 - The plugin MCP server gives the model `memory_propose` (staging only) and `memory_recall`.
@@ -20,11 +20,38 @@ through the shared core `@vaultwire/memory-core`:
 
 A hook never blocks Claude Code. Every failure gives exit 0 and no output.
 
+## Where each event runs
+
+`SessionStart` is a command hook. The other events are `mcp_tool` hooks: Claude Code calls the
+hidden tool `host_event` of the plugin MCP server, which already runs. So an event starts no `node`
+process, and the recall uses an open connection. The server also refreshes the token before it
+expires. See "Resident process" in the README of `@vaultwire/memory-core` for the limits.
+
+`UserPromptSubmit` also runs the command `hook.js PromptCheck`, in parallel. It looks for the turn
+that the server opened, and it ends when it finds it. When the server does not answer, the user
+sees one line:
+
+- At the first prompt, after at most 3.2 s: "Vaultwire memory was not ready for this prompt. It
+  helps from the next prompt on."
+- At the next prompt without an answer, after at most 1 s: "Vaultwire memory is off in this
+  session: its memory server does not answer. Start a new session to turn it on."
+
+Then the check waits no more in that session. A repository without enrollment never waits.
+
+In `claude -p`, the prompt can come before the server is ready. In a probe, a server that was
+ready after 1.5 s still got the event. The hook has a timeout of 3 s. A prompt that loses its
+event gets no recall. The next Bash command then opens the turn, so test evidence and
+`memory_propose` work.
+
+After an update of the plugin, rebuild the bundles and start a new session. A server of the older
+version does not know the events, and the check then shows the second line.
+
 ## Requirements
 
 - Node.js 20 or later as `node` on `PATH`. The hooks, the MCP server and the program run with
   `node`. Without `node`, each hook command ends at once with exit 0 and does nothing, and
   Claude Code shows the MCP server as failed.
+- Claude Code with `mcp_tool` hooks. The probes used version 2.1.348.
 - macOS or Linux with `ps`, which the plugin uses to find the Claude Code process.
 
 ## Install from a built checkout
@@ -139,7 +166,9 @@ start with a known test runner such as `bun`, `npm`, `pytest`, `go test` or `car
 pipeline counts only after `set -o pipefail &&` (or `set -euo pipefail &&`,
 `set -o errexit -o pipefail &&`), with `tail`, `tee` or `cat` after the runner.
 
-## Host facts (Claude Code 2.1.346)
+## Host facts (Claude Code 2.1.346 and 2.1.348)
+
+The probes with 2.1.348 (2026-12-15) used a local fake model and covered the `mcp_tool` rows.
 
 | Fact | Source |
 |---|---|
@@ -159,51 +188,54 @@ pipeline counts only after `set -o pipefail &&` (or `set -euo pipefail &&`,
 | In a new session, the transcript file exists when the model calls an MCP tool in the first turn. `SessionStart` gets `source: "startup"`. | Probe |
 | `/resume <id>` in a running process keeps the PID. The next hook gets the `session_id` and the `transcript_path` of the resumed session. `/clear` gives a new `session_id` in the same process. | Probe |
 | The transcript keeps a hook `additionalContext` as an `attachment` entry of type `hook_additional_context` with the text in `content`. An MCP tool result is a `user` entry with a `tool_result` block. `api-request-blob` entries hold the same text again. | Probe |
+| An `mcp_tool` hook reaches a tool that `tools/list` does not show. A model call to that tool is refused. | Probe, 2.1.348 |
+| A template gives a text. An absent field gives an empty text. | Probe, 2.1.348 |
+| The server name of a plugin server in a hook is `plugin:<plugin>:<server>`. | Probe, 2.1.348 |
+| A prompt waits for a server that still starts, up to the hook timeout. Then the event is lost. | Probe, 2.1.348 |
+| A detached process of the MCP server survives the end of `claude -p`. | Probe, 2.1.348 |
 
 Hooks use `CLAUDE_PID` only when the process table shows that PID above them.
 
-## Retry process
+## Background send
 
-A slow connection can leave entries after the `Stop` flush. The hook then starts
-`node dist/retry.js session <session key>` as a detached process and ends. At `SessionStart` in an
-enrolled repository, the hook starts `node dist/retry.js stranded <session key>` when a stopped
-Claude Code process left entries. That process sends only entries of the current repository.
+At `Stop`, the server starts `node dist/retry.js session <session key>` as a detached process and
+does not wait. At `SessionStart` in an enrolled repository, the hook starts
+`node dist/retry.js stranded <session key>` when a stopped Claude Code process left entries. That
+process sends only entries of the current repository.
 
 - The process has one 10 s send budget and ends after 30 s at the latest.
-- Its arguments are the kind and the session key. The hook adds no environment variable, and the
+- Its arguments are the kind and the session key. The server adds no environment variable, and the
   process has no standard streams. So no token and no candidate text reaches a process list or
   a log.
 - An entry keeps the operation key that it got when it was staged. A lock lets one process at a
   time send the entries of a session key.
 - The process stores its final counts in `<state>/retry-reports.json`: session keys, counts and
-  times, for at most 32 sessions. The next prompt or `Stop` shows them one time, for example
-  "Vaultwire memory, background retry: 1 failed." A new session also shows the counts of stopped
+  times, for at most 32 sessions. The next prompt shows them one time, for example
+  "Vaultwire memory: 1 failed." A new session also shows the counts of stopped
   Claude Code processes.
+- `memory_propose` answers only after the entry is on disk, and only an acknowledged result
+  deletes it. So a killed process loses no entry.
+- When entries still wait, the next prompt says how many, and again only when the number changes.
 - An entry that still stays goes with the next `Stop`, the next session start or the flush
   command.
 
 ## Exit contract and timeouts
 
-Each process follows the hook exit contract of `@vaultwire/memory-core`. The hook entry writes
-its output, then waits for `settlePendingFlush` and `settlePendingRefresh`, 5 s each at most,
-before it exits. The core program waits 10 s each. A token refresh that runs longer than 5 s
-in a hook can lose its rotated token. The repository then needs a new enroll. The MCP server
-waits 10 s each after each tool call.
+The two commands follow the hook exit contract of `@vaultwire/memory-core`. Each writes its output,
+then waits for `settlePendingFlush` and `settlePendingRefresh`, 5 s each at most. The MCP server does
+the same when its standard input ends or it gets `SIGTERM`. When Claude Code kills the server
+before that, no grant is lost: the service accepts the last refresh token until the new one is in
+use.
 
-Worst case of each hook before exit, against its timeout in `hooks/hooks.json`. The recall
-deadline (1,500 ms) starts when the hook process starts, before `ps` runs. So `ps` and the recall
-share that time: when `ps` is slow, the recall gets less time or none. The recall never
-extends past the end of `ps` and its own deadline, whichever comes last.
+| Hook | Kind | Longest own work | Timeout |
+|---|---|---|---|
+| `SessionStart` | Command | `ps` 1 s and the preparation, which ends 1.5 s after the process start. Then settle waits of 10 s | 15 s |
+| `UserPromptSubmit` | Server event | Recall deadline 1.5 s, and the transcript read (first prompt of a host session) 1 s after its start, in parallel | 3 s |
+| `PromptCheck` | Command | Wait for the turn, 3.2 s at the first prompt and 1 s later | 15 s |
+| `Stop` | Server event | Local files only | 3 s |
+| `PostToolUse`, `PostToolUseFailure` | Server event | State lock wait 2 s | 3 s |
 
-| Hook | `ps` (two reads) | Core call | Settle waits | Worst case | Timeout |
-|---|---|---|---|---|---|
-| `SessionStart` | 1 s | one record write for a fork, and the preparation, which ends 1.5 s after the process start | 10 s | 11.5 s | 15 s |
-| `UserPromptSubmit` | 1 s, overlaps the recall | recall ends by 1.5 s, and the transcript read (first prompt of a host session) 1 s after its start, plus one 64 KiB read | 10 s | 12 s | 15 s |
-| `Stop` | 1 s | flush 1.5 s, in parallel with a pending transcript read of 1 s, then marker and record pruning | 10 s | 12.5 s | 20 s |
-| `PostToolUse`, `PostToolUseFailure` | 1 s | state lock wait 2 s | 10 s | 13 s | 15 s |
-
-Node start, local file writes and marker pruning (32 file checks at most) take the rest of each
-margin. In normal use, `ps` takes some milliseconds and the settle waits end at once.
+In normal use, the check ends when the turn opens, and the settle waits end at once.
 
 ## Remove
 
