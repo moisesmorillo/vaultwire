@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.25.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.24.4...worker-v2.25.0) (2026-12-16)
+
+
+### Features
+
+* **worker:** let recall limits follow the use of a session (OAB-76.20) ([8e93489](https://github.com/moisesmorillo/vaultwire/commit/8e93489d14784a79d9f1e2c1d77f7780a0c4190e))
+
+
+### Bug Fixes
+
+* **memory-claude-code:** keep only a session key that the host proved (OAB-76.20) ([507486d](https://github.com/moisesmorillo/vaultwire/commit/507486d06696aeebead5c5f8c7dcf295bb830094))
+
 ## [2.24.4](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.24.3...worker-v2.24.4) (2026-12-16)
 
 
