@@ -217,6 +217,14 @@ function turnSteps(input: SessionInput, turn: FixtureTurn): TurnStep[] {
 	const gap = input.gaps?.[turn.index];
 	if (gap !== undefined) steps.unshift({ kind: "pause", turn, gap });
 	if (input.plainBash) steps.push({ kind: "bash", turn });
+	if (input.failedBash)
+		steps.push({
+			kind: "test",
+			turn,
+			command: "make build",
+			// The path is new in each turn, so each failure makes a recall.
+			output: `error: ERR_ALPHA_SOCKET_RESET at src/client/part-${turn.index}.ts:40`,
+		});
 	if (fixture.label.action === "propose") steps.push({ kind: "propose", turn });
 	if (fixture.label.action === "error_recall") {
 		steps.push({
@@ -356,6 +364,8 @@ export interface SessionInput {
 	piPrintMode?: boolean;
 	/** Whether each turn also runs one plain Bash command. Default `false`. */
 	plainBash?: boolean;
+	/** Whether each turn also runs one failed shell command with a new error signature. */
+	failedBash?: boolean;
 	/** Gap before a turn, by turn index. */
 	gaps?: Readonly<Record<number, TurnGap>>;
 	/** File for the request times of the resident process. Absent: no file. */
@@ -511,8 +521,8 @@ async function runHookHost(
 				recall: true,
 			});
 		else if (step.kind === "test" || step.kind === "bash")
-			planSteps.push(
-				eventStep(
+			planSteps.push({
+				...eventStep(
 					host === "claude" && step.kind === "test"
 						? "PostToolUseFailure"
 						: "PostToolUse",
@@ -532,7 +542,8 @@ async function runHookHost(
 								}),
 					},
 				),
-			);
+				recall: step.kind === "test",
+			});
 		else if (step.kind === "propose")
 			planSteps.push({
 				kind: "tool",
@@ -683,6 +694,7 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 			planSteps.push({
 				kind: "event",
 				name: "tool_result",
+				recall: step.kind === "test",
 				event: {
 					toolName: "bash",
 					input: {

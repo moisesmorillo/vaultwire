@@ -37,6 +37,8 @@ const GOOD: DelayedHostResult = {
 	promptMs: [300, 310],
 	stopMs: [3],
 	bashMs: [1],
+	failedMs: [300, 320],
+	failuresInjected: 1,
 	stagedAtEnd: 1,
 	stagedAfterRetry: 0,
 	failures: 0,
@@ -54,6 +56,8 @@ describe("delayed network gates", () => {
 				promptMs: [600, 1_200],
 				stopMs: [200],
 				bashMs: [40],
+				failedMs: [300, 1_100],
+				failuresInjected: 0,
 				stagedAfterRetry: 1,
 				failures: 1,
 			}),
@@ -63,6 +67,8 @@ describe("delayed network gates", () => {
 			"prompt_p95",
 			"turn_end_p95",
 			"bash_p95",
+			"failed_p95",
+			"failed_injected",
 			"staged",
 			"failures",
 		]);
@@ -122,8 +128,10 @@ describe("first prompt on a delayed network", () => {
 			const recalls = host.timings.filter(
 				(item) => item.path === "/memory/v1/recall",
 			);
-			expect(recalls).toHaveLength(2);
-			// The second prompt uses the connection of the first one.
+			// One recall for each prompt and one for each failed command.
+			expect(recalls).toHaveLength(4);
+			expect(host.failuresInjected).toBe(1);
+			// Each later recall uses the connection of the first one.
 			expect(recalls[1]?.reused).toBe(true);
 			expect(recalls[0]?.wait_ms).toBeGreaterThanOrEqual(600);
 		}
