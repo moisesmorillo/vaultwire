@@ -75,7 +75,13 @@ Start a new session after it. The connection of your repositories stays.
 
 ## Data
 
-- The host sends filtered words of your prompt to your Vaultwire service, and to no other one.
+- Before each prompt, the plugin sends filtered search words of the prompt to your Vaultwire
+  service.
+- After a shell command that fails with a new error, it sends public error names, and the paths,
+  test names and error names of tracked files, from the failed output. It sends no other output
+  text.
+- Your service can send these words to Workers AI of Cloudflare, for the search by meaning. The
+  plugin itself contacts your service only.
 - A fact leaves the computer only after the agent proposes it with evidence from the session.
 - The access token stays in the keychain of the system, or in a file that only your user can read.
 
