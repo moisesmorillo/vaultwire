@@ -6,7 +6,9 @@ import { HOSTS } from "@worker-tooling/memory-measure/fixtures";
 import {
 	NATURAL_SCENARIOS,
 	naturalStatus,
+	naturalSummary,
 	proposeCalls,
+	savedEntries,
 	writeNaturalProject,
 } from "@worker-tooling/memory-measure/smoke-natural";
 import { afterEach, describe, expect, it } from "vitest";
@@ -25,10 +27,16 @@ describe("natural smoke scenarios", () => {
 			"decision",
 			"fix",
 			"small_talk",
+			"diagnose",
+			"known",
+			"question",
 		]);
+		expect(
+			NATURAL_SCENARIOS.filter((item) => item.saves).map((item) => item.name),
+		).toEqual(["decision", "fix"]);
 		for (const { prompt } of NATURAL_SCENARIOS)
 			expect(prompt).not.toMatch(
-				/memor|remember|save|store|note|record|propose|later session/i,
+				/memor|remember|save|store|\bnote|record|propose|later session/i,
 			);
 	});
 
@@ -46,12 +54,45 @@ describe("natural smoke scenarios", () => {
 			}
 		};
 		expect(bun("test")).toBe(1);
+		// The failure of `diagnose` and `known` has no cause in the repository.
+		expect(bun("scripts/labels.ts")).toBe(1);
 		expect(bun("scripts/rates.ts")).toBe(0);
 		expect(bun("test")).toBe(0);
 	});
 });
 
 describe("natural smoke result", () => {
+	it("counts a replaced note as saved, and a deleted one as nothing", () => {
+		expect(savedEntries(["a", "b"], ["a", "b2"])).toBe(1);
+		expect(savedEntries(["a"], ["a", "a"])).toBe(1);
+		expect(savedEntries(["a", "b"], ["a"])).toBe(0);
+	});
+
+	it("counts the passed runs, the calls and the saved entries of each session", () => {
+		/** One run of the session `fix` on `host`. */
+		const run = (
+			host: "codex" | "pi",
+			status: "pass" | "fail" | "skipped",
+			saved: number,
+		) => ({ host, session: "fix" as const, status, calls: 1, saved });
+		expect(
+			naturalSummary([
+				run("codex", "pass", 1),
+				run("codex", "fail", 0),
+				run("pi", "skipped", 0),
+			]),
+		).toEqual([
+			{
+				host: "codex",
+				session: "fix",
+				runs: 2,
+				passed: 1,
+				withSave: 1,
+				calls: 2,
+			},
+		]);
+	});
+
 	it("counts the propose calls in the JSON events of each host", () => {
 		const events = {
 			claude: {

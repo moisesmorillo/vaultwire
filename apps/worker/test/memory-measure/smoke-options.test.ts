@@ -16,6 +16,10 @@ describe("cross-host smoke options", () => {
 			pairs: null,
 			natural: false,
 			hosts: null,
+			sessions: null,
+			skill: true,
+			repeat: 1,
+			eventsFolder: null,
 		});
 	});
 
@@ -30,6 +34,10 @@ describe("cross-host smoke options", () => {
 			],
 			natural: false,
 			hosts: null,
+			sessions: null,
+			skill: true,
+			repeat: 1,
+			eventsFolder: null,
 		});
 	});
 
@@ -44,6 +52,45 @@ describe("cross-host smoke options", () => {
 		expect(() => parseSmokeArgs(["--natural", "--pair", "pi:codex"])).toThrow(
 			/--pair/,
 		);
+	});
+
+	it("reads the sessions, the repeats and the events folder of --natural", () => {
+		expect(
+			parseSmokeArgs([
+				"--natural",
+				"--no-skill",
+				"--repeat",
+				"5",
+				"--session",
+				"known",
+				"--session",
+				"fix",
+				"--events",
+				"/tmp/events",
+			]),
+		).toMatchObject({
+			repeat: 5,
+			skill: false,
+			sessions: ["known", "fix"],
+			eventsFolder: "/tmp/events",
+		});
+		for (const value of ["0", "1.5", "21", "x", undefined])
+			expect(() =>
+				parseSmokeArgs(["--natural", "--repeat", ...(value ? [value] : [])]),
+			).toThrow(/--repeat/);
+		expect(() => parseSmokeArgs(["--natural", "--session", "x"])).toThrow(
+			/--session/,
+		);
+		expect(() => parseSmokeArgs(["--natural", "--events", "x"])).toThrow(
+			/--events/,
+		);
+		for (const option of [
+			["--no-skill"],
+			["--repeat", "2"],
+			["--session", "fix"],
+			["--events", "/tmp/events"],
+		])
+			expect(() => parseSmokeArgs(option)).toThrow(/needs --natural/);
 	});
 
 	it("refuses an unknown option, an unknown host and a pair of one host", () => {

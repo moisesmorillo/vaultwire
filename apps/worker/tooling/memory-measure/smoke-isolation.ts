@@ -168,7 +168,9 @@ export function claudeArgs(options: {
 export function piArgs(options: {
 	prompt: string;
 	extensionPath: string;
-	/** Skill folder of the memory package, for a session that works in the repository. */
+	/** Whether the session works in the repository with the file and shell tools. */
+	work?: boolean;
+	/** Skill folder of the memory package, for a work session. Absent: no skill. */
 	workSkill?: string;
 }): string[] {
 	return [
@@ -183,11 +185,12 @@ export function piArgs(options: {
 		"--no-approve",
 		"-e",
 		options.extensionPath,
-		...(options.workSkill === undefined
+		...(!options.work
 			? ["--tools", "memory_propose,memory_recall"]
 			: [
-					"--skill",
-					options.workSkill,
+					...(options.workSkill === undefined
+						? []
+						: ["--skill", options.workSkill]),
 					"--tools",
 					"read,bash,edit,write,memory_propose,memory_recall",
 					"--mode",
