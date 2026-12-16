@@ -11,12 +11,16 @@
  * the second send as a repeat in the same turn. The user then loses the memory of that prompt,
  * as without the second send. A refresh token works one time only,
  * so a token request always gets a new connection and one send. A capture does the same.
+ *
+ * A reply keeps its status, its body, its content type and `MEMORY_FEATURES_HEADER`. The client
+ * drops each other header.
  * @packageDocumentation
  */
 import * as http from "node:http";
 import * as https from "node:https";
 import { performance } from "node:perf_hooks";
 import { MEMORY_PATHS } from "@memory-core/oauth";
+import { MEMORY_FEATURES_HEADER } from "@vaultwire/protocol";
 
 /**
  * Longest idle time of a kept connection, in milliseconds. The Cloudflare edge kept an idle
@@ -217,6 +221,8 @@ export function createKeptClient(options: KeptClientOptions = {}): KeptClient {
 						return;
 					}
 					const empty = status === 204 || status === 205 || status === 304;
+					const features =
+						response.headers[MEMORY_FEATURES_HEADER.toLowerCase()];
 					resolve(
 						new Response(empty ? null : Buffer.concat(chunks), {
 							status,
@@ -224,6 +230,9 @@ export function createKeptClient(options: KeptClientOptions = {}): KeptClient {
 								"content-type":
 									response.headers["content-type"] ??
 									"application/octet-stream",
+								...(typeof features === "string"
+									? { [MEMORY_FEATURES_HEADER]: features }
+									: {}),
 							},
 						}),
 					);

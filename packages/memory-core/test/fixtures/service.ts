@@ -14,6 +14,10 @@ import { dirname, join } from "node:path";
 import { settlePendingFlush } from "@memory-core/flush";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { FileSecretStore, type SecretStore } from "@memory-core/secrets";
+import {
+	MEMORY_FEATURE_WORK_RECALL,
+	MEMORY_FEATURES_HEADER,
+} from "@vaultwire/protocol";
 import { afterEach } from "vitest";
 
 /** Fixture service origin. Tests replace it with the fake server origin. */
@@ -120,7 +124,12 @@ export interface SeenRequest {
 
 /** One fake response: status and JSON body, or a delay that never answers within the test. */
 export type FakeReply =
-	| { status: number; body?: unknown; delayMs?: number }
+	| {
+			status: number;
+			body?: unknown;
+			delayMs?: number;
+			headers?: Record<string, string>;
+	  }
 	| { hang: true };
 
 /** Handler that answers one request of the fake service. */
@@ -160,7 +169,10 @@ export async function startFakeService(
 		if ("hang" in reply) return;
 		/** Write the reply status and JSON body. */
 		const send = () => {
-			response.writeHead(reply.status, { "content-type": "application/json" });
+			response.writeHead(reply.status, {
+				"content-type": "application/json",
+				...reply.headers,
+			});
 			response.end(reply.body === undefined ? "" : JSON.stringify(reply.body));
 		};
 		if (reply.delayMs) setTimeout(send, reply.delayMs);
@@ -181,6 +193,16 @@ afterEach(async () => {
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
 });
+
+/** `reply` from a Worker that names the work recall feature. */
+export function withWorkRecall(reply: FakeReply): FakeReply {
+	return "hang" in reply
+		? reply
+		: {
+				...reply,
+				headers: { [MEMORY_FEATURES_HEADER]: MEMORY_FEATURE_WORK_RECALL },
+			};
+}
 
 /** Successful handshake reply for the fixture project. */
 export function handshakeReply(): FakeReply {

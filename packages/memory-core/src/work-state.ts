@@ -16,6 +16,7 @@ import {
 } from "@memory-core/files";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { isSessionKey, type SessionContext } from "@memory-core/session";
+import { MEMORY_RECALL_WORK_PER_TURN } from "@vaultwire/protocol";
 import { z } from "zod";
 
 /** Most term hashes that one session keeps. The oldest one goes first. */
@@ -29,10 +30,12 @@ const WorkStateSchema = z
 	.object({
 		version: z.literal(1),
 		host_session_id: z.string(),
-		/** Index of the turn that `snippets` counts. */
+		/** Index of the turn that `snippets` and `requests` count. */
 		turn: z.number().int().nonnegative(),
 		/** Snippets that the failures of that turn injected. */
 		snippets: z.number().int().nonnegative(),
+		/** Work recalls of that turn from their own allowance. */
+		requests: z.number().int().nonnegative().default(0),
 		/** Hashes of the covered terms, newest last. */
 		seen: z.array(z.string()).max(MAX_SEEN_TERMS),
 	})
@@ -88,6 +91,7 @@ async function readWork(
 					host_session_id: context.hostSessionId,
 					turn: 0,
 					snippets: 0,
+					requests: 0,
 					seen: [],
 				},
 				stored: false,
@@ -156,6 +160,31 @@ export async function releaseTerms(
 	});
 }
 
+/** Start the counts of `state` again when `turn` is another turn. */
+function startTurn(state: WorkState, turn: number): void {
+	if (state.turn === turn) return;
+	state.turn = turn;
+	state.snippets = 0;
+	state.requests = 0;
+}
+
+/**
+ * Use one work recall of the turn `turn`, at most {@link MEMORY_RECALL_WORK_PER_TURN} for each
+ * turn. Returns whether the turn had one left.
+ */
+export async function claimWorkRecall(
+	runtime: MemoryRuntime,
+	context: SessionContext,
+	turn: number,
+): Promise<boolean> {
+	return changeWork(runtime, context, (state) => {
+		startTurn(state, turn);
+		if (state.requests >= MEMORY_RECALL_WORK_PER_TURN) return false;
+		state.requests += 1;
+		return true;
+	});
+}
+
 /**
  * Reserve up to `wanted` snippets of the turn `turn`, at most `limit` for the whole turn. Returns
  * the number that the caller can inject. When `signal` aborts, the wait for the lock stops with an
@@ -171,10 +200,7 @@ export async function reserveSnippets(
 ): Promise<number> {
 	/** Count the snippets that this call gets. */
 	const reserve = (state: WorkState) => {
-		if (state.turn !== turn) {
-			state.turn = turn;
-			state.snippets = 0;
-		}
+		startTurn(state, turn);
 		const given = Math.max(0, Math.min(wanted, limit - state.snippets));
 		state.snippets += given;
 		return given;

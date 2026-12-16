@@ -148,7 +148,8 @@ interface RecallWork extends RecallOutcome {
 	stop?: StopReason;
 }
 
-/** Merge `snippets` into the recalled list of the turn, without duplicates, at most nine. */
+/** Merge `snippets` into the recalled list of the turn, without duplicates, at most
+ * {@link MAX_RECALLED_PER_TURN}. */
 function mergeRecalled(
 	current: readonly RecalledSnippet[],
 	snippets: readonly MemorySnippet[],
@@ -448,8 +449,9 @@ type DeliberateRefusal = Extract<
 
 /**
  * Use one of the two deliberate recalls of the open turn, under the lock of the session state.
- * Returns the index of the turn, or the reason of the refusal. The memory tool and the recall
- * during work share this count, because the server counts both as deliberate.
+ * Returns the index of the turn, or the reason of the refusal. Recall during work also uses this
+ * count when the Worker has no allowance of its own for it, because such a Worker counts both as
+ * deliberate.
  */
 export async function claimDeliberate(
 	runtime: MemoryRuntime,

@@ -27,8 +27,9 @@ export const MEMORY_SNIPPET_MAX_BYTES = 1024;
 export const MEMORY_RECALL_MAX_SNIPPETS = 3;
 
 /**
- * Most memory IDs that one capture can name as recalled. One turn allows one automatic and
- * two deliberate recalls of at most three snippets each.
+ * Most memory IDs that one capture can name as recalled. One automatic and two deliberate recalls
+ * give at most nine. A turn with work recalls can give more, and the adapter then sends nine,
+ * because a released Worker refuses a longer list.
  */
 export const MEMORY_RECALLED_IDS_MAX = 9;
 

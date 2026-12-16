@@ -30,6 +30,7 @@ import {
 import {
 	findMemoryTextHazard,
 	MEMORY_CANDIDATE_SCHEMA_VERSION,
+	MEMORY_RECALLED_IDS_MAX,
 	type MemoryCandidate,
 	MemoryCandidateSchema,
 } from "@vaultwire/protocol";
@@ -195,6 +196,22 @@ function withAdapterFields(input: unknown): unknown {
 }
 
 /**
+ * Recalled IDs of the turn for one capture, in recall order. A Worker accepts at most
+ * {@link MEMORY_RECALLED_IDS_MAX}, and a turn can recall more. Then the ID `replaced` and the newest
+ * ones stay. The local check against injected facts still covers every recalled text.
+ */
+function wireRecalledIds(
+	state: SessionState,
+	replaced: string | undefined,
+): string[] {
+	const ids = state.recalled.map((snippet) => snippet.memory_id);
+	const others = ids.filter((id) => id !== replaced);
+	const room = MEMORY_RECALLED_IDS_MAX - (ids.length - others.length);
+	const kept = new Set(others.slice(-room));
+	return ids.filter((id) => id === replaced || kept.has(id));
+}
+
+/**
  * Validate one model-supplied candidate and stage it for the turn-end flush.
  *
  * Check order:
@@ -211,8 +228,8 @@ function withAdapterFields(input: unknown): unknown {
  *    one locked write, so a failed write uses no slot and gives `staging_failed`.
  *
  * The staged entry gets a UUIDv7 operation key and its preconditions before any send. Its
- * `recalled_ids` are every ID that this turn recalled, from the session state, whatever the
- * model passed, so the model cannot drop provenance. With `replaces`, the intent is `replace`
+ * `recalled_ids` come from the session state, whatever the model passed, so the model cannot drop
+ * provenance ({@link wireRecalledIds}). With `replaces`, the intent is `replace`
  * with the ETag of the recall that returned that ID.
  */
 export async function proposeCandidate(
@@ -275,7 +292,7 @@ export async function proposeCandidate(
 		...(prior
 			? { prior: { memory_id: prior.memory_id, etag: prior.etag } }
 			: {}),
-		recalled_ids: state.recalled.map((snippet) => snippet.memory_id),
+		recalled_ids: wireRecalledIds(state, prior?.memory_id),
 		candidate,
 		attestation,
 		epoch: state.identity?.epoch ?? null,

@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { flushStaged } from "@memory-core/flush";
 import { wireTurnId } from "@memory-core/ids";
 import { observeTest, proposeCandidate } from "@memory-core/propose";
-import { automaticRecall } from "@memory-core/recall";
+import { automaticRecall, rememberRecalled } from "@memory-core/recall";
+import { updateSession } from "@memory-core/session";
 import { listStaged } from "@memory-core/staging";
 import {
 	EPOCH,
@@ -157,6 +158,47 @@ describe("proposeCandidate", () => {
 		const directory = join(runtime.directories.state, "staging");
 		for (const name of await readdir(directory))
 			expect((await stat(join(directory, name))).mode & 0o777).toBe(0o600);
+	});
+
+	it("keeps twelve recalled memories of a turn and sends at most nine IDs", async () => {
+		const { runtime, repository } = await recalledTurn();
+		const context = session(repository.path);
+		/** ID of the recalled memory number `index`. */
+		const id = (index: number) =>
+			`${MEMORY_A.slice(0, -2)}${(index + 16).toString(16)}`;
+		const ids = Array.from({ length: 13 }, (_, index) => id(index));
+		await updateSession(runtime, context, (state) =>
+			rememberRecalled(
+				{ ...state, recalled: [] },
+				ids.map((memory_id) => ({
+					...SNIPPET,
+					memory_id,
+					etag: ETAG_A,
+					scope: "project",
+					scope_label: "github.com/example/repo",
+				})),
+			),
+		);
+		const oldest = id(0);
+		for (const replaces of [undefined, oldest, id(11)])
+			expect(
+				await proposeCandidate(
+					runtime,
+					context,
+					candidate(replaces ? { recalled_ids: [replaces], replaces } : {}),
+				),
+			).toMatchObject({ status: "staged" });
+		const sent = (await listStaged(runtime, context.sessionKey)).map(
+			(entry) => entry.recalled_ids,
+		);
+		// The newest ones go out, and the replaced one is always in the list.
+		const newest = ids.slice(3, 12);
+		expect(sent).toHaveLength(3);
+		expect(sent).toContainEqual([oldest, ...newest.slice(1)]);
+		expect(sent.filter((list) => !list.includes(oldest))).toEqual([
+			newest,
+			newest,
+		]);
 	});
 
 	it("derives a replacement from replaces and the recalled ETag", async () => {

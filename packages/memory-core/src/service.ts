@@ -8,7 +8,9 @@
 import { noteUnauthorized } from "@memory-core/grant-state";
 import { MEMORY_PATHS } from "@memory-core/oauth";
 import type { MemoryRuntime } from "@memory-core/runtime";
+import { noteFeatures } from "@memory-core/service-features";
 import {
+	MEMORY_FEATURES_HEADER,
 	type MemoryCaptureRequest,
 	type MemoryError,
 	MemoryErrorSchema,
@@ -22,10 +24,10 @@ import type { z } from "zod";
 
 /**
  * Raw outcome of one memory call: an HTTP reply with its parsed JSON body (`undefined` when it
- * is not JSON), a `timeout` at the deadline, or a `network` failure before any reply.
+ * is not JSON) and its `MEMORY_FEATURES_HEADER`, or `null` without that header, a `timeout` at the deadline, or a `network` failure before any reply.
  */
 export type ServiceReply =
-	| { kind: "reply"; status: number; body: unknown }
+	| { kind: "reply"; status: number; body: unknown; features: string | null }
 	| { kind: "timeout" }
 	| { kind: "network" };
 
@@ -80,7 +82,12 @@ export async function postMemory(
 		} catch {
 			body = undefined;
 		}
-		return { kind: "reply", status: response.status, body };
+		return {
+			kind: "reply",
+			status: response.status,
+			body,
+			features: response.headers.get(MEMORY_FEATURES_HEADER),
+		};
 	} catch {
 		return controller.signal.aborted
 			? { kind: "timeout" }
@@ -155,7 +162,7 @@ export async function handshake(
 	);
 }
 
-/** Run one recall with locally filtered terms. */
+/** Run one recall with locally filtered terms, and keep the features that the reply names. */
 export async function recall(
 	runtime: MemoryRuntime,
 	options: CallOptions & { request: MemoryRecallRequest },
@@ -165,6 +172,8 @@ export async function recall(
 		path: MEMORY_PATHS.recall,
 		body: options.request,
 	});
+	if (reply.kind === "reply")
+		noteFeatures(runtime, options.origin, reply.features);
 	return noted(
 		runtime,
 		options.token,

@@ -90,8 +90,12 @@ most 256, and the snippet count of the turn. It holds no output text. A file tha
 hold one specific name, or a path together with a name of the same failure. Common names such as
 `ENOENT`, `TypeError` or `TS2345` alone are never enough, and a path alone is not enough. When the
 terms of a failure cannot meet this rule, the core makes no request. The recall waits at most
-1,000 ms, uses one of the two deliberate recalls of the turn, and adds at most three snippets to a
-turn. A late answer counts as no answer, so a later failure can ask again.
+1,000 ms and adds at most three snippets to a turn. A late answer counts as no answer, so a later failure can ask again.
+
+**The allowance.** A turn has two recalls after a failed command, apart from the two recalls of the
+`memory_recall` tool. This needs a Worker that names `work-recall` in the `Vaultwire-Memory-Features`
+header of a recall reply. With an older Worker, or before the first recall reply of the process, such
+a recall uses one of the two tool recalls.
 
 ## Resident process
 
