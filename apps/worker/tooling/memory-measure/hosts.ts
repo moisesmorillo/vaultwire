@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { HostBundles } from "@worker-tooling/memory-measure/bundles";
 import {
+	failurePath,
 	type IsolatedHome,
 	memoryEnv,
 } from "@worker-tooling/memory-measure/enroll";
@@ -210,6 +211,12 @@ export interface TurnGap {
 /** Command of the plain Bash step, which is no test run. */
 const PLAIN_COMMAND = "ls";
 
+/**
+ * Output of the plain Bash step. It names an error, so a host must find out that the command
+ * passed. It must not wait for that, and the same error of a later failed command stays new.
+ */
+const PLAIN_OUTPUT = "retry after ERR_ALPHA_SOCKET_RESET: ok";
+
 /** Steps of one turn, in host order. */
 function turnSteps(input: SessionInput, turn: FixtureTurn): TurnStep[] {
 	const { fixture } = turn;
@@ -223,7 +230,7 @@ function turnSteps(input: SessionInput, turn: FixtureTurn): TurnStep[] {
 			turn,
 			command: "make build",
 			// The path is new in each turn, so each failure makes a recall.
-			output: `error: ERR_ALPHA_SOCKET_RESET at src/client/part-${turn.index}.ts:40`,
+			output: `error: ERR_ALPHA_SOCKET_RESET at ${failurePath(turn.index)}:40`,
 		});
 	if (fixture.label.action === "propose") steps.push({ kind: "propose", turn });
 	if (fixture.label.action === "error_recall") {
@@ -425,15 +432,18 @@ function toolUseId(step: TurnStep): string {
 
 /**
  * Codex rollout of the session `sessionId`: its first line, then the exit code of each shell
- * step. A real rollout gets each code when its command ends. Here all codes are there from the
- * start, so a step time does not hold the retry wait.
+ * step. A real rollout gets each code before the hook event of its command. The plain command of
+ * each second turn has no code, as in a rollout that Codex did not write in time.
  */
 function rolloutText(sessionId: string, steps: TurnStep[]): string {
 	const lines: unknown[] = [
 		{ type: "session_meta", payload: { id: sessionId } },
 	];
 	for (const step of steps)
-		if (step.kind === "test" || step.kind === "bash")
+		if (
+			step.kind === "test" ||
+			(step.kind === "bash" && step.turn.index % 2 === 0)
+		)
 			lines.push({
 				type: "event_msg",
 				payload: {
@@ -535,9 +545,15 @@ async function runHookHost(
 						...(host === "claude"
 							? step.kind === "test"
 								? { is_interrupt: false, error: `Exit code 1\n${step.output}` }
-								: { tool_response: { stdout: "", interrupted: false } }
+								: {
+										tool_response: {
+											stdout: PLAIN_OUTPUT,
+											interrupted: false,
+										},
+									}
 							: {
-									tool_response: step.kind === "test" ? step.output : "",
+									tool_response:
+										step.kind === "test" ? step.output : PLAIN_OUTPUT,
 									tool_use_id: toolUseId(step),
 								}),
 					},
@@ -702,7 +718,10 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 					},
 					isError: step.kind === "test",
 					content: [
-						{ type: "text", text: step.kind === "test" ? step.output : "" },
+						{
+							type: "text",
+							text: step.kind === "test" ? step.output : PLAIN_OUTPUT,
+						},
 					],
 					structuredContent: { exit_code: step.kind === "test" ? 1 : 0 },
 				},
