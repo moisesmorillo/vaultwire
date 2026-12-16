@@ -145,6 +145,11 @@ function nativeReadFailure(error: unknown): {
 
 /** Delay between bounded maintenance batches after an alarm finds more work. */
 const RETENTION_CONTINUATION_MS = 60_000;
+/**
+ * Shortest time between two retention scans when the last one left no work, in milliseconds. The
+ * scan reads the whole history and blocks the vault, so frequent index alarms must not repeat it.
+ */
+const RETENTION_IDLE_MS = 60_000;
 /** Delay before the next bounded packed-export alarm step. */
 const EXPORT_CONTINUATION_MS = 1_000;
 /** UTC hour for the next full retention cycle after a batch completes. */
@@ -232,6 +237,11 @@ export class Vault extends DurableObject<Env> {
 	private readonly noteQueryStore: SqliteNoteQueryStore;
 	/** Applies one bounded SQLite retention batch for each native alarm. */
 	private readonly retentionStore: SqliteRetentionStore;
+	/**
+	 * Unix milliseconds of the last retention batch when it left no work, else `null`. It lives in
+	 * instance memory, so a new instance scans at its first alarm.
+	 */
+	private retentionIdleSince: number | null = null;
 	/** Captures pinned export cuts and advances bounded ZIP output through native alarms. */
 	private readonly packedExportService: PackedExportService;
 	/** Marks unreachable blobs before bounded R2 deletion and publication-fence changes. */
@@ -376,9 +386,9 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Run one retention, export, blob-GC, memory reconcile and memory index batch, then schedule
-	 * continuation or the next nightly cycle. The memory index batch runs last, so it never delays
-	 * the other work. Its next time ({@link MemoryIndexSchedule}) can bring the alarm earlier: at
+	 * Run one retention ({@link runRetentionBatch}), export, blob-GC, memory reconcile and memory
+	 * index batch, then schedule continuation or the next nightly cycle. The memory index batch
+	 * runs last, so it never delays the other work. Its next time ({@link MemoryIndexSchedule}) can bring the alarm earlier: at
 	 * least one second from now, or 60 seconds after a failed call. An event that runs while a
 	 * batch waits, such as a capture, can request its own alarm. The schedule never delays that
 	 * request, also after a failed batch.
@@ -387,7 +397,7 @@ export class Vault extends DurableObject<Env> {
 		await this.initialization;
 		const now = Date.now();
 		try {
-			const retention = this.retentionStore.runBatch(now);
+			const retentionMore = this.runRetentionBatch(now);
 			const exportsPending = await this.packedExportService.runBatch();
 			const gcStatus = await this.blobGcService.collectBatch();
 			const gcMore =
@@ -396,7 +406,7 @@ export class Vault extends DurableObject<Env> {
 			const indexDue = await this.runMemoryIndexBatch();
 			const next = exportsPending
 				? now + EXPORT_CONTINUATION_MS
-				: retention.more || gcMore || memoryMore
+				: retentionMore || gcMore || memoryMore
 					? now + RETENTION_CONTINUATION_MS
 					: nextRetentionNightly(now);
 			await this.scheduleAlarmBy(
@@ -406,6 +416,24 @@ export class Vault extends DurableObject<Env> {
 			await this.scheduleAlarmBy(now + RETENTION_CONTINUATION_MS);
 			throw error;
 		}
+	}
+
+	/**
+	 * Run one retention batch and return whether work remains. Within {@link RETENTION_IDLE_MS} of
+	 * a batch that left no work it runs nothing and returns `false`, except when a nightly time
+	 * passed since that batch. So index alarms do not repeat the scan, and no nightly run is lost.
+	 */
+	private runRetentionBatch(now: number): boolean {
+		const idle = this.retentionIdleSince;
+		if (
+			idle !== null &&
+			now < idle + RETENTION_IDLE_MS &&
+			now < nextRetentionNightly(idle)
+		)
+			return false;
+		const { more } = this.retentionStore.runBatch(now);
+		this.retentionIdleSince = more ? null : now;
+		return more;
 	}
 
 	/** Start one Access-authorized idempotent export and request its first alarm step. */
@@ -471,13 +499,16 @@ export class Vault extends DurableObject<Env> {
 		return this.blobGcService.status();
 	}
 
-	/** Start or continue one explicitly confirmed collection batch and schedule its next alarm. */
+	/**
+	 * Start or continue one explicitly confirmed collection batch and request its next alarm. An
+	 * earlier pending alarm, such as one for the memory index, stays.
+	 */
 	async collectBlobGcBatch(ownerSubject: string): Promise<BlobGcStatus | null> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
 		const status = await this.blobGcService.startBatch();
 		if (status.phase !== "idle" && status.delete_state === "idle")
-			await this.ctx.storage.setAlarm(Date.now() + RETENTION_CONTINUATION_MS);
+			await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
 		return status;
 	}
 

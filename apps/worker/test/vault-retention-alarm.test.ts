@@ -1,4 +1,9 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import {
+	env,
+	evictDurableObject,
+	runDurableObjectAlarm,
+	runInDurableObject,
+} from "cloudflare:test";
 import { Vault } from "@worker/infrastructure/durable-object/vault";
 import { changeLogicalPayloadBytes } from "@worker/infrastructure/sqlite/capacity";
 import { describe, expect, it, vi } from "vitest";
@@ -302,6 +307,133 @@ describe("Vault retention alarm lifecycle", () => {
 			}
 		});
 	});
+
+	it("scans retention at most once per minute during a steady flow of captures", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (instance, state) => {
+			const clock = vi.spyOn(Date, "now");
+			try {
+				setAlarmWork(instance, {});
+				const scans: number[] = [];
+				Reflect.set(instance, "retentionStore", {
+					runBatch: (now: number) => {
+						scans.push(now);
+						return { more: false };
+					},
+				});
+				let batches = 0;
+				Reflect.set(instance, "memorySemantic", {});
+				Reflect.set(instance, "memoryIndexer", {
+					runBatch: async () => {
+						batches += 1;
+						return { dueAt: null, trouble: false };
+					},
+				});
+				await state.storage.deleteAlarm();
+				const start = Date.UTC(2026, 11, 15, 12);
+				for (let second = 0; second < 180; second += 1) {
+					const now = start + second * 1_000;
+					clock.mockReturnValue(now);
+					const alarm = await state.storage.getAlarm();
+					if (alarm !== null && alarm <= now) {
+						await state.storage.deleteAlarm();
+						await instance.alarm();
+					}
+					(Reflect.get(instance, "noteMemoryIndexWork") as () => void).call(
+						instance,
+					);
+					await vi.waitFor(
+						() =>
+							expect(Reflect.get(instance, "memoryIndexAlarmPending")).toBe(
+								false,
+							),
+						{ interval: 1 },
+					);
+				}
+				expect(batches).toBeGreaterThan(30);
+				expect(scans).toHaveLength(3);
+				expect((scans[1] ?? 0) - (scans[0] ?? 0)).toBeGreaterThanOrEqual(
+					60_000,
+				);
+				expect((scans[2] ?? 0) - (scans[1] ?? 0)).toBeGreaterThanOrEqual(
+					60_000,
+				);
+			} finally {
+				clock.mockRestore();
+			}
+		});
+	});
+
+	it("runs the nightly scan also when an idle scan ended seconds before", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (instance) => {
+			const clock = vi.spyOn(Date, "now");
+			try {
+				setAlarmWork(instance, {});
+				const scans: number[] = [];
+				Reflect.set(instance, "retentionStore", {
+					runBatch: (now: number) => {
+						scans.push(now);
+						return { more: false };
+					},
+				});
+				const nightly = Date.UTC(2026, 11, 15, RETENTION_NIGHTLY_HOUR_UTC);
+				for (const now of [nightly - 30_000, nightly - 10_000, nightly]) {
+					clock.mockReturnValue(now);
+					await instance.alarm();
+				}
+				expect(scans).toEqual([nightly - 30_000, nightly]);
+			} finally {
+				clock.mockRestore();
+			}
+		});
+	});
+
+	it("keeps the nightly alarm over an eviction and scans at that alarm", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (instance, state) => {
+			await state.storage.deleteAlarm();
+			await instance.alarm();
+			seedExpiredFeed(state.storage, 1, Date.now());
+		});
+		await evictDurableObject(stub);
+		const alarm = await runInDurableObject(stub, (_instance, state) =>
+			state.storage.getAlarm(),
+		);
+		expect(alarm).toBe(expectedNextNightlyDeadline(Date.now()));
+		// The run is seconds after the idle scan. A new instance has no idle time, so it scans.
+		expect(await runDurableObjectAlarm(stub)).toBe(true);
+		await runInDurableObject(stub, async (_instance, state) => {
+			expect(
+				state.storage.sql.exec("SELECT seq FROM changes").toArray(),
+			).toEqual([]);
+			expect(await state.storage.getAlarm()).toBe(
+				expectedNextNightlyDeadline(Date.now()),
+			);
+		});
+	});
+
+	it.each([
+		["keeps an earlier index alarm", 5_000, 5_000],
+		["brings a later alarm to 60 seconds", 3_600_000, 60_000],
+	])(
+		"%s when the owner starts a blob collection",
+		async (_case, pending, expected) => {
+			const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+			await runInDurableObject(stub, async (instance, state) => {
+				Reflect.set(instance, "env", { ...env, OWNER_SUBJECT: "owner" });
+				Reflect.set(instance, "blobGcService", {
+					startBatch: async () => ({ phase: "marking", delete_state: "idle" }),
+				});
+				const before = Date.now();
+				await state.storage.setAlarm(before + pending);
+				await instance.collectBlobGcBatch("owner");
+				const alarm = await state.storage.getAlarm();
+				expect(alarm).toBeGreaterThanOrEqual(before + expected);
+				expect(alarm).toBeLessThanOrEqual(Date.now() + expected);
+			});
+		},
+	);
 
 	it("keeps the nightly alarm when no export, retention, or GC work remains", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());

@@ -279,6 +279,42 @@ describe("memory index lag", () => {
 		]);
 	}, 15_000);
 
+	it("waits 60 seconds after a full call ledger, also after a new capture", async () => {
+		const bindings = memoryEnv();
+		const token = await adapterToken(bindings);
+		const epoch = await epochOf(bindings);
+		const vault = vaultOf(bindings);
+		const semantic = fakeSemantic();
+		await evictDurableObject(vault);
+		await useSemantic(vault, semantic);
+		await runInDurableObject(vault, (instance, state) => {
+			for (let n = 0; n < 4; n += 1)
+				state.storage.sql.exec(
+					"INSERT INTO memory_external_calls VALUES (?, 'query', NULL, ?, 'unconfirmed', ?)",
+					`call-${n}`,
+					Reflect.get(instance, "instanceId"),
+					Date.now(),
+				);
+		});
+		const before = Date.now();
+		await captureLearning(bindings, token, epoch, "Run the tests twice.");
+		// The native alarm finds the full ledger and starts the wait.
+		await vi.waitFor(
+			async () =>
+				expect(await alarmOf(vault)).toBeGreaterThanOrEqual(before + 60_000),
+			{ timeout: 10_000, interval: 50 },
+		);
+		const held = await alarmOf(vault);
+		await captureLearning(bindings, token, epoch, "Run the tests again.");
+		await runInDurableObject(vault, (instance) =>
+			vi.waitFor(() =>
+				expect(Reflect.get(instance, "memoryIndexAlarmPending")).toBe(false),
+			),
+		);
+		expect(await alarmOf(vault)).toBe(held);
+		expect(semantic.embedder.calls).toEqual([]);
+	}, 15_000);
+
 	it("gives a capture its vector after an eviction before the alarm", async () => {
 		const bindings = memoryEnv();
 		const token = await adapterToken(bindings);

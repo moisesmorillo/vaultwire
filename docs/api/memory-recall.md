@@ -115,7 +115,7 @@ A zero daily or monthly value is the owner switch for the semantic index. It tur
 
 ## Indexer
 
-The memory projection writes one `memory_vector_state` row per vector in the commit transaction. Each time it opens a row (a capture, a synced edit, delete or move, or an epoch retirement), the Vault requests an alarm. It comes after about one second, and at least five seconds after the start of the previous batch, so a burst of captures shares an alarm. The alarm runs the indexer after the projection reconcile. The indexer runs only when `MEMORY_ENABLED` is `true` and both bindings exist.
+The memory projection writes one `memory_vector_state` row per vector in the commit transaction. Each time it opens a row (a capture, a synced edit, delete or move, or an epoch retirement), the Vault requests an alarm. It comes after about one second, and at least five seconds after the start of the previous batch, so a burst of captures shares an alarm. So a record that changes all the time can get a new embedding about every five seconds. Each embedding counts in the same daily and monthly caps. The alarm runs the indexer after the projection reconcile. The indexer runs only when `MEMORY_ENABLED` is `true` and both bindings exist.
 
 One batch handles at most eight due open rows, one external call at a time. It selects `absent` rows first, then rows with uncertain operations, then the oldest change. A row in its settle wait is not due, so it never blocks the rows behind it. After 15 seconds a batch starts no new row.
 
@@ -128,7 +128,7 @@ One batch handles at most eight due open rows, one external call at a time. It s
 
 A publication uses the normal budget, and a row with uncertain operations uses the recovery reserve. A spent budget skips only that row, so the deletes still run. A full ledger stops the batch. A failed or late call keeps its row open.
 
-After a batch with a failed or late call, a full ledger or an error, no batch runs for 60 seconds. New index work does not shorten that wait, and an alarm for other work skips the indexer. Else the Vault sets the next alarm at the earliest due time of the indexer, at least one second from now. A full batch that moved a row on continues after one second. A row in its settle wait gives the end of its wait. A row that waits for the budget gives the next UTC day.
+After a batch with a failed or late call, a full ledger or an error, no batch runs for 60 seconds. New index work does not shorten that wait, and an alarm for other work skips the indexer. The wait lives in the memory of the Vault instance, so after an eviction one batch can run early. Else the Vault sets the next alarm at the earliest due time of the indexer, at least one second from now. A full batch that moved a row on continues after one second. A row in its settle wait gives the end of its wait. A row that waits for the budget gives the next UTC day.
 
 ## Coverage
 
