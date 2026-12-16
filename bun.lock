@@ -28,7 +28,7 @@
     },
     "apps/worker": {
       "name": "@vaultwire/worker",
-      "version": "2.24.3",
+      "version": "2.24.4",
       "dependencies": {
         "@cloudflare/workers-oauth-provider": "1.2.4",
         "@modelcontextprotocol/server": "2.4.0",
