@@ -4,10 +4,11 @@ The owner administers memory on the web page `/owner/memory`. The `/console` API
 
 ## Web page
 
-`GET /owner/memory` sits behind Cloudflare Access, like every `/owner` page. The owner navigation links it when memory is on. The page runs no script and escapes all stored text. It shows no note text.
+`GET /owner/memory` sits behind Cloudflare Access, like every `/owner` page. The owner navigation links it when memory is on. The page runs no script and escapes all stored text. It shows no note text. The record pages below show it.
 
 | Section | Content and controls |
 | --- | --- |
+| Memories | A link to the record page of each project and of general memory |
 | Projects | State, live grants and aliases. Suspend or resume a project, withdraw an alias, delete a project without live grants |
 | Enrolled machines | Live memory grants with their last use. Turn capture or recall on or off, revoke the client |
 | Semantic recall | The budget, its origin (default or set by the owner) and its use. Save a budget |
@@ -32,6 +33,18 @@ Each form is a `POST` with the fields `csrf` and `expected_owner_revision`:
 - A refused action shows the page again with a message, the current state and a new CSRF value: `400` for an invalid form, `404` for an absent target, `409` for a project in use, and `412` when the owner revision changed.
 - A budget that changes semantic recall from on to off needs `confirm_zero`.
 - Record deletion and promotion have no control, because the server answers `501` for them.
+
+### Record pages
+
+`GET /owner/memory/records?scope=<project_id|general>` shows the current memory records of one scope, newest first. It is the only owner page that shows note text.
+
+- Each record shows its condition, its learning, its kind, the time of its first capture and the client that wrote the live revision. A client without a name shows its client ID. The server does not store the host program of a client. The owner can name a client in `/owner/clients`.
+- The page lists only records that recall can serve: the registry, the ledger and the live file name the same revision. It gives the number of suppressed records. Their issues are on `/owner/memory`.
+- While a reconcile is open, the page says that the list is not complete.
+- The server does not count the recalls of one record, so the page shows no count.
+- All stored text is escaped plain text. A URL or Markdown in it makes no link.
+- Every record page has a `Content-Security-Policy` without scripts, and `Cache-Control: no-store, no-transform`. `no-transform` stops an edge feature that rewrites e-mail addresses with a script.
+- An unknown scope gets `404`. A request without an Access assertion gets `401`.
 
 ## Console credential
 

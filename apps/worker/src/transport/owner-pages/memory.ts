@@ -2,6 +2,7 @@ import {
 	MEMORY_SEMANTIC_BUDGET_MAX,
 	type MemoryOwnerGrant,
 } from "@vaultwire/protocol";
+import { MEMORY_GENERAL_SCOPE } from "@worker/application/memory-notes";
 import type { MemoryAdminView } from "@worker/application/memory-owner";
 import {
 	escapeHtml,
@@ -11,6 +12,7 @@ import {
 	budgetUseSentence,
 	issueSentence,
 } from "@worker/transport/owner-pages/memory-issues";
+import { memoryRecordsUrl } from "@worker/transport/owner-pages/memory-records";
 import type { OwnerServiceMetadata } from "@worker/transport/owner-pages/shell";
 import { renderOwnerShell } from "@worker/transport/owner-pages/shell";
 
@@ -74,8 +76,8 @@ function table(
  * Render the owner memory page: projects with aliases, enrolled machines with their kill switches,
  * the semantic budget and its use, open issues, open conflicts and quarantine files. Each form
  * carries the CSRF value and the owner revision of the shown state. The page runs no script and
- * shows no note text. Record deletion and promotion have no control, because the server does not
- * support them yet.
+ * shows no note text. It links the record page of each scope, which does. Promotion has no
+ * control, because the server does not support it yet.
  */
 export function renderMemoryPage(page: MemoryPageViewModel): string {
 	const { state, issues, budgetSource, conflicts, quarantine } = page.view;
@@ -96,6 +98,17 @@ export function renderMemoryPage(page: MemoryPageViewModel): string {
 		`<details class="confirm"><summary>${content.label}</summary><p>${effect}</p>${form({ ...content, label: `Confirm: ${content.label.toLowerCase()}`, danger: true })}</details>`;
 	const projectPath = new Map(
 		state.projects.map((project) => [project.project_id, project.display_path]),
+	);
+
+	const recordLinks = [
+		...state.projects.map((project) => [
+			project.project_id,
+			project.display_path,
+		]),
+		[MEMORY_GENERAL_SCOPE, "General memory"],
+	].map(
+		([scope = "", label = ""]) =>
+			`<a href="${memoryRecordsUrl(scope)}">${escapeHtml(label)}</a>`,
 	);
 
 	const projects = state.projects.map((project) => {
@@ -200,6 +213,10 @@ export function renderMemoryPage(page: MemoryPageViewModel): string {
 				? `<p class="notice" role="alert">${escapeHtml(page.message)}</p>`
 				: ""
 		}${section(
+			"Memories",
+			"Read what agents learned.",
+			list(recordLinks, ""),
+		)}${section(
 			"Projects",
 			"A suspended project stops all its grants.",
 			table(

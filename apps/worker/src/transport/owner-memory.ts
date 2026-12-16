@@ -34,13 +34,19 @@ import {
 	readForm,
 } from "@worker/transport/owner-http";
 import {
+	type OwnerMemoryRecordsGateway,
+	registerOwnerMemoryRecordRoutes,
+} from "@worker/transport/owner-memory-records";
+import {
 	BUDGET_VALUES_MESSAGE,
 	renderMemoryPage,
 } from "@worker/transport/owner-pages/memory";
 import type { Hono } from "hono";
 
 /** Owner memory operations of the page on the configured Vault. */
-export interface OwnerMemoryPageGateway extends MemoryOwnerGateway {
+export interface OwnerMemoryPageGateway
+	extends MemoryOwnerGateway,
+		OwnerMemoryRecordsGateway {
 	/** Read the page facts in one transaction. `null` when the subject is not the owner. */
 	readMemoryAdminView(ownerSubject: string): Promise<MemoryAdminView | null>;
 	/** Run the provider cleanup of a client that the Vault already revoked. */
@@ -181,7 +187,7 @@ function stopsSemanticWork(
 }
 
 /**
- * Register the owner memory page and its forms on the owner application.
+ * Register the owner memory page, its forms and the record pages on the owner application.
  *
  * - `GET /owner/memory`: the page with a new CSRF value.
  * - `POST` form routes: `303` to the page after an applied action. A refused action renders the
@@ -195,6 +201,8 @@ export function registerOwnerMemoryRoutes(
 	resolveRegistry: (env: Env, request: Request) => ClientRegistryGateway,
 	resolveMemoryOwner: OwnerMemoryResolver,
 ): void {
+	registerOwnerMemoryRecordRoutes(app, resolveMemoryOwner);
+
 	/** Render the current page with a new CSRF value for `browserId`, and an optional refusal. */
 	const renderCurrent = async (
 		request: Request,

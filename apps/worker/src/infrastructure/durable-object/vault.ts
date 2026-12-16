@@ -101,6 +101,7 @@ import type {
 	MemoryAdminView,
 	MemoryClientRevocation,
 	MemoryOwnerActionOutcome,
+	MemoryRecordsView,
 } from "@worker/application/memory-owner";
 import type { MemorySemanticPorts } from "@worker/application/memory-semantic";
 import type { Env } from "@worker/env";
@@ -119,6 +120,7 @@ import { SqliteMemoryIndexer } from "@worker/infrastructure/sqlite/memory-indexe
 import { SqliteMemoryOwner } from "@worker/infrastructure/sqlite/memory-owner";
 import { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
 import { SqliteMemoryRecall } from "@worker/infrastructure/sqlite/memory-recall";
+import { SqliteMemoryRecords } from "@worker/infrastructure/sqlite/memory-records";
 import { MemoryCallRisk } from "@worker/infrastructure/sqlite/memory-semantic";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { SqliteNoteQueryStore } from "@worker/infrastructure/sqlite/note-query";
@@ -207,6 +209,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly memoryAuthority: SqliteMemoryAuthority;
 	/** Owner revision, semantic budget and grant kill switches (schema 12). */
 	private readonly memoryOwner: SqliteMemoryOwner;
+	/** Current memory records for the owner record page. */
+	private readonly memoryRecords: SqliteMemoryRecords;
 	/** Memory capture: one transaction per capture, with the shared memory projection. */
 	private readonly memoryCaptureStore: SqliteMemoryCapture;
 	/** Literal recall over the registry, with the recall counts. */
@@ -305,6 +309,7 @@ export class Vault extends DurableObject<Env> {
 				memory: memoryProjection,
 			},
 		);
+		this.memoryRecords = new SqliteMemoryRecords(ctx.storage, memoryProjection);
 		const memoryInFlight = new MemoryInFlight();
 		this.memorySemantic = cloudflareMemorySemantic(env);
 		const memoryCallRisk = new MemoryCallRisk();
@@ -803,6 +808,19 @@ export class Vault extends DurableObject<Env> {
 				quarantine: this.memoryOwner.quarantineFiles(),
 			};
 		});
+	}
+
+	/**
+	 * Current memory records of one scope, a project ID or `general`, newest first. `null` for an
+	 * unknown scope and for another caller.
+	 */
+	readMemoryRecords(
+		ownerSubject: string,
+		scope: string,
+	): MemoryRecordsView | null {
+		return this.isConfiguredOwner(ownerSubject)
+			? this.memoryRecords.read(scope)
+			: null;
 	}
 
 	/**
