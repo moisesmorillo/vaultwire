@@ -39,8 +39,10 @@ sees one line:
 Then the check waits no more in that session. A repository without enrollment never waits.
 
 In `claude -p`, the prompt can come before the server is ready. In a probe, a server that was
-ready after 1.5 s still got the event. The hook has a timeout of 3 s. A prompt that loses its
-event gets no recall. The next Bash command then opens the turn, so test evidence and
+ready after 1.5 s still got the event. So the prompt hook has a timeout of 3 s: the start of the
+server and the 1.5 s of the recall must fit in it. The other events have a timeout of 1 s, so a
+server that hangs costs at most 1 s for each of them. After that timeout, a slow server still ends
+the work. A prompt that loses its event gets no recall. The next Bash command then opens the turn, so test evidence and
 `memory_propose` work.
 
 After an update of the plugin, rebuild the bundles and start a new session. A server of the older
@@ -232,8 +234,8 @@ use.
 | `SessionStart` | Command | `ps` 1 s and the preparation, which ends 1.5 s after the process start. Then settle waits of 10 s | 15 s |
 | `UserPromptSubmit` | Server event | Recall deadline 1.5 s, and the transcript read (first prompt of a host session) 1 s after its start, in parallel | 3 s |
 | `PromptCheck` | Command | Wait for the turn, 3.2 s at the first prompt and 1 s later | 15 s |
-| `Stop` | Server event | Local files only | 3 s |
-| `PostToolUse`, `PostToolUseFailure` | Server event | State lock wait 2 s | 3 s |
+| `Stop` | Server event | Local files only | 1 s |
+| `PostToolUse`, `PostToolUseFailure` | Server event | State lock wait 2 s. The server ends the work after the timeout | 1 s |
 
 In normal use, the check ends when the turn opens, and the settle waits end at once.
 

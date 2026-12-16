@@ -45,6 +45,10 @@ that the server opened, and it ends when it finds it. When the server does not a
 sees one line: at the first prompt after at most 3.2 s, and at the next one after at most 1 s. Then
 the check waits no more in that thread.
 
+The prompt hook has a timeout of 3 s: the start of the server and the 1.5 s of the recall must fit
+in it. The other events have a timeout of 1 s, so a server that hangs costs at most 1 s for each of
+them. After that timeout, a slow server still ends the work.
+
 To remove the plugin, run `codex plugin remove vaultwire-memory@vaultwire-local`.
 
 ### MCP tool approval
@@ -137,7 +141,7 @@ kinds (`commit`, `user_statement`) still work.
 
 ## Session key
 
-One Codex process can run many threads, for example subagents or app-server threads. Each
+One Codex process can run many threads, for example app-server threads. Each user
 thread has its own session key: `codex-<PID>-<hash>`. `<PID>` is the nearest process named
 `codex` in the process table. `<hash>` is the first 16 hex digits of the SHA-256 of the Codex
 `session_id`. So two threads never share a state or a staging store, and a resume in the same
@@ -153,9 +157,26 @@ the open records of its Codex process that a hook wrote after the server started
   new thread resolves.
 - No open record: the tool refuses with `session_not_started`. The next prompt fixes it. An
   idle thread from before a server restart never resolves.
-- Two or more open records: the tool refuses with `session_ambiguous`, for example while a
-  subagent runs a turn inside the turn of its parent. The server cannot know which thread
-  calls, so it gives memory to none of them. When the subagent stops, the parent resolves.
+- Two or more open records: the tool refuses with `session_ambiguous`, for example while two
+  app-server threads run a turn. The server cannot know which thread calls, so it gives memory to
+  none of them. When one of them stops, the other one resolves.
+
+### Subagents
+
+Codex 0.177.4 sends `UserPromptSubmit` and `PostToolUse` for a subagent with the `session_id` of its
+parent and a `turn_id` of its own. It sends no `Stop`, and it starts one memory server for each
+subagent (probe, 2026-12-15). A command hook gets the thread of the subagent in `agent_id`. The
+memory server gets it in the call metadata, as `threadId`. A new, resumed or forked user thread
+always has a `threadId` equal to its `session_id`.
+
+So the plugin knows a subagent, and the subagent works in the open turn of its parent:
+
+- Its prompt opens no turn and gets no automatic recall. The turn and the recalled list of the
+  parent do not change.
+- Its tools `memory_recall` and `memory_propose` use the session of the parent. The two deliberate
+  recalls of the turn are shared. The `Stop` of the parent sends the staged entries.
+- Its shell commands give test evidence to the session of the parent.
+- The server check does not run for it.
 
 The hooks remove records and pending runs of Codex processes that stopped, at most 16 files of
 each kind per prompt.
