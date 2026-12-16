@@ -38,8 +38,30 @@ export const MEMORY_RECALL_AUTOMATIC_PER_TURN = 1;
 /** Most deliberate recalls in one host turn. A deliberate recall sends no `budget_ms`. */
 export const MEMORY_RECALL_DELIBERATE_PER_TURN = 2;
 
-/** Most recalls of one grant and host session, over the life of the session. */
+/**
+ * Most work recalls in one host turn. A work recall sends `kind: "work"`. The host makes it after
+ * a failed command, apart from the automatic and the deliberate recalls.
+ */
+export const MEMORY_RECALL_WORK_PER_TURN = 2;
+
+/**
+ * Recall places of one grant and host session. Each recall uses one place, and one place comes
+ * back every {@link MEMORY_RECALL_SESSION_REFILL_MS}. The age of a session never ends its recall.
+ */
 export const MEMORY_RECALL_SESSION_MAX = 60;
+
+/** Time in milliseconds after which one used recall place of a host session comes back. */
+export const MEMORY_RECALL_SESSION_REFILL_MS = 30_000;
+
+/**
+ * Response header of `POST /memory/v1/recall` with the optional request features of the Worker,
+ * separated by commas. The request schema is strict, so a client sends a new field only after a
+ * reply of the same Worker named its feature. An older Worker sends no header.
+ */
+export const MEMORY_FEATURES_HEADER = "Vaultwire-Memory-Features";
+
+/** Feature name: the Worker accepts `kind: "work"` in a recall request. */
+export const MEMORY_FEATURE_WORK_RECALL = "work-recall";
 
 /** Most recalls of one grant in 60 seconds, across sessions. */
 export const MEMORY_RECALL_GRANT_PER_MINUTE = 60;
@@ -138,6 +160,10 @@ export const MemoryHandshakeResultSchema = z
  * Recall request. `query` holds locally filtered terms, at most 512 UTF-8 bytes. `budget_ms` is
  * the remaining host budget in milliseconds. A host deadline can be longer than the maximum of
  * 700. The adapter then sends 700, because a released Worker refuses a larger number.
+ *
+ * `kind: "work"` marks the recall that a host makes after a failed command. It excludes
+ * `budget_ms`. An older Worker refuses the field, so a client sends it only after a reply with
+ * {@link MEMORY_FEATURE_WORK_RECALL} in {@link MEMORY_FEATURES_HEADER}.
  */
 export const MemoryRecallRequestSchema = z
 	.object({
@@ -148,8 +174,12 @@ export const MemoryRecallRequestSchema = z
 		session: MemorySessionIdSchema,
 		turn: z.number().int().nonnegative().safe(),
 		budget_ms: z.number().int().min(0).max(700).optional(),
+		kind: z.literal("work").optional(),
 	})
-	.strict();
+	.strict()
+	.refine(
+		(request) => request.kind === undefined || request.budget_ms === undefined,
+	);
 
 /**
  * Arguments of the model-facing `memory_recall` tool: one short query of identifiers, paths or

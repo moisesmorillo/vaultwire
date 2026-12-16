@@ -667,10 +667,12 @@ export const memoryCaptureSessions = sqliteTable(
 
 /**
  * Recall counts per memory grant and host session (schema 16). `turn` is the latest host turn
- * of the session. `turn_automatic` and `turn_deliberate` count the recalls of each kind in that
- * turn. `total` counts every admitted recall of the session. A refusal does not count. The memory
- * MCP endpoint uses one session per grant and UTC hour. Retention deletes rows older than 30 days
- * by `updated_at`.
+ * of the session. `turn_automatic` holds the recalls that the host started in that turn: 1 for the
+ * automatic recall plus 2 for each work recall. `turn_deliberate` counts the deliberate ones.
+ * `total` counts the used recall places of the session, and one place comes back every 30 seconds.
+ * `updated_at` is the start of the current 30 seconds, so it is at most 30 seconds before the last
+ * admitted recall. A refusal does not count. The memory MCP endpoint uses one session per grant and
+ * UTC hour. Retention deletes rows older than 30 days by `updated_at`.
  */
 export const memoryRecallSessions = sqliteTable(
 	"memory_recall_sessions",

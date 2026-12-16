@@ -208,6 +208,20 @@ describe("memory wire schemas", () => {
 		).toBe(true);
 	});
 
+	it("accepts a work recall, and not together with a host budget", () => {
+		const work = {
+			query: "x",
+			session: "session-0001",
+			turn: 1,
+			kind: "work",
+		};
+		expect(MemoryRecallRequestSchema.safeParse(work).success).toBe(true);
+		for (const patch of [{ budget_ms: 0 }, { kind: "automatic" }, { other: 1 }])
+			expect(
+				MemoryRecallRequestSchema.safeParse({ ...work, ...patch }).success,
+			).toBe(false);
+	});
+
 	it("bounds recall query text at 512 UTF-8 bytes and results at three snippets", () => {
 		const request = { query: "x", session: "session-0001", turn: 0 };
 		expect(MemoryRecallRequestSchema.safeParse(request).success).toBe(true);
