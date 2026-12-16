@@ -1,0 +1,16 @@
+{
+	"name": "vaultwire",
+	"interface": { "displayName": "Vaultwire" },
+	"plugins": [
+		{
+			"name": "vaultwire-memory",
+			"source": {
+				"source": "npm",
+				"package": "vaultwire-memory",
+				"version": "0.0.0"
+			},
+			"policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+			"category": "Productivity"
+		}
+	]
+}

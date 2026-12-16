@@ -16,6 +16,8 @@ jobs:
       plugin-created: ${{ steps.release.outputs['apps/plugin--release_created'] }}
       plugin-tag: ${{ steps.release.outputs['apps/plugin--tag_name'] }}
       worker-created: ${{ steps.release.outputs['apps/worker--release_created'] }}
+      memory-created: ${{ steps.release.outputs['packages--release_created'] }}
+      memory-tag: ${{ steps.release.outputs['packages--tag_name'] }}
       pull-requests: ${{ steps.release.outputs.prs }}
     steps:
       - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
@@ -102,3 +104,13 @@ jobs:
       contents: read
       id-token: write
     secrets: inherit
+
+  release-memory:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.memory-created == 'true' }}
+    uses: ./.github/workflows/release-memory.yml
+    with:
+      tag: ${{ needs.release-please.outputs.memory-tag }}
+    permissions:
+      contents: read
+      id-token: write

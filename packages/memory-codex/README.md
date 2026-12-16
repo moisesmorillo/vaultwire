@@ -14,8 +14,8 @@ wait and recalls nothing.
 
 ## Install from a built checkout
 
-Only a local install from a built checkout is available now. The package ships a local
-marketplace file, `.agents/plugins/marketplace.json`. It names the marketplace
+To use the plugin, install the npm package instead. See `packages/memory/README.md`. This section
+is for work on the plugin. This folder has a local marketplace file, `.agents/plugins/marketplace.json`. It names the marketplace
 `vaultwire-local` and lists this package folder as the plugin `vaultwire-memory`.
 
 1. Build the bundles: `bun run --filter @vaultwire/memory-codex bundle`. The output goes to

@@ -5,7 +5,8 @@ Pi package of Vaultwire memory. One extension connects Pi to the shared memory c
 
 ## Install from a built checkout
 
-The package is private. Install it only from a built checkout of this repository:
+To use the extension, install the npm package instead. See `packages/memory/README.md`. This
+section is for work on the extension:
 
 ```sh
 bun install

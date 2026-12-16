@@ -145,37 +145,20 @@ function need(text: string, ...parts: string[]): void {
 /** Versions that the registry shows. The second one appears before the update steps. */
 let published: readonly string[] = VERSIONS.slice(0, 1);
 
-/** Write both marketplace files for `version` and commit them. */
+/**
+ * Copy both marketplace files of this repository, with `version` as the exact version for Codex,
+ * and commit them.
+ */
 async function writeMarketplace(version: string): Promise<void> {
-	const source = { source: "npm", package: PACKAGE_NAME };
-	for (const [path, value] of [
-		[
-			".claude-plugin/marketplace.json",
-			{
-				name: "vaultwire",
-				owner: { name: "Vaultwire" },
-				plugins: [{ name: "vaultwire-memory", source }],
-			},
-		],
-		[
-			".agents/plugins/marketplace.json",
-			{
-				name: "vaultwire",
-				interface: { displayName: "Vaultwire" },
-				plugins: [
-					{
-						name: "vaultwire-memory",
-						source: { ...source, version },
-						policy: {
-							installation: "AVAILABLE",
-							authentication: "ON_INSTALL",
-						},
-						category: "Productivity",
-					},
-				],
-			},
-		],
-	] as const) {
+	for (const path of [
+		".claude-plugin/marketplace.json",
+		".agents/plugins/marketplace.json",
+	]) {
+		const value = JSON.parse(
+			await readFile(new URL(`../../../${path}`, import.meta.url), "utf8"),
+		);
+		const { source } = value.plugins[0];
+		if (source.version) source.version = version;
 		await mkdir(dirname(join(market, path)), { recursive: true });
 		await writeFile(join(market, path), JSON.stringify(value));
 	}

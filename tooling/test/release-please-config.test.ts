@@ -52,6 +52,7 @@ function expectReleaseConfigurationMatchesMetadata(
 	expect(Object.keys(releaseManifest).sort()).toEqual([
 		"apps/plugin",
 		"apps/worker",
+		"packages",
 	]);
 	expect(config["separate-pull-requests"]).toBe(true);
 	expect(pluginConfig).toMatchObject({
