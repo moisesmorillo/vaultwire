@@ -2208,6 +2208,58 @@ describe("memory recall over the live projection", () => {
 			},
 		);
 
+		it("keeps the local vector when the projection reads an unchanged record again", async () => {
+			await withTextStore(async (fixture) => {
+				const semantic = await lagging(fixture);
+				const before = localRows(fixture);
+				fixture.storage.sql.exec(
+					"DELETE FROM meta WHERE key = 'memory_projection'",
+				);
+				reconcileAll(fixture);
+				expect(localRows(fixture)).toEqual(before);
+				expect(outbox(fixture)).toEqual([[1, "present", "settled"]]);
+				expect((await hybridRecall(fixture, semantic)).snippets).toHaveLength(
+					1,
+				);
+			});
+		});
+
+		it("deletes the local vector of an old-epoch record that no file projects again", async () => {
+			await withTextStore(async (fixture) => {
+				await lagging(fixture);
+				fixture.storage.sql.exec(
+					`INSERT INTO memory_vector_state (vector_id, scope, memory_id, epoch, rev, model_generation, desired, obligation_generation, inflight_ops, uncertain_ops, confirmed_state, reconcile_state, updated_at)
+					VALUES ('orphan', ?, ?, ?, 1, 1, 'present', 1, 0, 0, 'present', 'settled', 1)`,
+					PROJECT,
+					ID2,
+					TEXT_FIXTURE_EPOCH,
+				);
+				fixture.storage.sql.exec(
+					"INSERT INTO memory_local_vectors SELECT scope, ?, 'orphan', epoch, rev, model_generation, vector FROM memory_local_vectors",
+					ID2,
+				);
+				expect(localRows(fixture)).toHaveLength(2);
+				changeEpoch(fixture, "fedcba9876543210fedcba9876543210");
+				expect(localRows(fixture)).toEqual([]);
+			});
+		});
+
+		it("reports trouble for an empty embedding reply and keeps the row open", async () => {
+			await withTextStore(async (fixture) => {
+				setClock(fixture, 10_000);
+				await seedHead(fixture);
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				semantic.embedder.embed = async () => [];
+				expect(await indexer(fixture, semantic).runBatch()).toMatchObject({
+					trouble: true,
+				});
+				expect(localRows(fixture)).toEqual([]);
+				expect(semantic.index.calls).toEqual([]);
+				expect(outbox(fixture)).toEqual([[1, "present", "open"]]);
+			});
+		});
+
 		it("gives no local hit for an old epoch, before and after the epoch sweep", async () => {
 			await withTextStore(async (fixture) => {
 				const semantic = await lagging(fixture);
