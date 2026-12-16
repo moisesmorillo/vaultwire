@@ -101,6 +101,7 @@ function fakeCore(overrides: Partial<MemoryCore> = {}): MemoryCore {
 		pid: OWN_PID,
 		newToken: vi.fn(() => "runtime-token"),
 		isAlive: vi.fn((pid: number) => pid === LIVE_PID || pid === OWN_PID),
+		readiness: vi.fn(() => ({ start() {}, touch() {}, stop() {} })),
 		...overrides,
 	};
 }
@@ -312,24 +313,73 @@ describe("registerMemoryExtension", () => {
 		expect(result).toBeUndefined();
 	});
 
-	it("flushes at settle, also after an abort, and notifies only a message", async () => {
+	it("sends at settle without a wait, also after an abort, and notifies the result later", async () => {
 		const pi = fakePi();
 		const core = fakeCore();
+		/** End the open send with a report. */
+		let finish: (report: FlushReport) => void = () => {};
 		vi.mocked(core.flushStaged)
-			.mockResolvedValueOnce(emptyReport("Vaultwire memory: 1 created."))
+			.mockReturnValueOnce(
+				new Promise((resolve) => {
+					finish = resolve;
+				}),
+			)
 			.mockResolvedValueOnce(emptyReport());
 		registerMemoryExtension(pi, core);
 		const ctx = fakeContext(SESSION);
+		// The handler ends while the send is open.
 		await pi.emit("agent_settled", { aborted: true }, ctx);
+		expect(ctx.notices).toEqual([]);
+		expect(vi.mocked(core.flushStaged).mock.calls[0]?.slice(1)).toEqual([
+			sessionContext(ctx),
+			{ budgetMs: RETRY_BUDGET_MS },
+		]);
+		finish(emptyReport("Vaultwire memory: 1 created."));
+		await vi.waitFor(() =>
+			expect(ctx.notices).toEqual([
+				{ message: "Vaultwire memory: 1 created.", level: "info" },
+			]),
+		);
 		await pi.emit("agent_settled", { aborted: false }, ctx);
 		expect(core.flushStaged).toHaveBeenCalledTimes(2);
-		expect(vi.mocked(core.flushStaged).mock.calls[0]?.[1]).toEqual(
-			sessionContext(ctx),
+		expect(ctx.notices).toHaveLength(1);
+	});
+
+	it("keeps the connection and the token ready from the start to the shutdown", async () => {
+		const pi = fakePi();
+		const ready = { start: vi.fn(), touch: vi.fn(), stop: vi.fn() };
+		const core = fakeCore({ readiness: vi.fn(() => ready) });
+		registerMemoryExtension(pi, core);
+		const ctx = fakeContext(SESSION);
+		await pi.emit("session_start", { reason: "startup" }, ctx);
+		await vi.waitFor(() => expect(ready.start).toHaveBeenCalledWith(ctx.cwd));
+		await pi.emit(
+			"before_agent_start",
+			{ messageType: "user", prompt: "fix parseRemote" },
+			ctx,
 		);
-		expect(vi.mocked(core.flushStaged).mock.calls[0]?.[2]).toBeUndefined();
-		expect(ctx.notices).toEqual([
-			{ message: "Vaultwire memory: 1 created.", level: "info" },
-		]);
+		await pi.emit("agent_settled", { aborted: false }, ctx);
+		expect(ready.touch).toHaveBeenCalledTimes(2);
+		expect(ready.stop).not.toHaveBeenCalled();
+		await pi.emit("session_shutdown", { reason: "new" }, ctx);
+		expect(ready.stop).toHaveBeenCalledTimes(1);
+	});
+
+	it("shows a one-time warning to the user only", async () => {
+		const pi = fakePi();
+		const core = fakeCore({
+			automaticRecall: vi.fn(async () => ({ warning: "limit" })),
+		});
+		registerMemoryExtension(pi, core);
+		const ctx = fakeContext(SESSION);
+		expect(
+			await pi.emit(
+				"before_agent_start",
+				{ messageType: "user", prompt: "fix parseRemote" },
+				ctx,
+			),
+		).toBeUndefined();
+		expect(ctx.notices).toEqual([{ message: "limit", level: "info" }]);
 	});
 
 	it("prepares the session at session_start without a wait, and the first prompt joins it", async () => {
@@ -452,38 +502,6 @@ describe("registerMemoryExtension", () => {
 			);
 			expect(core.automaticRecall).toHaveBeenCalledTimes(1);
 		}
-	});
-
-	it("retries the entries that the settle flush leaves, in the background", async () => {
-		const pi = fakePi();
-		const core = fakeCore();
-		const left = emptyReport("Vaultwire memory: 1 uncertain.");
-		left.pending.uncertain = 1;
-		/** End the open retry with a report. */
-		let finish: (report: FlushReport) => void = () => {};
-		vi.mocked(core.flushStaged)
-			.mockResolvedValueOnce(left)
-			.mockReturnValueOnce(
-				new Promise((resolve) => {
-					finish = resolve;
-				}),
-			);
-		registerMemoryExtension(pi, core);
-		const ctx = fakeContext(SESSION);
-		// The handler ends while the retry is open.
-		await pi.emit("agent_settled", { aborted: false }, ctx);
-		expect(vi.mocked(core.flushStaged).mock.calls[1]?.slice(1)).toEqual([
-			sessionContext(ctx),
-			{ budgetMs: RETRY_BUDGET_MS },
-		]);
-		finish(emptyReport("Vaultwire memory: 1 created."));
-		await vi.waitFor(() =>
-			expect(ctx.notices.map((notice) => notice.message)).toEqual([
-				"Vaultwire memory: 1 uncertain.",
-				"Vaultwire memory: 1 created.",
-			]),
-		);
-		expect(core.flushStaged).toHaveBeenCalledTimes(2);
 	});
 
 	it("flushes stranded keys oldest first, skips live and recent ones, and includes ephemeral ones", async () => {
