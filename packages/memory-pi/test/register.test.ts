@@ -94,6 +94,7 @@ function fakeCore(overrides: Partial<MemoryCore> = {}): MemoryCore {
 			text: "ref",
 		})),
 		observeTest: vi.fn(async () => ({ status: "observed" as const })),
+		workRecall: vi.fn(async () => ({})),
 		settlePendingFlush: vi.fn(async () => true),
 		settlePendingRefresh: vi.fn(async () => true),
 		stagedSessionKeys: vi.fn(async () => []),
@@ -707,6 +708,44 @@ describe("registerMemoryExtension", () => {
 		expect(core.flushStaged).not.toHaveBeenCalled();
 	});
 
+	it("adds the memory of a failed command after its output", async () => {
+		const pi = fakePi();
+		const core = fakeCore({
+			workRecall: vi.fn(async () => ({ context: "BLOCK", warning: "LIMIT" })),
+		});
+		registerMemoryExtension(pi, core);
+		const ctx = fakeContext(SESSION);
+		const image = { type: "image", data: "", mimeType: "image/png" };
+		/** Finish one bash call with `exit_code`. */
+		const run = (exit_code: number | undefined) =>
+			pi.emit(
+				"tool_result",
+				{
+					toolName: "bash",
+					input: { command: "make build" },
+					isError: exit_code !== 0,
+					content: [{ type: "text", text: "ERR_VALVE_SHUT" }, image],
+					structuredContent: { exit_code },
+				},
+				ctx,
+			);
+		expect(await run(2)).toEqual({
+			content: [
+				{ type: "text", text: "ERR_VALVE_SHUT" },
+				image,
+				{ type: "text", text: "BLOCK" },
+			],
+			structuredContent: { exit_code: 2 },
+		});
+		expect(vi.mocked(core.workRecall).mock.calls[0]?.[1]).toMatchObject({
+			output: expect.stringContaining("ERR_VALVE_SHUT"),
+			startedAt: 1234.5,
+		});
+		expect(await run(0)).toBeUndefined();
+		expect(await run(undefined)).toBeUndefined();
+		expect(core.workRecall).toHaveBeenCalledTimes(1);
+	});
+
 	it("passes the raw bash fields to the core and never changes the result", async () => {
 		const pi = fakePi();
 		const core = fakeCore();
@@ -906,7 +945,8 @@ describe("registerMemoryExtension", () => {
 						role: "toolResult",
 						toolName: "bash",
 						content: [
-							{ type: "text", text: recallBlock("Bash said", "Not memory.") },
+							{ type: "text", text: "ERR_VALVE_SHUT" },
+							{ type: "text", text: recallBlock("It fails", "Start it.") },
 						],
 					},
 				},
@@ -916,6 +956,7 @@ describe("registerMemoryExtension", () => {
 		for (const learning of [
 			"read claude_pid  from both processes.",
 			"When tests hang",
+			"Start it.",
 		]) {
 			const result = await propose?.execute(
 				"c",
@@ -935,9 +976,9 @@ describe("registerMemoryExtension", () => {
 				isError: true,
 			});
 		}
-		for (const learning of ["Not a block.", "Read CLAUDE_PID", "Not memory."])
+		for (const learning of ["Not a block.", "Read CLAUDE_PID"])
 			await propose?.execute("c", { learning }, undefined, undefined, ctx);
-		expect(core.proposeCandidate).toHaveBeenCalledTimes(3);
+		expect(core.proposeCandidate).toHaveBeenCalledTimes(2);
 	});
 
 	it("returns the core recall shapes, with isError on a refusal", async () => {

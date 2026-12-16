@@ -44,6 +44,7 @@ import {
 	type SessionContext,
 	takeSendReport,
 	trackPendingWork,
+	workRecall,
 } from "@vaultwire/memory-core";
 
 /** Notice when no Claude Code process is found above the hook process. */
@@ -79,9 +80,9 @@ export function pluginEnrollCommand(programPath: string): string {
 export interface HookOutput {
 	/** Warning text that Claude Code shows to the user. */
 	systemMessage?: string;
-	/** Context for the model, only for `UserPromptSubmit`. */
+	/** Context for the model. */
 	hookSpecificOutput?: {
-		hookEventName: "UserPromptSubmit";
+		hookEventName: "UserPromptSubmit" | "PostToolUseFailure";
 		additionalContext: string;
 	};
 }
@@ -463,12 +464,35 @@ async function dispatch(
 				failure ? undefined : payload.tool_response,
 				failure ? payload.is_interrupt : undefined,
 			);
-			if (run !== undefined)
-				await observeTest(runtime, context, {
-					...run,
-					outcome: failure ? "fail" : "pass",
-				});
-			return undefined;
+			if (run === undefined) return undefined;
+			const observed = observeTest(runtime, context, {
+				...run,
+				outcome: failure ? "fail" : "pass",
+			});
+			if (!failure || run.interrupted || run.background) {
+				await observed;
+				return undefined;
+			}
+			const [, outcome] = await Promise.all([
+				observed,
+				workRecall(runtime, {
+					...context,
+					output: payload.error ?? "",
+					startedAt: environment.startedAt,
+					enrollCommand: environment.enrollCommand,
+				}),
+			]);
+			return withUserLines(
+				outcome.context
+					? {
+							hookSpecificOutput: {
+								hookEventName: "PostToolUseFailure",
+								additionalContext: outcome.context,
+							},
+						}
+					: undefined,
+				outcome.warning,
+			);
 		}
 	}
 }

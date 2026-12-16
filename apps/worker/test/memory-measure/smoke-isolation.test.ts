@@ -243,7 +243,7 @@ describe("cross-host smoke isolation", () => {
 		);
 		expect(hook("Stop")).toContain(call("Stop", 1));
 		expect(hook("PostToolUse")).toContain(
-			`[{matcher="Bash",hooks=[${call("PostToolUse", 1)}`,
+			`[{matcher="Bash",hooks=[${call("PostToolUse", 2)}`,
 		);
 		expect(config).toContain(
 			'mcp_servers.vaultwire-memory={command="node",args=["/tmp/vw/codex/dist/mcp.js"],env={VAULTWIRE_MEMORY_HOME="/tmp/vw/memory"},default_tools_approval_mode="approve"}',

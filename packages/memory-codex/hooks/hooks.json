@@ -72,9 +72,10 @@
 							"transcript_path": "${transcript_path}",
 							"tool_name": "${tool_name}",
 							"tool_input": "${tool_input}",
-							"tool_use_id": "${tool_use_id}"
+							"tool_use_id": "${tool_use_id}",
+							"tool_response": "${tool_response}"
 						},
-						"timeout": 1
+						"timeout": 2
 					}
 				]
 			}

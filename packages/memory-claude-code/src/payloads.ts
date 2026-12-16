@@ -78,6 +78,8 @@ export const PostToolUseFailurePayloadSchema = CommonPayloadSchema.extend({
 	tool_name: z.string(),
 	tool_input: z.unknown(),
 	is_interrupt: z.boolean().optional(),
+	/** `Exit code N`, then the command output (probe with 2.1.348, 2026-12-15). */
+	error: z.string().optional(),
 });
 
 /** Every hook payload that the plugin handles, by `hook_event_name`. */

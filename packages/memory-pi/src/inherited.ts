@@ -15,7 +15,7 @@ import {
 export const RECALL_MESSAGE_TYPE = "vaultwire-memory";
 
 /** Text of one message content: a string, or the joined text blocks. */
-function contentText(content: unknown): string {
+export function contentText(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return "";
 	return content
@@ -32,8 +32,8 @@ function contentText(content: unknown): string {
 
 /**
  * Text of one entry that can hold recall blocks: an automatic recall message
- * (`custom_message` of {@link RECALL_MESSAGE_TYPE}) or a `memory_recall` tool result. Any other
- * entry gives `undefined`.
+ * (`custom_message` of {@link RECALL_MESSAGE_TYPE}), a `memory_recall` tool result, or a `bash`
+ * result, which can hold the memory of a failed command. Any other entry gives `undefined`.
  */
 function recallText(entry: PiSessionEntry): string | undefined {
 	if (entry.type === "custom_message")
@@ -43,7 +43,8 @@ function recallText(entry: PiSessionEntry): string | undefined {
 	if (
 		entry.type === "message" &&
 		entry.message?.role === "toolResult" &&
-		entry.message.toolName === MEMORY_RECALL_TOOL.name
+		(entry.message.toolName === MEMORY_RECALL_TOOL.name ||
+			entry.message.toolName === "bash")
 	)
 		return contentText(entry.message.content);
 	return undefined;

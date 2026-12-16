@@ -72,6 +72,7 @@ describe("parseHookInput", () => {
 				toolName: "Bash",
 				command,
 				toolUseId: probe[fixture]?.tool_use_id,
+				output: "",
 				transcriptPath: probe[fixture]?.transcript_path,
 			});
 		}

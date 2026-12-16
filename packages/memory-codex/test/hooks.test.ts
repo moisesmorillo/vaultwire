@@ -15,6 +15,7 @@ import {
 	listProcessRecords,
 	readProjectRecord,
 } from "@memory-codex/project-directory";
+import { readCommandExitCode } from "@memory-codex/rollout";
 import { EXIT_CODE_RETRY_MS } from "@memory-codex/test-runs";
 import {
 	automaticRecall,
@@ -976,5 +977,90 @@ describe("handleHook in a bound repository", () => {
 		);
 		expect(grep.stdout).toBe("");
 		expect(grep.status).toBe(1);
+	});
+});
+
+describe("recall during work", () => {
+	/** Open turn of thread A whose service knows one memory after the first prompt. */
+	async function workFixture() {
+		let calls = 0;
+		const fixture = await enrolledService({
+			"POST /memory/v1/recall": () =>
+				recallReply(
+					calls++ === 0
+						? []
+						: [
+								{
+									memory_id: MEMORY_A,
+									condition: "When ERR_VALVE_SHUT stops a build",
+									conclusion: "Start the valve daemon.",
+								},
+							],
+				),
+		});
+		const codex = await codexHome();
+		let reads = 0;
+		const env = environment(fixture.runtime, codex, {
+			readExitCode: async (query) => {
+				reads += 1;
+				return readCommandExitCode(query);
+			},
+		});
+		const cwd = fixture.repository.path;
+		await prompt(env, cwd, SID_A, codex);
+		/** Finish one shell command with `output` and `code`. No code: the rollout has none. */
+		const run = async (
+			id: string,
+			output: unknown,
+			code: number | undefined,
+			command = "make build",
+		) => {
+			if (code !== undefined) await codex.complete(SID_A, [[id, code]]);
+			return handleHook(
+				"PostToolUse",
+				payload("PostToolUse", cwd, SID_A, {
+					tool_name: "Bash",
+					tool_input: { command },
+					tool_response: output,
+					tool_use_id: id,
+					transcript_path: codex.transcript(SID_A),
+				}),
+				env,
+			);
+		};
+		return { ...fixture, run, reads: () => reads };
+	}
+
+	it("gives the memory of a new failure to the model", async () => {
+		const { run } = await workFixture();
+		expect(await run("exec-1", "Error: ERR_VALVE_SHUT\n", 2)).toEqual({
+			hookSpecificOutput: {
+				hookEventName: "PostToolUse",
+				additionalContext: expect.stringContaining("Start the valve daemon."),
+			},
+		});
+	});
+
+	it("reads the text of a structured response", async () => {
+		const { run } = await workFixture();
+		const response = [{ type: "text", text: "start\nERR_VALVE_SHUT\nend" }];
+		expect(await run("exec-1", response, 1)).toBeDefined();
+	});
+
+	it("does nothing for a passed command or an unknown exit code", async () => {
+		const { run, service } = await workFixture();
+		expect(await run("exec-1", "ERR_VALVE_SHUT", 0)).toBeUndefined();
+		expect(await run("exec-2", "ERR_VALVE_SHUT", undefined)).toBeUndefined();
+		expect(
+			service.seen.filter((item) => item.path === "/memory/v1/recall"),
+		).toHaveLength(1);
+	});
+
+	it("reads the rollout only for a signature or a test command, and one time", async () => {
+		const { run, reads } = await workFixture();
+		await run("exec-1", "a.txt\nb.txt", 0, "ls");
+		expect(reads()).toBe(0);
+		await run("exec-2", "ERR_VALVE_SHUT", 1, "bun test");
+		expect(reads()).toBe(1);
 	});
 });

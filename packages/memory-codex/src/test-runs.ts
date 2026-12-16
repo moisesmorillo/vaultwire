@@ -63,25 +63,45 @@ async function record(
 }
 
 /**
- * Observe one shell run. The core classifier decides first, so the hook reads the rollout only
- * for a test command whose exit status it can use. A missing exit code gets one retry after
- * the retry wait, and then the run becomes pending. A run without a rollout path records
- * nothing.
+ * Reader of the exit code of one shell run. The first call reads the rollout, with one retry
+ * after the retry wait. Later calls give the same result, so two users of the code read the
+ * rollout one time.
+ */
+export function exitCodeReader(
+	run: PendingRun,
+	context: SessionContext,
+	options: TestRunOptions,
+): () => Promise<number | undefined> {
+	let reading: Promise<number | undefined> | undefined;
+	/** Read the code, and read it again after the wait when it is absent. */
+	const read = async () => {
+		if (run.transcript_path === "") return undefined;
+		const code = await exitCodeOf(run, context, options);
+		if (code !== undefined) return code;
+		await sleep(options.retryDelayMs ?? EXIT_CODE_RETRY_MS);
+		return exitCodeOf(run, context, options);
+	};
+	return () => {
+		reading ??= read();
+		return reading;
+	};
+}
+
+/**
+ * Observe one shell run. The core classifier decides first, so a command that is no test
+ * evidence reads no rollout here. A run without an exit code from `readCode` becomes pending. A
+ * run without a rollout path records nothing.
  */
 export async function observeRun(
 	runtime: MemoryRuntime,
 	run: PendingRun,
 	context: SessionContext,
-	options: TestRunOptions,
+	readCode: () => Promise<number | undefined>,
 ): Promise<void> {
 	if (run.transcript_path === "") return;
 	if (classifyTestRun({ command: run.command, outcome: "pass" }) !== null)
 		return;
-	let exitCode = await exitCodeOf(run, context, options);
-	if (exitCode === undefined) {
-		await sleep(options.retryDelayMs ?? EXIT_CODE_RETRY_MS);
-		exitCode = await exitCodeOf(run, context, options);
-	}
+	const exitCode = await readCode();
 	if (exitCode !== undefined) {
 		await record(runtime, run, exitCode, context);
 		return;

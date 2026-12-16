@@ -23,6 +23,7 @@ import {
 	settlePendingFlush,
 	settlePendingRefresh,
 	stagedSessionKeys,
+	workRecall,
 } from "@vaultwire/memory-core";
 
 /**
@@ -103,6 +104,7 @@ export const defaultCore: MemoryCore = {
 	proposeCandidate,
 	deliberateRecall,
 	observeTest,
+	workRecall,
 	settlePendingFlush,
 	settlePendingRefresh,
 	stagedSessionKeys,

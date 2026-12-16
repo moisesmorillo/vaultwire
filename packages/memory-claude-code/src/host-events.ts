@@ -47,6 +47,7 @@ const HostEventArgumentsSchema = z.looseObject({
 	background_task_id: FieldSchema,
 	interrupted: FlagSchema,
 	is_interrupt: FlagSchema,
+	error: FieldSchema,
 });
 
 /**
