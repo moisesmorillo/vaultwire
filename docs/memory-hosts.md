@@ -37,8 +37,10 @@ This matrix lists the host versions and events that the memory host packages wer
 ## Not verified
 
 - Codex: the interactive TUI and the app-server daemon (probes used `codex exec`), and the effect of `additionalContextLimit` on a long `additionalContext`.
-- Pi: the jiti load path of the built bundle inside the Pi binary.
 - All hosts: enrollment against the deployed service. The real-device pilot covers it.
+
+The npm package puts the three host packages together. See `packages/memory/README.md` for the user
+commands, and [Memory package release](memory-release.md) for the check with the real hosts.
 
 Update this table when a package changes the host version it targets.
 

@@ -1,0 +1,82 @@
+# Vaultwire memory
+
+Project memory for Claude Code, Codex and Pi. It stores short facts of a repository in your own
+[Vaultwire](https://github.com/moisesmorillo/vaultwire) service, as Markdown notes in your
+Obsidian vault. Before each prompt, it gives the agent the facts that match.
+
+This package is part of the repository above. It is not related to other npm packages with a
+similar name.
+
+You need Node.js 20 or newer, Git, and the address of a Vaultwire service with memory turned on.
+
+## Install
+
+| Host | Command |
+|---|---|
+| Claude Code | `claude plugin install vaultwire-memory --marketplace moisesmorillo/vaultwire` |
+| Codex | `codex plugin marketplace add moisesmorillo/vaultwire && codex plugin add vaultwire-memory@vaultwire` |
+| Pi | `pi install npm:vaultwire-memory` |
+
+Then start a new session. In Codex, open `/hooks` and trust the hooks of the plugin. Without this
+trust, Codex does not run them. The hooks feature is on by default from Codex 0.124.0.
+
+## Connect a repository
+
+At your first prompt in a repository, the host shows one command, such as
+`npx -y vaultwire-memory@<version> enroll`. Run it in that repository:
+
+1. The first time on a computer, it asks for the address of your service and stores it.
+2. It opens the browser. Log in and approve the access to the memory of this project.
+
+One enrollment serves the three hosts on that computer. Linked worktrees use it too.
+
+## Commands
+
+| Command | Effect |
+|---|---|
+| `npx -y vaultwire-memory enroll` | Connect this repository |
+| `npx -y vaultwire-memory status` | Show the connection and the facts that wait |
+| `npx -y vaultwire-memory flush` | Send the facts that wait |
+| `npx -y vaultwire-memory disconnect` | Remove the access of this repository |
+
+## Update
+
+| Host | Command |
+|---|---|
+| Claude Code | `claude plugin update vaultwire-memory@vaultwire` |
+| Codex | Codex updates the plugin when it starts. To do it now: `codex plugin marketplace upgrade vaultwire` |
+| Pi | `pi update --extensions` |
+
+After each update, Codex stops the hooks until you trust them again with `/hooks`. This is a rule
+of Codex for each plugin with hooks.
+
+## Remove
+
+| Host | Command |
+|---|---|
+| Claude Code | `claude plugin marketplace remove vaultwire` |
+| Codex | `codex plugin remove vaultwire-memory@vaultwire && codex plugin marketplace remove vaultwire` |
+| Pi | `pi remove npm:vaultwire-memory` |
+
+The connection of a repository stays. To remove it also, run `disconnect` first.
+
+## Two copies of the plugin
+
+This can occur when you built the plugin from a checkout before. Keep one copy only. With two, the
+hooks of both copies run, so each prompt makes two recalls.
+
+| Host | How you see it | Remove the local copy |
+|---|---|---|
+| Claude Code | `claude plugin list` shows `vaultwire-memory` two times | `claude plugin marketplace remove vaultwire-local` |
+| Codex | `codex plugin list` shows `vaultwire-memory` two times as installed | `codex plugin remove vaultwire-memory@vaultwire-local && codex plugin marketplace remove vaultwire-local` |
+| Pi | Pi starts with the error `Tool "memory_propose" conflicts with` | `pi list`, and then `pi remove` with the path of the local copy |
+
+Start a new session after it. The connection of your repositories stays.
+
+## Data
+
+- The host sends filtered words of your prompt to your Vaultwire service, and to no other one.
+- A fact leaves the computer only after the agent proposes it with evidence from the session.
+- The access token stays in the keychain of the system, or in a file that only your user can read.
+
+The license is MIT. `THIRD_PARTY_NOTICES.md` has the licenses of the code in the bundles.
