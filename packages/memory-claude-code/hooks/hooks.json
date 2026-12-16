@@ -50,7 +50,7 @@
 							"transcript_path": "${transcript_path}",
 							"prompt_id": "${prompt_id}"
 						},
-						"timeout": 3
+						"timeout": 1
 					}
 				]
 			}
@@ -75,7 +75,7 @@
 							"background_task_id": "${tool_response.backgroundTaskId}",
 							"interrupted": "${tool_response.interrupted}"
 						},
-						"timeout": 3
+						"timeout": 1
 					}
 				]
 			}
@@ -99,7 +99,7 @@
 							"run_in_background": "${tool_input.run_in_background}",
 							"is_interrupt": "${is_interrupt}"
 						},
-						"timeout": 3
+						"timeout": 1
 					}
 				]
 			}

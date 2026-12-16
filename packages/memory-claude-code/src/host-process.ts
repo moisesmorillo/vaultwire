@@ -224,3 +224,55 @@ export async function serverSessionKey(
 	}
 	return { ok: false, reason: "session_file" };
 }
+
+/** Sources of {@link createServerKeys}. */
+export interface ServerKeySources {
+	/** PID of the memory server. */
+	pid: number;
+	/** Reads the process table. */
+	read: ProcessTableReader;
+	/** Time of the marker that the `SessionStart` hook wrote for a key. */
+	markedAt: SessionFileTime;
+	/** Time of the session state of a key. */
+	writtenAt: SessionFileTime;
+}
+
+/** Session keys of one memory server. */
+export interface ServerKeys {
+	/** Key that a hook proved with a marker or a state file, for the tools. */
+	proved: () => Promise<string | undefined>;
+	/** The proved key, else the key of the nearest process named `claude`, for one event. */
+	forEvent: () => Promise<string | undefined>;
+}
+
+/**
+ * Create the session key lookup of one memory server.
+ *
+ * Only a marker makes a key certain, because the hook gets the PID of its host from Claude Code.
+ * The lookup keeps such a key and reads the process table no more. A state file can come from
+ * an event that used the nearest process name, and that process can be an outer session. So the
+ * lookup uses that key and does not keep it. A marker of a nearer process then wins. The
+ * inherited `CLAUDE_PID` can also name an outer session, so the lookup never reads it.
+ */
+export function createServerKeys(sources: ServerKeySources): ServerKeys {
+	const { pid, read, markedAt, writtenAt } = sources;
+	let certain: string | undefined;
+	/** Find the key in one read of the process table, with the name fallback for an event. */
+	const find = async (byName: boolean): Promise<string | undefined> => {
+		if (certain !== undefined) return certain;
+		const text = (await read()) ?? (await read());
+		/** The text of the one read. */
+		const table = async () => text;
+		const marked = await serverSessionKey(pid, table, markedAt);
+		if (marked.ok) {
+			certain = marked.key;
+			return certain;
+		}
+		const stored = await serverSessionKey(pid, table, writtenAt);
+		if (stored.ok) return stored.key;
+		if (!byName) return undefined;
+		const nearest = await hookSessionKey(pid, {}, table);
+		return nearest.ok ? nearest.key : undefined;
+	};
+	return { proved: () => find(false), forEvent: () => find(true) };
+}

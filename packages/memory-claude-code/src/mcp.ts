@@ -151,8 +151,8 @@ export interface MemoryMcpOptions {
 	/** Core runtime. */
 	runtime: MemoryRuntime;
 	/**
-	 * Resolve the session key of the nearest Claude Code process, or `undefined`. The server
-	 * calls it on each tool call until it returns a key, then keeps that key.
+	 * Resolve the session key of the Claude Code process, or `undefined`. The server calls it on
+	 * each tool call and keeps no result, because the resolver knows when a key is certain.
 	 */
 	resolveSessionKey: () => Promise<string | undefined>;
 	/** Repository directory: `CLAUDE_PROJECT_DIR`, else the process working directory. */
@@ -271,12 +271,7 @@ async function recall(
  */
 export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
 	const server = new McpServer(SERVER_INFO);
-	let found: string | undefined;
-	/** Session key: the kept key, else a new resolution. A failure is never kept. */
-	const sessionKey = async () => {
-		found ??= await options.resolveSessionKey();
-		return found;
-	};
+	const sessionKey = options.resolveSessionKey;
 	server.registerTool(
 		MEMORY_PROPOSE_TOOL.name,
 		{

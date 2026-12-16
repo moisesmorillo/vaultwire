@@ -11,9 +11,8 @@ import { pluginEnrollCommand } from "@memory-claude-code/hooks";
 import { createHostEvents } from "@memory-claude-code/host-events";
 import { hostMarkedAt } from "@memory-claude-code/host-marker";
 import {
-	hookSessionKey,
+	createServerKeys,
 	readProcessTable,
-	serverSessionKey,
 } from "@memory-claude-code/host-process";
 import { createMemoryMcpServer } from "@memory-claude-code/mcp";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
@@ -30,31 +29,17 @@ const { runtime, client, warm } = await residentRuntime();
 const cwd = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const keeper = createTokenKeeper(runtime, () => client.close());
 
-/** Session key that a hook proved with a marker or a state file. It never changes. */
-let proved: string | undefined;
-
-/** Session key of the nearest host process with a marker or a state file, or `undefined`. */
-async function provedKey(): Promise<string | undefined> {
-	if (proved !== undefined) return proved;
-	const result = await serverSessionKey(
-		process.pid,
-		readProcessTable,
-		async (key) => {
-			const times = await Promise.all([
-				sessionWrittenAt(runtime, key),
-				hostMarkedAt(runtime, key),
-			]);
-			const known = times.filter((time) => time !== undefined);
-			return known.length === 0 ? undefined : Math.max(...known);
-		},
-	);
-	if (result.ok) proved = result.key;
-	return proved;
-}
+/** Session keys of this server. */
+const keys = createServerKeys({
+	pid: process.pid,
+	read: readProcessTable,
+	markedAt: (key) => hostMarkedAt(runtime, key),
+	writtenAt: (key) => sessionWrittenAt(runtime, key),
+});
 
 const server = createMemoryMcpServer({
 	runtime,
-	resolveSessionKey: provedKey,
+	resolveSessionKey: keys.proved,
 	cwd,
 });
 const transport = new StdioServerTransport();
@@ -64,15 +49,7 @@ serveHostEvents(
 	createHostEvents({
 		runtime,
 		keeper,
-		resolveSessionKey: async () => {
-			const key = await provedKey();
-			if (key !== undefined) return key;
-			// Without a marker, the name of the process is enough for one event. The event then
-			// writes the state file that proves the key. The inherited `CLAUDE_PID` can be the
-			// PID of an outer session, so it is not used.
-			const nearest = await hookSessionKey(process.pid, {});
-			return nearest.ok ? nearest.key : undefined;
-		},
+		resolveSessionKey: keys.forEvent,
 		enrollCommand: pluginEnrollCommand(
 			fileURLToPath(new URL("./cli.js", import.meta.url)),
 		),

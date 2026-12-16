@@ -102,6 +102,29 @@ describe("createHostEvents", () => {
 		expect(output?.hookSpecificOutput?.additionalContext).toContain(MEMORY_A);
 	});
 
+	it("counts each event as use of the session", async () => {
+		const { runtime, cwd } = await eventFixture();
+		const touched: string[] = [];
+		let checks = 0;
+		const handle = createHostEvents({
+			runtime,
+			resolveSessionKey: async () => KEY,
+			keeper: {
+				touch: (path) => touched.push(path),
+				check: async () => {
+					checks += 1;
+				},
+				start: () => {},
+				stop: () => {},
+			},
+			enrollCommand: "enroll",
+			startRetry: () => {},
+		});
+		await handle(templated("Stop", cwd));
+		expect(touched).toEqual([cwd]);
+		expect(checks).toBe(1);
+	});
+
 	it("opens the turn of a lost prompt at the next tool event", async () => {
 		const { handle, cwd, runtime, service } = await eventFixture();
 		await handle(
