@@ -5,23 +5,22 @@ import {
 	recalledNameIn,
 } from "@memory-core/proposal-noise";
 import { hasChanges } from "@memory-core/repository";
+import { DOMAIN_RULES } from "@memory-core/test-fixtures/domain-rules";
 import { describe, expect, it } from "vitest";
 
 describe("aboutOneRequest", () => {
 	it.each([
 		"The user asked to run the command without changes.",
-		"The owner requested a working invocation.",
-		"This session grants no authorization to persist the setting.",
+		"The user asked not to change files.",
 		"Keep troubleshooting to the command line in this task.",
 		"When diagnosing scripts/labels.ts for the current request",
-		"Read-only request about scripts/labels.ts",
-		"Verify the fix without editing any files.",
+		"Read-only troubleshooting of scripts/labels.ts",
+		"Diagnose the script without editing any files.",
 		"When diagnosing under a no-file-change constraint",
 		"El usuario pidió ejecutar el comando y explicar el fallo.",
 		"La usuaria solicitó un diagnóstico.",
-		"En esta ejecución Bun confirmó que LABEL_TRAY estaba ausente.",
 		"Esta solicitud fue solo de diagnóstico.",
-		"Ejecutar el comando sin cambiar archivos.",
+		"El usuario solicitó ejecutar el script sin cambiar archivos.",
 		"El alcance de ESTA EJECUCIÓN se limita al diagnóstico.",
 	])("finds %s", (text) => {
 		expect(aboutOneRequest(text)).toBe(true);
@@ -38,6 +37,7 @@ describe("aboutOneRequest", () => {
 		"Las tareas nocturnas no pueden correr en paralelo.",
 		"Never edit files under generated/ by hand.",
 		"Nunca cambiar archivos de la carpeta generated a mano.",
+		...DOMAIN_RULES,
 	])("leaves %s", (text) => {
 		expect(aboutOneRequest(text)).toBe(false);
 	});
@@ -51,7 +51,10 @@ describe("onlyAsksForWork", () => {
 	it.each([
 		["The user asked to run the script and explain the failure."],
 		["The user reported a failure and requested a diagnosis only."],
-		["El usuario pidió un diagnóstico.", "El usuario solicitó el comando."],
+		[
+			"El usuario pidió un diagnóstico.",
+			"El usuario solicitó explicar el comando.",
+		],
 		["Run the script and tell me why it fails. Do not change any file."],
 		["Corre el script y dime por qué falla. No cambies archivos."],
 	])("is true for a request: %s", (...observations) => {
@@ -69,6 +72,12 @@ describe("onlyAsksForWork", () => {
 			"El partner cambió el límite de cuota.",
 			"When a refund is requested, the API answers 202.",
 			"La solicitud de reembolso responde 202.",
+			"The user asked to use integer cents for amounts.",
+			"The owner asked that refunds go through the queue.",
+			"The user asked to avoid default exports.",
+			"El usuario pidió usar la zona UTC en la API.",
+			"El usuario pidió que los reembolsos pasen por la cola.",
+			...DOMAIN_RULES,
 		])
 			expect(onlyAsksForWork([said(text)]), text).toBe(false);
 	});
@@ -76,11 +85,11 @@ describe("onlyAsksForWork", () => {
 	it("is false when one item is a test or a commit", () => {
 		expect(
 			onlyAsksForWork([
-				said("The user asked to fix the test."),
+				said("The user asked why the test fails."),
 				{
 					type: "commit",
 					sha: "a".repeat(40),
-					observation: "The user asked for this fix.",
+					observation: "The user asked why it fails.",
 				},
 			]),
 		).toBe(false);

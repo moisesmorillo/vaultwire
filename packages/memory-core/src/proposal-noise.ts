@@ -37,34 +37,56 @@ const NO_FILE_CHANGE = [
 	"(?:without|no)[ -](?:any )?file[ -](?:changes?|edits?)",
 	"without (?:changing|editing|modifying) (?:any |the |project |repository )*files?",
 	"(?:do not|don't) (?:change|edit|modify) any files?",
+	"not to (?:change|edit|modify) (?:any |the )*files?",
 	"sin (?:cambiar|editar|modificar) (?:los |ningun )?archivos?",
 ];
 
+/** The user as the source of a request. The past tense is on purpose: "asks" starts a rule. */
+const USER_ASKED =
+	"(?:the (?:user|owner) (?:[a-z]+ )?(?:asked|requested|wanted)|(?:el|la) (?:usuario|usuaria) (?:[a-z]+ )?(?:pidio|solicito))";
+
+/** Words that name the work of an agent, and seldom a thing of the project. */
+const AGENT_WORK =
+	"(?:diagnos(?:e|es|is|ing|tic|tico|ticar)|troubleshoot(?:ing)?)";
+
 /**
- * Phrases that tie a text to the request or the run in which the model wrote it. The past tense is
- * on purpose: "when the user asks for a release" is a rule for later.
+ * Words that limit a text to one run or one request. Alone they are normal words of a project:
+ * "the trace ID of the current request goes in every log line".
  */
-const ONE_REQUEST = anyOf(
-	"the (?:user|owner) (?:[a-z]+ )?(?:asked|requested|wanted)",
-	"(?:in|during|for|of|outside|from) (?:this|the current) (?:[a-z-]+ )?(?:run|session|task|request|execution|turn|diagnosis|diagnostic)",
-	"this session",
-	"read-only (?:request|mode|diagnosis|troubleshooting)",
-	"(?:el|la) (?:usuario|usuaria) (?:[a-z]+ )?(?:pidio|solicito)",
-	"esta (?:ejecucion|sesion|peticion|solicitud)",
-	"(?:en|durante|para) (?:esta tarea|este turno|este diagnostico)",
-	"modo de solo lectura",
+const SCOPE = anyOf(
+	"(?:this|the current) (?:[a-z-]+ )?(?:run|session|task|request|execution|turn)",
+	"read-only",
+	"(?:esta|la) (?:ejecucion|sesion|peticion|solicitud|tarea)",
+	"este turno|solo lectura",
 	...NO_FILE_CHANGE,
 );
 
+/** {@link AGENT_WORK} as whole words. */
+const WORK = anyOf(AGENT_WORK);
+
+/** The user asked, in one sentence, for work that only an agent does. */
+const ASKED_FOR_WORK = anyOf(
+	`${USER_ASKED}\\b[^.]*\\b(?:${[
+		AGENT_WORK,
+		"(?:run|execute) (?:the|a|this) (?:command|script)",
+		"(?:ejecutar|correr) (?:el|un|este) (?:comando|script)",
+		...NO_FILE_CHANGE,
+	].join("|")})`,
+);
+
 /**
- * An observation that reports a request, and not a statement. It names the user, because a rule can
- * hold the same verbs: "when a refund is requested, the API answers 202".
+ * An observation that reports a request for work of the agent. It starts with the user or it is an
+ * order to change no file, because the model also quotes rules: "after the user requested a
+ * refund, create a credit note".
  */
-const REQUEST = anyOf(
-	"the (?:user|owner)\\b.*\\b(?:asked|requested|wanted)",
-	"(?:el|la) (?:usuario|usuaria)\\b.*\\b(?:pidio|solicito)",
-	"no (?:cambies|edites|modifiques) (?:los |ningun )?archivos?",
-	...NO_FILE_CHANGE,
+const REQUEST = new RegExp(
+	`^\\W*(?:the (?:user|owner)|(?:el|la) (?:usuario|usuaria))\\b.*\\b(?:asked|requested|wanted|pidio|solicito)\\b.*\\b(?:${[
+		AGENT_WORK,
+		"why|how|explain(?:ing)?|explicar|por que|como",
+		...NO_FILE_CHANGE,
+	].join(
+		"|",
+	)})\\b|\\b(?:do not|don't) (?:change|edit|modify) any files?\\b|\\bno (?:cambies|edites|modifiques) (?:los |ningun )?archivos?\\b`,
 );
 
 /** Words of a rule or a decision that stays. A request that holds one can state a rule. */
@@ -91,9 +113,24 @@ export function asksToRemember(evidence: MemoryCandidate["evidence"]): boolean {
 	);
 }
 
-/** Whether `text` speaks about the request or the run of its author, and not about the project. */
+/**
+ * Whether `text` speaks about the request or the run of its author, and not about the project. It
+ * needs a word about the work of an agent next to each word such as "session" or "request". A lost
+ * decision is worse than one useless record, so an unclear text gives `false`.
+ */
 export function aboutOneRequest(text: string): boolean {
-	return ONE_REQUEST.test(fold(text));
+	const folded = fold(text);
+	return (
+		ASKED_FOR_WORK.test(folded) || (SCOPE.test(folded) && WORK.test(folded))
+	);
+}
+
+/** Whether a user statement of the evidence holds a word of a rule or a decision that stays. */
+export function statesRule(evidence: MemoryCandidate["evidence"]): boolean {
+	return evidence.some(
+		(item) =>
+			item.type === "user_statement" && STANDING.test(fold(item.observation)),
+	);
 }
 
 /**

@@ -17,6 +17,7 @@ import {
 	asksToRemember,
 	onlyAsksForWork,
 	recalledNameIn,
+	statesRule,
 } from "@memory-core/proposal-noise";
 import { commitExists, hasChanges } from "@memory-core/repository";
 import type { MemoryRuntime } from "@memory-core/runtime";
@@ -85,10 +86,11 @@ type NoiseRefusal = Extract<ProposeResult, { status: "rejected" }>;
 
 /**
  * Refuse a candidate that no later session needs, or return `undefined`:
- * - The condition or the learning speaks about one request ({@link aboutOneRequest}).
+ * - The condition or the learning speaks about one request ({@link aboutOneRequest}), and no user
+ *   statement holds a rule ({@link statesRule}).
  * - The evidence only asks for work ({@link onlyAsksForWork}), and the checkout has no change. A
  *   changed file can be a fix that no test shows.
- * - A recalled memory holds the same specific name ({@link recalledNameIn}). A candidate with
+ * - A memory that this turn recalled holds the same specific name ({@link recalledNameIn}). A candidate with
  *   `replaces` corrects that memory, and a user statement can bring a new fact, so both pass.
  *
  * A candidate that the user asked to remember ({@link asksToRemember}) always passes.
@@ -100,7 +102,7 @@ async function noiseRefusal(
 ): Promise<NoiseRefusal | undefined> {
 	if (asksToRemember(candidate.evidence)) return undefined;
 	const text = `${candidate.condition}\n${candidate.learning}`;
-	if (aboutOneRequest(text))
+	if (!statesRule(candidate.evidence) && aboutOneRequest(text))
 		return {
 			status: "rejected",
 			reason: "one_request_only",
@@ -293,7 +295,7 @@ function wireRecalledIds(
  * 3. A bound repository and a current turn of this session.
  * 4. `recalled_ids` that this turn recalled. A foreign ID fails.
  * 5. A `learning` that is not the condition or conclusion of a snippet that this session
- *    recalled in any turn.
+ *    recalled in any turn. The session keeps a fingerprint of each text for this check only.
  * 6. Evidence that is not only recalled text.
  * 7. A candidate that no later session needs ({@link noiseRefusal}).
  * 8. Adapter attestation of each evidence item.

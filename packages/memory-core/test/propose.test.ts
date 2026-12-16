@@ -14,6 +14,7 @@ import { observeTest, proposeCandidate } from "@memory-core/propose";
 import { automaticRecall, rememberRecalled } from "@memory-core/recall";
 import { updateSession } from "@memory-core/session";
 import { listStaged } from "@memory-core/staging";
+import { DOMAIN_RULES } from "@memory-core/test-fixtures/domain-rules";
 import {
 	EPOCH,
 	ETAG_A,
@@ -302,7 +303,7 @@ describe("proposeCandidate", () => {
 		const { runtime, repository } = await recalledTurn();
 		const input = candidate({
 			evidence: [
-				{ type: "user_statement", observation: "The user asked for a fix." },
+				{ type: "user_statement", observation: "The user asked why it fails." },
 			],
 		});
 		const context = session(repository.path);
@@ -315,6 +316,82 @@ describe("proposeCandidate", () => {
 		expect(await proposeCandidate(runtime, context, input)).toMatchObject({
 			status: "staged",
 		});
+	});
+
+	it.each(DOMAIN_RULES)("stages the stated decision: %s", async (rule) => {
+		const { runtime, repository } = await recalledTurn();
+		const said = { type: "user_statement", observation: "The owner said so." };
+		for (const patch of [
+			{ learning: rule, evidence: [said] },
+			{ condition: rule, evidence: [said] },
+			// The model often quotes the user.
+			{ learning: rule, evidence: [{ ...said, observation: rule }] },
+		])
+			expect(
+				await proposeCandidate(
+					runtime,
+					session(repository.path),
+					candidate(patch),
+				),
+			).toMatchObject({ status: "staged" });
+	});
+
+	it("stages a decision about the work of an agent when the evidence states a rule", async () => {
+		const { runtime, repository } = await recalledTurn();
+		expect(
+			await proposeCandidate(
+				runtime,
+				session(repository.path),
+				candidate({
+					learning: "Do the diagnosis without changing any files.",
+					evidence: [
+						{
+							type: "user_statement",
+							observation: "The team decided that a diagnosis is read-only.",
+						},
+					],
+				}),
+			),
+		).toMatchObject({ status: "staged" });
+	});
+
+	it("compares names only with the memories of the current turn", async () => {
+		const known = {
+			...SNIPPET,
+			condition: "When the export stops with LedgerStaleError",
+		};
+		let reply = [known];
+		const fixture = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply(reply),
+		});
+		const context = session(fixture.repository.path);
+		/** Open the turn `turnId` with its automatic recall. */
+		const open = (turnId: string) =>
+			automaticRecall(fixture.runtime, {
+				...context,
+				turnId,
+				prompt: "check LedgerStaleError",
+				startedAt: freezeMonotonic(fixture.runtime),
+			});
+		await open("turn-1");
+		const input = candidate({
+			learning: "LedgerStaleError went away with another snapshot.",
+			evidence: [
+				{
+					type: "commit",
+					sha: fixture.repository.commit,
+					observation: "Passed.",
+				},
+			],
+		});
+		expect(
+			await proposeCandidate(fixture.runtime, context, input),
+		).toMatchObject({ reason: "already_in_memory" });
+		reply = [];
+		await open("turn-2");
+		expect(
+			await proposeCandidate(fixture.runtime, context, input),
+		).toMatchObject({ status: "staged" });
 	});
 
 	it("stages what the user asked to remember", async () => {
