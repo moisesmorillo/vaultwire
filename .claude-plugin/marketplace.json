@@ -1,0 +1,12 @@
+{
+	"name": "vaultwire",
+	"description": "Plugins for a Vaultwire service.",
+	"owner": { "name": "Vaultwire" },
+	"plugins": [
+		{
+			"name": "vaultwire-memory",
+			"description": "Project memory: recall before each prompt, staged candidates sent at turn end.",
+			"source": { "source": "npm", "package": "vaultwire-memory" }
+		}
+	]
+}

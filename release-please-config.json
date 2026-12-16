@@ -24,6 +24,27 @@
 			"include-component-in-tag": true,
 			"tag-separator": "-",
 			"package-name": "@vaultwire/worker"
+		},
+		"packages": {
+			"component": "vaultwire-memory",
+			"release-type": "simple",
+			"include-component-in-tag": true,
+			"tag-separator": "-",
+			"exclude-paths": ["packages/protocol"],
+			"changelog-path": "memory/CHANGELOG.md",
+			"initial-version": "0.1.0",
+			"extra-files": [
+				{
+					"type": "json",
+					"path": "memory/package.json",
+					"jsonpath": "$.version"
+				},
+				{
+					"type": "json",
+					"path": "/.agents/plugins/marketplace.json",
+					"jsonpath": "$.plugins[0].source.version"
+				}
+			]
 		}
 	}
 }

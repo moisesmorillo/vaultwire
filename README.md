@@ -203,6 +203,10 @@ Keep one sync owner per device. Never let two sync tools write the same live vau
 
 See [`docs/packed-export-restore.md`](docs/packed-export-restore.md) to verify a packed backup and restore current files into a new local vault. It does not restore the service vault. See [`docs/f4-coexistence-trial.md`](docs/f4-coexistence-trial.md) for the iCloud-specific F4 trial procedure.
 
+## Project memory for coding agents
+
+The npm package `vaultwire-memory` connects Claude Code, Codex and Pi to the project memory of your Vaultwire service. See [its README](packages/memory/README.md) for the install commands. The service must have memory turned on.
+
 ## Run your own
 
 You need a Cloudflare account with a zone, Workers, R2 and Zero Trust Access.

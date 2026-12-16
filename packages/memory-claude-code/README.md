@@ -65,6 +65,9 @@ version does not know the events, and the check then shows the second line.
 
 ## Install from a built checkout
 
+To use the plugin, install the npm package instead. See `packages/memory/README.md`. This section
+is for work on the plugin.
+
 Bundles are not in the repository. Build them, then load the plugin folder:
 
 ```sh

@@ -7,6 +7,7 @@ This matrix lists the host versions and events that the memory host packages wer
 | Package | `packages/memory-claude-code` | `packages/memory-pi` | `packages/memory-codex` |
 | Verified version | 2.1.348 | 1.10.0 | 0.177.4 |
 | Process of the events | Plugin MCP server (`mcp_tool` hooks). `SessionStart` is a command | Pi process | Plugin MCP server (`mcp_tool` hooks). `SessionStart` is a command |
+| Install | `claude plugin install vaultwire-memory --marketplace moisesmorillo/vaultwire` | `pi install npm:vaultwire-memory` | `codex plugin marketplace add moisesmorillo/vaultwire`, and then `codex plugin add vaultwire-memory@vaultwire` |
 | Install from a built checkout | `--plugin-dir` for one session, or a local marketplace and `claude plugin install` | `pi install ./packages/memory-pi` | A local marketplace and `codex plugin add` |
 | Steps beyond the browser consent | None | None | The Codex hook trust review |
 | Automatic recall | `UserPromptSubmit`, `hookSpecificOutput.additionalContext` | `before_agent_start`, one hidden message | `UserPromptSubmit`, `hookSpecificOutput.additionalContext` |
