@@ -52,6 +52,32 @@ export interface IsolatedHome {
 	repositories: Record<SyntheticProject, string>;
 }
 
+/** Source files of each synthetic checkout that the output of a failed command can name. */
+const FAILURE_FILES = 64;
+
+/** Path of the synthetic source file number `index`, which Git tracks in each checkout. */
+export function failurePath(index: number): string {
+	return `src/client/part-${index % FAILURE_FILES}.ts`;
+}
+
+/**
+ * Write the files that a failure signature needs and let Git track them. A signature holds a path
+ * or a test name only when the checkout has it.
+ */
+async function writeTrackedFiles(path: string): Promise<void> {
+	const files: Record<string, string> = {
+		"src/client/socket.ts": "export const socket = 1;\n",
+		"test/client.test.ts": 'it("keeps the socket", () => {});\n',
+	};
+	for (let index = 0; index < FAILURE_FILES; index += 1)
+		files[failurePath(index)] = `export const part = ${index};\n`;
+	for (const folder of ["src/client", "test"])
+		await mkdir(join(path, folder), { recursive: true });
+	for (const [name, text] of Object.entries(files))
+		await writeFile(join(path, name), text);
+	git(path, "add", "-A");
+}
+
 /** Run one Git command in `cwd` with a synthetic author, so no user Git identity is read. */
 export function git(cwd: string, ...args: string[]): void {
 	execFileSync("git", args, {
@@ -87,7 +113,8 @@ export async function createIsolatedHome(label: string): Promise<IsolatedHome> {
 		await mkdir(path, { recursive: true });
 		git(path, "init", "-q", "-b", "main");
 		git(path, "remote", "add", "origin", SYNTHETIC_REMOTES[project]);
-		git(path, "commit", "-q", "--allow-empty", "-m", "fixture");
+		await writeTrackedFiles(path);
+		git(path, "commit", "-q", "-m", "fixture");
 		repositories[project] = path;
 	}
 	return { root, home, memoryHome, hostConfig, repositories };
