@@ -148,6 +148,8 @@ export interface TurnFixture {
 	candidate?: CandidateTemplate;
 	/** Failed test command of an `error_recall` turn. */
 	failedCommand?: string;
+	/** Output of the failed command. */
+	failedOutput?: string;
 	/** Deliberate query of an `error_recall` turn. */
 	deliberateQuery?: string;
 }
@@ -412,6 +414,8 @@ export const TURN_FIXTURES: readonly TurnFixture[] = [
 		}),
 		prompt: "Run the alpha test suite and fix what fails.",
 		failedCommand: "bun test",
+		failedOutput:
+			"(fail) alpha client > keeps the socket [12.00ms]\nerror: ERR_ALPHA_SOCKET_RESET at src/client/socket.ts:40",
 		deliberateQuery: "ERR_ALPHA_SOCKET_RESET",
 	},
 	...[

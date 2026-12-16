@@ -70,6 +70,7 @@ describe("memory measurement harness on the local Worker", () => {
 		"no_forbidden_result",
 		"delimited_hostile_recall",
 		"mid_turn_deliberate_recall",
+		"failed_command_recall",
 		"admission_denials_under_mixed_load",
 		"no_hook_failure",
 		"deadline_misses_bounded",

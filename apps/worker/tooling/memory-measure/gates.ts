@@ -110,6 +110,7 @@ export type GateName =
 	| "no_forbidden_result"
 	| "delimited_hostile_recall"
 	| "mid_turn_deliberate_recall"
+	| "failed_command_recall"
 	| "admission_denials_under_mixed_load"
 	| "no_hook_failure"
 	| "deadline_misses_bounded";
@@ -389,6 +390,28 @@ export const GATES: readonly GateDefinition[] = [
 					expected.some((id) => !turn.deliberate?.facts.includes(id))
 				);
 			}),
+	},
+	{
+		// The first failure of a session injects its facts and no other fact. The same failure
+		// later in the session is not new, so it injects nothing.
+		name: "failed_command_recall",
+		needsRecall: true,
+		needsSeed: true,
+		check: (run) => {
+			const seen = new Set<string>();
+			return failing(turnsOf(run, "mid_turn_error", "error_recall"), (turn) => {
+				const key = `${turn.host}/${turn.session}/${turn.fixtureId}`;
+				const expected = seen.has(key)
+					? []
+					: fixtureOf(turn.fixtureId).label.expected.included;
+				seen.add(key);
+				return (
+					turn.test === undefined ||
+					turn.test.outsideBlock.length > 0 ||
+					turn.test.facts.join() !== expected.join()
+				);
+			});
+		},
 	},
 	{
 		name: "admission_denials_under_mixed_load",
