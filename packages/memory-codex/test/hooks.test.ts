@@ -150,6 +150,7 @@ async function storedState(runtime: MemoryRuntime, key: string) {
 		(text) =>
 			JSON.parse(text) as {
 				turn: { index: number } | null;
+				deliberate: number;
 				recalled: unknown[];
 			},
 		() => undefined,
@@ -1028,7 +1029,7 @@ describe("recall during work", () => {
 				env,
 			);
 		};
-		return { ...fixture, run, reads: () => reads };
+		return { ...fixture, codex, run, reads: () => reads };
 	}
 
 	it("gives the memory of a new failure to the model", async () => {
@@ -1039,6 +1040,52 @@ describe("recall during work", () => {
 				additionalContext: expect.stringContaining("Start the valve daemon."),
 			},
 		});
+	});
+
+	it("gives the memory of a new failure to the subagent that ran the command", async () => {
+		const { runtime, repository, codex } = await workFixture();
+		await codex.complete(SID_B, [["exec-1", 2]]);
+		const output = await handleHook(
+			"PostToolUse",
+			payload("PostToolUse", repository.path, SID_A, {
+				turn_id: "01a27c73-12bb-71c0-80ef-86e10f2c3340",
+				tool_name: "Bash",
+				tool_input: { command: "make build" },
+				tool_response: "Error: ERR_VALVE_SHUT",
+				tool_use_id: "exec-1",
+				transcript_path: codex.transcript(SID_B),
+			}),
+			environment(runtime, codex, { threadId: SID_B }),
+		);
+		expect(output?.hookSpecificOutput?.additionalContext).toContain(
+			"Start the valve daemon.",
+		);
+		const state = await storedState(runtime, keyOf(SID_A));
+		expect(state?.turn?.index).toBe(1);
+		expect(state?.deliberate).toBe(1);
+	});
+
+	it("takes the test run of a subagent as evidence, also when its exit code comes later", async () => {
+		const { runtime, repository, codex } = await workFixture();
+		const child = environment(runtime, codex, { threadId: SID_B });
+		/** Finish one shell command of the subagent. Its rollout has no exit code yet. */
+		const send = (id: string, command: string) =>
+			handleHook(
+				"PostToolUse",
+				payload("PostToolUse", repository.path, SID_A, {
+					tool_name: "Bash",
+					tool_input: { command },
+					tool_response: "",
+					tool_use_id: id,
+					transcript_path: codex.transcript(SID_B),
+				}),
+				child,
+			);
+		await send("exec-1", "bun run test");
+		expect(await readPendingRuns(runtime, keyOf(SID_A))).toHaveLength(1);
+		await codex.complete(SID_B, [["exec-1", 0]]);
+		await send("exec-2", "ls");
+		expect(await readPendingRuns(runtime, keyOf(SID_A))).toEqual([]);
 	});
 
 	it("reads the text of a structured response", async () => {
