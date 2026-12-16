@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.27.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.27.0...worker-v2.27.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **worker:** recall without Vectorize when the local vectors are complete (OAB-76.20) ([e811bcd](https://github.com/moisesmorillo/vaultwire/commit/e811bcd62598f3e1b8d53febf87d0eaf38bc9740))
+
 ## [2.27.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.26.0...worker-v2.27.0) (2026-12-16)
 
 
