@@ -483,7 +483,7 @@ describe("automaticRecall when memory stops", () => {
 		});
 		const first = heldTurn(runtime, repository.path, "parseRemote", "t1");
 		const { warning } = await automaticRecall(runtime, first);
-		expect(warning).toContain("gave no memory for this prompt");
+		expect(warning).toContain("gave no memory this time");
 		expect(await automaticRecall(runtime, { ...first, turnId: "t2" })).toEqual(
 			{},
 		);
