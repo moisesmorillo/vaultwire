@@ -148,4 +148,18 @@ describe("createKeptClient", () => {
 		expect(service.seen[0]?.method).toBe("GET");
 		expect(service.seen[0]?.headers.authorization).toBeUndefined();
 	});
+
+	it("does not warm an origin that already has a connection", async () => {
+		const service = await countedService();
+		const client = createKeptClient();
+		await post(client, service.origin + MEMORY_PATHS.handshake);
+		// The recall starts in the same moment, so a warm request would take its connection.
+		await Promise.all([
+			client.warm(service.origin),
+			post(client, service.origin + MEMORY_PATHS.recall),
+		]);
+		client.close();
+		expect(service.sockets).toHaveLength(1);
+		expect(service.seen).toHaveLength(2);
+	});
 });

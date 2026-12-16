@@ -68,7 +68,10 @@ export interface KeptClientOptions {
 export interface KeptClient {
 	/** Drop-in `fetch` for the requests of the memory core: text bodies and no redirect. */
 	fetch: typeof fetch;
-	/** Open a connection to `origin` before the first request needs it. It never throws. */
+	/**
+	 * Open a connection to `origin` before the first request needs it. It sends nothing when one
+	 * is open, because the warm request could then take it from that request. It never throws.
+	 */
 	warm: (origin: string) => Promise<void>;
 	/** Close the idle connections and let the open requests end. */
 	close: () => void;
@@ -100,6 +103,16 @@ function closeIdle(agents: Agents): void {
 	for (const agent of [agents.plain, agents.tls])
 		for (const sockets of Object.values(agent.freeSockets))
 			for (const socket of sockets ?? []) socket.destroy();
+}
+
+/** Whether `agents` hold an idle or a used connection to `origin`. */
+function connectedTo(agents: Agents, origin: URL): boolean {
+	const secure = origin.protocol === "https:";
+	const agent = secure ? agents.tls : agents.plain;
+	const name = `${origin.hostname}:${origin.port || (secure ? 443 : 80)}:`;
+	return [agent.freeSockets, agent.sockets].some((pool) =>
+		Object.keys(pool).some((key) => key.startsWith(name)),
+	);
 }
 
 /** Create one client. It opens no connection until the first request or {@link KeptClient.warm}. */
@@ -233,6 +246,7 @@ export function createKeptClient(options: KeptClientOptions = {}): KeptClient {
 		fetch: send as typeof fetch,
 		warm: async (origin) => {
 			try {
+				if (connectedTo(currentAgents(), new URL(origin))) return;
 				await send(`${origin}${WARM_PATH}`, {
 					signal: AbortSignal.timeout(WARM_TIMEOUT_MS),
 				});
