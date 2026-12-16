@@ -1,0 +1,151 @@
+import type { Socket } from "node:net";
+import {
+	createKeptClient,
+	KEEP_CONNECTION_MS,
+	type RequestTiming,
+} from "@memory-core/connection";
+import { MEMORY_PATHS } from "@memory-core/oauth";
+import { startFakeService } from "@memory-core/test-fixtures/service";
+import { describe, expect, it } from "vitest";
+
+/** Start a service that answers the memory routes, and count its connections. */
+async function countedService() {
+	const service = await startFakeService({
+		[`POST ${MEMORY_PATHS.recall}`]: () => ({ status: 200, body: { ok: 1 } }),
+		[`POST ${MEMORY_PATHS.capture}`]: () => ({ status: 200, body: { ok: 1 } }),
+		[`POST ${MEMORY_PATHS.token}`]: () => ({ status: 200, body: { ok: 1 } }),
+	});
+	const sockets: Socket[] = [];
+	service.server.on("connection", (socket) => sockets.push(socket));
+	service.server.keepAliveTimeout = 60_000;
+	return { ...service, sockets };
+}
+
+/** POST an empty JSON object to `path` with `client`. */
+function post(
+	client: ReturnType<typeof createKeptClient>,
+	url: string,
+	signal?: AbortSignal,
+) {
+	return client.fetch(url, {
+		method: "POST",
+		headers: { authorization: "Bearer t", "content-type": "application/json" },
+		body: "{}",
+		signal,
+	});
+}
+
+describe("createKeptClient", () => {
+	it("sends two recalls on one connection and reports the phases", async () => {
+		const service = await countedService();
+		const timings: RequestTiming[] = [];
+		const client = createKeptClient({ onTiming: (item) => timings.push(item) });
+		for (let index = 0; index < 2; index += 1) {
+			const reply = await post(client, service.origin + MEMORY_PATHS.recall);
+			expect(reply.status).toBe(200);
+			expect(await reply.json()).toEqual({ ok: 1 });
+		}
+		client.close();
+		expect(service.sockets).toHaveLength(1);
+		expect(service.seen[0]?.headers.authorization).toBe("Bearer t");
+		expect(
+			timings.map((item) => [item.path, item.reused, item.status]),
+		).toEqual([
+			[MEMORY_PATHS.recall, false, 200],
+			[MEMORY_PATHS.recall, true, 200],
+		]);
+		for (const item of timings)
+			for (const phase of [item.connect_ms, item.send_ms, item.wait_ms])
+				expect(phase).toBeGreaterThanOrEqual(0);
+	});
+
+	it("never reuses a connection for a token or a capture request", async () => {
+		const service = await countedService();
+		const client = createKeptClient();
+		await post(client, service.origin + MEMORY_PATHS.recall);
+		await post(client, service.origin + MEMORY_PATHS.token);
+		await post(client, service.origin + MEMORY_PATHS.capture);
+		client.close();
+		expect(service.sockets).toHaveLength(3);
+	});
+
+	it("sends a recall again when the server closed the kept connection", async () => {
+		const service = await countedService();
+		const client = createKeptClient();
+		await post(client, service.origin + MEMORY_PATHS.recall);
+		// The server resets the connection at the next bytes, before any reply.
+		service.sockets[0]?.removeAllListeners("data");
+		service.sockets[0]?.on("data", () => service.sockets[0]?.resetAndDestroy());
+		const reply = await post(client, service.origin + MEMORY_PATHS.recall);
+		client.close();
+		expect(reply.status).toBe(200);
+		expect(service.sockets).toHaveLength(2);
+	});
+
+	it("does not send again when a new connection fails", async () => {
+		const service = await countedService();
+		service.server.removeAllListeners("request");
+		let requests = 0;
+		service.server.on("request", (request) => {
+			requests += 1;
+			request.socket.resetAndDestroy();
+		});
+		const client = createKeptClient();
+		await expect(
+			post(client, service.origin + MEMORY_PATHS.recall),
+		).rejects.toThrow();
+		client.close();
+		expect(requests).toBe(1);
+	});
+
+	it("opens a new connection after the keep time on the wall clock", async () => {
+		const service = await countedService();
+		let now = 1_000_000;
+		const client = createKeptClient({ now: () => now });
+		await post(client, service.origin + MEMORY_PATHS.recall);
+		now += KEEP_CONNECTION_MS + 1;
+		await post(client, service.origin + MEMORY_PATHS.recall);
+		client.close();
+		expect(service.sockets).toHaveLength(2);
+	});
+
+	it("stops at the abort signal and reports an aborted request", async () => {
+		const service = await startFakeService({
+			[`POST ${MEMORY_PATHS.recall}`]: () => ({ hang: true }),
+		});
+		const timings: RequestTiming[] = [];
+		const client = createKeptClient({ onTiming: (item) => timings.push(item) });
+		await expect(
+			post(
+				client,
+				service.origin + MEMORY_PATHS.recall,
+				AbortSignal.timeout(100),
+			),
+		).rejects.toThrow();
+		client.close();
+		expect(timings[0]?.status).toBeNull();
+		expect(timings[0]?.wait_ms).toBeGreaterThan(0);
+	});
+
+	it("follows no redirect", async () => {
+		const service = await startFakeService({
+			[`POST ${MEMORY_PATHS.recall}`]: () => ({ status: 307 }),
+		});
+		const client = createKeptClient();
+		const reply = await post(client, service.origin + MEMORY_PATHS.recall);
+		client.close();
+		expect(reply.status).toBe(307);
+		expect(service.seen).toHaveLength(1);
+	});
+
+	it("warms one connection that the first recall then uses", async () => {
+		const service = await countedService();
+		const client = createKeptClient();
+		await client.warm(service.origin);
+		await post(client, service.origin + MEMORY_PATHS.recall);
+		client.close();
+		expect(service.sockets).toHaveLength(1);
+		expect(service.seen[0]?.method).toBe("GET");
+		expect(service.seen[0]?.headers.authorization).toBeUndefined();
+	});
+});

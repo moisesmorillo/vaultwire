@@ -10,12 +10,17 @@ import { activeBinding, sessionIdentity } from "@memory-core/binding";
 import { trackPendingWork } from "@memory-core/flush";
 import { formatReference } from "@memory-core/format";
 import { wireTurnId } from "@memory-core/ids";
+import { claimNotice } from "@memory-core/notices";
 import { accessToken } from "@memory-core/oauth";
 import { DEFAULT_ENROLL_COMMAND } from "@memory-core/program";
-import { extractQueryTerms } from "@memory-core/query-terms";
+import {
+	extractPromptTerms,
+	extractQueryTerms,
+} from "@memory-core/query-terms";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { recall } from "@memory-core/service";
 import {
+	currentSession,
 	MAX_DELIBERATE_PER_TURN,
 	MAX_RECALLED_FINGERPRINTS,
 	MAX_RECALLED_PER_TURN,
@@ -72,12 +77,18 @@ export interface RecallTurn extends SessionContext {
 	enrollCommand?: string;
 }
 
-/** Output of one automatic recall. Both fields are absent when the hook injects nothing. */
+/** User line for a session whose recalls the server refuses at a limit. */
+const RECALL_LIMIT_WARNING =
+	"Vaultwire memory reached its recall limit, so prompts of this session can get no memory. Start a new session when this matters.";
+
+/** Output of one automatic recall. Each field is absent when there is nothing to give. */
 export interface RecallOutcome {
 	/** Delimited reference block for the model. */
 	context?: string;
 	/** One-time notice for the user, for example how to enroll. */
 	notice?: string;
+	/** One-time line for the user only, for example at the recall limit. */
+	warning?: string;
 }
 
 /** Merge `snippets` into the recalled list of the turn, without duplicates, at most nine. */
@@ -186,6 +197,65 @@ async function markNoticeShown(
 	}));
 }
 
+/** `state` with the next turn open under the wire form of `turnId`, and empty turn counts. */
+function startTurn(state: SessionState, turnId: string): SessionState {
+	return {
+		...state,
+		turn: { index: (state.turn?.index ?? 0) + 1, id: wireTurnId(turnId) },
+		deliberate: 0,
+		recalled: [],
+	};
+}
+
+/**
+ * Whether the host turn `turnId` is open in the stored state of `context`: `started`,
+ * `other_turn` when an earlier or later turn is open, or `no_turn` when the session has none.
+ */
+export async function turnStarted(
+	runtime: MemoryRuntime,
+	context: SessionContext,
+	turnId: string,
+): Promise<"started" | "other_turn" | "no_turn"> {
+	const turn = (await currentSession(runtime, context))?.turn ?? null;
+	if (turn === null) return "no_turn";
+	return turn.id === wireTurnId(turnId) ? "started" : "other_turn";
+}
+
+/**
+ * Open the first turn of a session whose prompt event never came, for example because the
+ * memory server was not ready. A later event of the same turn calls it, so `memory_propose` and
+ * `memory_recall` work in that turn. It runs no recall, and it never replaces an open turn.
+ * Returns whether it opened one.
+ */
+export async function openMissedTurn(
+	runtime: MemoryRuntime,
+	context: SessionContext,
+	turnId: string,
+): Promise<boolean> {
+	if ((await turnStarted(runtime, context, turnId)) !== "no_turn") return false;
+	const active = await activeBinding(runtime, context.cwd);
+	if (!active.ok) return false;
+	let opened = false;
+	await updateSession(runtime, context, (current) => {
+		if (current.turn !== null || current.stopped !== null) return current;
+		if (
+			current.binding_id !== null &&
+			current.binding_id !== active.binding.binding_id
+		)
+			return current;
+		opened = true;
+		const { identity } = current;
+		return {
+			...startTurn(current, turnId),
+			binding_id: active.binding.binding_id,
+			// A prepared identity of another repository goes away, as in a normal first turn.
+			identity:
+				identity?.binding_id === active.binding.binding_id ? identity : null,
+		};
+	});
+	return opened;
+}
+
 /** Body of {@link automaticRecall}. It checks `signal` before each state write. */
 async function recallWithin(
 	runtime: MemoryRuntime,
@@ -194,7 +264,7 @@ async function recallWithin(
 	signal: AbortSignal,
 ): Promise<RecallOutcome> {
 	const active = await activeBinding(runtime, turn.cwd);
-	const query = extractQueryTerms(turn.prompt);
+	const query = extractPromptTerms(turn.prompt);
 	// One secret read serves the handshake and the recall. It runs with the state write.
 	const reading =
 		active.ok && query !== null
@@ -202,15 +272,7 @@ async function recallWithin(
 			: Promise.resolve(null);
 	let notice: string | undefined;
 	const state = await updateSession(runtime, turn, (current) => {
-		const next = {
-			...current,
-			turn: {
-				index: (current.turn?.index ?? 0) + 1,
-				id: wireTurnId(turn.turnId),
-			},
-			deliberate: 0,
-			recalled: [],
-		};
+		const next = startTurn(current, turn.turnId);
 		const bindingId = active.ok ? active.binding.binding_id : null;
 		// A prepared identity fixes no project. Only the first prompt does, so a prepared
 		// identity of another repository goes away here.
@@ -252,6 +314,12 @@ async function recallWithin(
 			budget_ms: Math.min(MAX_RECALL_BUDGET_MS, budget),
 		},
 	});
+	if (
+		!result.ok &&
+		result.error?.error === "capped" &&
+		(await claimNotice(runtime, "recall_limit", turn.hostSessionId))
+	)
+		return { warning: RECALL_LIMIT_WARNING };
 	if (!result.ok || signal.aborted) return {};
 	const snippets = result.value.snippets;
 	if (snippets.length === 0) return {};

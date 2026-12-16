@@ -189,15 +189,12 @@ export async function takeRetryReport(
 		);
 		return total === undefined
 			? undefined
-			: reportMessage(
-					{
-						acknowledged: total.acknowledged,
-						pending: { uncertain: 0, deferred: 0 },
-						acknowledged_not_deleted: 0,
-						unresolved: total.unresolved,
-					},
-					"Vaultwire memory, background retry",
-				);
+			: reportMessage({
+					acknowledged: total.acknowledged,
+					pending: { uncertain: 0, deferred: 0 },
+					acknowledged_not_deleted: 0,
+					unresolved: total.unresolved,
+				});
 	} catch {
 		return undefined;
 	}

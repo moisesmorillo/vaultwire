@@ -48,7 +48,7 @@ describe("retry reports", () => {
 		await recordRetryReport(runtime, CURRENT, failed(1));
 		await recordRetryReport(runtime, CURRENT, { ...failed(2), unresolved: 1 });
 		expect(await takeRetryReport(runtime, CURRENT, alive)).toBe(
-			"Vaultwire memory, background retry: 3 failed, 1 need owner review.",
+			"Vaultwire memory: 3 failed, 1 need owner review.",
 		);
 		expect(await takeRetryReport(runtime, CURRENT, alive)).toBeUndefined();
 	});
@@ -69,7 +69,7 @@ describe("retry reports", () => {
 		const thread = `codex-${LIVE_PID}-0123456789abcdef`;
 		await recordRetryReport(runtime, thread, failed(7));
 		expect(await takeRetryReport(runtime, CURRENT, alive)).toBe(
-			"Vaultwire memory, background retry: 1 failed.",
+			"Vaultwire memory: 1 failed.",
 		);
 		// Another live thread keeps its own report.
 		expect(
@@ -78,9 +78,9 @@ describe("retry reports", () => {
 				`codex-${LIVE_PID}-fedcba9876543210`,
 				alive,
 			),
-		).toBe("Vaultwire memory, background retry: 5 failed.");
+		).toBe("Vaultwire memory: 5 failed.");
 		expect(await takeRetryReport(runtime, thread, alive)).toBe(
-			"Vaultwire memory, background retry: 7 failed.",
+			"Vaultwire memory: 7 failed.",
 		);
 	});
 

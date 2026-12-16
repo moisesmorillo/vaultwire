@@ -249,7 +249,7 @@ function untilAborted<T>(
 
 /**
  * Return a usable access token for `binding`, or `null`. Refreshes under a per-binding lock
- * when the token expires within 30 seconds. After the lock, it reads the tokens again, so two
+ * when the token expires within `marginMs` (default 30 seconds). After the lock, it reads the tokens again, so two
  * processes never spend one refresh token twice. A refused refresh keeps the old secret and
  * returns `null`, so the owner sees the grant in `status` and can disconnect it.
  *
@@ -263,11 +263,12 @@ export async function accessToken(
 	runtime: MemoryRuntime,
 	binding: RepositoryBinding,
 	signal?: AbortSignal,
+	marginMs: number = REFRESH_MARGIN_MS,
 ): Promise<string | null> {
 	try {
 		const current = await readTokens(runtime, binding.binding_id);
 		if (!current || signal?.aborted) return null;
-		if (current.expires_at - REFRESH_MARGIN_MS > runtime.now())
+		if (current.expires_at - marginMs > runtime.now())
 			return current.access_token;
 		const lock = join(
 			runtime.directories.state,
@@ -279,7 +280,7 @@ export async function accessToken(
 			async () => {
 				const latest = await readTokens(runtime, binding.binding_id);
 				if (!latest) return null;
-				if (latest.expires_at - REFRESH_MARGIN_MS > runtime.now())
+				if (latest.expires_at - marginMs > runtime.now())
 					return latest.access_token;
 				const refreshed = await requestTokens(
 					runtime,
