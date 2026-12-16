@@ -15,6 +15,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { hostMarkerDirectory, markHost } from "@memory-claude-code/host-marker";
 import type { SessionKeyResult } from "@memory-claude-code/host-process";
 import {
 	inheritedDirectory,
@@ -30,17 +31,19 @@ import {
 } from "@memory-claude-code/payloads";
 import {
 	automaticRecall,
+	checkResident,
 	enrollCommand,
-	flushStaged,
+	handOffStaged,
 	hasStrandedEntries,
-	leftStaged,
 	type MemoryRuntime,
 	observeTest,
+	openMissedTurn,
 	PREPARE_BUDGET_MS,
 	prepareSession,
 	type RetryRequest,
 	type SessionContext,
-	takeRetryReport,
+	takeSendReport,
+	trackPendingWork,
 } from "@vaultwire/memory-core";
 
 /** Notice when no Claude Code process is found above the hook process. */
@@ -102,7 +105,15 @@ export interface HookEnvironment {
 	 * `$CLAUDE_CONFIG_DIR`, else `~/.claude`. Tests set it.
 	 */
 	claudeConfigDir?: string;
+	/** Waits of the {@link PROMPT_CHECK} event. Tests set short ones. */
+	checkLimits?: { firstMs?: number; nextMs?: number };
 }
+
+/**
+ * Name of the check that runs as a command hook beside the prompt event of the memory server.
+ * It reads the same `UserPromptSubmit` payload.
+ */
+export const PROMPT_CHECK = "PromptCheck";
 
 /** Hook events that this plugin handles. */
 const HANDLED_EVENTS: ReadonlySet<string> = new Set<HookEventName>([
@@ -133,17 +144,15 @@ function noticeOutput(notice: string): HookOutput {
 	};
 }
 
-/** Add the retry report `line` to the user text of `output`. The model does not get it. */
-function withRetryReport(
+/** Add `lines` to the user text of `output`. The model does not get them. */
+function withUserLines(
 	output: HookOutput | undefined,
-	line: string | undefined,
+	...lines: Array<string | undefined>
 ): HookOutput | undefined {
-	if (line === undefined) return output;
-	const text = output?.systemMessage;
-	return {
-		...output,
-		systemMessage: text === undefined ? line : `${text} ${line}`,
-	};
+	const text = [output?.systemMessage, ...lines]
+		.filter((line) => line !== undefined)
+		.join(" ");
+	return text === "" ? output : { ...output, systemMessage: text };
 }
 
 /** Name of the file that keeps where the next prune starts. Markers never start with a dot. */
@@ -155,12 +164,13 @@ function noticeDirectory(runtime: MemoryRuntime): string {
 }
 
 /**
- * Remove notice markers and inherited records older than {@link NOTICE_TTL_MS}. Each folder
+ * Remove notice markers, inherited records and host markers older than {@link NOTICE_TTL_MS}. Each folder
  * has its own prune cursor ({@link pruneFolder}). Every failure is ignored.
  */
 async function pruneNotices(runtime: MemoryRuntime): Promise<void> {
 	await pruneFolder(runtime, noticeDirectory(runtime));
 	await pruneFolder(runtime, inheritedDirectory(runtime));
+	await pruneFolder(runtime, hostMarkerDirectory(runtime));
 }
 
 /**
@@ -229,35 +239,36 @@ async function firstNotice(
  * core failure give `undefined`. Without a session key, other events do nothing, and
  * `UserPromptSubmit` shows {@link NO_HOST_NOTICE} once per host session only when the process
  * table shows no Claude Code process. A failed `ps` shows nothing and keeps the notice for later.
+ * {@link PROMPT_CHECK} takes a `UserPromptSubmit` payload and only checks the memory server.
  */
 export async function handleHook(
 	event: string,
 	input: string,
 	environment: HookEnvironment,
 ): Promise<HookOutput | undefined> {
-	if (!HANDLED_EVENTS.has(event)) return undefined;
+	const check = event === PROMPT_CHECK;
+	const name = check ? "UserPromptSubmit" : event;
+	if (!HANDLED_EVENTS.has(name)) return undefined;
 	const parsed = HookPayloadSchema.safeParse(parseJson(input));
-	if (!parsed.success || parsed.data.hook_event_name !== event)
-		return undefined;
+	if (!parsed.success || parsed.data.hook_event_name !== name) return undefined;
 	try {
 		const { session } = environment;
 		if (!session.ok) {
 			if (event === "Stop") await pruneNotices(environment.runtime);
-			return event === "UserPromptSubmit" &&
+			return name === "UserPromptSubmit" &&
 				session.reason === "claude_process" &&
 				(await firstNotice(environment.runtime, parsed.data.session_id))
 				? noticeOutput(NO_HOST_NOTICE)
 				: undefined;
 		}
-		return await dispatch(
-			parsed.data,
-			{
-				sessionKey: session.key,
-				hostSessionId: parsed.data.session_id,
-				cwd: parsed.data.cwd,
-			},
-			environment,
-		);
+		const context = {
+			sessionKey: session.key,
+			hostSessionId: parsed.data.session_id,
+			cwd: parsed.data.cwd,
+		};
+		return check
+			? await checkPrompt(parsed.data, context, environment)
+			: await dispatch(parsed.data, context, environment);
 	} catch {
 		return undefined;
 	}
@@ -362,6 +373,25 @@ async function startSession(
 		);
 }
 
+/**
+ * Check that the memory server opened the turn of this prompt, and give the user one line when
+ * it did not (`checkResident`). A prompt without a `prompt_id` has no name to look for.
+ */
+async function checkPrompt(
+	payload: HookPayload,
+	context: SessionContext,
+	environment: HookEnvironment,
+): Promise<HookOutput | undefined> {
+	if (payload.prompt_id === undefined) return undefined;
+	const line = await checkResident(
+		environment.runtime,
+		context,
+		payload.prompt_id,
+		environment.checkLimits,
+	);
+	return withUserLines(undefined, line);
+}
+
 /** Run the core call of one parsed payload and build its output. */
 async function dispatch(
 	payload: HookPayload,
@@ -371,6 +401,7 @@ async function dispatch(
 	const { runtime } = environment;
 	switch (payload.hook_event_name) {
 		case "SessionStart": {
+			await markHost(runtime, context.sessionKey);
 			if (payload.source === "fork")
 				await startForkRecord(
 					runtime,
@@ -391,10 +422,10 @@ async function dispatch(
 					enrollCommand: environment.enrollCommand,
 				}),
 				recordInherited(payload.transcript_path, context, environment),
-				takeRetryReport(runtime, context.sessionKey),
+				takeSendReport(runtime, context.sessionKey),
 			]);
 			if (outcome.notice)
-				return withRetryReport(noticeOutput(outcome.notice), line);
+				return withUserLines(noticeOutput(outcome.notice), line);
 			const output: HookOutput | undefined = outcome.context
 				? {
 						hookSpecificOutput: {
@@ -403,26 +434,28 @@ async function dispatch(
 						},
 					}
 				: undefined;
-			return withRetryReport(output, line);
+			return withUserLines(output, outcome.warning, line);
 		}
 		case "Stop": {
-			const [report] = await Promise.all([
-				flushStaged(runtime, context),
-				settleInherited(payload.transcript_path, context, environment),
-			]);
-			if (leftStaged(report))
-				environment.startRetry(
-					{ kind: "session", sessionKey: context.sessionKey },
-					context.cwd,
-				);
-			await pruneNotices(runtime);
-			return withRetryReport(
-				report.message ? { systemMessage: report.message } : undefined,
-				await takeRetryReport(runtime, context.sessionKey),
+			// The user waits for this reply, so only the hand-off runs before it.
+			await handOffStaged(runtime, context.sessionKey, (request) =>
+				environment.startRetry(request, context.cwd),
 			);
+			trackPendingWork(
+				settleInherited(payload.transcript_path, context, environment).then(
+					() => pruneNotices(runtime),
+				),
+			);
+			return undefined;
 		}
 		case "PostToolUse":
 		case "PostToolUseFailure": {
+			// The prompt event of this turn can come before the memory server is ready.
+			if (
+				payload.prompt_id !== undefined &&
+				(await openMissedTurn(runtime, context, payload.prompt_id))
+			)
+				await recordInherited(payload.transcript_path, context, environment);
 			const failure = payload.hook_event_name === "PostToolUseFailure";
 			const run = bashRun(
 				payload.tool_name,

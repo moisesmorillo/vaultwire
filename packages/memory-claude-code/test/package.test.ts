@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { HOST_EVENT_TOOL } from "@vaultwire/memory-core";
 import { makeRepository, tempDir } from "@vaultwire/memory-core/testing";
 import { describe, expect, it } from "vitest";
 
@@ -16,14 +17,29 @@ function readJson<T>(path: string): T {
 
 /** One command hook entry of `hooks/hooks.json`. */
 interface CommandHook {
-	type: string;
+	type: "command";
 	command: string;
 	timeout: number;
 }
 
+/** One hook entry of `hooks/hooks.json` that calls a tool of the plugin MCP server. */
+interface ServerHook {
+	type: "mcp_tool";
+	server: string;
+	tool: string;
+	input: Record<string, string>;
+	timeout: number;
+}
+
+/** Template of the event field `name` in a hook input. */
+const template = (name: string) => `$\{${name}}`;
+
 /** Shape of `hooks/hooks.json`: the event map under the top-level `hooks` key. */
 interface HooksFile {
-	hooks: Record<string, Array<{ matcher?: string; hooks: CommandHook[] }>>;
+	hooks: Record<
+		string,
+		Array<{ matcher?: string; hooks: Array<CommandHook | ServerHook> }>
+	>;
 }
 
 /** Exact `node` executable, so a symlink to it can stand in for Claude Code. */
@@ -189,28 +205,42 @@ describe("plugin manifests", () => {
 		]);
 		expect(hooks.PostToolUse?.[0]?.matcher).toBe("Bash");
 		expect(hooks.PostToolUseFailure?.[0]?.matcher).toBe("Bash");
-		const timeouts: Record<string, number> = {};
+		const server = `plugin:${readJson<{ name: string }>(".claude-plugin/plugin.json").name}:${Object.keys(readJson<{ mcpServers: object }>(".mcp.json").mcpServers)[0]}`;
+		const commands: Array<[string, string]> = [];
 		for (const [event, groups] of Object.entries(hooks))
-			for (const group of groups)
-				for (const hook of group.hooks) {
-					expect(hook.type).toBe("command");
-					expect(hook.command).toBe(
-						`command -v node >/dev/null 2>&1 && node "\${CLAUDE_PLUGIN_ROOT}/dist/hook.js" ${event} || true`,
-					);
-					timeouts[event] = hook.timeout;
+			for (const hook of groups.flatMap((group) => group.hooks)) {
+				if (hook.type === "command") {
+					commands.push([event, hook.command]);
+					continue;
 				}
-		expect(timeouts).toEqual({
-			SessionStart: 15,
-			UserPromptSubmit: 15,
-			Stop: 20,
-			PostToolUse: 15,
-			PostToolUseFailure: 15,
-		});
+				expect(hook).toMatchObject({
+					server,
+					tool: HOST_EVENT_TOOL,
+					timeout: 3,
+				});
+				expect(hook.input).toMatchObject({
+					hook_event_name: event,
+					session_id: template("session_id"),
+					cwd: template("cwd"),
+					transcript_path: template("transcript_path"),
+					prompt_id: template("prompt_id"),
+				});
+			}
+		/** Command line of one hook bundle run. */
+		const command = (name: string) =>
+			`command -v node >/dev/null 2>&1 && node "\${CLAUDE_PLUGIN_ROOT}/dist/hook.js" ${name} || true`;
+		// The host starts the server at launch, so the first event cannot use it.
+		expect(commands).toEqual([
+			["SessionStart", command("SessionStart")],
+			["UserPromptSubmit", command("PromptCheck")],
+		]);
 	});
 
 	it("ends a hook command with exit 0 when node is not on PATH", async () => {
 		const { hooks } = readJson<HooksFile>("hooks/hooks.json");
-		const command = hooks.Stop?.[0]?.hooks[0]?.command ?? "";
+		const hook = hooks.SessionStart?.[0]?.hooks[0];
+		const command = hook?.type === "command" ? hook.command : "";
+		expect(command).not.toBe("");
 		const result = spawnSync("/bin/sh", ["-c", command], {
 			input: "{}",
 			encoding: "utf8",

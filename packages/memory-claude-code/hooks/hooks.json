@@ -15,8 +15,22 @@
 			{
 				"hooks": [
 					{
+						"type": "mcp_tool",
+						"server": "plugin:vaultwire-memory:vaultwire-memory",
+						"tool": "host_event",
+						"input": {
+							"hook_event_name": "UserPromptSubmit",
+							"session_id": "${session_id}",
+							"cwd": "${cwd}",
+							"transcript_path": "${transcript_path}",
+							"prompt_id": "${prompt_id}",
+							"prompt": "${prompt}"
+						},
+						"timeout": 3
+					},
+					{
 						"type": "command",
-						"command": "command -v node >/dev/null 2>&1 && node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.js\" UserPromptSubmit || true",
+						"command": "command -v node >/dev/null 2>&1 && node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.js\" PromptCheck || true",
 						"timeout": 15
 					}
 				]
@@ -26,9 +40,17 @@
 			{
 				"hooks": [
 					{
-						"type": "command",
-						"command": "command -v node >/dev/null 2>&1 && node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.js\" Stop || true",
-						"timeout": 20
+						"type": "mcp_tool",
+						"server": "plugin:vaultwire-memory:vaultwire-memory",
+						"tool": "host_event",
+						"input": {
+							"hook_event_name": "Stop",
+							"session_id": "${session_id}",
+							"cwd": "${cwd}",
+							"transcript_path": "${transcript_path}",
+							"prompt_id": "${prompt_id}"
+						},
+						"timeout": 3
 					}
 				]
 			}
@@ -38,9 +60,22 @@
 				"matcher": "Bash",
 				"hooks": [
 					{
-						"type": "command",
-						"command": "command -v node >/dev/null 2>&1 && node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.js\" PostToolUse || true",
-						"timeout": 15
+						"type": "mcp_tool",
+						"server": "plugin:vaultwire-memory:vaultwire-memory",
+						"tool": "host_event",
+						"input": {
+							"hook_event_name": "PostToolUse",
+							"session_id": "${session_id}",
+							"cwd": "${cwd}",
+							"transcript_path": "${transcript_path}",
+							"prompt_id": "${prompt_id}",
+							"tool_name": "${tool_name}",
+							"command": "${tool_input.command}",
+							"run_in_background": "${tool_input.run_in_background}",
+							"background_task_id": "${tool_response.backgroundTaskId}",
+							"interrupted": "${tool_response.interrupted}"
+						},
+						"timeout": 3
 					}
 				]
 			}
@@ -50,9 +85,21 @@
 				"matcher": "Bash",
 				"hooks": [
 					{
-						"type": "command",
-						"command": "command -v node >/dev/null 2>&1 && node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.js\" PostToolUseFailure || true",
-						"timeout": 15
+						"type": "mcp_tool",
+						"server": "plugin:vaultwire-memory:vaultwire-memory",
+						"tool": "host_event",
+						"input": {
+							"hook_event_name": "PostToolUseFailure",
+							"session_id": "${session_id}",
+							"cwd": "${cwd}",
+							"transcript_path": "${transcript_path}",
+							"prompt_id": "${prompt_id}",
+							"tool_name": "${tool_name}",
+							"command": "${tool_input.command}",
+							"run_in_background": "${tool_input.run_in_background}",
+							"is_interrupt": "${is_interrupt}"
+						},
+						"timeout": 3
 					}
 				]
 			}

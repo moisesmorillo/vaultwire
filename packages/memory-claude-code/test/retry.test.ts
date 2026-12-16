@@ -27,7 +27,7 @@ const pluginRoot = fileURLToPath(new URL("../", import.meta.url));
 const RETRY = join(pluginRoot, "dist/retry.js");
 
 /** Learning text of the fixture candidate, to search for outside the staging store. */
-const LEARNING = "The detached process sends what the hook left.";
+const LEARNING = "The detached process sends what the turn left.";
 
 /** Longest wait for a real process, in milliseconds. No assertion depends on the duration. */
 const WAIT = { timeout: 20_000, interval: 25 };
@@ -123,14 +123,14 @@ async function stagedFixture(key: string, capture: () => FakeReply) {
 }
 
 describe("detached retry process", { timeout: 60_000 }, () => {
-	it("outlives Claude Code, sends the entry with its first key, shows no secret, and ends", async () => {
+	it("outlives Claude Code, sends the entry one time, shows no secret, and ends", async () => {
 		// The fixture stages under the key of the test process, and the fake Claude Code gives
 		// that PID as `CLAUDE_PID`, because it is an ancestor of the hook.
 		const key = `claude-${process.pid}`;
 		let calls = 0;
 		const { runtime, context, env, keys } = await stagedFixture(key, () => {
 			calls += 1;
-			return calls === 1 ? { hang: true } : created(1_000);
+			return created(1_000);
 		});
 		const hook = join(pluginRoot, "dist/hook.js");
 		const output = await run(
@@ -150,12 +150,10 @@ describe("detached retry process", { timeout: 60_000 }, () => {
 			},
 			context.cwd,
 		);
-		// The hook and its parent ended, and the first send had no answer.
-		expect(JSON.parse(output).systemMessage).toBe(
-			"Vaultwire memory: 1 uncertain.",
-		);
+		// The hook gave no output and did not wait for the send.
+		expect(output).toBe("");
 		const pids = await vi.waitFor(() => {
-			expect(calls).toBe(2);
+			expect(calls).toBe(1);
 			const found = retryPids(key);
 			expect(found).toHaveLength(1);
 			return found;
@@ -169,8 +167,7 @@ describe("detached retry process", { timeout: 60_000 }, () => {
 			expect(visible).not.toContain(secret);
 		await vi.waitFor(() => expect(retryPids(key)).toEqual([]), WAIT);
 		expect(await stagedSessionKeys(runtime)).toEqual([]);
-		expect(new Set(keys()).size).toBe(1);
-		expect(keys()).toHaveLength(2);
+		expect(keys()).toHaveLength(1);
 		const home = env.VAULTWIRE_MEMORY_HOME ?? "";
 		for (const [path, text] of await fileTexts(home)) {
 			expect(text).not.toContain(LEARNING);

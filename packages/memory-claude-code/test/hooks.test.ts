@@ -12,18 +12,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import {
-	handleHook,
+	handleHook as handleEvent,
 	MAX_PRUNED_NOTICES,
 	NOTICE_TTL_MS,
 	pluginEnrollCommand,
 } from "@memory-claude-code/hooks";
+import { hostMarkedAt } from "@memory-claude-code/host-marker";
 import type { SessionKeyResult } from "@memory-claude-code/host-process";
 import { readInheritedRecord } from "@memory-claude-code/inherited";
 import {
 	hostSessionOf,
+	LATE_START_NOTICE,
 	proposeCandidate,
 	type RetryRequest,
 	recordRetryReport,
+	settlePendingFlush,
 	textFingerprint,
 } from "@vaultwire/memory-core";
 import {
@@ -37,6 +40,13 @@ import {
 	testRuntime,
 } from "@vaultwire/memory-core/testing";
 import { describe, expect, it } from "vitest";
+
+/** Handle one event and wait for the work after its reply, as the hook process does. */
+async function handleHook(...values: Parameters<typeof handleEvent>) {
+	const output = await handleEvent(...values);
+	await settlePendingFlush(5_000);
+	return output;
+}
 
 /** Host session ID of the fixture Claude Code session. */
 const SESSION_ID = "0193b2c4-0000-7000-8000-000000000001";
@@ -62,7 +72,7 @@ function payload(
 /** Hook environment of the fixture session with `runtime`. */
 function environment(
 	runtime: Awaited<ReturnType<typeof testRuntime>>,
-	overrides: Partial<Parameters<typeof handleHook>[2]> = {},
+	overrides: Partial<Parameters<typeof handleEvent>[2]> = {},
 ) {
 	return {
 		runtime,
@@ -357,7 +367,7 @@ describe("handleHook in a bound repository", () => {
 		expect(performance.now() - started).toBeLessThan(3_000);
 	});
 
-	it("observes Bash outcomes so that test evidence stages, and Stop reports acknowledged results", async () => {
+	it("observes Bash outcomes so that test evidence stages, and Stop gives the entries to a sender", async () => {
 		const { runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([]),
 			"POST /memory/v1/capture": () => ({
@@ -365,7 +375,10 @@ describe("handleHook in a bound repository", () => {
 				body: { result: "created", memory_id: MEMORY_A, etag: `"${EPOCH}.1"` },
 			}),
 		});
-		const env = environment(runtime);
+		const started: RetryRequest[] = [];
+		const env = environment(runtime, {
+			startRetry: (request) => started.push(request),
+		});
 		await handleHook(
 			"UserPromptSubmit",
 			payload("UserPromptSubmit", repository.path, {
@@ -493,7 +506,8 @@ describe("handleHook in a bound repository", () => {
 			payload("Stop", repository.path, { stop_hook_active: false }),
 			env,
 		);
-		expect(stop).toEqual({ systemMessage: "Vaultwire memory: 2 created." });
+		expect(stop).toBeUndefined();
+		expect(started).toEqual([{ kind: "session", sessionKey: "claude-4242" }]);
 	});
 });
 
@@ -824,18 +838,18 @@ describe("session preparation and retry", () => {
 		expect(performance.now() - begin).toBeLessThan(1_300);
 	});
 
-	it.each([
-		[503, [{ kind: "session", sessionKey: "claude-4242" }]],
-		[200, []],
-	] as const)(
-		"starts a retry only for an entry that Stop leaves (capture %s)",
-		async (status, requests) => {
-			const { started, env, cwd, stage } = await retryFixture(status);
-			await stage("claude-4242");
-			await handleHook("Stop", payload("Stop", cwd), env);
-			expect(started).toEqual(requests.map((request) => [request, cwd]));
-		},
-	);
+	it("sends nothing at Stop, and starts a sender only for a staged entry", async () => {
+		const { service, started, env, cwd, stage } = await retryFixture(200);
+		await handleHook("Stop", payload("Stop", cwd), env);
+		expect(started).toEqual([]);
+		await stage("claude-4242");
+		service.seen.length = 0;
+		expect(await handleHook("Stop", payload("Stop", cwd), env)).toBeUndefined();
+		expect(started).toEqual([
+			[{ kind: "session", sessionKey: "claude-4242" }, cwd],
+		]);
+		expect(service.seen).toEqual([]);
+	});
 
 	it("starts a stranded retry at SessionStart only when a stopped session left entries", async () => {
 		const { started, env, cwd, stage } = await retryFixture(200);
@@ -850,8 +864,8 @@ describe("session preparation and retry", () => {
 		]);
 	});
 
-	it("shows the report of a background retry once, at the next prompt or Stop", async () => {
-		const { runtime, env, cwd, stage } = await retryFixture(200);
+	it("shows the report of a background send once, at the next prompt", async () => {
+		const { runtime, env, cwd } = await retryFixture(200);
 		const report = {
 			acknowledged: {
 				created: 0,
@@ -865,7 +879,7 @@ describe("session preparation and retry", () => {
 			acknowledged_not_deleted: 0,
 			unresolved: 0,
 		};
-		const line = "Vaultwire memory, background retry: 1 failed.";
+		const line = "Vaultwire memory: 1 failed.";
 		const input = payload("UserPromptSubmit", cwd, {
 			prompt: "fix parseRemote",
 		});
@@ -875,12 +889,53 @@ describe("session preparation and retry", () => {
 			systemMessage: line,
 		});
 		expect(await handleHook("UserPromptSubmit", input, env)).toBeUndefined();
-		await stage("claude-4242");
-		await recordRetryReport(runtime, "claude-4242", report);
+	});
+
+	it("shows a recall limit to the user only", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => ({
+				status: 429,
+				body: { error: "capped", message: "Recall limit." },
+			}),
+		});
+		const output = await handleHook(
+			"UserPromptSubmit",
+			payload("UserPromptSubmit", repository.path, {
+				prompt: "fix parseRemote",
+			}),
+			environment(runtime),
+		);
+		expect(output?.systemMessage).toContain("recall limit");
+		expect(output?.hookSpecificOutput).toBeUndefined();
+	});
+
+	it("checks beside the prompt that the memory server opened the turn", async () => {
+		const { env, cwd } = await retryFixture(200);
+		const input = payload("UserPromptSubmit", cwd, {
+			prompt: "fix parseRemote",
+			prompt_id: "prompt-1",
+		});
+		const limits = { checkLimits: { firstMs: 60, nextMs: 60 } };
+		// No server opened the turn, so the user sees one line. The model does not get it.
 		expect(
-			(await handleHook("Stop", payload("Stop", cwd), env))?.systemMessage,
-		).toBe(`Vaultwire memory: 1 created. ${line}`);
-		expect(await handleHook("Stop", payload("Stop", cwd), env)).toBeUndefined();
+			await handleHook("PromptCheck", input, { ...env, ...limits }),
+		).toEqual({ systemMessage: LATE_START_NOTICE });
+		await handleHook("UserPromptSubmit", input, env);
+		expect(
+			await handleHook("PromptCheck", input, { ...env, ...limits }),
+		).toBeUndefined();
+	});
+
+	it("marks the host process at SessionStart for the memory server", async () => {
+		const { env, cwd } = await retryFixture(200);
+		const runtime = await testRuntime();
+		expect(await hostMarkedAt(runtime, "claude-4242")).toBeUndefined();
+		await handleHook(
+			"SessionStart",
+			payload("SessionStart", cwd, { source: "startup" }),
+			{ ...env, runtime },
+		);
+		expect(await hostMarkedAt(runtime, "claude-4242")).toBeGreaterThan(0);
 	});
 
 	it("starts no stranded retry at SessionStart in an unbound checkout", async () => {

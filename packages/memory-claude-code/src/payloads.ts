@@ -17,16 +17,17 @@ const CommonPayloadSchema = z.looseObject({
 	 * resume keeps the session ID and the path (probe, 2026-12-13).
 	 */
 	transcript_path: z.string().optional(),
+	/**
+	 * ID of the user prompt of this turn. The docs say that it is absent until the first user
+	 * input.
+	 */
+	prompt_id: z.string().min(1).optional(),
 });
 
-/**
- * `UserPromptSubmit`: the prompt text and its `prompt_id`. The docs say `prompt_id` is absent
- * until the first user input, so the schema lets it be absent.
- */
+/** `UserPromptSubmit`: the prompt text. */
 export const UserPromptSubmitPayloadSchema = CommonPayloadSchema.extend({
 	hook_event_name: z.literal("UserPromptSubmit"),
 	prompt: z.string(),
-	prompt_id: z.string().min(1).optional(),
 });
 
 /**
