@@ -1,7 +1,7 @@
 /**
  * HTTP client of the memory routes. Every call has an abort deadline and returns a typed reply,
- * never a thrown error. Bodies are checked with the `@vaultwire/protocol` schemas, so a
- * malformed reply counts as a failure and never as data.
+ * never a thrown error. The answer readers of `@vaultwire/protocol` check each body. A malformed
+ * reply counts as a failure and never as data. A field of a later Worker goes away here.
  * @packageDocumentation
  */
 
@@ -13,12 +13,12 @@ import {
 	MEMORY_FEATURES_HEADER,
 	type MemoryCaptureRequest,
 	type MemoryError,
-	MemoryErrorSchema,
+	MemoryErrorAnswerSchema,
+	MemoryHandshakeAnswerSchema,
 	type MemoryHandshakeResult,
-	MemoryHandshakeResultSchema,
+	MemoryRecallAnswerSchema,
 	type MemoryRecallRequest,
 	type MemoryRecallResult,
-	MemoryRecallResultSchema,
 } from "@vaultwire/protocol";
 import type { z } from "zod";
 
@@ -114,7 +114,7 @@ export function typedResult<T>(
 			? { ok: true, value: parsed.data }
 			: { ok: false, status: 0, error: undefined, failure: "malformed" };
 	}
-	const error = MemoryErrorSchema.safeParse(reply.body);
+	const error = MemoryErrorAnswerSchema.safeParse(reply.body);
 	return {
 		ok: false,
 		status: reply.status,
@@ -158,7 +158,7 @@ export async function handshake(
 	return noted(
 		runtime,
 		options.token,
-		typedResult(reply, MemoryHandshakeResultSchema),
+		typedResult(reply, MemoryHandshakeAnswerSchema),
 	);
 }
 
@@ -177,7 +177,7 @@ export async function recall(
 	return noted(
 		runtime,
 		options.token,
-		typedResult(reply, MemoryRecallResultSchema),
+		typedResult(reply, MemoryRecallAnswerSchema),
 	);
 }
 

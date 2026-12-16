@@ -25,9 +25,9 @@ import {
 } from "@memory-core/staging";
 import { findBindingById, type RepositoryBinding } from "@memory-core/store";
 import {
-	MemoryCaptureOutcomeSchema,
+	MemoryCaptureAnswerSchema,
 	type MemoryCaptureRequest,
-	MemoryErrorSchema,
+	MemoryErrorAnswerSchema,
 } from "@vaultwire/protocol";
 
 /** Default total budget of one flush, in milliseconds (owner decision 6). */
@@ -116,17 +116,18 @@ export function toCaptureRequest(
  * - Move 409 `operation_expired` to the owner list.
  * - Keep 429, 507 `memory_capacity` and other refusals as deferred: the server wrote nothing.
  * - Keep timeouts, network failures, other 5xx replies,
- *   `idempotency_in_progress` and malformed replies as uncertain with the same key.
+ *   `idempotency_in_progress`, malformed replies, and an unknown result or error code of a later
+ *   Worker as uncertain with the same key.
  */
 export function fateOf(reply: ServiceReply): Fate {
 	if (reply.kind !== "reply") return { kind: "pending", result: "uncertain" };
 	if (reply.status === 200) {
-		const outcome = MemoryCaptureOutcomeSchema.safeParse(reply.body);
+		const outcome = MemoryCaptureAnswerSchema.safeParse(reply.body);
 		return outcome.success
 			? { kind: "acknowledged", result: outcome.data.result }
 			: { kind: "pending", result: "uncertain" };
 	}
-	const error = MemoryErrorSchema.safeParse(reply.body);
+	const error = MemoryErrorAnswerSchema.safeParse(reply.body);
 	const code = error.success ? error.data.error : undefined;
 	if (reply.status === 412 && code === "conflict")
 		return { kind: "acknowledged", result: "conflict" };

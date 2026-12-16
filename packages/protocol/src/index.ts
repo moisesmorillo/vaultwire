@@ -389,6 +389,12 @@ export {
 	RegisterMemoryGrantRequestSchema,
 } from "@protocol/schemas/memory";
 export {
+	MemoryCaptureAnswerSchema,
+	MemoryErrorAnswerSchema,
+	MemoryHandshakeAnswerSchema,
+	MemoryRecallAnswerSchema,
+} from "@protocol/schemas/memory-answers";
+export {
 	MEMORY_CANDIDATE_EVIDENCE_MAX_BYTES,
 	MEMORY_CANDIDATE_EVIDENCE_MAX_ITEMS,
 	MEMORY_CANDIDATE_MAX_BYTES,
