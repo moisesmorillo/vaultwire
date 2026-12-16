@@ -15,6 +15,8 @@ const CommonSchema = z.object({
 	session_id: z.string().min(1),
 	turn_id: z.string().min(1),
 	cwd: z.string().min(1),
+	/** Thread of a subagent. Its `session_id` is the one of its parent. Absent for a user turn. */
+	agent_id: z.string().min(1).optional(),
 	/** Rollout file. Null or absent for an ephemeral session, which has no rollout. */
 	transcript_path: z
 		.string()
@@ -69,7 +71,7 @@ const ShellInputSchema = z.object({ command: z.string().min(1) });
 
 /** Fields of a parsed hook input that every event has. */
 interface SessionBase {
-	/** Codex session ID (thread ID). */
+	/** Codex session ID: the thread ID of the user thread, also in an event of a subagent. */
 	sessionId: string;
 	/** Working directory of the Codex session. */
 	cwd: string;
@@ -79,6 +81,8 @@ interface SessionBase {
 interface HookBase extends SessionBase {
 	/** Codex turn ID. */
 	turnId: string;
+	/** Whether the input names a subagent. Only a command hook gets that field. */
+	subagent: boolean;
 	/** Codex rollout file of the session. `undefined` for an ephemeral session. */
 	transcriptPath: string | undefined;
 }
@@ -120,6 +124,7 @@ export function parseHookInput(raw: string): CodexHookInput | undefined {
 	const base = {
 		...session,
 		turnId: input.turn_id,
+		subagent: input.agent_id !== undefined,
 		transcriptPath: input.transcript_path,
 	};
 	switch (input.hook_event_name) {

@@ -1,11 +1,13 @@
 /**
- * Process entry of every hook command: `node dist/hook.js <event>`. It follows the hook exit
- * contract of {@link runHookProcess}: write the output, settle pending core work, then exit 0.
+ * Process entry of the two command hooks: `node dist/hook.js SessionStart` and
+ * `node dist/hook.js PromptCheck`. Every other event goes to the memory server. It follows the
+ * hook exit contract of {@link runHookProcess}: write the output, settle pending core work, then
+ * exit 0.
  *
- * The Codex process lookup starts at module load, in parallel with the input read, so the
- * `ps` calls use little of the recall deadline. Worst case before exit: the lookup (300 ms per
- * ancestor), the core call (recall, session preparation and flush 1.5 s each, observer lock
- * wait 2 s), one exit code retry of 150 ms, then two settle waits of 5 s each.
+ * The Codex process lookup starts at module load, in parallel with the input read, so the `ps`
+ * calls use little of the time limit. Worst case before exit: the lookup (300 ms per ancestor),
+ * then the session preparation (1.5 s) or the server check (3.2 s), then two settle waits of 5 s
+ * each.
  * @packageDocumentation
  */
 import "@memory-codex/stdout-guard";
@@ -22,7 +24,7 @@ import {
 	startRetryProcess,
 } from "@vaultwire/memory-core";
 
-/** Start of the recall deadline: module evaluation of this entry. */
+/** Start of the preparation budget: module evaluation of this entry. */
 const startedAt = performance.now();
 
 /** Codex process above this hook. The lookup starts now and never rejects. */

@@ -51,7 +51,7 @@
 							"transcript_path": "${transcript_path}",
 							"stop_hook_active": "${stop_hook_active}"
 						},
-						"timeout": 3
+						"timeout": 1
 					}
 				]
 			}
@@ -74,7 +74,7 @@
 							"tool_input": "${tool_input}",
 							"tool_use_id": "${tool_use_id}"
 						},
-						"timeout": 3
+						"timeout": 1
 					}
 				]
 			}
