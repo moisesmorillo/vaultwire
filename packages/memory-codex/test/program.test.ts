@@ -5,7 +5,6 @@ describe("programCommands", () => {
 	it("names the program bundle with the core commands", () => {
 		expect(programCommands("/opt/plugin/dist/cli.js")).toEqual({
 			enroll: 'node "/opt/plugin/dist/cli.js" enroll',
-			flush: 'node "/opt/plugin/dist/cli.js" flush',
 		});
 	});
 
@@ -13,8 +12,8 @@ describe("programCommands", () => {
 		expect(programCommands('/opt/a"b/dist/cli.js').enroll).toBe(
 			'node "<plugin folder>/dist/cli.js" enroll',
 		);
-		expect(programCommands("relative/cli.js").flush).toBe(
-			'node "<plugin folder>/dist/cli.js" flush',
+		expect(programCommands("relative/cli.js").enroll).toBe(
+			'node "<plugin folder>/dist/cli.js" enroll',
 		);
 	});
 });

@@ -45,7 +45,6 @@ await runHookProcess({
 			codex: await codexLookup,
 			startedAt,
 			enrollCommand: commands.enroll,
-			flushCommand: commands.flush,
 			startRetry: (request, cwd) =>
 				startRetryProcess(
 					fileURLToPath(new URL("./retry.js", import.meta.url)),

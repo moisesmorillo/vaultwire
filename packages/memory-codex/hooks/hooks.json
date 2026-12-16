@@ -15,8 +15,22 @@
 			{
 				"hooks": [
 					{
+						"type": "mcp_tool",
+						"server": "vaultwire-memory",
+						"tool": "host_event",
+						"input": {
+							"hook_event_name": "UserPromptSubmit",
+							"session_id": "${session_id}",
+							"turn_id": "${turn_id}",
+							"cwd": "${cwd}",
+							"transcript_path": "${transcript_path}",
+							"prompt": "${prompt}"
+						},
+						"timeout": 3
+					},
+					{
 						"type": "command",
-						"command": "command -v node >/dev/null 2>&1 && node \"$PLUGIN_ROOT/dist/hook.js\" UserPromptSubmit || true",
+						"command": "command -v node >/dev/null 2>&1 && node \"$PLUGIN_ROOT/dist/hook.js\" PromptCheck || true",
 						"timeout": 15
 					}
 				]
@@ -26,9 +40,18 @@
 			{
 				"hooks": [
 					{
-						"type": "command",
-						"command": "command -v node >/dev/null 2>&1 && node \"$PLUGIN_ROOT/dist/hook.js\" Stop || true",
-						"timeout": 20
+						"type": "mcp_tool",
+						"server": "vaultwire-memory",
+						"tool": "host_event",
+						"input": {
+							"hook_event_name": "Stop",
+							"session_id": "${session_id}",
+							"turn_id": "${turn_id}",
+							"cwd": "${cwd}",
+							"transcript_path": "${transcript_path}",
+							"stop_hook_active": "${stop_hook_active}"
+						},
+						"timeout": 3
 					}
 				]
 			}
@@ -38,9 +61,20 @@
 				"matcher": "Bash",
 				"hooks": [
 					{
-						"type": "command",
-						"command": "command -v node >/dev/null 2>&1 && node \"$PLUGIN_ROOT/dist/hook.js\" PostToolUse || true",
-						"timeout": 15
+						"type": "mcp_tool",
+						"server": "vaultwire-memory",
+						"tool": "host_event",
+						"input": {
+							"hook_event_name": "PostToolUse",
+							"session_id": "${session_id}",
+							"turn_id": "${turn_id}",
+							"cwd": "${cwd}",
+							"transcript_path": "${transcript_path}",
+							"tool_name": "${tool_name}",
+							"tool_input": "${tool_input}",
+							"tool_use_id": "${tool_use_id}"
+						},
+						"timeout": 3
 					}
 				]
 			}
