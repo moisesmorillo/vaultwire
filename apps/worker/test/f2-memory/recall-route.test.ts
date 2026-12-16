@@ -118,6 +118,29 @@ describe("memory recall route", () => {
 		expect(((await again.json()) as { error: string }).error).toBe("capped");
 	});
 
+	it("needs two matched words for the automatic recall only", async () => {
+		const bindings = memoryEnv();
+		const token = await seededAdapter(bindings);
+		/** Number of snippets of one recall with `patch`. */
+		const found = async (patch: Record<string, unknown>) => {
+			const response = await post(bindings, "/memory/v1/recall", token, {
+				session: SESSION,
+				turn: 1,
+				...patch,
+			});
+			return MemoryRecallResultSchema.parse(await response.json()).snippets
+				.length;
+		};
+		expect(await found({ query: "protocol droid", budget_ms: 550 })).toBe(0);
+		expect(
+			await found({ query: "protocol schema", budget_ms: 550, turn: 2 }),
+		).toBe(1);
+		expect(await found({ query: "protocol droid", turn: 2 })).toBe(1);
+		expect(
+			await found({ query: "protocol droid", kind: "work", turn: 2 }),
+		).toBe(1);
+	});
+
 	it("names the work recall feature in each recall reply and serves the kind", async () => {
 		const bindings = memoryEnv();
 		const token = await seededAdapter(bindings);

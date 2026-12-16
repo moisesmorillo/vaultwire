@@ -912,7 +912,7 @@ describe("hybrid memory recall", () => {
 				await hybrid(
 					hybridStore(fixture, semantic).recall(
 						ADAPTER,
-						request({ query: "tests pruebas", budget_ms: 250 }),
+						request({ query: "tests run pruebas", budget_ms: 250 }),
 						true,
 					),
 				),

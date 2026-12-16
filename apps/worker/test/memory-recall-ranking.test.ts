@@ -17,6 +17,11 @@ import {
 	rankMemoryRecall,
 	unpackHostRecalls,
 } from "@worker/application/memory-recall";
+import {
+	LITERAL_SET,
+	type RecallPromptSet,
+	SEMANTIC_SET,
+} from "@worker/test-fixtures/recall-prompts";
 import { describe, expect, it } from "vitest";
 
 /** Fixture epoch of the candidates. */
@@ -46,15 +51,19 @@ function row(
 	};
 }
 
-/** Rank `candidates` for `query` and return the memory IDs in order. */
+/** Rank `candidates` for `query` and return the memory IDs in order. The default is deliberate. */
 function ranked(
 	query: string,
 	candidates: MemoryRecallCandidate[],
 	semantic: string[] = [],
+	kind: MemoryRecallKind = "deliberate",
 ): string[] {
-	return rankMemoryRecall(memoryQueryTerms(query), candidates, semantic).map(
-		(candidate) => candidate.memoryId,
-	);
+	return rankMemoryRecall(
+		memoryQueryTerms(query),
+		candidates,
+		semantic,
+		kind,
+	).map((candidate) => candidate.memoryId);
 }
 
 describe("foldMemoryText", () => {
@@ -196,6 +205,106 @@ describe("rankMemoryRecall reciprocal rank fusion", () => {
 	it("ignores a semantic ID without a candidate row", () => {
 		const rows = [row(1, "When tests run", "Run them.")];
 		expect(ranked("tests", rows, [id(7)])).toEqual([id(1)]);
+	});
+});
+
+describe("rankMemoryRecall precision", () => {
+	const rows = [
+		row(1, "When the nightly import runs", "Pause the partner sync."),
+		row(2, "When the partner sync fails", "Read the import log."),
+	];
+
+	it("needs two words for an automatic recall without an identifier", () => {
+		expect(ranked("nightly build", rows, [], "automatic")).toEqual([]);
+		expect(ranked("nightly partner", rows, [], "automatic")).toEqual([id(1)]);
+		// One word in two forms is one word.
+		expect(ranked("nightly Nightly", rows, [], "automatic")).toEqual([]);
+	});
+
+	it("accepts one word with a semantic rank, and a semantic rank alone", () => {
+		expect(ranked("nightly build", rows, [id(1)], "automatic")).toEqual([
+			id(1),
+		]);
+		expect(ranked("cron job", rows, [id(2)], "automatic")).toEqual([id(2)]);
+	});
+
+	it("ranks a word and a semantic rank above a better semantic rank alone", () => {
+		// 1: 1/61 + 1/62. 2: 1/61.
+		expect(ranked("nightly build", rows, [id(2), id(1)], "automatic")).toEqual([
+			id(1),
+			id(2),
+		]);
+	});
+
+	it("keeps an identifier match in the literal list of the fusion", () => {
+		const mixed = [
+			row(1, "When TS2345 appears", "Fix the type."),
+			row(2, "When tests run", "Run them."),
+			row(3, "Pruebas lentas", "Usa el modo rápido."),
+		];
+		// Literal: 1, then 2. Semantic: 3. 2: 1/62. 3: 1/61.
+		expect(ranked("TS2345 tests", mixed, [id(3)], "deliberate")).toEqual([
+			id(1),
+			id(3),
+			id(2),
+		]);
+	});
+
+	it("accepts one identifier", () => {
+		const named = [row(3, "When TS2345 appears", "Fix the type.")];
+		expect(ranked("TS2345 build", named, [], "automatic")).toEqual([id(3)]);
+	});
+
+	it("keeps one word as a valid deliberate query", () => {
+		expect(ranked("nightly", rows, [], "deliberate")).toEqual([id(1)]);
+	});
+
+	it("keeps one word for a work recall, because an SQLSTATE code is one word", () => {
+		const coded = [row(4, "When Postgres gives 42P01", "Run the migrations.")];
+		expect(ranked("42P01", coded, [], "work")).toEqual([id(4)]);
+	});
+
+	/** Automatic results of `set` as fact indexes, with the measured semantic ranks or without. */
+	const recalls = (set: RecallPromptSet, withMeaning: boolean) => {
+		const facts = set.facts.map(([condition, conclusion], index) =>
+			row(index, condition, conclusion),
+		);
+		return set.prompts.map(({ prompt, query, fact, semantic = [] }) => ({
+			prompt,
+			fact,
+			found: ranked(
+				query,
+				facts,
+				withMeaning ? semantic.map(id) : [],
+				"automatic",
+			),
+		}));
+	};
+	/** Number of related prompts whose fact is in the result. */
+	const kept = (results: ReturnType<typeof recalls>) =>
+		results.filter(
+			({ fact, found }) => fact !== null && found.includes(id(fact)),
+		).length;
+	/** Unrelated prompts that get a memory. */
+	const noisy = (results: ReturnType<typeof recalls>) =>
+		results
+			.filter(({ fact, found }) => fact === null && found.length > 0)
+			.map(({ prompt }) => prompt);
+
+	it("gives at most one of twelve unrelated prompts a memory", () => {
+		expect(noisy(recalls(LITERAL_SET, false))).toEqual([
+			"Write a short email to our partner to move the meeting to Friday",
+		]);
+		expect(noisy(recalls(SEMANTIC_SET, true))).toEqual([]);
+	});
+
+	it("finds the fact of each related prompt with the search by meaning", () => {
+		expect(kept(recalls(SEMANTIC_SET, true))).toBe(16);
+	});
+
+	it("loses few related prompts when the search by meaning is late", () => {
+		expect(kept(recalls(LITERAL_SET, false))).toBeGreaterThanOrEqual(12);
+		expect(kept(recalls(SEMANTIC_SET, false))).toBeGreaterThanOrEqual(9);
 	});
 });
 
@@ -446,9 +555,10 @@ describe("rankMemoryRecall cost", () => {
 		);
 		expect(
 			fastestRatio(
-				() => rankMemoryRecall(terms, rows),
+				() => rankMemoryRecall(terms, rows, [], "deliberate"),
 				() => {
-					for (const part of parts) rankMemoryRecall(terms, part);
+					for (const part of parts)
+						rankMemoryRecall(terms, part, [], "deliberate");
 				},
 			),
 		).toBeLessThan(6);
@@ -458,8 +568,8 @@ describe("rankMemoryRecall cost", () => {
 		const long = [row(1, body.repeat(256), body.repeat(256))];
 		expect(
 			fastestRatio(
-				() => rankMemoryRecall(terms, long),
-				() => rankMemoryRecall(terms, rows),
+				() => rankMemoryRecall(terms, long, [], "deliberate"),
+				() => rankMemoryRecall(terms, rows, [], "deliberate"),
 			),
 		).toBeLessThan(8);
 	}, 60_000);

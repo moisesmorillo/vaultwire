@@ -100,6 +100,8 @@ type RecallPlan = Readonly<{
 	projectId: string;
 	label: string;
 	terms: MemoryQueryTerm[];
+	/** Kind of the recall. It sets how many matched words the ranking needs. */
+	kind: MemoryRecallKind;
 	/** Semantic coverage when the path does not start, or the started search. */
 	semantic:
 		| { kind: "skipped"; coverage: "disabled" | "unavailable" }
@@ -310,6 +312,7 @@ export class SqliteMemoryRecall {
 				projectId,
 				label,
 				terms,
+				kind: admission.kind,
 				semantic: this.openSemantic(tx, terms, deadlineMs, slot),
 			},
 		};
@@ -501,7 +504,12 @@ export class SqliteMemoryRecall {
 					general: [...(outcome.index.general ?? []), ...outcome.local.general],
 				})
 			: [];
-		const ranked = rankMemoryRecall(plan.terms, candidates, semanticIds);
+		const ranked = rankMemoryRecall(
+			plan.terms,
+			candidates,
+			semanticIds,
+			plan.kind,
+		);
 		const body: MemoryRecallResult = {
 			epoch,
 			snippets: ranked.map(memoryRecallSnippet),
