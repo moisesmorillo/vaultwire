@@ -12,6 +12,10 @@
  * @packageDocumentation
  */
 import type { HostName } from "@worker-tooling/memory-measure/fixtures";
+import {
+	type HookGroup,
+	packageHooks,
+} from "@worker-tooling/memory-measure/hook-templates";
 
 /** Variables of the user environment that a smoke host run gets, when they are set. */
 export const SMOKE_ENV_KEYS = [
@@ -23,7 +27,7 @@ export const SMOKE_ENV_KEYS = [
 ] as const;
 
 /** Server name of the memory MCP server in the Claude Code MCP config of the smoke. */
-const CLAUDE_MEMORY_SERVER = "vaultwire-memory";
+export const CLAUDE_MEMORY_SERVER = "vaultwire-memory";
 
 /**
  * Claude Code flags that the isolation needs. A Claude Code whose help text lacks one cannot
@@ -187,22 +191,36 @@ const CODEX_DISABLED_FEATURES = [
 	"multi_agent",
 ] as const;
 
-/** Codex memory hooks: event, optional tool matcher and timeout in seconds, as in the package. */
-const CODEX_HOOKS = [
-	{ event: "UserPromptSubmit", timeout: 15 },
-	{ event: "Stop", timeout: 20 },
-	{ event: "PostToolUse", matcher: "Bash", timeout: 15 },
-] as const;
+/** Codex events whose package hooks the smoke uses. `codex exec` has no need of a start event. */
+const CODEX_EVENTS = ["UserPromptSubmit", "Stop", "PostToolUse"] as const;
 
 /** TOML basic string of `value`. JSON string escapes are valid TOML basic string escapes. */
 function tomlString(value: string): string {
 	return JSON.stringify(value);
 }
 
+/** TOML inline table of one hook group of the package, with the bundle at `hookPath`. */
+function codexGroup(group: HookGroup, hookPath: string): string {
+	const entries = group.hooks.map((entry) => {
+		if (entry.type === "command") {
+			const name = /hook\.js" (\w+)/.exec(entry.command)?.[1] ?? "";
+			const command = tomlString(`node "${hookPath}" ${name}`);
+			return `{type="command",command=${command},timeout=${entry.timeout}}`;
+		}
+		const input = Object.entries(entry.input)
+			.map(([key, value]) => `${key}=${tomlString(value)}`)
+			.join(",");
+		return `{type="mcp_tool",server=${tomlString(entry.server)},tool=${tomlString(entry.tool)},timeout=${entry.timeout},input={${input}}}`;
+	});
+	const matcher =
+		group.matcher === undefined ? "" : `matcher=${tomlString(group.matcher)},`;
+	return `{${matcher}hooks=[${entries.join(",")}]}`;
+}
+
 /**
  * Codex arguments of one smoke prompt. `--ignore-user-config` and `--ignore-rules` load no user
  * `config.toml` and no execpolicy rules, while the login still comes from the Codex home. The
- * `-c` overrides add the three memory hooks of the package with absolute bundle paths, and the
+ * `-c` overrides add the memory hooks of three events of the package with absolute bundle paths, and the
  * memory MCP server with the memory variables in its environment and tool approval `approve`
  * (`codex exec` rejects every approval request). `--dangerously-bypass-hook-trust` runs these
  * hooks without a stored trust, so the smoke never writes a trust entry. The run is not
@@ -217,15 +235,11 @@ export function codexArgs(options: {
 	mcpPath: string;
 	mcpEnv: Readonly<Record<string, string>>;
 }): string[] {
-	const hooks = CODEX_HOOKS.flatMap((hook) => {
-		const command = tomlString(`node "${options.hookPath}" ${hook.event}`);
-		const matcher =
-			"matcher" in hook ? `matcher=${tomlString(hook.matcher)},` : "";
-		return [
-			"-c",
-			`hooks.${hook.event}=[{${matcher}hooks=[{type="command",command=${command},timeout=${hook.timeout}}]}]`,
-		];
-	});
+	const groups = packageHooks("codex");
+	const hooks = CODEX_EVENTS.flatMap((event) => [
+		"-c",
+		`hooks.${event}=[${(groups[event] ?? []).map((group) => codexGroup(group, options.hookPath)).join(",")}]`,
+	]);
 	const env = Object.entries(options.mcpEnv)
 		.map(([key, value]) => `${key}=${tomlString(value)}`)
 		.join(",");

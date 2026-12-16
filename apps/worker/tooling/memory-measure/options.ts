@@ -15,8 +15,8 @@ export type MeasureTarget =
 	  };
 
 /**
- * Network of a local run. `loopback` runs the full measurement. `delayed` runs only the first
- * prompts of new sessions, on a synthetic delay profile.
+ * Network of a local run. `loopback` runs the full measurement. `delayed` measures only the
+ * waits that a user feels, on a synthetic delay profile.
  */
 export type MeasureNetwork = "loopback" | "delayed";
 

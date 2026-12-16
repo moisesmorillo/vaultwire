@@ -2,8 +2,8 @@
  * Host drivers of the memory measurement harness. Each host runs its built bundles as child
  * processes in an isolated home:
  *
- * - Claude Code: `hook.js` under a fake `claude` parent for `SessionStart`, `UserPromptSubmit`,
- *   `PostToolUseFailure` and `Stop`, and `mcp.js` over stdio JSON-RPC for the deliberate tools.
+ * - Claude Code: `hook.js` under a fake `claude` parent for `SessionStart` and the prompt check,
+ *   and `mcp.js` over stdio JSON-RPC for the other host events and for the deliberate tools.
  * - Codex: the same shape, with `PostToolUse`, under a fake `codex` parent, with a synthetic rollout file per thread.
  * - Pi: one `node` process that loads `extension.js` and dispatches the Pi events and tools.
  *
@@ -31,11 +31,11 @@ import {
 	type HostName,
 	turnCandidate,
 } from "@worker-tooling/memory-measure/fixtures";
+import { eventCalls } from "@worker-tooling/memory-measure/hook-templates";
 import type {
 	DriverPlan,
 	DriverResult,
-	HookStep,
-	ToolStep,
+	EventStep,
 } from "@worker-tooling/memory-measure/host-driver";
 import {
 	type DeliberateObservation,
@@ -45,10 +45,8 @@ import {
 	type TurnObservation,
 } from "@worker-tooling/memory-measure/observations";
 import type {
-	PiEventStep,
 	PiPlan,
 	PiResult,
-	PiToolStep,
 } from "@worker-tooling/memory-measure/pi-driver";
 
 /** Promise form of `execFile` for the drivers. */
@@ -69,6 +67,11 @@ const HOST_DRIVER = fileURLToPath(new URL("./host-driver.ts", import.meta.url));
 
 /** Fake Pi host script. */
 const PI_DRIVER = fileURLToPath(new URL("./pi-driver.ts", import.meta.url));
+
+/** Script that makes the stored tokens look expired. */
+const EXPIRE_TOKENS = fileURLToPath(
+	new URL("./expire-tokens.ts", import.meta.url),
+);
 
 /** Tag of the reference block that the memory core writes. */
 const BLOCK_TAG = "vaultwire-memory-reference";
@@ -122,8 +125,10 @@ function promptObservation(
 	};
 }
 
-/** Context and notice of one Claude Code or Codex hook output, read from its JSON lines. */
+/** Context and notice of one Claude Code or Codex event, merged from its JSON lines. */
 function hookContext(output: string): { context?: string; notice: boolean } {
+	let found: string | undefined;
+	let notice = false;
 	for (const line of output.split("\n")) {
 		if (line.trim() === "") continue;
 		try {
@@ -132,15 +137,13 @@ function hookContext(output: string): { context?: string; notice: boolean } {
 				hookSpecificOutput?: { additionalContext?: unknown };
 			};
 			const context = parsed.hookSpecificOutput?.additionalContext;
-			return {
-				context: typeof context === "string" ? context : undefined,
-				notice: typeof parsed.systemMessage === "string",
-			};
+			if (typeof context === "string") found = context;
+			notice ||= typeof parsed.systemMessage === "string";
 		} catch {
 			// Output that is not hook JSON gives no context.
 		}
 	}
-	return { notice: false };
+	return { context: found, notice };
 }
 
 /** Text and error flag of one MCP or Pi tool result. */
@@ -190,14 +193,30 @@ function deliberateObservation(
 type TurnStep =
 	| { kind: "prompt"; turn: FixtureTurn }
 	| { kind: "test"; turn: FixtureTurn; command: string }
+	| { kind: "bash"; turn: FixtureTurn }
+	| { kind: "pause"; turn: FixtureTurn; gap: TurnGap }
 	| { kind: "propose"; turn: FixtureTurn }
 	| { kind: "recall"; turn: FixtureTurn; query: string }
 	| { kind: "stop"; turn: FixtureTurn };
 
+/** Gap before one turn of a session. */
+export interface TurnGap {
+	/** Length of the gap, in milliseconds. */
+	ms: number;
+	/** Whether the access token looks expired after the gap, as after a sleep of the machine. */
+	expireToken?: boolean;
+}
+
+/** Command of the plain Bash step, which is no test run. */
+const PLAIN_COMMAND = "ls";
+
 /** Steps of one turn, in host order. */
-function turnSteps(turn: FixtureTurn): TurnStep[] {
+function turnSteps(input: SessionInput, turn: FixtureTurn): TurnStep[] {
 	const { fixture } = turn;
 	const steps: TurnStep[] = [{ kind: "prompt", turn }];
+	const gap = input.gaps?.[turn.index];
+	if (gap !== undefined) steps.unshift({ kind: "pause", turn, gap });
+	if (input.plainBash) steps.push({ kind: "bash", turn });
 	if (fixture.label.action === "propose") steps.push({ kind: "propose", turn });
 	if (fixture.label.action === "error_recall") {
 		steps.push({ kind: "test", turn, command: fixture.failedCommand ?? "" });
@@ -205,6 +224,15 @@ function turnSteps(turn: FixtureTurn): TurnStep[] {
 	}
 	steps.push({ kind: "stop", turn });
 	return steps;
+}
+
+/** Driver step of one gap. */
+function pauseStep(isolated: IsolatedHome, gap: TurnGap) {
+	return {
+		kind: "pause" as const,
+		ms: gap.ms,
+		...(gap.expireToken ? { run: [EXPIRE_TOKENS, isolated.memoryHome] } : {}),
+	};
 }
 
 /** Measured outcome of one host-neutral step. */
@@ -282,6 +310,8 @@ function observe(
 			);
 		else if (step.kind === "test")
 			observation.test = { latencyMs: outcome.latencyMs };
+		else if (step.kind === "bash")
+			observation.bash = { latencyMs: outcome.latencyMs };
 		else if (step.kind === "recall")
 			observation.deliberate = deliberateObservation(
 				outcome.result,
@@ -316,6 +346,12 @@ export interface SessionInput {
 	 * prompt. Default `false`. The other hosts ignore it.
 	 */
 	piPrintMode?: boolean;
+	/** Whether each turn also runs one plain Bash command. Default `false`. */
+	plainBash?: boolean;
+	/** Gap before a turn, by turn index. */
+	gaps?: Readonly<Record<number, TurnGap>>;
+	/** File for the request times of the resident process. Absent: no file. */
+	timingsPath?: string;
 	/** Abort signal that kills the driver child. */
 	signal?: AbortSignal;
 }
@@ -328,6 +364,13 @@ export interface SessionOutput {
 	sessionStartMs: number | null;
 	/** One observation per turn. */
 	observations: TurnObservation[];
+}
+
+/** Environment variables of the request time log. */
+function timingsEnv(input: SessionInput): Record<string, string> {
+	return input.timingsPath === undefined
+		? {}
+		: { VAULTWIRE_MEMORY_TIMINGS: input.timingsPath };
 }
 
 /** Executable named `name` that runs `node`, so the process table shows the host name. */
@@ -383,7 +426,7 @@ async function runHookHost(
 			? ""
 			: `${JSON.stringify({ type: "session_meta", payload: { id: sessionId } })}\n`,
 	);
-	const steps = input.turns.flatMap(turnSteps);
+	const steps = input.turns.flatMap((turn) => turnSteps(input, turn));
 	/** Common fields of every hook payload of `turn`. */
 	const common = (turn: FixtureTurn) => ({
 		session_id: sessionId,
@@ -395,9 +438,9 @@ async function runHookHost(
 					model: "fixture",
 					permission_mode: "default",
 				}
-			: {}),
+			: { prompt_id: `prompt-${turn.index}` }),
 	});
-	const planSteps: Array<HookStep | ToolStep> = [];
+	const planSteps: DriverPlan["steps"] = [];
 	if (input.sessionStart !== false)
 		planSteps.push({
 			kind: "hook",
@@ -413,40 +456,47 @@ async function runHookHost(
 					: {}),
 			},
 		});
+	/** Step of `event` with the calls and commands that the package hooks give for it. */
+	const eventStep = (
+		event: string,
+		turn: FixtureTurn,
+		fields: Record<string, unknown>,
+	): EventStep => {
+		const payload = { ...common(turn), hook_event_name: event, ...fields };
+		return { kind: "event", ...eventCalls(host, event, payload), payload };
+	};
 	for (const step of steps) {
-		const base = common(step.turn);
-		if (step.kind === "prompt")
+		if (step.kind === "pause") planSteps.push(pauseStep(isolated, step.gap));
+		else if (step.kind === "prompt")
 			planSteps.push({
-				kind: "hook",
-				event: "UserPromptSubmit",
-				recall: true,
-				payload: {
-					...base,
-					hook_event_name: "UserPromptSubmit",
+				...eventStep("UserPromptSubmit", step.turn, {
 					prompt: step.turn.fixture.prompt,
-					...(host === "claude"
-						? { prompt_id: `prompt-${step.turn.index}` }
-						: {}),
-				},
+				}),
+				recall: true,
 			});
-		else if (step.kind === "test")
-			planSteps.push({
-				kind: "hook",
-				event: host === "claude" ? "PostToolUseFailure" : "PostToolUse",
-				payload: {
-					...base,
-					hook_event_name:
-						host === "claude" ? "PostToolUseFailure" : "PostToolUse",
-					tool_name: "Bash",
-					tool_input: { command: step.command },
-					...(host === "claude"
-						? { is_interrupt: false, error: "Exit code 1" }
-						: {
-								tool_response: "",
-								tool_use_id: `exec-${step.turn.index}`,
-							}),
-				},
-			});
+		else if (step.kind === "test" || step.kind === "bash")
+			planSteps.push(
+				eventStep(
+					host === "claude" && step.kind === "test"
+						? "PostToolUseFailure"
+						: "PostToolUse",
+					step.turn,
+					{
+						tool_name: "Bash",
+						tool_input: {
+							command: step.kind === "test" ? step.command : PLAIN_COMMAND,
+						},
+						...(host === "claude"
+							? step.kind === "test"
+								? { is_interrupt: false, error: "Exit code 1" }
+								: { tool_response: { stdout: "", interrupted: false } }
+							: {
+									tool_response: "",
+									tool_use_id: `exec-${step.kind}-${step.turn.index}`,
+								}),
+					},
+				),
+			);
 		else if (step.kind === "propose")
 			planSteps.push({
 				kind: "tool",
@@ -461,15 +511,7 @@ async function runHookHost(
 				arguments: { query: step.query },
 			});
 		else
-			planSteps.push({
-				kind: "hook",
-				event: "Stop",
-				payload: {
-					...base,
-					hook_event_name: "Stop",
-					...(host === "codex" ? { stop_hook_active: false } : {}),
-				},
-			});
+			planSteps.push(eventStep("Stop", step.turn, { stop_hook_active: false }));
 	}
 	const plan: DriverPlan = {
 		host,
@@ -493,6 +535,7 @@ async function runHookHost(
 		cwd,
 		env: {
 			...memoryEnv(isolated, input.worker),
+			...timingsEnv(input),
 			...(host === "claude"
 				? { CLAUDE_CONFIG_DIR: isolated.hostConfig }
 				: { CODEX_HOME: isolated.hostConfig }),
@@ -503,14 +546,16 @@ async function runHookHost(
 	});
 	const result = JSON.parse(stdout) as DriverResult;
 	const offset = input.sessionStart === false ? 0 : 1;
-	/** Whether one driver result is missing, or is a hook that did not exit with status 0. */
+	/** Whether one driver result is missing, or is a hook or an event that did not end with status 0. */
 	const failedStep = (measured: DriverResult["results"][number] | undefined) =>
 		measured === undefined ||
-		(measured.kind === "hook" && measured.status !== 0);
+		(measured.kind !== "tool" && measured.status !== 0);
 	const sessionFailures = result.results
 		.slice(0, offset)
 		.filter(failedStep).length;
-	const outcomes = steps.map((step, position): StepOutcome => {
+	// A pause has no driver result.
+	const measuredSteps = steps.filter((step) => step.kind !== "pause");
+	const outcomes = measuredSteps.map((step, position): StepOutcome => {
 		const measured = result.results[position + offset];
 		const output = measured?.output ?? "";
 		const failed = failedStep(measured);
@@ -544,7 +589,7 @@ async function runHookHost(
 		observations: observe(
 			host,
 			input.session,
-			steps,
+			measuredSteps,
 			outcomes,
 			sessionFailures,
 			result.startupMs,
@@ -555,8 +600,8 @@ async function runHookHost(
 /** Run one Pi session through the fake Pi host. */
 async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 	const { isolated, bundles } = input;
-	const steps = input.turns.flatMap(turnSteps);
-	const planSteps: Array<PiEventStep | PiToolStep> =
+	const steps = input.turns.flatMap((turn) => turnSteps(input, turn));
+	const planSteps: PiPlan["steps"] =
 		input.sessionStart === false
 			? []
 			: [
@@ -566,16 +611,22 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 						event: { reason: "startup" },
 					},
 				];
-	/** Position of the first plan step of each turn step, for the result mapping. */
+	/** Position of the result of each measured turn step. A pause has no result. */
 	const positions: number[] = [];
+	let pauses = 0;
 	for (const step of steps) {
+		if (step.kind === "pause") {
+			planSteps.push(pauseStep(isolated, step.gap));
+			pauses += 1;
+			continue;
+		}
 		if (step.kind === "prompt") {
 			planSteps.push({
 				kind: "event",
 				name: "input",
 				event: { source: "interactive" },
 			});
-			positions.push(planSteps.length);
+			positions.push(planSteps.length - pauses);
 			planSteps.push({
 				kind: "event",
 				name: "before_agent_start",
@@ -584,16 +635,18 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 			});
 			continue;
 		}
-		positions.push(planSteps.length);
-		if (step.kind === "test")
+		positions.push(planSteps.length - pauses);
+		if (step.kind === "test" || step.kind === "bash")
 			planSteps.push({
 				kind: "event",
 				name: "tool_result",
 				event: {
 					toolName: "bash",
-					input: { command: step.command },
-					isError: true,
-					structuredContent: { exit_code: 1 },
+					input: {
+						command: step.kind === "test" ? step.command : PLAIN_COMMAND,
+					},
+					isError: step.kind === "test",
+					structuredContent: { exit_code: step.kind === "test" ? 1 : 0 },
 				},
 			});
 		else if (step.kind === "propose")
@@ -635,7 +688,7 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 	await writeFile(planPath, JSON.stringify(plan));
 	const { stdout } = await run("node", [PI_DRIVER, planPath], {
 		cwd: isolated.repositories.alpha,
-		env: memoryEnv(isolated, input.worker),
+		env: { ...memoryEnv(isolated, input.worker), ...timingsEnv(input) },
 		maxBuffer: 64 * 1024 * 1024,
 		timeout: 20 * 60_000,
 		signal: input.signal,
@@ -645,7 +698,8 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 	const sessionFailures = result.results.filter(
 		(measured, position) => !mapped.has(position) && measured.failed,
 	).length;
-	const outcomes = steps.map((step, index): StepOutcome => {
+	const measuredSteps = steps.filter((step) => step.kind !== "pause");
+	const outcomes = measuredSteps.map((step, index): StepOutcome => {
 		const measured = result.results[positions[index] ?? -1];
 		const failed = measured === undefined || measured.failed;
 		let parsed: {
@@ -685,7 +739,7 @@ async function runPiHost(input: SessionInput): Promise<SessionOutput> {
 		observations: observe(
 			"pi",
 			input.session,
-			steps,
+			measuredSteps,
 			outcomes,
 			sessionFailures,
 			result.startupMs,

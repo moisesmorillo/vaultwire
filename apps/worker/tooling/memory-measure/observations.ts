@@ -105,9 +105,13 @@ export interface TurnObservation {
 	persisted?: boolean;
 	/** Failed test command event, for an `error_recall` turn. */
 	test?: { latencyMs: number };
+	/** Plain Bash command event, when the session runs one in each turn. */
+	bash?: { latencyMs: number };
 	/** Deliberate recall, for an `error_recall` turn. */
 	deliberate?: DeliberateObservation;
-	/** Turn end: the `Stop` hook or the Pi `agent_settled` handler, which flushes. */
+	/**
+	 * Turn end: the `Stop` hook or the Pi `agent_settled` handler, which
+	 * gives the staged entries to a background send. */
 	stop: { latencyMs: number };
 	/**
 	 * Failed host steps of the turn: a hook exit status other than 0, a killed hook, a Pi handler

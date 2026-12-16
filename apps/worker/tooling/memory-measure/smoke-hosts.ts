@@ -65,6 +65,7 @@ import {
 	sessionMetaThread,
 } from "@worker-tooling/memory-measure/smoke-cleanup";
 import {
+	CLAUDE_MEMORY_SERVER,
 	claudeArgs,
 	claudeMcpConfig,
 	claudeProjectFolder,
@@ -84,6 +85,7 @@ import {
 	type SmokeOptions,
 	stopHostPrograms,
 } from "@worker-tooling/memory-measure/smoke-options";
+import { waitForStaged } from "@worker-tooling/memory-measure/staged";
 import { countInVault } from "@worker-tooling/memory-measure/vault";
 import {
 	issueVaultToken,
@@ -177,6 +179,15 @@ async function claudeLoad(
 		await cp(join(HOST_PACKAGES.claude, name), join(root, name), {
 			recursive: true,
 		});
+	// The server comes from the MCP config and not from the plugin, so it has another name.
+	const hooksPath = join(root, "hooks", "hooks.json");
+	await writeFile(
+		hooksPath,
+		(await readFile(hooksPath, "utf8")).replaceAll(
+			`plugin:vaultwire-memory:${CLAUDE_MEMORY_SERVER}`,
+			CLAUDE_MEMORY_SERVER,
+		),
+	);
 	await cp(bundles.dist, join(root, "dist"), { recursive: true });
 	const mcpConfigPath = join(work, "claude-mcp.json");
 	await writeFile(
@@ -432,6 +443,8 @@ async function main(options: SmokeOptions): Promise<number> {
 						continue;
 					}
 				}
+				// The host sends the entries of a turn in the background.
+				await waitForStaged(writing.isolated);
 				const captured = await countInVault(worker, vaultToken, [marker]);
 				debug("capture", {
 					pair: name,

@@ -12,6 +12,7 @@
  * Node built-ins and the bundle.
  * @packageDocumentation
  */
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -41,6 +42,18 @@ export interface PiToolStep {
 	recall?: boolean;
 }
 
+/** One gap between two steps. It has no result. */
+export interface PiPauseStep {
+	/** Step kind. */
+	kind: "pause";
+	/** Length of the gap, in milliseconds. */
+	ms: number;
+	/** Script and arguments that `node` runs in the gap. */
+	run?: string[];
+	/** A gap starts no recall. */
+	recall?: undefined;
+}
+
 /** Plan of one Pi driver run: one Pi session. */
 export interface PiPlan {
 	/** Absolute path of `dist/extension.js`. */
@@ -52,7 +65,7 @@ export interface PiPlan {
 	/** Folder of the session files. */
 	sessionDir: string;
 	/** Steps in order. */
-	steps: Array<PiEventStep | PiToolStep>;
+	steps: Array<PiEventStep | PiToolStep | PiPauseStep>;
 	/** Least time between the starts of two recall steps, as in the host driver plan. */
 	paceMs: number;
 	/**
@@ -82,7 +95,7 @@ export interface PiStepResult {
 export interface PiResult {
 	/** Milliseconds to import the bundle and run the extension factory: the start-up baseline. */
 	startupMs: number;
-	/** One result per plan step. */
+	/** One result per plan step. A pause has no result. */
 	results: PiStepResult[];
 }
 
@@ -149,6 +162,11 @@ async function main(): Promise<void> {
 			const delay = last + plan.paceMs - performance.now();
 			if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
 			last = performance.now();
+		}
+		if (step.kind === "pause") {
+			await new Promise((resolve) => setTimeout(resolve, step.ms));
+			if (step.run) execFileSync("node", step.run);
+			continue;
 		}
 		notices = [];
 		const dispatched = performance.now();
