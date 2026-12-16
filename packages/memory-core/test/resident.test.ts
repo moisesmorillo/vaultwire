@@ -1,5 +1,5 @@
-import { utimes } from "node:fs/promises";
-import { join } from "node:path";
+import { rm, utimes, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { activeBinding } from "@memory-core/binding";
 import { trackPendingWork } from "@memory-core/flush";
@@ -19,6 +19,7 @@ import {
 } from "@memory-core/resident";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { noteSkippedTurn } from "@memory-core/skipped-turn";
+import { listBindings, saveBinding } from "@memory-core/store";
 import {
 	enrolledService,
 	FIXTURE_ACCESS,
@@ -26,7 +27,7 @@ import {
 	makeRepository,
 	testRuntime,
 } from "@memory-core/test-fixtures/service";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 /** Life of a fixture token, in milliseconds. */
 const HOUR = 3_600_000;
@@ -438,6 +439,50 @@ describe("residentRuntime", () => {
 		expect(direct.runtime.fetch).toBe(direct.client.fetch);
 		const proxied = await residentRuntime({ NODE_USE_ENV_PROXY: "1" });
 		expect(proxied.runtime.fetch).not.toBe(proxied.client.fetch);
+	});
+
+	it("warms the single origin of all bindings, and none of two", async () => {
+		const { service, runtime: enrolled } = await enrolledService({});
+		const home = dirname(enrolled.directories.config);
+		const env = { VAULTWIRE_MEMORY_HOME: home };
+		vi.stubEnv("VAULTWIRE_MEMORY_HOME", home);
+		onTestFinished(() => void vi.unstubAllEnvs());
+		const [binding] = await listBindings(enrolled);
+		if (!binding) throw new Error("no binding");
+		/** Run the warm start of a new process and return the requests that it sent. */
+		const warmed = async (more: NodeJS.ProcessEnv = {}) => {
+			service.seen.length = 0;
+			const { client, warmSingleOrigin } = await residentRuntime({
+				...env,
+				...more,
+			});
+			await warmSingleOrigin();
+			client.close();
+			return service.seen;
+		};
+		// A second repository with the same service is still one origin.
+		await saveBinding(enrolled, {
+			...binding,
+			binding_id: `${binding.binding_id.slice(0, -1)}0`,
+			common_dir: `${binding.common_dir}-two`,
+		});
+		const [request, ...others] = await warmed();
+		expect(others).toEqual([]);
+		expect(request?.method).toBe("GET");
+		expect(request?.headers.authorization).toBeUndefined();
+		expect(JSON.stringify(request)).not.toContain(binding.remote_key);
+		expect(await warmed({ NODE_USE_ENV_PROXY: "1" })).toEqual([]);
+		await saveBinding(enrolled, {
+			...binding,
+			origin: "https://other.example",
+			common_dir: `${binding.common_dir}-three`,
+		});
+		expect(await warmed()).toEqual([]);
+		// A broken file must not stop the start of the server.
+		await writeFile(join(home, "config", "bindings.json"), "{");
+		expect(await warmed()).toEqual([]);
+		await rm(join(home, "config", "bindings.json"));
+		expect(await warmed()).toEqual([]);
 	});
 });
 

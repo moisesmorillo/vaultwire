@@ -18,6 +18,7 @@
  */
 import * as http from "node:http";
 import * as https from "node:https";
+import { isIP, type Socket } from "node:net";
 import { performance } from "node:perf_hooks";
 import { MEMORY_PATHS } from "@memory-core/oauth";
 import { MEMORY_FEATURES_HEADER } from "@vaultwire/protocol";
@@ -33,6 +34,13 @@ const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 
 /** Longest wait for the request that opens a connection early, in milliseconds. */
 const WARM_TIMEOUT_MS = 5_000;
+
+/**
+ * Longest wait of a request for the reply to an open warm request, in milliseconds. That reply
+ * frees an open connection. A new connection takes about as long (137 ms, 2026-12-16), so a
+ * longer wait has no use.
+ */
+const WARM_WAIT_MS = 150;
 
 /** Public metadata path of the memory resource (RFC 9728). It needs no token. */
 const WARM_PATH = "/.well-known/oauth-protected-resource/memory";
@@ -76,8 +84,10 @@ export interface KeptClient {
 	/** Drop-in `fetch` for the requests of the memory core: text bodies and no redirect. */
 	fetch: typeof fetch;
 	/**
-	 * Open a connection to `origin` before the first request needs it. It sends nothing when one
-	 * is open, because the warm request could then take it from that request. It never throws.
+	 * Open a connection to `origin` before the first request needs it. It does nothing when one is
+	 * open. A request that comes while the connection opens takes it. Without such a request, one
+	 * public request without a token keeps it alive, and a request that comes during that one waits
+	 * at most {@link WARM_WAIT_MS} for its end. It never throws.
 	 */
 	warm: (origin: string) => Promise<void>;
 	/** Close the idle connections and let the open requests end. */
@@ -87,39 +97,133 @@ export interface KeptClient {
 /** One attempt that failed on a reused connection before any reply byte. */
 class StaleConnectionError extends Error {}
 
-/** The two agents of one client generation. */
+/** A connection that {@link KeptClient.warm} opens and that no request has taken yet. */
+interface EarlyConnection {
+	/** Host and port, as {@link hostKey} writes them. */
+	key: string;
+	/** The socket. It can still be in the TCP or TLS setup. */
+	socket: Socket;
+}
+
+/** The two agents of one client generation, and the state of its warm start. */
 interface Agents {
+	/** Connection that the next request to its host takes. */
+	early?: EarlyConnection;
+	/** Open warm request: its host, and a promise that settles at its end. */
+	warming?: { key: string; done: Promise<void> };
 	/** Agent for `http:` origins, such as a local Worker. */
 	plain: http.Agent;
 	/** Agent for `https:` origins. */
 	tls: https.Agent;
 }
 
-/** New agents that keep at most one idle connection each. */
+/** Host and port of one connection. An IPv6 address has no brackets here. */
+function hostKey(
+	host: string | null | undefined,
+	port: string | number | null | undefined,
+): string {
+	return `${host}|${port}`;
+}
+
+/** Host, port and scheme of `url`, as a Node agent needs them for a socket. */
+function target(url: URL) {
+	const secure = url.protocol === "https:";
+	const host = url.hostname.replace(/^\[|\]$/g, "");
+	const port = Number(url.port) || (secure ? 443 : 80);
+	return { secure, host, port, key: hostKey(host, port) };
+}
+
+/** Take the early connection of `agents` to `key` when it is still usable. */
+function takeEarly(agents: Agents, key: string): Socket | undefined {
+	const early = agents.early;
+	if (early?.key !== key) return undefined;
+	agents.early = undefined;
+	return early.socket.destroyed ? undefined : early.socket;
+}
+
+/**
+ * New agents that keep at most one idle connection each. A new connection of an agent is the
+ * early one when it goes to the same host.
+ */
 function newAgents(): Agents {
 	const options = {
 		keepAlive: true,
 		maxFreeSockets: 1,
 		timeout: KEEP_CONNECTION_MS,
 	};
-	return { plain: new http.Agent(options), tls: new https.Agent(options) };
+	const agents: Agents = {
+		plain: new http.Agent(options),
+		tls: new https.Agent(options),
+	};
+	for (const agent of [agents.plain, agents.tls]) {
+		const create = agent.createConnection.bind(agent);
+		agent.createConnection = (connection, callback) =>
+			takeEarly(agents, hostKey(connection.host, connection.port)) ??
+			create(connection, callback);
+	}
+	return agents;
 }
 
-/** Close the idle sockets of `agents`. A request that is still open keeps its socket. */
+/**
+ * Defaults that Node adds to the options of each connection of an agent, such as `noDelay` and the
+ * ALPN name. The Node types do not name the field.
+ */
+interface AgentDefaults {
+	/** Merged options of the agent. */
+	options: http.AgentOptions;
+}
+
+/**
+ * Open the early connection of `agents` to `url`. Returns a promise of whether it is ready for
+ * requests. The promise never rejects.
+ */
+function openEarly(agents: Agents, url: URL): Promise<boolean> {
+	const { secure, host, port, key } = target(url);
+	const agent = secure ? agents.tls : agents.plain;
+	const socket = agent.createConnection({
+		...(agent as http.Agent & AgentDefaults).options,
+		host,
+		port,
+		...(secure && isIP(host) === 0 ? { servername: host } : {}),
+	}) as Socket;
+	agents.early = { key, socket };
+	return new Promise((resolve) => {
+		socket.once(secure ? "secureConnect" : "connect", () => resolve(true));
+		// The listener stays, because an error without a listener ends the process.
+		socket.on("error", () => resolve(false));
+		socket.once("close", () => {
+			if (agents.early?.socket === socket) agents.early = undefined;
+			resolve(false);
+		});
+	});
+}
+
+/**
+ * Close the idle sockets of `agents`, and the early one. A request that is still open keeps its
+ * socket.
+ */
 function closeIdle(agents: Agents): void {
+	agents.early?.socket.destroy();
+	agents.early = undefined;
 	for (const agent of [agents.plain, agents.tls])
 		for (const sockets of Object.values(agent.freeSockets))
 			for (const socket of sockets ?? []) socket.destroy();
 }
 
-/** Whether `agents` hold an idle or a used connection to `origin`. */
+/** Whether `agents` hold an early, an idle or a used connection to `origin`. */
 function connectedTo(agents: Agents, origin: URL): boolean {
+	if (agents.early?.key === target(origin).key) return true;
 	const secure = origin.protocol === "https:";
 	const agent = secure ? agents.tls : agents.plain;
 	const name = `${origin.hostname}:${origin.port || (secure ? 443 : 80)}:`;
 	return [agent.freeSockets, agent.sockets].some((pool) =>
 		Object.keys(pool).some((key) => key.startsWith(name)),
 	);
+}
+
+/** Resolve after `ms` milliseconds. The timer does not keep the process alive. */
+function waitAtMost(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms).unref());
 }
 
 /** Create one client. It opens no connection until the first request or {@link KeptClient.warm}. */
@@ -177,7 +281,8 @@ export function createKeptClient(options: KeptClientOptions = {}): KeptClient {
 			};
 			request.on("socket", (socket) => {
 				connected = performance.now();
-				if (!socket.connecting) return;
+				// A taken early socket can be in its TLS setup, when `connecting` is already false.
+				if (request.reusedSocket) return;
 				socket.once(
 					url.protocol === "https:" ? "secureConnect" : "connect",
 					() => {
@@ -248,8 +353,14 @@ export function createKeptClient(options: KeptClientOptions = {}): KeptClient {
 	): Promise<Response> => {
 		const url = new URL(input instanceof Request ? input.url : input);
 		if (!REPEATABLE.has(url.pathname)) return attempt(url, init, false);
-		const { plain, tls } = currentAgents();
-		const agent = url.protocol === "https:" ? tls : plain;
+		const current = currentAgents();
+		const agent = url.protocol === "https:" ? current.tls : current.plain;
+		if (
+			url.pathname !== WARM_PATH &&
+			current.warming?.key === target(url).key &&
+			init.signal?.aborted !== true
+		)
+			await Promise.race([current.warming.done, waitAtMost(WARM_WAIT_MS)]);
 		try {
 			return await attempt(url, init, agent);
 		} catch (error) {
@@ -263,10 +374,21 @@ export function createKeptClient(options: KeptClientOptions = {}): KeptClient {
 		fetch: send as typeof fetch,
 		warm: async (origin) => {
 			try {
-				if (connectedTo(currentAgents(), new URL(origin))) return;
-				await send(`${origin}${WARM_PATH}`, {
+				const agents = currentAgents();
+				const url = new URL(WARM_PATH, origin);
+				if (connectedTo(agents, url)) return;
+				if (!(await openEarly(agents, url))) return;
+				// A request took the connection and keeps it open.
+				if (agents.early === undefined) return;
+				const done = send(url, {
 					signal: AbortSignal.timeout(WARM_TIMEOUT_MS),
-				});
+				}).then(
+					() => {},
+					() => {},
+				);
+				agents.warming = { key: target(url).key, done };
+				await done;
+				agents.warming = undefined;
 			} catch {
 				// The first request then opens the connection.
 			}
