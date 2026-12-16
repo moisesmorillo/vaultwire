@@ -149,6 +149,22 @@ function idOrder(a: MemoryRecallCandidate, b: MemoryRecallCandidate) {
 }
 
 /**
+ * Fewest distinct matched words that let a candidate without an identifier match and without a
+ * semantic rank into the result of each kind of recall.
+ *
+ * - `automatic`: two. The host sends the words of any prompt, and one common word such as
+ *   "partner" or "changes" matched a memory of another subject.
+ * - `deliberate`: one, because the model chose the words.
+ * - `work`: one. The terms are names of a failure, and some are one plain word here, such as the
+ *   SQLSTATE code `42P01`. The host drops each memory that does not name the failure.
+ */
+const MIN_WORDS: Readonly<Record<MemoryRecallKind, number>> = {
+	automatic: 2,
+	deliberate: 1,
+	work: 1,
+};
+
+/**
  * Rank the candidates of one recall and keep at most three.
  *
  * 1. Exact tier: candidates with at least one identifier match, by identifier match count
@@ -157,19 +173,22 @@ function idOrder(a: MemoryRecallCandidate, b: MemoryRecallCandidate) {
  * 2. Fused tier: other candidates with a literal match or a semantic rank, by reciprocal rank
  *    fusion of the literal list and `semantic`, then the lower memory ID.
  *
- * The literal list holds candidates with at least one matched term, by matched term count (high
- * first), then project before general, then the lower memory ID. A candidate without a literal
- * match and outside `semantic` never returns. Duplicate memory IDs keep their first row.
+ * The literal list holds candidates with an identifier match, with {@link MIN_WORDS} matched words
+ * for `kind`, or with one matched word and a semantic rank. It orders by matched term count (high
+ * first), then project before general, then the lower memory ID. A candidate outside this list and
+ * outside `semantic` never returns. Duplicate memory IDs keep their first row.
  *
  * @param terms - Query terms from `memoryQueryTerms`.
  * @param candidates - Current rows of the authorized scopes only. The caller filters scope first.
  * @param semantic - Memory IDs in semantic rank order, already joined to `candidates`. An ID
  *   without a candidate row is ignored.
+ * @param kind - Kind of the recall, for {@link MIN_WORDS}.
  */
 export function rankMemoryRecall(
 	terms: readonly MemoryQueryTerm[],
 	candidates: readonly MemoryRecallCandidate[],
-	semantic: readonly string[] = [],
+	semantic: readonly string[],
+	kind: MemoryRecallKind,
 ): MemoryRecallCandidate[] {
 	const matchers = termMatchers(terms);
 	const unique = new Map<string, MemoryRecallCandidate>();
@@ -211,8 +230,14 @@ export function rankMemoryRecall(
 				idOrder(a, b),
 		);
 	const exactIds = new Set(exact.map((candidate) => candidate.memoryId));
+	const semanticIds = new Set(semantic);
 	const literal = all
-		.filter((candidate) => matched(candidate) > 0)
+		.filter(
+			({ memoryId }) =>
+				exactIds.has(memoryId) ||
+				(scores.get(memoryId)?.words ?? 0) >=
+					(semanticIds.has(memoryId) ? 1 : MIN_WORDS[kind]),
+		)
 		.sort(
 			(a, b) => matched(b) - matched(a) || scopeOrder(a, b) || idOrder(a, b),
 		);

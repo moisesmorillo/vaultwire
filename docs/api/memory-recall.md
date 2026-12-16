@@ -74,11 +74,13 @@ The query splits into at most 32 terms (`memoryQueryTerms`). A term is an identi
 - On its right, the boundary is strict. `OAB-76` matches neither `OAB-761` nor `OAB-76.4`. A `.` at the end of a sentence is not part of the token, so `OAB-76.` matches.
 - Another term matches as a whole word after accent and case folding, so `configuración` matches `configuracion`. Terms with the same folded form count once.
 - A record without a matched term is not a result. No match means no snippet.
+- An automatic recall needs more than one common word. A record without an identifier match needs two different matched words, or one matched word and a place in the semantic list. A place in the semantic list alone is enough, as in each kind of recall.
+- A deliberate recall needs one matched word, because the model chose the words. A `work` recall needs one too: its terms name a failure, a code such as `42P01` is one word here, and the host drops each record that does not name the failure.
 
 Ranking:
 
 1. Exact tier: records with at least one identifier match, by the count of matched identifiers (high first), then by the count of full-token matches (high first), then project before general (a project exception ranks above a general rule), then the lower memory ID.
-2. Fused tier: the other matched records, by reciprocal rank fusion with `k = 60`. The literal list orders by matched term count, then project before general, then the lower memory ID. The semantic list joins this fusion when it exists. It orders by score (high first).
+2. Fused tier: the other records that pass the rules above, by reciprocal rank fusion with `k = 60`. The literal list orders by matched term count, then project before general, then the lower memory ID. The semantic list joins this fusion when it exists. It orders by score (high first).
 3. On a full tie, the lower memory ID ranks first.
 
 The result keeps the first three records.
