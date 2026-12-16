@@ -35,6 +35,7 @@ import {
 	hasStrandedEntries,
 	hostSessionOf,
 	type MemoryRuntime,
+	noteSkippedTurn,
 	openMissedTurn,
 	PREPARE_BUDGET_MS,
 	prepareSession,
@@ -121,7 +122,9 @@ function withUserLines(
  *
  * Codex sends the events of a subagent with the session ID of its parent. The parent waits in
  * an open turn, so the prompt of a subagent opens no turn and runs no automatic recall, and its
- * end closes nothing. The tools of the subagent work in the turn of the parent.
+ * end closes nothing. The tools of the subagent work in the turn of the parent. A review thread
+ * works in the same way. The server leaves a marker for each prompt that it skips, because the
+ * command hook of a review has no field that names the thread.
  */
 export async function handleHook(
 	event: string,
@@ -144,6 +147,8 @@ export async function handleHook(
 			parsed.event === "SessionStart" ? undefined : parsed.transcriptPath,
 	};
 	try {
+		// A new server starts for each subagent, and a slow start must give no line. A review thread
+		// has no mark here, so the check finds the marker of its server.
 		if (check && subagent) return undefined;
 		if (check && parsed.event === "UserPromptSubmit")
 			return withUserLines(
@@ -156,7 +161,10 @@ export async function handleHook(
 				),
 			);
 		if (subagent && parsed.event !== "PostToolUse") {
-			await touchProjectRecord(environment.runtime, context.sessionKey);
+			const { runtime } = environment;
+			if (parsed.event === "UserPromptSubmit")
+				await noteSkippedTurn(runtime, context.hostSessionId, parsed.turnId);
+			await touchProjectRecord(runtime, context.sessionKey);
 			return undefined;
 		}
 		return await dispatch(parsed, context, codex, environment, subagent);

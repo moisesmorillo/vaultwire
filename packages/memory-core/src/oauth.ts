@@ -120,8 +120,15 @@ export function authorizeUrl(request: AuthorizeRequest): string {
 	return url.toString();
 }
 
-/** Why a token request failed: the grant is gone, the scopes differ, or the call failed. */
-export type TokenFailure = "invalid_grant" | "scope_mismatch" | "unavailable";
+/**
+ * Why a token request failed: the grant is gone, the service does not know the client, the scopes
+ * differ, or the call failed.
+ */
+export type TokenFailure =
+	| "invalid_grant"
+	| "invalid_client"
+	| "scope_mismatch"
+	| "unavailable";
 
 /**
  * Post one form to the token endpoint and parse the token reply. The reply must carry exactly
@@ -149,7 +156,9 @@ async function requestTokens(
 	const body = await jsonBody(response);
 	if (!response.ok) {
 		const error = (body as { error?: unknown } | undefined)?.error;
-		return error === "invalid_grant" ? "invalid_grant" : "unavailable";
+		return error === "invalid_grant" || error === "invalid_client"
+			? error
+			: "unavailable";
 	}
 	const parsed = TokenReplySchema.safeParse(body);
 	if (!parsed.success) return "unavailable";
@@ -200,6 +209,12 @@ export function exchangeCode(
  * lock even when the caller stops waiting, so a rotated refresh token is never lost.
  */
 const REFRESH_TIMEOUT_MS = 10_000;
+
+/**
+ * Time during which the process sends no new refresh after `invalid_grant`, in milliseconds: 10
+ * minutes. One false refusal then does not stop memory until the process ends.
+ */
+const REFUSED_REFRESH_MS = 10 * 60_000;
 
 /**
  * Refresh requests of this process that have not settled. A caller can stop waiting for a
@@ -256,9 +271,9 @@ function untilAborted<T>(
 const UNAVAILABLE: GrantToken = { ok: false, reason: "unavailable" };
 
 /**
- * Access token of a binding, or why there is none. `refused` is final: the owner revoked the
- * grant, or the service refused its refresh, and only a new enrollment helps. `unavailable` can
- * pass: a network failure, a busy lock, an abort or a missing secret.
+ * Access token of a binding, or why there is none. `refused` means that the owner revoked the
+ * grant, or that the service refused its refresh. Most often only a new enrollment helps, so the
+ * user gets a line. `unavailable` can pass: a network failure, a busy lock, an abort or a missing secret.
  */
 export type GrantToken =
 	| { ok: true; token: string }
@@ -269,7 +284,8 @@ export type GrantToken =
  * expires within `marginMs` (default 30 seconds), or when the service did not accept it. After
  * the lock, it reads the tokens again, so two processes never spend one refresh token twice. A
  * refused refresh keeps the old secret, so the owner sees the grant in `status` and can
- * disconnect it. The process then sends that refresh token no second time.
+ * disconnect it. After `invalid_grant`, the process sends that refresh token again only after
+ * {@link REFUSED_REFRESH_MS}. After any other refusal it never does.
  *
  * `signal` bounds the wait of the caller: the lock wait stops when it aborts, and the call
  * then returns at once. A refresh request that already started is not aborted. It
@@ -323,7 +339,11 @@ export async function grantToken(
 				);
 				if (refreshed === "unavailable") return UNAVAILABLE;
 				if (typeof refreshed === "string") {
-					refuseGrant(runtime, latest.access_token);
+					refuseGrant(
+						runtime,
+						latest.access_token,
+						refreshed === "invalid_grant" ? REFUSED_REFRESH_MS : undefined,
+					);
 					return { ok: false, reason: "refused" };
 				}
 				await saveTokens(runtime, binding.binding_id, refreshed);

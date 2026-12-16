@@ -3,7 +3,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { activeBinding } from "@memory-core/binding";
 import { settlePendingFlush } from "@memory-core/flush";
+import { noticeShown } from "@memory-core/notices";
+import { grantToken } from "@memory-core/oauth";
 import { prepareSession } from "@memory-core/prepare";
 import {
 	automaticRecall,
@@ -14,7 +17,11 @@ import {
 	turnStarted,
 } from "@memory-core/recall";
 import type { MemoryRuntime } from "@memory-core/runtime";
-import { readSession, updateSession } from "@memory-core/session";
+import {
+	currentSession,
+	readSession,
+	updateSession,
+} from "@memory-core/session";
 import {
 	enrolledService,
 	FIXTURE_ACCESS,
@@ -505,37 +512,40 @@ describe("automaticRecall when memory stops", () => {
 		expect(service.seen).toHaveLength(sent);
 	});
 
-	it("tells the user that a refresh failed for good, and spends one refresh", async () => {
-		const { runtime, repository, service } = await enrolledService(
-			{
-				"POST /oauth/token": (request) =>
-					(request.body as { grant_type?: string }).grant_type ===
-					"refresh_token"
-						? { status: 400, body: { error: "invalid_grant" } }
-						: {
-								status: 200,
-								body: {
-									access_token: FIXTURE_ACCESS,
-									refresh_token: FIXTURE_REFRESH,
-									token_type: "bearer",
-									expires_in: 1,
-									scope: "memory:recall memory:capture",
+	it.each(["invalid_grant", "invalid_client"])(
+		"tells the user that a refresh failed with %s, and spends one refresh",
+		async (error) => {
+			const { runtime, repository, service } = await enrolledService(
+				{
+					"POST /oauth/token": (request) =>
+						(request.body as { grant_type?: string }).grant_type ===
+						"refresh_token"
+							? { status: 400, body: { error } }
+							: {
+									status: 200,
+									body: {
+										access_token: FIXTURE_ACCESS,
+										refresh_token: FIXTURE_REFRESH,
+										token_type: "bearer",
+										expires_in: 1,
+										scope: "memory:recall memory:capture",
+									},
 								},
-							},
-			},
-			{},
-		);
-		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
-		expect((await automaticRecall(runtime, input)).warning).toContain(
-			"no longer has access",
-		);
-		expect(await automaticRecall(runtime, { ...input, turnId: "t2" })).toEqual(
-			{},
-		);
-		expect(service.seen.map((request) => request.path)).toEqual([
-			"/oauth/token",
-		]);
-	});
+				},
+				{},
+			);
+			const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+			expect((await automaticRecall(runtime, input)).warning).toContain(
+				"no longer has access",
+			);
+			expect(
+				await automaticRecall(runtime, { ...input, turnId: "t2" }),
+			).toEqual({});
+			expect(service.seen.map((request) => request.path)).toEqual([
+				"/oauth/token",
+			]);
+		},
+	);
 
 	it("refreshes a token that the service does not accept", async () => {
 		const { runtime, repository, service } = await enrolledService({
@@ -550,6 +560,52 @@ describe("automaticRecall when memory stops", () => {
 		expect(service.seen.map((request) => request.path)).toContain(
 			"/oauth/token",
 		);
+	});
+
+	it.each([
+		["another memory error", { error: "unbound", message: "Unbound." }],
+		["no error", {}],
+	])("does not count a 401 with %s as a revoke", async (_case, body) => {
+		let refused = true;
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () =>
+				refused ? { status: 401, body } : recallReply([]),
+		});
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		expect(await automaticRecall(runtime, input)).toEqual({});
+		expect(await noticeShown(runtime, "grant_refused", "session-0001")).toBe(
+			false,
+		);
+		const active = await activeBinding(runtime, repository.path);
+		if (!active.ok) throw new Error(active.reason);
+		refused = false;
+		expect(await grantToken(runtime, active.binding)).toMatchObject({
+			ok: true,
+		});
+	});
+
+	it("names a changed remote, not another repository, in a session that had a turn", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		await automaticRecall(runtime, input);
+		const remote = await activeBinding(runtime, repository.path);
+		if (!remote.ok) throw new Error(remote.reason);
+		setRemote(repository.path, "git@github.com:example/other.git");
+		const { warning } = await automaticRecall(runtime, {
+			...input,
+			turnId: "t2",
+		});
+		expect(warning).toContain("origin remote");
+		expect(warning).not.toContain("another repository");
+		// The session works again when the remote is the enrolled one.
+		setRemote(repository.path, remote.binding.raw_remote);
+		await automaticRecall(runtime, { ...input, turnId: "t3" });
+		expect(await currentSession(runtime, input)).toMatchObject({
+			stopped: null,
+			binding_id: remote.binding.binding_id,
+		});
 	});
 
 	it("says one time that the session moved to another repository", async () => {

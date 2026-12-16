@@ -98,7 +98,7 @@ const STOP_LINES: Record<StopReason, (enroll: string) => string> = {
 	grant_refused: (enroll) =>
 		`Vaultwire memory is off: this repository no longer has access to the vault. To turn memory on, run \`${enroll}\` in this checkout.`,
 	project_changed: () =>
-		"Vaultwire memory is off in this session, because the session moved to another repository. Start a new session to use memory here.",
+		"Vaultwire memory is off in this session, because the session moved to another repository or to a new enrollment. Start a new session to use memory here.",
 	remote_changed: (enroll) =>
 		`Vaultwire memory is off: the origin remote of this repository changed after the enrollment. To turn memory on, run \`${enroll}\` in this checkout.`,
 };
@@ -336,6 +336,9 @@ async function recallWithin(
 	let notice: string | undefined;
 	const state = await updateSession(runtime, turn, (current) => {
 		const next = startTurn(current, turn.turnId, last);
+		// A changed remote is no move to another repository, so the session keeps its binding. It
+		// works again when the remote is the enrolled one.
+		if (!active.ok && active.reason === "remote_changed") return next;
 		const bindingId = active.ok ? active.binding.binding_id : null;
 		// A prepared identity fixes no project. Only the first prompt does, so a prepared
 		// identity of another repository goes away here.

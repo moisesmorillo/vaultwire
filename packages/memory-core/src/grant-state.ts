@@ -1,7 +1,7 @@
 /**
  * What one process learned about its grant tokens: the service refused a token for good, or it
  * did not accept an access token that looks valid. So a long-lived process does not send a
- * refused token again, and the user gets one line. The state holds digests of tokens, only in
+ * refused token at each event, and the user gets one line. The state holds digests of tokens, only in
  * memory. A new enrollment has new tokens, so it starts without any of this.
  * @packageDocumentation
  */
@@ -10,8 +10,11 @@ import type { MemoryRuntime } from "@memory-core/runtime";
 
 /** Digests of the access tokens that one runtime saw fail. */
 interface GrantState {
-	/** Tokens of a grant that the owner revoked, or whose refresh the service refused. */
-	refused: Set<string>;
+	/**
+	 * Tokens of a grant that the owner revoked, or whose refresh the service refused. The value is
+	 * the end of the refusal in epoch milliseconds, or infinity.
+	 */
+	refused: Map<string, number>;
 	/** Tokens that the service did not accept. A refresh can still give a good one. */
 	stale: Set<string>;
 }
@@ -21,7 +24,7 @@ const states = new WeakMap<MemoryRuntime, GrantState>();
 
 /** State of `runtime`, created when it is absent. */
 function stateOf(runtime: MemoryRuntime): GrantState {
-	const state = states.get(runtime) ?? { refused: new Set(), stale: new Set() };
+	const state = states.get(runtime) ?? { refused: new Map(), stale: new Set() };
 	states.set(runtime, state);
 	return state;
 }
@@ -31,17 +34,26 @@ function digest(accessToken: string): string {
 	return createHash("sha256").update(accessToken, "utf8").digest("hex");
 }
 
-/** Record that the grant of `accessToken` is gone. Only a new enrollment helps. */
-export function refuseGrant(runtime: MemoryRuntime, accessToken: string): void {
-	stateOf(runtime).refused.add(digest(accessToken));
+/**
+ * Record that the service refused the grant of `accessToken`. Without `forMs`, the refusal is
+ * final and only a new enrollment helps. With it, the process can ask again after that time, in
+ * milliseconds.
+ */
+export function refuseGrant(
+	runtime: MemoryRuntime,
+	accessToken: string,
+	forMs: number = Number.POSITIVE_INFINITY,
+): void {
+	stateOf(runtime).refused.set(digest(accessToken), runtime.now() + forMs);
 }
 
-/** Whether the service refused the grant of `accessToken` for good in this process. */
+/** Whether a refusal of the grant of `accessToken` still holds in this process. */
 export function grantRefused(
 	runtime: MemoryRuntime,
 	accessToken: string,
 ): boolean {
-	return stateOf(runtime).refused.has(digest(accessToken));
+	const until = stateOf(runtime).refused.get(digest(accessToken));
+	return until !== undefined && runtime.now() < until;
 }
 
 /** Whether the service did not accept `accessToken`, so it needs a refresh before its time. */

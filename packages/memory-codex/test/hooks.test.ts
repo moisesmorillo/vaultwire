@@ -793,6 +793,49 @@ describe("handleHook in a bound repository", () => {
 		expect(await listProcessRecords(runtime, CODEX_PID)).toEqual([]);
 	});
 
+	it("gives no false line for a review thread, whose command hook names no subagent", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const codex = await codexHome();
+		const limits = { checkLimits: { firstMs: 60, nextMs: 60 } };
+		const server = environment(runtime, codex, { threadId: SID_B });
+		const command = environment(runtime, codex, limits);
+		/** Send the prompt of one review to the server, and then run the check beside it. */
+		const review = async (turnId: string) => {
+			const input = payload("UserPromptSubmit", repository.path, SID_A, {
+				turn_id: turnId,
+				prompt: "review the diff",
+			});
+			expect(
+				await handleHook("UserPromptSubmit", input, server),
+			).toBeUndefined();
+			expect(await handleHook("PromptCheck", input, command)).toBeUndefined();
+		};
+		// A review in a new session, and a second one.
+		await review("review-1");
+		await review("review-2");
+		// A review after a turn of the user, a minute later.
+		await prompt(environment(runtime, codex), repository.path, SID_A, codex);
+		const state = join(
+			runtime.directories.state,
+			"sessions",
+			`${keyOf(SID_A)}.json`,
+		);
+		const old = new Date(Date.now() - 60_000);
+		await utimes(state, old, old);
+		await review("review-3");
+		expect((await storedState(runtime, keyOf(SID_A)))?.turn?.index).toBe(1);
+		// A prompt that the server did not take still gets the line.
+		const lost = payload("UserPromptSubmit", repository.path, SID_A, {
+			turn_id: "review-4",
+			prompt: "x",
+		});
+		expect(
+			(await handleHook("PromptCheck", lost, command))?.systemMessage,
+		).toContain("does not answer");
+	});
+
 	it("never checks the memory server for the prompt of a subagent", async () => {
 		const { runtime, repository } = await enrolledService({});
 		const codex = await codexHome();

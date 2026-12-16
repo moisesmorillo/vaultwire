@@ -14,8 +14,8 @@ import type { MemoryRuntime } from "@memory-core/runtime";
  * What stopped:
  *
  * - `recall_limit`: the service refused a recall at one of its limits.
- * - `grant_refused`: the owner revoked the grant, or its refresh failed for good.
- * - `project_changed`: the session moved to another repository.
+ * - `grant_refused`: the owner revoked the grant, or the service refused its refresh.
+ * - `project_changed`: the session moved to another repository or to a new enrollment.
  * - `remote_changed`: the `origin` URL is not the enrolled one.
  * - `server_missing`: the memory server does not answer.
  * - `late_start`: a first prompt came before the memory server was ready.
