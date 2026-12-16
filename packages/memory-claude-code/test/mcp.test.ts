@@ -10,6 +10,7 @@ import {
 	hostSessionOf,
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
+	MEMORY_SERVER_INSTRUCTIONS,
 } from "@vaultwire/memory-core";
 import {
 	enrolledService,
@@ -153,6 +154,7 @@ async function connect(
 		sessionKey?: string;
 		resolveSessionKey?: () => Promise<string | undefined>;
 	},
+	onInitialize: (result: Record<string, unknown>) => void = () => {},
 ) {
 	const input = new PassThrough();
 	const output = new PassThrough();
@@ -195,11 +197,13 @@ async function connect(
 				`${JSON.stringify({ jsonrpc: "2.0", id: next, method, params })}\n`,
 			);
 		});
-	await request("initialize", {
-		protocolVersion: "2025-06-18",
-		capabilities: {},
-		clientInfo: { name: "test", version: "0" },
-	});
+	onInitialize(
+		await request("initialize", {
+			protocolVersion: "2025-06-18",
+			capabilities: {},
+			clientInfo: { name: "test", version: "0" },
+		}),
+	);
 	input.write(
 		`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
 	);
@@ -233,6 +237,25 @@ describe("memory MCP server", () => {
 		expect(
 			tools.find((tool) => tool.name === "memory_recall")?.description,
 		).toBe(MEMORY_RECALL_TOOL.description);
+	});
+
+	it("asks Claude Code to load both tools always, and gives the instructions", async () => {
+		const runtime = await testRuntime();
+		let instructions: unknown;
+		const request = await connect(
+			{ runtime, sessionKey: "claude-1", cwd: "/" },
+			(result) => {
+				instructions = result.instructions;
+			},
+		);
+		const { tools } = (await request("tools/list", {})) as {
+			tools: Array<{ _meta?: Record<string, unknown> }>;
+		};
+		expect(tools.map((tool) => tool._meta)).toEqual([
+			{ "anthropic/alwaysLoad": true },
+			{ "anthropic/alwaysLoad": true },
+		]);
+		expect(instructions).toBe(MEMORY_SERVER_INSTRUCTIONS);
 	});
 
 	it("refuses both tools with session_not_started before any hook stored the session, and without a key", async () => {

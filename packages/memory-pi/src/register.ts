@@ -393,7 +393,7 @@ export function registerMemoryExtension(
 		piTool(
 			MEMORY_PROPOSE_TOOL,
 			"Memory propose",
-			"Use memory_propose to stage one verified project learning with evidence from this session. It sends nothing before the turn ends.",
+			"Call memory_propose before you end a turn in which the user stated a decision or a rule, or in which you found the cause of a failure and fixed it. Do not wait for a request.",
 			async (params, ctx) => {
 				if (copiesBranchRecall(ctx, params))
 					return proposeResult({ status: "rejected", reason: "injected_fact" });

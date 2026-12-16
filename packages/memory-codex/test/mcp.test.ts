@@ -8,6 +8,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
+	MEMORY_SERVER_INSTRUCTIONS,
 	type MemoryRuntime,
 	stagedSessionKeys,
 } from "@vaultwire/memory-core";
@@ -236,6 +237,13 @@ describe("createMemoryMcpServer", () => {
 	it("answers the Codex discover request and lists the two core tools", async () => {
 		const pipe = await start(await testRuntime());
 		expect((await pipe.call("server/discover")).jsonrpc).toBe("2.0");
+		expect(
+			await pipe.call("initialize", {
+				protocolVersion: "2025-06-18",
+				capabilities: {},
+				clientInfo: { name: "test", version: "0" },
+			}),
+		).toMatchObject({ result: { instructions: MEMORY_SERVER_INSTRUCTIONS } });
 		const tools = (
 			(await pipe.call("tools/list")).result as {
 				tools: Array<{

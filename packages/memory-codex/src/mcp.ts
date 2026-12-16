@@ -34,6 +34,7 @@ import {
 	hostSessionOf,
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
+	MEMORY_SERVER_INSTRUCTIONS,
 	MemoryRecallToolInputSchema,
 	type MemoryRuntime,
 	type MemoryToolDefinition,
@@ -292,7 +293,9 @@ function register(
  * failure returns a result with `isError`, never a protocol error, and never throws.
  */
 export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
-	const server = new McpServer(SERVER_INFO);
+	const server = new McpServer(SERVER_INFO, {
+		instructions: MEMORY_SERVER_INSTRUCTIONS,
+	});
 	register(
 		server,
 		MEMORY_PROPOSE_TOOL,

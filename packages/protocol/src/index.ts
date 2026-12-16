@@ -400,6 +400,7 @@ export {
 	MemoryCandidateSchema,
 	MemoryCommitEvidenceSchema,
 	MemoryEvidenceSchema,
+	MemoryProposeToolInputSchema,
 	MemoryTestEvidenceSchema,
 	MemoryUserStatementEvidenceSchema,
 } from "@protocol/schemas/memory-candidate";
