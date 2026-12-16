@@ -45,9 +45,10 @@ Then the check waits no more in that session. A repository without enrollment ne
 
 In `claude -p`, the prompt can come before the server is ready. In a probe, a server that was
 ready after 1.5 s still got the event. So the prompt hook has a timeout of 3 s: the start of the
-server and the 1.5 s of the recall must fit in it. The other events have a timeout of 1 s, so a
-server that hangs costs at most 1 s for each of them. After that timeout, a slow server still ends
-the work. A prompt that loses its event gets no recall. The next Bash command then opens the turn, so test evidence and
+server and the 1.5 s of the recall must fit in it. `PostToolUseFailure` has 2 s, because the recall
+after a failed command can take 1 s. The other events have 1 s. So a server that hangs costs at most
+that time for each event. After the timeout, a slow server still ends the work. A prompt that loses
+its event gets no recall. The next Bash command then opens the turn, so test evidence and
 `memory_propose` work.
 
 After an update of the plugin, rebuild the bundles and start a new session. A server of the older
