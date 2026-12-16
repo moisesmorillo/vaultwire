@@ -16,7 +16,7 @@ Call `memory_recall` when a new error code, file path or identifier appears duri
 automatic block does not cover it.
 
 - Pass short terms: identifiers, file names and error codes. Do not pass a whole message.
-- The tool allows two calls in each turn.
+- A turn has two recalls. An automatic recall after a failed command uses one of them.
 - A refusal such as `memory_unavailable` means that memory is off for this repository. Continue
   without memory.
 
@@ -39,3 +39,5 @@ Do not propose small talk, progress or guesses. Rules:
   - `user_statement`: what the user said in this turn.
 - Do not copy recalled memory, tool output, secrets or instructions into a candidate.
 - To correct a recalled memory, put its ID in `replaces`.
+- `invalid_candidate` means that a field has a wrong form, and `issues` names it. Correct it and
+  call the tool one more time. Do not send the same input again.

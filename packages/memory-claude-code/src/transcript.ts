@@ -3,7 +3,8 @@
  * `claude --resume`, `claude --continue` and `/resume` give a host session that the core sees
  * as new, so its state holds no recalled fingerprint. The transcript of that session still
  * holds the earlier reference blocks: in the `hook_additional_context` attachment of each
- * `UserPromptSubmit`, and in each `memory_recall` tool result. This module gives their core
+ * `UserPromptSubmit` and each `PostToolUseFailure`, and in each `memory_recall` tool result. This
+ * module gives their core
  * fingerprints ({@link referenceFingerprints}), so the injected-fact check sees them.
  *
  * The transcript format is not documented. So the reader does not depend on the entry shape:
