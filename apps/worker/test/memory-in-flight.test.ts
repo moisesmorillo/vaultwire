@@ -2,21 +2,23 @@ import { MemoryInFlight } from "@worker/application/memory-in-flight";
 import { describe, expect, it } from "vitest";
 
 describe("MemoryInFlight", () => {
-	it("admits two reads and denies the third at once", () => {
+	/** Take `count` read slots. */
+	function takeReads(slots: MemoryInFlight, count: number) {
+		return Array.from({ length: count }, () => slots.tryAcquire("read"));
+	}
+
+	it("admits eight reads and denies the ninth at once", () => {
 		const slots = new MemoryInFlight();
-		const first = slots.tryAcquire("read");
-		const second = slots.tryAcquire("read");
-		expect(first).not.toBeNull();
-		expect(second).not.toBeNull();
+		const held = takeReads(slots, 8);
+		expect(held).not.toContain(null);
 		expect(slots.tryAcquire("read")).toBeNull();
-		first?.();
+		held[0]?.();
 		expect(slots.tryAcquire("read")).not.toBeNull();
 	});
 
 	it("admits one capture, independent of the reads", () => {
 		const slots = new MemoryInFlight();
-		slots.tryAcquire("read");
-		slots.tryAcquire("read");
+		takeReads(slots, 8);
 		const capture = slots.tryAcquire("capture");
 		expect(capture).not.toBeNull();
 		expect(slots.tryAcquire("capture")).toBeNull();
@@ -26,8 +28,7 @@ describe("MemoryInFlight", () => {
 
 	it("releases a slot once, even when the release runs twice", () => {
 		const slots = new MemoryInFlight();
-		const first = slots.tryAcquire("read");
-		slots.tryAcquire("read");
+		const [first] = takeReads(slots, 8);
 		first?.();
 		first?.();
 		expect(slots.tryAcquire("read")).not.toBeNull();

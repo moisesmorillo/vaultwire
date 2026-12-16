@@ -10,7 +10,6 @@ import {
 	type MemoryRecallReply,
 	SqliteMemoryRecall,
 } from "@worker/infrastructure/sqlite/memory-recall";
-import { MemoryCallRisk } from "@worker/infrastructure/sqlite/memory-semantic";
 import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
 import {
 	type FakeVectorIndex,
@@ -514,11 +513,11 @@ describe("memory recall admission", () => {
 		});
 	});
 
-	it("denies a recall at once while two reads are in flight, and counts nothing", async () => {
+	it("denies a recall at once while eight reads are in flight, and counts nothing", async () => {
 		await withRecall(async (fixture) => {
 			const inFlight = new MemoryInFlight();
 			const first = inFlight.tryAcquire("read");
-			inFlight.tryAcquire("read");
+			for (let n = 1; n < 8; n += 1) inFlight.tryAcquire("read");
 			const store = recallStore(
 				fixture,
 				{ now: NOW },
@@ -734,7 +733,6 @@ function hybridStore(
 	fixture: TextStoreFixture,
 	semantic: ReturnType<typeof fakeSemantic> | null,
 	inFlight = new MemoryInFlight(),
-	callRisk?: MemoryCallRisk,
 ): SqliteMemoryRecall {
 	return new SqliteMemoryRecall(fixture.storage, {
 		projection: fixture.projection,
@@ -742,7 +740,6 @@ function hybridStore(
 		inFlight,
 		semantic: semantic?.ports ?? null,
 		instanceId: "instance-a",
-		callRisk,
 	});
 }
 
@@ -1373,37 +1370,6 @@ describe("hybrid memory recall", () => {
 		});
 	});
 
-	it("gives the semantic path to two concurrent recalls", async () => {
-		await withRecall(async (fixture) => {
-			setBudget(fixture);
-			const semantic = fakeSemantic();
-			seedFacts(fixture, semantic);
-			semantic.embedder.behavior = { delayMs: 20 };
-			const store = hybridStore(fixture, semantic);
-			const both = await Promise.all([
-				hybrid(
-					store.recall(
-						ADAPTER,
-						request({ query: "pruebas", session: "session-0001" }),
-						true,
-					),
-				),
-				hybrid(
-					store.recall(
-						ADAPTER,
-						request({ query: "pruebas", session: "session-0002" }),
-						true,
-					),
-				),
-			]);
-			expect(both).toEqual([
-				{ ids: [id(1)], semantic: "complete" },
-				{ ids: [id(1)], semantic: "complete" },
-			]);
-			expect(semantic.embedder.calls).toHaveLength(2);
-		});
-	});
-
 	it("refuses with revoked when the grant is revoked while the semantic path waits", async () => {
 		await withRecall(async (fixture) => {
 			setBudget(fixture);
@@ -1452,117 +1418,143 @@ describe("hybrid memory recall", () => {
 		});
 	});
 
-	it("keeps the semantic path off when its two calls at risk do not fit the ledger", async () => {
+	/** Eight parallel recalls of `query`, each of its own session `<prefix>-<n>`. */
+	function eight(
+		store: SqliteMemoryRecall,
+		prefix: string,
+		query = "pruebas",
+		budgetMs?: number,
+	) {
+		return Promise.all(
+			Array.from({ length: 8 }, (_, n) =>
+				hybrid(
+					store.recall(
+						ADAPTER,
+						request({
+							query,
+							session: `${prefix}-000${n}`,
+							...(budgetMs === undefined ? {} : { budget_ms: budgetMs }),
+						}),
+						true,
+					),
+				),
+			),
+		);
+	}
+
+	it("gives the semantic path to eight parallel recalls and denies the ninth at once", async () => {
 		await withRecall(async (fixture) => {
 			setBudget(fixture);
 			const semantic = fakeSemantic();
 			seedFacts(fixture, semantic);
-			for (let n = 0; n < 3; n += 1)
-				fixture.storage.sql.exec(
-					"INSERT INTO memory_external_calls VALUES (?, 'query', NULL, 'instance-a', 'unconfirmed', ?)",
-					`call-${n}`,
-					NOW,
-				);
+			semantic.embedder.behavior = { delayMs: 20 };
+			const store = hybridStore(fixture, semantic);
+			const running = eight(store, "session");
 			expect(
-				await hybrid(
-					hybridStore(fixture, semantic).recall(
-						ADAPTER,
-						request({ query: "pruebas" }),
-						true,
-					),
-				),
-			).toEqual({ ids: [], semantic: "unavailable" });
-			expect(semantic.embedder.calls).toEqual([]);
-			fixture.storage.sql.exec(
-				"DELETE FROM memory_external_calls WHERE call_id = 'call-2'",
+				await store.recall(ADAPTER, request({ session: "session-0009" }), true),
+			).toMatchObject({ status: 429, body: { error: "admission_limited" } });
+			expect(callRows(fixture, "active")).toBe(8);
+			expect(await running).toEqual(
+				Array.from({ length: 8 }, () => ({
+					ids: [id(1)],
+					semantic: "complete",
+				})),
 			);
-			expect(
-				await hybrid(
-					hybridStore(fixture, semantic).recall(
-						ADAPTER,
-						request({ query: "pruebas", session: "session-0002" }),
-						true,
-					),
-				),
-			).toEqual({ ids: [id(1)], semantic: "complete" });
+			expect(semantic.embedder.calls).toHaveLength(8);
+			expect(rows(fixture, "memory_external_calls")).toBe(0);
 		});
 	});
 
-	it("keeps at most four unconfirmed calls when two recalls run out of time at once", async () => {
+	it("frees every read slot after failed provider calls", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			seedFacts(fixture, semantic);
+			const store = hybridStore(fixture, semantic);
+			semantic.embedder.behavior = { mode: "fail" };
+			expect(await eight(store, "session-a", "tests run")).toEqual(
+				Array.from({ length: 8 }, () => ({
+					ids: [id(1)],
+					semantic: "unavailable",
+				})),
+			);
+			semantic.embedder.behavior = {};
+			expect(await eight(store, "session-b")).toEqual(
+				Array.from({ length: 8 }, () => ({
+					ids: [id(1)],
+					semantic: "complete",
+				})),
+			);
+		});
+	});
+
+	it("frees every read slot after the deadline, and a provider that hangs turns the semantic path off", async () => {
 		await withRecall(async (fixture) => {
 			setBudget(fixture);
 			const semantic = fakeSemantic();
 			seedFacts(fixture, semantic);
 			semantic.index.defaultQueryBehavior = { mode: "never" };
-			fixture.storage.sql.exec(
-				"INSERT INTO memory_external_calls VALUES ('call-0', 'query', NULL, 'instance-a', 'unconfirmed', ?)",
-				NOW,
-			);
 			const store = hybridStore(fixture, semantic);
-			await Promise.all([
-				store.recall(
-					ADAPTER,
-					request({
-						query: "pruebas",
-						session: "session-0001",
-						budget_ms: 250,
-					}),
-					true,
-				),
-				store.recall(
-					ADAPTER,
-					request({
-						query: "pruebas",
-						session: "session-0002",
-						budget_ms: 250,
-					}),
-					true,
-				),
-			]);
-			expect(
-				fixture.storage.sql
-					.exec(
-						"SELECT COUNT(*) AS n FROM memory_external_calls WHERE state = 'unconfirmed'",
-					)
-					.one().n,
-			).toBeLessThanOrEqual(4);
+			/** Literal result of each recall without the semantic path. */
+			const literal = Array.from({ length: 8 }, () => ({
+				ids: [id(1)],
+				semantic: "unavailable",
+			}));
+			expect(await eight(store, "session-a", "tests run", 250)).toEqual(
+				literal,
+			);
+			// The worst case of eight recalls: two late queries each.
+			expect(callRows(fixture, "unconfirmed")).toBe(16);
+			expect(await eight(store, "session-b", "tests run")).toEqual(literal);
+			expect(semantic.embedder.calls).toHaveLength(8);
+			expect(callRows(fixture, "unconfirmed")).toBe(16);
 		});
 	});
 
-	it("gives the semantic path to three recalls in a row and frees their calls at risk", async () => {
+	it("turns the semantic path off after four recalls in a row with a late embedding", async () => {
 		await withRecall(async (fixture) => {
 			setBudget(fixture);
 			const semantic = fakeSemantic();
 			seedFacts(fixture, semantic);
-			const risk = new MemoryCallRisk();
-			const store = hybridStore(fixture, semantic, new MemoryInFlight(), risk);
-			for (const session of ["session-0001", "session-0002", "session-0003"])
+			semantic.embedder.behavior = { mode: "never" };
+			const store = hybridStore(fixture, semantic);
+			for (let n = 0; n < 6; n += 1)
 				expect(
 					await hybrid(
-						store.recall(ADAPTER, request({ query: "pruebas", session }), true),
+						store.recall(
+							ADAPTER,
+							request({
+								query: "tests run",
+								session: `session-000${n}`,
+								budget_ms: 250,
+							}),
+							true,
+						),
 					),
-				).toEqual({ ids: [id(1)], semantic: "complete" });
-			expect(risk.count).toBe(0);
+				).toEqual({ ids: [id(1)], semantic: "unavailable" });
+			expect(semantic.embedder.calls).toHaveLength(4);
+			expect(callRows(fixture, "unconfirmed")).toBe(4);
 		});
 	});
 
-	it("frees the calls at risk when the semantic gate throws after the reservation", async () => {
+	it("frees the read slot when the semantic gate throws", async () => {
 		await withRecall(async (fixture) => {
 			setBudget(fixture);
 			const semantic = fakeSemantic();
 			seedFacts(fixture, semantic);
-			const risk = new MemoryCallRisk();
+			const inFlight = new MemoryInFlight();
+			for (let n = 1; n < 8; n += 1) inFlight.tryAcquire("read");
 			fixture.storage.sql.exec(
 				"CREATE TRIGGER refuse_use BEFORE INSERT ON memory_semantic_use BEGIN SELECT RAISE(ABORT, 'refused'); END",
 			);
 			await expect(
-				hybridStore(fixture, semantic, new MemoryInFlight(), risk).recall(
+				hybridStore(fixture, semantic, inFlight).recall(
 					ADAPTER,
 					request({ query: "pruebas" }),
 					true,
 				),
 			).rejects.toThrow();
-			expect(risk.count).toBe(0);
+			expect(inFlight.tryAcquire("read")).not.toBeNull();
 		});
 	});
 });

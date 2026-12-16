@@ -52,7 +52,6 @@ import {
 	type MemoryRegistryRow,
 } from "@worker/infrastructure/sqlite/memory-projection";
 import {
-	type MemoryCallRisk,
 	SqliteMemoryExternalCalls,
 	SqliteMemorySemanticBudget,
 } from "@worker/infrastructure/sqlite/memory-semantic";
@@ -164,9 +163,8 @@ export class SqliteMemoryRecall {
 	 *   and the external-call ledger.
 	 * @param ports - The memory projection (flag, registry reads, coverage), the clock in Unix
 	 *   milliseconds, the in-flight slots of the Vault (own slots without it), the semantic ports
-	 *   (`null` or absent turns the semantic path off), the ID of this Vault instance for the
-	 *   external-call ledger, and the calls at risk that the Vault shares with its indexer (own
-	 *   count without it).
+	 *   (`null` or absent turns the semantic path off), and the ID of this Vault instance for the
+	 *   external-call ledger.
 	 */
 	constructor(
 		private readonly storage: DurableObjectStorage,
@@ -176,7 +174,6 @@ export class SqliteMemoryRecall {
 			inFlight?: MemoryInFlight;
 			semantic?: MemorySemanticPorts | null;
 			instanceId?: string;
-			callRisk?: MemoryCallRisk;
 		},
 	) {
 		this.db = drizzle(storage, { schema: vaultSchema });
@@ -185,7 +182,6 @@ export class SqliteMemoryRecall {
 		this.calls = new SqliteMemoryExternalCalls({
 			now: ports.now,
 			instanceId: ports.instanceId ?? crypto.randomUUID(),
-			risk: ports.callRisk,
 		});
 	}
 
@@ -266,7 +262,7 @@ export class SqliteMemoryRecall {
 		admission: RecallAdmissionInput,
 		deadlineMs: number,
 	): Promise<MemoryRecallReply> {
-		const slot: RecallSlots = {};
+		const slot: RecallSlot = {};
 		try {
 			const opened = this.db.transaction((tx) =>
 				this.openRecall(
@@ -289,7 +285,6 @@ export class SqliteMemoryRecall {
 			);
 		} finally {
 			slot.release?.();
-			slot.releaseRisk?.();
 		}
 	}
 
@@ -304,7 +299,7 @@ export class SqliteMemoryRecall {
 		recallEnabled: boolean,
 		admission: RecallAdmissionInput,
 		deadlineMs: number,
-		slot: RecallSlots,
+		slot: RecallSlot,
 	): { reply: MemoryRecallReply } | { plan: RecallPlan } {
 		const authority = this.authorize(tx, context, recallEnabled);
 		if (!authority.ok) return { reply: memoryFailureReply(authority.code) };
@@ -327,36 +322,32 @@ export class SqliteMemoryRecall {
 				label,
 				terms,
 				kind: admission.kind,
-				semantic: this.openSemantic(tx, terms, deadlineMs, slot),
+				semantic: this.openSemantic(tx, terms, deadlineMs),
 			},
 		};
 	}
 
 	/**
 	 * Decide whether the semantic path starts, inside transaction A. It needs the semantic ports,
-	 * at least one query term, a deadline of at least 150 ms, room in the external-call ledger and
-	 * a budget reservation. On start it records the embedding call before the call runs.
+	 * at least one query term, a deadline of at least 150 ms, fewer `unconfirmed` calls than the
+	 * limit and a budget reservation. On start it records the embedding call before the call runs.
 	 */
 	private openSemantic(
 		tx: VaultTransaction,
 		terms: readonly MemoryQueryTerm[],
 		deadlineMs: number,
-		slot: RecallSlots,
 	): RecallPlan["semantic"] {
 		if (!this.ports.semantic) return { kind: "skipped", coverage: "disabled" };
 		if (terms.length === 0 || deadlineMs < MEMORY_SEMANTIC_MIN_DEADLINE_MS)
 			return { kind: "skipped", coverage: "unavailable" };
-		const releaseRisk = this.calls.reserve(tx, RECALL_AT_RISK_CALLS);
-		if (!releaseRisk) return { kind: "skipped", coverage: "unavailable" };
-		slot.releaseRisk = releaseRisk;
+		if (!this.calls.mayStart(tx))
+			return { kind: "skipped", coverage: "unavailable" };
 		const gate = this.budget.reserveRecall(tx);
-		if (gate !== "reserved") {
-			releaseRisk();
+		if (gate !== "reserved")
 			return {
 				kind: "skipped",
 				coverage: gate === "disabled" ? "disabled" : "unavailable",
 			};
-		}
 		return {
 			kind: "started",
 			embedCallId: this.calls.start(tx, "embed"),
@@ -717,18 +708,8 @@ function candidate(
  */
 const SEMANTIC_TOP_K = 8;
 
-/**
- * Most calls that one semantic recall can leave `unconfirmed`: a late embedding stops the
- * recall before the queries, so the worst case is the two namespace queries. A recall with
- * complete local scopes makes fewer, but the recall knows that only after the embedding.
- */
-const RECALL_AT_RISK_CALLS = 2;
-
-/**
- * Releases that one recall holds until it ends: its in-flight read slot and its calls at risk.
- * The calls at risk are released after the semantic search marked its late calls `unconfirmed`.
- */
-type RecallSlots = { release?: () => void; releaseRisk?: () => void };
+/** Release of the in-flight read slot that one recall holds until it ends. */
+type RecallSlot = { release?: () => void };
 
 /**
  * One deadline timer: `reached` resolves after `ms` milliseconds. `clear` stops the timer, so a

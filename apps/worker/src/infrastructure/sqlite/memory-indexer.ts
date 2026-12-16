@@ -19,7 +19,6 @@ import {
 } from "@worker/infrastructure/sqlite/memory-projection";
 import {
 	MEMORY_FOREIGN_CALL_GRACE_MS,
-	type MemoryCallRisk,
 	type MemoryExternalCallKind,
 	SqliteMemoryExternalCalls,
 	SqliteMemorySemanticBudget,
@@ -43,12 +42,6 @@ const INDEX_CALL_TIMEOUT_MS = 10_000;
  * already started runs to its end, so one batch can take this time plus about three call waits.
  */
 const INDEX_BATCH_TIME_MS = 15_000;
-
-/**
- * Most calls that one indexer step can leave `unconfirmed`. The calls of a step run one after
- * another, and a late call ends the step, so the worst case is one.
- */
-const INDEX_STEP_AT_RISK_CALLS = 1;
 
 /** Wait before a batch tries again after a failed or late call, in milliseconds. */
 const INDEX_RETRY_MS = 60_000;
@@ -109,9 +102,8 @@ export class SqliteMemoryIndexer {
 	 * @param storage - Vault storage. The indexer writes the outbox state, the semantic use and the
 	 *   external-call ledger.
 	 * @param ports - The memory projection (flag), the semantic ports (`null` turns indexing off),
-	 *   the clock in Unix milliseconds, the ID of this Vault instance, the calls at risk that the
-	 *   Vault shares with recall (own count without it), and optional shorter waits for tests: per
-	 *   external call, and per batch before it starts no new row.
+	 *   the clock in Unix milliseconds, the ID of this Vault instance, and optional shorter waits
+	 *   for tests: per external call, and per batch before it starts no new row.
 	 */
 	constructor(
 		storage: DurableObjectStorage,
@@ -120,7 +112,6 @@ export class SqliteMemoryIndexer {
 			semantic: MemorySemanticPorts | null;
 			now: () => number;
 			instanceId: string;
-			callRisk?: MemoryCallRisk;
 			callTimeoutMs?: number;
 			batchTimeMs?: number;
 		},
@@ -130,7 +121,6 @@ export class SqliteMemoryIndexer {
 		this.calls = new SqliteMemoryExternalCalls({
 			now: ports.now,
 			instanceId: ports.instanceId,
-			risk: ports.callRisk,
 		});
 	}
 
@@ -158,7 +148,7 @@ export class SqliteMemoryIndexer {
 	 *   index no longer holds the vector. Else it waits that time again.
 	 *
 	 * A failed or late call leaves the row open for a later batch. A late upsert counts as
-	 * uncertain. A full external-call ledger stops the batch.
+	 * uncertain. At the limit of `unconfirmed` calls the batch stops.
 	 */
 	async runBatch(): Promise<MemoryIndexBatch> {
 		const semantic = this.ports.semantic;
@@ -307,49 +297,39 @@ export class SqliteMemoryIndexer {
 		start: VectorRow,
 		semantic: MemorySemanticPorts,
 	): Promise<RowStep> {
-		const risk: { release?: () => void } = {};
-		const opened = this.guard(
-			() => risk.release?.(),
-			() =>
-				this.db.transaction((tx) => {
-					const row = this.read(tx, start.vectorId);
-					if (row?.desired !== "present" || row.reconcileState !== "open")
-						return "waiting" as const;
-					const registry = tx
-						.select()
-						.from(memoryRegistry)
-						.where(
-							and(
-								eq(memoryRegistry.scope, row.scope),
-								eq(memoryRegistry.memoryId, row.memoryId),
-								eq(memoryRegistry.epoch, row.epoch),
-								eq(memoryRegistry.rev, row.rev),
-							),
-						)
-						.all()[0];
-					if (
-						!registry ||
-						!isMemoryVectorEligible(registry.condition, registry.conclusion)
-					) {
-						this.touch(tx, row.vectorId);
-						return "waiting" as const;
-					}
-					const release = this.calls.reserve(tx, INDEX_STEP_AT_RISK_CALLS);
-					if (!release) return "blocked" as const;
-					risk.release = release;
-					const use = row.uncertainOps > 0 ? "recovery" : "normal";
-					if (this.budget.reserveIndexing(tx, use) !== "reserved") {
-						release();
-						risk.release = undefined;
-						return "budget" as const;
-					}
-					this.changeOps(tx, row.vectorId, 1, 0);
-					return {
-						row,
-						text: `${registry.condition}\n${registry.conclusion}`,
-					};
-				}),
-		);
+		const opened = this.db.transaction((tx) => {
+			const row = this.read(tx, start.vectorId);
+			if (row?.desired !== "present" || row.reconcileState !== "open")
+				return "waiting" as const;
+			const registry = tx
+				.select()
+				.from(memoryRegistry)
+				.where(
+					and(
+						eq(memoryRegistry.scope, row.scope),
+						eq(memoryRegistry.memoryId, row.memoryId),
+						eq(memoryRegistry.epoch, row.epoch),
+						eq(memoryRegistry.rev, row.rev),
+					),
+				)
+				.all()[0];
+			if (
+				!registry ||
+				!isMemoryVectorEligible(registry.condition, registry.conclusion)
+			) {
+				this.touch(tx, row.vectorId);
+				return "waiting" as const;
+			}
+			if (!this.calls.mayStart(tx)) return "blocked" as const;
+			const use = row.uncertainOps > 0 ? "recovery" : "normal";
+			if (this.budget.reserveIndexing(tx, use) !== "reserved")
+				return "budget" as const;
+			this.changeOps(tx, row.vectorId, 1, 0);
+			return {
+				row,
+				text: `${registry.condition}\n${registry.conclusion}`,
+			};
+		});
 		if (typeof opened === "string") return opened;
 		const { row } = opened;
 		this.holding.add(row.vectorId);
@@ -392,7 +372,6 @@ export class SqliteMemoryIndexer {
 			});
 		} finally {
 			this.holding.delete(row.vectorId);
-			risk.release?.();
 		}
 		if (after?.desired === "absent" && after.reconcileState === "open") {
 			const step = await this.retire(after, semantic);
@@ -438,27 +417,13 @@ export class SqliteMemoryIndexer {
 			this.ports.now() - row.updatedAt < MEMORY_UNCERTAIN_SETTLE_MS
 		)
 			return "waiting";
-		const risk: { release?: () => void } = {};
-		const releaseRisk = this.guard(
-			() => risk.release?.(),
-			() =>
-				this.db.transaction((tx) => {
-					risk.release =
-						this.calls.reserve(tx, INDEX_STEP_AT_RISK_CALLS) ?? undefined;
-					return risk.release;
-				}),
-		);
-		if (!releaseRisk) return "blocked";
-		try {
-			return await this.deleteAndConfirm(row, semantic);
-		} finally {
-			releaseRisk();
-		}
+		if (!this.db.transaction((tx) => this.calls.mayStart(tx))) return "blocked";
+		return this.deleteAndConfirm(row, semantic);
 	}
 
 	/**
 	 * Delete the vector of one due `absent` row, and with uncertain upserts read the index after
-	 * it. The two calls run one after another under the caller's one call at risk. When the index
+	 * it. The two calls run one after another, and a late one ends the step. When the index
 	 * still shows the deleted vector, the settle wait of the row starts again, because the index
 	 * can apply a delete minutes later. So such rows neither loop nor block the rows behind them.
 	 */
@@ -585,19 +550,6 @@ export class SqliteMemoryIndexer {
 			row.uncertainOps === 0
 		)
 			this.close(tx, row.vectorId, "absent");
-	}
-
-	/**
-	 * Run `work`. When it throws, run `onError` and throw again. It releases the calls at risk of a
-	 * step whose open transaction failed.
-	 */
-	private guard<T>(onError: () => void, work: () => T): T {
-		try {
-			return work();
-		} catch (error) {
-			onError();
-			throw error;
-		}
 	}
 
 	/** Run one change in its own transaction. A failure leaves the row for a later batch. */

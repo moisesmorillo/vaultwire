@@ -87,7 +87,7 @@ export const MIXED_SYNC_WRITES = 40;
 /**
  * Shape of the direct recall bursts of the mixed-load phase: four rounds, each with one holder
  * recall per read slot of the vault, then two recalls per host grant 100 ms later. The fake
- * embedding holds a recall for 300 ms, so the holders still hold both slots when the host
+ * embedding holds a recall for 300 ms, so the holders still hold every slot when the host
  * recalls come.
  */
 export const MIXED_MEMORY_BURSTS = {
