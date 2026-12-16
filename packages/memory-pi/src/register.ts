@@ -23,7 +23,6 @@ import {
 	type deliberateRecall,
 	FLUSH_BUDGET_MS,
 	type flushStaged,
-	leftStaged,
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
 	MemoryRecallToolInputSchema,
@@ -51,6 +50,16 @@ export const SHUTDOWN_SETTLE_MS = 10_000;
 
 export { RECALL_MESSAGE_TYPE };
 
+/** Connection and token of one session runtime, which stay ready between two prompts. */
+export interface Readiness {
+	/** Open the connection for the checkout at `cwd`, and start the token checks. */
+	start: (cwd: string) => void;
+	/** Record one use of the session in the checkout at `cwd`. */
+	touch: (cwd: string) => void;
+	/** Stop the token checks and close the idle connection. */
+	stop: () => void;
+}
+
 /**
  * The core functions and side effects that the extension uses. Production code passes
  * `defaultCore`. Tests pass fakes.
@@ -58,6 +67,8 @@ export { RECALL_MESSAGE_TYPE };
 export interface MemoryCore {
 	/** Build the memory runtime. The extension calls it lazily and keeps the first success. */
 	runtime: () => Promise<MemoryRuntime>;
+	/** Readiness of one runtime that `runtime` built. The same runtime gives the same one. */
+	readiness: (runtime: MemoryRuntime) => Readiness;
 	/** Monotonic milliseconds on the runtime clock, for the recall `startedAt`. */
 	clock: () => number;
 	/** Wall clock in Unix milliseconds, for the age of session files. */
@@ -132,14 +143,15 @@ function recallResult(outcome: DeliberateOutcome): PiToolResult {
  *   repository, oldest first, within one flush budget. Entries of other repositories stay for a
  *   session there. Without a UI (print and JSON modes) Pi sends the first prompt as soon as the
  *   handler ends, so the handler also waits for the preparation. The flush and the preparation
- *   run at the same time, so their budgets overlap. With a UI there is no wait.
- * - `agent_settled`: flush within the core budget, also after an abort, because the staged
- *   entries belong to the finished turn. The user sees only the line that the core reports.
- *   Entries that stay get one retry with a longer budget in the background. The quit wait
- *   includes it.
+ *   run at the same time, so their budgets overlap. With a UI there is no wait. After the
+ *   preparation, the connection stays open and the token is refreshed before it expires.
+ * - `agent_settled`: start one flush with the retry budget and do not wait for it, also after
+ *   an abort, because the staged entries belong to the finished turn. The user sees the line
+ *   that the core reports when the flush ends. The quit wait includes it.
  * - `tool_result`: pass the raw fields of each `bash` call to the core, which decides whether
  *   the run is test evidence. The tool result does not change.
- * - `session_shutdown`: send nothing and remove the liveness file of this runtime. At quit only, wait for
+ * - `session_shutdown`: send nothing, stop the token checks and remove the liveness file of
+ *   this runtime. At quit only, wait for
  *   pending flush writes and token refreshes within one shared budget.
  * - Tools `memory_propose` and `memory_recall`: local staging and deliberate recall, with the
  *   core result shapes. A refusal is an error result for the model.
@@ -173,11 +185,11 @@ export function registerMemoryExtension(
 	};
 
 	/**
-	 * Send the entries that a settle flush left, one time, with the retry budget. The core counts
-	 * it as pending flush work, so the quit wait includes it. It never rejects: a context of a
-	 * replaced session can refuse the notice.
+	 * Send the staged entries of one finished turn in the background. The core counts it as
+	 * pending flush work, so the quit wait includes it. It never rejects: a context of a replaced
+	 * session can refuse the notice.
 	 */
-	const retryStaged = async (
+	const sendStaged = async (
 		memory: MemoryRuntime,
 		context: SessionContext,
 		ctx: PiContext,
@@ -206,6 +218,7 @@ export function registerMemoryExtension(
 		try {
 			const memory = await runtime();
 			if (!memory) return undefined;
+			core.readiness(memory).touch(ctx.cwd);
 			await untilAborted(preparing, ctx.signal, undefined);
 			const outcome = await untilAborted(
 				core.automaticRecall(memory, {
@@ -218,7 +231,9 @@ export function registerMemoryExtension(
 				ctx.signal,
 				{},
 			);
-			if (outcome.notice && ctx.hasUI) ctx.ui.notify(outcome.notice, "info");
+			if (ctx.hasUI)
+				for (const line of [outcome.notice, outcome.warning])
+					if (line) ctx.ui.notify(line, "info");
 			if (!outcome.context) return undefined;
 			return {
 				message: {
@@ -241,6 +256,8 @@ export function registerMemoryExtension(
 			const context = sessionContext(ctx);
 			preparing = core.prepareSession(memory, context).catch(() => {});
 			if (!ctx.hasUI) held = preparing;
+			// The handshake of the preparation opens the connection that the start then keeps.
+			void preparing.then(() => core.readiness(memory).start(ctx.cwd));
 			const currentKey = context.sessionKey;
 			await markLive(memory, currentKey, owner).catch(() => {});
 			const deadline = core.clock() + FLUSH_BUDGET_MS;
@@ -286,11 +303,10 @@ export function registerMemoryExtension(
 			const memory = await runtime();
 			if (!memory) return undefined;
 			const context = sessionContext(ctx);
-			const report = await core.flushStaged(memory, context);
-			if (report.message) ctx.ui.notify(report.message, "info");
-			if (leftStaged(report)) void retryStaged(memory, context, ctx);
+			core.readiness(memory).touch(ctx.cwd);
+			void sendStaged(memory, context, ctx);
 		} catch {
-			// The flush keeps every unsent entry staged for the next turn end.
+			// The entries stay staged for the next turn end.
 		}
 		return undefined;
 	});
@@ -316,8 +332,10 @@ export function registerMemoryExtension(
 	pi.on("session_shutdown", async (event, ctx) => {
 		try {
 			const memory = await runtime();
-			if (memory)
+			if (memory) {
+				core.readiness(memory).stop();
 				await clearLive(memory, sessionContext(ctx).sessionKey, owner);
+			}
 		} catch {
 			// A stale liveness file names this process, which then counts as ended.
 		}

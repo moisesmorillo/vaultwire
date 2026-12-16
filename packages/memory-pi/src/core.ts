@@ -6,17 +6,19 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { processAlive } from "@memory-pi/live";
-import type { MemoryCore } from "@memory-pi/register";
+import type { MemoryCore, Readiness } from "@memory-pi/register";
 import {
 	automaticRecall,
-	defaultRuntime,
+	createTokenKeeper,
 	deliberateRecall,
 	enrollCommand,
 	flushCommand,
 	flushStaged,
+	type MemoryRuntime,
 	observeTest,
 	prepareSession,
 	proposeCandidate,
+	residentRuntime,
 	sessionWrittenAt,
 	settlePendingFlush,
 	settlePendingRefresh,
@@ -44,6 +46,43 @@ function programCommand(
 	}
 }
 
+/** Readiness of each runtime that this process built. */
+const readinessOf = new WeakMap<MemoryRuntime, Readiness>();
+
+/** Build a runtime with a kept connection, and the {@link Readiness} of that runtime. */
+async function buildRuntime(): Promise<MemoryRuntime> {
+	const { runtime, client, warm } = await residentRuntime();
+	const keeper = createTokenKeeper(runtime, () => client.close());
+	let stopped = false;
+	readinessOf.set(runtime, {
+		start: (cwd) => {
+			// The preparation can end after the shutdown of a short session.
+			if (stopped) return;
+			keeper.touch(cwd);
+			keeper.start();
+			void keeper.check();
+			void warm(cwd);
+		},
+		touch: (cwd) => {
+			keeper.touch(cwd);
+			void keeper.check();
+		},
+		stop: () => {
+			stopped = true;
+			keeper.stop();
+			client.close();
+		},
+	});
+	return runtime;
+}
+
+/** Readiness of a runtime that {@link buildRuntime} did not build. It does nothing. */
+const NO_READINESS: Readiness = {
+	start: () => {},
+	touch: () => {},
+	stop: () => {},
+};
+
 /**
  * Core functions of `@vaultwire/memory-core`, the production runtime, the monotonic clock of
  * that runtime (`performance.now`), the wall clock, random turn IDs and
@@ -51,7 +90,8 @@ function programCommand(
  * call. {@link registerMemoryExtension} keeps the first one that succeeds.
  */
 export const defaultCore: MemoryCore = {
-	runtime: () => defaultRuntime(),
+	runtime: buildRuntime,
+	readiness: (runtime) => readinessOf.get(runtime) ?? NO_READINESS,
 	clock: () => performance.now(),
 	now: () => Date.now(),
 	newTurnId: () => `pi-${randomUUID()}`,
