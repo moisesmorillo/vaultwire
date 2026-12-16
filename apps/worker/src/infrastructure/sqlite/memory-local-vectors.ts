@@ -147,3 +147,42 @@ export function searchLocalVectors(
 		.sort((a, b) => b.score - a.score)
 		.slice(0, options.topK);
 }
+
+/**
+ * Whether the local vectors cover `records`: each record has a vector of its revision, in this
+ * epoch and model generation, or may not have one at all. `mayHaveVector` answers the second
+ * part. It runs only for a record without a vector. No record at all is covered too. When this
+ * is `true`, the index can add no live hit to {@link searchLocalVectors}. One indexed range read
+ * without the vectors.
+ */
+export function coversLocalVectors<
+	Row extends Readonly<{ memoryId: string; rev: number }>,
+>(
+	tx: VaultTransaction,
+	options: Readonly<{ scope: string; epoch: string; modelGeneration: number }>,
+	records: readonly Row[],
+	mayHaveVector: (record: Row) => boolean,
+): boolean {
+	const stored = new Map(
+		tx
+			.select({
+				memoryId: memoryLocalVectors.memoryId,
+				rev: memoryLocalVectors.rev,
+			})
+			.from(memoryLocalVectors)
+			.where(
+				and(
+					eq(memoryLocalVectors.scope, options.scope),
+					eq(memoryLocalVectors.epoch, options.epoch),
+					eq(memoryLocalVectors.modelGeneration, options.modelGeneration),
+				),
+			)
+			.limit(MEMORY_LOCAL_VECTORS_PER_SCOPE)
+			.all()
+			.map((row) => [row.memoryId, row.rev]),
+	);
+	return records.every(
+		(record) =>
+			stored.get(record.memoryId) === record.rev || !mayHaveVector(record),
+	);
+}

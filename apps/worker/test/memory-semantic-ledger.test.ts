@@ -94,18 +94,23 @@ describe("SqliteMemorySemanticBudget", () => {
 		});
 	});
 
-	it("reserves one recall with two queries in the day and the month", async () => {
+	it("reserves one recall, and counts the queries that run, in the day and the month", async () => {
 		await withTextStore(async (fixture) => {
 			setBudget(fixture, 2, 10);
 			const budget = new SqliteMemorySemanticBudget({ now: () => NOW });
 			expect(inTx(fixture, (tx) => budget.reserveRecall(tx))).toBe("reserved");
+			expect(useRows(fixture)).toEqual([
+				["day:2026-12-13", 1, 0, 0, 0],
+				["month:2026-12", 1, 0, 0, 0],
+			]);
+			inTx(fixture, (tx) => budget.countQueries(tx, 2));
 			expect(useRows(fixture)).toEqual([
 				["day:2026-12-13", 1, 0, 2048, 0],
 				["month:2026-12", 1, 0, 2048, 0],
 			]);
 			expect(inTx(fixture, (tx) => budget.reserveRecall(tx))).toBe("reserved");
 			expect(inTx(fixture, (tx) => budget.reserveRecall(tx))).toBe("spent");
-			expect(useRows(fixture)[0]).toEqual(["day:2026-12-13", 2, 0, 4096, 0]);
+			expect(useRows(fixture)[0]).toEqual(["day:2026-12-13", 2, 0, 2048, 0]);
 		});
 	});
 

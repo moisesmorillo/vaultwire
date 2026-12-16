@@ -1035,6 +1035,17 @@ describe("hybrid memory recall", () => {
 		);
 	}
 
+	/** Seed one record without a vector in both scopes, so neither scope is complete. */
+	function seedUnindexed(fixture: TextStoreFixture) {
+		for (const [n, scope] of [PROJECT, MEMORY_GENERAL_SCOPE].entries())
+			seedRow(fixture, {
+				n: 90 + n,
+				scope,
+				condition: "When the cache is cold",
+				conclusion: "Warm it.",
+			});
+	}
+
 	/** Recall of "pruebas" on `fixture` with `semantic`. */
 	function recallPruebas(
 		fixture: TextStoreFixture,
@@ -1106,6 +1117,7 @@ describe("hybrid memory recall", () => {
 			const semantic = fakeSemantic();
 			semantic.index.defaultQueryBehavior = { mode: "fail" };
 			seedLocal(fixture, { n: 1 });
+			seedUnindexed(fixture);
 			expect(await hybrid(recallPruebas(fixture, semantic))).toEqual({
 				ids: [id(1)],
 				semantic: "unavailable",
@@ -1147,6 +1159,7 @@ describe("hybrid memory recall", () => {
 			const semantic = fakeSemantic();
 			semantic.index.defaultQueryBehavior = { delayMs: 250 };
 			seedLocal(fixture, { n: 1 });
+			seedUnindexed(fixture);
 			const deleted = recallPruebas(fixture, semantic);
 			await vi.waitFor(() => expect(semantic.index.calls).toHaveLength(2));
 			fixture.storage.sql.exec("DELETE FROM memory_registry");
@@ -1157,6 +1170,7 @@ describe("hybrid memory recall", () => {
 			const semantic = fakeSemantic();
 			semantic.index.defaultQueryBehavior = { delayMs: 250 };
 			seedLocal(fixture, { n: 1 });
+			seedUnindexed(fixture);
 			const revoked = recallPruebas(fixture, semantic);
 			await vi.waitFor(() => expect(semantic.index.calls).toHaveLength(2));
 			fixture.storage.sql.exec(
@@ -1168,6 +1182,147 @@ describe("hybrid memory recall", () => {
 				body: { error: "revoked" },
 			});
 		});
+	});
+
+	/** Namespaces that the fake index was asked for, in call order. */
+	function queried(semantic: ReturnType<typeof fakeSemantic>) {
+		return semantic.index.calls.map((call) => call.detail);
+	}
+
+	/** Queried dimensions of the current month. */
+	function queriedDimensions(fixture: TextStoreFixture): number {
+		return fixture.storage.sql
+			.exec<{ n: number }>(
+				"SELECT queried_dimensions AS n FROM memory_semantic_use WHERE period LIKE 'month:%'",
+			)
+			.one().n;
+	}
+
+	it("makes no index query when each current record has its local vector", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			semantic.index.defaultQueryBehavior = { mode: "never" };
+			seedLocal(fixture, { n: 1 });
+			seedLocal(fixture, { n: 2, scope: MEMORY_GENERAL_SCOPE });
+			expect(await hybrid(recallPruebas(fixture, semantic))).toEqual({
+				ids: [id(1), id(2)],
+				semantic: "complete",
+			});
+			expect(queried(semantic)).toEqual([]);
+			expect(queriedDimensions(fixture)).toBe(0);
+			expect(rows(fixture, "memory_external_calls")).toBe(0);
+		});
+	});
+
+	it("makes no index query for two scopes without a record", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			expect(await hybrid(recallPruebas(fixture, semantic))).toEqual({
+				ids: [],
+				semantic: "complete",
+			});
+			expect(queried(semantic)).toEqual([]);
+		});
+	});
+
+	it("asks the index only for the scope that is not complete", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			seedLocal(fixture, { n: 1 });
+			seedRow(fixture, {
+				n: 2,
+				scope: MEMORY_GENERAL_SCOPE,
+				condition: "When tests run",
+				conclusion: "Read the log.",
+			});
+			indexRow(semantic.index, {
+				n: 2,
+				scope: MEMORY_GENERAL_SCOPE,
+				text: "tests",
+			});
+			expect(await hybrid(recallPruebas(fixture, semantic))).toEqual({
+				ids: [id(1), id(2)],
+				semantic: "complete",
+			});
+			expect(queried(semantic)).toEqual([MEMORY_GENERAL_SCOPE]);
+			expect(queriedDimensions(fixture)).toBe(1_024);
+		});
+	});
+
+	it("reports the complete local scope when the query of the other scope fails", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			semantic.index.defaultQueryBehavior = { mode: "fail" };
+			seedLocal(fixture, { n: 1 });
+			seedRow(fixture, {
+				n: 2,
+				scope: MEMORY_GENERAL_SCOPE,
+				condition: "When tests run",
+				conclusion: "Read the log.",
+			});
+			expect(await hybrid(recallPruebas(fixture, semantic))).toEqual({
+				ids: [id(1)],
+				semantic: "project_only",
+			});
+		});
+	});
+
+	it("keeps a scope complete with a record that may not be embedded", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			seedLocal(fixture, { n: 1 });
+			seedRow(fixture, {
+				n: 2,
+				condition: "When the tests need a token",
+				conclusion: `Use ghp_${"a1B2".repeat(9)} for it.`,
+			});
+			expect(await hybrid(recallPruebas(fixture, semantic))).toEqual({
+				ids: [id(1)],
+				semantic: "complete",
+			});
+			expect(queried(semantic)).toEqual([]);
+		});
+	});
+
+	it("gives the same result from the index and from the local vectors", async () => {
+		/** Vector whose cosine with the query concept is `score`. */
+		const scored = (score: number) =>
+			fakeConceptVector("tests").map((value, index) =>
+				index === 1 ? Math.sqrt(1 - score ** 2) : value * score,
+			);
+		const scores = [0.499, 0.501, 0.9, 0.7];
+		/** Recall over four records of `scores`, in the local table or in the index. */
+		const found = async (local: boolean) => {
+			let reply: Awaited<ReturnType<typeof hybrid>> | undefined;
+			await withRecall(async (fixture) => {
+				setBudget(fixture);
+				const semantic = fakeSemantic();
+				for (const [n, score] of scores.entries()) {
+					seedLocal(fixture, { n, values: scored(score) });
+					semantic.index.put(PROJECT, `vector-${n}`, scored(score), {
+						memory_id: id(n),
+						rev: 1,
+						epoch: TEXT_FIXTURE_EPOCH,
+					});
+				}
+				if (!local)
+					fixture.storage.sql.exec("DELETE FROM memory_local_vectors");
+				reply = await hybrid(recallPruebas(fixture, semantic));
+				expect(queried(semantic)).toEqual(local ? [] : [PROJECT]);
+			});
+			return reply;
+		};
+		const fromIndex = await found(false);
+		expect(fromIndex).toEqual({
+			ids: [id(2), id(3), id(1)],
+			semantic: "complete",
+		});
+		expect(await found(true)).toEqual(fromIndex);
 	});
 
 	it("turns the semantic path off when the day budget is spent", async () => {

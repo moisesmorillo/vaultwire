@@ -151,9 +151,11 @@ async function serveMemoryMcp(
  *   `422 invalid_candidate`. The Vault runs every other check in one transaction. A failed
  *   write returns a plain `500`, so the adapter reports the operation as uncertain.
  * - `POST /memory/v1/recall`: one recall of the adapter or a recall client, at most 4 KiB of
- *   JSON. A revoked grant gets `401` and a token without `memory:recall` gets `403` before the
- *   body is read. A malformed request gets `400 invalid_request`. The Vault runs authority,
- *   the owner switch, admission and the search in one transaction. A thrown error returns a
+ *   JSON. A revoked grant gets `401` before every other refusal. A token without
+ *   `memory:recall` gets `403` before the body is read, and a malformed request gets
+ *   `400 invalid_request`. A valid request makes one Vault call, because the recall checks the
+ *   revocation first, in its own transaction. The Vault then checks the rest of the authority,
+ *   the owner switch and the admission, and runs the search. A thrown error returns a
  *   plain `500`, and the host continues without context. Each reply names the optional request
  *   features in `MEMORY_FEATURES_HEADER`, because the strict request schema of an older Worker
  *   refuses a new field.
@@ -226,14 +228,17 @@ export function createMemoryWorker(
 		const identity = await resolveIdentity(context.req.raw);
 		if (identity === null) return unauthorized();
 		const gateway = resolveMemory(context.env, context.req.raw);
-		if (await gateway.memoryGrantRevoked(identity))
-			return memoryFailure("revoked");
+		/** Refusal of a request that does not reach the recall. A revoked grant goes first. */
+		const refuse = async (code: MemoryErrorCode) =>
+			memoryFailure(
+				(await gateway.memoryGrantRevoked(identity)) ? "revoked" : code,
+			);
 		if (!identity.scopes.includes("memory:recall"))
-			return memoryFailure("forbidden_scope");
+			return refuse("forbidden_scope");
 		const parsed = MemoryRecallRequestSchema.safeParse(
 			await readBoundedJson(context.req.raw),
 		);
-		if (!parsed.success) return memoryFailure("invalid_request");
+		if (!parsed.success) return refuse("invalid_request");
 		try {
 			return memoryJson(await gateway.memoryRecall(identity, parsed.data));
 		} catch {
