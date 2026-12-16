@@ -15,12 +15,13 @@ import {
 } from "@memory-codex/host-process";
 import {
 	closeProjectRecord,
+	listProcessRecords,
 	processAlive,
 	pruneDeadThreads,
 	readProjectRecord,
 	writeProjectRecord,
 } from "@memory-codex/project-directory";
-import { rolloutInheritance } from "@memory-codex/rollout";
+import { type InheritCause, rolloutInheritance } from "@memory-codex/rollout";
 import {
 	observeRun,
 	resolvePendingRuns,
@@ -28,16 +29,18 @@ import {
 } from "@memory-codex/test-runs";
 import {
 	automaticRecall,
-	flushStaged,
+	checkResident,
+	handOffStaged,
 	hasStrandedEntries,
 	hostSessionOf,
-	leftStaged,
 	type MemoryRuntime,
+	openMissedTurn,
 	PREPARE_BUDGET_MS,
 	prepareSession,
 	type RetryRequest,
 	type SessionContext,
-	takeRetryReport,
+	takeSendReport,
+	turnStarted,
 } from "@vaultwire/memory-core";
 
 /** Hook JSON output that Codex reads from standard output on exit 0. */
@@ -61,13 +64,19 @@ export interface HookEnvironment extends TestRunOptions {
 	startedAt: number;
 	/** Core `enrollCommand` of this plugin, which the enroll notice names. */
 	enrollCommand: string;
-	/** Core `flushCommand` of this plugin, which the Stop report names for staged entries. */
-	flushCommand: string;
 	/** Liveness check of a Codex PID. The default is a signal 0 probe. */
 	alive?: (pid: number) => boolean;
 	/** Start the detached retry process of this plugin in `cwd`. It returns at once. */
 	startRetry: (request: RetryRequest, cwd: string) => void;
+	/** Waits of the {@link PROMPT_CHECK} event. Tests set short ones. */
+	checkLimits?: { firstMs?: number; nextMs?: number };
 }
+
+/**
+ * Name of the check that runs as a command hook beside the prompt event of the memory server.
+ * It reads the same `UserPromptSubmit` input.
+ */
+export const PROMPT_CHECK = "PromptCheck";
 
 /** Context of one thread: its session key, its host session ID and its directory. */
 interface ThreadContext extends SessionContext {
@@ -86,45 +95,53 @@ function noticeOutput(notice: string): HookOutput {
 	};
 }
 
-/** Add the retry report `line` to the user text of `output`. The model does not get it. */
-function withRetryReport(
+/** Add `lines` to the user text of `output`. The model does not get them. */
+function withUserLines(
 	output: HookOutput | undefined,
-	line: string | undefined,
+	...lines: Array<string | undefined>
 ): HookOutput | undefined {
-	if (line === undefined) return output;
-	const text = output?.systemMessage;
-	return {
-		...output,
-		systemMessage: text === undefined ? line : `${text} ${line}`,
-	};
+	const text = [output?.systemMessage, ...lines]
+		.filter((line) => line !== undefined)
+		.join(" ");
+	return text === "" ? output : { ...output, systemMessage: text };
 }
 
 /**
  * Handle one hook event. `event` is the event name from the hook command line, and the input
  * `hook_event_name` must be the same. So a wrong hook entry does nothing. It returns the hook
  * output, or `undefined` for no output. It never throws. Malformed input, an unknown event, no
- * Codex process or a core failure give `undefined`.
+ * Codex process or a core failure give `undefined`. {@link PROMPT_CHECK} takes a
+ * `UserPromptSubmit` input and only checks the memory server.
  */
 export async function handleHook(
 	event: string,
 	input: string,
 	environment: HookEnvironment,
 ): Promise<HookOutput | undefined> {
+	const check = event === PROMPT_CHECK;
 	const parsed = parseHookInput(input);
-	if (parsed === undefined || parsed.event !== event) return undefined;
-	if (environment.codex === undefined) return undefined;
+	if (parsed?.event !== (check ? "UserPromptSubmit" : event)) return undefined;
+	const { codex } = environment;
+	if (parsed === undefined || codex === undefined) return undefined;
+	const context = {
+		sessionKey: threadSessionKey(codex.pid, parsed.sessionId),
+		hostSessionId: parsed.sessionId,
+		cwd: parsed.cwd,
+		transcriptPath:
+			parsed.event === "SessionStart" ? undefined : parsed.transcriptPath,
+	};
 	try {
-		return await dispatch(
-			parsed,
-			{
-				sessionKey: threadSessionKey(environment.codex.pid, parsed.sessionId),
-				hostSessionId: parsed.sessionId,
-				cwd: parsed.cwd,
-				transcriptPath:
-					parsed.event === "SessionStart" ? undefined : parsed.transcriptPath,
-			},
-			environment,
-		);
+		if (check && parsed.event === "UserPromptSubmit")
+			return withUserLines(
+				undefined,
+				await checkResident(
+					environment.runtime,
+					context,
+					parsed.turnId,
+					environment.checkLimits,
+				),
+			);
+		return await dispatch(parsed, context, codex, environment);
 	} catch {
 		return undefined;
 	}
@@ -134,6 +151,7 @@ export async function handleHook(
 async function dispatch(
 	input: CodexHookInput,
 	context: ThreadContext,
+	codex: CodexProcess,
 	environment: HookEnvironment,
 ): Promise<HookOutput | undefined> {
 	const { runtime } = environment;
@@ -146,35 +164,18 @@ async function dispatch(
 		case "Stop": {
 			if (input.stopHookActive) return undefined;
 			await resolvePendingRuns(runtime, context, environment, "drop");
-			const report = await flushStaged(runtime, context);
 			await closeProjectRecord(
 				runtime,
 				context.sessionKey,
 				context.hostSessionId,
 			).catch(() => {});
-			if (leftStaged(report))
-				environment.startRetry(
-					{ kind: "session", sessionKey: context.sessionKey },
-					context.cwd,
-				);
-			const line = await takeRetryReport(
-				runtime,
-				context.sessionKey,
-				environment.alive ?? processAlive,
+			await handOffStaged(runtime, context.sessionKey, (request) =>
+				environment.startRetry(request, context.cwd),
 			);
-			if (report.message === undefined) return withRetryReport(undefined, line);
-			const staged = report.pending.uncertain + report.pending.deferred;
-			return withRetryReport(
-				{
-					systemMessage:
-						staged > 0
-							? `${report.message} Run \`${environment.flushCommand} --all\` to send the staged entries now.`
-							: report.message,
-				},
-				line,
-			);
+			return undefined;
 		}
 		case "PostToolUse":
+			await openLostTurn(input.turnId, context, codex, environment);
 			await resolvePendingRuns(runtime, context, environment, "keep");
 			if (input.command !== undefined)
 				await observeRun(
@@ -189,6 +190,46 @@ async function dispatch(
 				);
 			return undefined;
 	}
+}
+
+/**
+ * Open the turn of a thread whose prompt event was lost, for example because the memory server
+ * was not ready in time. It does nothing while another thread of `codex` has an open record: a
+ * subagent has no prompt event, and a second open record would make each tool call of the first
+ * thread ambiguous.
+ */
+async function openLostTurn(
+	turnId: string,
+	context: ThreadContext,
+	codex: CodexProcess,
+	environment: HookEnvironment,
+): Promise<void> {
+	const { runtime } = environment;
+	if ((await turnStarted(runtime, context, turnId)) !== "no_turn") return;
+	const records = await listProcessRecords(runtime, codex.pid);
+	if (records.some((record) => record.open)) return;
+	if (!(await openMissedTurn(runtime, context, turnId))) return;
+	await writeProjectRecord(runtime, context.sessionKey, {
+		host_session_id: context.hostSessionId,
+		cwd: context.cwd,
+		inherited: await inheritedCause(turnId, context, environment),
+		open: true,
+	});
+}
+
+/** Inherited cause of the thread from its rollout, or `null` for a new thread. */
+async function inheritedCause(
+	turnId: string,
+	context: ThreadContext,
+	environment: HookEnvironment,
+): Promise<InheritCause | null> {
+	const cause = await rolloutInheritance({
+		codexHome: environment.codexHome,
+		transcriptPath: context.transcriptPath,
+		sessionId: context.hostSessionId,
+		turnId,
+	});
+	return cause ?? null;
 }
 
 /**
@@ -254,13 +295,8 @@ async function promptSubmit(
 		}),
 		previous !== undefined
 			? previous.inherited
-			: rolloutInheritance({
-					codexHome: environment.codexHome,
-					transcriptPath: context.transcriptPath,
-					sessionId: context.hostSessionId,
-					turnId,
-				}).then((cause) => cause ?? null),
-		takeRetryReport(
+			: inheritedCause(turnId, context, environment),
+		takeSendReport(
 			runtime,
 			context.sessionKey,
 			environment.alive ?? processAlive,
@@ -275,8 +311,7 @@ async function promptSubmit(
 	await pruneDeadThreads(runtime, environment.alive ?? processAlive);
 	if (stored !== context.hostSessionId)
 		await retryStranded(context, environment);
-	if (outcome.notice)
-		return withRetryReport(noticeOutput(outcome.notice), line);
+	if (outcome.notice) return withUserLines(noticeOutput(outcome.notice), line);
 	const output: HookOutput | undefined = outcome.context
 		? {
 				hookSpecificOutput: {
@@ -285,5 +320,5 @@ async function promptSubmit(
 				},
 			}
 		: undefined;
-	return withRetryReport(output, line);
+	return withUserLines(output, outcome.warning, line);
 }

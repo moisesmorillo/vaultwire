@@ -5,11 +5,15 @@ import { performance } from "node:perf_hooks";
 import { type HookEnvironment, handleHook } from "@memory-codex/hooks";
 import { threadSessionKey } from "@memory-codex/host-process";
 import { readPendingRuns } from "@memory-codex/pending-runs";
-import { readProjectRecord } from "@memory-codex/project-directory";
+import {
+	listProcessRecords,
+	readProjectRecord,
+} from "@memory-codex/project-directory";
 import { EXIT_CODE_RETRY_MS } from "@memory-codex/test-runs";
 import {
 	automaticRecall,
 	enroll,
+	LATE_START_NOTICE,
 	type MemoryRuntime,
 	proposeCandidate,
 	type RetryRequest,
@@ -46,9 +50,6 @@ const DEAD_PID = 4141;
 
 /** Enroll command that the fixture plugin names. */
 const ENROLL = 'node "/opt/plugin/dist/cli.js" enroll';
-
-/** Flush command that the fixture plugin names. */
-const FLUSH = 'node "/opt/plugin/dist/cli.js" flush';
 
 /** Session key of the fixture thread `sessionId`. */
 const keyOf = (sessionId: string) => threadSessionKey(CODEX_PID, sessionId);
@@ -127,7 +128,6 @@ function environment(
 		codex: { pid: CODEX_PID },
 		startedAt: overrides.startedAt ?? freezeMonotonic(runtime),
 		enrollCommand: ENROLL,
-		flushCommand: FLUSH,
 		codexHome: codex?.home ?? "/nowhere",
 		retryDelayMs: 1,
 		startRetry: () => {},
@@ -386,7 +386,10 @@ describe("handleHook in a bound repository", () => {
 		const codex = await codexHome();
 		await codex.complete(SID_A, [["exec-a", 0]]);
 		await codex.complete(SID_B, [["exec-b", 1]]);
-		const env = environment(runtime, codex);
+		const retries: RetryRequest[] = [];
+		const env = environment(runtime, codex, {
+			startRetry: (request) => retries.push(request),
+		});
 		await prompt(env, repository.path, SID_A, codex);
 		await prompt(env, other.path, SID_B, codex);
 		await post(env, repository.path, SID_A, "bun run test", "exec-a", codex);
@@ -401,14 +404,12 @@ describe("handleHook in a bound repository", () => {
 		expect(
 			await proposal(runtime, other.path, SID_B, "bun run lint", "fail"),
 		).toBe("staged");
-		expect((await stop(env, repository.path, SID_A))?.systemMessage).toBe(
-			"Vaultwire memory: 1 created.",
-		);
-		expect(counter.calls).toBe(1);
-		expect((await stop(env, other.path, SID_B))?.systemMessage).toBe(
-			"Vaultwire memory: 1 created.",
-		);
-		expect(counter.calls).toBe(2);
+		expect(await stop(env, repository.path, SID_A)).toBeUndefined();
+		expect(retries).toEqual([{ kind: "session", sessionKey: keyOf(SID_A) }]);
+		expect(await stop(env, other.path, SID_B)).toBeUndefined();
+		expect(retries[1]).toEqual({ kind: "session", sessionKey: keyOf(SID_B) });
+		// The sender process sends the entries. The hook does not.
+		expect(counter.calls).toBe(0);
 	});
 
 	it("reads the rollout only for a test command that the core classifier accepts", async () => {
@@ -595,7 +596,7 @@ describe("handleHook in a bound repository", () => {
 		expect(retries).toHaveLength(1);
 	});
 
-	it("shows the report of a background retry once, at the next prompt or Stop", async () => {
+	it("shows the report of a background send once, at the next prompt", async () => {
 		const { runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([]),
 		});
@@ -615,15 +616,12 @@ describe("handleHook in a bound repository", () => {
 			unresolved: 0,
 		};
 		const shown = {
-			systemMessage: "Vaultwire memory, background retry: 1 conflict.",
+			systemMessage: "Vaultwire memory: 1 conflict.",
 		};
 		const cwd = repository.path;
 		await recordRetryReport(runtime, keyOf(SID_A), report);
 		expect(await prompt(env, cwd, SID_A, codex)).toEqual(shown);
 		expect(await prompt(env, cwd, SID_A, codex)).toBeUndefined();
-		await recordRetryReport(runtime, keyOf(SID_A), report);
-		expect(await stop(env, cwd, SID_A)).toEqual(shown);
-		expect(await stop(env, cwd, SID_A)).toBeUndefined();
 	});
 
 	it("still finds the earlier turns of a thread that SessionStart prepared", async () => {
@@ -642,36 +640,98 @@ describe("handleHook in a bound repository", () => {
 		).toBe("forked");
 	});
 
-	it.each([
-		[429, 1],
-		[200, 0],
-	])(
-		"starts a retry only for an entry that Stop leaves (capture %s)",
-		async (status, count) => {
-			const { runtime, repository } = await enrolledService({
-				"POST /memory/v1/recall": () => recallReply([]),
-				"POST /memory/v1/capture": () =>
-					status === 200 ? countingCapture({ calls: 0 })() : { status },
-			});
-			const codex = await codexHome();
-			await codex.complete(SID_A, [["exec-pass", 0]]);
-			const retries: unknown[] = [];
-			const env = environment(runtime, codex, {
-				startRetry: (request, cwd) => retries.push([request, cwd]),
-			});
-			const cwd = repository.path;
-			await prompt(env, cwd, SID_A, codex);
-			await post(env, cwd, SID_A, "bun run test", "exec-pass", codex);
-			await proposal(runtime, cwd, SID_A, "bun run test", "pass");
-			await stop(env, cwd, SID_A);
-			expect(retries).toEqual(
-				Array.from({ length: count }, () => [
-					{ kind: "session", sessionKey: keyOf(SID_A) },
-					cwd,
-				]),
-			);
-		},
-	);
+	it("starts a sender at Stop only for a staged entry", async () => {
+		const counter = { calls: 0 };
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+			"POST /memory/v1/capture": countingCapture(counter),
+		});
+		const codex = await codexHome();
+		await codex.complete(SID_A, [["exec-pass", 0]]);
+		const retries: unknown[] = [];
+		const env = environment(runtime, codex, {
+			startRetry: (request, cwd) => retries.push([request, cwd]),
+		});
+		const cwd = repository.path;
+		await prompt(env, cwd, SID_A, codex);
+		await stop(env, cwd, SID_A);
+		expect(retries).toEqual([]);
+		await prompt(env, cwd, SID_A, codex);
+		await post(env, cwd, SID_A, "bun run test", "exec-pass", codex);
+		await proposal(runtime, cwd, SID_A, "bun run test", "pass");
+		expect(await stop(env, cwd, SID_A)).toBeUndefined();
+		expect(retries).toEqual([
+			[{ kind: "session", sessionKey: keyOf(SID_A) }, cwd],
+		]);
+		expect(counter.calls).toBe(0);
+	});
+
+	it("opens the turn of a lost prompt at the next tool event", async () => {
+		const { runtime, repository, service } = await enrolledService({});
+		const codex = await codexHome();
+		const env = environment(runtime, codex);
+		await post(env, repository.path, SID_A, "ls", "exec-a", codex);
+		expect(
+			(await listProcessRecords(runtime, CODEX_PID)).map(({ key, open }) => [
+				key,
+				open,
+			]),
+		).toEqual([[keyOf(SID_A), true]]);
+		expect(service.seen).toEqual([]);
+		// A second thread, such as a subagent, gets no turn while the first one works. With two
+		// open threads, the server could not name the caller of a tool.
+		await post(env, repository.path, SID_B, "ls", "exec-b", codex);
+		expect(await listProcessRecords(runtime, CODEX_PID)).toHaveLength(1);
+	});
+
+	it("shows a recall limit to the user only", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => ({
+				status: 429,
+				body: { error: "capped", message: "Recall limit." },
+			}),
+		});
+		const codex = await codexHome();
+		const env = environment(runtime, codex);
+		const output = await prompt(env, repository.path, SID_A, codex);
+		expect(output?.systemMessage).toContain("recall limit");
+		expect(output?.hookSpecificOutput).toBeUndefined();
+	});
+
+	it("checks beside the prompt that the memory server opened the turn", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const codex = await codexHome();
+		const env = environment(runtime, codex, {
+			checkLimits: { firstMs: 60, nextMs: 60 },
+		});
+		const input = payload("UserPromptSubmit", repository.path, SID_A, {
+			prompt: "fix parseRemote",
+		});
+		expect(await handleHook("PromptCheck", input, env)).toEqual({
+			systemMessage: LATE_START_NOTICE,
+		});
+		await prompt(env, repository.path, SID_A, codex);
+		expect(await handleHook("PromptCheck", input, env)).toBeUndefined();
+	});
+
+	it("keeps memory on in an ephemeral session, whose transcript path is null", async () => {
+		const { runtime, repository, service } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		await handleHook(
+			"UserPromptSubmit",
+			payload("UserPromptSubmit", repository.path, SID_A, {
+				prompt: "fix parseRemote",
+				transcript_path: null,
+			}),
+			environment(runtime, undefined),
+		);
+		expect(service.seen.map((request) => request.path)).toContain(
+			"/memory/v1/recall",
+		);
+	});
 
 	it("keeps a test run without an exit code as pending, and resolves it on the next hook", async () => {
 		const { runtime, repository } = await enrolledService({
@@ -752,22 +812,6 @@ describe("handleHook in a bound repository", () => {
 				environment(runtime, undefined),
 			),
 		).toBeUndefined();
-	});
-
-	it("names the core flush command when entries stay staged", async () => {
-		const { runtime, repository } = await enrolledService({
-			"POST /memory/v1/recall": () => recallReply([]),
-			"POST /memory/v1/capture": () => ({ status: 429 }),
-		});
-		const codex = await codexHome();
-		await codex.complete(SID_A, [["exec-pass", 0]]);
-		const env = environment(runtime, codex);
-		await prompt(env, repository.path, SID_A, codex);
-		await post(env, repository.path, SID_A, "bun run test", "exec-pass", codex);
-		await proposal(runtime, repository.path, SID_A, "bun run test", "pass");
-		expect((await stop(env, repository.path, SID_A))?.systemMessage).toContain(
-			`\`${FLUSH} --all\``,
-		);
 	});
 
 	it("never writes the rollout content to the memory home", async () => {

@@ -230,4 +230,37 @@ describe("bundles under node", { timeout: BUNDLE_RUN_TIMEOUT_MS }, () => {
 			reason: "memory_unavailable",
 		});
 	});
+
+	it("handles a prompt event in the MCP bundle, and lists no event tool", async () => {
+		const home = await tempDir();
+		const { path } = await makeRepository();
+		const { results } = await underCodex(
+			[
+				{
+					args: [join(pluginRoot, "dist/mcp.js")],
+					lines: [
+						rpc(1, "initialize", {
+							protocolVersion: "2025-06-18",
+							capabilities: {},
+							clientInfo: { name: "codex-mcp-client", version: "0.177.4" },
+						}),
+						{ awaitResponses: 1 },
+						rpc(undefined, "notifications/initialized"),
+						rpc(2, "tools/list"),
+						rpc(3, "tools/call", {
+							name: "host_event",
+							arguments: promptInput(path),
+						}),
+					],
+					responses: 3,
+				},
+			],
+			home,
+		);
+		const text = results[0]?.stdout ?? "";
+		expect(text).toContain("memory_recall");
+		expect(text).not.toContain("host_event");
+		// An unbound repository: the server found the Codex process and ran the event.
+		expect(text).toContain("enroll");
+	});
 });

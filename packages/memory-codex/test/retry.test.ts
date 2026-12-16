@@ -74,7 +74,7 @@ describe("retry bundle", { timeout: 60_000 }, () => {
 		).toHaveLength(1);
 		expect(await stagedSessionKeys(runtime)).toEqual([]);
 		expect(await takeRetryReport(runtime, key)).toBe(
-			"Vaultwire memory, background retry: 1 failed.",
+			"Vaultwire memory: 1 failed.",
 		);
 	});
 });

@@ -15,8 +15,12 @@ const CommonSchema = z.object({
 	session_id: z.string().min(1),
 	turn_id: z.string().min(1),
 	cwd: z.string().min(1),
-	/** Rollout file. Absent for an ephemeral session, which has no rollout. */
-	transcript_path: z.string().min(1).optional(),
+	/** Rollout file. Null or absent for an ephemeral session, which has no rollout. */
+	transcript_path: z
+		.string()
+		.min(1)
+		.nullish()
+		.transform((path) => path ?? undefined),
 });
 
 /** `UserPromptSubmit` input: the prompt of the user turn. */
