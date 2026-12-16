@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.27.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.26.0...worker-v2.27.0) (2026-12-16)
+
+
+### Features
+
+* **worker:** let the owner delete memory records (OAB-76.10) ([c50f3c3](https://github.com/moisesmorillo/vaultwire/commit/c50f3c3171c3af68a8a1fbb66653e5679a4a93ec))
+* **worker:** show the memory records to the owner (OAB-76.10) ([1189d46](https://github.com/moisesmorillo/vaultwire/commit/1189d462bbeaaff87247381f052daadb9b7d0d94))
+
 ## [2.26.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.25.0...worker-v2.26.0) (2026-12-16)
 
 
