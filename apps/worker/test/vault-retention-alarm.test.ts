@@ -10,6 +10,11 @@ import { describe, expect, it, vi } from "vitest";
 
 /** Milliseconds in one retention day for the alarm continuation fixture. */
 const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * Start of a mocked clock, far after the real time. workerd delivers an alarm by the real clock.
+ * So an alarm at a mocked time that already passed runs at once, beside the calls of the test.
+ */
+const FAR_START = Date.UTC(2099, 11, 15, 12);
 /** UTC hour used by the native retention scheduler after its final batch. */
 const RETENTION_NIGHTLY_HOUR_UTC = 3;
 
@@ -255,7 +260,7 @@ describe("Vault retention alarm lifecycle", () => {
 		await runInDurableObject(stub, async (instance, state) => {
 			const clock = vi.spyOn(Date, "now");
 			try {
-				const start = 1_800_000_000_000;
+				const start = FAR_START;
 				clock.mockReturnValue(start);
 				let batches = 0;
 				let trouble = true;
@@ -330,9 +335,8 @@ describe("Vault retention alarm lifecycle", () => {
 					},
 				});
 				await state.storage.deleteAlarm();
-				const start = Date.UTC(2026, 11, 15, 12);
 				for (let second = 0; second < 180; second += 1) {
-					const now = start + second * 1_000;
+					const now = FAR_START + second * 1_000;
 					clock.mockReturnValue(now);
 					const alarm = await state.storage.getAlarm();
 					if (alarm !== null && alarm <= now) {
@@ -342,15 +346,12 @@ describe("Vault retention alarm lifecycle", () => {
 					(Reflect.get(instance, "noteMemoryIndexWork") as () => void).call(
 						instance,
 					);
-					await vi.waitFor(
-						() =>
-							expect(Reflect.get(instance, "memoryIndexAlarmPending")).toBe(
-								false,
-							),
-						{ interval: 1 },
-					);
+					// Each storage read lets the request go on, so no wall time enters the test.
+					while (Reflect.get(instance, "memoryIndexAlarmPending") === true)
+						await state.storage.getAlarm();
 				}
-				expect(batches).toBeGreaterThan(30);
+				// One batch for each 5 seconds of work, so no batch is lost and none is added.
+				expect(batches).toBe(36);
 				expect(scans).toHaveLength(3);
 				expect((scans[1] ?? 0) - (scans[0] ?? 0)).toBeGreaterThanOrEqual(
 					60_000,
@@ -377,7 +378,7 @@ describe("Vault retention alarm lifecycle", () => {
 						return { more: false };
 					},
 				});
-				const nightly = Date.UTC(2026, 11, 15, RETENTION_NIGHTLY_HOUR_UTC);
+				const nightly = Date.UTC(2099, 11, 15, RETENTION_NIGHTLY_HOUR_UTC);
 				for (const now of [nightly - 30_000, nightly - 10_000, nightly]) {
 					clock.mockReturnValue(now);
 					await instance.alarm();
