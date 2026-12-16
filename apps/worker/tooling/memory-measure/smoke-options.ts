@@ -24,19 +24,40 @@ export interface SmokeOptions {
 	debug: boolean;
 	/** Pairs to run, or `null` for all six. */
 	pairs: SmokePair[] | null;
+	/** Whether to run the natural sessions (`smoke-natural.ts`) and not the pairs. */
+	natural: boolean;
+	/** Hosts of the natural sessions, or `null` for all three. */
+	hosts: HostName[] | null;
 }
 
 /**
  * Parse the smoke arguments: `--debug`, and `--pair <writer>:<reader>` any number of times to
- * run only those pairs (a real model run costs tokens). Throws on an unknown option, an unknown
- * host or a pair of one host.
+ * run only those pairs (a real model run costs tokens). `--natural` runs the natural sessions, and
+ * `--host <host>` limits them. Throws on an unknown option, an unknown host, a pair of one host,
+ * or options of the two modes together.
  */
 export function parseSmokeArgs(argv: readonly string[]): SmokeOptions {
-	const options: SmokeOptions = { debug: false, pairs: null };
+	const options: SmokeOptions = {
+		debug: false,
+		pairs: null,
+		natural: false,
+		hosts: null,
+	};
 	for (let index = 0; index < argv.length; index += 1) {
 		const arg = argv[index];
 		if (arg === "--debug") {
 			options.debug = true;
+			continue;
+		}
+		if (arg === "--natural") {
+			options.natural = true;
+			continue;
+		}
+		if (arg === "--host") {
+			index += 1;
+			const host = argv[index];
+			if (!isHost(host)) throw new Error("--host needs claude, codex or pi.");
+			options.hosts = [...(options.hosts ?? []), host];
 			continue;
 		}
 		if (arg !== "--pair") throw new Error(`Unknown option ${arg}.`);
@@ -53,6 +74,10 @@ export function parseSmokeArgs(argv: readonly string[]): SmokeOptions {
 			);
 		options.pairs = [...(options.pairs ?? []), { writer, reader }];
 	}
+	if (options.hosts !== null && !options.natural)
+		throw new Error("--host needs --natural.");
+	if (options.pairs !== null && options.natural)
+		throw new Error("--pair does not work with --natural.");
 	return options;
 }
 

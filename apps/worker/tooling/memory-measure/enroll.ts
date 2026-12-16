@@ -53,7 +53,7 @@ export interface IsolatedHome {
 }
 
 /** Run one Git command in `cwd` with a synthetic author, so no user Git identity is read. */
-function git(cwd: string, ...args: string[]): void {
+export function git(cwd: string, ...args: string[]): void {
 	execFileSync("git", args, {
 		cwd,
 		stdio: "ignore",

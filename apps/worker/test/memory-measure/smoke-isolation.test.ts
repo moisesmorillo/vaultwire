@@ -97,6 +97,38 @@ describe("cross-host smoke isolation", () => {
 		expect(args.join(" ")).not.toMatch(/dangerously|bypassPermissions/);
 	});
 
+	it("gives file and shell tools only to a natural session, with the same isolation", () => {
+		const paths = {
+			prompt: "Synthetic prompt.",
+			pluginDir: "/tmp/vw/claude-plugin",
+			mcpConfigPath: "/tmp/vw/mcp.json",
+			settingsPath: "/tmp/vw/settings.json",
+		};
+		const claude = claudeArgs({ ...paths, work: true }).join(" ");
+		expect(claude).toContain("ToolSearch");
+		expect(claude).toContain("Bash(bun *)");
+		expect(claude).toContain("--strict-mcp-config");
+		expect(claude).toContain("--setting-sources");
+		expect(claude).not.toMatch(/dangerously|bypassPermissions/);
+		const pi = piArgs({
+			prompt: "Synthetic prompt.",
+			extensionPath: "/tmp/vw/pi/extension.js",
+			workSkill: "/tmp/vw/pi/skills",
+		}).join(" ");
+		expect(pi).toContain("--no-skills");
+		expect(pi).toContain("--skill /tmp/vw/pi/skills");
+		expect(pi).toContain("read,bash,edit,write,memory_propose");
+		const codex = codexArgs({
+			prompt: "Synthetic prompt.",
+			hookPath: "/tmp/vw/hook.js",
+			mcpPath: "/tmp/vw/mcp.js",
+			mcpEnv: {},
+			work: true,
+		});
+		expect(codex[codex.indexOf("--sandbox") + 1]).toBe("workspace-write");
+		expect(codex).toContain("--ignore-user-config");
+	});
+
 	it("writes settings that turn off claude.ai connectors and an MCP config with only memory", () => {
 		expect(claudeSettings()).toEqual({ disableClaudeAiConnectors: true });
 		expect(claudeMcpConfig("/tmp/vw/claude-plugin/dist/mcp.js")).toEqual({
