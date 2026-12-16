@@ -68,6 +68,42 @@ export interface MemoryAdminView {
 	};
 }
 
+/** One current memory record of the owner record page, unescaped. */
+export interface MemoryRecordEntry {
+	/** Memory ID, a UUIDv7. */
+	memoryId: string;
+	/** Ledger revision. A new head revision always changes it, so it names the shown text. */
+	ledgerRev: number;
+	/** Record kind. */
+	kind: string;
+	/** When the fact applies. */
+	condition: string;
+	/** What the agent learned. */
+	learning: string;
+	/** Time of the first capture in Unix milliseconds. */
+	learnedAt: number;
+	/** Name of the client that wrote the live revision, or its client ID without a name. */
+	writer: string;
+}
+
+/** Current records of one scope, read in one transaction. */
+export interface MemoryRecordsView {
+	/** Project ID or `general`. */
+	scope: string;
+	/** Project folder or the label of general memory, unescaped. */
+	label: string;
+	/** Whether the owner suspended the project. */
+	suspended: boolean;
+	/** Vault epoch of the read. */
+	epoch: string;
+	/** `false` while a reconcile is open. A record can then be absent from `records`. */
+	complete: boolean;
+	/** Number of records that recall skips. Open issues name them. */
+	suppressed: number;
+	/** Current records, newest first. */
+	records: MemoryRecordEntry[];
+}
+
 /**
  * Most conflicts and most quarantine paths of one admin view. It holds every open conflict of the
  * pilot: 32 for each of two projects.
