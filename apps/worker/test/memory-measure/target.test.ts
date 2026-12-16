@@ -65,6 +65,23 @@ describe("measurement target options", () => {
 		).toThrow(/local/);
 	});
 
+	it("runs a late index only on the local loopback target", () => {
+		expect(parseMeasureOptions([]).index).toBe("none");
+		expect(parseMeasureOptions(["--index", "late"]).index).toBe("late");
+		for (const argv of [
+			["--index", "soon"],
+			["--index", "late", "--network", "delayed"],
+			[
+				"--index",
+				"late",
+				"--target",
+				"https://memory.example.test",
+				"--confirm-live",
+			],
+		])
+			expect(() => parseMeasureOptions(argv)).toThrow(/--index/);
+	});
+
 	it("reads the report folder", () => {
 		expect(parseMeasureOptions(["--out", "/tmp/report"]).out).toBe(
 			"/tmp/report",

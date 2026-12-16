@@ -27,6 +27,10 @@ import {
 } from "@worker/application/memory-notes";
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import {
+	dropLocalVector,
+	dropLocalVectorsById,
+} from "@worker/infrastructure/sqlite/memory-local-vectors";
+import {
 	files,
 	memoryIssues,
 	memoryLedger,
@@ -903,15 +907,17 @@ export class MemoryProjection {
 	}
 
 	/**
-	 * Set every `present` vector of a record to `absent`, except `keep`. Each change opens a new
-	 * obligation generation, so an indexer that started earlier cannot close it. This transition
-	 * uses the retirement reserve and never waits for publication capacity.
+	 * Set every `present` vector of a record to `absent`, except `keep`, and delete its local
+	 * vector unless it is `keep`. Each change opens a new obligation generation, so an indexer that
+	 * started earlier cannot close it or store a local vector. This transition uses the retirement
+	 * reserve and never waits for publication capacity.
 	 */
 	private retireVectors(
 		tx: VaultTransaction,
 		head: LedgerRow,
 		keep: string | null,
 	): void {
+		dropLocalVector(tx, head, keep);
 		const present = tx
 			.select({
 				vectorId: memoryVectorState.vectorId,
@@ -1095,9 +1101,10 @@ export class MemoryProjection {
 
 	/**
 	 * Retire at most 64 `present` vectors of another epoch (to `absent`, with a new obligation
-	 * generation) and delete at most 64 registry rows of another epoch. Old-epoch rows are never
-	 * served, and their vectors must not stay in the index. Returns whether a limit was reached,
-	 * so more rows can remain. A next batch continues, because the rows it changed no longer match.
+	 * generation), delete their local vectors, and delete at most 64 registry rows of another
+	 * epoch. Old-epoch rows are never served, and their vectors must not stay in the index. Returns
+	 * whether a limit was reached, so more rows can remain. A next batch continues, because the
+	 * rows it changed no longer match.
 	 */
 	private retireOtherEpochs(tx: VaultTransaction, epoch: string): boolean {
 		const vectors = tx
@@ -1127,6 +1134,10 @@ export class MemoryProjection {
 				.run();
 			this.ports.onVectorWork?.();
 		}
+		dropLocalVectorsById(
+			tx,
+			vectors.map((row) => row.vectorId),
+		);
 		const registryRows = tx
 			.select({
 				scope: memoryRegistry.scope,

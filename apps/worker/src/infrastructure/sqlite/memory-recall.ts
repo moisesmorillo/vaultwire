@@ -32,13 +32,18 @@ import {
 	memoryRecallSnippet,
 	rankMemoryRecall,
 } from "@worker/application/memory-recall";
-import type { MemorySemanticPorts } from "@worker/application/memory-semantic";
+import type {
+	MemorySemanticPorts,
+	MemoryVectorHit,
+} from "@worker/application/memory-semantic";
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import { readMemoryGrantSnapshot } from "@worker/infrastructure/sqlite/memory";
 import { MEMORY_CAPTURE_LIMITS } from "@worker/infrastructure/sqlite/memory-capture";
-import type {
-	MemoryProjection,
-	MemoryRegistryRow,
+import { searchLocalVectors } from "@worker/infrastructure/sqlite/memory-local-vectors";
+import {
+	MEMORY_MODEL_GENERATION,
+	type MemoryProjection,
+	type MemoryRegistryRow,
 } from "@worker/infrastructure/sqlite/memory-projection";
 import {
 	type MemoryCallRisk,
@@ -104,8 +109,20 @@ type RecallPlan = Readonly<{
 		  };
 }>;
 
-/** Outcome of the semantic search: the namespace hits, or `null` when nothing was in time. */
-type SemanticOutcome = MemoryNamespaceHits | null;
+/** Local hits of both authorized scopes, best first per scope. */
+type LocalHits = Readonly<{
+	project: readonly MemoryVectorHit[];
+	general: readonly MemoryVectorHit[];
+}>;
+
+/**
+ * Outcome of the semantic search: the index hits per namespace and the local hits, or `null` when
+ * the query embedding was not in time.
+ */
+type SemanticOutcome = Readonly<{
+	index: MemoryNamespaceHits;
+	local: LocalHits;
+}> | null;
 
 /** Hybrid recall store of one Vault: literal recall plus the optional semantic path. */
 export class SqliteMemoryRecall {
@@ -329,10 +346,10 @@ export class SqliteMemoryRecall {
 
 	/**
 	 * Run the semantic search outside a transaction: one embedding, then the project and general
-	 * queries in parallel, all under one deadline timer. A call that settles deletes its ledger
-	 * row, in time or late. At the deadline, every call still open becomes `unconfirmed`. Returns
-	 * the hits of the namespaces that answered in time, or `null` when the embedding failed or was
-	 * late.
+	 * queries in parallel, all under one deadline timer. The local vectors are compared while the
+	 * queries run. A call that settles deletes its ledger row, in time or late. At the deadline,
+	 * every call still open becomes `unconfirmed`. Returns the local hits and the hits of the
+	 * namespaces that answered in time, or `null` when the embedding failed or was late.
 	 */
 	private async searchSemantic(plan: RecallPlan): Promise<SemanticOutcome> {
 		if (plan.semantic.kind !== "started" || !this.ports.semantic) return null;
@@ -351,7 +368,7 @@ export class SqliteMemoryRecall {
 				this.calls.start(tx, "query"),
 				this.calls.start(tx, "query"),
 			]);
-			const [project, general] = await Promise.all([
+			const queries = Promise.all([
 				this.raceCall(
 					projectCall,
 					index.query(vector, {
@@ -369,12 +386,48 @@ export class SqliteMemoryRecall {
 					deadline.reached,
 				),
 			]);
+			const local = this.searchLocal(plan.projectId, vector);
+			const [project, general] = await queries;
 			return {
-				project: project.state === "done" ? project.value : null,
-				general: general.state === "done" ? general.value : null,
+				index: {
+					project: project.state === "done" ? project.value : null,
+					general: general.state === "done" ? general.value : null,
+				},
+				local,
 			};
 		} finally {
 			deadline.clear();
+		}
+	}
+
+	/**
+	 * Compare the query vector with the local vectors of the bound project and of general memory,
+	 * at most 128 rows each, in one read transaction. The final transaction checks each hit
+	 * against the live registry. A storage failure is logged and gives no local hit, so recall
+	 * continues with the index and the literal results.
+	 */
+	private searchLocal(projectId: string, vector: readonly number[]): LocalHits {
+		try {
+			return this.db.transaction((tx) => {
+				const epoch = this.epoch(tx);
+				/** Hits of one scope in the current epoch. */
+				const search = (scope: string) =>
+					epoch === undefined
+						? []
+						: searchLocalVectors(tx, vector, {
+								scope,
+								epoch,
+								modelGeneration: MEMORY_MODEL_GENERATION,
+								topK: SEMANTIC_TOP_K,
+							});
+				return {
+					project: search(projectId),
+					general: search(MEMORY_GENERAL_SCOPE),
+				};
+			});
+		} catch {
+			console.warn("memory local vector search failed");
+			return { project: [], general: [] };
 		}
 	}
 
@@ -439,7 +492,10 @@ export class SqliteMemoryRecall {
 				.map((row) => candidate(row, "general", MEMORY_GENERAL_SCOPE)),
 		];
 		const semanticIds = outcome
-			? joinMemorySemanticHits(candidates, outcome)
+			? joinMemorySemanticHits(candidates, {
+					project: [...(outcome.index.project ?? []), ...outcome.local.project],
+					general: [...(outcome.index.general ?? []), ...outcome.local.general],
+				})
 			: [];
 		const ranked = rankMemoryRecall(plan.terms, candidates, semanticIds);
 		const body: MemoryRecallResult = {
@@ -451,7 +507,7 @@ export class SqliteMemoryRecall {
 			semantic_coverage:
 				plan.semantic.kind === "skipped"
 					? plan.semantic.coverage
-					: semanticCoverage(outcome),
+					: semanticCoverage(outcome?.index ?? null),
 		};
 		return { status: 200, body };
 	}
@@ -597,7 +653,10 @@ function candidate(
 	};
 }
 
-/** Hits per namespace query. The join drops hits that do not match a live row. */
+/**
+ * Hits per namespace query and per local scope search. The join drops hits that do not match a
+ * live row.
+ */
 const SEMANTIC_TOP_K = 8;
 
 /**
@@ -628,11 +687,12 @@ function deadlineTimer(ms: number): {
 }
 
 /**
- * Semantic coverage of a started search: `complete` when both namespaces answered in time,
- * `project_only` or `general_only` when one did, else `unavailable`.
+ * Semantic coverage of a started search: `complete` when both index namespaces answered in time,
+ * `project_only` or `general_only` when one did, else `unavailable`. Local hits do not count, so
+ * a result with `unavailable` can hold a semantic snippet.
  */
 function semanticCoverage(
-	outcome: SemanticOutcome,
+	outcome: MemoryNamespaceHits | null,
 ): MemoryRecallResult["semantic_coverage"] {
 	if (outcome === null) return "unavailable";
 	if (outcome.project && outcome.general) return "complete";

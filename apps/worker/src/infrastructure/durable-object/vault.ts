@@ -96,6 +96,7 @@ import type {
 } from "@worker/application/memory";
 import { memoryUuidV7 } from "@worker/application/memory-capture";
 import { MemoryInFlight } from "@worker/application/memory-in-flight";
+import { MemoryIndexSchedule } from "@worker/application/memory-index-schedule";
 import type {
 	MemoryAdminView,
 	MemoryClientRevocation,
@@ -114,10 +115,7 @@ import { SqliteClientRegistry } from "@worker/infrastructure/sqlite/clients";
 import { SqliteMeasurementsStore } from "@worker/infrastructure/sqlite/measurements";
 import { SqliteMemoryAuthority } from "@worker/infrastructure/sqlite/memory";
 import { SqliteMemoryCapture } from "@worker/infrastructure/sqlite/memory-capture";
-import {
-	type MemoryIndexBatch,
-	SqliteMemoryIndexer,
-} from "@worker/infrastructure/sqlite/memory-indexer";
+import { SqliteMemoryIndexer } from "@worker/infrastructure/sqlite/memory-indexer";
 import { SqliteMemoryOwner } from "@worker/infrastructure/sqlite/memory-owner";
 import { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
 import { SqliteMemoryRecall } from "@worker/infrastructure/sqlite/memory-recall";
@@ -215,6 +213,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly memorySemantic: MemorySemanticPorts | null;
 	/** Outbox indexer of the semantic memory index. The alarm runs one batch per run. */
 	private readonly memoryIndexer: SqliteMemoryIndexer;
+	/** Alarm times of the indexer: the short wait, the spacing and the wait after a failure. */
+	private readonly memoryIndexSchedule = new MemoryIndexSchedule();
 	/** True while an indexer alarm request of {@link noteMemoryIndexWork} is not done. */
 	private memoryIndexAlarmPending = false;
 	/**
@@ -378,9 +378,10 @@ export class Vault extends DurableObject<Env> {
 	/**
 	 * Run one retention, export, blob-GC, memory reconcile and memory index batch, then schedule
 	 * continuation or the next nightly cycle. The memory index batch runs last, so it never delays
-	 * the other work. Its next due time can bring the alarm earlier, but never to less than the
-	 * continuation delay from now. An event that runs while a batch waits, such as a capture, can
-	 * request its own alarm. The schedule never delays that request, also after a failed batch.
+	 * the other work. Its next time ({@link MemoryIndexSchedule}) can bring the alarm earlier: at
+	 * least one second from now, or 60 seconds after a failed call. An event that runs while a
+	 * batch waits, such as a capture, can request its own alarm. The schedule never delays that
+	 * request, also after a failed batch.
 	 */
 	async alarm(): Promise<void> {
 		await this.initialization;
@@ -399,9 +400,7 @@ export class Vault extends DurableObject<Env> {
 					? now + RETENTION_CONTINUATION_MS
 					: nextRetentionNightly(now);
 			await this.scheduleAlarmBy(
-				indexDue === null
-					? next
-					: Math.min(next, Math.max(indexDue, now + RETENTION_CONTINUATION_MS)),
+				indexDue === null ? next : Math.min(next, indexDue),
 			);
 		} catch (error) {
 			await this.scheduleAlarmBy(now + RETENTION_CONTINUATION_MS);
@@ -887,14 +886,15 @@ export class Vault extends DurableObject<Env> {
 	/**
 	 * Called by the memory projection each time it opens an outbox row: a capture, a synced edit,
 	 * delete or move, or an epoch retirement. When the semantic ports exist, it requests an alarm
-	 * within 60 seconds after the current transaction, at most one request at a time. A failed
-	 * request is logged. The nightly alarm still runs the indexer.
+	 * after the current transaction, at most one request at a time. The alarm comes after about one
+	 * second, at least five seconds after the last batch started, and never inside the 60-second
+	 * wait after a failed call. A failed request is logged. The nightly alarm still runs the indexer.
 	 */
 	private noteMemoryIndexWork(): void {
 		if (!this.memorySemantic || this.memoryIndexAlarmPending) return;
 		this.memoryIndexAlarmPending = true;
 		queueMicrotask(() => {
-			this.requestAlarmWithin(RETENTION_CONTINUATION_MS)
+			this.scheduleAlarmBy(this.memoryIndexSchedule.requestAt(Date.now()))
 				.catch(() => console.warn("memory index alarm request failed"))
 				.finally(() => {
 					this.memoryIndexAlarmPending = false;
@@ -903,16 +903,18 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Run one indexer batch from the alarm and return its next due time. A thrown error is logged
-	 * and gives `now`, so the alarm runs the indexer again after the continuation delay.
+	 * Run one indexer batch from the alarm and return the next alarm time of the indexer, or `null`
+	 * without due work. Inside the wait after a failed call it runs nothing and returns the end of
+	 * the wait. A thrown error is logged and starts that wait too.
 	 */
-	private async runMemoryIndexBatch(): Promise<MemoryIndexBatch> {
-		try {
-			return await this.memoryIndexer.runBatch();
-		} catch {
+	private async runMemoryIndexBatch(): Promise<number | null> {
+		const wait = this.memoryIndexSchedule.start(Date.now());
+		if (wait !== null) return wait;
+		const batch = await this.memoryIndexer.runBatch().catch(() => {
 			console.warn("memory index batch failed");
-			return Date.now();
-		}
+			return { dueAt: null, trouble: true };
+		});
+		return this.memoryIndexSchedule.finish(Date.now(), batch);
 	}
 
 	/** Set the alarm to `min(pending alarm, now + delayMs)`. */

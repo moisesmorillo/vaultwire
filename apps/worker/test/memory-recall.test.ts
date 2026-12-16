@@ -24,7 +24,7 @@ import {
 	withTextStore,
 } from "@worker/test-fixtures/text-files";
 import { drizzle } from "drizzle-orm/durable-sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 /** Fixed server clock of the tests: 2026-12-13 12:00 UTC. */
 const NOW = Date.UTC(2026, 11, 13, 12);
@@ -939,6 +939,171 @@ describe("hybrid memory recall", () => {
 				),
 			).toEqual({ ids: [id(1)], semantic: "unavailable" });
 			expect(semantic.embedder.calls).toHaveLength(1);
+		});
+	});
+
+	/** Seed row `n` with a fact on tests and its local vector, without an index vector. */
+	function seedLocal(
+		fixture: TextStoreFixture,
+		input: {
+			n: number;
+			scope?: string;
+			rev?: number;
+			epoch?: string;
+			modelGeneration?: number;
+			values?: number[];
+		},
+	) {
+		seedRow(fixture, {
+			n: input.n,
+			scope: input.scope,
+			condition: "When tests run",
+			conclusion: "Use the runtime.",
+		});
+		fixture.storage.sql.exec(
+			"INSERT INTO memory_local_vectors VALUES (?, ?, ?, ?, ?, ?, ?)",
+			input.scope ?? PROJECT,
+			id(input.n),
+			`local-${input.n}`,
+			input.epoch ?? TEXT_FIXTURE_EPOCH,
+			input.rev ?? 1,
+			input.modelGeneration ?? 1,
+			Float32Array.from(input.values ?? fakeConceptVector("tests")).buffer,
+		);
+	}
+
+	/** Recall of "pruebas" on `fixture` with `semantic`. */
+	function recallPruebas(
+		fixture: TextStoreFixture,
+		semantic: ReturnType<typeof fakeSemantic>,
+	) {
+		return hybridStore(fixture, semantic).recall(
+			ADAPTER,
+			request({ query: "pruebas" }),
+			true,
+		);
+	}
+
+	it("finds local vectors of the bound project and general memory only", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			seedLocal(fixture, { n: 1 });
+			seedLocal(fixture, { n: 2, scope: MEMORY_GENERAL_SCOPE });
+			seedLocal(fixture, { n: 3, scope: "b".repeat(32) });
+			const { ids } = await hybrid(recallPruebas(fixture, fakeSemantic()));
+			expect([...ids].sort()).toEqual([id(1), id(2)]);
+		});
+	});
+
+	it.each([
+		["another revision", { rev: 2 }],
+		["another epoch", { epoch: "fedcba9876543210fedcba9876543210" }],
+		["another model generation", { modelGeneration: 2 }],
+		[
+			"a score below the threshold",
+			{
+				values: fakeConceptVector("tests").map((value, index) =>
+					index === 1 ? Math.sqrt(1 - 0.49 ** 2) : value * 0.49,
+				),
+			},
+		],
+	])("ignores a local vector of %s", async (_case, input) => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			seedLocal(fixture, { n: 1, ...input });
+			expect(await hybrid(recallPruebas(fixture, fakeSemantic()))).toEqual({
+				ids: [],
+				semantic: "complete",
+			});
+		});
+	});
+
+	it("returns a record in both lists once, with the rank of its best score", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			seedLocal(fixture, { n: 1 });
+			indexRow(semantic.index, { n: 1, text: "tests cache deploy" });
+			seedRow(fixture, {
+				n: 2,
+				condition: "When the cache is cold",
+				conclusion: "Warm it.",
+			});
+			indexRow(semantic.index, { n: 2, text: "tests cache" });
+			expect(await hybrid(recallPruebas(fixture, semantic))).toEqual({
+				ids: [id(1), id(2)],
+				semantic: "complete",
+			});
+		});
+	});
+
+	it("keeps a local hit when both index queries fail, and still reports unavailable", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			semantic.index.defaultQueryBehavior = { mode: "fail" };
+			seedLocal(fixture, { n: 1 });
+			expect(await hybrid(recallPruebas(fixture, semantic))).toEqual({
+				ids: [id(1)],
+				semantic: "unavailable",
+			});
+		});
+	});
+
+	it("uses no local vector when the query embedding is late", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			semantic.embedder.behavior = { mode: "never" };
+			seedLocal(fixture, { n: 1 });
+			const reply = hybridStore(fixture, semantic).recall(
+				ADAPTER,
+				request({ query: "pruebas", budget_ms: 260 }),
+				true,
+			);
+			expect(await hybrid(reply)).toEqual({ ids: [], semantic: "unavailable" });
+		});
+	});
+
+	it("continues with the index when the local vectors cannot be read", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			seedFacts(fixture, semantic);
+			fixture.storage.sql.exec("DROP TABLE memory_local_vectors");
+			expect(await hybrid(recallPruebas(fixture, semantic))).toEqual({
+				ids: [id(1)],
+				semantic: "complete",
+			});
+		});
+	});
+
+	it("gives no local hit to a grant revoked, or a record deleted, while the index answers", async () => {
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			semantic.index.defaultQueryBehavior = { delayMs: 250 };
+			seedLocal(fixture, { n: 1 });
+			const deleted = recallPruebas(fixture, semantic);
+			await vi.waitFor(() => expect(semantic.index.calls).toHaveLength(2));
+			fixture.storage.sql.exec("DELETE FROM memory_registry");
+			expect((await hybrid(deleted)).ids).toEqual([]);
+		});
+		await withRecall(async (fixture) => {
+			setBudget(fixture);
+			const semantic = fakeSemantic();
+			semantic.index.defaultQueryBehavior = { delayMs: 250 };
+			seedLocal(fixture, { n: 1 });
+			const revoked = recallPruebas(fixture, semantic);
+			await vi.waitFor(() => expect(semantic.index.calls).toHaveLength(2));
+			fixture.storage.sql.exec(
+				"INSERT INTO revoked_grants (grant_id, at) VALUES (?, 1)",
+				ADAPTER.grant_id,
+			);
+			expect(await revoked).toMatchObject({
+				status: 401,
+				body: { error: "revoked" },
+			});
 		});
 	});
 

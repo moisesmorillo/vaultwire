@@ -41,7 +41,7 @@ export async function bindingToken(memoryHome: string): Promise<string> {
 }
 
 /** UUIDv7 text for one capture key, from the wall clock and random bytes. */
-function uuidV7(): string {
+export function uuidV7(): string {
 	const bytes = randomBytes(16);
 	const now = BigInt(Date.now());
 	for (let index = 0; index < 6; index += 1)
