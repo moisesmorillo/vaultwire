@@ -12,11 +12,14 @@ const LIMIT = 10_000;
 async function checkout(): Promise<string> {
 	const { path } = await makeRepository();
 	await trackFiles(path, {
-		"src/cart.ts": "export const cart = 1;\n",
+		"src/cart.ts":
+			"class CartError {}\n// ERR_CART stops the total of a source file\n",
+		"tests/fixtures/patients.json": '"Juan Perez of Toledo" "PerezError"\n',
 		"test/cart.test.ts":
 			'it("keeps the discount", () => {});\nit("aplica el descuento después", () => {});\n',
+		"test/shared.ts": 'it("adds one item", () => {});\n',
 		"src/cart.rs": "fn keeps_the_total() {}\n",
-		"data/customers.csv": "Maria Lopez of Madrid\n",
+		"data/customers.csv": "Maria Lopez of Madrid LopezError\n",
 	});
 	await writeFile(
 		join(path, "src/local.ts"),
@@ -38,7 +41,7 @@ describe("trackedTexts", () => {
 					"-x/a.ts",
 					":(bad)a.ts",
 				],
-				names: [
+				tests: [
 					"keeps the discount",
 					"aplica el descuento después",
 					"the name of the customer",
@@ -47,11 +50,16 @@ describe("trackedTexts", () => {
 					"--help",
 					"keeps_the_total",
 					"Maria Lopez of Madrid",
+					"Juan Perez of Toledo",
+					"the total of a source file",
 				],
+				names: ["CartError", "LopezError", "PerezError", "Cart", "ERR_CART"],
 			},
 			LIMIT,
 		);
 		expect([...(found ?? [])].sort()).toEqual([
+			"CartError",
+			"ERR_CART",
 			"aplica el descuento después",
 			"keeps the discount",
 			"keeps_the_total",
@@ -66,9 +74,9 @@ describe("trackedTexts", () => {
 		});
 		/** Whether the checkout holds the one name `name`. */
 		const holds = async (name: string) =>
-			(await trackedTexts(path, { paths: [], names: [name] }, LIMIT))?.has(
-				name,
-			);
+			(
+				await trackedTexts(path, { paths: [], tests: [name], names: [] }, LIMIT)
+			)?.has(name);
 		expect(await holds("reads [x] from a * list")).toBe(true);
 		expect(await holds("reads [x] from a * li")).toBe(false);
 	});
@@ -77,14 +85,36 @@ describe("trackedTexts", () => {
 		const path = await checkout();
 		const found = await trackedTexts(
 			join(path, "src"),
-			{ paths: ["cart.ts"], names: ["keeps the discount"] },
+			{ paths: ["cart.ts"], tests: ["keeps the discount"], names: [] },
 			LIMIT,
 		);
 		expect(found?.size).toBe(2);
 	});
 
+	it("takes no test name from a data file in a test folder", async () => {
+		const found = await trackedTexts(
+			await checkout(),
+			{ paths: [], tests: ["Juan Perez of Toledo"], names: [] },
+			LIMIT,
+		);
+		expect(found).toEqual(new Set());
+	});
+
+	it("finds a test and a class from a test folder", async () => {
+		const found = await trackedTexts(
+			join(await checkout(), "test"),
+			{ paths: [], tests: ["adds one item"], names: ["CartError"] },
+			LIMIT,
+		);
+		expect(found).toEqual(new Set(["adds one item", "CartError"]));
+	});
+
 	it("gives an empty set when Git finds nothing", async () => {
-		const query = { paths: ["a/b.ts"], names: ["no such name here"] };
+		const query = {
+			paths: ["a/b.ts"],
+			tests: ["no such name here"],
+			names: ["NoError"],
+		};
 		expect(await trackedTexts(await checkout(), query, LIMIT)).toEqual(
 			new Set(),
 		);
@@ -92,7 +122,7 @@ describe("trackedTexts", () => {
 
 	it("gives null when Git fails or is late", async () => {
 		const { path } = await makeRepository(null);
-		const query = { paths: ["a.ts"], names: ["a name"] };
+		const query = { paths: ["a.ts"], tests: ["a name"], names: [] };
 		await mkdir(join(path, "x"));
 		expect(await trackedTexts(join(path, "gone"), query, LIMIT)).toBeNull();
 		for (const failing of ["ls-files", "grep"]) {
@@ -111,7 +141,7 @@ describe("trackedTexts", () => {
 		const run: CommandRunner = async () => {
 			throw new Error("Git started.");
 		};
-		const query = { paths: [], names: [] };
+		const query = { paths: [], tests: [], names: [] };
 		expect(await trackedTexts("/", query, LIMIT, run)).toEqual(new Set());
 	});
 });

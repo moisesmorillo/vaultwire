@@ -94,22 +94,28 @@ async function readWork(
 			};
 }
 
-/** Change the record of the session of `context` under its lock. */
+/**
+ * Change the record of the session of `context` under its lock. When `signal` aborts, the wait for
+ * the lock stops with an error and nothing changes.
+ */
 async function changeWork<T>(
 	runtime: MemoryRuntime,
 	context: SessionContext,
 	change: (state: WorkState) => T,
+	signal?: AbortSignal,
 ): Promise<T> {
 	const path = workPath(runtime, context.sessionKey);
 	await ensurePrivateDirectory(workDirectory(runtime));
-	return withFileLock(`${path}.lock`, async () => {
+	/** Read, change and write the record. It runs under the lock. */
+	const update = async () => {
 		const { state, stored } = await readWork(runtime, context);
 		const result = change(state);
 		state.seen = state.seen.slice(-MAX_SEEN_TERMS);
 		await writePrivateJson(path, WorkStateSchema.parse(state));
 		if (!stored) await pruneRecords(runtime);
 		return result;
-	});
+	};
+	return withFileLock(`${path}.lock`, update, { signal });
 }
 
 /** Terms of `terms` that no recall of the session covered yet. It writes nothing. */
@@ -152,7 +158,8 @@ export async function releaseTerms(
 
 /**
  * Reserve up to `wanted` snippets of the turn `turn`, at most `limit` for the whole turn. Returns
- * the number that the caller can inject.
+ * the number that the caller can inject. When `signal` aborts, the wait for the lock stops with an
+ * error and nothing is reserved.
  */
 export async function reserveSnippets(
 	runtime: MemoryRuntime,
@@ -160,8 +167,10 @@ export async function reserveSnippets(
 	turn: number,
 	wanted: number,
 	limit: number,
+	signal?: AbortSignal,
 ): Promise<number> {
-	return changeWork(runtime, context, (state) => {
+	/** Count the snippets that this call gets. */
+	const reserve = (state: WorkState) => {
 		if (state.turn !== turn) {
 			state.turn = turn;
 			state.snippets = 0;
@@ -169,5 +178,6 @@ export async function reserveSnippets(
 		const given = Math.max(0, Math.min(wanted, limit - state.snippets));
 		state.snippets += given;
 		return given;
-	});
+	};
+	return changeWork(runtime, context, reserve, signal);
 }

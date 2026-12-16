@@ -47,8 +47,8 @@ extension never opens a browser.
 
 The skill `memory-recall` tells the model when to call the two tools.
 
-**Public error names, tracked paths and tracked test names of the output of a failed command go to
-your Worker and to Workers AI.** No other output text does. See "Recall after a failed command" in the README of `@vaultwire/memory-core`.
+**Public error names, and the paths, test names and error names of tracked files, go from the output
+of a failed command to your Worker and to Workers AI.** No other output text does. See "Recall after a failed command" in the README of `@vaultwire/memory-core`.
 
 ## Open connection and token
 

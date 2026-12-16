@@ -19,7 +19,7 @@ function read(output: string, command = "bun test") {
 	return failureCandidates(output, CWD, command);
 }
 
-/** Candidate texts of `output` that need no check of Git. */
+/** Codes and classes of `output`, before the check of Git. */
 function names(output: string): string[] {
 	const { codes, classes } = read(output);
 	return [...codes, ...classes];
@@ -69,6 +69,7 @@ describe("failureCandidates", () => {
 		"ERR_CASE_19840312",
 		"ERR_BORN19840312",
 		"SQLITE_WINTER",
+		"SQLITE_BUSY_WINTER",
 		"ES2022",
 		"UTF-8",
 		"DATABASE_URL",
@@ -168,6 +169,10 @@ describe("failureCandidates", () => {
 		["a YAML block", "clave: |\n  ERR_ICE"],
 		["a later word", "Invalid token supplied: the ERR_ICE"],
 		["JSON", '{"authToken": "ERR_ICE"}'],
+		["a camelCase name", "clientSecret ERR_ICE"],
+		["a German label", "Das Passwort lautet ERR_ICE"],
+		["a French label", "Mot de passe : ERR_ICE"],
+		["a French name", "MOT_DE_PASSE=ERR_ICE"],
 		["a name in a path", "//registry/:_authToken=ERR_ICE"],
 		["an assignment to a path part", "config/clave=ERR_ICE"],
 		["an assignment to a code", "ERR_TOKEN=ERR_ICE"],
@@ -237,19 +242,54 @@ describe("failureCandidates", () => {
 			"ERR_VALVE_SHUT",
 		]);
 	});
-
-	it.each(Object.entries(LEAKS))("keeps the value local: %s", (_name, leak) => {
-		const text = names(leak.output).join(" ");
-		for (const part of leak.secret) expect(text).not.toContain(part);
-	});
 });
 
 describe("failureSignature", () => {
+	it.each(Object.entries(LEAKS))(
+		"keeps the value local: %s",
+		async (_name, leak) => {
+			const text = (await signature(`${leak.output}\nERR_VALVE_SHUT`))
+				.map((term) => term.text)
+				.join(" ");
+			expect(text).toBe("ERR_VALVE_SHUT");
+		},
+	);
+
+	it("keeps a class or an ERR code only when it is public or in tracked source", async () => {
+		const found = await signature(
+			"ERR_VALVE_SHUT ERR_VALVE_LATE ERR_INVALID_ARG_TYPE ERR_INVALID_LOPEZ\nValveError: x\nLopezError: x\nDataFileError: x\nTypeError: x",
+		);
+		expect(found.map((term) => term.text)).toEqual([
+			"ERR_VALVE_SHUT",
+			"ERR_INVALID_ARG_TYPE",
+			"ValveError",
+			"TypeError",
+		]);
+	});
+
+	it("keeps system, compiler and SQLSTATE codes without a check", async () => {
+		const found = await signature(
+			"TS2345 ENOENT SQLSTATE 42P01 SQLITE_BUSY_SNAPSHOT",
+		);
+		expect(found.map((term) => term.text)).toEqual([
+			"TS2345",
+			"ENOENT",
+			"42P01",
+			"SQLITE_BUSY_SNAPSHOT",
+		]);
+	});
+
+	it("counts SQLITE_BUSY as a common name", async () => {
+		expect(await signature("SQLITE_BUSY: the database is locked")).toEqual([]);
+	});
+
 	/** Signature of `output` in a checkout with three tracked files. */
 	async function signature(output: string, run?: CommandRunner) {
 		const { path } = await makeRepository();
 		await trackFiles(path, {
-			"src/valve.ts": "",
+			"src/valve.ts": "class ValveError {}\nfail('ERR_VALVE_SHUT');\n",
+			"src/cases.ts": [..."ABCDEFGHIJKL"].map((x) => `ERR_CASE_${x}`).join(" "),
+			"test/data.json": '"DataFileError"',
 			"src/index.ts": "",
 			"test/a.test.ts": 'it("parses a remote", () => {});',
 		});

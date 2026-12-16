@@ -5,8 +5,8 @@ stages verified learnings through the `memory_propose` tool, and sends them in t
 turn end. It uses the shared core `@vaultwire/memory-core` through its public export only.
 
 After a shell command that fails with a new error, it also recalls the matching memory and adds it
-as context. **Public error names, tracked paths and tracked test names of the failed output go to
-your Worker and to Workers AI.** No other output text does. See "Recall after a failed command" in
+as context. **Public error names, and the paths, test names and error names of tracked files, go
+from the failed output to your Worker and to Workers AI.** No other output text does. See "Recall after a failed command" in
 the README of `@vaultwire/memory-core`. Codex gives no exit code in the event, so the plugin reads
 it from the rollout one time, and only for an output with a new error. Codex writes the code before
 it sends the event (40 of 40 commands in a probe with 0.177.4). Without a code the plugin does not

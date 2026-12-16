@@ -28,7 +28,7 @@ const STOP_WORDS = new Set(
 );
 
 /**
- * Words that label a secret, in English and Spanish. The term after one of them is a value
+ * Words that label a secret, in English, Spanish, German and French. The term after one of them is a value
  * that a prompt gives, so the filter drops it whatever its shape. Compared in lower case,
  * without `:` or `=`.
  */
@@ -48,6 +48,9 @@ const SECRET_LABELS = new Set([
 	"bearer",
 	"credentials",
 	"contraseña",
+	"contrasena",
+	"passwort",
+	"motdepasse",
 	"clave",
 	"credencial",
 	"credenciales",
@@ -57,7 +60,17 @@ const SECRET_LABELS = new Set([
 ]);
 
 /** Secret words that a name can hold without a separator, as in `PGPASSWORD`. */
-const JOINED_LABEL = /(?:password|passwd|passphrase|secret|apikey|token)s?$/;
+const JOINED_LABEL =
+	/(?:password|passwd|passphrase|passwort|contraseña|contrasena|motdepasse|secret|apikey|token)s?$/;
+
+/** French label of three words, also with `_` or `-` between them. */
+const LABEL_PHRASE =
+	/(?<![\p{L}\p{N}])mots?[ \t_-]+de[ \t_-]+passe(?![\p{L}\p{N}])/giu;
+
+/** `text` with the label `mot de passe` as the one word `motdepasse`, for the word filters. */
+export function joinLabelPhrases(text: string): string {
+	return text.replace(LABEL_PHRASE, "motdepasse");
+}
 
 /**
  * Whether the name `name` labels a secret: one of its segments is a secret word. The segments
@@ -66,9 +79,10 @@ const JOINED_LABEL = /(?:password|passwd|passphrase|secret|apikey|token)s?$/;
  */
 export function isSecretLabel(name: string): boolean {
 	if (SECRET_LABELS.has(name.toLowerCase())) return true;
-	return name
+	const separated = name
 		.replace(/(\p{Ll}|\d)(\p{Lu})/gu, "$1_$2")
-		.replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1_$2")
+		.replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1_$2");
+	return joinLabelPhrases(separated)
 		.toLowerCase()
 		.split(/[_.-]+/)
 		.map((segment) => segment.replace(/\d+$/, ""))
@@ -81,7 +95,9 @@ export function isSecretLabel(name: string): boolean {
 }
 
 /** Words between a secret label and its value, such as `is` in "the token is X". `=` and `:` also link. */
-const LABEL_LINKS = new Set(["is", "are", "was", "es", "era", "->"]);
+const LABEL_LINKS = new Set([
+	..."is are was es era ist war lautet est ->".split(" "),
+]);
 
 /**
  * Whether `hazard` is a secret or credential class. `tool_instruction` is not: a prompt that
@@ -255,7 +271,7 @@ export function extractPromptTerms(prompt: string): string | null {
  */
 function safeTerms(prompt: string): SafeTerms | null {
 	try {
-		const text = prompt.normalize("NFC");
+		const text = joinLabelPhrases(prompt.normalize("NFC"));
 		if (holdsSecret(text)) return null;
 		const identifiers: string[] = [];
 		const words: string[] = [];

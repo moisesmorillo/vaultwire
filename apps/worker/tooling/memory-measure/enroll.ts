@@ -61,12 +61,12 @@ export function failurePath(index: number): string {
 }
 
 /**
- * Write the files that a failure signature needs and let Git track them. A signature holds a path
- * or a test name only when the checkout has it.
+ * Write the files that a failure signature needs and let Git track them. A signature holds a path,
+ * a test name or an error code of the project only when the checkout has it.
  */
 async function writeTrackedFiles(path: string): Promise<void> {
 	const files: Record<string, string> = {
-		"src/client/socket.ts": "export const socket = 1;\n",
+		"src/client/socket.ts": "export const reset = 'ERR_ALPHA_SOCKET_RESET';\n",
 		"test/client.test.ts": 'it("keeps the socket", () => {});\n',
 	};
 	for (let index = 0; index < FAILURE_FILES; index += 1)
