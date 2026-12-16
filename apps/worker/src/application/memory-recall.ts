@@ -138,6 +138,90 @@ function termMatchers(terms: readonly MemoryQueryTerm[]): TermMatcher[] {
  */
 type LiteralScore = { identifiers: number; full: number; words: number };
 
+/**
+ * A name of path characters, without a leading `./` or `/`. A name inside a URL does not match,
+ * because the name there follows `/` or `.`.
+ */
+const PATH_NAME = /(?<![\w./:-])(?:\.{0,2}\/)*([\w.-]+(?:\/[\w.-]+)*)/g;
+
+/** Last segment of a path that ends in an extension. */
+const PATH_WITH_EXTENSION = /\/[\w.-]*\.[A-Za-z][A-Za-z0-9]{0,7}$/;
+
+/**
+ * A file name without a folder. Only common extensions count, because `process.env` has the same
+ * shape. A name such as `Node.js` is a product.
+ */
+const BARE_FILE =
+	/^(?![A-Z][a-z]+\.js$)[\w.-]+\.(?:[cm]?[jt]sx?|json|ya?ml|toml|md|sql|sh|py|go|rs|rb|java|kt|swift|css|html|csv|txt|vue|php|c|h|cpp|cs)$/;
+
+/** File names in `text`, each with the folder that the text gives. */
+function fileNames(text: string): string[] {
+	return [...text.matchAll(PATH_NAME)]
+		.map((match) => (match[1] ?? "").replace(/\.+$/, ""))
+		.filter((name) => PATH_WITH_EXTENSION.test(name) || BARE_FILE.test(name));
+}
+
+/** Whether two names can be one file: they are equal, or one is the end of the other path. */
+function isSameFile(a: string, b: string): boolean {
+	return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+}
+
+/** Folder of a file name, or `null` for a name without one. */
+function folderOf(file: string): string | null {
+	const end = file.lastIndexOf("/");
+	return end < 0 ? null : file.slice(0, end);
+}
+
+/**
+ * Lowest score of a hit that the text of a path alone can explain: the conclusion names a file of
+ * another folder, often a helper to use, or the query is only file names. In the synthetic bge-m3
+ * measurement of 2026-12-16, unrelated prompts give at most 0.562 there, and the prompts that need
+ * the helper give 0.582 or more.
+ */
+const PATH_QUERY_MIN_SCORE = 0.57;
+
+/** The files that a query names, and whether it holds no other term. */
+type QueryFiles = Readonly<{ names: readonly string[]; only: boolean }>;
+
+/** Files of one query. A term of `terms` is a file name or it holds none. */
+function queryFilesOf(terms: readonly MemoryQueryTerm[]): QueryFiles {
+	const names = terms.flatMap((term) => fileNames(term.text));
+	return { names, only: names.length === terms.length };
+}
+
+/**
+ * Lowest score of a semantic hit on `candidate` for a query that names `asked`. An embedding puts
+ * paths close together, so a query with a path gets a hit on each memory that names a neighbour
+ * file (OAB-76.20).
+ *
+ * - {@link MEMORY_SEMANTIC_MIN_SCORE} without a file in the query, when both name the same file,
+ *   or when the candidate names no file and the query has other terms.
+ * - No score is enough when the condition names another file, because the memory applies to that
+ *   file, or when the conclusion names another file in the folder of a query file.
+ * - {@link PATH_QUERY_MIN_SCORE} in the other cases.
+ */
+function semanticMinScore(
+	asked: QueryFiles,
+	candidate: MemoryRecallCandidate,
+): number {
+	if (asked.names.length === 0) return MEMORY_SEMANTIC_MIN_SCORE;
+	const condition = fileNames(candidate.condition);
+	const conclusion = fileNames(candidate.conclusion);
+	const named = [...condition, ...conclusion];
+	if (named.length === 0)
+		return asked.only ? PATH_QUERY_MIN_SCORE : MEMORY_SEMANTIC_MIN_SCORE;
+	if (named.some((file) => asked.names.some((name) => isSameFile(file, name))))
+		return MEMORY_SEMANTIC_MIN_SCORE;
+	const folders = new Set(asked.names.map(folderOf));
+	const isNeighbour =
+		condition.length > 0 ||
+		conclusion.some((file) => {
+			const folder = folderOf(file);
+			return folder !== null && folders.has(folder);
+		});
+	return isNeighbour ? Number.POSITIVE_INFINITY : PATH_QUERY_MIN_SCORE;
+}
+
 /** Order of two candidates by scope: project before general. */
 function scopeOrder(a: MemoryRecallCandidate, b: MemoryRecallCandidate) {
 	return (a.scope === "project" ? 0 : 1) - (b.scope === "project" ? 0 : 1);
@@ -433,10 +517,12 @@ export type MemoryNamespaceHits = Readonly<{
  * Join semantic hits to the current registry candidates and return memory IDs in semantic rank
  * order (best score first). A hit stays only when a candidate of the same scope has its memory
  * ID, and the hit's epoch and revision equal the candidate's live epoch and revision, and the
- * score is at least {@link MEMORY_SEMANTIC_MIN_SCORE}. So a stale, deleted, superseded or
- * foreign vector never returns. A repeated memory ID keeps its best hit.
+ * score is at least {@link semanticMinScore} of the candidate. So a stale, deleted, superseded or
+ * foreign vector never returns, and a memory about a neighbour of a file in `terms` returns only
+ * by its matched words. A repeated memory ID keeps its best hit.
  */
 export function joinMemorySemanticHits(
+	terms: readonly MemoryQueryTerm[],
 	candidates: readonly MemoryRecallCandidate[],
 	hits: MemoryNamespaceHits,
 ): string[] {
@@ -446,14 +532,15 @@ export function joinMemorySemanticHits(
 			candidate,
 		]),
 	);
+	const asked = queryFilesOf(terms);
 	const joined = (["project", "general"] as const).flatMap((scope) =>
 		(hits[scope] ?? []).filter((hit) => {
 			const candidate = live.get(`${scope}:${hit.metadata.memory_id}`);
 			return (
 				candidate !== undefined &&
-				hit.score >= MEMORY_SEMANTIC_MIN_SCORE &&
 				hit.metadata.epoch === candidate.epoch &&
-				hit.metadata.rev === candidate.rev
+				hit.metadata.rev === candidate.rev &&
+				hit.score >= semanticMinScore(asked, candidate)
 			);
 		}),
 	);
