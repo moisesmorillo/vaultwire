@@ -47,6 +47,7 @@ const PostToolUseSchema = CommonSchema.extend({
 	tool_name: z.string(),
 	tool_input: z.unknown(),
 	tool_use_id: z.string().min(1),
+	tool_response: z.unknown(),
 });
 
 /**
@@ -98,7 +99,26 @@ export type CodexHookInput =
 			/** Command text for the shell tool. `undefined` for any other tool. */
 			command: string | undefined;
 			toolUseId: string;
+			/** Text of the tool response. Empty when it holds no text. */
+			output: string;
 	  });
+
+/** Deepest level of a tool response that {@link responseText} reads. */
+const MAX_RESPONSE_DEPTH = 4;
+
+/**
+ * Text of one tool response. The shell tool gives a text (probe with 0.177.4). The hook docs
+ * allow any JSON value, so this function joins each text in a list or an object too.
+ */
+function responseText(value: unknown, depth = 0): string {
+	if (typeof value === "string") return value;
+	if (typeof value !== "object" || value === null) return "";
+	if (depth >= MAX_RESPONSE_DEPTH) return "";
+	return Object.values(value)
+		.map((item) => responseText(item, depth + 1))
+		.filter((text) => text !== "")
+		.join("\n");
+}
 
 /**
  * Parse the standard input of one hook process.
@@ -147,6 +167,7 @@ export function parseHookInput(raw: string): CodexHookInput | undefined {
 				toolName: input.tool_name,
 				command: shell?.success ? shell.data.command : undefined,
 				toolUseId: input.tool_use_id,
+				output: responseText(input.tool_response),
 			};
 		}
 	}

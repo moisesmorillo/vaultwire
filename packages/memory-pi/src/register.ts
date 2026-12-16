@@ -7,7 +7,11 @@
 
 import { untilAborted } from "@memory-pi/abort";
 import { sessionContext } from "@memory-pi/context";
-import { copiesBranchRecall, RECALL_MESSAGE_TYPE } from "@memory-pi/inherited";
+import {
+	contentText,
+	copiesBranchRecall,
+	RECALL_MESSAGE_TYPE,
+} from "@memory-pi/inherited";
 import { clearLive, type LiveOwner, markLive } from "@memory-pi/live";
 import type {
 	PiContext,
@@ -39,6 +43,7 @@ import {
 	type settlePendingRefresh,
 	type stagedSessionKeys,
 	type TestRun,
+	type workRecall,
 } from "@vaultwire/memory-core";
 
 /**
@@ -91,6 +96,8 @@ export interface MemoryCore {
 	deliberateRecall: typeof deliberateRecall;
 	/** Record of one observed test command. */
 	observeTest: typeof observeTest;
+	/** Recall of the memory that belongs to a failed command. */
+	workRecall: typeof workRecall;
 	/** Wait for local flush writes that outlived their call. */
 	settlePendingFlush: typeof settlePendingFlush;
 	/** Wait for a token refresh that outlived its call. */
@@ -149,7 +156,8 @@ function recallResult(outcome: DeliberateOutcome): PiToolResult {
  *   an abort, because the staged entries belong to the finished turn. The user sees the line
  *   that the core reports when the flush ends. The quit wait includes it.
  * - `tool_result`: pass the raw fields of each `bash` call to the core, which decides whether
- *   the run is test evidence. The tool result does not change.
+ *   the run is test evidence. A failed command with a new signature gets one text block with the
+ *   matching memory after its output. Any other result does not change.
  * - `session_shutdown`: send nothing, stop the token checks and remove the liveness file of
  *   this runtime. At quit only, wait for
  *   pending flush writes and token refreshes within one shared budget.
@@ -322,15 +330,40 @@ export function registerMemoryExtension(
 		if (event.toolName !== "bash") return undefined;
 		const command = (event.input as { command?: unknown } | null)?.command;
 		if (typeof command !== "string") return undefined;
+		const startedAt = core.clock();
 		try {
 			const context = sessionContext(ctx);
-			const run = bashRun(command, event.structuredContent, ctx.signal);
+			const { signal } = ctx;
+			const run = bashRun(command, event.structuredContent, signal);
 			const memory = await runtime();
-			if (memory) await core.observeTest(memory, context, run);
-		} catch {
+			if (!memory) return undefined;
 			// A lost observation only makes a later test citation fail attestation.
+			const observed = core.observeTest(memory, context, run).catch(() => {});
+			const content = event.content ?? [];
+			const outcome =
+				run.outcome === "fail" && !run.interrupted
+					? await untilAborted(
+							core.workRecall(memory, {
+								...context,
+								output: contentText(content),
+								startedAt,
+								enrollCommand: core.enrollCommand,
+							}),
+							signal,
+							{},
+						)
+					: {};
+			await observed;
+			if (outcome.warning && ctx.hasUI) ctx.ui.notify(outcome.warning, "info");
+			return outcome.context
+				? {
+						content: [...content, { type: "text", text: outcome.context }],
+						structuredContent: event.structuredContent,
+					}
+				: undefined;
+		} catch {
+			return undefined;
 		}
-		return undefined;
 	});
 
 	pi.on("session_shutdown", async (event, ctx) => {

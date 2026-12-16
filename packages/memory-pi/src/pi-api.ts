@@ -109,11 +109,24 @@ export interface PiToolResultEvent {
 	input: unknown;
 	/** Whether the result is an error. */
 	isError: boolean;
+	/** Content blocks for the model, for example text and images. */
+	content?: unknown[];
 	/**
 	 * Structured result. For `bash`, Pi sets `exit_code` only when the command ended. An abort,
 	 * a timeout or an end without an exit code throws, and the result then has no `exit_code`.
 	 */
 	structuredContent?: unknown;
+}
+
+/**
+ * Change of one tool result. Pi drops the structured content when a change has only `content`,
+ * so the extension always gives both (`docs/extensions.md`, "tool_result").
+ */
+export interface PiToolResultChange {
+	/** All content blocks, the original ones included. */
+	content: unknown[];
+	/** Original structured content. */
+	structuredContent: unknown;
 }
 
 /** `session_shutdown`: Pi tears down the session runtime and awaits the handler. */
@@ -168,7 +181,10 @@ export interface PiEventMap {
 	/** A run settled. Notification only. */
 	agent_settled: { event: PiAgentSettledEvent; result: undefined };
 	/** A tool call finished. `undefined` keeps the result unchanged. */
-	tool_result: { event: PiToolResultEvent; result: undefined };
+	tool_result: {
+		event: PiToolResultEvent;
+		result: PiToolResultChange | undefined;
+	};
 	/** The session runtime ends. */
 	session_shutdown: { event: PiSessionShutdownEvent; result: undefined };
 }

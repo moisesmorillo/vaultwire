@@ -216,7 +216,7 @@ describe("plugin manifests", () => {
 				expect(hook).toMatchObject({
 					server,
 					tool: HOST_EVENT_TOOL,
-					timeout: event === "UserPromptSubmit" ? 3 : 1,
+					timeout: { UserPromptSubmit: 3, PostToolUseFailure: 2 }[event] ?? 1,
 				});
 				expect(hook.input).toMatchObject({
 					hook_event_name: event,

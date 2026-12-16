@@ -13,6 +13,7 @@ import {
 	type CodexProcess,
 	threadSessionKey,
 } from "@memory-codex/host-process";
+import type { PendingRun } from "@memory-codex/pending-runs";
 import {
 	closeProjectRecord,
 	listProcessRecords,
@@ -24,6 +25,7 @@ import {
 } from "@memory-codex/project-directory";
 import { type InheritCause, rolloutInheritance } from "@memory-codex/rollout";
 import {
+	exitCodeReader,
 	observeRun,
 	resolvePendingRuns,
 	type TestRunOptions,
@@ -43,15 +45,16 @@ import {
 	type SessionContext,
 	takeSendReport,
 	turnStarted,
+	workRecall,
 } from "@vaultwire/memory-core";
 
 /** Hook JSON output that Codex reads from standard output on exit 0. */
 export interface HookOutput {
 	/** Text that Codex shows to the user. */
 	systemMessage?: string;
-	/** Context for the model, only for `UserPromptSubmit`. */
+	/** Context for the model. */
 	hookSpecificOutput?: {
-		hookEventName: "UserPromptSubmit";
+		hookEventName: "UserPromptSubmit" | "PostToolUse";
 		additionalContext: string;
 	};
 }
@@ -208,19 +211,58 @@ async function dispatch(
 			if (!subagent)
 				await openLostTurn(input.turnId, context, codex, environment);
 			await resolvePendingRuns(runtime, context, environment, "keep");
-			if (input.command !== undefined)
-				await observeRun(
-					runtime,
-					{
-						tool_use_id: input.toolUseId,
-						command: input.command,
-						transcript_path: input.transcriptPath ?? "",
-					},
-					context,
-					environment,
-				);
-			return undefined;
+			return input.command === undefined
+				? undefined
+				: shellRun(
+						{
+							tool_use_id: input.toolUseId,
+							command: input.command,
+							transcript_path: input.transcriptPath ?? "",
+						},
+						input.output,
+						context,
+						environment,
+					);
 	}
+}
+
+/**
+ * Record one finished shell run as test evidence, and recall the memory of a new failure in its
+ * `output`. The event does not say that a command failed. So the recall reads the exit code from
+ * the rollout, but only for an output with a new failure signature. A run without an exit code
+ * gets no recall.
+ */
+async function shellRun(
+	run: PendingRun,
+	output: string,
+	context: ThreadContext,
+	environment: HookEnvironment,
+): Promise<HookOutput | undefined> {
+	const { runtime } = environment;
+	const exitCode = exitCodeReader(run, context, environment);
+	const [, outcome] = await Promise.all([
+		observeRun(runtime, run, context, exitCode),
+		workRecall(runtime, {
+			sessionKey: context.sessionKey,
+			hostSessionId: context.hostSessionId,
+			cwd: context.cwd,
+			output,
+			startedAt: environment.startedAt,
+			enrollCommand: environment.enrollCommand,
+			failed: async () => ((await exitCode()) ?? 0) !== 0,
+		}),
+	]);
+	return withUserLines(
+		outcome.context
+			? {
+					hookSpecificOutput: {
+						hookEventName: "PostToolUse",
+						additionalContext: outcome.context,
+					},
+				}
+			: undefined,
+		outcome.warning,
+	);
 }
 
 /**

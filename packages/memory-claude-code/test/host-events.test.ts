@@ -213,3 +213,77 @@ describe("host_event in the memory MCP server", () => {
 		await server.close();
 	});
 });
+
+describe("recall during work", () => {
+	/** Enrolled session whose service knows one memory after the first prompt. */
+	async function workFixture() {
+		let calls = 0;
+		const fixture = await enrolledService({
+			"POST /memory/v1/recall": () =>
+				recallReply(
+					calls++ === 0
+						? []
+						: [
+								{
+									memory_id: MEMORY_A,
+									condition: "When ERR_VALVE_SHUT stops a build",
+									conclusion: "Start the valve daemon.",
+								},
+							],
+				),
+		});
+		const handle = createHostEvents({
+			runtime: fixture.runtime,
+			resolveSessionKey: async () => KEY,
+			keeper: createTokenKeeper(fixture.runtime),
+			enrollCommand: "enroll",
+			startRetry: () => {},
+		});
+		const cwd = fixture.repository.path;
+		await handle(
+			templated("UserPromptSubmit", cwd, { prompt: "build the greenhouse" }),
+		);
+		/** Send one failure event of `tool` with `fields`. */
+		const fail = (fields: Record<string, string> = {}) =>
+			handle(
+				templated("PostToolUseFailure", cwd, {
+					tool_name: "Bash",
+					command: "make build",
+					is_interrupt: "false",
+					error: "Exit code 2\nError: ERR_VALVE_SHUT",
+					...fields,
+				}),
+			);
+		return { ...fixture, cwd, handle, fail };
+	}
+
+	it("gives the memory of a new failure to the model", async () => {
+		const { fail, service } = await workFixture();
+		const output = await fail();
+		expect(output).toEqual({
+			hookSpecificOutput: {
+				hookEventName: "PostToolUseFailure",
+				additionalContext: expect.stringContaining("Start the valve daemon."),
+			},
+		});
+		expect(JSON.stringify(service.seen)).not.toContain("make build");
+		expect(await fail()).toBeUndefined();
+	});
+
+	it("does nothing for a passed, stopped or background command, or another tool", async () => {
+		const { fail, handle, cwd, service } = await workFixture();
+		await fail({ is_interrupt: "true" });
+		await fail({ run_in_background: "true" });
+		await fail({ tool_name: "Read" });
+		await handle(
+			templated("PostToolUse", cwd, {
+				tool_name: "Bash",
+				command: "echo ERR_VALVE_SHUT",
+				error: "ERR_VALVE_SHUT",
+			}),
+		);
+		expect(
+			service.seen.filter((item) => item.path === "/memory/v1/recall"),
+		).toHaveLength(1);
+	});
+});

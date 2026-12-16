@@ -97,9 +97,10 @@
 							"tool_name": "${tool_name}",
 							"command": "${tool_input.command}",
 							"run_in_background": "${tool_input.run_in_background}",
-							"is_interrupt": "${is_interrupt}"
+							"is_interrupt": "${is_interrupt}",
+							"error": "${error}"
 						},
-						"timeout": 1
+						"timeout": 2
 					}
 				]
 			}
