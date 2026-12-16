@@ -6,7 +6,10 @@
  *
  * Only the handshake and the recall use a kept connection. A kept connection can be closed by
  * the server at the moment of a send, and the client then cannot know whether the server saw
- * the request. A second handshake or recall does no harm. A refresh token works one time only,
+ * the request. A second handshake does no harm. A second recall reads the same data, but the
+ * service can count it twice: the session then has one recall less, and the service can refuse
+ * the second send as a repeat in the same turn. The user then loses the memory of that prompt,
+ * as without the second send. A refresh token works one time only,
  * so a token request always gets a new connection and one send. A capture does the same.
  * @packageDocumentation
  */
@@ -208,6 +211,11 @@ export function createKeptClient(options: KeptClientOptions = {}): KeptClient {
 				response.on("end", () => {
 					const status = response.statusCode ?? 500;
 					report(status);
+					// A throw in this listener would end the process.
+					if (status < 200 || status > 599) {
+						reject(new Error("The reply has an unknown status."));
+						return;
+					}
 					const empty = status === 204 || status === 205 || status === 304;
 					resolve(
 						new Response(empty ? null : Buffer.concat(chunks), {

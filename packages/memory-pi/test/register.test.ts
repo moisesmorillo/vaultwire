@@ -239,7 +239,7 @@ describe("registerMemoryExtension", () => {
 		);
 		registerMemoryExtension(pi, core);
 		const ctx = fakeContext(SESSION);
-		const settled = pi.emit("agent_settled", {}, ctx);
+		const settled = pi.emit("agent_settled", { aborted: false }, ctx);
 		Object.defineProperty(ctx, "cwd", {
 			get: () => {
 				throw new Error("This extension ctx is stale.");

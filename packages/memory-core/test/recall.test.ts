@@ -3,6 +3,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { settlePendingFlush } from "@memory-core/flush";
+import { prepareSession } from "@memory-core/prepare";
 import {
 	automaticRecall,
 	deliberateRecall,
@@ -12,11 +14,13 @@ import {
 	turnStarted,
 } from "@memory-core/recall";
 import type { MemoryRuntime } from "@memory-core/runtime";
+import { readSession, updateSession } from "@memory-core/session";
 import {
 	enrolledService,
 	FIXTURE_ACCESS,
 	FIXTURE_REFRESH,
 	freezeMonotonic,
+	git,
 	MEMORY_A,
 	makeRepository,
 	recallReply,
@@ -454,25 +458,147 @@ describe("automaticRecall without a useful term", () => {
 	);
 });
 
-describe("automaticRecall at a recall limit", () => {
-	it("warns the user one time in each session", async () => {
+/** Change the remote of the checkout at `cwd`. */
+function setRemote(cwd: string, url: string): void {
+	git(cwd, "remote", "set-url", "origin", url);
+}
+
+describe("automaticRecall when memory stops", () => {
+	/** Reply of a service at one of its limits. */
+	const capped = () => ({
+		status: 429,
+		body: { error: "capped", message: "Recall limit." },
+	});
+
+	it("names a refused recall one time in each session, with a text true for each limit", async () => {
 		const { runtime, repository } = await enrolledService({
-			"POST /memory/v1/recall": () => ({
-				status: 429,
-				body: { error: "capped", message: "Recall limit." },
-			}),
+			"POST /memory/v1/recall": capped,
 		});
 		const first = heldTurn(runtime, repository.path, "parseRemote", "t1");
-		expect((await automaticRecall(runtime, first)).warning).toContain(
-			"recall limit",
-		);
+		const { warning } = await automaticRecall(runtime, first);
+		expect(warning).toContain("gave no memory for this prompt");
 		expect(await automaticRecall(runtime, { ...first, turnId: "t2" })).toEqual(
 			{},
 		);
 		const other = { ...first, hostSessionId: "session-0002" };
-		expect((await automaticRecall(runtime, other)).warning).toContain(
-			"recall limit",
+		expect((await automaticRecall(runtime, other)).warning).toBe(warning);
+	});
+
+	it("tells the user that the owner revoked the grant, and sends nothing more", async () => {
+		const { runtime, repository, service } = await enrolledService({
+			"POST /memory/v1/recall": () => ({
+				status: 401,
+				body: { error: "revoked", message: "Revoked." },
+			}),
+		});
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		const { warning } = await automaticRecall(runtime, {
+			...input,
+			enrollCommand: "node cli.js enroll",
+		});
+		expect(warning).toContain("no longer has access");
+		expect(warning).toContain("node cli.js enroll");
+		const sent = service.seen.length;
+		expect(await automaticRecall(runtime, { ...input, turnId: "t2" })).toEqual(
+			{},
 		);
+		expect(service.seen).toHaveLength(sent);
+	});
+
+	it("tells the user that a refresh failed for good, and spends one refresh", async () => {
+		const { runtime, repository, service } = await enrolledService(
+			{
+				"POST /oauth/token": (request) =>
+					(request.body as { grant_type?: string }).grant_type ===
+					"refresh_token"
+						? { status: 400, body: { error: "invalid_grant" } }
+						: {
+								status: 200,
+								body: {
+									access_token: FIXTURE_ACCESS,
+									refresh_token: FIXTURE_REFRESH,
+									token_type: "bearer",
+									expires_in: 1,
+									scope: "memory:recall memory:capture",
+								},
+							},
+			},
+			{},
+		);
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		expect((await automaticRecall(runtime, input)).warning).toContain(
+			"no longer has access",
+		);
+		expect(await automaticRecall(runtime, { ...input, turnId: "t2" })).toEqual(
+			{},
+		);
+		expect(service.seen.map((request) => request.path)).toEqual([
+			"/oauth/token",
+		]);
+	});
+
+	it("refreshes a token that the service does not accept", async () => {
+		const { runtime, repository, service } = await enrolledService({
+			"POST /memory/v1/recall": () => ({
+				status: 401,
+				body: { error: "invalid_token" },
+			}),
+		});
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		expect(await automaticRecall(runtime, input)).toEqual({});
+		await automaticRecall(runtime, { ...input, turnId: "t2" });
+		expect(service.seen.map((request) => request.path)).toContain(
+			"/oauth/token",
+		);
+	});
+
+	it("says one time that the session moved to another repository", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		await automaticRecall(runtime, input);
+		const other = { ...input, cwd: (await makeRepository()).path };
+		expect(
+			(await automaticRecall(runtime, { ...other, turnId: "t2" })).warning,
+		).toContain("another repository");
+		expect(await automaticRecall(runtime, { ...other, turnId: "t3" })).toEqual(
+			{},
+		);
+	});
+
+	it("says one time that the origin remote changed", async () => {
+		const { runtime, repository } = await enrolledService({});
+		setRemote(repository.path, "git@github.com:example/other.git");
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		expect((await automaticRecall(runtime, input)).warning).toContain(
+			"origin remote",
+		);
+		expect(await automaticRecall(runtime, { ...input, turnId: "t2" })).toEqual(
+			{},
+		);
+	});
+});
+
+describe("turn numbers", () => {
+	it("goes on after a resume in another host process", async () => {
+		const { runtime, repository, service } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		await automaticRecall(runtime, input);
+		await automaticRecall(runtime, { ...input, turnId: "t2" });
+		await settlePendingFlush(5_000);
+		// The service refuses a turn number that is lower than the last one of the session.
+		await automaticRecall(runtime, {
+			...input,
+			sessionKey: "claude-2",
+			turnId: "t3",
+		});
+		const turns = service.seen
+			.filter((request) => request.path === "/memory/v1/recall")
+			.map((request) => (request.body as { turn: number }).turn);
+		expect(turns).toEqual([1, 2, 3]);
 	});
 });
 
@@ -495,5 +621,52 @@ describe("openMissedTurn", () => {
 		expect(await openMissedTurn(runtime, input, "t2")).toBe(false);
 		expect(await turnStarted(runtime, input, "t1")).toBe("started");
 		expect(await turnStarted(runtime, input, "t2")).toBe("other_turn");
+	});
+
+	it("never replaces the state of another host session", async () => {
+		const { runtime, repository } = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([]),
+		});
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		await automaticRecall(runtime, input);
+		// A late tool event of the session before `/clear`.
+		const old = { ...input, hostSessionId: "session-0000" };
+		expect(await openMissedTurn(runtime, old, "t0")).toBe(false);
+		expect(await turnStarted(runtime, input, "t1")).toBe("started");
+	});
+
+	it("opens no turn when another call opened one during the check", async () => {
+		const { runtime, repository } = await enrolledService({});
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		const opened = await Promise.all([
+			openMissedTurn(runtime, input, "t1"),
+			openMissedTurn(runtime, input, "t2"),
+		]);
+		expect(opened.filter(Boolean)).toHaveLength(1);
+		expect((await readSession(runtime, "claude-1"))?.turn?.index).toBe(1);
+	});
+
+	it("opens no turn in a stopped session or for another binding", async () => {
+		const { runtime, repository } = await enrolledService({});
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		for (const change of [
+			{ stopped: "project_changed" as const },
+			{ stopped: null, binding_id: "another-binding" },
+		]) {
+			await updateSession(runtime, input, (state) => ({ ...state, ...change }));
+			expect(await openMissedTurn(runtime, input, "t1")).toBe(false);
+		}
+	});
+
+	it("drops a prepared identity of another repository", async () => {
+		const { runtime, repository } = await enrolledService({});
+		const input = heldTurn(runtime, repository.path, "parseRemote", "t1");
+		await prepareSession(runtime, input);
+		await updateSession(runtime, input, (state) => ({
+			...state,
+			identity: state.identity && { ...state.identity, binding_id: "another" },
+		}));
+		expect(await openMissedTurn(runtime, input, "t1")).toBe(true);
+		expect((await readSession(runtime, "claude-1"))?.identity).toBeNull();
 	});
 });

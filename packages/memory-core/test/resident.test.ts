@@ -1,11 +1,19 @@
+import { utimes } from "node:fs/promises";
+import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { activeBinding } from "@memory-core/binding";
+import { trackPendingWork } from "@memory-core/flush";
+import { noticeShown } from "@memory-core/notices";
+import { accessToken } from "@memory-core/oauth";
 import { openMissedTurn } from "@memory-core/recall";
 import {
 	checkResident,
 	createTokenKeeper,
+	exitWithHost,
 	IDLE_REFRESH_LIMIT_MS,
 	LATE_START_NOTICE,
 	REFRESH_AHEAD_MS,
+	residentRuntime,
 	SERVER_MISSING_NOTICE,
 	serveHostEvents,
 } from "@memory-core/resident";
@@ -17,13 +25,16 @@ import {
 	makeRepository,
 	testRuntime,
 } from "@memory-core/test-fixtures/service";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 /** Life of a fixture token, in milliseconds. */
 const HOUR = 3_600_000;
 
 /** An enrolled repository with a clock that the test moves, and a count of refreshes. */
-async function keeperFixture(answer: () => number = () => 200) {
+async function keeperFixture(
+	answer: () => number = () => 200,
+	error = "server_error",
+) {
 	let refreshes = 0;
 	const fixture = await enrolledService({
 		"POST /oauth/token": (request) => {
@@ -41,7 +52,7 @@ async function keeperFixture(answer: () => number = () => 200) {
 							scope: "memory:recall memory:capture",
 						},
 					}
-				: { status, body: { error: "server_error" } };
+				: { status, body: { error } };
 		},
 	});
 	let now = fixture.runtime.now();
@@ -119,6 +130,37 @@ describe("createTokenKeeper", () => {
 		expect(fixture.refreshes()).toBe(2);
 	});
 
+	it("tries an expired token again soon after a short sleep", async () => {
+		let ready = false;
+		const fixture = await keeperFixture(() => (ready ? 200 : 503));
+		fixture.keeper.touch(fixture.cwd);
+		// The session is not idle yet, so this is no case of the wake window.
+		await fixture.sleep(70 * 60_000);
+		expect(fixture.refreshes()).toBe(1);
+		ready = true;
+		await fixture.pass(60_000);
+		expect(fixture.refreshes()).toBe(2);
+	});
+
+	it("sends no more refreshes after the service refused the grant", async () => {
+		const fixture = await keeperFixture(() => 400, "invalid_grant");
+		fixture.keeper.touch(fixture.cwd);
+		await fixture.pass(IDLE_REFRESH_LIMIT_MS);
+		expect(fixture.refreshes()).toBe(1);
+	});
+
+	it("checks the token at once in another directory", async () => {
+		const fixture = await keeperFixture();
+		await fixture.pass(HOUR - 60_000);
+		const { path } = await makeRepository();
+		fixture.keeper.touch(path);
+		await fixture.keeper.check();
+		expect(fixture.refreshes()).toBe(0);
+		fixture.keeper.touch(fixture.cwd);
+		await fixture.keeper.check();
+		expect(fixture.refreshes()).toBe(1);
+	});
+
 	it("waits between two failed refreshes", async () => {
 		const fixture = await keeperFixture(() => 503);
 		fixture.keeper.touch(fixture.cwd);
@@ -135,6 +177,23 @@ describe("createTokenKeeper", () => {
 		await fixture.sleep(HOUR - 60_000);
 		await other.check();
 		expect(fixture.refreshes()).toBe(1);
+	});
+});
+
+describe("accessToken", () => {
+	it("spends a refresh token one time when two refreshes overlap", async () => {
+		const { runtime, cwd, refreshes } = await keeperFixture();
+		const active = await activeBinding(runtime, cwd);
+		if (!active.ok) throw new Error(active.reason);
+		const later = { ...runtime, now: () => runtime.now() + HOUR };
+		const { binding } = active;
+		// Both calls read the old token before one of them gets the lock.
+		const tokens = await Promise.all([
+			accessToken(later, binding),
+			accessToken(later, binding),
+		]);
+		expect(tokens).toEqual([`${FIXTURE_ACCESS}1`, `${FIXTURE_ACCESS}1`]);
+		expect(refreshes()).toBe(1);
 	});
 });
 
@@ -202,9 +261,27 @@ describe("checkResident", () => {
 		expect(performance.now() - started).toBeLessThan(2_000);
 	});
 
+	it("stays silent when the server just opened another turn of the session", async () => {
+		const { runtime, cwd } = await keeperFixture();
+		const limits = { firstMs: 60, nextMs: 60 };
+		const check = checkResident(runtime, context(cwd), "t1", limits);
+		// Two subagents can send their prompts with one session ID. The server lives.
+		await openMissedTurn(runtime, context(cwd), "t2");
+		expect(await check).toBeUndefined();
+		expect(await checkResident(runtime, context(cwd), "t3", limits)).toBe(
+			undefined,
+		);
+		expect(await noticeShown(runtime, "server_missing", "session-0001")).toBe(
+			false,
+		);
+	});
+
 	it("waits a shorter time when the session had a turn before", async () => {
 		const { runtime, cwd } = await keeperFixture();
 		await openMissedTurn(runtime, context(cwd), "t1");
+		const state = join(runtime.directories.state, "sessions", "claude-1.json");
+		const before = new Date(Date.now() - 60_000);
+		await utimes(state, before, before);
 		expect(
 			await checkResident(runtime, context(cwd), "t2", {
 				firstMs: 60_000,
@@ -284,5 +361,79 @@ describe("serveHostEvents", () => {
 			expect(message).toMatchObject({
 				result: { content: [{ type: "text", text: "{}" }] },
 			});
+	});
+});
+
+describe("host_event from a model", () => {
+	it("passes a call with the marks of a model call to the MCP server", async () => {
+		const { sent, passed, transport } = fakeTransport();
+		const threads: unknown[] = [];
+		serveHostEvents(transport, async (_input, thread) => {
+			threads.push(thread);
+			return undefined;
+		});
+		/** One call of the tool with the metadata `meta`. */
+		const call = (id: number, meta: object) => ({
+			jsonrpc: "2.0",
+			id,
+			method: "tools/call",
+			params: { name: "host_event", _meta: meta },
+		});
+		const forged = [
+			call(1, { "claudecode/toolUseId": "toolu_1" }),
+			call(2, { callId: "call_1", threadId: "a" }),
+			call(3, { "x-codex-turn-metadata": {} }),
+		];
+		for (const message of forged) transport.onmessage(message);
+		transport.onmessage(call(4, { threadId: "a", progressToken: 1 }));
+		await expect.poll(() => sent).toHaveLength(1);
+		expect(passed).toEqual(forged);
+		expect(threads).toEqual(["a"]);
+	});
+});
+
+describe("residentRuntime", () => {
+	it("uses the kept connection, and the global client behind a proxy", async () => {
+		const direct = await residentRuntime({});
+		expect(direct.runtime.fetch).toBe(direct.client.fetch);
+		const proxied = await residentRuntime({ NODE_USE_ENV_PROXY: "1" });
+		expect(proxied.runtime.fetch).not.toBe(proxied.client.fetch);
+	});
+});
+
+describe("exitWithHost", () => {
+	it("waits for the open work at the end of standard input, then exits", async () => {
+		const exit = vi
+			.spyOn(process, "exit")
+			.mockImplementation((() => {}) as never);
+		const listeners = new Map(
+			["SIGTERM", "SIGINT"].map((name) => [name, process.listeners(name)]),
+		);
+		try {
+			let stops = 0;
+			/** End the open work. */
+			let finish: () => void = () => {};
+			trackPendingWork(
+				new Promise<void>((resolve) => {
+					finish = resolve;
+				}),
+			);
+			exitWithHost(() => {
+				stops += 1;
+				throw new Error("a stop that fails");
+			});
+			process.stdin.emit("end");
+			process.stdin.emit("close");
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(stops).toBe(1);
+			expect(exit).not.toHaveBeenCalled();
+			finish();
+			await expect.poll(() => exit.mock.calls).toEqual([[0]]);
+		} finally {
+			for (const [name, kept] of listeners)
+				for (const listener of process.listeners(name))
+					if (!kept.includes(listener)) process.off(name, listener);
+			exit.mockRestore();
+		}
 	});
 });
