@@ -9,9 +9,13 @@ import {
 	joinMemorySemanticHits,
 	MEMORY_RRF_K,
 	type MemoryRecallCandidate,
+	type MemoryRecallKind,
+	type MemoryRecallSessionCounts,
 	memoryRecallDeadline,
 	memoryRecallSnippet,
+	packHostRecalls,
 	rankMemoryRecall,
+	unpackHostRecalls,
 } from "@worker/application/memory-recall";
 import { describe, expect, it } from "vitest";
 
@@ -220,94 +224,138 @@ describe("memoryRecallSnippet", () => {
 });
 
 describe("decideMemoryRecallAdmission", () => {
-	const fresh = { turn: 0, automatic: 0, deliberate: 0, total: 0 };
+	/** Clock of the tests, in Unix milliseconds. */
+	const now = 1_000_000_000;
+	/** Counts of a new session. */
+	const fresh: MemoryRecallSessionCounts = {
+		turn: 0,
+		automatic: 0,
+		deliberate: 0,
+		work: 0,
+		used: 0,
+		since: now,
+	};
 
-	it("admits one automatic and two deliberate recalls per turn", () => {
-		let counts = fresh;
-		const kinds = ["automatic", "deliberate", "deliberate"] as const;
-		for (const kind of kinds) {
-			const decision = decideMemoryRecallAdmission({
-				kind,
-				turn: 1,
-				session: counts,
-				grantRecent: 0,
-				turnLimits: true,
-			});
+	/** Decide one recall of turn 1 at `now`, with `overrides`. */
+	function decide(
+		overrides: Partial<Parameters<typeof decideMemoryRecallAdmission>[0]>,
+	) {
+		return decideMemoryRecallAdmission({
+			kind: "deliberate",
+			turn: 1,
+			session: fresh,
+			grantRecent: 0,
+			turnLimits: true,
+			now,
+			...overrides,
+		});
+	}
+
+	it("admits one automatic, two deliberate and two work recalls per turn", () => {
+		const kinds = ["automatic", "work", "deliberate", "work", "deliberate"];
+		let session = fresh;
+		for (const kind of kinds as MemoryRecallKind[]) {
+			const decision = decide({ kind, session });
 			if (!decision.ok) throw new Error(`refused ${kind}`);
-			counts = decision.next;
+			session = decision.next;
 		}
-		expect(counts).toEqual({ turn: 1, automatic: 1, deliberate: 2, total: 3 });
-		for (const kind of ["automatic", "deliberate"] as const)
-			expect(
-				decideMemoryRecallAdmission({
-					kind,
-					turn: 1,
-					session: counts,
-					grantRecent: 0,
-					turnLimits: true,
-				}).ok,
-			).toBe(false);
+		expect(session).toEqual({
+			turn: 1,
+			automatic: 1,
+			deliberate: 2,
+			work: 2,
+			used: 5,
+			since: now,
+		});
+		for (const kind of ["automatic", "deliberate", "work"] as const)
+			expect(decide({ kind, session }).ok).toBe(false);
 	});
 
 	it("resets the turn counts on a new turn and refuses an old turn", () => {
-		const session = { turn: 2, automatic: 1, deliberate: 2, total: 3 };
-		const next = decideMemoryRecallAdmission({
-			kind: "automatic",
-			turn: 3,
-			session,
-			grantRecent: 0,
-			turnLimits: true,
-		});
-		expect(next).toEqual({
+		const session = {
+			turn: 2,
+			automatic: 1,
+			deliberate: 2,
+			work: 2,
+			used: 5,
+			since: now,
+		};
+		expect(decide({ kind: "work", turn: 3, session })).toEqual({
 			ok: true,
-			next: { turn: 3, automatic: 1, deliberate: 0, total: 4 },
+			next: {
+				turn: 3,
+				automatic: 0,
+				deliberate: 0,
+				work: 1,
+				used: 6,
+				since: now,
+			},
 		});
-		expect(
-			decideMemoryRecallAdmission({
-				kind: "deliberate",
-				turn: 1,
-				session,
-				grantRecent: 0,
-				turnLimits: true,
-			}).ok,
-		).toBe(false);
+		expect(decide({ session }).ok).toBe(false);
 	});
 
-	it("refuses at 60 per session and 60 per grant per minute", () => {
-		expect(
-			decideMemoryRecallAdmission({
-				kind: "deliberate",
-				turn: 9,
-				session: { turn: 8, automatic: 0, deliberate: 0, total: 60 },
-				grantRecent: 0,
-				turnLimits: true,
-			}).ok,
-		).toBe(false);
-		expect(
-			decideMemoryRecallAdmission({
-				kind: "deliberate",
-				turn: 1,
-				session: fresh,
-				grantRecent: 60,
-				turnLimits: true,
-			}).ok,
-		).toBe(false);
+	it("refuses at 60 used places and at 60 per grant per minute", () => {
+		const session = { ...fresh, used: 60 };
+		expect(decide({ session }).ok).toBe(false);
+		expect(decide({ session: { ...session, used: 59 } }).ok).toBe(true);
+		expect(decide({ grantRecent: 60 }).ok).toBe(false);
 	});
 
-	it("applies no turn limit without turn limits", () => {
-		const session = { turn: 0, automatic: 0, deliberate: 5, total: 5 };
+	it("gives one place back every 30 seconds and keeps the rest of the time", () => {
+		const session = { ...fresh, used: 60 };
+		expect(decide({ session, now: now + 29_999 }).ok).toBe(false);
+		const next = decide({ session, now: now + 30_000 });
+		expect(next).toMatchObject({ next: { used: 60, since: now + 30_000 } });
+		// 25 seconds of the third period stay for the next place.
+		expect(decide({ session, now: now + 85_000 })).toMatchObject({
+			next: { used: 59, since: now + 60_000 },
+		});
+	});
+
+	it("starts a full session again after a long wait", () => {
+		// Not a full number of periods, so the time starts at `later` and not before it.
+		const later = now + 10 * 60 * 60_000 + 10_000;
 		expect(
-			decideMemoryRecallAdmission({
-				kind: "deliberate",
-				turn: 0,
-				session,
-				grantRecent: 0,
+			decide({ session: { ...fresh, used: 60 }, now: later }),
+		).toMatchObject({ next: { used: 1, since: later } });
+	});
+
+	it("gives no place for a clock that goes back, and counts from the new time", () => {
+		const session = { ...fresh, used: 10 };
+		expect(decide({ session, now: now - 90_000 })).toMatchObject({
+			next: { used: 11, since: now - 90_000 },
+		});
+	});
+
+	it("applies no turn limit and gives no place back without turn limits", () => {
+		const session = { ...fresh, deliberate: 5, used: 5 };
+		const later = now + 60_000;
+		expect(decide({ turn: 0, session, turnLimits: false, now: later })).toEqual(
+			{
+				ok: true,
+				next: { ...fresh, deliberate: 6, used: 6, since: later },
+			},
+		);
+		expect(
+			decide({
+				session: { ...session, used: 60 },
 				turnLimits: false,
-			}),
-		).toEqual({
-			ok: true,
-			next: { turn: 0, automatic: 0, deliberate: 6, total: 6 },
-		});
+				now: later,
+			}).ok,
+		).toBe(false);
+	});
+});
+
+describe("host recall count", () => {
+	it("holds the automatic and the work recalls in one number", () => {
+		for (const automatic of [0, 1])
+			for (const work of [0, 1, 2])
+				expect(unpackHostRecalls(packHostRecalls({ automatic, work }))).toEqual(
+					{ automatic, work },
+				);
+		// The values of an older Worker keep their meaning.
+		expect(unpackHostRecalls(0)).toEqual({ automatic: 0, work: 0 });
+		expect(unpackHostRecalls(1)).toEqual({ automatic: 1, work: 0 });
 	});
 });
 

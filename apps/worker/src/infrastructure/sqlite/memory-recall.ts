@@ -30,7 +30,9 @@ import {
 	type MemoryRecallKind,
 	memoryRecallDeadline,
 	memoryRecallSnippet,
+	packHostRecalls,
 	rankMemoryRecall,
+	unpackHostRecalls,
 } from "@worker/application/memory-recall";
 import type {
 	MemorySemanticPorts,
@@ -180,9 +182,9 @@ export class SqliteMemoryRecall {
 	}
 
 	/**
-	 * Run one recall of `POST /memory/v1/recall`. A request with `budget_ms` is automatic, one
-	 * without it is deliberate, and the per-turn limits apply. The deadline of the semantic path is
-	 * {@link memoryRecallDeadline} of `budget_ms`.
+	 * Run one recall of `POST /memory/v1/recall`. A request with `kind` is a work recall, one with
+	 * `budget_ms` is automatic, and every other one is deliberate. The per-turn limits apply. The
+	 * deadline of the semantic path is {@link memoryRecallDeadline} of `budget_ms`.
 	 *
 	 * @param context - Provider-verified memory identity.
 	 * @param request - Parsed recall request.
@@ -200,7 +202,9 @@ export class SqliteMemoryRecall {
 			{
 				session: request.session,
 				turn: request.turn,
-				kind: request.budget_ms === undefined ? "deliberate" : "automatic",
+				kind:
+					request.kind ??
+					(request.budget_ms === undefined ? "deliberate" : "automatic"),
 				turnLimits: true,
 			},
 			memoryRecallDeadline(request.budget_ms),
@@ -565,9 +569,10 @@ export class SqliteMemoryRecall {
 
 	/**
 	 * Decide the admission of one recall and, when admitted, store the new session counts and one
-	 * window row. A window row of exactly 60,000 ms ago or older is outside the window. Only an
-	 * admitted recall prunes the grant's old window rows, so a refusal writes nothing. Returns
-	 * whether the recall is admitted.
+	 * window row. The row keeps the used places in `total`, the start of their time in `updated_at`,
+	 * and the automatic and work recalls of the turn in `turn_automatic`. A window row of exactly
+	 * 60,000 ms ago or older is outside the window. Only an admitted recall prunes the grant's old
+	 * window rows, so a refusal writes nothing. Returns whether the recall is admitted.
 	 */
 	private admit(
 		tx: VaultTransaction,
@@ -601,20 +606,22 @@ export class SqliteMemoryRecall {
 			turn: input.turn,
 			session: {
 				turn: stored?.turn ?? 0,
-				automatic: stored?.turnAutomatic ?? 0,
+				...unpackHostRecalls(stored?.turnAutomatic ?? 0),
 				deliberate: stored?.turnDeliberate ?? 0,
-				total: stored?.total ?? 0,
+				used: stored?.total ?? 0,
+				since: stored?.updatedAt ?? now,
 			},
 			grantRecent: recent,
 			turnLimits: input.turnLimits,
+			now,
 		});
 		if (!decision.ok) return false;
 		const values = {
 			turn: decision.next.turn,
-			turnAutomatic: decision.next.automatic,
+			turnAutomatic: packHostRecalls(decision.next),
 			turnDeliberate: decision.next.deliberate,
-			total: decision.next.total,
-			updatedAt: now,
+			total: decision.next.used,
+			updatedAt: decision.next.since,
 		};
 		tx.insert(memoryRecallSessions)
 			.values({ grantId, sessionId: input.session, ...values })

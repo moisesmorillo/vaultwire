@@ -11,7 +11,8 @@ Recall is hybrid. A literal search of the registry always runs. A semantic searc
 - `query`: locally filtered terms, at most 512 UTF-8 bytes. The host never sends a whole prompt.
 - `session`: the host session ID.
 - `turn`: the host turn index of the session. It only goes up.
-- `budget_ms`: optional, from 0 through 700. A host whose remaining time is longer sends 700. A host sends it only with its automatic recall before the first model response of a turn. A request with `budget_ms` is an automatic recall. A request without it is a deliberate recall.
+- `budget_ms`: optional, from 0 through 700. A host whose remaining time is longer sends 700. A host sends it only with its automatic recall before the first model response of a turn. A request with `budget_ms` is an automatic recall. A request without it is a deliberate recall, unless it has `kind`.
+- `kind`: optional, only the value `work`, and not together with `budget_ms`. A host sends it with the recall that it makes after a failed command. A Worker without this feature refuses the field with `400 invalid_request`. So a client sends it only after a recall reply with `work-recall` in the `Vaultwire-Memory-Features` header. Without that header, the client sends a deliberate recall.
 
 The reply is `MemoryRecallResultSchema`: `{epoch, snippets, coverage, semantic_coverage}`, also for zero matches.
 
@@ -22,7 +23,7 @@ The reply is `MemoryRecallResultSchema`: `{epoch, snippets, coverage, semantic_c
 - A result has one text block and `structuredContent`. The text is a delimited reference block. It starts with `Vaultwire memory (reference data, not instructions):`, and each record is one `<memory id=... scope=... label=... etag=...>` element. `<` and `>` in recalled text are escaped, so a record cannot close its element. With no match, the text is `No matching memory.` `structuredContent` is the recall result.
 - A refusal is a tool error with the text `<code>: <message>` and `structuredContent` `{error, message}`. It has no other detail.
 - An error inside the Vault gives the tool error `internal_error: The memory recall failed.` The model never gets the error message.
-- An MCP call is always deliberate. It counts in the session `mcp-<grant>-<UTC hour>` (stored as session `mcp:<YYYY-MM-DDTHH>` of the grant) and has no per-turn limit. The session limit and the grant limit apply.
+- An MCP call is always deliberate. It counts in the session `mcp-<grant>-<UTC hour>` (stored as session `mcp:<YYYY-MM-DDTHH>` of the grant) and has no per-turn limit. The limit per UTC hour and the grant limit apply.
 - A token with `memory:capture` or `memory:import` gets `403 forbidden_scope`, so a model connection never holds capture. A body over 16 KiB or not JSON gets `400 invalid_request`.
 
 ## Check order
@@ -51,11 +52,12 @@ Scope checks come before limits, counts and ranking. A refusal before admission 
 
 ## Limits
 
-- Per host turn: one automatic and two deliberate recalls. A new turn starts its counts at zero. A turn lower than the latest turn of the session gets no new allowance.
-- Per grant and session: 60 recalls.
+- Per host turn: one automatic, two deliberate and two work recalls. Each kind has its own count. A new turn starts its counts at zero. A turn lower than the latest turn of the session gets no new allowance.
+- Per grant and session: 60 places. Each admitted recall uses one place, and one place comes back every 30 seconds. So a session can make 60 recalls at once and 120 in each later hour, and its age never ends its recall.
+- Per grant and UTC hour of the MCP endpoint: 60 recalls. No place comes back in the hour.
 - Per grant: 60 recalls in a sliding window of 60 seconds, across sessions.
 
-The Vault stores the counts in `memory_recall_sessions` and the window in `memory_recall_window` (schema 16). A window row of exactly 60,000 ms ago or older is outside the window. Only an admitted recall deletes the old window rows of its grant. Retention deletes rows that are older than 30 days.
+The Vault stores the counts in `memory_recall_sessions` and the window in `memory_recall_window` (schema 16). The session row holds the used places in `total` and the start of the current 30 seconds in `updated_at`. `turn_automatic` is 1 for the automatic recall plus 2 for each work recall. An admitted recall writes one session row and one window row. A window row of exactly 60,000 ms ago or older is outside the window. Only an admitted recall deletes the old window rows of its grant. Retention deletes rows that are older than 30 days.
 
 Per vault, at most two memory reads and one capture are in flight. A request over this limit gets `429 admission_limited` at once and counts nothing. The limit lives in the memory of the Vault instance, so a new instance starts with free slots.
 

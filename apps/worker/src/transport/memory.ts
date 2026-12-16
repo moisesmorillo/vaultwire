@@ -10,6 +10,8 @@ import {
 	WebStandardStreamableHTTPServerTransport,
 } from "@modelcontextprotocol/server";
 import {
+	MEMORY_FEATURE_WORK_RECALL,
+	MEMORY_FEATURES_HEADER,
 	type MemoryAuthorizationContext,
 	MemoryCaptureRequestSchema,
 	type MemoryErrorCode,
@@ -152,7 +154,9 @@ async function serveMemoryMcp(
  *   JSON. A revoked grant gets `401` and a token without `memory:recall` gets `403` before the
  *   body is read. A malformed request gets `400 invalid_request`. The Vault runs authority,
  *   the owner switch, admission and the search in one transaction. A thrown error returns a
- *   plain `500`, and the host continues without context.
+ *   plain `500`, and the host continues without context. Each reply names the optional request
+ *   features in `MEMORY_FEATURES_HEADER`, because the strict request schema of an older Worker
+ *   refuses a new field.
  * - `POST /memory/mcp`: the model-facing endpoint, a stateless MCP server with the one tool
  *   `memory_recall`. A token with `memory:capture` or `memory:import` gets
  *   `403 forbidden_scope`, so a model connection never holds capture. A body over 16 KiB or
@@ -213,6 +217,10 @@ export function createMemoryWorker(
 				headers: { "cache-control": "no-store" },
 			});
 		}
+	});
+	app.use("/memory/v1/recall", async (context, next) => {
+		await next();
+		context.header(MEMORY_FEATURES_HEADER, MEMORY_FEATURE_WORK_RECALL);
 	});
 	app.post("/memory/v1/recall", async (context) => {
 		const identity = await resolveIdentity(context.req.raw);

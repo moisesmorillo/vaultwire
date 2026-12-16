@@ -1,5 +1,8 @@
 import { env } from "cloudflare:test";
-import { MemoryRecallResultSchema } from "@vaultwire/protocol";
+import {
+	MEMORY_FEATURES_HEADER,
+	MemoryRecallResultSchema,
+} from "@vaultwire/protocol";
 import type { Env } from "@worker/env";
 import {
 	call,
@@ -113,6 +116,25 @@ describe("memory recall route", () => {
 		});
 		expect(again.status).toBe(429);
 		expect(((await again.json()) as { error: string }).error).toBe("capped");
+	});
+
+	it("names the work recall feature in each recall reply and serves the kind", async () => {
+		const bindings = memoryEnv();
+		const token = await seededAdapter(bindings);
+		const body = { query: "tests", session: SESSION, turn: 1 };
+		/** Status and features of one recall with `patch`. */
+		const call = async (patch: Record<string, unknown>) => {
+			const response = await post(bindings, "/memory/v1/recall", token, {
+				...body,
+				...patch,
+			});
+			return [response.status, response.headers.get(MEMORY_FEATURES_HEADER)];
+		};
+		expect(await call({ budget_ms: 550 })).toEqual([200, "work-recall"]);
+		expect(await call({ kind: "work" })).toEqual([200, "work-recall"]);
+		expect(await call({ kind: "work" })).toEqual([200, "work-recall"]);
+		expect(await call({ kind: "work" })).toEqual([429, "work-recall"]);
+		expect(await call({ kind: "other" })).toEqual([400, "work-recall"]);
 	});
 
 	it("refuses vault tokens, missing tokens and malformed or oversized bodies", async () => {

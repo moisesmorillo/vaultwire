@@ -13,6 +13,8 @@ import {
 	MEMORY_RECALL_GRANT_PER_MINUTE,
 	MEMORY_RECALL_MAX_SNIPPETS,
 	MEMORY_RECALL_SESSION_MAX,
+	MEMORY_RECALL_SESSION_REFILL_MS,
+	MEMORY_RECALL_WORK_PER_TURN,
 	type MemoryQueryTerm,
 	type MemorySnippet,
 } from "@vaultwire/protocol";
@@ -250,20 +252,25 @@ export function memoryRecallSnippet(
 }
 
 /**
- * Kind of one recall. A host sends `budget_ms` only with its automatic recall, so a request
- * with `budget_ms` is `automatic` and one without it is `deliberate`.
+ * Kind of one recall. `automatic`: the request has `budget_ms`, which a host sends only with its
+ * recall before a prompt. `work`: the request has `kind: "work"`, for the recall of a host after a
+ * failed command. `deliberate`: every other request.
  */
-export type MemoryRecallKind = "automatic" | "deliberate";
+export type MemoryRecallKind = "automatic" | "deliberate" | "work";
 
 /**
  * Recall counts of one grant and session: the latest turn, the recalls of each kind in that
- * turn, and the recalls of the session in total. A new session reads as all zero.
+ * turn, and the used places of the session. A new session reads as all zero.
  */
 export type MemoryRecallSessionCounts = Readonly<{
 	turn: number;
 	automatic: number;
 	deliberate: number;
-	total: number;
+	work: number;
+	/** Used places, from 0 through {@link MEMORY_RECALL_SESSION_MAX}. */
+	used: number;
+	/** Unix milliseconds from which the time for the next returned place runs. */
+	since: number;
 }>;
 
 /** Admission decision: the counts to store, or a refusal (`429 capped`). */
@@ -271,16 +278,66 @@ export type MemoryRecallAdmission =
 	| { ok: true; next: MemoryRecallSessionCounts }
 	| { ok: false };
 
+/** Most recalls of each kind in one host turn. */
+const PER_TURN: Readonly<Record<MemoryRecallKind, number>> = {
+	automatic: MEMORY_RECALL_AUTOMATIC_PER_TURN,
+	deliberate: MEMORY_RECALL_DELIBERATE_PER_TURN,
+	work: MEMORY_RECALL_WORK_PER_TURN,
+};
+
+/** Counts of the two recall kinds that a host starts without the model. */
+type HostRecalls = Readonly<{ automatic: number; work: number }>;
+
+/**
+ * Pack the host recalls of a turn into the one stored number `turn_automatic`: the automatic
+ * recall adds 1 and each work recall adds 2. So the work count needs no new column, and a Worker
+ * without work recalls reads its own values unchanged. Such a Worker reads a packed value above 0
+ * as "the automatic recall of this turn is used". `automatic` is 0 or 1.
+ */
+export function packHostRecalls(counts: HostRecalls): number {
+	return counts.automatic + 2 * counts.work;
+}
+
+/** Read the number of {@link packHostRecalls}. */
+export function unpackHostRecalls(packed: number): HostRecalls {
+	return { automatic: packed % 2, work: Math.floor(packed / 2) };
+}
+
+/**
+ * Used places of a session at `now`, after the places that came back. One place comes back for
+ * each full {@link MEMORY_RECALL_SESSION_REFILL_MS} since `since`, and the rest of the time counts
+ * for the next place. With no place in use, or after a clock that went back, the time starts at
+ * `now`.
+ */
+function refill(
+	session: MemoryRecallSessionCounts,
+	now: number,
+): { used: number; since: number } {
+	const periods = Math.max(
+		0,
+		Math.floor((now - session.since) / MEMORY_RECALL_SESSION_REFILL_MS),
+	);
+	const used = Math.max(0, session.used - periods);
+	return used === 0 || now < session.since
+		? { used, since: now }
+		: {
+				used,
+				since: session.since + periods * MEMORY_RECALL_SESSION_REFILL_MS,
+			};
+}
+
 /**
  * Decide the admission of one recall. Refuses when:
- * - the session holds {@link MEMORY_RECALL_SESSION_MAX} recalls;
+ * - the session has {@link MEMORY_RECALL_SESSION_MAX} used places at `now`;
  * - the grant made {@link MEMORY_RECALL_GRANT_PER_MINUTE} recalls in the last 60 seconds;
  * - with turn limits, `turn` is lower than the stored turn (an old turn gets no new allowance);
- * - with turn limits, the turn holds one automatic or two deliberate recalls already.
+ * - with turn limits, the turn holds one automatic, two deliberate or two work recalls already.
  *
- * A new turn starts its kind counts at zero. Without turn limits (the memory MCP endpoint),
- * only the session and grant limits apply, and the stored turn does not change.
+ * Each kind has its own count, and a new turn starts the counts at zero. Without turn limits (the
+ * memory MCP endpoint), only the session and grant limits apply, and the stored turn does not
+ * change. No place comes back there, because the endpoint starts a new session each UTC hour.
  * `input.grantRecent` counts the recalls of the grant in the last 60 seconds, across sessions.
+ * `input.now` is in Unix milliseconds.
  */
 export function decideMemoryRecallAdmission(input: {
 	kind: MemoryRecallKind;
@@ -288,33 +345,30 @@ export function decideMemoryRecallAdmission(input: {
 	session: MemoryRecallSessionCounts;
 	grantRecent: number;
 	turnLimits: boolean;
+	now: number;
 }): MemoryRecallAdmission {
-	const { session } = input;
-	if (session.total >= MEMORY_RECALL_SESSION_MAX) return { ok: false };
+	const { session, kind } = input;
+	const places = input.turnLimits
+		? refill(session, input.now)
+		: { used: session.used, since: input.now };
+	if (places.used >= MEMORY_RECALL_SESSION_MAX) return { ok: false };
 	if (input.grantRecent >= MEMORY_RECALL_GRANT_PER_MINUTE) return { ok: false };
-	const sameTurn = !input.turnLimits || input.turn === session.turn;
 	if (input.turnLimits && input.turn < session.turn) return { ok: false };
-	const automatic = sameTurn ? session.automatic : 0;
-	const deliberate = sameTurn ? session.deliberate : 0;
-	if (input.turnLimits) {
-		if (
-			input.kind === "automatic" &&
-			automatic >= MEMORY_RECALL_AUTOMATIC_PER_TURN
-		)
-			return { ok: false };
-		if (
-			input.kind === "deliberate" &&
-			deliberate >= MEMORY_RECALL_DELIBERATE_PER_TURN
-		)
-			return { ok: false };
-	}
+	const sameTurn = !input.turnLimits || input.turn === session.turn;
+	const counts = {
+		automatic: sameTurn ? session.automatic : 0,
+		deliberate: sameTurn ? session.deliberate : 0,
+		work: sameTurn ? session.work : 0,
+	};
+	if (input.turnLimits && counts[kind] >= PER_TURN[kind]) return { ok: false };
 	return {
 		ok: true,
 		next: {
 			turn: input.turnLimits ? input.turn : session.turn,
-			automatic: automatic + (input.kind === "automatic" ? 1 : 0),
-			deliberate: deliberate + (input.kind === "deliberate" ? 1 : 0),
-			total: session.total + 1,
+			...counts,
+			[kind]: counts[kind] + 1,
+			used: places.used + 1,
+			since: places.since,
 		},
 	};
 }

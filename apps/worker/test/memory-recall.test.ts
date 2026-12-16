@@ -392,20 +392,83 @@ describe("memory recall admission", () => {
 		});
 	});
 
-	it("refuses the 61st recall of a session", async () => {
+	it("gives work recalls an allowance of their own", async () => {
+		await withRecall(async (fixture) => {
+			const store = recallStore(fixture);
+			/** Status of one recall with `overrides`. */
+			const status = async (overrides: Partial<MemoryRecallRequest>) =>
+				(await store.recall(ADAPTER, request(overrides), true)).status;
+			expect(await status({ budget_ms: 550 })).toBe(200);
+			expect(await status({ kind: "work" })).toBe(200);
+			expect(await status({ kind: "work" })).toBe(200);
+			expect(await status({ kind: "work" })).toBe(429);
+			expect(await status({})).toBe(200);
+			expect(await status({})).toBe(200);
+			expect(await status({})).toBe(429);
+			expect(await status({ budget_ms: 550 })).toBe(429);
+			expect(await status({ kind: "work", turn: 2 })).toBe(200);
+			expect(
+				fixture.storage.sql
+					.exec(
+						"SELECT turn, turn_automatic, turn_deliberate, total FROM memory_recall_sessions",
+					)
+					.toArray(),
+			).toEqual([{ turn: 2, turn_automatic: 2, turn_deliberate: 0, total: 6 }]);
+		});
+	});
+
+	it("serves a session with one recall each minute without an end", async () => {
 		await withRecall(async (fixture) => {
 			const clock = { now: NOW };
 			const store = recallStore(fixture, clock);
-			for (let turn = 1; turn <= 60; turn += 1) {
+			for (let turn = 1; turn <= 200; turn += 1) {
 				clock.now += 61_000;
 				expect(
 					(await store.recall(ADAPTER, request({ turn }), true)).status,
 				).toBe(200);
 			}
-			clock.now += 61_000;
-			expect(
-				(await store.recall(ADAPTER, request({ turn: 61 }), true)).status,
-			).toBe(429);
+		});
+	});
+
+	it("refuses a session that uses all places, and gives them back over time", async () => {
+		await withRecall(async (fixture) => {
+			const clock = { now: NOW };
+			const store = recallStore(fixture, clock);
+			let turn = 0;
+			/** Status of one automatic recall in a new turn, `ms` later. */
+			const after = async (ms: number) => {
+				clock.now += ms;
+				turn += 1;
+				const reply = await store.recall(
+					ADAPTER,
+					request({ turn, budget_ms: 550 }),
+					true,
+				);
+				return reply.status;
+			};
+			// One recall each 1.1 seconds stays below the limit of the grant.
+			let admitted = 0;
+			while ((await after(1_100)) === 200) admitted += 1;
+			// 60 places, and two that came back in these 68 seconds.
+			expect(admitted).toBe(62);
+			expect(await after(30_000)).toBe(200);
+			expect(await after(1_000)).toBe(429);
+		});
+	});
+
+	it("gives places back to a session that an older Worker filled", async () => {
+		await withRecall(async (fixture) => {
+			fixture.storage.sql.exec(
+				"INSERT INTO memory_recall_sessions VALUES (?, 'session-0001', 60, 1, 2, 60, ?)",
+				ADAPTER.grant_id,
+				NOW - 29_000,
+			);
+			const clock = { now: NOW };
+			const store = recallStore(fixture, clock);
+			const next = request({ turn: 61, budget_ms: 550 });
+			expect((await store.recall(ADAPTER, next, true)).status).toBe(429);
+			clock.now += 1_000;
+			expect((await store.recall(ADAPTER, next, true)).status).toBe(200);
 		});
 	});
 
