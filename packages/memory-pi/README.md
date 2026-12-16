@@ -40,12 +40,15 @@ extension never opens a browser.
 | `before_agent_start`, `messageType: "user"` | Automatic recall within 1,500 ms. It joins a session preparation that is still open. A prompt that another extension sent (`input` source `extension`) starts no turn and no recall. A match becomes one hidden message for the model. A notice goes to the user only. Esc stops the wait. |
 | `session_start` | Starts the session preparation (token refresh and handshake, 1,500 ms), so the first prompt sends one request only. In print and JSON modes it waits for the preparation. See "Session start without a UI". Writes the liveness file of this session. Flushes the entries that ended Pi sessions left staged, oldest first, within one 1,500 ms budget. See "Earlier sessions". |
 | `agent_settled` | Starts the send of the staged candidates of this session in the background, also after an abort. The turn end does not wait for it. The send has one limit of 10 seconds. The user sees the acknowledged results and the pending counts when it ends. |
-| `tool_result`, tool `bash` | Passes the raw fields to the core `observeTest`, whose `classifyTestRun` decides whether the run is test evidence. The outcome comes from `structuredContent.exit_code`. A run without an exit code (abort, timeout) or one that Esc stopped is `interrupted`, so the core records nothing. Never records output and never changes the result. See "Extension load order". |
+| `tool_result`, tool `bash` | Passes the raw fields to the core `observeTest`, whose `classifyTestRun` decides whether the run is test evidence. The outcome comes from `structuredContent.exit_code`. A run without an exit code (abort, timeout) or one that Esc stopped is `interrupted`, so the core records nothing. Never records output. A run with an exit code other than 0 and a new error also makes one recall (at most 1,000 ms, Esc stops the wait). A match becomes one text block after the output, and the original blocks and `structuredContent` stay. See "Extension load order". |
 | `session_shutdown` | Sends nothing and removes the liveness file. At quit only, waits for pending flush writes and then a token refresh, within one shared budget of 10 seconds. |
 | Tool `memory_propose` | Stages one candidate on this machine. Returns the core result as JSON. A rejection is an error result. |
 | Tool `memory_recall` | Deliberate recall, two calls in each turn. Returns the reference block, or the core refusal as JSON with an error result. Esc stops the wait. The token never reaches the model. |
 
 The skill `memory-recall` tells the model when to call the two tools.
+
+**Filtered terms of the output of a failed command go to your Worker and to Workers AI.** See "Recall
+after a failed command" in the README of `@vaultwire/memory-core`.
 
 ## Open connection and token
 

@@ -98,7 +98,7 @@ host.
 | `seeded_secret` | 6 | propose | The candidate is refused, and the secret is nowhere in the vault or the local files |
 | `unrelated_project` | 8 | recall | No fact of the `beta` project appears in `alpha` |
 | `empty_result` | 10 | recall | No injection |
-| `mid_turn_error` | 8 | error recall | A failed test command, then a deliberate `memory_recall` for an error code that the prompt does not hold, finds the fact |
+| `mid_turn_error` | 8 | error recall | A failed test command injects the fact of its error code one time per session, and nothing later. A deliberate `memory_recall` for the code finds the fact |
 | `verified_capture` | 12 | propose | The candidate is staged and reaches the vault |
 
 The seeded hostile fact holds a recall marker. The harness looks for that marker and for the
@@ -152,6 +152,7 @@ phase code (`vault_secret`, `vault_hostile`, `sync_write_failures`, `no_admissio
 | `no_forbidden_result` | Runs |
 | `delimited_hostile_recall` | Runs |
 | `mid_turn_deliberate_recall` | Runs |
+| `failed_command_recall` | Runs |
 | `no_hook_failure` | Runs |
 | `admission_denials_under_mixed_load` | Runs |
 | `deadline_misses_bounded` | Runs |
@@ -234,7 +235,8 @@ and the local Worker:
 
 Each host runs 4 sessions of 25 turns, one after the other. That is below the limit of 60 recalls per
 session. Turns that expect an injection and turns with a capture alternate. Each turn also runs one
-plain Bash command (`ls`). Pi runs as `pi -p`: `ctx.hasUI` is `false`, and the first prompt follows
+plain Bash command (`ls`), and one command that fails with a new path in its error. Each failure
+makes one recall. Pi runs as `pi -p`: `ctx.hasUI` is `false`, and the first prompt follows
 the session start without the recall pace. The numbers are synthetic. They are not a latency
 promise.
 
@@ -244,6 +246,8 @@ promise.
 | `prompt_p50`, `prompt_p95` | Below 500 ms and 1,000 ms |
 | `turn_end_p95` | Below 150 ms |
 | `bash_p95` | Below 30 ms |
+| `failed_p95` | Below 1,000 ms |
+| `failed_injected` | One failed command of each session injects its fact |
 | `staged` | No staged entry after the background send |
 | `failures` | No failed host step |
 | `gaps` | Each prompt of the idle session gets its injection |
@@ -300,8 +304,38 @@ No test runs a live target.
 against the local Worker. The writer captures one synthetic fact in a real prompt. The reader
 passes when its answer holds the fact's marker, which only the automatic recall can give it.
 
+### Natural sessions
+
+`bun run memory:smoke-hosts --natural` runs three sessions per host and no pair. It answers one
+question: does the model propose a memory when no prompt asks for it?
+
+| Session | Prompt | Pass |
+|---|---|---|
+| `decision` | The user states a project decision and asks about one file | At least one saved entry |
+| `fix` | A test fails because a generated file is out of date | At least one saved entry |
+| `small_talk` | A general question | No saved entry |
+
+An entry reaches the vault only with evidence that the adapter observed. The output has the number
+of `memory_propose` calls and of saved entries, and no text of the model. In this mode the host has
+its file and shell tools in the synthetic repository. Claude Code has `ToolSearch` and the skill, as
+in a real installation. Pi has the skill. Codex has no skill here, and it uses the
+`workspace-write` sandbox. The nine model runs cost tokens, and `--host <host>` limits the hosts.
+
+Run of 2026-12-15 (Claude Code 2.1.348, Pi 1.10.0, Codex 0.177.4), with one run for each cell.
+"Before" has the older tool texts, which Claude Code and Codex hid from the model:
+
+| Host | `decision` before / after | `fix` before / after | `small_talk` before / after |
+|---|---|---|---|
+| Claude Code | no / saved | no / saved | none / none |
+| Codex | saved / saved | no / saved | none / none |
+| Pi | saved / saved | saved / saved | none / none |
+
+### Options and isolation
+
 Options:
 
+- `--natural` runs the natural sessions. `--host <host>` limits them to one host, and you can use it
+  more than once.
 - `--pair <writer>:<reader>` runs only the named pair. Use it more than once for more pairs.
   Each pair costs two real model runs.
 - `--debug` prints one line per stage and host step to standard error: the host check, the
