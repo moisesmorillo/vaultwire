@@ -4,9 +4,9 @@
  * new temporary folder). The command prints progress and a summary table, writes
  * `memory-measurement-report.json`, and exits with code 1 when a gate fails.
  *
- * `--network delayed` runs the first prompts of new sessions on a synthetic network instead. It
- * prints one table, writes no report, and exits with code 1 when a first prompt injects nothing
- * or an entry stays staged.
+ * `--network delayed` measures the waits that a user feels on a synthetic network instead. It
+ * prints three tables, writes no report, and exits with code 1 when a gate of
+ * `failedDelayedGates` fails.
  *
  * `--index late` measures the time from a capture to its first semantic match, with an index
  * that serves late. It prints one table, writes no report, and exits with code 1 when a capture
@@ -21,8 +21,11 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	DELAYED_IDLE_MS,
 	delayedTable,
-	passesDelayedNetwork,
+	failedDelayedGates,
+	gapTable,
+	phaseTable,
 	runDelayedNetwork,
 } from "@worker-tooling/memory-measure/delayed-network";
 import { evaluateGates } from "@worker-tooling/memory-measure/gates";
@@ -47,9 +50,13 @@ async function main(argv: readonly string[]): Promise<number> {
 	const progress = (line: string) =>
 		process.stderr.write(`[measure] ${line}\n`);
 	if (options.network === "delayed") {
-		const hosts = await runDelayedNetwork({ progress });
-		process.stdout.write(`${delayedTable(hosts)}\n`);
-		return hosts.every(passesDelayedNetwork) ? 0 : 1;
+		const hosts = await runDelayedNetwork({
+			progress,
+			idleMs: DELAYED_IDLE_MS,
+		});
+		const tables = [delayedTable(hosts), gapTable(hosts), phaseTable(hosts)];
+		process.stdout.write(`${tables.join("\n\n")}\n`);
+		return hosts.every((host) => failedDelayedGates(host).length === 0) ? 0 : 1;
 	}
 	if (options.index === "late") {
 		const times = await runIndexLag({ progress });

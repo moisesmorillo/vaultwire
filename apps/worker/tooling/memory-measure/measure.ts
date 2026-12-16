@@ -57,6 +57,7 @@ import type {
 	MixedLoadResult,
 	TurnObservation,
 } from "@worker-tooling/memory-measure/observations";
+import { waitForStaged } from "@worker-tooling/memory-measure/staged";
 import {
 	bindingToken,
 	countInLocalState,
@@ -319,6 +320,9 @@ export async function runLocalMeasurement(
 			),
 			stop,
 		);
+		// The hosts send the entries of a turn in the background.
+		for (const { enrolled } of enrolledHosts)
+			await waitForStaged(enrolled.isolated);
 		progress("scan vault");
 		const texts = await vaultTexts(context.worker, context.vaultToken);
 		const runs: HostRun[] = [];

@@ -231,11 +231,18 @@ describe("cross-host smoke isolation", () => {
 			].sort(),
 		);
 		const config = values("-c");
-		expect(config).toContain(
-			'hooks.UserPromptSubmit=[{hooks=[{type="command",command="node \\"/tmp/vw/codex/dist/hook.js\\" UserPromptSubmit",timeout=15}]}]',
+		/** Override of one hook event. */
+		const hook = (event: string) =>
+			config.find((item) => item?.startsWith(`hooks.${event}=`)) ?? "";
+		const call =
+			'{type="mcp_tool",server="vaultwire-memory",tool="host_event",timeout=3,input={hook_event_name=';
+		expect(hook("UserPromptSubmit")).toContain(`${call}"UserPromptSubmit"`);
+		expect(hook("UserPromptSubmit")).toContain(
+			'{type="command",command="node \\"/tmp/vw/codex/dist/hook.js\\" PromptCheck",timeout=15}',
 		);
-		expect(config).toContain(
-			'hooks.PostToolUse=[{matcher="Bash",hooks=[{type="command",command="node \\"/tmp/vw/codex/dist/hook.js\\" PostToolUse",timeout=15}]}]',
+		expect(hook("Stop")).toContain(`${call}"Stop"`);
+		expect(hook("PostToolUse")).toContain(
+			`[{matcher="Bash",hooks=[${call}"PostToolUse"`,
 		);
 		expect(config).toContain(
 			'mcp_servers.vaultwire-memory={command="node",args=["/tmp/vw/codex/dist/mcp.js"],env={VAULTWIRE_MEMORY_HOME="/tmp/vw/memory"},default_tools_approval_mode="approve"}',

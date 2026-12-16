@@ -1,8 +1,8 @@
 /**
  * Fake host parent of the memory measurement harness for Claude Code and Codex. The harness
  * starts this file with `node` under a process that the process table shows as `claude` or
- * `codex`, like the package bundle tests do. It starts each hook bundle as a child, as the real
- * host starts a hook command, and keeps one MCP server child open for the deliberate tools.
+ * `codex`, like the package bundle tests do. It starts each hook command as a child, as the real
+ * host does, and keeps one MCP server child open for the host events and the deliberate tools.
  *
  * Argument: the path of a JSON plan (see {@link DriverPlan}). Output: one JSON
  * {@link DriverResult} on standard output. The output holds hook and tool text, because the
@@ -28,6 +28,35 @@ export interface HookStep {
 	recall?: boolean;
 }
 
+/**
+ * One event of a running session. The host starts every entry of the event at the same time and
+ * waits for all of them, so the step time is the time of the slowest entry.
+ */
+export interface EventStep {
+	/** Step kind. */
+	kind: "event";
+	/** Tool calls on the open MCP server, with filled templates. */
+	calls: Array<{ tool: string; arguments: unknown }>;
+	/** Event names for hook bundle children. */
+	commands: string[];
+	/** Payload that the host writes to the standard input of each hook child. */
+	payload: unknown;
+	/** Whether the step can make a recall, so the plan pace applies before it. */
+	recall?: boolean;
+}
+
+/** One gap between two steps. It has no result. */
+export interface PauseStep {
+	/** Step kind. */
+	kind: "pause";
+	/** Length of the gap, in milliseconds. */
+	ms: number;
+	/** Script and arguments that `node` runs in the gap. */
+	run?: string[];
+	/** A gap starts no recall. */
+	recall?: undefined;
+}
+
 /** One deliberate tool call on the open MCP server. */
 export interface ToolStep {
 	/** Step kind. */
@@ -49,7 +78,7 @@ export interface DriverPlan {
 	/** Absolute path of the MCP server bundle, or `null` when the plan has no tool step. */
 	mcpPath: string | null;
 	/** Steps in order. */
-	steps: Array<HookStep | ToolStep>;
+	steps: Array<HookStep | EventStep | ToolStep | PauseStep>;
 	/**
 	 * Least time between the starts of two recall steps, in milliseconds, counted from the driver
 	 * start for the first one. It keeps one grant under the recall limit per minute. The wait is
@@ -61,14 +90,20 @@ export interface DriverPlan {
 /** Measured result of one step. Times are milliseconds from the child spawn or the request write. */
 export interface StepResult {
 	/** Step kind. */
-	kind: "hook" | "tool";
-	/** Exit status of a hook child, `null` after a kill. Absent for a tool step. */
+	kind: "hook" | "event" | "tool";
+	/**
+	 * Exit status of a hook child, `null` after a kill. Absent for a tool step. An event step
+	 * gives 0 only when each child ended with 0 and the server answered each call.
+	 */
 	status?: number | null;
 	/** Time to the first byte of standard output, or `null` when the hook wrote nothing. */
 	firstOutputMs: number | null;
 	/** Time to the hook exit or to the tool response. */
 	doneMs: number;
-	/** Standard output of the hook, or the JSON-RPC result text of the tool. */
+	/**
+	 * Standard output of the hook, the JSON-RPC result text of the tool, or one JSON line for each
+	 * entry of an event that gave output.
+	 */
 	output: string;
 }
 
@@ -78,7 +113,7 @@ export interface DriverResult {
 	pid: number;
 	/** Time of one empty `node` child under this fake host: the host start-up baseline. */
 	startupMs: number;
-	/** One result per plan step, in order. */
+	/** One result per plan step, in order. A pause has no result. */
 	results: StepResult[];
 }
 
@@ -221,6 +256,60 @@ function toolOutput(line: string): string {
 	}
 }
 
+/** Hook output text in one `host_event` result line, or `""` for no output. */
+function eventOutput(line: string): string {
+	try {
+		const { content } = JSON.parse(toolOutput(line)) as {
+			content?: Array<{ text?: string }>;
+		};
+		const text = content?.[0]?.text ?? "";
+		return text === "{}" ? "" : text;
+	} catch {
+		return "";
+	}
+}
+
+/** Run every entry of one event at the same time and resolve when the last one ends. */
+async function runEvent(
+	plan: DriverPlan,
+	mcp: McpSession,
+	step: EventStep,
+): Promise<StepResult> {
+	const started = performance.now();
+	const input = JSON.stringify(step.payload);
+	const [children, replies] = await Promise.all([
+		Promise.all(
+			step.commands.map((name) => runHook(plan, [plan.hookPath, name], input)),
+		),
+		Promise.all(
+			step.calls.map((call) =>
+				mcp.request("tools/call", {
+					name: call.tool,
+					arguments: call.arguments,
+				}),
+			),
+		),
+	]);
+	const doneMs = performance.now() - started;
+	const output = [
+		...replies.map(eventOutput),
+		...children.map((child) => child.output.trim()),
+	]
+		.filter((text) => text !== "")
+		.join("\n");
+	const failed =
+		step.calls.length === 0 ||
+		replies.includes("") ||
+		children.some((child) => child.status !== 0);
+	return {
+		kind: "event",
+		status: failed ? 1 : 0,
+		firstOutputMs: output === "" ? null : doneMs,
+		doneMs,
+		output,
+	};
+}
+
 /** Pace of the recall steps of one plan. */
 interface Pace {
 	/**
@@ -258,6 +347,11 @@ async function main(): Promise<void> {
 	try {
 		for (const step of plan.steps) {
 			if (step.recall) await pace.wait();
+			if (step.kind === "pause") {
+				await new Promise((resolve) => setTimeout(resolve, step.ms));
+				if (step.run) await runHook(plan, step.run, "");
+				continue;
+			}
 			if (step.kind === "hook") {
 				results.push(
 					await runHook(
@@ -269,6 +363,10 @@ async function main(): Promise<void> {
 				continue;
 			}
 			if (mcp === undefined) throw new Error("The plan has no MCP server.");
+			if (step.kind === "event") {
+				results.push(await runEvent(plan, mcp, step));
+				continue;
+			}
 			const started = performance.now();
 			const line = await mcp.request("tools/call", {
 				name: step.name,
