@@ -52,8 +52,9 @@ sees one line: at the first prompt after at most 3.2 s, and at the next one afte
 the check waits no more in that thread.
 
 The prompt hook has a timeout of 3 s: the start of the server and the 1.5 s of the recall must fit
-in it. The other events have a timeout of 1 s, so a server that hangs costs at most 1 s for each of
-them. After that timeout, a slow server still ends the work.
+in it. `PostToolUse` has 2 s, because the recall after a failed command can take 1 s. `Stop` has 1 s.
+So a server that hangs costs at most that time for each event. After the timeout, a slow server
+still ends the work.
 
 To remove the plugin, run `codex plugin remove vaultwire-memory@vaultwire-local`.
 
@@ -184,8 +185,10 @@ So the plugin knows a subagent, and the subagent works in the open turn of its p
   parent do not change.
 - Its tools `memory_recall` and `memory_propose` use the session of the parent. The two deliberate
   recalls of the turn are shared. The `Stop` of the parent sends the staged entries.
-- Its shell commands give no test evidence yet, because the plugin reads exit codes only from the
-  rollout of the parent.
+- Its shell commands give test evidence to the session of the parent.
+- A failed command of the subagent can recall memory, and only the subagent gets that text. It uses
+  one of the shared deliberate recalls. The session then has the error as covered, so the same
+  error in the parent makes no second recall.
 - The server leaves a marker in `<state>/skipped` for each prompt that it skips. So the server check
   does not say that the server is missing. `/review` needs it: its command hook has no `agent_id`.
 
