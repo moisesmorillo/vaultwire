@@ -394,7 +394,7 @@ export function registerMemoryExtension(
 		piTool(
 			MEMORY_PROPOSE_TOOL,
 			"Memory propose",
-			"Call memory_propose before you end a turn in which the user stated a decision or a rule, or in which you found the cause of a failure and fixed it. Do not wait for a request.",
+			"Call memory_propose unasked before you end a turn in which the user stated a project decision or rule, or you fixed a failure (save its cause and fix). Other turns have nothing to save: never save the limits of one request or the report of one run.",
 			async (params, ctx) => {
 				if (copiesBranchRecall(ctx, params))
 					return proposeResult({ status: "rejected", reason: "injected_fact" });

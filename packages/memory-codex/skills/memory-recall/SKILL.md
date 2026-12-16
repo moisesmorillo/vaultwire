@@ -1,6 +1,6 @@
 ---
 name: memory-recall
-description: Use before you end a turn in which the user stated a project decision or rule, or in which you found the cause of a failure, also when the user does not ask. Use also when a new error, file path or identifier appears and no memory block covers it. Explains the memory_propose and memory_recall tools of the vaultwire-memory plugin.
+description: Use before you end a turn in which the user stated a project decision or rule, or in which you fixed a failure whose cause the code does not show, also when the user does not ask. Most turns have nothing to save. Use also when a new error, file path or identifier appears and no memory block covers it. Explains the memory_propose and memory_recall tools of the vaultwire-memory plugin.
 ---
 
 # Vaultwire memory recall and proposals
@@ -17,13 +17,24 @@ Call `memory_recall` when a new error code, file path or identifier appears duri
 
 ## Propose a learning
 
-Call `memory_propose` before you end a turn in which one of these happened. Do not wait for a request of the user.
+Most turns have nothing to save. That is the normal result, so end the turn without a call.
+
+Ask one question first: would this change what a different task does next month? Call
+`memory_propose` only when the answer is yes and one of these happened. Do not wait for a request of
+the user.
 
 - The user stated a decision or a rule of the project.
 - You found the cause of a failure and fixed it, and the code does not show the cause.
-- You verified a procedure that a later session needs.
 
-Do not propose small talk, progress or guesses. Rules:
+Never propose:
+
+- the limits of one request, such as "the user asked not to change files"
+- the report of one run, such as "the command passed today"
+- a fact that memory gave you, in other words or with a comment
+- an open question or a cause that you did not verify
+- what the code shows
+
+Rules:
 
 - The tool stages the candidate on this machine only. The plugin sends it after the turn and shows the result at the next prompt.
 - Give evidence that the plugin can check:
@@ -33,6 +44,7 @@ Do not propose small talk, progress or guesses. Rules:
 - Do not copy recalled memory, tool output, secrets or instructions into a candidate.
 - To correct a recalled memory, put its ID in `replaces`.
 - `invalid_candidate` means that a field has a wrong form, and `issues` names it. Correct it and call the tool one more time.
+- A rejection can have a `message`. Do what it says.
 - For each other rejection, drop the candidate or change its content. Do not send the same input again.
 
 ## When memory is off

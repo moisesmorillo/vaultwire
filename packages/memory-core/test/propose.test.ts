@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
 	readdir,
 	readFile,
@@ -232,14 +233,22 @@ describe("proposeCandidate", () => {
 			});
 		expect(
 			await proposeCandidate(runtime, session(repository.path), test("pass")),
-		).toEqual({ status: "rejected", reason: "evidence_unattested" });
+		).toEqual({
+			status: "rejected",
+			reason: "evidence_unattested",
+			message: expect.stringContaining("ran alone"),
+		});
 		await observeTest(runtime, session(repository.path), {
 			command: "bun run check",
 			outcome: "fail",
 		});
 		expect(
 			await proposeCandidate(runtime, session(repository.path), test("pass")),
-		).toEqual({ status: "rejected", reason: "evidence_unattested" });
+		).toEqual({
+			status: "rejected",
+			reason: "evidence_unattested",
+			message: expect.stringContaining("ran alone"),
+		});
 		expect(
 			await proposeCandidate(runtime, session(repository.path), test("fail")),
 		).toMatchObject({ status: "staged" });
@@ -263,7 +272,117 @@ describe("proposeCandidate", () => {
 				session(repository.path),
 				commit("0".repeat(40)),
 			),
-		).toEqual({ status: "rejected", reason: "evidence_unattested" });
+		).toEqual({
+			status: "rejected",
+			reason: "evidence_unattested",
+			message: expect.stringContaining("ran alone"),
+		});
+	});
+
+	it("refuses a learning about one request, and says that no new try is needed", async () => {
+		const { runtime, repository } = await recalledTurn();
+		/** Propose `patch` in the recalled turn. */
+		const propose = (patch: Record<string, unknown>) =>
+			proposeCandidate(runtime, session(repository.path), candidate(patch));
+		for (const patch of [
+			{ condition: "When diagnosing the hook in this task" },
+			{ learning: "The user asked not to change files." },
+		])
+			expect(await propose(patch)).toEqual({
+				status: "rejected",
+				reason: "one_request_only",
+				message: expect.stringMatching(
+					/^[^.]+\. Do not call .+ again for it\.$/,
+				),
+			});
+		expect(await listStaged(runtime, "claude-1")).toEqual([]);
+	});
+
+	it("refuses evidence that only asks for work, until the checkout has a change", async () => {
+		const { runtime, repository } = await recalledTurn();
+		const input = candidate({
+			evidence: [
+				{ type: "user_statement", observation: "The user asked for a fix." },
+			],
+		});
+		const context = session(repository.path);
+		expect(await proposeCandidate(runtime, context, input)).toMatchObject({
+			status: "rejected",
+			reason: "request_is_no_evidence",
+		});
+		// A fix can exist that no test shows.
+		await writeFile(join(repository.path, "fix.ts"), "export {};\n");
+		expect(await proposeCandidate(runtime, context, input)).toMatchObject({
+			status: "staged",
+		});
+	});
+
+	it("stages what the user asked to remember", async () => {
+		const { runtime, repository } = await recalledTurn();
+		for (const observation of [
+			"The user asked to remember that staging has no cron.",
+			"When smokeMarker is asked, the value is 42.",
+		])
+			expect(
+				await proposeCandidate(
+					runtime,
+					session(repository.path),
+					candidate({ evidence: [{ type: "user_statement", observation }] }),
+				),
+				observation,
+			).toMatchObject({ status: "staged" });
+	});
+
+	it("names the recalled memory that holds the same specific name", async () => {
+		const known = {
+			...SNIPPET,
+			condition: "When the export stops with LedgerStaleError",
+		};
+		const fixture = await enrolledService({
+			"POST /memory/v1/recall": () => recallReply([known]),
+		});
+		const context = session(fixture.repository.path);
+		await automaticRecall(fixture.runtime, {
+			...context,
+			turnId: "turn-1",
+			prompt: "check LedgerStaleError",
+			startedAt: freezeMonotonic(fixture.runtime),
+		});
+		const sha = execFileSync("git", ["rev-parse", "HEAD"], {
+			cwd: fixture.repository.path,
+			encoding: "utf8",
+		}).trim();
+		const input = {
+			learning: "LedgerStaleError went away with another snapshot.",
+			evidence: [{ type: "commit", sha, observation: "The export passed." }],
+		};
+		expect(
+			await proposeCandidate(fixture.runtime, context, candidate(input)),
+		).toMatchObject({
+			status: "rejected",
+			reason: "already_in_memory",
+			message: expect.stringContaining(MEMORY_A),
+		});
+		for (const patch of [
+			// A correction names the memory.
+			{ recalled_ids: [MEMORY_A], replaces: MEMORY_A },
+			// The user stated something new about the same name.
+			{
+				evidence: [
+					{
+						type: "user_statement",
+						observation: "The team decided to retry LedgerStaleError.",
+					},
+				],
+			},
+		])
+			expect(
+				await proposeCandidate(
+					fixture.runtime,
+					context,
+					candidate({ ...input, ...patch }),
+				),
+			).toMatchObject({ status: "staged" });
 	});
 
 	it("adds the schema version and the recalled IDs that the tool does not ask for", async () => {

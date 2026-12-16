@@ -477,7 +477,10 @@ describe("memory MCP server", () => {
 		const staged = toolText(
 			await request("tools/call", {
 				name: "memory_propose",
-				arguments: { ...copied, learning: "A learning of this session." },
+				arguments: {
+					...copied,
+					learning: "Another learning, which no block holds.",
+				},
 			}),
 		);
 		expect(JSON.parse(staged.text)).toMatchObject({ status: "staged" });
