@@ -239,3 +239,57 @@ export const MemoryCandidateSchema = z
 		{ message: "Replaces must be a recalled ID.", path: ["replaces"] },
 	)
 	.refine(fitsMemoryCandidateSize, "Candidate is too long.");
+
+/**
+ * Arguments of the model-facing `memory_propose` tool: the candidate fields that only the model
+ * can know, with a short help text. The adapter adds `schema_version` and `recalled_ids`, and
+ * then checks the complete {@link MemoryCandidateSchema}. So this schema is for tool listings
+ * only, and it changes no wire shape. One flat evidence object keeps the listing small. Only the
+ * complete schema checks which fields each evidence type needs.
+ */
+export const MemoryProposeToolInputSchema = z
+	.object({
+		kind: MemoryCandidateFields.kind,
+		condition: z
+			.string()
+			.describe(
+				"When the learning applies. Name the error, path or identifier.",
+			),
+		learning: z
+			.string()
+			.describe(
+				"What to do then, and why. At most 1,000 bytes with condition.",
+			),
+		evidence: z
+			.array(
+				z
+					.object({
+						type: z.enum(["user_statement", "test", "commit"]),
+						observation: z
+							.string()
+							.describe("What the user said in this turn, or what you saw."),
+						command: z
+							.string()
+							.optional()
+							.describe(
+								"For test: the exact command that ran in this session. It starts with a test runner (bun test, npm test, pytest, go test, cargo test) and runs alone, with no ;, ||, & or redirection. Only pipe: set -o pipefail && <runner> | tail, tee or cat.",
+							),
+						outcome: z.enum(["pass", "fail"]).optional().describe("For test."),
+						sha: z
+							.string()
+							.optional()
+							.describe("For commit: full SHA in this repository."),
+					})
+					.strict(),
+			)
+			.min(1)
+			.max(MEMORY_CANDIDATE_EVIDENCE_MAX_ITEMS),
+		source: z
+			.string()
+			.describe("Repository-relative path, full commit SHA or https URL."),
+		replaces: z
+			.string()
+			.optional()
+			.describe("ID of the recalled memory that this one corrects."),
+	})
+	.strict();

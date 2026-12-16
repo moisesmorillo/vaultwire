@@ -29,6 +29,7 @@ import {
 } from "@memory-core/staging";
 import {
 	findMemoryTextHazard,
+	MEMORY_CANDIDATE_SCHEMA_VERSION,
 	type MemoryCandidate,
 	MemoryCandidateSchema,
 } from "@vaultwire/protocol";
@@ -132,10 +133,26 @@ async function attest(
 }
 
 /**
+ * Tool input with the two candidate fields that the tool does not ask for: the schema version,
+ * and the recalled IDs, which are the ID in `replaces` or none. A value of the model stays, so
+ * a call in the older form still works and gets the same checks.
+ */
+function withAdapterFields(input: unknown): unknown {
+	if (typeof input !== "object" || input === null || Array.isArray(input))
+		return input;
+	const { replaces } = input as { replaces?: unknown };
+	return {
+		schema_version: MEMORY_CANDIDATE_SCHEMA_VERSION,
+		recalled_ids: replaces === undefined ? [] : [replaces],
+		...input,
+	};
+}
+
+/**
  * Validate one model-supplied candidate and stage it for the turn-end flush.
  *
  * Check order:
- * 1. The candidate schema.
+ * 1. The candidate schema, after {@link withAdapterFields}.
  * 2. Secret, credential and instruction shapes in every text field.
  * 3. A bound repository and a current turn of this session.
  * 4. `recalled_ids` that this turn recalled. A foreign ID fails.
@@ -157,7 +174,7 @@ export async function proposeCandidate(
 	context: SessionContext,
 	input: unknown,
 ): Promise<ProposeResult> {
-	const parsed = MemoryCandidateSchema.safeParse(input);
+	const parsed = MemoryCandidateSchema.safeParse(withAdapterFields(input));
 	if (!parsed.success)
 		return {
 			status: "rejected",

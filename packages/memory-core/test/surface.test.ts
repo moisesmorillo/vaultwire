@@ -10,7 +10,11 @@ import {
 	tempDir,
 	testRuntime,
 } from "@memory-core/test-fixtures/service";
-import { MEMORY_PROPOSE_TOOL, MEMORY_RECALL_TOOL } from "@memory-core/tools";
+import {
+	MEMORY_PROPOSE_TOOL,
+	MEMORY_RECALL_TOOL,
+	MEMORY_SERVER_INSTRUCTIONS,
+} from "@memory-core/tools";
 import {
 	isMemoryCaptureKeyInWindow,
 	MemoryCaptureKeySchema,
@@ -88,24 +92,34 @@ describe("tool definitions", () => {
 			additionalProperties: boolean;
 		};
 		expect(propose.additionalProperties).toBe(false);
-		expect(propose.required).toEqual(
-			expect.arrayContaining([
-				"schema_version",
-				"kind",
-				"condition",
-				"learning",
-				"evidence",
-				"source",
-				"recalled_ids",
-			]),
-		);
-		expect(propose.required).not.toContain("replaces");
+		expect([...propose.required].sort()).toEqual([
+			"condition",
+			"evidence",
+			"kind",
+			"learning",
+			"source",
+		]);
 		const recall = MEMORY_RECALL_TOOL.inputSchema as { required: string[] };
 		expect(recall.required).toEqual(["query"]);
-		expect(MEMORY_PROPOSE_TOOL.description).not.toMatch(/saved/i);
-		expect(MEMORY_PROPOSE_TOOL.description).toContain(
-			"The only accepted pipe form is set -o pipefail && <runner> | tail, tee or cat",
-		);
+	});
+
+	it("says first when to call each tool, and puts the test command rules on the field", () => {
+		const [first] = MEMORY_PROPOSE_TOOL.description.split(". ");
+		expect(first).toMatch(/^Call this before you end a turn/);
+		expect(MEMORY_PROPOSE_TOOL.description).not.toMatch(/saved|pipefail/i);
+		expect(MEMORY_RECALL_TOOL.description).toMatch(/^Call this when/);
+		const schema = JSON.stringify(MEMORY_PROPOSE_TOOL.inputSchema);
+		expect(schema).toContain("set -o pipefail && <runner> | tail, tee or cat");
+	});
+
+	it("keeps the text that each session loads small", () => {
+		/** UTF-8 bytes of one tool as the model gets it. */
+		const size = (tool: typeof MEMORY_PROPOSE_TOOL) =>
+			Buffer.byteLength(tool.description + JSON.stringify(tool.inputSchema));
+		expect(size(MEMORY_PROPOSE_TOOL)).toBeLessThanOrEqual(1_800);
+		expect(size(MEMORY_RECALL_TOOL)).toBeLessThanOrEqual(500);
+		// Codex cuts a longer text.
+		expect(MEMORY_SERVER_INSTRUCTIONS.length).toBeLessThanOrEqual(240);
 	});
 });
 

@@ -104,6 +104,7 @@ export { stagedSessionKeys } from "@memory-core/staging";
 export {
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
+	MEMORY_SERVER_INSTRUCTIONS,
 	MemoryRecallToolInputSchema,
 	type MemoryToolDefinition,
 } from "@memory-core/tools";

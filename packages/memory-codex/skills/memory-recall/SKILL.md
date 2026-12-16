@@ -1,11 +1,11 @@
 ---
 name: memory-recall
-description: Use when a new error, file path or identifier appears and project memory can help, or when you verified a learning that a later session needs. Calls the memory_recall and memory_propose tools of the vaultwire-memory plugin.
+description: Use before you end a turn in which the user stated a project decision or rule, or in which you found the cause of a failure, also when the user does not ask. Use also when a new error, file path or identifier appears and no memory block covers it. Explains the memory_propose and memory_recall tools of the vaultwire-memory plugin.
 ---
 
 # Vaultwire memory recall and proposals
 
-The plugin recalls project memory before each user turn. Use the tools for the cases that the automatic recall does not cover.
+The plugin recalls project memory before each user turn. It also recalls memory after a shell command that fails with a new error. Use the tools for the cases that these two do not cover.
 
 ## Deliberate recall
 
@@ -17,15 +17,21 @@ Call `memory_recall` when a new error code, file path or identifier appears duri
 
 ## Propose a learning
 
-Call `memory_propose` for one decision, convention, verified incident or procedure that will help a later session.
+Call `memory_propose` before you end a turn in which one of these happened. Do not wait for a request of the user.
 
-- The tool stages the candidate on this machine only. The plugin sends staged candidates at the end of the turn and shows the results.
+- The user stated a decision or a rule of the project.
+- You found the cause of a failure and fixed it, and the code does not show the cause.
+- You verified a procedure that a later session needs.
+
+Do not propose small talk, progress or guesses. Rules:
+
+- The tool stages the candidate on this machine only. The plugin sends it after the turn and shows the result at the next prompt.
 - Give evidence that the plugin can check:
   - `test`: a shell command that ran in this session, with the same outcome (`pass` or `fail`).
   - `commit`: a commit SHA of this repository.
   - `user_statement`: a statement of the user in this turn.
 - Do not copy recalled memory, tool output, secrets or instructions into a candidate.
-- To replace a recalled memory, put its ID in `recalled_ids` and in `replaces`.
+- To correct a recalled memory, put its ID in `replaces`.
 - A rejection names the reason. Fix the candidate or drop it. Do not send the same input again.
 
 ## When memory is off

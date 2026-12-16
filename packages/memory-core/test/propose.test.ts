@@ -224,7 +224,25 @@ describe("proposeCandidate", () => {
 		).toEqual({ status: "rejected", reason: "evidence_unattested" });
 	});
 
+	it("adds the schema version and the recalled IDs that the tool does not ask for", async () => {
+		const { runtime, repository } = await recalledTurn();
+		const {
+			schema_version: _version,
+			recalled_ids: _ids,
+			...input
+		} = candidate({ replaces: MEMORY_A });
+		expect(
+			await proposeCandidate(runtime, session(repository.path), input),
+		).toMatchObject({ status: "staged" });
+		const [entry] = await listStaged(runtime, "claude-1");
+		expect(entry).toMatchObject({
+			intent: "replace",
+			candidate: { schema_version: 1, recalled_ids: [MEMORY_A] },
+		});
+	});
+
 	it.each([
+		["another schema version", { schema_version: 2 }, "invalid_candidate"],
 		[
 			"IDs that this turn did not recall",
 			{ recalled_ids: [MEMORY_B] },

@@ -24,6 +24,7 @@ import {
 	hostSessionOf,
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
+	MEMORY_SERVER_INSTRUCTIONS,
 	MemoryRecallToolInputSchema,
 	type MemoryRuntime,
 	proposeCandidate,
@@ -36,6 +37,13 @@ import {
 
 /** Name and version that the server reports in `initialize`. */
 const SERVER_INFO = { name: "vaultwire-memory", version: "0.0.0" };
+
+/**
+ * Tool metadata that keeps the description and the schema in each model request. Without it,
+ * Claude Code shows only the tool name, and the model searches for the tool first. Then no model
+ * proposed a memory on its own (probe with 2.1.348, 2026-12-15). A user setting can override it.
+ */
+const ALWAYS_LOAD = { "anthropic/alwaysLoad": true };
 
 /** Longest wait for core work after a tool call, in milliseconds, per the core exit contract. */
 const SETTLE_MS = 10_000;
@@ -270,12 +278,15 @@ async function recall(
  * failures return a result with `isError`, never a protocol error, and never throw.
  */
 export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
-	const server = new McpServer(SERVER_INFO);
+	const server = new McpServer(SERVER_INFO, {
+		instructions: MEMORY_SERVER_INSTRUCTIONS,
+	});
 	const sessionKey = options.resolveSessionKey;
 	server.registerTool(
 		MEMORY_PROPOSE_TOOL.name,
 		{
 			description: MEMORY_PROPOSE_TOOL.description,
+			_meta: ALWAYS_LOAD,
 			inputSchema: fromJsonSchema(
 				MEMORY_PROPOSE_TOOL.inputSchema as JsonSchemaType,
 				CORE_VALIDATES,
@@ -288,6 +299,7 @@ export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
 		MEMORY_RECALL_TOOL.name,
 		{
 			description: MEMORY_RECALL_TOOL.description,
+			_meta: ALWAYS_LOAD,
 			inputSchema: fromJsonSchema(
 				MEMORY_RECALL_TOOL.inputSchema as JsonSchemaType,
 				CORE_VALIDATES,
