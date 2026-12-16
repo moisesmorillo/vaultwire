@@ -60,7 +60,7 @@ Scope checks come before limits, counts and ranking. A refusal before admission 
 
 The Vault stores the counts in `memory_recall_sessions` and the window in `memory_recall_window` (schema 16). The session row holds the used places in `total` and the start of the current 30 seconds in `updated_at`. `turn_automatic` is 1 for the automatic recall plus 2 for each work recall. An admitted recall writes one session row and one window row. A window row of exactly 60,000 ms ago or older is outside the window. Only an admitted recall deletes the old window rows of its grant. Retention deletes rows that are older than 30 days.
 
-Per vault, at most two memory reads and one capture are in flight. A request over this limit gets `429 admission_limited` at once and counts nothing. The limit lives in the memory of the Vault instance, so a new instance starts with free slots.
+Per vault, at most eight memory reads and one capture are in flight. So several agent sessions can recall at the same time. A request over this limit gets `429 admission_limited` at once and counts nothing. The limit lives in the memory of the Vault instance, so a new instance starts with free slots.
 
 ## Search
 
@@ -95,7 +95,7 @@ The semantic gate opens the semantic search only when all of these are true:
 - The Worker has both bindings.
 - The query has at least one term.
 - The deadline is at least 150 ms.
-- The external-call ledger has room: the `unconfirmed` calls, the calls at risk of the running steps, and the 2 calls at risk of this recall are at most 4.
+- Fewer than 4 external calls are `unconfirmed` (see External-call ledger).
 - The owner budget reserves one recall.
 
 The deadline is `min(550, budget_ms - 100)` ms from the time the Vault receives the request. A deliberate recall has no `budget_ms` and uses 550 ms. One timer covers the whole semantic search.
@@ -118,7 +118,9 @@ When a Vault instance starts and such a record exists, it requests an alarm at o
 
 ### External-call ledger
 
-The Vault records each embedding and Vectorize call in `memory_external_calls` (schema 18) before the call starts. A call that settles deletes its row. A call that misses the deadline becomes `unconfirmed` and keeps its row until it settles. At most four calls per vault are `unconfirmed`. Each step reserves its worst case of calls that can become `unconfirmed`, its calls at risk. A recall reserves 2, also when its local vectors are complete, because it knows that only after the embedding: a late embedding stops it before the queries, so only the two queries can stay open. An indexer step has 1, because its calls run one after another and a late call ends the step. A step starts only when the `unconfirmed` rows, the calls at risk of the running steps and its own worst case are at most 4. A step gives back its calls at risk when it ends, after it marked its late calls `unconfirmed`. The calls at risk live in the memory of the Vault instance. An `active` or `unconfirmed` row of another Vault instance is deleted 60 seconds after its start, because that instance can no longer settle it.
+The Vault records each embedding and Vectorize call in `memory_external_calls` (schema 18) before the call starts. A call that settles deletes its row. A call that misses the deadline becomes `unconfirmed` and keeps its row until it settles. At 4 `unconfirmed` calls, no recall and no indexer step starts a new call until a call settles. So a provider that hangs turns the semantic path off, and recall returns its literal results.
+
+Only `unconfirmed` calls count toward this limit. Calls that run do not count, so eight parallel recalls keep the semantic path while the provider answers. When the provider hangs, the steps that already run can pass the limit. At most 20 calls can be `unconfirmed`: 3 before the last start, two late queries for each of 8 recalls, and one call of the indexer. An `active` or `unconfirmed` row of another Vault instance is deleted 60 seconds after its start, because that instance can no longer settle it.
 
 ### Budget
 
@@ -139,9 +141,9 @@ One batch handles at most eight due open rows, one external call at a time. It s
 - An upsert that misses its wait counts as uncertain. The row then waits ten minutes after its last change. Then the indexer deletes again, reads the index, and closes the row only when the index no longer holds the vector. Else the ten minutes start again, so such a row does not block the rows behind it.
 - A stopped Vault instance can leave an upsert in flight. Each batch moves such a count to the uncertain count, so the row follows the same ten-minute rule.
 
-A publication uses the normal budget, and a row with uncertain operations uses the recovery reserve. A spent budget skips only that row, so the deletes still run. A full ledger stops the batch. A failed or late call keeps its row open.
+A publication uses the normal budget, and a row with uncertain operations uses the recovery reserve. A spent budget skips only that row, so the deletes still run. At 4 `unconfirmed` calls the batch stops. A failed or late call keeps its row open.
 
-After a batch with a failed or late call, a full ledger or an error, no batch runs for 60 seconds. New index work does not shorten that wait, and an alarm for other work skips the indexer. The wait lives in the memory of the Vault instance, so after an eviction one batch can run early. Else the Vault sets the next alarm at the earliest due time of the indexer, at least one second from now. A full batch that moved a row on continues after one second. A row in its settle wait gives the end of its wait. A row that waits for the budget gives the next UTC day.
+After a batch with a failed or late call, a stop at the `unconfirmed` limit or an error, no batch runs for 60 seconds. New index work does not shorten that wait, and an alarm for other work skips the indexer. The wait lives in the memory of the Vault instance, so after an eviction one batch can run early. Else the Vault sets the next alarm at the earliest due time of the indexer, at least one second from now. A full batch that moved a row on continues after one second. A row in its settle wait gives the end of its wait. A row that waits for the budget gives the next UTC day.
 
 ## Coverage
 

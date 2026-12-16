@@ -75,8 +75,8 @@ a hosted CI runner is not measured yet. Expect it to be longer.
 7. Mixed load: the harness issues an owner console token and raises the semantic budget. From then
    on each recall waits for the fake embedding and keeps its in-flight read slot for about
    300 ms. Then one more 10-turn session per host runs, all hosts in parallel, with 40 ordinary
-   sync writes and four rounds of direct recalls at the same time. Each round sends two holder
-   recalls with the seed grant, which take both read slots of the vault. 100 ms later it sends
+   sync writes and four rounds of direct recalls at the same time. Each round sends eight holder
+   recalls with the seed grant, which take every read slot of the vault. 100 ms later it sends
    two recalls with each host grant. When one leg fails, the harness stops the others.
 
 ## Fixtures
@@ -165,7 +165,7 @@ Only an owner promotion creates a general memory record, and the promotion route
 So the harness cannot seed the general rule of the tie fixture, and the tie gate stays skipped.
 ### Admission denials under mixed load
 
-The Worker admits at most two memory reads and one capture in flight per vault. A request without
+The Worker admits at most eight memory reads and one capture in flight per vault. A request without
 a free slot gets `429 admission_limited` at once, and nothing queues. A literal-only recall holds
 its slot for no await, so it can never overlap another one. That is why the mixed-load phase
 turns on the semantic path with the fake embedding: a recall then holds its slot while it waits.

@@ -38,7 +38,7 @@ export const HOST_RECALL_LIMIT_MS = 1_500;
 export const LATE_INJECTION_MARGIN_MS = 300;
 
 /** Memory reads in flight per vault that the spec allows before the Worker must deny. */
-export const MEMORY_READS_IN_FLIGHT = 2;
+export const MEMORY_READS_IN_FLIGHT = 8;
 
 /**
  * Most deadline misses per 100 turns of one host. A loaded machine can delay a hook past its

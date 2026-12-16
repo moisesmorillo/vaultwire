@@ -20,7 +20,7 @@ export const MEMORY_INDEX_RETRY_MS = 60_000;
 /**
  * Result of one index batch. `dueAt` is the earliest Unix millisecond with due work, or `null`
  * without any. A value at or before now means that work is due now. `trouble` is true when a
- * call failed or was late, or when the call ledger had no room. Then no batch may run again
+ * call failed or was late, or when too many calls were `unconfirmed`. Then no batch may run again
  * before {@link MEMORY_INDEX_RETRY_MS}.
  */
 export type MemoryIndexBatch = Readonly<{

@@ -279,6 +279,40 @@ describe("memory index lag", () => {
 		]);
 	}, 15_000);
 
+	it("serves eight sessions in parallel on one grant and denies the ninth", async () => {
+		const bindings = memoryEnv();
+		const token = await adapterToken(bindings);
+		const vault = vaultOf(bindings);
+		const semantic = fakeSemantic();
+		semantic.embedder.behavior = { delayMs: 400 };
+		await useSemantic(vault, semantic);
+		const replies = await Promise.all(
+			Array.from({ length: 9 }, async (_, n) => {
+				const response = await call(bindings, "/memory/v1/recall", {
+					method: "POST",
+					headers: {
+						authorization: `Bearer ${token}`,
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({
+						query: "pruebas",
+						session: `parallel-000${n}`,
+						turn: 1,
+					}),
+				});
+				const body = (await response.json()) as {
+					semantic_coverage?: string;
+					error?: string;
+				};
+				return `${response.status} ${body.semantic_coverage ?? body.error}`;
+			}),
+		);
+		expect(replies.sort()).toEqual([
+			...Array.from({ length: 8 }, () => "200 complete"),
+			"429 admission_limited",
+		]);
+	});
+
 	it("waits 60 seconds after a full call ledger, also after a new capture", async () => {
 		const bindings = memoryEnv();
 		const token = await adapterToken(bindings);

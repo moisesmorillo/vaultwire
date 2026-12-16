@@ -29,7 +29,6 @@ import {
 	MemoryProjection,
 } from "@worker/infrastructure/sqlite/memory-projection";
 import { SqliteMemoryRecall } from "@worker/infrastructure/sqlite/memory-recall";
-import { MemoryCallRisk } from "@worker/infrastructure/sqlite/memory-semantic";
 import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
 import { fakeSemantic } from "@worker/test-fixtures/memory-semantic-fakes";
 import type { TextStoreFixture } from "@worker/test-fixtures/text-files";
@@ -1966,7 +1965,6 @@ describe("memory recall over the live projection", () => {
 			options: {
 				callTimeoutMs?: number;
 				batchTimeMs?: number;
-				callRisk?: MemoryCallRisk;
 			} = {},
 		): SqliteMemoryIndexer {
 			return new SqliteMemoryIndexer(fixture.storage, {
@@ -1974,7 +1972,6 @@ describe("memory recall over the live projection", () => {
 				semantic: semantic.ports,
 				now: () => clockNow,
 				instanceId: "instance-a",
-				callRisk: options.callRisk,
 				callTimeoutMs: options.callTimeoutMs ?? 20,
 				batchTimeMs: options.batchTimeMs,
 			});
@@ -2755,7 +2752,7 @@ describe("memory recall over the live projection", () => {
 			});
 		});
 
-		it("pauses publication without a budget or when its call at risk does not fit the ledger", async () => {
+		it("pauses publication without a budget or at four unconfirmed calls", async () => {
 			await withTextStore(async (fixture) => {
 				setClock(fixture, 10_000);
 				await seedHead(fixture);
@@ -2909,18 +2906,16 @@ describe("memory recall over the live projection", () => {
 			});
 		});
 
-		it("frees the call at risk of each publish and retire step on one indexer", async () => {
+		it("runs each publish and retire step of full batches on one indexer", async () => {
 			await withTextStore(async (fixture) => {
 				setClock(fixture, 10_000);
 				await seedHead(fixture);
 				await seedSecondHead(fixture);
 				setBudget(fixture);
 				const semantic = fakeSemantic();
-				const risk = new MemoryCallRisk();
-				const run = indexer(fixture, semantic, { callRisk: risk });
+				const run = indexer(fixture, semantic);
 				await run.runBatch();
 				expect(semantic.index.ids()).toHaveLength(2);
-				expect(risk.count).toBe(0);
 				await remove(fixture, HEAD);
 				await remove(fixture, HEAD2);
 				for (let n = 0; n < 5; n += 1)
@@ -2941,24 +2936,6 @@ describe("memory recall over the live projection", () => {
 						)
 						.one().n,
 				).toBe(0);
-				expect(risk.count).toBe(0);
-			});
-		});
-
-		it("frees the call at risk when the publication gate throws after the reservation", async () => {
-			await withTextStore(async (fixture) => {
-				setClock(fixture, 10_000);
-				await seedHead(fixture);
-				setBudget(fixture);
-				const semantic = fakeSemantic();
-				const risk = new MemoryCallRisk();
-				fixture.storage.sql.exec(
-					"CREATE TRIGGER refuse_use BEFORE INSERT ON memory_semantic_use BEGIN SELECT RAISE(ABORT, 'refused'); END",
-				);
-				await expect(
-					indexer(fixture, semantic, { callRisk: risk }).runBatch(),
-				).rejects.toThrow();
-				expect(risk.count).toBe(0);
 			});
 		});
 
