@@ -53,24 +53,38 @@ session. They do the work that the user would wait for.
 
 - **Open connection.** The handshake and the recall use one kept connection. An idle connection
   closes after 5 minutes. When the server closed a reused connection, the core sends the request
-  one more time on a new one. The token and capture requests always use a new connection and one
+  one more time on a new one. The service can count such a recall twice. Then the session has one
+  recall less, or the prompt gets no memory. The token and capture requests always use a new connection and one
   send. With `NODE_USE_ENV_PROXY`, the core uses the global `fetch` and keeps no connection.
 - **Token refresh ahead.** A token lives one hour. The process refreshes it 10 minutes before it
   expires, so no prompt waits for a refresh. It uses the same lock file as every other refresh,
   and it reads the stored token again under that lock. So two processes never spend one refresh
   token twice.
 - **Idle limit.** The refresh stops 2 hours after the last host event. That time covers a meal or a
-  meeting. An abandoned session makes at most three refreshes and then stops.
+  meeting. An abandoned session makes at most three successful refreshes and then stops.
+- **Failed refresh.** The process tries again after 4 minutes while the token is still good. After
+  the expiry it tries again at each check, every 30 seconds, within the idle limit. When the
+  service refuses the grant for good, the process sends no more refreshes for it.
 - **Wake from sleep.** The process finds a sleep within 30 seconds after the wake. It closes the
-  old connection and refreshes an expired token. An idle session gets one such refresh, and the
-  next one needs a host event. A prompt that comes before that refresh does the refresh and the
+  old connection and refreshes an expired token. A session past the idle limit gets one such
+  refresh. It has 3 minutes to succeed, and the next one needs a host event. A prompt that comes before that refresh does the refresh and the
   recall in its own 1,500 ms, so it can miss its recall.
 - **Host events.** The plugin hooks call the hidden MCP tool `host_event`. The events come through
   the standard input of the server. The process opens no socket and no port. `tools/list` does not
-  show the tool, and both hosts refuse a model call to it.
-- **Notices.** When memory stops in a session, the user sees one short line, one time: at the
-  recall limit, when the server does not answer, and when a first prompt came too early. Empty
-  marker files in `<state>/notices` record them for 30 days.
+  show the tool, and both hosts refuse a model call to it. The server also refuses a call that has
+  the metadata of a model call.
+- **Turn numbers.** The service refuses a turn number that is lower than the last one of the
+  session. `<state>/turns` keeps the last number of each host session for 30 days, so a session that
+  the user resumes in a new process still gets memory.
+- **Notices.** When memory stops in a session, the user sees one short line, one time for each
+  reason. Empty marker files in `<state>/notices` record the lines for 30 days. The reasons are:
+  - The service refused a recall at one of its limits.
+  - The owner revoked the grant, or the service refused its refresh.
+  - The session moved to another repository.
+  - The `origin` remote changed after the enrollment.
+  - The memory server does not answer, or a first prompt came before it was ready.
+
+A service that does not answer gives no line, because the next prompt can work again.
 
 For a measurement, `VAULTWIRE_MEMORY_TIMINGS` names an absolute file. The process then adds one
 JSON line for each request: wall time, route path, connection state, the connect, send and wait
