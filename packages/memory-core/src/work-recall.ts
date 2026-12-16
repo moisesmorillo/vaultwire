@@ -27,7 +27,9 @@ import {
 } from "@memory-core/recall";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { recall } from "@memory-core/service";
+import { supportsWorkRecall } from "@memory-core/service-features";
 import {
+	currentSession,
 	type SessionContext,
 	type SessionState,
 	textFingerprint,
@@ -36,6 +38,7 @@ import {
 import { TRACKED_TEXT_TIMEOUT_MS } from "@memory-core/tracked-text";
 import {
 	claimTerms,
+	claimWorkRecall,
 	newTerms,
 	releaseTerms,
 	reserveSnippets,
@@ -82,7 +85,8 @@ interface FailureWork {
  *
  * - No request without a new signature term. A term of an answered prompt or of an earlier
  *   failure of the session is not new.
- * - The request uses one of the two deliberate recalls of the turn.
+ * - The request uses the work allowance of two per turn when the Worker has one
+ *   ({@link supportsWorkRecall}), and otherwise one of the two deliberate recalls of the turn.
  * - A snippet enters only when it passes {@link matchesFailure} and the session does not have it.
  * - A request without an answer before the deadline makes the terms new again. The same applies
  *   when the session state cannot take the snippets before the deadline.
@@ -163,6 +167,35 @@ async function deliver(
 	return formatReference(snippets);
 }
 
+/**
+ * Use one work recall of the open turn. Returns the index of the turn, or `undefined` when memory
+ * is off, no turn is open, or the turn has no work recall left.
+ */
+async function claimWorkTurn(
+	runtime: MemoryRuntime,
+	context: SessionContext,
+	bindingId: string,
+): Promise<number | undefined> {
+	const state = await currentSession(runtime, context);
+	if (!state?.turn || state.stopped !== null || state.binding_id !== bindingId)
+		return undefined;
+	const { index } = state.turn;
+	return (await claimWorkRecall(runtime, context, index)) ? index : undefined;
+}
+
+/**
+ * Use one deliberate recall of the open turn, for a Worker without a work allowance. Returns the
+ * index of the turn, or `undefined` for a refusal.
+ */
+async function claimSharedTurn(
+	runtime: MemoryRuntime,
+	context: SessionContext,
+	bindingId: string,
+): Promise<number | undefined> {
+	const claim = await claimDeliberate(runtime, context, bindingId);
+	return claim.ok ? claim.turn : undefined;
+}
+
 /** Session fields of `command`, without its output and its command text. */
 function sessionOf(command: FailedCommand): SessionContext {
 	const { sessionKey, hostSessionId, cwd } = command;
@@ -205,12 +238,11 @@ async function recallFailure(
 		return { stop };
 	};
 	try {
-		const claim = await claimDeliberate(
-			runtime,
-			context,
-			active.binding.binding_id,
-		);
-		if (!claim.ok) return giveBack();
+		const own = supportsWorkRecall(runtime, active.binding.origin);
+		const turn = own
+			? await claimWorkTurn(runtime, context, active.binding.binding_id)
+			: await claimSharedTurn(runtime, context, active.binding.binding_id);
+		if (turn === undefined) return giveBack();
 		const grant = await grantToken(runtime, active.binding, signal);
 		if (!grant.ok)
 			return giveBack(grant.reason === "refused" ? "grant_refused" : undefined);
@@ -231,7 +263,12 @@ async function recallFailure(
 			token,
 			timeoutMs,
 			signal,
-			request: { query, session: context.hostSessionId, turn: claim.turn },
+			request: {
+				query,
+				session: context.hostSessionId,
+				turn,
+				...(own ? { kind: "work" as const } : {}),
+			},
 		});
 		if (!result.ok) return giveBack(refusalStop(runtime, token, result));
 		const snippets = result.value.snippets.filter((snippet) =>
@@ -245,7 +282,7 @@ async function recallFailure(
 		if (signal.aborted) return giveBack();
 		return snippets.length === 0
 			? {}
-			: { found: { turn: claim.turn, snippets, terms: fresh } };
+			: { found: { turn, snippets, terms: fresh } };
 	} catch {
 		return giveBack();
 	}

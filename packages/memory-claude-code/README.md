@@ -18,7 +18,7 @@ through the shared core `@vaultwire/memory-core`:
 - `PostToolUseFailure` also recalls the memory of a new error and adds it as context. **Public
   error names, and the paths, test names and error names of tracked files, go from the failed output
   to your Worker and to Workers AI.** No other output text does. See "Recall after a failed command" in the README of
-  `@vaultwire/memory-core`. A subagent shares the two recalls of the turn with its parent.
+  `@vaultwire/memory-core`. A subagent shares the recalls of the turn with its parent.
 - The plugin MCP server gives the model `memory_propose` (staging only) and `memory_recall`. Both
   tools ask Claude Code to load them always (`anthropic/alwaysLoad`). Without that, Claude Code
   shows the model only their names.

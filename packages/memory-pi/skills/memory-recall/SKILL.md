@@ -16,7 +16,7 @@ Call `memory_recall` when a new error code, file path or identifier appears duri
 automatic block does not cover it.
 
 - Pass short terms: identifiers, file names and error codes. Do not pass a whole message.
-- A turn has two recalls. An automatic recall after a failed command uses one of them.
+- A turn has at most two recalls.
 - A refusal such as `memory_unavailable` means that memory is off for this repository. Continue
   without memory.
 

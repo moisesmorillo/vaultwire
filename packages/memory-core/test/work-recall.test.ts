@@ -3,7 +3,7 @@ import { performance } from "node:perf_hooks";
 import { withFileLock } from "@memory-core/files";
 import { settlePendingFlush } from "@memory-core/flush";
 import { automaticRecall, deliberateRecall } from "@memory-core/recall";
-import { currentSession } from "@memory-core/session";
+import { currentSession, updateSession } from "@memory-core/session";
 import {
 	enrolledService,
 	type FakeHandler,
@@ -12,6 +12,7 @@ import {
 	MEMORY_B,
 	recallReply,
 	trackFiles,
+	withWorkRecall,
 } from "@memory-core/test-fixtures/service";
 import { WORK_RECALL_DEADLINE_MS, workRecall } from "@memory-core/work-recall";
 import { describe, expect, it } from "vitest";
@@ -67,7 +68,10 @@ async function openTurn(
 		service.seen
 			.filter((item) => item.path === RECALL)
 			.slice(1)
-			.map((item) => item.body as { query: string; budget_ms?: number });
+			.map(
+				(item) =>
+					item.body as { query: string; budget_ms?: number; kind?: string },
+			);
 	return { runtime, session, turn, fail, requests };
 }
 
@@ -177,6 +181,63 @@ describe("workRecall", () => {
 		await turn("turn-2", "ok");
 		await fail("ERR_CASE_TWO");
 		expect(requests()).toHaveLength(3);
+	});
+
+	it("uses an allowance of its own when the Worker has one", async () => {
+		let calls = 0;
+		const { runtime, session, turn, fail, requests } = await openTurn(() =>
+			withWorkRecall(recallReply(calls++ === 0 ? [] : [SNIPPET])),
+		);
+		const codes = ["ERR_VALVE_SHUT", "ERR_CASE_ONE", "ERR_CASE_TWO"];
+		expect((await fail(codes[0])).context).toContain(SNIPPET.conclusion);
+		await fail(codes[1]);
+		expect(await fail(codes[2])).toEqual({});
+		for (const query of ["src/other.ts", "src/third.ts"])
+			expect((await deliberateRecall(runtime, session, query)).status).toBe(
+				"ok",
+			);
+		expect(
+			await deliberateRecall(runtime, session, "src/fourth.ts"),
+		).toMatchObject({ reason: "turn_limit" });
+		expect(requests().map(({ query, kind }) => [query, kind])).toEqual([
+			["ERR_VALVE_SHUT", "work"],
+			["ERR_CASE_ONE", "work"],
+			["src/other.ts", undefined],
+			["src/third.ts", undefined],
+		]);
+		expect(requests()[0]).not.toHaveProperty("budget_ms");
+		// The refused failure is still new, and the next turn has a new allowance.
+		await turn("turn-2", "ok");
+		await fail(codes[2]);
+		expect(requests().at(-1)).toMatchObject({ query: codes[2], kind: "work" });
+	});
+
+	it("uses the shared allowance again after a rollback of the Worker", async () => {
+		let calls = 0;
+		const { runtime, session, fail, requests } = await openTurn((request) => {
+			calls += 1;
+			if (calls === 1) return withWorkRecall(recallReply([]));
+			// A released Worker refuses the field and names no feature.
+			return "kind" in (request.body as object)
+				? { status: 400, body: { error: "invalid_request", message: "No." } }
+				: recallReply([SNIPPET]);
+		});
+		expect(await fail()).toEqual({});
+		expect((await fail()).context).toContain(SNIPPET.conclusion);
+		expect(requests().map((body) => body.kind)).toEqual(["work", undefined]);
+		expect((await currentSession(runtime, session))?.deliberate).toBe(1);
+	});
+
+	it("makes no work recall without an open turn", async () => {
+		const { runtime, session, fail, requests } = await openTurn(() =>
+			withWorkRecall(recallReply([])),
+		);
+		await updateSession(runtime, session, (state) => ({
+			...state,
+			turn: null,
+		}));
+		expect(await fail()).toEqual({});
+		expect(requests()).toHaveLength(0);
 	});
 
 	it("gives at most three snippets in one turn", async () => {

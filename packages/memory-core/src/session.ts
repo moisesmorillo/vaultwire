@@ -19,12 +19,15 @@ import { z } from "zod";
 /** Most observed test rows that one session keeps. The oldest row goes first. */
 export const MAX_OBSERVED_TESTS = 64;
 
-/** Most recalled snippets that one turn keeps: one automatic and two deliberate recalls. */
-export const MAX_RECALLED_PER_TURN = 9;
+/**
+ * Most recalled snippets that one turn keeps: three of the automatic recall, six of the two
+ * deliberate recalls, and three of the recalls after failed commands.
+ */
+export const MAX_RECALLED_PER_TURN = 12;
 
 /**
  * Most fingerprints of recalled text that one session keeps, for the injected-fact check. The
- * oldest fingerprint goes first. At nine snippets per turn, this covers at least 28 turns.
+ * oldest fingerprint goes first. At twelve snippets per turn, this covers at least 10 turns.
  */
 export const MAX_RECALLED_FINGERPRINTS = 256;
 

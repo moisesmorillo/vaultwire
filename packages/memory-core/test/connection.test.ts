@@ -9,7 +9,15 @@ import {
 	type RequestTiming,
 } from "@memory-core/connection";
 import { MEMORY_PATHS } from "@memory-core/oauth";
-import { startFakeService, tempDir } from "@memory-core/test-fixtures/service";
+import {
+	startFakeService,
+	tempDir,
+	withWorkRecall,
+} from "@memory-core/test-fixtures/service";
+import {
+	MEMORY_FEATURE_WORK_RECALL,
+	MEMORY_FEATURES_HEADER,
+} from "@vaultwire/protocol";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 /** Start a service that answers the memory routes, and count its connections. */
@@ -61,6 +69,22 @@ describe("createKeptClient", () => {
 		for (const item of timings)
 			for (const phase of [item.connect_ms, item.send_ms, item.wait_ms])
 				expect(phase).toBeGreaterThanOrEqual(0);
+	});
+
+	it("keeps the header that names the features of the Worker", async () => {
+		const service = await startFakeService({
+			[`POST ${MEMORY_PATHS.recall}`]: () =>
+				withWorkRecall({ status: 200, body: { ok: 1 } }),
+			[`POST ${MEMORY_PATHS.capture}`]: () => ({ status: 200, body: {} }),
+		});
+		const client = createKeptClient();
+		const named = await post(client, service.origin + MEMORY_PATHS.recall);
+		const plain = await post(client, service.origin + MEMORY_PATHS.capture);
+		client.close();
+		expect(named.headers.get(MEMORY_FEATURES_HEADER)).toBe(
+			MEMORY_FEATURE_WORK_RECALL,
+		);
+		expect(plain.headers.get(MEMORY_FEATURES_HEADER)).toBeNull();
 	});
 
 	it("never reuses a connection for a token or a capture request", async () => {
