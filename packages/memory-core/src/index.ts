@@ -99,6 +99,7 @@ export {
 	sessionWrittenAt,
 	textFingerprint,
 } from "@memory-core/session";
+export { noteSkippedTurn } from "@memory-core/skipped-turn";
 export { stagedSessionKeys } from "@memory-core/staging";
 export {
 	MEMORY_PROPOSE_TOOL,

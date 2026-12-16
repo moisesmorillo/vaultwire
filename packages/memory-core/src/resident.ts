@@ -23,6 +23,7 @@ import { grantToken, settlePendingRefresh } from "@memory-core/oauth";
 import { turnStarted } from "@memory-core/recall";
 import { defaultRuntime, type MemoryRuntime } from "@memory-core/runtime";
 import { type SessionContext, sessionWrittenAt } from "@memory-core/session";
+import { turnSkipped } from "@memory-core/skipped-turn";
 import { readTokens } from "@memory-core/store";
 
 /** Name of the MCP tool that the plugin hooks call. `tools/list` never shows it. */
@@ -110,7 +111,8 @@ async function refreshAhead(
  *   needs a host event, so a machine that wakes for maintenance at night does not refresh for
  *   ever.
  * - After a failed refresh it tries again in 4 minutes while the token is still good, and at
- *   each check after its expiry. A grant that the service refused gets no more requests.
+ *   each check after its expiry. After a refused refresh it asks again after 10
+ *   minutes. A grant that the owner revoked gets no more requests.
  * - It keeps no token. Only the expiry time stays in memory.
  *
  * @param onWake - Runs at the first check after a sleep of the machine. A caller closes its idle
@@ -208,7 +210,8 @@ const TURN_POLL_MS = 25;
  * that does not know the event.
  *
  * A server that opens another turn of the session during the check lives too, so it gives no
- * line. The host can send two prompts with one session ID at the same time.
+ * line. The host can send two prompts with one session ID at the same time. A server that took
+ * the prompt and opened no turn left a marker (`noteSkippedTurn`), and that gives no line either.
  *
  * Returns one line for the user, or `undefined`. A first prompt without an answer gives
  * {@link LATE_START_NOTICE}, because the server can still start. The next prompt without an
@@ -231,6 +234,7 @@ export async function checkResident(
 	for (;;) {
 		const turn = await turnStarted(runtime, context, turnId);
 		if (turn === "started") return undefined;
+		if (await turnSkipped(runtime, hostSessionId, turnId)) return undefined;
 		// The session start also writes the state, but it opens no turn.
 		if (
 			turn === "other_turn" &&

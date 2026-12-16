@@ -175,8 +175,13 @@ So the plugin knows a subagent, and the subagent works in the open turn of its p
   parent do not change.
 - Its tools `memory_recall` and `memory_propose` use the session of the parent. The two deliberate
   recalls of the turn are shared. The `Stop` of the parent sends the staged entries.
-- Its shell commands give test evidence to the session of the parent.
-- The server check does not run for it.
+- Its shell commands give no test evidence yet, because the plugin reads exit codes only from the
+  rollout of the parent.
+- The server leaves a marker in `<state>/skipped` for each prompt that it skips. So the server check
+  does not say that the server is missing. `/review` needs it: its command hook has no `agent_id`.
+
+A subagent thread that the user resumes directly gets no memory, because its `threadId` still
+differs from its `session_id`.
 
 The hooks remove records and pending runs of Codex processes that stopped, at most 16 files of
 each kind per prompt.

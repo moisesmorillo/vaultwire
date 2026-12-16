@@ -18,6 +18,7 @@ import {
 	serveHostEvents,
 } from "@memory-core/resident";
 import type { MemoryRuntime } from "@memory-core/runtime";
+import { noteSkippedTurn } from "@memory-core/skipped-turn";
 import {
 	enrolledService,
 	FIXTURE_ACCESS,
@@ -142,8 +143,29 @@ describe("createTokenKeeper", () => {
 		expect(fixture.refreshes()).toBe(2);
 	});
 
-	it("sends no more refreshes after the service refused the grant", async () => {
+	it("sends a refused refresh again only after 10 minutes", async () => {
 		const fixture = await keeperFixture(() => 400, "invalid_grant");
+		fixture.keeper.touch(fixture.cwd);
+		await fixture.pass(HOUR - REFRESH_AHEAD_MS + 9 * 60_000);
+		expect(fixture.refreshes()).toBe(1);
+		await fixture.pass(HOUR);
+		expect(fixture.refreshes()).toBeGreaterThan(1);
+		expect(fixture.refreshes()).toBeLessThanOrEqual(7);
+	});
+
+	it("gets a token again after one false refusal", async () => {
+		let calls = 0;
+		const fixture = await keeperFixture(
+			() => (calls++ === 0 ? 400 : 200),
+			"invalid_grant",
+		);
+		fixture.keeper.touch(fixture.cwd);
+		await fixture.pass(HOUR + 10 * 60_000);
+		expect(fixture.refreshes()).toBe(2);
+	});
+
+	it("sends no more refreshes after the service does not know the client", async () => {
+		const fixture = await keeperFixture(() => 401, "invalid_client");
 		fixture.keeper.touch(fixture.cwd);
 		await fixture.pass(IDLE_REFRESH_LIMIT_MS);
 		expect(fixture.refreshes()).toBe(1);
@@ -274,6 +296,24 @@ describe("checkResident", () => {
 		expect(await noticeShown(runtime, "server_missing", "session-0001")).toBe(
 			false,
 		);
+	});
+
+	it("accepts the proof that the server skipped the prompt, for that turn only", async () => {
+		const { runtime, cwd } = await keeperFixture();
+		const limits = { firstMs: 60, nextMs: 60 };
+		const check = checkResident(runtime, context(cwd), "t1", {
+			firstMs: 5_000,
+		});
+		await noteSkippedTurn(runtime, "session-0001", "t1");
+		expect(await check).toBeUndefined();
+		const other = { ...context(cwd), hostSessionId: "session-0002" };
+		for (const [session, turn] of [
+			[context(cwd), "t2"],
+			[other, "t1"],
+		] as const)
+			expect(await checkResident(runtime, session, turn, limits)).toBe(
+				LATE_START_NOTICE,
+			);
 	});
 
 	it("waits a shorter time when the session had a turn before", async () => {

@@ -64,7 +64,9 @@ session. They do the work that the user would wait for.
   meeting. An abandoned session makes at most three successful refreshes and then stops.
 - **Failed refresh.** The process tries again after 4 minutes while the token is still good. After
   the expiry it tries again at each check, every 30 seconds, within the idle limit. When the
-  service refuses the grant for good, the process sends no more refreshes for it.
+  service refuses a refresh (`invalid_grant`), the process asks again after 10 minutes. The user sees
+  no second line. A grant that the owner revoked, and a client that the service does not know
+  (`invalid_client`), get no more requests.
 - **Wake from sleep.** The process finds a sleep within 30 seconds after the wake. It closes the
   old connection and refreshes an expired token. A session past the idle limit gets one such
   refresh. It has 3 minutes to succeed, and the next one needs a host event. A prompt that comes before that refresh does the refresh and the
@@ -80,7 +82,7 @@ session. They do the work that the user would wait for.
   reason. Empty marker files in `<state>/notices` record the lines for 30 days. The reasons are:
   - The service refused a recall at one of its limits.
   - The owner revoked the grant, or the service refused its refresh.
-  - The session moved to another repository.
+  - The session moved to another repository or to a new enrollment.
   - The `origin` remote changed after the enrollment.
   - The memory server does not answer, or a first prompt came before it was ready.
 
