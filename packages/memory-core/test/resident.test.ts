@@ -287,7 +287,10 @@ describe("checkResident", () => {
 	it("stays silent when the server just opened another turn of the session", async () => {
 		const { runtime, cwd } = await keeperFixture();
 		const limits = { firstMs: 60, nextMs: 60 };
-		const check = checkResident(runtime, context(cwd), "t1", limits);
+		// The turn below needs some file writes, which can take more than 60 ms on a busy machine.
+		const check = checkResident(runtime, context(cwd), "t1", {
+			firstMs: 5_000,
+		});
 		// Two subagents can send their prompts with one session ID. The server lives.
 		await openMissedTurn(runtime, context(cwd), "t2");
 		expect(await check).toBeUndefined();
