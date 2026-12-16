@@ -66,18 +66,30 @@ export function isSameOrigin(request: Request, env: Env): boolean {
 	}
 }
 
+/** Changes of {@link readForm} for a form with one field that a browser can send many times. */
+export interface RepeatedFormField {
+	/** Name of the field. Its values appear in `repeated`, in form order. */
+	name: string;
+	/** Largest accepted body in bytes. It replaces the limit of an ordinary owner form. */
+	limit: number;
+}
+
 /**
  * Read one bounded URL-encoded form. Rejects duplicate CSRF or name fields, and any duplicate
  * of a requested extra field. Each requested extra field that is present appears in `fields`.
+ * Only the field that `repeated` names can occur more than one time.
  */
 export async function readForm(
 	request: Request,
 	extraFields: readonly string[] = [],
+	repeated?: RepeatedFormField,
 ): Promise<{
 	state: string;
 	name?: string;
 	fields: Partial<Record<string, string>>;
+	repeated: string[];
 } | null> {
+	const limit = repeated?.limit ?? OWNER_FORM_LIMIT;
 	if (
 		request.headers.get("content-type")?.split(";", 1)[0] !==
 		"application/x-www-form-urlencoded"
@@ -86,7 +98,7 @@ export async function readForm(
 	const declared = request.headers.get("content-length");
 	if (
 		declared !== null &&
-		(!/^\d+$/.test(declared) || Number(declared) > OWNER_FORM_LIMIT)
+		(!/^\d+$/.test(declared) || Number(declared) > limit)
 	)
 		return null;
 	const reader = request.body?.getReader();
@@ -98,7 +110,7 @@ export async function readForm(
 			const { done, value } = await reader.read();
 			if (done) break;
 			byteLength += value.byteLength;
-			if (byteLength > OWNER_FORM_LIMIT) {
+			if (byteLength > limit) {
 				await reader.cancel();
 				return null;
 			}
@@ -121,7 +133,12 @@ export async function readForm(
 			if (values.length > 1) return null;
 			if (values[0] !== undefined) fields[field] = values[0];
 		}
-		return { state: states[0] ?? "", name: names[0], fields };
+		return {
+			state: states[0] ?? "",
+			name: names[0],
+			fields,
+			repeated: repeated ? form.getAll(repeated.name) : [],
+		};
 	} catch {
 		return null;
 	} finally {

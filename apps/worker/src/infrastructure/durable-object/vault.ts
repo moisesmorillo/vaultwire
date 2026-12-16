@@ -97,11 +97,14 @@ import type {
 import { memoryUuidV7 } from "@worker/application/memory-capture";
 import { MemoryInFlight } from "@worker/application/memory-in-flight";
 import { MemoryIndexSchedule } from "@worker/application/memory-index-schedule";
-import type {
-	MemoryAdminView,
-	MemoryClientRevocation,
-	MemoryOwnerActionOutcome,
-	MemoryRecordsView,
+import {
+	type MemoryAdminView,
+	type MemoryClientRevocation,
+	type MemoryDeletion,
+	type MemoryDeletionOutcome,
+	type MemoryOwnerActionOutcome,
+	type MemoryRecordsView,
+	parseMemoryDeletion,
 } from "@worker/application/memory-owner";
 import type { MemorySemanticPorts } from "@worker/application/memory-semantic";
 import type { Env } from "@worker/env";
@@ -209,7 +212,7 @@ export class Vault extends DurableObject<Env> {
 	private readonly memoryAuthority: SqliteMemoryAuthority;
 	/** Owner revision, semantic budget and grant kill switches (schema 12). */
 	private readonly memoryOwner: SqliteMemoryOwner;
-	/** Current memory records for the owner record page. */
+	/** Current memory records for the owner record pages, and their deletion. */
 	private readonly memoryRecords: SqliteMemoryRecords;
 	/** Memory capture: one transaction per capture, with the shared memory projection. */
 	private readonly memoryCaptureStore: SqliteMemoryCapture;
@@ -309,7 +312,11 @@ export class Vault extends DurableObject<Env> {
 				memory: memoryProjection,
 			},
 		);
-		this.memoryRecords = new SqliteMemoryRecords(ctx.storage, memoryProjection);
+		this.memoryRecords = new SqliteMemoryRecords(
+			ctx.storage,
+			memoryProjection,
+			Date.now,
+		);
 		const memoryInFlight = new MemoryInFlight();
 		this.memorySemantic = cloudflareMemorySemantic(env);
 		const memoryCallRisk = new MemoryCallRisk();
@@ -821,6 +828,23 @@ export class Vault extends DurableObject<Env> {
 		return this.isConfiguredOwner(ownerSubject)
 			? this.memoryRecords.read(scope)
 			: null;
+	}
+
+	/**
+	 * Delete from 1 through 64 selected memory records of one scope, all or none, each at the ledger
+	 * revision that the owner saw. Another caller gets `not_found`. The owner revision does not
+	 * change, because it does not cover records. Throws on an invalid selection, and after a full
+	 * rollback when the deletion fails.
+	 */
+	deleteMemoryRecords(
+		ownerSubject: string,
+		input: MemoryDeletion,
+	): MemoryDeletionOutcome {
+		if (!this.isConfiguredOwner(ownerSubject))
+			return { ok: false, code: "not_found" };
+		const request = parseMemoryDeletion(input);
+		if (request === null) throw new Error("Invalid memory deletion");
+		return this.memoryRecords.delete(request);
 	}
 
 	/**

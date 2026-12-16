@@ -201,7 +201,7 @@ export function registerOwnerMemoryRoutes(
 	resolveRegistry: (env: Env, request: Request) => ClientRegistryGateway,
 	resolveMemoryOwner: OwnerMemoryResolver,
 ): void {
-	registerOwnerMemoryRecordRoutes(app, resolveMemoryOwner);
+	registerOwnerMemoryRecordRoutes(app, resolveRegistry, resolveMemoryOwner);
 
 	/** Render the current page with a new CSRF value for `browserId`, and an optional refusal. */
 	const renderCurrent = async (

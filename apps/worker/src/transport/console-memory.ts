@@ -25,7 +25,10 @@ import { Hono } from "hono";
 /** Largest JSON body, in bytes, that an owner console route reads. */
 const CONSOLE_JSON_BODY_LIMIT = 4_096;
 
-/** Record routes that need memory record writers first. They answer `501`. */
+/**
+ * Record routes of the published erasure and promotion contracts. The server implements neither, so
+ * they answer `501`. The deletion of the owner record pages retires records and keeps the history.
+ */
 const RECORD_ROUTES = [
 	"/console/v1/memory/records/deletions/preview",
 	"/console/v1/memory/records/deletions",
@@ -102,8 +105,7 @@ export interface ConsoleMemoryDependencies {
  * - `POST /console/v1/memory/actions`: one owner action at its expected owner revision. `200`
  *   with the new revision, `412 stale_revision` with the current one, `404`, `409 in_use` or
  *   `400 invalid_request`.
- * - `POST` record deletion and promotion routes: `501 not_implemented` until memory records
- *   exist. They read no body.
+ * - `POST` record deletion and promotion routes: `501 not_implemented`. They read no body.
  * - Every other console path: `404`.
  *
  * The owner subject is the configured `OWNER_SUBJECT`. The Vault checks it again.

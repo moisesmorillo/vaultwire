@@ -846,3 +846,31 @@ describe("memory conflict resolution", () => {
 		expect(await sql(bindings, "SELECT * FROM files")).toEqual(files);
 	});
 });
+
+describe("owner memory page repeated fields", () => {
+	it("refuses a form that sends one field two times", async () => {
+		const bindings = memoryEnv();
+		await enroll(bindings);
+		const before = await stateOf(bindings);
+		const assertion = await ownerAssertion();
+		const opened = await openOwnerMemory(bindings, assertion);
+		const response = await call(bindings, "/owner/memory/aliases/withdraw", {
+			method: "POST",
+			redirect: "manual",
+			headers: {
+				"content-type": "application/x-www-form-urlencoded",
+				origin: ORIGIN,
+				cookie: opened.cookie,
+				"Cf-Access-Jwt-Assertion": assertion,
+			},
+			body: new URLSearchParams([
+				["csrf", opened.csrf],
+				["expected_owner_revision", opened.revision],
+				["remote_key", "github.com/org/repo"],
+				["remote_key", "github.com/org/repo"],
+			]),
+		});
+		expect(response.status).toBe(400);
+		expect(await stateOf(bindings)).toEqual(before);
+	});
+});

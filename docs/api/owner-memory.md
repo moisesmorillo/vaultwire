@@ -32,7 +32,7 @@ Each form is a `POST` with the fields `csrf` and `expected_owner_revision`:
 - An applied action answers `303` to the page.
 - A refused action shows the page again with a message, the current state and a new CSRF value: `400` for an invalid form, `404` for an absent target, `409` for a project in use, and `412` when the owner revision changed.
 - A budget that changes semantic recall from on to off needs `confirm_zero`.
-- Record deletion and promotion have no control, because the server answers `501` for them.
+- Promotion has no control, because the server answers `501` for it. Record deletion is on the record pages.
 
 ### Record pages
 
@@ -45,6 +45,21 @@ Each form is a `POST` with the fields `csrf` and `expected_owner_revision`:
 - All stored text is escaped plain text. A URL or Markdown in it makes no link.
 - Every record page has a `Content-Security-Policy` without scripts, and `Cache-Control: no-store, no-transform`. `no-transform` stops an edge feature that rewrites e-mail addresses with a script.
 - An unknown scope gets `404`. A request without an Access assertion gets `401`.
+
+The owner selects memories on this page and deletes them in two steps:
+
+| Route | Fields | Effect |
+| --- | --- | --- |
+| `POST /owner/memory/records/preview` | `csrf`, `scope`, `epoch`, 1 to 64 `record` | Shows the selected memories again, the effects and one confirm button. It changes no record |
+| `POST /owner/memory/records/delete` | The same fields | Deletes all selected memories or none. `303` to the list, which gives the number |
+
+- Each `record` field is `<memory_id>.<ledger_rev>`, with the ledger revision that the page showed. A new revision of the note always changes the ledger revision.
+- The deletion takes the path of an ordinary note delete in one transaction: the file tombstone, the `retired` ledger state, the removal from the registry and from the local vectors, and the open vector delete. If one step fails, nothing changes and the answer is `503`.
+- Devices receive a normal `delete` feed row with the origin `owner-console`.
+- The history keeps the old text under the retention rule of `docs/spec.md` section 12, so the owner can restore the note. A restored note does not return to recall, and an `inactive` issue names it.
+- A capture of the same fact with the same words then answers `retired`. No operation reinstates a retired record.
+- The deletion does not change the owner revision, because that revision does not cover records. The ledger row stays, so a project with deleted memories still answers `409` to `delete_project`.
+- A refused form shows the current list with a message: `400` for an invalid selection, `403` for a used or expired form, `409` for a suspended project, and `412` when a memory changed or is already deleted. A repeated confirm gets this `412` page.
 
 ## Console credential
 
@@ -112,7 +127,7 @@ Semantic recall and indexing enforce the budget (see `docs/api/memory-recall.md`
 
 ### Record deletion and promotion
 
-`POST /console/v1/memory/records/deletions/preview`, `/console/v1/memory/records/deletions`, `/console/v1/memory/records/promotions/preview` and `/console/v1/memory/records/promotions` return `501 not_implemented` until memory record writers exist. The protocol already defines their contracts:
+`POST /console/v1/memory/records/deletions/preview`, `/console/v1/memory/records/deletions`, `/console/v1/memory/records/promotions/preview` and `/console/v1/memory/records/promotions` return `501 not_implemented`. Their deletion is a verified erasure with a receipt per destination, and the server does not implement it. The deletion on the record pages is different: it retires current records and keeps the history. The protocol already defines the contracts:
 
 - A selection names one project and all its records, one kind, or at most 64 records, each at its observed `ledger_rev`.
 - A deletion preview lists every record and counts notes, revisions, vector outbox rows, receipts, conflicts and archive rows. It carries a SHA-256 `preview_hash` and the epoch.
