@@ -42,6 +42,7 @@ export {
 	DEFAULT_ENROLL_COMMAND,
 	enrollCommand,
 	flushCommand,
+	packageVersion,
 } from "@memory-core/program";
 export {
 	type ObserveResult,
