@@ -1,8 +1,12 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmod, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { makeRepository, tempDir } from "@vaultwire/memory-core/testing";
+import {
+	enrolledService,
+	makeRepository,
+	tempDir,
+} from "@vaultwire/memory-core/testing";
 import { describe, expect, it } from "vitest";
 
 /** Root folder of this package, which is also the Codex plugin root. */
@@ -229,6 +233,23 @@ describe("bundles under node", { timeout: BUNDLE_RUN_TIMEOUT_MS }, () => {
 			status: "refused",
 			reason: "memory_unavailable",
 		});
+	});
+
+	it("opens the connection of the only service before the first event", async () => {
+		const { service, runtime } = await enrolledService({});
+		// The folder of the server holds no checkout, as in Codex.
+		const child = spawn(NODE, [join(pluginRoot, "dist/mcp.js")], {
+			cwd: pluginRoot,
+			env: bundleEnv(dirname(runtime.directories.config)),
+			stdio: ["pipe", "ignore", "ignore"],
+		});
+		try {
+			await expect.poll(() => service.seen.length, { timeout: 30_000 }).toBe(1);
+			expect(service.seen[0]?.method).toBe("GET");
+			expect(service.seen[0]?.headers.authorization).toBeUndefined();
+		} finally {
+			child.kill("SIGKILL");
+		}
 	});
 
 	it("handles a prompt event in the MCP bundle, and lists no event tool", async () => {

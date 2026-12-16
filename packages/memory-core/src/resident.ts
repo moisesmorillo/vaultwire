@@ -24,7 +24,7 @@ import { turnStarted } from "@memory-core/recall";
 import { defaultRuntime, type MemoryRuntime } from "@memory-core/runtime";
 import { type SessionContext, sessionWrittenAt } from "@memory-core/session";
 import { turnSkipped } from "@memory-core/skipped-turn";
-import { readTokens } from "@memory-core/store";
+import { listBindings, readTokens } from "@memory-core/store";
 
 /** Name of the MCP tool that the plugin hooks call. `tools/list` never shows it. */
 export const HOST_EVENT_TOOL = "host_event";
@@ -266,6 +266,12 @@ export interface ResidentRuntime {
 	 * makes no request. It never throws.
 	 */
 	warm: (cwd: string) => Promise<void>;
+	/**
+	 * Open the connection before the host names a checkout. It does so only when all bindings of
+	 * this machine name one origin, because only then the next checkout is sure to use it. The
+	 * request holds no token and no repository name. It never throws.
+	 */
+	warmSingleOrigin: () => Promise<void>;
 }
 
 /**
@@ -301,6 +307,13 @@ export async function residentRuntime(
 		warm: async (cwd) => {
 			const active = await activeBinding(runtime, cwd).catch(() => undefined);
 			if (!proxied && active?.ok) await client.warm(active.binding.origin);
+		},
+		warmSingleOrigin: async () => {
+			if (proxied) return;
+			const bindings = await listBindings(runtime).catch(() => []);
+			const [origin, ...others] = new Set(bindings.map((item) => item.origin));
+			if (origin !== undefined && others.length === 0)
+				await client.warm(origin);
 		},
 	};
 }

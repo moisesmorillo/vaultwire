@@ -45,8 +45,11 @@ starts no `node` process, and the recall uses an open connection. The server als
 token before it expires. See "Resident process" in the README of `@vaultwire/memory-core` for the
 limits.
 
-The server does not know the project directory before its first event. So the first prompt of a
-Codex process opens a new connection, and later prompts use it again.
+The server does not know the project directory before its first event. When all enrollments of this
+machine name one service, it opens the connection to that service at its start. The first prompt
+uses this connection, also while it still opens. This early request holds no token and no
+repository name. With two or more services, the first prompt opens the connection. Later prompts
+use it again.
 
 `UserPromptSubmit` also runs the command `hook.js PromptCheck`, in parallel. It looks for the turn
 that the server opened, and it ends when it finds it. When the server does not answer, the user

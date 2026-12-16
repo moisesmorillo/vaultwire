@@ -109,7 +109,8 @@ session. They do the work that the user would wait for.
   closes after 5 minutes. When the server closed a reused connection, the core sends the request
   one more time on a new one. The service can count such a recall twice. Then the session has one
   recall less, or the prompt gets no memory. The token and capture requests always use a new connection and one
-  send. With `NODE_USE_ENV_PROXY`, the core uses the global `fetch` and keeps no connection.
+  send. Each host opens the connection before the first prompt, and a prompt that comes while it
+  opens uses it. With `NODE_USE_ENV_PROXY`, the core uses the global `fetch` and keeps no connection.
 - **Token refresh ahead.** A token lives one hour. The process refreshes it 10 minutes before it
   expires, so no prompt waits for a refresh. It uses the same lock file as every other refresh,
   and it reads the stored token again under that lock. So two processes never spend one refresh

@@ -5,7 +5,8 @@
  * the host events of the plugin hooks.
  *
  * Codex does not give the server the directory of the session. So the server opens its
- * connection at the first event, and not before.
+ * connection at the start only when all enrollments of this machine name one service. With none
+ * or with more services, it opens the connection at the first event.
  *
  * The server counts only thread records that were written after the server started. So a
  * record of an earlier Codex process with the same PID never counts.
@@ -43,7 +44,9 @@ async function resolveCodex(): Promise<CodexProcess | undefined> {
 
 /** First lookup. It starts now, so the first prompt does not wait for it. */
 const firstLookup = resolveCodex();
-const { runtime, client } = await residentRuntime();
+const { runtime, client, warmSingleOrigin } = await residentRuntime();
+// The start does not wait for it. A first prompt takes the connection that opens here.
+void warmSingleOrigin();
 const keeper = createTokenKeeper(runtime, () => client.close());
 
 const server = createMemoryMcpServer({
