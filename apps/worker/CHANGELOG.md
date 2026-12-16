@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.27.2](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.27.1...worker-v2.27.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **worker:** do not recall the memories of neighbour files (OAB-76.20) ([5ca0fa1](https://github.com/moisesmorillo/vaultwire/commit/5ca0fa1f6d6f196d5b8912a37c7968b1fb79a2c0))
+
 ## [2.27.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.27.0...worker-v2.27.1) (2026-12-16)
 
 
