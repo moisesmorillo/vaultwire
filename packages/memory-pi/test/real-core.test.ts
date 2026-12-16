@@ -190,3 +190,26 @@ describe("Pi extension with the real core in an unbound repository", () => {
 		expect(calls).toEqual({ fetches: [], secrets: [], browsers: [] });
 	});
 });
+
+describe("readiness of the production core", () => {
+	it("starts one timer that does not keep the process, and none after a stop", async () => {
+		const home = await tempDir();
+		vi.stubEnv("VAULTWIRE_MEMORY_HOME", home);
+		const timers = vi.spyOn(globalThis, "setInterval");
+		try {
+			const open = defaultCore.readiness(await defaultCore.runtime());
+			open.start(home);
+			expect(timers).toHaveBeenCalledTimes(1);
+			const timer = timers.mock.results[0]?.value as NodeJS.Timeout;
+			expect(timer.hasRef()).toBe(false);
+			open.stop();
+			const ended = defaultCore.readiness(await defaultCore.runtime());
+			// The preparation of a short session can end after its shutdown.
+			ended.stop();
+			ended.start(home);
+			expect(timers).toHaveBeenCalledTimes(1);
+		} finally {
+			timers.mockRestore();
+		}
+	});
+});

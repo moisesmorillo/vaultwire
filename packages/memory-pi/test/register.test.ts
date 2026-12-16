@@ -185,6 +185,71 @@ describe("registerMemoryExtension", () => {
 		expect(core.runtime).not.toHaveBeenCalled();
 	});
 
+	it("survives a session that Pi replaces during the preparation", async () => {
+		const pi = fakePi();
+		/** End the open preparation. */
+		let finish: () => void = () => {};
+		const started: string[] = [];
+		const core = fakeCore({
+			prepareSession: vi.fn(
+				() =>
+					new Promise<"ready">((resolve) => {
+						finish = () => resolve("ready");
+					}),
+			),
+			readiness: vi.fn(() => ({
+				start: (cwd: string) => started.push(cwd),
+				touch: vi.fn(),
+				stop: vi.fn(),
+			})),
+		});
+		registerMemoryExtension(pi, core);
+		const ctx = fakeContext(SESSION);
+		const rejected: unknown[] = [];
+		/** Keep one unhandled rejection. In Pi it ends the process. */
+		const onRejection = (reason: unknown) => rejected.push(reason);
+		process.on("unhandledRejection", onRejection);
+		try {
+			await pi.emit("session_start", { reason: "startup" }, ctx);
+			// Pi 1.10.0 makes every getter of a replaced context throw.
+			Object.defineProperty(ctx, "cwd", {
+				get: () => {
+					throw new Error("This extension ctx is stale.");
+				},
+			});
+			finish();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		} finally {
+			process.off("unhandledRejection", onRejection);
+		}
+		expect(rejected).toEqual([]);
+		expect(started).toEqual(["/work/repo"]);
+	});
+
+	it("sends the staged entries when Pi replaces the session during the runtime build", async () => {
+		const pi = fakePi();
+		const core = fakeCore();
+		const runtime = await core.runtime();
+		/** End the open runtime build. */
+		let finish: () => void = () => {};
+		vi.mocked(core.runtime).mockReturnValue(
+			new Promise((resolve) => {
+				finish = () => resolve(runtime);
+			}),
+		);
+		registerMemoryExtension(pi, core);
+		const ctx = fakeContext(SESSION);
+		const settled = pi.emit("agent_settled", {}, ctx);
+		Object.defineProperty(ctx, "cwd", {
+			get: () => {
+				throw new Error("This extension ctx is stale.");
+			},
+		});
+		finish();
+		await settled;
+		expect(core.flushStaged).toHaveBeenCalledTimes(1);
+	});
+
 	it("recalls only for a user prompt", async () => {
 		const pi = fakePi();
 		const core = fakeCore();
