@@ -25,6 +25,25 @@ function names(output: string): string[] {
 	return [...codes, ...classes];
 }
 
+/**
+ * Fastest time of `whole` divided by the fastest time of `parts`, from eight rounds, the pattern
+ * of `packages/protocol/test/memory-safety.test.ts`. One round runs both, so a load that comes or
+ * goes in the middle does not hit only one of them.
+ */
+function fastestRatio(whole: () => unknown, parts: () => unknown): number {
+	const rounds = Array.from({ length: 8 }, () => {
+		const started = performance.now();
+		whole();
+		const between = performance.now();
+		parts();
+		return [between - started, performance.now() - between] as const;
+	});
+	return (
+		Math.min(...rounds.map(([time]) => time)) /
+		Math.min(...rounds.map(([, time]) => time))
+	);
+}
+
 describe("failureCandidates", () => {
 	it("takes codes, exception classes and paths without a line number", () => {
 		expect(
@@ -223,19 +242,41 @@ describe("failureCandidates", () => {
 	});
 
 	it.each([
-		["one long word", "a".repeat(16_000)],
-		["many colons", ":1".repeat(8_000)],
-		["many dots", "a.".repeat(8_000)],
-		["a long test line", `× ${"a 1 ".repeat(4_000)}`],
-		["many quotes", "'/".repeat(8_000)],
-		["many labels", "a_token/".repeat(2_000)],
-		["many comment signs", `not ok 1 - ${" # ".repeat(5_000)}`],
-	])("reads %s in a short time", (_name, text) => {
-		const start = performance.now();
-		read(text);
-		read(`${text}\nx`);
-		expect(performance.now() - start).toBeLessThan(250);
-	});
+		["one long word", "", "a"],
+		["many colons", "", ":1"],
+		["many dots", "", "a."],
+		["a long test line", "× ", "a 1 "],
+		["many quotes", "", "'/"],
+		["many labels", "", "a_token/"],
+		["many comment signs", "not ok 1 - ", " # "],
+	])(
+		"reads %s in linear time",
+		(_name, start, unit) => {
+			const parts = 16;
+			/** Text of `length` characters: `start`, and then `unit` again and again. */
+			const text = (length: number) =>
+				(start + unit.repeat(length)).slice(0, length);
+			const whole = text(16_000);
+			const part = text(16_000 / parts);
+			// Both sides read 16,000 characters, so a linear cost gives a ratio near 1 on any machine.
+			// A quadratic cost gives a ratio near the number of parts.
+			expect(
+				fastestRatio(
+					() => {
+						read(whole);
+						read(`${whole}\nx`);
+					},
+					() => {
+						for (let index = 0; index < parts; index += 1) {
+							read(part);
+							read(`${part}\nx`);
+						}
+					},
+				),
+			).toBeLessThan(5);
+		},
+		60_000,
+	);
 
 	it("reads a name with color codes inside", () => {
 		expect(names("\u001b[31mERR_\u001b[1mVALVE_SHUT\u001b[0m: x")).toEqual([
