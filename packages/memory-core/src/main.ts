@@ -3,10 +3,37 @@
  * it with a fake runtime and output.
  * @packageDocumentation
  */
-import { type CliOutput, runCli } from "@memory-core/cli";
+import { createInterface } from "node:readline";
+import { type CliOutput, type Question, runCli } from "@memory-core/cli";
 import { settlePendingFlush } from "@memory-core/flush";
 import { settlePendingRefresh } from "@memory-core/oauth";
 import { defaultRuntime, type MemoryRuntime } from "@memory-core/runtime";
+
+/**
+ * Question that reads one line from `input` and writes its text to `output`. It returns
+ * `undefined` when the input ends first or the user presses Ctrl+C.
+ */
+export function terminalQuestion(
+	input: NodeJS.ReadableStream,
+	output: NodeJS.WritableStream,
+): Question {
+	return (text) =>
+		new Promise((resolve) => {
+			const lines = createInterface({ input, output });
+			lines.once("close", () => resolve(undefined));
+			lines.question(text, (answer) => {
+				resolve(answer);
+				lines.close();
+			});
+		});
+}
+
+/** The question of a real terminal, or `undefined` when no user can answer. */
+function processQuestion(): Question | undefined {
+	return process.stdin.isTTY && process.stdout.isTTY
+		? terminalQuestion(process.stdin, process.stdout)
+		: undefined;
+}
 
 /**
  * Run one `vaultwire-memory` command and return its exit code (see {@link runCli}). Before it
@@ -15,7 +42,9 @@ import { defaultRuntime, type MemoryRuntime } from "@memory-core/runtime";
  *
  * @param args - Arguments after the program name.
  * @param options - Working directory (default `process.cwd()`), output (default standard
- *   output), and runtime factory (default {@link defaultRuntime}, the real user stores).
+ *   output), runtime factory (default {@link defaultRuntime}, the real user stores), question
+ *   (default the terminal, when there is one), and the absolute path of the program bundle for
+ *   the commands that the program prints.
  */
 export async function main(
 	args: readonly string[],
@@ -23,6 +52,8 @@ export async function main(
 		cwd?: string;
 		output?: CliOutput;
 		runtime?: () => Promise<MemoryRuntime>;
+		ask?: Question;
+		program?: string;
 	} = {},
 ): Promise<number> {
 	const output = options.output ?? {
@@ -34,6 +65,8 @@ export async function main(
 	const code = await runCli(args, runtime, {
 		cwd: options.cwd ?? process.cwd(),
 		output,
+		ask: options.ask ?? processQuestion(),
+		program: options.program,
 	});
 	await settlePendingFlush(10_000);
 	await settlePendingRefresh(10_000);

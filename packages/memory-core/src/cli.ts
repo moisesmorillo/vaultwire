@@ -6,16 +6,37 @@
  */
 import { activeBinding } from "@memory-core/binding";
 import { disconnect } from "@memory-core/disconnect";
-import { enroll } from "@memory-core/enroll";
+import { enroll, normalizeOrigin } from "@memory-core/enroll";
 import { flushStaged } from "@memory-core/flush";
+import { enrollCommand } from "@memory-core/program";
+import { resolveRepository } from "@memory-core/repository";
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { sessionWrittenAt } from "@memory-core/session";
 import { listStaged, listUnresolved, stagingKeys } from "@memory-core/staging";
+import { ensureConfig } from "@memory-core/store";
 
 /** Output channel of the commands. */
 export interface CliOutput {
 	/** Write one line for the user. */
 	print(line: string): void;
+}
+
+/**
+ * Ask the user one question and return the typed line, or `undefined` when the user gives none,
+ * for example when the input ends.
+ */
+export type Question = (text: string) => Promise<string | undefined>;
+
+/** Where one command runs and how it speaks with the user. */
+export interface CliContext {
+	/** Working directory, which selects the repository. */
+	cwd: string;
+	/** Output channel of the command. */
+	output: CliOutput;
+	/** Question to the user. Absent without a terminal, so the command asks nothing. */
+	ask?: Question;
+	/** Absolute path of the program bundle, for the command lines that the program prints. */
+	program?: string;
 }
 
 /** Usage text. */
@@ -40,6 +61,45 @@ function option(args: readonly string[], name: string): string | undefined {
 	return index >= 0 ? args[index + 1] : undefined;
 }
 
+/** Enroll command of `program`, or of the program on `PATH` when the path needs a shell escape. */
+function ownEnrollCommand(program: string | undefined): string {
+	try {
+		return enrollCommand(program);
+	} catch {
+		return enrollCommand();
+	}
+}
+
+/**
+ * Service address for the first enrollment on this computer, or `null` after it told the user
+ * why there is none. It asks one time. A host name without a scheme means HTTPS. The enrollment
+ * stores the address, so the next repository needs no question.
+ */
+async function askAddress(context: CliContext): Promise<string | null> {
+	const answer = (
+		await context.ask?.(
+			"Address of your Vaultwire service, such as https://vaultwire.example.com: ",
+		)
+	)?.trim();
+	if (!answer) {
+		context.output.print(
+			"This computer has no Vaultwire address yet. Run this command with your address:",
+		);
+		context.output.print(
+			`${ownEnrollCommand(context.program)} --origin https://YOUR-VAULTWIRE-ADDRESS`,
+		);
+		return null;
+	}
+	const origin = normalizeOrigin(
+		answer.includes("://") ? answer : `https://${answer}`,
+	);
+	if (origin === null)
+		context.output.print(
+			"Enrollment refused: the address must start with https:// and have no path after the host.",
+		);
+	return origin;
+}
+
 /**
  * Run one command and return the exit code: 0 on success, 1 on a refusal, 2 on bad usage.
  *
@@ -48,19 +108,33 @@ function option(args: readonly string[], name: string): string | undefined {
  * every key.
  *
  * @param args - Arguments after the program name.
- * @param context - Working directory, which selects the repository, and the output channel.
+ * @param context - Working directory, output, and the optional question and program path.
  */
 export async function runCli(
 	args: readonly string[],
 	runtime: MemoryRuntime,
-	context: { cwd: string; output: CliOutput },
+	context: CliContext,
 ): Promise<number> {
 	const { output, cwd } = context;
 	switch (args[0]) {
 		case "enroll": {
+			let origin = option(args, "--origin");
+			if (
+				origin === undefined &&
+				(await ensureConfig(runtime)).origin === undefined
+			) {
+				const repository = await resolveRepository(cwd);
+				if (!repository.ok) {
+					output.print(`Enrollment refused: ${repository.reason}.`);
+					return 1;
+				}
+				const address = await askAddress(context);
+				if (address === null) return 1;
+				origin = address;
+			}
 			const result = await enroll(runtime, {
 				cwd,
-				origin: option(args, "--origin"),
+				origin,
 				onAuthorizeUrl: (url) =>
 					output.print(`Open this page to approve: ${url}`),
 			});

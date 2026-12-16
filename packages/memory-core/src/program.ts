@@ -11,11 +11,21 @@ const PROGRAM_NAME = "vaultwire-memory";
 const SAFE_PROGRAM_PATH = /^\/[^"$`\\\n]*$/;
 
 /**
- * Command line of one program command. Without `program`, the program on `PATH`. With
+ * Exact package version, such as `name@1.2.3`, that the build of the published package puts in
+ * its bundles. It is absent in a checkout. A released package is the only place that sets it.
+ */
+declare const VAULTWIRE_MEMORY_PACKAGE: string | undefined;
+
+/**
+ * Command line of one program command. In a published package, `npx` with the exact version, so
+ * the command is short and runs the same code as the plugin. In a checkout without `program`,
+ * the program on `PATH`. With
  * `program`, the absolute path of a host program bundle, run with `node` in double quotes.
  * Throws for a relative path, or a path with `"`, `$`, a backquote, a backslash or a line break.
  */
 function programCommand(command: string, program?: string): string {
+	if (typeof VAULTWIRE_MEMORY_PACKAGE === "string")
+		return `npx -y ${VAULTWIRE_MEMORY_PACKAGE} ${command}`;
 	if (program === undefined) return `${PROGRAM_NAME} ${command}`;
 	if (!SAFE_PROGRAM_PATH.test(program))
 		throw new Error(
@@ -26,7 +36,7 @@ function programCommand(command: string, program?: string): string {
 
 /**
  * Enroll command that a host shows: `vaultwire-memory enroll`, or `node "<program>" enroll`
- * for the absolute path of a host program bundle. See {@link programCommand} for the path rule.
+ * for the absolute path of a host program bundle. A published package gives `npx` instead. See {@link programCommand} for the path rule.
  */
 export function enrollCommand(program?: string): string {
 	return programCommand("enroll", program);
@@ -34,7 +44,7 @@ export function enrollCommand(program?: string): string {
 
 /**
  * Flush command that a host shows: `vaultwire-memory flush`, or `node "<program>" flush` for
- * the absolute path of a host program bundle. See {@link programCommand} for the path rule.
+ * the absolute path of a host program bundle. A published package gives `npx` instead. See {@link programCommand} for the path rule.
  */
 export function flushCommand(program?: string): string {
 	return programCommand("flush", program);

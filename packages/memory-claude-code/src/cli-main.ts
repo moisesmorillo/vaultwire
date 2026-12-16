@@ -4,6 +4,9 @@
  * has no checkout. The enroll notice of the hooks names this file.
  * @packageDocumentation
  */
+import { fileURLToPath } from "node:url";
 import { main } from "@vaultwire/memory-core";
 
-process.exitCode = await main(process.argv.slice(2));
+process.exitCode = await main(process.argv.slice(2), {
+	program: fileURLToPath(import.meta.url),
+});
