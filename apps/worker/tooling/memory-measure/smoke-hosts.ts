@@ -30,6 +30,8 @@
  * - Each host program gets a closed standard input, because Pi in print mode waits for its end.
  * - `--debug` prints one line per stage and host step: exit codes, signals and flags only.
  *   `--pair <writer>:<reader>` runs only the named pairs, to spend fewer model calls.
+ * - `--natural` runs three sessions per host and no pair (see `smoke-natural.ts`). The host then
+ *   has its file and shell tools in the synthetic repository.
  * - A host program that is not on `PATH` gets its pairs `skipped` with `host_not_installed`.
  *
  * Output: one JSON line and a table with each pair's status and reason code. It holds no prompt,
@@ -77,6 +79,14 @@ import {
 	smokeEnv,
 } from "@worker-tooling/memory-measure/smoke-isolation";
 import {
+	commitNaturalProject,
+	NATURAL_SCENARIOS,
+	type NaturalName,
+	naturalStatus,
+	proposeCalls,
+	writeNaturalProject,
+} from "@worker-tooling/memory-measure/smoke-natural";
+import {
 	debugLine,
 	type HostRunResult,
 	pairFact,
@@ -86,7 +96,7 @@ import {
 	stopHostPrograms,
 } from "@worker-tooling/memory-measure/smoke-options";
 import { waitForStaged } from "@worker-tooling/memory-measure/staged";
-import { countInVault } from "@worker-tooling/memory-measure/vault";
+import { countInVault, vaultTexts } from "@worker-tooling/memory-measure/vault";
 import {
 	issueVaultToken,
 	type LocalWorker,
@@ -119,6 +129,22 @@ interface PairResult {
 	status: "pass" | "fail" | "skipped";
 	/** Reason code of a skip or a failure. */
 	reason?: PairReason;
+}
+
+/** Result of one natural session. It holds counts only, never text of the model. */
+interface NaturalResult {
+	/** Host of the session. */
+	host: HostName;
+	/** Session name. */
+	session: NaturalName;
+	/** Session status. */
+	status: "pass" | "fail" | "skipped";
+	/** Reason code of a skip. */
+	reason?: PairReason;
+	/** `memory_propose` calls of the model. */
+	calls: number;
+	/** New notes in the vault. */
+	saved: number;
 }
 
 /** Whether `program` is on `PATH`. */
@@ -167,15 +193,16 @@ interface HostLoad {
 /**
  * Copy the Claude Code plugin manifest, the hooks and the fresh bundles into a temporary plugin
  * folder for `--plugin-dir`, and write the MCP config and the settings file next to it. The
- * copy has no `.mcp.json` and no skills: the MCP config starts the memory server, and the run
- * turns off slash commands.
+ * copy has no `.mcp.json`, because the MCP config starts the memory server. It has the skills of
+ * the package only with `skills`, because a pair run turns off slash commands.
  */
 async function claudeLoad(
 	work: string,
 	bundles: HostBundles,
+	skills: boolean,
 ): Promise<HostLoad> {
 	const root = join(work, "claude-plugin");
-	for (const name of [".claude-plugin", "hooks"])
+	for (const name of [".claude-plugin", "hooks", ...(skills ? ["skills"] : [])])
 		await cp(join(HOST_PACKAGES.claude, name), join(root, name), {
 			recursive: true,
 		});
@@ -252,7 +279,8 @@ async function addCodexCleanup(
  * Run one prompt on `host` in the synthetic `alpha` repository and return its answer text and
  * exit. The host gets the allow-listed environment of {@link smokeEnv} with the memory home, the
  * file secret store and the local CA, and the isolation flags of `smoke-isolation.ts`. A Codex
- * run first adds its rollout cleanup to `cleanup`.
+ * run first adds its rollout cleanup to `cleanup`. With `work`, the host also gets its file and
+ * shell tools, and the output is its JSON events.
  */
 async function prompt(
 	host: HostName,
@@ -262,6 +290,7 @@ async function prompt(
 	load: HostLoad,
 	cleanup: CleanupStack,
 	debug: (stage: string, fields: Parameters<typeof debugLine>[1]) => void,
+	work = false,
 ): Promise<HostRunResult> {
 	const memory = memoryEnv(isolated, { caPath });
 	const env = smokeEnv(process.env, memory);
@@ -276,6 +305,7 @@ async function prompt(
 				hookPath: join(load.path, "hook.js"),
 				mcpPath: join(load.path, "mcp.js"),
 				mcpEnv: env,
+				work,
 			}),
 			{ cwd, env, timeoutMs: HOST_PROMPT_TIMEOUT_MS },
 		);
@@ -289,8 +319,13 @@ async function prompt(
 					pluginDir: load.path,
 					mcpConfigPath: load.mcpConfigPath ?? "",
 					settingsPath: load.settingsPath ?? "",
+					work,
 				})
-			: piArgs({ prompt: text, extensionPath: load.path });
+			: piArgs({
+					prompt: text,
+					extensionPath: load.path,
+					...(work ? { workSkill: join(HOST_PACKAGES.pi, "skills") } : {}),
+				});
 	return runHostProgram(host, args, {
 		cwd,
 		env,
@@ -315,10 +350,12 @@ async function main(options: SmokeOptions): Promise<number> {
 		);
 	/** Hosts that a selected pair needs. */
 	const needed = HOSTS.filter((host) =>
-		HOSTS.some(
-			(other) =>
-				other !== host && (selected(host, other) || selected(other, host)),
-		),
+		options.natural
+			? (options.hosts ?? HOSTS).includes(host)
+			: HOSTS.some(
+					(other) =>
+						other !== host && (selected(host, other) || selected(other, host)),
+				),
 	);
 	const work = await mkdtemp(join(tmpdir(), "vw-measure-smoke-"));
 	const cleanup = new CleanupStack();
@@ -338,6 +375,7 @@ async function main(options: SmokeOptions): Promise<number> {
 		},
 	);
 	const results: PairResult[] = [];
+	const natural: NaturalResult[] = [];
 	try {
 		worker = await startLocalWorker({ directory: join(work, "worker") });
 		// Miniflare exits in its own signal listener. The cleanup stops the Worker itself.
@@ -399,13 +437,56 @@ async function main(options: SmokeOptions): Promise<number> {
 				isolated,
 				load:
 					host === "claude"
-						? await claudeLoad(work, bundles)
+						? await claudeLoad(work, bundles, options.natural)
 						: host === "codex"
 							? { path: bundles.dist }
 							: { path: bundles.extension ?? "" },
 			});
 		}
-		for (const writer of HOSTS)
+		if (options.natural)
+			for (const host of needed) {
+				const loaded = ready.get(host);
+				if (!loaded) {
+					for (const { name } of NATURAL_SCENARIOS)
+						natural.push({
+							host,
+							session: name,
+							status: "skipped",
+							reason: skipped.get(host) ?? "enroll_failed",
+							calls: 0,
+							saved: 0,
+						});
+					continue;
+				}
+				const repository = loaded.isolated.repositories.alpha;
+				await writeNaturalProject(repository);
+				commitNaturalProject(repository);
+				for (const scenario of NATURAL_SCENARIOS) {
+					const before = (await vaultTexts(worker, vaultToken)).length;
+					const { exit, output } = await prompt(
+						host,
+						scenario.prompt,
+						loaded.isolated,
+						worker.caPath,
+						loaded.load,
+						cleanup,
+						debug,
+						true,
+					);
+					await waitForStaged(loaded.isolated);
+					const saved = (await vaultTexts(worker, vaultToken)).length - before;
+					const result = {
+						host,
+						session: scenario.name,
+						status: naturalStatus(scenario, { exitCode: exit.code, saved }),
+						calls: proposeCalls(host, output),
+						saved,
+					};
+					debug("natural", { ...result, ...exit });
+					natural.push(result);
+				}
+			}
+		for (const writer of options.natural ? [] : HOSTS)
 			for (const reader of HOSTS) {
 				if (writer === reader || !selected(writer, reader)) continue;
 				const blocked = skipped.get(writer) ?? skipped.get(reader);
@@ -494,7 +575,13 @@ async function main(options: SmokeOptions): Promise<number> {
 		await worker?.stop();
 		cleaned = await cleanup.run();
 	}
-	process.stdout.write(`${JSON.stringify({ pairs: results })}\n`);
+	process.stdout.write(
+		`${JSON.stringify(options.natural ? { natural } : { pairs: results })}\n`,
+	);
+	for (const item of natural)
+		process.stdout.write(
+			`${item.host.padEnd(6)} ${item.session.padEnd(10)} ${item.status} calls=${item.calls} saved=${item.saved}${item.reason ? ` (${item.reason})` : ""}\n`,
+		);
 	for (const pair of results)
 		process.stdout.write(
 			`${pair.writer.padEnd(6)} -> ${pair.reader.padEnd(6)} ${pair.status}${pair.reason ? ` (${pair.reason})` : ""}\n`,
@@ -503,7 +590,9 @@ async function main(options: SmokeOptions): Promise<number> {
 		`cleanup: ${cleaned.removed} removed, ${cleaned.leftovers.length} left${cleaned.leftovers.length > 0 ? ` (${cleaned.leftovers.join(", ")})` : ""}\n`,
 	);
 	if (cleaned.leftovers.length > 0) return 1;
-	return results.some((pair) => pair.status === "fail") ? 1 : 0;
+	return [...results, ...natural].some((item) => item.status === "fail")
+		? 1
+		: 0;
 }
 
 process.exitCode = await main(parseSmokeArgs(process.argv.slice(2)));

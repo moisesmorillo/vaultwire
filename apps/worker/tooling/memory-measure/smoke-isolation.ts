@@ -97,6 +97,21 @@ export function claudeMcpConfig(mcpPath: string) {
 }
 
 /**
+ * Claude Code tools of a natural session. `ToolSearch` is there, because Claude Code then hides
+ * the text of each MCP tool that does not ask to load always, as in a real installation.
+ */
+const CLAUDE_WORK_TOOLS = [
+	"Bash",
+	"Read",
+	"Edit",
+	"Write",
+	"Glob",
+	"Grep",
+	"Skill",
+	"ToolSearch",
+] as const;
+
+/**
  * Claude Code arguments of one smoke prompt. `--setting-sources ""` loads no user, project or
  * local settings, so no user hook, plugin or permission rule loads. `--settings` adds only
  * {@link claudeSettings}. `--strict-mcp-config` with `--mcp-config` starts only the memory MCP
@@ -113,7 +128,12 @@ export function claudeArgs(options: {
 	pluginDir: string;
 	mcpConfigPath: string;
 	settingsPath: string;
+	/** Whether the session works in the repository: see {@link CLAUDE_WORK_TOOLS}. */
+	work?: boolean;
 }): string[] {
+	const memoryTools = ["memory_propose", "memory_recall"].map(
+		(name) => `mcp__${CLAUDE_MEMORY_SERVER}__${name}`,
+	);
 	return [
 		"-p",
 		options.prompt,
@@ -126,14 +146,17 @@ export function claudeArgs(options: {
 		options.mcpConfigPath,
 		"--plugin-dir",
 		options.pluginDir,
-		"--disable-slash-commands",
+		...(options.work ? [] : ["--disable-slash-commands"]),
 		"--tools",
-		"",
+		options.work ? CLAUDE_WORK_TOOLS.join(",") : "",
 		"--allowedTools",
 		[
-			`mcp__${CLAUDE_MEMORY_SERVER}__memory_propose`,
-			`mcp__${CLAUDE_MEMORY_SERVER}__memory_recall`,
+			...memoryTools,
+			...(options.work
+				? ["Read", "Edit", "Write", "Skill", "Bash(bun *)"]
+				: []),
 		].join(","),
+		...(options.work ? ["--output-format", "stream-json", "--verbose"] : []),
 	];
 }
 
@@ -145,6 +168,8 @@ export function claudeArgs(options: {
 export function piArgs(options: {
 	prompt: string;
 	extensionPath: string;
+	/** Skill folder of the memory package, for a session that works in the repository. */
+	workSkill?: string;
 }): string[] {
 	return [
 		"-p",
@@ -158,8 +183,16 @@ export function piArgs(options: {
 		"--no-approve",
 		"-e",
 		options.extensionPath,
-		"--tools",
-		"memory_propose,memory_recall",
+		...(options.workSkill === undefined
+			? ["--tools", "memory_propose,memory_recall"]
+			: [
+					"--skill",
+					options.workSkill,
+					"--tools",
+					"read,bash,edit,write,memory_propose,memory_recall",
+					"--mode",
+					"json",
+				]),
 		"--",
 		options.prompt,
 	];
@@ -234,6 +267,8 @@ export function codexArgs(options: {
 	hookPath: string;
 	mcpPath: string;
 	mcpEnv: Readonly<Record<string, string>>;
+	/** Whether the session can write in the repository. Default: the sandbox is read-only. */
+	work?: boolean;
 }): string[] {
 	const groups = packageHooks("codex");
 	const hooks = CODEX_EVENTS.flatMap((event) => [
@@ -249,7 +284,7 @@ export function codexArgs(options: {
 		"--ignore-user-config",
 		"--ignore-rules",
 		"--sandbox",
-		"read-only",
+		options.work ? "workspace-write" : "read-only",
 		"--enable",
 		"hooks",
 		"--dangerously-bypass-hook-trust",

@@ -11,7 +11,12 @@ import { describe, expect, it } from "vitest";
 
 describe("cross-host smoke options", () => {
 	it("runs every pair without debug output by default", () => {
-		expect(parseSmokeArgs([])).toEqual({ debug: false, pairs: null });
+		expect(parseSmokeArgs([])).toEqual({
+			debug: false,
+			pairs: null,
+			natural: false,
+			hosts: null,
+		});
 	});
 
 	it("reads --debug and repeated --pair options", () => {
@@ -23,7 +28,22 @@ describe("cross-host smoke options", () => {
 				{ writer: "claude", reader: "pi" },
 				{ writer: "pi", reader: "claude" },
 			],
+			natural: false,
+			hosts: null,
 		});
+	});
+
+	it("reads --natural and its hosts", () => {
+		expect(
+			parseSmokeArgs(["--natural", "--host", "pi", "--host", "codex"]),
+		).toMatchObject({ natural: true, hosts: ["pi", "codex"] });
+		expect(() => parseSmokeArgs(["--natural", "--host", "x"])).toThrow(
+			/--host/,
+		);
+		expect(() => parseSmokeArgs(["--host", "pi"])).toThrow(/--natural/);
+		expect(() => parseSmokeArgs(["--natural", "--pair", "pi:codex"])).toThrow(
+			/--pair/,
+		);
 	});
 
 	it("refuses an unknown option, an unknown host and a pair of one host", () => {
