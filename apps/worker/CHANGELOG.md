@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.27.3](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.27.2...worker-v2.27.3) (2026-12-16)
+
+
+### Bug Fixes
+
+* **worker:** give old memory records their local vector (OAB-76.20) ([8e67c54](https://github.com/moisesmorillo/vaultwire/commit/8e67c547cd0853ba03cb110bd1adf856493be760))
+
 ## [2.27.2](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.27.1...worker-v2.27.2) (2026-12-16)
 
 
