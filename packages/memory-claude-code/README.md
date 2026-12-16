@@ -15,9 +15,10 @@ through the shared core `@vaultwire/memory-core`:
   network. The next prompt shows the results one time.
 - `PostToolUse` and `PostToolUseFailure` for `Bash` record each finished command and its
   outcome, as evidence for `test` candidates. The plugin keeps no tool output.
-- `PostToolUseFailure` also recalls the memory of a new error and adds it as context. **Filtered
-  terms of the failed output go to your Worker and to Workers AI.** See "Recall after a failed
-  command" in the README of `@vaultwire/memory-core`.
+- `PostToolUseFailure` also recalls the memory of a new error and adds it as context. **Public
+  error names, tracked paths and tracked test names of the failed output go to your Worker and to
+  Workers AI.** No other output text does. See "Recall after a failed command" in the README of
+  `@vaultwire/memory-core`. A subagent shares the two recalls of the turn with its parent.
 - The plugin MCP server gives the model `memory_propose` (staging only) and `memory_recall`. Both
   tools ask Claude Code to load them always (`anthropic/alwaysLoad`). Without that, Claude Code
   shows the model only their names.

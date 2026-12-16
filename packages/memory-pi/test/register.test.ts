@@ -737,7 +737,9 @@ describe("registerMemoryExtension", () => {
 			],
 			structuredContent: { exit_code: 2 },
 		});
+		expect(ctx.notices).toEqual([{ message: "LIMIT", level: "info" }]);
 		expect(vi.mocked(core.workRecall).mock.calls[0]?.[1]).toMatchObject({
+			command: "make build",
 			output: expect.stringContaining("ERR_VALVE_SHUT"),
 			startedAt: 1234.5,
 		});

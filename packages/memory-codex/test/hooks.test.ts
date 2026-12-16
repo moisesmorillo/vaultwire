@@ -16,7 +16,6 @@ import {
 	readProjectRecord,
 } from "@memory-codex/project-directory";
 import { readCommandExitCode } from "@memory-codex/rollout";
-import { EXIT_CODE_RETRY_MS } from "@memory-codex/test-runs";
 import {
 	automaticRecall,
 	enroll,
@@ -30,6 +29,7 @@ import {
 import {
 	EPOCH,
 	enrolledService,
+	type FakeReply,
 	freezeMonotonic,
 	handshakeReply,
 	MEMORY_A,
@@ -136,7 +136,6 @@ function environment(
 		startedAt: overrides.startedAt ?? freezeMonotonic(runtime),
 		enrollCommand: ENROLL,
 		codexHome: codex?.home ?? "/nowhere",
-		retryDelayMs: 1,
 		startRetry: () => {},
 		alive: (pid) => pid === CODEX_PID,
 		...overrides,
@@ -459,28 +458,29 @@ describe("handleHook in a bound repository", () => {
 		expect(reads).toEqual(["exec-test"]);
 	});
 
-	it("retries the exit code read once after the retry wait", async () => {
+	it("does not wait for an absent exit code, and reads it again at the next event", async () => {
 		const { runtime, repository } = await enrolledService({
 			"POST /memory/v1/recall": () => recallReply([]),
 		});
 		const codex = await codexHome();
-		const reads: number[] = [];
+		const reads: string[] = [];
 		const env = environment(runtime, codex, {
-			retryDelayMs: 60,
-			readExitCode: async () => {
-				reads.push(performance.now());
+			readExitCode: async (query) => {
+				reads.push(query.toolUseId);
 				return reads.length === 1 ? undefined : 0;
 			},
 		});
-		await prompt(env, repository.path, SID_A, codex);
-		await post(env, repository.path, SID_A, "bun run test", "exec-1", codex);
-		expect(reads).toHaveLength(2);
-		expect((reads[1] ?? 0) - (reads[0] ?? 0)).toBeGreaterThanOrEqual(55);
+		const cwd = repository.path;
+		await prompt(env, cwd, SID_A, codex);
+		await post(env, cwd, SID_A, "bun run test", "exec-1", codex);
+		expect(reads).toEqual(["exec-1"]);
+		expect(await readPendingRuns(runtime, keyOf(SID_A))).toHaveLength(1);
+		await post(env, cwd, SID_A, "ls", "exec-2", codex);
+		expect(reads).toEqual(["exec-1", "exec-1"]);
 		expect(await readPendingRuns(runtime, keyOf(SID_A))).toEqual([]);
-		expect(
-			await proposal(runtime, repository.path, SID_A, "bun run test", "pass"),
-		).toBe("staged");
-		expect(EXIT_CODE_RETRY_MS).toBe(150);
+		expect(await proposal(runtime, cwd, SID_A, "bun run test", "pass")).toBe(
+			"staged",
+		);
 	});
 
 	it("starts a retry for the staged entries of a stopped Codex process, one time per thread", async () => {
@@ -981,23 +981,27 @@ describe("handleHook in a bound repository", () => {
 	});
 });
 
+/** Reply with the memory of the fixture failure. */
+const KNOWN = recallReply([
+	{
+		memory_id: MEMORY_A,
+		condition: "When ERR_VALVE_SHUT stops a build",
+		conclusion: "Start the valve daemon.",
+	},
+]);
+
+/** Reply of a service that reached its recall limit. */
+const CAPPED: FakeReply = {
+	status: 429,
+	body: { error: "capped", message: "No." },
+};
+
 describe("recall during work", () => {
 	/** Open turn of thread A whose service knows one memory after the first prompt. */
-	async function workFixture() {
+	async function workFixture(reply: FakeReply = KNOWN) {
 		let calls = 0;
 		const fixture = await enrolledService({
-			"POST /memory/v1/recall": () =>
-				recallReply(
-					calls++ === 0
-						? []
-						: [
-								{
-									memory_id: MEMORY_A,
-									condition: "When ERR_VALVE_SHUT stops a build",
-									conclusion: "Start the valve daemon.",
-								},
-							],
-				),
+			"POST /memory/v1/recall": () => (calls++ === 0 ? recallReply([]) : reply),
 		});
 		const codex = await codexHome();
 		let reads = 0;
@@ -1039,6 +1043,13 @@ describe("recall during work", () => {
 				hookEventName: "PostToolUse",
 				additionalContext: expect.stringContaining("Start the valve daemon."),
 			},
+		});
+	});
+
+	it("tells the user when a failure finds the recall limit", async () => {
+		const { run } = await workFixture(CAPPED);
+		expect(await run("exec-1", "Error: ERR_VALVE_SHUT\n", 2)).toEqual({
+			systemMessage: expect.stringContaining("recall limit"),
 		});
 	});
 
@@ -1101,6 +1112,17 @@ describe("recall during work", () => {
 		expect(
 			service.seen.filter((item) => item.path === "/memory/v1/recall"),
 		).toHaveLength(1);
+	});
+
+	it("does not wait for the exit code of a command with an error in its output", async () => {
+		const { run, reads, service } = await workFixture();
+		expect(await run("exec-1", "ERR_VALVE_SHUT", undefined)).toBeUndefined();
+		expect(reads()).toBe(1);
+		// The same error of a later failed command is still new.
+		expect(await run("exec-2", "ERR_VALVE_SHUT", 1)).toBeDefined();
+		expect(
+			service.seen.filter((item) => item.path === "/memory/v1/recall"),
+		).toHaveLength(2);
 	});
 
 	it("reads the rollout only for a signature or a test command, and one time", async () => {

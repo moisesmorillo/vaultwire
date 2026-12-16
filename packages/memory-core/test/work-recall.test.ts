@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { settlePendingFlush } from "@memory-core/flush";
 import { automaticRecall, deliberateRecall } from "@memory-core/recall";
 import { currentSession } from "@memory-core/session";
 import {
@@ -8,10 +9,12 @@ import {
 	MEMORY_A,
 	MEMORY_B,
 	recallReply,
+	trackFiles,
 } from "@memory-core/test-fixtures/service";
 import { WORK_RECALL_DEADLINE_MS, workRecall } from "@memory-core/work-recall";
 import { describe, expect, it } from "vitest";
-import { FACTS, FAILURES } from "./fixtures/failures";
+import { FACTS, FAILURES, FILES } from "./fixtures/failures";
+import { LEAKS } from "./fixtures/leaks";
 
 /** Path of the recall route. */
 const RECALL = "/memory/v1/recall";
@@ -26,6 +29,9 @@ const SNIPPET = {
 /** Output of the fixture failure. */
 const OUTPUT = "Exit code 1\nERR_VALVE_SHUT at src/valve/open.ts:12";
 
+/** Command of the fixture failure, a known test runner. */
+const COMMAND = "bun test";
+
 /** Enrolled session with one open turn, whose prompt names no failure. */
 async function openTurn(
 	reply: FakeHandler,
@@ -39,13 +45,20 @@ async function openTurn(
 		hostSessionId: "session-0001",
 		cwd: repository.path,
 	};
+	await trackFiles(repository.path, FILES);
 	const startedAt = freezeMonotonic(runtime);
 	/** Open the turn `turnId` with `text`. */
 	const turn = (turnId: string, text = prompt) =>
 		automaticRecall(runtime, { ...session, turnId, prompt: text, startedAt });
 	/** Run one recall for the failed command output `output`. */
 	const fail = (output = OUTPUT, failed?: () => Promise<boolean>) =>
-		workRecall(runtime, { ...session, output, startedAt, failed });
+		workRecall(runtime, {
+			...session,
+			command: COMMAND,
+			output,
+			startedAt,
+			failed,
+		});
 	await turn("turn-1");
 	/** Bodies of the recall requests after the prompt of the first turn. */
 	const requests = () =>
@@ -102,6 +115,19 @@ describe("workRecall", () => {
 		);
 		expect(await fail()).toEqual({});
 		expect(requests()).toHaveLength(0);
+	});
+
+	it("does not repeat the terms of the memory tool", async () => {
+		const { runtime, session, fail, requests } = await openTurn(() =>
+			recallReply([]),
+		);
+		await deliberateRecall(
+			runtime,
+			session,
+			"ERR_VALVE_SHUT src/valve/open.ts",
+		);
+		expect(await fail()).toEqual({});
+		expect(requests()).toHaveLength(1);
 	});
 
 	it("recalls the terms of a prompt whose recall failed", async () => {
@@ -199,7 +225,7 @@ describe("workRecall", () => {
 			body: {},
 		}));
 		expect(await fail()).toEqual({});
-		const input = { output: OUTPUT, startedAt: 0 };
+		const input = { command: COMMAND, output: OUTPUT, startedAt: 0 };
 		expect(
 			await workRecall(runtime, {
 				...session,
@@ -229,7 +255,12 @@ describe("workRecall", () => {
 				? recallReply([])
 				: { status: 401, body: { error: "revoked", message: "No." } },
 		);
-		const input = { ...session, startedAt: 0, enrollCommand: "node x enroll" };
+		const input = {
+			...session,
+			command: COMMAND,
+			startedAt: 0,
+			enrollCommand: "node x enroll",
+		};
 		const first = await workRecall(runtime, { ...input, output: OUTPUT });
 		expect(first.warning).toContain("node x enroll");
 		const output = "error: ERR_CASE_TWO";
@@ -246,12 +277,108 @@ describe("workRecall", () => {
 		runtime.monotonic = undefined;
 		const startedAt = performance.now() - WORK_RECALL_DEADLINE_MS + 200;
 		expect(
-			await workRecall(runtime, { ...session, output: OUTPUT, startedAt }),
+			await workRecall(runtime, {
+				...session,
+				command: COMMAND,
+				output: OUTPUT,
+				startedAt,
+			}),
 		).toEqual({});
 		expect(performance.now() - startedAt).toBeLessThan(
 			WORK_RECALL_DEADLINE_MS + 300,
 		);
 	});
+
+	it("waits at most one second", () => {
+		expect(WORK_RECALL_DEADLINE_MS).toBe(1_000);
+	});
+
+	it("gives the terms back after a late answer, and does not count the snippet as seen", async () => {
+		let calls = 0;
+		const { runtime, session, fail } = await openTurn(() =>
+			calls++ === 1
+				? { ...recallReply([SNIPPET]), delayMs: 600 }
+				: recallReply(calls === 1 ? [] : [SNIPPET]),
+		);
+		const startedAt = freezeMonotonic(runtime);
+		expect(
+			await workRecall(runtime, {
+				...session,
+				command: COMMAND,
+				output: OUTPUT,
+				startedAt: startedAt - WORK_RECALL_DEADLINE_MS + 400,
+			}),
+		).toEqual({});
+		await settlePendingFlush(5_000);
+		const state = await currentSession(runtime, session);
+		expect(state?.recalled_fingerprints).toEqual([]);
+		expect((await fail()).context).toContain(SNIPPET.conclusion);
+	});
+
+	it("gives the terms back for an answer that comes when the time is over", async () => {
+		let calls = 0;
+		const { runtime, session, fail } = await openTurn(() =>
+			calls++ === 1
+				? { ...recallReply([SNIPPET]), delayMs: 600 }
+				: recallReply(calls === 1 ? [] : [SNIPPET]),
+		);
+		const { fetch } = runtime;
+		// A network that does not stop for a signal still gives the late answer.
+		runtime.fetch = (input, init) => fetch(input, { ...init, signal: null });
+		expect(
+			await workRecall(runtime, {
+				...session,
+				command: COMMAND,
+				output: OUTPUT,
+				startedAt: 400 - WORK_RECALL_DEADLINE_MS,
+			}),
+		).toEqual({});
+		await settlePendingFlush(5_000);
+		expect((await fail()).context).toContain(SNIPPET.conclusion);
+	});
+
+	it("sends nothing for a test name or a path that Git does not track", async () => {
+		const { fail, requests } = await openTurn(afterPrompt(SNIPPET));
+		await fail("(fail) greets Maria Lopez at noon\nTS2339 in src/lopez.ts");
+		expect(requests()).toHaveLength(0);
+		await fail("(fail) refuses a stale etag\nTS2339 in src/valve/open.ts");
+		expect(requests()[0]?.query).toBe(
+			"TS2339 refuses a stale etag src/valve/open.ts",
+		);
+	});
+
+	it("sends nothing when no memory could belong to the failure", async () => {
+		const { fail, requests } = await openTurn(afterPrompt(SNIPPET));
+		await fail("ENOENT: no such file\nTypeError: x");
+		await fail("src/valve/open.ts:14:3 - error: no table");
+		expect(requests()).toHaveLength(0);
+	});
+
+	it("makes a lost recall new again, and keeps an answered one covered", async () => {
+		let calls = 0;
+		const { fail, requests } = await openTurn(() =>
+			calls++ === 1 ? { status: 500, body: {} } : recallReply([]),
+		);
+		await fail();
+		await fail();
+		expect(requests()).toHaveLength(2);
+		await fail();
+		expect(requests()).toHaveLength(2);
+	});
+});
+
+describe("data flow of recall during work", () => {
+	it.each(Object.entries(LEAKS))(
+		"sends nothing of the value: %s",
+		async (_name, { output, secret }) => {
+			const { fail, requests } = await openTurn(afterPrompt());
+			await fail(`${output}\nerror: ERR_VALVE_SHUT`);
+			expect(requests()).toHaveLength(1);
+			expect(requests()[0]?.query).toBe("ERR_VALVE_SHUT");
+			const body = JSON.stringify(requests());
+			for (const part of secret) expect(body).not.toContain(part);
+		},
+	);
 });
 
 describe("precision of recall during work", () => {

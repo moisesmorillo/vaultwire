@@ -230,8 +230,8 @@ async function dispatch(
 /**
  * Record one finished shell run as test evidence, and recall the memory of a new failure in its
  * `output`. The event does not say that a command failed. So the recall reads the exit code from
- * the rollout, but only for an output with a new failure signature. A run without an exit code
- * gets no recall.
+ * the rollout one time, and only for an output with a possible new failure term. A run without an
+ * exit code gets no recall and does not wait, so a passed command never waits.
  */
 async function shellRun(
 	run: PendingRun,
@@ -247,6 +247,7 @@ async function shellRun(
 			sessionKey: context.sessionKey,
 			hostSessionId: context.hostSessionId,
 			cwd: context.cwd,
+			command: run.command,
 			output,
 			startedAt: environment.startedAt,
 			enrollCommand: environment.enrollCommand,

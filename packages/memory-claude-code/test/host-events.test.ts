@@ -13,6 +13,7 @@ import {
 } from "@vaultwire/memory-core";
 import {
 	enrolledService,
+	type FakeReply,
 	MEMORY_A,
 	recallReply,
 } from "@vaultwire/memory-core/testing";
@@ -214,23 +215,27 @@ describe("host_event in the memory MCP server", () => {
 	});
 });
 
+/** Reply with the memory of the fixture failure. */
+const KNOWN = recallReply([
+	{
+		memory_id: MEMORY_A,
+		condition: "When ERR_VALVE_SHUT stops a build",
+		conclusion: "Start the valve daemon.",
+	},
+]);
+
+/** Reply of a service that reached its recall limit. */
+const CAPPED: FakeReply = {
+	status: 429,
+	body: { error: "capped", message: "No." },
+};
+
 describe("recall during work", () => {
 	/** Enrolled session whose service knows one memory after the first prompt. */
-	async function workFixture() {
+	async function workFixture(reply: FakeReply = KNOWN) {
 		let calls = 0;
 		const fixture = await enrolledService({
-			"POST /memory/v1/recall": () =>
-				recallReply(
-					calls++ === 0
-						? []
-						: [
-								{
-									memory_id: MEMORY_A,
-									condition: "When ERR_VALVE_SHUT stops a build",
-									conclusion: "Start the valve daemon.",
-								},
-							],
-				),
+			"POST /memory/v1/recall": () => (calls++ === 0 ? recallReply([]) : reply),
 		});
 		const handle = createHostEvents({
 			runtime: fixture.runtime,
@@ -268,6 +273,13 @@ describe("recall during work", () => {
 		});
 		expect(JSON.stringify(service.seen)).not.toContain("make build");
 		expect(await fail()).toBeUndefined();
+	});
+
+	it("tells the user when a failure finds the recall limit", async () => {
+		const { fail } = await workFixture(CAPPED);
+		expect(await fail()).toEqual({
+			systemMessage: expect.stringContaining("recall limit"),
+		});
 	});
 
 	it("does nothing for a passed, stopped or background command, or another tool", async () => {

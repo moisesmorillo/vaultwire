@@ -5,7 +5,6 @@
  * `MAX_PENDING_RUNS` per thread.
  * @packageDocumentation
  */
-import { setTimeout as sleep } from "node:timers/promises";
 import {
 	type PendingRun,
 	readPendingRuns,
@@ -19,9 +18,6 @@ import {
 	type SessionContext,
 } from "@vaultwire/memory-core";
 
-/** Wait before the one retry of an exit code read, in milliseconds. */
-export const EXIT_CODE_RETRY_MS = 150;
-
 /** Reader of the exit code of one shell command, as {@link readCommandExitCode}. */
 export type ExitCodeReader = typeof readCommandExitCode;
 
@@ -29,8 +25,6 @@ export type ExitCodeReader = typeof readCommandExitCode;
 export interface TestRunOptions {
 	/** Codex home, the root of the rollout files. The default is `$CODEX_HOME`, else `~/.codex`. */
 	codexHome?: string;
-	/** Wait before the exit code retry. The default is {@link EXIT_CODE_RETRY_MS}. */
-	retryDelayMs?: number;
 	/** Exit code reader. The default is {@link readCommandExitCode}. */
 	readExitCode?: ExitCodeReader;
 }
@@ -66,9 +60,9 @@ async function record(
 }
 
 /**
- * Reader of the exit code of one shell run. The first call reads the rollout, with one retry
- * after the retry wait. Later calls give the same result, so two users of the code read the
- * rollout one time.
+ * Reader of the exit code of one shell run. The first call reads the rollout, and later calls
+ * give the same result. It does not wait for an absent code: Codex writes the code before it
+ * sends the hook event (40 of 40 commands, probe with 0.177.4, 2026-12-15).
  */
 export function exitCodeReader(
 	run: PendingRun,
@@ -76,16 +70,11 @@ export function exitCodeReader(
 	options: TestRunOptions,
 ): () => Promise<number | undefined> {
 	let reading: Promise<number | undefined> | undefined;
-	/** Read the code, and read it again after the wait when it is absent. */
-	const read = async () => {
-		if (run.transcript_path === "") return undefined;
-		const code = await exitCodeOf(run, context, options);
-		if (code !== undefined) return code;
-		await sleep(options.retryDelayMs ?? EXIT_CODE_RETRY_MS);
-		return exitCodeOf(run, context, options);
-	};
 	return () => {
-		reading ??= read();
+		reading ??=
+			run.transcript_path === ""
+				? Promise.resolve(undefined)
+				: exitCodeOf(run, context, options);
 		return reading;
 	};
 }

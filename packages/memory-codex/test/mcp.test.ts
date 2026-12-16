@@ -88,7 +88,6 @@ function hookEnv(
 		enrollCommand: "vaultwire-memory enroll",
 		flushCommand: "vaultwire-memory flush",
 		codexHome: codex.home,
-		retryDelayMs: 1,
 		startRetry: () => {},
 		alive: () => true,
 	};

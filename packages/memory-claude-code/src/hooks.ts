@@ -477,6 +477,7 @@ async function dispatch(
 				observed,
 				workRecall(runtime, {
 					...context,
+					command: run.command,
 					output: payload.error ?? "",
 					startedAt: environment.startedAt,
 					enrollCommand: environment.enrollCommand,

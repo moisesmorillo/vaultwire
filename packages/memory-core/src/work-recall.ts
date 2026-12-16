@@ -8,6 +8,8 @@
 import { performance } from "node:perf_hooks";
 import { activeBinding, sessionIdentity } from "@memory-core/binding";
 import {
+	candidateTexts,
+	failureCandidates,
 	failureSignature,
 	matchesFailure,
 } from "@memory-core/failure-signature";
@@ -26,17 +28,18 @@ import {
 import type { MemoryRuntime } from "@memory-core/runtime";
 import { recall } from "@memory-core/service";
 import {
-	currentSession,
 	type SessionContext,
 	textFingerprint,
 	updateSession,
 } from "@memory-core/session";
+import { TRACKED_TEXT_TIMEOUT_MS } from "@memory-core/tracked-text";
 import {
 	claimTerms,
 	newTerms,
 	releaseTerms,
 	reserveSnippets,
 } from "@memory-core/work-state";
+import type { MemorySnippet } from "@vaultwire/protocol";
 
 /** Longest wait of a failed command for its recall, in milliseconds. */
 export const WORK_RECALL_DEADLINE_MS = 1_000;
@@ -46,7 +49,9 @@ const MAX_WORK_SNIPPETS = 3;
 
 /** One failed shell command of the session. */
 export interface FailedCommand extends SessionContext {
-	/** Command output. Only its filtered signature terms leave the machine. */
+	/** Command text. It decides whether the output can name a failed test, and it stays local. */
+	command: string;
+	/** Command output. Only the terms of its {@link failureSignature} leave the machine. */
 	output: string;
 	/** Time of the host event on the runtime's monotonic clock. */
 	startedAt: number;
@@ -61,8 +66,8 @@ export interface FailedCommand extends SessionContext {
 
 /** Result of the work before the deadline check. */
 interface FailureWork {
-	/** Reference block for the model. */
-	context?: string;
+	/** Memory of the failure, and the index of the turn that can receive it. */
+	found?: { turn: number; snippets: MemorySnippet[] };
 	/** Why the service gave nothing, when the user must know it. */
 	stop?: StopReason;
 }
@@ -75,7 +80,7 @@ interface FailureWork {
  *   failure of the session is not new.
  * - The request uses one of the two deliberate recalls of the turn.
  * - A snippet enters only when it passes {@link matchesFailure} and the session does not have it.
- * - A request without an answer makes the terms new again.
+ * - A request without an answer before the deadline makes the terms new again.
  *
  * It opens no turn and it starts no session state. It never throws.
  */
@@ -95,30 +100,84 @@ export async function workRecall(
 		signal.addEventListener("abort", () => resolve({}), { once: true });
 	});
 	const winner: FailureWork = await Promise.race([work, expired]);
-	const { stop, ...outcome } = winner;
-	const warning = await stopLine(runtime, command, stop, command.enrollCommand);
-	return warning ? { ...outcome, warning } : outcome;
+	const context = winner.found
+		? await deliver(runtime, command, winner.found).catch(() => undefined)
+		: undefined;
+	const warning = await stopLine(
+		runtime,
+		command,
+		winner.stop,
+		command.enrollCommand,
+	);
+	return { ...(context ? { context } : {}), ...(warning ? { warning } : {}) };
 }
 
-/** Body of {@link workRecall}. It checks `signal` before it gives a snippet. */
+/**
+ * Record the snippets of `found` in the session and return their reference block. It runs only
+ * for a result before the deadline, so a late snippet never counts as seen. It leaves out a
+ * snippet that the session got in the meantime, and each one over {@link MAX_WORK_SNIPPETS}.
+ */
+async function deliver(
+	runtime: MemoryRuntime,
+	command: FailedCommand,
+	found: NonNullable<FailureWork["found"]>,
+): Promise<string | undefined> {
+	const context: SessionContext = { ...sessionOf(command), attach: true };
+	let snippets: MemorySnippet[] = [];
+	await updateSession(runtime, context, async (current) => {
+		const unseen = found.snippets.filter(
+			(snippet) =>
+				!current.recalled_fingerprints.includes(
+					textFingerprint(snippet.conclusion),
+				),
+		);
+		const given = await reserveSnippets(
+			runtime,
+			context,
+			found.turn,
+			unseen.length,
+			MAX_WORK_SNIPPETS,
+		);
+		snippets = unseen.slice(0, given);
+		return rememberRecalled(current, snippets);
+	});
+	return formatReference(snippets);
+}
+
+/** Session fields of `command`, without its output and its command text. */
+function sessionOf(command: FailedCommand): SessionContext {
+	const { sessionKey, hostSessionId, cwd } = command;
+	return { sessionKey, hostSessionId, cwd };
+}
+
+/**
+ * Body of {@link workRecall}. The output filter starts Git only for a possible new term of a
+ * failed command. Every end without an answer before the deadline gives the terms back.
+ */
 async function recallFailure(
 	runtime: MemoryRuntime,
 	command: FailedCommand,
 	timeoutMs: number,
 	signal: AbortSignal,
 ): Promise<FailureWork> {
-	const context: SessionContext = {
-		sessionKey: command.sessionKey,
-		hostSessionId: command.hostSessionId,
-		cwd: command.cwd,
-		attach: true,
-	};
-	const signature = failureSignature(command.output, command.cwd);
-	const terms = signature.map((term) => term.text);
-	if ((await newTerms(runtime, context, terms)).length === 0) return {};
+	const context: SessionContext = { ...sessionOf(command), attach: true };
+	const candidates = failureCandidates(
+		command.output,
+		command.cwd,
+		command.command,
+	);
+	const possible = candidateTexts(candidates);
+	if ((await newTerms(runtime, context, possible)).length === 0) return {};
 	const active = await activeBinding(runtime, context.cwd);
 	if (!active.ok) return {};
 	if (command.failed && !(await command.failed())) return {};
+	const signature = await failureSignature(
+		candidates,
+		command.cwd,
+		Math.min(TRACKED_TEXT_TIMEOUT_MS, Math.ceil(timeoutMs)),
+	);
+	if (signature.length === 0 || signal.aborted) return {};
+	const terms = signature.map((term) => term.text);
 	const fresh = await claimTerms(runtime, context, terms);
 	if (fresh.length === 0) return {};
 	/** Give the terms back, so a later failure can try again. */
@@ -156,33 +215,18 @@ async function recallFailure(
 			request: { query, session: context.hostSessionId, turn: claim.turn },
 		});
 		if (!result.ok) return giveBack(refusalStop(runtime, token, result));
+		const snippets = result.value.snippets.filter((snippet) =>
+			matchesFailure(
+				`${snippet.condition}\n${snippet.conclusion}`,
+				signature,
+				new Set(fresh),
+			),
+		);
+		// No wait may follow this check, because the caller drops a result after the deadline.
 		if (signal.aborted) return giveBack();
-		const known = new Set(
-			(await currentSession(runtime, context))?.recalled_fingerprints,
-		);
-		const matches = result.value.snippets.filter(
-			(snippet) =>
-				!known.has(textFingerprint(snippet.conclusion)) &&
-				matchesFailure(
-					`${snippet.condition}\n${snippet.conclusion}`,
-					signature,
-					new Set(fresh),
-				),
-		);
-		if (matches.length === 0 || signal.aborted) return {};
-		const given = await reserveSnippets(
-			runtime,
-			context,
-			claim.turn,
-			matches.length,
-			MAX_WORK_SNIPPETS,
-		);
-		const snippets = matches.slice(0, given);
-		if (snippets.length === 0) return {};
-		await updateSession(runtime, context, (current) =>
-			rememberRecalled(current, snippets),
-		);
-		return { context: formatReference(snippets) };
+		return snippets.length === 0
+			? {}
+			: { found: { turn: claim.turn, snippets } };
 	} catch {
 		return giveBack();
 	}

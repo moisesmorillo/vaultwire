@@ -5,6 +5,7 @@
  * path, or a text that `findMemoryTextHazard` refuses.
  * @packageDocumentation
  */
+import { isFailureCode } from "@memory-core/failure-names";
 import {
 	findMemoryTextHazard,
 	isMemoryIdentifier,
@@ -50,10 +51,37 @@ const SECRET_LABELS = new Set([
 	"clave",
 	"credencial",
 	"credenciales",
+	"credential",
+	"passphrase",
+	"pw",
 ]);
 
-/** Words between a secret label and its value, such as `is` in "the token is X". */
-const LABEL_LINKS = new Set(["is", "are", "was", "es", "era", "=", ":", "->"]);
+/** Secret words that a name can hold without a separator, as in `PGPASSWORD`. */
+const JOINED_LABEL = /(?:password|passwd|passphrase|secret|apikey|token)s?$/;
+
+/**
+ * Whether the name `name` labels a secret: one of its segments is a secret word. The segments
+ * stand between `_`, `-`, `.` and the capitals of `camelCase`, so `DB_PASSWORD`, `--password`
+ * and `authToken` are labels and `keyboard` is none.
+ */
+export function isSecretLabel(name: string): boolean {
+	if (SECRET_LABELS.has(name.toLowerCase())) return true;
+	return name
+		.replace(/(\p{Ll}|\d)(\p{Lu})/gu, "$1_$2")
+		.replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1_$2")
+		.toLowerCase()
+		.split(/[_.-]+/)
+		.map((segment) => segment.replace(/\d+$/, ""))
+		.some(
+			(segment) =>
+				SECRET_LABELS.has(segment) ||
+				SECRET_LABELS.has(segment.replace(/s$/, "")) ||
+				JOINED_LABEL.test(segment),
+		);
+}
+
+/** Words between a secret label and its value, such as `is` in "the token is X". `=` and `:` also link. */
+const LABEL_LINKS = new Set(["is", "are", "was", "es", "era", "->"]);
 
 /**
  * Whether `hazard` is a secret or credential class. `tool_instruction` is not: a prompt that
@@ -81,20 +109,53 @@ export function isSafeTerm(term: string): boolean {
 	);
 }
 
+/** One raw word as a name, an optional `:` or `=`, and the text after it. */
+const ASSIGNMENT = /^["'`([{]*([\p{L}\p{N}_.-]+)["'`]*(?:([:=]+)(.*))?$/su;
+
+/**
+ * Whether `name` in a prompt labels the word after it. An assignment makes each secret name a
+ * label. Without one, a name such as `refreshToken` is normal text of a request. So only a
+ * secret word, an option such as `--db-password` and an upper-case name count.
+ */
+function labelsNextWord(name: string, assigned: boolean): boolean {
+	if (!isSecretLabel(name) || isFailureCode(name)) return false;
+	return (
+		assigned ||
+		SECRET_LABELS.has(name.toLowerCase()) ||
+		/^--?[a-z]/.test(name) ||
+		/^[A-Z][A-Z0-9_]*$/.test(name)
+	);
+}
+
 /**
  * Reader of raw words in text order. It returns `true` for a word that a secret label names as
- * its value, also with a link word such as `is` between them.
+ * its value: the word after the label, also with a link word such as `is` between them, a value
+ * in the word of the label, and each word of a quoted value.
  */
-export function secretValueFilter(): (raw: string) => boolean {
+function secretValueFilter(): (raw: string) => boolean {
 	let afterLabel = false;
+	let quote: string | undefined;
+	/** Keep the quote that opens `value` until a later word closes it. */
+	const openQuote = (value: string) => {
+		const mark = /^["'`]/.exec(value)?.[0];
+		if (mark !== undefined && !value.slice(1).includes(mark)) quote = mark;
+	};
 	return (raw) => {
-		const label = labelKey(raw);
-		if (afterLabel) {
-			afterLabel = LABEL_LINKS.has(label);
+		if (quote !== undefined) {
+			if (raw.includes(quote)) quote = undefined;
 			return true;
 		}
-		afterLabel = SECRET_LABELS.has(label);
-		return false;
+		if (afterLabel) {
+			const key = labelKey(raw);
+			afterLabel = key === "" || LABEL_LINKS.has(key);
+			openQuote(raw);
+			return true;
+		}
+		const [, name = "", assigned, value = ""] = ASSIGNMENT.exec(raw) ?? [];
+		if (!labelsNextWord(name, assigned !== undefined)) return false;
+		afterLabel = value === "";
+		openQuote(value);
+		return value !== "";
 	};
 }
 

@@ -1,97 +1,296 @@
 import {
+	candidateTexts,
+	type FailureTerm,
+	failureCandidates,
 	failureSignature,
 	holdsTerm,
 	matchesFailure,
 } from "@memory-core/failure-signature";
+import type { CommandRunner } from "@memory-core/secrets";
+import { makeRepository, trackFiles } from "@memory-core/test-fixtures/service";
 import { describe, expect, it } from "vitest";
+import { LEAKS } from "./fixtures/leaks";
 
 /** Checkout of the fixture failures. */
 const CWD = "/home/dev/alpha";
 
-/** Term texts of the signature of `output`. */
-function terms(output: string): string[] {
-	return failureSignature(output, CWD).map((term) => term.text);
+/** Candidates of `output` from a known test runner. */
+function read(output: string, command = "bun test") {
+	return failureCandidates(output, CWD, command);
 }
 
-describe("failureSignature", () => {
+/** Candidate texts of `output` that need no check of Git. */
+function names(output: string): string[] {
+	const { codes, classes } = read(output);
+	return [...codes, ...classes];
+}
+
+describe("failureCandidates", () => {
 	it("takes codes, exception classes and paths without a line number", () => {
 		expect(
-			terms(
-				"Exit code 1\nPaymentDeclinedError: PAY_4417 at src/valve/open.ts:12:5\n    code: 'ERR_VALVE_SHUT'",
+			read(
+				`PaymentDeclinedError: at src/valve/open.ts:12:5\n    code: 'ERR_VALVE_SHUT'\nat file://${CWD}/src/run.ts:3:1`,
 			),
-		).toEqual([
-			"PAY_4417",
-			"ERR_VALVE_SHUT",
-			"PaymentDeclinedError",
-			"src/valve/open.ts",
-		]);
+		).toEqual({
+			codes: ["ERR_VALVE_SHUT"],
+			tests: [],
+			classes: ["PaymentDeclinedError"],
+			paths: ["src/valve/open.ts", "src/run.ts"],
+		});
 	});
 
 	it.each([
+		"ENOENT",
+		"EAI_AGAIN",
+		"ERESOLVE",
+		"ERR_HTTP2_STREAM_ERROR",
+		"SQLITE_BUSY",
+		"SQLITE_BUSY_SNAPSHOT",
+		"TS2345",
+		"CS0103",
+		"E0382",
+		"SC2086",
+		"P2002",
+		"PLR0913",
+		"F401",
+	])("takes the public code %s", (code) => {
+		expect(names(`error ${code}: no reply`)).toEqual([code]);
+	});
+
+	it.each([
+		"PAY_4417",
+		"VALVE_SHUT",
+		"PAY-1042",
+		"VW4417",
+		"EBSWYDPEHPKPXPAB",
+		"EXPECTED",
+		"ERR_",
+		"ERR_1984",
+		"ERR_CASE_19840312",
+		"ERR_BORN19840312",
+		"SQLITE_WINTER",
+		"ES2022",
+		"UTF-8",
+		"DATABASE_URL",
+		"Error",
+		"Exception",
+		"JaneDoeFailure",
+		"42P01",
+		"B204",
+		"S1234",
+		"P1984",
+		"X1234567",
+		"/srv/clients/a.JaneDoeError",
+		"jane@example.JaneDoeError",
+		`${"Long".repeat(20)}Error`,
+	])("takes no code from %s", (word) => {
+		expect(names(`the word ${word} here`)).toEqual([]);
+	});
+
+	it.each(["(SQLSTATE 42P01)", "SQLSTATE: 42P01", "SQLSTATE[42P01]: x"])(
+		"takes the code of %s",
+		(text) => {
+			expect(names(`relation "users" ${text}`)).toEqual(["42P01"]);
+		},
+	);
+
+	it.each([
 		["--- FAIL: TestParsesRemote (0.00s)", "TestParsesRemote"],
-		[
-			"FAILED tests/test_remote.py::test_parses_remote - AssertionError",
-			"test_parses_remote",
-		],
+		["    --- FAIL: TestCart/keeps_the_discount (0.00s)", "keeps the discount"],
+		["    --- FAIL: TestCart/keeps_the_discount (0.00s)", "TestCart"],
+		["FAILED tests/t.py::test_parses_remote - x", "test_parses_remote"],
+		["FAILED tests/t.py::test_parses[a[b]-c]", "test_parses"],
 		["test remote::parses_remote ... FAILED", "parses_remote"],
-		[
-			"(fail) remotes > parses a scp-like remote [0.12ms]",
-			"parses a scp-like remote",
-		],
-		[
-			" FAIL  test/a.test.ts > remotes > parses a scp-like remote",
-			"parses a scp-like remote",
-		],
-		[" × parses a scp-like remote 12ms", "parses a scp-like remote"],
-		["  ● remotes › parses a scp-like remote", "parses a scp-like remote"],
-	])("takes the failed test name of %s", (line, name) => {
-		expect(terms(line)).toContain(name);
+		["(fail) remotes > parses a remote [0.12ms]", "parses a remote"],
+		[" FAIL  test/a.ts > remotes > parses a remote", "parses a remote"],
+		[" FAIL  |unit| test/a.ts > parses a remote", "parses a remote"],
+		[" × parses a remote 12ms", "parses a remote"],
+		["✖ parses a remote (1.2ms)", "parses a remote"],
+		["  ● remotes › parses a remote\r", "parses a remote"],
+		["not ok 3 - parses a remote # time=3ms", "parses a remote"],
+		["  1) remotes\n       parses a remote:\n     Error: x", "parses a remote"],
+		["--- FAIL: TestPasswordReset (0.0s)", "TestPasswordReset"],
+	])("takes the failed test name of %j", (line, name) => {
+		expect(read(line).tests).toContain(name);
+		expect(read(line, "./deploy.sh").tests).toEqual([]);
 	});
 
-	it("gives a path inside the checkout its relative form, and drops other places", () => {
+	it.each([
+		["two words", "× two words"],
+		["one normal word", "× word"],
+		["an absolute path", "× reads /etc/hosts and gives a list"],
+		["a home path", "× reads ~/notes.md and gives a list"],
+		["an address", "× mails to jane@example.test each day"],
+		["more than 100 characters", `× ${"a long name ".repeat(9)}`],
+		["a cut phrase", "× the login uses a password hunter2 for admin"],
+		["a text after a colon of no Mocha failure", "     parses a remote:"],
+	])("takes no test name with %s", (_reason, line) => {
+		expect(read(line).tests).toEqual([]);
+	});
+
+	it("takes only the test function of a Go subtest with a secret word", () => {
+		const line = "--- FAIL: TestLogin/uses_password_hunter2_for_admin (0.0s)";
+		expect(read(line).tests).toEqual(["TestLogin"]);
+	});
+
+	it("takes no path of more than 300 characters", () => {
+		expect(read(`${"a".repeat(300)}.ts src/b.ts`).paths).toEqual(["src/b.ts"]);
+	});
+
+	it("reads a quoted path before the split on spaces", () => {
 		expect(
-			terms(
-				`at run (${CWD}/src/run.ts:3:1)\nat load (/usr/lib/node/load.js:9)\nat x (node:internal/modules/run_main.js:1)\nat y (node_modules/zod/lib/types.js:4)\nat z (../other/secret.ts:1)\nsee https://example.com/docs/page.html`,
-			),
-		).toEqual(["src/run.ts"]);
+			read(
+				`open '${CWD}/docs/My Notes/plan.md'\nopen "/srv/My Files/a/b.txt"\nit doesn't read src/a.ts, isn't it`,
+			).paths,
+		).toEqual(["docs/My Notes/plan.md", "src/a.ts"]);
 	});
 
-	it("marks a code that many failures share as common", () => {
-		const signature = failureSignature(
-			"TypeError: x\nENOENT: no such file\nerror TS2345: y\nsrc/index.ts(3,1)\nVALVE_SHUT",
-			CWD,
-		);
-		expect(signature.filter((term) => !term.common)).toEqual([
-			{ text: "VALVE_SHUT", common: false },
+	it("takes no path outside the checkout", () => {
+		expect(
+			read(
+				`at load (/usr/lib/node/load.js:9)\nat x (node:internal/modules/run_main.js:1)\nat y (node_modules/zod/lib/types.js:4)\nat z (../other/secret.ts:1)\nsee https://example.com/docs/page.html\n~/clients/list.csv`,
+			).paths.filter((path) => path.includes("/")),
+		).toEqual([]);
+	});
+
+	it("takes root files after the paths with a folder", () => {
+		expect(
+			read("Makefile:12: missing separator\nbuild.zig:3\nsrc/a.ts:1").paths,
+		).toEqual(["src/a.ts", "Makefile", "build.zig"]);
+	});
+
+	it.each([
+		["an assignment", "API_TOKEN=ERR_ICE"],
+		["a value below", "Contraseña:\nERR_ICE"],
+		["a blank line before the value", "Contraseña:\n\nERR_ICE"],
+		["continued lines", "db-secret: \\\n a \\\n ERR_ICE"],
+		["a value that continues", "db-secret: a \\\nERR_ICE"],
+		["a YAML block", "clave: |\n  ERR_ICE"],
+		["a later word", "Invalid token supplied: the ERR_ICE"],
+		["JSON", '{"authToken": "ERR_ICE"}'],
+		["a name in a path", "//registry/:_authToken=ERR_ICE"],
+		["an assignment to a path part", "config/clave=ERR_ICE"],
+		["an assignment to a code", "ERR_TOKEN=ERR_ICE"],
+	])("drops the text after a secret label: %s", (_name, text) => {
+		const found = names(`${text}\nerror: ERR_VALVE_SHUT`);
+		expect(found).toContain("ERR_VALVE_SHUT");
+		expect(found).not.toContain("ERR_ICE");
+	});
+
+	it("keeps the text after a code, a class or a path with a secret word", () => {
+		expect(
+			candidateTexts(
+				read(
+					"ERR_TOKEN_STALE ERR_ONE\nTokenStaleError: ERR_TWO\nsrc/auth/token.ts:12:5 ERR_THREE\nkeyboard ERR_FOUR",
+				),
+			),
+		).toEqual([
+			"ERR_TOKEN_STALE",
+			"ERR_ONE",
+			"ERR_TWO",
+			"ERR_THREE",
+			"ERR_FOUR",
+			"TokenStaleError",
+			"src/auth/token.ts",
 		]);
-		expect(signature.map((term) => term.text)).toContain("TypeError");
+	});
+
+	it("gives no texts that cannot name a failure together", () => {
+		/** Texts of `output` that can start more work. */
+		const texts = (output: string) => candidateTexts(read(output));
+		expect(texts("a.txt\nsrc/b.ts")).toEqual([]);
+		expect(texts("ENOENT TypeError")).toEqual([]);
+		expect(texts("ENOENT src/b.ts")).toEqual(["ENOENT", "src/b.ts"]);
 	});
 
 	it("gives nothing for a text that holds a secret", () => {
 		expect(
-			terms("ERR_VALVE_SHUT\npassword=hunter2-hunter2\nsrc/valve/open.ts"),
+			candidateTexts(
+				read("ERR_VALVE_SHUT\npassword=hunter2-hunter2\nsrc/valve/open.ts"),
+			),
 		).toEqual([]);
-		expect(terms("ERR_VALVE_SHUT token: ABC_DEF_GHI")).toEqual([]);
 	});
 
-	it("drops the value after a secret label and an assignment", () => {
-		expect(terms("unknown key AB_12\nNODE_ENV=test\nVALVE_SHUT")).toEqual([
-			"VALVE_SHUT",
+	it("reads only the end of a long output, without its cut first line", () => {
+		const line = "ERR_AT_START ERR_FILL ERR_LINE ERR_FAR ERR_OFF\n";
+		const output = `${line}${"x".repeat(16 * 1024)} ERR_CUT\nERR_AT_END`;
+		expect(names(output)).toEqual(["ERR_AT_END"]);
+	});
+
+	it.each([
+		["one long word", "a".repeat(16_000)],
+		["many colons", ":1".repeat(8_000)],
+		["many dots", "a.".repeat(8_000)],
+		["a long test line", `× ${"a 1 ".repeat(4_000)}`],
+		["many quotes", "'/".repeat(8_000)],
+		["many labels", "a_token/".repeat(2_000)],
+		["many comment signs", `not ok 1 - ${" # ".repeat(5_000)}`],
+	])("reads %s in a short time", (_name, text) => {
+		const start = performance.now();
+		read(text);
+		read(`${text}\nx`);
+		expect(performance.now() - start).toBeLessThan(250);
+	});
+
+	it("reads a name with color codes inside", () => {
+		expect(names("\u001b[31mERR_\u001b[1mVALVE_SHUT\u001b[0m: x")).toEqual([
+			"ERR_VALVE_SHUT",
 		]);
 	});
 
-	it("gives nothing for normal words, also in capitals", () => {
+	it.each(Object.entries(LEAKS))("keeps the value local: %s", (_name, leak) => {
+		const text = names(leak.output).join(" ");
+		for (const part of leak.secret) expect(text).not.toContain(part);
+	});
+});
+
+describe("failureSignature", () => {
+	/** Signature of `output` in a checkout with three tracked files. */
+	async function signature(output: string, run?: CommandRunner) {
+		const { path } = await makeRepository();
+		await trackFiles(path, {
+			"src/valve.ts": "",
+			"src/index.ts": "",
+			"test/a.test.ts": 'it("parses a remote", () => {});',
+		});
+		const candidates = failureCandidates(output, path, "bun test");
+		return failureSignature(candidates, path, 10_000, run);
+	}
+
+	it("keeps tracked paths and tests, and marks common terms", async () => {
 		expect(
-			terms("ERROR EXPECTED Error: the UTF-8 file failed SHA-256\nFAIL\n"),
-		).toEqual([]);
+			await signature(
+				"× parses a remote\n× greets Maria Lopez today\nTypeError: ERR_VALVE_SHUT\nsrc/valve.ts:1 src/index.ts:2 src/lopez.ts:3",
+			),
+		).toEqual([
+			{ text: "ERR_VALVE_SHUT", path: false, common: false },
+			{ text: "parses a remote", path: false, common: false },
+			{ text: "TypeError", path: false, common: true },
+			{ text: "src/valve.ts", path: true, common: false },
+			{ text: "src/index.ts", path: true, common: true },
+		]);
 	});
 
-	it("keeps at most eight terms, from the end of a long output", () => {
-		const many = Array.from({ length: 30 }, (_, i) => `ERR_CASE_${i}`);
-		expect(terms(many.join("\n"))).toHaveLength(8);
-		expect(
-			terms(`ERR_AT_START\n${"filler text\n".repeat(3_000)}ERR_AT_END`),
-		).toEqual(["ERR_AT_END"]);
+	it("gives no term at all when Git fails or is late", async () => {
+		for (const code of [124, 127, 128])
+			expect(
+				await signature("ERR_VALVE_SHUT in src/valve.ts", async () => ({
+					code,
+					stdout: "src/valve.ts\0",
+					stderr: "",
+				})),
+			).toEqual([]);
+	});
+
+	it("gives no term when no memory could belong to the failure", async () => {
+		expect(await signature("TypeError: ENOENT")).toEqual([]);
+		expect(await signature("src/valve.ts:1 no table")).toEqual([]);
+		expect(await signature("TypeError in src/index.ts")).toEqual([]);
+	});
+
+	it("keeps at most eight terms", async () => {
+		const many = [..."ABCDEFGHIJKL"].map((letter) => `ERR_CASE_${letter}`);
+		expect(await signature(many.join("\n"))).toHaveLength(8);
 	});
 });
 
@@ -107,19 +306,37 @@ describe("holdsTerm", () => {
 });
 
 describe("matchesFailure", () => {
+	/** Term `text` of a signature. */
+	const term = (text: string, common: boolean, path = false): FailureTerm => ({
+		text,
+		common,
+		path,
+	});
 	const signature = [
-		{ text: "ENOENT", common: true },
-		{ text: "src/valve/open.ts", common: false },
+		term("ERR_VALVE", false),
+		term("ENOENT", true),
+		term("TypeError", true),
+		term("src/open.ts", false, true),
+		term("src/shut.ts", false, true),
+		term("src/index.ts", true, true),
 	];
 	/** Whether a snippet with `text` enters, with each term in `fresh` new. */
-	const enters = (text: string, fresh = ["ENOENT", "src/valve/open.ts"]) =>
+	const enters = (text: string, fresh = signature.map((item) => item.text)) =>
 		matchesFailure(text, signature, new Set(fresh));
 
-	it("needs a new term, and a second term for a common one", () => {
+	it("needs one specific name, or a path with a name", () => {
+		expect(enters("On ERR_VALVE, run the setup")).toBe(true);
+		expect(enters("On ENOENT in src/open.ts, run the setup")).toBe(true);
 		expect(enters("On ENOENT, run the setup")).toBe(false);
-		expect(enters("On ENOENT in src/valve/open.ts, run the setup")).toBe(true);
-		expect(enters("src/valve/open.ts needs the flag")).toBe(true);
-		expect(enters("src/valve/open.ts needs the flag", ["ENOENT"])).toBe(false);
+		expect(enters("On ENOENT or TypeError, run the setup")).toBe(false);
+		expect(enters("src/open.ts needs the flag")).toBe(false);
+		expect(enters("src/open.ts and src/shut.ts need the flag")).toBe(false);
+		expect(enters("On ENOENT in src/index.ts, run the setup")).toBe(false);
 		expect(enters("The valve needs the flag")).toBe(false);
+	});
+
+	it("needs a new term", () => {
+		expect(enters("On ERR_VALVE, run the setup", ["ENOENT"])).toBe(false);
+		expect(enters("On ENOENT in src/open.ts", ["ENOENT"])).toBe(true);
 	});
 });

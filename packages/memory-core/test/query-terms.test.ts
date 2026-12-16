@@ -1,4 +1,7 @@
-import { extractQueryTerms } from "@memory-core/query-terms";
+import {
+	extractPromptTerms,
+	extractQueryTerms,
+} from "@memory-core/query-terms";
 import { describe, expect, it } from "vitest";
 
 /** Build a fake token at run time, so no literal secret shape sits in the repository. */
@@ -79,6 +82,38 @@ describe("extractQueryTerms", () => {
 		expect(
 			extractQueryTerms("fix parseRemote, the api_key: MySecretPass1"),
 		).toBeNull();
+	});
+
+	it.each([
+		"DB_PASSWORD=WINTER_2024",
+		"DB_PASSWORD: WINTER_2024",
+		"DB_PASSWORD = WINTER_2024",
+		"DB_PASSWORD is WINTER_2024",
+		"db_password: WINTER_2024",
+		"--password WINTER_2024",
+		"--db-password WINTER_2024",
+		"PGPASSWORD: WINTER_2024",
+		"authToken: WINTER_2024",
+		'DB_PASSWORD="some WINTER_2024 value"',
+		'DB_PASSWORD: "some WINTER_2024 value"',
+	])("drops the value of a compound secret label: %s", (text) => {
+		const terms = extractPromptTerms(
+			`Fix parseRemote with ${text} in src/a.ts`,
+		);
+		expect(terms).not.toContain("WINTER");
+		expect(terms?.split(" ")).toEqual(
+			expect.arrayContaining(["parseRemote", "src/a.ts"]),
+		);
+	});
+
+	it("keeps the terms after a name that only holds a secret word", () => {
+		expect(
+			extractPromptTerms(
+				"Fix ERR_TOKEN_EXPIRED parseRemote and src/auth/token.ts openRemote and refreshToken closeRemote",
+			)?.split(" "),
+		).toEqual(
+			expect.arrayContaining(["parseRemote", "openRemote", "closeRemote"]),
+		);
 	});
 
 	it("drops the term after a secret label", () => {
