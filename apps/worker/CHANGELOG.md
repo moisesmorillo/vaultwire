@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.24.4](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.24.3...worker-v2.24.4) (2026-12-16)
+
+
+### Bug Fixes
+
+* **worker:** find a new memory by meaning in seconds (OAB-76.19) ([52d28d0](https://github.com/moisesmorillo/vaultwire/commit/52d28d0995c1b76b36c5f6938ec25fe12b8178a8))
+* **worker:** limit the retention scan of index alarms (OAB-76.19) ([366e964](https://github.com/moisesmorillo/vaultwire/commit/366e9643d5675f7d5907d9153fd6db5609ddd5db))
+
 ## [2.24.3](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.24.2...worker-v2.24.3) (2026-12-15)
 
 
