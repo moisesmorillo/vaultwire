@@ -218,6 +218,7 @@ async function dispatch(
 							tool_use_id: input.toolUseId,
 							command: input.command,
 							transcript_path: input.transcriptPath ?? "",
+							...(subagent ? { thread_id: environment.threadId } : {}),
 						},
 						input.output,
 						context,

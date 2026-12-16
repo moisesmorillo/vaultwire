@@ -25,10 +25,12 @@ const PendingRunSchema = z
 		command: z.string().min(1),
 		/** Rollout file of the thread. */
 		transcript_path: z.string().min(1),
+		/** Thread of the subagent that ran the command. Absent for the user thread. */
+		thread_id: z.string().min(1).optional(),
 	})
 	.strict();
 
-/** One pending run: tool use ID, command text and rollout path. */
+/** One pending run: tool use ID, command text, rollout path and the thread of a subagent. */
 export type PendingRun = z.infer<typeof PendingRunSchema>;
 
 /** Path of the pending file of `sessionKey`. Throws for a key that the core check refuses. */

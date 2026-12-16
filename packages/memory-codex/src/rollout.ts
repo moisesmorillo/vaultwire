@@ -40,7 +40,7 @@ export interface RolloutLocation {
 	codexHome?: string;
 	/** `transcript_path` of the hook input. Absent for an ephemeral session. */
 	transcriptPath: string | undefined;
-	/** `session_id` of the hook input. */
+	/** Thread that owns the file: the `session_id` of the hook input, or the thread of a subagent. */
 	sessionId: string;
 }
 

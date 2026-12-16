@@ -35,7 +35,10 @@ export interface TestRunOptions {
 	readExitCode?: ExitCodeReader;
 }
 
-/** Read the exit code of `run`, or `undefined` when the rollout has none. */
+/**
+ * Read the exit code of `run`, or `undefined` when the rollout has none. The rollout file has the
+ * name of its thread, so a run of a subagent needs that thread and not the session.
+ */
 function exitCodeOf(
 	run: PendingRun,
 	context: SessionContext,
@@ -44,7 +47,7 @@ function exitCodeOf(
 	return (options.readExitCode ?? readCommandExitCode)({
 		codexHome: options.codexHome,
 		transcriptPath: run.transcript_path,
-		sessionId: context.hostSessionId,
+		sessionId: run.thread_id ?? context.hostSessionId,
 		toolUseId: run.tool_use_id,
 	});
 }
