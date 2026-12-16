@@ -41,8 +41,12 @@ import type {
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import { readMemoryGrantSnapshot } from "@worker/infrastructure/sqlite/memory";
 import { MEMORY_CAPTURE_LIMITS } from "@worker/infrastructure/sqlite/memory-capture";
-import { searchLocalVectors } from "@worker/infrastructure/sqlite/memory-local-vectors";
 import {
+	coversLocalVectors,
+	searchLocalVectors,
+} from "@worker/infrastructure/sqlite/memory-local-vectors";
+import {
+	isMemoryVectorEligible,
 	MEMORY_MODEL_GENERATION,
 	type MemoryProjection,
 	type MemoryRegistryRow,
@@ -113,19 +117,29 @@ type RecallPlan = Readonly<{
 		  };
 }>;
 
-/** Local hits of both authorized scopes, best first per scope. */
-type LocalHits = Readonly<{
-	project: readonly MemoryVectorHit[];
-	general: readonly MemoryVectorHit[];
+/**
+ * Local search of one scope: the hits, best first, and whether the local vectors are `complete`.
+ * The index can add nothing to a complete scope, so recall makes no index query for it.
+ */
+type LocalSearch = Readonly<{
+	hits: readonly MemoryVectorHit[];
+	complete: boolean;
 }>;
 
+/** Local searches of both authorized scopes. */
+type LocalSearches = Readonly<{ project: LocalSearch; general: LocalSearch }>;
+
+/** Local search without a result. Recall then asks the index. */
+const NO_LOCAL_SEARCH: LocalSearch = { hits: [], complete: false };
+
 /**
- * Outcome of the semantic search: the index hits per namespace and the local hits, or `null` when
- * the query embedding was not in time.
+ * Outcome of the semantic search: the index hits per namespace and the local searches, or `null`
+ * when the query embedding was not in time. The index hits of a complete local scope are an empty
+ * list without a query, because that scope is answered.
  */
 type SemanticOutcome = Readonly<{
 	index: MemoryNamespaceHits;
-	local: LocalHits;
+	local: LocalSearches;
 }> | null;
 
 /** Hybrid recall store of one Vault: literal recall plus the optional semantic path. */
@@ -352,11 +366,12 @@ export class SqliteMemoryRecall {
 	}
 
 	/**
-	 * Run the semantic search outside a transaction: one embedding, then the project and general
-	 * queries in parallel, all under one deadline timer. The local vectors are compared while the
-	 * queries run. A call that settles deletes its ledger row, in time or late. At the deadline,
-	 * every call still open becomes `unconfirmed`. Returns the local hits and the hits of the
-	 * namespaces that answered in time, or `null` when the embedding failed or was late.
+	 * Run the semantic search outside a transaction: one embedding, then the local vectors, then
+	 * one index query for each scope whose local vectors are not complete, in parallel. All of it
+	 * is under one deadline timer. With two complete scopes, the embedding is the only wait. A call
+	 * that settles deletes its ledger row, in time or late. At the deadline, every call still open
+	 * becomes `unconfirmed`. Returns the local searches and the hits of the namespaces that answered
+	 * in time, or `null` when the embedding failed or was late.
 	 */
 	private async searchSemantic(plan: RecallPlan): Promise<SemanticOutcome> {
 		if (plan.semantic.kind !== "started" || !this.ports.semantic) return null;
@@ -371,62 +386,84 @@ export class SqliteMemoryRecall {
 			const vector =
 				embedding.state === "done" ? embedding.value[0] : undefined;
 			if (vector === undefined) return null;
-			const [projectCall, generalCall] = this.db.transaction((tx) => [
-				this.calls.start(tx, "query"),
-				this.calls.start(tx, "query"),
-			]);
-			const queries = Promise.all([
-				this.raceCall(
-					projectCall,
-					index.query(vector, {
-						namespace: plan.projectId,
-						topK: SEMANTIC_TOP_K,
-					}),
-					deadline.reached,
-				),
-				this.raceCall(
-					generalCall,
-					index.query(vector, {
-						namespace: MEMORY_GENERAL_SCOPE,
-						topK: SEMANTIC_TOP_K,
-					}),
-					deadline.reached,
-				),
-			]);
 			const local = this.searchLocal(plan.projectId, vector);
-			const [project, general] = await queries;
-			return {
-				index: {
-					project: project.state === "done" ? project.value : null,
-					general: general.state === "done" ? general.value : null,
-				},
-				local,
+			const callIds = this.startQueries([local.project, local.general]);
+			/** Index hits of one namespace. No call ID means a complete scope, and no query. */
+			const query = async (namespace: string, callId: string | null) => {
+				if (callId === null) return [];
+				const answer = await this.raceCall(
+					callId,
+					index.query(vector, { namespace, topK: SEMANTIC_TOP_K }),
+					deadline.reached,
+				);
+				return answer.state === "done" ? answer.value : null;
 			};
+			const [project, general] = await Promise.all([
+				query(plan.projectId, callIds[0] ?? null),
+				query(MEMORY_GENERAL_SCOPE, callIds[1] ?? null),
+			]);
+			return { index: { project, general }, local };
 		} finally {
 			deadline.clear();
 		}
 	}
 
 	/**
+	 * Record one query call for each local search that is not complete, and count its dimensions,
+	 * in one transaction before the calls start. Returns the call IDs in input order, with `null`
+	 * for a complete search. Without an open search it writes nothing.
+	 */
+	private startQueries(searches: readonly LocalSearch[]): (string | null)[] {
+		const open = searches.filter((search) => !search.complete).length;
+		if (open === 0) return searches.map(() => null);
+		return this.db.transaction((tx) => {
+			this.budget.countQueries(tx, open);
+			return searches.map((search) =>
+				search.complete ? null : this.calls.start(tx, "query"),
+			);
+		});
+	}
+
+	/**
 	 * Compare the query vector with the local vectors of the bound project and of general memory,
 	 * at most 128 rows each, in one read transaction. The final transaction checks each hit
-	 * against the live registry. A storage failure is logged and gives no local hit, so recall
-	 * continues with the index and the literal results.
+	 * against the live registry. A scope is complete when each registry row that recall reads has
+	 * the vector of its live revision. A row that the eligibility policy keeps out of the index
+	 * counts as complete, because it never gets a vector. A storage failure is logged and gives no
+	 * local hit and no complete scope, so recall continues with the index and the literal results.
 	 */
-	private searchLocal(projectId: string, vector: readonly number[]): LocalHits {
+	private searchLocal(
+		projectId: string,
+		vector: readonly number[],
+	): LocalSearches {
 		try {
 			return this.db.transaction((tx) => {
 				const epoch = this.epoch(tx);
-				/** Hits of one scope in the current epoch. */
-				const search = (scope: string) =>
-					epoch === undefined
-						? []
-						: searchLocalVectors(tx, vector, {
+				/** Search of one scope in the current epoch. */
+				const search = (scope: string): LocalSearch => {
+					if (epoch === undefined) return NO_LOCAL_SEARCH;
+					const options = {
+						scope,
+						epoch,
+						modelGeneration: MEMORY_MODEL_GENERATION,
+					};
+					return {
+						hits: searchLocalVectors(tx, vector, {
+							...options,
+							topK: SEMANTIC_TOP_K,
+						}),
+						complete: coversLocalVectors(
+							tx,
+							options,
+							this.ports.projection.currentRegistry(
+								tx,
 								scope,
-								epoch,
-								modelGeneration: MEMORY_MODEL_GENERATION,
-								topK: SEMANTIC_TOP_K,
-							});
+								RECALL_SCOPE_ROWS,
+							),
+							(row) => isMemoryVectorEligible(row.condition, row.conclusion),
+						),
+					};
+				};
 				return {
 					project: search(projectId),
 					general: search(MEMORY_GENERAL_SCOPE),
@@ -434,7 +471,7 @@ export class SqliteMemoryRecall {
 			});
 		} catch {
 			console.warn("memory local vector search failed");
-			return { project: [], general: [] };
+			return { project: NO_LOCAL_SEARCH, general: NO_LOCAL_SEARCH };
 		}
 	}
 
@@ -500,8 +537,14 @@ export class SqliteMemoryRecall {
 		];
 		const semanticIds = outcome
 			? joinMemorySemanticHits(candidates, {
-					project: [...(outcome.index.project ?? []), ...outcome.local.project],
-					general: [...(outcome.index.general ?? []), ...outcome.local.general],
+					project: [
+						...(outcome.index.project ?? []),
+						...outcome.local.project.hits,
+					],
+					general: [
+						...(outcome.index.general ?? []),
+						...outcome.local.general.hits,
+					],
 				})
 			: [];
 		const ranked = rankMemoryRecall(
@@ -676,7 +719,8 @@ const SEMANTIC_TOP_K = 8;
 
 /**
  * Most calls that one semantic recall can leave `unconfirmed`: a late embedding stops the
- * recall before the queries, so the worst case is the two namespace queries.
+ * recall before the queries, so the worst case is the two namespace queries. A recall with
+ * complete local scopes makes fewer, but the recall knows that only after the embedding.
  */
 const RECALL_AT_RISK_CALLS = 2;
 
@@ -702,9 +746,10 @@ function deadlineTimer(ms: number): {
 }
 
 /**
- * Semantic coverage of a started search: `complete` when both index namespaces answered in time,
- * `project_only` or `general_only` when one did, else `unavailable`. Local hits do not count, so
- * a result with `unavailable` can hold a semantic snippet.
+ * Semantic coverage of a started search: `complete` when both scopes are answered, `project_only`
+ * or `general_only` when one is, else `unavailable`. A scope is answered when its local vectors are
+ * complete or its index query came in time. The local hits of a scope that is not complete do not
+ * count, so a result with `unavailable` can hold a semantic snippet.
  */
 function semanticCoverage(
 	outcome: MemoryNamespaceHits | null,

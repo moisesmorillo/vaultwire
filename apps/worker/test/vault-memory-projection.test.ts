@@ -2310,7 +2310,7 @@ describe("memory recall over the live projection", () => {
 			});
 		});
 
-		it("counts one embedding per indexed record and one unit per recall, as before", async () => {
+		it("counts one embedding per indexed record and one unit per recall, without an index query", async () => {
 			await withTextStore(async (fixture) => {
 				const semantic = await lagging(fixture);
 				await hybridRecall(fixture, semantic);
@@ -2320,7 +2320,7 @@ describe("memory recall over the live projection", () => {
 							"SELECT sum(recalls) AS recalls, sum(embeddings) AS embeddings, sum(queried_dimensions) AS queried, sum(stored_dimensions) AS stored FROM memory_semantic_use WHERE period LIKE 'month:%'",
 						)
 						.one(),
-				).toEqual({ recalls: 1, embeddings: 1, queried: 2_048, stored: 1_024 });
+				).toEqual({ recalls: 1, embeddings: 1, queried: 0, stored: 1_024 });
 				expect(semantic.embedder.calls).toHaveLength(2);
 				expect(ledgerCalls(fixture)).toEqual([]);
 			});

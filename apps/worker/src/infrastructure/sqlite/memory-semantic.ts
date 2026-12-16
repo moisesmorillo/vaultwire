@@ -21,9 +21,6 @@ import { and, count, eq, lte, ne, sql } from "drizzle-orm";
 /** Share of the monthly budget, in percent, that only recovery indexing may use. */
 export const MEMORY_RECOVERY_RESERVE_PERCENT = 10;
 
-/** Vectorize queries of one semantic recall: the project and the general namespace. */
-const RECALL_QUERIES = 2;
-
 /** Most unconfirmed external calls per vault. At this count the semantic path is off. */
 export const MEMORY_UNCONFIRMED_CALL_MAX = 4;
 
@@ -54,7 +51,7 @@ export type MemoryExternalCallKind =
 /**
  * Semantic budget of one Vault in recalls per UTC day and per UTC month. The default applies
  * until the owner sets a value. The other
- * limits derive from them: each recall unit covers one query embedding and two queries of
+ * limits derive from them: each recall unit covers one query embedding and at most two queries of
  * {@link MEMORY_EMBEDDING_DIMENSIONS} dimensions, and indexing may use as many record embeddings
  * per period as recalls. {@link MEMORY_RECOVERY_RESERVE_PERCENT} of the monthly value stays back
  * for recovery indexing. Deletes use no budget.
@@ -64,8 +61,8 @@ export class SqliteMemorySemanticBudget {
 	constructor(private readonly ports: { now: () => number }) {}
 
 	/**
-	 * Reserve one semantic recall: one recall unit and two queries of queried dimensions in the
-	 * day and the month. A reservation is never given back.
+	 * Reserve one semantic recall: one recall unit in the day and the month. The unit covers the
+	 * embedding and both queries. A reservation is never given back.
 	 */
 	reserveRecall(tx: VaultTransaction): MemorySemanticGate {
 		const limits = this.limits(tx);
@@ -80,10 +77,26 @@ export class SqliteMemorySemanticBudget {
 			this.add(tx, period, {
 				recalls: 1,
 				embeddings: 0,
-				queried: RECALL_QUERIES * MEMORY_EMBEDDING_DIMENSIONS,
+				queried: 0,
 				stored: 0,
 			});
 		return "reserved";
+	}
+
+	/**
+	 * Count the queried dimensions of `queries` index queries in the day and the month. The caller
+	 * runs it in the transaction that records the calls, before they start. It checks no limit,
+	 * because the recall unit of {@link reserveRecall} already covers the queries.
+	 */
+	countQueries(tx: VaultTransaction, queries: number): void {
+		const { day, month } = this.periods();
+		for (const period of [day, month])
+			this.add(tx, period, {
+				recalls: 0,
+				embeddings: 0,
+				queried: queries * MEMORY_EMBEDDING_DIMENSIONS,
+				stored: 0,
+			});
 	}
 
 	/**
