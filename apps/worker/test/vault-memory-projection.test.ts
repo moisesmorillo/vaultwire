@@ -20,6 +20,7 @@ import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import { SQLITE_CAPACITY_LIMITS } from "@worker/infrastructure/sqlite/capacity";
 import { SqliteMemoryAuthority } from "@worker/infrastructure/sqlite/memory";
 import { SqliteMemoryIndexer } from "@worker/infrastructure/sqlite/memory-indexer";
+import { findLocalVectorGaps } from "@worker/infrastructure/sqlite/memory-local-vectors";
 import {
 	MEMORY_EPOCH_SWEEP_BATCH,
 	MEMORY_ISSUES_OPEN_MAX,
@@ -2323,6 +2324,262 @@ describe("memory recall over the live projection", () => {
 				).toEqual({ recalls: 1, embeddings: 1, queried: 0, stored: 1_024 });
 				expect(semantic.embedder.calls).toHaveLength(2);
 				expect(ledgerCalls(fixture)).toEqual([]);
+			});
+		});
+
+		describe("records without a local vector", () => {
+			/** A settled head without a local vector, as before schema 20, and its ports. */
+			async function oldRecord(fixture: TextStoreFixture) {
+				const semantic = await lagging(fixture);
+				semantic.index.serveAll();
+				fixture.storage.sql.exec("DELETE FROM memory_local_vectors");
+				semantic.embedder.calls.length = 0;
+				semantic.index.calls.length = 0;
+				return semantic;
+			}
+
+			/** Insert `count` more current records with a settled vector and no local vector. */
+			function seedOldRecords(fixture: TextStoreFixture, count: number): void {
+				for (let n = 0; n < count; n += 1) {
+					fixture.storage.sql.exec(
+						"INSERT INTO memory_registry SELECT scope, ?, ?, epoch, rev, kind, condition, conclusion, updated_at FROM memory_registry WHERE memory_id = ?",
+						`old-${n}`,
+						`old-${n}.md`,
+						ID,
+					);
+					fixture.storage.sql.exec(
+						"INSERT INTO memory_vector_state SELECT ?, scope, ?, epoch, rev, model_generation, desired, obligation_generation, inflight_ops, uncertain_ops, confirmed_state, reconcile_state, updated_at FROM memory_vector_state WHERE memory_id = ?",
+						`vector-${n}`,
+						`old-${n}`,
+						ID,
+					);
+				}
+			}
+
+			/** Fill the project scope with the local vectors of 128 other records. */
+			function fillScope(
+				fixture: TextStoreFixture,
+				semantic: ReturnType<typeof fakeSemantic>,
+			): Promise<void> {
+				return semantic.embedder.embed(["tests"]).then(([values]) => {
+					semantic.embedder.calls.length = 0;
+					for (let n = 0; n < 128; n += 1)
+						fixture.storage.sql.exec(
+							"INSERT INTO memory_local_vectors VALUES (?, ?, ?, ?, 1, 1, ?)",
+							PROJECT,
+							`other-${n}`,
+							`other-${n}`,
+							TEXT_FIXTURE_EPOCH,
+							new Uint8Array(Float32Array.from(values ?? []).buffer),
+						);
+				});
+			}
+
+			it("get one, and the next recall makes no index query", async () => {
+				await withTextStore(async (fixture) => {
+					const semantic = await oldRecord(fixture);
+					const found = {
+						snippets: [[ID, formatETag(TEXT_FIXTURE_EPOCH, 1)]],
+						semantic: "complete",
+					};
+					/** Count of the index queries up to now. */
+					const queries = () =>
+						semantic.index.calls.filter((call) => call.method === "query")
+							.length;
+					expect(await hybridRecall(fixture, semantic)).toEqual(found);
+					expect(queries()).toBe(1);
+					expect(await indexer(fixture, semantic).runBatch()).toEqual({
+						dueAt: null,
+						trouble: false,
+					});
+					expect(localRows(fixture)).toEqual([
+						[ID, vectorIdOf(ID, 1), TEXT_FIXTURE_EPOCH, 1],
+					]);
+					expect(outbox(fixture)).toEqual([[1, "present", "settled"]]);
+					expect(await hybridRecall(fixture, semantic)).toEqual(found);
+					expect(queries()).toBe(1);
+				});
+			});
+
+			it("wait without a provider call while the scope is full, and get one when it has room", async () => {
+				await withTextStore(async (fixture) => {
+					const semantic = await oldRecord(fixture);
+					await fillScope(fixture, semantic);
+					const run = indexer(fixture, semantic);
+					expect(run.hasFillWork()).toBe(false);
+					await drain(run);
+					expect(await run.runBatch()).toEqual({ dueAt: null, trouble: false });
+					expect(semantic.embedder.calls).toEqual([]);
+					expect(outboxRow(fixture, vectorIdOf(ID, 1))).toEqual([
+						"present",
+						1,
+						"settled",
+					]);
+					fixture.storage.sql.exec(
+						"DELETE FROM memory_local_vectors WHERE memory_id = 'other-0'",
+					);
+					await drain(run);
+					expect(semantic.embedder.calls).toHaveLength(1);
+					expect(localRows(fixture)).toContainEqual([
+						ID,
+						vectorIdOf(ID, 1),
+						TEXT_FIXTURE_EPOCH,
+						1,
+					]);
+				});
+			});
+
+			it("open no more rows than the scope has room for", async () => {
+				await withTextStore(async (fixture) => {
+					const semantic = await oldRecord(fixture);
+					seedOldRecords(fixture, 2);
+					await fillScope(fixture, semantic);
+					fixture.storage.sql.exec(
+						"DELETE FROM memory_local_vectors WHERE memory_id = 'other-0'",
+					);
+					await drain(indexer(fixture, semantic));
+					expect(semantic.embedder.calls).toHaveLength(1);
+				});
+			});
+
+			it("try only once when the vector has no direction, also in a new instance", async () => {
+				await withTextStore(async (fixture) => {
+					const semantic = await oldRecord(fixture);
+					let embeddings = 0;
+					semantic.embedder.embed = async () => {
+						embeddings += 1;
+						return [Array.from({ length: 1_024 }, () => 0)];
+					};
+					expect(indexer(fixture, semantic).hasFillWork()).toBe(true);
+					await drain(indexer(fixture, semantic));
+					expect(indexer(fixture, semantic).hasFillWork()).toBe(false);
+					await drain(indexer(fixture, semantic));
+					expect(embeddings).toBe(1);
+					expect(localRows(fixture)).toEqual([]);
+					expect(outbox(fixture)).toEqual([[1, "present", "settled"]]);
+				});
+			});
+
+			it.each([
+				[
+					"the eligibility policy refuses it",
+					`UPDATE memory_registry SET conclusion = 'Use ghp_${"a1B2".repeat(9)} here.'`,
+				],
+				[
+					"its epoch is not current",
+					"UPDATE meta SET value = 'fedcba9876543210fedcba9876543210' WHERE key = 'epoch'",
+				],
+				[
+					"the registry has a later revision",
+					"UPDATE memory_registry SET rev = 2",
+				],
+			])("stay closed when %s", async (_case, change) => {
+				await withTextStore(async (fixture) => {
+					const semantic = await oldRecord(fixture);
+					fixture.storage.sql.exec(change);
+					await drain(indexer(fixture, semantic));
+					expect(semantic.embedder.calls).toEqual([]);
+					expect(outbox(fixture)).toEqual([[1, "present", "settled"]]);
+				});
+			});
+
+			it("are found from the registry, not from the retired outbox rows", async () => {
+				await withTextStore(async (fixture) => {
+					await oldRecord(fixture);
+					fixture.storage.sql.exec(
+						"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) INSERT INTO memory_vector_state SELECT 'gone-' || i, scope, 'gone-' || i, epoch, rev, model_generation, 'absent', 2, 0, 0, 'absent', 'settled', 1 FROM memory_vector_state, n",
+					);
+					const exec = fixture.storage.sql.exec.bind(fixture.storage.sql);
+					let rowsRead = 0;
+					const gaps = drizzle(fixture.storage, {
+						schema: vaultSchema,
+						logger: {
+							logQuery: (query, params) => {
+								const cursor = exec(query, ...params);
+								cursor.toArray();
+								rowsRead += cursor.rowsRead;
+							},
+						},
+					}).transaction((tx) => findLocalVectorGaps(tx, 8, () => true));
+					expect(gaps).toEqual([vectorIdOf(ID, 1)]);
+					expect(rowsRead).toBeGreaterThan(0);
+					expect(rowsRead).toBeLessThan(50);
+				});
+			});
+
+			it("stay retired when the record is deleted during the step", async () => {
+				await withTextStore(async (fixture) => {
+					const semantic = await oldRecord(fixture);
+					semantic.embedder.behavior = { delayMs: 30 };
+					const run = indexer(fixture, semantic, { callTimeoutMs: 1_000 });
+					const batch = run.runBatch();
+					await wait(5);
+					expect(semantic.embedder.calls).toHaveLength(1);
+					await remove(fixture, HEAD);
+					await batch;
+					await drain(run);
+					expect(localRows(fixture)).toEqual([]);
+					expect(outbox(fixture)).toEqual([[1, "absent", "settled"]]);
+					expect(semantic.index.ids()).toEqual([]);
+					expect((await hybridRecall(fixture, semantic)).snippets).toEqual([]);
+				});
+			});
+
+			it("take eight places per batch, and the work continues", async () => {
+				await withTextStore(async (fixture) => {
+					const semantic = await oldRecord(fixture);
+					seedOldRecords(fixture, 9);
+					const run = indexer(fixture, semantic);
+					expect(await run.runBatch()).toEqual({
+						dueAt: clockNow,
+						trouble: false,
+					});
+					expect(semantic.embedder.calls).toHaveLength(8);
+					expect(await run.runBatch()).toEqual({ dueAt: null, trouble: false });
+					expect(semantic.embedder.calls).toHaveLength(10);
+					expect(localRows(fixture)).toHaveLength(10);
+				});
+			});
+
+			it("go after a new record, also when an earlier try failed", async () => {
+				await withTextStore(async (fixture) => {
+					const semantic = await oldRecord(fixture);
+					const old = `${NOTE.condition}\n${NOTE.learning}`;
+					const fresh = `${NOTE.condition}\nPin the Bun version.`;
+					semantic.embedder.behavior = { mode: "fail" };
+					expect(await indexer(fixture, semantic).runBatch()).toMatchObject({
+						trouble: true,
+					});
+					expect(outbox(fixture)).toEqual([[1, "present", "open"]]);
+					setClock(fixture, 20_000);
+					await seedSecondHead(fixture);
+					semantic.embedder.behavior = {};
+					await indexer(fixture, semantic).runBatch();
+					expect(semantic.embedder.calls).toEqual([[old], [fresh], [old]]);
+					expect(localRows(fixture)).toHaveLength(2);
+				});
+			});
+
+			it("wait for the next day with a spent budget, with eight open rows at most", async () => {
+				await withTextStore(async (fixture) => {
+					const semantic = await oldRecord(fixture);
+					seedOldRecords(fixture, 20);
+					setBudget(fixture, 1);
+					const run = indexer(fixture, semantic);
+					for (let batch = 0; batch < 3; batch += 1)
+						expect(await run.runBatch()).toEqual({
+							dueAt: 24 * 60 * 60_000,
+							trouble: false,
+						});
+					expect(semantic.embedder.calls).toEqual([]);
+					expect(
+						fixture.storage.sql
+							.exec(
+								"SELECT count(*) AS n FROM memory_vector_state WHERE reconcile_state = 'open'",
+							)
+							.one(),
+					).toEqual({ n: 8 });
+				});
 			});
 		});
 

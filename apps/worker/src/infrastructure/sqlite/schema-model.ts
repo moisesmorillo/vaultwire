@@ -560,8 +560,9 @@ export const memoryIssues = sqliteTable(
 /**
  * Transactional outbox of the semantic index: one row per external vector ID that can exist.
  * The memory commit writes `desired` in the same transaction. The indexer closes an obligation
- * only while `obligation_generation` still matches. Counts of in-flight and uncertain external
- * operations gate a verified delete.
+ * only while `obligation_generation` still matches. A `present` row with an even generation was
+ * opened one time again for its local vector (see `reopenForLocalVector`). Counts of in-flight
+ * and uncertain external operations gate a verified delete.
  */
 export const memoryVectorState = sqliteTable(
 	"memory_vector_state",
