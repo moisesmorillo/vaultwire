@@ -127,22 +127,24 @@ describe("findMemoryTextHazard", () => {
 	});
 
 	it("checks 256 KiB of one scheme character in linear time", () => {
-		const small = "a".repeat(4096);
-		const large = "a".repeat(262_144);
-		expect(findMemoryTextHazard(large.slice(0, 65_536))).toBeNull();
-		// A ratio, not a wall-clock bound: a shared runner can slow both runs alike. The input is
-		// 64 times longer, so a linear scan takes about 64 times longer and a quadratic scan about
-		// 4,096 times longer. The bound 512 leaves 8 times room for runner noise above the linear
-		// ratio and still fails a quadratic scan by 8 times.
-		const ratio =
-			fastestRunMs(() => findMemoryTextHazard(large)) /
-			Math.max(
-				fastestRunMs(() => findMemoryTextHazard(small)),
-				0.05,
-			);
-		expect(ratio).toBeLessThan(512);
-		// Twelve scans of 256 KiB can pass the 5 s default on a loaded runner. The ratio is the
-		// claim, so the time limit of the test only has to stop a hang.
+		const parts = 64;
+		const part = "a".repeat(4096);
+		const whole = part.repeat(parts);
+		expect(findMemoryTextHazard(whole)).toBeNull();
+		// Both sides scan 256 KiB: one whole text, and 64 parts of it. A linear scan takes the
+		// same time for both, and a quadratic scan takes about 64 times longer for the whole. The
+		// two sides run for the same time, so a loaded machine slows both alike. The bound 8 is as
+		// far from the linear ratio as from the quadratic one.
+		expect(
+			fastestRatio(
+				() => findMemoryTextHazard(whole),
+				() => {
+					for (let index = 0; index < parts; index += 1)
+						findMemoryTextHazard(part);
+				},
+			),
+		).toBeLessThan(8);
+		// The ratio is the claim, so the time limit of the test only has to stop a hang.
 	}, 60_000);
 });
 
@@ -162,4 +164,26 @@ function fastestRunMs(run: () => unknown): number {
 		return performance.now() - started;
 	});
 	return Math.min(...runs);
+}
+
+/**
+ * Fastest time of `whole` divided by the fastest time of `parts`, from eight rounds. One round
+ * runs both, so a load that comes or goes in the middle does not hit only one of them.
+ *
+ * @param whole - The call with the complete input.
+ * @param parts - The call that scans the same input in parts.
+ * @returns The ratio of the two fastest times.
+ */
+function fastestRatio(whole: () => unknown, parts: () => unknown): number {
+	const rounds = Array.from({ length: 8 }, () => {
+		const started = performance.now();
+		whole();
+		const between = performance.now();
+		parts();
+		return [between - started, performance.now() - between] as const;
+	});
+	return (
+		Math.min(...rounds.map(([time]) => time)) /
+		Math.min(...rounds.map(([, time]) => time))
+	);
 }
