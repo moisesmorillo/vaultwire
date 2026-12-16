@@ -82,6 +82,7 @@ import {
 	revisions,
 	vaultSchema,
 } from "@worker/infrastructure/sqlite/schema-model";
+import { publishTombstoneAt } from "@worker/infrastructure/sqlite/text-publication";
 import type { Logger } from "drizzle-orm";
 import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
@@ -912,7 +913,10 @@ function publishBlob(
 	};
 }
 
-/** Write one revision, feed row, file head, counters, and Markdown search row in the coordinator transaction. */
+/**
+ * Write one revision, feed row, file head, counters, and Markdown search row in the coordinator
+ * transaction. A delete goes to {@link publishTombstoneAt}.
+ */
 function publishText(
 	tx: VaultTransaction,
 	context: AuthorizationContext,
@@ -922,6 +926,7 @@ function publishText(
 ): MutationReceipt {
 	const path = intent.paths[0];
 	if (path === undefined) throw new Error("Text mutation has no path");
+	if (intent.op === "delete") return publishTombstoneAt(tx, context, path, now);
 	const prior = tx.select().from(files).where(eq(files.path, path)).all()[0];
 	const priorRevision = prior?.rev ?? 0;
 	const revision = priorRevision + 1;
@@ -943,25 +948,16 @@ function publishText(
 		!Number.isSafeInteger(head + 1)
 	)
 		throw new Error("Unsafe text revision or sequence");
-	const deleted = intent.op === "delete";
-	const hash = deleted ? "" : intent.payload_hash;
-	const size = deleted ? 0 : intent.size;
-	const nextLive =
-		live +
-		(deleted
-			? prior?.deleted === 0
-				? -1
-				: 0
-			: prior && prior.deleted === 0
-				? 0
-				: 1);
-	if (!Number.isSafeInteger(nextLive) || nextLive < 0)
+	const hash = intent.payload_hash;
+	const size = intent.size;
+	const nextLive = live + (prior?.deleted === 0 ? 0 : 1);
+	if (!Number.isSafeInteger(nextLive))
 		throw new Error("Unsafe live file counter");
 	const at = now;
 	const change = tx
 		.insert(changes)
 		.values({
-			op: deleted ? "delete" : "put",
+			op: "put",
 			path,
 			rev: revision,
 			hash,
@@ -977,7 +973,7 @@ function publishText(
 		"changes",
 		changeLogicalPayloadBytes({
 			seq: change.seq,
-			op: deleted ? "delete" : "put",
+			op: "put",
 			path,
 			rev: revision,
 			hash,
@@ -992,11 +988,11 @@ function publishText(
 		seq: change.seq,
 		hash,
 		size,
-		kind: deleted ? (prior?.kind ?? "text") : "text",
-		content: deleted ? null : (content ?? null),
-		blobHash: deleted ? (prior?.blobHash ?? null) : null,
+		kind: "text",
+		content: content ?? null,
+		blobHash: null,
 		renamedTo: null,
-		deleted: deleted ? 1 : 0,
+		deleted: 0,
 		updatedAt: at,
 		origin: context.client_id,
 	};
@@ -1033,7 +1029,7 @@ function publishText(
 		}),
 	);
 	tx.run(sql`DELETE FROM files_fts WHERE path = ${path}`);
-	if (!deleted && classifyFilePath(path) === "markdown")
+	if (classifyFilePath(path) === "markdown")
 		tx.run(
 			sql`INSERT INTO files_fts(path, content) VALUES (${path}, ${content ?? ""})`,
 		);
@@ -1060,7 +1056,7 @@ function publishText(
 			seq: change.seq,
 			hash,
 			size,
-			deleted,
+			deleted: false,
 		},
 	};
 }

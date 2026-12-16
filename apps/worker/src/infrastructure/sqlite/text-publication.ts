@@ -1,6 +1,6 @@
 /**
- * Shared ordinary PUT publication of one text or blob head inside an open coordinator
- * transaction. History edits, appends, restores and memory capture use it.
+ * Shared publication of one ordinary head or one tombstone inside an open coordinator transaction.
+ * History edits, appends, restores, deletes and memory capture use it.
  * @packageDocumentation
  */
 import type { AuthorizationContext } from "@vaultwire/protocol";
@@ -155,6 +155,98 @@ export function publishTextAt(
 			hash,
 			size,
 			deleted: false,
+		},
+	};
+}
+
+/**
+ * Publish one tombstone at `path`: a `delete` feed row, the deleted file head, a revision without
+ * content, the logical history counters, the search row removal and the live-file counter. The
+ * older revisions keep their text until retention removes them. It returns the delete receipt (200
+ * for a live path, 201 for one that had no live file).
+ *
+ * The caller owns the transaction and the preconditions. Only the client ID of `context` is used,
+ * as the origin of the feed row and the revision. It throws a plain `Error` on an unsafe revision,
+ * sequence or counter.
+ */
+export function publishTombstoneAt(
+	tx: VaultTransaction,
+	context: Pick<AuthorizationContext, "client_id">,
+	path: string,
+	now: number,
+) {
+	const prior = tx.select().from(files).where(eq(files.path, path)).all()[0];
+	const rev = (prior?.rev ?? 0) + 1;
+	const head = readCounter(tx, "head_seq");
+	const live = readCounter(tx, "live_file_count");
+	const nextLive = live - (prior?.deleted === 0 ? 1 : 0);
+	if (!Number.isSafeInteger(rev) || rev <= 0 || !Number.isSafeInteger(head + 1))
+		throw new Error("Unsafe text revision or sequence");
+	if (nextLive < 0) throw new Error("Unsafe live file counter");
+	const origin = context.client_id;
+	const feed = { op: "delete", path, rev, hash: "", origin, at: now };
+	const change = tx
+		.insert(changes)
+		.values(feed)
+		.returning({ seq: changes.seq })
+		.all()[0];
+	if (!change || !Number.isSafeInteger(change.seq) || change.seq <= head)
+		throw new Error("Unsafe text change sequence");
+	const { seq } = change;
+	addLogicalPayload(tx, "changes", changeLogicalPayloadBytes({ ...feed, seq }));
+	const revision = {
+		path,
+		rev,
+		hash: "",
+		size: 0,
+		kind: prior?.kind ?? "text",
+		content: null,
+		blobHash: prior?.blobHash ?? null,
+		deleted: 1,
+		origin,
+	};
+	const tombstone = {
+		...revision,
+		pathKey: pathKey(path),
+		seq,
+		renamedTo: null,
+		updatedAt: now,
+	};
+	if (prior) tx.update(files).set(tombstone).where(eq(files.path, path)).run();
+	else tx.insert(files).values(tombstone).run();
+	tx.insert(revisions)
+		.values({ ...revision, at: now })
+		.run();
+	addLogicalPayload(
+		tx,
+		"revisions",
+		revisionLogicalPayloadBytes({ ...revision, at: now }),
+	);
+	tx.run(sql`DELETE FROM files_fts WHERE path = ${path}`);
+	for (const [key, value] of [
+		["head_seq", seq],
+		["live_file_count", nextLive],
+	] as const)
+		tx.update(meta)
+			.set({ value: String(value) })
+			.where(eq(meta.key, key))
+			.run();
+	const epoch = EpochSchema.parse(
+		tx
+			.select({ value: meta.value })
+			.from(meta)
+			.where(eq(meta.key, "epoch"))
+			.all()[0]?.value,
+	);
+	return {
+		status: prior?.deleted === 0 ? (200 as const) : (201 as const),
+		body: {
+			path,
+			etag: formatETag(epoch, rev),
+			seq,
+			hash: "",
+			size: 0,
+			deleted: true,
 		},
 	};
 }
