@@ -77,7 +77,7 @@ describe("Codex plugin manifests", () => {
 					readJson(plugin.mcpServers as string).mcpServers as object,
 				)[0],
 				tool: HOST_EVENT_TOOL,
-				timeout: 3,
+				timeout: event === "UserPromptSubmit" ? 3 : 1,
 			});
 			const input = calls[0]?.input as Record<string, string>;
 			const fields = Object.fromEntries(

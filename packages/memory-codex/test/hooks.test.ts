@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import {
+	appendFile,
+	mkdir,
+	readFile,
+	utimes,
+	writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { type HookEnvironment, handleHook } from "@memory-codex/hooks";
@@ -134,6 +140,19 @@ function environment(
 		alive: (pid) => pid === CODEX_PID,
 		...overrides,
 	};
+}
+
+/** Stored core state of the session key `key`, or `undefined`. */
+async function storedState(runtime: MemoryRuntime, key: string) {
+	const path = join(runtime.directories.state, "sessions", `${key}.json`);
+	return readFile(path, "utf8").then(
+		(text) =>
+			JSON.parse(text) as {
+				turn: { index: number } | null;
+				recalled: unknown[];
+			},
+		() => undefined,
+	);
 }
 
 /** Run the `UserPromptSubmit` hook of `sessionId` in `cwd`. */
@@ -713,6 +732,78 @@ describe("handleHook in a bound repository", () => {
 			systemMessage: LATE_START_NOTICE,
 		});
 		await prompt(env, repository.path, SID_A, codex);
+		expect(await handleHook("PromptCheck", input, env)).toBeUndefined();
+	});
+
+	it("keeps the open turn of the parent when a subagent of the session gets its prompt", async () => {
+		const { runtime, repository, service } = await enrolledService({
+			"POST /memory/v1/recall": () =>
+				recallReply([
+					{
+						memory_id: MEMORY_A,
+						condition: "When parseRemote fails",
+						conclusion: "Check the insteadOf rule.",
+					},
+				]),
+		});
+		const codex = await codexHome();
+		await prompt(environment(runtime, codex), repository.path, SID_A, codex);
+		const before = await storedState(runtime, keyOf(SID_A));
+		expect(before?.recalled).toHaveLength(1);
+		const sent = service.seen.length;
+		const path = join(
+			runtime.directories.state,
+			"codex",
+			"projects",
+			`${keyOf(SID_A)}.json`,
+		);
+		const old = new Date(Date.now() - 60_000);
+		await utimes(path, old, old);
+		// Codex gives the subagent the session ID of its parent and a thread of its own.
+		const child = environment(runtime, codex, { threadId: SID_B });
+		for (const [event, fields] of [
+			["UserPromptSubmit", { prompt: "fix parseRemote" }],
+			["Stop", { stop_hook_active: false }],
+		] as const)
+			expect(
+				await handleHook(
+					event,
+					payload(event, repository.path, SID_A, {
+						turn_id: "01a27c73-12bb-71c0-80ef-86e10f2c3340",
+						transcript_path: codex.transcript(SID_B),
+						...fields,
+					}),
+					child,
+				),
+			).toBeUndefined();
+		expect(await storedState(runtime, keyOf(SID_A))).toEqual(before);
+		expect(service.seen).toHaveLength(sent);
+		// The server of the subagent started later. The record is now new enough for its tools.
+		const [record] = await listProcessRecords(runtime, CODEX_PID);
+		expect(record?.open).toBe(true);
+		expect(record?.writtenAt).toBeGreaterThan(old.getTime() + 30_000);
+	});
+
+	it("opens no turn from a tool event of a subagent", async () => {
+		const { runtime, repository } = await enrolledService({});
+		const codex = await codexHome();
+		const child = environment(runtime, codex, { threadId: SID_B });
+		await post(child, repository.path, SID_A, "ls", "exec-1", codex);
+		expect((await storedState(runtime, keyOf(SID_A)))?.turn ?? null).toBeNull();
+		expect(await listProcessRecords(runtime, CODEX_PID)).toEqual([]);
+	});
+
+	it("never checks the memory server for the prompt of a subagent", async () => {
+		const { runtime, repository } = await enrolledService({});
+		const codex = await codexHome();
+		const env = environment(runtime, codex, {
+			checkLimits: { firstMs: 60, nextMs: 60 },
+		});
+		const input = payload("UserPromptSubmit", repository.path, SID_A, {
+			agent_id: SID_B,
+			agent_type: "default",
+			prompt: "fix parseRemote",
+		});
 		expect(await handleHook("PromptCheck", input, env)).toBeUndefined();
 	});
 

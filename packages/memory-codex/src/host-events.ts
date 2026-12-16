@@ -31,12 +31,15 @@ export interface HostEventOptions
  * Create the handler of the `host_event` calls. It never throws, and it gives no output for an
  * unknown event or without a Codex process. The recall deadline starts when the event arrives.
  * The token check runs after the event, so it never delays a prompt.
+ *
+ * `threadId` is the thread that Codex names in the call metadata. The template cannot hold
+ * `agent_id`, because a user turn does not have that field and Codex would drop its hook.
  */
 export function createHostEvents(
 	options: HostEventOptions,
-): (input: unknown) => Promise<HookOutput | undefined> {
+): (input: unknown, threadId?: string) => Promise<HookOutput | undefined> {
 	const { runtime, keeper, resolveCodex, ...values } = options;
-	return async (input) => {
+	return async (input, threadId) => {
 		const startedAt = (runtime.monotonic ?? (() => performance.now()))();
 		if (typeof input !== "object" || input === null) return undefined;
 		const { cwd, hook_event_name } = input as Record<string, unknown>;
@@ -46,6 +49,7 @@ export function createHostEvents(
 				...values,
 				runtime,
 				startedAt,
+				threadId,
 				codex: await resolveCodex().catch(() => undefined),
 			});
 		} finally {

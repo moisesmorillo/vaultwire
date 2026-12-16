@@ -16,6 +16,7 @@ import {
 	rename,
 	rm,
 	stat,
+	utimes,
 	writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
@@ -154,6 +155,19 @@ export async function listProcessRecords(
 		});
 	}
 	return listed;
+}
+
+/**
+ * Give the record of `sessionKey` the current time and keep its text. The memory server of a
+ * subagent counts only records that are newer than itself, so it then finds the thread of the
+ * parent. A missing record stays missing. It never throws.
+ */
+export async function touchProjectRecord(
+	runtime: MemoryRuntime,
+	sessionKey: string,
+): Promise<void> {
+	const now = new Date();
+	await utimes(recordPath(runtime, sessionKey), now, now).catch(() => {});
 }
 
 /** True when a process with `pid` exists. A permission error means that it exists. */

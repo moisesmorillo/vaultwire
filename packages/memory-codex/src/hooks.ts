@@ -19,6 +19,7 @@ import {
 	processAlive,
 	pruneDeadThreads,
 	readProjectRecord,
+	touchProjectRecord,
 	writeProjectRecord,
 } from "@memory-codex/project-directory";
 import { type InheritCause, rolloutInheritance } from "@memory-codex/rollout";
@@ -60,6 +61,11 @@ export interface HookEnvironment extends TestRunOptions {
 	runtime: MemoryRuntime;
 	/** The Codex process above the hook. Without it, memory is off. */
 	codex: CodexProcess | undefined;
+	/**
+	 * Thread of the event, when Codex names it. A command hook gets `agent_id` in its input, and
+	 * the memory server gets this value from the metadata of the call.
+	 */
+	threadId?: string;
 	/** Process entry on the runtime's monotonic clock, the start of the recall deadline. */
 	startedAt: number;
 	/** Core `enrollCommand` of this plugin, which the enroll notice names. */
@@ -112,6 +118,10 @@ function withUserLines(
  * output, or `undefined` for no output. It never throws. Malformed input, an unknown event, no
  * Codex process or a core failure give `undefined`. {@link PROMPT_CHECK} takes a
  * `UserPromptSubmit` input and only checks the memory server.
+ *
+ * Codex sends the events of a subagent with the session ID of its parent. The parent waits in
+ * an open turn, so the prompt of a subagent opens no turn and runs no automatic recall, and its
+ * end closes nothing. The tools of the subagent work in the turn of the parent.
  */
 export async function handleHook(
 	event: string,
@@ -121,8 +131,11 @@ export async function handleHook(
 	const check = event === PROMPT_CHECK;
 	const parsed = parseHookInput(input);
 	if (parsed?.event !== (check ? "UserPromptSubmit" : event)) return undefined;
-	const { codex } = environment;
+	const { codex, threadId } = environment;
 	if (parsed === undefined || codex === undefined) return undefined;
+	const subagent =
+		(threadId !== undefined && threadId !== parsed.sessionId) ||
+		(parsed.event !== "SessionStart" && parsed.subagent);
 	const context = {
 		sessionKey: threadSessionKey(codex.pid, parsed.sessionId),
 		hostSessionId: parsed.sessionId,
@@ -131,6 +144,7 @@ export async function handleHook(
 			parsed.event === "SessionStart" ? undefined : parsed.transcriptPath,
 	};
 	try {
+		if (check && subagent) return undefined;
 		if (check && parsed.event === "UserPromptSubmit")
 			return withUserLines(
 				undefined,
@@ -141,18 +155,26 @@ export async function handleHook(
 					environment.checkLimits,
 				),
 			);
-		return await dispatch(parsed, context, codex, environment);
+		if (subagent && parsed.event !== "PostToolUse") {
+			await touchProjectRecord(environment.runtime, context.sessionKey);
+			return undefined;
+		}
+		return await dispatch(parsed, context, codex, environment, subagent);
 	} catch {
 		return undefined;
 	}
 }
 
-/** Run the core calls of one parsed input and build its output. */
+/**
+ * Run the core calls of one parsed input and build its output. For a `subagent`, only the tool
+ * events come here: they give test evidence to the session, and never open a turn.
+ */
 async function dispatch(
 	input: CodexHookInput,
 	context: ThreadContext,
 	codex: CodexProcess,
 	environment: HookEnvironment,
+	subagent: boolean,
 ): Promise<HookOutput | undefined> {
 	const { runtime } = environment;
 	switch (input.event) {
@@ -175,7 +197,8 @@ async function dispatch(
 			return undefined;
 		}
 		case "PostToolUse":
-			await openLostTurn(input.turnId, context, codex, environment);
+			if (!subagent)
+				await openLostTurn(input.turnId, context, codex, environment);
 			await resolvePendingRuns(runtime, context, environment, "keep");
 			if (input.command !== undefined)
 				await observeRun(
@@ -194,9 +217,8 @@ async function dispatch(
 
 /**
  * Open the turn of a thread whose prompt event was lost, for example because the memory server
- * was not ready in time. It does nothing while another thread of `codex` has an open record: a
- * subagent has no prompt event, and a second open record would make each tool call of the first
- * thread ambiguous.
+ * was not ready in time. It does nothing while another thread of `codex` has an open record,
+ * because a second open record would make each tool call of the first thread ambiguous.
  */
 async function openLostTurn(
 	turnId: string,
