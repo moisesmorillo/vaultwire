@@ -110,11 +110,15 @@ describe("cross-host smoke isolation", () => {
 		expect(claude).toContain("--strict-mcp-config");
 		expect(claude).toContain("--setting-sources");
 		expect(claude).not.toMatch(/dangerously|bypassPermissions/);
-		const pi = piArgs({
+		const piPaths = {
 			prompt: "Synthetic prompt.",
 			extensionPath: "/tmp/vw/pi/extension.js",
-			workSkill: "/tmp/vw/pi/skills",
-		}).join(" ");
+			work: true,
+		};
+		const pi = piArgs({ ...piPaths, workSkill: "/tmp/vw/pi/skills" }).join(" ");
+		const plain = piArgs(piPaths);
+		expect(plain).not.toContain("--skill");
+		expect(plain.join(" ")).toContain("read,bash,edit,write,memory_propose");
 		expect(pi).toContain("--no-skills");
 		expect(pi).toContain("--skill /tmp/vw/pi/skills");
 		expect(pi).toContain("read,bash,edit,write,memory_propose");

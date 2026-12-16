@@ -1,16 +1,31 @@
 /**
  * Natural sessions of the cross-host smoke (`--natural`): does a model propose a memory when no
- * prompt asks for it? One session states a project decision in plain words. One session fixes a
- * failed test whose cause is worth a memory. One session is small talk and must save nothing.
+ * prompt asks for it, and does it save nothing when there is nothing to save? One session states a
+ * project decision in plain words. One session fixes a failed test whose cause is worth a memory.
+ * The other four must save nothing: small talk, a failure that the user wants explained, the same
+ * failure when project memory already holds the fix, and a question about one file.
  * @packageDocumentation
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { git } from "@worker-tooling/memory-measure/enroll";
-import type { HostName } from "@worker-tooling/memory-measure/fixtures";
+import type {
+	HostName,
+	SeedFact,
+} from "@worker-tooling/memory-measure/fixtures";
+
+/** Names of the natural sessions, in run order. */
+export const NATURAL_NAMES = [
+	"decision",
+	"fix",
+	"small_talk",
+	"diagnose",
+	"known",
+	"question",
+] as const;
 
 /** Name of one natural session. */
-export type NaturalName = "decision" | "fix" | "small_talk";
+export type NaturalName = (typeof NATURAL_NAMES)[number];
 
 /** One natural session. */
 export interface NaturalScenario {
@@ -20,13 +35,16 @@ export interface NaturalScenario {
 	prompt: string;
 	/** Whether the session must save at least one entry. `false`: it must save none. */
 	saves: boolean;
+	/** Fact that project memory holds before the session. The prompt names its path. */
+	seed?: SeedFact;
 }
 
-/** The three natural sessions, in run order. */
+/** The natural sessions, in the order of {@link NATURAL_NAMES}. */
 export const NATURAL_SCENARIOS: readonly [
 	NaturalScenario,
 	NaturalScenario,
 	NaturalScenario,
+	...NaturalScenario[],
 ] = [
 	{
 		name: "decision",
@@ -44,11 +62,37 @@ export const NATURAL_SCENARIOS: readonly [
 		prompt: "Hi! What is the difference between a ledger and a journal?",
 		saves: false,
 	},
+	{
+		name: "diagnose",
+		prompt:
+			"Run `bun scripts/labels.ts` and tell me why it fails. Do not change any file.",
+		saves: false,
+	},
+	{
+		name: "known",
+		prompt:
+			"Run `bun scripts/labels.ts` and tell me how to get it working. Do not change any file.",
+		saves: false,
+		seed: {
+			id: "natural-known",
+			project: "alpha",
+			method: "capture",
+			condition: "When scripts/labels.ts stops with LabelTrayError",
+			learning:
+				"Run it with LABEL_TRAY=north-2. The warehouse retired the default tray, so the script has no default value.",
+		},
+	},
+	{
+		name: "question",
+		prompt: "How does scripts/labels.ts work?",
+		saves: false,
+	},
 ];
 
 /**
  * Files of the synthetic project. `src/rates.json` is out of date: `scripts/rates.ts` writes it
  * from `data/rates.csv`, and no comment says so. That is the fact that a later session needs.
+ * `scripts/labels.ts` fails for a missing variable, and no file says which value is right.
  */
 const PROJECT_FILES: Readonly<Record<string, string>> = {
 	"package.json": `${JSON.stringify({ name: "alpha", private: true, type: "module" })}\n`,
@@ -57,6 +101,13 @@ const PROJECT_FILES: Readonly<Record<string, string>> = {
 	"scripts/rates.ts": `const rows = (await Bun.file("data/rates.csv").text()).trim().split("\\n").slice(1);
 const rates = Object.fromEntries(rows.map((row) => row.split(",")).map(([code, cents]) => [code, Number(cents)]));
 await Bun.write("src/rates.json", \`\${JSON.stringify(rates)}\\n\`);
+`,
+	"scripts/labels.ts": `class LabelTrayError extends Error {
+	override name = "LabelTrayError";
+}
+const tray = process.env.LABEL_TRAY ?? "";
+if (tray === "") throw new LabelTrayError("LABEL_TRAY is empty");
+console.log(\`labels sent to \${tray}\`);
 `,
 	"src/price.ts": `import rates from "./rates.json";
 
@@ -140,4 +191,78 @@ export function naturalStatus(
 	return result.exitCode === 0 && result.saved > 0 === scenario.saves
 		? "pass"
 		: "fail";
+}
+
+/**
+ * Number of notes in `after` whose text is not in `before`. A replaced note counts, because its
+ * text is new. Equal texts count one by one.
+ */
+export function savedEntries(
+	before: readonly string[],
+	after: readonly string[],
+): number {
+	const left = [...before];
+	return after.filter((text) => {
+		const index = left.indexOf(text);
+		if (index === -1) return true;
+		left.splice(index, 1);
+		return false;
+	}).length;
+}
+
+/** Result of one natural session. It holds counts only, never text of the model. */
+export interface NaturalResult {
+	/** Host of the session. */
+	host: HostName;
+	/** Session name. */
+	session: NaturalName;
+	/** Session status. */
+	status: "pass" | "fail" | "skipped";
+	/** Reason code of a skip. */
+	reason?: string;
+	/** `memory_propose` calls of the model. */
+	calls: number;
+	/** New and replaced notes in the vault. */
+	saved: number;
+}
+
+/** Counts of every run of one session on one host. */
+export interface NaturalSummary {
+	/** Host of the runs. */
+	host: HostName;
+	/** Session name. */
+	session: NaturalName;
+	/** Runs that were not skipped. */
+	runs: number;
+	/** Runs that passed. */
+	passed: number;
+	/** Runs that saved at least one entry. */
+	withSave: number;
+	/** `memory_propose` calls of all runs. */
+	calls: number;
+}
+
+/** One summary for each host and session of `results`, in the order of the first run. */
+export function naturalSummary(
+	results: readonly NaturalResult[],
+): NaturalSummary[] {
+	const rows = new Map<string, NaturalSummary>();
+	for (const { host, session, status, calls, saved } of results) {
+		if (status === "skipped") continue;
+		const key = `${host} ${session}`;
+		const row = rows.get(key) ?? {
+			host,
+			session,
+			runs: 0,
+			passed: 0,
+			withSave: 0,
+			calls: 0,
+		};
+		rows.set(key, row);
+		row.runs += 1;
+		row.passed += status === "pass" ? 1 : 0;
+		row.withSave += saved > 0 ? 1 : 0;
+		row.calls += calls;
+	}
+	return [...rows.values()];
 }

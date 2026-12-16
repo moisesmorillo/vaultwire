@@ -86,7 +86,7 @@ export interface SeedResult {
 }
 
 /**
- * Seed the facts of `project` with the adapter grant of `memoryHome`: one handshake for a seed
+ * Seed the facts of `project` in `facts` (the fixtures by default) with the adapter grant of `memoryHome`: one handshake for a seed
  * session, then one capture per fact, in fixture order. A `replace` fact names the memory ID
  * and ETag of the fact that it replaces, and lists it as recalled. Throws naming the fact and
  * the status when a capture fails.
@@ -96,6 +96,7 @@ export async function seedProject(
 	memoryHome: string,
 	project: "alpha" | "beta",
 	remote: string,
+	facts: readonly SeedFact[] = SEED_FACTS,
 ): Promise<SeedResult> {
 	const token = await bindingToken(memoryHome);
 	const session = `measure-seed-${randomBytes(6).toString("hex")}`;
@@ -108,7 +109,7 @@ export async function seedProject(
 	const epoch = (shake.body as { epoch: string }).epoch;
 	const written = new Map<string, { memory_id: string; etag: string }>();
 	const result: SeedResult = { seeded: [], unseeded: [] };
-	for (const fact of SEED_FACTS.filter(
+	for (const fact of facts.filter(
 		(item: SeedFact) => item.project === project,
 	)) {
 		const turn = `seed-${fact.id}`;
@@ -143,9 +144,9 @@ export async function seedProject(
 		result.seeded.push(fact.id);
 	}
 	result.unseeded.push(
-		...SEED_FACTS.filter((fact) => fact.project === "general").map(
-			(fact) => fact.id,
-		),
+		...facts
+			.filter((fact) => fact.project === "general")
+			.map((fact) => fact.id),
 	);
 	return result;
 }

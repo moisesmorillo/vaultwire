@@ -8,7 +8,15 @@
  * @packageDocumentation
  */
 import { type ChildProcess, execFile } from "node:child_process";
+import { isAbsolute } from "node:path";
 import { HOSTS, type HostName } from "@worker-tooling/memory-measure/fixtures";
+import {
+	NATURAL_NAMES,
+	type NaturalName,
+} from "@worker-tooling/memory-measure/smoke-natural";
+
+/** Most runs of one natural session on one host, because each run costs tokens. */
+const MAX_REPEAT = 20;
 
 /** One writer and reader pair. */
 export interface SmokePair {
@@ -28,13 +36,23 @@ export interface SmokeOptions {
 	natural: boolean;
 	/** Hosts of the natural sessions, or `null` for all three. */
 	hosts: HostName[] | null;
+	/** Natural sessions to run, or `null` for all. */
+	sessions: NaturalName[] | null;
+	/** Whether Claude Code and Pi get the skill of the memory package in a natural session. */
+	skill: boolean;
+	/** Runs of each natural session on each host. */
+	repeat: number;
+	/** Absolute folder that gets the host events of each natural session, or `null`. */
+	eventsFolder: string | null;
 }
 
 /**
  * Parse the smoke arguments: `--debug`, and `--pair <writer>:<reader>` any number of times to
  * run only those pairs (a real model run costs tokens). `--natural` runs the natural sessions, and
- * `--host <host>` limits them. Throws on an unknown option, an unknown host, a pair of one host,
- * or options of the two modes together.
+ * `--host <host>` and `--session <name>` limit them. `--repeat <n>` runs each one `n` times.
+ * `--no-skill` leaves out the skill of the memory package, so only the tool texts guide the model.
+ * `--events <folder>` keeps the host events, which hold the text of the model. Throws on an unknown
+ * option or value, a pair of one host, or options of the two modes together.
  */
 export function parseSmokeArgs(argv: readonly string[]): SmokeOptions {
 	const options: SmokeOptions = {
@@ -42,6 +60,10 @@ export function parseSmokeArgs(argv: readonly string[]): SmokeOptions {
 		pairs: null,
 		natural: false,
 		hosts: null,
+		sessions: null,
+		skill: true,
+		repeat: 1,
+		eventsFolder: null,
 	};
 	for (let index = 0; index < argv.length; index += 1) {
 		const arg = argv[index];
@@ -60,6 +82,37 @@ export function parseSmokeArgs(argv: readonly string[]): SmokeOptions {
 			options.hosts = [...(options.hosts ?? []), host];
 			continue;
 		}
+		if (arg === "--no-skill") {
+			options.skill = false;
+			continue;
+		}
+		if (arg === "--session") {
+			index += 1;
+			const session = NATURAL_NAMES.find((name) => name === argv[index]);
+			if (session === undefined)
+				throw new Error(`--session needs one of ${NATURAL_NAMES.join(", ")}.`);
+			options.sessions = [...(options.sessions ?? []), session];
+			continue;
+		}
+		if (arg === "--repeat") {
+			index += 1;
+			options.repeat = Number(argv[index]);
+			if (
+				!Number.isInteger(options.repeat) ||
+				options.repeat < 1 ||
+				options.repeat > MAX_REPEAT
+			)
+				throw new Error(`--repeat needs a number from 1 to ${MAX_REPEAT}.`);
+			continue;
+		}
+		if (arg === "--events") {
+			index += 1;
+			const folder = argv[index] ?? "";
+			if (!isAbsolute(folder))
+				throw new Error("--events needs an absolute path.");
+			options.eventsFolder = folder;
+			continue;
+		}
 		if (arg !== "--pair") throw new Error(`Unknown option ${arg}.`);
 		const [writer, reader, ...rest] = (argv[index + 1] ?? "").split(":");
 		index += 1;
@@ -74,8 +127,16 @@ export function parseSmokeArgs(argv: readonly string[]): SmokeOptions {
 			);
 		options.pairs = [...(options.pairs ?? []), { writer, reader }];
 	}
-	if (options.hosts !== null && !options.natural)
-		throw new Error("--host needs --natural.");
+	const naturalOnly = [
+		["--host", options.hosts !== null],
+		["--session", options.sessions !== null],
+		["--no-skill", !options.skill],
+		["--repeat", options.repeat !== 1],
+		["--events", options.eventsFolder !== null],
+	] as const;
+	const misplaced = naturalOnly.find(([, given]) => given);
+	if (misplaced && !options.natural)
+		throw new Error(`${misplaced[0]} needs --natural.`);
 	if (options.pairs !== null && options.natural)
 		throw new Error("--pair does not work with --natural.");
 	return options;
