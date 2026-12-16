@@ -25,12 +25,17 @@ The core gives:
 - `prepareSession` at session start. It refreshes the token and runs the handshake, so the first
   automatic recall sends one request only. It starts no turn and writes nothing in a checkout
   without enrollment.
-- `flushStaged` for the turn-end flush. One process at a time sends the entries of a session key.
-- `startRetryProcess`, `hasStrandedEntries` and `runRetryProcess` for a detached process that
-  sends the entries that a turn-end flush left. It gets only a kind and a session key, writes no
-  output and ends by itself within 30 seconds.
-- `takeRetryReport` for the next prompt or turn end. It returns the final counts of those retries
-  as one user line, one time. The retry process stores them with `recordRetryReport`.
+- `flushStaged` to send the staged entries. One process at a time sends the entries of a session
+  key.
+- `handOffStaged` for the turn end. It gives the staged entries to a background process and
+  returns at once. `startRetryProcess`, `hasStrandedEntries` and `runRetryProcess` are the parts of
+  that detached process. It gets only a kind and a session key, writes no output and ends by
+  itself within 30 seconds.
+- `takeSendReport` for the next prompt. It returns the final counts of those sends as one user
+  line, one time, and it names the entries that still wait. The background process stores the
+  counts with `recordRetryReport`.
+- `residentRuntime`, `createTokenKeeper`, `serveHostEvents`, `checkResident` and `exitWithHost` for
+  a process that lives as long as its host session. See "Resident process".
 - `enroll`, `disconnect` and the `vaultwire-memory` program (`enroll`, `status`, `disconnect`, `flush`).
   `flush` skips each session whose core state changed in the last 5 minutes, because a live
   host session can still own it, and prints the count. `flush --all` sends every session.
@@ -40,6 +45,36 @@ The core gives:
   host session ID, for example a plugin MCP server. That process sets `attach` in its session
   context, so it never resets a newer session and gets `SessionNotFoundError` instead.
 - `enrollCommand` in the recall turn, so the enroll notice names the command of the host package.
+
+## Resident process
+
+The plugin MCP server of Claude Code and Codex, and the Pi extension, live as long as their host
+session. They do the work that the user would wait for.
+
+- **Open connection.** The handshake and the recall use one kept connection. An idle connection
+  closes after 5 minutes. When the server closed a reused connection, the core sends the request
+  one more time on a new one. The token and capture requests always use a new connection and one
+  send. With `NODE_USE_ENV_PROXY`, the core uses the global `fetch` and keeps no connection.
+- **Token refresh ahead.** A token lives one hour. The process refreshes it 10 minutes before it
+  expires, so no prompt waits for a refresh. It uses the same lock file as every other refresh,
+  and it reads the stored token again under that lock. So two processes never spend one refresh
+  token twice.
+- **Idle limit.** The refresh stops 2 hours after the last host event. That time covers a meal or a
+  meeting. An abandoned session makes at most three refreshes and then stops.
+- **Wake from sleep.** The process finds a sleep within 30 seconds after the wake. It closes the
+  old connection and refreshes an expired token. An idle session gets one such refresh, and the
+  next one needs a host event. A prompt that comes before that refresh does the refresh and the
+  recall in its own 1,500 ms, so it can miss its recall.
+- **Host events.** The plugin hooks call the hidden MCP tool `host_event`. The events come through
+  the standard input of the server. The process opens no socket and no port. `tools/list` does not
+  show the tool, and both hosts refuse a model call to it.
+- **Notices.** When memory stops in a session, the user sees one short line, one time: at the
+  recall limit, when the server does not answer, and when a first prompt came too early. Empty
+  marker files in `<state>/notices` record them for 30 days.
+
+For a measurement, `VAULTWIRE_MEMORY_TIMINGS` names an absolute file. The process then adds one
+JSON line for each request: wall time, route path, connection state, the connect, send and wait
+times, and the status. It holds no query, token or note text. Normal use does not set it.
 
 ## Hook exit contract
 

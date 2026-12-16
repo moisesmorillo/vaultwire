@@ -12,7 +12,7 @@ Code: `apps/worker/tooling/memory-measure/`. Tests: `apps/worker/test/memory-mea
 | Command | What it does |
 |---|---|
 | `bun run memory:measure` | Full local run: 100 fixture turns per host and a mixed-load phase. Writes `memory-measurement-report.json` into a new temporary folder, or into `--out <folder>`. Exit code 1 when a gate fails. |
-| `bun run memory:measure --network delayed` | First prompts of 12 new sessions per host on a synthetic slow network. Prints one table. See "Delayed network". Exit code 1 when a first prompt injects nothing or an entry stays staged. |
+| `bun run memory:measure --network delayed` | The waits that a user feels, on a synthetic slow network: 100 prompts per host, and one session with an idle gap of 10 minutes. Prints three tables. See "Delayed network". Exit code 1 when a gate fails. |
 | `bun run memory:measure --index late` | Time from a capture to its first semantic match, with an index that serves late. Prints one table. See "Late index". Exit code 1 when a capture has no match in 10 seconds. |
 | `bun run memory:measure --target <https origin> --confirm-live` | Live pilot run against a deployed service. Only the owner runs it. See "Live target". |
 | `bun run memory:smoke-hosts` | Cross-host smoke with the real host programs. Not part of `bun run check`. See "Cross-host smoke". |
@@ -59,8 +59,10 @@ a hosted CI runner is not measured yet. Expect it to be longer.
    Then `status` must report the binding.
 5. Run 100 fixture turns per host, in four sessions of 25 turns. The three hosts run at the same
    time, because each host has its own grant:
-   - Claude Code: `hook.js` under a fake `claude` parent, and `mcp.js` over stdio JSON-RPC for
-     `memory_propose` and `memory_recall`. The MCP server starts with the session.
+   - Claude Code: `hook.js` under a fake `claude` parent for the command hooks, and `mcp.js` over
+     stdio JSON-RPC for the host events, `memory_propose` and `memory_recall`. The MCP server starts
+     with the session. The harness reads `hooks/hooks.json` of the package and fills its templates
+     with the rules of the host.
    - Codex: the same shape under a fake `codex` parent, with a synthetic rollout file per thread.
    - Pi: one `node` process loads `extension.js` and dispatches `session_start`, `input`,
      `before_agent_start`, `tool_result`, `agent_settled` and `session_shutdown`.
@@ -68,7 +70,7 @@ a hosted CI runner is not measured yet. Expect it to be longer.
      starts a recall step (a prompt or a `memory_recall` call) at most once per 1050 ms. The wait
      is outside every measured time.
    - When one host fails, the harness stops the driver children of the other hosts.
-6. Scan the vault once with the vault token, and scan the local files of each host. A vault
+6. Wait until the background send of each host ends, at most 35 seconds. Then scan the vault once with the vault token, and scan the local files of each host. A vault
    file read that fails stops the run.
 7. Mixed load: the harness issues an owner console token and raises the semantic budget. From then
    on each recall waits for the fake embedding and keeps its in-flight read slot for about
@@ -107,8 +109,8 @@ that the run builds at run time. It is not a credential.
 
 Per host, from synthetic labeled fixtures only:
 
-- Prompt latency p50 and p95, from hook invocation: the spawn of the hook process to its exit for
-  Claude Code and Codex, the event dispatch to the handler result for Pi.
+- Prompt latency p50 and p95, from hook invocation: the start of the event to the end of its slowest
+  entry for Claude Code and Codex, the event dispatch to the handler result for Pi.
 - Host start-up, measured apart: an empty `node` child under the fake host parent, or the load
   of the Pi extension.
 - Timeouts: prompt latency above the 1,500 ms host limit, wall time.
@@ -230,16 +232,34 @@ and the local Worker:
   through the proxy, so its round trips also cost time.
 - The front Worker holds each handshake for 145 ms, and each recall and capture for 163 ms.
 
-Each host runs 12 new sessions, one after the other. A session has its start event, one prompt
-that expects an injection, and one capture. The table shows the first prompts that injected, the
-time of the session start, of the prompt and of the turn end, and the entries that stay staged
-before and after the background retry. Pi runs as `pi -p`: `ctx.hasUI` is `false`, and the first
-prompt follows the session start without the recall pace. The numbers are synthetic. They are not a latency promise.
+Each host runs 4 sessions of 25 turns, one after the other. That is below the limit of 60 recalls per
+session. Turns that expect an injection and turns with a capture alternate. Each turn also runs one
+plain Bash command (`ls`). Pi runs as `pi -p`: `ctx.hasUI` is `false`, and the first prompt follows
+the session start without the recall pace. The numbers are synthetic. They are not a latency
+promise.
+
+| Gate | Limit |
+|---|---|
+| `injections` | Each prompt that expects an injection gets it |
+| `prompt_p50`, `prompt_p95` | Below 500 ms and 1,000 ms |
+| `turn_end_p95` | Below 150 ms |
+| `bash_p95` | Below 30 ms |
+| `staged` | No staged entry after the background send |
+| `failures` | No failed host step |
+| `gaps` | Each prompt of the idle session gets its injection |
+
+The second table is one more session per host with three prompts: at the start, after an idle gap of
+10 minutes, and with an expired token. The last one shows what a user waits when a prompt comes
+after a wake and before the background refresh.
+
+The third table has the time of each request phase by route: connect, send and wait. A live run can
+use the same log. Set `VAULTWIRE_MEMORY_TIMINGS` to an absolute file path before the host starts.
 
 The test `test/memory-measure/delayed-network.test.ts` holds the handshake for 900 ms and the
 recall for 700 ms. Both do not fit one prompt. With a session start event each host injects. A
 control without that event injects nothing. The test also holds each capture for 1,500 ms, so the
-flush at the turn end of Claude Code and Codex leaves the entry, and the retry must send it.
+turn end of Claude Code and Codex leaves the entry, and the background process must send it. One
+more test runs a short idle gap and an expired token.
 A second test runs Pi alone with a handshake of 600 ms and a recall of 1,000 ms.
 
 ## Late index
@@ -349,7 +369,7 @@ Per-invocation isolation:
 - Codex: `codex exec --json --ignore-user-config --ignore-rules --sandbox read-only --enable
   hooks --dangerously-bypass-hook-trust --disable <feature> ... -c hooks.<event>=[...] -c
   mcp_servers.vaultwire-memory={...}`. No user `config.toml` and no execpolicy rule loads. The
-  login still comes from `~/.codex`. The `-c` overrides add the three memory hooks with the
+  login still comes from `~/.codex`. The `-c` overrides add the memory hooks of three events with the
   absolute paths of the fresh bundles, and the memory MCP server with the memory variables in
   its environment and `default_tools_approval_mode="approve"` (`codex exec` rejects every
   approval request). `--dangerously-bypass-hook-trust` runs these hooks without a stored trust,
