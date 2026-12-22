@@ -1,13 +1,13 @@
 /**
- * Command surface of the `vaultwire-memory` program: `enroll`, `status`, `disconnect` and
- * `flush`. Host packages bundle a small entry that calls {@link runCli}. The commands print
- * no token and no candidate text.
+ * Host packages call {@link runCli} for Vaultwire commands and native memory settings.
+ * The commands print no token and no candidate text.
  * @packageDocumentation
  */
 import { activeBinding } from "@memory-core/binding";
 import { disconnect } from "@memory-core/disconnect";
 import { enroll, normalizeOrigin } from "@memory-core/enroll";
 import { flushStaged } from "@memory-core/flush";
+import { nativeMemory } from "@memory-core/native-memory";
 import { enrollCommand } from "@memory-core/program";
 import { resolveRepository } from "@memory-core/repository";
 import type { MemoryRuntime } from "@memory-core/runtime";
@@ -44,6 +44,8 @@ const USAGE = [
 	"Usage: vaultwire-memory <command>",
 	"  enroll [--origin <https-origin>]   Bind this repository after browser consent.",
 	"  status                             Show the binding and the staged counts.",
+	"  native-memory status|off|on [--host claude|codex|pi]",
+	"                                     Show or change the native memory settings.",
 	"  disconnect                         Remove the local grant and revoke it.",
 	"  flush [--all]                      Send the staged candidates of ended sessions.",
 	"                                     --all also sends sessions active in the last 5 minutes.",
@@ -117,6 +119,11 @@ export async function runCli(
 ): Promise<number> {
 	const { output, cwd } = context;
 	switch (args[0]) {
+		case "native-memory": {
+			const code = await nativeMemory(args.slice(1), output, process.env);
+			if (code === 2) output.print(USAGE);
+			return code;
+		}
 		case "enroll": {
 			let origin = option(args, "--origin");
 			if (

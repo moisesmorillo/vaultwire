@@ -20,6 +20,8 @@ You need Node.js 20 or newer, Git, and the address of a Vaultwire service with m
 Then start a new session. In Codex, open `/hooks` and trust the hooks of the plugin. Without this
 trust, Codex does not run them. The hooks feature is on by default from Codex 0.124.0.
 
+Then connect each repository. See the next section. Without it, memory does nothing.
+
 ## Connect a repository
 
 At your first prompt in a repository, the host shows one command, such as
@@ -38,6 +40,20 @@ One enrollment serves the three hosts on that computer. Linked worktrees use it 
 | `npx -y vaultwire-memory status` | Show the connection and the facts that wait |
 | `npx -y vaultwire-memory flush` | Send the facts that wait |
 | `npx -y vaultwire-memory disconnect` | Remove the access of this repository |
+| `npx -y vaultwire-memory native-memory status` | Show native memory settings. Use `off` or `on` instead of `status` to change them. |
+
+## Use one memory
+
+Run `npx -y vaultwire-memory native-memory off` to use only Vaultwire memory.
+Claude Code stops automatic memory. Codex stops both memory generation and memory use.
+Pi has no native memory. The command deletes no stored memories.
+
+For Claude Code, the command sets `autoMemoryEnabled` to `false`. The Claude Code documents say that this
+stops the memory files of the computer. They do not say what it does for memories in a Claude account.
+Check `/memory` in Claude Code after the change.
+
+Use `native-memory on` to restore native memory. Changes apply to new sessions.
+Add `--host claude`, `--host codex` or `--host pi` to select one host.
 
 ## Update
 
