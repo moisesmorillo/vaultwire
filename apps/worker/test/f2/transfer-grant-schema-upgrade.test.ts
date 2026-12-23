@@ -93,11 +93,11 @@ function insertGrant(
 
 describe("schema-14 transfer grant table", () => {
 	it("creates the table in a fresh vault at schema 17", async () => {
-		expect(SCHEMA_VERSION).toBe(20);
+		expect(SCHEMA_VERSION).toBe(21);
 		await runInDurableObject(
 			freshVault("transfer-fresh"),
 			(_instance, state) => {
-				expect(metaValue(state.storage, "schema_version")).toBe("20");
+				expect(metaValue(state.storage, "schema_version")).toBe("21");
 				expect(hasGrantTable(state.storage)).toBe(true);
 			},
 		);
@@ -131,7 +131,7 @@ describe("schema-14 transfer grant table", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "20" } : row,
+						row.key === "schema_version" ? { ...row, value: "21" } : row,
 					),
 				);
 				expect(
@@ -192,12 +192,12 @@ describe("schema-14 transfer grant table", () => {
 			(_instance, state) => {
 				const storage = state.storage;
 				storage.sql.exec(
-					"UPDATE meta SET value = '21' WHERE key = 'schema_version'",
+					"UPDATE meta SET value = '22' WHERE key = 'schema_version'",
 				);
 				expect(() =>
 					initializeVaultStorage(storage, ...keepIdentity),
 				).toThrow();
-				expect(metaValue(storage, "schema_version")).toBe("21");
+				expect(metaValue(storage, "schema_version")).toBe("22");
 			},
 		);
 	});

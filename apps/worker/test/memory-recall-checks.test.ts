@@ -29,6 +29,7 @@ async function recall(
 		memoryHandshake: unused,
 		memoryCaptureEnabled: unused,
 		memoryCapture: unused,
+		memoryImportStage: unused,
 		memoryRecallForMcp: unused,
 		memoryGrantRevoked: async () => {
 			calls.push("memoryGrantRevoked");

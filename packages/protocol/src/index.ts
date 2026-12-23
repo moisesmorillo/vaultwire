@@ -346,6 +346,7 @@ export {
 	RequestObservationSchema,
 } from "@protocol/schemas/measurements";
 export {
+	MEMORY_FEATURE_IMPORT_STAGING,
 	MEMORY_FEATURE_WORK_RECALL,
 	MEMORY_FEATURES_HEADER,
 	MEMORY_PROJECT_LIST_MAX,
@@ -418,6 +419,18 @@ export {
 	MemoryCaptureRequestSchema,
 	MemoryTurnIdSchema,
 } from "@protocol/schemas/memory-capture";
+export {
+	MEMORY_IMPORT_STAGED_MAX,
+	MEMORY_IMPORT_TTL_MS,
+	type MemoryImportItem,
+	MemoryImportItemSchema,
+	type MemoryImportStageAnswer,
+	MemoryImportStageAnswerSchema,
+	type MemoryImportStageOutcome,
+	MemoryImportStageOutcomeSchema,
+	type MemoryImportStageRequest,
+	MemoryImportStageRequestSchema,
+} from "@protocol/schemas/memory-import";
 export {
 	MEMORY_DELETION_ITEMS_MAX,
 	MEMORY_ISSUES_OPEN_MAX,

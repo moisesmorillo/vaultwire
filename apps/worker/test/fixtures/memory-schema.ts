@@ -13,15 +13,16 @@ export function dropTablesAfterSchema10(storage: DurableObjectStorage): void {
 }
 
 /**
- * Drop the schema-20 local vector table from an initialized vault, so a test can form an exact
+ * Drop the schema-20 and schema-21 tables from an initialized vault, so a test can form an exact
  * schema-19 fixture.
  */
 export function dropLocalVectorTable(storage: DurableObjectStorage): void {
+	storage.sql.exec("DROP TABLE IF EXISTS memory_import_items");
 	storage.sql.exec("DROP TABLE IF EXISTS memory_local_vectors");
 }
 
 /**
- * Drop the schema-19 owner budget table and the later schema-20 table from an initialized vault,
+ * Drop the schema-19 owner budget table and the later tables from an initialized vault,
  * so a test can form an exact schema-18 fixture.
  */
 export function dropBudgetTable(storage: DurableObjectStorage): void {

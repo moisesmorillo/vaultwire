@@ -86,6 +86,8 @@ function resolveMemory(env: Env, _request: Request): MemoryVaultGateway {
 			await stub.memoryGrantRevoked(context),
 		memoryCaptureEnabled: async (context) =>
 			await stub.memoryCaptureEnabled(context),
+		memoryImportStage: async (context, request) =>
+			await stub.memoryImportStage(context, request),
 		memoryCapture: async (context, request) =>
 			await stub.memoryCapture(context, request),
 		memoryRecall: async (context, request) =>

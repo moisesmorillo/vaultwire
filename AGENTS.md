@@ -17,10 +17,11 @@ Memory pilot exception (OAB-76): memory credentials get exactly the matrix below
 | Automatic recall | read | read | none | none |
 | Deliberate recall | read | read | none | none |
 | Capture | write | none | none | none |
+| Import staging | stage only | none | none | none |
 | Semantic indexing | eligible records | eligible records | none | none |
-| Promotion, adoption, import | owner only | owner only | owner only | none |
+| Promotion, adoption, import publication | owner only | owner only | owner only | none |
 
-The matrix applies to interactive and unattended agents alike, because the memory credential carries it, not the agent. An agent reaches pilot memory only through the memory hooks and the memory recall tool, never through vault tools. The exception grants nothing else and changes no other rule in this file. Automated test suites, CI and background test processes still never use the personal vault. Pilot content is synthetic or non-confidential. The permanent root `Agents/Memory/` outside `_pilot/` stays forbidden until a separate owner-approved change.
+The matrix applies to interactive and unattended agents alike, because the memory credential carries it, not the agent. A staged import item is not memory. Recall never reads it, and only the owner publishes it from the console. An agent reaches pilot memory only through the memory hooks and the memory recall tool, never through vault tools. The exception grants nothing else and changes no other rule in this file. Automated test suites, CI and background test processes still never use the personal vault. Pilot content is synthetic or non-confidential. The permanent root `Agents/Memory/` outside `_pilot/` stays forbidden until a separate owner-approved change.
 
 Conventions: English in the repo; Conventional Commits; Biome formatting; Zod schemas in `packages/protocol` are the only place protocol shapes are defined. Within the monorepo, use the `@protocol/*`, `@worker/*`, or `@plugin/*` aliases for workspace-local source imports; `@plugin-tools/build` is test/tooling-only. Across workspaces, consume only published package exports such as `@vaultwire/protocol`, never another workspace's private aliases. A negative control that must fail is wrapped so the command exits 0 and records the observed exit code; the assertion runs on that output, so only real failures surface as failed tasks.
 
