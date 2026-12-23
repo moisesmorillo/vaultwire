@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-memory-v0.1.0...vaultwire-memory-v0.2.0) (2026-12-23)
+
+
+### Features
+
+* **memory-core:** add a command that turns the native memory of a host off (OAB-76.8) ([89fffe3](https://github.com/moisesmorillo/vaultwire/commit/89fffe3fdf53c17e542f9b8585023528da3870ef))
+* **memory:** import another memory through a skill (OAB-76.8) ([88506cf](https://github.com/moisesmorillo/vaultwire/commit/88506cff76bef6a6858c17aedc9d33488f064fb6))
+
 ## 0.1.0 (2026-12-17)
 
 

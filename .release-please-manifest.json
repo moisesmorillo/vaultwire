@@ -1,5 +1,5 @@
 {
 	"apps/plugin": "1.6.0",
 	"apps/worker": "2.28.0",
-	"packages": "0.1.0"
+	"packages": "0.2.0"
 }
