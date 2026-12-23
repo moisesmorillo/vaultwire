@@ -1,6 +1,5 @@
 /**
- * Plugin stdio MCP server with the two local memory tools: the staging-only `memory_propose`
- * and the deliberate `memory_recall`. The server runs inside the local adapter. It uses the
+ * Plugin stdio MCP server for proposals, recall and owner-reviewed imports. The server runs inside the local adapter. It uses the
  * stored grant and never shows a token to the model. It never registers the remote Vaultwire
  * MCP endpoints.
  * @packageDocumentation
@@ -22,6 +21,8 @@ import {
 import {
 	deliberateRecall,
 	hostSessionOf,
+	importItem,
+	MEMORY_IMPORT_TOOL,
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
 	MEMORY_SERVER_INSTRUCTIONS,
@@ -275,7 +276,7 @@ async function recall(
 }
 
 /**
- * Build the memory MCP server with its two tools. The caller connects a transport. Tool
+ * Build the memory MCP server with its three tools. The caller connects a transport. Tool
  * failures return a result with `isError`, never a protocol error, and never throw.
  */
 export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
@@ -307,6 +308,28 @@ export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
 			),
 		},
 		async (input: unknown) => settled(() => recall(options, sessionKey, input)),
+	);
+	server.registerTool(
+		MEMORY_IMPORT_TOOL.name,
+		{
+			description: MEMORY_IMPORT_TOOL.description,
+			inputSchema: fromJsonSchema(
+				MEMORY_IMPORT_TOOL.inputSchema as JsonSchemaType,
+				CORE_VALIDATES,
+			),
+		},
+		async (input: unknown) =>
+			settled(async () => {
+				try {
+					const context = await toolContext(options, sessionKey);
+					if (context === undefined)
+						return textResult({ refused: "unavailable" }, true);
+					const result = await importItem(options.runtime, context, input);
+					return textResult(result, "refused" in result);
+				} catch {
+					return textResult({ refused: "unavailable" }, true);
+				}
+			}),
 	);
 	return server;
 }

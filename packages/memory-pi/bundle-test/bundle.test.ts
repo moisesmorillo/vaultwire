@@ -141,7 +141,7 @@ console.log(JSON.stringify({ events: events.sort(), tools: tools.sort() }));
 				"session_start",
 				"tool_result",
 			],
-			tools: ["memory_propose", "memory_recall"],
+			tools: ["memory_import", "memory_propose", "memory_recall"],
 		});
 	});
 });

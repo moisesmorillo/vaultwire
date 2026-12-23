@@ -19,7 +19,8 @@ This matrix lists the host versions and events that the memory host packages wer
 | Session key | Claude Code process (`CLAUDE_PID` or the `claude` ancestor) | Pi session file, with a liveness file | Codex process and thread (`codex-<pid>-<thread hash>`) |
 | Close | The server settles open work when its input ends, 5 s for each kind | `session_shutdown` settles at quit only, 10 s budget | The server settles open work when its input ends, 5 s for each kind |
 | Fork or resume | Probed: `--resume`, `--continue`, `--fork-session` (with `-p`), `/resume` and `/clear`. Recalled facts of the transcript stay blocked. `memory_propose` refuses in the first turn of a fork, and when the plugin cannot check the transcript | Recalled facts of the parent branch stay blocked | `memory_propose` refuses in a fork or a resume in a new process |
-| Deliberate tools | `memory_recall`, `memory_propose` (MCP) | `memory_recall`, `memory_propose` (extension tools) | `memory_recall` (read only), `memory_propose` (MCP, need approval) |
+| Deliberate tools | `memory_recall`, `memory_propose`, `memory_import` (MCP) | `memory_recall`, `memory_propose`, `memory_import` (extension tools) | `memory_recall` (read only), `memory_propose`, `memory_import` (MCP, need approval) |
+| Skills | `memory-recall`, `memory-import` | `memory-recall`, `memory-import` | `memory-recall`, `memory-import` |
 
 ## Facts from the cross-host smoke
 

@@ -55,6 +55,15 @@ Check `/memory` in Claude Code after the change.
 Use `native-memory on` to restore native memory. Changes apply to new sessions.
 Add `--host claude`, `--host codex` or `--host pi` to select one host.
 
+## Import another memory
+
+1. In the connected repository, use the `memory-import` skill. Name the source, such as Claude Code, Codex, supermemory or engram.
+2. The agent reads the source and sends each durable fact to the owner for review with `memory_import`.
+3. Check the counts and skipped items. Open `<service address>/owner/memory` and select **Import**.
+4. Select a destination for each item and confirm publication. After publication, you can run `vaultwire-memory native-memory off`.
+
+Nothing becomes memory before the owner confirms. Staged items expire after 24 hours.
+
 ## Update
 
 | Host | Command |
@@ -98,7 +107,7 @@ Start a new session after it. The connection of your repositories stays.
   text.
 - Your service can send these words to Workers AI of Cloudflare, for the search by meaning. The
   plugin itself contacts your service only.
-- A fact leaves the computer only after the agent proposes it with evidence from the session.
+- Proposals need evidence from the session. During an import, the agent sends facts from the selected store without session evidence.
 - The access token stays in the keychain of the system, or in a file that only your user can read.
 
 The license is MIT. `THIRD_PARTY_NOTICES.md` has the licenses of the code in the bundles.

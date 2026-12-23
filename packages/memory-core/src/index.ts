@@ -26,6 +26,7 @@ export {
 	trackPendingWork,
 } from "@memory-core/flush";
 export { referenceFingerprints } from "@memory-core/format";
+export { importItem } from "@memory-core/import";
 export { main } from "@memory-core/main";
 export {
 	claimNotice,
@@ -103,6 +104,7 @@ export {
 export { noteSkippedTurn } from "@memory-core/skipped-turn";
 export { stagedSessionKeys } from "@memory-core/staging";
 export {
+	MEMORY_IMPORT_TOOL,
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
 	MEMORY_SERVER_INSTRUCTIONS,

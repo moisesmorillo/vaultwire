@@ -35,8 +35,8 @@ const PLUGIN = "vaultwire-memory@vaultwire";
 const REPOSITORY_NAME = "moisesmorillo/vaultwire";
 /** Longest time of one host command, in milliseconds. */
 const COMMAND_TIMEOUT_MS = 120_000;
-/** The two tools that each host must get. */
-const TOOLS = ["memory_propose", "memory_recall"];
+/** Tools that each host must get. */
+const TOOLS = ["memory_import", "memory_propose", "memory_recall"];
 
 /** Temporary folder of the complete run. */
 const root = await realpath(await mkdtemp(join(tmpdir(), "vw-check-hosts-")));

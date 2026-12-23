@@ -1,6 +1,6 @@
 /**
  * Files of the npm package. The three host packages stay the source of the hooks, the MCP
- * configuration, the skill and the code. The build puts each of them in the folder of its host.
+ * configuration, the skills and the code. The build puts each of them in the folder of its host.
  * The package root has no `hooks/hooks.json` and no `.mcp.json`: a host would load them without
  * its manifest, and then run the files of another host.
  * @packageDocumentation
@@ -35,8 +35,11 @@ export const BUNDLES: readonly PackageBundle[] = [
 	),
 ];
 
-/** Skill file of each host folder. */
-const SKILL = "skills/memory-recall/SKILL.md";
+/** Skill files that the build copies and checks for each host. */
+const SKILLS = ["claude", "codex", "pi"].flatMap((host) => [
+	`${host}/skills/memory-recall/SKILL.md`,
+	`${host}/skills/memory-import/SKILL.md`,
+]);
 
 /** The exact files of the package. The build fails for one more or one less. */
 export const PACKAGE_FILES: readonly string[] = [
@@ -47,12 +50,10 @@ export const PACKAGE_FILES: readonly string[] = [
 	"THIRD_PARTY_NOTICES.md",
 	"claude/hooks.json",
 	"claude/mcp.json",
-	`claude/${SKILL}`,
 	"codex/hooks.json",
 	"codex/mcp.json",
-	`codex/${SKILL}`,
 	"package.json",
-	`pi/${SKILL}`,
+	...SKILLS,
 	...BUNDLES.map(({ output }) => output),
 ];
 

@@ -6,6 +6,7 @@ import { threadSessionKey } from "@memory-codex/host-process";
 import { createMemoryMcpServer, resolveThreadKey } from "@memory-codex/mcp";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
+	MEMORY_IMPORT_TOOL,
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
 	MEMORY_SERVER_INSTRUCTIONS,
@@ -250,6 +251,11 @@ describe("createMemoryMcpServer", () => {
 				}>;
 			}
 		).tools;
+		expect(tools.find((tool) => tool.name === "memory_import")).toMatchObject({
+			name: "memory_import",
+			inputSchema: MEMORY_IMPORT_TOOL.inputSchema,
+			description: MEMORY_IMPORT_TOOL.description,
+		});
 		const propose = tools.find((tool) => tool.name === "memory_propose");
 		const recall = tools.find((tool) => tool.name === "memory_recall");
 		expect(propose?.description).toBe(MEMORY_PROPOSE_TOOL.description);

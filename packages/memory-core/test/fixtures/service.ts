@@ -297,7 +297,7 @@ export const FIXTURE_REFRESH = "user1:grant1:refresh";
 
 /**
  * Start a fake service with OAuth routes and the given memory routes, make one repository and
- * enroll it through the real flow. A memory route that the test omits answers 404.
+ * enroll it through the real flow. The default import route stages one item.
  */
 export async function enrolledService(
 	routes: Record<string, FakeHandler>,
@@ -320,6 +320,15 @@ export async function enrolledService(
 			},
 		}),
 		"POST /memory/v1/handshake": () => handshakeReply(),
+		"POST /memory/v1/import": () => ({
+			status: 200,
+			body: {
+				result: "staged",
+				item_id: MEMORY_A,
+				expires_at: Date.now() + 1000,
+				future: true,
+			},
+		}),
 		...routes,
 	});
 	const repository = await makeRepository();

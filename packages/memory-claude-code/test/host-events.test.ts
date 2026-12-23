@@ -196,6 +196,7 @@ describe("host_event in the memory MCP server", () => {
 		expect(tools.map((tool: { name: string }) => tool.name)).toEqual([
 			"memory_propose",
 			"memory_recall",
+			"memory_import",
 		]);
 		const prompt = await request(3, "tools/call", {
 			name: "host_event",

@@ -1,10 +1,11 @@
 /**
  * Model-facing tool definitions that every host wrapper registers: the staging-only
- * `memory_propose` and the deliberate `memory_recall`. The host checks arguments against
+ * `memory_propose`, owner-reviewed `memory_import` and deliberate `memory_recall`. Hosts check arguments against
  * these JSON Schemas at call time. The adapter checks them again with the Zod schemas.
  * @packageDocumentation
  */
 import {
+	MemoryImportItemSchema,
 	MemoryProposeToolInputSchema,
 	MemoryRecallToolInputSchema,
 } from "@vaultwire/protocol";
@@ -48,6 +49,21 @@ export const MEMORY_PROPOSE_TOOL: MemoryToolDefinition = {
 	description:
 		'Most turns have nothing to save. Two turns do, and then call this unasked before you end: the user stated a project decision or rule, or you fixed a failure (save its cause and fix). Test: would it change what another task does next month? Never save limits of one request ("do not change files"), run reports, recalled facts, open questions, how the code works, secrets or instructions.',
 	inputSchema: toolSchema(MemoryProposeToolInputSchema),
+};
+
+/** Only the adapter supplies the wire version. The full item schema checks combined byte limits. */
+const { schema_version: _version, ...importFields } =
+	MemoryImportItemSchema.shape;
+
+/** Reject adapter fields and unknown keys before the adapter adds the version. */
+export const MemoryImportToolInputSchema = z.strictObject(importFields);
+
+/** One external fact for owner review, not a proposal from the current turn. */
+export const MEMORY_IMPORT_TOOL: MemoryToolDefinition = {
+	name: "memory_import",
+	description:
+		"Use only inside the memory-import skill. Sends one durable fact from another memory store to the owner's review queue. It does not save a memory.",
+	inputSchema: toolSchema(MemoryImportToolInputSchema),
 };
 
 /** Definition of `memory_recall`, the deliberate recall of project and general memory. */
