@@ -33,6 +33,7 @@ import {
 	MEMORY_GENERAL_SCOPE,
 	MEMORY_NOTE_MAX_BYTES,
 	MEMORY_PILOT_ROOT,
+	type MemoryNote,
 	memoryFingerprint,
 	serializeMemoryNote,
 } from "@worker/application/memory-notes";
@@ -141,16 +142,18 @@ const PILOT_ROOT_END = `${MEMORY_PILOT_ROOT.slice(0, -1)}0`;
  * of a `memory_capacity` or `conflict_capacity` refusal, so the owner issue is written after
  * the rollback.
  */
-class CaptureRefusal extends Error {
+export class CaptureRefusal extends Error {
 	/**
 	 * Carry one refusal out of the transaction callback, so drizzle rolls the capture back.
 	 *
 	 * @param reply - The refusal to return after the rollback.
 	 * @param capacity - Project and limit of a capacity refusal, else `undefined`.
+	 * @param oversized - Distinguish the note byte limit from invalid note syntax for owner imports.
 	 */
 	constructor(
 		readonly reply: MemoryCaptureReply,
 		readonly capacity?: { projectId: string; limit: string },
+		readonly oversized = false,
 	) {
 		super("capture refused");
 	}
@@ -500,6 +503,63 @@ export class SqliteMemoryCapture {
 		}
 		if (state === "retired" || (state === "superseded" && !prior))
 			return ok({ result: "retired" });
+		return this.writeHead(
+			tx,
+			context,
+			{ ...at, folder, fingerprint, prior },
+			{ ...candidate, evidence: captureEvidenceMarkdown(candidate.evidence) },
+		);
+	}
+
+	/** Create one owner-approved head in the caller's batch transaction. A refusal must roll back the entire batch. */
+	createImported(
+		tx: VaultTransaction,
+		scope: string,
+		epoch: string,
+		now: number,
+		fingerprint: string,
+		candidate: Pick<
+			MemoryNote,
+			"kind" | "condition" | "learning" | "source" | "evidence"
+		>,
+	): void {
+		if (!this.ports.projection.canProject)
+			throw new Error("Memory projection disabled");
+		const capacity = this.fileCapacityLimit(tx);
+		if (capacity) throw capacityRefusal(scope, capacity);
+		const folder =
+			scope === MEMORY_GENERAL_SCOPE
+				? `${MEMORY_PILOT_ROOT}general/`
+				: `${MEMORY_PILOT_ROOT}repos/${this.displayPath(tx, scope)}/`;
+		const reply = this.writeHead(
+			tx,
+			{ client_id: "owner-console" },
+			{ projectId: scope, epoch, now, fingerprint, folder, prior: null },
+			candidate,
+		);
+		this.resolvePassedLimits(tx, scope, reply);
+		if (this.storage.sql.databaseSize > this.limits.databaseLimitBytes)
+			throw capacityRefusal(scope, "database");
+	}
+
+	/** Publish a fresh head and verify the projection before commit. Only a capture replacement can archive a prior head. */
+	private writeHead(
+		tx: VaultTransaction,
+		context: Pick<MemoryAuthorizationContext, "client_id">,
+		at: {
+			projectId: string;
+			epoch: string;
+			now: number;
+			fingerprint: string;
+			folder: string;
+			prior: { memoryId: string; path: string } | null;
+		},
+		candidate: Pick<
+			MemoryNote,
+			"kind" | "condition" | "learning" | "source" | "evidence"
+		>,
+	): MemoryCaptureReply {
+		const { projectId, epoch, now, fingerprint, folder, prior } = at;
 		if (!prior && this.activeHeads(tx, projectId) >= this.limits.activePerScope)
 			throw capacityRefusal(projectId, "active_entries");
 		const memoryId = this.ports.newMemoryId();
@@ -516,10 +576,14 @@ export class SqliteMemoryCapture {
 			supersedes: prior?.memoryId ?? null,
 			condition: candidate.condition,
 			learning: candidate.learning,
-			evidence: captureEvidenceMarkdown(candidate.evidence),
+			evidence: candidate.evidence,
 		});
 		if (!note.ok || utf8Length(note.text) > this.limits.noteBytes)
-			throw new CaptureRefusal(memoryFailureReply("invalid_candidate"));
+			throw new CaptureRefusal(
+				memoryFailureReply("invalid_candidate"),
+				undefined,
+				note.ok || note.reason === "oversized",
+			);
 		if (this.liveRevision(tx, path) !== null)
 			throw new Error("Memory note path is taken");
 		if (prior) {
@@ -650,7 +714,7 @@ export class SqliteMemoryCapture {
 	/** Publish one text file with the ordinary PUT path. Returns its new revision. */
 	private publishNote(
 		tx: VaultTransaction,
-		context: MemoryAuthorizationContext,
+		context: Pick<MemoryAuthorizationContext, "client_id">,
 		path: string,
 		text: string,
 		now: number,

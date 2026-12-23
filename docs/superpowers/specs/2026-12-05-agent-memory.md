@@ -139,6 +139,8 @@ The web owner console holds all memory administration, at `/owner/memory` behind
 
 ## Import from the source Mac
 
+2026-12-23: The owner can publish staged items to general memory from the console with a separate approval.
+
 Owner decision, 2026-12-22: The bound project adapter stages items with `memory:capture`. Its scope hint does not select a destination. Only the owner selects the destination and publishes the item.
 
 Run a portable prompt on the machine that owns LongMemory and durable harness memories. A prompt cannot grant access. Use supported exports or configured read tools only. Do not scan disks or mine conversations. Inventory each source as complete, partial/search-only, or unavailable. Include durable patterns and incidents with evidence. A single action is not a preference. Do not infer project from the active checkout.

@@ -54,6 +54,7 @@ import {
 	MemoryCaptureRequestSchema,
 	MemoryEnrollmentRequestSchema,
 	MemoryHandshakeRequestSchema,
+	type MemoryImportSelection,
 	type MemoryImportStageOutcome,
 	MemoryImportStageRequestSchema,
 	MemoryOwnerActionSchema,
@@ -100,6 +101,7 @@ import { memoryUuidV7 } from "@worker/application/memory-capture";
 import { MemoryInFlight } from "@worker/application/memory-in-flight";
 import { MemoryIndexSchedule } from "@worker/application/memory-index-schedule";
 import {
+	type ImportOutcome,
 	type MemoryAdminView,
 	type MemoryClientRevocation,
 	type MemoryDeletion,
@@ -122,6 +124,7 @@ import { SqliteMeasurementsStore } from "@worker/infrastructure/sqlite/measureme
 import { SqliteMemoryAuthority } from "@worker/infrastructure/sqlite/memory";
 import { SqliteMemoryCapture } from "@worker/infrastructure/sqlite/memory-capture";
 import { SqliteMemoryImport } from "@worker/infrastructure/sqlite/memory-import";
+import { SqliteMemoryImportOwner } from "@worker/infrastructure/sqlite/memory-import-owner";
 import { SqliteMemoryIndexer } from "@worker/infrastructure/sqlite/memory-indexer";
 import { SqliteMemoryOwner } from "@worker/infrastructure/sqlite/memory-owner";
 import { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
@@ -220,6 +223,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly memoryCaptureStore: SqliteMemoryCapture;
 	/** Unpublished project items share the capture slot, not its receipts. */
 	private readonly memoryImportStore: SqliteMemoryImport;
+	/** Only the Access owner can read or consume staged items. */
+	private readonly importOwner: SqliteMemoryImportOwner;
 	/** Literal recall over the registry, with the recall counts. */
 	private readonly memoryRecallStore: SqliteMemoryRecall;
 	/**
@@ -349,6 +354,11 @@ export class Vault extends DurableObject<Env> {
 		this.memoryCaptureStore = new SqliteMemoryCapture(
 			ctx.storage,
 			capturePorts,
+		);
+		this.importOwner = new SqliteMemoryImportOwner(
+			ctx.storage,
+			this.memoryCaptureStore,
+			Date.now,
 		);
 		this.memoryImportStore = new SqliteMemoryImport(ctx.storage, {
 			...capturePorts,
@@ -838,8 +848,19 @@ export class Vault extends DurableObject<Env> {
 				budgetSource: this.memoryOwner.budgetSource(),
 				conflicts: this.memoryOwner.openConflicts(),
 				quarantine: this.memoryOwner.quarantineFiles(),
+				imports: this.importOwner.counts(),
 			};
 		});
+	}
+
+	/** Recheck owner authority before a list, preview or atomic confirmation. A read never consumes an item. */
+	ownerMemoryImport(
+		ownerSubject: string,
+		input: string | MemoryImportSelection,
+		publish: boolean,
+	): ImportOutcome {
+		if (!this.isConfiguredOwner(ownerSubject)) return { code: "not_found" };
+		return this.importOwner.run(input, publish);
 	}
 
 	/**

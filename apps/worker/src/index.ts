@@ -258,6 +258,8 @@ function resolveMemoryOwner(
 		...gateway,
 		readMemoryAdminView: async (ownerSubject) =>
 			await stub.readMemoryAdminView(ownerSubject),
+		ownerMemoryImport: async (owner, input, publish) =>
+			await stub.ownerMemoryImport(owner, input, publish),
 		readMemoryRecords: async (ownerSubject, scope) =>
 			await stub.readMemoryRecords(ownerSubject, scope),
 		deleteMemoryRecords: async (ownerSubject, request) =>

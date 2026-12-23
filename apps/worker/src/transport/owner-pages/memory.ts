@@ -100,6 +100,12 @@ export function renderMemoryPage(page: MemoryPageViewModel): string {
 		state.projects.map((project) => [project.project_id, project.display_path]),
 	);
 
+	const importLinks = state.projects
+		.filter((project) => page.view.imports[project.project_id])
+		.map((project) => {
+			const n = page.view.imports[project.project_id];
+			return `<a href="/owner/memory/import?project=${encodeURIComponent(project.project_id)}">${escapeHtml(project.display_path)} (${n} ${n === 1 ? "item" : "items"})</a>`;
+		});
 	const recordLinks = [
 		...state.projects.map((project) => [
 			project.project_id,
@@ -216,7 +222,7 @@ export function renderMemoryPage(page: MemoryPageViewModel): string {
 			"Memories",
 			"Read what agents learned.",
 			list(recordLinks, ""),
-		)}${section(
+		)}${importLinks.length ? section("Import", "Review staged items before publication.", list(importLinks, "")) : ""}${section(
 			"Projects",
 			"A suspended project stops all its grants.",
 			table(

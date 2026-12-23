@@ -70,6 +70,8 @@ export function isSameOrigin(request: Request, env: Env): boolean {
 export interface RepeatedFormField {
 	/** Name of the field. Its values appear in `repeated`, in form order. */
 	name: string;
+	/** Optional browser controls paired with each checked value. Reject ambiguous controls with null. */
+	pair?: (value: string, form: URLSearchParams) => string | null;
 	/** Largest accepted body in bytes. It replaces the limit of an ordinary owner form. */
 	limit: number;
 }
@@ -133,11 +135,18 @@ export async function readForm(
 			if (values.length > 1) return null;
 			if (values[0] !== undefined) fields[field] = values[0];
 		}
+		const values: string[] = [];
+		if (repeated)
+			for (const value of form.getAll(repeated.name)) {
+				const paired = repeated.pair ? repeated.pair(value, form) : value;
+				if (paired === null) return null;
+				values.push(paired);
+			}
 		return {
 			state: states[0] ?? "",
 			name: names[0],
 			fields,
-			repeated: repeated ? form.getAll(repeated.name) : [],
+			repeated: values,
 		};
 	} catch {
 		return null;

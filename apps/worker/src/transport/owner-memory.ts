@@ -34,6 +34,10 @@ import {
 	readForm,
 } from "@worker/transport/owner-http";
 import {
+	type OwnerImportGateway,
+	registerOwnerImportRoutes,
+} from "@worker/transport/owner-memory-import";
+import {
 	type OwnerMemoryRecordsGateway,
 	registerOwnerMemoryRecordRoutes,
 } from "@worker/transport/owner-memory-records";
@@ -46,6 +50,7 @@ import type { Hono } from "hono";
 /** Owner memory operations of the page on the configured Vault. */
 export interface OwnerMemoryPageGateway
 	extends MemoryOwnerGateway,
+		OwnerImportGateway,
 		OwnerMemoryRecordsGateway {
 	/** Read the page facts in one transaction. `null` when the subject is not the owner. */
 	readMemoryAdminView(ownerSubject: string): Promise<MemoryAdminView | null>;
@@ -202,6 +207,7 @@ export function registerOwnerMemoryRoutes(
 	resolveMemoryOwner: OwnerMemoryResolver,
 ): void {
 	registerOwnerMemoryRecordRoutes(app, resolveRegistry, resolveMemoryOwner);
+	registerOwnerImportRoutes(app, resolveRegistry, resolveMemoryOwner);
 
 	/** Render the current page with a new CSRF value for `browserId`, and an optional refusal. */
 	const renderCurrent = async (

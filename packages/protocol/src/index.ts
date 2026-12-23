@@ -433,6 +433,7 @@ export {
 } from "@protocol/schemas/memory-import";
 export {
 	MEMORY_DELETION_ITEMS_MAX,
+	MEMORY_IMPORT_SELECTION_MAX,
 	MEMORY_ISSUES_OPEN_MAX,
 	MEMORY_OWNER_GRANT_LIST_MAX,
 	MEMORY_OWNER_ISSUE_LIST_MAX,
@@ -446,6 +447,8 @@ export {
 	MemoryDeletionRequestSchema,
 	MemoryErasureDestinationSchema,
 	MemoryGrantControlsSchema,
+	type MemoryImportSelection,
+	MemoryImportSelectionSchema,
 	MemoryIssueKindSchema,
 	MemoryOwnerActionResultSchema,
 	MemoryOwnerActionSchema,
