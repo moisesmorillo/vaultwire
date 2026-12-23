@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.28.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.27.4...worker-v2.28.0) (2026-12-23)
+
+
+### Features
+
+* **worker:** let the owner publish staged import items (OAB-76.8) ([ed4372d](https://github.com/moisesmorillo/vaultwire/commit/ed4372dd40d085cb8d39ed63a3ae36ba640196af))
+* **worker:** stage import items for the owner (OAB-76.8) ([ebefe82](https://github.com/moisesmorillo/vaultwire/commit/ebefe8287757fee90151334fa290de3bea2922f1))
+
 ## [2.27.4](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.27.3...worker-v2.27.4) (2026-12-16)
 
 
