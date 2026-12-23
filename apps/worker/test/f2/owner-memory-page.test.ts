@@ -214,6 +214,7 @@ describe("owner memory page content", () => {
 						budget: { daily_recalls: 1, monthly_recalls: 1 },
 						...state,
 					},
+					imports: {},
 					issues: { issues: [], budget_use: null },
 					budgetSource: "default",
 					conflicts: [],

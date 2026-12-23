@@ -9,6 +9,7 @@ The owner administers memory on the web page `/owner/memory`. The `/console` API
 | Section | Content and controls |
 | --- | --- |
 | Memories | A link to the record page of each project and of general memory |
+| Import | One link and count per project with unexpired staged items. Hidden when no items wait |
 | Projects | State, live grants and aliases. Suspend or resume a project, withdraw an alias, delete a project without live grants |
 | Enrolled machines | Live memory grants with their last use. Turn capture or recall on or off, revoke the client |
 | Semantic recall | The budget, its origin (default or set by the owner) and its use. Save a budget |
@@ -60,6 +61,22 @@ The owner selects memories on this page and deletes them in two steps:
 - A capture of the same fact with the same words then answers `retired`. No operation reinstates a retired record.
 - The deletion does not change the owner revision, because that revision does not cover records. The ledger row stays, so a project with deleted memories still answers `409` to `delete_project`.
 - A refused form shows the current list with a message: `400` for an invalid selection, `403` for a used or expired form, `409` for a suspended project, and `412` when a memory changed or is already deleted. A repeated confirm gets this `412` page.
+
+### Import page
+
+`GET /owner/memory/import?project=<project_id>` lists up to 25 unexpired items, oldest first, and the number that wait. Each item shows the kind, condition, learning, origin, agent hint, client ID and expiry time. The page uses the record page headers and escapes all stored text. Only the Access owner can use these routes. No bearer route publishes imports.
+
+| Route | Fields | Effect |
+| --- | --- | --- |
+| `POST /owner/memory/import/preview` | `csrf`, `project`, `epoch`, 1 to 25 `item` values | Shows the selected facts, destinations and effects. It changes no item or note |
+| `POST /owner/memory/import/publish` | The same fields, `binding` and `confirm_general` for general memory | Applies all choices in one transaction. `303` to the list with counts only |
+
+- Each `item` is `<item_id>.<destination>`. The list pairs each checked item with a `destination.<item_id>` control that defaults to the hint. The choices are `project`, `general` and `discard`.
+- The preview binds the choices with lowercase hex SHA-256 of UTF-8 JSON `[epoch,project,[id,destination,fingerprint],...]` in item ID order. Confirmation checks the stored rows again. General memory needs its own checkbox.
+- Publication uses the capture writer with feed origin `owner-console`. A current match counts as duplicate. A past match counts as retired. Neither writes a note. All confirmed rows leave staging, including discards.
+- The report counts `published_project`, `published_general`, `duplicate`, `retired` and `discarded`. It contains no item text.
+- Invalid selections and missing general approval get `400`. Another origin or a used form gets `403`. An unknown project gets `404` and a suspended project gets `409`.
+- A changed epoch or binding, expiry or a missing item gets `412`, including a repeated confirmation after success. A capture limit gets `507` with the limit name. A storage failure gets `503`. No refusal changes staging or memory.
 
 ## Console credential
 

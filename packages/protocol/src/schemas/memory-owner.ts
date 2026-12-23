@@ -302,6 +302,35 @@ export const MemoryOwnerErrorSchema = z.union([
 		.strict(),
 ]);
 
+/** Most staged items that the owner can review and confirm together. */
+export const MEMORY_IMPORT_SELECTION_MAX = 25;
+
+/** One selection per staged ID. Only a confirmation carries the preview digest and general approval. */
+export const MemoryImportSelectionSchema = z.strictObject({
+	project: MemoryProjectIdSchema,
+	epoch: EpochSchema,
+	items: z
+		.array(
+			z.strictObject({
+				id: MemoryIdSchema,
+				destination: z.enum(["project", "general", "discard"]),
+			}),
+		)
+		.min(1)
+		.max(MEMORY_IMPORT_SELECTION_MAX)
+		.refine(
+			(items) => new Set(items.map((item) => item.id)).size === items.length,
+		),
+	binding: z
+		.string()
+		.regex(/^[0-9a-f]{64}$/)
+		.optional(),
+	confirm_general: z.boolean().optional(),
+});
+
+/** Checked owner form data. An absent binding never authorizes publication. */
+export type MemoryImportSelection = z.infer<typeof MemoryImportSelectionSchema>;
+
 /** Kind of a memory record. */
 export const MemoryRecordKindSchema = MemoryCandidateFields.kind;
 

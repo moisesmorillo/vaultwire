@@ -407,7 +407,7 @@ A `200` or `412` reply is stored as the receipt. Every other refusal writes noth
 
 The server attests evidence only by its shape. A `user_statement` must name the request turn. A `test` or `commit` item must have a matching attestation entry. The server cannot run the test or read the commit, so the adapter's host observation stays the source of that evidence.
 
-**Import staging.** The adapter sends `session`, `epoch` and one item with candidate text, kind, store slug `origin` and `scope_hint` (`project` or `general`). Capture authority, the capture switch, epoch, text safety checks and the capture slot apply. Only the owner selects a destination and publishes. Staging creates no note or receipt and never supplies recall data.
+**Import staging.** The adapter sends `session`, `epoch` and one item with candidate text, kind, store slug `origin` and `scope_hint` (`project` or `general`). Capture authority, the capture switch, epoch, text safety checks and the capture slot apply. Only the owner selects a destination and publishes from `/owner/memory/import` (§6.1.2). Staging creates no note or receipt and never supplies recall data.
 
 The project fingerprint replays the same ID and expiry for 24 hours, regardless of the hint. A ledger match returns `duplicate` for a current head or `retired` for a past fact. Each project holds at most 64 items. Each grant can add 32 rows per 60 seconds without a session charge. Both limits return `429 capped`, with `retry_after` for the grant limit. Import and recall replies advertise `work-recall,import-staging` in `Vaultwire-Memory-Features`.
 
@@ -417,7 +417,15 @@ A committed owner console resume or project deletion requests a memory reconcile
 
 The owner administers memory on the web page `/owner/memory`, behind Cloudflare Access (§9.2). The page and its forms exist only when `MEMORY_ENABLED` is `true`. Each form needs the owner origin, the Access assertion, a one-use CSRF value and the owner revision that the page showed. The `/console` routes below apply the same actions for a bearer client. No released plugin after the panel removal (OAB-76.16) uses them.
 
-These routes exist only when `MEMORY_ENABLED` is `true`. Only a token for the `<SERVICE_ORIGIN>/console` resource with the `owner:memory` scope reaches them (§9.1, §9.3). They sit outside `/owner/*`, because Cloudflare Access protects `/owner/*` and would meet a bearer request with a login. Every response has `Cache-Control: no-store`. See [Owner memory console API](api/owner-memory.md).
+The web-only import forms use the epoch and staged items instead of the owner revision. Access, the owner origin and one-use CSRF still apply.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/owner/memory/import?project=<project_id>` | List up to 25 unexpired staged items, oldest first |
+| `POST` | `/owner/memory/import/preview` | Review destinations and bind the selected facts without publication |
+| `POST` | `/owner/memory/import/publish` | Confirm the bound batch in one transaction. General memory needs separate approval |
+
+The bearer routes below exist only when `MEMORY_ENABLED` is `true`. Only a token for the `<SERVICE_ORIGIN>/console` resource with the `owner:memory` scope reaches them (§9.1, §9.3). They sit outside `/owner/*`, because Cloudflare Access protects `/owner/*` and would meet a bearer request with a login. Every response has `Cache-Control: no-store`. See [Owner memory console API](api/owner-memory.md).
 
 | Method | Path | Purpose |
 | --- | --- | --- |

@@ -60,7 +60,7 @@ export interface OwnerMemoryRecordsGateway {
  * escape is missing. `no-transform` stops the edge feature that rewrites e-mail addresses in HTML
  * with a script.
  */
-const RECORD_PAGE_HEADERS = {
+export const RECORD_PAGE_HEADERS = {
 	"content-type": "text/html; charset=utf-8",
 	"cache-control": "no-store, no-transform",
 	"content-security-policy":
@@ -78,7 +78,7 @@ const RECORD_FORM_LIMIT = 16_384;
  * Wait in milliseconds before a used confirm form reads the records again. The second request of a
  * double click can read them before the first request deletes them.
  */
-const REPEATED_CONFIRM_WAIT_MS = 300;
+export const REPEATED_CONFIRM_WAIT_MS = 300;
 
 /** Message for an empty, too large or malformed selection. */
 const SELECTION_MESSAGE = `Select from 1 through ${MEMORY_RECORD_SELECTION_MAX} memories.`;

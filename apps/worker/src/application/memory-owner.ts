@@ -6,6 +6,7 @@
 import {
 	EpochSchema,
 	MEMORY_RECORD_SELECTION_MAX,
+	type MemoryImportSelection,
 	type MemoryOwnerAction,
 	type MemoryOwnerIssues,
 	type MemoryOwnerState,
@@ -59,6 +60,8 @@ export interface MemoryOpenConflict {
 export interface MemoryAdminView {
 	/** Owner state with its owner revision. */
 	state: MemoryOwnerState;
+	/** Unexpired staging counts by project. No staged text reaches this view. */
+	imports: Record<string, number>;
 	/** Open issues and the semantic budget use. */
 	issues: MemoryOwnerIssues;
 	/** `default` while the owner never set a semantic budget. */
@@ -73,6 +76,48 @@ export interface MemoryAdminView {
 		more: boolean;
 	};
 }
+
+/** Counts only. The redirect never carries text from a staged row. */
+export type ImportCounts = {
+	published_project: number;
+	published_general: number;
+	duplicate: number;
+	retired: number;
+	discarded: number;
+};
+
+/** One staged fact. The preview adds the chosen destination and its effect at read time. */
+export type ImportEntry = {
+	id: string;
+	kind: string;
+	condition: string;
+	learning: string;
+	origin: string;
+	client: string;
+	hint: string;
+	expiresAt: number;
+	choice?: {
+		destination: MemoryImportSelection["items"][number]["destination"];
+		effect: keyof ImportCounts;
+	};
+};
+
+/** One project page. A preview carries the digest of the exact selection. */
+export type ImportView = {
+	project: string;
+	label: string;
+	epoch: string;
+	items: ImportEntry[];
+	more: number;
+	binding?: string;
+};
+
+/** Only successful reads carry text. A refusal never commits part of a batch. */
+export type ImportOutcome =
+	| { view: ImportView }
+	| { counts: ImportCounts }
+	| { code: "not_found" | "invalid" | "changed" | "suspended" | "unavailable" }
+	| { code: "capacity"; limit: string };
 
 /** One current memory record of the owner record page, unescaped. */
 export interface MemoryRecordEntry {
