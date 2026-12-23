@@ -1,0 +1,230 @@
+import { env, runInDurableObject } from "cloudflare:test";
+import { MEMORY_FEATURES_HEADER } from "@vaultwire/protocol";
+import type { Env } from "@worker/env";
+import {
+	call,
+	epochOf,
+	issueMemoryToken,
+	issueVaultToken,
+	mcp,
+	memoryEnv,
+	ORIGIN,
+	registerClient,
+	SESSION,
+	vaultOf,
+} from "@worker/test-fixtures/f2-memory-oauth";
+import {
+	capture,
+	enrollProject,
+	openRecords,
+	postRecords,
+	recordForm,
+	sql,
+} from "@worker/test-fixtures/f2-memory-records";
+import { expect, it } from "vitest";
+
+/** Synthetic fact whose hint must not change its project fingerprint. */
+const item = {
+	schema_version: 1,
+	kind: "incident",
+	condition: "When zebra builds fail",
+	learning: "Use zebra tests.",
+	origin: "claude-code",
+	scope_hint: "general",
+};
+/** Send raw or JSON data with the selected credential. */
+function post(b: Env, token: string, body: unknown, route = "import") {
+	return call(b, `/memory/v1/${route}`, {
+		method: "POST",
+		headers: {
+			authorization: `Bearer ${token}`,
+			"content-type": "application/json",
+		},
+		body: typeof body === "string" ? body : JSON.stringify(body),
+	});
+}
+/** Isolated adapter, recall credential and current request envelope. */
+async function fixture() {
+	const b = memoryEnv(env);
+	const { token, projectId } = await enrollProject(b);
+	const recall = await issueMemoryToken(b, await registerClient(b), {
+		scope: "memory:recall",
+		remote: "git@github.com:org/repo.git",
+		project: projectId,
+	});
+	const body = { item, epoch: await epochOf(b), session: SESSION };
+	return { b, token, projectId, body, recall: recall.access_token };
+}
+/** Check the fixed refusal without any submitted text. */
+async function denied(response: Response, status: number, error: string) {
+	expect(response.status).toBe(status);
+	const body = await response.json();
+	expect(body).toMatchObject({ error });
+	expect(JSON.stringify(body)).not.toContain("zebra");
+}
+it("replays one row without a file, projection, receipt, session charge or recall result", async () => {
+	const { b, token, body, recall } = await fixture();
+	const staged = await post(b, token, body);
+	expect(staged.status).toBe(200);
+	const first = await staged.json();
+	expect(first).toMatchObject({
+		result: "staged",
+		item_id: expect.any(String),
+		expires_at: expect.any(Number),
+	});
+	expect(await (await post(b, token, body)).json()).toEqual(first);
+	expect(await sql(b, "SELECT * FROM memory_import_items")).toHaveLength(1);
+	for (const table of [
+		"files",
+		"memory_registry",
+		"memory_ledger",
+		"memory_vector_state",
+		"memory_receipts",
+		"memory_capture_sessions",
+	])
+		expect(await sql(b, `SELECT * FROM ${table}`)).toEqual([]);
+	const read = await post(
+		b,
+		token,
+		{ session: SESSION, turn: 1, query: "zebra" },
+		"recall",
+	);
+	for (const reply of [staged, read])
+		expect(reply.headers.get(MEMORY_FEATURES_HEADER)).toBe(
+			"work-recall,import-staging",
+		);
+	expect(await read.json()).toMatchObject({ snippets: [] });
+	const tool = await mcp(b, "/memory/mcp", recall, "tools/call", {
+		name: "memory_recall",
+		arguments: { query: "zebra" },
+	});
+	expect(await tool.json()).toMatchObject({
+		result: { structuredContent: { snippets: [] } },
+	});
+});
+it("checks credentials before malformed JSON and respects capture controls", async () => {
+	const { b, token, body, recall, projectId } = await fixture();
+	await denied(await post(b, recall, "{"), 403, "forbidden_scope");
+	const vault = await issueVaultToken(b, await registerClient(b), ORIGIN);
+	expect((await post(b, vault.access_token, "{")).status).toBe(401);
+	const importer = await issueMemoryToken(b, await registerClient(b), {
+		scope: "memory:import",
+	});
+	await denied(
+		await post(b, importer.access_token, "{"),
+		403,
+		"forbidden_scope",
+	);
+	expect((await post(b, token, body)).status).toBe(200);
+	await sql(
+		b,
+		"INSERT INTO memory_grant_controls SELECT grant_id,0,1,1 FROM memory_grants",
+	);
+	await denied(await post(b, token, body), 403, "grant_disabled");
+	await sql(
+		b,
+		"INSERT INTO revoked_grants SELECT grant_id,1 FROM memory_grants",
+	);
+	await denied(await post(b, token, "{"), 401, "revoked");
+	const deletion = await vaultOf(b).applyMemoryOwnerAction("synthetic-owner", {
+		action: "delete_project",
+		project_id: projectId,
+		expected_owner_revision:
+			(await vaultOf(b).readMemoryOwnerState("synthetic-owner"))
+				?.owner_revision ?? 0,
+	});
+	expect(deletion.ok).toBe(true);
+	expect(await sql(b, "SELECT * FROM memory_import_items")).toEqual([]);
+});
+it("rejects bad envelopes, invalid or unsafe items, stale epochs and disabled memory", async () => {
+	const { b, token, body } = await fixture();
+	for (const bad of [
+		"{",
+		{ ...body, key: "key" },
+		{ session: SESSION, epoch: body.epoch },
+		JSON.stringify(body) + " ".repeat(8192),
+	])
+		await denied(await post(b, token, bad), 400, "invalid_request");
+	for (const fields of [
+		{ origin: "A/B" },
+		{ source: "abc" },
+		{ condition: "x".repeat(1024) },
+		{ learning: `ghp_${"a".repeat(36)}` },
+	])
+		await denied(
+			await post(b, token, { ...body, item: { ...item, ...fields } }),
+			422,
+			"invalid_candidate",
+		);
+	await denied(
+		await post(b, token, { ...body, epoch: "a".repeat(32) }),
+		409,
+		"epoch_mismatch",
+	);
+	expect((await post(memoryEnv(env, false), token, body)).status).toBe(404);
+	expect(await sql(b, "SELECT * FROM memory_import_items")).toEqual([]);
+});
+it("checks the ledger before staging even with a general hint", async () => {
+	const { b, token, projectId, body } = await fixture();
+	await capture(b, token, {
+		condition: item.condition,
+		learning: item.learning,
+	});
+	expect(await (await post(b, token, body)).json()).toEqual({
+		result: "duplicate",
+	});
+	const page = await openRecords(b, projectId);
+	const preview = await postRecords(
+		b,
+		"preview",
+		recordForm(page.html, page.cookie),
+	);
+	await postRecords(b, "delete", recordForm(preview.html, preview.cookie));
+	expect(await (await post(b, token, body)).json()).toEqual({
+		result: "retired",
+	});
+	expect(await sql(b, "SELECT * FROM memory_import_items")).toEqual([]);
+});
+it("limits new rows per grant and project and frees expired slots at 24 hours", async () => {
+	const { b, token, body } = await fixture();
+	const start = Date.now();
+	/** Advance only the staging clock, not OAuth token time. */
+	async function advance(ms: number) {
+		await runInDurableObject(vaultOf(b), (instance) => {
+			const store = Reflect.get(instance, "memoryImportStore") as object;
+			Reflect.set(
+				Reflect.get(store, "ports") as object,
+				"now",
+				() => start + ms,
+			);
+		});
+	}
+	/** Each index gives a distinct fingerprint. */
+	const stage = (n: number) =>
+		post(b, token, {
+			...body,
+			item: { ...item, learning: `Test number ${n}` },
+		});
+	await advance(0);
+	for (let n = 0; n < 32; n++) expect((await stage(n)).status).toBe(200);
+	const limited = await stage(32);
+	expect(limited.status).toBe(429);
+	expect(await limited.json()).toMatchObject({
+		error: "capped",
+		retry_after: 60,
+	});
+	await advance(60_000);
+	for (let n = 32; n < 64; n++) expect((await stage(n)).status).toBe(200);
+	await advance(120_000);
+	expect((await stage(0)).status).toBe(200);
+	await denied(await stage(64), 429, "capped");
+	const second = await issueMemoryToken(b, await registerClient(b), {
+		scope: "memory:recall memory:capture",
+		remote: "git@github.com:org/second.git",
+		project: "new",
+	});
+	expect((await post(b, second.access_token, body)).status).toBe(200);
+	await advance(86_400_000);
+	expect((await stage(64)).status).toBe(200);
+	expect(await sql(b, "SELECT * FROM memory_import_items")).toHaveLength(34);
+});

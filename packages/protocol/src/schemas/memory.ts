@@ -64,6 +64,9 @@ export const MEMORY_FEATURES_HEADER = "Vaultwire-Memory-Features";
 /** Feature name: the Worker accepts `kind: "work"` in a recall request. */
 export const MEMORY_FEATURE_WORK_RECALL = "work-recall";
 
+/** The service accepts unpublished facts from a project adapter. */
+export const MEMORY_FEATURE_IMPORT_STAGING = "import-staging";
+
 /** Most recalls of one grant in 60 seconds, across sessions. */
 export const MEMORY_RECALL_GRANT_PER_MINUTE = 60;
 

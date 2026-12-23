@@ -465,6 +465,10 @@ export class SqliteMemoryAuthority {
 				projectId,
 			);
 			this.storage.sql.exec(
+				"DELETE FROM memory_import_items WHERE project_id = ?",
+				projectId,
+			);
+			this.storage.sql.exec(
 				"DELETE FROM memory_projects WHERE project_id = ?",
 				projectId,
 			);

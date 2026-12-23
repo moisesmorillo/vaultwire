@@ -11,6 +11,7 @@ import {
 	changes,
 	exportPins,
 	memoryCaptureSessions,
+	memoryImportItems,
 	memoryIssues,
 	memoryRecallSessions,
 	memoryRecallWindow,
@@ -22,7 +23,7 @@ import {
 	vaultSchema,
 } from "@worker/infrastructure/sqlite/schema-model";
 import type { Logger } from "drizzle-orm";
-import { and, asc, eq, like, lt, notExists, or, sql } from "drizzle-orm";
+import { and, asc, eq, like, lt, lte, notExists, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
 /** Milliseconds in one policy day for UTC retention comparisons. */
@@ -170,15 +171,10 @@ export class SqliteRetentionStore {
 				now,
 				BATCH_SIZE - selected.length - memory - issues - sessions - recalls,
 			);
-			if (
-				selected.length === 0 &&
-				memory === 0 &&
-				issues === 0 &&
-				sessions === 0 &&
-				recalls === 0 &&
-				uses === 0
-			)
-				return null;
+			const used =
+				selected.length + memory + issues + sessions + recalls + uses;
+			const imports = deleteExpiredImports(tx, now, BATCH_SIZE - used);
+			if (used + imports === 0) return null;
 			let bytes = 0;
 			for (const row of selected) {
 				tx.delete(receipts)
@@ -196,7 +192,7 @@ export class SqliteRetentionStore {
 				});
 			}
 			subtractLogicalPayload(tx, "receipts", bytes);
-			return selected.length + memory + issues;
+			return used + imports;
 		}
 		const pressure = category === "pressure_revisions";
 		const ageCutoff = pressure ? now - 7 * DAY_MS : cutoff30;
@@ -338,6 +334,27 @@ export class SqliteRetentionStore {
 				.run();
 		return selected.length;
 	}
+}
+
+/** Use the remaining receipt batch slots for expired imports. They have no history byte charge. */
+function deleteExpiredImports(
+	tx: VaultTransaction,
+	now: number,
+	limit: number,
+): number {
+	if (limit <= 0) return 0;
+	const expired = tx
+		.select({ id: memoryImportItems.itemId })
+		.from(memoryImportItems)
+		.where(lte(memoryImportItems.expiresAt, now))
+		.orderBy(asc(memoryImportItems.expiresAt), asc(memoryImportItems.itemId))
+		.limit(limit)
+		.all();
+	for (const row of expired)
+		tx.delete(memoryImportItems)
+			.where(eq(memoryImportItems.itemId, row.id))
+			.run();
+	return expired.length;
 }
 
 /**
@@ -523,6 +540,12 @@ function hasEligibleRows(
 				.select({ issueId: memoryIssues.issueId })
 				.from(memoryIssues)
 				.where(resolvedIssueBefore(cutoff30))
+				.limit(1)
+				.all().length > 0 ||
+			tx
+				.select({ id: memoryImportItems.itemId })
+				.from(memoryImportItems)
+				.where(lte(memoryImportItems.expiresAt, now))
 				.limit(1)
 				.all().length > 0
 		);

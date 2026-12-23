@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 function rowsByTable(storage: DurableObjectStorage) {
 	return storage.sql
 		.exec<{ name: string }>(
-			"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE '__miniflare_%' AND name NOT LIKE 'files_fts_%' AND name != 'memory_local_vectors' ORDER BY name",
+			"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE '__miniflare_%' AND name NOT LIKE 'files_fts_%' AND name NOT IN ('memory_local_vectors','memory_import_items') ORDER BY name",
 		)
 		.toArray()
 		.map(({ name }) => [
@@ -108,14 +108,14 @@ function insertVector(storage: DurableObjectStorage, bytes: number): void {
 
 describe("schema-20 local vector table", () => {
 	it("upgrades a schema-19 store with records and open and settled outbox rows", async () => {
-		expect(SCHEMA_VERSION).toBe(20);
+		expect(SCHEMA_VERSION).toBe(21);
 		const expected = await withVault(catalog);
 		await withVault((storage) => {
 			downgradeToSchema19(storage);
 			seedMemory(storage);
 			const before = rowsByTable(storage);
 			initializeVaultStorage(storage, ...keepIdentity);
-			expect(version(storage)).toBe("20");
+			expect(version(storage)).toBe("21");
 			storage.sql.exec(
 				"UPDATE meta SET value = '19' WHERE key = 'schema_version'",
 			);
@@ -151,12 +151,13 @@ describe("schema-20 local vector table", () => {
 				catalog(storage).some((row) => row.name === "memory_local_vectors"),
 			).toBe(false);
 			initializeVaultStorage(storage, ...keepIdentity);
-			expect(version(storage)).toBe("20");
+			expect(version(storage)).toBe("21");
 		});
 	});
 
 	it("rejects a schema-19 store that already holds the table", async () => {
 		await withVault((storage) => {
+			storage.sql.exec("DROP TABLE memory_import_items");
 			storage.sql.exec(
 				"UPDATE meta SET value = '19' WHERE key = 'schema_version'",
 			);

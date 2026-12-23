@@ -139,6 +139,8 @@ The web owner console holds all memory administration, at `/owner/memory` behind
 
 ## Import from the source Mac
 
+Owner decision, 2026-12-22: The bound project adapter stages items with `memory:capture`. Its scope hint does not select a destination. Only the owner selects the destination and publishes the item.
+
 Run a portable prompt on the machine that owns LongMemory and durable harness memories. A prompt cannot grant access. Use supported exports or configured read tools only. Do not scan disks or mine conversations. Inventory each source as complete, partial/search-only, or unavailable. Include durable patterns and incidents with evidence. A single action is not a preference. Do not infer project from the active checkout.
 
 Preview candidates, provenance, destinations, duplicates, conflicts and exclusions. An ambiguous or unclassified import item can stay in owner-only quarantine or in general until the owner classifies it. General candidates need approval even after batch approval. Bind batch approval to exact candidate contents, destinations and observed revisions. Changed candidates need another preview. Resume by stable source identity and item receipt without repeating committed writes. A partial batch never rolls back unrelated owner edits. Do not change sources. Report imported, skipped, conflicting, unread and quarantined counts with a review location. Do not execute this import until restricted writes work. Use synthetic data for all tests.

@@ -242,6 +242,26 @@ describe("SQLite bounded durable retention", () => {
 		},
 		60_000,
 	);
+	it("prunes expired imports in bounded batches without a receipt", async () => {
+		await withTextStore(async ({ storage }) => {
+			for (let n = 0; n < 51; n++)
+				storage.sql.exec(
+					"INSERT INTO memory_import_items VALUES (?, 'p', 'g', 'c', ?, 'decision', 'test', 'learn', 'store', 'project', 1, ?)",
+					String(n),
+					String(n),
+					n === 50 ? NOW + 1 : NOW,
+				);
+			const retention = new SqliteRetentionStore(storage);
+			expect(retention.runBatch(NOW).more).toBe(true);
+			expect(
+				storage.sql.exec("SELECT item_id FROM memory_import_items").toArray(),
+			).toHaveLength(2);
+			expect(retention.runBatch(NOW).more).toBe(false);
+			expect(
+				storage.sql.exec("SELECT item_id FROM memory_import_items").toArray(),
+			).toEqual([{ item_id: "50" }]);
+		});
+	});
 	it("removes memory receipts after 30 days and keeps younger ones", async () => {
 		await withTextStore(async (fixture) => {
 			const ages = [

@@ -19,9 +19,9 @@ import {
  * `transfer_grants`. Version 18 adds the semantic budget use and the external call ledger
  * (`memory_semantic_use` and `memory_external_calls`). Version 19 adds the semantic budget that
  * the owner set (`memory_semantic_budget`). Version 20 adds the local vectors of current memory
- * records (`memory_local_vectors`).
+ * records (`memory_local_vectors`). Version 21 adds unpublished imports (`memory_import_items`).
  */
-export const SCHEMA_VERSION = 20;
+export const SCHEMA_VERSION = 21;
 
 /** Narrow FTS5 DDL unsupported by the relational model and kept at its engine-specific seam. */
 const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
@@ -136,6 +136,11 @@ const OPERATION_ADMISSIONS_SCHEMA = (() => {
 	);
 })();
 
+/** Schema 21 creates only the staging table and its two indexes. */
+const IMPORT_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
+	statement.includes("`memory_import_items`"),
+);
+
 /** Relational DDL introduced by schema 20 for the local vectors of current memory records. */
 const LOCAL_VECTOR_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
 	statement.startsWith("CREATE TABLE `memory_local_vectors`"),
@@ -155,7 +160,7 @@ const SEMANTIC_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
 
 /**
  * Schema-16 relational DDL: every generated table and index except the schema-18 semantic
- * objects, the schema-19 budget table and the schema-20 local vector table, with the schema-15
+ * objects, budget, local vectors and import staging, with the schema-15
  * admission table and the pre-17 transfer grant table. Schema 15 is this list without the recall
  * objects.
  */
@@ -163,7 +168,8 @@ const RELATIONAL_SCHEMA_16 = RELATIONAL_CREATE_STATEMENTS.filter(
 	(statement) =>
 		!SEMANTIC_SCHEMA.includes(statement) &&
 		!BUDGET_SCHEMA.includes(statement) &&
-		!LOCAL_VECTOR_SCHEMA.includes(statement),
+		!LOCAL_VECTOR_SCHEMA.includes(statement) &&
+		!IMPORT_SCHEMA.includes(statement),
 ).map((statement) =>
 	statement === OPERATION_ADMISSIONS_SCHEMA_14
 		? OPERATION_ADMISSIONS_SCHEMA
@@ -214,8 +220,11 @@ const RELATIONAL_SCHEMA_18 = [...RELATIONAL_SCHEMA_17, ...SEMANTIC_SCHEMA];
 /** Schema-19 relational DDL: the schema-18 DDL and the owner budget table. */
 const RELATIONAL_SCHEMA_19 = [...RELATIONAL_SCHEMA_18, ...BUDGET_SCHEMA];
 
-/** Current relational DDL: the schema-19 DDL and the schema-20 local vector table. */
-const RELATIONAL_SCHEMA = [...RELATIONAL_SCHEMA_19, ...LOCAL_VECTOR_SCHEMA];
+/** Schema 20 adds the local vector table. */
+const RELATIONAL_SCHEMA_20 = [...RELATIONAL_SCHEMA_19, ...LOCAL_VECTOR_SCHEMA];
+
+/** Current relational DDL includes the unpublished staging rows. */
+const RELATIONAL_SCHEMA = [...RELATIONAL_SCHEMA_20, ...IMPORT_SCHEMA];
 
 /** Relational DDL introduced only by schema 8. */
 const PACKED_EXPORT_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
@@ -262,7 +271,7 @@ const RECALL_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
  * Relational DDL introduced by schema 11 for agent memory: every `memory_*` table and index
  * except the schema-12 owner memory objects, the schema-13 capture session objects, the
  * schema-16 recall objects, the schema-18 semantic objects, the schema-19 budget table and the
- * schema-20 local vector table.
+ * schema-20 local vector table. It also excludes schema-21 import staging.
  */
 const MEMORY_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter(
 	(statement) =>
@@ -272,7 +281,8 @@ const MEMORY_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter(
 		!RECALL_SCHEMA.includes(statement) &&
 		!SEMANTIC_SCHEMA.includes(statement) &&
 		!BUDGET_SCHEMA.includes(statement) &&
-		!LOCAL_VECTOR_SCHEMA.includes(statement),
+		!LOCAL_VECTOR_SCHEMA.includes(statement) &&
+		!IMPORT_SCHEMA.includes(statement),
 );
 
 /**
@@ -288,7 +298,8 @@ const RELATIONAL_SCHEMA_10 = RELATIONAL_CREATE_STATEMENTS.filter(
 		!RECALL_SCHEMA.includes(statement) &&
 		!SEMANTIC_SCHEMA.includes(statement) &&
 		!BUDGET_SCHEMA.includes(statement) &&
-		!LOCAL_VECTOR_SCHEMA.includes(statement),
+		!LOCAL_VECTOR_SCHEMA.includes(statement) &&
+		!IMPORT_SCHEMA.includes(statement),
 );
 
 /** Schema-7 DDL excludes the later packed-export, blob-GC, and memory objects. */
@@ -365,7 +376,8 @@ const SCHEMA_14 = [
 			!RECALL_SCHEMA.includes(statement) &&
 			!SEMANTIC_SCHEMA.includes(statement) &&
 			!BUDGET_SCHEMA.includes(statement) &&
-			!LOCAL_VECTOR_SCHEMA.includes(statement),
+			!LOCAL_VECTOR_SCHEMA.includes(statement) &&
+			!IMPORT_SCHEMA.includes(statement),
 	),
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
@@ -404,6 +416,13 @@ const SCHEMA_18 = [
 /** Exact schema-19 catalog before the local vector table. */
 const SCHEMA_19 = [
 	...RELATIONAL_SCHEMA_19,
+	FTS_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA,
+].join("\n");
+
+/** Exact schema-20 catalog before import staging. */
+const SCHEMA_20 = [
+	...RELATIONAL_SCHEMA_20,
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");
@@ -506,7 +525,7 @@ function isCanonicalSafeInteger(value: string, nonNegative: boolean): boolean {
 }
 
 /**
- * Creates a fresh schema-20 vault, upgrades exact schema-6 through schema-19 stores, or validates schema 20.
+ * Creates a fresh schema-21 vault, upgrades exact schema-6 through schema-20 stores, or validates schema 21.
  * Older and unsupported stores fail without repair, replacement, or epoch changes.
  * All DDL and initial metadata writes run synchronously in one Durable SQLite transaction.
  * @param storage - The native storage belonging to this vault Durable Object.
@@ -582,6 +601,8 @@ export function initializeVaultStorage(
 			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA_19, "19");
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -614,6 +635,8 @@ export function initializeVaultStorage(
 			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA_19, "19");
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -644,6 +667,8 @@ export function initializeVaultStorage(
 			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA_19, "19");
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -672,6 +697,8 @@ export function initializeVaultStorage(
 			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA_19, "19");
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -698,6 +725,8 @@ export function initializeVaultStorage(
 			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA_19, "19");
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -722,6 +751,8 @@ export function initializeVaultStorage(
 			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA_19, "19");
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -744,6 +775,8 @@ export function initializeVaultStorage(
 			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA_19, "19");
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -764,6 +797,8 @@ export function initializeVaultStorage(
 			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA_19, "19");
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -782,6 +817,8 @@ export function initializeVaultStorage(
 			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA_19, "19");
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -798,6 +835,8 @@ export function initializeVaultStorage(
 			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA_19, "19");
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -812,6 +851,8 @@ export function initializeVaultStorage(
 			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA_19, "19");
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -824,6 +865,8 @@ export function initializeVaultStorage(
 			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA_19, "19");
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -834,6 +877,8 @@ export function initializeVaultStorage(
 			upgradeSchema18(tx);
 			validateCurrentSchema(tx, SCHEMA_19, "19");
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -842,6 +887,16 @@ export function initializeVaultStorage(
 			readAndValidateMetadata(tx, "19");
 			validateExpectedObjects(actualObjects, SCHEMA_19);
 			upgradeSchema19(tx);
+			validateCurrentSchema(tx, SCHEMA_20, "20");
+			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
+			return;
+		}
+		if (version === "20") {
+			rejectUnexpectedCatalogObjects(catalogObjects, tableKinds, SCHEMA_20);
+			readAndValidateMetadata(tx, "20");
+			validateExpectedObjects(actualObjects, SCHEMA_20);
+			upgradeSchema20(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -1098,6 +1153,12 @@ function upgradeSchema18(tx: VaultTransaction): void {
 function upgradeSchema19(tx: VaultTransaction): void {
 	for (const statement of LOCAL_VECTOR_SCHEMA) tx.run(sql.raw(statement));
 	tx.run(sql`UPDATE meta SET value = '20' WHERE key = 'schema_version'`);
+}
+
+/** Add the empty staging table and indexes. Older Workers reject version 21, so recovery is roll-forward only. */
+function upgradeSchema20(tx: VaultTransaction): void {
+	for (const statement of IMPORT_SCHEMA) tx.run(sql.raw(statement));
+	tx.run(sql`UPDATE meta SET value = '21' WHERE key = 'schema_version'`);
 }
 
 /** Validate catalog objects and metadata after one atomic version upgrade. */

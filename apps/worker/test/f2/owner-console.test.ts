@@ -684,7 +684,7 @@ describe("record deletion and promotion routes", () => {
 				durable.storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'schema_version'")
 					.toArray(),
-			).toEqual([{ value: "20" }]);
+			).toEqual([{ value: "21" }]);
 		});
 	});
 });

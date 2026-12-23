@@ -121,7 +121,7 @@ describe("schema-6 owner registry upgrade", () => {
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'schema_version'")
 					.toArray()[0]?.value,
-			).toBe("20");
+			).toBe("21");
 			expect(
 				storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'epoch'")
@@ -131,7 +131,7 @@ describe("schema-6 owner registry upgrade", () => {
 				...before,
 				metadata: [
 					...before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "20" } : row,
+						row.key === "schema_version" ? { ...row, value: "21" } : row,
 					),
 					{ key: "blob_gc_cursor", value: "" },
 					{ key: "blob_gc_delete_owner", value: "" },
@@ -444,7 +444,7 @@ describe("schema-9 client kind upgrade", () => {
 						"SELECT value FROM meta WHERE key IN ('schema_version', 'epoch') ORDER BY key",
 					)
 					.toArray(),
-			).toEqual([{ value: epoch }, { value: "20" }]);
+			).toEqual([{ value: epoch }, { value: "21" }]);
 			expect(
 				storage.sql.exec("SELECT * FROM client_generations").toArray(),
 			).toEqual([

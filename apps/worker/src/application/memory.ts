@@ -12,6 +12,8 @@ import {
 	type MemoryErrorCode,
 	type MemoryHandshakeRequest,
 	type MemoryHandshakeResult,
+	type MemoryImportStageOutcome,
+	type MemoryImportStageRequest,
 	type MemoryRecallRequest,
 	type MemoryRecallResult,
 	type MemoryRole,
@@ -247,9 +249,9 @@ export const MEMORY_FAILURES: Readonly<
  * One memory reply: the HTTP status and the JSON body. A capture stores it as its receipt and
  * returns it again on replay.
  */
-export type MemoryReply = {
+export type MemoryReply<Outcome = MemoryCaptureOutcome> = {
 	status: number;
-	body: MemoryCaptureOutcome | MemoryError;
+	body: Outcome | MemoryError;
 };
 
 /**
@@ -340,6 +342,11 @@ export interface MemoryVaultGateway {
 		context: MemoryAuthorizationContext,
 		request: MemoryCaptureRequest,
 	): Promise<MemoryReply>;
+	/** Stage a project fact for owner review without a capture receipt or note. */
+	memoryImportStage(
+		context: MemoryAuthorizationContext,
+		request: MemoryImportStageRequest,
+	): Promise<MemoryReply<MemoryImportStageOutcome>>;
 	/**
 	 * Run one recall of `POST /memory/v1/recall` in one Vault transaction: authority, the owner
 	 * recall switch, the memory flag, admission and counts, then the literal search. A request

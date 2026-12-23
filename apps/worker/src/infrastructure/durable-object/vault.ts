@@ -54,6 +54,8 @@ import {
 	MemoryCaptureRequestSchema,
 	MemoryEnrollmentRequestSchema,
 	MemoryHandshakeRequestSchema,
+	type MemoryImportStageOutcome,
+	MemoryImportStageRequestSchema,
 	MemoryOwnerActionSchema,
 	MemoryRecallRequestSchema,
 	MemoryRecallToolInputSchema,
@@ -119,6 +121,7 @@ import { SqliteClientRegistry } from "@worker/infrastructure/sqlite/clients";
 import { SqliteMeasurementsStore } from "@worker/infrastructure/sqlite/measurements";
 import { SqliteMemoryAuthority } from "@worker/infrastructure/sqlite/memory";
 import { SqliteMemoryCapture } from "@worker/infrastructure/sqlite/memory-capture";
+import { SqliteMemoryImport } from "@worker/infrastructure/sqlite/memory-import";
 import { SqliteMemoryIndexer } from "@worker/infrastructure/sqlite/memory-indexer";
 import { SqliteMemoryOwner } from "@worker/infrastructure/sqlite/memory-owner";
 import { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
@@ -215,6 +218,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly memoryRecords: SqliteMemoryRecords;
 	/** Memory capture: one transaction per capture, with the shared memory projection. */
 	private readonly memoryCaptureStore: SqliteMemoryCapture;
+	/** Unpublished project items share the capture slot, not its receipts. */
+	private readonly memoryImportStore: SqliteMemoryImport;
 	/** Literal recall over the registry, with the recall counts. */
 	private readonly memoryRecallStore: SqliteMemoryRecall;
 	/**
@@ -331,7 +336,7 @@ export class Vault extends DurableObject<Env> {
 			semantic: this.memorySemantic,
 			instanceId: this.instanceId,
 		});
-		this.memoryCaptureStore = new SqliteMemoryCapture(ctx.storage, {
+		const capturePorts = {
 			projection: memoryProjection,
 			now: Date.now,
 			inFlight: memoryInFlight,
@@ -340,6 +345,16 @@ export class Vault extends DurableObject<Env> {
 					bytes.set(crypto.getRandomValues(new Uint8Array(bytes.length)));
 					return bytes;
 				}),
+		};
+		this.memoryCaptureStore = new SqliteMemoryCapture(
+			ctx.storage,
+			capturePorts,
+		);
+		this.memoryImportStore = new SqliteMemoryImport(ctx.storage, {
+			...capturePorts,
+			isRevoked: (grant) => this.memoryAuthority.isRevoked(grant),
+			captureEnabled: (grant) =>
+				this.memoryOwner.controls(grant).capture_enabled,
 		});
 		this.readStore = new SqliteReadStore(ctx.storage, this.admissionAuthority, {
 			now: Date.now,
@@ -740,6 +755,17 @@ export class Vault extends DurableObject<Env> {
 		if (this.memoryCaptureStore.takeReconcileRequest())
 			await this.requestMemoryReconcileAlarm();
 		return reply;
+	}
+
+	/** Validate the RPC inputs and stage one item without publication or an index alarm. */
+	memoryImportStage(
+		context: unknown,
+		request: unknown,
+	): MemoryReply<MemoryImportStageOutcome> {
+		return this.memoryImportStore.stage(
+			MemoryAuthorizationContextSchema.parse(context),
+			MemoryImportStageRequestSchema.parse(request),
+		);
 	}
 
 	/**

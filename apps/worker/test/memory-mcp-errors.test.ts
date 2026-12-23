@@ -21,6 +21,9 @@ const THROWING: MemoryVaultGateway = {
 	},
 	memoryGrantRevoked: async () => false,
 	memoryCaptureEnabled: async () => false,
+	memoryImportStage: async () => {
+		throw new Error("Unexpected import");
+	},
 	memoryCapture: async () => {
 		throw new Error("not used");
 	},

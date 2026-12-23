@@ -502,6 +502,43 @@ export const memoryReceipts = sqliteTable(
 	],
 );
 
+/** Unpublished adapter facts. The project controls admission, not the destination hint. Times use Unix milliseconds. */
+export const memoryImportItems = sqliteTable(
+	"memory_import_items",
+	{
+		itemId: text("item_id").primaryKey().notNull(),
+		projectId: text("project_id").notNull(),
+		grantId: text("grant_id").notNull(),
+		clientId: text("client_id").notNull(),
+		fingerprint: text("fingerprint").notNull(),
+		kind: text("kind").notNull(),
+		condition: text("condition").notNull(),
+		learning: text("learning").notNull(),
+		origin: text("origin").notNull(),
+		scopeHint: text("scope_hint").notNull(),
+		createdAt: integer("created_at").notNull(),
+		expiresAt: integer("expires_at").notNull(),
+	},
+	(table) => [
+		check(
+			"memory_import_items_kind_check",
+			sql`${table.kind} IN ('decision', 'convention', 'incident', 'procedure')`,
+		),
+		check(
+			"memory_import_items_hint_check",
+			sql`${table.scopeHint} IN ('project', 'general')`,
+		),
+		uniqueIndex("memory_import_items_project_fingerprint").on(
+			table.projectId,
+			table.fingerprint,
+		),
+		index("memory_import_items_grant_created").on(
+			table.grantId,
+			table.createdAt,
+		),
+	],
+);
+
 /** Project conflict records of stale replacements. At most 32 `open` rows per project. */
 export const memoryConflicts = sqliteTable(
 	"memory_conflicts",
@@ -948,6 +985,7 @@ export const vaultSchema = {
 	memoryLedger,
 	memoryRegistry,
 	memoryReceipts,
+	memoryImportItems,
 	memoryConflicts,
 	memoryArchive,
 	memoryIssues,
