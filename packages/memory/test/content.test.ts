@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { bundledPackages, checkPackage } from "@memory-package/content";
+import { PACKAGE_FILES } from "@memory-package/layout";
 import { describe, expect, it } from "vitest";
 
 /** Files of a small package that passes every rule. */
@@ -33,6 +34,12 @@ async function findingsOf(
 const planted = (...parts: string[]) => parts.join("");
 
 describe("checkPackage", () => {
+	it.each(["claude", "codex", "pi"])(
+		"checks the import skill for %s",
+		(host) => {
+			expect(PACKAGE_FILES).toContain(`${host}/skills/memory-import/SKILL.md`);
+		},
+	);
 	it("accepts a clean package", async () => {
 		expect(await findingsOf()).toEqual([]);
 	});

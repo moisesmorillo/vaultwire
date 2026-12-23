@@ -16,6 +16,8 @@ import {
 	MemoryErrorAnswerSchema,
 	MemoryHandshakeAnswerSchema,
 	type MemoryHandshakeResult,
+	MemoryImportStageAnswerSchema,
+	type MemoryImportStageRequest,
 	MemoryRecallAnswerSchema,
 	type MemoryRecallRequest,
 	type MemoryRecallResult,
@@ -178,6 +180,25 @@ export async function recall(
 		runtime,
 		options.token,
 		typedResult(reply, MemoryRecallAnswerSchema),
+	);
+}
+
+/** Send one fact for owner review. Like recall, keep the feature header and note a rejected grant. */
+export async function stageImport(
+	runtime: MemoryRuntime,
+	options: CallOptions & { request: MemoryImportStageRequest },
+) {
+	const reply = await postMemory(runtime, {
+		...options,
+		path: MEMORY_PATHS.import,
+		body: options.request,
+	});
+	if (reply.kind === "reply")
+		noteFeatures(runtime, options.origin, reply.features);
+	return noted(
+		runtime,
+		options.token,
+		typedResult(reply, MemoryImportStageAnswerSchema),
 	);
 }
 

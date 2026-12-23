@@ -8,6 +8,7 @@ import { createMemoryMcpServer } from "@memory-claude-code/mcp";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
 	hostSessionOf,
+	MEMORY_IMPORT_TOOL,
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
 	MEMORY_SERVER_INSTRUCTIONS,
@@ -217,7 +218,7 @@ function toolText(result: Record<string, unknown>) {
 }
 
 describe("memory MCP server", () => {
-	it("lists memory_propose and memory_recall with the core definitions", async () => {
+	it("lists all three tools with the core definitions", async () => {
 		const runtime = await testRuntime();
 		const request = await connect({
 			runtime,
@@ -227,7 +228,11 @@ describe("memory MCP server", () => {
 		const { tools } = (await request("tools/list", {})) as {
 			tools: Array<{ name: string; description: string }>;
 		};
+		expect(tools.find((tool) => tool.name === "memory_import")).toMatchObject(
+			MEMORY_IMPORT_TOOL,
+		);
 		expect(tools.map((tool) => tool.name).sort()).toEqual([
+			"memory_import",
 			"memory_propose",
 			"memory_recall",
 		]);
@@ -239,7 +244,7 @@ describe("memory MCP server", () => {
 		).toBe(MEMORY_RECALL_TOOL.description);
 	});
 
-	it("asks Claude Code to load both tools always, and gives the instructions", async () => {
+	it("always loads only proposal and recall, and gives the instructions", async () => {
 		const runtime = await testRuntime();
 		let instructions: unknown;
 		const request = await connect(
@@ -254,6 +259,7 @@ describe("memory MCP server", () => {
 		expect(tools.map((tool) => tool._meta)).toEqual([
 			{ "anthropic/alwaysLoad": true },
 			{ "anthropic/alwaysLoad": true },
+			undefined,
 		]);
 		expect(instructions).toBe(MEMORY_SERVER_INSTRUCTIONS);
 	});

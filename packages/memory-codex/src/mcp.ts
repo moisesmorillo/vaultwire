@@ -1,6 +1,5 @@
 /**
- * Plugin stdio MCP server of the Codex plugin, with the two local memory tools: the
- * staging-only `memory_propose` and the deliberate `memory_recall`. The server runs inside the
+ * Codex stdio MCP server for proposals, recall and owner-reviewed imports. The server runs inside the
  * local adapter. It uses the stored grant and never shows a token to the model. It never
  * registers the remote Vaultwire MCP endpoints.
  *
@@ -32,6 +31,8 @@ import {
 import {
 	deliberateRecall,
 	hostSessionOf,
+	importItem,
+	MEMORY_IMPORT_TOOL,
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
 	MEMORY_SERVER_INSTRUCTIONS,
@@ -290,7 +291,7 @@ function register(
 }
 
 /**
- * Build the memory MCP server with its two tools. The caller connects a transport. A tool
+ * Build the memory MCP server with its three tools. The caller connects a transport. A tool
  * failure returns a result with `isError`, never a protocol error, and never throws.
  */
 export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
@@ -314,6 +315,29 @@ export function createMemoryMcpServer(options: MemoryMcpOptions): McpServer {
 		MEMORY_RECALL_TOOL,
 		(input) => recall(options.runtime, options.resolveSessionKey, input),
 		true,
+	);
+	register(
+		server,
+		MEMORY_IMPORT_TOOL,
+		async (input) => {
+			try {
+				const context = await toolContext(
+					options.runtime,
+					options.resolveSessionKey,
+				);
+				if (!("session" in context))
+					return textResult({ refused: "unavailable" }, true);
+				const result = await importItem(
+					options.runtime,
+					context.session,
+					input,
+				);
+				return textResult(result, "refused" in result);
+			} catch {
+				return textResult({ refused: "unavailable" }, true);
+			}
+		},
+		false,
 	);
 	return server;
 }

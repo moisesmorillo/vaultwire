@@ -27,6 +27,8 @@ import {
 	type deliberateRecall,
 	FLUSH_BUDGET_MS,
 	type flushStaged,
+	type importItem,
+	MEMORY_IMPORT_TOOL,
 	MEMORY_PROPOSE_TOOL,
 	MEMORY_RECALL_TOOL,
 	MemoryRecallToolInputSchema,
@@ -90,6 +92,8 @@ export interface MemoryCore {
 	flushStaged: typeof flushStaged;
 	/** Token refresh and handshake before the first prompt. */
 	prepareSession: typeof prepareSession;
+	/** Send one external fact for owner review. */
+	importItem: typeof importItem;
 	/** Local staging of one candidate. */
 	proposeCandidate: typeof proposeCandidate;
 	/** Deliberate recall from the model tool. */
@@ -161,7 +165,7 @@ function recallResult(outcome: DeliberateOutcome): PiToolResult {
  * - `session_shutdown`: send nothing, stop the token checks and remove the liveness file of
  *   this runtime. At quit only, wait for
  *   pending flush writes and token refreshes within one shared budget.
- * - Tools `memory_propose` and `memory_recall`: local staging and deliberate recall, with the
+ * - Tools for local proposals, owner-reviewed imports and deliberate recall use the
  *   core result shapes. A refusal is an error result for the model.
  *
  * Pi makes every getter of `ctx` throw after `/new`, `/resume`, `/fork` or `/reload`, and an
@@ -437,6 +441,22 @@ export function registerMemoryExtension(
 				);
 			},
 			() => recallResult({ status: "refused", reason: "unavailable" }),
+		),
+	);
+	pi.registerTool(
+		piTool(
+			MEMORY_IMPORT_TOOL,
+			"Import memory",
+			"Use memory_import only inside the memory-import skill.",
+			async (params, ctx) => {
+				const context = sessionContext(ctx);
+				const memory = await runtime();
+				const result = memory
+					? await core.importItem(memory, context, params)
+					: { refused: "unavailable" };
+				return toolResult(JSON.stringify(result), "refused" in result);
+			},
+			() => toolResult(JSON.stringify({ refused: "unavailable" }), true),
 		),
 	);
 }

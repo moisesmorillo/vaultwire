@@ -18,6 +18,7 @@ import {
 import { fakeContext, fakePi } from "@memory-pi/test-fixtures/fake-pi";
 import {
 	type FlushReport,
+	MEMORY_IMPORT_TOOL,
 	type MemoryRuntime,
 	RETRY_BUDGET_MS,
 } from "@vaultwire/memory-core";
@@ -89,6 +90,7 @@ function fakeCore(overrides: Partial<MemoryCore> = {}): MemoryCore {
 			status: "staged" as const,
 			staging_id: "abcd",
 		})),
+		importItem: vi.fn(async () => ({ result: "duplicate" as const })),
 		deliberateRecall: vi.fn(async () => ({
 			status: "ok" as const,
 			text: "ref",
@@ -163,7 +165,7 @@ async function hasLiveFile(key: string): Promise<boolean> {
 }
 
 describe("registerMemoryExtension", () => {
-	it("registers six events and two tools, and starts no runtime", () => {
+	it("registers six events and three tools, and starts no runtime", () => {
 		const pi = fakePi();
 		const core = fakeCore();
 		registerMemoryExtension(pi, core);
@@ -175,7 +177,11 @@ describe("registerMemoryExtension", () => {
 			"session_start",
 			"tool_result",
 		]);
+		expect(pi.tools.get("memory_import")?.parameters).toEqual(
+			MEMORY_IMPORT_TOOL.inputSchema,
+		);
 		expect([...pi.tools.keys()].sort()).toEqual([
+			"memory_import",
 			"memory_propose",
 			"memory_recall",
 		]);

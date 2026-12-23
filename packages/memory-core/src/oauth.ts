@@ -28,6 +28,7 @@ export const MEMORY_PATHS = {
 	handshake: "/memory/v1/handshake",
 	recall: "/memory/v1/recall",
 	capture: "/memory/v1/capture",
+	import: "/memory/v1/import",
 } as const;
 
 /** Scopes of the adapter role in the issuance matrix, in request order. */

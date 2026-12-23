@@ -222,6 +222,7 @@ describe("bundles under node", { timeout: BUNDLE_RUN_TIMEOUT_MS }, () => {
 			tools: Array<{ name: string }>;
 		};
 		expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
+			"memory_import",
 			"memory_propose",
 			"memory_recall",
 		]);

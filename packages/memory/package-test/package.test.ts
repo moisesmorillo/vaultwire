@@ -170,7 +170,7 @@ describe("npm package", () => {
 	it.each(["claude", "codex"])("starts the %s MCP server", async (host) => {
 		expect(await askServer(host)).toEqual({
 			version,
-			tools: ["memory_propose", "memory_recall"],
+			tools: ["memory_import", "memory_propose", "memory_recall"],
 		});
 	});
 
@@ -188,7 +188,10 @@ describe("npm package", () => {
 				script,
 				join(root, "dist/pi/extension.js"),
 			]),
-		).toEqual({ code: 0, text: "memory_propose,memory_recall\n" });
+		).toEqual({
+			code: 0,
+			text: "memory_import,memory_propose,memory_recall\n",
+		});
 	});
 
 	it("runs the program and names npx in the enroll command", async () => {
