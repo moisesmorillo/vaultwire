@@ -36,6 +36,12 @@ Paste that page's full address into the terminal on the host.
 
 One enrollment serves the three hosts on that computer. Linked worktrees use it too.
 
+## Move a repository to another host
+
+Run `npx -y vaultwire-memory enroll` in the checkout with the new `origin` remote.
+Check the host under **Repository** on the consent page and select the existing project.
+The notes stay in that project. Its folder keeps its first name.
+
 ## Commands
 
 | Command | Effect |
