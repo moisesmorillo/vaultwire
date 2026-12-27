@@ -1,5 +1,8 @@
 # Memory host compatibility
 
+All three hosts support enrollment from a remote terminal. Open the consent link on another device and approve access.
+When the local page fails to load, paste its full address into the terminal.
+
 This matrix lists the host versions and events that the memory host packages were verified against. Each package README holds the full fact table and the source of each fact (probe, bundled source or docs).
 
 | | Claude Code | Pi | Codex |
@@ -9,7 +12,7 @@ This matrix lists the host versions and events that the memory host packages wer
 | Process of the events | Plugin MCP server (`mcp_tool` hooks). `SessionStart` is a command | Pi process | Plugin MCP server (`mcp_tool` hooks). `SessionStart` is a command |
 | Install | `claude plugin install vaultwire-memory --marketplace moisesmorillo/vaultwire` | `pi install npm:vaultwire-memory` | `codex plugin marketplace add moisesmorillo/vaultwire`, and then `codex plugin add vaultwire-memory@vaultwire` |
 | Install from a built checkout | `--plugin-dir` for one session, or a local marketplace and `claude plugin install` | `pi install ./packages/memory-pi` | A local marketplace and `codex plugin add` |
-| Steps beyond the browser consent | None | None | The Codex hook trust review |
+| Host steps beyond the browser consent | None | None | The Codex hook trust review |
 | Automatic recall | `UserPromptSubmit`, `hookSpecificOutput.additionalContext` | `before_agent_start`, one hidden message | `UserPromptSubmit`, `hookSpecificOutput.additionalContext` |
 | Recall after a failed command | `PostToolUseFailure`, `error` text | `tool_result` of `bash`, one more text block | `PostToolUse`, `tool_response` text and the exit code of the rollout |
 | How the model sees the tools | Loaded always (`anthropic/alwaysLoad`) | In each request | Server `instructions`, 250 characters. The description only after a search |

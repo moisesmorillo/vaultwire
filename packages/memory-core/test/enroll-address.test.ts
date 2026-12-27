@@ -28,7 +28,7 @@ async function newComputer() {
 	return { ...fixture, runtime: await testRuntime({ openBrowser }) };
 }
 
-/** Run `enroll` in `cwd`. Returns the code, the printed lines and the questions. */
+/** Run `enroll` in `cwd`. Returns the code, the printed lines and the service address questions. */
 async function runEnroll(
 	runtime: MemoryRuntime,
 	cwd: string,
@@ -42,7 +42,8 @@ async function runEnroll(
 		program: options.program,
 		...("answer" in options
 			? {
-					ask: async (question: string) => {
+					ask: async (question: string, signal?: AbortSignal) => {
+						if (signal) return undefined;
 						questions.push(question);
 						return options.answer;
 					},
@@ -133,13 +134,25 @@ describe("service address of an enrollment", () => {
 			cwd: repository.path,
 			runtime: async () => runtime,
 			output: { print: (line) => lines.push(line) },
-			ask: async () => service.origin,
+			ask: async (_, signal) => (signal ? undefined : service.origin),
 		});
 		expect(code).toBe(0);
 	});
 });
 
 describe("terminalQuestion", () => {
+	it("releases stdin on cancellation without echoing a partial paste", async () => {
+		const input = new PassThrough();
+		const output = Object.assign(new PassThrough(), { isTTY: true });
+		const controller = new AbortController();
+		const answer = terminalQuestion(input, output)("", controller.signal);
+		input.write("private-code");
+		controller.abort();
+		expect(input.isPaused()).toBe(true);
+		expect(await answer).toBeUndefined();
+		expect(String(output.read())).not.toContain("private-code");
+	});
+
 	it("returns the typed line", async () => {
 		const [input, output] = [new PassThrough(), new PassThrough()];
 		const answer = terminalQuestion(input, output)("Address: ");

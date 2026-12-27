@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { bundledPackages, checkPackage } from "@memory-package/content";
@@ -34,6 +34,25 @@ async function findingsOf(
 const planted = (...parts: string[]) => parts.join("");
 
 describe("checkPackage", () => {
+	it("checks enrollment before store selection in all three identical import skills", async () => {
+		const skills = await Promise.all(
+			["claude-code", "codex", "pi"].map((host) =>
+				readFile(
+					new URL(
+						`../../memory-${host}/skills/memory-import/SKILL.md`,
+						import.meta.url,
+					),
+					"utf8",
+				),
+			),
+		);
+		expect(new Set(skills).size).toBe(1);
+		const first = skills[0]?.split("ask which store")[0];
+		expect(first).toContain("npx -y vaultwire-memory status");
+		expect(first).toContain("Bound:");
+		expect(first).toContain("Do not read the source");
+		expect(first).toContain("npx -y vaultwire-memory enroll");
+	});
 	it.each(["claude", "codex", "pi"])(
 		"checks the import skill for %s",
 		(host) => {

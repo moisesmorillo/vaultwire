@@ -11,15 +11,17 @@ import { defaultRuntime, type MemoryRuntime } from "@memory-core/runtime";
 
 /**
  * Question that reads one line from `input` and writes its text to `output`. It returns
- * `undefined` when the input ends first or the user presses Ctrl+C.
+ * `undefined` on EOF, Ctrl+C or cancellation. Private input uses raw mode without echo.
  */
 export function terminalQuestion(
 	input: NodeJS.ReadableStream,
 	output: NodeJS.WritableStream,
 ): Question {
-	return (text) =>
+	return (text, signal) =>
 		new Promise((resolve) => {
-			const lines = createInterface({ input, output });
+			const lines = signal
+				? createInterface({ input, terminal: true, signal })
+				: createInterface({ input, output });
 			lines.once("close", () => resolve(undefined));
 			lines.question(text, (answer) => {
 				resolve(answer);
