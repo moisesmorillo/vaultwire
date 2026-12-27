@@ -7,6 +7,7 @@ import { activeBinding } from "@memory-core/binding";
 import { disconnect } from "@memory-core/disconnect";
 import { enroll, normalizeOrigin } from "@memory-core/enroll";
 import { flushStaged } from "@memory-core/flush";
+import { importCount } from "@memory-core/import";
 import { nativeMemory } from "@memory-core/native-memory";
 import { enrollCommand } from "@memory-core/program";
 import { resolveRepository } from "@memory-core/repository";
@@ -46,7 +47,7 @@ export interface CliContext {
 const USAGE = [
 	"Usage: vaultwire-memory <command>",
 	"  enroll [--origin <https-origin>]   Bind this repository after browser consent.",
-	"  status                             Show the binding and the staged counts.",
+	"  status                             Show the binding, local captures and imports.",
 	"  native-memory status|off|on [--host claude|codex|pi]",
 	"                                     Show or change the native memory settings.",
 	"  disconnect                         Remove the local grant and revoke it.",
@@ -187,12 +188,25 @@ export async function runCli(
 					? `Bound: ${active.binding.scope_label} at ${active.binding.origin}.`
 					: `Not active: ${active.reason}.`,
 			);
+			const pending = importCount(runtime, active);
 			let staged = 0;
 			for (const key of await stagingKeys(runtime))
 				staged += (await listStaged(runtime, key)).length;
 			output.print(
-				`Staged: ${staged}. Unresolved: ${(await listUnresolved(runtime)).length}.`,
+				`Captures that wait on this machine: ${staged}. Unresolved: ${(await listUnresolved(runtime)).length}.`,
 			);
+			const imports = await pending;
+			if (imports === "unavailable")
+				output.print("Import items: no answer from the service.");
+			if (active.ok && typeof imports === "number") {
+				const link =
+					imports > 0
+						? ` Publish them at ${active.binding.origin}/owner/memory.`
+						: "";
+				output.print(
+					`Import items that wait for your approval: ${imports}.${link}`,
+				);
+			}
 			return 0;
 		}
 		case "disconnect": {

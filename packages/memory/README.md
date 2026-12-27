@@ -41,7 +41,7 @@ One enrollment serves the three hosts on that computer. Linked worktrees use it 
 | Command | Effect |
 |---|---|
 | `npx -y vaultwire-memory enroll` | Connect this repository |
-| `npx -y vaultwire-memory status` | Show the connection and the facts that wait |
+| `npx -y vaultwire-memory status` | Show the connection, captures on this machine and import items that wait for your approval |
 | `npx -y vaultwire-memory flush` | Send the facts that wait |
 | `npx -y vaultwire-memory disconnect` | Remove the access of this repository |
 | `npx -y vaultwire-memory native-memory status` | Show native memory settings. Use `off` or `on` instead of `status` to change them. |

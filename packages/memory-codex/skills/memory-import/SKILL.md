@@ -29,4 +29,6 @@ Report counts for staged, duplicate, retired, refused and skipped items. Group r
 
 Nothing is memory yet. Open `<service address>/owner/memory`, follow **Import**, select each destination and confirm. Items expire after 24 hours.
 
+After the import, `status` shows the count of items that wait for approval.
+
 After publication, you can run `vaultwire-memory native-memory off`.

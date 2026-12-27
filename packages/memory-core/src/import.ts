@@ -1,7 +1,11 @@
-import { activeBinding, sessionIdentity } from "@memory-core/binding";
+import {
+	type ActiveBinding,
+	activeBinding,
+	sessionIdentity,
+} from "@memory-core/binding";
 import { accessToken } from "@memory-core/oauth";
 import type { MemoryRuntime } from "@memory-core/runtime";
-import { stageImport } from "@memory-core/service";
+import { countImports, stageImport } from "@memory-core/service";
 import type { SessionContext } from "@memory-core/session";
 import { MemoryImportToolInputSchema } from "@memory-core/tools";
 import {
@@ -10,6 +14,47 @@ import {
 	MemoryImportItemSchema,
 	type MemoryImportStageAnswer,
 } from "@vaultwire/protocol";
+
+/** Maximum wait in milliseconds for token access and the status read together. */
+const COUNT_TIMEOUT_MS = 3000;
+
+/** Only a verified count or a fixed reason may reach the status command. */
+type ImportCount = number | "unbound" | "unsupported" | "unavailable";
+
+/** Bound token access and the GET even when the local secret store ignores cancellation. */
+export async function importCount(
+	runtime: MemoryRuntime,
+	active: ActiveBinding,
+): Promise<ImportCount> {
+	if (!active.ok) return "unbound";
+	const { binding } = active;
+	const signal = AbortSignal.timeout(COUNT_TIMEOUT_MS);
+	const deadline = new Promise<"unavailable">((resolve) => {
+		signal.addEventListener("abort", () => resolve("unavailable"), {
+			once: true,
+		});
+	});
+	/** Never send a late credential or expose a failed service reply. */
+	async function readCount(): Promise<ImportCount> {
+		const token = await accessToken(runtime, binding, signal);
+		if (token === null || signal.aborted) return "unavailable";
+		const reply = await countImports(runtime, {
+			origin: binding.origin,
+			token,
+			signal,
+			timeoutMs: COUNT_TIMEOUT_MS,
+		});
+		if (reply.ok) return reply.value.staged;
+		return reply.status === 404 || reply.status === 405
+			? "unsupported"
+			: "unavailable";
+	}
+	try {
+		return await Promise.race([readCount(), deadline]);
+	} catch {
+		return "unavailable";
+	}
+}
 
 /** Shared deadline in milliseconds for grant access, handshake and staging. */
 const IMPORT_TIMEOUT_MS = 5000;
