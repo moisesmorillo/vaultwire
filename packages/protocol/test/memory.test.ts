@@ -53,6 +53,32 @@ describe("normalizeGitRemote", () => {
 		});
 	});
 
+	it.each([
+		"git@Git.Forge-1.example:Org/Repo.git",
+		"https://Git.Forge-1.example/Org/Repo.git",
+		"ssh://git@Git.Forge-1.example:22/Org/Repo.git",
+	])("normalizes a self-hosted remote %s", (remote) => {
+		expect(normalizeGitRemote(remote)).toEqual({
+			ok: true,
+			remote: {
+				host: "git.forge-1.example",
+				owner: "Org",
+				repo: "Repo",
+				key: "git.forge-1.example/org/repo",
+				display: "git.forge-1.example/Org/Repo",
+			},
+		});
+	});
+
+	it("accepts 253 host characters but not 254", () => {
+		const host = `${"a".repeat(63)}.`.repeat(3) + "b".repeat(61);
+		expect(normalizeGitRemote(`https://${host}/org/repo`).ok).toBe(true);
+		expect(normalizeGitRemote(`https://${host}b/org/repo`)).toEqual({
+			ok: false,
+			reason: "unknown_host",
+		});
+	});
+
 	it("gives one key to spellings that differ only in case", () => {
 		const upper = normalizeGitRemote("git@github.com:ORG/REPO.git");
 		const lower = normalizeGitRemote("https://github.com/org/repo");
@@ -82,10 +108,13 @@ describe("normalizeGitRemote", () => {
 		["file:///Users/owner/repo", "unsupported_scheme"],
 		["http://github.com/org/repo", "unsupported_scheme"],
 		["git://github.com/org/repo", "unsupported_scheme"],
-		["https://gitlab.com/org/repo", "unknown_host"],
-		["git@example.com:org/repo.git", "unknown_host"],
-		["https://www.github.com/org/repo", "unknown_host"],
-		["https://github.com.evil.example/org/repo", "unknown_host"],
+		["https://localhost/org/repo", "unknown_host"],
+		["git@192.0.2.1:org/repo.git", "unknown_host"],
+		["git@forge:org/repo.git", "unknown_host"],
+		["https://git..example/org/repo", "unknown_host"],
+		["https://-git.example/org/repo", "unknown_host"],
+		["git@git.example-:org/repo", "unknown_host"],
+		[`https://${"a".repeat(64)}.example/org/repo`, "unknown_host"],
 		["https://github.com/org/../repo", "malformed"],
 		["https://github.com/org/./repo", "malformed"],
 		["https://github.com/org", "malformed"],
@@ -107,7 +136,19 @@ describe("normalizeGitRemote", () => {
 		expect(normalizeGitRemote(remote)).toEqual({ ok: false, reason });
 	});
 
-	it("accepts a host only when the caller lists it", () => {
+	it.each([
+		"https://gitlab.com/org/repo",
+		"git@example.com:org/repo.git",
+		"https://www.github.com/org/repo",
+		"https://github.com.evil.example/org/repo",
+	])("enforces an explicit host list for %s", (remote) => {
+		expect(normalizeGitRemote(remote, ["github.com"])).toEqual({
+			ok: false,
+			reason: "unknown_host",
+		});
+	});
+
+	it("accepts a host on the caller's list", () => {
 		expect(
 			normalizeGitRemote("https://gitlab.com/org/repo", ["gitlab.com"]),
 		).toMatchObject({ ok: true, remote: { key: "gitlab.com/org/repo" } });

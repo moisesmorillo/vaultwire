@@ -13,8 +13,26 @@ import type {
 	NormalizedGitRemoteResult,
 } from "@protocol/types/memory";
 
-/** Remote hosts accepted when the caller names no other list. The pilot binds GitHub only. */
+/**
+ * The host list of the pilot. Normalization no longer uses it: every valid DNS host can bind.
+ * The export stays so that the package API only grows.
+ * @deprecated Pass an explicit list to {@link normalizeGitRemote} when a caller needs one.
+ */
 export const MEMORY_REMOTE_HOSTS: readonly string[] = ["github.com"];
+
+/** One lowercase DNS label, with at most 63 ASCII characters and no outer hyphen. */
+const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** Accept dotted DNS names without a trailing dot. A bare IPv4 address cannot identify a repository host. */
+function isRepositoryHost(host: string): boolean {
+	if (host.length > 253 || !host.includes(".")) return false;
+	const labels = host.split(".");
+	if (!labels.every((label) => HOST_LABEL.test(label))) return false;
+	return !(
+		labels.length === 4 &&
+		labels.every((label) => /^\d{1,3}$/.test(label) && Number(label) <= 255)
+	);
+}
 
 /** Longest raw remote, in UTF-8 bytes, that normalization reads. */
 const MAX_REMOTE_BYTES = 2048;
@@ -25,7 +43,7 @@ const DEFAULT_PORTS: Readonly<Record<string, string>> = {
 	ssh: "22",
 };
 
-/** One owner or repository segment: GitHub name characters, never a dot segment. */
+/** Allowed characters for an owner or repository name. The path parser also rejects dot segments. */
 const SEGMENT = /^[A-Za-z0-9._-]+$/;
 
 /** Capture keys older than this many milliseconds are outside the acceptance window. */
@@ -76,24 +94,24 @@ function parseRepositoryPath(
  * Normalize a Git remote to one host and repository identity.
  *
  * Accepts SCP-style SSH (`git@host:org/repo.git`), `ssh://` and `https://` URLs. Equivalent
- * forms give one `key`, lowercase because GitHub names are case-insensitive. `display` keeps
+ * forms give one lowercase `key` on every host. `display` keeps
  * the original case for the stable folder label. The function drops user information and
  * never returns it, so no record holds credentials.
  *
  * Refusal reasons:
  * - `local_path`: a local path or alias.
  * - `unsupported_scheme`: a scheme other than `https` and `ssh`.
- * - `unknown_host`: a host outside `allowedHosts`.
+ * - `unknown_host`: an invalid DNS name, a single label, an IPv4 address or a host outside the supplied list.
  * - `malformed`: whitespace, control characters, backslashes, query, fragment, a port other
  *   than the default, dot segments, percent-encoding, or not exactly two path segments. A remote is a hint,
  * never a credential: the caller still checks the owner-approved binding.
  *
  * @param remote - Raw remote as the host read it.
- * @param allowedHosts - Lowercase host names that may bind. Defaults to {@link MEMORY_REMOTE_HOSTS}.
+ * @param allowedHosts - Optional list of lowercase names that further restricts valid DNS hosts.
  */
 export function normalizeGitRemote(
 	remote: string,
-	allowedHosts: readonly string[] = MEMORY_REMOTE_HOSTS,
+	allowedHosts?: readonly string[],
 ): NormalizedGitRemoteResult {
 	if (
 		remote.length === 0 ||
@@ -117,8 +135,6 @@ export function normalizeGitRemote(
 		const hostPort = /^([A-Za-z0-9.-]+)(?::([0-9]+))?$/.exec(authority);
 		if (!hostPort?.[1]) return { ok: false, reason: "malformed" };
 		host = hostPort[1].toLowerCase();
-		if (!allowedHosts.includes(host))
-			return { ok: false, reason: "unknown_host" };
 		if (hostPort[2] !== undefined && hostPort[2] !== defaultPort)
 			return { ok: false, reason: "malformed" };
 		rawPath = rest.slice(slash + 1);
@@ -127,10 +143,10 @@ export function normalizeGitRemote(
 		if (!scp?.[1] || remote.startsWith(".") || remote.startsWith("/"))
 			return { ok: false, reason: "local_path" };
 		host = scp[1].toLowerCase();
-		if (!allowedHosts.includes(host))
-			return { ok: false, reason: "unknown_host" };
 		rawPath = scp[2] ?? "";
 	}
+	if (!isRepositoryHost(host) || (allowedHosts && !allowedHosts.includes(host)))
+		return { ok: false, reason: "unknown_host" };
 	const identity = parseRepositoryPath(host, rawPath);
 	return identity
 		? { ok: true, remote: identity }

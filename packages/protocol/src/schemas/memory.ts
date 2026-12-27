@@ -126,7 +126,7 @@ export const MemoryRemoteSchema = z
 
 /**
  * Normalized Git remote key: lowercase `<host>/<owner>/<repo>`, as `normalizeGitRemote` makes
- * it. Each owner and repository segment uses GitHub name characters and is never `.` or `..`.
+ * it. Owner and repository names use ASCII letters, digits, dots, underscores and hyphens, but never `.` or `..` alone.
  * At most 512 bytes.
  */
 export const MemoryRemoteKeySchema = z
