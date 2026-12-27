@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.30.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.29.0...worker-v2.30.0) (2026-12-27)
+
+
+### Features
+
+* **worker:** count the staged import items of a project (OAB-76.8) ([de27f03](https://github.com/moisesmorillo/vaultwire/commit/de27f03e6709f0983301903ee6bd6496f0128ed8))
+
 ## [2.29.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.28.0...worker-v2.29.0) (2026-12-27)
 
 
