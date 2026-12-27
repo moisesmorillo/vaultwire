@@ -1,10 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, symlink, truncate, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	open,
+	rm,
+	symlink,
+	truncate,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	TRANSCRIPT_LINE_BYTES,
 	TRANSCRIPT_MAX_BYTES,
+	TRANSCRIPT_SCAN_BYTES,
 	transcriptRecall,
 } from "@memory-claude-code/transcript";
 import { textFingerprint } from "@vaultwire/memory-core";
@@ -77,7 +86,91 @@ async function configDirectory() {
 /** Read options with a clock that never passes the deadline. */
 const inTime = { now: () => 0 };
 
+/** A real system entry, not a mention of compaction in message text. */
+const boundary = JSON.stringify({
+	type: "system",
+	subtype: "compact_boundary",
+});
+
+/** Put an old block and boundary outside the scan. Cut the next tagged line by `cut` bytes. */
+async function largeRecall(lines: string[], cut = 10) {
+	const { configDir, path } = await configDirectory();
+	try {
+		const file = await open(path, "w");
+		try {
+			const old = hookLine(block([["When old", "Old fact."]]));
+			await file.write(`${boundary}\n${old}\n${old}\n`);
+			const tail = `${lines.join("\n")}\n`;
+			let remaining =
+				TRANSCRIPT_SCAN_BYTES - Buffer.byteLength(`${old}\n${tail}`) + cut;
+			const filler = `${JSON.stringify({ text: "x".repeat(65536) })}\n`;
+			while (remaining > filler.length + 3) {
+				await file.write(filler);
+				remaining -= filler.length;
+			}
+			await file.write(`{}${" ".repeat(remaining - 3)}\n${tail}`);
+		} finally {
+			await file.close();
+		}
+		return await transcriptRecall(
+			{ configDir, transcriptPath: path, sessionId: SESSION_ID },
+			inTime,
+		);
+	} finally {
+		await rm(configDir, { recursive: true });
+	}
+}
+
 describe("transcriptRecall", () => {
+	it("keeps only window blocks on both sides of compaction", async () => {
+		const result = await largeRecall([
+			hookLine(block([["When early", "Early fact."]])),
+			boundary,
+			toolResultLine(block([["When late", "Late fact."]])),
+		]);
+		expect(result.status === "read" && new Set(result.fingerprints)).toEqual(
+			new Set(
+				["When early", "Early fact.", "When late", "Late fact."].map(
+					textFingerprint,
+				),
+			),
+		);
+	});
+
+	it("keeps a complete block exactly at the window start", async () => {
+		const result = await largeRecall([boundary], 0);
+		expect(result.status === "read" && new Set(result.fingerprints)).toEqual(
+			new Set(["When old", "Old fact."].map(textFingerprint)),
+		);
+	});
+
+	it("drops the partial tagged line at the window start", async () => {
+		expect(await largeRecall([boundary])).toEqual({
+			status: "read",
+			fingerprints: [],
+		});
+	});
+
+	it.each([
+		"{}",
+		JSON.stringify({
+			type: "user",
+			subtype: "compact_boundary",
+			message: boundary,
+		}),
+	])("refuses a window without a system boundary: %s", async (line) => {
+		expect(await largeRecall([line])).toEqual({
+			status: "refused",
+			cause: "too_large",
+		});
+	});
+
+	it("refuses malformed JSON inside a compacted window", async () => {
+		expect(await largeRecall([boundary, "{bad"])).toEqual({
+			status: "refused",
+			cause: "unverified",
+		});
+	});
 	it("gives the fingerprints of hook context blocks and memory_recall results", async () => {
 		const { configDir, path } = await configDirectory();
 		await writeFile(
