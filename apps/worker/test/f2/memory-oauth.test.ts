@@ -186,7 +186,7 @@ describe("memory issuance matrix", () => {
 			{
 				scope: "memory:recall",
 				resource: MEMORY_RESOURCE,
-				remote: "https://gitlab.com/org/repo.git",
+				remote: "https://gitlab..com/org/repo.git",
 			},
 		);
 		expect(consent.response.status).toBe(400);
@@ -530,43 +530,45 @@ describe("memory project binding", () => {
 		).rejects.toThrow(/consent failed 400/);
 	});
 
-	it("approves a renamed remote as an alias and keeps the display folder", async () => {
-		const bindings = memoryEnv();
-		const old = "git@github.com:org/repo.git";
-		const renamed = "git@github.com:org/renamed.git";
-		const first = await issueMemoryToken(
-			bindings,
-			await registerClient(bindings),
-			{
-				scope: "memory:recall",
-				remote: old,
-				project: "new",
-			},
-		);
-		const { project_id } = (await (
-			await handshake(bindings, first.access_token, {
-				remote: old,
-				session: SESSION,
-			})
-		).json()) as { project_id: string };
-		const moved = await issueMemoryToken(
-			bindings,
-			await registerClient(bindings),
-			{
-				scope: "memory:recall",
-				remote: renamed,
-				project: project_id,
-			},
-		);
-		expect(
-			await (
-				await handshake(bindings, moved.access_token, {
-					remote: renamed,
+	it.each(["git@github.com:org/renamed.git", "git@forge.example:org/repo.git"])(
+		"approves %s as an alias and keeps the project and display folder",
+		async (renamed) => {
+			const bindings = memoryEnv();
+			const old = "git@github.com:org/repo.git";
+			const first = await issueMemoryToken(
+				bindings,
+				await registerClient(bindings),
+				{
+					scope: "memory:recall",
+					remote: old,
+					project: "new",
+				},
+			);
+			const { project_id } = (await (
+				await handshake(bindings, first.access_token, {
+					remote: old,
 					session: SESSION,
 				})
-			).json(),
-		).toMatchObject({ project_id, scope_label: "github.com/org/repo" });
-	});
+			).json()) as { project_id: string };
+			const moved = await issueMemoryToken(
+				bindings,
+				await registerClient(bindings),
+				{
+					scope: "memory:recall",
+					remote: renamed,
+					project: project_id,
+				},
+			);
+			expect(
+				await (
+					await handshake(bindings, moved.access_token, {
+						remote: renamed,
+						session: SESSION,
+					})
+				).json(),
+			).toMatchObject({ project_id, scope_label: "github.com/org/repo" });
+		},
+	);
 
 	it("fails closed on a changed remote and denies another project without details", async () => {
 		const bindings = memoryEnv();
