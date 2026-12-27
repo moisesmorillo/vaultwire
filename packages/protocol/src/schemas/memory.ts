@@ -332,7 +332,7 @@ export const MemoryErrorSchema = z.union([
 		.strict(),
 ]);
 
-/** Most projects that one owner listing returns. The pilot admits two. */
+/** Maximum number of projects in one owner listing, independent of the enrollment limit. */
 export const MEMORY_PROJECT_LIST_MAX = 64;
 
 /** One project as the owner sees it: opaque ID, stable display folder and state. */
@@ -386,7 +386,7 @@ export const MemoryEnrollmentRequestSchema = z
 /**
  * Enrollment result. Refusals: `remote_invalid` (the remote does not normalize),
  * `alias_conflict` (the remote is an active alias of another project), `project_unknown`
- * (the chosen project is absent or suspended), `project_limit` (the pilot holds two projects),
+ * (the chosen project is absent or suspended), `project_limit` (the vault is at its project limit),
  * `display_path_taken` (both folder labels exist), and `forbidden` (not the configured owner).
  */
 export const MemoryEnrollmentResultSchema = z.discriminatedUnion("ok", [

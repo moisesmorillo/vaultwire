@@ -18,7 +18,7 @@ import {
 } from "@vaultwire/protocol";
 import {
 	decideMemoryHandshake,
-	MEMORY_PILOT_MAX_PROJECTS,
+	MEMORY_MAX_PROJECTS,
 	type MemoryGrantSnapshot,
 	type MemoryHandshakeOutcome,
 	memoryDisplayPath,
@@ -185,7 +185,7 @@ export class SqliteMemoryAuthority {
 							"SELECT COUNT(*) AS count FROM memory_projects",
 						)
 						.toArray()[0]?.count ?? 0;
-				if (count >= MEMORY_PILOT_MAX_PROJECTS)
+				if (count >= MEMORY_MAX_PROJECTS)
 					return { ok: false, reason: "project_limit" };
 				projectId = this.newProjectId();
 				const displayPath = memoryDisplayPath(
