@@ -64,6 +64,10 @@ The owner selects memories on this page and deletes them in two steps:
 
 ### Import page
 
+The adapter stages one fact with `POST /memory/v1/import`. `GET /memory/v1/import` accepts no query and reads no body. Both methods need the bound adapter role and `memory:capture`.
+
+The GET returns `200` with `{ "staged": N }` for all unexpired items in the grant's project across grants. It returns no facts and deletes no expired rows. Both methods advertise `import-count` in `Vaultwire-Memory-Features` and use the same refusals for disabled memory, missing credentials, scope, revocation and grant controls.
+
 `GET /owner/memory/import?project=<project_id>` lists up to 25 unexpired items, oldest first, and the number that wait. Each item shows the kind, condition, learning, origin, agent hint, client ID and expiry time. The page uses the record page headers and escapes all stored text. Only the Access owner can use these routes. No bearer route publishes imports.
 
 | Route | Fields | Effect |

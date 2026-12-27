@@ -55,6 +55,62 @@ async function fixture() {
 	const body = { item, epoch: await epochOf(b), session: SESSION };
 	return { b, token, projectId, body, recall: recall.access_token };
 }
+/** Ask for the grant's project count without a body or project selector. */
+function getCount(b: Env, token: string) {
+	return call(b, "/memory/v1/import", {
+		headers: { authorization: `Bearer ${token}` },
+	});
+}
+it.each(["empty", "two", "expired", "other project"])(
+	"counts only live project imports: %s",
+	async (mode) => {
+		const { b, token, body } = await fixture();
+		if (mode !== "empty") {
+			expect((await post(b, token, body)).status).toBe(200);
+			expect(
+				(
+					await post(b, token, {
+						...body,
+						item: { ...item, learning: "Use another test." },
+					})
+				).status,
+			).toBe(200);
+		}
+		if (mode === "expired")
+			await sql(
+				b,
+				"UPDATE memory_import_items SET expires_at = 0 WHERE learning = 'Use zebra tests.'",
+			);
+		if (mode === "other project")
+			await sql(
+				b,
+				"UPDATE memory_import_items SET project_id = 'other' WHERE learning = 'Use zebra tests.'",
+			);
+		const before = await sql(
+			b,
+			"SELECT * FROM memory_import_items ORDER BY item_id",
+		);
+		const response = await getCount(b, token);
+		expect(response.status).toBe(200);
+		expect(response.headers.get(MEMORY_FEATURES_HEADER)).toBe(
+			"work-recall,import-staging,import-count",
+		);
+		expect(await response.json()).toEqual({
+			staged: mode === "empty" ? 0 : mode === "two" ? 2 : 1,
+		});
+		expect(
+			await sql(b, "SELECT * FROM memory_import_items ORDER BY item_id"),
+		).toEqual(before);
+	},
+);
+it("needs a credential for the count", async () => {
+	expect((await call(memoryEnv(env), "/memory/v1/import")).status).toBe(401);
+});
+it("refuses recall-only grants for both import methods", async () => {
+	const { b, recall, body } = await fixture();
+	await denied(await post(b, recall, body), 403, "forbidden_scope");
+	await denied(await getCount(b, recall), 403, "forbidden_scope");
+});
 /** Check the fixed refusal without any submitted text. */
 async function denied(response: Response, status: number, error: string) {
 	expect(response.status).toBe(status);
@@ -91,7 +147,7 @@ it("replays one row without a file, projection, receipt, session charge or recal
 	);
 	for (const reply of [staged, read])
 		expect(reply.headers.get(MEMORY_FEATURES_HEADER)).toBe(
-			"work-recall,import-staging",
+			"work-recall,import-staging,import-count",
 		);
 	expect(await read.json()).toMatchObject({ snippets: [] });
 	const tool = await mcp(b, "/memory/mcp", recall, "tools/call", {
@@ -121,11 +177,13 @@ it("checks credentials before malformed JSON and respects capture controls", asy
 		"INSERT INTO memory_grant_controls SELECT grant_id,0,1,1 FROM memory_grants",
 	);
 	await denied(await post(b, token, body), 403, "grant_disabled");
+	await denied(await getCount(b, token), 403, "grant_disabled");
 	await sql(
 		b,
 		"INSERT INTO revoked_grants SELECT grant_id,1 FROM memory_grants",
 	);
 	await denied(await post(b, token, "{"), 401, "revoked");
+	await denied(await getCount(b, token), 401, "revoked");
 	const deletion = await vaultOf(b).applyMemoryOwnerAction("synthetic-owner", {
 		action: "delete_project",
 		project_id: projectId,

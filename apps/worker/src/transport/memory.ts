@@ -10,6 +10,7 @@ import {
 	WebStandardStreamableHTTPServerTransport,
 } from "@modelcontextprotocol/server";
 import {
+	MEMORY_FEATURE_IMPORT_COUNT,
 	MEMORY_FEATURE_IMPORT_STAGING,
 	MEMORY_FEATURE_WORK_RECALL,
 	MEMORY_FEATURES_HEADER,
@@ -155,6 +156,7 @@ async function serveMemoryMcp(
  *   malformed envelope gets `400 invalid_request`, and a failing candidate or attestation gets
  *   `422 invalid_candidate`. The Vault runs every other check in one transaction. A failed
  *   write returns a plain `500`, so the adapter reports the operation as uncertain.
+ * - `GET /memory/v1/import`: count unexpired items in the adapter project without a write.
  * - `POST /memory/v1/import`: stage one adapter item without a note or receipt. The envelope limit is 8 KiB.
  * - `POST /memory/v1/recall`: one recall of the adapter or a recall client, at most 4 KiB of
  *   JSON. A revoked grant gets `401` before every other refusal. A token without
@@ -202,7 +204,7 @@ export function createMemoryWorker(
 			await next();
 			context.header(
 				MEMORY_FEATURES_HEADER,
-				`${MEMORY_FEATURE_WORK_RECALL},${MEMORY_FEATURE_IMPORT_STAGING}`,
+				`${MEMORY_FEATURE_WORK_RECALL},${MEMORY_FEATURE_IMPORT_STAGING},${MEMORY_FEATURE_IMPORT_COUNT}`,
 			);
 		});
 	app.post("/memory/v1/capture", async (context) => {
@@ -234,7 +236,7 @@ export function createMemoryWorker(
 			});
 		}
 	});
-	app.post("/memory/v1/import", async (context) => {
+	app.on(["GET", "POST"], "/memory/v1/import", async (context) => {
 		const identity = await resolveIdentity(context.req.raw);
 		if (identity === null) return unauthorized();
 		const gateway = resolveMemory(context.env, context.req.raw);
@@ -242,20 +244,25 @@ export function createMemoryWorker(
 			return memoryFailure("revoked");
 		if (!identity.scopes.includes("memory:capture"))
 			return memoryFailure("forbidden_scope");
-		const parsed = MemoryImportStageRequestSchema.safeParse(
-			await readBoundedJson(context.req.raw, MEMORY_IMPORT_BODY_LIMIT),
-		);
-		if (!parsed.success)
-			return memoryFailure(
-				parsed.error.issues.every(
-					(issue) =>
-						issue.path[0] === "item" &&
-						(issue.path.length > 1 || issue.code !== "invalid_type"),
-				)
-					? "invalid_candidate"
-					: "invalid_request",
-			);
 		try {
+			if (context.req.method !== "POST") {
+				if (new URL(context.req.url).search)
+					return memoryFailure("invalid_request");
+				return memoryJson(await gateway.memoryImportCount(identity));
+			}
+			const parsed = MemoryImportStageRequestSchema.safeParse(
+				await readBoundedJson(context.req.raw, MEMORY_IMPORT_BODY_LIMIT),
+			);
+			if (!parsed.success)
+				return memoryFailure(
+					parsed.error.issues.every(
+						(issue) =>
+							issue.path[0] === "item" &&
+							(issue.path.length > 1 || issue.code !== "invalid_type"),
+					)
+						? "invalid_candidate"
+						: "invalid_request",
+				);
 			return memoryJson(await gateway.memoryImportStage(identity, parsed.data));
 		} catch {
 			return new Response("Internal error", {

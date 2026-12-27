@@ -67,6 +67,9 @@ export const MEMORY_FEATURE_WORK_RECALL = "work-recall";
 /** The service accepts unpublished facts from a project adapter. */
 export const MEMORY_FEATURE_IMPORT_STAGING = "import-staging";
 
+/** The adapter can read its project count without access to the staged facts. */
+export const MEMORY_FEATURE_IMPORT_COUNT = "import-count";
+
 /** Most recalls of one grant in 60 seconds, across sessions. */
 export const MEMORY_RECALL_GRANT_PER_MINUTE = 60;
 
