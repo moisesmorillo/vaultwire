@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { runCli } from "@memory-core/cli";
 import { enroll } from "@memory-core/enroll";
 import {
 	type FakeReply,
@@ -97,7 +98,136 @@ async function setup(options: {
 	return { service, runtime, authorizeUrls };
 }
 
+/** Build a redirect from the test browser's consent link without a network request. */
+function callback(url: string): URL {
+	const query = new URL(url).searchParams;
+	const redirect = new URL(query.get("redirect_uri") ?? "");
+	redirect.searchParams.set("state", query.get("state") ?? "");
+	redirect.searchParams.set("code", "private-code");
+	return redirect;
+}
+
 describe("enroll", () => {
+	it("accepts a quoted paste after invalid addresses without a loopback request", async () => {
+		const { path } = await makeRepository();
+		const { service, runtime } = await setup({});
+		runtime.openBrowser = async () => {};
+		const answers: string[] = [];
+		const result = await enroll(runtime, {
+			cwd: path,
+			origin: service.origin,
+			timeoutMs: 500,
+			onAuthorizeUrl: (url) => {
+				const good = callback(url);
+				const bad = new URL(good);
+				bad.searchParams.set("state", "another");
+				answers.push(
+					"not a URL",
+					bad.href,
+					good.href.replace("/callback", "/other"),
+					good.href.split("&code=")[0] ?? "",
+					`  '${good.href}'  `,
+				);
+			},
+			pastedCallback: async () => answers.shift(),
+		});
+		expect(result.status).toBe("enrolled");
+		expect(answers).toEqual([]);
+		expect(
+			service.seen.find((r) => r.path === "/oauth/token")?.body,
+		).toMatchObject({ code: "private-code" });
+	});
+
+	it.each(["paste", "loopback"])(
+		"ends on a matching denial from %s",
+		async (source) => {
+			const { path } = await makeRepository();
+			const { service, runtime } = await setup({});
+			let denied = "";
+			runtime.openBrowser = async () => {
+				if (source === "loopback") await fetch(denied);
+			};
+			let reads = 0;
+			const result = await enroll(runtime, {
+				cwd: path,
+				origin: service.origin,
+				timeoutMs: 500,
+				onAuthorizeUrl: (url) => {
+					denied = callback(url).href.replace(
+						"code=private-code",
+						"error=access_denied",
+					);
+				},
+				pastedCallback: async () =>
+					source === "paste" && ++reads === 1 ? denied : undefined,
+			});
+			expect(result).toEqual({
+				status: "refused",
+				reason: "authorization_failed",
+			});
+			expect(reads).toBe(source === "paste" ? 1 : 0);
+			expect(service.seen.some((r) => r.path === "/oauth/token")).toBe(false);
+		},
+	);
+
+	it("stops the open question on loopback and keeps callback data out of output", async () => {
+		const { path } = await makeRepository();
+		const { service, runtime, authorizeUrls } = await setup({});
+		const lines: string[] = [];
+		let stopped = false;
+		let reads = 0;
+		const { openBrowser } = runtime;
+		/** Let loopback answer only after the retry question opens. */
+		let ready: () => void = () => {};
+		const waiting = new Promise<void>((resolve) => {
+			ready = resolve;
+		});
+		runtime.openBrowser = async (url) => {
+			await waiting;
+			await openBrowser(url);
+		};
+		const code = await runCli(["enroll", "--origin", service.origin], runtime, {
+			cwd: path,
+			output: { print: (line) => lines.push(line) },
+			ask: async (_, signal) => {
+				if (++reads === 1) return "private-code";
+				ready();
+				return new Promise<undefined>((resolve) =>
+					signal?.addEventListener("abort", () => {
+						stopped = true;
+						resolve(undefined);
+					}),
+				);
+			},
+		});
+		expect(code).toBe(0);
+		expect(stopped).toBe(true);
+		expect(lines[1]).toBe(
+			"Browser on another device? After approval it shows a page that does not load. Paste the address of that page here and press Enter. The text does not show.",
+		);
+		expect(lines).toHaveLength(4);
+		expect(lines[2]).toContain("Invalid address");
+		expect(lines[3]).toMatch(/^Enrolled /);
+		const state = authorizeUrls[0]?.searchParams.get("state") ?? "";
+		expect(
+			new URL(lines[0]?.split(" ").pop() ?? "").searchParams.get("state"),
+		).toBe(state);
+		expect(lines.join("\n")).not.toMatch(/private-code|code1/);
+	});
+
+	it("uses loopback alone without ask", async () => {
+		const { path } = await makeRepository();
+		const { service, runtime } = await setup({});
+		const lines: string[] = [];
+		expect(
+			await runCli(["enroll", "--origin", service.origin], runtime, {
+				cwd: path,
+				output: { print: (line) => lines.push(line) },
+			}),
+		).toBe(0);
+		expect(lines).toHaveLength(2);
+		expect(lines.join("\n")).not.toContain("Paste");
+	});
 	it("registers, asks for the adapter role with the pinned remote, and stores the grant in the secret store", async () => {
 		const { path } = await makeRepository();
 		const { service, runtime, authorizeUrls } = await setup({});

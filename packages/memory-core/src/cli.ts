@@ -23,9 +23,12 @@ export interface CliOutput {
 
 /**
  * Ask the user one question and return the typed line, or `undefined` when the user gives none,
- * for example when the input ends.
+ * for example when the input ends. A signal selects private input and cancels the pending read.
  */
-export type Question = (text: string) => Promise<string | undefined>;
+export type Question = (
+	text: string,
+	signal?: AbortSignal,
+) => Promise<string | undefined>;
 
 /** Where one command runs and how it speaks with the user. */
 export interface CliContext {
@@ -139,11 +142,26 @@ export async function runCli(
 				if (address === null) return 1;
 				origin = address;
 			}
+			const { ask } = context;
 			const result = await enroll(runtime, {
 				cwd,
 				origin,
-				onAuthorizeUrl: (url) =>
-					output.print(`Open this page to approve: ${url}`),
+				onAuthorizeUrl: (url) => {
+					output.print(`Open this page to approve: ${url}`);
+					if (ask)
+						output.print(
+							"Browser on another device? After approval it shows a page that does not load. Paste the address of that page here and press Enter. The text does not show.",
+						);
+				},
+				pastedCallback: ask
+					? (signal, retry) => {
+							if (retry)
+								output.print(
+									"Invalid address. Paste the callback address again.",
+								);
+							return ask("", signal);
+						}
+					: undefined,
 			});
 			if (result.status === "enrolled") {
 				output.print(

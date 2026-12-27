@@ -30,6 +30,10 @@ At your first prompt in a repository, the host shows one command, such as
 1. The first time on a computer, it asks for the address of your service and stores it.
 2. It opens the browser. Log in and approve the access to the memory of this project.
 
+If the host has no browser, open the consent link on another device.
+After approval, the browser tries to open a local page that does not load.
+Paste that page's full address into the terminal on the host.
+
 One enrollment serves the three hosts on that computer. Linked worktrees use it too.
 
 ## Commands

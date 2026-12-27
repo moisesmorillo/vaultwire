@@ -1,12 +1,13 @@
 /**
  * Browser enrollment of one repository (agent-memory spec, "Host packages"). The adapter
  * registers a public client with a loopback redirect, opens the consent page with the pinned
- * remote, receives the code on `127.0.0.1`, exchanges it with PKCE, and confirms the grant with
+ * remote, receives the code by loopback or paste, exchanges it with PKCE, and confirms the grant with
  * one handshake. Only then does it store the binding and the tokens.
  * @packageDocumentation
  */
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { setImmediate } from "node:timers/promises";
 import { recordPendingRevocation } from "@memory-core/disconnect";
 import { base64Url, pkcePair, randomHexId } from "@memory-core/ids";
 import {
@@ -80,22 +81,64 @@ export function normalizeOrigin(origin: string): string | null {
 	return url.origin;
 }
 
+/** Read one private line. Stop on abort or EOF. A retry follows an invalid line. */
+type PastedCallback = (
+	signal: AbortSignal,
+	retry: boolean,
+) => Promise<string | undefined>;
+
+/** Accept only this enrollment's redirect with a code or an explicit OAuth refusal. */
+function matchesCallback(url: URL, state: string): boolean {
+	const query = url.searchParams;
+	return (
+		url.pathname === "/callback" &&
+		query.get("state") === state &&
+		Boolean(query.get("code") || query.get("error"))
+	);
+}
+
+/** Submit the first valid paste. EOF leaves loopback active until its original deadline. */
+async function readPastes(
+	read: PastedCallback,
+	signal: AbortSignal,
+	state: string,
+	deliver: (params: URLSearchParams) => void,
+): Promise<void> {
+	let retry = false;
+	while (!signal.aborted) {
+		const line = await read(signal, retry);
+		if (line === undefined || signal.aborted) return;
+		const address = line.replace(/^[\s'"]+|[\s'"]+$/g, "");
+		const url = URL.canParse(address) ? new URL(address) : null;
+		if (url && matchesCallback(url, state)) {
+			deliver(url.searchParams);
+			return;
+		}
+		retry = true;
+		// Give loopback and the timeout a turn even when input is ready at once.
+		await setImmediate();
+	}
+}
+
 /**
- * One-shot loopback listener on `127.0.0.1` with a random port. `wait` resolves with the query
- * of the first request to `/callback` that carries the expected `state`, or `null` at the
- * timeout. A callback with another state, or one before `wait`, gets `400` and is ignored, so
- * a forged callback cannot end the enrollment early. Other paths get `404`.
+ * Listen on a random loopback port. Both sources share one result and one deadline.
+ * Ignore invalid callbacks and cancel terminal input before the token exchange.
  */
 async function loopbackListener(): Promise<{
 	redirectUri: string;
-	wait: (state: string, timeoutMs: number) => Promise<URLSearchParams | null>;
+	wait: (
+		state: string,
+		timeoutMs: number,
+		read?: PastedCallback,
+	) => Promise<URLSearchParams | null>;
 	close: () => void;
 }> {
 	/** State that a callback must carry. `undefined` until `wait` sets it. */
 	let expected: string | undefined;
-	/** Resolves `received` with the query of the first matching callback request. */
-	let deliver: (params: URLSearchParams) => void = () => {};
-	const received = new Promise<URLSearchParams>((resolve) => {
+	const controller = new AbortController();
+	/** Resolve once for either a paste or an HTTP request. */
+	let deliver: (params: URLSearchParams | null) => void = () => {};
+	const received = new Promise<URLSearchParams | null>((resolve) => {
 		deliver = resolve;
 	});
 	const server = createServer((request, response) => {
@@ -104,7 +147,7 @@ async function loopbackListener(): Promise<{
 			response.writeHead(404).end();
 			return;
 		}
-		if (expected === undefined || url.searchParams.get("state") !== expected) {
+		if (expected === undefined || !matchesCallback(url, expected)) {
 			response.writeHead(400, { "cache-control": "no-store" }).end();
 			return;
 		}
@@ -120,16 +163,21 @@ async function loopbackListener(): Promise<{
 	const { port } = server.address() as AddressInfo;
 	return {
 		redirectUri: `http://127.0.0.1:${port}/callback`,
-		wait: (state, timeoutMs) => {
+		wait: (state, timeoutMs, read) => {
 			expected = state;
-			return Promise.race([
-				received,
-				new Promise<null>((resolve) =>
-					setTimeout(() => resolve(null), timeoutMs).unref(),
-				),
-			]);
+			if (read)
+				void readPastes(read, controller.signal, state, deliver).catch(
+					() => {},
+				);
+			const timer = setTimeout(() => deliver(null), timeoutMs).unref();
+			return received.finally(() => {
+				expected = undefined;
+				clearTimeout(timer);
+				controller.abort();
+			});
 		},
 		close: () => {
+			deliver(null);
 			server.closeAllConnections();
 			server.close();
 		},
@@ -180,6 +228,8 @@ export async function enroll(
 		origin?: string;
 		timeoutMs?: number;
 		onAuthorizeUrl?: (url: string) => void;
+		/** Optional alternative to the loopback redirect on a remote host. */
+		pastedCallback?: PastedCallback;
 	},
 ): Promise<EnrollResult> {
 	const config = await ensureConfig(runtime);
@@ -213,11 +263,12 @@ export async function enroll(
 		const callback = listener.wait(
 			state,
 			options.timeoutMs ?? ENROLL_TIMEOUT_MS,
+			options.pastedCallback,
 		);
 		await runtime.openBrowser(url);
 		const params = await callback;
 		const code = params?.get("code");
-		if (!params || !code)
+		if (!params || params.get("error") || !code)
 			return { status: "refused", reason: "authorization_failed" };
 		const tokens = await exchangeCode(runtime, origin, {
 			clientId,
