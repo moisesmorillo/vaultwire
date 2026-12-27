@@ -237,7 +237,7 @@ describe("owner memory record deletion", () => {
 		const vault = (
 			await issueVaultToken(bindings, await registerClient(bindings), ORIGIN)
 		).access_token;
-		const path = `Agents/Memory/_pilot/repos/${PROJECT_PATH}/${wrong}.md`;
+		const path = `Agents/Memory/repos/${PROJECT_PATH}/${wrong}.md`;
 		const restored = await call(bindings, `/v1/files/${path}:restore`, {
 			method: "POST",
 			headers: {

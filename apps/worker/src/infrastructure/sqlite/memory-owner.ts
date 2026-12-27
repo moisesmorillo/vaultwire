@@ -14,7 +14,7 @@ import {
 	MEMORY_OWNER_GRANT_LIST_MAX,
 	MEMORY_OWNER_ISSUE_LIST_MAX,
 } from "@vaultwire/protocol";
-import { MEMORY_PILOT_ROOT } from "@worker/application/memory-notes";
+import { MEMORY_ROOT } from "@worker/application/memory-notes";
 import {
 	MEMORY_ADMIN_LIST_MAX,
 	type MemoryAdminView,
@@ -179,8 +179,8 @@ export class SqliteMemoryOwner {
 		const paths = this.storage.sql
 			.exec<{ path: string }>(
 				"SELECT path FROM files WHERE path >= ? AND path < ? AND deleted = 0 ORDER BY path LIMIT ?",
-				`${MEMORY_PILOT_ROOT}quarantine/`,
-				`${MEMORY_PILOT_ROOT}quarantine0`,
+				`${MEMORY_ROOT}quarantine/`,
+				`${MEMORY_ROOT}quarantine0`,
 				MEMORY_ADMIN_LIST_MAX + 1,
 			)
 			.toArray()

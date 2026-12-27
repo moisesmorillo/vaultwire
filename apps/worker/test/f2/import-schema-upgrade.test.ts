@@ -6,7 +6,7 @@ import {
 import { expect, it, vi } from "vitest";
 
 it("creates the same empty staging table and indexes on fresh and upgraded vaults and rolls back interruptions", async () => {
-	expect(SCHEMA_VERSION).toBe(21);
+	expect(SCHEMA_VERSION).toBe(22);
 	await runInDurableObject(
 		env.VAULTS.get(env.VAULTS.newUniqueId()),
 		(_instance, { storage }) => {
@@ -24,7 +24,7 @@ it("creates the same empty staging table and indexes on fresh and upgraded vault
 			};
 			const fresh = catalog();
 			const before = metadata();
-			expect(before).toContainEqual({ key: "schema_version", value: "21" });
+			expect(before).toContainEqual({ key: "schema_version", value: "22" });
 			expect(
 				storage.sql.exec("SELECT * FROM memory_import_items").toArray(),
 			).toEqual([]);

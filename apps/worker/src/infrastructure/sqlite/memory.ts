@@ -134,7 +134,7 @@ export class SqliteMemoryAuthority {
 	 * when the owner chose one. All rows commit together or not at all.
 	 *
 	 * Refusals write nothing: an invalid remote, a remote that is an active alias of another
-	 * project, an absent or suspended chosen project, a new project beyond the pilot limit, or
+	 * project, an absent or suspended chosen project, a new project beyond the memory project limit, or
 	 * both display folder labels already in use. A withdrawn alias binds again only through
 	 * this owner approval, never by itself. A new project deletes the memory projection marker, so
 	 * a reconcile gives open issues under its folder their scope.
@@ -421,7 +421,7 @@ export class SqliteMemoryAuthority {
 	/**
 	 * Delete one project that holds nothing: no live grant, no open conflict and no ledger, registry
 	 * or archive row. It removes the project, its enrollments, its resolved conflict rows and the
-	 * links of its revoked or removed grants in one transaction. So an abandoned consent no longer holds a pilot slot.
+	 * links of its revoked or removed grants in one transaction. So an abandoned consent no longer holds a memory project slot.
 	 * Alias rows stay as withdrawn tombstones, and an active alias gets a new generation. A key
 	 * never loses its withdrawal generation, so an old grant never matches a later binding.
 	 * In the same transaction, issues of the project lose their scope, and the memory projection

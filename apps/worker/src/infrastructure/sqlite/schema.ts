@@ -1,4 +1,5 @@
 import { EpochSchema } from "@vaultwire/protocol";
+import { MEMORY_RETIRED_PILOT_ROOT } from "@worker/application/memory-notes";
 import { isBlobGcRunId } from "@worker/infrastructure/sqlite/blob-gc-id";
 import { RELATIONAL_SCHEMA_STATEMENTS } from "@worker/infrastructure/sqlite/schema.generated";
 import { meta, vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
@@ -20,8 +21,9 @@ import {
  * (`memory_semantic_use` and `memory_external_calls`). Version 19 adds the semantic budget that
  * the owner set (`memory_semantic_budget`). Version 20 adds the local vectors of current memory
  * records (`memory_local_vectors`). Version 21 adds unpublished imports (`memory_import_items`).
+ * Version 22 retires the pilot projection without a DDL change.
  */
-export const SCHEMA_VERSION = 21;
+export const SCHEMA_VERSION = 22;
 
 /** Narrow FTS5 DDL unsupported by the relational model and kept at its engine-specific seam. */
 const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
@@ -430,12 +432,18 @@ const SCHEMA_20 = [
 /** Frozen schema-6 DDL used only to validate an exact supported upgrade source. */
 const SCHEMA_6 = [...RELATIONAL_SCHEMA_7, FTS_SCHEMA].join("\n");
 
-/** Current bootstrap DDL includes every versioned relational migration and owner table. */
-export const SCHEMA = [
+/** Schema 21 includes the staging table and its indexes. */
+const SCHEMA_21 = [
 	...RELATIONAL_SCHEMA,
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");
+
+/** Schema 22 changes only the data under the retired memory root. */
+const SCHEMA_22 = SCHEMA_21;
+
+/** Bootstrap DDL for new vaults. */
+export const SCHEMA = SCHEMA_22;
 
 /** Platform catalog table used to persist native Durable Object alarm state. */
 const ALARM_METADATA_TABLE = "_cf_METADATA";
@@ -525,7 +533,7 @@ function isCanonicalSafeInteger(value: string, nonNegative: boolean): boolean {
 }
 
 /**
- * Creates a fresh schema-21 vault, upgrades exact schema-6 through schema-20 stores, or validates schema 21.
+ * Creates a fresh schema-22 vault, upgrades exact schema-6 through schema-21 stores, or validates schema 22.
  * Older and unsupported stores fail without repair, replacement, or epoch changes.
  * All DDL and initial metadata writes run synchronously in one Durable SQLite transaction.
  * @param storage - The native storage belonging to this vault Durable Object.
@@ -603,6 +611,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -637,6 +647,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -669,6 +681,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -699,6 +713,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -727,6 +743,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -753,6 +771,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -777,6 +797,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -799,6 +821,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -819,6 +843,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -837,6 +863,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -853,6 +881,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -867,6 +897,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -879,6 +911,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -889,6 +923,8 @@ export function initializeVaultStorage(
 			upgradeSchema19(tx);
 			validateCurrentSchema(tx, SCHEMA_20, "20");
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -897,7 +933,16 @@ export function initializeVaultStorage(
 			readAndValidateMetadata(tx, "20");
 			validateExpectedObjects(actualObjects, SCHEMA_20);
 			upgradeSchema20(tx);
+			validateCurrentSchema(tx, SCHEMA_21, "21");
+			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
+			return;
+		}
+		if (version === "21") {
+			readAndValidateMetadata(tx, "21");
+			validateExpectedObjects(actualObjects, SCHEMA_21);
+			upgradeSchema21(tx, now);
+			validateCurrentSchema(tx, SCHEMA_22, "22");
 			return;
 		}
 		rejectUnexpectedCatalogObjects(catalogObjects, tableKinds, SCHEMA);
@@ -1159,6 +1204,31 @@ function upgradeSchema19(tx: VaultTransaction): void {
 function upgradeSchema20(tx: VaultTransaction): void {
 	for (const statement of IMPORT_SCHEMA) tx.run(sql.raw(statement));
 	tx.run(sql`UPDATE meta SET value = '21' WHERE key = 'schema_version'`);
+}
+
+/**
+ * Retire pilot notes in the version transaction. Preserve vault files and enrollment state.
+ * Keep the ledger until both vector keys and issue subjects resolve. Recovery is roll-forward only.
+ */
+function upgradeSchema21(tx: VaultTransaction, now: () => number): void {
+	const start = MEMORY_RETIRED_PILOT_ROOT;
+	const end = `${start.slice(0, -1)}0`;
+	const paths = sql`path >= ${start} AND path < ${end}`;
+	const memories = sql`(scope, memory_id) IN (SELECT scope, memory_id FROM memory_ledger WHERE ${paths})`;
+	if (tx.all(sql`SELECT 1 FROM memory_ledger WHERE ${paths} LIMIT 1`).length) {
+		tx.run(sql`UPDATE memory_vector_state SET desired = 'absent',
+			obligation_generation = obligation_generation + 1, reconcile_state = 'open', updated_at = ${now()}
+			WHERE desired = 'present' AND ${memories}`);
+		tx.run(sql`DELETE FROM memory_local_vectors WHERE ${memories}`);
+		tx.run(sql`DELETE FROM memory_registry WHERE ${memories}`);
+	}
+	tx.run(sql`DELETE FROM memory_issues WHERE (subject >= ${start} AND subject < ${end})
+		OR subject IN (SELECT memory_id FROM memory_ledger WHERE ${paths})`);
+	tx.run(sql`DELETE FROM memory_ledger WHERE ${paths}`);
+	tx.run(sql`DELETE FROM memory_archive WHERE ${paths}`);
+	tx.run(sql`DELETE FROM memory_conflicts WHERE ${paths}`);
+	tx.run(sql`DELETE FROM meta WHERE key = 'memory_projection'`);
+	tx.run(sql`UPDATE meta SET value = '22' WHERE key = 'schema_version'`);
 }
 
 /** Validate catalog objects and metadata after one atomic version upgrade. */

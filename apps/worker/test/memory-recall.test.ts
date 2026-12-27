@@ -105,7 +105,7 @@ function seedRow(
 		"INSERT INTO memory_registry (scope, memory_id, path, epoch, rev, kind, condition, conclusion, updated_at) VALUES (?, ?, ?, ?, ?, 'convention', ?, ?, 1)",
 		input.scope ?? PROJECT,
 		id(input.n),
-		`Agents/Memory/_pilot/x/${id(input.n)}.md`,
+		`Agents/Memory/x/${id(input.n)}.md`,
 		input.epoch ?? TEXT_FIXTURE_EPOCH,
 		input.rev ?? 1,
 		input.condition,

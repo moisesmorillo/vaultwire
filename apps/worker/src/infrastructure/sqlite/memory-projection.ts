@@ -15,10 +15,11 @@ import {
 import {
 	classifyMemoryPath,
 	compareUtf8,
-	isUnderMemoryPilotRoot,
+	isUnderMemoryRoot,
 	MEMORY_GENERAL_SCOPE,
 	MEMORY_NOTE_MAX_BYTES,
-	MEMORY_PILOT_ROOT,
+	MEMORY_RETIRED_PILOT_ROOT,
+	MEMORY_ROOT,
 	type MemoryNote,
 	type MemoryPathLocation,
 	memoryFingerprint,
@@ -51,6 +52,7 @@ import {
 	max,
 	ne,
 	notInArray,
+	or,
 } from "drizzle-orm";
 
 /**
@@ -95,14 +97,28 @@ export const MEMORY_RECONCILE_PAGE = 16;
 /** `meta` key of the projection marker. Older Workers ignore unknown `meta` keys. */
 const MARKER_KEY = "memory_projection";
 
-/** First path after every path under the pilot root (`/` + 1 is `0`). */
-const PILOT_ROOT_END = `${MEMORY_PILOT_ROOT.slice(0, -1)}0`;
+/** Exclusive upper bound for memory paths in SQLite byte order (`/` + 1 is `0`). */
+const MEMORY_ROOT_END = `${MEMORY_ROOT.slice(0, -1)}0`;
+
+/** Select memory files after the optional reconcile cursor. Exclude the retired pilot from counts and watermarks too. */
+export function memoryFileRange(cursor = "") {
+	return and(
+		cursor < MEMORY_ROOT
+			? gte(files.path, MEMORY_ROOT)
+			: gt(files.path, cursor),
+		lt(files.path, MEMORY_ROOT_END),
+		or(
+			lt(files.path, MEMORY_RETIRED_PILOT_ROOT),
+			gte(files.path, `${MEMORY_RETIRED_PILOT_ROOT.slice(0, -1)}0`),
+		),
+	);
+}
 
 /**
  * Projection marker in `meta`. `epoch` and `version` name the state that the last complete
  * reconcile matched. `cursor` is `null` when reconcile is complete, or the last evaluated path
  * (`""` before the first page) while it runs. `seq` is the watermark: the highest `files.seq`
- * under the pilot root that the projection covered. `failed` is true when a path of the running
+ * under the memory root that the projection covered. `failed` is true when a path of the running
  * pass recorded a `projection_error`, so the pass restarts instead of completing.
  */
 type ProjectionMarker = {
@@ -196,8 +212,8 @@ const HEAD_STATES = ["current", "suppressed"];
 /** Map ordinary file mutations to memory registry, ledger state, outbox and issue rows. */
 export class MemoryProjection {
 	/**
-	 * Whether this instance knows that the marker watermark covers every pilot write. It becomes
-	 * true after one range scan finds no newer pilot file, or after this instance completes a
+	 * Whether this instance knows that the marker watermark covers every memory write. It becomes
+	 * true after one range scan finds no newer memory file, or after this instance completes a
 	 * reconcile pass. Then `advanceWatermark` sets the watermark to each projected write's own
 	 * sequence, and `needsReconcile` does no more scans. This is safe for three reasons. Within one
 	 * instance the flag and the code version do not change. Every skipped or failed projection
@@ -219,14 +235,14 @@ export class MemoryProjection {
 
 	/**
 	 * Whether a change can need memory work: the projection is enabled and a path is under the
-	 * pilot root. Pure: it reads no storage, so the caller can skip every ordinary write before it
+	 * memory root. Pure: it reads no storage, so the caller can skip every ordinary write before it
 	 * opens a savepoint or runs a query.
 	 */
 	isRelevant(change: MemoryFileChange): boolean {
 		if (!this.ports.enabled) return false;
 		return change.op === "rename"
-			? isUnderMemoryPilotRoot(change.from) || isUnderMemoryPilotRoot(change.to)
-			: isUnderMemoryPilotRoot(change.path);
+			? isUnderMemoryRoot(change.from) || isUnderMemoryRoot(change.to)
+			: isUnderMemoryRoot(change.path);
 	}
 
 	/**
@@ -247,9 +263,9 @@ export class MemoryProjection {
 		if (change.op !== "rename") this.reprojectPath(tx, change.path);
 		else {
 			const moved = this.moveBinding(tx, change.from, change.to);
-			if (!moved && isUnderMemoryPilotRoot(change.from))
+			if (!moved && isUnderMemoryRoot(change.from))
 				this.reprojectPath(tx, change.from);
-			if (isUnderMemoryPilotRoot(change.to)) this.reprojectPath(tx, change.to);
+			if (isUnderMemoryRoot(change.to)) this.reprojectPath(tx, change.to);
 		}
 		this.advanceWatermark(tx, paths);
 		this.settleOverflow(tx);
@@ -334,12 +350,12 @@ export class MemoryProjection {
 	recordProjectionError(tx: VaultTransaction, change: MemoryFileChange): void {
 		const paths =
 			change.op === "rename" ? [change.from, change.to] : [change.path];
-		const subject = paths.find(isUnderMemoryPilotRoot) ?? paths[0] ?? "";
+		const subject = paths.find(isUnderMemoryRoot) ?? paths[0] ?? "";
 		this.openIssue(tx, "projection_error", null, subject);
 	}
 
 	/**
-	 * Delete the projection marker, so the next reconcile evaluates every pilot path again. The
+	 * Delete the projection marker, so the next reconcile evaluates every memory path again. The
 	 * coordinator calls it when it skips or rolls back a projection.
 	 */
 	invalidate(tx: VaultTransaction): void {
@@ -349,7 +365,7 @@ export class MemoryProjection {
 	/**
 	 * Whether reconcile has work: the projection is enabled with a vector environment, and the
 	 * marker is missing, unfinished, names another epoch or version, or has a watermark below the
-	 * highest file sequence under the pilot root. The last check is one primary-key range read,
+	 * highest file sequence under the memory root. The last check is one primary-key range read,
 	 * and it runs only until this instance verified the watermark (see `watermarkVerified`).
 	 */
 	needsReconcile(tx: VaultTransaction): boolean {
@@ -364,14 +380,14 @@ export class MemoryProjection {
 		)
 			return true;
 		if (this.watermarkVerified) return false;
-		if (marker.seq < this.pilotSeq(tx, [])) return true;
+		if (marker.seq < this.rootSeq(tx, [])) return true;
 		this.watermarkVerified = true;
 		return false;
 	}
 
 	/**
 	 * Run one reconcile batch in the open transaction and return whether more batches remain now.
-	 * A new reconcile records the highest pilot file sequence as its watermark. Its first batches
+	 * A new reconcile records the highest memory file sequence as its watermark. Its first batches
 	 * retire at most 64 vectors and 64 registry rows of another epoch each. Then each batch
 	 * evaluates the next 16 paths (files under the root, also deleted ones, and every ledger path)
 	 * in UTF-8 path order, with the rules of {@link afterFileChange}. A rename tombstone replays
@@ -394,7 +410,7 @@ export class MemoryProjection {
 						epoch,
 						version: MEMORY_PROJECTION_VERSION,
 						cursor: "",
-						seq: this.pilotSeq(tx, []),
+						seq: this.rootSeq(tx, []),
 					};
 		if (marker.cursor === "" && this.retireOtherEpochs(tx, epoch)) {
 			this.writeMarker(tx, marker);
@@ -511,18 +527,17 @@ export class MemoryProjection {
 	}
 
 	/**
-	 * Highest `files.seq` under the pilot root, without the rows of `exclude`, or 0. One range
+	 * Highest `files.seq` under the memory root, without the rows of `exclude`, or 0. One range
 	 * read of the `files` primary key.
 	 */
-	private pilotSeq(tx: VaultTransaction, exclude: string[]): number {
+	private rootSeq(tx: VaultTransaction, exclude: string[]): number {
 		return (
 			tx
 				.select({ seq: max(files.seq) })
 				.from(files)
 				.where(
 					and(
-						gte(files.path, MEMORY_PILOT_ROOT),
-						lt(files.path, PILOT_ROOT_END),
+						memoryFileRange(),
 						exclude.length > 0 ? notInArray(files.path, exclude) : undefined,
 					),
 				)
@@ -619,8 +634,7 @@ export class MemoryProjection {
 	 * The caller then evaluates the destination, which suppresses a misnamed note.
 	 */
 	private moveBinding(tx: VaultTransaction, from: string, to: string): boolean {
-		if (!isUnderMemoryPilotRoot(from) || !isUnderMemoryPilotRoot(to))
-			return false;
+		if (!isUnderMemoryRoot(from) || !isUnderMemoryRoot(to)) return false;
 		const destination = classifyMemoryPath(to);
 		if (!isHeadLocation(destination)) return false;
 		const source = this.boundLedger(tx, from);
@@ -1170,14 +1184,7 @@ export class MemoryProjection {
 		const fileRange = tx
 			.select({ path: files.path })
 			.from(files)
-			.where(
-				and(
-					cursor < MEMORY_PILOT_ROOT
-						? gte(files.path, MEMORY_PILOT_ROOT)
-						: gt(files.path, cursor),
-					lt(files.path, PILOT_ROOT_END),
-				),
-			)
+			.where(memoryFileRange(cursor))
 			.orderBy(asc(files.path))
 			.limit(MEMORY_RECONCILE_PAGE)
 			.all();

@@ -113,7 +113,7 @@ export async function seedRecords(
 		durable.storage.transactionSync(() => {
 			for (let index = 1; index <= count; index += 1) {
 				const id = bulkId(index);
-				const path = `Agents/Memory/_pilot/repos/${PROJECT_PATH}/${id}.md`;
+				const path = `Agents/Memory/repos/${PROJECT_PATH}/${id}.md`;
 				store.exec(
 					"INSERT INTO files (path, path_key, rev, seq, hash, size, kind, content, deleted, updated_at, origin) VALUES (?, ?, 1, 1, ?, 1, 'text', 'x', 0, 1, 'bulk-client')",
 					path,

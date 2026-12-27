@@ -11,8 +11,11 @@ import {
 import { parseFrontmatterBlock } from "@worker/application/note-query";
 import { sha256Sync } from "@worker/application/sha256";
 
-/** Folder of the memory pilot. Only paths that start with it can reach the memory projection. */
-export const MEMORY_PILOT_ROOT = "Agents/Memory/_pilot/";
+/** Memory layout prefix. Enrollment controls access to project folders. */
+export const MEMORY_ROOT = "Agents/Memory/";
+
+/** Former pilot files remain ordinary vault files outside the memory projection. */
+export const MEMORY_RETIRED_PILOT_ROOT = "Agents/Memory/_pilot/";
 
 /** Most UTF-8 bytes of one serialized memory note. The projection never parses a larger file. */
 export const MEMORY_NOTE_MAX_BYTES = 4096;
@@ -371,15 +374,17 @@ export function memoryVectorId(identity: MemoryVectorIdentity): string {
 }
 
 /**
- * Whether a vault path is under the memory pilot root. A plain, case-sensitive string check, so
+ * Whether a vault path is under the memory root but outside the retired pilot. A plain, case-sensitive string check, so
  * the projection can skip every ordinary write before it runs any query.
  */
-export function isUnderMemoryPilotRoot(path: string): boolean {
-	return path.startsWith(MEMORY_PILOT_ROOT);
+export function isUnderMemoryRoot(path: string): boolean {
+	return (
+		path.startsWith(MEMORY_ROOT) && !path.startsWith(MEMORY_RETIRED_PILOT_ROOT)
+	);
 }
 
 /**
- * Location of a path in the pilot layout. `outside`: not under the root. `quarantine`: ignored
+ * Location of a path in the memory layout. `outside`: not under the root. `quarantine`: ignored
  * entirely. `general` and `project`: inside a scope folder. `head` is true only for
  * `<memory_id>.md` directly in that folder (not in `archive/`, `conflicts/` or another
  * subfolder). `displayPath` is the three-segment project folder `<host>/<org>/<repo>`. The
@@ -392,10 +397,10 @@ export type MemoryPathLocation =
 	| { kind: "general"; head: boolean }
 	| { kind: "project"; displayPath: string; head: boolean };
 
-/** Classify one vault path in the pilot layout. Pure: it reads no storage. */
+/** Classify one vault path in the memory layout. Pure: it reads no storage. */
 export function classifyMemoryPath(path: string): MemoryPathLocation {
-	if (!isUnderMemoryPilotRoot(path)) return { kind: "outside" };
-	const segments = path.slice(MEMORY_PILOT_ROOT.length).split("/");
+	if (!isUnderMemoryRoot(path)) return { kind: "outside" };
+	const segments = path.slice(MEMORY_ROOT.length).split("/");
 	const [area, ...rest] = segments;
 	if (area === "quarantine" && rest.length > 0) return { kind: "quarantine" };
 	if (area === "general" && rest.length > 0)

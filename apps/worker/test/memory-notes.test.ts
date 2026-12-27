@@ -1,7 +1,7 @@
 import {
 	classifyMemoryPath,
-	isUnderMemoryPilotRoot,
-	MEMORY_PILOT_ROOT,
+	isUnderMemoryRoot,
+	MEMORY_ROOT,
 	type MemoryNote,
 	memoryFingerprint,
 	memoryVectorId,
@@ -235,20 +235,26 @@ describe("memory fingerprint and vector ID", () => {
 });
 
 describe("memory path classification", () => {
-	it("checks the pilot prefix as a plain string", () => {
-		expect(MEMORY_PILOT_ROOT).toBe("Agents/Memory/_pilot/");
-		expect(isUnderMemoryPilotRoot("Agents/Memory/_pilot/general/x.md")).toBe(
-			true,
-		);
-		expect(isUnderMemoryPilotRoot("Agents/Memory/general/x.md")).toBe(false);
-		expect(isUnderMemoryPilotRoot("agents/memory/_pilot/general/x.md")).toBe(
-			false,
-		);
-		expect(isUnderMemoryPilotRoot("notes/a.md")).toBe(false);
+	it.each([
+		["repos/h/o/r", { kind: "project", displayPath: "h/o/r", head: true }],
+		["general", { kind: "general", head: true }],
+		["_pilot/repos/h/o/r", { kind: "outside" }],
+	] as const)("classifies permanent root folder %s", (folder, expected) => {
+		expect(
+			classifyMemoryPath(`Agents/Memory/${folder}/${MEMORY_ID}.md`),
+		).toEqual(expected);
+	});
+	it("checks the exact memory prefix except the retired pilot", () => {
+		expect(MEMORY_ROOT).toBe("Agents/Memory/");
+		expect(isUnderMemoryRoot("Agents/Memory/_pilot/general/x.md")).toBe(false);
+		expect(isUnderMemoryRoot("Agents/Memory/_pilot0/general/x.md")).toBe(true);
+		expect(isUnderMemoryRoot("Agents/Memory/general/x.md")).toBe(true);
+		expect(isUnderMemoryRoot("agents/memory/general/x.md")).toBe(false);
+		expect(isUnderMemoryRoot("notes/a.md")).toBe(false);
 	});
 
 	it("maps head, archive, conflict, quarantine and other locations", () => {
-		const root = MEMORY_PILOT_ROOT;
+		const root = MEMORY_ROOT;
 		expect(classifyMemoryPath("notes/a.md")).toEqual({ kind: "outside" });
 		expect(classifyMemoryPath(`${root}general/${MEMORY_ID}.md`)).toEqual({
 			kind: "general",

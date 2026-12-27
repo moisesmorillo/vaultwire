@@ -164,11 +164,8 @@ describe("owner memory page content", () => {
 			`${project}:conflicts`,
 		);
 		await seedConflict(bindings, project, `conflict ${hostile}`);
-		await seedFile(
-			bindings,
-			`Agents/Memory/_pilot/quarantine/file ${hostile}.md`,
-		);
-		await seedFile(bindings, "Agents/Memory/_pilot/quarantine0.md");
+		await seedFile(bindings, `Agents/Memory/quarantine/file ${hostile}.md`);
+		await seedFile(bindings, "Agents/Memory/quarantine0.md");
 		const html = await page(bindings);
 		for (const label of ["client", "issue", "conflict", "file"])
 			expect(html).toContain(`${label} ${escaped}`);
@@ -183,7 +180,7 @@ describe("owner memory page content", () => {
 	it("bounds the quarantine list and says that more files exist", async () => {
 		const bindings = memoryEnv();
 		for (let n = 100; n < 165; n += 1)
-			await seedFile(bindings, `Agents/Memory/_pilot/quarantine/${n}.md`);
+			await seedFile(bindings, `Agents/Memory/quarantine/${n}.md`);
 		const html = await page(bindings);
 		expect(html).toContain("quarantine/163.md");
 		expect(html).not.toContain("quarantine/164.md");
@@ -818,8 +815,7 @@ describe("memory conflict resolution", () => {
 	it("keeps the note, and lets the owner delete the project after the last conflict", async () => {
 		const bindings = memoryEnv();
 		const project = await idleProject(bindings);
-		const path =
-			"Agents/Memory/_pilot/repos/github.com/org/repo/conflicts/a.md";
+		const path = "Agents/Memory/repos/github.com/org/repo/conflicts/a.md";
 		await seedFile(bindings, path);
 		const first = await seedConflict(bindings, project, path, 1);
 		const second = await seedConflict(bindings, project, "b.md", 2);

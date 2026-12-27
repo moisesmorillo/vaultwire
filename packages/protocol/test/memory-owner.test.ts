@@ -313,7 +313,7 @@ describe("selective deletion and promotion contracts", () => {
 		const issue = {
 			kind: "inactive",
 			scope: null,
-			subject: "Agents/Memory/_pilot/general/x.md",
+			subject: "Agents/Memory/general/x.md",
 			first_seen: 1,
 		};
 		const bad: unknown[] = [

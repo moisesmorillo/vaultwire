@@ -32,7 +32,7 @@ import { MemoryInFlight } from "@worker/application/memory-in-flight";
 import {
 	MEMORY_GENERAL_SCOPE,
 	MEMORY_NOTE_MAX_BYTES,
-	MEMORY_PILOT_ROOT,
+	MEMORY_ROOT,
 	type MemoryNote,
 	memoryFingerprint,
 	serializeMemoryNote,
@@ -42,7 +42,10 @@ import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import { SQLITE_CAPACITY_LIMITS } from "@worker/infrastructure/sqlite/capacity";
 import { publishRenameAt } from "@worker/infrastructure/sqlite/history";
 import { readMemoryGrantSnapshot } from "@worker/infrastructure/sqlite/memory";
-import type { MemoryProjection } from "@worker/infrastructure/sqlite/memory-projection";
+import {
+	type MemoryProjection,
+	memoryFileRange,
+} from "@worker/infrastructure/sqlite/memory-projection";
 import {
 	files,
 	memoryArchive,
@@ -56,7 +59,7 @@ import {
 	vaultSchema,
 } from "@worker/infrastructure/sqlite/schema-model";
 import { publishTextAt } from "@worker/infrastructure/sqlite/text-publication";
-import { and, asc, count, eq, gt, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
 /**
@@ -66,7 +69,7 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
  * - `openConflicts`: open conflict records per project.
  * - `activePerScope`: current or suppressed heads per project.
  * - `archivePerProject`: archived notes per project.
- * - `pilotFiles`: live files under the pilot root.
+ * - `pilotFiles`: live files under the memory root except retired pilot files. The issue subject stays `pilot_files`.
  * - `liveFileLimit`: the vault live file limit. Capture keeps `freeFiles` of it free.
  * - `databaseLimitBytes`: the database byte limit.
  * - `noteBytes`: the UTF-8 bytes of one serialized note.
@@ -133,9 +136,6 @@ type PriorHead = Readonly<{ memoryId: string; path: string; state: string }>;
 
 /** Length of the rate window of a grant, in milliseconds. */
 const GRANT_WINDOW_MS = 60_000;
-
-/** First path after every path under the pilot root (`/` + 1 is `0`). */
-const PILOT_ROOT_END = `${MEMORY_PILOT_ROOT.slice(0, -1)}0`;
 
 /**
  * Thrown inside the transaction to roll back and return a refusal. `capacity` names the limit
@@ -469,7 +469,7 @@ export class SqliteMemoryCapture {
 			)
 			.all();
 		const display = this.displayPath(tx, projectId);
-		const folder = `${MEMORY_PILOT_ROOT}repos/${display}/`;
+		const folder = `${MEMORY_ROOT}repos/${display}/`;
 		let prior: { memoryId: string; path: string } | null = null;
 		if (request.intent === "replace" && priorRow) {
 			const observed = parseETag(request.prior.etag);
@@ -529,8 +529,8 @@ export class SqliteMemoryCapture {
 		if (capacity) throw capacityRefusal(scope, capacity);
 		const folder =
 			scope === MEMORY_GENERAL_SCOPE
-				? `${MEMORY_PILOT_ROOT}general/`
-				: `${MEMORY_PILOT_ROOT}repos/${this.displayPath(tx, scope)}/`;
+				? `${MEMORY_ROOT}general/`
+				: `${MEMORY_ROOT}repos/${this.displayPath(tx, scope)}/`;
 		const reply = this.writeHead(
 			tx,
 			{ client_id: "owner-console" },
@@ -775,7 +775,7 @@ export class SqliteMemoryCapture {
 	/**
 	 * Name the file or byte limit that one more memory file would cross, or `null`. The limits
 	 * are the database byte limit, the live files of the vault plus the free reserve, and the
-	 * live files under the pilot root.
+	 * live files under the memory root.
 	 */
 	private fileCapacityLimit(tx: VaultTransaction): string | null {
 		if (this.storage.sql.databaseSize >= this.limits.databaseLimitBytes)
@@ -783,19 +783,13 @@ export class SqliteMemoryCapture {
 		const liveFiles = Number(this.readMeta(tx, "live_file_count"));
 		if (liveFiles + 1 > this.limits.liveFileLimit - this.limits.freeFiles)
 			return "vault_files";
-		const pilot =
+		const memoryFiles =
 			tx
 				.select({ n: count() })
 				.from(files)
-				.where(
-					and(
-						gte(files.path, MEMORY_PILOT_ROOT),
-						lt(files.path, PILOT_ROOT_END),
-						eq(files.deleted, 0),
-					),
-				)
+				.where(and(memoryFileRange(), eq(files.deleted, 0)))
 				.all()[0]?.n ?? 0;
-		return pilot + 1 > this.limits.pilotFiles ? "pilot_files" : null;
+		return memoryFiles + 1 > this.limits.pilotFiles ? "pilot_files" : null;
 	}
 
 	/**

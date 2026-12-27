@@ -684,7 +684,7 @@ describe("record deletion and promotion routes", () => {
 				durable.storage.sql
 					.exec("SELECT value FROM meta WHERE key = 'schema_version'")
 					.toArray(),
-			).toEqual([{ value: "21" }]);
+			).toEqual([{ value: "22" }]);
 		});
 	});
 });
@@ -1413,7 +1413,7 @@ describe("owner memory issues", () => {
 			id: "issue-2",
 			kind: "inactive",
 			scope: "general",
-			subject: "Agents/Memory/_pilot/general/x.md",
+			subject: "Agents/Memory/general/x.md",
 			state: "open",
 			createdAt: 20,
 		});
@@ -1432,7 +1432,7 @@ describe("owner memory issues", () => {
 				{
 					kind: "inactive",
 					scope: "general",
-					subject: "Agents/Memory/_pilot/general/x.md",
+					subject: "Agents/Memory/general/x.md",
 					first_seen: 20,
 				},
 				{
@@ -1459,7 +1459,7 @@ describe("owner memory issues", () => {
 				id,
 				kind: "unbound",
 				scope: null,
-				subject: `Agents/Memory/_pilot/general/${id}.md`,
+				subject: `Agents/Memory/general/${id}.md`,
 				state: "open",
 				createdAt: 5,
 			});
@@ -1467,9 +1467,9 @@ describe("owner memory issues", () => {
 			await (await readIssues(bindings, owner)).json(),
 		);
 		expect(body.issues.map((issue) => issue.subject)).toEqual([
-			"Agents/Memory/_pilot/general/issue-c.md",
-			"Agents/Memory/_pilot/general/issue-b.md",
-			"Agents/Memory/_pilot/general/issue-a.md",
+			"Agents/Memory/general/issue-c.md",
+			"Agents/Memory/general/issue-b.md",
+			"Agents/Memory/general/issue-a.md",
 		]);
 	});
 
@@ -1490,7 +1490,7 @@ describe("owner memory issues", () => {
 				durable.storage.sql.exec(
 					"INSERT INTO memory_issues (issue_id, kind, scope, subject, state, created_at, resolved_at) VALUES (?, 'unbound', NULL, ?, 'open', ?, NULL)",
 					`issue-${index}`,
-					`Agents/Memory/_pilot/general/${index}.md`,
+					`Agents/Memory/general/${index}.md`,
 					index,
 				);
 		});

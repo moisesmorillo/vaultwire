@@ -118,6 +118,8 @@ Returns the open memory issues and the semantic budget use. The owner state does
 | `issues` | Open issues, newest first, at most 513 (512 open issues and one `issue_overflow` marker). Each has `kind`, `scope` (a project ID, `general` or `null`), `subject` and `first_seen` (opening time in Unix milliseconds) |
 | `budget_use` | `today_recalls` and `month_recalls`: semantic recalls reserved in the current UTC day and month. `recovery_reserve`: recalls of the monthly value that stay back for the recovery sweep (10 %). The schema also allows `null`, which this server no longer sends |
 
+The owner page lists quarantine files under `Agents/Memory/quarantine/`. The `pilot_files` limit counts live files under `Agents/Memory/` except those under `Agents/Memory/_pilot/`.
+
 A `capacity` issue has the subject `<project_id>:<limit>`. The limits are `database`, `vault_files`, `pilot_files`, `active_entries`, `archive`, `conflicts` and `reconcile`. The server opens it when it refuses a capture at that limit, and resolves it after a capture that passes the same limit. A `429 conflict_capacity` refusal opens `<project_id>:conflicts`. Only a later `replaced` write of that project resolves the issue. A repeat of an open issue changes nothing, so the server keeps no repeat count.
 
 An issue is a server observation, not an owner change. Opening or resolving an issue does not change the owner revision.

@@ -2,6 +2,10 @@
 
 Status: design for OAB-76. The owner approved revision d16b229, and an adversarial branch review changed it. Owner decisions on 2026-12-12 added the pilot environment, live semantic recall and host packages. OAB-76.1 closed the candidate channel and candidate schema version 1 on 2026-12-13. An owner decision on 2026-12-13 made a work repository an isolated project with its own Vectorize index. No feature, deployment, personal vault read, or import is approved by this document.
 
+## Owner decision, 2026-12-27
+
+The permanent memory root is `Agents/Memory/`. Project, general and quarantine folders now sit directly under this root. Schema 22 removes pilot note state and schedules vector deletion. It keeps enrollments and does not move or delete vault files. The server ignores `Agents/Memory/_pilot/`. The pilot layout below records the original design.
+
 ## Purpose and boundary
 
 Vaultwire replaces separate agent memory stores. A new agent on a different machine can recover a verified learning without a local session or an explicit recall request. Use Vaultwire as the first repository. Run automated tests in the local Workers runtime, without any vault. Run the live pilot through the production plugin in a temporary folder of the owner's vault. A Mac or container is a client, not a memory identity. Pi, Claude Code, and Codex are target hosts, not certified integrations.
