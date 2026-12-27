@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.31.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.30.0...worker-v2.31.0) (2026-12-27)
+
+
+### Features
+
+* **worker:** allow 32 memory projects (OAB-76.8) ([82d2625](https://github.com/moisesmorillo/vaultwire/commit/82d2625cfdb6b98795ba264c2f3aaf7bb1b8ee3f))
+
 ## [2.30.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.29.0...worker-v2.30.0) (2026-12-27)
 
 
