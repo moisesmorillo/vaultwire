@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-memory-v0.2.0...vaultwire-memory-v0.3.0) (2026-12-27)
+
+
+### Features
+
+* **memory:** enroll from a host without a browser (OAB-76.8) ([1219140](https://github.com/moisesmorillo/vaultwire/commit/12191406d385b2d9244ba2bd1e5fc80c277fc0a6))
+
 ## [0.2.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-memory-v0.1.0...vaultwire-memory-v0.2.0) (2026-12-23)
 
 
