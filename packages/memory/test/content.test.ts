@@ -47,6 +47,8 @@ describe("checkPackage", () => {
 			),
 		);
 		expect(new Set(skills).size).toBe(1);
+		expect(skills[0]).toContain("another repository");
+		expect(skills[0]).toContain("names no repository");
 		const first = skills[0]?.split("ask which store")[0];
 		expect(first).toContain("npx -y vaultwire-memory status");
 		expect(first).toContain("Bound:");

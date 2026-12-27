@@ -25,6 +25,14 @@ describe("resolveRepository", () => {
 		expect(main.rawRemote).toBe(REMOTE);
 	});
 
+	it("accepts a self-hosted origin", async () => {
+		const { path } = await makeRepository("git@forge.example:Org/Repo.git");
+		expect(await resolveRepository(path)).toMatchObject({
+			ok: true,
+			remote: { key: "forge.example/org/repo" },
+		});
+	});
+
 	it("gives a separate clone its own identity", async () => {
 		const first = await makeRepository();
 		const second = await makeRepository();
@@ -72,7 +80,7 @@ describe("resolveRepository", () => {
 	it.each([
 		["no origin", null, "no_origin"],
 		["a local path remote", "/srv/git/repo.git", "remote_refused"],
-		["an unknown host", "git@gitlab.example:org/repo.git", "remote_refused"],
+		["an unknown host", "git@gitlab:org/repo.git", "remote_refused"],
 	])("fails closed with %s", async (_name, remote, reason) => {
 		const { path } = await makeRepository(remote);
 		expect(await resolveRepository(path)).toEqual({ ok: false, reason });

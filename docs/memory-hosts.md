@@ -25,6 +25,12 @@ This matrix lists the host versions and events that the memory host packages wer
 | Deliberate tools | `memory_recall`, `memory_propose`, `memory_import` (MCP) | `memory_recall`, `memory_propose`, `memory_import` (extension tools) | `memory_recall` (read only), `memory_propose`, `memory_import` (MCP, need approval) |
 | Skills | `memory-recall`, `memory-import` | `memory-recall`, `memory-import` | `memory-recall`, `memory-import` |
 
+## Move a repository to another host
+
+Run `npx -y vaultwire-memory enroll` in the checkout with the new `origin` remote.
+Check the host under **Repository** on the consent page and select the existing project.
+The notes stay in that project. Its folder keeps its first name.
+
 ## Facts from the cross-host smoke
 
 - Claude Code 2.1.346: `memory_propose` needs the session transcript. With
