@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.29.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.28.0...worker-v2.29.0) (2026-12-27)
+
+
+### Features
+
+* **worker:** move memory to the permanent root (OAB-76.8) ([2339636](https://github.com/moisesmorillo/vaultwire/commit/2339636f0a837cefbc6b895761621a2d94908b63))
+
 ## [2.28.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.27.4...worker-v2.28.0) (2026-12-23)
 
 
