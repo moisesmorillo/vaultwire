@@ -10,7 +10,7 @@ The owner administers memory on the web page `/owner/memory`. The `/console` API
 | --- | --- |
 | Memories | A link to the record page of each project and of general memory |
 | Import | One link and count per project with unexpired staged items. Hidden when no items wait |
-| Projects | State, live grants and aliases. Suspend or resume a project, withdraw an alias, delete a project without live grants |
+| Projects | Up to 32 projects per vault, including suspended projects. At this limit, consent for a new project returns `400` with `project_limit`. State, live grants and aliases. Suspend or resume a project, withdraw an alias, delete a project without live grants |
 | Enrolled machines | Live memory grants with their last use. Turn capture or recall on or off, revoke the client |
 | Semantic recall | The budget, its origin (default or set by the owner) and its use. Save a budget |
 | Issues | One sentence per open issue. The server closes an issue when a later check or capture passes |

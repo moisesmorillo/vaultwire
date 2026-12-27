@@ -201,10 +201,7 @@ export function parseMemoryDeletion(input: {
 	};
 }
 
-/**
- * Most conflicts and most quarantine paths of one admin view. It holds every open conflict of the
- * memory root: 32 for each of two projects.
- */
+/** The admin view caps each list separately: newest open conflicts and first quarantine paths. */
 export const MEMORY_ADMIN_LIST_MAX = 64;
 
 /** Owner memory operations that the owner console can call on the selected Vault. */

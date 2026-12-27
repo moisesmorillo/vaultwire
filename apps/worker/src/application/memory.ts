@@ -22,8 +22,8 @@ import {
 	normalizeGitRemote,
 } from "@vaultwire/protocol";
 
-/** Most memory projects under the memory root (agent-memory spec, "Resource and release gates"). */
-export const MEMORY_PILOT_MAX_PROJECTS = 2;
+/** Maximum number of memory projects in one vault, including suspended projects. */
+export const MEMORY_MAX_PROJECTS = 32;
 
 /**
  * Durable authority of one memory grant, read in one storage snapshot. Every field that the

@@ -1,4 +1,5 @@
 import { env } from "cloudflare:test";
+import { MEMORY_MAX_PROJECTS } from "@worker/application/memory";
 import type { Env } from "@worker/env";
 import {
 	applyOwnerAction,
@@ -642,21 +643,23 @@ describe("memory project binding", () => {
 		);
 	});
 
-	it("admits at most two pilot projects", async () => {
+	it("enrolls a third project and refuses only the project beyond the vault limit", async () => {
 		const bindings = memoryEnv();
-		for (const repo of ["one", "two"])
-			await issueMemoryToken(bindings, await registerClient(bindings), {
+		const client = await registerClient(bindings);
+		/** Each remote needs a distinct project, not an alias. */
+		const enroll = (number: number) =>
+			issueMemoryToken(bindings, client, {
 				scope: "memory:recall",
-				remote: `git@github.com:org/${repo}.git`,
+				remote: `git@github.com:org/repo-${number}.git`,
 				project: "new",
 			});
-		await expect(
-			issueMemoryToken(bindings, await registerClient(bindings), {
-				scope: "memory:recall",
-				remote: "git@github.com:org/three.git",
-				project: "new",
-			}),
-		).rejects.toThrow(/consent failed 400/);
+		await enroll(1);
+		await enroll(2);
+		await enroll(3);
+		for (let n = 4; n <= MEMORY_MAX_PROJECTS; n++) await enroll(n);
+		await expect(enroll(MEMORY_MAX_PROJECTS + 1)).rejects.toThrow(
+			/consent failed 400: .*project_limit/,
+		);
 	});
 
 	it("suffixes the display folder with the full ID after a withdrawn alias", async () => {
@@ -1058,12 +1061,13 @@ describe("memory binding durability", () => {
 });
 
 describe("owner memory project cleanup", () => {
-	it("deletes a project of an abandoned consent and frees its pilot slot", async () => {
+	it("deletes a project of an abandoned consent and frees its slot", async () => {
 		const bindings = memoryEnv();
-		for (const repo of ["a", "b"])
-			await approveMemoryConsent(bindings, await registerClient(bindings), {
+		const client = await registerClient(bindings);
+		for (let n = 1; n <= MEMORY_MAX_PROJECTS; n++)
+			await approveMemoryConsent(bindings, client, {
 				scope: "memory:recall",
-				remote: `git@github.com:org/${repo}.git`,
+				remote: `git@github.com:org/repo-${n}.git`,
 				project: "new",
 			});
 		await expect(
@@ -1072,8 +1076,10 @@ describe("owner memory project cleanup", () => {
 				remote: "git@github.com:org/c.git",
 				project: "new",
 			}),
-		).rejects.toThrow("consent failed 400");
-		const abandoned = await projectIdOf(bindings, "github.com/org/a");
+		).rejects.toThrow(
+			"consent failed 400: Memory binding refused: project_limit",
+		);
+		const abandoned = await projectIdOf(bindings, "github.com/org/repo-1");
 		expect(
 			(
 				await postOwnerMemory(
