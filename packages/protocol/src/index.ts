@@ -346,6 +346,7 @@ export {
 	RequestObservationSchema,
 } from "@protocol/schemas/measurements";
 export {
+	MEMORY_FEATURE_IMPORT_COUNT,
 	MEMORY_FEATURE_IMPORT_STAGING,
 	MEMORY_FEATURE_WORK_RECALL,
 	MEMORY_FEATURES_HEADER,
@@ -422,6 +423,8 @@ export {
 export {
 	MEMORY_IMPORT_STAGED_MAX,
 	MEMORY_IMPORT_TTL_MS,
+	type MemoryImportCountAnswer,
+	MemoryImportCountAnswerSchema,
 	type MemoryImportItem,
 	MemoryImportItemSchema,
 	type MemoryImportStageAnswer,

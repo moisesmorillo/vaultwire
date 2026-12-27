@@ -15,6 +15,15 @@ export const MEMORY_IMPORT_STAGED_MAX = 64;
 /** Lifetime in milliseconds from the first insertion. A retry does not extend it. */
 export const MEMORY_IMPORT_TTL_MS = 24 * 60 * 60 * 1000;
 
+/** The host keeps only the number of unexpired items in the bound project. */
+export const MemoryImportCountAnswerSchema = z.object({
+	staged: z.number().int().nonnegative(),
+});
+/** Project count without item content or identifiers. */
+export type MemoryImportCountAnswer = z.infer<
+	typeof MemoryImportCountAnswerSchema
+>;
+
 /** Unpublished fact from a named store. Only the owner can select a destination. */
 export const MemoryImportItemSchema = z
 	.strictObject({

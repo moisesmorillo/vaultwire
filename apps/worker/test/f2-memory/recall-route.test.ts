@@ -153,26 +153,12 @@ describe("memory recall route", () => {
 			});
 			return [response.status, response.headers.get(MEMORY_FEATURES_HEADER)];
 		};
-		expect(await call({ budget_ms: 550 })).toEqual([
-			200,
-			"work-recall,import-staging",
-		]);
-		expect(await call({ kind: "work" })).toEqual([
-			200,
-			"work-recall,import-staging",
-		]);
-		expect(await call({ kind: "work" })).toEqual([
-			200,
-			"work-recall,import-staging",
-		]);
-		expect(await call({ kind: "work" })).toEqual([
-			429,
-			"work-recall,import-staging",
-		]);
-		expect(await call({ kind: "other" })).toEqual([
-			400,
-			"work-recall,import-staging",
-		]);
+		const features = "work-recall,import-staging,import-count";
+		expect(await call({ budget_ms: 550 })).toEqual([200, features]);
+		expect(await call({ kind: "work" })).toEqual([200, features]);
+		expect(await call({ kind: "work" })).toEqual([200, features]);
+		expect(await call({ kind: "work" })).toEqual([429, features]);
+		expect(await call({ kind: "other" })).toEqual([400, features]);
 	});
 
 	it("refuses vault tokens, missing tokens and malformed or oversized bodies", async () => {

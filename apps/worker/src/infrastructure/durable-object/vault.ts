@@ -54,6 +54,7 @@ import {
 	MemoryCaptureRequestSchema,
 	MemoryEnrollmentRequestSchema,
 	MemoryHandshakeRequestSchema,
+	type MemoryImportCountAnswer,
 	type MemoryImportSelection,
 	type MemoryImportStageOutcome,
 	MemoryImportStageRequestSchema,
@@ -765,6 +766,13 @@ export class Vault extends DurableObject<Env> {
 		if (this.memoryCaptureStore.takeReconcileRequest())
 			await this.requestMemoryReconcileAlarm();
 		return reply;
+	}
+
+	/** Validate the grant context before the read-only project count. */
+	memoryImportCount(context: unknown): MemoryReply<MemoryImportCountAnswer> {
+		return this.memoryImportStore.count(
+			MemoryAuthorizationContextSchema.parse(context),
+		);
 	}
 
 	/** Validate the RPC inputs and stage one item without publication or an index alarm. */

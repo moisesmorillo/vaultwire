@@ -4,6 +4,7 @@ import {
 	MEMORY_IMPORT_STAGED_MAX,
 	MEMORY_IMPORT_TTL_MS,
 	type MemoryAuthorizationContext,
+	type MemoryImportCountAnswer,
 	type MemoryImportStageOutcome,
 	type MemoryImportStageRequest,
 } from "@vaultwire/protocol";
@@ -48,21 +49,45 @@ export class SqliteMemoryImport {
 	) {
 		this.db = drizzle(storage, { schema: vaultSchema });
 	}
+	/** Both operations use the current grant and projection state, never a caller-selected project. */
+	private authority(context: MemoryAuthorizationContext) {
+		const authority = decideMemoryCaptureAuthority({
+			revoked: this.ports.isRevoked(context.grant_id),
+			grant: readMemoryGrantSnapshot(this.storage, context),
+			tokenScopes: context.scopes,
+			captureEnabled: this.ports.captureEnabled(context.grant_id),
+		});
+		if (authority.ok && !this.ports.projection.canProject)
+			return { ok: false, code: "memory_disabled" } as const;
+		return authority;
+	}
+	/** Count across grants in this project. Leave expired rows for retention or staging. */
+	count(
+		context: MemoryAuthorizationContext,
+	): MemoryReply<MemoryImportCountAnswer> {
+		const authority = this.authority(context);
+		if (!authority.ok) return memoryFailureReply(authority.code);
+		const row = this.db
+			.select({ staged: count() })
+			.from(items)
+			.where(
+				and(
+					eq(items.projectId, authority.projectId),
+					gt(items.expiresAt, this.ports.now()),
+				),
+			)
+			.get();
+		if (!row) throw new Error("Missing import count");
+		return { status: 200, body: row };
+	}
 	/** Recheck authority and epoch before admission. A storage failure rolls back expiry and insertion together. */
 	stage(
 		context: MemoryAuthorizationContext,
 		request: MemoryImportStageRequest,
 	): StageReply {
 		return this.db.transaction((tx): StageReply => {
-			const authority = decideMemoryCaptureAuthority({
-				revoked: this.ports.isRevoked(context.grant_id),
-				grant: readMemoryGrantSnapshot(this.storage, context),
-				tokenScopes: context.scopes,
-				captureEnabled: this.ports.captureEnabled(context.grant_id),
-			});
+			const authority = this.authority(context);
 			if (!authority.ok) return memoryFailureReply(authority.code);
-			if (!this.ports.projection.canProject)
-				return memoryFailureReply("memory_disabled");
 			const epoch = tx
 				.select()
 				.from(meta)

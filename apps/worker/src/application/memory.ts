@@ -12,6 +12,7 @@ import {
 	type MemoryErrorCode,
 	type MemoryHandshakeRequest,
 	type MemoryHandshakeResult,
+	type MemoryImportCountAnswer,
 	type MemoryImportStageOutcome,
 	type MemoryImportStageRequest,
 	type MemoryRecallRequest,
@@ -342,6 +343,10 @@ export interface MemoryVaultGateway {
 		context: MemoryAuthorizationContext,
 		request: MemoryCaptureRequest,
 	): Promise<MemoryReply>;
+	/** Count unexpired items under the same project authority as staging. */
+	memoryImportCount(
+		context: MemoryAuthorizationContext,
+	): Promise<MemoryReply<MemoryImportCountAnswer>>;
 	/** Stage a project fact for owner review without a capture receipt or note. */
 	memoryImportStage(
 		context: MemoryAuthorizationContext,
