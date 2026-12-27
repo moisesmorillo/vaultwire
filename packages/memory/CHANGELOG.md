@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-memory-v0.3.0...vaultwire-memory-v0.4.0) (2026-12-27)
+
+
+### Features
+
+* **memory:** show two queues in status (OAB-76.8) ([a1e37c5](https://github.com/moisesmorillo/vaultwire/commit/a1e37c50454db30a88951d0935880d9a15b23600))
+
 ## [0.3.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-memory-v0.2.0...vaultwire-memory-v0.3.0) (2026-12-27)
 
 
