@@ -14,7 +14,7 @@ Code: `apps/worker/tooling/memory-measure/`. Tests: `apps/worker/test/memory-mea
 | `bun run memory:measure` | Full local run: 100 fixture turns per host and a mixed-load phase. Writes `memory-measurement-report.json` into a new temporary folder, or into `--out <folder>`. Exit code 1 when a gate fails. |
 | `bun run memory:measure --network delayed` | The waits that a user feels, on a synthetic slow network: 100 prompts per host, and one session with an idle gap of 10 minutes. Prints three tables. See "Delayed network". Exit code 1 when a gate fails. |
 | `bun run memory:measure --index late` | Time from a capture to its first semantic match, with an index that serves late. Prints one table. See "Late index". Exit code 1 when a capture has no match in 10 seconds. |
-| `bun run memory:measure --target <https origin> --confirm-live` | Live pilot run against a deployed service. Only the owner runs it. See "Live target". |
+| `bun run memory:measure --target <https origin> --confirm-live` | Live run against a deployed service. Only the owner runs it. See "Live target". |
 | `bun run memory:smoke-hosts` | Cross-host smoke with the real host programs. Not part of `bun run check`. See "Cross-host smoke". |
 
 `bun run check` runs the harness tests (`vitest.memory-measure.config.ts`) inside the Worker
@@ -282,7 +282,7 @@ The test `test/memory-measure/index-lag.test.ts` checks the goal.
 ## Live target
 
 `--target <https origin>` needs `--confirm-live`. Without it, the command stops before it does
-anything. Only the owner runs a live run, for the pilot.
+anything. Only the owner runs this test on a live service.
 
 - It enrolls each host through the system browser, and the owner approves each consent by hand.
   The grants stay in the file secret store of a temporary memory home, which the run deletes.
@@ -291,8 +291,8 @@ anything. Only the owner runs a live run, for the pilot.
   or a vault scan are skipped with `live target: no seeded facts or vault scan`. The admission
   gate is skipped with `live target: no mixed-load phase`.
 - The verified-capture turns write synthetic capture notes into the bound project of the target
-  vault. The run does not delete them. Run it only against a service whose memory root is the
-  pilot root `Agents/Memory/_pilot/`.
+  vault. The run does not delete them. Use only an isolated test vault.
+  The service writes notes under `Agents/Memory/`, not under the retired `_pilot/` folder.
 - After the run, the owner revokes the grants and removes the synthetic notes in the owner
   console.
 

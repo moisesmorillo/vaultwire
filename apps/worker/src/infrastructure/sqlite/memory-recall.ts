@@ -68,7 +68,7 @@ import { and, count, eq, gt, lte } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
 /**
- * Registry rows that recall reads per scope: the pilot capacity of active records per scope. The
+ * Registry rows that recall reads per scope: the memory capacity of active records per scope. The
  * bound project and general memory together stay at 256 rows, the bound of the recall spec.
  */
 const RECALL_SCOPE_ROWS = MEMORY_CAPTURE_LIMITS.activePerScope;

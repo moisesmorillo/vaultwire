@@ -108,14 +108,14 @@ function insertVector(storage: DurableObjectStorage, bytes: number): void {
 
 describe("schema-20 local vector table", () => {
 	it("upgrades a schema-19 store with records and open and settled outbox rows", async () => {
-		expect(SCHEMA_VERSION).toBe(21);
+		expect(SCHEMA_VERSION).toBe(22);
 		const expected = await withVault(catalog);
 		await withVault((storage) => {
 			downgradeToSchema19(storage);
 			seedMemory(storage);
 			const before = rowsByTable(storage);
 			initializeVaultStorage(storage, ...keepIdentity);
-			expect(version(storage)).toBe("21");
+			expect(version(storage)).toBe("22");
 			storage.sql.exec(
 				"UPDATE meta SET value = '19' WHERE key = 'schema_version'",
 			);
@@ -151,7 +151,7 @@ describe("schema-20 local vector table", () => {
 				catalog(storage).some((row) => row.name === "memory_local_vectors"),
 			).toBe(false);
 			initializeVaultStorage(storage, ...keepIdentity);
-			expect(version(storage)).toBe("21");
+			expect(version(storage)).toBe("22");
 		});
 	});
 

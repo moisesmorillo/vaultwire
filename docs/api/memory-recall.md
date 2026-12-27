@@ -64,7 +64,7 @@ Per vault, at most eight memory reads and one capture are in flight. So several 
 
 ## Search
 
-The search reads two indexed ranges of the current-only registry: the bound project and general memory. It reads at most 128 rows of the current vault epoch from each range, the pilot capacity of active records per scope. So one recall reads at most 256 rows. A row of another project, another epoch, a superseded or retired record, a conflict or quarantine is never in these ranges. The epoch, the rows and their revisions come from one snapshot, so each snippet carries the live ETag.
+The search reads two indexed ranges of the current-only registry: the bound project and general memory. It reads at most 128 rows of the current vault epoch from each range, the capacity for active records per scope under `Agents/Memory/`. So one recall reads at most 256 rows. A row of another project, another epoch, a superseded or retired record, a conflict or quarantine is never in these ranges. The epoch, the rows and their revisions come from one snapshot, so each snippet carries the live ETag.
 
 The query splits into at most 32 terms (`memoryQueryTerms`). A term is an identifier when `isMemoryIdentifier` accepts it: camelCase, PascalCase, snake_case, dotted names, flags, issue keys such as `OAB-76`, error codes such as `TS2345`, or relative paths. The host filter uses the same rule.
 

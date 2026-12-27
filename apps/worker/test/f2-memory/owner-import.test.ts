@@ -1,5 +1,6 @@
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { parseMemoryNote } from "@worker/application/memory-notes";
+import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import {
 	call,
 	epochOf,
@@ -9,6 +10,7 @@ import {
 	ownerAssertion,
 	registerClient,
 	SESSION,
+	vaultOf,
 } from "@worker/test-fixtures/f2-memory-oauth";
 import {
 	capture,
@@ -58,7 +60,9 @@ async function setup() {
 			},
 		});
 		expect(reply.status).toBe(200);
-		return (await reply.json<{ item_id: string }>()).item_id;
+		const body = await reply.json<{ result: string; item_id: string }>();
+		expect(body.result).toBe("staged");
+		return body.item_id;
 	}
 	/** Open the list or another owner page. */
 	const open = (url = path) => call(b, url, { headers });
@@ -112,6 +116,40 @@ async function setup() {
 		rows,
 	};
 }
+it.each(["capture", "stage"])(
+	"allows %s of a retired pilot fact after upgrade",
+	async (operation) => {
+		const { b, token, stage, rows } = await setup();
+		const first = await capture(b, token, fact);
+		await runInDurableObject(vaultOf(b), (_instance, { storage }) => {
+			const path = `Agents/Memory/_pilot/repos/github.com/org/repo/${first.memory_id}.md`;
+			storage.sql.exec(
+				"UPDATE files SET path=?, path_key=? WHERE path LIKE 'Agents/Memory/%'",
+				path,
+				path.toLowerCase(),
+			);
+			storage.sql.exec(
+				"UPDATE memory_ledger SET path=?, state='retired'",
+				path,
+			);
+			storage.sql.exec("DELETE FROM memory_registry");
+			storage.sql.exec("UPDATE meta SET value='21' WHERE key='schema_version'");
+			initializeVaultStorage(storage, crypto.randomUUID.bind(crypto), Date.now);
+		});
+		if (operation === "stage") {
+			expect(await stage()).toEqual(expect.any(String));
+		} else {
+			const next = await capture(b, token, fact);
+			expect(next.result).toBe("created");
+			expect(await rows("memory_ledger")).toMatchObject([
+				{
+					path: `Agents/Memory/repos/github.com/org/repo/${next.memory_id}.md`,
+				},
+			]);
+		}
+	},
+);
+
 it("lists inert items, links only pending projects and publishes a parsed project note after preview", async () => {
 	const { stage, clientId, open, path, submit, rows, b, projectId, send } =
 		await setup();
@@ -160,9 +198,7 @@ it("lists inert items, links only pending projects and publishes a parsed projec
 	expect(files).toMatchObject([
 		{
 			origin: "owner-console",
-			path: expect.stringContaining(
-				"Agents/Memory/_pilot/repos/github.com/org/repo/",
-			),
+			path: expect.stringContaining("Agents/Memory/repos/github.com/org/repo/"),
 		},
 	]);
 	const text = String(files[0]?.content);
@@ -194,7 +230,7 @@ it("needs separate approval for general recall from a second project", async () 
 		(await submit(preview, undefined, true)).headers.get("location"),
 	).toContain("published_general=1");
 	expect(await rows("files")).toMatchObject([
-		{ path: expect.stringContaining("Agents/Memory/_pilot/general/") },
+		{ path: expect.stringContaining("Agents/Memory/general/") },
 	]);
 	expect(
 		await (

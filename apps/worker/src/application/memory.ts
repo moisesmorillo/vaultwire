@@ -21,7 +21,7 @@ import {
 	normalizeGitRemote,
 } from "@vaultwire/protocol";
 
-/** Most memory projects that the pilot admits (agent-memory spec, "Resource and release gates"). */
+/** Most memory projects under the memory root (agent-memory spec, "Resource and release gates"). */
 export const MEMORY_PILOT_MAX_PROJECTS = 2;
 
 /**

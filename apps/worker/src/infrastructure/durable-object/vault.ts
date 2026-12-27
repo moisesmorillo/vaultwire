@@ -176,7 +176,7 @@ function nextRetentionNightly(now: number): number {
 /**
  * Build the memory projection of one Vault from its deployment variables. It is active only when
  * `MEMORY_ENABLED` is exactly `"true"`, the same rule as the memory OAuth resource. Otherwise
- * ordinary writes under the pilot root write no memory row, issue or outbox entry. The vector
+ * ordinary writes under the memory root write no memory row, issue or outbox entry. The vector
  * environment is `SERVICE_ORIGIN`. When it is unset or empty, the projection gets `undefined` and
  * writes only one `configuration` issue. `onVectorWork` runs each time the projection opens an
  * outbox row (see `MemoryProjectionPorts`).

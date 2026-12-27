@@ -8,7 +8,7 @@ import {
 	TextMutationIntentSchema,
 } from "@vaultwire/protocol";
 import {
-	MEMORY_PILOT_ROOT,
+	MEMORY_ROOT,
 	type MemoryNote,
 	memoryFingerprint,
 	memoryVectorId,
@@ -48,11 +48,11 @@ const PROJECT = "a".repeat(32);
 /** Project ID of a second enrolled project. */
 const OTHER_PROJECT = "b".repeat(32);
 /** Folder of the fixture project. */
-const PROJECT_DIR = `${MEMORY_PILOT_ROOT}repos/github.com/org/repo/`;
+const PROJECT_DIR = `${MEMORY_ROOT}repos/github.com/org/repo/`;
 /** Folder of the second project. */
-const OTHER_DIR = `${MEMORY_PILOT_ROOT}repos/github.com/org/other/`;
+const OTHER_DIR = `${MEMORY_ROOT}repos/github.com/org/other/`;
 /** Folder of general memory. */
-const GENERAL_DIR = `${MEMORY_PILOT_ROOT}general/`;
+const GENERAL_DIR = `${MEMORY_ROOT}general/`;
 /** Head memory ID of most tests. */
 const ID = "0193b8a2-7c4e-7d10-8f00-000000000001";
 /** Second memory ID. */
@@ -522,14 +522,14 @@ const HEAD2 = `${PROJECT_DIR}${ID2}.md`;
 const HEAD3 = `${PROJECT_DIR}${ID3}.md`;
 
 describe("memory projection on ordinary writes", () => {
-	it("runs no memory query for a write outside the pilot root", async () => {
+	it("runs no memory query for a write outside the memory root", async () => {
 		const queries: string[] = [];
 		const logger: Logger = { logQuery: (query) => queries.push(query) };
 		await withTextStore(async (fixture) => {
 			seedProjects(fixture);
 			queries.length = 0;
 			await put(fixture, "notes/ordinary.md", "plain text");
-			await put(fixture, "Agents/Memory/general/x.md", "outside the pilot");
+			await put(fixture, "Agents/Memory/_pilot/general/x.md", "retired pilot");
 			await remove(fixture, "notes/ordinary.md");
 			expect(queries.length).toBeGreaterThan(0);
 			expect(queries.filter((query) => query.includes("memory_"))).toEqual([]);
@@ -540,7 +540,7 @@ describe("memory projection on ordinary writes", () => {
 		}, logger);
 	});
 
-	it("touches no transaction for paths outside the pilot root", async () => {
+	it("touches no transaction for paths outside the memory root", async () => {
 		await withTextStore(async (fixture) => {
 			const forbidden = new Proxy({} as VaultTransaction, {
 				/** Fail the test on any property read: a query would need one. */
@@ -554,7 +554,7 @@ describe("memory projection on ordinary writes", () => {
 			projection.afterFileChange(forbidden, {
 				op: "rename",
 				from: "a.md",
-				to: "Agents/Memory/b.md",
+				to: "Agents/Memory/_pilot/b.md",
 			});
 		});
 	});
@@ -883,7 +883,7 @@ describe("memory projection on ordinary writes", () => {
 	it("ignores quarantine and non-head files without a binding", async () => {
 		await withTextStore(async (fixture) => {
 			seedProjects(fixture);
-			await put(fixture, `${MEMORY_PILOT_ROOT}quarantine/${ID}.md`, noteText());
+			await put(fixture, `${MEMORY_ROOT}quarantine/${ID}.md`, noteText());
 			await put(fixture, `${PROJECT_DIR}archive/${ID}.md`, noteText());
 			await put(fixture, `${PROJECT_DIR}notes.md`, "x");
 			expect(openIssues(fixture)).toEqual([]);
@@ -1050,7 +1050,7 @@ describe("memory projection on ordinary writes", () => {
 
 describe("memory projection with MEMORY_ENABLED unset", () => {
 	/** Pilot-root changes of every kind that an enabled projection must query for. */
-	const PILOT_CHANGES = [
+	const MEMORY_CHANGES = [
 		{ op: "put", path: HEAD },
 		{ op: "delete", path: HEAD },
 		{ op: "rename", from: HEAD, to: HEAD2 },
@@ -1069,7 +1069,7 @@ describe("memory projection with MEMORY_ENABLED unset", () => {
 				MEMORY_ENABLED: flag,
 				SERVICE_ORIGIN: TEXT_FIXTURE_MEMORY_ENVIRONMENT,
 			});
-			for (const change of PILOT_CHANGES)
+			for (const change of MEMORY_CHANGES)
 				projection.afterFileChange(forbidden, change);
 		}
 		const enabled = createVaultMemoryProjection({
@@ -1359,7 +1359,7 @@ describe("memory projection after a project deletion", () => {
 });
 
 describe("memory projection reconcile", () => {
-	/** The pilot operations of the drift test. `drift` runs while the flag is off. */
+	/** The memory operations of the drift test. `drift` runs while the flag is off. */
 	async function operations(
 		fixture: TextStoreFixture,
 		drift: (run: () => Promise<void>) => Promise<void>,
@@ -1550,7 +1550,7 @@ describe("memory projection reconcile", () => {
 });
 
 describe("memory projection repair", () => {
-	it("reconciles again after pilot writes made while the flag was off", async () => {
+	it("reconciles again after memory writes made while the flag was off", async () => {
 		let enabled = true;
 		await withTextStore(
 			async (fixture) => {
@@ -1622,7 +1622,7 @@ describe("memory projection repair", () => {
 
 	it("orders reconcile pages by UTF-8 bytes", async () => {
 		await withTextStore(async (fixture) => {
-			const folder = `${MEMORY_PILOT_ROOT}notes/`;
+			const folder = `${MEMORY_ROOT}notes/`;
 			for (let index = 0; index < 14; index += 1)
 				await put(
 					fixture,
@@ -1640,7 +1640,7 @@ describe("memory projection repair", () => {
 
 	it("gives an unbound issue its scope after the project is enrolled", async () => {
 		await withTextStore(async (fixture) => {
-			const path = `${MEMORY_PILOT_ROOT}repos/github.com/org/new/${ID}.md`;
+			const path = `${MEMORY_ROOT}repos/github.com/org/new/${ID}.md`;
 			await put(fixture, path, noteText());
 			reconcileAll(fixture);
 			expect(openIssues(fixture)).toEqual([["unbound", null, path]]);
@@ -1759,12 +1759,12 @@ describe("memory projection repair requests and watermark cost", () => {
 			expect(fixture.coordinator.memoryReconcilePending()).toBe(false);
 			queries.length = 0;
 			await put(fixture, HEAD, "unbound");
-			await put(fixture, `${MEMORY_PILOT_ROOT}notes/n.md`, "x");
+			await put(fixture, `${MEMORY_ROOT}notes/n.md`, "x");
 			expect(queries.filter((query) => /max\(/i.test(query))).toEqual([]);
 			const seq = fixture.storage.sql
 				.exec<{ seq: number }>(
 					"SELECT seq FROM files WHERE path = ?",
-					`${MEMORY_PILOT_ROOT}notes/n.md`,
+					`${MEMORY_ROOT}notes/n.md`,
 				)
 				.one().seq;
 			expect(marker(fixture)?.seq).toBe(seq);

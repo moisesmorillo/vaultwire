@@ -203,7 +203,7 @@ export function parseMemoryDeletion(input: {
 
 /**
  * Most conflicts and most quarantine paths of one admin view. It holds every open conflict of the
- * pilot: 32 for each of two projects.
+ * memory root: 32 for each of two projects.
  */
 export const MEMORY_ADMIN_LIST_MAX = 64;
 

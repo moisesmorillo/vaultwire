@@ -39,7 +39,7 @@ This matrix lists the host versions and events that the memory host packages wer
 ## Not verified
 
 - Codex: the interactive TUI and the app-server daemon (probes used `codex exec`), and the effect of `additionalContextLimit` on a long `additionalContext`.
-- All hosts: enrollment against the deployed service. The real-device pilot covers it.
+- All hosts: enrollment against the deployed service. The real-device test covers it. The service uses `Agents/Memory/` and ignores the retired `_pilot/` folder. Hosts need no vault path.
 
 The npm package puts the three host packages together. See `packages/memory/README.md` for the user
 commands, and [Memory package release](memory-release.md) for the check with the real hosts.

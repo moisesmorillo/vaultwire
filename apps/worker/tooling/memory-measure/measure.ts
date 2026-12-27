@@ -424,15 +424,15 @@ export async function runLocalMeasurement(
 }
 
 /**
- * Run the fixture turns against a live service at `origin`, for the later pilot. The run never
+ * Run the fixture turns against a live service at `origin`. The run never
  * seeds facts and has no vault token, so it does not scan the vault and runs no mixed load.
  * Each host enrolls through the system browser: the owner approves each consent by hand within
  * five minutes. The grants stay in the file secret store of a temporary memory home, which the
  * run deletes at the end.
  *
  * Effects on the target: the verified-capture turns write capture notes into the bound project
- * of the target vault, and the run does not delete them. Run it only against a vault whose
- * memory root is the pilot root. The owner revokes the grants and removes the synthetic notes
+ * of the target vault, and the run does not delete them. Use only an isolated test vault.
+ * Notes use `Agents/Memory/`. The owner revokes the grants and removes the synthetic notes
  * in the owner console afterwards. `recallRoute` comes from one recall probe per grant.
  */
 export async function runLiveMeasurement(

@@ -9,7 +9,7 @@ import {
 import { memoryUuidV7 } from "@worker/application/memory-capture";
 import { MemoryInFlight } from "@worker/application/memory-in-flight";
 import {
-	MEMORY_PILOT_ROOT,
+	MEMORY_ROOT,
 	memoryFingerprint,
 } from "@worker/application/memory-notes";
 import { sha256Sync } from "@worker/application/sha256";
@@ -40,7 +40,7 @@ const PROJECT = "a".repeat(32);
 /** Display folder of the fixture project. */
 const DISPLAY = "github.com/Org/Repo";
 /** Folder of the fixture project notes. */
-const PROJECT_DIR = `${MEMORY_PILOT_ROOT}repos/${DISPLAY}/`;
+const PROJECT_DIR = `${MEMORY_ROOT}repos/${DISPLAY}/`;
 /** Verified identity of the fixture adapter. */
 const ADAPTER: MemoryAuthorizationContext = {
 	client_id: "client-a",
@@ -185,11 +185,11 @@ function rows(fixture: TextStoreFixture, table: string, where = "1"): number {
 		.one().n;
 }
 
-/** Live files under the pilot root. */
-function pilotFiles(fixture: TextStoreFixture): string[] {
+/** Live files under the memory root. */
+function memoryFiles(fixture: TextStoreFixture): string[] {
 	return fixture.storage.sql
 		.exec<{ path: string }>(
-			"SELECT path FROM files WHERE path LIKE 'Agents/Memory/_pilot/%' AND deleted = 0 ORDER BY path",
+			"SELECT path FROM files WHERE path GLOB 'Agents/Memory/*' AND path NOT GLOB 'Agents/Memory/_pilot/*' AND deleted = 0 ORDER BY path",
 		)
 		.toArray()
 		.map(({ path }) => path);
@@ -213,14 +213,35 @@ async function withCapture(
 }
 
 describe("memory capture transitions", () => {
+	it("ignores live retired pilot files during reconcile and file admission", async () => {
+		await withCapture((fixture) => {
+			const path = `Agents/Memory/_pilot/general/${uuidV7(NOW - DAY, 9)}.md`;
+			fixture.storage.sql.exec(
+				"INSERT INTO files (path,path_key,rev,seq,hash,size,kind,content,deleted,updated_at,origin) VALUES (?,?,1,1,?,1,'text','x',0,1,'client')",
+				path,
+				path.toLowerCase(),
+				"0".repeat(64),
+			);
+			fixture.coordinator.reconcileMemoryBatch();
+			expect.soft(rows(fixture, "memory_issues")).toBe(0);
+			const store = captureStore(fixture, { limits: { pilotFiles: 1 } });
+			expect(store.capture(ADAPTER, createRequest(), true)).toMatchObject({
+				body: { result: "created" },
+			});
+			expect(rows(fixture, "memory_issues")).toBe(0);
+		});
+	});
 	it("creates a note, its ledger row, registry row, vector row and receipt in one commit", async () => {
 		await withCapture((fixture) => {
 			const store = captureStore(fixture);
 			const reply = store.capture(ADAPTER, createRequest(), true);
 			const created = outcome(reply);
 			expect(created.result).toBe("created");
+			expect(memoryFiles(fixture)).toEqual([
+				`Agents/Memory/repos/${DISPLAY}/${created.memory_id}.md`,
+			]);
 			expect(created.etag).toBe(formatETag(TEXT_FIXTURE_EPOCH, 1));
-			expect(pilotFiles(fixture)).toEqual([
+			expect(memoryFiles(fixture)).toEqual([
 				`${PROJECT_DIR}${created.memory_id}.md`,
 			]);
 			const ledger = fixture.storage.sql
@@ -268,7 +289,7 @@ describe("memory capture transitions", () => {
 			const first = store.capture(ADAPTER, request, true);
 			const again = store.capture(ADAPTER, request, true);
 			expect(again).toEqual(first);
-			expect(pilotFiles(fixture)).toHaveLength(1);
+			expect(memoryFiles(fixture)).toHaveLength(1);
 			expect(
 				fixture.storage.sql
 					.exec("SELECT admitted FROM memory_capture_sessions")
@@ -286,7 +307,7 @@ describe("memory capture transitions", () => {
 				status: 429,
 				body: { error: "admission_limited" },
 			});
-			expect(pilotFiles(fixture)).toHaveLength(0);
+			expect(memoryFiles(fixture)).toHaveLength(0);
 			expect(rows(fixture, "memory_capture_sessions")).toBe(0);
 			held?.();
 			expect(store.capture(ADAPTER, createRequest(), true).status).toBe(200);
@@ -321,7 +342,7 @@ describe("memory capture transitions", () => {
 				memory_id: created.memory_id,
 				etag: created.etag,
 			});
-			expect(pilotFiles(fixture)).toHaveLength(1);
+			expect(memoryFiles(fixture)).toHaveLength(1);
 		});
 	});
 
@@ -351,7 +372,7 @@ describe("memory capture transitions", () => {
 				true,
 			);
 			expect(reply).toEqual({ status: 200, body: { result: "retired" } });
-			expect(pilotFiles(fixture)).toEqual([]);
+			expect(memoryFiles(fixture)).toEqual([]);
 			expect(rows(fixture, "memory_receipts")).toBe(1);
 		});
 	});
@@ -369,7 +390,7 @@ describe("memory capture transitions", () => {
 			) as unknown as { result: string; memory_id: string; supersedes: string };
 			expect(replaced.result).toBe("replaced");
 			expect(replaced.supersedes).toBe(old.memory_id);
-			expect(pilotFiles(fixture)).toEqual(
+			expect(memoryFiles(fixture)).toEqual(
 				[
 					`${PROJECT_DIR}${replaced.memory_id}.md`,
 					`${PROJECT_DIR}archive/${old.memory_id}.md`,
@@ -445,7 +466,7 @@ describe("memory capture transitions", () => {
 				true,
 			);
 			expect(retired).toEqual({ status: 200, body: { result: "retired" } });
-			expect(pilotFiles(fixture)).toHaveLength(2);
+			expect(memoryFiles(fixture)).toHaveLength(2);
 		});
 	});
 
@@ -457,7 +478,7 @@ describe("memory capture transitions", () => {
 			const reply = store.capture(ADAPTER, stale, true);
 			expect(reply.status).toBe(412);
 			const conflictId = (reply.body as { conflict_id: string }).conflict_id;
-			expect(pilotFiles(fixture)).toContain(
+			expect(memoryFiles(fixture)).toContain(
 				`${PROJECT_DIR}conflicts/${conflictId}.md`,
 			);
 			expect(rows(fixture, "memory_conflicts", "state = 'open'")).toBe(1);
@@ -486,7 +507,7 @@ describe("memory capture transitions", () => {
 			fixture.storage.sql.exec(
 				"INSERT INTO memory_ledger VALUES ('general', ?, ?, 1, 'current', NULL, 'g', 1, 1, 1)",
 				general,
-				`${MEMORY_PILOT_ROOT}general/${general}.md`,
+				`${MEMORY_ROOT}general/${general}.md`,
 			);
 			expect(
 				store.capture(ADAPTER, replaceRequest(general, 1, "Other."), true),
@@ -510,7 +531,7 @@ describe("memory capture transitions", () => {
 			const thirtySecond = replaceRequest(old.memory_id, 9, "Stale one.");
 			const reply = store.capture(ADAPTER, thirtySecond, true);
 			expect(reply.status).toBe(412);
-			const files = pilotFiles(fixture);
+			const files = memoryFiles(fixture);
 			expect(
 				store.capture(
 					ADAPTER,
@@ -518,7 +539,7 @@ describe("memory capture transitions", () => {
 					true,
 				),
 			).toMatchObject({ status: 429, body: { error: "conflict_capacity" } });
-			expect(pilotFiles(fixture)).toEqual(files);
+			expect(memoryFiles(fixture)).toEqual(files);
 			expect(store.capture(ADAPTER, thirtySecond, true)).toEqual(reply);
 			expect(rows(fixture, "memory_conflicts", "state = 'open'")).toBe(32);
 		});
@@ -698,7 +719,7 @@ describe("memory capture admission", () => {
 
 	it.each([
 		["active entries", { activePerScope: 1 }],
-		["pilot files", { pilotFiles: 1 }],
+		["memory files", { pilotFiles: 1 }],
 		["free vault files", { liveFileLimit: 1_001 }],
 	])(
 		"refuses a write at the %s limit with memory_capacity and an owner issue",
@@ -706,7 +727,7 @@ describe("memory capture admission", () => {
 			await withCapture((fixture) => {
 				const store = captureStore(fixture, { limits });
 				outcome(store.capture(ADAPTER, createRequest(), true));
-				const files = pilotFiles(fixture);
+				const files = memoryFiles(fixture);
 				expect(
 					store.capture(
 						ADAPTER,
@@ -714,7 +735,7 @@ describe("memory capture admission", () => {
 						true,
 					),
 				).toMatchObject({ status: 507, body: { error: "memory_capacity" } });
-				expect(pilotFiles(fixture)).toEqual(files);
+				expect(memoryFiles(fixture)).toEqual(files);
 				expect(
 					rows(
 						fixture,
@@ -774,7 +795,7 @@ describe("memory capture authority", () => {
 				name !== "capture turned off",
 			);
 			expect(reply).toMatchObject({ status, body: { error: code } });
-			expect(pilotFiles(fixture)).toEqual([]);
+			expect(memoryFiles(fixture)).toEqual([]);
 			expect(rows(fixture, "memory_receipts")).toBe(0);
 			expect(rows(fixture, "memory_conflicts")).toBe(0);
 		});
@@ -790,7 +811,7 @@ describe("memory capture authority", () => {
 			expect(() => store.capture(ADAPTER, createRequest(), true)).toThrow(
 				/synthetic projection failure/,
 			);
-			expect(pilotFiles(fixture)).toEqual([]);
+			expect(memoryFiles(fixture)).toEqual([]);
 			expect(rows(fixture, "memory_ledger")).toBe(0);
 			expect(rows(fixture, "memory_receipts")).toBe(0);
 			expect(rows(fixture, "memory_capture_sessions")).toBe(0);
@@ -819,7 +840,7 @@ describe("memory capture without a projection", () => {
 				status: 404,
 				body: { error: "memory_disabled" },
 			});
-			expect(pilotFiles(fixture)).toEqual([]);
+			expect(memoryFiles(fixture)).toEqual([]);
 		});
 	});
 });
@@ -886,7 +907,7 @@ function openCapacityIssues(fixture: TextStoreFixture, subject: string) {
 
 /** Assert that nothing of a refused capture stays: no file, ledger row, receipt or count. */
 function expectNothingWritten(fixture: TextStoreFixture): void {
-	expect(pilotFiles(fixture)).toEqual([]);
+	expect(memoryFiles(fixture)).toEqual([]);
 	expect(rows(fixture, "memory_ledger")).toBe(0);
 	expect(rows(fixture, "memory_receipts")).toBe(0);
 	expect(rows(fixture, "memory_capture_sessions")).toBe(0);
@@ -931,7 +952,7 @@ describe("memory capture conflict capacity issue", () => {
 					`${PROJECT_DIR}conflicts/seed-${index}.md`,
 					`seed-${index}`,
 				);
-			const files = pilotFiles(fixture);
+			const files = memoryFiles(fixture);
 			for (const learning of ["First refused.", "Second refused."])
 				expect(
 					store.capture(
@@ -940,12 +961,12 @@ describe("memory capture conflict capacity issue", () => {
 						true,
 					),
 				).toMatchObject({ status: 429, body: { error: "conflict_capacity" } });
-			expect(pilotFiles(fixture)).toEqual(files);
+			expect(memoryFiles(fixture)).toEqual(files);
 			expect(openCapacityIssues(fixture, `${PROJECT}:conflicts`)).toBe(1);
 			const owner = new SqliteMemoryOwner(fixture.storage, () => NOW);
 			expect(owner.resolveConflict(uuidV7(NOW - DAY, 1000))).toBe(true);
 			expect(owner.resolveConflict(uuidV7(NOW - DAY, 1000))).toBe(false);
-			expect(pilotFiles(fixture)).toEqual(files);
+			expect(memoryFiles(fixture)).toEqual(files);
 			expect(
 				outcome(
 					store.capture(
@@ -1179,7 +1200,7 @@ describe("memory capture replace preconditions", () => {
 			fixture.storage.sql.exec(
 				"INSERT INTO memory_ledger VALUES ('general', ?, ?, 1, 'current', NULL, 'f', 1, 1, 1)",
 				general,
-				`${MEMORY_PILOT_ROOT}general/${general}.md`,
+				`${MEMORY_ROOT}general/${general}.md`,
 			);
 			expect(
 				store.capture(
@@ -1300,7 +1321,7 @@ describe("memory capture replays and refusals", () => {
 			expect(once).toEqual({ status: 200, body: { result: "retired" } });
 			expect(store.capture(ADAPTER, retired, true)).toEqual(once);
 			expect(rows(fixture, "memory_receipts")).toBe(3);
-			expect(pilotFiles(fixture)).toHaveLength(1);
+			expect(memoryFiles(fixture)).toHaveLength(1);
 			expect(
 				fixture.storage.sql
 					.exec<{ admitted: number }>(
@@ -1318,11 +1339,11 @@ describe("memory capture replays and refusals", () => {
 			});
 			for (const learning of ["One.", "Two."])
 				outcome(store.capture(ADAPTER, createRequest({}, { learning }), true));
-			const files = pilotFiles(fixture);
+			const files = memoryFiles(fixture);
 			expect(
 				store.capture(ADAPTER, createRequest({}, { learning: "Three." }), true),
 			).toMatchObject({ status: 429, body: { error: "capped" } });
-			expect(pilotFiles(fixture)).toEqual(files);
+			expect(memoryFiles(fixture)).toEqual(files);
 			expect(rows(fixture, "memory_receipts")).toBe(2);
 			expect(rows(fixture, "memory_ledger")).toBe(2);
 			expect(
