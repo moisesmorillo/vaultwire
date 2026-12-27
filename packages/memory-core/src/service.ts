@@ -16,6 +16,7 @@ import {
 	MemoryErrorAnswerSchema,
 	MemoryHandshakeAnswerSchema,
 	type MemoryHandshakeResult,
+	MemoryImportCountAnswerSchema,
 	MemoryImportStageAnswerSchema,
 	type MemoryImportStageRequest,
 	MemoryRecallAnswerSchema,
@@ -50,15 +51,17 @@ export type ServiceResult<T> =
  */
 export async function postMemory(
 	runtime: MemoryRuntime,
-	request: {
-		origin: string;
-		path: string;
-		token: string;
-		body: unknown;
-		timeoutMs: number;
-		signal?: AbortSignal;
-	},
+	request: CallOptions & { path: string; body: unknown },
 ): Promise<ServiceReply> {
+	return requestMemory(runtime, request);
+}
+
+/** Send a bodyless GET or a JSON POST. The same deadline covers the response body. */
+async function requestMemory(
+	runtime: MemoryRuntime,
+	request: CallOptions & { path: string; body?: unknown },
+): Promise<ServiceReply> {
+	if (request.signal?.aborted) return { kind: "timeout" };
 	const controller = new AbortController();
 	const timer = setTimeout(
 		() => controller.abort(),
@@ -68,13 +71,14 @@ export async function postMemory(
 	const onAbort = () => controller.abort();
 	request.signal?.addEventListener("abort", onAbort, { once: true });
 	try {
+		const post = "body" in request;
 		const response = await runtime.fetch(`${request.origin}${request.path}`, {
-			method: "POST",
+			method: post ? "POST" : "GET",
 			headers: {
 				authorization: `Bearer ${request.token}`,
-				"content-type": "application/json",
+				...(post ? { "content-type": "application/json" } : {}),
 			},
-			body: JSON.stringify(request.body),
+			...(post ? { body: JSON.stringify(request.body) } : {}),
 			signal: controller.signal,
 		});
 		const text = await response.text();
@@ -180,6 +184,24 @@ export async function recall(
 		runtime,
 		options.token,
 		typedResult(reply, MemoryRecallAnswerSchema),
+	);
+}
+
+/** Read only the project total. Keep the same feature and grant signals as staging. */
+export async function countImports(
+	runtime: MemoryRuntime,
+	options: CallOptions,
+) {
+	const reply = await requestMemory(runtime, {
+		...options,
+		path: MEMORY_PATHS.import,
+	});
+	if (reply.kind === "reply")
+		noteFeatures(runtime, options.origin, reply.features);
+	return noted(
+		runtime,
+		options.token,
+		typedResult(reply, MemoryImportCountAnswerSchema),
 	);
 }
 

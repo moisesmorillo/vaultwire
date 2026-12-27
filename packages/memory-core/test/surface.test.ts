@@ -6,6 +6,8 @@ import { normalizeOrigin } from "@memory-core/enroll";
 import { pkcePair, uuidV7 } from "@memory-core/ids";
 import { resolveMemoryDirectories } from "@memory-core/runtime";
 import {
+	enrolledService,
+	FIXTURE_ACCESS,
 	makeRepository,
 	tempDir,
 	testRuntime,
@@ -19,7 +21,7 @@ import {
 	isMemoryCaptureKeyInWindow,
 	MemoryCaptureKeySchema,
 } from "@vaultwire/protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 /** Random source that returns bytes of one fixed value. */
 function filled(value: number) {
@@ -127,6 +129,75 @@ describe("tool definitions", () => {
 });
 
 describe("runCli", () => {
+	it.each([
+		"positive",
+		"zero",
+		"404",
+		"405",
+		"offline",
+		"timeout",
+		"malformed",
+	])("reports import status without private data: %s", async (mode) => {
+		const { service, runtime, repository } = await enrolledService({
+			"GET /memory/v1/import": () =>
+				mode === "timeout"
+					? { hang: true }
+					: {
+							status: mode === "404" || mode === "405" ? Number(mode) : 200,
+							body: {
+								staged: mode === "zero" ? 0 : mode === "malformed" ? -1 : 2,
+								learning: "private fact",
+							},
+						},
+		});
+		const lines: string[] = [];
+		/** Keep the real abort mechanism but shorten the simulated outage. */
+		const timeout = AbortSignal.timeout.bind(AbortSignal);
+		const clock = vi
+			.spyOn(AbortSignal, "timeout")
+			.mockImplementation((ms) =>
+				timeout(mode === "timeout" ? Math.min(ms, 100) : ms),
+			);
+		const offline =
+			mode === "offline"
+				? vi
+						.spyOn(runtime, "fetch")
+						.mockRejectedValue(new Error(`${FIXTURE_ACCESS} private fact`))
+				: undefined;
+		try {
+			expect(
+				await runCli(["status"], runtime, {
+					cwd: repository.path,
+					output: { print: (line: string) => lines.push(line) },
+				}),
+			).toBe(0);
+			const expected = [
+				`Bound: github.com/example/repo at ${service.origin}.`,
+				"Captures that wait on this machine: 0. Unresolved: 0.",
+			];
+			if (mode === "positive")
+				expected.push(
+					`Import items that wait for your approval: 2. Publish them at ${service.origin}/owner/memory.`,
+				);
+			if (mode === "zero")
+				expected.push("Import items that wait for your approval: 0.");
+			if (["timeout", "offline", "malformed"].includes(mode))
+				expected.push("Import items: no answer from the service.");
+			expect(lines).toEqual(expected);
+			if (mode === "timeout") expect(clock).toHaveBeenCalledWith(3000);
+			if (mode !== "offline")
+				expect(service.seen).toMatchObject([
+					{
+						method: "GET",
+						path: "/memory/v1/import",
+						headers: { authorization: `Bearer ${FIXTURE_ACCESS}` },
+					},
+				]);
+		} finally {
+			offline?.mockRestore();
+			clock.mockRestore();
+		}
+	});
 	it("prints usage for an unknown command and status for an unbound checkout", async () => {
 		const runtime = await testRuntime();
 		const { path } = await makeRepository();
@@ -138,7 +209,7 @@ describe("runCli", () => {
 		expect(await runCli(["status"], runtime, { cwd: path, output })).toBe(0);
 		expect(lines).toEqual([
 			"Not active: unbound.",
-			"Staged: 0. Unresolved: 0.",
+			"Captures that wait on this machine: 0. Unresolved: 0.",
 		]);
 		lines.length = 0;
 		expect(await runCli(["disconnect"], runtime, { cwd: path, output })).toBe(
