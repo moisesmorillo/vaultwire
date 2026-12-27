@@ -157,15 +157,17 @@ stores a record that waits for `Stop`. Until the `Stop` hook reads the transcrip
   `session_inherited` with the cause `not_ready`: "Memory is not ready in this session yet.
   Try again after the next prompt."
 - A transcript that the plugin cannot check gives `session_inherited` with a cause:
-  `no_transcript` (no `transcript_path`), `too_large` (more than 32 MiB) or `unverified` (a
+  `no_transcript` (no `transcript_path`), `too_large` (no compaction in a large file’s last 32 MiB) or `unverified` (a
   symlink, a FIFO, a file outside `<config>/projects`, bad JSON in a block line, a block line
   over 4 MiB, or more than 4096 fingerprints).
 
-A transcript over 32 MiB after a resume turns `memory_propose` off for that session.
+For transcripts over 32 MiB, the reader checks complete lines in the last 32 MiB for a
+`system` entry with subtype `compact_boundary`. Without one, `memory_propose` refuses.
+With one, all reference blocks in that window count, even those before compaction.
 
 The reader opens the file without following a symlink and without a wait, and checks that the
-open file is the checked file. It parses only lines that hold the block tag, and it finds blocks
-in any string of those lines. A block in a user prompt or a file read therefore also counts.
+open file is the checked file. For files up to 32 MiB, it parses only lines that hold the block tag.
+It finds blocks in any string of those lines. A block in a user prompt or a file read therefore also counts.
 
 ## Test evidence
 

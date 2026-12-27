@@ -8,8 +8,8 @@
  * fingerprints ({@link referenceFingerprints}), so the injected-fact check sees them.
  *
  * The transcript format is not documented. So the reader does not depend on the entry shape:
- * it parses only the lines that hold the opening tag of a block, and runs the core parser on
- * every string in them. A block in any other entry, such as a user prompt, also counts. That
+ * it checks every string of each line with a block tag. For large files it also parses the
+ * other lines in the window to verify compaction. A block in a user prompt also counts. That
  * makes the check stricter, never weaker.
  *
  * Limits: the file must be `<config>/projects/<folder>/<session ID>.jsonl`, also after all
@@ -29,12 +29,12 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { referenceFingerprints } from "@vaultwire/memory-core";
 
-/** Largest transcript that the reader accepts: 32 MiB. A larger file gives `too_large`. */
+/** Largest transcript in bytes that needs no compaction boundary for a full scan. */
 export const TRANSCRIPT_MAX_BYTES = 32 * 1024 * 1024;
 
 /**
- * Most bytes that one backward scan reads. It is equal to {@link TRANSCRIPT_MAX_BYTES}, so a
- * file that passes the size cap is read whole, and no early block stays unseen.
+ * Bytes in the last window of a larger transcript. A system compaction entry in this
+ * window lets the reader omit older turns that are no longer in context verbatim.
  */
 export const TRANSCRIPT_SCAN_BYTES = TRANSCRIPT_MAX_BYTES;
 
@@ -70,7 +70,8 @@ const BLOCK_TAG = Buffer.from("<vaultwire-memory-reference>", "utf8");
  * refuses with the cause.
  *
  * - `no_transcript`: the hook input has no `transcript_path`.
- * - `too_large`: the transcript is larger than {@link TRANSCRIPT_MAX_BYTES}.
+ * - `too_large`: the transcript exceeds {@link TRANSCRIPT_MAX_BYTES} and the window has no
+ *   system compaction entry.
  * - `unverified`: the transcript fails a limit, does not parse, or has too many fingerprints.
  */
 export const INHERIT_CAUSES = [
@@ -107,7 +108,7 @@ export interface TranscriptReadOptions {
  * - `missing`: the file does not exist yet. Read it again later.
  * - `retry`: the read passed its deadline, or a partial last line holds a block tag. Read it
  *   again later.
- * - `refused`: the cause of a refusal that a later read does not change.
+ * - `refused`: the cause of a refusal for this session.
  */
 export type TranscriptRecall =
 	| { status: "read"; fingerprints: string[] }
@@ -222,12 +223,13 @@ async function* linesBackward(
 			throw new Retry();
 		if (lastFeed < 0) {
 			// A partial tail can span windows, so keep it to find a tag that crosses a border.
-			carry = block;
+			carry = inPartialTail ? block.subarray(0, BLOCK_TAG.length - 1) : block;
 		} else {
 			let lineEnd = inPartialTail ? lastFeed : block.length;
 			inPartialTail = false;
 			for (
-				let feed = block.lastIndexOf(LINE_FEED, lineEnd - 1);
+				let feed =
+					lineEnd === 0 ? -1 : block.lastIndexOf(LINE_FEED, lineEnd - 1);
 				feed >= 0;
 				feed = feed === 0 ? -1 : block.lastIndexOf(LINE_FEED, feed - 1)
 			) {
@@ -238,7 +240,17 @@ async function* linesBackward(
 		}
 		end = start;
 	}
-	if (floor === 0 && !inPartialTail && carry.length > 0) yield carry;
+	if (inPartialTail || carry.length === 0) return;
+	if (floor > 0) {
+		// No preceding byte is available. Keep an aligned JSON object, not a cut line.
+		try {
+			const first: unknown = JSON.parse(carry.toString("utf8"));
+			if (!first || typeof first !== "object" || Array.isArray(first)) return;
+		} catch {
+			return;
+		}
+	}
+	yield carry;
 }
 
 /** Every string in `value`, depth first, to at most {@link MAX_DEPTH} levels. */
@@ -252,7 +264,9 @@ function* strings(value: unknown, depth = 0): Generator<string> {
 }
 
 /**
- * Read the recall blocks of earlier turns from the transcript at `location`.
+ * Read the whole transcript through {@link TRANSCRIPT_MAX_BYTES}. For larger files, scan only
+ * the last {@link TRANSCRIPT_SCAN_BYTES} bytes and skip a partial first line. A complete
+ * system compaction entry admits all blocks in the window, even those before that entry.
  *
  * @returns The fingerprints, `missing`, `retry`, or a refusal with its cause. The deadline
  *   starts when the call starts. It never throws.
@@ -273,8 +287,8 @@ export async function transcriptRecall(
 	}
 	if (file === "missing") return { status: "missing" };
 	try {
-		if (file.size > TRANSCRIPT_MAX_BYTES)
-			return { status: "refused", cause: "too_large" };
+		const windowed = file.size > TRANSCRIPT_MAX_BYTES;
+		let compacted = false;
 		const found = new Set<string>();
 		for await (const line of linesBackward(
 			file.handle,
@@ -283,13 +297,27 @@ export async function transcriptRecall(
 			options.now,
 			deadline,
 		)) {
-			if (!line.includes(BLOCK_TAG)) continue;
-			if (line.length > TRANSCRIPT_LINE_BYTES) return UNVERIFIED;
-			for (const text of strings(JSON.parse(line.toString("utf8"))))
+			const tagged = line.includes(BLOCK_TAG);
+			if (!windowed && !tagged) continue;
+			if (tagged && line.length > TRANSCRIPT_LINE_BYTES) return UNVERIFIED;
+			const entry: unknown = JSON.parse(line.toString("utf8"));
+			if (
+				entry !== null &&
+				typeof entry === "object" &&
+				"type" in entry &&
+				entry.type === "system" &&
+				"subtype" in entry &&
+				entry.subtype === "compact_boundary"
+			)
+				compacted = true;
+			if (!tagged) continue;
+			for (const text of strings(entry))
 				for (const fingerprint of referenceFingerprints(text))
 					found.add(fingerprint);
 			if (found.size > MAX_INHERITED_FINGERPRINTS) return UNVERIFIED;
 		}
+		if (windowed && !compacted)
+			return { status: "refused", cause: "too_large" };
 		return { status: "read", fingerprints: [...found] };
 	} catch (error) {
 		return error instanceof Retry ? { status: "retry" } : UNVERIFIED;
