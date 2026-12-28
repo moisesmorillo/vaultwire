@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-memory-v0.4.0...vaultwire-memory-v0.5.0) (2026-12-28)
+
+
+### Features
+
+* **memory:** stricter import skill and other Git hosts (OAB-76.8) ([c7efb91](https://github.com/moisesmorillo/vaultwire/commit/c7efb914330819dd27329bdbee1da37d8915db27))
+
+
+### Bug Fixes
+
+* **memory:** keep memory_propose in a long Claude Code session (OAB-76.8) ([7f39513](https://github.com/moisesmorillo/vaultwire/commit/7f39513625a59b53a95fbcc954fff0bd99e908b8))
+
 ## [0.4.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-memory-v0.3.0...vaultwire-memory-v0.4.0) (2026-12-27)
 
 
