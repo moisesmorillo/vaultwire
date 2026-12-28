@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.32.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.31.0...worker-v2.32.0) (2026-12-28)
+
+
+### Features
+
+* **worker:** accept each Git host for a memory project (OAB-76.8) ([a90856d](https://github.com/moisesmorillo/vaultwire/commit/a90856d43da1566d8f94a7fa38c3211186474421))
+
 ## [2.31.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.30.0...worker-v2.31.0) (2026-12-27)
 
 
