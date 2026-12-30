@@ -11,3 +11,5 @@ coverage/
 .unipi/
 .vaultwire/
 .claude/settings.local.json
+.impeccable/config.local.json
+.claude/skills/impeccable/scripts/bin/
