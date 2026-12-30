@@ -109,7 +109,7 @@ describe("production plugin artifact", () => {
 		);
 		expect(styles).toContain(".vaultwire-ui .vw-btn:focus-visible");
 		expect(styles).toMatch(
-			/@media \(pointer:coarse\)\{[^@]*\.vaultwire-ui \.vw-link\{min-height:var\(--vw-tap\)\}/,
+			/@media \(pointer:coarse\)\{[^@{]*\.vaultwire-ui \.vw-plug \.vw-link[^{]*\{min-height:var\(--vw-tap\)\}/,
 		);
 		expect(styles).toMatch(/@media \(prefers-reduced-motion:\s*reduce\)/);
 		// The plugin buttons take the height of the Obsidian controls (finding F9).
@@ -123,6 +123,52 @@ describe("production plugin artifact", () => {
 		expect(hostVariableRules.length).toBeGreaterThan(0);
 		for (const rule of hostVariableRules)
 			expect(rule.trim()).toMatch(/^\.vaultwire-ui\[data-vw-theme\]/);
+	});
+
+	it("ships the rules of the second review", () => {
+		const styles = readFileSync(resolve(outputDirectory, "styles.css"), "utf8");
+		// Touch: the 44 px rule has the specificity of the rule that sets the desktop height.
+		expect(styles).toMatch(
+			/@media \(pointer:coarse\)\{\.vaultwire-ui \.vw-plug \.vw-btn,\.vaultwire-ui \.vw-plug \.vw-tab,\.vaultwire-ui \.vw-plug \.vw-link,\.vaultwire-ui \.vw-plug \.vw-hero \.vw-actions \.vw-btn\{min-height:var\(--vw-tap\)\}\}/,
+		);
+		expect(
+			styles.indexOf("@media (pointer:coarse){.vaultwire-ui .vw-plug"),
+		).toBeGreaterThan(
+			styles.indexOf(
+				".vaultwire-ui .vw-plug .vw-btn{min-height:var(--input-height",
+			),
+		);
+		// Match Obsidian: the error color gets the same contrast mix as the accent.
+		expect(styles).toContain(
+			"--vw-danger:color-mix(in srgb,var(--text-error) 70%,var(--text-normal))",
+		);
+		// Narrow tab: item actions and fact rows stack with one alignment.
+		expect(styles).toMatch(
+			/@container \(max-width:520px\)\{[^@]*\.vaultwire-ui \.vw-item \.vw-actions\{justify-content:flex-start\}/,
+		);
+		expect(styles).toMatch(
+			/@container \(max-width:520px\)\{[^@]*\.vaultwire-ui \.vw-plug \.vw-facts\{grid-template-columns:minmax\(0,1fr\)/,
+		);
+		// The text inputs of a wide tab have room for a service URL.
+		expect(styles).toContain(
+			'@container (min-width:521px){.vaultwire-ui .setting-item-control input[type="text"]{flex:0 0 auto;width:min(24em,45cqi)}}',
+		);
+		// A theme gives one border token to each secondary control, and keeps a focus ring.
+		const edge = "box-shadow:inset 0 0 0 1px var(--vw-edge)";
+		for (const control of [
+			"button",
+			"select",
+			'input[type="text"]',
+			".vw-btn--outline",
+		])
+			expect(styles, control).toMatch(
+				new RegExp(
+					`\\.vaultwire-ui\\[data-vw-theme\\] [^{}]*${control.replace(/[.[\]"=-]/g, "\\$&")}[^{}]*\\{[^}]*${edge.replace(/[()]/g, "\\$&")}`,
+				),
+			);
+		expect(styles).toMatch(
+			/\.vaultwire-ui\[data-vw-theme\] \.setting-item-control :is\(button,select,input\):focus-visible\{outline:2px solid var\(--vw-accent\)/,
+		);
 	});
 
 	it("keeps the stylesheet text out of the script bundle", async () => {
