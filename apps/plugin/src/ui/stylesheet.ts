@@ -8,7 +8,9 @@ import { PLUGIN_SCOPE, renderPluginCss, scopeCss } from "@vaultwire/ui";
 /**
  * "Match Obsidian" mapping: each color token reads an Obsidian theme variable. It applies while
  * the scope root has no `data-vw-theme` attribute, so the tab follows the Obsidian theme, also a
- * community theme. Each value is a variable that Obsidian defines for light and dark schemes.
+ * community theme. Each value reads variables that Obsidian defines for light and dark schemes.
+ * The accent is the Obsidian accent mixed with the text color. The default Obsidian accent has
+ * less than the 4.5 to 1 contrast that text needs, and the mix adds contrast in each scheme.
  */
 export const OBSIDIAN_HOST_TOKENS = [
 	"--vw-bg:var(--background-primary)",
@@ -16,8 +18,8 @@ export const OBSIDIAN_HOST_TOKENS = [
 	"--vw-panel:var(--background-secondary)",
 	"--vw-fg:var(--text-normal)",
 	"--vw-muted:var(--text-muted)",
-	"--vw-accent:var(--text-accent)",
-	"--vw-info:var(--text-accent)",
+	"--vw-accent:color-mix(in srgb,var(--text-accent) 70%,var(--text-normal))",
+	"--vw-info:color-mix(in srgb,var(--text-accent) 70%,var(--text-normal))",
 	"--vw-highlight:var(--color-purple)",
 	"--vw-success:var(--text-success)",
 	"--vw-warning:var(--text-warning)",
@@ -33,9 +35,9 @@ const PLUGIN_PARTS_CSS = `.vw-plug-title{margin:0 0 4px}
 .vw-tabpanel{padding-top:4px}
 .vw-hero-copy{min-width:0;overflow-wrap:anywhere;display:grid;gap:3px}
 .vw-hero-copy small{color:var(--vw-muted);font-size:var(--vw-text-sm)}
-.vw-hero .vw-actions .vw-btn{min-height:var(--input-height,32px)}
+.vw-plug .vw-btn{min-height:var(--input-height,30px);padding:var(--size-4-1,4px) var(--size-4-3,12px);font-size:var(--font-ui-small,13px);border-radius:var(--button-radius,var(--vw-radius-md))}
 .vw-group{margin:22px 0 0}
-.vw-group-title{margin:0 0 6px;font-size:var(--vw-text-md);font-weight:600;letter-spacing:-.01em;color:var(--vw-fg)}
+.vw-group-title{margin:0 0 6px;padding:0;font-size:var(--vw-text-md);font-weight:600;letter-spacing:-.01em;color:var(--vw-fg)}
 .vw-item{display:flex;align-items:center;gap:12px;padding:11px 0;flex-wrap:wrap}
 .vw-item+.vw-item{border-top:1px solid var(--vw-hair)}
 .vw-item-copy{flex:1;min-width:min(220px,100%);overflow-wrap:anywhere;display:grid;gap:2px}
@@ -48,33 +50,35 @@ const PLUGIN_PARTS_CSS = `.vw-plug-title{margin:0 0 4px}
 .vw-plug .vw-notice--warning{color:var(--vw-warning)}
 .vw-plug .vw-notice--danger{color:var(--vw-danger)}
 .vw-disclosure{display:grid;justify-items:start}
-.vw-disclosure .vw-btn--link{padding-inline:0;gap:6px}
-.vw-disclosure .vw-btn--link:hover{background:none;text-decoration:underline}
+.vw-plug .vw-btn--link{padding-inline:0;gap:6px}
+.vw-plug .vw-btn--link:hover{background:none;text-decoration:underline}
 .vw-disclosure .vw-icon{width:15px;height:15px;transition:transform var(--vw-ease)}
 .vw-disclosure .vw-btn[aria-expanded=true] .vw-icon{transform:rotate(90deg)}
 .vw-disclosure .vw-panel-list{margin:2px 0 8px;max-height:260px;overflow:auto;width:100%}
-.vw-link{color:var(--vw-accent);font-size:var(--vw-text-md);overflow-wrap:anywhere}
-.vw-connection-state{margin:10px 0 0;display:grid;gap:6px;justify-items:start}
+.vw-link{color:var(--vw-accent);font-size:var(--vw-text-md);overflow-wrap:anywhere;display:inline-flex;align-items:center;min-height:24px}
+.vw-link:focus-visible{outline:2px solid var(--vw-accent);outline-offset:2px;border-radius:var(--vw-radius-sm)}
+.vw-connection-state{margin:12px 0 18px;display:grid;gap:6px;justify-items:start}
 .vw-connection-state p{margin:0}
 .vw-status-message:empty{display:none}
 .vw-status-message.is-pending{color:var(--vw-muted)}
 @media (pointer:coarse){.vw-btn,.vw-tab,.vw-hero .vw-actions .vw-btn,.vw-setting .vw-btn{min-height:var(--vw-tap)}
-.vw-disclosure .vw-btn--link{min-height:var(--vw-tap)}}`;
+.vw-link{min-height:var(--vw-tap)}}`;
 
 /**
  * Rules that name the scope root itself, so `scopeCss` cannot make them.
  *
- * Without a selected theme the primary button uses the Obsidian accent, as a native call to
- * action does. With a selected theme the surface gets its own background, and the Obsidian
+ * Without a selected theme a warning uses the normal text color on its tinted background,
+ * because the Obsidian warning color does not have enough contrast as text in a light scheme.
+ * With a selected theme the surface gets its own background, and the Obsidian
  * variables that the native setting rows read are set from the theme tokens. The variables
  * change only inside the scope, so Obsidian and other plugins keep their look.
  */
-const HOST_ROOT_CSS = `${PLUGIN_SCOPE}:not([data-vw-theme]) .vw-btn--primary{background:var(--interactive-accent);color:var(--text-on-accent)}
-${PLUGIN_SCOPE}:not([data-vw-theme]) .vw-btn--primary:hover{background:var(--interactive-accent-hover)}
-${PLUGIN_SCOPE}:not([data-vw-theme]) .vw-btn--primary:disabled:hover{background:var(--interactive-accent)}
-${PLUGIN_SCOPE}[data-vw-theme]{--text-normal:var(--vw-fg);--text-muted:var(--vw-muted);--text-faint:var(--vw-muted);--text-accent:var(--vw-accent);--text-accent-hover:var(--vw-accent);--text-on-accent:var(--vw-bg);--text-success:var(--vw-success);--text-warning:var(--vw-warning);--text-error:var(--vw-danger);--background-primary:var(--vw-bg);--background-secondary:var(--vw-panel);--background-modifier-border:var(--vw-hair);--background-modifier-border-hover:var(--vw-edge);--background-modifier-border-focus:var(--vw-accent);--background-modifier-form-field:var(--vw-wash);--background-modifier-hover:var(--vw-wash);--interactive-normal:var(--vw-panel);--interactive-hover:var(--vw-ice);--interactive-accent:var(--vw-accent);--interactive-accent-hover:var(--vw-accent);--setting-item-name-color:var(--vw-fg);--setting-items-background:var(--vw-wash);--setting-items-border-color:var(--vw-hair);--toggle-thumb-color:var(--vw-fg);--dropdown-background:var(--vw-panel);--dropdown-background-hover:var(--vw-ice)}
+const HOST_ROOT_CSS = `${PLUGIN_SCOPE}:not([data-vw-theme]) .vw-notice--warning,${PLUGIN_SCOPE}:not([data-vw-theme]) .vw-notice--danger{color:var(--text-normal)}
+${PLUGIN_SCOPE}[data-vw-theme]{--text-normal:var(--vw-fg);--text-muted:var(--vw-muted);--text-faint:var(--vw-muted);--text-accent:var(--vw-accent);--text-accent-hover:var(--vw-accent);--text-on-accent:var(--vw-bg);--text-success:var(--vw-success);--text-warning:var(--vw-warning);--text-error:var(--vw-danger);--background-primary:var(--vw-bg);--background-secondary:var(--vw-panel);--background-modifier-border:var(--vw-hair);--background-modifier-border-hover:var(--vw-edge);--background-modifier-border-focus:var(--vw-accent);--background-modifier-form-field:var(--vw-wash);--background-modifier-hover:var(--vw-wash);--interactive-normal:var(--vw-panel);--interactive-hover:var(--vw-ice);--interactive-accent:var(--vw-accent);--interactive-accent-hover:var(--vw-accent);--setting-item-name-color:var(--vw-fg);--setting-items-background:var(--vw-wash);--setting-items-border-color:var(--vw-hair);--toggle-thumb-color:var(--vw-bg);--dropdown-background:var(--vw-panel);--dropdown-background-hover:var(--vw-ice)}
 ${PLUGIN_SCOPE}[data-vw-theme] .vw-plug{background:var(--vw-bg);color:var(--vw-fg);padding:clamp(14px,3cqi,24px);border-radius:var(--vw-radius-lg)}
-${PLUGIN_SCOPE}[data-vw-theme] .checkbox-container.is-enabled{--toggle-thumb-color:var(--vw-bg)}`;
+${PLUGIN_SCOPE}[data-vw-theme] .checkbox-container{background-color:var(--vw-muted)}
+${PLUGIN_SCOPE}[data-vw-theme] .checkbox-container.is-enabled{background-color:var(--vw-accent)}
+${PLUGIN_SCOPE}[data-vw-theme] .setting-item-control button{box-shadow:inset 0 0 0 1px var(--vw-edge)}`;
 
 /**
  * Complete text of `styles.css`: the design system sheet with the Obsidian mapping, then the
