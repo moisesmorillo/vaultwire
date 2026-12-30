@@ -4,7 +4,11 @@
  * @packageDocumentation
  */
 
-/** Styles of the centered card pages. `vw-stage` is the class of the page body. */
+/**
+ * Styles of the centered card pages. `vw-stage` is the class of the page body.
+ * `vw-scope-id` shows a scope identifier at each width. `vw-first` puts one action button first
+ * on screen and keeps the document order. `vw-group` is a `fieldset` without a frame.
+ */
 export const AUTH_CSS = `.vw-stage{background:linear-gradient(160deg,var(--vw-side),var(--vw-bg) 58%);background-attachment:fixed;display:grid;place-items:center;padding:24px;min-height:100dvh}
 .vw-auth{width:min(100%,580px);min-width:0}
 .vw-auth-top{margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -34,16 +38,22 @@ export const AUTH_CSS = `.vw-stage{background:linear-gradient(160deg,var(--vw-si
 .vw-scope b{font-size:var(--vw-text-md)}
 .vw-scope code{font:11px/1.55 var(--vw-font-mono);color:var(--vw-muted);margin-left:auto;white-space:nowrap}
 .vw-scope em{font-weight:400;color:var(--vw-muted);font-size:var(--vw-text-xs);margin-left:5px;font-style:normal}
+.vw-scope-id{font:var(--vw-text-xs)/1.55 var(--vw-font-mono);color:var(--vw-muted);margin-left:auto;white-space:nowrap}
+.vw-group{border:0;padding:0;margin:0;min-width:0}
+.vw-group>legend{padding:0;margin:19px 0 7px;font-size:var(--vw-text-md);font-weight:700;letter-spacing:-.02em}
 .vw-caution{color:var(--vw-warning);font-size:var(--vw-text-sm);background:color-mix(in srgb,var(--vw-warning) 8%,transparent);padding:10px 12px;border-radius:var(--vw-radius-md);margin:0}
 .vw-alert{margin:0;font-size:var(--vw-text-sm);color:var(--vw-danger);background:color-mix(in srgb,var(--vw-danger) 8%,transparent);padding:10px 12px;border-radius:var(--vw-radius-md)}
 .vw-auth .vw-actions{gap:10px;margin-top:17px}
 .vw-auth .vw-actions .vw-btn{flex:1;min-height:var(--vw-tap)}
+.vw-auth .vw-actions .vw-first{order:-1}
 .vw-result .vw-tile{margin-bottom:18px}
 .vw-result p+p{margin-top:10px}
 @media (max-width:740px){.vw-stage{padding:16px 12px;align-items:start}
 .vw-auth-top .vw-brand{font-size:17px}
 .vw-scope code{display:none}
-.vw-scope{gap:10px;padding:11px 0}
+.vw-scope{gap:10px;padding:11px 0;flex-wrap:wrap}
+.vw-scope-copy{flex:1 1 0}
+.vw-scope-id{flex-basis:100%;margin-left:29px;white-space:normal;overflow-wrap:anywhere}
 .vw-auth-card{padding:18px;border-radius:var(--vw-radius-lg)}
 .vw-auth .vw-actions .vw-btn{padding:10px 6px;font-size:var(--vw-text-md);min-width:105px}
 :where(.vw-auth) p{font-size:var(--vw-text-sm)}
