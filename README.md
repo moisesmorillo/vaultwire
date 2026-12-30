@@ -175,6 +175,8 @@ Vaultwire is not in the Obsidian community catalog yet. Install it with [BRAT](h
 4. If another sync tool still manages this vault, make a dated local backup. Turn on **Coexistence mode** before Connect.
 5. Click **Connect** and approve the device in the browser. Sync starts after authorization unless this device has a saved local Pause. Use **Resume** only to continue a paused device.
 
+The settings tab shows the sync state first, then the sections **Connection**, **Sync** and **Categories**. It uses the language of Obsidian, in English or Spanish. The **Theme** setting changes the colors of this tab only, on this device only. **Match Obsidian** follows your Obsidian theme.
+
 ## First sync and moving an existing vault
 
 When the first device connects, Vaultwire imports supported local files if the service has no files. If the service already has files and this device is empty, Vaultwire hydrates it after authorization. Unsupported paths stay out of sync.

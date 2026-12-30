@@ -102,6 +102,29 @@ describe("production plugin artifact", () => {
 		]);
 	});
 
+	it("ships the focus, touch, motion and contrast rules of the tab", () => {
+		const styles = readFileSync(resolve(outputDirectory, "styles.css"), "utf8");
+		expect(styles).toContain(
+			".vaultwire-ui .vw-link:focus-visible{outline:2px solid var(--vw-accent)",
+		);
+		expect(styles).toContain(".vaultwire-ui .vw-btn:focus-visible");
+		expect(styles).toMatch(
+			/@media \(pointer:coarse\)\{[^@]*\.vaultwire-ui \.vw-link\{min-height:var\(--vw-tap\)\}/,
+		);
+		expect(styles).toMatch(/@media \(prefers-reduced-motion:\s*reduce\)/);
+		// The plugin buttons take the height of the Obsidian controls (finding F9).
+		expect(styles).toContain(
+			".vaultwire-ui .vw-plug .vw-btn{min-height:var(--input-height,30px)",
+		);
+		// Only a selected theme sets Obsidian variables, and only inside the scope.
+		const hostVariableRules = styles
+			.split("}")
+			.filter((rule) => /\{[^{]*(?:^|[;{])--(?!vw-)[a-z-]+:/.test(rule));
+		expect(hostVariableRules.length).toBeGreaterThan(0);
+		for (const rule of hostVariableRules)
+			expect(rule.trim()).toMatch(/^\.vaultwire-ui\[data-vw-theme\]/);
+	});
+
 	it("keeps the stylesheet text out of the script bundle", async () => {
 		await buildPlugin();
 		const bundle = readFileSync(resolve(outputDirectory, "main.js"), "utf8");
