@@ -1,0 +1,639 @@
+/**
+ * Owner console API `/owner/api/v1/*`: JSON routes for the browser application of the owner
+ * console. This file holds the guards that every route shares and the routes of clients,
+ * measurements, backups and blob collection. `owner-api-memory.ts` holds the memory routes.
+ *
+ * Guards of every route: a verified Cloudflare Access owner (`401`) and the canonical service
+ * origin (`404`). A change is a `POST` with a JSON object body. It also needs the service origin
+ * in the `Origin` header (`403`), and one CSRF state from `POST /csrf` in the
+ * `x-vaultwire-csrf` header. A read never writes CSRF state.
+ * @packageDocumentation
+ */
+import {
+	BlobGcOperationFailureSchema,
+	BlobGcStatusSchema,
+	ExportOperationResultSchema,
+	ListClientsResultSchema,
+	MeasurementResponseSchema,
+	OWNER_API_CSRF_HEADER,
+	OWNER_API_PREFIX,
+	OwnerApiBlobGcSchema,
+	OwnerApiClientGrantsSchema,
+	OwnerApiCsrfSchema,
+	OwnerApiDoneSchema,
+	type OwnerApiErrorCode,
+	OwnerApiErrorSchema,
+	OwnerApiExportsSchema,
+	OwnerApiRenameRequestSchema,
+	OwnerApiSessionSchema,
+	type OwnerClientSchema,
+	OwnerExportRequestSchema,
+} from "@vaultwire/protocol";
+import type {
+	ClientRegistryGateway,
+	OwnerCleanupExternalCallBudget,
+} from "@worker/application/clients";
+import {
+	consumeOwnerCsrf,
+	listClientGrants,
+	listClients,
+	removeClient,
+	renameClient,
+	revokeClient,
+	storeOwnerCsrf,
+} from "@worker/application/clients";
+import { readSlotCapacitySnapshot } from "@worker/application/read-budget";
+import type { Env } from "@worker/env";
+import { verifyOwnerAccess } from "@worker/infrastructure/auth/access";
+import { createProviderGrantCleanup } from "@worker/infrastructure/auth/oauth";
+import {
+	isCanonicalOwnerOrigin,
+	isSameOrigin,
+	isUuid,
+	OWNER_BROWSER_COOKIE,
+	OWNER_STATE_TTL_MS,
+	ownerServiceMetadata,
+	readCookie,
+} from "@worker/transport/owner-http";
+import type { Context, Hono } from "hono";
+import type { z } from "zod";
+
+/** Cap provider KV calls and registry RPCs of one revoke request, including its CSRF call. */
+const CLEANUP_EXTERNAL_CALL_LIMIT = 48;
+
+/** Largest JSON body of an ordinary change, in bytes. */
+const API_BODY_LIMIT = 4_096;
+
+/** Headers of every API response. No response can be stored or read as another type. */
+const API_HEADERS = {
+	"content-type": "application/json; charset=utf-8",
+	"cache-control": "no-store",
+	"x-content-type-options": "nosniff",
+} as const;
+
+/** Hono context of an owner route. */
+export type OwnerApiContext = Context<{ Bindings: Env }>;
+
+/** One request that passed the guards of its route. */
+export interface OwnerApiCall {
+	/** Worker environment. */
+	env: Env;
+	/** Original request. */
+	request: Request;
+	/** Verified owner subject. */
+	owner: string;
+}
+
+/** Resolve the registry that stores clients and CSRF states. */
+export type OwnerApiRegistryResolver = (
+	env: Env,
+	request: Request,
+) => ClientRegistryGateway;
+
+/** Owner operations that the routes of this file call. An absent gateway answers `503`. */
+export interface OwnerApiGateways {
+	/** Registry of clients, grants and CSRF states. */
+	registry: OwnerApiRegistryResolver;
+	/** Daily measurements of the configured Vault. `null` when the subject is not the owner. */
+	measurements?: (
+		env: Env,
+		request: Request,
+	) => {
+		/** Read the measurements of the current UTC day after the Vault checks the subject. */
+		readMeasurements(ownerSubject: string): Promise<unknown | null>;
+	};
+	/** Packed exports of the configured Vault. */
+	exports?: (
+		env: Env,
+		request: Request,
+	) => {
+		/** Start or replay the export with the identity `createdAt`. `null` for another subject. */
+		start(ownerSubject: string, createdAt: string): Promise<unknown | null>;
+		/** List the completed and the failed exports, newest first. `null` for another subject. */
+		list(ownerSubject: string): Promise<readonly unknown[] | null>;
+	};
+	/** Blob collection of the configured Vault. */
+	blobGc?: (
+		env: Env,
+		request: Request,
+	) => {
+		/** Measure the unreferenced blobs. It changes no mark. It throws when the inventory fails. */
+		preview(ownerSubject: string): Promise<unknown | null>;
+		/** Read the durable phase and the mark totals. */
+		status(ownerSubject: string): Promise<unknown | null>;
+		/** Start or continue one bounded collection batch. It throws when the batch fails. */
+		collect(ownerSubject: string): Promise<unknown | null>;
+	};
+}
+
+/** Build a JSON response. `schema` checks the body, so a route cannot send an unknown shape. */
+export function apiJson<Schema extends z.ZodType>(
+	schema: Schema,
+	body: z.input<Schema>,
+	status = 200,
+	headers: Record<string, string> = {},
+): Response {
+	return new Response(JSON.stringify(schema.parse(body)), {
+		status,
+		headers: { ...API_HEADERS, ...headers },
+	});
+}
+
+/** Build the error response of one code. `message` is fixed English text, never request data. */
+export function apiError(
+	status: number,
+	code: OwnerApiErrorCode,
+	message: string,
+	limit?: string,
+): Response {
+	return apiJson(
+		OwnerApiErrorSchema,
+		limit === undefined ? { code, message } : { code, message, limit },
+		status,
+	);
+}
+
+/** Shared error responses, by name. Each call makes a new response. */
+export const apiRefusal = {
+	/** No verified Access owner. */
+	unauthorized: () => apiError(401, "unauthorized", "Unauthorized"),
+	/** Another origin, or a subject that the Vault refused. */
+	forbidden: () => apiError(403, "forbidden", "Forbidden"),
+	/** Another host, an unknown target or a feature that is off. */
+	notFound: () => apiError(404, "not_found", "Not found"),
+	/** A gateway is absent or failed. */
+	unavailable: () => apiError(503, "unavailable", "Unavailable"),
+	/** The body, the CSRF header or the browser cookie is absent or malformed. */
+	invalidForm: () => apiError(400, "invalid_form", "Invalid owner form"),
+	/** The CSRF state is unknown, used or expired. */
+	csrfRejected: () => apiError(403, "csrf_rejected", "Invalid owner form"),
+} as const;
+
+/** Check the guards of a read. Gives the call, or the refusal to send. */
+export async function authorizeRead(
+	context: OwnerApiContext,
+): Promise<OwnerApiCall | Response> {
+	const request = context.req.raw;
+	const identity = await verifyOwnerAccess(request, context.env);
+	if (!identity) return apiRefusal.unauthorized();
+	if (!isCanonicalOwnerOrigin(request, context.env))
+		return apiRefusal.notFound();
+	return { env: context.env, request, owner: identity.subject };
+}
+
+/**
+ * Check the origin and the owner of a change. The origin check comes first, so a request from
+ * another site learns nothing about the session. The CSRF state is a separate step, because some
+ * routes answer a used state with the current facts.
+ */
+export async function authorizeChange(
+	context: OwnerApiContext,
+): Promise<OwnerApiCall | Response> {
+	const request = context.req.raw;
+	if (!isSameOrigin(request, context.env)) return apiRefusal.forbidden();
+	const identity = await verifyOwnerAccess(request, context.env);
+	if (!identity) return apiRefusal.unauthorized();
+	return { env: context.env, request, owner: identity.subject };
+}
+
+/**
+ * Read the JSON object body of a change, at most `limit` bytes. `null` for another content type,
+ * a body past the limit, invalid UTF-8, invalid JSON, or a value that is not a plain object.
+ */
+export async function readJsonBody(
+	request: Request,
+	limit = API_BODY_LIMIT,
+): Promise<Record<string, unknown> | null> {
+	if (
+		request.headers.get("content-type")?.split(";", 1)[0]?.trim() !==
+		"application/json"
+	)
+		return null;
+	const declared = request.headers.get("content-length");
+	if (
+		declared !== null &&
+		(!/^\d+$/.test(declared) || Number(declared) > limit)
+	)
+		return null;
+	const reader = request.body?.getReader();
+	if (!reader) return null;
+	const chunks: Uint8Array[] = [];
+	let byteLength = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			byteLength += value.byteLength;
+			if (byteLength > limit) {
+				await reader.cancel();
+				return null;
+			}
+			chunks.push(value);
+		}
+		const bytes = new Uint8Array(byteLength);
+		let offset = 0;
+		for (const chunk of chunks) {
+			bytes.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		const parsed: unknown = JSON.parse(
+			new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+		);
+		return parsed !== null &&
+			typeof parsed === "object" &&
+			!Array.isArray(parsed)
+			? (parsed as Record<string, unknown>)
+			: null;
+	} catch {
+		return null;
+	} finally {
+		reader.releaseLock();
+	}
+}
+
+/**
+ * The CSRF state of a change and the browser that it belongs to. `null` when the header or the
+ * browser cookie is absent or is not a UUID.
+ */
+export function readCsrf(
+	request: Request,
+): { browserId: string; state: string } | null {
+	const state = request.headers.get(OWNER_API_CSRF_HEADER);
+	const browserId = readCookie(request, OWNER_BROWSER_COOKIE);
+	return state && browserId && isUuid(state) && isUuid(browserId)
+		? { browserId, state }
+		: null;
+}
+
+/** Consume the CSRF state of `call`. `false` when it is malformed, unknown, used or expired. */
+export async function consumeCsrf(
+	call: OwnerApiCall,
+	registry: OwnerApiRegistryResolver,
+): Promise<boolean> {
+	const csrf = readCsrf(call.request);
+	if (!csrf) return false;
+	return consumeOwnerCsrf(registry(call.env, call.request), {
+		owner_subject: call.owner,
+		browser_id: csrf.browserId,
+		state: csrf.state,
+		now: Date.now(),
+	});
+}
+
+/**
+ * Run the common start of a change: origin, owner, JSON body of at most `limit` bytes, then the
+ * CSRF state. `400` for a malformed body, header or cookie, and `403` for a rejected state.
+ * `available` is `false` when the gateway of the route is absent. That check comes before the
+ * body, as on the retired pages.
+ */
+export async function beginChange(
+	context: OwnerApiContext,
+	registry: OwnerApiRegistryResolver,
+	available = true,
+	limit = API_BODY_LIMIT,
+): Promise<{ call: OwnerApiCall; body: Record<string, unknown> } | Response> {
+	const call = await authorizeChange(context);
+	if (call instanceof Response) return call;
+	if (!available) return apiRefusal.unavailable();
+	const body = await readJsonBody(call.request, limit);
+	if (!body || !readCsrf(call.request)) return apiRefusal.invalidForm();
+	if (!(await consumeCsrf(call, registry))) return apiRefusal.csrfRejected();
+	return { call, body };
+}
+
+/** Answer `503` when a route throws. A Vault or storage failure never becomes a bare `500`. */
+export function guarded(
+	handler: (context: OwnerApiContext) => Promise<Response>,
+	failure: () => Response = apiRefusal.unavailable,
+): (context: OwnerApiContext) => Promise<Response> {
+	return async (context) => {
+		try {
+			return await handler(context);
+		} catch {
+			return failure();
+		}
+	};
+}
+
+/** The blob collection failure body of the retired page, with its retry hint. */
+function blobGcFailure(): Response {
+	return apiJson(
+		BlobGcOperationFailureSchema,
+		{ kind: "blob_gc_unavailable", retry_after_seconds: 1 },
+		503,
+		{ "retry-after": "1" },
+	);
+}
+
+/** Find one client in at most 32 bounded registry pages. `null` when no page has it. */
+async function findListedClient(
+	registry: ClientRegistryGateway,
+	ownerSubject: string,
+	clientId: string,
+): Promise<z.infer<typeof OwnerClientSchema> | null> {
+	let cursor: string | undefined;
+	for (let pageNumber = 0; pageNumber < 32; pageNumber += 1) {
+		const page = await registry.listClients(ownerSubject, cursor);
+		const client = page.clients.find(
+			(candidate) => candidate.client_id === clientId,
+		);
+		if (client) return client;
+		if (page.next_cursor === null || page.next_cursor === cursor) return null;
+		cursor = page.next_cursor;
+	}
+	return null;
+}
+
+/**
+ * Register the API routes of the session, the CSRF state, clients, measurements, backups and
+ * blob collection.
+ *
+ * - `GET /session`, `POST /csrf`.
+ * - `GET /clients?cursor=`, `GET /clients/:clientId/grants?cursor=`.
+ * - `POST /clients/:clientId/rename` (`400 invalid_client_name`, `404 client_not_found`),
+ *   `POST /clients/:clientId/revoke` (`503 oauth_cleanup_unavailable`, `404 client_not_found`),
+ *   `POST /clients/:clientId/remove` (`409 client_removal_blocked`).
+ * - `GET /measurements`: the body of `GET /owner/measurements?format=json`.
+ * - `GET /exports`, `POST /exports` (the state of the started export).
+ * - `GET /blob-gc`, `POST /blob-gc` (one bounded batch). Both keep the `503` body
+ *   `blob_gc_unavailable` with `retry-after`.
+ */
+export function registerOwnerApiRoutes(
+	app: Hono<{ Bindings: Env }>,
+	gateways: OwnerApiGateways,
+): void {
+	const { registry } = gateways;
+	/** Full path of one API route. */
+	const path = (route: string) => `${OWNER_API_PREFIX}${route}`;
+
+	app.get(
+		path("/session"),
+		guarded(async (context) => {
+			const call = await authorizeRead(context);
+			if (call instanceof Response) return call;
+			const service = ownerServiceMetadata(call.env);
+			return apiJson(OwnerApiSessionSchema, {
+				service: {
+					host: service.serviceHost ?? null,
+					worker_version: service.workerVersion ?? "unknown",
+				},
+				memory_enabled: service.memoryEnabled === true,
+			});
+		}),
+	);
+
+	app.post(
+		path("/csrf"),
+		guarded(async (context) => {
+			const call = await authorizeChange(context);
+			if (call instanceof Response) return call;
+			const cookie = readCookie(call.request, OWNER_BROWSER_COOKIE);
+			const browserId = cookie && isUuid(cookie) ? cookie : crypto.randomUUID();
+			const csrf = crypto.randomUUID();
+			await storeOwnerCsrf(registry(call.env, call.request), {
+				owner_subject: call.owner,
+				browser_id: browserId,
+				state: csrf,
+				expires_at: Date.now() + OWNER_STATE_TTL_MS,
+			});
+			return apiJson(OwnerApiCsrfSchema, { csrf }, 200, {
+				"set-cookie": `${OWNER_BROWSER_COOKIE}=${browserId}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=600`,
+			});
+		}),
+	);
+
+	app.get(
+		path("/clients"),
+		guarded(async (context) => {
+			const call = await authorizeRead(context);
+			if (call instanceof Response) return call;
+			return apiJson(
+				ListClientsResultSchema,
+				await listClients(
+					registry(call.env, call.request),
+					call.owner,
+					context.req.query("cursor"),
+				),
+			);
+		}),
+	);
+
+	app.get(
+		path("/clients/:clientId/grants"),
+		guarded(async (context) => {
+			const call = await authorizeRead(context);
+			if (call instanceof Response) return call;
+			const clients = registry(call.env, call.request);
+			const clientId = context.req.param("clientId");
+			const [page, client] = await Promise.all([
+				listClientGrants(
+					clients,
+					call.owner,
+					clientId,
+					context.req.query("cursor"),
+				),
+				findListedClient(clients, call.owner, clientId),
+			]);
+			return apiJson(OwnerApiClientGrantsSchema, { ...page, client });
+		}),
+	);
+
+	app.post(
+		path("/clients/:clientId/rename"),
+		guarded(async (context) => {
+			const begun = await beginChange(context, registry);
+			if (begun instanceof Response) return begun;
+			const { call, body } = begun;
+			const rename = OwnerApiRenameRequestSchema.safeParse(body);
+			if (!rename.success)
+				return apiError(400, "invalid_client_name", "Invalid client name");
+			const renamed = await renameClient(
+				registry(call.env, call.request),
+				call.owner,
+				context.req.param("clientId"),
+				rename.data.name,
+			);
+			return renamed
+				? apiJson(OwnerApiDoneSchema, { ok: true })
+				: apiError(404, "client_not_found", "Client not found");
+		}),
+	);
+
+	app.post(
+		path("/clients/:clientId/remove"),
+		guarded(async (context) => {
+			const begun = await beginChange(context, registry);
+			if (begun instanceof Response) return begun;
+			const { call } = begun;
+			const removed = await removeClient(
+				registry(call.env, call.request),
+				call.owner,
+				context.req.param("clientId"),
+			);
+			return removed
+				? apiJson(OwnerApiDoneSchema, { ok: true })
+				: apiError(
+						409,
+						"client_removal_blocked",
+						"Client removal needs revocation and complete provider cleanup",
+					);
+		}),
+	);
+
+	app.post(
+		path("/clients/:clientId/revoke"),
+		guarded(async (context) => {
+			const begun = await beginChange(context, registry);
+			if (begun instanceof Response) return begun;
+			const { call } = begun;
+			// The CSRF call already spent one external call of this request.
+			const budget: OwnerCleanupExternalCallBudget = {
+				remainingCalls: CLEANUP_EXTERNAL_CALL_LIMIT - 1,
+			};
+			if (!call.env.OAUTH_KV)
+				return apiError(
+					503,
+					"oauth_cleanup_unavailable",
+					"OAuth cleanup is unavailable",
+				);
+			const result = await revokeClient(
+				registry(call.env, call.request),
+				createProviderGrantCleanup(call.env),
+				call.owner,
+				context.req.param("clientId"),
+				budget,
+			);
+			return result
+				? apiJson(OwnerApiDoneSchema, { ok: true })
+				: apiError(404, "client_not_found", "Client not found");
+		}),
+	);
+
+	app.get(
+		path("/measurements"),
+		guarded(async (context) => {
+			const call = await authorizeRead(context);
+			if (call instanceof Response) return call;
+			if (!gateways.measurements) return apiRefusal.unavailable();
+			const response = await gateways
+				.measurements(call.env, call.request)
+				.readMeasurements(call.owner);
+			if (!response) return apiRefusal.forbidden();
+			return apiJson(MeasurementResponseSchema, {
+				...(response as z.input<typeof MeasurementResponseSchema>),
+				worker_isolate: readSlotCapacitySnapshot(),
+			});
+		}),
+	);
+
+	app.get(
+		path("/exports"),
+		guarded(async (context) => {
+			const call = await authorizeRead(context);
+			if (call instanceof Response) return call;
+			if (!gateways.exports) return apiRefusal.unavailable();
+			const observed = await gateways
+				.exports(call.env, call.request)
+				.list(call.owner);
+			if (!observed) return apiRefusal.forbidden();
+			const results = ExportOperationResultSchema.array().parse(observed);
+			const nextRun = new Date(Date.now());
+			nextRun.setUTCHours(nextRun.getUTCHours() + 1, 0, 0, 0);
+			return apiJson(OwnerApiExportsSchema, {
+				next_run: nextRun.toISOString(),
+				snapshots: results.flatMap((result) =>
+					result.status === "complete" && result.size !== null
+						? [
+								{
+									epoch: result.epoch,
+									created_at: result.created_at,
+									size: result.size,
+									download_url: `/owner/exports/${encodeURIComponent(result.epoch)}/${encodeURIComponent(result.created_at)}/download`,
+								},
+							]
+						: [],
+				),
+				failed: results
+					.filter((result) => result.status === "failed")
+					.map((result) => ({
+						created_at: result.created_at,
+						kind: result.failure?.kind ?? ("unknown" as const),
+					})),
+			});
+		}),
+	);
+
+	app.post(
+		path("/exports"),
+		guarded(async (context) => {
+			const begun = await beginChange(
+				context,
+				registry,
+				gateways.exports !== undefined,
+			);
+			if (begun instanceof Response) return begun;
+			const { call } = begun;
+			if (!gateways.exports) return apiRefusal.unavailable();
+			const identity = OwnerExportRequestSchema.parse({
+				created_at: new Date().toISOString(),
+			});
+			const result = await gateways
+				.exports(call.env, call.request)
+				.start(call.owner, identity.created_at);
+			if (!result) return apiRefusal.forbidden();
+			return apiJson(
+				ExportOperationResultSchema,
+				result as z.input<typeof ExportOperationResultSchema>,
+			);
+		}),
+	);
+
+	app.get(
+		path("/blob-gc"),
+		guarded(async (context) => {
+			const call = await authorizeRead(context);
+			if (call instanceof Response) return call;
+			if (!gateways.blobGc) return apiRefusal.unavailable();
+			try {
+				const gateway = gateways.blobGc(call.env, call.request);
+				const [preview, status] = await Promise.all([
+					gateway.preview(call.owner),
+					gateway.status(call.owner),
+				]);
+				if (!preview || !status) return apiRefusal.forbidden();
+				return apiJson(OwnerApiBlobGcSchema, {
+					preview,
+					status,
+				} as z.input<typeof OwnerApiBlobGcSchema>);
+			} catch {
+				return blobGcFailure();
+			}
+		}),
+	);
+
+	app.post(
+		path("/blob-gc"),
+		guarded(async (context) => {
+			const begun = await beginChange(
+				context,
+				registry,
+				gateways.blobGc !== undefined,
+			);
+			if (begun instanceof Response) return begun;
+			const { call } = begun;
+			if (!gateways.blobGc) return apiRefusal.unavailable();
+			try {
+				const status = await gateways
+					.blobGc(call.env, call.request)
+					.collect(call.owner);
+				if (!status) return apiRefusal.forbidden();
+				return apiJson(
+					BlobGcStatusSchema,
+					status as z.input<typeof BlobGcStatusSchema>,
+				);
+			} catch {
+				return blobGcFailure();
+			}
+		}),
+	);
+}

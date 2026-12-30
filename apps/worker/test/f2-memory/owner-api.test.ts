@@ -1,0 +1,768 @@
+import { env } from "cloudflare:test";
+import {
+	ListClientsResultSchema,
+	MeasurementResponseSchema,
+	OwnerApiBlobGcSchema,
+	OwnerApiClientGrantsSchema,
+	OwnerApiCsrfSchema,
+	OwnerApiErrorSchema,
+	OwnerApiExportsSchema,
+	OwnerApiSessionSchema,
+} from "@vaultwire/protocol";
+import type { ClientRegistryGateway } from "@worker/application/clients";
+import type { Env } from "@worker/env";
+import {
+	call,
+	memoryEnv,
+	ORIGIN,
+	ownerAssertion,
+	vaultOf,
+} from "@worker/test-fixtures/f2-memory-oauth";
+import {
+	type ApiSession,
+	apiGet,
+	apiPost,
+	openApiSession,
+} from "@worker/test-fixtures/owner-api";
+import { createOwnerHandler } from "@worker/transport/owner";
+import { WORKER_VERSION } from "@worker/transport/owner-pages/version";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
+
+/** An isolated environment without memory. */
+function plainEnv(): Env {
+	return memoryEnv(env, false);
+}
+
+/** Parse an error body and return its code. */
+async function errorCode(response: Response): Promise<string> {
+	return OwnerApiErrorSchema.parse(await response.json()).code;
+}
+
+/** Register one synthetic client with one grant and return its client ID. */
+async function seedClient(bindings: Env, name: string): Promise<string> {
+	const clientId = `client-${crypto.randomUUID()}`;
+	const stub = vaultOf(bindings);
+	const consent = await stub.beginClientConsent(
+		"synthetic-owner",
+		clientId,
+		name,
+		"agent",
+	);
+	expect(
+		await stub.registerClientGrant({
+			owner_subject: "synthetic-owner",
+			client_id: clientId,
+			grant_id: `grant-${crypto.randomUUID()}`,
+			generation: consent.generation,
+			consent_id: consent.consent_id,
+		}),
+	).toBe(true);
+	return clientId;
+}
+
+/** Call an owner handler that uses fake gateways. */
+async function direct(
+	handler: ExportedHandler<Env>,
+	path: string,
+	init: RequestInit = {},
+	bindings: Env = env,
+): Promise<Response> {
+	if (!handler.fetch) throw new Error("The owner handler has no fetch entry");
+	return handler.fetch(
+		new Request(`${ORIGIN}${path}`, init) as Request<
+			unknown,
+			IncomingRequestCfProperties
+		>,
+		bindings,
+		{} as ExecutionContext,
+	);
+}
+
+/** A registry that accepts each CSRF state and records the calls. */
+function fakeRegistry() {
+	return {
+		storeOwnerCsrf: vi.fn(async () => undefined),
+		consumeOwnerCsrf: vi.fn(async () => true),
+	};
+}
+
+/** Headers of a change that a fake registry accepts. */
+function changeHeaders(assertion: string): Record<string, string> {
+	return {
+		"Cf-Access-Jwt-Assertion": assertion,
+		Origin: ORIGIN,
+		Cookie: `__Host-oab-owner=${crypto.randomUUID()}`,
+		"x-vaultwire-csrf": crypto.randomUUID(),
+		"content-type": "application/json",
+	};
+}
+
+describe("owner console API guards", () => {
+	it("refuses each read without a verified owner and stores nothing", async () => {
+		const bindings = plainEnv();
+		for (const path of [
+			"/session",
+			"/clients",
+			"/clients/x/grants",
+			"/measurements",
+			"/exports",
+			"/blob-gc",
+			"/memory",
+			"/memory/records?scope=general",
+			"/memory/import?project=x",
+		]) {
+			const response = await call(bindings, `/owner/api/v1${path}`);
+			expect(response.status, path).toBe(401);
+			expect(response.headers.get("cache-control")).toBe("no-store");
+			expect(response.headers.get("content-type")).toBe(
+				"application/json; charset=utf-8",
+			);
+			expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+			expect(response.headers.get("set-cookie")).toBeNull();
+			expect(await errorCode(response)).toBe("unauthorized");
+		}
+		const forged = await call(bindings, "/owner/api/v1/clients", {
+			headers: { "Cf-Access-Jwt-Assertion": "forged" },
+		});
+		expect(forged.status).toBe(401);
+	});
+
+	it("refuses a read on another host with 404", async () => {
+		const assertion = await ownerAssertion();
+		const registry = fakeRegistry();
+		const handler = createOwnerHandler(
+			() => registry as unknown as ClientRegistryGateway,
+		);
+		const response = await direct(
+			handler,
+			"/owner/api/v1/session",
+			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+			{ ...env, SERVICE_ORIGIN: "https://other.test" },
+		);
+		// The Access audience still matches, so only the origin check refuses.
+		expect(response.status).toBe(404);
+		expect(await errorCode(response)).toBe("not_found");
+	});
+
+	it("checks the origin of a change before the owner", async () => {
+		const bindings = plainEnv();
+		const assertion = await ownerAssertion();
+		for (const path of [
+			"/csrf",
+			"/clients/x/rename",
+			"/clients/x/revoke",
+			"/clients/x/remove",
+			"/exports",
+			"/blob-gc",
+		]) {
+			const crossSite = await call(bindings, `/owner/api/v1${path}`, {
+				method: "POST",
+				headers: {
+					"Cf-Access-Jwt-Assertion": assertion,
+					Origin: "https://attacker.test",
+					"content-type": "application/json",
+				},
+				body: "{}",
+			});
+			expect(crossSite.status, path).toBe(403);
+			expect(await errorCode(crossSite)).toBe("forbidden");
+			const noOrigin = await call(bindings, `/owner/api/v1${path}`, {
+				method: "POST",
+				headers: {
+					"Cf-Access-Jwt-Assertion": assertion,
+					"content-type": "application/json",
+				},
+				body: "{}",
+			});
+			expect(noOrigin.status, path).toBe(403);
+			const anonymous = await call(bindings, `/owner/api/v1${path}`, {
+				method: "POST",
+				headers: { Origin: ORIGIN, "content-type": "application/json" },
+				body: "{}",
+			});
+			expect(anonymous.status, path).toBe(401);
+			expect(await errorCode(anonymous)).toBe("unauthorized");
+		}
+	});
+
+	it("refuses a change without a well-formed body, state or browser cookie", async () => {
+		const bindings = plainEnv();
+		const session = await openApiSession(bindings);
+		const csrf = await session.csrf();
+		const base = {
+			"Cf-Access-Jwt-Assertion": session.assertion,
+			Origin: ORIGIN,
+		};
+		const attempts: [string, Record<string, string>, string][] = [
+			[
+				"no state header",
+				{ ...base, Cookie: session.cookie, "content-type": "application/json" },
+				"{}",
+			],
+			[
+				"no cookie",
+				{
+					...base,
+					"x-vaultwire-csrf": csrf,
+					"content-type": "application/json",
+				},
+				"{}",
+			],
+			[
+				"form body",
+				{
+					...base,
+					Cookie: session.cookie,
+					"x-vaultwire-csrf": csrf,
+					"content-type": "application/x-www-form-urlencoded",
+				},
+				"csrf=x",
+			],
+			[
+				"array body",
+				{
+					...base,
+					Cookie: session.cookie,
+					"x-vaultwire-csrf": csrf,
+					"content-type": "application/json",
+				},
+				"[]",
+			],
+			[
+				"large body",
+				{
+					...base,
+					Cookie: session.cookie,
+					"x-vaultwire-csrf": csrf,
+					"content-type": "application/json",
+				},
+				JSON.stringify({ name: "x".repeat(5000) }),
+			],
+			[
+				"malformed state",
+				{
+					...base,
+					Cookie: session.cookie,
+					"x-vaultwire-csrf": "not-a-uuid",
+					"content-type": "application/json",
+				},
+				"{}",
+			],
+		];
+		for (const [label, headers, body] of attempts) {
+			const response = await call(bindings, "/owner/api/v1/clients/x/rename", {
+				method: "POST",
+				headers,
+				body,
+			});
+			expect(response.status, label).toBe(400);
+			expect(await errorCode(response)).toBe("invalid_form");
+		}
+		// None of the malformed requests used the state.
+		const unknown = await call(bindings, "/owner/api/v1/clients/x/rename", {
+			method: "POST",
+			headers: {
+				...base,
+				Cookie: session.cookie,
+				"x-vaultwire-csrf": crypto.randomUUID(),
+				"content-type": "application/json",
+			},
+			body: JSON.stringify({ name: "x" }),
+		});
+		expect(unknown.status).toBe(403);
+		expect(await errorCode(unknown)).toBe("csrf_rejected");
+	});
+
+	it("binds a state to its browser, uses it one time and sets an HttpOnly cookie", async () => {
+		const bindings = plainEnv();
+		const clientId = await seedClient(bindings, "First name");
+		const assertion = await ownerAssertion();
+		const issued = await call(bindings, "/owner/api/v1/csrf", {
+			method: "POST",
+			headers: { "Cf-Access-Jwt-Assertion": assertion, Origin: ORIGIN },
+		});
+		expect(issued.status).toBe(200);
+		expect(issued.headers.get("cache-control")).toBe("no-store");
+		const setCookie = issued.headers.get("set-cookie") ?? "";
+		expect(setCookie).toMatch(
+			/^__Host-oab-owner=[0-9a-f-]{36}; Secure; HttpOnly; SameSite=Strict; Path=\/; Max-Age=600$/,
+		);
+		const cookie = setCookie.split(";")[0] ?? "";
+		const { csrf } = OwnerApiCsrfSchema.parse(await issued.json());
+		/** Send one rename with the issued state and `browser` as the cookie. */
+		const rename = (browser: string) =>
+			call(bindings, `/owner/api/v1/clients/${clientId}/rename`, {
+				method: "POST",
+				headers: {
+					"Cf-Access-Jwt-Assertion": assertion,
+					Origin: ORIGIN,
+					Cookie: browser,
+					"x-vaultwire-csrf": csrf,
+					"content-type": "application/json",
+				},
+				body: JSON.stringify({ name: "Second name" }),
+			});
+		const otherBrowser = await rename(
+			`__Host-oab-owner=${crypto.randomUUID()}`,
+		);
+		expect(otherBrowser.status).toBe(403);
+		const first = await rename(cookie);
+		expect(first.status).toBe(200);
+		expect(await first.json()).toEqual({ ok: true });
+		const replay = await rename(cookie);
+		expect(replay.status).toBe(403);
+		expect(await errorCode(replay)).toBe("csrf_rejected");
+	});
+
+	it("keeps the browser cookie of a valid session and replaces a malformed one", async () => {
+		const bindings = plainEnv();
+		const assertion = await ownerAssertion();
+		const browser = crypto.randomUUID();
+		const kept = await call(bindings, "/owner/api/v1/csrf", {
+			method: "POST",
+			headers: {
+				"Cf-Access-Jwt-Assertion": assertion,
+				Origin: ORIGIN,
+				Cookie: `__Host-oab-owner=${browser}`,
+			},
+		});
+		expect(kept.headers.get("set-cookie")).toContain(browser);
+		const replaced = await call(bindings, "/owner/api/v1/csrf", {
+			method: "POST",
+			headers: {
+				"Cf-Access-Jwt-Assertion": assertion,
+				Origin: ORIGIN,
+				Cookie: "__Host-oab-owner=<script>",
+			},
+		});
+		expect(replaced.status).toBe(200);
+		expect(replaced.headers.get("set-cookie")).not.toContain("<script>");
+	});
+
+	it("lets a page that stayed open more than ten minutes and a second tab act", async () => {
+		const bindings = plainEnv();
+		const clientId = await seedClient(bindings, "Old name");
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(Date.UTC(2026, 11, 30, 12, 0, 0));
+		const firstTab: ApiSession = await openApiSession(bindings);
+		const stale = await firstTab.csrf();
+		vi.setSystemTime(Date.UTC(2026, 11, 30, 12, 11, 0));
+		// The state that the page requested eleven minutes ago is too old.
+		const expired = await firstTab.send(
+			`/clients/${clientId}/rename`,
+			{ name: "Too late" },
+			stale,
+		);
+		expect(expired.status).toBe(403);
+		// The application requests a new state immediately before each change.
+		const afterWait = await apiPost(firstTab, `/clients/${clientId}/rename`, {
+			name: "After the wait",
+		});
+		expect(afterWait.status).toBe(200);
+		// A second tab of the same browser shares the cookie and replaces the state.
+		const secondTab: ApiSession = { ...firstTab };
+		const pendingFirst = await firstTab.csrf();
+		const secondResult = await apiPost(
+			secondTab,
+			`/clients/${clientId}/rename`,
+			{ name: "Second tab" },
+		);
+		expect(secondResult.status).toBe(200);
+		// The first tab lost the state that the second tab replaced. Its next action asks again.
+		const replaced = await firstTab.send(
+			`/clients/${clientId}/rename`,
+			{ name: "Lost" },
+			pendingFirst,
+		);
+		expect(replaced.status).toBe(403);
+		const firstAgain = await apiPost(firstTab, `/clients/${clientId}/rename`, {
+			name: "First tab again",
+		});
+		expect(firstAgain.status).toBe(200);
+		const list = ListClientsResultSchema.parse(
+			await (await apiGet(firstTab, "/clients")).json(),
+		);
+		expect(list.clients.map((client) => client.name)).toEqual([
+			"First tab again",
+		]);
+	});
+
+	it("answers an unknown API route in JSON", async () => {
+		const response = await call(plainEnv(), "/owner/api/v1/unknown");
+		expect(response.status).toBe(404);
+		expect(await errorCode(response)).toBe("not_found");
+	});
+});
+
+describe("owner console API for clients", () => {
+	it("gives the session facts and writes no CSRF state on a read", async () => {
+		const assertion = await ownerAssertion();
+		const registry = fakeRegistry();
+		const handler = createOwnerHandler(
+			() =>
+				({
+					...registry,
+					sweepStaleClients: async () => undefined,
+					listClients: async () => ({ clients: [], next_cursor: null }),
+				}) as unknown as ClientRegistryGateway,
+		);
+		const session = await direct(handler, "/owner/api/v1/session", {
+			headers: { "Cf-Access-Jwt-Assertion": assertion },
+		});
+		expect(session.status).toBe(200);
+		expect(OwnerApiSessionSchema.parse(await session.json())).toEqual({
+			service: { host: "service.test", worker_version: WORKER_VERSION },
+			memory_enabled: true,
+		});
+		const clients = await direct(handler, "/owner/api/v1/clients", {
+			headers: { "Cf-Access-Jwt-Assertion": assertion },
+		});
+		expect(clients.status).toBe(200);
+		expect(clients.headers.get("set-cookie")).toBeNull();
+		expect(registry.storeOwnerCsrf).not.toHaveBeenCalled();
+		const off = await apiGet(await openApiSession(plainEnv()), "/session");
+		expect(OwnerApiSessionSchema.parse(await off.json()).memory_enabled).toBe(
+			false,
+		);
+	});
+
+	it("lists, renames, revokes and removes a client", async () => {
+		const bindings = plainEnv();
+		const clientId = await seedClient(bindings, "<script>unsafe()</script>");
+		const session = await openApiSession(bindings);
+		const listed = ListClientsResultSchema.parse(
+			await (await apiGet(session, "/clients")).json(),
+		);
+		expect(listed.next_cursor).toBeNull();
+		expect(listed.clients).toHaveLength(1);
+		expect(listed.clients[0]).toMatchObject({
+			client_id: clientId,
+			name: "<script>unsafe()</script>",
+			kind: "agent",
+			grant_count: 1,
+			active_grant_count: 1,
+			cleanup_pending_count: 0,
+		});
+
+		const grants = OwnerApiClientGrantsSchema.parse(
+			await (await apiGet(session, `/clients/${clientId}/grants`)).json(),
+		);
+		expect(grants.client?.client_id).toBe(clientId);
+		expect(grants.grants).toHaveLength(1);
+		expect(grants.grants[0]).toMatchObject({
+			revoked: false,
+			cleanup_pending: false,
+		});
+		const unknown = await apiGet(session, "/clients/absent-client/grants");
+		expect(unknown.status).toBe(200);
+		expect(OwnerApiClientGrantsSchema.parse(await unknown.json())).toEqual({
+			client: null,
+			grants: [],
+			next_cursor: null,
+		});
+
+		const blank = await apiPost(session, `/clients/${clientId}/rename`, {
+			name: "   ",
+		});
+		expect(blank.status).toBe(400);
+		expect(await blank.json()).toEqual({
+			code: "invalid_client_name",
+			message: "Invalid client name",
+		});
+		const long = await apiPost(session, `/clients/${clientId}/rename`, {
+			name: "x".repeat(81),
+		});
+		expect(long.status).toBe(400);
+		const absent = await apiPost(session, "/clients/absent-client/rename", {
+			name: "Name",
+		});
+		expect(absent.status).toBe(404);
+		expect(await absent.json()).toEqual({
+			code: "client_not_found",
+			message: "Client not found",
+		});
+		const renamed = await apiPost(session, `/clients/${clientId}/rename`, {
+			name: "  Work laptop  ",
+		});
+		expect(renamed.status).toBe(200);
+
+		const early = await apiPost(session, `/clients/${clientId}/remove`, {});
+		expect(early.status).toBe(409);
+		expect(await early.json()).toEqual({
+			code: "client_removal_blocked",
+			message: "Client removal needs revocation and complete provider cleanup",
+		});
+		const noClient = await apiPost(
+			session,
+			"/clients/absent-client/revoke",
+			{},
+		);
+		expect(noClient.status).toBe(404);
+		expect(await errorCode(noClient)).toBe("client_not_found");
+		const revoked = await apiPost(session, `/clients/${clientId}/revoke`, {});
+		expect(revoked.status).toBe(200);
+		const after = ListClientsResultSchema.parse(
+			await (await apiGet(session, "/clients")).json(),
+		);
+		expect(after.clients[0]).toMatchObject({
+			name: "Work laptop",
+			active_grant_count: 0,
+			cleanup_pending_count: 0,
+		});
+		// Revoke stays available on a revoked client, as the cleanup retry.
+		const again = await apiPost(session, `/clients/${clientId}/revoke`, {});
+		expect(again.status).toBe(200);
+		const removed = await apiPost(session, `/clients/${clientId}/remove`, {});
+		expect(removed.status).toBe(200);
+		const empty = ListClientsResultSchema.parse(
+			await (await apiGet(session, "/clients")).json(),
+		);
+		expect(empty.clients).toEqual([]);
+	});
+
+	it("answers 503 for a revoke without the provider store", async () => {
+		const bindings = { ...plainEnv(), OAUTH_KV: undefined } as unknown as Env;
+		const assertion = await ownerAssertion();
+		const registry = fakeRegistry();
+		const handler = createOwnerHandler(
+			() => registry as unknown as ClientRegistryGateway,
+		);
+		const response = await direct(
+			handler,
+			"/owner/api/v1/clients/x/revoke",
+			{ method: "POST", headers: changeHeaders(assertion), body: "{}" },
+			bindings,
+		);
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({
+			code: "oauth_cleanup_unavailable",
+			message: "OAuth cleanup is unavailable",
+		});
+	});
+
+	it("answers 503 in JSON when the registry fails", async () => {
+		const assertion = await ownerAssertion();
+		const handler = createOwnerHandler(
+			() =>
+				({
+					sweepStaleClients: async () => {
+						throw new Error("synthetic failure");
+					},
+				}) as unknown as ClientRegistryGateway,
+		);
+		const response = await direct(handler, "/owner/api/v1/clients", {
+			headers: { "Cf-Access-Jwt-Assertion": assertion },
+		});
+		expect(response.status).toBe(503);
+		expect(await errorCode(response)).toBe("unavailable");
+	});
+});
+
+describe("owner console API for measurements, backups and storage", () => {
+	it("gives the measurement body of the JSON page", async () => {
+		const bindings = plainEnv();
+		const session = await openApiSession(bindings);
+		const api = await apiGet(session, "/measurements");
+		expect(api.status).toBe(200);
+		const body = MeasurementResponseSchema.parse(await api.json());
+		const page = await call(bindings, "/owner/measurements?format=json", {
+			headers: { "Cf-Access-Jwt-Assertion": session.assertion },
+		});
+		const pageBody = MeasurementResponseSchema.parse(await page.json());
+		expect(body.coverage).toBe(pageBody.coverage);
+		expect(body.requests).toEqual(pageBody.requests);
+		expect(body.worker_isolate?.limit).toBe(12);
+	});
+
+	it("lists completed and failed exports and starts one", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(Date.UTC(2026, 11, 30, 12, 20, 0));
+		const assertion = await ownerAssertion();
+		const registry = fakeRegistry();
+		const epoch = "e".repeat(32);
+		const start = vi.fn(async (_owner: string, createdAt: string) => ({
+			epoch,
+			created_at: createdAt,
+			status: "queued" as const,
+			size: null,
+			failure: null,
+		}));
+		const list = vi.fn(async () => [
+			{
+				epoch,
+				created_at: "2026-12-30T12:00:00.000Z",
+				status: "complete" as const,
+				size: 2048,
+				failure: null,
+			},
+			{
+				epoch,
+				created_at: "2026-12-30T11:00:00.000Z",
+				status: "failed" as const,
+				size: null,
+				failure: { kind: "export_limit_exceeded" as const },
+			},
+			{
+				epoch,
+				created_at: "2026-12-30T10:00:00.000Z",
+				status: "uploading" as const,
+				size: null,
+				failure: null,
+			},
+		]);
+		const handler = createOwnerHandler(
+			() => registry as unknown as ClientRegistryGateway,
+			undefined,
+			() => ({ start, list, download: async () => null }),
+		);
+		const read = await direct(handler, "/owner/api/v1/exports", {
+			headers: { "Cf-Access-Jwt-Assertion": assertion },
+		});
+		expect(read.status).toBe(200);
+		expect(OwnerApiExportsSchema.parse(await read.json())).toEqual({
+			next_run: "2026-12-30T13:00:00.000Z",
+			snapshots: [
+				{
+					epoch,
+					created_at: "2026-12-30T12:00:00.000Z",
+					size: 2048,
+					download_url: `/owner/exports/${epoch}/2026-12-30T12%3A00%3A00.000Z/download`,
+				},
+			],
+			failed: [
+				{
+					created_at: "2026-12-30T11:00:00.000Z",
+					kind: "export_limit_exceeded",
+				},
+			],
+		});
+		expect(registry.storeOwnerCsrf).not.toHaveBeenCalled();
+		const started = await direct(handler, "/owner/api/v1/exports", {
+			method: "POST",
+			headers: changeHeaders(assertion),
+			body: "{}",
+		});
+		expect(started.status).toBe(200);
+		expect(await started.json()).toEqual({
+			epoch,
+			created_at: "2026-12-30T12:20:00.000Z",
+			status: "queued",
+			size: null,
+			failure: null,
+		});
+		expect(start).toHaveBeenCalledWith(
+			"synthetic-owner",
+			"2026-12-30T12:20:00.000Z",
+		);
+		expect(registry.consumeOwnerCsrf).toHaveBeenCalledOnce();
+	});
+
+	it("answers 503 without an export gateway and 403 when the Vault refuses the subject", async () => {
+		const assertion = await ownerAssertion();
+		const registry = fakeRegistry();
+		const absent = createOwnerHandler(
+			() => registry as unknown as ClientRegistryGateway,
+		);
+		for (const init of [
+			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+			{ method: "POST", headers: changeHeaders(assertion), body: "{}" },
+		]) {
+			const response = await direct(absent, "/owner/api/v1/exports", init);
+			expect(response.status).toBe(503);
+			expect(await errorCode(response)).toBe("unavailable");
+		}
+		expect(registry.consumeOwnerCsrf).not.toHaveBeenCalled();
+		const refused = createOwnerHandler(
+			() => registry as unknown as ClientRegistryGateway,
+			undefined,
+			() => ({
+				start: async () => null,
+				list: async () => null,
+				download: async () => null,
+			}),
+		);
+		const response = await direct(refused, "/owner/api/v1/exports", {
+			headers: { "Cf-Access-Jwt-Assertion": assertion },
+		});
+		expect(response.status).toBe(403);
+		expect(await errorCode(response)).toBe("forbidden");
+	});
+
+	it("reads the blob inventory, runs one batch and keeps the 503 body", async () => {
+		const assertion = await ownerAssertion();
+		const registry = fakeRegistry();
+		const status = {
+			phase: "deleting" as const,
+			marked_count: 1,
+			marked_bytes: 9,
+			delete_state: "unknown" as const,
+			failure: null,
+		};
+		const collect = vi.fn(async () => ({
+			...status,
+			phase: "marking" as const,
+			delete_state: "idle" as const,
+		}));
+		const handler = createOwnerHandler(
+			() => registry as unknown as ClientRegistryGateway,
+			undefined,
+			undefined,
+			() => ({
+				preview: async () => ({ count: 2, bytes: 17 }),
+				status: async () => status,
+				collect,
+			}),
+		);
+		const read = await direct(handler, "/owner/api/v1/blob-gc", {
+			headers: { "Cf-Access-Jwt-Assertion": assertion },
+		});
+		expect(read.status).toBe(200);
+		expect(OwnerApiBlobGcSchema.parse(await read.json())).toEqual({
+			preview: { count: 2, bytes: 17 },
+			status,
+		});
+		expect(registry.storeOwnerCsrf).not.toHaveBeenCalled();
+		const batch = await direct(handler, "/owner/api/v1/blob-gc", {
+			method: "POST",
+			headers: changeHeaders(assertion),
+			body: "{}",
+		});
+		expect(batch.status).toBe(200);
+		expect(await batch.json()).toMatchObject({ phase: "marking" });
+		expect(collect).toHaveBeenCalledWith("synthetic-owner");
+
+		const failing = createOwnerHandler(
+			() => registry as unknown as ClientRegistryGateway,
+			undefined,
+			undefined,
+			() => ({
+				preview: async () => {
+					throw new Error("synthetic failure");
+				},
+				status: async () => status,
+				collect: async () => {
+					throw new Error("synthetic failure");
+				},
+			}),
+		);
+		for (const init of [
+			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+			{ method: "POST", headers: changeHeaders(assertion), body: "{}" },
+		]) {
+			const response = await direct(failing, "/owner/api/v1/blob-gc", init);
+			expect(response.status).toBe(503);
+			expect(response.headers.get("retry-after")).toBe("1");
+			expect(response.headers.get("cache-control")).toBe("no-store");
+			expect(await response.json()).toEqual({
+				kind: "blob_gc_unavailable",
+				retry_after_seconds: 1,
+			});
+		}
+	});
+});
