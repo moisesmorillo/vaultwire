@@ -4,6 +4,7 @@ export type {
 	RequestUrlParam,
 } from "obsidian";
 export {
+	getLanguage,
 	Notice,
 	Platform,
 	Plugin,

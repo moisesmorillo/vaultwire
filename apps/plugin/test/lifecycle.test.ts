@@ -113,6 +113,8 @@ vi.mock("obsidian", () => ({
 		}
 	},
 	TFile: class {},
+	/** Reports English as the application language. */
+	getLanguage: () => "en",
 	PluginSettingTab: class {},
 	Setting: class {},
 	requestUrl: () => {

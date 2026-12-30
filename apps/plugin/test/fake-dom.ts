@@ -137,6 +137,15 @@ export class FakeElement {
 		}
 	}
 
+	/** Puts elements before the current children, in the given order. Own text stays first. */
+	prepend(...items: FakeElement[]): void {
+		for (const item of [...items].reverse()) {
+			item.remove();
+			item.parent = this;
+			this.children.unshift(item);
+		}
+	}
+
 	/** Removes the own text and every child, then appends the given items. */
 	replaceChildren(...items: Array<FakeElement | string>): void {
 		for (const child of this.children) child.parent = null;

@@ -1,3 +1,4 @@
+import { PLUGIN_SCOPE, THEMES } from "@vaultwire/ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAttentionKey } from "../src/sync/attention";
 import { DeviceJournal } from "../src/sync/device-journal";
@@ -31,6 +32,13 @@ interface CapturedToggle {
 	onChange: ((value: boolean) => Promise<void>) | null;
 }
 
+/** Captured dropdown options, value and change handler used by the settings control mock. */
+interface CapturedDropdown {
+	options: Array<[value: string, label: string]>;
+	value: string;
+	onChange: ((value: string) => Promise<void>) | null;
+}
+
 /** Captured settings row and the controls rendered for its owner decision. */
 interface CapturedSetting {
 	name: string;
@@ -38,6 +46,7 @@ interface CapturedSetting {
 	text: CapturedText | null;
 	buttons: CapturedButton[];
 	toggles: CapturedToggle[];
+	dropdown: CapturedDropdown | null;
 	/** Element that the production code gave to the Setting constructor. */
 	container: FakeElement;
 }
@@ -46,6 +55,8 @@ const host = vi.hoisted(() => ({
 	controls: [] as CapturedSetting[],
 	root: null as FakeElement | null,
 	isMobile: true,
+	/** Language code that the Obsidian mock reports. */
+	language: "en",
 }));
 
 vi.mock("obsidian", async () => {
@@ -57,11 +68,13 @@ vi.mock("obsidian", async () => {
 				return host.isMobile;
 			},
 		},
+		/** Reports the test-selected application language. */
+		getLanguage: () => host.language,
 		PluginSettingTab: class {
 			containerEl: HTMLElement;
 
 			/** Creates the tab container. Its `empty` also forgets the captured rows. */
-			constructor() {
+			constructor(readonly app: unknown) {
 				const container = new dom.FakeElement("div");
 				const empty = container.empty.bind(container);
 				container.empty = () => {
@@ -85,6 +98,7 @@ vi.mock("obsidian", async () => {
 					text: null,
 					buttons: [],
 					toggles: [],
+					dropdown: null,
 					container: parent,
 				};
 				host.controls.push(this.row);
@@ -165,6 +179,32 @@ vi.mock("obsidian", async () => {
 				return this;
 			}
 
+			/** Captures dropdown options, the selected value and the change handler. */
+			addDropdown(callback: (dropdown: CapturedDropdownControl) => void): this {
+				const captured: CapturedDropdown = {
+					options: [],
+					value: "",
+					onChange: null,
+				};
+				const control: CapturedDropdownControl = {
+					addOption: (value, label) => {
+						captured.options.push([value, label]);
+						return control;
+					},
+					setValue: (value) => {
+						captured.value = value;
+						return control;
+					},
+					onChange: (handler) => {
+						captured.onChange = handler;
+						return control;
+					},
+				};
+				callback(control);
+				this.row.dropdown = captured;
+				return this;
+			}
+
 			/** Captures button labels, state changes, and click handlers. */
 			addButton(callback: (button: CapturedButtonControl) => void): this {
 				const captured: CapturedButton = {
@@ -222,6 +262,16 @@ interface CapturedToggleControl {
 	onChange(handler: (value: boolean) => Promise<void>): CapturedToggleControl;
 }
 
+/** Dropdown methods exposed by the mock control to the production settings tab. */
+interface CapturedDropdownControl {
+	/** Adds one option in display order. */
+	addOption(value: string, label: string): CapturedDropdownControl;
+	/** Sets the synthetic selected value. A real dropdown sends no change event for it. */
+	setValue(value: string): CapturedDropdownControl;
+	/** Stores the callback for a user selection. */
+	onChange(handler: (value: string) => Promise<void>): CapturedDropdownControl;
+}
+
 /** Button methods exposed by the mock control to the production settings tab. */
 interface CapturedButtonControl {
 	/** Sets the label shown by the synthetic button. */
@@ -240,6 +290,9 @@ import {
 	type VaultwireSettings,
 	VaultwireSettingTab,
 } from "../src/settings";
+import type { SyncStatusActions } from "../src/status-panel";
+import type { SyncStatusProjection } from "../src/sync/sync-status";
+import { SCOPE_CLASS } from "../src/ui/dom";
 
 /** Returns the tab container of the current test. Throws before a tab exists. */
 function root(): FakeElement {
@@ -272,11 +325,48 @@ afterEach(() => {
 });
 
 /** Creates a settings tab with safe synthetic controller and storage effects. */
-function createTab() {
+function createTab(
+	options: {
+		/** Language code that Obsidian reports. Default English. */
+		language?: string;
+		/** Vault local storage content, by key. */
+		localStorage?: Map<string, unknown>;
+		/** Makes each local storage write fail. */
+		rejectLocalStorage?: boolean;
+		/** Gives the tab a sync projection and actions, as the plugin does. */
+		projection?: () => SyncStatusProjection | null;
+		/** False removes the credential storage warning. */
+		credentialWarning?: boolean;
+	} = {},
+) {
 	vi.stubGlobal("document", fakeDocument);
 	host.controls.splice(0);
 	host.root = null;
 	host.isMobile = true;
+	host.language = options.language ?? "en";
+	const localStorage = options.localStorage ?? new Map<string, unknown>();
+	const app = {
+		loadLocalStorage: (key: string) => localStorage.get(key) ?? null,
+		saveLocalStorage: (key: string, value: unknown) => {
+			if (options.rejectLocalStorage)
+				throw new Error("synthetic local storage failure");
+			if (value === null) localStorage.delete(key);
+			else localStorage.set(key, value);
+		},
+	} as unknown as App;
+	const syncActions = {
+		syncNow: vi.fn(),
+		pause: vi.fn(),
+		resume: vi.fn(),
+		reconnect: vi.fn(),
+		openPath: vi.fn(),
+		unsupportedFiles: vi.fn(() => ["media/large.mov"]),
+		excludedFiles: vi.fn(() => []),
+		confirmCoexistence: vi.fn(),
+		keepServerState: vi.fn(),
+		dismissAttention: vi.fn(),
+		dismissInformationalAttention: vi.fn(),
+	} satisfies SyncStatusActions;
 	const settings: VaultwireSettings = {
 		serverUrl: "https://service.test",
 		deviceName: "Studio Mac",
@@ -298,7 +388,10 @@ function createTab() {
 		}),
 	} as unknown as DeviceSession;
 	const credentials = {
-		warning: "tokens stored unencrypted on this device",
+		warning:
+			options.credentialWarning === false
+				? null
+				: "tokens stored unencrypted on this device",
 	} as CredentialStorage;
 	const updates: string[] = [];
 	const deviceNameUpdates: string[] = [];
@@ -314,7 +407,7 @@ function createTab() {
 	let rejectUpdate = false;
 	let rejectDeviceNameUpdate = false;
 	const tab = new VaultwireSettingTab(
-		{} as App,
+		app,
 		{} as Plugin,
 		settings,
 		() => session,
@@ -334,8 +427,8 @@ function createTab() {
 				throw new Error("synthetic coexistence save failure");
 		},
 		() => status,
-		undefined,
-		undefined,
+		options.projection,
+		options.projection ? syncActions : undefined,
 		async (policy) => {
 			settingsPolicyUpdates.push({ ...policy });
 			if (rejectSettingsPolicyUpdate)
@@ -346,6 +439,8 @@ function createTab() {
 	return {
 		tab,
 		settings,
+		localStorage,
+		syncActions,
 		session,
 		updates,
 		deviceNameUpdates,
@@ -527,6 +622,7 @@ describe("VaultwireSettingTab", () => {
 			"Appearance",
 			"Core",
 			"Community plugins",
+			"Theme",
 		]);
 		expect(host.controls[3]?.buttons.map((button) => button.label)).toEqual([
 			"Connect",
@@ -827,5 +923,434 @@ describe("VaultwireSettingTab", () => {
 		resolveConnect("https://auth.test/consent");
 		await click;
 		expect(connect?.disabled).toBe(false);
+	});
+});
+
+/** Builds a sync projection with the fields that the hero and the detail panel read. */
+function makeProjection(
+	overrides: Partial<SyncStatusProjection> = {},
+): SyncStatusProjection {
+	return {
+		state: "pending",
+		attention: [],
+		coexistenceConfirmations: [],
+		coexistenceEnabled: false,
+		unavailablePaths: [],
+		pendingPaths: [],
+		capacity: "unknown",
+		storageFailure: false,
+		storageFailureStage: null,
+		deleteResponseDiagnostic: null,
+		failure: null,
+		lastFailureAt: null,
+		lastSuccessAt: null,
+		counts: null,
+		capacityWarnings: [],
+		...overrides,
+	};
+}
+
+/** The three section tabs, in order. */
+function sectionTabs(): FakeElement[] {
+	return root().querySelectorAll('[role="tab"]');
+}
+
+/** The panel that one tab controls. Throws when the tab names no attached panel. */
+function panelOf(tab: FakeElement | undefined): FakeElement {
+	const panel = root().querySelector(
+		`[id="${tab?.getAttribute("aria-controls")}"]`,
+	);
+	if (!panel) throw new Error("The tab controls no panel");
+	return panel;
+}
+
+/** Name of the selected section tab. */
+function selectedTab(): string | undefined {
+	return sectionTabs().find(
+		(tab) => tab.getAttribute("aria-selected") === "true",
+	)?.textContent;
+}
+
+describe("VaultwireSettingTab layout", () => {
+	it("puts every element under one scope root with the design system class", () => {
+		createTab();
+		expect(root().children).toHaveLength(1);
+		const scope = root().children[0];
+		expect(scope?.className).toBe(SCOPE_CLASS);
+		expect(`.${SCOPE_CLASS}`).toBe(PLUGIN_SCOPE);
+		expect(scope?.hasAttribute("data-vw-theme")).toBe(false);
+		for (const row of host.controls)
+			expect(row.container.isWithin(scope as FakeElement), row.name).toBe(true);
+	});
+
+	it("groups the rows in three keyboard tabs and keeps their order", () => {
+		createTab();
+		const tabs = sectionTabs();
+		expect(tabs.map((tab) => tab.textContent)).toEqual([
+			"Connection",
+			"Sync",
+			"Categories",
+		]);
+		const list = root().querySelector('[role="tablist"]');
+		expect(list?.getAttribute("aria-label")).toBe(
+			"Vaultwire settings sections",
+		);
+		expect(tabs.every((tab) => tab.isWithin(list as FakeElement))).toBe(true);
+		for (const tab of tabs) {
+			expect(tab.tagName).toBe("button");
+			expect(tab.type).toBe("button");
+			const panel = panelOf(tab);
+			expect(panel.getAttribute("role")).toBe("tabpanel");
+			expect(panel.getAttribute("aria-labelledby")).toBe(tab.id);
+		}
+		/** Names of the rows that the production code put in the panel of one tab. */
+		const rowsOf = (tab: FakeElement | undefined) =>
+			host.controls
+				.filter((row) => row.container === panelOf(tab))
+				.map((row) => row.name);
+		expect(rowsOf(tabs[0])).toEqual([
+			"Server URL",
+			"Device name",
+			"Device connection",
+			"Theme",
+		]);
+		expect(rowsOf(tabs[1])).toEqual(["Coexistence mode"]);
+		expect(rowsOf(tabs[2])).toEqual([
+			"Sync settings categories",
+			"Appearance",
+			"Core",
+			"Community plugins",
+		]);
+		expect(selectedTab()).toBe("Connection");
+		expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1]);
+		expect(tabs.map((tab) => panelOf(tab).hidden)).toEqual([false, true, true]);
+	});
+
+	it("moves between the tabs with a click and with the arrow, Home and End keys", () => {
+		createTab();
+		const [connection, sync, categories] = sectionTabs();
+		sync?.click();
+		expect(selectedTab()).toBe("Sync");
+		expect(panelOf(sync).hidden).toBe(false);
+		expect(panelOf(connection).hidden).toBe(true);
+		expect(sync?.dispatch("keydown", { key: "ArrowRight" })).toBe(false);
+		expect(selectedTab()).toBe("Categories");
+		expect(fakeDocument.activeElement).toBe(categories);
+		categories?.dispatch("keydown", { key: "ArrowRight" });
+		expect(selectedTab()).toBe("Connection");
+		expect(fakeDocument.activeElement).toBe(connection);
+		connection?.dispatch("keydown", { key: "ArrowLeft" });
+		expect(selectedTab()).toBe("Categories");
+		categories?.dispatch("keydown", { key: "Home" });
+		expect(selectedTab()).toBe("Connection");
+		connection?.dispatch("keydown", { key: "End" });
+		expect(selectedTab()).toBe("Categories");
+		expect(sectionTabs().map((tab) => tab.tabIndex)).toEqual([-1, -1, 0]);
+		expect(categories?.dispatch("keydown", { key: "a" })).toBe(true);
+		expect(selectedTab()).toBe("Categories");
+	});
+
+	it("keeps the selected tab after a status refresh and after a full render", async () => {
+		const test = createTab();
+		sectionTabs()[2]?.click();
+		test.tab.refreshStatus();
+		expect(selectedTab()).toBe("Categories");
+		const master = host.controls.find(
+			(row) => row.name === "Sync settings categories",
+		);
+		await master?.toggles[0]?.onChange?.(true);
+		expect(selectedTab()).toBe("Categories");
+		expect(panelOf(sectionTabs()[2]).hidden).toBe(false);
+		expect(
+			host.controls.find((row) => row.name === "Appearance")?.toggles[0]
+				?.disabled,
+		).toBe(false);
+	});
+
+	it("shows the credential warning in every section and only when storage is not encrypted", () => {
+		createTab();
+		for (const tab of sectionTabs()) {
+			tab.click();
+			expect(texts(), tab.textContent).toContain(
+				"tokens stored unencrypted on this device",
+			);
+		}
+		createTab({ credentialWarning: false });
+		expect(texts()).not.toContain("tokens stored unencrypted on this device");
+	});
+
+	it("shows the Connection section when authorization starts from another section", async () => {
+		const test = createTab();
+		test.setAuthorizationUrl(null);
+		vi.mocked(test.session.connect).mockImplementationOnce(async () => {
+			test.setAuthorizationUrl("https://auth.test/reconnect");
+			return "https://auth.test/reconnect";
+		});
+		sectionTabs()[1]?.click();
+		await test.tab.startConnection();
+		expect(selectedTab()).toBe("Connection");
+		expect(authorizationLinks()[0]?.isVisible()).toBe(true);
+		expect(texts()).toContain("Use Open authorization page to continue.");
+	});
+
+	it("announces the connection message politely and marks a failure", async () => {
+		const test = createTab();
+		const message = root().querySelector(".vw-status-message");
+		expect(message?.getAttribute("role")).toBe("status");
+		expect(message?.getAttribute("aria-live")).toBe("polite");
+		expect(message?.textContent).toBe(
+			"Use Open authorization page to continue.",
+		);
+		expect(message?.classList.contains("is-error")).toBe(false);
+		vi.mocked(test.session.connect).mockRejectedValueOnce(new Error("secret"));
+		await host.controls[3]?.buttons[0]?.onClick?.();
+		expect(message?.textContent).toBe("Could not start device authorization");
+		expect(message?.classList.contains("is-error")).toBe(true);
+	});
+});
+
+describe("VaultwireSettingTab status hero", () => {
+	it("hides the hero without a sync projection", () => {
+		createTab();
+		expect(root().querySelector(".vw-hero")?.hidden).toBe(true);
+		createTab({ projection: () => null });
+		expect(root().querySelector(".vw-hero")?.hidden).toBe(true);
+	});
+
+	it("shows the state, the device name and the sync actions above the tabs", () => {
+		const test = createTab({ projection: () => makeProjection() });
+		const hero = root().querySelector(".vw-hero");
+		const list = root().querySelector('[role="tablist"]');
+		const order = root().descendants();
+		expect(hero?.hidden).toBe(false);
+		expect(order.indexOf(hero as FakeElement)).toBeLessThan(
+			order.indexOf(list as FakeElement),
+		);
+		expect(hero?.getAttribute("data-state")).toBe("pending");
+		expect(hero?.querySelector("h3")?.textContent).toBe("Changes pending");
+		expect(hero?.texts()).toContain("Studio Mac");
+		expect(
+			hero
+				?.querySelectorAll("button")
+				.map((button) => button.getAttribute("aria-label")),
+		).toEqual(["Pause", "Sync now"]);
+		for (const tab of sectionTabs()) {
+			tab.click();
+			expect(hero?.isVisible(), tab.textContent).toBe(true);
+		}
+		hero?.findButton("Sync now")?.click();
+		hero?.findButton("Pause")?.click();
+		expect(test.syncActions.syncNow).toHaveBeenCalledOnce();
+		expect(test.syncActions.pause).toHaveBeenCalledOnce();
+	});
+
+	it("renders the sync details in the Sync section", () => {
+		createTab({
+			projection: () =>
+				makeProjection({ counts: { live: 4, deleted: 1 }, state: "settled" }),
+		});
+		const sync = sectionTabs()[1];
+		const panel = panelOf(sync);
+		const details = root().querySelector(".vaultwire-sync-status");
+		expect(details?.isWithin(panel)).toBe(true);
+		expect(details?.isVisible()).toBe(false);
+		sync?.click();
+		expect(details?.isVisible()).toBe(true);
+		expect(texts()).toContain("4 live, 1 deleted");
+		expect(panel.findButton("Sync now")).toBeNull();
+	});
+
+	it("keeps the selected tab, an open file list and the focus after a status refresh", () => {
+		let projection = makeProjection();
+		const test = createTab({ projection: () => projection });
+		sectionTabs()[1]?.click();
+		const open = root().findButton("Show unsupported files");
+		open?.click();
+		expect(texts()).toContain("media/large.mov");
+		open?.focus();
+		projection = makeProjection({ state: "syncing" });
+		test.tab.refreshStatus();
+		expect(selectedTab()).toBe("Sync");
+		expect(texts()).toContain("media/large.mov");
+		const reopened = root().findButton("Show unsupported files");
+		expect(reopened?.getAttribute("aria-expanded")).toBe("true");
+		expect(fakeDocument.activeElement).toBe(reopened);
+		expect(test.syncActions.unsupportedFiles).toHaveBeenCalledOnce();
+		expect(
+			root().querySelector(".vw-hero")?.querySelector("h3")?.textContent,
+		).toBe("Syncing");
+	});
+
+	it("moves the focus from Pause to Resume in the hero after a refresh", () => {
+		let projection = makeProjection();
+		const test = createTab({ projection: () => projection });
+		root().findButton("Pause")?.focus();
+		projection = makeProjection({ state: "paused" });
+		test.tab.refreshStatus();
+		const resume = root().findButton("Resume");
+		expect(resume).not.toBeNull();
+		expect(fakeDocument.activeElement).toBe(resume);
+	});
+
+	it("announces the sync state in a polite live region only when it changes", () => {
+		let projection = makeProjection();
+		const test = createTab({ projection: () => projection });
+		const live = root().querySelector('p[role="status"]');
+		expect(live?.getAttribute("aria-live")).toBe("polite");
+		expect(live?.textContent).toBe("Sync status: Changes pending");
+		if (!live) throw new Error("The live region was not rendered");
+		live.textContent = "written by the test";
+		test.tab.refreshStatus();
+		expect(live.textContent).toBe("written by the test");
+		projection = makeProjection({ state: "settled" });
+		test.tab.refreshStatus();
+		expect(live.textContent).toBe("Sync status: Up to date");
+	});
+});
+
+describe("VaultwireSettingTab theme", () => {
+	it("offers Match Obsidian first and then each theme of the design system", () => {
+		createTab();
+		const theme = host.controls.find((row) => row.name === "Theme");
+		expect(theme?.dropdown?.options).toEqual([
+			["match-obsidian", "Match Obsidian"],
+			["nox", "Nox"],
+			["nova", "Nova"],
+			["argus", "Argus"],
+			["alba", "Alba"],
+			["rose-pine", "Rosé Pine"],
+			["rose-pine-dawn", "Rosé Pine Dawn"],
+		]);
+		expect(theme?.dropdown?.options.slice(1)).toEqual(
+			THEMES.map((item) => [item.id, item.label]),
+		);
+		expect(theme?.dropdown?.value).toBe("match-obsidian");
+	});
+
+	it("applies a selected theme at once and stores it for this device only", async () => {
+		const test = createTab();
+		const scope = root().children[0];
+		const dropdown = host.controls.find(
+			(row) => row.name === "Theme",
+		)?.dropdown;
+		await dropdown?.onChange?.("rose-pine");
+		expect(scope?.getAttribute("data-vw-theme")).toBe("rose-pine");
+		expect([...test.localStorage.entries()]).toEqual([
+			["vaultwire:theme:v1", "rose-pine"],
+		]);
+		expect(JSON.stringify(test.settings)).not.toContain("rose-pine");
+		await dropdown?.onChange?.("match-obsidian");
+		expect(scope?.hasAttribute("data-vw-theme")).toBe(false);
+		expect([...test.localStorage.entries()]).toEqual([]);
+	});
+
+	it("restores the stored theme at each render and ignores an unknown value", () => {
+		createTab({
+			localStorage: new Map<string, unknown>([["vaultwire:theme:v1", "alba"]]),
+		});
+		expect(root().children[0]?.getAttribute("data-vw-theme")).toBe("alba");
+		expect(
+			host.controls.find((row) => row.name === "Theme")?.dropdown?.value,
+		).toBe("alba");
+		for (const stored of ['nox"]{}', "unknown", 7, { id: "nox" }]) {
+			createTab({
+				localStorage: new Map<string, unknown>([
+					["vaultwire:theme:v1", stored],
+				]),
+			});
+			expect(root().children[0]?.hasAttribute("data-vw-theme")).toBe(false);
+			expect(
+				host.controls.find((row) => row.name === "Theme")?.dropdown?.value,
+			).toBe("match-obsidian");
+		}
+	});
+
+	it("never writes an unregistered theme to the page or to storage", async () => {
+		const test = createTab();
+		const dropdown = host.controls.find(
+			(row) => row.name === "Theme",
+		)?.dropdown;
+		await dropdown?.onChange?.('nox"] .other{color:red}');
+		expect(root().children[0]?.hasAttribute("data-vw-theme")).toBe(false);
+		expect([...test.localStorage.entries()]).toEqual([]);
+	});
+
+	it("goes back to the saved theme when the device cannot store the selection", async () => {
+		createTab({ rejectLocalStorage: true });
+		const scope = root().children[0];
+		const dropdown = host.controls.find(
+			(row) => row.name === "Theme",
+		)?.dropdown;
+		if (!dropdown?.onChange) throw new Error("Theme has no change handler");
+		dropdown.value = "nova";
+		await dropdown.onChange("nova");
+		expect(scope?.hasAttribute("data-vw-theme")).toBe(false);
+		expect(dropdown.value).toBe("match-obsidian");
+	});
+});
+
+describe("VaultwireSettingTab language", () => {
+	it("follows the Obsidian language and keeps the control order", async () => {
+		const test = createTab({
+			language: "es",
+			projection: () => makeProjection(),
+		});
+		expect(host.controls.map((row) => row.name)).toEqual([
+			"URL del servidor",
+			"Nombre del dispositivo",
+			"Modo de coexistencia",
+			"Conexión del dispositivo",
+			"Sincronizar categorías de ajustes",
+			"Apariencia",
+			"Núcleo",
+			"Plugins de la comunidad",
+			"Tema",
+		]);
+		expect(sectionTabs().map((tab) => tab.textContent)).toEqual([
+			"Conexión",
+			"Sincronización",
+			"Categorías",
+		]);
+		expect(host.controls[3]?.buttons.map((button) => button.label)).toEqual([
+			"Conectar",
+			"Cancelar",
+		]);
+		expect(host.controls[1]?.buttons[0]?.label).toBe("Editar nombre");
+		expect(texts()).toContain("Estado: conectado");
+		expect(texts()).toContain(
+			"Usa Abrir la página de autorización para continuar.",
+		);
+		expect(texts()).toContain(
+			"los tokens se guardan sin cifrar en este dispositivo",
+		);
+		expect(authorizationLinks()[0]?.textContent).toBe(
+			"Abrir la página de autorización",
+		);
+		expect(root().querySelector("h2")?.textContent).toBe("Vaultwire");
+		expect(root().findButton("Sincronizar ahora")).not.toBeNull();
+		expect(
+			host.controls.find((row) => row.name === "Tema")?.dropdown?.options[0],
+		).toEqual(["match-obsidian", "Igual que Obsidian"]);
+		test.setStatus("disconnected");
+		test.tab.refreshStatus();
+		expect(texts()).toContain("Estado: desconectado");
+	});
+
+	it("uses English for a language without a catalog", () => {
+		for (const language of ["fr", "pt-BR", "", "zh-TW"]) {
+			createTab({ language });
+			expect(host.controls[0]?.name, language).toBe("Server URL");
+			expect(texts(), language).toContain("Status: connected");
+		}
+	});
+
+	it("reads the language again at each full render", () => {
+		const test = createTab({ projection: () => makeProjection() });
+		expect(host.controls[0]?.name).toBe("Server URL");
+		host.language = "es";
+		test.tab.display();
+		expect(host.controls[0]?.name).toBe("URL del servidor");
+		expect(root().findButton("Sincronizar ahora")).not.toBeNull();
+		expect(root().findButton("Sync now")).toBeNull();
 	});
 });
