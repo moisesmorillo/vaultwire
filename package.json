@@ -10,7 +10,9 @@
 	"scripts": {
 		"lint": "biome check .",
 		"typecheck": "bun run --filter '@vaultwire/*' typecheck",
-		"test": "bun tooling/keep-awake.ts bun run --sequential --filter '@vaultwire/*' test",
+		"test": "bun tooling/keep-awake.ts bun run --parallel test:worker test:packages",
+		"test:worker": "bun run --filter '@vaultwire/worker' test",
+		"test:packages": "bun run --sequential --filter '@vaultwire/*' --filter '!@vaultwire/worker' test",
 		"build": "bun run --filter '@vaultwire/*' build",
 		"docs:check": "bun tooling/check-documentation.ts",
 		"memory:measure": "bun apps/worker/tooling/memory-measure/cli.ts",

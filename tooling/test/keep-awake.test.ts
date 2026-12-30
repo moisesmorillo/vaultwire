@@ -154,12 +154,26 @@ describe("keep-awake command line", () => {
 });
 
 describe("root test script", () => {
-	it("runs the workspace tests in sequence through the wrapper", () => {
-		const scripts = JSON.parse(
-			readFileSync(join(root, "package.json"), "utf8"),
-		).scripts;
+	/** Scripts of the root package. */
+	const scripts = JSON.parse(
+		readFileSync(join(root, "package.json"), "utf8"),
+	).scripts;
+
+	it("runs two groups at the same time through the wrapper", () => {
 		expect(scripts.test).toBe(
-			"bun tooling/keep-awake.ts bun run --sequential --filter '@vaultwire/*' test",
+			"bun tooling/keep-awake.ts bun run --parallel test:worker test:packages",
+		);
+	});
+
+	it("runs the Worker tests as one group", () => {
+		expect(scripts["test:worker"]).toBe(
+			"bun run --filter '@vaultwire/worker' test",
+		);
+	});
+
+	it("runs each other workspace in sequence, without the Worker", () => {
+		expect(scripts["test:packages"]).toBe(
+			"bun run --sequential --filter '@vaultwire/*' --filter '!@vaultwire/worker' test",
 		);
 	});
 });
