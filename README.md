@@ -236,7 +236,7 @@ mise exec -- bun run check
 | [`packages/ui`](packages/ui) | Design system: tokens, themes, component styles and icons |
 | [`tooling`](tooling) | Release, documentation and deployment checks |
 
-Releases are automatic. [Release Please](.github/workflows/release-please.yml) opens one release PR per component. Merging the plugin release publishes `main.js` and `manifest.json` for BRAT. Merging the Worker release deploys the Worker.
+Releases are automatic. [Release Please](.github/workflows/release-please.yml) opens one release PR per component. Merging the plugin release publishes `main.js`, `manifest.json` and `styles.css` for BRAT. Merging the Worker release deploys the Worker.
 
 ## Project records
 

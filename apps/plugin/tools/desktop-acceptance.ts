@@ -2444,6 +2444,8 @@ export interface InstalledPluginArtifact {
 	mainSha256: string;
 	/** SHA-256 of the installed manifest.json text. */
 	manifestSha256: string;
+	/** SHA-256 of the installed styles.css text. */
+	stylesSha256: string;
 }
 
 /** Validates the exact bundle fingerprints returned by the host after installation. */
@@ -2477,13 +2479,17 @@ export function parseInstalledPluginArtifact(
 		!/^[a-f0-9]{64}$/.test(result.mainSha256) ||
 		!("manifestSha256" in result) ||
 		typeof result.manifestSha256 !== "string" ||
-		!/^[a-f0-9]{64}$/.test(result.manifestSha256)
+		!/^[a-f0-9]{64}$/.test(result.manifestSha256) ||
+		!("stylesSha256" in result) ||
+		typeof result.stylesSha256 !== "string" ||
+		!/^[a-f0-9]{64}$/.test(result.stylesSha256)
 	)
 		throw new Error("Plugin artifact verification was invalid");
 	if (
 		result.version !== expected.version ||
 		result.mainSha256 !== expected.mainSha256 ||
-		result.manifestSha256 !== expected.manifestSha256
+		result.manifestSha256 !== expected.manifestSha256 ||
+		result.stylesSha256 !== expected.stylesSha256
 	)
 		throw new Error(
 			"Installed plugin artifact does not match the checked bundle",
@@ -2492,10 +2498,11 @@ export function parseInstalledPluginArtifact(
 		version: result.version,
 		mainSha256: result.mainSha256,
 		manifestSha256: result.manifestSha256,
+		stylesSha256: result.stylesSha256,
 	};
 }
 
-/** Installs and hashes the checked-in bundle through one exact target vault. */
+/** Installs the checked bundle, manifest and stylesheet through one exact target vault and reads back their hashes. */
 export async function installScopedPlugin(
 	id: DesktopVaultId,
 	vaultName: string,
@@ -2518,18 +2525,24 @@ export async function installScopedPlugin(
 	)
 		throw new Error("Unexpected plugin artifact identity");
 	const mainText = await readFile(resolve(distDirectory, "main.js"), "utf8");
+	const stylesText = await readFile(
+		resolve(distDirectory, "styles.css"),
+		"utf8",
+	);
 	const expected: InstalledPluginArtifact = {
 		version: manifest.version,
 		mainSha256: createHash("sha256").update(mainText, "utf8").digest("hex"),
 		manifestSha256: createHash("sha256")
 			.update(manifestText, "utf8")
 			.digest("hex"),
+		stylesSha256: createHash("sha256").update(stylesText, "utf8").digest("hex"),
 	};
 	const scripts = createInstallPayloadScripts(
 		id,
 		target,
 		manifestText,
 		mainText,
+		stylesText,
 	);
 	try {
 		const initializeOutput = invokeScopedObsidian(
@@ -2593,7 +2606,8 @@ export async function installScopedPlugin(
 		const hash = async (text) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))).map((byte) => byte.toString(16).padStart(2, "0")).join("");
 		const mainText = await adapter.read(directory + "/main.js");
 		const manifestText = await adapter.read(directory + "/manifest.json");
-		return "OAB8INSTALL:" + JSON.stringify({ status: "passed", version: app.plugins.manifests[pluginId].version, mainSha256: await hash(mainText), manifestSha256: await hash(manifestText) });
+		const stylesText = await adapter.read(directory + "/styles.css");
+		return "OAB8INSTALL:" + JSON.stringify({ status: "passed", version: app.plugins.manifests[pluginId].version, mainSha256: await hash(mainText), manifestSha256: await hash(manifestText), stylesSha256: await hash(stylesText) });
 	})()`;
 	const verifyOutput = invokeScopedObsidian(
 		id,
@@ -2622,12 +2636,13 @@ export interface InstallPayloadScripts {
 	sessionId: string;
 }
 
-/** Creates small path-guarded host scripts for a large plugin bundle. */
+/** Creates small path-guarded host scripts that transfer a large bundle, its manifest and its stylesheet. */
 export function createInstallPayloadScripts(
 	id: DesktopVaultId,
 	target: string,
 	manifestText: string,
 	mainText: string,
+	stylesText: string,
 	home = homedir(),
 ): InstallPayloadScripts {
 	const authorizedTarget = assertAuthorizedVault(id, target, home);
@@ -2648,6 +2663,7 @@ export function createInstallPayloadScripts(
 	const keyValue = JSON.stringify(sessionKey);
 	const manifestBase64 = Buffer.from(manifestText, "utf8").toString("base64");
 	const mainBase64 = Buffer.from(mainText, "utf8").toString("base64");
+	const stylesBase64 = Buffer.from(stylesText, "utf8").toString("base64");
 	const encodedChunks = [
 		...splitInstallPayload(manifestBase64).map((value) => ({
 			kind: "manifest",
@@ -2657,11 +2673,15 @@ export function createInstallPayloadScripts(
 			kind: "main",
 			value,
 		})),
+		...splitInstallPayload(stylesBase64).map((value) => ({
+			kind: "styles",
+			value,
+		})),
 	];
 	const initialize = `(() => {
 		const adapter = app.vault.adapter;
 		if (adapter.getBasePath() !== ${targetValue}) throw Error("Vault path mismatch");
-		globalThis[${keyValue}] = { sessionId: ${sessionValue}, next: 0, total: ${encodedChunks.length}, manifest: [], main: [] };
+		globalThis[${keyValue}] = { sessionId: ${sessionValue}, next: 0, total: ${encodedChunks.length}, manifest: [], main: [], styles: [] };
 		return "OAB8INSTALLINIT:" + ${sessionValue};
 	})()`;
 	const chunks = encodedChunks.map(
@@ -2679,6 +2699,9 @@ export function createInstallPayloadScripts(
 		.update(manifestText, "utf8")
 		.digest("hex");
 	const mainHash = createHash("sha256").update(mainText, "utf8").digest("hex");
+	const stylesHash = createHash("sha256")
+		.update(stylesText, "utf8")
+		.digest("hex");
 	const finish = `(async () => {
 		const adapter = app.vault.adapter;
 		if (adapter.getBasePath() !== ${targetValue}) throw Error("Vault path mismatch");
@@ -2687,8 +2710,9 @@ export function createInstallPayloadScripts(
 		const decode = (value) => new TextDecoder().decode(Uint8Array.from(atob(value), (char) => char.charCodeAt(0)));
 		const manifestText = decode(state.manifest.join(""));
 		const bundle = decode(state.main.join(""));
+		const styles = decode(state.styles.join(""));
 		const payloadHash = async (text) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))).map((byte) => byte.toString(16).padStart(2, "0")).join("");
-		if (await payloadHash(manifestText) !== ${JSON.stringify(manifestHash)} || await payloadHash(bundle) !== ${JSON.stringify(mainHash)}) throw Error("Plugin payload hash mismatch");
+		if (await payloadHash(manifestText) !== ${JSON.stringify(manifestHash)} || await payloadHash(bundle) !== ${JSON.stringify(mainHash)} || await payloadHash(styles) !== ${JSON.stringify(stylesHash)}) throw Error("Plugin payload hash mismatch");
 		try {
 			${createInstallScriptCore(JSON.stringify(manifest.version))}
 		} finally {
@@ -2705,12 +2729,13 @@ export function createInstallPayloadScripts(
 	return { initialize, chunks, finish, cleanup, sessionId };
 }
 
-/** Creates a host script that preserves differing plugin files and verifies hashes. */
+/** Creates one host script that preserves differing plugin files, writes the three checked files and verifies hashes. */
 export function createInstallScript(
 	id: DesktopVaultId,
 	target: string,
 	manifestText: string,
 	mainText: string,
+	stylesText: string,
 	home = homedir(),
 ): string {
 	const authorizedTarget = assertAuthorizedVault(id, target, home);
@@ -2733,6 +2758,7 @@ export function createInstallScript(
 		const decode = (value) => new TextDecoder().decode(Uint8Array.from(atob(value), (char) => char.charCodeAt(0)));
 		const manifestText = decode(${JSON.stringify(base64(manifestText))});
 		const bundle = decode(${JSON.stringify(base64(mainText))});
+		const styles = decode(${JSON.stringify(base64(stylesText))});
 		${createInstallScriptCore(JSON.stringify(manifest.version))}
 	})()`;
 }
@@ -2748,7 +2774,7 @@ function createInstallScriptCore(expectedVersion: string): string {
 		app.plugins.manifests[id] = manifest;
 		if (!(await adapter.exists(directory))) await adapter.mkdir(directory);
 		const hash = async (text) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))).map((byte) => byte.toString(16).padStart(2, "0")).join("");
-		for (const [name, content] of [["manifest.json", manifestText], ["main.js", bundle]]) {
+		for (const [name, content] of [["manifest.json", manifestText], ["main.js", bundle], ["styles.css", styles]]) {
 			const path = directory + "/" + name;
 			if (await adapter.exists(path)) {
 				const old = await adapter.read(path);
@@ -2768,7 +2794,7 @@ function createInstallScriptCore(expectedVersion: string): string {
 				await adapter.write(path, content);
 			}
 		}
-		for (const [name, content] of [["manifest.json", manifestText], ["main.js", bundle]]) {
+		for (const [name, content] of [["manifest.json", manifestText], ["main.js", bundle], ["styles.css", styles]]) {
 			if (await adapter.read(directory + "/" + name) !== content) throw Error("Plugin artifact mismatch");
 		}
 		if (app.plugins.enabledPlugins.has(id)) await app.plugins.disablePlugin(id);
@@ -2779,9 +2805,11 @@ function createInstallScriptCore(expectedVersion: string): string {
 		const mainFile = directory + "/main.js";
 		const manifestFile = directory + "/manifest.json";
 		const installedMain = await adapter.read(mainFile);
+		const stylesFile = directory + "/styles.css";
 		const installedManifest = await adapter.read(manifestFile);
-		if (installedMain !== bundle || installedManifest !== manifestText) throw Error("Plugin artifact mismatch");
-		return "OAB8INSTALL:" + JSON.stringify({ status: "passed", version: app.plugins.manifests[id].version, mainSha256: await hash(installedMain), manifestSha256: await hash(installedManifest) });
+		const installedStyles = await adapter.read(stylesFile);
+		if (installedMain !== bundle || installedManifest !== manifestText || installedStyles !== styles) throw Error("Plugin artifact mismatch");
+		return "OAB8INSTALL:" + JSON.stringify({ status: "passed", version: app.plugins.manifests[id].version, mainSha256: await hash(installedMain), manifestSha256: await hash(installedManifest), stylesSha256: await hash(installedStyles) });
 	`;
 }
 
@@ -2822,7 +2850,7 @@ async function runCommand(arguments_: readonly string[]): Promise<void> {
 	const distDirectory = fileURLToPath(new URL("../dist/", import.meta.url));
 	const artifact = await installScopedPlugin(id, vaultName, distDirectory);
 	console.log(
-		`Installed plugin version ${artifact.version} in ${id} with main SHA-256 ${artifact.mainSha256} and manifest SHA-256 ${artifact.manifestSha256}`,
+		`Installed plugin version ${artifact.version} in ${id} with main SHA-256 ${artifact.mainSha256}, manifest SHA-256 ${artifact.manifestSha256} and styles SHA-256 ${artifact.stylesSha256}`,
 	);
 }
 

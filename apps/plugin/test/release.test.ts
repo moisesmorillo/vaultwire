@@ -97,6 +97,13 @@ function runGit(cwd: string, ...args: string[]): string {
 	return result.stdout.trim();
 }
 
+/** File name of each release asset, by the short name that the publication tests use. */
+const RELEASE_ASSET_FILES = {
+	manifest: "manifest.json",
+	main: "main.js",
+	styles: "styles.css",
+} as const;
+
 /** Runs workflow publication commands against non-creating local command stubs. */
 function runPublicationShell(options: {
 	remoteTag?: string;
@@ -107,6 +114,7 @@ function runPublicationShell(options: {
 	existingAssets?: {
 		manifest?: "matching" | "mismatched";
 		main?: "matching" | "mismatched";
+		styles?: "matching" | "mismatched";
 	};
 }): { status: number | null; stderr: string; root: string; log: string } {
 	const root = mkdtempSync(join(tmpdir(), "plugin-publication-"));
@@ -119,9 +127,10 @@ function runPublicationShell(options: {
 	mkdirSync(join(root, "apps/plugin/dist"), { recursive: true });
 	writeFileSync(join(root, "apps/plugin/dist/manifest.json"), "manifest-bytes");
 	writeFileSync(join(root, "apps/plugin/dist/main.js"), "main-bytes");
+	writeFileSync(join(root, "apps/plugin/dist/styles.css"), "styles-bytes");
 	for (const [name, asset] of Object.entries(options.existingAssets ?? {})) {
 		if (!asset) continue;
-		const file = name === "manifest" ? "manifest.json" : "main.js";
+		const file = RELEASE_ASSET_FILES[name as keyof typeof RELEASE_ASSET_FILES];
 		writeFileSync(
 			join(assetDirectory, file),
 			asset === "matching" ? `${name}-bytes` : `wrong-${name}-bytes`,
@@ -135,7 +144,9 @@ function runPublicationShell(options: {
 	const gitStub = `#!/bin/sh\ncase "$*" in\n  "ls-remote origin refs/tags/vaultwire-v0.1.0^{} refs/tags/vaultwire-v0.1.0") ${remoteTagLines} ;;\n  "rev-parse HEAD") printf '%s\\n' "${options.checkedCommit ?? "checked-commit"}" ;;\n  *) exit 2 ;;\nesac\n`;
 	const existingNames = Object.entries(options.existingAssets ?? {})
 		.filter(([, asset]) => asset !== undefined)
-		.map(([name]) => (name === "manifest" ? "manifest.json" : "main.js"))
+		.map(
+			([name]) => RELEASE_ASSET_FILES[name as keyof typeof RELEASE_ASSET_FILES],
+		)
 		.map((name) => `printf '%s\\n' '${name}'`)
 		.join("; ");
 	const ghStub = `#!/bin/sh
@@ -305,7 +316,7 @@ describe("release workflow publication shell", () => {
 		expect(buildJob).toContain("if-no-files-found: error");
 		expect(buildJob).toContain("overwrite: false");
 		expect(buildJob).toContain(
-			"path: |\n            apps/plugin/dist/manifest.json\n            apps/plugin/dist/main.js",
+			"path: |\n            apps/plugin/dist/manifest.json\n            apps/plugin/dist/main.js\n            apps/plugin/dist/styles.css\n          if-no-files-found: error",
 		);
 		expect(publishJob).toContain("needs: build");
 		expect(publishJob).toContain("permissions:\n      contents: write");
@@ -325,6 +336,7 @@ describe("release workflow publication shell", () => {
 		expect(publishJob).toContain("gh release create");
 		expect(publishJob).toContain("apps/plugin/dist/manifest.json");
 		expect(publishJob).toContain("apps/plugin/dist/main.js");
+		expect(publishJob).toContain("apps/plugin/dist/styles.css");
 		const publication = publicationShell();
 		expect(publication).not.toMatch(/\bbun\b|\bnpm\b|\byarn\b|\bpnpm\b/);
 	});
@@ -422,14 +434,19 @@ exit 23
 			tagManifest,
 		);
 		writeFileSync(join(checkout, "apps/plugin/dist/main.js"), "checked-main");
+		writeFileSync(
+			join(checkout, "apps/plugin/dist/styles.css"),
+			"checked-styles",
+		);
 		writeFileSync(join(assets, "manifest.json"), tagManifest);
 		writeFileSync(join(assets, "main.js"), "checked-main");
+		writeFileSync(join(assets, "styles.css"), "checked-styles");
 		writeFileSync(
 			join(bin, "gh"),
 			`#!/bin/sh
 printf '%s\\n' "$*" >> "$GH_LOG"
 if [ "$1 $2" = "release view" ]; then
-  if [ "$4" = "--json" ]; then printf 'manifest.json\\nmain.js\\n'; fi
+  if [ "$4" = "--json" ]; then printf 'manifest.json\\nmain.js\\nstyles.css\\n'; fi
   exit 0
 fi
 if [ "$1 $2" = "release download" ]; then
@@ -714,7 +731,7 @@ exit 2
 		}
 	});
 
-	it("verifies the remote tag and creates a release with only plugin assets", () => {
+	it("verifies the remote tag and creates a release with the three plugin assets", () => {
 		const result = runPublicationShell({});
 		try {
 			expect(result.status, result.stderr).toBe(0);
@@ -725,9 +742,9 @@ exit 2
 			expect(calls).toContain("apps/plugin/dist/manifest.json");
 			expect(calls).toContain("apps/plugin/dist/main.js");
 			expect(calls.split("\n")).toContain(
-				"release create vaultwire-v0.1.0 --verify-tag --title vaultwire-v0.1.0 --notes Plugin release vaultwire-v0.1.0. apps/plugin/dist/manifest.json apps/plugin/dist/main.js",
+				"release create vaultwire-v0.1.0 --verify-tag --title vaultwire-v0.1.0 --notes Plugin release vaultwire-v0.1.0. apps/plugin/dist/manifest.json apps/plugin/dist/main.js apps/plugin/dist/styles.css",
 			);
-			expect(calls).not.toContain("styles.css");
+			expect(calls).not.toContain("data.json");
 			expect(calls).not.toContain("--clobber");
 		} finally {
 			rmSync(result.root, { recursive: true, force: true });
@@ -749,7 +766,11 @@ exit 2
 	it("accepts matching existing assets on a release retry without replacing them", () => {
 		const result = runPublicationShell({
 			releaseExists: true,
-			existingAssets: { manifest: "matching", main: "matching" },
+			existingAssets: {
+				manifest: "matching",
+				main: "matching",
+				styles: "matching",
+			},
 		});
 		try {
 			expect(result.status, result.stderr).toBe(0);
@@ -759,6 +780,9 @@ exit 2
 			);
 			expect(calls).toContain(
 				"release download vaultwire-v0.1.0 --pattern main.js",
+			);
+			expect(calls).toContain(
+				"release download vaultwire-v0.1.0 --pattern styles.css",
 			);
 			expect(calls).not.toContain("release upload");
 			expect(calls).not.toContain("release create");
@@ -799,7 +823,48 @@ exit 2
 			expect(calls).toContain(
 				"release upload vaultwire-v0.1.0 apps/plugin/dist/main.js",
 			);
+			expect(calls).toContain(
+				"release upload vaultwire-v0.1.0 apps/plugin/dist/styles.css",
+			);
 			expect(calls).not.toContain("--clobber");
+		} finally {
+			rmSync(result.root, { recursive: true, force: true });
+		}
+	});
+
+	it("uploads the stylesheet to a release that an older workflow run created", () => {
+		const result = runPublicationShell({
+			releaseExists: true,
+			existingAssets: { manifest: "matching", main: "matching" },
+		});
+		try {
+			expect(result.status, result.stderr).toBe(0);
+			const calls = readFileSync(result.log, "utf8");
+			expect(
+				calls.split("\n").filter((call) => /release upload/.test(call)),
+			).toEqual([
+				"release upload vaultwire-v0.1.0 apps/plugin/dist/styles.css",
+			]);
+		} finally {
+			rmSync(result.root, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects a published stylesheet whose bytes differ from the checked build", () => {
+		const result = runPublicationShell({
+			releaseExists: true,
+			existingAssets: {
+				manifest: "matching",
+				main: "matching",
+				styles: "mismatched",
+			},
+		});
+		try {
+			expect(result.status).not.toBe(0);
+			expect(result.stderr).toContain(
+				"Published asset styles.css differs from the checked release asset.",
+			);
+			expect(readFileSync(result.log, "utf8")).not.toContain("release upload");
 		} finally {
 			rmSync(result.root, { recursive: true, force: true });
 		}

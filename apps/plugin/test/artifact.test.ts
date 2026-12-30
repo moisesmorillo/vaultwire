@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { resolve } from "node:path";
+import { renderPluginStylesheet } from "@plugin/ui/stylesheet";
 import { buildPlugin } from "@plugin-tools/build";
+import { listSelectors, PLUGIN_SCOPE, THEMES } from "@vaultwire/ui";
 import { describe, expect, it } from "vitest";
 
 const outputDirectory = resolve(import.meta.dirname, "../dist");
@@ -56,5 +58,55 @@ describe("production plugin artifact", () => {
 				),
 			),
 		).toBe(false);
+	});
+
+	it("ships a stylesheet whose every rule is under the plugin scope", async () => {
+		await buildPlugin();
+		const stylesPath = resolve(outputDirectory, "styles.css");
+		expect(existsSync(stylesPath)).toBe(true);
+		const styles = readFileSync(stylesPath, "utf8");
+		expect(styles).toBe(renderPluginStylesheet());
+		const selectors = listSelectors(styles);
+		expect(selectors.length).toBeGreaterThan(100);
+		const outside = selectors.filter(
+			(selector) => !/^\.vaultwire-ui(?=$|[\s.[:>])/.test(selector),
+		);
+		expect(outside).toEqual([]);
+		expect(PLUGIN_SCOPE).toBe(".vaultwire-ui");
+		const keyframes = [...styles.matchAll(/@keyframes\s+([\w-]+)/g)].map(
+			(match) => match[1],
+		);
+		expect(keyframes.length).toBeGreaterThan(0);
+		expect(keyframes.filter((name) => !name?.startsWith("vw-"))).toEqual([]);
+		expect(styles).not.toMatch(/@import|@font-face|url\(|https?:/);
+	});
+
+	it("maps the tokens to Obsidian variables by default and keeps each theme selectable", async () => {
+		await buildPlugin();
+		const styles = readFileSync(resolve(outputDirectory, "styles.css"), "utf8");
+		expect(styles).toContain(
+			".vaultwire-ui{--vw-bg:var(--background-primary);",
+		);
+		expect(styles).toContain("--vw-fg:var(--text-normal)");
+		for (const theme of THEMES)
+			expect(styles, theme.id).toContain(
+				`.vaultwire-ui[data-vw-theme="${theme.id}"]{--vw-bg:${theme.colors.bg};`,
+			);
+		expect(THEMES.map((theme) => theme.id)).toEqual([
+			"nox",
+			"nova",
+			"argus",
+			"alba",
+			"rose-pine",
+			"rose-pine-dawn",
+		]);
+	});
+
+	it("keeps the stylesheet text out of the script bundle", async () => {
+		await buildPlugin();
+		const bundle = readFileSync(resolve(outputDirectory, "main.js"), "utf8");
+		expect(bundle).not.toContain(".vw-side{");
+		expect(bundle).not.toContain("--vw-light-6");
+		expect(bundle).not.toContain("--background-primary");
 	});
 });

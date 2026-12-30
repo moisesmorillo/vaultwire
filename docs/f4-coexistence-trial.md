@@ -20,7 +20,7 @@ git rev-parse HEAD
 bun run --filter @vaultwire/plugin build
 ```
 
-The branch command must report `main`. Record the revision from `git rev-parse HEAD` as the build revision. The build writes `apps/plugin/dist/main.js` and `apps/plugin/dist/manifest.json`.
+The branch command must report `main`. Record the revision from `git rev-parse HEAD` as the build revision. The build writes `apps/plugin/dist/main.js`, `apps/plugin/dist/manifest.json` and `apps/plugin/dist/styles.css`.
 
 The supervisor installs the Vaultwire plugin in the authorized test vault. The supervisor performs these steps for the owner. Do not install from this guide alone.
 
