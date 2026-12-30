@@ -7,7 +7,7 @@ import {
 import { WEB_BASE_CSS } from "@ui/components/base.css";
 import { COMPONENTS_CSS } from "@ui/components/index";
 import { listRules, listSelectors } from "@ui/scope";
-import { THEMES } from "@ui/themes/registry";
+import { DEFAULT_DARK_THEME_ID, findTheme, THEMES } from "@ui/themes/registry";
 import {
 	BASE_TOKENS_CSS,
 	DERIVED_TOKEN_NAMES,
@@ -141,7 +141,32 @@ describe("component CSS", () => {
 				/\.vw-(?:btn|input|select|switch|check|tab|focusable)\b/,
 			);
 		// No rule removes the outline.
-		expect(COMPONENTS_CSS).not.toMatch(/outline:(?:none|0)\b/);
+		expect(COMPONENTS_CSS).not.toMatch(
+			/outline(?:-color|-style|-width)?:(?:none|0|transparent)\b/,
+		);
+	});
+
+	it("lets a state class win over the text defaults of a container", () => {
+		// A paragraph can carry vw-notice or vw-success. A container rule that colors the bare
+		// paragraph must weigh less than one class, so its class part is inside :where().
+		const textDefaults = listRules(COMPONENTS_CSS)
+			.filter((rule) => /(?:^|[ >])p$/.test(rule.selector))
+			.filter((rule) => /(?:^|;)color:/.test(rule.declarations))
+			.map((rule) => rule.selector);
+		expect(textDefaults.length).toBeGreaterThan(1);
+		for (const selector of textDefaults)
+			expect(selector.replace(/:where\([^)]*\)/g, ""), selector).not.toMatch(
+				/[.[:]/,
+			);
+	});
+
+	it("keeps full opacity in each interaction state, so text contrast holds", () => {
+		const dimmed = listRules(COMPONENTS_CSS).filter(
+			(rule) =>
+				/:(?:hover|active|focus)/.test(rule.selector) &&
+				/(?:^|;)opacity:/.test(rule.declarations),
+		);
+		expect(dimmed.map((rule) => rule.selector)).toEqual([]);
 	});
 
 	it("declares each derived token in the token sheet", () => {
@@ -163,7 +188,7 @@ describe("bundles", () => {
 			if (!selector.startsWith(prefix)) continue;
 			// A rule below the scope starts at a part of this package, never at a bare element.
 			expect(selector.slice(prefix.length), selector).toMatch(
-				/^(?:\.(?:vw|is)-|\[class\*="vw-"\])/,
+				/^(?:\.(?:vw|is)-|:where\(\.vw-|\[class\*="vw-"\])/,
 			);
 			expect(selector, selector).toContain("vw-");
 		}
@@ -190,6 +215,28 @@ describe("bundles", () => {
 					selector.startsWith(`${PLUGIN_SCOPE}:`),
 				selector,
 			).toBe(true);
+	});
+
+	it("gives the plugin the dark default theme, whatever the menu order", () => {
+		const dark = findTheme(DEFAULT_DARK_THEME_ID);
+		expect(
+			renderPluginCss().startsWith(
+				`${PLUGIN_SCOPE}{--vw-bg:${dark?.colors.bg}`,
+			),
+		).toBe(true);
+	});
+
+	it("refuses host tokens that could close the scope rule", () => {
+		expect(renderPluginCss("--vw-bg:var(--background-primary)")).toContain(
+			`${PLUGIN_SCOPE}{--vw-bg:var(--background-primary)}`,
+		);
+		for (const bad of [
+			"--vw-bg:red}button{color:red",
+			"--vw-bg:red;/* x */",
+			"color:red",
+			"--vw-bg:red;@import url(x)",
+		])
+			expect(() => renderPluginCss(bad), bad).toThrow(/host token/i);
 	});
 
 	it("lets the plugin select each theme on its own root", () => {

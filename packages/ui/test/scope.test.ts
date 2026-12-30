@@ -38,6 +38,16 @@ describe("scopeCss", () => {
 		);
 	});
 
+	it("keeps an escaped quote inside an attribute value", () => {
+		expect(scopeCss('.a[data-x="say \\"hi"],button{top:0}', ".root")).toBe(
+			'.root .a[data-x="say \\"hi"],.root button{top:0}',
+		);
+		expect(listSelectors('.a[data-x="say \\"hi"],button{top:0}')).toEqual([
+			'.a[data-x="say \\"hi"]',
+			"button",
+		]);
+	});
+
 	it("refuses an at-rule that it cannot scope", () => {
 		expect(() => scopeCss("@layer base{button{top:0}}", ".root")).toThrow(
 			/@layer/,

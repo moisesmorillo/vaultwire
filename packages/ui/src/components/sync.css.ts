@@ -30,6 +30,7 @@ export const SYNC_CSS = `.vw-devices{display:grid;grid-template-columns:repeat(a
 .vw-devices--bars{display:block;padding:0;border:0;background:none}
 .vw-devices--bars .vw-device{display:grid;grid-template-columns:26px minmax(0,122px) 1fr minmax(0,155px);gap:12px;text-align:left;padding:12px;width:100%;border:0;border-bottom:1px solid var(--vw-hair);border-radius:0;justify-items:start}
 .vw-devices--bars .vw-device small{color:var(--vw-muted);font-size:var(--vw-text-sm)}
+.vw-devices--bars .vw-device :is(b,small){min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vw-track{height:13px;width:100%;background:repeating-linear-gradient(90deg,var(--vw-muted) 0 2px,transparent 2px 7px);opacity:.55}
 .vw-track.is-active{opacity:1;background:linear-gradient(to right,var(--vw-accent) var(--vw-progress,100%),var(--vw-hair) var(--vw-progress,100%));mask:repeating-linear-gradient(90deg,var(--vw-light-100) 0 2px,transparent 2px 7px);-webkit-mask:repeating-linear-gradient(90deg,var(--vw-light-100) 0 2px,transparent 2px 7px)}
 @media (max-width:1180px){.vw-devices--compact .vw-device{flex-direction:column;gap:9px}
