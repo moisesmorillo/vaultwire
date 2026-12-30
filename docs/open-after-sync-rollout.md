@@ -17,17 +17,17 @@ For future changes to the bridge:
 
 ## Content security policy
 
-The enabled script hash is `sha256-cSQe/Kv5TX1MJEg2DKvUsSe1fePIHU8CAVU2JHAg2a8=`. The stylesheet hash remains `sha256-f1ARwdz9yd8o33dbLxUlnKNDhLt96GPEOasUsgPtzzg=`. The page test calculates both hashes from served markup and checks the response policy.
+The enabled script hash is `sha256-AHxh76dzAlPJXlRDXYChtmUObXLOzJMdsBtqfXn790o=`. It is the constant `OPEN_SCRIPT_SOURCE` in the page source. The stylesheet is the shared sheet of the `@vaultwire/ui` design system. The Worker calculates the stylesheet hash from the exact inline bytes, so no document holds that value. The page test calculates both hashes from served markup, checks the response policy, and compares the script hash with the value above.
 
 ## Rollback
 
 Use a separate reviewed rollback change. Keep the current production activation unchanged until that change is approved.
 
-1. In `apps/worker/src/transport/open-page.ts`, set `PLUGIN_ACTION_ENABLED` to `false`. Restore the script hash in `PAGE_HEADERS` to `sha256-AWYb0V8QbW1wEGxpPOSDb0tgNYSUHjOv+CqepCFXbOE=`. Keep the stylesheet hash unless its bytes change.
+1. In `apps/worker/src/transport/open-page.ts`, set `PLUGIN_ACTION_ENABLED` to `false`. Set `OPEN_SCRIPT_SOURCE` to `sha256-kxm0MgARmo/EPELd9Tn2SgrVzAFA4aqJhT9OtASZlGY=`. The stylesheet hash needs no change.
 2. In `docs/spec.md` section 4.3, describe disabled mode as one automatic native `obsidian://open?file=` action. Keep the user-selected manual link on that native action. Update the active CSP script hash to the disabled script hash.
 3. Update `apps/worker/test/open-page.test.ts` for disabled mode. For `#file=Folder%2FCaf%C3%A9%20Note.md`, expect exactly `obsidian://open?file=Folder%2FCaf%C3%A9%20Note.md`. Keep the manual link on that native URI, and make copy use the active native URI. Keep tests for nested paths, non-ASCII text, spaces, and literal percent signs. Preserve the original HTTPS fragment encoding.
 4. Update `apps/worker/test/mcp-notes.test.ts` to expect the native automatic URI for the benign percent path. Keep its expected HTTPS URL and fragment unchanged.
-5. Run the focused tests before release: `cd apps/worker && ../../node_modules/.bin/vitest run --config vitest.config.ts test/open-page.test.ts test/mcp-notes.test.ts`. The CSP test in `apps/worker/test/open-page.test.ts` must calculate both inline hashes from the served page. Confirm that the script hash matches the disabled hash and the full restrictive policy.
+5. Run the focused tests before release: `cd apps/worker && ../../node_modules/.bin/vitest run --config vitest.config.ts test/open-page.test.ts test/mcp-notes.test.ts`. The CSP test in `apps/worker/test/open-page.test.ts` must calculate both inline hashes from the served page. Set its `PINNED_SCRIPT_SOURCE` to the disabled hash. Confirm that the script hash matches the disabled hash and the full restrictive policy.
 6. Run `bun run docs:check` and `bun run check`. Review the rollback diff and confirm that tests pass before creating a rollback release. A dry-run build does not prove deployment.
 7. After an authorized rollback release and deployment, check the public `/open` page. Confirm one automatic native URI, the user-selected native link, the encoded target, and the deployed CSP.
 
