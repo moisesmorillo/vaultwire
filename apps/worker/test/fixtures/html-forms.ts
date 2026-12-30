@@ -136,3 +136,32 @@ export function textOfElementWith(
 	if (!match) return null;
 	return decodeEntities((match[2] ?? "").replace(/<[^>]*>/g, "")).trim();
 }
+
+/** Attributes whose value a person reads or hears, so the value must come from a catalog. */
+const VISIBLE_ATTRIBUTE =
+	/^(?:aria-label|title|alt|placeholder|content|data-.+)$/;
+
+/**
+ * Each text that a person can read or hear on a page: the text nodes outside `style` and
+ * `script`, the `title` element, and the values of the attributes that carry text. Each
+ * result is trimmed and has its entities decoded. The `viewport` and `charset` values are
+ * not text of a language, so the function leaves them out.
+ */
+export function visibleTexts(html: string): string[] {
+	const texts: string[] = [];
+	const body = html
+		.replace(/<style\b[\s\S]*?<\/style>/g, "")
+		.replace(/<script\b[\s\S]*?<\/script>/g, "");
+	for (const tag of body.matchAll(/<([a-z0-9]+)\b([^>]*)>/g)) {
+		const attributes = parseAttributes(tag[2] ?? "");
+		if (tag[1] === "meta" && attributes.name === "viewport") continue;
+		for (const [name, value] of Object.entries(attributes))
+			if (VISIBLE_ATTRIBUTE.test(name) && value.trim())
+				texts.push(value.trim());
+	}
+	for (const node of body.replace(/<[^>]*>/g, "\u0000").split("\u0000")) {
+		const text = decodeEntities(node).trim();
+		if (text) texts.push(text);
+	}
+	return texts;
+}

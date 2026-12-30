@@ -71,8 +71,11 @@ describe("Vaultwire product labels and package names", () => {
 		const ownerShell = repositoryText(
 			"apps/worker/src/transport/owner-pages/shell.ts",
 		);
-		const consent = repositoryText(
-			"apps/worker/src/transport/owner-pages/consent.ts",
+		const pageTexts = repositoryText(
+			"apps/worker/src/transport/pages/texts.ts",
+		);
+		const pageShell = repositoryText(
+			"apps/worker/src/transport/pages/shell.ts",
 		);
 		const mcp = repositoryText("apps/worker/src/transport/mcp.ts");
 		const oauth = repositoryText(
@@ -88,8 +91,10 @@ describe("Vaultwire product labels and package names", () => {
 		expect(pluginTexts).toContain("Vaultwire kept your version");
 		expect(ownerShell).toContain("Vaultwire · Owner console</title>");
 		expect(ownerShell).toContain(">Vaultwire</div>");
-		expect(consent).toContain("· Vaultwire</title>");
-		expect(consent).toContain("<strong>Vaultwire</strong>");
+		expect(pageTexts).toContain(
+			'consentTitle: "Authorize {client} · Vaultwire"',
+		);
+		expect(pageShell).toContain('BRAND_NAME = "Vaultwire"');
 		expect(mcp).toMatch(
 			/const identity: Implementation = \{\s*name: "vaultwire",\s*version: "1\.0\.0",?\s*\};/,
 		);

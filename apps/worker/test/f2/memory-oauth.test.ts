@@ -190,9 +190,8 @@ describe("memory issuance matrix", () => {
 			},
 		);
 		expect(consent.response.status).toBe(400);
-		expect(consent.html).not.toContain(
-			'<button name="decision" value="approve">',
-		);
+		expect(consent.html).not.toMatch(/<button\b/);
+		expect(consent.html).not.toMatch(/<form\b/);
 		expect(consent.html).not.toContain('name="handle"');
 	});
 

@@ -38,6 +38,7 @@ import {
 	type OwnerExportResolver,
 } from "@worker/transport/owner";
 import type { OwnerMemoryResolver } from "@worker/transport/owner-memory";
+import { withMessagePage } from "@worker/transport/pages/message";
 import { createWorker } from "@worker/transport/worker";
 
 /** Read the provider-validated client, grant, and token scopes for each REST request. */
@@ -304,6 +305,17 @@ function createLocalAuthHandler(): ExportedHandler<Env> {
 	};
 }
 
+/**
+ * Return a configuration error of the entry. A browser navigation gets the styled message
+ * page with the same status and message. Each other client gets `response` as it is. The
+ * `/owner/*` paths keep the plain response: the owner console has its own error states.
+ */
+function entryError(request: Request, response: Response): Promise<Response> {
+	return new URL(request.url).pathname.startsWith("/owner/")
+		? Promise.resolve(response)
+		: withMessagePage(request, response);
+}
+
 /** Dispatch REST only through the OAuth provider's validated resource-server handler. */
 const worker = {
 	/** Route OAuth and REST requests without deriving the service origin from Host. */
@@ -327,14 +339,15 @@ const worker = {
 		});
 		if (home) return Promise.resolve(home);
 		if (url.pathname === "/open") {
-			const page = openPage(request.method);
+			const page = openPage(request);
 			if (page) return Promise.resolve(page);
 			// Unsupported methods continue through the configured Worker routing.
 		}
 		if (!env)
 			return Promise.resolve(new Response("Not found", { status: 404 }));
 		if (!env.VAULT_OBJECT_NAME)
-			return Promise.resolve(
+			return entryError(
+				request,
 				new Response("Vault object name is not configured", {
 					status: 503,
 					headers: { "cache-control": "no-store" },
@@ -371,7 +384,8 @@ const worker = {
 		);
 		return provider
 			? provider.fetch(request, env, executionContext)
-			: Promise.resolve(
+			: entryError(
+					request,
 					new Response("OAuth is not configured", {
 						status: 503,
 						headers: { "cache-control": "no-store" },

@@ -1,14 +1,29 @@
 import { OBSIDIAN_OPEN_ACTION } from "@vaultwire/protocol";
-import { BRAND_MARK_SVG } from "@worker/transport/owner-pages/shell";
-import { BRIDGE_CARD_CSS } from "@worker/transport/owner-pages/tokens.css";
+import { pageHeaders } from "@worker/transport/pages/headers";
+import {
+	type PagePreferences,
+	PREFERENCE_VARY,
+	readPagePreferences,
+} from "@worker/transport/pages/preferences";
+import { renderPage } from "@worker/transport/pages/shell";
+import { pageText, pageTextPlain } from "@worker/transport/pages/texts";
 
-/** Validate the URL fragment in the browser and expose only the fixed Obsidian action. */
+/**
+ * Validate the URL fragment in the browser and expose only the fixed Obsidian action.
+ *
+ * The script holds no text of a language. It reads each status text from a `data-` attribute
+ * of the status element, so the script and its hash are the same in each language. It writes
+ * a text only as `textContent`.
+ */
 const OPEN_SCRIPT = String.raw`(() => {
 	const openLink = document.getElementById("open");
 	const copyButton = document.getElementById("copy");
 	const uriField = document.getElementById("uri");
 	const status = document.getElementById("status");
 	if (!openLink || !copyButton || !uriField || !status) return;
+	const say = (name) => {
+		status.textContent = status.getAttribute("data-" + name) || "";
+	};
 
 	const PLUGIN_ACTION_ENABLED = true;
 	let activeUri;
@@ -70,7 +85,7 @@ const OPEN_SCRIPT = String.raw`(() => {
 		if (activeUri !== undefined && target?.nativeUri === nativeUri) return;
 		clearActiveTarget();
 		if (target === null) {
-			status.textContent = "No valid note target was found. Check the link and try again.";
+			say("invalid");
 			return;
 		}
 
@@ -82,7 +97,7 @@ const OPEN_SCRIPT = String.raw`(() => {
 		copyButton.disabled = false;
 		copyButton.hidden = false;
 		uriField.value = activeUri;
-		status.textContent = "If Obsidian is not ready, sync the note and select Open in Obsidian again.";
+		say("ready");
 
 		const scheduledGeneration = generation;
 		if (attemptedTargets.has(activeUri)) return;
@@ -99,7 +114,7 @@ const OPEN_SCRIPT = String.raw`(() => {
 				location.assign(activeUri);
 			} catch {
 				if (ensureCurrentTarget(activeUri)) {
-					status.textContent = "Automatic open was blocked. Select Open in Obsidian to try again.";
+					say("blocked");
 				}
 			}
 		}, 150);
@@ -134,7 +149,7 @@ const OPEN_SCRIPT = String.raw`(() => {
 				!ensureCurrentTarget(uri)
 			)
 				return;
-			status.textContent = "Link copied. Paste it into Obsidian or select Open in Obsidian.";
+			say("copied");
 		} catch {
 			if (
 				copyGeneration !== generation ||
@@ -144,7 +159,7 @@ const OPEN_SCRIPT = String.raw`(() => {
 				return;
 			uriField.focus();
 			uriField.select();
-			status.textContent = "Copy is unavailable. Select and copy the Note link.";
+			say("copy-failed");
 		}
 	});
 
@@ -152,49 +167,70 @@ const OPEN_SCRIPT = String.raw`(() => {
 	updateTarget();
 })();`;
 
-/** Static page markup with no path data until the browser validates the fragment. */
-const PAGE = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Open a note in Obsidian · Vaultwire</title>
-<style>${BRIDGE_CARD_CSS}</style>
-</head>
-<body>
-<main class="bridge-card">
-<div class="brand"><span class="brand-mark" aria-hidden="true">${BRAND_MARK_SVG}</span>Vaultwire</div>
-<h1>Open in Obsidian</h1>
-<p>If the note does not open, use the button below.</p>
-<div class="bridge-actions">
-<a id="open" class="button" aria-disabled="true" tabindex="-1">Open in Obsidian</a>
-<button id="copy" class="button-secondary" type="button" hidden disabled>Copy link</button>
-</div>
-<p id="status" role="status" aria-live="polite">Checking the note link.</p>
-<label class="uri-label" for="uri">Note link</label>
-<input id="uri" readonly aria-label="Note link">
-<p class="bridge-help">This page does not confirm that Obsidian opened the note.</p>
-</main>
-<script>${OPEN_SCRIPT}</script>
-</body>
-</html>`;
+/**
+ * CSP source of {@link OPEN_SCRIPT}. It is a constant, so each change of the script needs a
+ * deliberate new value here, in `docs/spec.md` section 4.3 and in the rollout document. A test
+ * computes the hash of the served script and compares it with this value.
+ */
+const OPEN_SCRIPT_SOURCE =
+	"'sha256-AHxh76dzAlPJXlRDXYChtmUObXLOzJMdsBtqfXn790o='";
 
-/** Security and privacy headers for the public handoff page. */
-const PAGE_HEADERS = {
-	"content-type": "text/html; charset=utf-8",
-	"content-security-policy":
-		"default-src 'none'; script-src 'sha256-cSQe/Kv5TX1MJEg2DKvUsSe1fePIHU8CAVU2JHAg2a8='; style-src 'sha256-f1ARwdz9yd8o33dbLxUlnKNDhLt96GPEOasUsgPtzzg='; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-	"cache-control": "no-store",
-	"referrer-policy": "no-referrer",
-	"x-content-type-options": "nosniff",
-	"x-robots-tag": "noindex, nofollow, noarchive",
-};
-
-/** Serve a static page without receiving or retaining any fragment value. */
-export function openPage(method: string): Response | undefined {
-	if (method !== "GET" && method !== "HEAD") return undefined;
-	return new Response(method === "HEAD" ? null : PAGE, {
-		status: 200,
-		headers: PAGE_HEADERS,
+/**
+ * Render the page for one language and theme. The markup holds no path data: the script fills
+ * the controls after it validates the fragment. The controls keep their IDs and first states,
+ * which the script needs.
+ */
+function openPageHtml({ locale, theme }: PagePreferences): string {
+	return renderPage({
+		locale,
+		theme,
+		title: pageTextPlain(locale, "openTitle"),
+		card: [
+			`<h1>${pageText(locale, "openHeading")}</h1>`,
+			`<p>${pageText(locale, "openLead")}</p>`,
+			'<div class="vw-actions vw-actions--start">',
+			`<a id="open" class="vw-btn vw-btn--primary" aria-disabled="true" tabindex="-1">${pageText(locale, "openAction")}</a>`,
+			`<button id="copy" class="vw-btn vw-btn--outline" type="button" hidden disabled>${pageText(locale, "openCopy")}</button>`,
+			"</div>",
+			`<p id="status" class="vw-notice" role="status" aria-live="polite" data-invalid="${pageText(locale, "openStatusInvalid")}" data-ready="${pageText(locale, "openStatusReady")}" data-blocked="${pageText(locale, "openStatusBlocked")}" data-copied="${pageText(locale, "openStatusCopied")}" data-copy-failed="${pageText(locale, "openStatusCopyFailed")}">${pageText(locale, "openChecking")}</p>`,
+			'<div class="vw-field">',
+			`<label class="vw-muted" for="uri">${pageText(locale, "openLinkLabel")}</label>`,
+			'<input id="uri" class="vw-input vw-mono" readonly>',
+			"</div>",
+		].join("\n"),
+		footnote: pageText(locale, "openHelp"),
+		script: OPEN_SCRIPT,
 	});
+}
+
+/**
+ * Security and privacy headers for the public handoff page. The policy allows the one inline
+ * script and the shared inline stylesheet by hash, and no image, connection, form or frame.
+ * The page depends on the theme cookie and the language of the request, so it sends `Vary`.
+ */
+function openPageHeaders(): Record<string, string> {
+	return {
+		...pageHeaders({
+			cache: "no-store",
+			scriptSource: OPEN_SCRIPT_SOURCE,
+			vary: PREFERENCE_VARY,
+		}),
+		"x-robots-tag": "noindex, nofollow, noarchive",
+	};
+}
+
+/**
+ * Serve the page without receiving or retaining any fragment value. Only GET and HEAD get a
+ * response. The request gives only the theme cookie and the language. Returns undefined for
+ * each other method, so routing continues.
+ */
+export function openPage(request: Request): Response | undefined {
+	const { method } = request;
+	if (method !== "GET" && method !== "HEAD") return undefined;
+	return new Response(
+		method === "HEAD"
+			? null
+			: openPageHtml(readPagePreferences(request.headers)),
+		{ status: 200, headers: openPageHeaders() },
+	);
 }

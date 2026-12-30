@@ -2,8 +2,38 @@ import { env } from "cloudflare:test";
 import { createHash } from "node:crypto";
 import { formatObsidianUri, OBSIDIAN_OPEN_ACTION } from "@vaultwire/protocol";
 import worker from "@worker/index";
+import {
+	decodeEntities,
+	parseAttributes,
+} from "@worker/test-fixtures/html-forms";
 import { runPage } from "@worker/test-fixtures/open-page";
 import { describe, expect, it } from "vitest";
+
+/** Script hash that the page policy pins. Each change of the script needs a new value. */
+const PINNED_SCRIPT_SOURCE =
+	"'sha256-AHxh76dzAlPJXlRDXYChtmUObXLOzJMdsBtqfXn790o='";
+
+/** Tag, attributes and text of the one element of `html` with the id `id`. */
+function elementWithId(
+	html: string,
+	id: string,
+): { tag: string; attributes: Record<string, string>; text: string } {
+	const matches = Array.from(
+		html.matchAll(
+			new RegExp(
+				`<([a-z]+)\\b([^>]*\\sid="${id}"[^>]*)>(?:([^<]*)</\\1>)?`,
+				"g",
+			),
+		),
+	);
+	if (matches.length !== 1)
+		throw new Error(`Expected one element with the id ${id}`);
+	return {
+		tag: matches[0]?.[1] ?? "",
+		attributes: parseAttributes(matches[0]?.[2] ?? ""),
+		text: decodeEntities(matches[0]?.[3] ?? ""),
+	};
+}
 
 describe("public note open page", () => {
 	it("serves one static page for GET and headers only for HEAD", async () => {
@@ -59,30 +89,137 @@ describe("public note open page", () => {
 		expect(result.writeText).toHaveBeenCalledWith(actionUri);
 	});
 
-	it("uses the shared Vaultwire brand and compact action hierarchy", async () => {
+	it("keeps the controls, their names and their first state", async () => {
 		const response = await worker.fetch(
 			new Request("https://worker.invalid/open"),
 		);
 		const page = await response.text();
-		expect(page).toContain("Vaultwire");
-		expect(page).toContain("Open in Obsidian");
-		expect(page).toContain("Copy link");
-		expect(page).toContain("brand-mark");
-		expect(page).not.toContain("Owner navigation");
-		expect(page).toContain("@media(max-width:480px)");
-		expect(page).toContain(":focus-visible{outline:3px solid var(--foam)");
-		expect(page).toContain("min-height:44px");
-		expect(page).toContain("select Open in Obsidian again.");
+		expect(page).toMatch(/<html lang="en">/);
 		expect(page).toContain(
-			"Automatic open was blocked. Select Open in Obsidian to try again.",
+			"<title>Open a note in Obsidian · Vaultwire</title>",
 		);
-		expect(page).toContain("select Open in Obsidian.");
-		expect(page).toContain("copy the Note link.");
+		expect(page).toContain("Vaultwire");
+		expect(page).not.toContain("Owner navigation");
+		expect(page).toContain("<h1>Open in Obsidian</h1>");
+		expect(page).toContain("If the note does not open, use the button below.");
+		expect(page).toContain(
+			"This page does not confirm that Obsidian opened the note.",
+		);
 		expect(page).not.toContain("Open note");
 		expect(page).not.toContain("link above");
-		expect(page).toContain(
-			'<label class="uri-label" for="uri">Note link</label>',
+
+		// The link has no target and is out of the tab order until the script accepts one.
+		const open = elementWithId(page, "open");
+		expect(open.tag).toBe("a");
+		expect(open.attributes.href).toBeUndefined();
+		expect(open.attributes["aria-disabled"]).toBe("true");
+		expect(open.attributes.tabindex).toBe("-1");
+		expect(open.text).toBe("Open in Obsidian");
+
+		const copy = elementWithId(page, "copy");
+		expect(copy.tag).toBe("button");
+		expect(copy.attributes.type).toBe("button");
+		expect("hidden" in copy.attributes).toBe(true);
+		expect("disabled" in copy.attributes).toBe(true);
+		expect(copy.text).toBe("Copy link");
+
+		// The status is a polite live region, so a screen reader says each change.
+		const status = elementWithId(page, "status");
+		expect(status.attributes.role).toBe("status");
+		expect(status.attributes["aria-live"]).toBe("polite");
+		expect(status.text).toBe("Checking the note link.");
+
+		// The field is read-only and has a visible label.
+		const uri = elementWithId(page, "uri");
+		expect(uri.tag).toBe("input");
+		expect("readonly" in uri.attributes).toBe(true);
+		expect(page).toMatch(/<label\b[^>]*\sfor="uri"[^>]*>Note link<\/label>/);
+
+		expect(page).not.toMatch(/\sstyle="/);
+		expect(page).not.toMatch(/\son[a-z]+="/);
+	});
+
+	it("gives the script its five status texts as data of the status element", async () => {
+		const response = await worker.fetch(
+			new Request("https://worker.invalid/open"),
 		);
+		const status = elementWithId(await response.text(), "status");
+		expect(status.attributes["data-invalid"]).toBe(
+			"No valid note target was found. Check the link and try again.",
+		);
+		expect(status.attributes["data-ready"]).toBe(
+			"If Obsidian is not ready, sync the note and select Open in Obsidian again.",
+		);
+		expect(status.attributes["data-blocked"]).toBe(
+			"Automatic open was blocked. Select Open in Obsidian to try again.",
+		);
+		expect(status.attributes["data-copied"]).toBe(
+			"Link copied. Paste it into Obsidian or select Open in Obsidian.",
+		);
+		expect(status.attributes["data-copy-failed"]).toBe(
+			"Copy is unavailable. Select and copy the Note link.",
+		);
+	});
+
+	it("shows the invalid-target text for a fragment without a target", async () => {
+		const result = await runPage("");
+		expect(result.elements.get("status")?.textContent).toBe(
+			"No valid note target was found. Check the link and try again.",
+		);
+	});
+
+	it("serves Spanish texts with the same script, so one hash covers each language", async () => {
+		const english = await worker.fetch(
+			new Request("https://worker.invalid/open"),
+		);
+		const spanish = await worker.fetch(
+			new Request("https://worker.invalid/open", {
+				headers: { "accept-language": "es-ES,es;q=0.9,en;q=0.8" },
+			}),
+		);
+		const page = await spanish.text();
+		expect(page).toMatch(/<html lang="es">/);
+		expect(page).toContain("<h1>Abrir en Obsidian</h1>");
+		expect(elementWithId(page, "copy").text).toBe("Copiar enlace");
+		expect(page).not.toContain("Open in Obsidian");
+		expect(page).not.toContain("Note link");
+		expect(page.match(/<script>([\s\S]*?)<\/script>/)?.[1]).toBe(
+			(await english.text()).match(/<script>([\s\S]*?)<\/script>/)?.[1],
+		);
+		expect(spanish.headers.get("content-security-policy")).toBe(
+			english.headers.get("content-security-policy"),
+		);
+		expect(spanish.headers.get("vary")).toBe("Accept-Language, Cookie");
+
+		const result = await runPage("#file=Sync%20Test.md", {
+			headers: { cookie: "vw-locale=es" },
+		});
+		expect(result.elements.get("status")?.textContent).toBe(
+			"Si Obsidian no está listo, sincroniza la nota y selecciona Abrir en Obsidian de nuevo.",
+		);
+		await result.elements.get("copy")?.onclick?.();
+		expect(result.elements.get("status")?.textContent).toBe(
+			"Enlace copiado. Pégalo en Obsidian o selecciona Abrir en Obsidian.",
+		);
+	});
+
+	it("selects the theme from a valid vw-theme cookie only", async () => {
+		const themed = await worker.fetch(
+			new Request("https://worker.invalid/open", {
+				headers: { cookie: "vw-theme=rose-pine-dawn" },
+			}),
+		);
+		expect(await themed.text()).toContain(
+			'<html lang="en" data-vw-theme="rose-pine-dawn">',
+		);
+		const forged = await worker.fetch(
+			new Request("https://worker.invalid/open", {
+				headers: { cookie: 'vw-theme=nox"><script>alert(1)</script>' },
+			}),
+		);
+		const page = await forged.text();
+		expect(page).toContain('<html lang="en">');
+		expect(page).not.toContain("alert(1)");
 	});
 
 	it("authorizes only the exact inline stylesheet by SHA-256", async () => {
@@ -104,6 +241,8 @@ describe("public note open page", () => {
 		);
 		expect(style).toBeTruthy();
 		expect(script).toBeTruthy();
+		// The script hash is a constant of the source, so a script change needs a deliberate edit.
+		expect(`'sha256-${scriptHash}'`).toBe(PINNED_SCRIPT_SOURCE);
 	});
 
 	it("opens a canonical nested path once and keeps the manual and copy targets", async () => {
@@ -156,8 +295,15 @@ describe("public note open page", () => {
 			`script-src 'sha256-${expectedHash}'`,
 		);
 		expect(policy).toContain("default-src 'none'");
-		expect(response.headers.get("x-robots-tag")).toContain("noindex");
+		expect(policy).not.toContain("unsafe-inline");
+		expect(response.headers.get("x-robots-tag")).toBe(
+			"noindex, nofollow, noarchive",
+		);
 		expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+		expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+		expect(response.headers.get("x-frame-options")).toBe("DENY");
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(response.headers.get("set-cookie")).toBeNull();
 		expect(text).not.toContain("private.md");
 	});
 

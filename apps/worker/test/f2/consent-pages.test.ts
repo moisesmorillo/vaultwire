@@ -626,3 +626,384 @@ describe.each(PLAIN_ACCEPTS)(
 		});
 	},
 );
+
+/** `Accept` header of a browser navigation and of a browser form submission. */
+const BROWSER_ACCEPT =
+	"text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8";
+
+/** The policy of a page for its inline stylesheet, with the directives of `forms`. */
+async function expectedCsp(
+	html: string,
+	forms: "none" | "any",
+): Promise<string> {
+	const style = html.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? "";
+	const digest = await crypto.subtle.digest(
+		"SHA-256",
+		new TextEncoder().encode(style),
+	);
+	const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
+	return [
+		"default-src 'none'",
+		`style-src 'sha256-${hash}'`,
+		"img-src 'self'",
+		"connect-src 'none'",
+		"base-uri 'none'",
+		...(forms === "none" ? ["form-action 'none'"] : []),
+		"frame-ancestors 'none'",
+	].join("; ");
+}
+
+describe("consent page security headers", () => {
+	it("sends a strict policy beside the provider policy on a page with a form", async () => {
+		const bindings = vaultEnv();
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		const page = await openConsent(bindings, {
+			clientId,
+			redirect: WEB_REDIRECT,
+			scope: "vault:read vault:write",
+			resource: `${ORIGIN}/mcp`,
+		});
+		expectConsentHeaders(page.response);
+		// Two policies: the page policy, then the provider policy. A browser applies both.
+		// The page policy has no form-action: the approval redirects to the client origin,
+		// and a browser applies form-action to that redirect.
+		expect(page.response.headers.get("content-security-policy")).toBe(
+			`${await expectedCsp(page.html, "any")}, frame-ancestors 'none'`,
+		);
+		expect(page.response.headers.get("cache-control")).toBe("no-store");
+		expect(page.response.headers.get("x-content-type-options")).toBe("nosniff");
+		// `same-origin` keeps the Origin header of the form POST.
+		expect(page.response.headers.get("referrer-policy")).toBe("same-origin");
+		expect(page.response.headers.get("vary")).toBe("Accept-Language, Cookie");
+		expect(Array.from(page.html.matchAll(/<style\b/g))).toHaveLength(1);
+		expect(page.html).not.toMatch(/\sstyle="/);
+	});
+
+	it("sends a policy without a form target on the refusal page", async () => {
+		const bindings = memoryEnv(env);
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		const page = await openConsent(bindings, {
+			clientId,
+			redirect: WEB_REDIRECT,
+			scope: "memory:recall",
+			resource: `${ORIGIN}/memory`,
+		});
+		expect(page.response.status).toBe(400);
+		expect(page.response.headers.get("content-security-policy")).toBe(
+			await expectedCsp(page.html, "none"),
+		);
+		expect(page.response.headers.get("x-frame-options")).toBe("DENY");
+		expect(page.response.headers.get("x-content-type-options")).toBe("nosniff");
+		expect(page.response.headers.get("referrer-policy")).toBe("no-referrer");
+		expect(page.response.headers.get("cache-control")).toBe("no-store");
+	});
+});
+
+describe("consent page theme and language", () => {
+	it("uses the registered theme of the vw-theme cookie and the language of the request", async () => {
+		const bindings = memoryEnv(env);
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		const request = {
+			clientId,
+			redirect: WEB_REDIRECT,
+			scope: "vault:read vault:delete",
+			resource: `${ORIGIN}/mcp`,
+		};
+		const plain = await openConsent(bindings, request);
+		expect(plain.html).toContain('<html lang="en">');
+
+		const themed = await openConsent(bindings, {
+			...request,
+			headers: {
+				cookie: "vw-theme=rose-pine; other=1",
+				"accept-language": "es-419,es;q=0.9,en;q=0.5",
+			},
+		});
+		expect(themed.html).toContain('<html lang="es" data-vw-theme="rose-pine">');
+		expect(themed.html).toContain("Permisos solicitados");
+		expect(themed.html).not.toContain("Permissions requested");
+		// The language changes the texts only. The form is the same.
+		/** The name and value of each control, without the handle value of one request. */
+		const strip = (form: ParsedForm) =>
+			form.controls.map((control) =>
+				control.name === "handle" ? "handle" : [control.name, control.value],
+			);
+		expect(strip(expectDecisionForm(themed.html))).toEqual(
+			strip(expectDecisionForm(plain.html)),
+		);
+
+		const forged = await openConsent(bindings, {
+			...request,
+			headers: {
+				cookie: 'vw-theme=nox"onload="x; vw-locale=es',
+				"accept-language": "en",
+			},
+		});
+		expect(forged.html).toContain('<html lang="es">');
+		expect(forged.html).not.toContain("onload");
+	});
+
+	it("renders the memory and owner pages in Spanish", async () => {
+		const bindings = memoryEnv(env);
+		const web = await registerClient(bindings, WEB_REDIRECT);
+		const memory = await openConsent(bindings, {
+			clientId: web,
+			redirect: WEB_REDIRECT,
+			scope: "memory:recall",
+			resource: `${ORIGIN}/memory`,
+			remote: REMOTE,
+			headers: { cookie: "vw-locale=es" },
+		});
+		expect(memory.html).toContain("Acceso a la memoria");
+		expect(memory.html).toContain("Proyecto nuevo");
+		const refused = await openConsent(bindings, {
+			clientId: web,
+			redirect: WEB_REDIRECT,
+			scope: "memory:recall",
+			resource: `${ORIGIN}/memory`,
+			headers: { cookie: "vw-locale=es" },
+		});
+		expect(textOfElementWith(refused.html, 'role="alert"')).toBe(
+			"La solicitud debe indicar exactamente un remoto de repositorio.",
+		);
+		const device = await registerClient(bindings, DEVICE_CALLBACK_URI);
+		const owner = await openConsent(bindings, {
+			clientId: device,
+			redirect: DEVICE_CALLBACK_URI,
+			scope: "owner:memory",
+			resource: `${ORIGIN}/console`,
+			headers: { cookie: "vw-locale=es" },
+		});
+		expect(owner.html).toContain("Administrar la memoria de agentes");
+		expect(owner.html).toContain("15 minutos");
+	});
+});
+
+/** Assert that `response` is the styled page of one error, and return its HTML. */
+async function expectMessagePage(
+	response: Response,
+	status: number,
+	message: string,
+): Promise<string> {
+	expect(response.status).toBe(status);
+	expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+	expect(response.headers.get("cache-control")).toBe("no-store");
+	expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+	expect(response.headers.get("x-frame-options")).toBe("DENY");
+	expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+	expect(response.headers.get("vary")).toBe("Accept, Accept-Language, Cookie");
+	const html = await response.text();
+	expect(response.headers.get("content-security-policy")).toBe(
+		await expectedCsp(html, "none"),
+	);
+	expect(html).toContain(`<h1>${message}</h1>`);
+	expect(html).toMatch(new RegExp(`<p class="vw-mono">[^<]* ${status}</p>`));
+	expect(html).not.toMatch(/<script|<form/);
+	return html;
+}
+
+describe("consent errors for a browser navigation", () => {
+	const browser = { accept: BROWSER_ACCEPT };
+
+	it("shows each /authorize error as a styled page with the same status and message", async () => {
+		const bindings = memoryEnv(env);
+		const anonymous = await call(bindings, "/authorize?response_type=code", {
+			headers: browser,
+		});
+		const html = await expectMessagePage(anonymous, 401, "Unauthorized");
+		expect(html).toContain(
+			"Sign in with the owner account through Cloudflare Access. Then open the link again.",
+		);
+		expect(anonymous.headers.get("set-cookie")).toBeNull();
+
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		const invalid = await openConsent(bindings, {
+			clientId,
+			redirect: "https://evil.test/callback",
+			scope: "vault:read",
+			resource: `${ORIGIN}/mcp`,
+			headers: browser,
+		});
+		await expectMessagePage(
+			new Response(invalid.html, invalid.response),
+			400,
+			"Invalid authorization request",
+		);
+
+		for (const request of [
+			{ scope: "memory:capture", resource: `${ORIGIN}/memory`, remote: REMOTE },
+			{ scope: "owner:memory", resource: `${ORIGIN}/console` },
+		]) {
+			const refused = await openConsent(bindings, {
+				clientId,
+				redirect: WEB_REDIRECT,
+				headers: browser,
+				...request,
+			});
+			await expectMessagePage(
+				new Response(refused.html, refused.response),
+				400,
+				"Invalid authorization request",
+			);
+		}
+	});
+
+	it("shows each /authorize/consent error as a styled page", async () => {
+		const bindings = memoryEnv(env);
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		const page = await openConsent(bindings, {
+			clientId,
+			redirect: WEB_REDIRECT,
+			scope: "vault:read vault:write",
+			resource: `${ORIGIN}/mcp`,
+		});
+		const fields = defaultFields(onlyForm(page.html));
+		await expectMessagePage(
+			await postConsent(
+				bindings,
+				page.response,
+				[...fields, ["decision", "maybe"]],
+				browser,
+			),
+			400,
+			"Invalid consent decision",
+		);
+		await expectMessagePage(
+			await postConsent(
+				bindings,
+				page.response,
+				[
+					...fields.filter(([, value]) => value !== "vault:read"),
+					["decision", "approve"],
+				],
+				browser,
+			),
+			400,
+			"Invalid consent scopes",
+		);
+		const expired = await postConsent(
+			bindings,
+			page.response,
+			[...fields, ["decision", "approve"]],
+			{ ...browser, "accept-language": "es" },
+		);
+		await expectMessagePage(expired, 400, "Consentimiento no válido o vencido");
+	});
+
+	it("still redirects a browser on approval and on denial", async () => {
+		const bindings = vaultEnv();
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		const page = await openConsent(bindings, {
+			clientId,
+			redirect: WEB_REDIRECT,
+			scope: "vault:read",
+			resource: `${ORIGIN}/mcp`,
+			headers: browser,
+		});
+		expectConsentHeaders(page.response);
+		const approved = await postConsent(
+			bindings,
+			page.response,
+			[...defaultFields(onlyForm(page.html)), ["decision", "approve"]],
+			browser,
+		);
+		expect(approved.status).toBe(302);
+		expect(approved.headers.get("content-type")).toBeNull();
+		expect(
+			new URL(approved.headers.get("location") ?? "").searchParams.get("code"),
+		).toBeTruthy();
+	});
+
+	it("shows a styled 404 for an unknown path of the consent handler", async () => {
+		const bindings = vaultEnv();
+		const styled = await call(bindings, "/no-such-page", { headers: browser });
+		await expectMessagePage(styled, 404, "404 Not Found");
+		const plain = await call(bindings, "/no-such-page");
+		expect(await errorOf(plain)).toEqual({
+			status: 404,
+			type: "text/plain; charset=UTF-8",
+			cache: null,
+			body: "404 Not Found",
+		});
+	});
+});
+
+describe("entry errors before the consent routes", () => {
+	/** The test environment without the Vault object name. */
+	function unnamed(): Env {
+		return { ...env, VAULT_OBJECT_NAME: undefined } as unknown as Env;
+	}
+
+	it("shows the missing Vault object name as a styled page to a browser", async () => {
+		const response = await call(unnamed(), "/authorize?response_type=code", {
+			headers: { accept: BROWSER_ACCEPT },
+		});
+		const html = await expectMessagePage(
+			response,
+			503,
+			"Vault object name is not configured",
+		);
+		expect(html).toContain(
+			"Set VAULT_OBJECT_NAME in the Worker configuration.",
+		);
+	});
+
+	it.each(PLAIN_ACCEPTS)(
+		"keeps the plain 503 body for a client with %s",
+		async (_label, accept) => {
+			for (const path of ["/authorize?response_type=code", "/v1/vault", "/mcp"])
+				expect(
+					await errorOf(await call(unnamed(), path, { headers: accept })),
+				).toEqual({
+					status: 503,
+					type: "text/plain;charset=UTF-8",
+					cache: "no-store",
+					body: "Vault object name is not configured",
+				});
+		},
+	);
+
+	it("shows a missing OAuth configuration as a styled page to a browser only", async () => {
+		const bindings = { ...env, OWNER_SUBJECT: undefined } as unknown as Env;
+		const styled = await call(bindings, "/authorize?response_type=code", {
+			headers: { accept: BROWSER_ACCEPT, "accept-language": "es" },
+		});
+		const html = await expectMessagePage(
+			styled,
+			503,
+			"OAuth no está configurado",
+		);
+		expect(html).toContain('<html lang="es">');
+		for (const [, accept] of PLAIN_ACCEPTS)
+			expect(
+				await errorOf(
+					await call(bindings, "/authorize?response_type=code", {
+						headers: accept,
+					}),
+				),
+			).toEqual({
+				status: 503,
+				type: "text/plain;charset=UTF-8",
+				cache: "no-store",
+				body: "OAuth is not configured",
+			});
+	});
+
+	it("leaves the errors of the owner pages as plain text for a browser", async () => {
+		const response = await call(unnamed(), "/owner/clients", {
+			headers: { accept: BROWSER_ACCEPT },
+		});
+		expect(await errorOf(response)).toEqual({
+			status: 503,
+			type: "text/plain;charset=UTF-8",
+			cache: "no-store",
+			body: "Vault object name is not configured",
+		});
+		const unauthorized = await call(memoryEnv(env), "/owner/clients", {
+			headers: { accept: BROWSER_ACCEPT },
+		});
+		expect(unauthorized.status).toBe(401);
+		expect(unauthorized.headers.get("content-type")).toContain("text/plain");
+		expect(await unauthorized.text()).toBe("Unauthorized");
+	});
+});
