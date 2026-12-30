@@ -27,6 +27,12 @@ const MATCH_OBSIDIAN = "match-obsidian";
 /** Attribute of the scope root that selects one theme of the design system. */
 const THEME_ATTRIBUTE = "data-vw-theme";
 
+/**
+ * Time in milliseconds after a sync action of the owner in which the live region also announces
+ * the `syncing` state. Outside it, `syncing` is the work of a background poll.
+ */
+const OWNER_ACTION_WINDOW_MS = 10_000;
+
 /** One section of the settings tab. Each section has one tab and one panel. */
 type SectionId = "connection" | "sync" | "categories";
 
@@ -117,8 +123,18 @@ export class VaultwireSettingTab extends PluginSettingTab {
 	private text: PluginText = currentPluginText();
 	/** One panel for the life of the tab, so its open file lists survive a refresh. */
 	private statusPanel: SyncStatusPanel | null = null;
-	/** State name that the live region announced last, to announce only a change. */
-	private announcedState = "";
+	/** State that the live region announced last, to announce only a change. Null before the first. */
+	private announcedState: SyncStatusProjection["state"] | null = null;
+	/**
+	 * Time in epoch milliseconds of the last sync action of the owner in the hero, or null.
+	 * See {@link OWNER_ACTION_WINDOW_MS}.
+	 */
+	private ownerActionAt: number | null = null;
+	/** Category switches of the current render. The master switch gates them in place. */
+	private categoryToggles: Array<{
+		/** Sets the inert state of one category switch. */
+		setDisabled(disabled: boolean): unknown;
+	}> = [];
 
 	/** Binds non-secret settings and controller access to the plugin settings host. */
 	constructor(
@@ -153,7 +169,7 @@ export class VaultwireSettingTab extends PluginSettingTab {
 		const { t } = this.text;
 		containerEl.empty();
 		this.authorizationElement = null;
-		this.announcedState = "";
+		this.announcedState = null;
 		const root = createElement("div", SCOPE_CLASS);
 		this.rootElement = root;
 		this.applyTheme(readThemePreference(this.app));
@@ -351,9 +367,14 @@ export class VaultwireSettingTab extends PluginSettingTab {
 			);
 	}
 
-	/** Renders the master opt-in and category switches with persisted failure rollback. */
+	/**
+	 * Renders the master opt-in and category switches with persisted failure rollback. A saved
+	 * master change enables or disables the category switches in place. The tab does not render
+	 * again, so the keyboard focus stays where the owner has it.
+	 */
 	private renderSettingsSyncControls(containerEl: HTMLElement): void {
 		const { t } = this.text;
+		this.categoryToggles = [];
 		new Setting(containerEl)
 			.setName(t("masterName"))
 			.setDesc(t("masterDesc"))
@@ -364,8 +385,8 @@ export class VaultwireSettingTab extends PluginSettingTab {
 					try {
 						await this.onSettingsSyncPolicyChange(next);
 						Object.assign(this.settings.settingsSync, next);
-						this.settingsGeneration += 1;
-						this.display();
+						for (const category of this.categoryToggles)
+							category.setDisabled(!enabled);
 					} catch {
 						toggle.setValue(this.settings.settingsSync.enabled);
 					}
@@ -396,6 +417,7 @@ export class VaultwireSettingTab extends PluginSettingTab {
 			.addToggle((toggle) => {
 				toggle.setValue(this.settings.settingsSync[category]);
 				toggle.setDisabled(!this.settings.settingsSync.enabled);
+				this.categoryToggles.push(toggle);
 				toggle.onChange(async (enabled) => {
 					const next = { ...this.settings.settingsSync, [category]: enabled };
 					try {
@@ -470,7 +492,9 @@ export class VaultwireSettingTab extends PluginSettingTab {
 
 	/**
 	 * Starts authorization from settings or status controls with one stale-result fence and safe errors.
-	 * It shows the Connection section, because the link and the message are there.
+	 * It shows the Connection section, because the link and the message are there. Only the newest
+	 * action of the current view shows a link or an error. Each action enables its own button
+	 * again when its request ends, also when a newer action started in the meantime.
 	 */
 	async startConnection(button?: {
 		/** Disables the initiating control until this action settles. */
@@ -512,14 +536,9 @@ export class VaultwireSettingTab extends PluginSettingTab {
 				this.setConnectionMessage(this.text.t("authorizationFailed"), true);
 			}
 		} finally {
-			if (
-				this.isCurrentConnectionAction(
-					viewGeneration,
-					actionGeneration,
-					session,
-				)
-			)
-				button?.setDisabled(false);
+			// The button belongs to this request, not to the newest action. A newer action that
+			// started from another control never enables it, so this request must.
+			button?.setDisabled(false);
 		}
 	}
 
@@ -608,7 +627,7 @@ export class VaultwireSettingTab extends PluginSettingTab {
 
 	/**
 	 * Refreshes the hero and the detail panel from the safe sync projection, without exposing
-	 * transport or credential data. The live region gets the state name only when it changed.
+	 * transport or credential data. See {@link announceState} for the live region.
 	 */
 	private renderSyncStatus(): void {
 		if (
@@ -621,7 +640,10 @@ export class VaultwireSettingTab extends PluginSettingTab {
 		const projection = this.syncProjection();
 		if (!projection) return;
 		if (!this.statusPanel || this.statusPanel.locale !== this.text.locale)
-			this.statusPanel = new SyncStatusPanel(this.syncActions, this.text);
+			this.statusPanel = new SyncStatusPanel(
+				this.observeOwnerActions(this.syncActions),
+				this.text,
+			);
 		this.heroElement.hidden = false;
 		this.statusPanel.renderHero(
 			this.heroElement,
@@ -629,12 +651,49 @@ export class VaultwireSettingTab extends PluginSettingTab {
 			this.settings.deviceName,
 		);
 		this.statusPanel.render(this.syncElement, projection);
-		const state = this.statusPanel.describeState(projection);
-		if (this.liveElement && state !== this.announcedState) {
-			this.liveElement.textContent = this.text.t("syncStatusAnnouncement", {
-				state,
-			});
-			this.announcedState = state;
-		}
+		this.announceState(projection, this.statusPanel.describeState(projection));
+	}
+
+	/**
+	 * Returns the actions with the four sync actions of the hero wrapped, so the tab knows when
+	 * the owner asked for sync work. The wrapped action still runs unchanged.
+	 */
+	private observeOwnerActions(actions: SyncStatusActions): SyncStatusActions {
+		/** Records the time of the owner action, then runs it. */
+		const observed = (action: () => void) => () => {
+			this.ownerActionAt = Date.now();
+			action();
+		};
+		return {
+			...actions,
+			syncNow: observed(() => actions.syncNow()),
+			pause: observed(() => actions.pause()),
+			resume: observed(() => actions.resume()),
+			reconnect: observed(() => actions.reconnect()),
+		};
+	}
+
+	/**
+	 * Writes the state name into the live region when the state changed. A background poll goes
+	 * from a state to `syncing` and back many times each hour. The region does not announce this
+	 * `syncing` state, so the return to the state before it is not a change and is silent too.
+	 * After a sync action of the owner, `syncing` and the state after it are announced.
+	 */
+	private announceState(projection: SyncStatusProjection, name: string): void {
+		if (!this.liveElement || projection.state === this.announcedState) return;
+		const ownerAsked =
+			this.ownerActionAt !== null &&
+			Date.now() - this.ownerActionAt < OWNER_ACTION_WINDOW_MS;
+		if (
+			projection.state === "syncing" &&
+			this.announcedState !== null &&
+			!ownerAsked
+		)
+			return;
+		this.liveElement.textContent = this.text.t("syncStatusAnnouncement", {
+			state: name,
+		});
+		this.announcedState = projection.state;
+		if (projection.state !== "syncing") this.ownerActionAt = null;
 	}
 }

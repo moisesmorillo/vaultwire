@@ -282,17 +282,20 @@ interface CapturedButtonControl {
 	setDisabled(disabled: boolean): CapturedButtonControl;
 }
 
+import type { SyncStatusActions } from "@plugin/status-panel";
+import type { SyncStatusProjection } from "@plugin/sync/sync-status";
+import { SCOPE_CLASS } from "@plugin/ui/dom";
 import type { App, Plugin } from "obsidian";
-import type { DeviceSession } from "../src/auth/device-session";
+import type {
+	DeviceSession,
+	DeviceSessionStatus,
+} from "../src/auth/device-session";
 import type { CredentialStorage } from "../src/infrastructure/credential-storage";
 import {
 	normalizeServerUrlInput,
 	type VaultwireSettings,
 	VaultwireSettingTab,
 } from "../src/settings";
-import type { SyncStatusActions } from "../src/status-panel";
-import type { SyncStatusProjection } from "../src/sync/sync-status";
-import { SCOPE_CLASS } from "../src/ui/dom";
 
 /** Returns the tab container of the current test. Throws before a tab exists. */
 function root(): FakeElement {
@@ -337,6 +340,8 @@ function createTab(
 		projection?: () => SyncStatusProjection | null;
 		/** False removes the credential storage warning. */
 		credentialWarning?: boolean;
+		/** Saved value of the settings master switch. */
+		master?: boolean;
 	} = {},
 ) {
 	vi.stubGlobal("document", fakeDocument);
@@ -372,13 +377,13 @@ function createTab(
 		deviceName: "Studio Mac",
 		coexistenceMode: false,
 		settingsSync: {
-			enabled: false,
+			enabled: options.master ?? false,
 			appearance: true,
 			core: true,
 			communityPlugins: true,
 		},
 	};
-	let status: "connected" | "disconnected" = "connected";
+	let status: DeviceSessionStatus = "connected";
 	let authorizationUrl: string | null = "https://auth.test/consent";
 	let session = {
 		connect: vi.fn().mockResolvedValue("https://auth.test/consent"),
@@ -391,7 +396,7 @@ function createTab(
 		warning:
 			options.credentialWarning === false
 				? null
-				: "tokens stored unencrypted on this device",
+				: "Tokens stored unencrypted on this device",
 	} as CredentialStorage;
 	const updates: string[] = [];
 	const deviceNameUpdates: string[] = [];
@@ -452,7 +457,7 @@ function createTab(
 		setRejectCoexistenceUpdate: (value: boolean) => {
 			rejectCoexistenceUpdate = value;
 		},
-		setStatus: (value: "connected" | "disconnected") => {
+		setStatus: (value: DeviceSessionStatus) => {
 			status = value;
 		},
 		setRejectUpdate: (value: boolean) => {
@@ -532,8 +537,13 @@ describe("VaultwireSettingTab", () => {
 		const row = host.controls.find((item) => item.name === "Coexistence mode");
 		expect(row?.toggles[0]?.value).toBe(false);
 		test.setRejectCoexistenceUpdate(true);
-		await row?.toggles[0]?.onChange?.(true);
-		expect(row?.toggles[0]?.value).toBe(false);
+		const toggle = row?.toggles[0];
+		if (!toggle?.onChange) throw new Error("Coexistence has no change handler");
+		// A real switch shows the new value before its change handler runs.
+		toggle.value = true;
+		await toggle.onChange(true);
+		expect(toggle.value).toBe(false);
+		expect(test.settings.coexistenceMode).toBe(false);
 		test.setRejectCoexistenceUpdate(false);
 		await row?.toggles[0]?.onChange?.(true);
 		expect(test.settings.coexistenceMode).toBe(true);
@@ -629,7 +639,7 @@ describe("VaultwireSettingTab", () => {
 			"Cancel",
 		]);
 		expect(texts()).toContain("Status: connected");
-		expect(texts()).toContain("tokens stored unencrypted on this device");
+		expect(texts()).toContain("Tokens stored unencrypted on this device");
 		await host.controls[3]?.buttons[0]?.onClick?.();
 		const authorizationLink = authorizationLinks()[0];
 		expect(authorizationLink?.textContent).toBe("Open authorization page");
@@ -889,11 +899,16 @@ describe("VaultwireSettingTab", () => {
 	});
 
 	it("enables the category switches after the master turns on", async () => {
-		createTab();
+		const test = createTab();
 		const master = host.controls.find(
 			(row) => row.name === "Sync settings categories",
 		);
-		await master?.toggles[0]?.onChange?.(true);
+		const toggle = master?.toggles[0];
+		if (!toggle?.onChange) throw new Error("The master has no change handler");
+		// A real switch shows the new value before its change handler runs.
+		toggle.value = true;
+		await toggle.onChange(true);
+		expect(test.settings.settingsSync.enabled).toBe(true);
 		for (const name of ["Appearance", "Core", "Community plugins"])
 			expect(
 				host.controls.find((row) => row.name === name)?.toggles[0],
@@ -1055,16 +1070,40 @@ describe("VaultwireSettingTab layout", () => {
 		sectionTabs()[2]?.click();
 		test.tab.refreshStatus();
 		expect(selectedTab()).toBe("Categories");
-		const master = host.controls.find(
-			(row) => row.name === "Sync settings categories",
-		);
-		await master?.toggles[0]?.onChange?.(true);
+		test.tab.display();
 		expect(selectedTab()).toBe("Categories");
 		expect(panelOf(sectionTabs()[2]).hidden).toBe(false);
-		expect(
-			host.controls.find((row) => row.name === "Appearance")?.toggles[0]
-				?.disabled,
-		).toBe(false);
+	});
+
+	it("changes the category switches in place when the master changes, so the focus stays", async () => {
+		const test = createTab({ master: false });
+		sectionTabs()[2]?.click();
+		const rows = [...host.controls];
+		const scope = root().children[0];
+		/** Disabled state of the three category switches, in row order. */
+		const categories = () =>
+			["Appearance", "Core", "Community plugins"].map(
+				(name) =>
+					host.controls.find((row) => row.name === name)?.toggles[0]?.disabled,
+			);
+		expect(categories()).toEqual([true, true, true]);
+		const master = host.controls.find(
+			(row) => row.name === "Sync settings categories",
+		)?.toggles[0];
+		const tab = sectionTabs()[2];
+		tab?.focus();
+		await master?.onChange?.(true);
+		expect(categories()).toEqual([false, false, false]);
+		expect(host.controls).toEqual(rows);
+		expect(host.controls.every((row, index) => row === rows[index])).toBe(true);
+		expect(root().children[0]).toBe(scope);
+		expect(fakeDocument.activeElement).toBe(tab);
+		expect(tab?.isWithin(root())).toBe(true);
+		await master?.onChange?.(false);
+		expect(categories()).toEqual([true, true, true]);
+		test.setRejectSettingsPolicyUpdate(true);
+		await master?.onChange?.(true);
+		expect(categories()).toEqual([true, true, true]);
 	});
 
 	it("shows the credential warning in every section and only when storage is not encrypted", () => {
@@ -1072,11 +1111,11 @@ describe("VaultwireSettingTab layout", () => {
 		for (const tab of sectionTabs()) {
 			tab.click();
 			expect(texts(), tab.textContent).toContain(
-				"tokens stored unencrypted on this device",
+				"Tokens stored unencrypted on this device",
 			);
 		}
 		createTab({ credentialWarning: false });
-		expect(texts()).not.toContain("tokens stored unencrypted on this device");
+		expect(texts()).not.toContain("Tokens stored unencrypted on this device");
 	});
 
 	it("shows the Connection section when authorization starts from another section", async () => {
@@ -1192,19 +1231,169 @@ describe("VaultwireSettingTab status hero", () => {
 		expect(fakeDocument.activeElement).toBe(resume);
 	});
 
-	it("announces the sync state in a polite live region only when it changes", () => {
+	it("announces the sync state in an exposed polite live region only when it changes", () => {
 		let projection = makeProjection();
 		const test = createTab({ projection: () => projection });
 		const live = root().querySelector('p[role="status"]');
 		expect(live?.getAttribute("aria-live")).toBe("polite");
 		expect(live?.textContent).toBe("Sync status: Changes pending");
 		if (!live) throw new Error("The live region was not rendered");
+		// A screen reader reads the region only when the accessibility tree has it.
+		expect(live.isVisible()).toBe(true);
+		expect(live.hidden).toBe(false);
+		expect(live.hasAttribute("aria-hidden")).toBe(false);
+		expect(live.className).toBe("vw-sr");
+		for (const tab of sectionTabs()) {
+			tab.click();
+			expect(live.isVisible(), tab.textContent).toBe(true);
+		}
 		live.textContent = "written by the test";
 		test.tab.refreshStatus();
 		expect(live.textContent).toBe("written by the test");
 		projection = makeProjection({ state: "settled" });
 		test.tab.refreshStatus();
 		expect(live.textContent).toBe("Sync status: Up to date");
+	});
+
+	it("does not announce the syncing state of a poll or the return from it", () => {
+		let projection = makeProjection({ state: "settled" });
+		const test = createTab({ projection: () => projection });
+		const live = root().querySelector('p[role="status"]');
+		if (!live) throw new Error("The live region was not rendered");
+		expect(live.textContent).toBe("Sync status: Up to date");
+		live.textContent = "written by the test";
+		for (let cycle = 0; cycle < 3; cycle += 1) {
+			projection = makeProjection({ state: "syncing" });
+			test.tab.refreshStatus();
+			expect(
+				root().querySelector(".vw-hero")?.querySelector("h3")?.textContent,
+			).toBe("Syncing");
+			projection = makeProjection({ state: "settled" });
+			test.tab.refreshStatus();
+		}
+		expect(live.textContent).toBe("written by the test");
+		projection = makeProjection({ state: "syncing" });
+		test.tab.refreshStatus();
+		projection = makeProjection({ state: "attention" });
+		test.tab.refreshStatus();
+		expect(live.textContent).toBe("Sync status: Needs attention");
+	});
+
+	it("announces syncing and its end after the owner starts a sync", () => {
+		let projection = makeProjection({ state: "settled" });
+		const test = createTab({ projection: () => projection });
+		const live = root().querySelector('p[role="status"]');
+		if (!live) throw new Error("The live region was not rendered");
+		root().findButton("Sync now")?.click();
+		expect(test.syncActions.syncNow).toHaveBeenCalledOnce();
+		projection = makeProjection({ state: "syncing" });
+		test.tab.refreshStatus();
+		expect(live.textContent).toBe("Sync status: Syncing");
+		projection = makeProjection({ state: "settled" });
+		test.tab.refreshStatus();
+		expect(live.textContent).toBe("Sync status: Up to date");
+		// The next poll is not an owner action.
+		live.textContent = "written by the test";
+		projection = makeProjection({ state: "syncing" });
+		test.tab.refreshStatus();
+		projection = makeProjection({ state: "settled" });
+		test.tab.refreshStatus();
+		expect(live.textContent).toBe("written by the test");
+	});
+
+	it("shows each session status by its own word after a refresh", () => {
+		const test = createTab();
+		const words: Array<[DeviceSessionStatus, string]> = [
+			["disconnected", "Status: disconnected"],
+			["connecting", "Status: connecting"],
+			["connected", "Status: connected"],
+			["reconnect", "Status: reconnect"],
+		];
+		for (const [status, line] of words) {
+			test.setStatus(status);
+			test.tab.refreshStatus();
+			expect(texts(), status).toContain(line);
+			expect(
+				texts().filter((text) => text.startsWith("Status: ")),
+				status,
+			).toEqual([line]);
+		}
+	});
+
+	it("gives the focus back after a refresh without a page scroll", () => {
+		let projection = makeProjection();
+		const test = createTab({ projection: () => projection });
+		root().findButton("Pause")?.focus();
+		projection = makeProjection({ state: "paused" });
+		test.tab.refreshStatus();
+		const resume = root().findButton("Resume");
+		expect(fakeDocument.activeElement).toBe(resume);
+		expect(resume?.focusOptions).toEqual({ preventScroll: true });
+	});
+});
+
+describe("VaultwireSettingTab connect ownership", () => {
+	/** Makes a pending `connect` result and gives the function that completes it. */
+	function deferConnect(test: ReturnType<typeof createTab>, url: string) {
+		let complete!: () => void;
+		vi.mocked(test.session.connect).mockReturnValueOnce(
+			new Promise<string>((resolve) => {
+				complete = () => {
+					test.setAuthorizationUrl(url);
+					resolve(url);
+				};
+			}),
+		);
+		return () => complete();
+	}
+
+	it.each([
+		["the first request ends first", [0, 1]],
+		["the newer request ends first", [1, 0]],
+	] as const)(
+		"enables Connect again when %s, without a new render",
+		async (_name, order) => {
+			const test = createTab();
+			test.setAuthorizationUrl(null);
+			const connect = host.controls[3]?.buttons[0];
+			const completions = [
+				deferConnect(test, "https://auth.test/first"),
+				deferConnect(test, "https://auth.test/second"),
+			];
+			const first = connect?.onClick?.();
+			expect(connect?.disabled).toBe(true);
+			// Reconnect from the hero starts a newer action that owns no button.
+			const second = test.tab.startConnection();
+			const requests = [first, second];
+			for (const index of order) {
+				completions[index]?.();
+				await requests[index];
+			}
+			expect(connect?.disabled).toBe(false);
+			expect(host.controls[3]?.buttons[0]).toBe(connect);
+			expect(authorizationLinks().map((link) => link.href)).toEqual([
+				"https://auth.test/second",
+			]);
+		},
+	);
+
+	it("enables Connect again when its request fails after a newer action started", async () => {
+		const test = createTab();
+		test.setAuthorizationUrl(null);
+		const connect = host.controls[3]?.buttons[0];
+		let fail!: (error: Error) => void;
+		vi.mocked(test.session.connect).mockReturnValueOnce(
+			new Promise<string>((_resolve, reject) => {
+				fail = reject;
+			}),
+		);
+		const first = connect?.onClick?.();
+		const second = test.tab.startConnection();
+		await second;
+		fail(new Error("secret"));
+		await first;
+		expect(connect?.disabled).toBe(false);
+		expect(texts()).not.toContain("Could not start device authorization");
 	});
 });
 
@@ -1270,9 +1459,20 @@ describe("VaultwireSettingTab theme", () => {
 		const dropdown = host.controls.find(
 			(row) => row.name === "Theme",
 		)?.dropdown;
+		const scope = root().children[0];
+		if (!scope) throw new Error("The scope root was not rendered");
+		const written: string[] = [];
+		const setAttribute = scope.setAttribute.bind(scope);
+		scope.setAttribute = (name: string, value: string) => {
+			written.push(`${name}=${value}`);
+			setAttribute(name, value);
+		};
 		await dropdown?.onChange?.('nox"] .other{color:red}');
-		expect(root().children[0]?.hasAttribute("data-vw-theme")).toBe(false);
+		expect(written).toEqual([]);
+		expect(scope.hasAttribute("data-vw-theme")).toBe(false);
 		expect([...test.localStorage.entries()]).toEqual([]);
+		await dropdown?.onChange?.("nova");
+		expect(written).toEqual(["data-vw-theme=nova"]);
 	});
 
 	it("goes back to the saved theme when the device cannot store the selection", async () => {
@@ -1321,7 +1521,7 @@ describe("VaultwireSettingTab language", () => {
 			"Usa Abrir la página de autorización para continuar.",
 		);
 		expect(texts()).toContain(
-			"los tokens se guardan sin cifrar en este dispositivo",
+			"Los tokens se guardan sin cifrar en este dispositivo",
 		);
 		expect(authorizationLinks()[0]?.textContent).toBe(
 			"Abrir la página de autorización",

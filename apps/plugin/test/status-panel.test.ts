@@ -1,10 +1,11 @@
+import { getAttentionKey } from "@plugin/sync/attention";
+import { createPluginText } from "@plugin/ui/texts";
 import { TFile } from "obsidian";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DeviceSession } from "../src/auth/device-session";
 import type { OAuthTransportResponse } from "../src/infrastructure/oauth-transport";
 import VaultwirePlugin from "../src/main";
 import { SyncStatusPanel } from "../src/status-panel";
-import { getAttentionKey } from "../src/sync/attention";
 import { CoexistenceController } from "../src/sync/coexistence";
 import { DesktopSyncController } from "../src/sync/desktop-sync";
 import { DeviceJournal } from "../src/sync/device-journal";
@@ -13,7 +14,6 @@ import {
 	projectSyncStatus,
 	type SyncStatusProjection,
 } from "../src/sync/sync-status";
-import { createPluginText } from "../src/ui/texts";
 import { FakeElement, fakeDocument, resetFakeDocument } from "../test/fake-dom";
 
 /** Detail lines of the row of one path, or undefined when the path has no row. */
@@ -195,10 +195,16 @@ describe("SyncStatusPanel", () => {
 	});
 
 	it.each([
-		[".obsidian/plugins/test.md", "config"],
-		["notes/missing.md", "missing"],
-		["notes/folder", "folder"],
-	])("shows a safe Open notice for %s", async (path) => {
+		[
+			".obsidian/plugins/test.md",
+			"Cannot open configuration path: .obsidian/plugins/test.md",
+		],
+		[
+			"notes/missing.md",
+			"Cannot open missing or non-file path: notes/missing.md",
+		],
+		["notes/folder", "Cannot open missing or non-file path: notes/folder"],
+	])("shows a safe Open notice for %s", async (path, notice) => {
 		const plugin = new VaultwirePlugin({} as never, {} as never);
 		const notices: string[] = [];
 		const opened: unknown[] = [];
@@ -218,7 +224,7 @@ describe("SyncStatusPanel", () => {
 			path,
 		]);
 
-		expect(notices).toEqual([expect.stringContaining(path)]);
+		expect(notices).toEqual([notice]);
 		expect(opened).toEqual([]);
 	});
 	it("keeps the active action focused after a status refresh", () => {
@@ -907,6 +913,9 @@ describe("SyncStatusPanel contract", () => {
 		expect(actions.excludedFiles).not.toHaveBeenCalled();
 		expect(container.texts()).not.toContain("workspace.json");
 		const button = container.findButton("Show excluded files");
+		expect(button?.isVisible()).toBe(true);
+		expect(button?.hidden).toBe(false);
+		expect(button?.textContent).toBe("Show excluded files");
 		expect(button?.getAttribute("aria-expanded")).toBe("false");
 		button?.click();
 		expect(actions.excludedFiles).toHaveBeenCalledOnce();
@@ -1311,7 +1320,7 @@ describe("SyncStatusPanel contract", () => {
 		expect(hero.findButton("Sincronizar ahora")).not.toBeNull();
 		expect(hero.findButton("Pausar")).not.toBeNull();
 		expect(itemLines(container, "notas/a.md")).toEqual([
-			"El texto local coincidió con contenido remoto más reciente",
+			"El texto local entró en conflicto con una versión remota más reciente",
 		]);
 		expect(itemLines(container, "notas/b.md")).toEqual([
 			"conflict_unknown_code",
@@ -1321,7 +1330,7 @@ describe("SyncStatusPanel contract", () => {
 		);
 		container
 			.findButton(
-				"Descartar notas/a.md: El texto local coincidió con contenido remoto más reciente",
+				"Descartar notas/a.md: El texto local entró en conflicto con una versión remota más reciente",
 			)
 			?.click();
 		expect(actions.dismissAttention.mock.calls).toEqual([
@@ -1337,5 +1346,260 @@ describe("SyncStatusPanel contract", () => {
 			container.findButton("Descartar todos los avisos informativos"),
 		).not.toBeNull();
 		expect(container.textContent).not.toContain("Local text met");
+	});
+	it("blocks Confirm rename for an unavailable or a stale observation", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const actions = makeActions();
+		new SyncStatusPanel(actions).render(container as unknown as HTMLElement, {
+			...makeStatus(),
+			coexistenceConfirmations: [
+				makeConfirmation({
+					id: "rename-held",
+					kind: "rename",
+					path: "notes/held.md",
+					to: "notes/held-to.md",
+					unavailable: true,
+				}),
+				makeConfirmation({
+					id: "rename-stale",
+					kind: "rename",
+					path: "notes/stale.md",
+					to: "notes/stale-to.md",
+					stale: true,
+				}),
+				makeConfirmation({
+					id: "rename-ready",
+					kind: "rename",
+					path: "notes/ready.md",
+					to: "notes/ready-to.md",
+				}),
+			],
+		});
+		const held = container.findButton(
+			"Confirm rename notes/held.md to notes/held-to.md",
+		);
+		const stale = container.findButton(
+			"Confirm rename notes/stale.md to notes/stale-to.md",
+		);
+		const ready = container.findButton(
+			"Confirm rename notes/ready.md to notes/ready-to.md",
+		);
+		expect([held?.disabled, stale?.disabled, ready?.disabled]).toEqual([
+			true,
+			true,
+			false,
+		]);
+		held?.click();
+		stale?.click();
+		expect(actions.confirmCoexistence).not.toHaveBeenCalled();
+		ready?.click();
+		expect(actions.confirmCoexistence.mock.calls).toEqual([["rename-ready"]]);
+		expect(itemLines(container, "notes/held.md")).toEqual([
+			"Local rename to notes/held-to.md",
+			"Unavailable while iCloud holds a placeholder.",
+		]);
+	});
+
+	it("blocks Confirm delete for an item that is unavailable but not stale", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const actions = makeActions();
+		new SyncStatusPanel(actions).render(container as unknown as HTMLElement, {
+			...makeStatus(),
+			coexistenceConfirmations: [
+				makeConfirmation({
+					id: "held",
+					path: "notes/held.md",
+					unavailable: true,
+					stale: false,
+				}),
+				makeConfirmation({
+					id: "stale",
+					path: "notes/stale.md",
+					unavailable: false,
+					stale: true,
+				}),
+			],
+		});
+		const held = container.findButton("Confirm delete notes/held.md");
+		const stale = container.findButton("Confirm delete notes/stale.md");
+		expect([held?.disabled, stale?.disabled]).toEqual([true, true]);
+		held?.click();
+		stale?.click();
+		expect(actions.confirmCoexistence).not.toHaveBeenCalled();
+		container.findButton("Keep server state notes/held.md")?.click();
+		expect(actions.keepServerState.mock.calls).toEqual([["held"]]);
+	});
+
+	it("shows the coexistence risk notice only while the mode is on", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const risk =
+			"iCloud and this plugin write the same files. Text hash checks protect concurrent edits. Binary writes have a best-effort protection window.";
+		const container = new FakeElement("div");
+		const panel = new SyncStatusPanel(makeActions());
+		panel.render(container as unknown as HTMLElement, {
+			...makeStatus(),
+			coexistenceEnabled: false,
+		});
+		expect(container.texts()).not.toContain(risk);
+		panel.render(container as unknown as HTMLElement, {
+			...makeStatus(),
+			coexistenceEnabled: true,
+		});
+		expect(container.texts()).toContain(risk);
+	});
+
+	it("does not say that nothing needs attention for a blocked state or a warning", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const panel = new SyncStatusPanel(makeActions());
+		const calm = "Nothing needs your attention.";
+		for (const state of ["settled", "syncing", "pending"] as const) {
+			panel.render(container as unknown as HTMLElement, {
+				...makeStatus(),
+				state,
+			});
+			expect(container.texts(), state).toContain(calm);
+		}
+		for (const state of [
+			"revoked",
+			"disconnected",
+			"paused",
+			"attention",
+			"backup failed",
+		] as const) {
+			panel.render(container as unknown as HTMLElement, {
+				...makeStatus(),
+				state,
+			});
+			expect(container.texts(), state).not.toContain(calm);
+		}
+		for (const code of ["storage_high", "capacity_exceeded"]) {
+			panel.render(container as unknown as HTMLElement, {
+				...makeStatus(),
+				state: "settled",
+				capacityWarnings: [code],
+			});
+			expect(container.texts(), code).not.toContain(calm);
+			expect(container.texts(), code).toContain(
+				`Server capacity warning: ${code}`,
+			);
+		}
+	});
+
+	it("makes Resume the primary action while paused and keeps Sync now enabled", () => {
+		vi.stubGlobal("document", fakeDocument);
+		/** Accessible names of the filled primary buttons of the hero for one state. */
+		const primary = (state: SyncStatusProjection["state"]) => {
+			const hero = new FakeElement("div");
+			new SyncStatusPanel(makeActions()).renderHero(
+				hero as unknown as HTMLElement,
+				{ ...makeStatus(), state },
+				"Studio Mac",
+			);
+			expect(hero.findButton("Sync now")?.disabled, state).toBe(false);
+			return hero
+				.querySelectorAll("button")
+				.filter((button) => button.classList.contains("vw-btn--primary"))
+				.map((button) => button.getAttribute("aria-label"));
+		};
+		expect(primary("paused")).toEqual(["Resume"]);
+		expect(primary("settled")).toEqual(["Sync now"]);
+		expect(primary("attention")).toEqual(["Sync now"]);
+		expect(primary("disconnected")).toEqual(["Reconnect"]);
+		expect(primary("revoked")).toEqual(["Reconnect"]);
+	});
+
+	it("keeps the scroll position of an open file list after a status refresh", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const panel = new SyncStatusPanel(
+			makeActions({ unsupported: ["media/a.mov", "media/b.mov"] }),
+		);
+		panel.render(container as unknown as HTMLElement, makeStatus());
+		container.findButton("Show unsupported files")?.click();
+		/** The list element that the unsupported files button controls now. */
+		const list = () =>
+			container.querySelector(
+				`[id="${container.findButton("Show unsupported files")?.getAttribute("aria-controls")}"]`,
+			);
+		const before = list();
+		if (!before) throw new Error("The file list was not rendered");
+		before.scrollTop = 180;
+		panel.render(container as unknown as HTMLElement, makeStatus());
+		expect(list()).not.toBe(before);
+		expect(list()?.scrollTop).toBe(180);
+		container.findButton("Show unsupported files")?.click();
+		container.findButton("Show unsupported files")?.click();
+		panel.render(container as unknown as HTMLElement, makeStatus());
+		expect(list()?.scrollTop).toBe(0);
+	});
+
+	it("gives the focus back without a page scroll", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const panel = new SyncStatusPanel(makeActions());
+		panel.render(container as unknown as HTMLElement, makeStatus());
+		container.findButton("Show excluded files")?.focus();
+		panel.render(container as unknown as HTMLElement, makeStatus());
+		const button = container.findButton("Show excluded files");
+		expect(fakeDocument.activeElement).toBe(button);
+		expect(button?.focusOptions).toEqual({ preventScroll: true });
+	});
+
+	it("translates the failure class, an enrollment rejection and count labels to Spanish", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const panel = new SyncStatusPanel(makeActions(), createPluginText("es"));
+		panel.render(container as unknown as HTMLElement, {
+			...makeStatus(),
+			state: "attention",
+			counts: { live: 1, deleted: 1 },
+			failure: {
+				transportClass: "network",
+				code: null,
+				retryAfterSeconds: null,
+			},
+			attention: [
+				{
+					key: "key-1",
+					path: "notas/a.md",
+					reason: "Enrollment create rejected (conflict) for notas/a.md",
+					informational: false,
+					action: "open",
+				},
+				{
+					key: "key-2",
+					path: "notas/b.md",
+					reason: "Remote apply failed and needs recovery",
+					informational: false,
+					action: "open",
+				},
+			],
+		});
+		expect(container.texts()).toContain(
+			"Falló la solicitud de sincronización. Error de red.",
+		);
+		expect(itemLines(container, "notas/a.md")).toEqual([
+			"Se rechazó la creación en la inscripción (conflict) para notas/a.md",
+		]);
+		expect(itemLines(container, "notas/b.md")).toEqual([
+			"Falló la aplicación remota y necesita recuperación",
+		]);
+		expect(fact(container, "Archivos en el servidor")).toBe(
+			"Activos: 1. Eliminados: 1.",
+		);
+		panel.render(container as unknown as HTMLElement, {
+			...makeStatus(),
+			failure: {
+				transportClass: "4xx",
+				code: "admission_limited",
+				retryAfterSeconds: "30",
+			},
+		});
+		expect(container.texts()).toContain(
+			"Falló la solicitud de sincronización. 4xx. admission_limited. reintento en 30 s.",
+		);
 	});
 });

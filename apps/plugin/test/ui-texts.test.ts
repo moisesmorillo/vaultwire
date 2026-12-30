@@ -1,10 +1,10 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { isInformationalAttention } from "@plugin/sync/attention";
+import { currentLocale, currentPluginText } from "@plugin/ui/locale";
+import { createPluginText, TEXTS, TRANSLATED_REASONS } from "@plugin/ui/texts";
 import { catalogProblems, LOCALES } from "@vaultwire/ui";
 import { describe, expect, it, vi } from "vitest";
-import { isInformationalAttention } from "../src/sync/attention";
-import { currentLocale, currentPluginText } from "../src/ui/locale";
-import { createPluginText, TEXTS, TRANSLATED_REASONS } from "../src/ui/texts";
 
 const host = vi.hoisted(() => ({
 	/** Value that the Obsidian mock gives for the application language. */
@@ -30,6 +30,11 @@ function readSources(folder: string): string {
 		.filter((name) => name.endsWith(".ts"))
 		.map((name) => readFileSync(resolve(directory, name), "utf8"))
 		.join("\n");
+}
+
+/** Reads one file of the sync engine. */
+function engineSource(name: string): string {
+	return readFileSync(resolve(sourceDirectory, "sync", name), "utf8");
 }
 
 describe("plugin text catalog", () => {
@@ -66,7 +71,8 @@ describe("plugin text catalog", () => {
 		for (const reason of [
 			"conflict",
 			"HTTP 503",
-			"Enrollment create rejected (conflict) for notes/a.md",
+			"admission_limited",
+			"Enrollment create rejected (conflict",
 			"",
 			"__proto__",
 		])
@@ -80,6 +86,99 @@ describe("plugin text catalog", () => {
 			(reason) => !engine.includes(JSON.stringify(reason)),
 		);
 		expect(absent).toEqual([]);
+	});
+
+	it("has a catalog text for each reason sentence of the sync engine", () => {
+		// Sentences of the engine that the owner never reads as a reason. A new sentence must go
+		// into the catalog, or into this list with its purpose.
+		const notShown = new Set([
+			// Start of the enrollment rejection template. The catalog holds the complete template.
+			"Enrollment create rejected (",
+			// Flag of the journal failure. The panel shows the storageFailure text for it.
+			"Device journal storage needs attention",
+			// Messages of internal errors that `recordApplyFailure` compares. No reason holds them.
+			"Remote create was not confirmed",
+			"Binary create was not confirmed",
+			"Binary write was not confirmed",
+			"Binary read-back did not match remote bytes",
+			// Folder name of the settings conflict copies.
+			"Vaultwire settings conflicts/",
+		]);
+		const engine = readSources("sync")
+			.replace(/\/\*[\s\S]*?\*\//g, "")
+			.replace(/^\s*\/\/.*$/gm, "");
+		const sentences = new Set<string>();
+		for (const match of engine.matchAll(
+			/"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g,
+		)) {
+			const text = (match[1] ?? match[2] ?? "").replace(/\s+/g, " ");
+			if (!/^[A-Z][a-z-]+ [A-Za-z0-9]/.test(text)) continue;
+			// A message of a thrown error is not a reason.
+			const before = engine.slice(Math.max(0, match.index - 40), match.index);
+			if (/(?:Error|super)\(\s*$/.test(before)) continue;
+			sentences.add(text);
+		}
+		expect(sentences.size).toBeGreaterThanOrEqual(80);
+		const translated = new Set(TRANSLATED_REASONS);
+		const missing = [...sentences].filter(
+			(text) => !translated.has(text) && !notShown.has(text),
+		);
+		expect(missing).toEqual([]);
+		const unused = [...notShown].filter((text) => !sentences.has(text));
+		expect(unused).toEqual([]);
+	});
+
+	it("translates an enrollment rejection and keeps its code and its path as data", () => {
+		const spanish = createPluginText("es");
+		const english = createPluginText("en");
+		for (const [failure, path] of [
+			["conflict", "notas/a.md"],
+			["HTTP 503", "notas/con (paréntesis) for x.md"],
+			["{path}", "{failure}"],
+		]) {
+			const reason = `Enrollment create rejected (${failure}) for ${path}`;
+			expect(english.reason(reason)).toBe(reason);
+			expect(spanish.reason(reason)).toBe(
+				`Se rechazó la creación en la inscripción (${failure}) para ${path}`,
+			);
+		}
+		expect(engineSource("reconciliation.ts")).toMatch(
+			/`\$\{ENROLLMENT_REJECTION_PREFIX\}\$\{failure\}\) for \$\{path\}`/,
+		);
+		expect(engineSource("reconciliation.ts")).toContain(
+			'const ENROLLMENT_REJECTION_PREFIX = "Enrollment create rejected (";',
+		);
+	});
+
+	it("names the failure classes in Spanish and keeps a status class as data", () => {
+		const spanish = createPluginText("es");
+		const english = createPluginText("en");
+		expect(
+			["4xx", "5xx", "network", "other"].map((name) =>
+				english.transportClass(name),
+			),
+		).toEqual(["4xx", "5xx", "network", "other"]);
+		expect(
+			["4xx", "5xx", "network", "other"].map((name) =>
+				spanish.transportClass(name),
+			),
+		).toEqual(["4xx", "5xx", "Error de red", "Otro error"]);
+	});
+
+	it("uses the corrected Spanish for a text conflict and for the warning", () => {
+		const spanish = createPluginText("es");
+		expect(spanish.reason("Local text met newer remote content")).toBe(
+			"El texto local entró en conflicto con una versión remota más reciente",
+		);
+		expect(spanish.t("credentialWarning")).toBe(
+			"Los tokens se guardan sin cifrar en este dispositivo",
+		);
+		expect(createPluginText("en").t("credentialWarning")).toBe(
+			"Tokens stored unencrypted on this device",
+		);
+		expect(spanish.t("serverFiles", { live: 1, deleted: 1 })).toBe(
+			"Activos: 1. Eliminados: 1.",
+		);
 	});
 
 	it("fills placeholders with plain text and groups digits by language", () => {

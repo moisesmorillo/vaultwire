@@ -57,7 +57,7 @@ export const TEXTS = defineCatalog(
 		authorizationMobile: "Use Open authorization page to continue.",
 		authorizationDesktop: "If no browser appears, use Open authorization page.",
 		authorizationFailed: "Could not start device authorization",
-		credentialWarning: "tokens stored unencrypted on this device",
+		credentialWarning: "Tokens stored unencrypted on this device",
 		syncStatusAnnouncement: "Sync status: {state}",
 		stateSettled: "Up to date",
 		stateSyncing: "Syncing",
@@ -86,6 +86,8 @@ export const TEXTS = defineCatalog(
 		factLastFailure: "Last sync failure (UTC)",
 		capacityWarning: "Server capacity warning: {code}",
 		requestFailed: "Sync request failed. {details}.",
+		transportNetwork: "network",
+		transportOther: "other",
 		retryIn: "retry in {seconds} s",
 		storageFailure:
 			"Local sync state could not be verified. Publishing is paused.",
@@ -158,6 +160,114 @@ export const TEXTS = defineCatalog(
 			"Delete row is not a confirmed manifest revision",
 		reasonNoTextContent: "Remote entry has no text content",
 		reasonBlobUnavailable: "Blob synchronization is not available yet",
+		reasonApplyBinaryDeleteCapabilitiesUnavailable:
+			"Binary delete capabilities are unavailable",
+		reasonApplyBinaryReadCapabilityUnavailableAfterConflictPreservation:
+			"Binary read capability is unavailable after conflict preservation",
+		reasonApplyBinaryRecoveryBytesMissingCorrupt:
+			"Binary recovery bytes are missing or corrupt",
+		reasonApplyBinaryRecoveryCannotCompleteEntry:
+			"Binary recovery cannot complete this entry",
+		reasonApplyBinaryRecoveryCapabilityUnavailable:
+			"Binary recovery capability is unavailable",
+		reasonApplyBinaryRecoveryCopyChangedDuringApply:
+			"Binary recovery copy changed during apply",
+		reasonApplyBinaryRecoveryCopyEditedBeforeApplyFinished:
+			"Binary recovery copy was edited before apply finished",
+		reasonApplyBinaryRecoveryIdentityChangedBeforeApplyCompleted:
+			"Binary recovery identity changed before apply completed",
+		reasonApplyBinaryRecoveryPathContainsDifferentBytes:
+			"Binary recovery path contains different bytes",
+		reasonApplyBinaryRenameCapabilitiesUnavailable:
+			"Binary rename capabilities are unavailable",
+		reasonApplyBinaryRenameConflictCopyChangedBeforeApply:
+			"Binary rename conflict copy changed before apply",
+		reasonApplyBinaryRenameDestinationChangedAfterConflictPreservation:
+			"Binary rename destination changed after conflict preservation",
+		reasonApplyBinaryRenameDestinationNoVerifiedPreApply:
+			"Binary rename destination has no verified pre-apply copy",
+		reasonApplyBinaryRenamePreApplyCopyChangedBefore:
+			"Binary rename pre-apply copy changed before replacement",
+		reasonApplyBinaryRenameSourceChangedAfterConflictPreservation:
+			"Binary rename source changed after conflict preservation",
+		reasonApplyBinaryRenameSourceConflictCopyChangedBefore:
+			"Binary rename source conflict copy changed before trash",
+		reasonApplyBinaryTrashCapabilityUnavailableAfterConflictPreservation:
+			"Binary trash capability is unavailable after conflict preservation",
+		reasonApplyConflictCopyChangedDuringRemoteApply:
+			"Conflict copy changed during remote apply",
+		reasonApplyConflictCopyPathContainsDifferentBytes:
+			"Conflict copy path contains different bytes",
+		reasonApplyConflictCopyEditedBeforeApplyFinished:
+			"Conflict copy was edited before the apply finished",
+		reasonApplyInlineRenameDestinationChangedBeforeGuardedApply:
+			"Inline rename destination changed before guarded apply",
+		reasonApplyInlineTextRecoveryBytesMissingCorrupt:
+			"Inline-text recovery bytes are missing or corrupt",
+		reasonApplyInlineTextRecoveryIdentityInvalid:
+			"Inline-text recovery identity is invalid",
+		reasonApplyInlineTextReplacementIncompleteBinaryRecoveryIdentity:
+			"Inline-text replacement has incomplete binary recovery identity",
+		reasonApplyLocalBinaryChangedAfterDeleteRecoveryCopy:
+			"Local binary changed after delete recovery copy",
+		reasonApplyLocalBinaryChangedAfterDeleteRecoveryNamed:
+			"Local binary changed after delete recovery was named",
+		reasonApplyLocalBinaryChangedBeforeRecoveryCopySaved:
+			"Local binary changed before its recovery copy was saved",
+		reasonApplyLocalBinaryRenameSidesRemainVisibleConflict:
+			"Local binary rename sides remain visible as conflict copies",
+		reasonApplyLocalBytesChangedAfterInlineTextPreservation:
+			"Local bytes changed after inline-text preservation",
+		reasonApplyLocalBytesChangedAfterTextConflictPreservation:
+			"Local bytes changed after text conflict preservation",
+		reasonApplyLocalFileExceedsSupportedApplySize:
+			"Local file exceeds the supported apply size",
+		reasonApplyLocalRecoveryBytesChangedBeforeBlobReplacement:
+			"Local recovery bytes changed before blob replacement",
+		reasonApplyLocalTextChangedAfterConflictCopySaved:
+			"Local text changed after its conflict copy was saved",
+		reasonApplyLocalTextChangedBeforeConflictCopySaved:
+			"Local text changed before its conflict copy was saved",
+		reasonApplyLocalTextDisappearedBeforeConflictPreservation:
+			"Local text disappeared before conflict preservation",
+		reasonApplyMoreLocalByteVersionsChangedDurableRecovery:
+			"More local byte versions changed than durable recovery can retain",
+		reasonApplyNoValidRecoveryCopyPathFitsCanonical:
+			"No valid recovery-copy path fits the canonical path limit",
+		reasonApplyObservedBinaryBytesMatchRecoveryIdentity:
+			"Observed binary bytes do not match their recovery identity",
+		reasonApplyObsidianTrashConfirmBinaryDelete:
+			"Obsidian trash did not confirm the binary delete",
+		reasonApplyObsidianTrashConfirmRemoteDelete:
+			"Obsidian trash did not confirm the remote delete",
+		reasonApplyObsidianTrashConfirmRenameSource:
+			"Obsidian trash did not confirm the rename source",
+		reasonApplyPinnedRemoteBinaryConflictChangedBeforeSaved:
+			"Pinned remote binary conflict changed before it was saved",
+		reasonApplyRecoveryBytesChangedDuringRetentionRefresh:
+			"Recovery bytes changed during retention refresh",
+		reasonApplyRecoveryCopyChangedWhileRetentionClockRefreshed:
+			"Recovery copy changed while its retention clock refreshed",
+		reasonApplyRecoveryRetentionClockRefreshed:
+			"Recovery retention clock could not be refreshed",
+		reasonApplyRemoteApplyFailedNeedsRecovery:
+			"Remote apply failed and needs recovery",
+		reasonApplyRemoteBinaryPathCollidesLocalCaseFolded:
+			"Remote binary path collides with a local case-folded or Unicode-equivalent path",
+		reasonApplyRemotePathCollidesLocalCaseFoldedUnicode:
+			"Remote path collides with a local case-folded or Unicode-equivalent path",
+		reasonApplyRemoteTextCreateConfirmedLocalBytesNeed:
+			"Remote text create was not confirmed; local bytes need review",
+		reasonApplyRemoteTextConfirmedAfterConflictCopy:
+			"Remote text was not confirmed after conflict copy",
+		reasonApplyRenameSourceChangedAfterRecoveryCopySaved:
+			"Rename source changed after its recovery copy was saved",
+		reasonApplySettingsChangedDuringGuardedWriteObservedVersions:
+			"Settings changed during guarded write. Observed versions need review",
+		reasonApplyUnexpectedTextAppearedDuringBlobReplacement:
+			"Unexpected text appeared during blob replacement",
+		reasonEnrollmentRejected:
+			"Enrollment create rejected ({failure}) for {path}",
 		reasonStaleEpoch: "The source base is stale after a vault epoch change.",
 		reasonStaleSourcePlaceholder:
 			"The source path is unavailable while iCloud holds a placeholder.",
@@ -216,7 +326,7 @@ export const TEXTS = defineCatalog(
 			authorizationDesktop:
 				"Si no se abre el navegador, usa Abrir la página de autorización.",
 			authorizationFailed: "No se pudo iniciar la autorización del dispositivo",
-			credentialWarning: "los tokens se guardan sin cifrar en este dispositivo",
+			credentialWarning: "Los tokens se guardan sin cifrar en este dispositivo",
 			syncStatusAnnouncement: "Estado de la sincronización: {state}",
 			stateSettled: "Al día",
 			stateSyncing: "Sincronizando",
@@ -240,11 +350,13 @@ export const TEXTS = defineCatalog(
 			capacityUnknown: "Desconocida",
 			capacityUsed: "{used} de {limit} bytes usados",
 			factServerFiles: "Archivos en el servidor",
-			serverFiles: "{live} activos, {deleted} eliminados",
+			serverFiles: "Activos: {live}. Eliminados: {deleted}.",
 			factLastSuccess: "Última sincronización correcta (UTC)",
 			factLastFailure: "Último fallo de sincronización (UTC)",
 			capacityWarning: "Aviso de capacidad del servidor: {code}",
 			requestFailed: "Falló la solicitud de sincronización. {details}.",
+			transportNetwork: "Error de red",
+			transportOther: "Otro error",
 			retryIn: "reintento en {seconds} s",
 			storageFailure:
 				"No se pudo verificar el estado local de sincronización. La publicación está en pausa.",
@@ -290,7 +402,7 @@ export const TEXTS = defineCatalog(
 			reasonChangedAfterQueue:
 				"El archivo local cambió después de poner la publicación en cola",
 			reasonTextMetRemote:
-				"El texto local coincidió con contenido remoto más reciente",
+				"El texto local entró en conflicto con una versión remota más reciente",
 			reasonFileTooLarge:
 				"El archivo supera el límite de sincronización de 25 MB",
 			reasonInlineTooLarge:
@@ -333,6 +445,114 @@ export const TEXTS = defineCatalog(
 			reasonNoTextContent: "La entrada remota no tiene contenido de texto",
 			reasonBlobUnavailable:
 				"La sincronización de archivos binarios aún no está disponible",
+			reasonApplyBinaryDeleteCapabilitiesUnavailable:
+				"Las funciones de eliminación de binarios no están disponibles",
+			reasonApplyBinaryReadCapabilityUnavailableAfterConflictPreservation:
+				"La lectura de binarios no está disponible después de conservar el conflicto",
+			reasonApplyBinaryRecoveryBytesMissingCorrupt:
+				"Los bytes de recuperación del binario faltan o están dañados",
+			reasonApplyBinaryRecoveryCannotCompleteEntry:
+				"La recuperación de binarios no puede completar esta entrada",
+			reasonApplyBinaryRecoveryCapabilityUnavailable:
+				"La recuperación de binarios no está disponible",
+			reasonApplyBinaryRecoveryCopyChangedDuringApply:
+				"La copia de recuperación del binario cambió durante la aplicación",
+			reasonApplyBinaryRecoveryCopyEditedBeforeApplyFinished:
+				"La copia de recuperación del binario se editó antes de terminar la aplicación",
+			reasonApplyBinaryRecoveryIdentityChangedBeforeApplyCompleted:
+				"La identidad de recuperación del binario cambió antes de completar la aplicación",
+			reasonApplyBinaryRecoveryPathContainsDifferentBytes:
+				"La ruta de recuperación del binario contiene bytes diferentes",
+			reasonApplyBinaryRenameCapabilitiesUnavailable:
+				"Las funciones de cambio de nombre de binarios no están disponibles",
+			reasonApplyBinaryRenameConflictCopyChangedBeforeApply:
+				"La copia de conflicto del cambio de nombre del binario cambió antes de la aplicación",
+			reasonApplyBinaryRenameDestinationChangedAfterConflictPreservation:
+				"El destino del cambio de nombre del binario cambió después de conservar el conflicto",
+			reasonApplyBinaryRenameDestinationNoVerifiedPreApply:
+				"El destino del cambio de nombre del binario no tiene una copia previa verificada",
+			reasonApplyBinaryRenamePreApplyCopyChangedBefore:
+				"La copia previa del cambio de nombre del binario cambió antes del reemplazo",
+			reasonApplyBinaryRenameSourceChangedAfterConflictPreservation:
+				"El origen del cambio de nombre del binario cambió después de conservar el conflicto",
+			reasonApplyBinaryRenameSourceConflictCopyChangedBefore:
+				"La copia de conflicto del origen cambió antes de enviarlo a la papelera",
+			reasonApplyBinaryTrashCapabilityUnavailableAfterConflictPreservation:
+				"La papelera para binarios no está disponible después de conservar el conflicto",
+			reasonApplyConflictCopyChangedDuringRemoteApply:
+				"La copia de conflicto cambió durante la aplicación remota",
+			reasonApplyConflictCopyPathContainsDifferentBytes:
+				"La ruta de la copia de conflicto contiene bytes diferentes",
+			reasonApplyConflictCopyEditedBeforeApplyFinished:
+				"La copia de conflicto se editó antes de terminar la aplicación",
+			reasonApplyInlineRenameDestinationChangedBeforeGuardedApply:
+				"El destino del cambio de nombre del texto cambió antes de la aplicación protegida",
+			reasonApplyInlineTextRecoveryBytesMissingCorrupt:
+				"Los bytes de recuperación del texto faltan o están dañados",
+			reasonApplyInlineTextRecoveryIdentityInvalid:
+				"La identidad de recuperación del texto no es válida",
+			reasonApplyInlineTextReplacementIncompleteBinaryRecoveryIdentity:
+				"El reemplazo del texto tiene una identidad de recuperación de binario incompleta",
+			reasonApplyLocalBinaryChangedAfterDeleteRecoveryCopy:
+				"El binario local cambió después de la copia de recuperación de la eliminación",
+			reasonApplyLocalBinaryChangedAfterDeleteRecoveryNamed:
+				"El binario local cambió después de nombrar la recuperación de la eliminación",
+			reasonApplyLocalBinaryChangedBeforeRecoveryCopySaved:
+				"El binario local cambió antes de guardar su copia de recuperación",
+			reasonApplyLocalBinaryRenameSidesRemainVisibleConflict:
+				"Los dos lados del cambio de nombre del binario local siguen visibles como copias de conflicto",
+			reasonApplyLocalBytesChangedAfterInlineTextPreservation:
+				"Los bytes locales cambiaron después de conservar el texto",
+			reasonApplyLocalBytesChangedAfterTextConflictPreservation:
+				"Los bytes locales cambiaron después de conservar el conflicto de texto",
+			reasonApplyLocalFileExceedsSupportedApplySize:
+				"El archivo local supera el tamaño de aplicación admitido",
+			reasonApplyLocalRecoveryBytesChangedBeforeBlobReplacement:
+				"Los bytes de recuperación locales cambiaron antes de reemplazar el binario",
+			reasonApplyLocalTextChangedAfterConflictCopySaved:
+				"El texto local cambió después de guardar su copia de conflicto",
+			reasonApplyLocalTextChangedBeforeConflictCopySaved:
+				"El texto local cambió antes de guardar su copia de conflicto",
+			reasonApplyLocalTextDisappearedBeforeConflictPreservation:
+				"El texto local desapareció antes de conservar el conflicto",
+			reasonApplyMoreLocalByteVersionsChangedDurableRecovery:
+				"Cambiaron más versiones locales de las que la recuperación puede conservar",
+			reasonApplyNoValidRecoveryCopyPathFitsCanonical:
+				"Ninguna ruta válida de copia de recuperación cabe en el límite de la ruta canónica",
+			reasonApplyObservedBinaryBytesMatchRecoveryIdentity:
+				"Los bytes observados del binario no coinciden con su identidad de recuperación",
+			reasonApplyObsidianTrashConfirmBinaryDelete:
+				"La papelera de Obsidian no confirmó la eliminación del binario",
+			reasonApplyObsidianTrashConfirmRemoteDelete:
+				"La papelera de Obsidian no confirmó la eliminación remota",
+			reasonApplyObsidianTrashConfirmRenameSource:
+				"La papelera de Obsidian no confirmó el origen del cambio de nombre",
+			reasonApplyPinnedRemoteBinaryConflictChangedBeforeSaved:
+				"El conflicto del binario remoto fijado cambió antes de guardarlo",
+			reasonApplyRecoveryBytesChangedDuringRetentionRefresh:
+				"Los bytes de recuperación cambiaron durante la renovación de la retención",
+			reasonApplyRecoveryCopyChangedWhileRetentionClockRefreshed:
+				"La copia de recuperación cambió mientras se renovaba su plazo de retención",
+			reasonApplyRecoveryRetentionClockRefreshed:
+				"No se pudo renovar el plazo de retención de la recuperación",
+			reasonApplyRemoteApplyFailedNeedsRecovery:
+				"Falló la aplicación remota y necesita recuperación",
+			reasonApplyRemoteBinaryPathCollidesLocalCaseFolded:
+				"La ruta del binario remoto choca con una ruta local que solo difiere en mayúsculas o en la forma Unicode",
+			reasonApplyRemotePathCollidesLocalCaseFoldedUnicode:
+				"La ruta remota choca con una ruta local que solo difiere en mayúsculas o en la forma Unicode",
+			reasonApplyRemoteTextCreateConfirmedLocalBytesNeed:
+				"No se confirmó la creación del texto remoto. Revisa los bytes locales",
+			reasonApplyRemoteTextConfirmedAfterConflictCopy:
+				"No se confirmó el texto remoto después de la copia de conflicto",
+			reasonApplyRenameSourceChangedAfterRecoveryCopySaved:
+				"El origen del cambio de nombre cambió después de guardar su copia de recuperación",
+			reasonApplySettingsChangedDuringGuardedWriteObservedVersions:
+				"Los ajustes cambiaron durante la escritura protegida. Revisa las versiones observadas",
+			reasonApplyUnexpectedTextAppearedDuringBlobReplacement:
+				"Apareció un texto inesperado durante el reemplazo del binario",
+			reasonEnrollmentRejected:
+				"Se rechazó la creación en la inscripción ({failure}) para {path}",
 			reasonStaleEpoch:
 				"La base de origen quedó obsoleta tras un cambio de época de la bóveda.",
 			reasonStaleSourcePlaceholder:
@@ -363,13 +583,31 @@ export type Translator = (key: TextKey, values?: TextValues) => string;
 /** Prefix of each catalog key that holds an attention or stale reason. */
 const REASON_KEY_PREFIX = "reason";
 
+/** Key of the enrollment rejection. Its text is a template, so no exact identifier equals it. */
+const ENROLLMENT_REJECTION_KEY = "reasonEnrollmentRejected" satisfies TextKey;
+
+/**
+ * Shape of an enrollment rejection reason, as `reconciliation.ts` builds it. The first group is
+ * the protocol code or `HTTP <status>`. The second group is the vault path. Both stay data.
+ */
+const ENROLLMENT_REJECTION = /^Enrollment create rejected \((.*?)\) for (.*)$/s;
+
+/** Catalog key of each failure class that is a word. A status class such as `4xx` stays data. */
+const TRANSPORT_CLASS_KEYS: Readonly<Record<string, TextKey>> = {
+	network: "transportNetwork",
+	other: "transportOther",
+};
+
 /**
  * Reason identifier, as the sync engine stores it, to its catalog key. The identifier is the
  * English text of the key. A reason that is not here has no translation.
  */
 const REASON_KEYS: ReadonlyMap<string, TextKey> = new Map(
 	(Object.keys(TEXTS[DEFAULT_LOCALE_ID]) as TextKey[])
-		.filter((key) => key.startsWith(REASON_KEY_PREFIX))
+		.filter(
+			(key) =>
+				key.startsWith(REASON_KEY_PREFIX) && key !== ENROLLMENT_REJECTION_KEY,
+		)
 		.map((key) => [TEXTS[DEFAULT_LOCALE_ID][key], key]),
 );
 
@@ -384,9 +622,15 @@ export interface PluginText {
 	readonly t: Translator;
 	/**
 	 * Text to show for one attention or stale reason. A known identifier gives its translation.
+	 * An enrollment rejection gives its translated sentence around the unchanged code and path.
 	 * Any other reason, such as a protocol code, comes back unchanged.
 	 */
 	reason(identifier: string): string;
+	/**
+	 * Text to show for the class of a failed sync request. `network` and `other` have a name in
+	 * each language. A status class such as `4xx` comes back unchanged.
+	 */
+	transportClass(name: string): string;
 	/** Formats a whole number with the digit grouping of the language. */
 	count(value: number): string;
 }
@@ -403,7 +647,19 @@ export function createPluginText(locale: LocaleId): PluginText {
 		t: (key, values) => translate(TEXTS, locale, key, values),
 		reason: (identifier) => {
 			const key = REASON_KEYS.get(identifier);
-			return key ? translate(TEXTS, locale, key) : identifier;
+			if (key) return translate(TEXTS, locale, key);
+			const rejection = ENROLLMENT_REJECTION.exec(identifier);
+			if (!rejection) return identifier;
+			return translate(TEXTS, locale, ENROLLMENT_REJECTION_KEY, {
+				failure: rejection[1] ?? "",
+				path: rejection[2] ?? "",
+			});
+		},
+		transportClass: (name) => {
+			const key = Object.hasOwn(TRANSPORT_CLASS_KEYS, name)
+				? TRANSPORT_CLASS_KEYS[name]
+				: undefined;
+			return key ? translate(TEXTS, locale, key) : name;
 		},
 		count: (value) => numbers.format(value),
 	};
