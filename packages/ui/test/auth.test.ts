@@ -23,7 +23,7 @@ describe("consent page parts", () => {
 		// The older `.vw-scope code` rule hides its text on a narrow screen. A consent page
 		// must show the exact scope at each width, so the identifier has its own class.
 		expect(baseRule(".vw-scope-id")).toContain("margin-left:auto");
-		const narrow = narrowRule(".vw-scope-id") ?? "";
+		const narrow = narrowRule(".vw-scope>.vw-scope-id") ?? "";
 		expect(narrow).toContain("flex-basis:100%");
 		expect(narrow).not.toContain("display:none");
 		expect(narrowRule(".vw-scope")).toContain("flex-wrap:wrap");
