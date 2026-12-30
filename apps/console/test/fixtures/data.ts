@@ -1,0 +1,374 @@
+/**
+ * Synthetic API data of the console tests. No value comes from a real vault, client or host.
+ * @packageDocumentation
+ */
+import type {
+	ListClientsResult,
+	MeasurementResponse,
+	OwnerApiBlobGc,
+	OwnerApiClientGrants,
+	OwnerApiExports,
+	OwnerApiMemory,
+	OwnerApiMemoryImport,
+	OwnerApiMemoryRecords,
+	OwnerApiSession,
+} from "@vaultwire/protocol";
+
+/** Instant that the synthetic data uses as now. */
+export const NOW = Date.UTC(2026, 0, 15, 12, 0, 0);
+
+/** Synthetic epoch. */
+export const EPOCH = "e".repeat(32);
+
+/** Synthetic project ids. */
+export const PROJECT_A = "a".repeat(32);
+/** Second synthetic project id. */
+export const PROJECT_B = "b".repeat(32);
+
+/** One synthetic client of the API. */
+type Client = ListClientsResult["clients"][number];
+
+/** Make one synthetic client. `overrides` replaces any field. */
+export function client(overrides: Partial<Client> = {}): Client {
+	return {
+		client_id: "client-laptop",
+		name: "Studio laptop",
+		kind: "device",
+		generation: 1,
+		created_at: NOW - 86_400_000,
+		last_seen_at: NOW - 60_000,
+		grant_count: 1,
+		active_grant_count: 1,
+		cleanup_pending_count: 0,
+		grants: [],
+		grants_cursor: null,
+		...overrides,
+	} as Client;
+}
+
+/** A client page with three devices, one agent and one application. */
+export function clients(): ListClientsResult {
+	return {
+		clients: [
+			client(),
+			client({
+				client_id: "client-tablet",
+				name: "Reading tablet",
+				last_seen_at: NOW - 3_600_000,
+			}),
+			client({
+				client_id: "client-phone",
+				name: "",
+				last_seen_at: null,
+				grant_count: 2,
+				active_grant_count: 0,
+				cleanup_pending_count: 1,
+			}),
+			client({
+				client_id: "client-agent",
+				name: "Research agent with a long descriptive name",
+				kind: "agent",
+				grant_count: 3,
+				active_grant_count: 2,
+			}),
+			client({
+				client_id: "client-app",
+				name: "Notes app",
+				kind: "app",
+				generation: 0,
+				grant_count: 0,
+				active_grant_count: 0,
+			}),
+		],
+		next_cursor: null,
+	};
+}
+
+/** The grant page of one client of {@link clients}. */
+export function grants(clientId = "client-laptop"): OwnerApiClientGrants {
+	return {
+		client:
+			clients().clients.find((item) => item.client_id === clientId) ?? null,
+		grants: [
+			{
+				grant_id: "grant-live",
+				created_at: NOW - 7_200_000,
+				revoked: false,
+				cleanup_pending: false,
+			},
+			{
+				grant_id: "grant-old",
+				created_at: NOW - 86_400_000,
+				revoked: true,
+				cleanup_pending: true,
+			},
+		],
+		next_cursor: null,
+	} as OwnerApiClientGrants;
+}
+
+/** Session facts with agent memory. */
+export function session(memory = true): OwnerApiSession {
+	return {
+		service: { host: "vault.example", worker_version: "0.0.0-test" },
+		memory_enabled: memory,
+	};
+}
+
+/** Two completed exports and one failed export. */
+export function exportsView(): OwnerApiExports {
+	return {
+		next_run: new Date(NOW + 3_600_000).toISOString(),
+		snapshots: [
+			{
+				epoch: EPOCH,
+				created_at: new Date(NOW - 3_600_000).toISOString(),
+				size: 2_500_000,
+				download_url: `/owner/exports/${EPOCH}/1/download`,
+			},
+			{
+				epoch: EPOCH,
+				created_at: new Date(NOW - 7_200_000).toISOString(),
+				size: 50_000,
+				download_url: `/owner/exports/${EPOCH}/2/download`,
+			},
+		],
+		failed: [
+			{
+				created_at: new Date(NOW - 10_800_000).toISOString(),
+				kind: "export_storage_unavailable",
+			},
+		],
+	} as OwnerApiExports;
+}
+
+/** A blob inventory in the marking phase. */
+export function blobGc(): OwnerApiBlobGc {
+	return {
+		preview: { count: 12, bytes: 3_400_000 },
+		status: {
+			phase: "marking",
+			marked_count: 4,
+			marked_bytes: 1_200_000,
+			delete_state: "idle",
+			failure: null,
+		},
+	};
+}
+
+/** Observed measurements of the synthetic day with two clients. */
+export function measurements(): MeasurementResponse {
+	const dayStart = Date.UTC(2026, 0, 15);
+	return {
+		status: "observed",
+		coverage: "partial",
+		day_start: dayStart,
+		day_end: dayStart + 86_400_000,
+		observed_from: dayStart + 60_000,
+		observed_through: NOW,
+		requests: {
+			status: "observed",
+			count: 1_530,
+			observed_from: dayStart + 60_000,
+			observed_through: NOW,
+			rest_count: 1_240,
+			mcp_count: 290,
+			stale: false,
+			clients: [
+				{
+					client_id: "client-laptop",
+					requests_rest: 1_200,
+					requests_mcp: 0,
+					last_feed_request_at: NOW - 5_000,
+					minimum_poll_interval_ms: 4_900,
+					maximum_poll_interval_ms: 30_200,
+					poll_cadence_incomplete: false,
+				},
+				{
+					client_id: "client-agent",
+					requests_rest: 40,
+					requests_mcp: 290,
+					last_feed_request_at: NOW - 90_000,
+					minimum_poll_interval_ms: null,
+					maximum_poll_interval_ms: null,
+					poll_cadence_incomplete: true,
+				},
+			],
+		},
+		feed_latency: {
+			status: "observed",
+			unit: "milliseconds",
+			sample_count: 2_048,
+			total_sample_count: 5_000,
+			p95: 42,
+			first_sample_at: dayStart + 120_000,
+			last_sample_at: NOW - 5_000,
+			stale: false,
+		},
+		storage: {
+			database_bytes: { status: "observed", value: 48_000_000 },
+			referenced_blob_bytes: { status: "unknown", reason: "storage_error" },
+		},
+		worker_isolate: {
+			isolate_id: "isolate-test",
+			active_slots: 2,
+			available_slots: 4,
+			limit: 6,
+			expired_count: 1,
+			deadline_ms: 30_000,
+			reclaimed_unsettled_count: 0,
+			reclaim_grace_ms: 5_000,
+			held_rest_slots: 1,
+			held_mcp_slots: 1,
+			rest_read_bytes: 2_000_000,
+			shared_bytes: 50_000,
+			oldest_rest_lease: { route: "changes", age_ms: 1_200 },
+		},
+	} as MeasurementResponse;
+}
+
+/** A memory state with two projects, two machines, issues, a conflict and quarantine. */
+export function memory(): OwnerApiMemory {
+	return {
+		state: {
+			owner_revision: 7,
+			projects: [
+				{
+					project_id: PROJECT_A,
+					display_path: "github.com/example/alpha",
+					state: "active",
+					grants: 1,
+					aliases: [
+						{
+							remote_key: "github.com/example/alpha",
+							display: "github.com/example/alpha",
+							state: "active",
+						},
+						{
+							remote_key: "github.com/example/alpha-old",
+							display: "github.com/example/alpha-old",
+							state: "withdrawn",
+						},
+					],
+				},
+				{
+					project_id: PROJECT_B,
+					display_path: "github.com/example/beta",
+					state: "suspended",
+					grants: 0,
+					aliases: [],
+				},
+			],
+			grants: [
+				{
+					grant_id: "memory-grant-1",
+					client_id: "client-agent",
+					client_name: "Research agent",
+					role: "adapter",
+					project_id: PROJECT_A,
+					created_at: NOW - 86_400_000,
+					last_used_at: NOW - 600_000,
+					capture_enabled: true,
+					recall_enabled: false,
+				},
+				{
+					grant_id: "memory-grant-2",
+					client_id: "client-importer",
+					client_name: "",
+					role: "importer",
+					project_id: null,
+					created_at: NOW - 3_600_000,
+					last_used_at: null,
+					capture_enabled: true,
+					recall_enabled: true,
+				},
+			],
+			budget: { daily_recalls: 200, monthly_recalls: 4_000 },
+		},
+		imports: { [PROJECT_A]: 3 },
+		issues: {
+			issues: [
+				{
+					kind: "capacity",
+					scope: PROJECT_A,
+					subject: `${PROJECT_A}:archive`,
+					first_seen: NOW - 7_200_000,
+				},
+				{
+					kind: "invalid",
+					scope: "general",
+					subject: "Agents/Memory/general/broken.md",
+					first_seen: NOW - 3_600_000,
+				},
+			],
+			budget_use: {
+				today_recalls: 12,
+				month_recalls: 340,
+				recovery_reserve: 5,
+			},
+		},
+		budget_source: "owner",
+		conflicts: [
+			{
+				conflict_id: "c".repeat(32),
+				project_id: PROJECT_A,
+				path: "Agents/Memory/repos/alpha/conflict.md",
+				created_at: NOW - 1_800_000,
+			},
+		],
+		quarantine: { paths: ["Agents/Memory/quarantine/old.md"], more: true },
+	} as OwnerApiMemory;
+}
+
+/** Three memory records of the first project. */
+export function records(): OwnerApiMemoryRecords {
+	return {
+		scope: PROJECT_A,
+		label: "github.com/example/alpha",
+		suspended: false,
+		epoch: EPOCH,
+		complete: true,
+		suppressed: 0,
+		records: ["one", "two", "three"].map((name, index) => ({
+			memory_id: `${index + 1}`.repeat(32),
+			ledger_rev: index + 3,
+			kind: "decision",
+			condition: `When the task is ${name}`,
+			learning: `Do the ${name} thing, because it works.`,
+			learned_at: NOW - index * 3_600_000,
+			writer: "client-agent",
+		})),
+	};
+}
+
+/** Two staged import items of the first project. */
+export function importView(): OwnerApiMemoryImport {
+	return {
+		project: PROJECT_A,
+		label: "github.com/example/alpha",
+		epoch: EPOCH,
+		items: [
+			{
+				id: "d".repeat(32),
+				kind: "convention",
+				condition: "When a commit message is written",
+				learning: "Use Conventional Commits.",
+				origin: "notes.md",
+				client: "client-importer",
+				hint: "project",
+				expires_at: NOW + 86_400_000,
+			},
+			{
+				id: "f".repeat(32),
+				kind: "decision",
+				condition: "When a language is selected",
+				learning: "Write the repository in English.",
+				origin: "notes.md",
+				client: "client-importer",
+				hint: "general",
+				expires_at: NOW + 86_400_000,
+			},
+		],
+		more: 4,
+	};
+}

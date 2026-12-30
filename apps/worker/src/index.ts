@@ -293,9 +293,11 @@ function createLocalAuthHandler(): ExportedHandler<Env> {
 	return {
 		/** Route owner pages to verified Access handlers and all other local auth paths to consent. */
 		fetch(request, env, context) {
-			const handler = new URL(request.url).pathname.startsWith("/owner/")
-				? owner
-				: consent;
+			const { pathname } = new URL(request.url);
+			const handler =
+				pathname === "/owner" || pathname.startsWith("/owner/")
+					? owner
+					: consent;
 			if (!handler.fetch)
 				return Promise.resolve(
 					new Response("Handler unavailable", { status: 500 }),

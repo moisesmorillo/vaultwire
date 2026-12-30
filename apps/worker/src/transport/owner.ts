@@ -38,6 +38,10 @@ import {
 } from "@worker/transport/owner-api";
 import { registerOwnerMemoryApiRoutes } from "@worker/transport/owner-api-memory";
 import {
+	OWNER_APP_PAGES,
+	registerOwnerAppRoutes,
+} from "@worker/transport/owner-app";
+import {
 	isCanonicalOwnerOrigin,
 	isSameOrigin,
 	isUuid,
@@ -261,6 +265,7 @@ export function createOwnerHandler(
 		registerOwnerMemoryApiRoutes(app, resolveRegistry, resolveMemoryOwner);
 		registerOwnerMemoryRoutes(app, resolveRegistry, resolveMemoryOwner);
 	}
+	registerOwnerAppRoutes(app, OWNER_APP_PAGES);
 	// An unknown API route answers in JSON, as each other API route does.
 	app.all("/owner/api/*", () => apiRefusal.notFound());
 	app.get("/owner/clients", async (context) => {
