@@ -70,8 +70,9 @@ export function findTheme(id: unknown): ThemeDefinition | undefined {
 
 /**
  * True only for the identifier of a registered theme. Use it before a stored or
- * request-supplied value reaches markup, a cookie or a selector.
+ * request-supplied value reaches markup, a cookie or a selector. The result is a plain boolean:
+ * an identifier is a string, so a type guard would wrongly exclude every string when false.
  */
-export function isThemeId(id: unknown): id is string {
+export function isThemeId(id: unknown): boolean {
 	return findTheme(id) !== undefined;
 }

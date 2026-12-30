@@ -5,7 +5,7 @@
 import { WEB_BASE_CSS } from "@ui/components/base.css";
 import { COMPONENTS_CSS } from "@ui/components/index";
 import { scopeCss } from "@ui/scope";
-import { THEMES } from "@ui/themes/registry";
+import { DEFAULT_DARK_THEME_ID, findTheme, THEMES } from "@ui/themes/registry";
 import {
 	BASE_TOKENS_CSS,
 	renderDefaultThemeCss,
@@ -40,14 +40,33 @@ export const CONSOLE_CSS = [WEB_TOKENS_CSS, WEB_BASE_CSS, COMPONENTS_CSS].join(
 export const PAGES_CSS = CONSOLE_CSS;
 
 /**
+ * Shape of the host tokens: `--vw-name:value` declarations with `;` between them. A value holds
+ * no brace, semicolon, comment or at-rule, so it cannot close the scope rule.
+ */
+const HOST_TOKENS =
+	/^(?:--vw-[a-z0-9-]+:[^{};@]+)(?:;--vw-[a-z0-9-]+:[^{};@]+)*;?$/;
+
+/**
  * Stylesheet of the plugin. Every rule is under {@link PLUGIN_SCOPE}, and no rule names a bare
  * element, so Obsidian and other plugins keep their own look. `hostTokens` are declarations for
  * the scope root when no theme attribute is set; the plugin passes its Obsidian mapping there.
+ * Without them the root gets the dark default theme. Throws when they are not plain `--vw-*`
+ * declarations.
  */
 export function renderPluginCss(hostTokens = ""): string {
+	if (
+		hostTokens &&
+		(hostTokens.includes("/*") || !HOST_TOKENS.test(hostTokens))
+	)
+		throw new Error(
+			"Host tokens must be --vw-* declarations without braces, comments or at-rules",
+		);
 	const root = hostTokens
 		? `${PLUGIN_SCOPE}{${hostTokens}}`
-		: renderThemeCss(THEMES[0] ?? missingTheme(), PLUGIN_SCOPE);
+		: renderThemeCss(
+				findTheme(DEFAULT_DARK_THEME_ID) ?? missingTheme(),
+				PLUGIN_SCOPE,
+			);
 	return [
 		root,
 		...THEMES.map((theme) =>

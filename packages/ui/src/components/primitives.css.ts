@@ -19,7 +19,7 @@ export const PRIMITIVES_CSS = `[class*="vw-"][hidden]{display:none!important}
 .vw-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .vw-btn{cursor:pointer;background:none;border:0;height:auto;display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:9px 12px;border-radius:var(--vw-radius-md);transition:background var(--vw-ease);touch-action:manipulation;font:inherit;color:inherit;letter-spacing:inherit;text-decoration:none;box-shadow:none}
 .vw-btn:hover{background:var(--vw-wash)}
-.vw-btn:active{opacity:.8}
+.vw-btn:active{transform:translateY(1px)}
 .vw-btn:disabled,.vw-btn[aria-disabled=true]{cursor:default;opacity:.42}
 .vw-btn--primary{background:var(--vw-fg);color:var(--vw-bg);font-weight:600;padding:8px 16px}
 .vw-btn--primary:hover{background:var(--vw-accent)}

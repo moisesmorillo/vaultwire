@@ -6,8 +6,8 @@
 
 /** Styles of the settings surface. `vw-plug` is its container-query root. */
 export const SETTINGS_CSS = `.vw-plug{container-type:inline-size;min-width:0;color:var(--vw-fg);font-size:var(--vw-text-md)}
-.vw-plug :where(p){color:var(--vw-muted);font-size:var(--vw-text-md)}
-.vw-plug :where(small){display:block}
+:where(.vw-plug) p{color:var(--vw-muted);font-size:var(--vw-text-md)}
+:where(.vw-plug) small{display:block}
 .vw-plug .vw-btn{font-size:var(--vw-text-md)}
 .vw-plug .vw-btn--primary{flex-shrink:0}
 .vw-plug .vw-between{flex-wrap:wrap}

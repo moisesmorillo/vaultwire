@@ -22,7 +22,10 @@ function splitSelectors(list: string): string[] {
 	let start = 0;
 	for (let index = 0; index < list.length; index += 1) {
 		const char = list[index] ?? "";
-		if (quote) {
+		if (char === "\\") {
+			// A backslash escapes the next character, also a quote inside a string.
+			index += 1;
+		} else if (quote) {
 			if (char === quote) quote = "";
 		} else if (char === '"' || char === "'") quote = char;
 		else if (char === "(" || char === "[") depth += 1;

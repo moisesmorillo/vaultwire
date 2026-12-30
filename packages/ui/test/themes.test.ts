@@ -69,6 +69,9 @@ describe("theme registry", () => {
 		expect(isThemeId('nox"]{}')).toBe(false);
 		expect(isThemeId("constructor")).toBe(false);
 		expect(isThemeId(undefined)).toBe(false);
+		// The result is a plain boolean, so the false branch keeps the type of the value.
+		const stored: string | number = Number("7");
+		expect(isThemeId(stored) ? "theme" : stored.toFixed(0)).toBe("7");
 		expect(findTheme("missing")).toBeUndefined();
 	});
 });

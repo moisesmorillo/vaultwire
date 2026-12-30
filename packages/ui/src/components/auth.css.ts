@@ -10,10 +10,10 @@ export const AUTH_CSS = `.vw-stage{background:radial-gradient(ellipse at 14% 8%,
 .vw-auth-top{margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:10px}
 .vw-auth-top .vw-brand{font-size:21px}
 .vw-auth-card{padding:clamp(20px,3vw,34px);background:linear-gradient(130deg,var(--vw-ice),transparent 24%),color-mix(in srgb,var(--vw-panel) 78%,transparent);border-radius:24px;box-shadow:inset 0 1px 1px var(--vw-light-13),0 20px 70px var(--vw-dark-13)}
-.vw-auth :where(h1){font-size:clamp(23px,2vw,30px);margin:15px 0 8px;line-height:1.2;letter-spacing:-.035em;overflow-wrap:anywhere}
-.vw-auth :where(p){color:var(--vw-muted);font-size:var(--vw-text-md)}
-.vw-auth :where(h2,h3){margin:19px 0 7px;font-size:var(--vw-text-md);letter-spacing:-.02em}
-.vw-auth :where(small){display:block;color:var(--vw-muted);font-size:var(--vw-text-sm)}
+:where(.vw-auth) h1{font-size:clamp(23px,2vw,30px);margin:15px 0 8px;line-height:1.2;letter-spacing:-.035em;overflow-wrap:anywhere}
+:where(.vw-auth) p{color:var(--vw-muted);font-size:var(--vw-text-md)}
+:where(.vw-auth) :is(h2,h3){margin:19px 0 7px;font-size:var(--vw-text-md);letter-spacing:-.02em}
+:where(.vw-auth) small{display:block;color:var(--vw-muted);font-size:var(--vw-text-sm)}
 .vw-connectors{display:flex;align-items:center;gap:0}
 .vw-tile{display:grid;place-items:center;width:52px;height:52px;border:1px solid var(--vw-hair);border-radius:var(--vw-radius-lg);background:linear-gradient(145deg,var(--vw-ice),var(--vw-panel));box-shadow:inset 1px 1px 2px var(--vw-light-13),0 4px 8px var(--vw-dark-7);color:var(--vw-accent);flex:none}
 .vw-tile .vw-icon{width:27px;height:27px}
@@ -24,6 +24,7 @@ export const AUTH_CSS = `.vw-stage{background:radial-gradient(ellipse at 14% 8%,
 .vw-bridge .vw-icon{position:absolute;top:-11px;left:15px;background:var(--vw-panel);border-radius:50%;padding:3px;color:var(--vw-muted)}
 .vw-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 14px;padding:13px 0;border-block:1px solid var(--vw-hair);font-size:var(--vw-text-sm);margin:18px 0}
 .vw-facts dt{color:var(--vw-muted)}
+.vw-auth-top .vw-select{max-width:48%;font-size:var(--vw-text-sm)}
 .vw-facts dd{margin:0;overflow-wrap:anywhere}
 .vw-facts code{font:var(--vw-text-xs)/1.55 var(--vw-font-mono)}
 .vw-scopes{margin:0;padding:0;list-style:none}
@@ -45,7 +46,7 @@ export const AUTH_CSS = `.vw-stage{background:radial-gradient(ellipse at 14% 8%,
 .vw-scope{gap:10px;padding:11px 0}
 .vw-auth-card{padding:18px;border-radius:var(--vw-radius-lg)}
 .vw-auth .vw-actions .vw-btn{padding:10px 6px;font-size:var(--vw-text-md);min-width:105px}
-.vw-auth :where(p){font-size:var(--vw-text-sm)}
+:where(.vw-auth) p{font-size:var(--vw-text-sm)}
 .vw-facts{gap:6px 10px}
 .vw-facts dt{font-size:var(--vw-text-xs)}}
 @media (max-width:370px){.vw-auth-top .vw-brand{gap:5px}
