@@ -1,0 +1,628 @@
+/**
+ * Contract of the consent pages through the production entry. It covers the form that the
+ * browser submits, the provider headers, and the plain error bodies of other clients.
+ * These tests have no tie to class names, so they hold across a redesign.
+ * @packageDocumentation
+ */
+import { env } from "cloudflare:test";
+import { DEVICE_CALLBACK_URI } from "@vaultwire/protocol";
+import type { Env } from "@worker/env";
+import {
+	call,
+	memoryEnv,
+	ORIGIN,
+	ownerAssertion,
+	pkce,
+} from "@worker/test-fixtures/f2-memory-oauth";
+import {
+	defaultFields,
+	onlyForm,
+	type ParsedForm,
+	parseForms,
+	submitButtons,
+	textOfElementWith,
+} from "@worker/test-fixtures/html-forms";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+/** Redirect URI of the synthetic web client. Its query proves that the page escapes text. */
+const WEB_REDIRECT = "https://flow.test/callback?value=a&next=b";
+
+/** Client name with markup, to prove that the page escapes it. */
+const CLIENT_NAME = 'Synthetic <b>client</b> & "co"';
+
+/** Synthetic repository remote of the memory requests. */
+const REMOTE = "https://github.com/org/repo.git";
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
+
+/** Register one public client with one redirect URI and return its client ID. */
+async function registerClient(
+	bindings: Env,
+	redirect: string,
+	name = CLIENT_NAME,
+): Promise<string> {
+	const response = await call(bindings, "/oauth/register", {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({
+			client_name: name,
+			redirect_uris: [redirect],
+			grant_types: ["authorization_code", "refresh_token"],
+			response_types: ["code"],
+			token_endpoint_auth_method: "none",
+		}),
+	});
+	expect(response.status).toBe(201);
+	return ((await response.json()) as { client_id: string }).client_id;
+}
+
+/** One authorization request of a test. */
+interface ConsentRequest {
+	/** Registered client ID. */
+	clientId: string;
+	/** Redirect URI of the request. */
+	redirect: string;
+	/** Space-separated requested scopes. */
+	scope: string;
+	/** RFC 8707 resource of the request. */
+	resource: string;
+	/** Repository remote of a memory request. */
+	remote?: string;
+	/** Extra request headers, for example `accept` or `cookie`. */
+	headers?: Record<string, string>;
+}
+
+/** Open `/authorize` as the owner and return the response and its body. */
+async function openConsent(
+	bindings: Env,
+	request: ConsentRequest,
+): Promise<{ response: Response; html: string }> {
+	const { challenge } = await pkce();
+	const query = new URLSearchParams({
+		response_type: "code",
+		client_id: request.clientId,
+		redirect_uri: request.redirect,
+		scope: request.scope,
+		state: "synthetic-state",
+		code_challenge: challenge,
+		code_challenge_method: "S256",
+		resource: request.resource,
+		...(request.remote === undefined
+			? {}
+			: { vaultwire_remote: request.remote }),
+	});
+	const response = await call(bindings, `/authorize?${query}`, {
+		headers: {
+			"Cf-Access-Jwt-Assertion": await ownerAssertion(),
+			...request.headers,
+		},
+	});
+	return { response, html: await response.text() };
+}
+
+/** Post the consent form with the cookie of its page. `fields` are the complete form body. */
+async function postConsent(
+	bindings: Env,
+	page: Response | null,
+	fields: Array<[string, string]>,
+	headers: Record<string, string> = {},
+): Promise<Response> {
+	return await call(bindings, "/authorize/consent", {
+		method: "POST",
+		redirect: "manual",
+		headers: {
+			"content-type": "application/x-www-form-urlencoded",
+			cookie: page?.headers.get("set-cookie")?.split(";")[0] ?? "",
+			"Cf-Access-Jwt-Assertion": await ownerAssertion(),
+			...headers,
+		},
+		body: new URLSearchParams(fields),
+	});
+}
+
+/** Assert the headers that each consent page with a form has. */
+function expectConsentHeaders(response: Response): void {
+	expect(response.status).toBe(200);
+	expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+	expect(response.headers.get("cache-control")).toContain("no-store");
+	expect(response.headers.get("set-cookie")).toMatch(/^__Host-oab-/);
+	expect(response.headers.get("set-cookie")).toContain("HttpOnly");
+	expect(response.headers.get("content-security-policy")).toContain(
+		"frame-ancestors 'none'",
+	);
+	expect(response.headers.get("x-frame-options")).toBe("DENY");
+}
+
+/** Assert the parts of the form that each consent variant shares, and return the form. */
+function expectDecisionForm(html: string): ParsedForm {
+	const form = onlyForm(html);
+	expect(form.method).toBe("post");
+	expect(form.action).toBe("/authorize/consent");
+	expect(submitButtons(form)).toEqual([
+		["decision", "approve"],
+		["decision", "deny"],
+	]);
+	const handles = form.controls.filter((control) => control.name === "handle");
+	expect(handles).toHaveLength(1);
+	expect(handles[0]?.type).toBe("hidden");
+	expect(handles[0]?.value).toBeTruthy();
+	expect(form.controls.some((control) => control.name === "client_name")).toBe(
+		false,
+	);
+	expect(html).not.toMatch(/<script/i);
+	expect(html).not.toMatch(/\son[a-z]+="/i);
+	return form;
+}
+
+/** Environment of one isolated test with memory off. */
+function vaultEnv(): Env {
+	return memoryEnv(env, false);
+}
+
+describe("vault consent page", () => {
+	it("keeps the form contract: handle, mandatory read, independent write and delete", async () => {
+		const bindings = vaultEnv();
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		const page = await openConsent(bindings, {
+			clientId,
+			redirect: WEB_REDIRECT,
+			scope: "vault:read vault:write vault:delete",
+			resource: `${ORIGIN}/mcp`,
+		});
+		expectConsentHeaders(page.response);
+		const form = expectDecisionForm(page.html);
+
+		const fields = defaultFields(form);
+		expect(fields.filter(([name]) => name === "scope").sort()).toEqual([
+			["scope", "vault:delete"],
+			["scope", "vault:read"],
+			["scope", "vault:write"],
+		]);
+		expect(fields.map(([name]) => name).sort()).toEqual([
+			"handle",
+			"scope",
+			"scope",
+			"scope",
+		]);
+
+		// `vault:read` is a hidden field, so the owner cannot clear it.
+		const read = form.controls.filter(
+			(control) => control.name === "scope" && control.value === "vault:read",
+		);
+		expect(read).toHaveLength(1);
+		expect(read[0]?.type).toBe("hidden");
+		const shown = form.controls.filter(
+			(control) => control.type === "checkbox" && control.name === null,
+		);
+		expect(shown).toHaveLength(1);
+		expect(shown[0]?.checked).toBe(true);
+		expect(shown[0]?.disabled).toBe(true);
+
+		// Write and delete are two separate checkboxes that the owner can clear.
+		for (const scope of ["vault:write", "vault:delete"]) {
+			const controls = form.controls.filter(
+				(control) => control.name === "scope" && control.value === scope,
+			);
+			expect(controls).toHaveLength(1);
+			expect(controls[0]?.type).toBe("checkbox");
+			expect(controls[0]?.checked).toBe(true);
+			expect(controls[0]?.disabled).toBe(false);
+		}
+
+		expect(page.html).toMatch(/<html lang="en"[ >]/);
+		expect(page.html).toContain(
+			"Synthetic &lt;b&gt;client&lt;/b&gt; &amp; &quot;co&quot;",
+		);
+		expect(page.html).not.toContain("<b>client</b>");
+		expect(page.html).toContain(
+			"https://flow.test/callback?value=a&amp;next=b",
+		);
+		expect(page.html).toContain("service.test");
+		for (const scope of ["vault:read", "vault:write", "vault:delete"])
+			expect(page.html).toContain(scope);
+	});
+
+	it("shows only the requested vault scopes", async () => {
+		const bindings = vaultEnv();
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		const page = await openConsent(bindings, {
+			clientId,
+			redirect: WEB_REDIRECT,
+			scope: "vault:read",
+			resource: `${ORIGIN}/mcp`,
+		});
+		const form = expectDecisionForm(page.html);
+		expect(defaultFields(form).filter(([name]) => name === "scope")).toEqual([
+			["scope", "vault:read"],
+		]);
+		expect(page.html).not.toContain("vault:write");
+		expect(page.html).not.toContain("vault:delete");
+	});
+
+	it("redirects with the selected scopes on approval and with access_denied on denial", async () => {
+		const bindings = vaultEnv();
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		const request = {
+			clientId,
+			redirect: WEB_REDIRECT,
+			scope: "vault:read vault:write vault:delete",
+			resource: `${ORIGIN}/mcp`,
+		};
+		const first = await openConsent(bindings, request);
+		const approved = await postConsent(bindings, first.response, [
+			...defaultFields(onlyForm(first.html)).filter(
+				([, value]) => value !== "vault:delete",
+			),
+			["decision", "approve"],
+		]);
+		expect(approved.status).toBe(302);
+		const location = new URL(approved.headers.get("location") ?? "");
+		expect(location.origin + location.pathname).toBe(
+			"https://flow.test/callback",
+		);
+		expect(location.searchParams.get("code")).toBeTruthy();
+		expect(approved.headers.get("cache-control")).toContain("no-store");
+
+		const second = await openConsent(bindings, request);
+		const denied = await postConsent(bindings, second.response, [
+			...defaultFields(onlyForm(second.html)),
+			["decision", "deny"],
+		]);
+		expect(denied.status).toBe(302);
+		expect(
+			new URL(denied.headers.get("location") ?? "").searchParams.get("error"),
+		).toBe("access_denied");
+	});
+});
+
+describe("memory consent page", () => {
+	it("offers a new project first, then each active project as an alias", async () => {
+		const bindings = memoryEnv(env);
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		const request = {
+			clientId,
+			redirect: WEB_REDIRECT,
+			scope: "memory:recall memory:capture",
+			resource: `${ORIGIN}/memory`,
+		};
+		const first = await openConsent(bindings, { ...request, remote: REMOTE });
+		expectConsentHeaders(first.response);
+		const form = expectDecisionForm(first.html);
+		expect(defaultFields(form).sort()).toEqual(
+			[
+				["handle", form.controls.find((c) => c.name === "handle")?.value],
+				["memory_project", "new"],
+				["memory_remote", "https://github.com/org/repo"],
+			].sort(),
+		);
+		expect(
+			form.controls.find((control) => control.name === "memory_remote")?.type,
+		).toBe("hidden");
+		const radios = form.controls.filter(
+			(control) => control.name === "memory_project",
+		);
+		expect(
+			radios.map((radio) => [radio.type, radio.value, radio.checked]),
+		).toEqual([["radio", "new", true]]);
+		expect(first.html).toContain("github.com/org/repo");
+		expect(first.html).toContain("memory:recall memory:capture");
+		expect(first.html).not.toContain("vault:read");
+
+		const approved = await postConsent(bindings, first.response, [
+			...defaultFields(form),
+			["decision", "approve"],
+		]);
+		expect(approved.status).toBe(302);
+
+		// A second remote lists the project of the first remote as an alias target.
+		const other = await openConsent(bindings, {
+			...request,
+			remote: "https://github.com/org/other.git",
+		});
+		const choices = expectDecisionForm(other.html).controls.filter(
+			(control) => control.name === "memory_project",
+		);
+		expect(choices).toHaveLength(2);
+		expect(choices[0]?.value).toBe("new");
+		expect(choices[0]?.checked).toBe(true);
+		expect(choices[1]?.type).toBe("radio");
+		expect(choices[1]?.checked).toBe(false);
+		const projectId = choices[1]?.value ?? "";
+		expect(projectId).not.toBe("new");
+		expect(other.html).toContain(projectId);
+
+		// The first remote now has an alias, so the page fixes the project.
+		const bound = await openConsent(bindings, { ...request, remote: REMOTE });
+		const fixed = expectDecisionForm(bound.html).controls.filter(
+			(control) => control.name === "memory_project",
+		);
+		expect(fixed.map((control) => [control.type, control.value])).toEqual([
+			["hidden", projectId],
+		]);
+		expect(bound.html).toContain(projectId);
+	});
+
+	it("gives an importer a form with the handle only", async () => {
+		const bindings = memoryEnv(env);
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		const page = await openConsent(bindings, {
+			clientId,
+			redirect: WEB_REDIRECT,
+			scope: "memory:import",
+			resource: `${ORIGIN}/memory`,
+		});
+		expectConsentHeaders(page.response);
+		const form = expectDecisionForm(page.html);
+		expect(defaultFields(form).map(([name]) => name)).toEqual(["handle"]);
+		expect(page.html).toContain("memory:import");
+	});
+
+	it.each([
+		[undefined, "The request must name exactly one repository remote."],
+		[
+			"https://gitlab..com/org/repo.git",
+			"The repository remote is not supported. Memory stays off for this repository.",
+		],
+	])(
+		"refuses remote %s with status 400, an alert and no form",
+		async (remote, text) => {
+			const bindings = memoryEnv(env);
+			const clientId = await registerClient(bindings, WEB_REDIRECT);
+			const page = await openConsent(bindings, {
+				clientId,
+				redirect: WEB_REDIRECT,
+				scope: "memory:recall",
+				resource: `${ORIGIN}/memory`,
+				remote,
+			});
+			expect(page.response.status).toBe(400);
+			expect(page.response.headers.get("content-type")).toBe(
+				"text/html; charset=utf-8",
+			);
+			expect(page.response.headers.get("cache-control")).toContain("no-store");
+			expect(page.response.headers.get("set-cookie")).toBeNull();
+			expect(parseForms(page.html)).toEqual([]);
+			expect(page.html).not.toContain('name="handle"');
+			expect(page.html).not.toMatch(/<button\b/);
+			expect(textOfElementWith(page.html, 'role="alert"')).toContain(text);
+		},
+	);
+});
+
+describe("owner console consent page", () => {
+	it("shows the one fixed scope with no choice", async () => {
+		const bindings = memoryEnv(env);
+		const clientId = await registerClient(bindings, DEVICE_CALLBACK_URI);
+		const page = await openConsent(bindings, {
+			clientId,
+			redirect: DEVICE_CALLBACK_URI,
+			scope: "owner:memory",
+			resource: `${ORIGIN}/console`,
+		});
+		expectConsentHeaders(page.response);
+		const form = expectDecisionForm(page.html);
+		expect(defaultFields(form).map(([name]) => name)).toEqual(["handle"]);
+		expect(
+			form.controls.some(
+				(control) => control.type === "checkbox" || control.type === "radio",
+			),
+		).toBe(false);
+		expect(page.html).toContain("owner:memory");
+		expect(page.html).toContain("15 minutes");
+		expect(page.html).not.toContain("vault:read");
+	});
+});
+
+/** Accept headers of clients that are not a browser navigation. */
+const PLAIN_ACCEPTS: Array<[string, Record<string, string>]> = [
+	["no Accept header", {}],
+	["Accept */*", { accept: "*/*" }],
+	["Accept JSON", { accept: "application/json" }],
+	["Accept text/*", { accept: "text/*" }],
+	["equal HTML and plain text", { accept: "text/html, text/plain" }],
+];
+
+/** Read the parts of an error response that a client can see. */
+async function errorOf(response: Response): Promise<{
+	status: number;
+	type: string | null;
+	cache: string | null;
+	body: string;
+}> {
+	return {
+		status: response.status,
+		type: response.headers.get("content-type"),
+		cache: response.headers.get("cache-control"),
+		body: await response.text(),
+	};
+}
+
+describe.each(PLAIN_ACCEPTS)(
+	"consent errors for a client with %s",
+	(_label, accept) => {
+		it("keeps the plain bodies of the /authorize errors", async () => {
+			const bindings = memoryEnv(env);
+			const anonymous = await call(bindings, "/authorize?response_type=code", {
+				headers: accept,
+			});
+			expect(await errorOf(anonymous)).toEqual({
+				status: 401,
+				type: "text/plain; charset=UTF-8",
+				cache: null,
+				body: "Unauthorized",
+			});
+
+			const clientId = await registerClient(bindings, WEB_REDIRECT);
+			const invalid = await openConsent(bindings, {
+				clientId,
+				redirect: "https://evil.test/callback",
+				scope: "vault:read",
+				resource: `${ORIGIN}/mcp`,
+				headers: accept,
+			});
+			expect(
+				await errorOf(new Response(invalid.html, invalid.response)),
+			).toEqual({
+				status: 400,
+				type: "text/plain; charset=UTF-8",
+				cache: null,
+				body: "Invalid authorization request",
+			});
+
+			const noRole = await openConsent(bindings, {
+				clientId,
+				redirect: WEB_REDIRECT,
+				scope: "memory:capture",
+				resource: `${ORIGIN}/memory`,
+				remote: REMOTE,
+				headers: accept,
+			});
+			expect(await errorOf(new Response(noRole.html, noRole.response))).toEqual(
+				{
+					status: 400,
+					type: "text/plain;charset=UTF-8",
+					cache: null,
+					body: "Invalid authorization request",
+				},
+			);
+
+			const notPlugin = await openConsent(bindings, {
+				clientId,
+				redirect: WEB_REDIRECT,
+				scope: "owner:memory",
+				resource: `${ORIGIN}/console`,
+				headers: accept,
+			});
+			expect(
+				await errorOf(new Response(notPlugin.html, notPlugin.response)),
+			).toEqual({
+				status: 400,
+				type: "text/plain;charset=UTF-8",
+				cache: "no-store",
+				body: "Invalid authorization request",
+			});
+		});
+
+		it("keeps the plain bodies of the /authorize/consent errors", async () => {
+			const bindings = memoryEnv(env);
+			const clientId = await registerClient(bindings, WEB_REDIRECT);
+			const request = {
+				clientId,
+				redirect: WEB_REDIRECT,
+				scope: "vault:read vault:write",
+				resource: `${ORIGIN}/mcp`,
+			};
+
+			const anonymous = await call(bindings, "/authorize/consent", {
+				method: "POST",
+				headers: {
+					"content-type": "application/x-www-form-urlencoded",
+					...accept,
+				},
+				body: "decision=approve",
+			});
+			expect(await errorOf(anonymous)).toEqual({
+				status: 401,
+				type: "text/plain; charset=UTF-8",
+				cache: null,
+				body: "Unauthorized",
+			});
+
+			const page = await openConsent(bindings, request);
+			const fields = defaultFields(onlyForm(page.html));
+			const badDecision = await postConsent(
+				bindings,
+				page.response,
+				[...fields, ["decision", "maybe"]],
+				accept,
+			);
+			expect(await errorOf(badDecision)).toEqual({
+				status: 400,
+				type: "text/plain; charset=UTF-8",
+				cache: null,
+				body: "Invalid consent decision",
+			});
+
+			// The bad decision did not use the handle, so the same page still works.
+			const noRead = await postConsent(
+				bindings,
+				page.response,
+				[
+					...fields.filter(([, value]) => value !== "vault:read"),
+					["decision", "approve"],
+				],
+				accept,
+			);
+			expect(await errorOf(noRead)).toEqual({
+				status: 400,
+				type: "text/plain; charset=UTF-8",
+				cache: null,
+				body: "Invalid consent scopes",
+			});
+
+			const usedHandle = await postConsent(
+				bindings,
+				page.response,
+				[...fields, ["decision", "approve"]],
+				accept,
+			);
+			expect(await errorOf(usedHandle)).toEqual({
+				status: 400,
+				type: "text/plain; charset=UTF-8",
+				cache: null,
+				body: "Invalid or expired consent",
+			});
+		});
+
+		it("keeps the plain bodies of the memory consent errors", async () => {
+			const bindings = memoryEnv(env);
+			const clientId = await registerClient(bindings, WEB_REDIRECT);
+			const request = {
+				clientId,
+				redirect: WEB_REDIRECT,
+				scope: "memory:recall",
+				resource: `${ORIGIN}/memory`,
+				remote: REMOTE,
+			};
+			const first = await openConsent(bindings, request);
+			const handle = defaultFields(onlyForm(first.html)).filter(
+				([name]) => name === "handle",
+			);
+			const noProject = await postConsent(
+				bindings,
+				first.response,
+				[...handle, ["decision", "approve"]],
+				accept,
+			);
+			expect(await errorOf(noProject)).toEqual({
+				status: 400,
+				type: "text/plain;charset=UTF-8",
+				cache: null,
+				body: "Invalid consent",
+			});
+
+			const second = await openConsent(bindings, request);
+			const refused = await postConsent(
+				bindings,
+				second.response,
+				[
+					...defaultFields(onlyForm(second.html)).filter(
+						([name]) => name !== "memory_project",
+					),
+					["memory_project", "00000000-0000-4000-8000-000000000000"],
+					["decision", "approve"],
+				],
+				accept,
+			);
+			const refusal = await errorOf(refused);
+			expect(refusal.status).toBe(400);
+			expect(refusal.type).toBe("text/plain;charset=UTF-8");
+			expect(refusal.cache).toBe("no-store");
+			expect(refusal.body).toMatch(
+				/^(Memory binding refused: [a-z_]+|Invalid consent)$/,
+			);
+		});
+	},
+);
