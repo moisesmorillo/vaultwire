@@ -31,6 +31,8 @@ const host = vi.hoisted(() => ({
 		| null,
 	layoutReady: null as (() => void) | null,
 	openedFiles: [] as string[],
+	/** Makes the next leaf open reject, to reach the open-failure notice. */
+	failOpen: false,
 	settingsTab: null as unknown,
 	statusRefreshes: 0,
 	settingsData: null as unknown,
@@ -56,6 +58,8 @@ const host = vi.hoisted(() => ({
 	localSettingsSave: null as ((value: unknown) => Promise<void>) | null,
 	serverUrlChange: null as ((url: string) => Promise<void>) | null,
 	deviceNameChange: null as ((name: string) => Promise<void>) | null,
+	/** Coexistence mode callback, the eighth constructor argument of the settings tab. */
+	coexistenceModeChange: null as ((enabled: boolean) => Promise<void>) | null,
 	settingsSyncPolicyChange: null as
 		| ((policy: {
 				enabled: boolean;
@@ -144,6 +148,7 @@ vi.mock("obsidian", () => ({
 				},
 				getLeaf: () => ({
 					openFile: async (file: { path: string }) => {
+						if (host.failOpen) throw new Error("synthetic open failure");
 						host.openedFiles.push(file.path);
 					},
 				}),
@@ -342,6 +347,9 @@ vi.mock("../src/settings", () => ({
 					.then(() => undefined);
 			host.serverUrlChange = args[5] as (url: string) => Promise<void>;
 			host.deviceNameChange = args[6] as (name: string) => Promise<void>;
+			host.coexistenceModeChange = args[7] as (
+				enabled: boolean,
+			) => Promise<void>;
 			host.syncActions = args[10] as CapturedSyncActions;
 			host.settingsSyncPolicyChange =
 				args[11] as typeof host.settingsSyncPolicyChange;
@@ -460,6 +468,7 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		host.protocolHandler = null;
 		host.layoutReady = null;
 		host.openedFiles.splice(0);
+		host.failOpen = false;
 		host.settingsTab = null;
 		host.registeredViews.splice(0);
 		host.registeredCommands.splice(0);
@@ -1132,6 +1141,35 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		}
 	});
 
+	it("refuses to turn coexistence off while a confirmation is pending", async () => {
+		host.settingsData = { coexistenceMode: true };
+		const plugin = await startConnectedPlugin();
+		const journal = Reflect.get(plugin, "journal") as DeviceJournal;
+		try {
+			emitVaultEvent("delete", { path: "notes/captured.md" });
+			for (let turn = 0; turn < 20; turn += 1) {
+				if (journal.snapshot().coexistence_confirmations.length > 0) break;
+				await Promise.resolve();
+			}
+			expect(journal.snapshot().coexistence_confirmations).toHaveLength(1);
+			const saves = host.calls.filter((call) => call === "saveData").length;
+			await expect(host.coexistenceModeChange?.(false)).rejects.toThrow(
+				"Resolve pending coexistence work before exit",
+			);
+			expect(host.calls.filter((call) => call === "saveData")).toHaveLength(
+				saves,
+			);
+			expect(
+				(Reflect.get(plugin, "settingsValue") as { coexistenceMode: boolean })
+					.coexistenceMode,
+			).toBe(true);
+		} finally {
+			plugin.onunload();
+			vi.useRealTimers();
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it("creates a paused controller after connection from a disconnected state", async () => {
 		const plugin = await startConnectedPlugin(false);
 		try {
@@ -1510,6 +1548,32 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 			await Promise.resolve();
 			expect(host.openedFiles).toEqual(["Folder/Existing Note.md"]);
 			expect(syncNow).not.toHaveBeenCalled();
+			await Promise.resolve();
+			expect(host.notices).toEqual(["Vaultwire opened the requested note"]);
+		} finally {
+			plugin.onunload();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("reports a note link whose indexed target does not open", async () => {
+		const plugin = await startConnectedPlugin();
+		try {
+			host.layoutReady?.();
+			host.files.set("Folder/Broken Note.md", "Existing fixture");
+			host.failOpen = true;
+			host.openActionHandler?.({
+				action: "vaultwire/open",
+				file: "Folder/Broken Note.md",
+			});
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(host.openedFiles).toEqual([]);
+			expect(host.notices).toEqual([
+				"Vaultwire could not open the requested note",
+			]);
 		} finally {
 			plugin.onunload();
 			vi.restoreAllMocks();

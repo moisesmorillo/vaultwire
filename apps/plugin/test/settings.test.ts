@@ -1,7 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAttentionKey } from "../src/sync/attention";
 import { DeviceJournal } from "../src/sync/device-journal";
 import { projectSyncStatus } from "../src/sync/sync-status";
+import {
+	type FakeElement,
+	fakeDocument,
+	resetFakeDocument,
+} from "../test/fake-dom";
 
 /** Captured text input and callback used by the settings control mock. */
 interface CapturedText {
@@ -19,7 +24,7 @@ interface CapturedButton {
 	onClick: (() => void | Promise<void>) | null;
 }
 
-/** One rendered settings row and the controls attached to it. */
+/** Captured toggle state and change handler used by the settings control mock. */
 interface CapturedToggle {
 	value: boolean;
 	disabled: boolean;
@@ -33,209 +38,161 @@ interface CapturedSetting {
 	text: CapturedText | null;
 	buttons: CapturedButton[];
 	toggles: CapturedToggle[];
-}
-
-/** Prevents the synthetic event default during stale-link checks. */
-interface CapturedClickEvent {
-	/** Records that the browser must not follow the synthetic link. */
-	preventDefault(): void;
-}
-
-/** Safe text element captured from the synthetic settings container. */
-interface CapturedElement {
-	textContent: string;
-	href?: string;
-	target?: string;
-	rel?: string;
-	removed?: boolean;
-	/** Captured event handlers for synthetic link events. */
-	listeners: Map<string, ((event: CapturedClickEvent) => void)[]>;
-	/** Marks the synthetic element as removed. */
-	remove(): void;
-	/** Adds a synthetic element event listener. */
-	addEventListener(
-		event: string,
-		listener: (event: CapturedClickEvent) => void,
-	): void;
-	/** Sends one synthetic click and returns whether the browser follows the link. */
-	click(): boolean;
-	/** Replaces the visible safe status text. */
-	setText(text: string): void;
+	/** Element that the production code gave to the Setting constructor. */
+	container: FakeElement;
 }
 
 const host = vi.hoisted(() => ({
 	controls: [] as CapturedSetting[],
-	elements: [] as CapturedElement[],
+	root: null as FakeElement | null,
 	isMobile: true,
 }));
 
-vi.mock("obsidian", () => ({
-	Platform: {
-		/** Exposes the selected host text mode to the settings module. */
-		get isMobile() {
-			return host.isMobile;
-		},
-	},
-	PluginSettingTab: class {
-		containerEl = {
-			/** Clears rows before the tab renders again. */
-			empty: () => {
-				host.controls.splice(0);
-				host.elements.splice(0);
+vi.mock("obsidian", async () => {
+	const dom = await import("../test/fake-dom");
+	return {
+		Platform: {
+			/** Exposes the selected host text mode to the settings module. */
+			get isMobile() {
+				return host.isMobile;
 			},
-			/** Captures the fixed text elements rendered by the settings tab. */
-			createEl: (_tag: string, options: { text: string }) => {
-				const element: CapturedElement = {
-					textContent: options.text,
-					/** Replaces the visible text in the synthetic element. */
-					setText(text) {
-						this.textContent = text;
+		},
+		PluginSettingTab: class {
+			containerEl: HTMLElement;
+
+			/** Creates the tab container. Its `empty` also forgets the captured rows. */
+			constructor() {
+				const container = new dom.FakeElement("div");
+				const empty = container.empty.bind(container);
+				container.empty = () => {
+					host.controls.splice(0);
+					empty();
+				};
+				host.root = container;
+				this.containerEl = container as unknown as HTMLElement;
+			}
+		},
+		Setting: class {
+			private readonly row: CapturedSetting;
+
+			/** Starts one captured row for the Obsidian Setting chain. */
+			constructor(container: HTMLElement) {
+				const parent = container as unknown as FakeElement;
+				parent.append(new dom.FakeElement("div"));
+				this.row = {
+					name: "",
+					description: "",
+					text: null,
+					buttons: [],
+					toggles: [],
+					container: parent,
+				};
+				host.controls.push(this.row);
+			}
+
+			/** Captures the visible row name. */
+			setName(name: string): this {
+				this.row.name = name;
+				return this;
+			}
+
+			/** Captures the visible row description. */
+			setDesc(description: string): this {
+				this.row.description = description;
+				return this;
+			}
+
+			/** Captures input values and the blur handler. */
+			addText(callback: (text: CapturedTextControl) => void): this {
+				const captured: CapturedText = {
+					value: "",
+					placeholder: "",
+					disabled: false,
+					focused: 0,
+					blur: null,
+				};
+				const control: CapturedTextControl = {
+					inputEl: {
+						addEventListener: (event, listener) => {
+							if (event === "blur") captured.blur = listener;
+						},
+						focus: () => {
+							captured.focused += 1;
+						},
 					},
-					/** Marks the synthetic element as removed. */
-					remove() {
-						this.removed = true;
+					setDisabled: (disabled) => {
+						captured.disabled = disabled;
+						return control;
 					},
-					listeners: new Map<string, ((event: CapturedClickEvent) => void)[]>(),
-					/** Stores the handler so tests can check browser default behavior. */
-					addEventListener(event, listener) {
-						const listeners = this.listeners.get(event) ?? [];
-						listeners.push(listener);
-						this.listeners.set(event, listeners);
+					setPlaceholder: (value) => {
+						captured.placeholder = value;
+						return control;
 					},
-					/** Runs captured click handlers and reports if default was prevented. */
-					click() {
-						let prevented = false;
-						for (const listener of this.listeners.get("click") ?? [])
-							listener({
-								preventDefault: () => {
-									prevented = true;
-								},
-							});
-						return !prevented;
+					setValue: (value) => {
+						captured.value = value;
+						return control;
+					},
+					getValue: () => captured.value,
+				};
+				callback(control);
+				this.row.text = captured;
+				return this;
+			}
+
+			/** Captures toggle state and asynchronous change handlers. */
+			addToggle(callback: (toggle: CapturedToggleControl) => void): this {
+				const captured: CapturedToggle = {
+					value: false,
+					disabled: false,
+					onChange: null,
+				};
+				const control: CapturedToggleControl = {
+					setValue: (value) => {
+						captured.value = value;
+						return control;
+					},
+					setDisabled: (disabled) => {
+						captured.disabled = disabled;
+						return control;
+					},
+					onChange: (handler) => {
+						captured.onChange = handler;
+						return control;
 					},
 				};
-				host.elements.push(element);
-				return element;
-			},
-		} as unknown as HTMLElement;
-	},
-	Setting: class {
-		private readonly row: CapturedSetting;
+				callback(control);
+				this.row.toggles.push(captured);
+				return this;
+			}
 
-		/** Starts one captured row for the Obsidian Setting chain. */
-		constructor(_container: HTMLElement) {
-			this.row = {
-				name: "",
-				description: "",
-				text: null,
-				buttons: [],
-				toggles: [],
-			};
-			host.controls.push(this.row);
-		}
-
-		/** Captures the visible row name. */
-		setName(name: string): this {
-			this.row.name = name;
-			return this;
-		}
-
-		/** Captures the visible row description. */
-		setDesc(description: string): this {
-			this.row.description = description;
-			return this;
-		}
-
-		/** Captures input values and the blur handler. */
-		addText(callback: (text: CapturedTextControl) => void): this {
-			const captured: CapturedText = {
-				value: "",
-				placeholder: "",
-				disabled: false,
-				focused: 0,
-				blur: null,
-			};
-			const control: CapturedTextControl = {
-				inputEl: {
-					addEventListener: (event, listener) => {
-						if (event === "blur") captured.blur = listener;
+			/** Captures button labels, state changes, and click handlers. */
+			addButton(callback: (button: CapturedButtonControl) => void): this {
+				const captured: CapturedButton = {
+					label: "",
+					disabled: false,
+					onClick: null,
+				};
+				const control: CapturedButtonControl = {
+					setButtonText: (label) => {
+						captured.label = label;
+						return control;
 					},
-					focus: () => {
-						captured.focused += 1;
+					onClick: (handler) => {
+						captured.onClick = handler;
+						return control;
 					},
-				},
-				setDisabled: (disabled) => {
-					captured.disabled = disabled;
-					return control;
-				},
-				setPlaceholder: (value) => {
-					captured.placeholder = value;
-					return control;
-				},
-				setValue: (value) => {
-					captured.value = value;
-					return control;
-				},
-				getValue: () => captured.value,
-			};
-			callback(control);
-			this.row.text = captured;
-			return this;
-		}
-
-		/** Captures toggle state and asynchronous change handlers. */
-		addToggle(callback: (toggle: CapturedToggleControl) => void): this {
-			const captured: CapturedToggle = {
-				value: false,
-				disabled: false,
-				onChange: null,
-			};
-			const control: CapturedToggleControl = {
-				setValue: (value) => {
-					captured.value = value;
-					return control;
-				},
-				setDisabled: (disabled) => {
-					captured.disabled = disabled;
-					return control;
-				},
-				onChange: (handler) => {
-					captured.onChange = handler;
-					return control;
-				},
-			};
-			callback(control);
-			this.row.toggles.push(captured);
-			return this;
-		}
-
-		/** Captures button labels, state changes, and click handlers. */
-		addButton(callback: (button: CapturedButtonControl) => void): this {
-			const captured: CapturedButton = {
-				label: "",
-				disabled: false,
-				onClick: null,
-			};
-			const control: CapturedButtonControl = {
-				setButtonText: (label) => {
-					captured.label = label;
-					return control;
-				},
-				onClick: (handler) => {
-					captured.onClick = handler;
-					return control;
-				},
-				setDisabled: (disabled) => {
-					captured.disabled = disabled;
-					return control;
-				},
-			};
-			callback(control);
-			this.row.buttons.push(captured);
-			return this;
-		}
-	},
-}));
+					setDisabled: (disabled) => {
+						captured.disabled = disabled;
+						return control;
+					},
+				};
+				callback(control);
+				this.row.buttons.push(captured);
+				return this;
+			}
+		},
+	};
+});
 
 /** Text methods exposed by the mock control to the production settings tab. */
 interface CapturedTextControl {
@@ -255,7 +212,7 @@ interface CapturedTextControl {
 	getValue(): string;
 }
 
-/** Button methods exposed by the mock control to the production settings tab. */
+/** Toggle methods exposed by the mock control to the production settings tab. */
 interface CapturedToggleControl {
 	/** Sets the synthetic toggle value. */
 	setValue(value: boolean): CapturedToggleControl;
@@ -284,10 +241,41 @@ import {
 	VaultwireSettingTab,
 } from "../src/settings";
 
+/** Returns the tab container of the current test. Throws before a tab exists. */
+function root(): FakeElement {
+	if (!host.root) throw new Error("The settings tab was not created");
+	return host.root;
+}
+
+/** Text of each visible element of the tab that holds text of its own. */
+function texts(): string[] {
+	return root().texts();
+}
+
+/** First attached element without children whose text passes the test, or undefined. */
+function leaf(test: (text: string) => boolean): FakeElement | undefined {
+	return root()
+		.descendants()
+		.find(
+			(element) => element.children.length === 0 && test(element.textContent),
+		);
+}
+
+/** Attached authorization links. A removed link is not in the list. */
+function authorizationLinks(): FakeElement[] {
+	return root().querySelectorAll("a");
+}
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+	resetFakeDocument();
+});
+
 /** Creates a settings tab with safe synthetic controller and storage effects. */
 function createTab() {
+	vi.stubGlobal("document", fakeDocument);
 	host.controls.splice(0);
-	host.elements.splice(0);
+	host.root = null;
 	host.isMobile = true;
 	const settings: VaultwireSettings = {
 		serverUrl: "https://service.test",
@@ -544,32 +532,23 @@ describe("VaultwireSettingTab", () => {
 			"Connect",
 			"Cancel",
 		]);
-		expect(host.elements.map((element) => element.textContent)).toContain(
-			"Status: connected",
-		);
-		expect(host.elements.map((element) => element.textContent)).toContain(
-			"tokens stored unencrypted on this device",
-		);
+		expect(texts()).toContain("Status: connected");
+		expect(texts()).toContain("tokens stored unencrypted on this device");
 		await host.controls[3]?.buttons[0]?.onClick?.();
-		const authorizationLink = host.elements.find(
-			(element) => element.textContent === "Open authorization page",
-		);
+		const authorizationLink = authorizationLinks()[0];
+		expect(authorizationLink?.textContent).toBe("Open authorization page");
 		expect(authorizationLink).toMatchObject({
 			href: "https://auth.test/consent",
 			target: "_blank",
 			rel: "noopener noreferrer",
 		});
-		expect(host.elements.map((element) => element.textContent)).toContain(
-			"Use Open authorization page to continue.",
-		);
+		expect(texts()).toContain("Use Open authorization page to continue.");
 		host.controls[3]?.buttons[1]?.onClick?.();
 		expect(test.session.connect).toHaveBeenCalledOnce();
 		expect(test.session.cancel).toHaveBeenCalledOnce();
 		test.setStatus("disconnected");
 		test.tab.refreshStatus();
-		const status = host.elements.find((element) =>
-			element.textContent.startsWith("Status:"),
-		);
+		const status = leaf((text) => text.startsWith("Status:"));
 		expect(status?.textContent).toBe("Status: disconnected");
 		expect(status?.textContent).not.toContain("token");
 	});
@@ -577,26 +556,27 @@ describe("VaultwireSettingTab", () => {
 	it("removes stale authorization instructions after cancellation", async () => {
 		const test = createTab();
 		await host.controls[3]?.buttons[0]?.onClick?.();
-		const instructions = host.elements.find((element) =>
-			element.textContent.includes("Use Open authorization page"),
+		const instructions = leaf((text) =>
+			text.includes("Use Open authorization page"),
 		);
+		const link = authorizationLinks()[0];
+		expect(instructions).toBeDefined();
+		expect(link).toBeDefined();
 		test.session.cancel();
 		test.tab.refreshStatus();
 		expect(instructions?.textContent).toBe("");
-		expect(
-			host.elements.find(
-				(element) => element.textContent === "Open authorization page",
-			)?.removed,
-		).toBe(true);
+		expect(link?.isWithin(root())).toBe(false);
+		expect(authorizationLinks()).toEqual([]);
 	});
 
 	it("clears instructions after callback completion or expiry", async () => {
 		for (const reason of ["callback", "expiry"]) {
 			const test = createTab();
 			await host.controls[3]?.buttons[0]?.onClick?.();
-			const instructions = host.elements.find((element) =>
-				element.textContent.includes("Use Open authorization page"),
+			const instructions = leaf((text) =>
+				text.includes("Use Open authorization page"),
 			);
+			expect(instructions, reason).toBeDefined();
 			test.setAuthorizationUrl(null);
 			test.tab.refreshStatus();
 			expect(instructions?.textContent, reason).toBe("");
@@ -606,9 +586,7 @@ describe("VaultwireSettingTab", () => {
 	it("fences link clicks against cancellation, replacement, and expiry", async () => {
 		const test = createTab();
 		await host.controls[3]?.buttons[0]?.onClick?.();
-		const link = host.elements.find(
-			(element) => element.textContent === "Open authorization page",
-		);
+		const link = authorizationLinks()[0];
 		if (!link) throw new Error("Authorization link was not rendered");
 		expect(link.click()).toBe(true);
 		test.setAuthorizationUrl("https://auth.test/replacement");
@@ -633,8 +611,8 @@ describe("VaultwireSettingTab", () => {
 		const secondClick = host.controls[3]?.buttons[0]?.onClick?.();
 		test.setAuthorizationUrl("https://auth.test/new-consent");
 		await secondClick;
-		const message = host.elements.find((element) =>
-			element.textContent.includes("Use Open authorization page"),
+		const message = leaf((text) =>
+			text.includes("Use Open authorization page"),
 		);
 		if (!message)
 			throw new Error("Current authorization instructions were not shown");
@@ -662,15 +640,8 @@ describe("VaultwireSettingTab", () => {
 			}
 		).startConnection();
 		expect(test.session.connect).toHaveBeenCalledOnce();
-		expect(
-			host.elements.filter(
-				(element) =>
-					element.textContent === "Open authorization page" && !element.removed,
-			),
-		).toHaveLength(1);
-		expect(host.elements.map((element) => element.textContent)).toContain(
-			"Use Open authorization page to continue.",
-		);
+		expect(authorizationLinks()).toHaveLength(1);
+		expect(texts()).toContain("Use Open authorization page to continue.");
 	});
 
 	it("ignores a pending result after the device session changes", async () => {
@@ -691,31 +662,19 @@ describe("VaultwireSettingTab", () => {
 		test.setSession(replacement);
 		resolveConnect("https://auth.test/obsolete");
 		await click;
-		expect(
-			host.elements.filter(
-				(element) =>
-					element.textContent === "Open authorization page" && !element.removed,
-			),
-		).toHaveLength(0);
-		expect(host.elements.map((element) => element.textContent)).not.toContain(
-			"Could not start device authorization",
-		);
+		expect(authorizationLinks()).toHaveLength(0);
+		expect(texts()).not.toContain("Could not start device authorization");
 	});
 
 	it("shows desktop fallback text and restores the pending control after display", async () => {
 		const test = createTab();
 		host.isMobile = false;
 		await host.controls[3]?.buttons[0]?.onClick?.();
-		expect(host.elements.map((element) => element.textContent)).toContain(
+		expect(texts()).toContain(
 			"If no browser appears, use Open authorization page.",
 		);
 		test.tab.display();
-		expect(
-			host.elements.filter(
-				(element) =>
-					element.textContent === "Open authorization page" && !element.removed,
-			),
-		).toHaveLength(1);
+		expect(authorizationLinks()).toHaveLength(1);
 		expect(JSON.stringify(test.settings)).not.toContain("auth.test/consent");
 	});
 
@@ -727,12 +686,8 @@ describe("VaultwireSettingTab", () => {
 		const connect = host.controls[3]?.buttons[0];
 		await connect?.onClick?.();
 		expect(connect?.disabled).toBe(false);
-		expect(host.elements.map((element) => element.textContent)).toContain(
-			"Could not start device authorization",
-		);
-		expect(
-			host.elements.map((element) => element.textContent).join(" "),
-		).not.toContain("provider body");
+		expect(texts()).toContain("Could not start device authorization");
+		expect(texts().join(" ")).not.toContain("provider body");
 	});
 
 	it("saves an edited device name and restores the prior value on failure", async () => {
@@ -784,5 +739,93 @@ describe("VaultwireSettingTab", () => {
 			"https://next-service.test",
 			"https://failed-service.test",
 		]);
+	});
+
+	it("names the tab and keeps each row description and the server placeholder", () => {
+		createTab();
+		expect(root().querySelector("h2")?.textContent).toBe("Vaultwire");
+		const described = Object.fromEntries(
+			host.controls.map((row) => [row.name, row.description]),
+		);
+		expect(described).toMatchObject({
+			"Server URL":
+				"HTTPS service URL that ends with /v1. Vaultwire saves the origin and adds /v1 to each request.",
+			"Device name":
+				"Name of this device in the owner console and in conflict copies. Vaultwire computes it once on this device.",
+			"Coexistence mode":
+				"Require confirmation before local deletes and renames.",
+			"Device connection":
+				"Connect this Obsidian device with browser authorization.",
+			"Sync settings categories":
+				"Every device must opt in. Reload Obsidian after settings sync changes.",
+			Appearance:
+				"Sync this category only while Sync settings categories is on.",
+			Core: "Sync this category only while Sync settings categories is on.",
+			"Community plugins":
+				"Sync this category only while Sync settings categories is on.",
+		});
+		expect(host.controls[0]?.text?.placeholder).toMatch(
+			/^https:\/\/[a-z0-9.-]+\/v1$/,
+		);
+	});
+
+	it("saves each category switch by its own key and restores it after a failed save", async () => {
+		const test = createTab();
+		const cases = [
+			["Appearance", "appearance"],
+			["Core", "core"],
+			["Community plugins", "communityPlugins"],
+		] as const;
+		for (const [name, key] of cases) {
+			const toggle = host.controls.find((row) => row.name === name)?.toggles[0];
+			if (!toggle?.onChange) throw new Error(`${name} has no change handler`);
+			await toggle.onChange(false);
+			expect(test.settings.settingsSync[key], name).toBe(false);
+			expect(test.settingsPolicyUpdates.at(-1)?.[key], name).toBe(false);
+			test.setRejectSettingsPolicyUpdate(true);
+			toggle.value = true;
+			await toggle.onChange(true);
+			expect(toggle.value, name).toBe(false);
+			expect(test.settings.settingsSync[key], name).toBe(false);
+			test.setRejectSettingsPolicyUpdate(false);
+		}
+		expect(test.settings.settingsSync.enabled).toBe(false);
+	});
+
+	it("enables the category switches after the master turns on", async () => {
+		createTab();
+		const master = host.controls.find(
+			(row) => row.name === "Sync settings categories",
+		);
+		await master?.toggles[0]?.onChange?.(true);
+		for (const name of ["Appearance", "Core", "Community plugins"])
+			expect(
+				host.controls.find((row) => row.name === name)?.toggles[0],
+				name,
+			).toMatchObject({ value: true, disabled: false });
+		expect(
+			host.controls.find((row) => row.name === "Sync settings categories")
+				?.toggles[0]?.value,
+		).toBe(true);
+	});
+
+	it("disables Connect only while its own request runs and never Cancel", async () => {
+		const test = createTab();
+		test.setAuthorizationUrl(null);
+		let resolveConnect!: (url: string) => void;
+		vi.mocked(test.session.connect).mockReturnValueOnce(
+			new Promise<string>((resolve) => {
+				resolveConnect = resolve;
+			}),
+		);
+		const [connect, cancel] = host.controls[3]?.buttons ?? [];
+		expect(connect?.disabled).toBe(false);
+		expect(cancel?.disabled).toBe(false);
+		const click = connect?.onClick?.();
+		expect(connect?.disabled).toBe(true);
+		expect(cancel?.disabled).toBe(false);
+		resolveConnect("https://auth.test/consent");
+		await click;
+		expect(connect?.disabled).toBe(false);
 	});
 });

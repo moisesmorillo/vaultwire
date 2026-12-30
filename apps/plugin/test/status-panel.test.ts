@@ -12,98 +12,7 @@ import {
 	projectSyncStatus,
 	type SyncStatusProjection,
 } from "../src/sync/sync-status";
-
-let activeElement: HTMLElement | null = null;
-
-/** Minimal element model for panel rendering and keyboard-focus assertions. */
-class FakeElement {
-	textContent = "";
-	hidden = false;
-	disabled = false;
-	type = "";
-	readonly children: FakeElement[] = [];
-	private readonly attributes = new Map<string, string>();
-	private readonly listeners = new Map<string, () => void>();
-
-	/** Creates one synthetic host element with DOM-like content state. */
-	constructor(readonly tagName: string) {}
-
-	/** Adds child nodes to this element in their rendered order. */
-	append(...elements: FakeElement[]): void {
-		this.children.push(...elements);
-	}
-
-	/** Replaces current children, matching the panel's refresh operation. */
-	replaceChildren(...elements: FakeElement[]): void {
-		this.children.splice(0, this.children.length, ...elements);
-	}
-
-	/** Stores one accessible attribute for later inspection. */
-	setAttribute(name: string, value: string): void {
-		this.attributes.set(name, value);
-	}
-
-	/** Reads one previously stored accessible attribute. */
-	getAttribute(name: string): string | null {
-		return this.attributes.get(name) ?? null;
-	}
-
-	/** Captures one DOM event callback for deterministic action tests. */
-	addEventListener(name: string, listener: () => void): void {
-		this.listeners.set(name, listener);
-	}
-
-	/** Runs one captured DOM event callback. */
-	click(): void {
-		this.listeners.get("click")?.();
-	}
-
-	/** Assigns keyboard focus to this synthetic element. */
-	focus(): void {
-		activeElement = this as unknown as HTMLElement;
-	}
-
-	/** Returns this subtree's button nodes for the panel's refresh focus lookup. */
-	querySelectorAll(selector: string): NodeListOf<HTMLButtonElement> {
-		const elements: FakeElement[] = [];
-		if (selector === "button" && this.tagName === "button") elements.push(this);
-		for (const child of this.children) {
-			const nested = child.querySelectorAll(
-				selector,
-			) as unknown as FakeElement[];
-			elements.push(...nested);
-		}
-		return elements as unknown as NodeListOf<HTMLButtonElement>;
-	}
-
-	/** Finds this element or a nested descendant by accessible label. */
-	findButton(label: string): FakeElement | null {
-		if (this.tagName === "button" && this.getAttribute("aria-label") === label)
-			return this;
-		for (const child of this.children) {
-			const found = child.findButton(label);
-			if (found) return found;
-		}
-		return null;
-	}
-
-	/** Reports whether this element owns the current focused node. */
-	contains(element: HTMLElement | null): boolean {
-		if (element === (this as unknown as HTMLElement)) return true;
-		return this.children.some((child) => child.contains(element));
-	}
-}
-
-const documentStub = {
-	/** Returns the currently focused synthetic host node. */
-	get activeElement(): HTMLElement | null {
-		return activeElement;
-	},
-	/** Creates one fake element with the same tag used by the real panel. */
-	createElement(tagName: string): FakeElement {
-		return new FakeElement(tagName);
-	},
-};
+import { FakeElement, fakeDocument, resetFakeDocument } from "../test/fake-dom";
 
 /** Supplies the minimal safe status model needed by the visible panel. */
 function makeStatus(): SyncStatusProjection {
@@ -168,12 +77,12 @@ function makeTransportResponse(
 
 afterEach(() => {
 	vi.unstubAllGlobals();
-	activeElement = null;
+	resetFakeDocument();
 });
 
 describe("SyncStatusPanel", () => {
 	it("shows stable dismiss actions for each attention item and bulk dismissal", () => {
-		vi.stubGlobal("document", documentStub);
+		vi.stubGlobal("document", fakeDocument);
 		const container = new FakeElement("div");
 		const dismissed: string[] = [];
 		let dismissAll = 0;
@@ -294,7 +203,7 @@ describe("SyncStatusPanel", () => {
 		expect(opened).toEqual([]);
 	});
 	it("keeps the active action focused after a status refresh", () => {
-		vi.stubGlobal("document", documentStub);
+		vi.stubGlobal("document", fakeDocument);
 		const container = new FakeElement("div");
 		const panel = new SyncStatusPanel({
 			syncNow: () => undefined,
@@ -314,11 +223,13 @@ describe("SyncStatusPanel", () => {
 
 		panel.render(container as unknown as HTMLElement, makeStatus());
 
-		expect(activeElement).toBe(container.findButton("Show unsupported files"));
+		expect(fakeDocument.activeElement).toBe(
+			container.findButton("Show unsupported files"),
+		);
 	});
 
 	it("moves focus from Pause to Resume after a pause status refresh", () => {
-		vi.stubGlobal("document", documentStub);
+		vi.stubGlobal("document", fakeDocument);
 		const container = new FakeElement("div");
 		const panel = new SyncStatusPanel({
 			syncNow: () => undefined,
@@ -341,11 +252,11 @@ describe("SyncStatusPanel", () => {
 			state: "paused",
 		});
 
-		expect(activeElement).toBe(container.findButton("Resume"));
+		expect(fakeDocument.activeElement).toBe(container.findButton("Resume"));
 	});
 
 	it("tracks disclosure state on the file-list toggle", () => {
-		vi.stubGlobal("document", documentStub);
+		vi.stubGlobal("document", fakeDocument);
 		const container = new FakeElement("div");
 		const panel = new SyncStatusPanel({
 			syncNow: () => undefined,
@@ -371,7 +282,7 @@ describe("SyncStatusPanel", () => {
 	});
 
 	it("shows safe confirmation actions and the coexistence risk notice", () => {
-		vi.stubGlobal("document", documentStub);
+		vi.stubGlobal("document", fakeDocument);
 		const container = new FakeElement("div");
 		const confirmed: string[] = [];
 		const kept: string[] = [];
@@ -417,16 +328,16 @@ describe("SyncStatusPanel", () => {
 			],
 		});
 		expect(
-			container.children.some((child) =>
-				child.textContent.includes(
-					"iCloud and this plugin write the same files",
+			container
+				.texts()
+				.some((text) =>
+					text.includes("iCloud and this plugin write the same files"),
 				),
-			),
 		).toBe(true);
 		expect(
-			container.children.some((child) =>
-				child.textContent.includes("notes/placeholder.md: Unavailable"),
-			),
+			container
+				.texts()
+				.some((text) => text.includes("notes/placeholder.md: Unavailable")),
 		).toBe(true);
 		expect(container.findButton("Confirm delete notes/a.md")?.disabled).toBe(
 			true,
@@ -438,7 +349,7 @@ describe("SyncStatusPanel", () => {
 	});
 
 	it("renders bounded diagnostics and UTC cycle times without service measurements", () => {
-		vi.stubGlobal("document", documentStub);
+		vi.stubGlobal("document", fakeDocument);
 		const container = new FakeElement("div");
 		const panel = new SyncStatusPanel({
 			syncNow: () => undefined,
@@ -464,9 +375,7 @@ describe("SyncStatusPanel", () => {
 			lastSuccessAt: "2026-11-09T11:59:00.000Z",
 		});
 
-		const rendered = container.children
-			.map((child) => child.textContent)
-			.join(" ");
+		const rendered = container.texts().join(" ");
 		expect(rendered).toContain("4xx");
 		expect(rendered).toContain("admission_limited");
 		expect(rendered).toContain("retry in 30 s");
@@ -476,7 +385,7 @@ describe("SyncStatusPanel", () => {
 	});
 
 	it("shows a network class without any host failure detail", () => {
-		vi.stubGlobal("document", documentStub);
+		vi.stubGlobal("document", fakeDocument);
 		const container = new FakeElement("div");
 		const panel = new SyncStatusPanel({
 			syncNow: () => undefined,
@@ -500,9 +409,7 @@ describe("SyncStatusPanel", () => {
 			},
 		});
 
-		const rendered = container.children
-			.map((child) => child.textContent)
-			.join(" ");
+		const rendered = container.texts().join(" ");
 		expect(rendered).toContain("network");
 		expect(rendered).not.toContain("retry in");
 		expect(rendered).not.toContain("private.test");
@@ -510,7 +417,7 @@ describe("SyncStatusPanel", () => {
 	});
 
 	it("renders bounded retry timing from a real failed sync cycle", async () => {
-		vi.stubGlobal("document", documentStub);
+		vi.stubGlobal("document", fakeDocument);
 		const container = new FakeElement("div");
 		const failure: { value: SyncTransportError | null } = { value: null };
 		let shouldFail = true;
@@ -561,12 +468,12 @@ describe("SyncStatusPanel", () => {
 			dismissInformationalAttention: () => undefined,
 		}).render(container as unknown as HTMLElement, status);
 
-		const failureParagraph = container.children.find((child) =>
-			child.textContent.includes("Sync request failed."),
-		);
-		expect(failureParagraph?.textContent).toContain("4xx");
-		expect(failureParagraph?.textContent).toContain("admission_limited");
-		expect(failureParagraph?.textContent).toContain("retry in 30 s");
+		const failureParagraph = container
+			.texts()
+			.find((text) => text.includes("Sync request failed."));
+		expect(failureParagraph).toContain("4xx");
+		expect(failureParagraph).toContain("admission_limited");
+		expect(failureParagraph).toContain("retry in 30 s");
 		shouldFail = false;
 		await controller.syncNow();
 		const recovered = projectSyncStatus({
@@ -592,11 +499,9 @@ describe("SyncStatusPanel", () => {
 			dismissAttention: () => undefined,
 			dismissInformationalAttention: () => undefined,
 		}).render(container as unknown as HTMLElement, recovered);
-		expect(
-			container.children.some((child) =>
-				child.textContent.includes("retry in"),
-			),
-		).toBe(false);
+		expect(container.texts().some((text) => text.includes("retry in"))).toBe(
+			false,
+		);
 	});
 
 	it("projects and renders live composition state through a 429 failure and recovery", async () => {
@@ -609,7 +514,7 @@ describe("SyncStatusPanel", () => {
 			removeEventListener: () => undefined,
 		});
 		vi.stubGlobal("document", {
-			...documentStub,
+			...fakeDocument,
 			visibilityState: "visible",
 			hasFocus: () => true,
 			addEventListener: () => undefined,
@@ -718,12 +623,10 @@ describe("SyncStatusPanel", () => {
 		const unknown = render();
 		expect(unknown).not.toHaveProperty("backup");
 		expect(unknown.capacity).toBe("unknown");
-		expect(container.children.map((child) => child.textContent)).toContain(
-			"Capacity: unknown.",
+		expect(container.texts()).toContain("Capacity: unknown.");
+		expect(container.texts().some((text) => text.includes("Backup:"))).toBe(
+			false,
 		);
-		expect(
-			container.children.some((child) => child.textContent.includes("Backup:")),
-		).toBe(false);
 
 		Reflect.apply(Reflect.get(plugin, "startSync") as () => void, plugin, []);
 		const controller = Reflect.get(
@@ -737,33 +640,31 @@ describe("SyncStatusPanel", () => {
 			code: "admission_limited",
 			retryAfterSeconds: "30",
 		});
-		const failureParagraph = container.children.find((child) =>
-			child.textContent.includes("Sync request failed."),
-		);
-		expect(failureParagraph?.textContent).toContain("4xx");
-		expect(failureParagraph?.textContent).toContain("admission_limited");
-		expect(failureParagraph?.textContent).toContain("retry in 30 s");
+		const failureParagraph = container
+			.texts()
+			.find((text) => text.includes("Sync request failed."));
+		expect(failureParagraph).toContain("4xx");
+		expect(failureParagraph).toContain("admission_limited");
+		expect(failureParagraph).toContain("retry in 30 s");
 
 		await controller.syncNow();
 		const recovered = render();
 		expect(recovered.failure).toBeNull();
 		expect(recovered.capacity).toEqual({ used: 512, limit: 2_000_000_000 });
-		expect(container.children.map((child) => child.textContent)).toContain(
+		expect(container.texts()).toContain(
 			"Capacity: 512 of 2000000000 bytes used.",
 		);
-		expect(
-			container.children.some((child) =>
-				child.textContent.includes("retry in"),
-			),
-		).toBe(false);
-		expect(
-			container.children.some((child) => child.textContent.includes("Backup:")),
-		).toBe(false);
+		expect(container.texts().some((text) => text.includes("retry in"))).toBe(
+			false,
+		);
+		expect(container.texts().some((text) => text.includes("Backup:"))).toBe(
+			false,
+		);
 		plugin.onunload();
 	});
 
 	it("shows both coexistence counts when either controller count is non-zero", async () => {
-		vi.stubGlobal("document", documentStub);
+		vi.stubGlobal("document", fakeDocument);
 		const journal = await openJournal();
 		const unavailable = new Set<string>();
 		const controller = new CoexistenceController(
@@ -793,9 +694,9 @@ describe("SyncStatusPanel", () => {
 			}).render(container as unknown as HTMLElement, projectJournal(journal));
 		/** Finds the single optional coexistence count paragraph. */
 		const summary = () =>
-			container.children.filter((child) =>
-				child.textContent.startsWith("Coexistence confirmations:"),
-			);
+			container
+				.texts()
+				.filter((text) => text.startsWith("Coexistence confirmations:"));
 
 		await controller.observe({ type: "delete", path: "notes/confirm.md" });
 		unavailable.add("notes/placeholder.md");
@@ -805,7 +706,7 @@ describe("SyncStatusPanel", () => {
 		});
 		render();
 		expect(summary()).toHaveLength(1);
-		expect(summary()[0]?.textContent).toBe(
+		expect(summary()[0]).toBe(
 			"Coexistence confirmations: 1. Unavailable paths: 1.",
 		);
 		expect(
@@ -817,7 +718,7 @@ describe("SyncStatusPanel", () => {
 		);
 		render();
 		expect(summary()).toHaveLength(1);
-		expect(summary()[0]?.textContent).toBe(
+		expect(summary()[0]).toBe(
 			"Coexistence confirmations: 0. Unavailable paths: 1.",
 		);
 		unavailable.delete("notes/placeholder.md");
@@ -830,7 +731,7 @@ describe("SyncStatusPanel", () => {
 	});
 
 	it("shows confirmation-only counts and clears the summary when durable state clears", async () => {
-		vi.stubGlobal("document", documentStub);
+		vi.stubGlobal("document", fakeDocument);
 		const journal = await openJournal();
 		const controller = new CoexistenceController(
 			journal,
@@ -862,28 +763,28 @@ describe("SyncStatusPanel", () => {
 		});
 		render();
 		expect(
-			container.children.filter((child) =>
-				child.textContent.startsWith("Coexistence confirmations:"),
-			),
+			container
+				.texts()
+				.filter((text) => text.startsWith("Coexistence confirmations:")),
 		).toHaveLength(1);
 		expect(
-			container.children.find((child) =>
-				child.textContent.startsWith("Coexistence confirmations:"),
-			)?.textContent,
+			container
+				.texts()
+				.find((text) => text.startsWith("Coexistence confirmations:")),
 		).toBe("Coexistence confirmations: 1. Unavailable paths: 0.");
 		await controller.keepServerState(
 			journal.snapshot().coexistence_confirmations[0]?.id ?? "missing",
 		);
 		render();
 		expect(
-			container.children.some((child) =>
-				child.textContent.startsWith("Coexistence confirmations:"),
-			),
+			container
+				.texts()
+				.some((text) => text.startsWith("Coexistence confirmations:")),
 		).toBe(false);
 	});
 
 	it("does not render a Rebuild action", () => {
-		vi.stubGlobal("document", documentStub);
+		vi.stubGlobal("document", fakeDocument);
 		const container = new FakeElement("div");
 		const panel = new SyncStatusPanel({
 			syncNow: () => undefined,
@@ -902,21 +803,323 @@ describe("SyncStatusPanel", () => {
 
 		expect(container.findButton("Rebuild local index")).toBeNull();
 		expect(
-			container.children.some(
-				(child) => child.textContent === "Capacity: unknown.",
-			),
+			container.texts().some((text) => text === "Capacity: unknown."),
 		).toBe(true);
-		expect(
-			container.children.some((child) => child.textContent.includes("Backup:")),
-		).toBe(false);
+		expect(container.texts().some((text) => text.includes("Backup:"))).toBe(
+			false,
+		);
 		panel.render(container as unknown as HTMLElement, {
 			...makeStatus(),
 			capacity: { used: 512, limit: 4096 },
 		});
 		expect(
-			container.children.some(
-				(child) => child.textContent === "Capacity: 512 of 4096 bytes used.",
-			),
+			container
+				.texts()
+				.some((text) => text === "Capacity: 512 of 4096 bytes used."),
 		).toBe(true);
+	});
+});
+
+/** Builds the panel actions with one spy for each, so a test can read each request. */
+function makeActions(
+	files: { unsupported?: string[]; excluded?: string[] } = {},
+) {
+	return {
+		syncNow: vi.fn(),
+		pause: vi.fn(),
+		resume: vi.fn(),
+		reconnect: vi.fn(),
+		openPath: vi.fn(),
+		unsupportedFiles: vi.fn(() => files.unsupported ?? []),
+		excludedFiles: vi.fn(() => files.excluded ?? []),
+		confirmCoexistence: vi.fn(),
+		keepServerState: vi.fn(),
+		dismissAttention: vi.fn(),
+		dismissInformationalAttention: vi.fn(),
+	};
+}
+
+/** Builds one coexistence confirmation with the fields that the panel reads. */
+function makeConfirmation(
+	overrides: Partial<SyncStatusProjection["coexistenceConfirmations"][number]>,
+): SyncStatusProjection["coexistenceConfirmations"][number] {
+	return {
+		id: "confirmation-id",
+		kind: "delete",
+		path: "notes/a.md",
+		observed_epoch: null,
+		observed_base: null,
+		at: 1,
+		unavailable: false,
+		stale: false,
+		...overrides,
+	} as SyncStatusProjection["coexistenceConfirmations"][number];
+}
+
+describe("SyncStatusPanel contract", () => {
+	it("renders server counts, capacity warnings and the journal failure", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		new SyncStatusPanel(makeActions()).render(
+			container as unknown as HTMLElement,
+			{
+				...makeStatus(),
+				counts: { live: 12, deleted: 3 },
+				capacityWarnings: ["storage_high", "history_reduced"],
+				storageFailure: true,
+			},
+		);
+		const rendered = container.texts().join("\n");
+		expect(rendered).toContain("Server files: 12 live, 3 deleted.");
+		expect(rendered).toContain("Server capacity warning: storage_high");
+		expect(rendered).toContain("Server capacity warning: history_reduced");
+		expect(rendered).toContain(
+			"Local sync state could not be verified. Publishing is paused.",
+		);
+	});
+
+	it("lists excluded files only after the owner asks", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const actions = makeActions({ excluded: ["workspace.json", "cache/a"] });
+		new SyncStatusPanel(actions).render(
+			container as unknown as HTMLElement,
+			makeStatus(),
+		);
+		expect(actions.excludedFiles).not.toHaveBeenCalled();
+		expect(container.texts()).not.toContain("workspace.json");
+		const button = container.findButton("Show excluded files");
+		expect(button?.getAttribute("aria-expanded")).toBe("false");
+		button?.click();
+		expect(actions.excludedFiles).toHaveBeenCalledOnce();
+		expect(button?.getAttribute("aria-expanded")).toBe("true");
+		expect(container.texts()).toContain("workspace.json");
+		expect(container.texts()).toContain("cache/a");
+		button?.click();
+		expect(container.texts()).not.toContain("workspace.json");
+	});
+
+	it("shows Reconnect only for a revoked or disconnected device", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const states: Array<[SyncStatusProjection["state"], boolean]> = [
+			["revoked", true],
+			["disconnected", true],
+			["paused", false],
+			["attention", false],
+			["syncing", false],
+			["pending", false],
+			["settled", false],
+		];
+		for (const [state, shown] of states) {
+			const container = new FakeElement("div");
+			const actions = makeActions();
+			new SyncStatusPanel(actions).render(container as unknown as HTMLElement, {
+				...makeStatus(),
+				state,
+			});
+			expect(container.findButton("Reconnect") !== null, state).toBe(shown);
+			container.findButton("Reconnect")?.click();
+			expect(actions.reconnect, state).toHaveBeenCalledTimes(shown ? 1 : 0);
+		}
+	});
+
+	it("keeps Sync now enabled and sends Pause or Resume by state", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const actions = makeActions();
+		const panel = new SyncStatusPanel(actions);
+		panel.render(container as unknown as HTMLElement, makeStatus());
+		expect(container.findButton("Sync now")?.disabled).toBe(false);
+		container.findButton("Sync now")?.click();
+		expect(container.findButton("Resume")).toBeNull();
+		container.findButton("Pause")?.click();
+		expect(actions.syncNow).toHaveBeenCalledOnce();
+		expect(actions.pause).toHaveBeenCalledOnce();
+		expect(actions.resume).not.toHaveBeenCalled();
+		panel.render(container as unknown as HTMLElement, {
+			...makeStatus(),
+			state: "paused",
+		});
+		expect(container.findButton("Pause")).toBeNull();
+		expect(container.findButton("Sync now")?.disabled).toBe(false);
+		container.findButton("Resume")?.click();
+		expect(actions.resume).toHaveBeenCalledOnce();
+	});
+
+	it("opens pending and attention paths and dismisses by stable key", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const actions = makeActions();
+		new SyncStatusPanel(actions).render(container as unknown as HTMLElement, {
+			...makeStatus(),
+			pendingPaths: ["notes/pending.md"],
+			attention: [
+				{
+					key: "key-1",
+					path: "notes/held.md",
+					reason: "Rejected operation retained for recovery",
+					informational: false,
+					action: "open",
+				},
+			],
+		});
+		expect(container.texts().join("\n")).toContain("notes/held.md");
+		expect(container.texts().join("\n")).toContain(
+			"Rejected operation retained for recovery",
+		);
+		container.findButton("Open pending file notes/pending.md")?.click();
+		container.findButton("Open notes/held.md")?.click();
+		container
+			.findButton(
+				"Dismiss notes/held.md: Rejected operation retained for recovery",
+			)
+			?.click();
+		expect(actions.openPath.mock.calls).toEqual([
+			["notes/pending.md"],
+			["notes/held.md"],
+		]);
+		expect(actions.dismissAttention.mock.calls).toEqual([["key-1"]]);
+		expect(
+			container.findButton("Dismiss all informational attention"),
+		).toBeNull();
+	});
+
+	it("describes each confirmation by priority and guards its confirm action", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const actions = makeActions();
+		new SyncStatusPanel(actions).render(container as unknown as HTMLElement, {
+			...makeStatus(),
+			coexistenceConfirmations: [
+				makeConfirmation({
+					id: "unavailable",
+					path: "notes/held.md",
+					unavailable: true,
+					stale: true,
+					stale_reason: "No live source revision was observed.",
+				}),
+				makeConfirmation({
+					id: "stale-reason",
+					path: "notes/stale.md",
+					stale: true,
+					stale_reason: "The observed source revision changed.",
+				}),
+				makeConfirmation({
+					id: "stale-default",
+					path: "notes/old.md",
+					stale: true,
+				}),
+				makeConfirmation({
+					id: "rename",
+					kind: "rename",
+					path: "notes/from.md",
+					to: "notes/to.md",
+				}),
+				makeConfirmation({ id: "delete", path: "notes/gone.md" }),
+			],
+		});
+		const rendered = container.texts().join("\n");
+		expect(rendered).toContain(
+			"notes/held.md: Unavailable while iCloud holds a placeholder.",
+		);
+		expect(rendered).not.toContain("No live source revision was observed.");
+		expect(rendered).toContain(
+			"notes/stale.md: The observed source revision changed.",
+		);
+		expect(rendered).toContain(
+			"notes/old.md: Original revision is no longer current.",
+		);
+		expect(rendered).toContain("notes/from.md to notes/to.md");
+		expect(rendered).toContain("notes/gone.md");
+		expect(container.findButton("Confirm delete notes/held.md")?.disabled).toBe(
+			true,
+		);
+		expect(
+			container.findButton("Confirm delete notes/stale.md")?.disabled,
+		).toBe(true);
+		expect(container.findButton("Confirm delete notes/old.md")?.disabled).toBe(
+			true,
+		);
+		expect(
+			container.findButton("Confirm rename notes/from.md to notes/to.md")
+				?.disabled,
+		).toBe(false);
+		expect(container.findButton("Confirm delete notes/gone.md")?.disabled).toBe(
+			false,
+		);
+		for (const path of [
+			"notes/held.md",
+			"notes/stale.md",
+			"notes/old.md",
+			"notes/from.md",
+			"notes/gone.md",
+		])
+			expect(
+				container.findButton(`Keep server state ${path}`)?.disabled,
+				path,
+			).toBe(false);
+		container.findButton("Confirm delete notes/held.md")?.click();
+		container.findButton("Confirm delete notes/gone.md")?.click();
+		container.findButton("Keep server state notes/old.md")?.click();
+		expect(actions.confirmCoexistence.mock.calls).toEqual([["delete"]]);
+		expect(actions.keepServerState.mock.calls).toEqual([["stale-default"]]);
+	});
+
+	it("gives each action a button type, a label and a focus identity", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		new SyncStatusPanel(makeActions()).render(
+			container as unknown as HTMLElement,
+			{
+				...makeStatus(),
+				state: "disconnected",
+				pendingPaths: ["notes/pending.md"],
+				coexistenceConfirmations: [makeConfirmation({ id: "delete" })],
+				attention: [
+					{
+						key: "key-1",
+						path: "notes/a.md",
+						reason: "Local text met newer remote content",
+						informational: true,
+						action: "open",
+					},
+				],
+			},
+		);
+		const buttons = container.querySelectorAll("button");
+		expect(buttons.length).toBeGreaterThanOrEqual(11);
+		for (const button of buttons) {
+			const label = button.getAttribute("aria-label");
+			expect(button.type, label ?? "").toBe("button");
+			expect(label, button.textContent).toBeTruthy();
+			expect(button.getAttribute("data-focus-id"), label ?? "").toBeTruthy();
+		}
+		const focusIds = buttons.map((button) =>
+			button.getAttribute("data-focus-id"),
+		);
+		expect(new Set(focusIds).size).toBe(focusIds.length);
+	});
+
+	it("shows a safe notice when the leaf cannot open an indexed file", async () => {
+		const plugin = new VaultwirePlugin({} as never, {} as never);
+		const file = Object.assign(new TFile(), { path: "notes/locked.md" });
+		const notices: string[] = [];
+		Reflect.set(plugin, "app", {
+			vault: { getAbstractFileByPath: () => file },
+			workspace: {
+				getLeaf: () => ({
+					openFile: async () => {
+						throw new Error("host detail that must stay private");
+					},
+				}),
+			},
+		});
+		Reflect.set(plugin, "notice", (message: string) => notices.push(message));
+
+		await Reflect.apply(Reflect.get(plugin, "openAttentionPath"), plugin, [
+			file.path,
+		]);
+
+		expect(notices).toEqual(["Could not open path: notes/locked.md"]);
 	});
 });
