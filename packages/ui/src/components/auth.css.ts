@@ -5,7 +5,7 @@
  */
 
 /** Styles of the centered card pages. `vw-stage` is the class of the page body. */
-export const AUTH_CSS = `.vw-stage{background:radial-gradient(ellipse at 14% 8%,var(--vw-side),transparent 46%),radial-gradient(ellipse at 95% 85%,var(--vw-ice),transparent 54%),var(--vw-bg);background-attachment:fixed;display:grid;place-items:center;padding:24px;min-height:100dvh}
+export const AUTH_CSS = `.vw-stage{background:linear-gradient(160deg,var(--vw-side),var(--vw-bg) 58%);background-attachment:fixed;display:grid;place-items:center;padding:24px;min-height:100dvh}
 .vw-auth{width:min(100%,580px);min-width:0}
 .vw-auth-top{margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:10px}
 .vw-auth-top .vw-brand{font-size:21px}

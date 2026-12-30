@@ -5,6 +5,7 @@ import { defineConfig } from "vitest/config";
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const aliases = readViteAliases(repositoryRoot, [
 	"@protocol/*",
+	"@ui/*",
 	"@plugin/*",
 	"@plugin-tools/build",
 ]);

@@ -15,6 +15,7 @@ export function createWorkerTestConfig(
 		"@worker/test-fixtures/*",
 		"@worker/*",
 		"@protocol/*",
+		"@ui/*",
 	]);
 	return {
 		resolve: { alias: aliases },

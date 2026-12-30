@@ -245,3 +245,59 @@ describe("bundles", () => {
 			expect(css).toContain(`${PLUGIN_SCOPE}[data-vw-theme="${theme.id}"]{`);
 	});
 });
+
+/** Layers of a `box-shadow` value: the parts between commas that are outside parentheses. */
+function shadowLayers(value: string): string[] {
+	return value.split(/,(?![^(]*\))/).map((layer) => layer.trim());
+}
+
+describe("restraint rules from the design review", () => {
+	/** All rules of the web sheets. */
+	const rules = listRules(`${WEB_BASE_CSS}${COMPONENTS_CSS}`);
+
+	it("has no blurred color glow without an offset", () => {
+		const glows = rules.flatMap((rule) =>
+			[...rule.declarations.matchAll(/box-shadow:([^;]+)/g)]
+				.flatMap((match) => shadowLayers(match[1] ?? ""))
+				.filter((layer) =>
+					/^(?:inset )?0 0 [1-9]\d*px var\(--vw-(?!dark-|light-)/.test(layer),
+				)
+				.map((layer) => `${rule.selector}: ${layer}`),
+		);
+		expect(glows).toEqual([]);
+	});
+
+	it("has a plain page background", () => {
+		const body = rules.find((rule) => rule.selector === "body");
+		expect(body?.declarations).toContain("background:var(--vw-bg)");
+		expect(body?.declarations).not.toContain("gradient");
+	});
+
+	it("has no halo that fades a theme color to transparent", () => {
+		const halos = rules
+			.filter((rule) =>
+				/radial-gradient\([^()]*var\(--vw-(?!dark-|light-)[a-z-]+\),transparent/.test(
+					rule.declarations,
+				),
+			)
+			.map((rule) => rule.selector);
+		expect(halos).toEqual([]);
+	});
+
+	it("draws the border of each form control with the edge token", () => {
+		for (const selector of [".vw-input", ".vw-select", ".vw-switch"]) {
+			const edged = rules.some(
+				(item) =>
+					item.selector === selector &&
+					item.declarations.includes("var(--vw-edge)"),
+			);
+			expect(edged, selector).toBe(true);
+		}
+	});
+
+	it("has no divider on one side of a device", () => {
+		expect(
+			rules.filter((rule) => rule.selector.includes(".vw-device+.vw-device")),
+		).toEqual([]);
+	});
+});

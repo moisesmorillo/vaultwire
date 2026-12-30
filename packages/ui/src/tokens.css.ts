@@ -17,6 +17,7 @@ import {
  */
 export const DERIVED_TOKEN_NAMES = [
 	"--vw-hair",
+	"--vw-edge",
 	"--vw-wash",
 	"--vw-ice",
 ] as const;
@@ -35,11 +36,13 @@ export const INPUT_TOKEN_NAMES = [
 
 /**
  * Theme-independent tokens and the derived color tokens, as declarations without a selector.
- * `hair` is a hairline border, `wash` a faint fill and `ice` an accent-tinted fill.
+ * `hair` is a hairline border. `edge` is the border of a form control, with a contrast of 3 or
+ * more with the surface around it. `wash` is a faint fill and `ice` an accent-tinted fill.
  * `light-N` and `dark-N` are white and black at N percent opacity, for sheen and shadow.
  */
 export const BASE_TOKENS_CSS = [
 	"--vw-hair:color-mix(in srgb,var(--vw-fg) 14%,transparent)",
+	"--vw-edge:color-mix(in srgb,var(--vw-muted) 72%,transparent)",
 	"--vw-wash:color-mix(in srgb,var(--vw-fg) 6%,transparent)",
 	"--vw-ice:color-mix(in srgb,var(--vw-accent) 12%,transparent)",
 	"--vw-light-6:rgb(255 255 255/.06)",

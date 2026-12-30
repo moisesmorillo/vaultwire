@@ -7,16 +7,15 @@
 /** Styles of the device indicators. `--vw-progress` is a percentage and defaults to complete. */
 export const SYNC_CSS = `.vw-devices{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));row-gap:14px;padding:15px 0;border:1px solid var(--vw-hair);border-radius:var(--vw-radius-xl);background:linear-gradient(155deg,var(--vw-wash),transparent 62%);animation:vw-appear .25s ease-out}
 .vw-device{min-width:0;gap:clamp(10px,1.5vw,25px);padding:4px 10px;border-radius:0;position:relative}
-.vw-device+.vw-device{border-left:1px solid var(--vw-hair)}
 .vw-device:first-child{border-radius:var(--vw-radius-lg) 0 0 var(--vw-radius-lg)}
 .vw-device:last-child{border-radius:0 var(--vw-radius-lg) var(--vw-radius-lg) 0}
 .vw-caption{display:grid;gap:4px;text-align:left;min-width:0}
 .vw-caption b{font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vw-caption small{color:var(--vw-muted);font-size:var(--vw-text-sm)}
 .vw-dial{--vw-tone:color-mix(in srgb,var(--vw-muted) 68%,var(--vw-bg));width:clamp(72px,6.7vw,110px);aspect-ratio:1;border-radius:100%;position:relative;display:grid;place-items:center;flex:none;background:radial-gradient(circle,transparent 57%,var(--vw-light-29) 59%,transparent 61%,var(--vw-dark-27) 65%,var(--vw-light-40) 69%,transparent 71%),conic-gradient(from 32deg,var(--vw-tone),var(--vw-light-60) 12%,var(--vw-tone) 19%,var(--vw-bg) 33%,var(--vw-tone) 42%,var(--vw-light-66) 57%,var(--vw-tone) 68%,var(--vw-bg) 79%,var(--vw-tone));box-shadow:0 4px 12px var(--vw-dark-20),inset 0 0 0 1px var(--vw-light-33)}
-.vw-dial:before,.vw-dial:after{content:'';position:absolute;inset:8%;border-radius:100%;background:radial-gradient(circle at 47% 85%,var(--vw-ice),transparent 70%),var(--vw-bg);box-shadow:inset 0 0 5px var(--vw-tone),0 0 0 1px var(--vw-dark-40)}
+.vw-dial:before,.vw-dial:after{content:'';position:absolute;inset:8%;border-radius:100%;background:var(--vw-bg);box-shadow:inset 0 0 0 1px var(--vw-tone),0 0 0 1px var(--vw-dark-40)}
 .vw-dial:after{inset:11%;background:repeating-conic-gradient(var(--vw-tone) 0 1.15deg,transparent 1.15deg 5deg);mask:radial-gradient(circle,transparent 60%,var(--vw-light-100) 61%);-webkit-mask:radial-gradient(circle,transparent 60%,var(--vw-light-100) 61%)}
-.vw-dial.is-live{--vw-tone:var(--vw-accent);background:radial-gradient(circle,transparent 57%,var(--vw-light-40) 60%,transparent 62%,var(--vw-dark-13) 65%,var(--vw-light-40) 69%,transparent 71%),conic-gradient(var(--vw-tone) 28%,var(--vw-side) 40%,var(--vw-tone) 60%,var(--vw-tone) 83%,var(--vw-light-100) 98%,var(--vw-tone));box-shadow:0 0 24px var(--vw-ice),inset 0 0 0 1px var(--vw-tone)}
+.vw-dial.is-live{--vw-tone:var(--vw-accent);background:radial-gradient(circle,transparent 57%,var(--vw-light-40) 60%,transparent 62%,var(--vw-dark-13) 65%,var(--vw-light-40) 69%,transparent 71%),conic-gradient(var(--vw-tone) 28%,var(--vw-side) 40%,var(--vw-tone) 60%,var(--vw-tone) 83%,var(--vw-light-100) 98%,var(--vw-tone));box-shadow:0 4px 12px var(--vw-dark-20),inset 0 0 0 1px var(--vw-tone)}
 .vw-dial.is-measured{background:radial-gradient(circle,transparent 57%,var(--vw-light-40) 60%,transparent 62%,var(--vw-dark-13) 65%,var(--vw-light-40) 69%,transparent 71%),conic-gradient(var(--vw-tone) var(--vw-progress,100%),var(--vw-panel) var(--vw-progress,100%))}
 .vw-dial.is-busy:after{animation:vw-turn 9s linear infinite}
 .vw-dial.is-warning{--vw-tone:var(--vw-warning)}

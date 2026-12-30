@@ -57,6 +57,9 @@ export const THEMES: readonly ThemeDefinition[] = [
 	ROSE_PINE_DAWN,
 ];
 
+/** Cookie that holds the theme that the owner selected. Its value is a theme id. */
+export const THEME_COOKIE = "vw-theme";
+
 /** Theme used when the system prefers a dark scheme and the user selected none. */
 export const DEFAULT_DARK_THEME_ID = "nox";
 
