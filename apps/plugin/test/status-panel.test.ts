@@ -4,6 +4,7 @@ import type { DeviceSession } from "../src/auth/device-session";
 import type { OAuthTransportResponse } from "../src/infrastructure/oauth-transport";
 import VaultwirePlugin from "../src/main";
 import { SyncStatusPanel } from "../src/status-panel";
+import { getAttentionKey } from "../src/sync/attention";
 import { CoexistenceController } from "../src/sync/coexistence";
 import { DesktopSyncController } from "../src/sync/desktop-sync";
 import { DeviceJournal } from "../src/sync/device-journal";
@@ -12,7 +13,25 @@ import {
 	projectSyncStatus,
 	type SyncStatusProjection,
 } from "../src/sync/sync-status";
+import { createPluginText } from "../src/ui/texts";
 import { FakeElement, fakeDocument, resetFakeDocument } from "../test/fake-dom";
+
+/** Detail lines of the row of one path, or undefined when the path has no row. */
+function itemLines(container: FakeElement, path: string): string[] | undefined {
+	const row = container
+		.querySelectorAll(".vw-item")
+		.find((item) => item.querySelector("b")?.textContent === path);
+	return row?.querySelectorAll("span").map((line) => line.textContent);
+}
+
+/** Value of one fact of the panel by its visible label, or undefined when it is absent. */
+function fact(container: FakeElement, label: string): string | undefined {
+	const facts = container.querySelector("dl")?.children ?? [];
+	const index = facts.findIndex(
+		(element) => element.tagName === "dt" && element.textContent === label,
+	);
+	return index < 0 ? undefined : facts[index + 1]?.textContent;
+}
 
 /** Supplies the minimal safe status model needed by the visible panel. */
 function makeStatus(): SyncStatusProjection {
@@ -244,15 +263,24 @@ describe("SyncStatusPanel", () => {
 			dismissAttention: () => undefined,
 			dismissInformationalAttention: () => undefined,
 		});
-		panel.render(container as unknown as HTMLElement, makeStatus());
-		container.findButton("Pause")?.focus();
+		panel.renderHero(
+			container as unknown as HTMLElement,
+			makeStatus(),
+			"Studio Mac",
+		);
+		const pause = container.findButton("Pause");
+		expect(pause).not.toBeNull();
+		pause?.focus();
 
-		panel.render(container as unknown as HTMLElement, {
-			...makeStatus(),
-			state: "paused",
-		});
+		panel.renderHero(
+			container as unknown as HTMLElement,
+			{ ...makeStatus(), state: "paused" },
+			"Studio Mac",
+		);
 
-		expect(fakeDocument.activeElement).toBe(container.findButton("Resume"));
+		const resume = container.findButton("Resume");
+		expect(resume).not.toBeNull();
+		expect(fakeDocument.activeElement).toBe(resume);
 	});
 
 	it("tracks disclosure state on the file-list toggle", () => {
@@ -334,11 +362,9 @@ describe("SyncStatusPanel", () => {
 					text.includes("iCloud and this plugin write the same files"),
 				),
 		).toBe(true);
-		expect(
-			container
-				.texts()
-				.some((text) => text.includes("notes/placeholder.md: Unavailable")),
-		).toBe(true);
+		expect(itemLines(container, "notes/placeholder.md")).toEqual([
+			"Unavailable while iCloud holds a placeholder.",
+		]);
 		expect(container.findButton("Confirm delete notes/a.md")?.disabled).toBe(
 			true,
 		);
@@ -623,7 +649,7 @@ describe("SyncStatusPanel", () => {
 		const unknown = render();
 		expect(unknown).not.toHaveProperty("backup");
 		expect(unknown.capacity).toBe("unknown");
-		expect(container.texts()).toContain("Capacity: unknown.");
+		expect(fact(container, "Capacity")).toBe("Unknown");
 		expect(container.texts().some((text) => text.includes("Backup:"))).toBe(
 			false,
 		);
@@ -651,9 +677,7 @@ describe("SyncStatusPanel", () => {
 		const recovered = render();
 		expect(recovered.failure).toBeNull();
 		expect(recovered.capacity).toEqual({ used: 512, limit: 2_000_000_000 });
-		expect(container.texts()).toContain(
-			"Capacity: 512 of 2000000000 bytes used.",
-		);
+		expect(fact(container, "Capacity")).toBe("512 of 2,000,000,000 bytes used");
 		expect(container.texts().some((text) => text.includes("retry in"))).toBe(
 			false,
 		);
@@ -802,9 +826,7 @@ describe("SyncStatusPanel", () => {
 		panel.render(container as unknown as HTMLElement, makeStatus());
 
 		expect(container.findButton("Rebuild local index")).toBeNull();
-		expect(
-			container.texts().some((text) => text === "Capacity: unknown."),
-		).toBe(true);
+		expect(fact(container, "Capacity")).toBe("Unknown");
 		expect(container.texts().some((text) => text.includes("Backup:"))).toBe(
 			false,
 		);
@@ -812,11 +834,7 @@ describe("SyncStatusPanel", () => {
 			...makeStatus(),
 			capacity: { used: 512, limit: 4096 },
 		});
-		expect(
-			container
-				.texts()
-				.some((text) => text === "Capacity: 512 of 4096 bytes used."),
-		).toBe(true);
+		expect(fact(container, "Capacity")).toBe("512 of 4,096 bytes used");
 	});
 });
 
@@ -870,7 +888,7 @@ describe("SyncStatusPanel contract", () => {
 			},
 		);
 		const rendered = container.texts().join("\n");
-		expect(rendered).toContain("Server files: 12 live, 3 deleted.");
+		expect(fact(container, "Server files")).toBe("12 live, 3 deleted");
 		expect(rendered).toContain("Server capacity warning: storage_high");
 		expect(rendered).toContain("Server capacity warning: history_reduced");
 		expect(rendered).toContain(
@@ -913,10 +931,12 @@ describe("SyncStatusPanel contract", () => {
 		for (const [state, shown] of states) {
 			const container = new FakeElement("div");
 			const actions = makeActions();
-			new SyncStatusPanel(actions).render(container as unknown as HTMLElement, {
-				...makeStatus(),
-				state,
-			});
+			new SyncStatusPanel(actions).renderHero(
+				container as unknown as HTMLElement,
+				{ ...makeStatus(), state },
+				"Studio Mac",
+			);
+			expect(container.getAttribute("data-state"), state).toBe(state);
 			expect(container.findButton("Reconnect") !== null, state).toBe(shown);
 			container.findButton("Reconnect")?.click();
 			expect(actions.reconnect, state).toHaveBeenCalledTimes(shown ? 1 : 0);
@@ -928,7 +948,11 @@ describe("SyncStatusPanel contract", () => {
 		const container = new FakeElement("div");
 		const actions = makeActions();
 		const panel = new SyncStatusPanel(actions);
-		panel.render(container as unknown as HTMLElement, makeStatus());
+		panel.renderHero(
+			container as unknown as HTMLElement,
+			makeStatus(),
+			"Studio Mac",
+		);
 		expect(container.findButton("Sync now")?.disabled).toBe(false);
 		container.findButton("Sync now")?.click();
 		expect(container.findButton("Resume")).toBeNull();
@@ -936,10 +960,11 @@ describe("SyncStatusPanel contract", () => {
 		expect(actions.syncNow).toHaveBeenCalledOnce();
 		expect(actions.pause).toHaveBeenCalledOnce();
 		expect(actions.resume).not.toHaveBeenCalled();
-		panel.render(container as unknown as HTMLElement, {
-			...makeStatus(),
-			state: "paused",
-		});
+		panel.renderHero(
+			container as unknown as HTMLElement,
+			{ ...makeStatus(), state: "paused" },
+			"Studio Mac",
+		);
 		expect(container.findButton("Pause")).toBeNull();
 		expect(container.findButton("Sync now")?.disabled).toBe(false);
 		container.findButton("Resume")?.click();
@@ -1018,19 +1043,25 @@ describe("SyncStatusPanel contract", () => {
 				makeConfirmation({ id: "delete", path: "notes/gone.md" }),
 			],
 		});
-		const rendered = container.texts().join("\n");
-		expect(rendered).toContain(
-			"notes/held.md: Unavailable while iCloud holds a placeholder.",
+		expect(itemLines(container, "notes/held.md")).toEqual([
+			"Local delete",
+			"Unavailable while iCloud holds a placeholder.",
+		]);
+		expect(container.texts().join("\n")).not.toContain(
+			"No live source revision was observed.",
 		);
-		expect(rendered).not.toContain("No live source revision was observed.");
-		expect(rendered).toContain(
-			"notes/stale.md: The observed source revision changed.",
-		);
-		expect(rendered).toContain(
-			"notes/old.md: Original revision is no longer current.",
-		);
-		expect(rendered).toContain("notes/from.md to notes/to.md");
-		expect(rendered).toContain("notes/gone.md");
+		expect(itemLines(container, "notes/stale.md")).toEqual([
+			"Local delete",
+			"The observed source revision changed.",
+		]);
+		expect(itemLines(container, "notes/old.md")).toEqual([
+			"Local delete",
+			"Original revision is no longer current.",
+		]);
+		expect(itemLines(container, "notes/from.md")).toEqual([
+			"Local rename to notes/to.md",
+		]);
+		expect(itemLines(container, "notes/gone.md")).toEqual(["Local delete"]);
 		expect(container.findButton("Confirm delete notes/held.md")?.disabled).toBe(
 			true,
 		);
@@ -1068,30 +1099,54 @@ describe("SyncStatusPanel contract", () => {
 	it("gives each action a button type, a label and a focus identity", () => {
 		vi.stubGlobal("document", fakeDocument);
 		const container = new FakeElement("div");
-		new SyncStatusPanel(makeActions()).render(
-			container as unknown as HTMLElement,
-			{
-				...makeStatus(),
-				state: "disconnected",
-				pendingPaths: ["notes/pending.md"],
-				coexistenceConfirmations: [makeConfirmation({ id: "delete" })],
-				attention: [
-					{
-						key: "key-1",
-						path: "notes/a.md",
-						reason: "Local text met newer remote content",
-						informational: true,
-						action: "open",
-					},
-				],
-			},
-		);
-		const buttons = container.querySelectorAll("button");
-		expect(buttons.length).toBeGreaterThanOrEqual(11);
+		const hero = new FakeElement("div");
+		const status: SyncStatusProjection = {
+			...makeStatus(),
+			state: "disconnected",
+			pendingPaths: ["notes/pending.md"],
+			coexistenceConfirmations: [
+				makeConfirmation({ id: "delete" }),
+				makeConfirmation({ id: "delete-again" }),
+			],
+			attention: [
+				{
+					key: "key-1",
+					path: "notes/a.md",
+					reason: "Local text met newer remote content",
+					informational: true,
+					action: "open",
+				},
+			],
+		};
+		const panel = new SyncStatusPanel(makeActions());
+		panel.renderHero(hero as unknown as HTMLElement, status, "Studio Mac");
+		panel.render(container as unknown as HTMLElement, status);
+		const buttons = [
+			...hero.querySelectorAll("button"),
+			...container.querySelectorAll("button"),
+		];
+		expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+			"Pause",
+			"Sync now",
+			"Reconnect",
+			"Keep server state notes/a.md",
+			"Confirm delete notes/a.md",
+			"Keep server state notes/a.md",
+			"Confirm delete notes/a.md",
+			"Open notes/a.md",
+			"Dismiss notes/a.md: Local text met newer remote content",
+			"Dismiss all informational attention",
+			"Open pending file notes/pending.md",
+			"Show unsupported files",
+			"Show excluded files",
+		]);
 		for (const button of buttons) {
 			const label = button.getAttribute("aria-label");
 			expect(button.type, label ?? "").toBe("button");
 			expect(label, button.textContent).toBeTruthy();
+			expect(label, "the name holds the visible text").toContain(
+				button.textContent,
+			);
 			expect(button.getAttribute("data-focus-id"), label ?? "").toBeTruthy();
 		}
 		const focusIds = buttons.map((button) =>
@@ -1121,5 +1176,166 @@ describe("SyncStatusPanel contract", () => {
 		]);
 
 		expect(notices).toEqual(["Could not open path: notes/locked.md"]);
+	});
+
+	it("keeps an open file list open, with its paths, after a status refresh", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const actions = makeActions({ unsupported: ["media/large.mov"] });
+		const panel = new SyncStatusPanel(actions);
+		panel.render(container as unknown as HTMLElement, makeStatus());
+		container.findButton("Show unsupported files")?.click();
+		expect(container.texts()).toContain("media/large.mov");
+
+		panel.render(container as unknown as HTMLElement, {
+			...makeStatus(),
+			state: "syncing",
+		});
+
+		const button = container.findButton("Show unsupported files");
+		expect(button?.getAttribute("aria-expanded")).toBe("true");
+		expect(container.texts()).toContain("media/large.mov");
+		expect(actions.unsupportedFiles).toHaveBeenCalledOnce();
+		expect(
+			container
+				.findButton("Show excluded files")
+				?.getAttribute("aria-expanded"),
+		).toBe("false");
+		const list = container.querySelector(
+			`[id="${button?.getAttribute("aria-controls")}"]`,
+		);
+		expect(list?.tagName).toBe("ul");
+		expect(list?.hidden).toBe(false);
+		button?.click();
+		panel.render(container as unknown as HTMLElement, makeStatus());
+		expect(container.texts()).not.toContain("media/large.mov");
+	});
+
+	it("says that an opened file list is empty", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		new SyncStatusPanel(makeActions()).render(
+			container as unknown as HTMLElement,
+			makeStatus(),
+		);
+		expect(container.texts()).not.toContain("No files.");
+		container.findButton("Show excluded files")?.click();
+		expect(container.texts()).toContain("No files.");
+	});
+
+	it("names each state in the hero, with the device name and no percentage", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const names: Array<[SyncStatusProjection["state"], string, string]> = [
+			["settled", "Up to date", ""],
+			["syncing", "Syncing", "is-live is-busy"],
+			["pending", "Changes pending", ""],
+			["paused", "Paused", ""],
+			["attention", "Needs attention", "is-warning"],
+			["disconnected", "Disconnected", ""],
+			["revoked", "Access revoked", "is-danger"],
+		];
+		for (const [state, name, dialState] of names) {
+			const hero = new FakeElement("div");
+			const panel = new SyncStatusPanel(makeActions());
+			const status = { ...makeStatus(), state };
+			panel.renderHero(hero as unknown as HTMLElement, status, "Studio Mac");
+			expect(panel.describeState(status), state).toBe(name);
+			expect(hero.querySelector("h3")?.textContent, state).toBe(name);
+			expect(hero.texts(), state).toContain("Studio Mac");
+			expect(hero.querySelector(".vw-dial")?.className, state).toBe(
+				`vw-dial ${dialState}`.trim(),
+			);
+			expect(hero.textContent, state).not.toMatch(/%|\d/);
+			expect(hero.querySelector("svg")?.getAttribute("aria-hidden")).toBe(
+				"true",
+			);
+		}
+	});
+
+	it("says that nothing needs attention only when that is true", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const panel = new SyncStatusPanel(makeActions());
+		panel.render(container as unknown as HTMLElement, makeStatus());
+		expect(container.texts()).toContain("Nothing needs your attention.");
+		for (const status of [
+			{ ...makeStatus(), pendingPaths: ["notes/a.md"] },
+			{ ...makeStatus(), storageFailure: true },
+			{
+				...makeStatus(),
+				failure: {
+					transportClass: "network" as const,
+					code: null,
+					retryAfterSeconds: null,
+				},
+			},
+		]) {
+			panel.render(container as unknown as HTMLElement, status);
+			expect(container.texts()).not.toContain("Nothing needs your attention.");
+		}
+	});
+
+	it("renders Spanish texts and keeps the reason identifier for the dismissal", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const hero = new FakeElement("div");
+		const actions = makeActions();
+		const panel = new SyncStatusPanel(actions, createPluginText("es"));
+		const status: SyncStatusProjection = {
+			...makeStatus(),
+			state: "attention",
+			capacity: { used: 1_234_567, limit: 2_000_000_000 },
+			attention: [
+				{
+					key: getAttentionKey({
+						path: "notas/a.md",
+						reason: "Local text met newer remote content",
+					}),
+					path: "notas/a.md",
+					reason: "Local text met newer remote content",
+					informational: true,
+					action: "open",
+				},
+				{
+					key: "key-2",
+					path: "notas/b.md",
+					reason: "conflict_unknown_code",
+					informational: false,
+					action: "open",
+				},
+			],
+		};
+		panel.renderHero(hero as unknown as HTMLElement, status, "Mac de prueba");
+		panel.render(container as unknown as HTMLElement, status);
+		expect(hero.querySelector("h3")?.textContent).toBe("Requiere atención");
+		expect(hero.findButton("Sincronizar ahora")).not.toBeNull();
+		expect(hero.findButton("Pausar")).not.toBeNull();
+		expect(itemLines(container, "notas/a.md")).toEqual([
+			"El texto local coincidió con contenido remoto más reciente",
+		]);
+		expect(itemLines(container, "notas/b.md")).toEqual([
+			"conflict_unknown_code",
+		]);
+		expect(fact(container, "Capacidad")).toBe(
+			"1.234.567 de 2.000.000.000 bytes usados",
+		);
+		container
+			.findButton(
+				"Descartar notas/a.md: El texto local coincidió con contenido remoto más reciente",
+			)
+			?.click();
+		expect(actions.dismissAttention.mock.calls).toEqual([
+			[
+				JSON.stringify([
+					"notas/a.md",
+					"Local text met newer remote content",
+					null,
+				]),
+			],
+		]);
+		expect(
+			container.findButton("Descartar todos los avisos informativos"),
+		).not.toBeNull();
+		expect(container.textContent).not.toContain("Local text met");
 	});
 });

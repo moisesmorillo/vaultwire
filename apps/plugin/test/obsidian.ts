@@ -6,6 +6,11 @@ export const Platform = {
 	},
 };
 
+/** Reports English as the application language for tests that do not select another. */
+export function getLanguage(): string {
+	return "en";
+}
+
 /** Text file identity used by host API tests that mock Obsidian Vault methods. */
 export class TFile {
 	/** Binds a test file to its current vault path. */

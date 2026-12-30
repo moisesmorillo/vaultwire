@@ -3,15 +3,47 @@ import type {
 	DeviceSessionStatus,
 } from "@plugin/auth/device-session";
 import { sanitizeDeviceName } from "@plugin/device-name";
+import {
+	readThemePreference,
+	saveThemePreference,
+} from "@plugin/infrastructure/appearance-storage";
 import type { CredentialStorage } from "@plugin/infrastructure/credential-storage";
 import { PluginSettingTab, Setting } from "@plugin/obsidian-api";
 import { type SyncStatusActions, SyncStatusPanel } from "@plugin/status-panel";
 import type { SettingsSyncPolicy } from "@plugin/sync/enrollment-scope";
 import type { SyncStatusProjection } from "@plugin/sync/sync-status";
+import { createElement, SCOPE_CLASS } from "@plugin/ui/dom";
+import { currentPluginText } from "@plugin/ui/locale";
+import type { PluginText, TextKey } from "@plugin/ui/texts";
+import { isThemeId, THEMES } from "@vaultwire/ui";
 import { type App, Platform, type Plugin, type TextComponent } from "obsidian";
 
 /** API path that the plugin adds to the stored service origin for each request. */
 const API_PATH = "/v1";
+
+/** Value of the theme control for "Match Obsidian". It is not a theme id. */
+const MATCH_OBSIDIAN = "match-obsidian";
+
+/** Attribute of the scope root that selects one theme of the design system. */
+const THEME_ATTRIBUTE = "data-vw-theme";
+
+/** One section of the settings tab. Each section has one tab and one panel. */
+type SectionId = "connection" | "sync" | "categories";
+
+/** Sections in tab order, with the catalog key of each tab label. */
+const SECTIONS: ReadonlyArray<{ id: SectionId; label: TextKey }> = [
+	{ id: "connection", label: "tabConnection" },
+	{ id: "sync", label: "tabSync" },
+	{ id: "categories", label: "tabCategories" },
+];
+
+/** Catalog key of the word for each session status. The status values stay English in logic. */
+const SESSION_STATUS_TEXT: Record<DeviceSessionStatus, TextKey> = {
+	disconnected: "sessionDisconnected",
+	connecting: "sessionConnecting",
+	connected: "sessionConnected",
+	reconnect: "sessionReconnect",
+};
 
 /** User settings for the enrollment endpoint and this device. */
 export interface VaultwireSettings {
@@ -46,16 +78,47 @@ function serverUrlDisplay(origin: string): string {
 	return `${origin}${API_PATH}`;
 }
 
-/** Settings page for enrollment controls and safe connection status. */
+/** The tab button and the panel of one section. */
+interface SectionElements {
+	tab: HTMLButtonElement;
+	panel: HTMLElement;
+}
+
+/**
+ * Settings page: a status hero, then the sections Connection, Sync and Categories. The setting
+ * rows are native Obsidian rows. Every other element is under the `vaultwire-ui` scope, so the
+ * shipped stylesheet cannot change Obsidian or another plugin.
+ */
 export class VaultwireSettingTab extends PluginSettingTab {
+	/** Scope root of the current render. It holds the theme attribute. */
+	private rootElement: HTMLElement | null = null;
 	/** Current safe status element, or null before the settings page renders. */
 	private statusElement: HTMLElement | null = null;
+	/** Host of the status hero, or null before the settings page renders. */
+	private heroElement: HTMLElement | null = null;
+	/** Host of the sync detail panel, or null before the settings page renders. */
 	private syncElement: HTMLElement | null = null;
+	/** Polite live region that announces a change of the sync state. */
+	private liveElement: HTMLElement | null = null;
+	/** Fixed place of the authorization link, so the link does not move between renders. */
+	private authorizationSlot: HTMLElement | null = null;
 	private authorizationElement: HTMLAnchorElement | null = null;
 	private connectionMessage: HTMLElement | null = null;
 	private hasPendingInstructions = false;
 	private settingsGeneration = 0;
 	private connectionActionGeneration = 0;
+	/** Tab and panel of each section of the current render. */
+	private sections = new Map<SectionId, SectionElements>();
+	/** Section that the owner selected. It survives each status refresh and each full render. */
+	private selectedSection: SectionId = "connection";
+	/** Theme of this device, or null for "Match Obsidian". */
+	private theme: string | null = null;
+	/** Texts of the language of the current render. */
+	private text: PluginText = currentPluginText();
+	/** One panel for the life of the tab, so its open file lists survive a refresh. */
+	private statusPanel: SyncStatusPanel | null = null;
+	/** State name that the live region announced last, to announce only a change. */
+	private announcedState = "";
 
 	/** Binds non-secret settings and controller access to the plugin settings host. */
 	constructor(
@@ -79,18 +142,42 @@ export class VaultwireSettingTab extends PluginSettingTab {
 		super(app, plugin);
 	}
 
-	/** Renders one labelled server setting, enrollment action, cancellation, and safe state. */
+	/**
+	 * Renders the complete tab in the Obsidian language and with the theme of this device. The
+	 * selected section stays selected. A pending authorization link shows again.
+	 */
 	display(): void {
 		const { containerEl } = this;
 		this.settingsGeneration += 1;
+		this.text = currentPluginText();
+		const { t } = this.text;
 		containerEl.empty();
 		this.authorizationElement = null;
-		containerEl.createEl("h2", { text: "Vaultwire" });
-		new Setting(containerEl)
-			.setName("Server URL")
-			.setDesc(
-				"HTTPS service URL that ends with /v1. Vaultwire saves the origin and adds /v1 to each request.",
-			)
+		this.announcedState = "";
+		const root = createElement("div", SCOPE_CLASS);
+		this.rootElement = root;
+		this.applyTheme(readThemePreference(this.app));
+		const surface = createElement("div", "vw-plug");
+		root.append(surface);
+		surface.append(createElement("h2", "vw-h1 vw-plug-title", "Vaultwire"));
+		this.liveElement = createElement("p", "vw-sr");
+		this.liveElement.setAttribute("role", "status");
+		this.liveElement.setAttribute("aria-live", "polite");
+		this.heroElement = createElement("div", "vw-hero");
+		this.heroElement.hidden = true;
+		surface.append(this.liveElement, this.heroElement);
+		if (this.credentials.warning)
+			surface.append(
+				createElement(
+					"p",
+					"vw-notice vw-notice--warning",
+					t("credentialWarning"),
+				),
+			);
+		const panels = this.renderSections(surface);
+		new Setting(panels.connection)
+			.setName(t("serverUrlName"))
+			.setDesc(t("serverUrlDesc"))
 			.addText((text) => {
 				text
 					.setPlaceholder(serverUrlDisplay("https://vaultwire.mmorillo.dev"))
@@ -110,10 +197,10 @@ export class VaultwireSettingTab extends PluginSettingTab {
 					text.setValue(serverUrlDisplay(this.settings.serverUrl));
 				});
 			});
-		this.renderDeviceNameControl(containerEl);
-		new Setting(containerEl)
-			.setName("Coexistence mode")
-			.setDesc("Require confirmation before local deletes and renames.")
+		this.renderDeviceNameControl(panels.connection);
+		new Setting(panels.sync)
+			.setName(t("coexistenceName"))
+			.setDesc(t("coexistenceDesc"))
 			.addToggle((toggle) => {
 				toggle.setValue(this.settings.coexistenceMode);
 				toggle.onChange(async (enabled) => {
@@ -125,35 +212,103 @@ export class VaultwireSettingTab extends PluginSettingTab {
 					}
 				});
 			});
-		new Setting(containerEl)
-			.setName("Device connection")
-			.setDesc("Connect this Obsidian device with browser authorization.")
+		new Setting(panels.connection)
+			.setName(t("connectionName"))
+			.setDesc(t("connectionDesc"))
 			.addButton((button) =>
 				button
-					.setButtonText("Connect")
+					.setButtonText(t("connect"))
 					.onClick(() => this.startConnection(button)),
 			)
 			.addButton((button) =>
 				button
-					.setButtonText("Cancel")
+					.setButtonText(t("cancel"))
 					.onClick(() => this.getSession().cancel()),
 			);
-		this.renderSettingsSyncControls(containerEl);
-		this.statusElement = containerEl.createEl("p", {
-			text: `Status: ${this.getStatus()}`,
-		});
-		this.connectionMessage = containerEl.createEl("p", { text: "" });
+		this.renderSettingsSyncControls(panels.categories);
+		this.renderConnectionState(panels.connection);
+		this.renderThemeControl(panels.connection);
+		this.syncElement = createElement("div", "vaultwire-sync-status");
+		panels.sync.append(this.syncElement);
+		containerEl.append(root);
 		const pendingUrl = this.getSession().getAuthorizationUrl();
 		if (pendingUrl) {
 			this.renderAuthorizationControl(pendingUrl);
 			this.showAuthorizationInstructions();
 		}
-		this.syncElement = containerEl.createEl("div", {
-			cls: "vaultwire-sync-status",
-		});
 		this.renderSyncStatus();
-		if (this.credentials.warning)
-			containerEl.createEl("p", { text: this.credentials.warning });
+	}
+
+	/**
+	 * Renders the tab list and one panel for each section, and returns the panels. The tab list
+	 * follows the keyboard pattern for tabs: Left, Right, Home and End move the selection.
+	 */
+	private renderSections(surface: HTMLElement): Record<SectionId, HTMLElement> {
+		const { t } = this.text;
+		const tabList = createElement("div", "vw-tabs");
+		tabList.setAttribute("role", "tablist");
+		tabList.setAttribute("aria-label", t("tabsLabel"));
+		surface.append(tabList);
+		this.sections = new Map();
+		for (const { id, label } of SECTIONS) {
+			const tab = createElement("button", "vw-tab", t(label));
+			tab.type = "button";
+			tab.id = `vaultwire-tab-${id}`;
+			tab.setAttribute("role", "tab");
+			tab.setAttribute("aria-controls", `vaultwire-panel-${id}`);
+			tab.addEventListener("click", () => this.selectSection(id));
+			tab.addEventListener("keydown", (event) => this.moveSection(id, event));
+			const panel = createElement("div", "vw-tabpanel");
+			panel.id = `vaultwire-panel-${id}`;
+			panel.setAttribute("role", "tabpanel");
+			panel.setAttribute("aria-labelledby", tab.id);
+			tabList.append(tab);
+			this.sections.set(id, { tab, panel });
+		}
+		for (const { panel } of this.sections.values()) surface.append(panel);
+		this.selectSection(this.selectedSection);
+		return {
+			connection: this.requirePanel("connection"),
+			sync: this.requirePanel("sync"),
+			categories: this.requirePanel("categories"),
+		};
+	}
+
+	/** Returns the panel of one section. Throws when the tab did not render, which is a defect. */
+	private requirePanel(id: SectionId): HTMLElement {
+		const section = this.sections.get(id);
+		if (!section) throw new Error(`Settings section was not rendered: ${id}`);
+		return section.panel;
+	}
+
+	/**
+	 * Shows one section and hides the others. Only the selected tab is in the Tab key order.
+	 * `focus` moves the keyboard focus to the selected tab, for arrow-key use.
+	 */
+	private selectSection(id: SectionId, focus = false): void {
+		this.selectedSection = id;
+		for (const [sectionId, { tab, panel }] of this.sections) {
+			const selected = sectionId === id;
+			tab.setAttribute("aria-selected", String(selected));
+			tab.tabIndex = selected ? 0 : -1;
+			panel.hidden = !selected;
+			if (selected && focus) tab.focus();
+		}
+	}
+
+	/** Moves the selection with Left, Right, Home or End, and wraps at each end. */
+	private moveSection(from: SectionId, event: KeyboardEvent): void {
+		const index = SECTIONS.findIndex((section) => section.id === from);
+		const last = SECTIONS.length - 1;
+		let next: number;
+		if (event.key === "ArrowRight") next = index === last ? 0 : index + 1;
+		else if (event.key === "ArrowLeft") next = index === 0 ? last : index - 1;
+		else if (event.key === "Home") next = 0;
+		else if (event.key === "End") next = last;
+		else return;
+		event.preventDefault();
+		const target = SECTIONS[next];
+		if (target) this.selectSection(target.id, true);
 	}
 
 	/**
@@ -162,13 +317,12 @@ export class VaultwireSettingTab extends PluginSettingTab {
 	 * After the save, or after a failure, the field shows the saved name and is read-only again.
 	 */
 	private renderDeviceNameControl(containerEl: HTMLElement): void {
+		const { t } = this.text;
 		let editing = false;
 		let field: TextComponent | null = null;
 		new Setting(containerEl)
-			.setName("Device name")
-			.setDesc(
-				"Name of this device in the owner console and in conflict copies. Vaultwire computes it once on this device.",
-			)
+			.setName(t("deviceNameName"))
+			.setDesc(t("deviceNameDesc"))
 			.addText((text) => {
 				field = text;
 				text.setValue(this.settings.deviceName).setDisabled(true);
@@ -188,7 +342,7 @@ export class VaultwireSettingTab extends PluginSettingTab {
 				});
 			})
 			.addButton((button) =>
-				button.setButtonText("Edit name").onClick(() => {
+				button.setButtonText(t("editName")).onClick(() => {
 					if (!field) return;
 					editing = true;
 					field.setDisabled(false);
@@ -199,11 +353,10 @@ export class VaultwireSettingTab extends PluginSettingTab {
 
 	/** Renders the master opt-in and category switches with persisted failure rollback. */
 	private renderSettingsSyncControls(containerEl: HTMLElement): void {
+		const { t } = this.text;
 		new Setting(containerEl)
-			.setName("Sync settings categories")
-			.setDesc(
-				"Every device must opt in. Reload Obsidian after settings sync changes.",
-			)
+			.setName(t("masterName"))
+			.setDesc(t("masterDesc"))
 			.addToggle((toggle) => {
 				toggle.setValue(this.settings.settingsSync.enabled);
 				toggle.onChange(async (enabled) => {
@@ -218,11 +371,15 @@ export class VaultwireSettingTab extends PluginSettingTab {
 					}
 				});
 			});
-		this.renderSettingsCategory(containerEl, "Appearance", "appearance");
-		this.renderSettingsCategory(containerEl, "Core", "core");
 		this.renderSettingsCategory(
 			containerEl,
-			"Community plugins",
+			t("categoryAppearance"),
+			"appearance",
+		);
+		this.renderSettingsCategory(containerEl, t("categoryCore"), "core");
+		this.renderSettingsCategory(
+			containerEl,
+			t("categoryCommunityPlugins"),
 			"communityPlugins",
 		);
 	}
@@ -235,7 +392,7 @@ export class VaultwireSettingTab extends PluginSettingTab {
 	): void {
 		new Setting(containerEl)
 			.setName(name)
-			.setDesc("Sync this category only while Sync settings categories is on.")
+			.setDesc(this.text.t("categoryDesc"))
 			.addToggle((toggle) => {
 				toggle.setValue(this.settings.settingsSync[category]);
 				toggle.setDisabled(!this.settings.settingsSync.enabled);
@@ -251,7 +408,70 @@ export class VaultwireSettingTab extends PluginSettingTab {
 			});
 	}
 
-	/** Starts authorization from settings or status controls with one stale-result fence and safe errors. */
+	/**
+	 * Renders the session status line, the connection message and the place of the authorization
+	 * link. The message is a polite live region, because it changes after a Connect action.
+	 */
+	private renderConnectionState(containerEl: HTMLElement): void {
+		const state = createElement("div", "vw-connection-state");
+		this.statusElement = createElement(
+			"p",
+			"vw-muted",
+			this.sessionStatusText(),
+		);
+		this.connectionMessage = createElement("p", "vw-status-message");
+		this.connectionMessage.setAttribute("role", "status");
+		this.connectionMessage.setAttribute("aria-live", "polite");
+		this.authorizationSlot = createElement("div", "");
+		state.append(
+			this.statusElement,
+			this.connectionMessage,
+			this.authorizationSlot,
+		);
+		containerEl.append(state);
+	}
+
+	/**
+	 * Renders the theme control of this device: "Match Obsidian", then each registered theme.
+	 * A selection applies at once. When the save fails, the saved theme and its option come back.
+	 */
+	private renderThemeControl(containerEl: HTMLElement): void {
+		const { t } = this.text;
+		new Setting(containerEl)
+			.setName(t("themeName"))
+			.setDesc(t("themeDesc"))
+			.addDropdown((dropdown) => {
+				dropdown.addOption(MATCH_OBSIDIAN, t("themeMatch"));
+				for (const theme of THEMES) dropdown.addOption(theme.id, theme.label);
+				dropdown.setValue(this.theme ?? MATCH_OBSIDIAN);
+				dropdown.onChange(async (value) => {
+					const previous = this.theme;
+					const next = value === MATCH_OBSIDIAN ? null : value;
+					this.applyTheme(next);
+					try {
+						await saveThemePreference(this.app, this.theme);
+					} catch {
+						this.applyTheme(previous);
+						dropdown.setValue(previous ?? MATCH_OBSIDIAN);
+					}
+				});
+			});
+	}
+
+	/**
+	 * Applies one theme to the scope root. Only a registered theme id reaches the attribute.
+	 * Null, or any other value, removes the attribute, which is "Match Obsidian".
+	 */
+	private applyTheme(theme: string | null): void {
+		this.theme = theme !== null && isThemeId(theme) ? theme : null;
+		if (this.theme) this.rootElement?.setAttribute(THEME_ATTRIBUTE, this.theme);
+		else this.rootElement?.removeAttribute(THEME_ATTRIBUTE);
+	}
+
+	/**
+	 * Starts authorization from settings or status controls with one stale-result fence and safe errors.
+	 * It shows the Connection section, because the link and the message are there.
+	 */
 	async startConnection(button?: {
 		/** Disables the initiating control until this action settles. */
 		setDisabled(disabled: boolean): void;
@@ -261,8 +481,9 @@ export class VaultwireSettingTab extends PluginSettingTab {
 		const session = this.getSession();
 		this.authorizationElement?.remove();
 		this.authorizationElement = null;
-		this.connectionMessage?.setText("");
+		this.setConnectionMessage("", false);
 		this.hasPendingInstructions = false;
+		if (this.sections.size > 0) this.selectSection("connection");
 		button?.setDisabled(true);
 		try {
 			await session.connect();
@@ -288,7 +509,7 @@ export class VaultwireSettingTab extends PluginSettingTab {
 				)
 			) {
 				this.hasPendingInstructions = false;
-				this.connectionMessage?.setText("Could not start device authorization");
+				this.setConnectionMessage(this.text.t("authorizationFailed"), true);
 			}
 		} finally {
 			if (
@@ -304,16 +525,33 @@ export class VaultwireSettingTab extends PluginSettingTab {
 
 	/** Updates the visible status with a fixed enum value and no OAuth response data. */
 	refreshStatus(): void {
-		this.statusElement?.setText(`Status: ${this.getStatus()}`);
+		if (this.statusElement)
+			this.statusElement.textContent = this.sessionStatusText();
 		if (!this.getSession().getAuthorizationUrl()) {
 			this.authorizationElement?.remove();
 			this.authorizationElement = null;
 			if (this.hasPendingInstructions) {
-				this.connectionMessage?.setText("");
+				this.setConnectionMessage("", false);
 				this.hasPendingInstructions = false;
 			}
 		}
 		this.renderSyncStatus();
+	}
+
+	/** Text of the session status line, such as "Status: connected". */
+	private sessionStatusText(): string {
+		const { t } = this.text;
+		return t("sessionStatus", {
+			status: t(SESSION_STATUS_TEXT[this.getStatus()]),
+		});
+	}
+
+	/** Sets the connection message as plain text. `isError` selects the error color. */
+	private setConnectionMessage(message: string, isError: boolean): void {
+		if (!this.connectionMessage) return;
+		this.connectionMessage.textContent = message;
+		this.connectionMessage.classList.toggle("is-error", isError);
+		this.connectionMessage.classList.toggle("is-pending", !isError);
 	}
 
 	/** Checks that one async result still owns the current view, action, and session. */
@@ -331,20 +569,29 @@ export class VaultwireSettingTab extends PluginSettingTab {
 
 	/** Shows instructions that describe the current live authorization link. */
 	private showAuthorizationInstructions(): void {
-		this.connectionMessage?.setText(
-			Platform.isMobile
-				? "Use Open authorization page to continue."
-				: "If no browser appears, use Open authorization page.",
+		this.setConnectionMessage(
+			this.text.t(
+				Platform.isMobile ? "authorizationMobile" : "authorizationDesktop",
+			),
+			false,
 		);
 		this.hasPendingInstructions = true;
 	}
 
-	/** Adds a native link whose click opens the live authorization URL directly. */
+	/**
+	 * Adds a native link whose click opens the live authorization URL directly. The link opens
+	 * in the system browser without an opener. A click on a link whose URL is no longer the
+	 * pending one does nothing and removes the link.
+	 */
 	private renderAuthorizationControl(url: string): void {
 		this.authorizationElement?.remove();
-		const link = this.containerEl.createEl("a", {
-			text: "Open authorization page",
-		});
+		this.authorizationElement = null;
+		if (!this.authorizationSlot) return;
+		const link = createElement(
+			"a",
+			"vw-link",
+			this.text.t("openAuthorizationPage"),
+		);
 		link.href = url;
 		link.target = "_blank";
 		link.rel = "noopener noreferrer";
@@ -355,17 +602,39 @@ export class VaultwireSettingTab extends PluginSettingTab {
 				this.authorizationElement = null;
 			}
 		});
+		this.authorizationSlot.append(link);
 		this.authorizationElement = link;
 	}
 
-	/** Refreshes the safe sync projection without exposing transport or credential data. */
+	/**
+	 * Refreshes the hero and the detail panel from the safe sync projection, without exposing
+	 * transport or credential data. The live region gets the state name only when it changed.
+	 */
 	private renderSyncStatus(): void {
-		if (!this.syncElement || !this.syncProjection || !this.syncActions) return;
+		if (
+			!this.syncElement ||
+			!this.heroElement ||
+			!this.syncProjection ||
+			!this.syncActions
+		)
+			return;
 		const projection = this.syncProjection();
-		if (projection)
-			new SyncStatusPanel(this.syncActions).render(
-				this.syncElement,
-				projection,
-			);
+		if (!projection) return;
+		if (!this.statusPanel || this.statusPanel.locale !== this.text.locale)
+			this.statusPanel = new SyncStatusPanel(this.syncActions, this.text);
+		this.heroElement.hidden = false;
+		this.statusPanel.renderHero(
+			this.heroElement,
+			projection,
+			this.settings.deviceName,
+		);
+		this.statusPanel.render(this.syncElement, projection);
+		const state = this.statusPanel.describeState(projection);
+		if (this.liveElement && state !== this.announcedState) {
+			this.liveElement.textContent = this.text.t("syncStatusAnnouncement", {
+				state,
+			});
+			this.announcedState = state;
+		}
 	}
 }

@@ -45,6 +45,8 @@ import {
 	projectSyncStatus,
 	type SyncFailureDiagnostic,
 } from "@plugin/sync/sync-status";
+import { currentPluginText } from "@plugin/ui/locale";
+import type { TextKey, TextValues } from "@plugin/ui/texts";
 import {
 	OBSIDIAN_OPEN_ACTION,
 	PathSchema,
@@ -218,7 +220,7 @@ export default class VaultwirePlugin extends Plugin {
 						Object.entries(params).map(([key, value]) => [key, String(value)]),
 					);
 					void this.session?.callback(callback).catch(() => {
-						this.notice("Device authorization failed");
+						this.notice(this.text("noticeAuthorizationFailed"));
 					});
 				},
 			);
@@ -1052,7 +1054,7 @@ export default class VaultwirePlugin extends Plugin {
 				settingsPolicy: this.settingsValue.settingsSync,
 				eventAuthority: this.publicationEventAuthority ?? undefined,
 				onConflictCopy: (path) =>
-					this.notice(`Vaultwire kept your version as ${path}`),
+					this.notice(this.text("noticeConflictCopy", { path })),
 			},
 		);
 	}
@@ -1132,12 +1134,12 @@ export default class VaultwirePlugin extends Plugin {
 			Object.keys(params).some((key) => key !== "action" && key !== "file") ||
 			typeof params.file !== "string"
 		) {
-			this.notice("Vaultwire could not open this note link");
+			this.notice(this.text("noticeLinkRejected"));
 			return;
 		}
 		const parsedPath = PathSchema.safeParse(params.file);
 		if (!parsedPath.success || this.isVaultConfigurationPath(parsedPath.data)) {
-			this.notice("Vaultwire could not open this note link");
+			this.notice(this.text("noticeLinkRejected"));
 			return;
 		}
 		const request = ++this.openRequestGeneration;
@@ -1147,7 +1149,7 @@ export default class VaultwirePlugin extends Plugin {
 			if (request !== this.openRequestGeneration) return;
 			this.cancelOpenRequest();
 			if (lifecycle === this.lifecycleGeneration)
-				this.notice("Vaultwire could not find the note after sync");
+				this.notice(this.text("noticeNoteNotFound"));
 		}, 30_000);
 		this.pendingOpenCleanup = () => globalThis.clearTimeout(timeout);
 		this.advanceOpenRequest(request);
@@ -1166,7 +1168,7 @@ export default class VaultwirePlugin extends Plugin {
 			!this.desktopSync
 		) {
 			this.cancelOpenRequest();
-			this.notice("Vaultwire cannot sync this note now");
+			this.notice(this.text("noticeCannotSync"));
 			return;
 		}
 		/** Rechecks only this request's exact path after a vault write event. */
@@ -1223,21 +1225,21 @@ export default class VaultwirePlugin extends Plugin {
 						lifecycle === this.lifecycleGeneration &&
 						request === this.openRequestGeneration
 					)
-						this.notice("Vaultwire opened the requested note");
+						this.notice(this.text("noticeNoteOpened"));
 				})
 				.catch(() => {
 					if (
 						lifecycle === this.lifecycleGeneration &&
 						request === this.openRequestGeneration
 					)
-						this.notice("Vaultwire could not open the requested note");
+						this.notice(this.text("noticeNoteNotOpened"));
 				});
 		} catch {
 			if (
 				lifecycle === this.lifecycleGeneration &&
 				request === this.openRequestGeneration
 			)
-				this.notice("Vaultwire could not open the requested note");
+				this.notice(this.text("noticeNoteNotOpened"));
 		}
 		return true;
 	}
@@ -1266,18 +1268,18 @@ export default class VaultwirePlugin extends Plugin {
 			canonicalPath === ".obsidian" ||
 			canonicalPath.startsWith(".obsidian/")
 		) {
-			this.notice(`Cannot open configuration path: ${path}`);
+			this.notice(this.text("noticeConfigurationPath", { path }));
 			return;
 		}
 		try {
 			const file = this.app.vault.getAbstractFileByPath(path);
 			if (!(file instanceof TFile)) {
-				this.notice(`Cannot open missing or non-file path: ${path}`);
+				this.notice(this.text("noticeMissingPath", { path }));
 				return;
 			}
 			await this.app.workspace.getLeaf(true).openFile(file);
 		} catch {
-			this.notice(`Could not open path: ${path}`);
+			this.notice(this.text("noticeOpenFailed", { path }));
 		}
 	}
 
@@ -1351,6 +1353,14 @@ export default class VaultwirePlugin extends Plugin {
 					) === scope,
 			)
 			.map((file) => file.path);
+	}
+
+	/**
+	 * Gives one catalog text in the current Obsidian language, for a Notice. The values are
+	 * vault paths only.
+	 */
+	private text(key: TextKey, values?: TextValues): string {
+		return currentPluginText().t(key, values);
 	}
 
 	/** Displays fixed message templates with approved conflict-copy paths. It never includes raw provider errors or host error details. */
