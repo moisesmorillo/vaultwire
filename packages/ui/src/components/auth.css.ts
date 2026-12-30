@@ -53,7 +53,7 @@ export const AUTH_CSS = `.vw-stage{background:linear-gradient(160deg,var(--vw-si
 .vw-scope code{display:none}
 .vw-scope{gap:10px;padding:11px 0;flex-wrap:wrap}
 .vw-scope-copy{flex:1 1 0}
-.vw-scope-id{flex-basis:100%;margin-left:29px;white-space:normal;overflow-wrap:anywhere}
+.vw-scope>.vw-scope-id{flex-basis:100%;margin-left:29px;white-space:normal;overflow-wrap:anywhere}
 .vw-auth-card{padding:18px;border-radius:var(--vw-radius-lg)}
 .vw-auth .vw-actions .vw-btn{padding:10px 6px;font-size:var(--vw-text-md);min-width:105px}
 :where(.vw-auth) p{font-size:var(--vw-text-sm)}
