@@ -167,6 +167,7 @@ export function ImportScreen({ project }: { project: string | undefined }) {
 			</p>
 			<Heading
 				key={preview ? "preview" : "list"}
+				focus={preview !== null}
 				title={translator.t(preview ? "import.preview.title" : "import.title")}
 				lead={view?.label}
 				live={live}

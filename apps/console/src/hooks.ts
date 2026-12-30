@@ -25,12 +25,15 @@ export interface Live<T> {
 
 /**
  * Keep the data of the visible screen current with one poller. `key` names what the screen
- * shows. A new key drops the old data at once and starts a new poller. The poller stops while
- * the tab is hidden and when the screen leaves.
+ * shows. A new key starts a new poller and drops the old data at once. With `keep`, the old data
+ * stays visible until the new data arrives, so a list keeps its rows, focus and scroll position
+ * while a detail of the same screen changes. The data must then say what it belongs to. The
+ * poller stops while the tab is hidden and when the screen leaves.
  */
 export function useLive<T>(
 	key: string,
 	load: () => Promise<ApiResult<T>>,
+	keep = false,
 ): Live<T> {
 	const { pollInterval } = useConsole();
 	const loadRef = useRef(load);
@@ -40,12 +43,17 @@ export function useLive<T>(
 		key,
 		state: EMPTY,
 	});
+	const last = useRef<PollerState<T>>(EMPTY);
 	useEffect(() => {
 		const poller = new Poller<T>({
 			load: () => loadRef.current(),
 			interval: pollInterval,
 			isVisible: () => document.visibilityState !== "hidden",
-			onChange: (state) => setHeld({ key, state }),
+			onChange: (state) => {
+				last.current = state;
+				setHeld({ key, state });
+			},
+			initial: keep && last.current.data !== null ? last.current : undefined,
 		});
 		pollerRef.current = poller;
 		/** Tell the poller when the tab shows or hides. */
@@ -57,12 +65,18 @@ export function useLive<T>(
 			poller.stop();
 			pollerRef.current = null;
 		};
-	}, [key, pollInterval]);
+	}, [key, pollInterval, keep]);
 	const refresh = useCallback(
 		() => pollerRef.current?.refresh() ?? Promise.resolve(),
 		[],
 	);
-	return { state: held.key === key ? held.state : EMPTY, refresh };
+	const current =
+		held.key === key
+			? held.state
+			: keep && held.state.data !== null
+				? { ...held.state, failure: null, loading: true }
+				: EMPTY;
+	return { state: current, refresh };
 }
 
 /** Changes of one screen area: which one runs, and why the last one failed. */

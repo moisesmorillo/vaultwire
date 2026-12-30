@@ -98,7 +98,7 @@ export function Shell(props: { children: ComponentChildren }): JSX.Element {
 	const isDrawer = useMedia(DRAWER_QUERY);
 	const [open, setOpen] = useState(false);
 	const menu = useRef<HTMLButtonElement>(null);
-	const side = useRef<HTMLElement>(null);
+	const side = useRef<HTMLDivElement>(null);
 	const shown = open && isDrawer;
 	useEffect(() => {
 		if (!shown) return;
@@ -128,7 +128,7 @@ export function Shell(props: { children: ComponentChildren }): JSX.Element {
 			<a class="vw-btn vw-btn--primary vw-skip" href="#vw-main">
 				{translator.t("app.skip")}
 			</a>
-			<aside class="vw-side" ref={side}>
+			<div class="vw-side" ref={side}>
 				<Silk />
 				<nav class="vw-rail" aria-label={translator.t("nav.label")}>
 					<div class="vw-between">
@@ -191,7 +191,7 @@ export function Shell(props: { children: ComponentChildren }): JSX.Element {
 						</dl>
 					) : null}
 				</nav>
-			</aside>
+			</div>
 			{/* biome-ignore lint/a11y/noStaticElementInteractions: the shade is a pointer shortcut. The close button and Escape do the same for the keyboard. */}
 			{/* biome-ignore lint/a11y/useKeyWithClickEvents: see the line above. */}
 			<div class="vw-shade" onClick={close} />

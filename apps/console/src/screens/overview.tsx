@@ -201,20 +201,22 @@ export function OverviewScreen(): JSX.Element {
 										{translator.t("overview.attention.none")}
 									</p>
 								) : (
-									attention.map((item) => (
-										<div class="vw-banner" key={item.text}>
-											<Icon name="alert" />
-											<span class="vw-wrap">
-												{translator.plural(item.text, item.count)}
-											</span>
-											<Link
-												route={item.route}
-												class="vw-btn vw-btn--outline vw-push"
-											>
-												{translator.t("overview.attention.review")}
-											</Link>
-										</div>
-									))
+									<ul class="vw-attention">
+										{attention.map((item) => (
+											<li key={item.text}>
+												<Icon name="alert" />
+												<span class="vw-wrap">
+													{translator.plural(item.text, item.count)}
+												</span>
+												<Link
+													route={item.route}
+													class="vw-btn vw-btn--outline vw-push"
+												>
+													{translator.t("overview.attention.review")}
+												</Link>
+											</li>
+										))}
+									</ul>
 								)}
 							</Section>
 							<Section

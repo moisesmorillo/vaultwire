@@ -27,6 +27,11 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-notice p{margin:0}
 .vw-notice .vw-btn{margin-top:10px}
 .vw-banner{margin-bottom:10px}
+.vw-attention{border-block:1px solid var(--vw-hair);font-size:var(--vw-text-md)}
+.vw-attention li{display:flex;align-items:center;gap:12px;padding:10px 0;min-width:0}
+.vw-attention li+li{border-top:1px solid var(--vw-hair)}
+.vw-attention .vw-icon{flex:none;width:18px;height:18px;color:var(--vw-warning)}
+.vw-attention .vw-wrap{flex:1;min-width:0;overflow-wrap:anywhere}
 .vw-stats+.vw-stats{border-top:0}
 .vw-stat small{display:grid;gap:6px;overflow-wrap:anywhere}
 .vw-pairs{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:8px 16px;margin:16px 0;font-size:var(--vw-text-md)}

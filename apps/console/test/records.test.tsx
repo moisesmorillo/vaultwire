@@ -1,0 +1,383 @@
+import { EPOCH, PROJECT_A, records } from "@console/test-fixtures/data";
+import {
+	allByRole,
+	byRole,
+	click,
+	mainText,
+	mount,
+	settle,
+	textOf,
+} from "@console/test-fixtures/mount";
+import {
+	type FakeServer,
+	failed,
+	fakeServer,
+	gate,
+	refused,
+} from "@console/test-fixtures/server";
+import type { OwnerApiMemoryRecords } from "@vaultwire/protocol";
+import { afterEach, describe, expect, it } from "vitest";
+
+afterEach(() => {
+	document.body.innerHTML = "";
+	document.documentElement.lang = "";
+});
+
+/** URL of the records of the first project. */
+const PATH = `/owner/memory/records?scope=${PROJECT_A}`;
+
+/** Mount the records screen, with an optional change of the list. */
+async function open(
+	change?: (view: OwnerApiMemoryRecords) => void,
+	server: FakeServer = fakeServer(),
+) {
+	if (change) {
+		const view = records();
+		change(view);
+		server.onRead("/memory/records", view);
+	}
+	return mount(PATH, { server });
+}
+
+/** A fake server whose preview answers with the selected records. */
+function previewServer(): FakeServer {
+	const server = fakeServer();
+	server.onChange("/memory/records/preview", (body) => {
+		const ids = (body as { items: { memory_id: string }[] }).items.map(
+			(item) => item.memory_id,
+		);
+		const view = records();
+		return {
+			...view,
+			records: view.records.filter((record) => ids.includes(record.memory_id)),
+		};
+	});
+	server.onChange("/memory/records/delete", (body) => ({
+		deleted: (body as { items: unknown[] }).items.length,
+	}));
+	return server;
+}
+
+/** Select the records at these positions and open the preview. */
+async function preview(...positions: number[]): Promise<HTMLElement> {
+	const boxes = allByRole("checkbox");
+	for (const position of positions) await click(boxes[position] as HTMLElement);
+	await click(byRole("button", "Preview the deletion"));
+	return byRole("dialog");
+}
+
+describe("memory records screen", () => {
+	it("reads the records of the scope in the URL", async () => {
+		const { server } = await open();
+		expect(server.reads).toContain(`/memory/records?scope=${PROJECT_A}`);
+		expect(byRole("heading", "Memories").tagName).toBe("H1");
+		expect(mainText()).toContain(
+			"github.com/example/alpha: 3 memories, newest first.",
+		);
+		expect(mainText()).toContain("This text is what an agent reads.");
+		await click(
+			byRole(
+				"link",
+				"Memory",
+				document.getElementById("vw-main") as HTMLElement,
+			),
+		);
+		expect(location.pathname).toBe("/owner/memory");
+	});
+
+	it("shows each record with its condition, learning, kind, time and writer", async () => {
+		await open();
+		expect(
+			Array.from(document.querySelectorAll(".vw-records > li"), (item) =>
+				textOf(item),
+			),
+		).toEqual([
+			"When the task is one Do the one thing, because it works. decision · learned 2026-01-15 12:00 UTC · last written by client-agent",
+			"When the task is two Do the two thing, because it works. decision · learned 2026-01-15 11:00 UTC · last written by client-agent",
+			"When the task is three Do the three thing, because it works. decision · learned 2026-01-15 10:00 UTC · last written by client-agent",
+		]);
+	});
+
+	it("shows stored text as text, never as markup or as a link", async () => {
+		await open((view) => {
+			const first = view.records[0];
+			if (!first) return;
+			first.condition = '<img src=x onerror="alert(1)"> https://example.test';
+			first.learning = "<b>bold</b> <script>alert(2)</script>";
+			first.writer = "<i>writer</i>";
+		});
+		const item = document.querySelector(".vw-records > li") as HTMLElement;
+		expect(item.querySelector("img,script,i,a,bdi *")).toBe(null);
+		expect(item.textContent).toContain('<img src=x onerror="alert(1)">');
+		expect(item.textContent).toContain("<b>bold</b> <script>alert(2)</script>");
+		// Text of an agent cannot change the direction of the text around it.
+		expect(item.querySelectorAll("bdi").length).toBeGreaterThanOrEqual(2);
+	});
+
+	it("counts one memory in the singular and says when the list is empty", async () => {
+		await open((view) => {
+			view.records = view.records.slice(0, 1);
+		});
+		expect(mainText()).toContain(
+			"github.com/example/alpha: 1 memory, newest first.",
+		);
+		await open((view) => {
+			view.records = [];
+		});
+		expect(mainText()).toContain("No memories.");
+		expect(allByRole("button", "Preview the deletion")).toHaveLength(0);
+	});
+
+	it("says that a suspended project gives no memories and offers no selection", async () => {
+		await open((view) => {
+			view.suspended = true;
+		});
+		expect(allByRole("status").map((status) => status.textContent)).toContain(
+			"This project is suspended, so agents get none of these memories. Resume the project to delete memories.",
+		);
+		expect(allByRole("checkbox")).toHaveLength(0);
+		expect(allByRole("button", "Preview the deletion")).toHaveLength(0);
+		expect(document.querySelectorAll(".vw-records > li")).toHaveLength(3);
+	});
+
+	it("says when the list is not complete and when recall skips records", async () => {
+		await open((view) => {
+			view.complete = false;
+			view.suppressed = 2;
+		});
+		const notices = allByRole("status").map((status) => status.textContent);
+		expect(notices).toContain(
+			"The list is not complete. The server checks the notes again. Open the page later.",
+		);
+		expect(notices).toContain(
+			"Recall skips 2 more records. The issues on the memory page say why.",
+		);
+		await open((view) => {
+			view.suppressed = 1;
+		});
+		expect(mainText()).toContain(
+			"Recall skips 1 more record. The issues on the memory page say why.",
+		);
+	});
+
+	it("says the selection limit only when the list is longer than the limit", async () => {
+		await open();
+		expect(mainText()).not.toContain("Select at most 64 memories at a time.");
+		await open((view) => {
+			const first = view.records[0];
+			if (!first) return;
+			view.records = Array.from({ length: 66 }, (_, index) => ({
+				...first,
+				memory_id: index.toString(16).padStart(32, "0"),
+			}));
+		});
+		expect(mainText()).toContain("Select at most 64 memories at a time.");
+		const boxes = allByRole("checkbox");
+		for (const box of boxes.slice(0, 65)) await click(box);
+		expect(mainText()).toContain("65 memories selected");
+		expect(
+			(byRole("button", "Preview the deletion") as HTMLButtonElement).disabled,
+		).toBe(true);
+		await click(boxes[0] as HTMLElement);
+		expect(
+			(byRole("button", "Preview the deletion") as HTMLButtonElement).disabled,
+		).toBe(false);
+	});
+
+	it("counts the selection and needs one record for a preview", async () => {
+		await open();
+		const button = byRole(
+			"button",
+			"Preview the deletion",
+		) as HTMLButtonElement;
+		expect(button.disabled).toBe(true);
+		expect(mainText()).toContain("0 memories selected");
+		await click(allByRole("checkbox")[0] as HTMLElement);
+		expect(mainText()).toContain("1 memory selected");
+		expect(button.disabled).toBe(false);
+	});
+
+	it("previews the selection with the exact revisions and says what a deletion does", async () => {
+		const server = previewServer();
+		await open(undefined, server);
+		const dialog = await preview(0, 2);
+		expect(server.changes).toEqual([
+			{
+				path: "/memory/records/preview",
+				body: {
+					scope: PROJECT_A,
+					epoch: EPOCH,
+					items: [
+						{ memory_id: "1".repeat(32), ledger_rev: 3 },
+						{ memory_id: "3".repeat(32), ledger_rev: 5 },
+					],
+				},
+			},
+		]);
+		expect(byRole("heading", "Delete 2 memories?", dialog)).toBeTruthy();
+		expect(byRole("heading", "Selected memories", dialog)).toBeTruthy();
+		expect(dialog.querySelectorAll(".vw-records > li")).toHaveLength(2);
+		expect(byRole("heading", "What happens", dialog)).toBeTruthy();
+		for (const effect of [
+			"Agents stop getting these memories at once. A session that already got one keeps it until that session ends.",
+			"The notes leave the vault and your synced devices.",
+			"The history keeps the old text for about 30 days. You can restore a note in that time. A restored note is text only: agents do not get it again.",
+			"The same fact with the same words is not saved again. An agent can save it with other words.",
+		])
+			expect(dialog.textContent).toContain(effect);
+		expect(
+			byRole(
+				"button",
+				"Delete 2 memories from github.com/example/alpha",
+				dialog,
+			),
+		).toBeTruthy();
+	});
+
+	it("deletes what the preview showed, says the count and clears the selection", async () => {
+		const server = previewServer();
+		await open(undefined, server);
+		const dialog = await preview(1);
+		expect(byRole("heading", "Delete 1 memory?", dialog)).toBeTruthy();
+		const reads = server.reads.length;
+		await click(
+			byRole("button", "Delete 1 memory from github.com/example/alpha", dialog),
+		);
+		expect(server.changes[1]).toEqual({
+			path: "/memory/records/delete",
+			body: {
+				scope: PROJECT_A,
+				epoch: EPOCH,
+				items: [{ memory_id: "2".repeat(32), ledger_rev: 4 }],
+			},
+		});
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(allByRole("status").map((status) => status.textContent)).toContain(
+			"Deleted 1 memory.",
+		);
+		expect(server.reads.slice(reads)).toEqual([
+			`/memory/records?scope=${PROJECT_A}`,
+		]);
+		expect(mainText()).toContain("0 memories selected");
+	});
+
+	it("deletes nothing when the owner cancels the preview, and keeps the selection", async () => {
+		const server = previewServer();
+		await open(undefined, server);
+		const dialog = await preview(0);
+		await click(byRole("button", "Cancel", dialog));
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(server.changes).toHaveLength(1);
+		expect(mainText()).toContain("1 memory selected");
+	});
+
+	it.each([
+		["invalid_selection", 400, "Select from 1 through 64 memories."],
+		[
+			"form_used",
+			403,
+			"This form was already used or is too old, so it deleted nothing. Select the memories again.",
+		],
+		[
+			"project_suspended",
+			409,
+			"The project is suspended, so nothing was deleted. Resume the project to delete memories.",
+		],
+		[
+			"records_changed",
+			412,
+			"Some of these memories changed or are already deleted. This form deleted nothing. The list shows the current memories.",
+		],
+	])(
+		"returns to the current list and says why the deletion was refused with %s",
+		async (code, status, text) => {
+			const server = previewServer();
+			server.onChange("/memory/records/delete", () => refused(code, status));
+			await open(undefined, server);
+			const dialog = await preview(0);
+			const reads = server.reads.length;
+			await click(byRole("button", /^Delete 1 memory/, dialog));
+			expect(allByRole("dialog")).toHaveLength(0);
+			expect(byRole("alert").textContent).toBe(text);
+			expect(server.reads.slice(reads)).toEqual([
+				`/memory/records?scope=${PROJECT_A}`,
+			]);
+		},
+	);
+
+	it("says why the preview was refused and reads the list again", async () => {
+		const server = fakeServer();
+		server.onChange("/memory/records/preview", () =>
+			refused("records_changed", 412),
+		);
+		await open(undefined, server);
+		await click(allByRole("checkbox")[0] as HTMLElement);
+		const reads = server.reads.length;
+		await click(byRole("button", "Preview the deletion"));
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(byRole("alert").textContent).toContain(
+			"Some of these memories changed or are already deleted.",
+		);
+		expect(server.reads.length).toBe(reads + 1);
+	});
+
+	it("keeps the preview when the deletion did not reach the server", async () => {
+		const server = previewServer();
+		server.onChange("/memory/records/delete", () =>
+			failed({ kind: "offline" }),
+		);
+		await open(undefined, server);
+		const dialog = await preview(0);
+		await click(byRole("button", /^Delete 1 memory/, dialog));
+		expect(byRole("alert", undefined, byRole("dialog")).textContent).toBe(
+			"You are offline. Nothing changed. Try again.",
+		);
+	});
+
+	it("shows a running deletion and sends one request for two clicks", async () => {
+		const server = previewServer();
+		const held = gate();
+		server.onChange("/memory/records/delete", held.answer);
+		await open(undefined, server);
+		const dialog = await preview(0);
+		const button = byRole(
+			"button",
+			/^Delete 1 memory/,
+			dialog,
+		) as HTMLButtonElement;
+		await click(button);
+		expect(button.disabled).toBe(true);
+		expect(button.textContent).toBe("Working…");
+		button.disabled = false;
+		await click(button);
+		expect(
+			server.changes.filter(
+				(change) => change.path === "/memory/records/delete",
+			),
+		).toHaveLength(1);
+		held.open({ deleted: 1 });
+		await settle();
+		expect(allByRole("dialog")).toHaveLength(0);
+	});
+
+	it("drops a selected record that a newer list no longer has", async () => {
+		const server = previewServer();
+		const { poll } = await mount(PATH, { server, pollInterval: 40 });
+		await click(allByRole("checkbox")[0] as HTMLElement);
+		await click(allByRole("checkbox")[1] as HTMLElement);
+		const next = records();
+		next.records = next.records.slice(1);
+		server.onRead("/memory/records", next);
+		await poll();
+		expect(mainText()).toContain("1 memory selected");
+		expect(
+			allByRole("checkbox").map((box) => (box as HTMLInputElement).checked),
+		).toEqual([true, false]);
+	});
+
+	it("shows each text in Spanish", async () => {
+		document.documentElement.lang = "es";
+		await open();
+		expect(byRole("heading", "Recuerdos")).toBeTruthy();
+	});
+});
