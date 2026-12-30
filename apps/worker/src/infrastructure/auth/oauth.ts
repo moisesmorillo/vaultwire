@@ -34,7 +34,13 @@ import {
 	renderConsentPage,
 	renderMemoryConsentPage,
 	renderOwnerConsentPage,
-} from "@worker/transport/owner-pages/consent";
+} from "@worker/transport/pages/consent";
+import { pageHeaders } from "@worker/transport/pages/headers";
+import { withMessagePage } from "@worker/transport/pages/message";
+import {
+	PREFERENCE_VARY,
+	readPagePreferences,
+} from "@worker/transport/pages/preferences";
 import { Hono } from "hono";
 
 /** Vault OAuth scope vocabulary of the origin and `/mcp` resources. */
@@ -153,20 +159,6 @@ function authorizationServerPaths(
 /** Whether `pathname` is `base` or a descendant of it at a path-segment boundary. */
 function isPathWithin(pathname: string, base: string): boolean {
 	return pathname === base || pathname.startsWith(`${base}/`);
-}
-
-/** Escape untrusted OAuth metadata before placing it in consent markup. */
-function escapeHtml(value: string): string {
-	return value.replace(/[&<>"']/g, (character) => {
-		const entities: Record<string, string> = {
-			"&": "&amp;",
-			"<": "&lt;",
-			">": "&gt;",
-			'"': "&quot;",
-			"'": "&#39;",
-		};
-		return entities[character] ?? character;
-	});
 }
 
 /** Reject private redirect schemes except the one callback routed by the Obsidian adapter. */
@@ -399,6 +391,9 @@ export function createAuthorizationServerOptions(
 /**
  * Render Access-protected consent and complete or decline the provider request.
  *
+ * The page renderers escape each provider value, so this handler passes plain text. The theme
+ * and the language of a page come from the request cookies and `Accept-Language`.
+ *
  * The consent form has no name field, and the POST ignores any `client_name` form field.
  * On approval, the Worker derives the stored client name from the registered client
  * (redirect URIs and `client_name`) and the browser's platform headers.
@@ -445,6 +440,7 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 					authRequest,
 					description,
 					api,
+					context.req.raw,
 				);
 			if (
 				isMemoryEnabled(context.env) &&
@@ -464,23 +460,21 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 					api,
 				);
 			const consent = await api.beginConsent(authRequest);
-			const html = renderConsentPage({
-				clientName: escapeHtml(description.clientName),
-				host: escapeHtml(new URL(context.env.SERVICE_ORIGIN).host),
-				redirectUri: escapeHtml(description.redirectUri),
-				requestedOn: null,
-				scopes: description.scope
-					.filter((scope) => !isMemoryScope(scope) && !isOwnerScope(scope))
-					.map(escapeHtml),
-				handle: escapeHtml(consent.handle),
-			});
-			return new Response(html, {
-				headers: new Headers([
-					["content-type", "text/html; charset=utf-8"],
-					["cache-control", "no-store"],
-					...consent.headers,
-				]),
-			});
+			return consentHtml(
+				renderConsentPage({
+					...readPagePreferences(context.req.raw.headers),
+					clientName: description.clientName,
+					host: new URL(context.env.SERVICE_ORIGIN).host,
+					redirectUri: description.redirectUri,
+					requestedOn: null,
+					scopes: description.scope.filter(
+						(scope) => !isMemoryScope(scope) && !isOwnerScope(scope),
+					),
+					handle: consent.handle,
+				}),
+				200,
+				consent.headers,
+			);
 		} catch {
 			return context.text("Invalid authorization request", 400);
 		}
@@ -616,7 +610,18 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 			return context.text("Invalid or expired consent", 400);
 		}
 	});
-	return app;
+	return {
+		/**
+		 * Serve the consent routes. A browser navigation gets a styled page for a plain-text
+		 * error. Each other client gets the plain response of the route without a change.
+		 */
+		async fetch(request, env, context) {
+			return await withMessagePage(
+				request,
+				await app.fetch(request, env, context),
+			);
+		},
+	};
 }
 
 /** Functional provider API used by the consent routes. */
@@ -648,20 +653,37 @@ function configuredVault(env: Env, configuration: ConsentConfiguration) {
 	return env.VAULTS.get(env.VAULTS.idFromName(configuration.objectName));
 }
 
-/** Return an HTML consent page with `no-store` and any provider consent headers. */
+/**
+ * Return an HTML consent page with the page security headers, `no-store`, and the provider
+ * consent headers.
+ *
+ * With `providerHeaders` the page has a form. Its policy then sets no `form-action`: the
+ * approval answers with a redirect to the client, and a browser applies `form-action` to that
+ * redirect. The provider policy stays as a second `Content-Security-Policy` value, so a
+ * browser applies both. Each other provider header replaces the page header of the same name,
+ * and each provider cookie is added. Without `providerHeaders` the page is a refusal with no
+ * form, and its policy allows no form target.
+ */
 function consentHtml(
 	html: string,
 	status: number,
-	headers: Iterable<[string, string]> = [],
+	providerHeaders?: Iterable<[string, string]>,
 ): Response {
-	return new Response(html, {
-		status,
-		headers: new Headers([
-			["content-type", "text/html; charset=utf-8"],
-			["cache-control", "no-store"],
-			...headers,
-		]),
-	});
+	const headers = new Headers(
+		pageHeaders({
+			cache: "no-store",
+			images: true,
+			forms: providerHeaders ? "any" : "none",
+			vary: PREFERENCE_VARY,
+		}),
+	);
+	for (const [name, value] of providerHeaders ?? []) {
+		const lower = name.toLowerCase();
+		if (lower === "set-cookie" || lower === "content-security-policy")
+			headers.append(name, value);
+		else headers.set(name, value);
+	}
+	return new Response(html, { status, headers });
 }
 
 /**
@@ -687,11 +709,12 @@ async function memoryConsentResponse(
 	if (role === null)
 		return new Response("Invalid authorization request", { status: 400 });
 	const base = {
-		clientName: escapeHtml(description.clientName),
-		host: escapeHtml(new URL(configuration.origin).host),
-		redirectUri: escapeHtml(description.redirectUri),
+		...readPagePreferences(request.headers),
+		clientName: description.clientName,
+		host: new URL(configuration.origin).host,
+		redirectUri: description.redirectUri,
 		role,
-		scopes: requested.map(escapeHtml),
+		scopes: requested,
 		aliasProject: null,
 		projects: [],
 	};
@@ -702,8 +725,8 @@ async function memoryConsentResponse(
 				...base,
 				remoteDisplay: null,
 				remote: null,
-				handle: escapeHtml(consent.handle),
-				error: null,
+				handle: consent.handle,
+				refusal: null,
 			}),
 			200,
 			consent.headers,
@@ -726,10 +749,7 @@ async function memoryConsentResponse(
 				remoteDisplay: null,
 				remote: null,
 				handle: null,
-				error:
-					normalized === null
-						? "The request must name exactly one repository remote."
-						: "The repository remote is not supported. Memory stays off for this repository.",
+				refusal: normalized === null ? "remote_count" : "remote_unsupported",
 			}),
 			400,
 		);
@@ -737,22 +757,22 @@ async function memoryConsentResponse(
 	return consentHtml(
 		renderMemoryConsentPage({
 			...base,
-			remoteDisplay: escapeHtml(normalized.remote.display),
-			remote: escapeHtml(`https://${normalized.remote.display}`),
+			remoteDisplay: normalized.remote.display,
+			remote: `https://${normalized.remote.display}`,
 			aliasProject: choices.alias
 				? {
-						projectId: escapeHtml(choices.alias.project_id),
-						displayPath: escapeHtml(choices.alias.display_path),
+						projectId: choices.alias.project_id,
+						displayPath: choices.alias.display_path,
 					}
 				: null,
 			projects: choices.projects
 				.filter((project) => project.state === "active")
 				.map((project) => ({
-					projectId: escapeHtml(project.project_id),
-					displayPath: escapeHtml(project.display_path),
+					projectId: project.project_id,
+					displayPath: project.display_path,
 				})),
-			handle: escapeHtml(consent.handle),
-			error: null,
+			handle: consent.handle,
+			refusal: null,
 		}),
 		200,
 		consent.headers,
@@ -881,13 +901,14 @@ async function isPluginClient(
 /**
  * Render the owner console consent page. The request must name `<origin>/console`, ask for
  * exactly `owner:memory`, and come from a plugin client. Otherwise it returns `400` and no
- * provider consent starts.
+ * provider consent starts. `request` gives only the theme and the language of the page.
  */
 async function ownerConsentResponse(
 	origin: string,
 	authRequest: ParsedAuthRequest,
 	description: ConsentDescription,
 	api: OAuthConsentApi,
+	request: Request,
 ): Promise<Response> {
 	if (
 		authRequest.resource !== `${origin}${CONSOLE_RESOURCE_PATH}` ||
@@ -901,11 +922,12 @@ async function ownerConsentResponse(
 	const consent = await api.beginConsent(authRequest);
 	return consentHtml(
 		renderOwnerConsentPage({
-			clientName: escapeHtml(description.clientName),
-			host: escapeHtml(new URL(origin).host),
-			redirectUri: escapeHtml(description.redirectUri),
+			...readPagePreferences(request.headers),
+			clientName: description.clientName,
+			host: new URL(origin).host,
+			redirectUri: description.redirectUri,
 			requestedOn: null,
-			handle: escapeHtml(consent.handle),
+			handle: consent.handle,
 			minutes: MEMORY_OWNER_TOKEN_TTL_SECONDS / 60,
 		}),
 		200,
