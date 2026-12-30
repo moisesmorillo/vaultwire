@@ -56,7 +56,7 @@ describe("memory package release", () => {
 			"release-type": "simple",
 			"include-component-in-tag": true,
 			"tag-separator": "-",
-			"exclude-paths": ["packages/protocol"],
+			"exclude-paths": ["packages/protocol", "packages/ui"],
 			"changelog-path": "memory/CHANGELOG.md",
 			// Without it, Release Please starts at 1.0.0.
 			"initial-version": "0.1.0",

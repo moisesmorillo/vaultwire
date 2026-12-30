@@ -1,0 +1,200 @@
+import {
+	CONSOLE_CSS,
+	PAGES_CSS,
+	PLUGIN_SCOPE,
+	renderPluginCss,
+} from "@ui/bundles";
+import { WEB_BASE_CSS } from "@ui/components/base.css";
+import { COMPONENTS_CSS } from "@ui/components/index";
+import { listRules, listSelectors } from "@ui/scope";
+import { THEMES } from "@ui/themes/registry";
+import {
+	BASE_TOKENS_CSS,
+	DERIVED_TOKEN_NAMES,
+	INPUT_TOKEN_NAMES,
+} from "@ui/tokens.css";
+import { describe, expect, it } from "vitest";
+
+/** Every custom property that a stylesheet reads through `var()`. */
+function usedTokens(css: string): Set<string> {
+	return new Set(
+		[...css.matchAll(/var\((--vw-[a-z0-9-]+)/g)].map((match) => match[1] ?? ""),
+	);
+}
+
+/** Every custom property that a stylesheet declares. */
+function declaredTokens(css: string): Set<string> {
+	return new Set(
+		[...css.matchAll(/(--vw-[a-z0-9-]+)\s*:/g)].map((match) => match[1] ?? ""),
+	);
+}
+
+describe("component CSS", () => {
+	it("reads only tokens that the token sheet or a component declares", () => {
+		const declared = declaredTokens(CONSOLE_CSS);
+		const inputs = new Set<string>(INPUT_TOKEN_NAMES);
+		for (const token of usedTokens(COMPONENTS_CSS))
+			expect(declared.has(token) || inputs.has(token), token).toBe(true);
+		for (const token of inputs)
+			expect(declared.has(token), `${token} is an input`).toBe(false);
+	});
+
+	it("holds no color literal, so a theme controls every color", () => {
+		expect(COMPONENTS_CSS).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+		expect(COMPONENTS_CSS).not.toMatch(/\brgba?\(/);
+	});
+
+	it("uses only vw-prefixed classes, state classes and keyframes", () => {
+		const classes = new Set(
+			listSelectors(COMPONENTS_CSS).flatMap((selector) =>
+				[...selector.matchAll(/\.([a-zA-Z_][\w-]*)/g)].map(
+					(match) => match[1] ?? "",
+				),
+			),
+		);
+		for (const name of classes)
+			expect(name, name).toMatch(/^(?:vw-[a-z0-9-]+|is-[a-z-]+)$/);
+		for (const match of COMPONENTS_CSS.matchAll(/@keyframes\s+([\w-]+)/g))
+			expect(match[1]).toMatch(/^vw-/);
+	});
+
+	it("stops every animation and transition for reduced motion", () => {
+		const rules = listRules(COMPONENTS_CSS);
+		const stopped = rules
+			.filter((rule) =>
+				rule.conditions.includes("@media (prefers-reduced-motion: reduce)"),
+			)
+			.filter(
+				(rule) =>
+					rule.declarations ===
+					"animation:none!important;transition:none!important",
+			)
+			.map((rule) => rule.selector);
+		// Each class of this package starts with vw-, so these selectors match each animated part.
+		expect(stopped).toEqual([
+			'[class*="vw-"]',
+			'[class*="vw-"]:before',
+			'[class*="vw-"]:after',
+		]);
+		const moving = rules.filter((rule) =>
+			/(?:^|;)(?:animation|transition):/.test(rule.declarations),
+		);
+		expect(moving.length).toBeGreaterThan(5);
+		for (const rule of moving)
+			expect(rule.selector, rule.selector).toMatch(
+				/\.vw-[a-z0-9-]+[^ >+~]*(?::{1,2}(?:before|after))?$|^\[class\*="vw-"\]/,
+			);
+	});
+
+	it("gives each blurred surface a solid background without backdrop-filter", () => {
+		const rules = listRules(COMPONENTS_CSS);
+		/** The class that a selector ends with, without state or pseudo parts. */
+		const subject = (selector: string) =>
+			/\.vw-[a-z0-9-]+/.exec(selector.split(" ").at(-1) ?? "")?.[0];
+		const fallback = new Set(
+			rules
+				.filter((rule) =>
+					rule.conditions.some((condition) =>
+						condition.startsWith("@supports not ((backdrop-filter"),
+					),
+				)
+				.filter((rule) => rule.declarations.includes("background:"))
+				.map((rule) => rule.selector),
+		);
+		const blurred = rules.filter(
+			(rule) =>
+				rule.declarations.includes("backdrop-filter:blur(var(--vw-blur))") &&
+				!rule.conditions.some((condition) => condition.startsWith("@supports")),
+		);
+		expect(blurred.length).toBeGreaterThan(1);
+		for (const rule of blurred)
+			expect(fallback.has(subject(rule.selector) ?? ""), rule.selector).toBe(
+				true,
+			);
+	});
+
+	it("gives each interactive class a visible focus ring", () => {
+		const ringed = new Set(
+			listRules(COMPONENTS_CSS)
+				.filter((rule) =>
+					/outline:2px solid var\(--vw-accent\)/.test(rule.declarations),
+				)
+				.map((rule) => rule.selector),
+		);
+		for (const name of [
+			"vw-btn",
+			"vw-input",
+			"vw-select",
+			"vw-switch",
+			"vw-check",
+			"vw-tab",
+			"vw-focusable",
+		])
+			expect(ringed.has(`.${name}:focus-visible`), name).toBe(true);
+		// A cursor-pointer control that is not in the list above would have no ring.
+		const clickable = listRules(COMPONENTS_CSS)
+			.filter((rule) => rule.declarations.includes("cursor:pointer"))
+			.map((rule) => rule.selector);
+		// A consent row is a label. Its checkbox takes the focus and has the ring.
+		for (const selector of clickable.filter((name) => name !== ".vw-scope"))
+			expect(selector, selector).toMatch(
+				/\.vw-(?:btn|input|select|switch|check|tab|focusable)\b/,
+			);
+		// No rule removes the outline.
+		expect(COMPONENTS_CSS).not.toMatch(/outline:(?:none|0)\b/);
+	});
+
+	it("declares each derived token in the token sheet", () => {
+		for (const name of DERIVED_TOKEN_NAMES)
+			expect(BASE_TOKENS_CSS).toContain(`${name}:`);
+	});
+});
+
+describe("bundles", () => {
+	it("gives the console and the static pages every theme", () => {
+		for (const theme of THEMES)
+			for (const css of [CONSOLE_CSS, PAGES_CSS])
+				expect(css).toContain(`[data-vw-theme="${theme.id}"]{`);
+	});
+
+	it("keeps element resets out of the plugin bundle", () => {
+		const prefix = `${PLUGIN_SCOPE} `;
+		for (const selector of listSelectors(renderPluginCss())) {
+			if (!selector.startsWith(prefix)) continue;
+			// A rule below the scope starts at a part of this package, never at a bare element.
+			expect(selector.slice(prefix.length), selector).toMatch(
+				/^(?:\.(?:vw|is)-|\[class\*="vw-"\])/,
+			);
+			expect(selector, selector).toContain("vw-");
+		}
+	});
+
+	it("keeps the web page resets out of the plugin bundle", () => {
+		expect(CONSOLE_CSS).toContain(WEB_BASE_CSS);
+		expect(PAGES_CSS).toContain(WEB_BASE_CSS);
+		const selectors = new Set(listSelectors(renderPluginCss()));
+		for (const selector of listSelectors(WEB_BASE_CSS))
+			expect(selectors.has(`${PLUGIN_SCOPE} ${selector}`), selector).toBe(
+				false,
+			);
+	});
+
+	it("puts every plugin rule under the plugin scope", () => {
+		const selectors = listSelectors(renderPluginCss());
+		expect(selectors.length).toBeGreaterThan(50);
+		for (const selector of selectors)
+			expect(
+				selector === PLUGIN_SCOPE ||
+					selector.startsWith(`${PLUGIN_SCOPE} `) ||
+					selector.startsWith(`${PLUGIN_SCOPE}[`) ||
+					selector.startsWith(`${PLUGIN_SCOPE}:`),
+				selector,
+			).toBe(true);
+	});
+
+	it("lets the plugin select each theme on its own root", () => {
+		const css = renderPluginCss();
+		for (const theme of THEMES)
+			expect(css).toContain(`${PLUGIN_SCOPE}[data-vw-theme="${theme.id}"]{`);
+	});
+});

@@ -30,7 +30,7 @@
 			"release-type": "simple",
 			"include-component-in-tag": true,
 			"tag-separator": "-",
-			"exclude-paths": ["packages/protocol"],
+			"exclude-paths": ["packages/protocol", "packages/ui"],
 			"changelog-path": "memory/CHANGELOG.md",
 			"initial-version": "0.1.0",
 			"extra-files": [

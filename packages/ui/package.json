@@ -1,0 +1,17 @@
+{
+	"name": "@vaultwire/ui",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tools.json",
+		"test": "vitest run --passWithNoTests=false",
+		"build": "tsc --noEmit -p tsconfig.json"
+	},
+	"devDependencies": {
+		"@vaultwire/tooling": "workspace:*"
+	}
+}
