@@ -318,11 +318,14 @@ function Machines(props: { data: OwnerApiMemory; actions: Actions }) {
 								</th>
 								<td class="vw-hide-narrow">{grant.role}</td>
 								<td>
-									<bdi>
-										{grant.project_id === null
-											? translator.t("memory.noProject")
-											: projectPath(state, grant.project_id)}
-									</bdi>
+									{grant.project_id === null ? (
+										translator.t("memory.noProject")
+									) : (
+										<span class="vw-cell-main">
+											<bdi>{projectPath(state, grant.project_id)}</bdi>
+											<small>{grant.project_id}</small>
+										</span>
+									)}
 								</td>
 								<td class="vw-hide-narrow">
 									<span class="vw-cell-main">

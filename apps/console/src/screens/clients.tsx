@@ -20,6 +20,7 @@ import {
 	Icon,
 	Link,
 	Loaded,
+	Skeleton,
 } from "@console/ui";
 import type {
 	ListClientsResult,
@@ -40,6 +41,10 @@ interface ClientsData {
 	list: ListClientsResult;
 	/** Grant page of the open client. `null` when no client is open. */
 	details: OwnerApiClientGrants | null;
+	/** Id of the client that `details` belongs to. */
+	detailsOf: string | undefined;
+	/** Cursor of the client page that `list` holds. */
+	listOf: string | undefined;
 }
 
 /** Add a cursor to an API path. */
@@ -361,9 +366,15 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 			if (details && !details.ok) return details;
 			return {
 				ok: true,
-				data: { list: list.data, details: details?.data ?? null },
+				data: {
+					list: list.data,
+					details: details?.data ?? null,
+					detailsOf: clientId,
+					listOf: route.cursor,
+				},
 			};
 		},
+		true,
 	);
 	const clearChanges = changes.clear;
 	// A failure belongs to the client that was open when it happened.
@@ -381,16 +392,25 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 				live={live}
 			/>
 			<Loaded live={live}>
-				{({ list, details }) => {
+				{(data) => {
+					// With kept data, the list or the details can belong to the earlier URL.
+					if (data.listOf !== route.cursor) return <Skeleton />;
+					const { list } = data;
+					const details = data.detailsOf === clientId ? data.details : null;
 					const total = (count: (client: OwnerClient) => number) =>
 						formatCount(
 							list.clients.reduce((sum, client) => sum + count(client), 0),
 						);
 					const note = translator.t("clients.total.note");
-					const open = details?.client ?? null;
+					const open =
+						details?.client ??
+						list.clients.find((client) => client.client_id === clientId) ??
+						null;
 					const openName = open ? clientName(open) : (clientId ?? "");
 					const body =
-						details && clientId !== undefined ? (
+						clientId === undefined ? null : details === null ? (
+							<Skeleton />
+						) : (
 							<ClientDetails
 								key={clientId}
 								clientId={clientId}
@@ -399,7 +419,7 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 								changes={changes}
 								refresh={live.refresh}
 							/>
-						) : null;
+						);
 					return (
 						<>
 							<Facts
@@ -530,7 +550,9 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 										<aside class="vw-inspector" aria-labelledby={title}>
 											<div class="vw-between">
 												<h2 id={title} class="vw-h3 vw-wrap">
-													{open ? openName : translator.t("clients.unknown")}
+													{open || details === null
+														? openName
+														: translator.t("clients.unknown")}
 												</h2>
 												<Link
 													route={closeRoute}

@@ -16,10 +16,11 @@ import {
 	session,
 } from "@console/test-fixtures/data";
 
-/** One answer: data, or a function that gets the request body and gives a result. */
-export type Answer =
-	| object
-	| ((body: unknown, path: string) => ApiResult<unknown> | object);
+/** What an answer function gives: data or a result, now or later. */
+type Given = ApiResult<unknown> | object | Promise<ApiResult<unknown> | object>;
+
+/** One answer: data, or a function that gets the request body and gives data or a result. */
+export type Answer = object | ((body: unknown, path: string) => Given);
 
 /** One change that the application sent. */
 export interface SentChange {
@@ -103,7 +104,7 @@ export function fakeServer(): FakeServer {
 					(grantsOf?.[1] ? grants(decodeURIComponent(grantsOf[1])) : null);
 				if (value === null) return refused("not_found", 404);
 				return toResult<T>(
-					typeof value === "function" ? value(null, path) : value,
+					typeof value === "function" ? await value(null, path) : value,
 				);
 			},
 			/** Record a change and answer from the table. The default answer is `{ ok: true }`. */
@@ -112,7 +113,7 @@ export function fakeServer(): FakeServer {
 				if (failure) return failed(failure);
 				const answer = changes.get(path) ?? { ok: true };
 				return toResult<T>(
-					typeof answer === "function" ? answer(body, path) : answer,
+					typeof answer === "function" ? await answer(body, path) : answer,
 				);
 			},
 		},
@@ -130,4 +131,22 @@ export function fakeServer(): FakeServer {
 		},
 	};
 	return server;
+}
+
+/** A gate for one answer: the request stays open until the test opens the gate. */
+export interface Gate {
+	/** Answer function to give to `onRead` or `onChange`. */
+	answer(): Promise<object>;
+	/** Let the request end with this data or result. */
+	open(value: object): void;
+}
+
+/** Make a gate that holds one request open. */
+export function gate(): Gate {
+	/** End the held request. The promise below sets the real function. */
+	let release: (value: object) => void = () => undefined;
+	const held = new Promise<object>((resolve) => {
+		release = resolve;
+	});
+	return { answer: () => held, open: (value) => release(value) };
 }

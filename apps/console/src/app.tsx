@@ -69,8 +69,9 @@ function storage(): Storage | null {
 	}
 }
 
-/** Screens that need agent memory. */
+/** Screens that need to know if agent memory is on before they send a request. */
 const MEMORY_SCREENS: readonly Route["screen"][] = [
+	"overview",
 	"memory",
 	"records",
 	"import",
@@ -136,6 +137,8 @@ export function App(props: AppProps): JSX.Element {
 	const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
 	const narrow = useMedia(NARROW_QUERY);
 	const headingFocus = useRef(false);
+	const screen = useRef(route.screen);
+	screen.current = route.screen;
 	const translator = useMemo(
 		() => createTranslator(preferences.locale),
 		[preferences.locale],
@@ -156,8 +159,9 @@ export function App(props: AppProps): JSX.Element {
 
 	useEffect(() => {
 		const onPop = () => {
-			headingFocus.current = true;
-			setRoute(currentRoute());
+			const next = currentRoute();
+			headingFocus.current = next.screen !== screen.current;
+			setRoute(next);
 		};
 		addEventListener("popstate", onPop);
 		return () => removeEventListener("popstate", onPop);
@@ -174,8 +178,11 @@ export function App(props: AppProps): JSX.Element {
 		if (options?.replace) history.replaceState(null, "", href);
 		else {
 			history.pushState(null, "", href);
-			headingFocus.current = true;
-			scrollTo(0, 0);
+			// A move inside one screen keeps the focus and the scroll position.
+			if (next.screen !== screen.current) {
+				headingFocus.current = true;
+				scrollTo(0, 0);
+			}
 		}
 		setRoute(next);
 	}, []);

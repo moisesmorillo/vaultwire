@@ -27,6 +27,8 @@ export interface PollerOptions<T> {
 	isVisible(): boolean;
 	/** Receive each new state. */
 	onChange(state: PollerState<T>): void;
+	/** Data that the screen already shows. The first load then replaces it without a gap. */
+	initial?: PollerState<T>;
 }
 
 /** Loads the data of one screen and keeps it current. */
@@ -44,9 +46,11 @@ export class Poller<T> {
 	private again: Promise<void> | null = null;
 	private running = false;
 
-	/** Keep the options. Nothing loads before `start`. */
+	/** Keep the options and the initial data. Nothing loads before `start`. */
 	constructor(options: PollerOptions<T>) {
 		this.options = options;
+		if (options.initial)
+			this.state = { ...options.initial, failure: null, loading: false };
 	}
 
 	/** Start: load now and keep the data current. */

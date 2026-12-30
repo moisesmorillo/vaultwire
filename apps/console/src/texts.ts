@@ -39,8 +39,6 @@ export const TEXTS = defineCatalog(
 		"common.working": "Working…",
 		"common.nextPage": "Next page",
 		"common.firstPage": "First page",
-		"common.on": "On",
-		"common.off": "Off",
 		"common.active": "Active",
 		"common.revoked": "Revoked",
 		"common.actions": "Actions",
@@ -222,8 +220,6 @@ export const TEXTS = defineCatalog(
 		"backups.started":
 			"The export started. It appears in the list when it is complete.",
 		"backups.failedNow": "The export failed: {kind}.",
-		"backups.pending":
-			"An export that you started is running. The list updates when it ends.",
 		"backups.schedule": "Export schedule",
 		"backups.last": "Last snapshot",
 		"backups.next": "Next run",
@@ -358,7 +354,6 @@ export const TEXTS = defineCatalog(
 		"memory.import.note": "Review staged items before publication.",
 		"memory.import.link.one": "{path} ({count} item)",
 		"memory.import.link.other": "{path} ({count} items)",
-		"memory.projects": "Projects",
 		"memory.projects.note": "A suspended project stops all its grants.",
 		"memory.projects.empty": "No memory projects.",
 		"memory.column.project": "Project",
@@ -384,7 +379,6 @@ export const TEXTS = defineCatalog(
 			"Withdraw {alias} from {path}. Grants pinned to this alias stop.",
 		"memory.withdraw.confirm": "Confirm: withdraw",
 		"memory.withdraw.done": "The alias is withdrawn.",
-		"memory.machines": "Enrolled machines",
 		"memory.machines.note":
 			"Each row is one live memory grant. Revoke a machine that you no longer use.",
 		"memory.machines.empty": "No enrolled machines.",
@@ -405,7 +399,6 @@ export const TEXTS = defineCatalog(
 			"Revoke {name}. Every grant of this client stops, its vault grants included.",
 		"memory.revoke.confirm": "Confirm: revoke client",
 		"memory.revoke.done": "The client is revoked.",
-		"memory.recall": "Semantic recall",
 		"memory.recall.note":
 			"The budget is a safety cap. Past the cap, recall uses text only.",
 		"memory.budget.default":
@@ -489,7 +482,6 @@ export const TEXTS = defineCatalog(
 		"records.suppressed.other":
 			"Recall skips {count} more records. The issues on the memory page say why.",
 		"records.empty": "No memories.",
-		"records.select": "Select the memory: {condition}",
 		"records.meta": "{kind} · learned {time} · last written by {writer}",
 		"records.preview": "Preview the deletion",
 		"records.selected.one": "{count} memory selected",
@@ -516,7 +508,6 @@ export const TEXTS = defineCatalog(
 		"import.preview.title": "Preview import",
 		"import.more": "{count} more pending.",
 		"import.empty": "No staged items.",
-		"import.select": "Select the item: {condition}",
 		"import.meta":
 			"{kind} · Origin: {origin} · Agent hint: {hint} · Client: {client} · Expires: {time}",
 		"import.destination": "Destination",
@@ -585,8 +576,6 @@ export const TEXTS = defineCatalog(
 			"common.working": "En curso…",
 			"common.nextPage": "Página siguiente",
 			"common.firstPage": "Primera página",
-			"common.on": "Activado",
-			"common.off": "Desactivado",
 			"common.active": "Activo",
 			"common.revoked": "Revocado",
 			"common.actions": "Acciones",
@@ -772,8 +761,6 @@ export const TEXTS = defineCatalog(
 			"backups.started":
 				"La exportación comenzó. Aparece en la lista cuando está completa.",
 			"backups.failedNow": "La exportación falló: {kind}.",
-			"backups.pending":
-				"Una exportación que iniciaste está en curso. La lista se actualiza cuando termina.",
 			"backups.schedule": "Calendario de exportaciones",
 			"backups.last": "Última copia",
 			"backups.next": "Próxima ejecución",
@@ -912,7 +899,6 @@ export const TEXTS = defineCatalog(
 				"Revisa los elementos en espera antes de publicarlos.",
 			"memory.import.link.one": "{path} ({count} elemento)",
 			"memory.import.link.other": "{path} ({count} elementos)",
-			"memory.projects": "Proyectos",
 			"memory.projects.note":
 				"Un proyecto suspendido detiene todas sus concesiones.",
 			"memory.projects.empty": "No hay proyectos de memoria.",
@@ -939,7 +925,6 @@ export const TEXTS = defineCatalog(
 				"Retira {alias} de {path}. Las concesiones fijadas a este alias se detienen.",
 			"memory.withdraw.confirm": "Confirmar: retirar",
 			"memory.withdraw.done": "El alias se retiró.",
-			"memory.machines": "Máquinas inscritas",
 			"memory.machines.note":
 				"Cada fila es una concesión de memoria vigente. Revoca una máquina que ya no uses.",
 			"memory.machines.empty": "No hay máquinas inscritas.",
@@ -960,7 +945,6 @@ export const TEXTS = defineCatalog(
 				"Revoca {name}. Todas las concesiones de este cliente se detienen, incluidas las de la bóveda.",
 			"memory.revoke.confirm": "Confirmar: revocar cliente",
 			"memory.revoke.done": "El cliente está revocado.",
-			"memory.recall": "Recuerdo semántico",
 			"memory.recall.note":
 				"El presupuesto es un límite de seguridad. Pasado el límite, el recuerdo usa solo texto.",
 			"memory.budget.default":
@@ -1049,7 +1033,6 @@ export const TEXTS = defineCatalog(
 			"records.suppressed.other":
 				"El recuerdo omite {count} registros más. Las incidencias de la página de memoria explican por qué.",
 			"records.empty": "No hay recuerdos.",
-			"records.select": "Seleccionar el recuerdo: {condition}",
 			"records.meta": "{kind} · aprendido: {time} · última escritura: {writer}",
 			"records.preview": "Vista previa de la eliminación",
 			"records.selected.one": "{count} recuerdo seleccionado",
@@ -1075,7 +1058,6 @@ export const TEXTS = defineCatalog(
 			"import.preview.title": "Vista previa de la importación",
 			"import.more": "{count} más en espera.",
 			"import.empty": "No hay elementos en espera.",
-			"import.select": "Seleccionar el elemento: {condition}",
 			"import.meta":
 				"{kind} · Origen: {origin} · Sugerencia del agente: {hint} · Cliente: {client} · Vence: {time}",
 			"import.destination": "Destino",

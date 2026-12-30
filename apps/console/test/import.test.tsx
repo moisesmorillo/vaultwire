@@ -1,0 +1,385 @@
+import { EPOCH, importView, PROJECT_A } from "@console/test-fixtures/data";
+import {
+	allByRole,
+	byRole,
+	choose,
+	click,
+	mainText,
+	mount,
+	settle,
+	textOf,
+} from "@console/test-fixtures/mount";
+import {
+	type FakeServer,
+	failed,
+	fakeServer,
+	gate,
+	refused,
+} from "@console/test-fixtures/server";
+import type { OwnerApiMemoryImport } from "@vaultwire/protocol";
+import { afterEach, describe, expect, it } from "vitest";
+
+afterEach(() => {
+	document.body.innerHTML = "";
+	document.documentElement.lang = "";
+});
+
+/** URL of the import screen of the first project. */
+const PATH = `/owner/memory/import?project=${PROJECT_A}`;
+
+/** Binding digest that the fake preview gives. */
+const BINDING = "9".repeat(64);
+
+/** Effect that the fake preview gives for each destination. */
+const EFFECTS = {
+	project: "published_project",
+	general: "published_general",
+	discard: "discarded",
+} as const;
+
+/** A fake server whose preview answers with the selected items and their effects. */
+function previewServer(): FakeServer {
+	const server = fakeServer();
+	server.onChange("/memory/import/preview", (body) => {
+		const sent = (
+			body as { items: { id: string; destination: keyof typeof EFFECTS }[] }
+		).items;
+		const view = importView();
+		return {
+			...view,
+			more: 0,
+			binding: BINDING,
+			items: sent.map((choice) => ({
+				...(view.items.find((item) => item.id === choice.id) ?? view.items[0]),
+				choice: {
+					destination: choice.destination,
+					effect: EFFECTS[choice.destination],
+				},
+			})),
+		};
+	});
+	server.onChange("/memory/import/publish", {
+		counts: {
+			published_project: 1,
+			published_general: 0,
+			duplicate: 0,
+			retired: 0,
+			discarded: 0,
+		},
+	});
+	return server;
+}
+
+/** Mount the import screen, with an optional change of the list. */
+async function open(
+	server: FakeServer = previewServer(),
+	change?: (view: OwnerApiMemoryImport) => void,
+) {
+	if (change) {
+		const view = importView();
+		change(view);
+		server.onRead("/memory/import", view);
+	}
+	return mount(PATH, { server });
+}
+
+/** Select the items at these positions and open the preview. */
+async function preview(...positions: number[]): Promise<void> {
+	const boxes = allByRole("checkbox");
+	for (const position of positions) await click(boxes[position] as HTMLElement);
+	await click(byRole("button", "Preview import"));
+}
+
+/** Texts of the listed items. */
+function items(): string[] {
+	return Array.from(document.querySelectorAll(".vw-records > li"), (item) =>
+		textOf(item),
+	);
+}
+
+describe("memory import screen", () => {
+	it("reads the staged items of the project in the URL", async () => {
+		const { server } = await open();
+		expect(server.reads).toContain(`/memory/import?project=${PROJECT_A}`);
+		expect(byRole("heading", "Import").tagName).toBe("H1");
+		expect(mainText()).toContain("github.com/example/alpha");
+		expect(mainText()).toContain("4 more pending.");
+	});
+
+	it("shows each item with its text, origin, hint, client and expiry", async () => {
+		await open();
+		expect(items()).toEqual([
+			"When a commit message is written Use Conventional Commits. convention · Origin: notes.md · Agent hint: project · Client: client-importer · Expires: 2026-01-16 12:00 UTC Destination project general discard",
+			"When a language is selected Write the repository in English. decision · Origin: notes.md · Agent hint: general · Client: client-importer · Expires: 2026-01-16 12:00 UTC Destination project general discard",
+		]);
+	});
+
+	it("selects the destination of each item from the hint of the agent", async () => {
+		await open();
+		expect(
+			allByRole("combobox").map(
+				(select) => (select as HTMLSelectElement).value,
+			),
+		).toEqual(["project", "general"]);
+		expect(
+			byRole("combobox", "Destination of: When a language is selected"),
+		).toBeTruthy();
+	});
+
+	it("shows staged text as text, never as markup", async () => {
+		await open(previewServer(), (view) => {
+			const first = view.items[0];
+			if (!first) return;
+			first.condition = "<img src=x onerror=alert(1)>";
+			first.learning = "<script>alert(2)</script>";
+			first.origin = "<a href='https://example.test'>origin</a>";
+		});
+		const item = document.querySelector(".vw-records > li") as HTMLElement;
+		expect(item.querySelector("img,script,a")).toBe(null);
+		expect(item.textContent).toContain("<img src=x onerror=alert(1)>");
+	});
+
+	it("says when no item is staged, and hides the count of more items at zero", async () => {
+		await open(previewServer(), (view) => {
+			view.items = [];
+			view.more = 0;
+		});
+		expect(mainText()).toContain("No staged items.");
+		expect(mainText()).not.toContain("more pending");
+		expect(allByRole("button", "Preview import")).toHaveLength(0);
+	});
+
+	it("counts the selection and needs one item for a preview", async () => {
+		await open();
+		const button = byRole("button", "Preview import") as HTMLButtonElement;
+		expect(button.disabled).toBe(true);
+		expect(mainText()).toContain("0 items selected");
+		await click(allByRole("checkbox")[0] as HTMLElement);
+		expect(mainText()).toContain("1 item selected");
+		expect(button.disabled).toBe(false);
+	});
+
+	it("previews the selection with the destination that the owner selected", async () => {
+		const { server } = await open();
+		await choose(allByRole("combobox")[0] as HTMLElement, "discard");
+		await preview(0, 1);
+		expect(server.changes).toEqual([
+			{
+				path: "/memory/import/preview",
+				body: {
+					project: PROJECT_A,
+					epoch: EPOCH,
+					items: [
+						{ id: "d".repeat(32), destination: "discard" },
+						{ id: "f".repeat(32), destination: "general" },
+					],
+				},
+			},
+		]);
+		const heading = byRole("heading", "Preview import");
+		expect(heading.tagName).toBe("H1");
+		// The preview replaces the list, so its heading takes the focus.
+		expect(document.activeElement).toBe(heading);
+		expect(items()).toEqual([
+			"When a commit message is written Use Conventional Commits. convention · Origin: notes.md · Agent hint: project · Client: client-importer · Expires: 2026-01-16 12:00 UTC discard : Discard.",
+			"When a language is selected Write the repository in English. decision · Origin: notes.md · Agent hint: general · Client: client-importer · Expires: 2026-01-16 12:00 UTC general : Publish to general memory.",
+		]);
+	});
+
+	it.each([
+		["published_project", "Publish to the project."],
+		["published_general", "Publish to general memory."],
+		["discarded", "Discard."],
+		["duplicate", "Already a memory. Remove the staged item only."],
+		["retired", "Retired memory. Remove the staged item only."],
+	])("says the effect %s of a previewed item", async (effect, text) => {
+		const server = previewServer();
+		server.onChange("/memory/import/preview", {
+			...importView(),
+			binding: BINDING,
+			items: [
+				{
+					...importView().items[0],
+					choice: { destination: "project", effect },
+				},
+			],
+		});
+		await open(server);
+		await preview(0);
+		expect(items()[0]).toContain(`project : ${text}`);
+	});
+
+	it("publishes the preview with its binding and says the five counts", async () => {
+		const { server } = await open();
+		await preview(0);
+		expect(allByRole("checkbox")).toHaveLength(0);
+		const reads = server.reads.length;
+		await click(byRole("button", "Confirm import"));
+		expect(server.changes[1]).toEqual({
+			path: "/memory/import/publish",
+			body: {
+				project: PROJECT_A,
+				epoch: EPOCH,
+				items: [{ id: "d".repeat(32), destination: "project" }],
+				binding: BINDING,
+			},
+		});
+		expect(allByRole("status").map((status) => status.textContent)).toContain(
+			"Published 1 to the project and 0 to general memory, with 0 duplicate, 0 retired and 0 discarded.",
+		);
+		expect(byRole("heading", "Import")).toBeTruthy();
+		expect(server.reads.slice(reads)).toEqual([
+			`/memory/import?project=${PROJECT_A}`,
+		]);
+	});
+
+	it("needs a separate approval for general memory and sends it", async () => {
+		const { server } = await open();
+		await preview(1);
+		const approval = byRole(
+			"checkbox",
+			"I approve general memory for all projects.",
+		) as HTMLInputElement;
+		expect(approval.required).toBe(true);
+		expect(approval.checked).toBe(false);
+		await click(approval);
+		await click(byRole("button", "Confirm import"));
+		expect(server.changes[1]?.body).toMatchObject({
+			binding: BINDING,
+			confirm_general: true,
+		});
+	});
+
+	it("returns to the selection without a change", async () => {
+		const { server } = await open();
+		await preview(0);
+		await click(byRole("button", "Change the selection"));
+		expect(byRole("heading", "Import")).toBeTruthy();
+		expect(server.changes).toHaveLength(1);
+		expect(mainText()).toContain("1 item selected");
+	});
+
+	it.each([
+		[
+			"import_invalid",
+			400,
+			{},
+			"Select 1 to 25 items and confirm general memory separately.",
+		],
+		["import_form_used", 403, {}, "This form expired or was already used."],
+		["import_suspended", 409, {}, "The project is suspended. Nothing changed."],
+		[
+			"import_changed",
+			412,
+			{},
+			"The selection changed, expired or was already processed. Review the current list.",
+		],
+		[
+			"import_capacity",
+			507,
+			{ limit: "active_entries" },
+			"Import stopped at the active_entries limit. Nothing changed.",
+		],
+		[
+			"unavailable",
+			503,
+			{},
+			"The service is not available now. Nothing changed. Try again.",
+		],
+	])(
+		"returns to the current list and says why the publication was refused with %s",
+		async (code, status, extra, text) => {
+			const server = previewServer();
+			server.onChange("/memory/import/publish", () =>
+				refused(code, status, extra),
+			);
+			await open(server);
+			await preview(0);
+			const reads = server.reads.length;
+			await click(byRole("button", "Confirm import"));
+			expect(byRole("alert").textContent).toBe(text);
+			expect(byRole("heading", "Import")).toBeTruthy();
+			expect(server.reads.length).toBe(reads + 1);
+		},
+	);
+
+	it("says why the preview was refused and reads the list again", async () => {
+		const server = previewServer();
+		server.onChange("/memory/import/preview", () =>
+			refused("import_changed", 412),
+		);
+		await open(server);
+		await click(allByRole("checkbox")[0] as HTMLElement);
+		const reads = server.reads.length;
+		await click(byRole("button", "Preview import"));
+		expect(byRole("alert").textContent).toContain("The selection changed");
+		expect(byRole("heading", "Import")).toBeTruthy();
+		expect(server.reads.length).toBe(reads + 1);
+	});
+
+	it("keeps the preview when the publication did not reach the server", async () => {
+		const server = previewServer();
+		server.onChange("/memory/import/publish", () =>
+			failed({ kind: "offline" }),
+		);
+		await open(server);
+		await preview(0);
+		await click(byRole("button", "Confirm import"));
+		expect(byRole("alert").textContent).toBe(
+			"You are offline. Nothing changed. Try again.",
+		);
+		expect(byRole("heading", "Preview import")).toBeTruthy();
+	});
+
+	it("shows a running publication and sends one request for two clicks", async () => {
+		const server = previewServer();
+		const held = gate();
+		server.onChange("/memory/import/publish", held.answer);
+		await open(server);
+		await preview(0);
+		const button = byRole("button", "Confirm import") as HTMLButtonElement;
+		await click(button);
+		expect(button.disabled).toBe(true);
+		expect(button.textContent).toBe("Working…");
+		button.disabled = false;
+		await click(button);
+		expect(
+			server.changes.filter(
+				(change) => change.path === "/memory/import/publish",
+			),
+		).toHaveLength(1);
+		held.open({
+			counts: {
+				published_project: 1,
+				published_general: 0,
+				duplicate: 0,
+				retired: 0,
+				discarded: 0,
+			},
+		});
+		await settle();
+		expect(byRole("heading", "Import")).toBeTruthy();
+	});
+
+	it("limits a selection to 25 items", async () => {
+		await open(previewServer(), (view) => {
+			const first = view.items[0];
+			if (!first) return;
+			view.items = Array.from({ length: 26 }, (_, index) => ({
+				...first,
+				id: index.toString(16).padStart(32, "0"),
+			}));
+		});
+		for (const box of allByRole("checkbox")) await click(box);
+		expect(mainText()).toContain("26 items selected");
+		expect(
+			(byRole("button", "Preview import") as HTMLButtonElement).disabled,
+		).toBe(true);
+	});
+
+	it("shows each text in Spanish", async () => {
+		document.documentElement.lang = "es";
+		await open();
+		expect(byRole("heading", "Importación")).toBeTruthy();
+	});
+});

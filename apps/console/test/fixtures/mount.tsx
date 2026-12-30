@@ -27,7 +27,12 @@ export interface Mounted {
 	root: HTMLElement;
 	/** Remove the application from the document. */
 	unmount(): Promise<void>;
+	/** Wait until the next load of the visible screen ended. It needs a `pollInterval`. */
+	poll(): Promise<void>;
 }
+
+/** Root of the application that the last mount made. The next mount removes it first. */
+let mounted: HTMLElement | null = null;
 
 /** Options of a mount. */
 export interface MountOptions {
@@ -53,6 +58,13 @@ export async function mount(
 	options: MountOptions = {},
 ): Promise<Mounted> {
 	const control = (window as unknown as TestWindow).happyDOM;
+	// An application from an earlier mount must not keep its timers and listeners.
+	if (mounted) {
+		const old = mounted;
+		await act(async () => {
+			render(null, old);
+		});
+	}
 	control.setURL(`${ORIGIN}${path}`);
 	control.setViewport({ width: options.width ?? 1440, height: 900 });
 	document.body.innerHTML = '<div id="app"></div>';
@@ -65,9 +77,19 @@ export async function mount(
 		);
 	});
 	await settle();
+	mounted = root;
 	return {
 		server,
 		root,
+		/** Wait one interval, then let the load and its render settle. */
+		async poll() {
+			if (!options.pollInterval) throw new Error("This mount does not poll");
+			const wait = options.pollInterval + 15;
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, wait));
+			});
+			await settle();
+		},
 		/** Unmount and let the cleanup effects run. */
 		async unmount() {
 			await act(async () => {
@@ -77,14 +99,26 @@ export async function mount(
 	};
 }
 
+/** Text of an element, with one space between its text nodes, as a screen reader reads it. */
+function spokenText(element: Element): string {
+	const parts: string[] = [];
+	const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+	for (let node = walker.nextNode(); node; node = walker.nextNode())
+		parts.push(node.textContent ?? "");
+	return parts.join(" ");
+}
+
+/** Text content of an element with single spaces, also when the element has a label. */
+export function textOf(element: Element): string {
+	return spokenText(element).replace(/\s+/g, " ").trim();
+}
+
 /** Accessible name of an element: its label, else its text with single spaces. */
 export function nameOf(element: Element): string {
 	const labelled = element.getAttribute("aria-labelledby");
+	const target = labelled ? document.getElementById(labelled) : null;
 	const label =
-		element.getAttribute("aria-label") ??
-		(labelled ? document.getElementById(labelled)?.textContent : null) ??
-		element.textContent ??
-		"";
+		element.getAttribute("aria-label") ?? spokenText(target ?? element);
 	return label.replace(/\s+/g, " ").trim();
 }
 

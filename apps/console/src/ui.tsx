@@ -100,6 +100,8 @@ interface HeadingProps {
 	lead?: string;
 	/** Live data of the screen, for the data age mark. */
 	live?: Live<unknown>;
+	/** Take the focus when the heading mounts, for a step that replaces the screen content. */
+	focus?: boolean;
 	/** Controls at the end of the heading row. */
 	children?: ComponentChildren;
 }
@@ -112,9 +114,11 @@ export function Heading(props: HeadingProps): JSX.Element {
 	const services = useConsole();
 	const translator = useTranslator();
 	const title = useRef<HTMLHeadingElement>(null);
+	const take = useRef(services.takeHeadingFocus);
+	const forced = useRef(props.focus === true);
 	useEffect(() => {
-		if (services.takeHeadingFocus()) title.current?.focus();
-	}, [services]);
+		if (take.current() || forced.current) title.current?.focus();
+	}, []);
 	const failure = props.live?.state.failure;
 	return (
 		<div class="vw-heading">

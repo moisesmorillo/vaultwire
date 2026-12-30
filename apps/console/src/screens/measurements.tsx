@@ -257,14 +257,17 @@ function Measurements({ view }: { view: MeasurementResponse }): JSX.Element {
 										<td>
 											{client.poll_cadence_incomplete
 												? translator.t("measure.interval.outOfOrder")
-												: translator.t("measure.interval", {
-														min:
-															client.minimum_poll_interval_ms ??
-															translator.t("measure.interval.unknown"),
-														max:
-															client.maximum_poll_interval_ms ??
-															translator.t("measure.interval.unknown"),
-													})}
+												: client.minimum_poll_interval_ms === null &&
+														client.maximum_poll_interval_ms === null
+													? translator.t("measure.interval.unknown")
+													: translator.t("measure.interval", {
+															min:
+																client.minimum_poll_interval_ms ??
+																translator.t("measure.interval.unknown"),
+															max:
+																client.maximum_poll_interval_ms ??
+																translator.t("measure.interval.unknown"),
+														})}
 										</td>
 									</tr>
 								))}
