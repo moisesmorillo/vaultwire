@@ -67,6 +67,7 @@ describe("Vaultwire product labels and package names", () => {
 	it("uses Vaultwire in current plugin and owner-facing labels", () => {
 		const settings = repositoryText("apps/plugin/src/settings.ts");
 		const plugin = repositoryText("apps/plugin/src/main.ts");
+		const pluginTexts = repositoryText("apps/plugin/src/ui/texts.ts");
 		const ownerShell = repositoryText(
 			"apps/worker/src/transport/owner-pages/shell.ts",
 		);
@@ -79,12 +80,12 @@ describe("Vaultwire product labels and package names", () => {
 		);
 		const readme = repositoryText("README.md");
 
-		expect(settings).toContain('text: "Vaultwire"');
+		expect(settings).toContain('"vw-h1 vw-plug-title", "Vaultwire"');
 		expect(settings).toContain("https://vaultwire.mmorillo.dev");
 		expect(plugin).toContain(
 			'DEFAULT_SERVER_URL = "https://vaultwire.mmorillo.dev"',
 		);
-		expect(plugin).toContain("Vaultwire kept your version");
+		expect(pluginTexts).toContain("Vaultwire kept your version");
 		expect(ownerShell).toContain("Vaultwire · Owner console</title>");
 		expect(ownerShell).toContain(">Vaultwire</div>");
 		expect(consent).toContain("· Vaultwire</title>");
