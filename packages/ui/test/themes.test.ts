@@ -202,3 +202,24 @@ describe("theme CSS", () => {
 		);
 	});
 });
+
+/** Opacity of `--vw-edge`, the border of a form control. Must match the token sheet. */
+const EDGE_ALPHA = 0.72;
+
+describe("form control border", () => {
+	it("measures the edge that the token sheet declares", () => {
+		expect(BASE_TOKENS_CSS).toContain(
+			`--vw-edge:color-mix(in srgb,var(--vw-muted) ${EDGE_ALPHA * 100}%,transparent)`,
+		);
+	});
+
+	it.each(THEMES.map((theme) => [theme.id, theme] as const))(
+		"has a contrast of 3 or more with the surface around it in %s",
+		(_id, theme) => {
+			for (const surface of [theme.colors.bg, theme.colors.panel]) {
+				const edge = compositeHex(theme.colors.muted, surface, EDGE_ALPHA);
+				expect(contrastRatio(edge, surface), surface).toBeGreaterThanOrEqual(3);
+			}
+		},
+	);
+});

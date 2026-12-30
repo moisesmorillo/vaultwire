@@ -10,6 +10,8 @@ web
 
 One owner who hosts Vaultwire on a personal Cloudflare account. The owner uses Obsidian on a Mac, an iPad and an iPhone, and connects AI agents (ChatGPT and other MCP clients) to the vault. The owner opens the console from each of those devices to check sync, approve a client, revoke access or get a backup.
 
+The owner is the only user and is an expert. The interface needs no first-use guide. The most frequent jobs in the console are to approve or revoke access, and to do backups and maintenance.
+
 ## Product Purpose
 
 Vaultwire keeps one Obsidian vault in step across the owner's devices and lets AI agents read, search and edit notes with the owner's consent. Success is that the owner trusts the vault state and can see and control every client that touches it.
@@ -31,7 +33,7 @@ Self-hosted sync with strict safety rules: each change is conditional on the exa
 - Consent pages run no script. The note bridge allows one script, fixed by a hash in its Content Security Policy.
 - The plugin keeps the native Obsidian settings controls and must not change the look of Obsidian or of other plugins.
 - The interface shows only data that the server has. It never shows an invented metric, percentage or history.
-- Interface text is English.
+- Interface text exists in English (the default) and Spanish, on each surface. The browser or Obsidian selects the language, and the owner can change it. A new language is one text file for each surface.
 - Terms: vault, client, device, agent, grant, revision, conflict copy, coexistence mode.
 
 ## Brand Commitments

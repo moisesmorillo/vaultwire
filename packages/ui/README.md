@@ -41,3 +41,32 @@ Without a `data-vw-theme` attribute, a web page uses Nox on a dark system and Al
 - Each class starts with `vw-`. Each state class starts with `is-`.
 - A component holds no color literal. It reads colors through the tokens.
 - Keep the fallback for a browser without `backdrop-filter` and the `prefers-reduced-motion` rule.
+
+## Languages
+
+`@vaultwire/ui` has the language registry (`LOCALES`), not the texts. Each surface owns a catalog.
+
+```ts
+import { defineCatalog, translate } from "@vaultwire/ui";
+
+const TEXTS = defineCatalog(
+	{ approve: "Approve access", greeting: "Hello, {name}" },
+	{ es: { approve: "Aprobar acceso", greeting: "Hola, {name}" } },
+);
+translate(TEXTS, "es", "greeting", { name: "Ana" });
+```
+
+- `translate` gives plain text. Escape it for HTML, or use it as a text node.
+- `negotiateLocale` selects the language from an `Accept-Language` header, for a page without script.
+- The cookie `vw-locale` holds the language that the owner selected. The cookie `vw-theme` holds the theme.
+- Each surface has a test that expects `catalogProblems(TEXTS)` to be empty.
+
+To add a language, add one line to `LOCALES` in `src/i18n.ts`. The type check then names each catalog that needs the new texts.
+
+## Rules from the design review
+
+Tests keep these rules:
+
+- A form control border uses `--vw-edge`, with a contrast of 3 or more with the surface around it.
+- No blurred color glow without an offset. Use a neutral shadow for elevation.
+- No halo that fades a theme color to transparent. The page background is plain.

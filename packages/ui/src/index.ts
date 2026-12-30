@@ -10,6 +10,21 @@ export {
 } from "@ui/bundles";
 export { contrastRatio, relativeLuminance } from "@ui/contrast";
 export {
+	type Catalog,
+	catalogProblems,
+	DEFAULT_LOCALE_ID,
+	defineCatalog,
+	findLocale,
+	isLocaleId,
+	LOCALE_COOKIE,
+	LOCALES,
+	type LocaleDefinition,
+	type LocaleId,
+	negotiateLocale,
+	selectPlural,
+	translate,
+} from "@ui/i18n";
+export {
 	ICON_NAMES,
 	ICON_PATHS,
 	type IconName,
@@ -22,6 +37,7 @@ export {
 	findTheme,
 	isThemeId,
 	THEME_COLOR_ROLES,
+	THEME_COOKIE,
 	THEMES,
 	type ThemeColorRole,
 	type ThemeDefinition,

@@ -7,7 +7,7 @@
 /** Page reset, body background and default type for a document that the design system owns. */
 export const WEB_BASE_CSS = `*{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:radial-gradient(ellipse at 58% -40%,var(--vw-ice),transparent 57%),var(--vw-bg);background-attachment:fixed;color:var(--vw-fg);min-height:100dvh;font:var(--vw-text-base)/1.45 var(--vw-font-sans);letter-spacing:-.012em;-webkit-font-smoothing:antialiased}
+body{margin:0;background:var(--vw-bg);color:var(--vw-fg);min-height:100dvh;font:var(--vw-text-base)/1.45 var(--vw-font-sans);letter-spacing:-.012em;-webkit-font-smoothing:antialiased}
 button,input,select,textarea{font:inherit;color:inherit;letter-spacing:inherit}
 h1,h2,h3,p,dl,dd,ul,ol{margin:0}
 ul,ol{padding:0;list-style:none}
