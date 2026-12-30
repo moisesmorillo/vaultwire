@@ -46,6 +46,7 @@ jobs:
           path: |
             apps/plugin/dist/manifest.json
             apps/plugin/dist/main.js
+            apps/plugin/dist/styles.css
           if-no-files-found: error
           retention-days: 1
           overwrite: false
@@ -100,7 +101,7 @@ jobs:
             assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
             download_dir="$(mktemp -d)"
             trap 'rm -rf "$download_dir"' EXIT
-            for file in apps/plugin/dist/manifest.json apps/plugin/dist/main.js; do
+            for file in apps/plugin/dist/manifest.json apps/plugin/dist/main.js apps/plugin/dist/styles.css; do
               name="$(basename "$file")"
               if printf '%s\n' "$assets" | grep -Fxq "$name"; then
                 gh release download "$tag" --pattern "$name" --dir "$download_dir"
@@ -118,7 +119,8 @@ jobs:
               --title "$tag" \
               --notes "Plugin release $tag." \
               apps/plugin/dist/manifest.json \
-              apps/plugin/dist/main.js
+              apps/plugin/dist/main.js \
+              apps/plugin/dist/styles.css
           fi
       - name: Record published compatibility entry on main
         shell: bash

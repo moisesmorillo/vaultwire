@@ -4,7 +4,7 @@
 
 Release Please checks Conventional Commits on `main` and opens or updates a release PR for each changed component. The plugin component uses tag `vaultwire-v<version>`. Its PR updates `apps/plugin/package.json` and `manifest.json`.
 
-The release workflow checks out the exact tag. It writes the compatibility entry from that tag's manifest before validation, build, and publication. The validator still requires the tag version to match `manifest.json`. The workflow uploads only `main.js` and `manifest.json`.
+The release workflow checks out the exact tag. It writes the compatibility entry from that tag's manifest before validation, build, and publication. The validator still requires the tag version to match `manifest.json`. The workflow uploads only `main.js`, `manifest.json` and `styles.css`. The build writes `styles.css` from the design system, and each of its rules is under the `.vaultwire-ui` class.
 
 The publish job installs the pinned Bun toolchain on its own runner. On a retry, it compares existing release assets byte for byte with the checked assets. It skips matching assets, uploads missing assets, and stops if any existing asset differs. This lets a partial publish retry reach compatibility recording without replacing a published file.
 

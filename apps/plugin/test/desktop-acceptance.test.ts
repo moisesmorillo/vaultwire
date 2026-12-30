@@ -1006,6 +1006,7 @@ if [ "$2" = "vault" ]; then printf '%s\\n' '${authorizedVaults()["dev-1"]}'; els
 			"/Users/test/vaults/vaultwire-dev",
 			'{"id":"vaultwire","version":"0.1.0"}',
 			"synthetic bundle",
+			"synthetic styles",
 			"/Users/test",
 		);
 		expect(script).toContain(
@@ -1087,9 +1088,14 @@ if [ "$2" = "vault" ]; then printf '%s\\n' '${authorizedVaults()["dev-1"]}'; els
 			"/Users/test/vaults/vaultwire-dev",
 			'{"id":"vaultwire","version":"0.1.0"}',
 			"synthetic bundle ".repeat(80_000),
+			".vaultwire-ui .vw-btn{cursor:pointer}".repeat(3_000),
 			"/Users/test",
 		);
 		expect(scripts.chunks.length).toBeGreaterThan(10);
+		expect(
+			scripts.chunks.filter((chunk) => chunk.includes("state.styles.push("))
+				.length,
+		).toBeGreaterThan(1);
 		for (const script of [
 			scripts.initialize,
 			...scripts.chunks,
@@ -1199,10 +1205,15 @@ if [ "$2" = "vault" ]; then printf '%s\\n' '${authorizedVaults()["dev-1"]}'; els
 			"/Users/test/vaults/vaultwire-dev",
 			'{"id":"vaultwire","version":"0.1.0"}',
 			"synthetic bundle",
+			"synthetic styles",
 			"/Users/test",
 		);
 		expect(script).toContain("OAB8INSTALL:");
 		expect(script).toContain("await adapter.read(mainFile)");
+		expect(script).toContain("await adapter.read(stylesFile)");
+		expect(script).toContain(
+			'[["manifest.json", manifestText], ["main.js", bundle], ["styles.css", styles]]',
+		);
 		expect(script.indexOf("app.plugins.enablePlugin(id)")).toBeLessThan(
 			script.indexOf("OAB8INSTALL:"),
 		);
@@ -1213,6 +1224,7 @@ if [ "$2" = "vault" ]; then printf '%s\\n' '${authorizedVaults()["dev-1"]}'; els
 			version: "0.1.0",
 			mainSha256: "a".repeat(64),
 			manifestSha256: "b".repeat(64),
+			stylesSha256: "d".repeat(64),
 		};
 		const result = { status: "passed", ...expected };
 		expect(
@@ -1230,12 +1242,28 @@ if [ "$2" = "vault" ]; then printf '%s\\n' '${authorizedVaults()["dev-1"]}'; els
 				expected,
 			),
 		).toThrow("Installed plugin artifact does not match the checked bundle");
+		expect(() =>
+			parseInstalledPluginArtifact(
+				`OAB8INSTALL:${JSON.stringify({ ...result, stylesSha256: "c".repeat(64) })}`,
+				expected,
+			),
+		).toThrow("Installed plugin artifact does not match the checked bundle");
+		const { stylesSha256: _withoutStyles, ...older } = result;
+		expect(() =>
+			parseInstalledPluginArtifact(
+				`OAB8INSTALL:${JSON.stringify(older)}`,
+				expected,
+			),
+		).toThrow("Plugin artifact verification was invalid");
 	});
 
 	it("keeps every differing plugin file before it writes the checked bundle", async () => {
 		const basePath = vaults["dev-1"];
 		const mainPath = ".obsidian/plugins/vaultwire/main.js";
 		const manifestPath = ".obsidian/plugins/vaultwire/manifest.json";
+		const stylesPath = ".obsidian/plugins/vaultwire/styles.css";
+		const oldStyles = ".vaultwire-ui .old{color:inherit}";
+		const checkedStyles = ".vaultwire-ui .vw-btn{cursor:pointer}";
 		const oldPluginFile = ".obsidian/plugins/example-plugin/data.json";
 		const firstBackup = `${mainPath}.oab-8.8-backup`;
 		const manifestText = '{"id":"vaultwire","version":"0.1.0"}';
@@ -1245,6 +1273,7 @@ if [ "$2" = "vault" ]; then printf '%s\\n' '${authorizedVaults()["dev-1"]}'; els
 			[mainPath, oldBundle],
 			[firstBackup, "earlier bundle"],
 			[manifestPath, manifestText],
+			[stylesPath, oldStyles],
 			[oldPluginFile, '{"legacy":"untouched"}'],
 		]);
 		const folders = new Set([
@@ -1287,6 +1316,7 @@ if [ "$2" = "vault" ]; then printf '%s\\n' '${authorizedVaults()["dev-1"]}'; els
 			basePath,
 			manifestText,
 			checkedBundle,
+			checkedStyles,
 			"/Users/test",
 		);
 		await (
@@ -1307,8 +1337,11 @@ if [ "$2" = "vault" ]; then printf '%s\\n' '${authorizedVaults()["dev-1"]}'; els
 			version: "0.1.0",
 			mainSha256: createHash("sha256").update(checkedBundle).digest("hex"),
 			manifestSha256: createHash("sha256").update(manifestText).digest("hex"),
+			stylesSha256: createHash("sha256").update(checkedStyles).digest("hex"),
 		};
 		expect(parseInstalledPluginArtifact(output, expected)).toEqual(expected);
+		expect(files.get(stylesPath)).toBe(checkedStyles);
+		expect(files.get(`${stylesPath}.oab-8.8-backup`)).toBe(oldStyles);
 		expect(files.get(firstBackup)).toBe("earlier bundle");
 		const preservedCurrentPath = `${mainPath}.oab-8.8-backup-${createHash("sha256").update(oldBundle).digest("hex")}`;
 		expect(files.get(preservedCurrentPath)).toBe(oldBundle);
