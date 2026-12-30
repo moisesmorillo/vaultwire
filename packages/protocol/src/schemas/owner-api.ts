@@ -1,0 +1,379 @@
+/**
+ * Contracts of the owner console API `/owner/api/v1/*`. The browser application of the owner
+ * console reads and changes the service only through these bodies. Every route is behind
+ * Cloudflare Access and the canonical service origin. Every change also needs the same origin
+ * and one CSRF state from `POST /owner/api/v1/csrf`, sent in the {@link OWNER_API_CSRF_HEADER}
+ * header. A state works one time, for ten minutes, in the browser that requested it.
+ * @packageDocumentation
+ */
+import {
+	ClientPageCursorSchema,
+	ListClientGrantsResultSchema,
+	OwnerClientSchema,
+} from "@protocol/schemas/auth";
+import {
+	BlobGcPreviewSchema,
+	BlobGcStatusSchema,
+} from "@protocol/schemas/blob-gc";
+import { EpochSchema } from "@protocol/schemas/etag";
+import {
+	ExportFailureSchema,
+	ExportSnapshotsSchema,
+} from "@protocol/schemas/export";
+import { MemoryProjectIdSchema } from "@protocol/schemas/memory";
+import {
+	MEMORY_IMPORT_SELECTION_MAX,
+	MEMORY_RECORD_SELECTION_MAX,
+	MemoryOwnerActionSchema,
+	MemoryOwnerIssuesSchema,
+	MemoryOwnerRevisionSchema,
+	MemoryOwnerStateSchema,
+	MemoryRecordRefSchema,
+} from "@protocol/schemas/memory-owner";
+import { z } from "zod";
+
+/** Path prefix of every owner console API route. */
+export const OWNER_API_PREFIX = "/owner/api/v1";
+
+/** Request header that carries the one-use CSRF state of a change. */
+export const OWNER_API_CSRF_HEADER = "x-vaultwire-csrf";
+
+/**
+ * Stable code of each API error. The application selects its translated text by the code. The
+ * English `message` of the body is the text of the retired server pages.
+ * - `unauthorized` 401, `forbidden` 403, `not_found` 404, `unavailable` 503.
+ * - `invalid_form` 400: the body, the CSRF header or the browser cookie is absent or malformed.
+ * - `csrf_rejected` 403: the CSRF state is unknown, used or older than ten minutes.
+ * - Clients: `invalid_client_name` 400, `client_not_found` 404, `client_removal_blocked` 409,
+ *   `oauth_cleanup_unavailable` 503.
+ * - Memory actions: `invalid_action` 400, `invalid_budget` 400, `confirm_zero_required` 400,
+ *   `alias_gone`, `project_gone`, `grant_gone`, `conflict_gone` and `memory_state_unavailable`
+ *   404, `project_in_use` 409, `stale_revision` 412.
+ * - Records: `invalid_selection` 400, `form_used` 403, `project_suspended` 409,
+ *   `records_changed` 412.
+ * - Import: `import_invalid` 400, `import_form_used` 403, `import_suspended` 409,
+ *   `import_changed` 412, `import_capacity` 507 with the `limit` name.
+ */
+export const OwnerApiErrorCodeSchema = z.enum([
+	"unauthorized",
+	"forbidden",
+	"not_found",
+	"unavailable",
+	"invalid_form",
+	"csrf_rejected",
+	"invalid_client_name",
+	"client_not_found",
+	"client_removal_blocked",
+	"oauth_cleanup_unavailable",
+	"invalid_action",
+	"invalid_budget",
+	"confirm_zero_required",
+	"alias_gone",
+	"project_gone",
+	"grant_gone",
+	"conflict_gone",
+	"memory_state_unavailable",
+	"project_in_use",
+	"stale_revision",
+	"invalid_selection",
+	"form_used",
+	"project_suspended",
+	"records_changed",
+	"import_invalid",
+	"import_form_used",
+	"import_suspended",
+	"import_changed",
+	"import_capacity",
+]);
+
+/**
+ * Error body of every API route, except the blob collection failure, which keeps its
+ * `BlobGcOperationFailureSchema` body with status 503. `limit` is present only for
+ * `import_capacity`.
+ */
+export const OwnerApiErrorSchema = z
+	.object({
+		code: OwnerApiErrorCodeSchema,
+		message: z.string().min(1).max(512),
+		limit: z.string().min(1).max(64).optional(),
+	})
+	.strict();
+
+/**
+ * Body of `GET /session`: the service facts of the sidebar and the features of the deployment.
+ * `host` is `null` when the service origin does not parse. It holds no identity and no secret.
+ */
+export const OwnerApiSessionSchema = z
+	.object({
+		service: z
+			.object({
+				host: z.string().min(1).max(255).nullable(),
+				worker_version: z.string().min(1).max(64),
+			})
+			.strict(),
+		memory_enabled: z.boolean(),
+	})
+	.strict();
+
+/** Body of `POST /csrf`: one new CSRF state. It replaces each earlier state of the browser. */
+export const OwnerApiCsrfSchema = z.object({ csrf: z.uuid() }).strict();
+
+/** Body of `POST /clients/:clientId/rename`. The server stores the trimmed name. */
+export const OwnerApiRenameRequestSchema = z
+	.object({ name: z.string().trim().min(1).max(80) })
+	.strict();
+
+/** Body of each successful change that has no other result. */
+export const OwnerApiDoneSchema = z.object({ ok: z.literal(true) }).strict();
+
+/**
+ * Body of `GET /clients/:clientId/grants`: one grant page and the client that owns it.
+ * `client` is `null` when the listing does not have the client. That is not an error.
+ */
+export const OwnerApiClientGrantsSchema =
+	ListClientGrantsResultSchema.safeExtend({
+		client: OwnerClientSchema.nullable(),
+	}).strict();
+
+/** Query of the two paged client reads. */
+export const OwnerApiPageQuerySchema = z
+	.object({ cursor: ClientPageCursorSchema.optional() })
+	.strict();
+
+/**
+ * Body of `GET /exports`. `next_run` is the next full UTC hour. `snapshots` are the completed
+ * exports, newest first. `failed` holds the failed exports. An export that still runs is in
+ * neither list.
+ */
+export const OwnerApiExportsSchema = z
+	.object({
+		next_run: z.iso.datetime(),
+		snapshots: ExportSnapshotsSchema,
+		failed: z.array(
+			z
+				.object({
+					created_at: z.iso.datetime(),
+					kind: z.union([ExportFailureSchema.shape.kind, z.literal("unknown")]),
+				})
+				.strict(),
+		),
+	})
+	.strict();
+
+/** Body of `GET /blob-gc`: the dry-run inventory and the durable state of the collection. */
+export const OwnerApiBlobGcSchema = z
+	.object({ preview: BlobGcPreviewSchema, status: BlobGcStatusSchema })
+	.strict();
+
+/** Most conflicts and quarantine paths in one memory body. */
+const MEMORY_LIST_MAX = 64;
+
+/**
+ * Body of `GET /memory`, read in one transaction: the owner state with its revision, the count
+ * of staged import items by project, the open issues with the budget use, the open conflicts
+ * and the quarantine paths. Each stored string is unescaped text.
+ */
+export const OwnerApiMemorySchema = z
+	.object({
+		state: MemoryOwnerStateSchema,
+		imports: z.record(
+			MemoryProjectIdSchema,
+			z.number().int().positive().safe(),
+		),
+		issues: MemoryOwnerIssuesSchema,
+		/** `default` while the owner never set a semantic budget. */
+		budget_source: z.enum(["default", "owner"]),
+		conflicts: z
+			.array(
+				z
+					.object({
+						conflict_id: z.string().min(1),
+						project_id: z.string().min(1),
+						path: z.string(),
+						/** Creation time in Unix milliseconds. */
+						created_at: z.number().int().nonnegative().safe(),
+					})
+					.strict(),
+			)
+			.max(MEMORY_LIST_MAX),
+		quarantine: z
+			.object({
+				paths: z.array(z.string()).max(MEMORY_LIST_MAX),
+				/** Whether the folder holds more files than `paths`. */
+				more: z.boolean(),
+			})
+			.strict(),
+	})
+	.strict();
+
+/**
+ * Body of `POST /memory/actions`: one owner action at the owner revision that the screen showed.
+ * `confirm_zero` approves a budget that turns semantic recall off.
+ */
+export const OwnerApiMemoryActionRequestSchema = z
+	.object({
+		action: MemoryOwnerActionSchema,
+		confirm_zero: z.boolean().default(false),
+	})
+	.strict();
+
+/** Scope of memory records: a project ID or general memory. */
+const RecordScopeSchema = z.union([
+	MemoryProjectIdSchema,
+	z.literal("general"),
+]);
+
+/**
+ * Body of `GET /memory/records?scope=` and of a deletion preview: the current records of one
+ * scope, newest first, as unescaped text. `complete` is `false` while the server checks the notes
+ * again. `suppressed` counts the records that recall skips.
+ */
+export const OwnerApiMemoryRecordsSchema = z
+	.object({
+		scope: z.string().min(1),
+		label: z.string(),
+		suspended: z.boolean(),
+		epoch: EpochSchema,
+		complete: z.boolean(),
+		suppressed: z.number().int().nonnegative().safe(),
+		records: z.array(
+			z
+				.object({
+					memory_id: z.string().min(1),
+					ledger_rev: z.number().int().nonnegative().safe(),
+					kind: z.string(),
+					condition: z.string(),
+					learning: z.string(),
+					/** Time of the first capture in Unix milliseconds. */
+					learned_at: z.number().int().nonnegative().safe(),
+					writer: z.string(),
+				})
+				.strict(),
+		),
+	})
+	.strict();
+
+/**
+ * Body of `POST /memory/records/preview` and `POST /memory/records/delete`: from 1 through 64
+ * different records of one scope, each at the ledger revision that the owner saw.
+ */
+export const OwnerApiRecordSelectionSchema = z
+	.object({
+		scope: RecordScopeSchema,
+		epoch: EpochSchema,
+		items: z
+			.array(MemoryRecordRefSchema)
+			.min(1)
+			.max(MEMORY_RECORD_SELECTION_MAX)
+			.refine(
+				(items) =>
+					new Set(items.map((item) => item.memory_id)).size === items.length,
+			),
+	})
+	.strict();
+
+/** Result of a deletion: the number of deleted records. */
+export const OwnerApiRecordsDeletedSchema = z
+	.object({
+		deleted: z.number().int().positive().max(MEMORY_RECORD_SELECTION_MAX),
+	})
+	.strict();
+
+/** Count of import items with one outcome. */
+const ImportCountSchema = z
+	.number()
+	.int()
+	.nonnegative()
+	.max(MEMORY_IMPORT_SELECTION_MAX);
+
+/** Outcome counts of one import publication. No count carries staged text. */
+export const OwnerApiImportCountsSchema = z
+	.object({
+		published_project: ImportCountSchema,
+		published_general: ImportCountSchema,
+		duplicate: ImportCountSchema,
+		retired: ImportCountSchema,
+		discarded: ImportCountSchema,
+	})
+	.strict();
+
+/**
+ * Body of `GET /memory/import?project=` and of an import preview: the oldest staged items of one
+ * project as unescaped text. `more` counts the items that wait past this list. A preview adds
+ * the `choice` of each selected item and the `binding` digest of the exact selection.
+ */
+export const OwnerApiMemoryImportSchema = z
+	.object({
+		project: MemoryProjectIdSchema,
+		label: z.string(),
+		epoch: EpochSchema,
+		items: z.array(
+			z
+				.object({
+					id: z.string().min(1),
+					kind: z.string(),
+					condition: z.string(),
+					learning: z.string(),
+					origin: z.string(),
+					client: z.string(),
+					hint: z.string(),
+					/** Expiry time in Unix milliseconds. */
+					expires_at: z.number().int().nonnegative().safe(),
+					choice: z
+						.object({
+							destination: z.enum(["project", "general", "discard"]),
+							effect: OwnerApiImportCountsSchema.keyof(),
+						})
+						.strict()
+						.optional(),
+				})
+				.strict(),
+		),
+		more: z.number().int().nonnegative().safe(),
+		binding: z
+			.string()
+			.regex(/^[0-9a-f]{64}$/)
+			.optional(),
+	})
+	.strict();
+
+/** Result of `POST /memory/import/publish`. */
+export const OwnerApiImportResultSchema = z
+	.object({ counts: OwnerApiImportCountsSchema })
+	.strict();
+
+/** Result of `POST /memory/actions`: the new owner revision. */
+export const OwnerApiMemoryActionResultSchema = z
+	.object({ owner_revision: MemoryOwnerRevisionSchema })
+	.strict();
+
+/** Code of one owner console API error. */
+export type OwnerApiErrorCode = z.infer<typeof OwnerApiErrorCodeSchema>;
+/** Error body of an owner console API route. */
+export type OwnerApiError = z.infer<typeof OwnerApiErrorSchema>;
+/** Service facts and features of the deployment. */
+export type OwnerApiSession = z.infer<typeof OwnerApiSessionSchema>;
+/** One new CSRF state. */
+export type OwnerApiCsrf = z.infer<typeof OwnerApiCsrfSchema>;
+/** One grant page and its client. */
+export type OwnerApiClientGrants = z.infer<typeof OwnerApiClientGrantsSchema>;
+/** Completed and failed exports with the next run. */
+export type OwnerApiExports = z.infer<typeof OwnerApiExportsSchema>;
+/** Blob dry run and durable collection state. */
+export type OwnerApiBlobGc = z.infer<typeof OwnerApiBlobGcSchema>;
+/** Memory administration facts of one transaction. */
+export type OwnerApiMemory = z.infer<typeof OwnerApiMemorySchema>;
+/** One owner action with the zero budget confirmation, before validation defaults. */
+export type OwnerApiMemoryActionRequest = z.input<
+	typeof OwnerApiMemoryActionRequestSchema
+>;
+/** Current records of one memory scope. */
+export type OwnerApiMemoryRecords = z.infer<typeof OwnerApiMemoryRecordsSchema>;
+/** Selected records of one scope at their observed revisions. */
+export type OwnerApiRecordSelection = z.infer<
+	typeof OwnerApiRecordSelectionSchema
+>;
+/** Outcome counts of one import publication. */
+export type OwnerApiImportCounts = z.infer<typeof OwnerApiImportCountsSchema>;
+/** Staged import items of one project, or the preview of a selection. */
+export type OwnerApiMemoryImport = z.infer<typeof OwnerApiMemoryImportSchema>;

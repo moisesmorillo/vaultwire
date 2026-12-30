@@ -1,0 +1,281 @@
+import {
+	OWNER_API_CSRF_HEADER,
+	OWNER_API_PREFIX,
+	OwnerApiBlobGcSchema,
+	OwnerApiClientGrantsSchema,
+	OwnerApiCsrfSchema,
+	OwnerApiErrorCodeSchema,
+	OwnerApiErrorSchema,
+	OwnerApiExportsSchema,
+	OwnerApiImportResultSchema,
+	OwnerApiMemoryActionRequestSchema,
+	OwnerApiMemoryImportSchema,
+	OwnerApiMemoryRecordsSchema,
+	OwnerApiMemorySchema,
+	OwnerApiRecordSelectionSchema,
+	OwnerApiRecordsDeletedSchema,
+	OwnerApiRenameRequestSchema,
+	OwnerApiSessionSchema,
+} from "@vaultwire/protocol";
+import { describe, expect, it } from "vitest";
+
+/** Synthetic opaque project ID. */
+const PROJECT = "a".repeat(32);
+/** Synthetic vault epoch. */
+const EPOCH = "e".repeat(32);
+/** Synthetic UUIDv7 memory ID. */
+const MEMORY_ID = "0190a5d2-7c4e-7a3b-8f00-0123456789ab";
+
+describe("owner console API contracts", () => {
+	it("names one route prefix and one CSRF header", () => {
+		expect(OWNER_API_PREFIX).toBe("/owner/api/v1");
+		expect(OWNER_API_CSRF_HEADER).toBe("x-vaultwire-csrf");
+	});
+
+	it("accepts an error with a known code and refuses unknown codes and fields", () => {
+		expect(
+			OwnerApiErrorSchema.parse({
+				code: "unauthorized",
+				message: "Unauthorized",
+			}),
+		).toEqual({ code: "unauthorized", message: "Unauthorized" });
+		expect(
+			OwnerApiErrorSchema.safeParse({
+				code: "import_capacity",
+				message: "Import stopped at the archive limit. Nothing changed.",
+				limit: "archive",
+			}).success,
+		).toBe(true);
+		expect(
+			OwnerApiErrorSchema.safeParse({ code: "other", message: "x" }).success,
+		).toBe(false);
+		expect(
+			OwnerApiErrorSchema.safeParse({
+				code: "unauthorized",
+				message: "Unauthorized",
+				detail: "x",
+			}).success,
+		).toBe(false);
+		expect(OwnerApiErrorCodeSchema.options).toContain("stale_revision");
+	});
+
+	it("describes the session without a secret", () => {
+		const session = {
+			service: { host: "service.test", worker_version: "1.2.3" },
+			memory_enabled: true,
+		};
+		expect(OwnerApiSessionSchema.parse(session)).toEqual(session);
+		expect(
+			OwnerApiSessionSchema.safeParse({ ...session, owner_subject: "x" })
+				.success,
+		).toBe(false);
+		expect(
+			OwnerApiSessionSchema.parse({
+				service: { host: null, worker_version: "1.2.3" },
+				memory_enabled: false,
+			}).service.host,
+		).toBeNull();
+	});
+
+	it("carries one CSRF state as a UUID", () => {
+		expect(
+			OwnerApiCsrfSchema.safeParse({ csrf: crypto.randomUUID() }).success,
+		).toBe(true);
+		expect(OwnerApiCsrfSchema.safeParse({ csrf: "abc" }).success).toBe(false);
+	});
+
+	it("trims a new client name and refuses an empty or long name", () => {
+		expect(OwnerApiRenameRequestSchema.parse({ name: " Laptop " })).toEqual({
+			name: "Laptop",
+		});
+		expect(OwnerApiRenameRequestSchema.safeParse({ name: "   " }).success).toBe(
+			false,
+		);
+		expect(
+			OwnerApiRenameRequestSchema.safeParse({ name: "x".repeat(81) }).success,
+		).toBe(false);
+	});
+
+	it("allows an unknown client beside its grant page", () => {
+		expect(
+			OwnerApiClientGrantsSchema.parse({
+				client: null,
+				grants: [],
+				next_cursor: null,
+			}).client,
+		).toBeNull();
+	});
+
+	it("lists completed and failed exports with the next run", () => {
+		const exports = {
+			next_run: "2026-12-30T13:00:00.000Z",
+			snapshots: [
+				{
+					epoch: EPOCH,
+					created_at: "2026-12-30T12:00:00.000Z",
+					size: 12,
+					download_url: "/owner/exports/x/y/download",
+				},
+			],
+			failed: [
+				{
+					created_at: "2026-12-30T11:00:00.000Z",
+					kind: "export_limit_exceeded",
+				},
+				{ created_at: "2026-12-30T10:00:00.000Z", kind: "unknown" },
+			],
+		};
+		expect(OwnerApiExportsSchema.parse(exports)).toEqual(exports);
+		expect(
+			OwnerApiExportsSchema.safeParse({
+				...exports,
+				failed: [{ created_at: "2026-12-30T11:00:00.000Z", kind: "other" }],
+			}).success,
+		).toBe(false);
+	});
+
+	it("pairs the blob dry run with the durable status", () => {
+		expect(
+			OwnerApiBlobGcSchema.safeParse({
+				preview: { count: 2, bytes: 17 },
+				status: {
+					phase: "idle",
+					marked_count: 0,
+					marked_bytes: 0,
+					delete_state: "idle",
+					failure: null,
+				},
+			}).success,
+		).toBe(true);
+	});
+
+	it("holds the page-only memory facts beside the owner state", () => {
+		const memory = {
+			state: {
+				projects: [],
+				owner_revision: 3,
+				grants: [],
+				budget: { daily_recalls: 1, monthly_recalls: 2 },
+			},
+			imports: { [PROJECT]: 2 },
+			issues: { issues: [], budget_use: null },
+			budget_source: "default",
+			conflicts: [
+				{
+					conflict_id: MEMORY_ID,
+					project_id: PROJECT,
+					path: "Agents/Memory/x.md",
+					created_at: 1,
+				},
+			],
+			quarantine: { paths: ["Agents/Memory/quarantine/a.md"], more: false },
+		};
+		expect(OwnerApiMemorySchema.parse(memory)).toEqual(memory);
+		expect(
+			OwnerApiMemorySchema.safeParse({ ...memory, budget_source: "other" })
+				.success,
+		).toBe(false);
+	});
+
+	it("wraps one owner action with the zero budget confirmation", () => {
+		const parsed = OwnerApiMemoryActionRequestSchema.parse({
+			action: {
+				action: "set_semantic_budget",
+				budget: { daily_recalls: 0, monthly_recalls: 0 },
+				expected_owner_revision: 1,
+			},
+		});
+		expect(parsed.confirm_zero).toBe(false);
+		expect(
+			OwnerApiMemoryActionRequestSchema.safeParse({
+				action: { action: "unknown", expected_owner_revision: 1 },
+			}).success,
+		).toBe(false);
+	});
+
+	it("bounds a record selection from 1 through 64 different records", () => {
+		const item = { memory_id: MEMORY_ID, ledger_rev: 1 };
+		expect(
+			OwnerApiRecordSelectionSchema.safeParse({
+				scope: "general",
+				epoch: EPOCH,
+				items: [item],
+			}).success,
+		).toBe(true);
+		expect(
+			OwnerApiRecordSelectionSchema.safeParse({
+				scope: PROJECT,
+				epoch: EPOCH,
+				items: [],
+			}).success,
+		).toBe(false);
+		expect(
+			OwnerApiRecordSelectionSchema.safeParse({
+				scope: "other",
+				epoch: EPOCH,
+				items: [item],
+			}).success,
+		).toBe(false);
+		expect(OwnerApiRecordsDeletedSchema.parse({ deleted: 2 })).toEqual({
+			deleted: 2,
+		});
+	});
+
+	it("lists record text with the facts of one scope", () => {
+		const records = {
+			scope: PROJECT,
+			label: "github.com/example/repo",
+			suspended: false,
+			epoch: EPOCH,
+			complete: true,
+			suppressed: 0,
+			records: [
+				{
+					memory_id: MEMORY_ID,
+					ledger_rev: 4,
+					kind: "decision",
+					condition: "When x",
+					learning: "Do y",
+					learned_at: 5,
+					writer: "Laptop",
+				},
+			],
+		};
+		expect(OwnerApiMemoryRecordsSchema.parse(records)).toEqual(records);
+	});
+
+	it("lists staged import items and the preview choice", () => {
+		const view = {
+			project: PROJECT,
+			label: "github.com/example/repo",
+			epoch: EPOCH,
+			more: 0,
+			binding: "b".repeat(64),
+			items: [
+				{
+					id: MEMORY_ID,
+					kind: "decision",
+					condition: "When x",
+					learning: "Do y",
+					origin: "notes",
+					client: "Laptop",
+					hint: "project",
+					expires_at: 9,
+					choice: { destination: "general", effect: "published_general" },
+				},
+			],
+		};
+		expect(OwnerApiMemoryImportSchema.parse(view)).toEqual(view);
+		expect(
+			OwnerApiImportResultSchema.parse({
+				counts: {
+					published_project: 1,
+					published_general: 0,
+					duplicate: 0,
+					retired: 0,
+					discarded: 0,
+				},
+			}).counts.published_project,
+		).toBe(1);
+	});
+});
