@@ -28,3 +28,13 @@ declare module "*.md" {
 	const text: string;
 	export default text;
 }
+
+/**
+ * Text file bundled by the Wrangler `Text` module rule: the build output of the owner console.
+ * The default export holds the file text, decoded as UTF-8.
+ */
+declare module "*.txt" {
+	/** Full UTF-8 text of the bundled file. */
+	const text: string;
+	export default text;
+}

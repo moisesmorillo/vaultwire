@@ -4,6 +4,7 @@
 	"compatibility_date": "2025-07-12",
 	"compatibility_flags": ["unhandled_rejection_after_microtask_checkpoint"],
 	"main": "src/index.ts",
+	"build": { "command": "bun build.ts", "cwd": "../console" },
 	"rules": [
 		{ "type": "Data", "globs": ["**/*.png", "**/*.ico"], "fallthrough": false },
 		{

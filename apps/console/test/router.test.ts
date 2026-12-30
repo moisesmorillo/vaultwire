@@ -1,0 +1,74 @@
+import { parseRoute, routeHref } from "@console/router";
+import { describe, expect, it } from "vitest";
+
+describe("console routes", () => {
+	it("reads each page URL of the console", () => {
+		expect(parseRoute("/owner", "")).toEqual({ screen: "overview" });
+		expect(parseRoute("/owner/", "")).toEqual({ screen: "overview" });
+		expect(parseRoute("/owner/clients", "?cursor=abc")).toEqual({
+			screen: "clients",
+			cursor: "abc",
+		});
+		expect(parseRoute("/owner/clients/client%2Fone/grants", "")).toEqual({
+			screen: "clients",
+			clientId: "client/one",
+		});
+		expect(
+			parseRoute("/owner/clients/one/grants", "?cursor=g2&list=c2"),
+		).toEqual({
+			screen: "clients",
+			clientId: "one",
+			cursor: "c2",
+			grantsCursor: "g2",
+		});
+		expect(parseRoute("/owner/exports", "")).toEqual({ screen: "backups" });
+		expect(parseRoute("/owner/blob-gc", "")).toEqual({ screen: "storage" });
+		expect(parseRoute("/owner/measurements", "?format=html")).toEqual({
+			screen: "measurements",
+		});
+		expect(parseRoute("/owner/memory", "")).toEqual({ screen: "memory" });
+		expect(parseRoute("/owner/memory/records", "?scope=general")).toEqual({
+			screen: "records",
+			scope: "general",
+		});
+		expect(
+			parseRoute("/owner/memory/import", `?project=${"a".repeat(32)}`),
+		).toEqual({ screen: "import", project: "a".repeat(32) });
+		expect(parseRoute("/owner/appearance", "")).toEqual({
+			screen: "appearance",
+		});
+	});
+
+	it("gives the missing screen for an unknown path or a bad escape", () => {
+		expect(parseRoute("/owner/nothing", "")).toEqual({ screen: "missing" });
+		expect(parseRoute("/owner/clients/%E0%A4%A/grants", "")).toEqual({
+			screen: "missing",
+		});
+		expect(parseRoute("/owner/clients/a/b/grants", "")).toEqual({
+			screen: "missing",
+		});
+	});
+
+	it("writes the URL that reads back as the same route", () => {
+		const routes = [
+			{ screen: "overview" },
+			{ screen: "clients" },
+			{ screen: "clients", cursor: "a b" },
+			{ screen: "clients", clientId: "client/one?x" },
+			{ screen: "clients", clientId: "c", cursor: "next" },
+			{ screen: "clients", clientId: "c", grantsCursor: "g2" },
+			{ screen: "clients", clientId: "c", cursor: "n", grantsCursor: "g" },
+			{ screen: "backups" },
+			{ screen: "storage" },
+			{ screen: "measurements" },
+			{ screen: "memory" },
+			{ screen: "records", scope: "general" },
+			{ screen: "import", project: "b".repeat(32) },
+			{ screen: "appearance" },
+		] as const;
+		for (const route of routes) {
+			const url = new URL(routeHref(route), "https://vault.example");
+			expect(parseRoute(url.pathname, url.search)).toEqual(route);
+		}
+	});
+});

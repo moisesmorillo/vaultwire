@@ -1,0 +1,133 @@
+/**
+ * A fake owner API for the console tests. It answers from a table of synthetic data and records
+ * each request, so a test can change an answer and read what the application sent.
+ * @packageDocumentation
+ */
+import type { ApiFailure, ApiResult, ConsoleApi } from "@console/api";
+import {
+	blobGc,
+	clients,
+	exportsView,
+	grants,
+	importView,
+	measurements,
+	memory,
+	records,
+	session,
+} from "@console/test-fixtures/data";
+
+/** One answer: data, or a function that gets the request body and gives a result. */
+export type Answer =
+	| object
+	| ((body: unknown, path: string) => ApiResult<unknown> | object);
+
+/** One change that the application sent. */
+export interface SentChange {
+	/** Path after the API prefix. */
+	path: string;
+	/** JSON body of the change. */
+	body: unknown;
+}
+
+/** The fake API and its controls. */
+export interface FakeServer {
+	/** API client for the application. */
+	api: ConsoleApi;
+	/** Paths of the reads, in order. */
+	reads: string[];
+	/** The changes, in order. */
+	changes: SentChange[];
+	/** Set the answer of a read path. The path can omit its query. */
+	onRead(path: string, answer: Answer): void;
+	/** Set the answer of a change path. */
+	onChange(path: string, answer: Answer): void;
+	/** Make each request fail in one way, or stop that with `null`. */
+	failAll(failure: ApiFailure | null): void;
+}
+
+/** Make a failed result. */
+export function failed(failure: ApiFailure): ApiResult<never> {
+	return { ok: false, failure };
+}
+
+/** Make a refusal result with a code and a status. */
+export function refused(
+	code: string,
+	status = 409,
+	extra: { message?: string; limit?: string } = {},
+): ApiResult<never> {
+	return failed({
+		kind: "refused",
+		status,
+		code: code as never,
+		message: extra.message ?? `Server text for ${code}`,
+		...(extra.limit ? { limit: extra.limit } : {}),
+	});
+}
+
+/** Give a result: the value when it is one already, else the value as data. */
+function toResult<T>(value: object): ApiResult<T> {
+	const result =
+		("ok" in value && value.ok === false && "failure" in value) ||
+		("ok" in value && value.ok === true && "data" in value);
+	return (result ? value : { ok: true, data: value }) as ApiResult<T>;
+}
+
+/** Make a fake API with synthetic data for each read of the console. */
+export function fakeServer(): FakeServer {
+	const reads = new Map<string, Answer>([
+		["/session", session()],
+		["/clients", clients()],
+		["/measurements", measurements()],
+		["/exports", exportsView()],
+		["/blob-gc", blobGc()],
+		["/memory", memory()],
+		["/memory/records", records()],
+		["/memory/import", importView()],
+	]);
+	const changes = new Map<string, Answer>();
+	let failure: ApiFailure | null = null;
+	const server: FakeServer = {
+		reads: [],
+		changes: [],
+		api: {
+			/** Answer a read from the table. A grants path gives the grants of its client. */
+			async read<T>(path: string) {
+				server.reads.push(path);
+				if (failure) return failed(failure);
+				const bare = path.split("?")[0] ?? path;
+				const answer = reads.get(path) ?? reads.get(bare);
+				const grantsOf = /^\/clients\/([^/]+)\/grants$/.exec(bare);
+				const value =
+					answer ??
+					(grantsOf?.[1] ? grants(decodeURIComponent(grantsOf[1])) : null);
+				if (value === null) return refused("not_found", 404);
+				return toResult<T>(
+					typeof value === "function" ? value(null, path) : value,
+				);
+			},
+			/** Record a change and answer from the table. The default answer is `{ ok: true }`. */
+			async change<T>(path: string, body: unknown) {
+				server.changes.push({ path, body });
+				if (failure) return failed(failure);
+				const answer = changes.get(path) ?? { ok: true };
+				return toResult<T>(
+					typeof answer === "function" ? answer(body, path) : answer,
+				);
+			},
+		},
+		/** Replace the answer of one read path. */
+		onRead(path, answer) {
+			reads.set(path, answer);
+		},
+		/** Replace the answer of one change path. */
+		onChange(path, answer) {
+			changes.set(path, answer);
+		},
+		/** Fail each request, or stop the failure. */
+		failAll(next) {
+			failure = next;
+		},
+	};
+	return server;
+}

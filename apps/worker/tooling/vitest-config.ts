@@ -20,6 +20,13 @@ export function createWorkerTestConfig(
 	return {
 		resolve: { alias: aliases },
 		plugins: [cloudflareTest({ main, wrangler: { configPath } })],
-		test: { fsModuleCache: false, include, exclude },
+		test: {
+			fsModuleCache: false,
+			globalSetup: [
+				fileURLToPath(new URL("./build-console.ts", import.meta.url)),
+			],
+			include,
+			exclude,
+		},
 	};
 }

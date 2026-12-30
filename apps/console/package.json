@@ -1,0 +1,26 @@
+{
+	"name": "@vaultwire/console",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"exports": {
+		"./texts": "./src/texts.ts",
+		"./dist/console.js.txt": "./dist/console.js.txt",
+		"./dist/console.css.txt": "./dist/console.css.txt"
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tools.json",
+		"test": "vitest run --passWithNoTests=false",
+		"build": "bun run build.ts"
+	},
+	"dependencies": {
+		"@vaultwire/protocol": "workspace:*",
+		"@vaultwire/ui": "workspace:*"
+	},
+	"devDependencies": {
+		"@vaultwire/tooling": "workspace:*",
+		"esbuild": "0.28.2",
+		"happy-dom": "21.0.4",
+		"preact": "11.3.0"
+	}
+}

@@ -107,6 +107,9 @@ const expectedSharedPaths = {
 	"@worker-tooling/*": ["./apps/worker/tooling/*"],
 	"@worker/*": ["./apps/worker/src/*"],
 	"@plugin/*": ["./apps/plugin/src/*"],
+	"@console/test-fixtures/*": ["./apps/console/test/fixtures/*"],
+	"@console-tools/build": ["./apps/console/build.ts"],
+	"@console/*": ["./apps/console/src/*"],
 	"@plugin-tools/build": ["./apps/plugin/build.ts"],
 	obsidian: ["./apps/plugin/node_modules/obsidian/obsidian.d.ts"],
 };
