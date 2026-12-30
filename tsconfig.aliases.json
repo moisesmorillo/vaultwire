@@ -4,6 +4,7 @@
 		"paths": {
 			"@worker/test-fixtures/*": ["./apps/worker/test/fixtures/*"],
 			"@protocol/*": ["./packages/protocol/src/*"],
+			"@ui/*": ["./packages/ui/src/*"],
 			"@memory-core/test-fixtures/*": [
 				"./packages/memory-core/test/fixtures/*"
 			],

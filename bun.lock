@@ -113,6 +113,13 @@
         "@vaultwire/tooling": "workspace:*",
       },
     },
+    "packages/ui": {
+      "name": "@vaultwire/ui",
+      "version": "0.0.0",
+      "devDependencies": {
+        "@vaultwire/tooling": "workspace:*",
+      },
+    },
     "tooling": {
       "name": "@vaultwire/tooling",
       "dependencies": {
@@ -444,6 +451,8 @@
     "@vaultwire/protocol": ["@vaultwire/protocol@workspace:packages/protocol"],
 
     "@vaultwire/tooling": ["@vaultwire/tooling@workspace:tooling"],
+
+    "@vaultwire/ui": ["@vaultwire/ui@workspace:packages/ui"],
 
     "@vaultwire/worker": ["@vaultwire/worker@workspace:apps/worker"],
 
