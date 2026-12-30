@@ -102,7 +102,8 @@ export function captureFocusId(container: HTMLElement): string | null {
 
 /**
  * Gives the focus back to the button with the captured identity after a render. It does nothing
- * when `focusId` is null or when the new content has no such button.
+ * when `focusId` is null or when the new content has no such button. The page does not scroll,
+ * because a background refresh must not move what the owner reads.
  */
 export function restoreFocus(
 	container: HTMLElement,
@@ -112,5 +113,5 @@ export function restoreFocus(
 	const replacement = Array.from(container.querySelectorAll("button")).find(
 		(button) => button.getAttribute(FOCUS_ID) === focusId,
 	);
-	replacement?.focus();
+	replacement?.focus({ preventScroll: true });
 }

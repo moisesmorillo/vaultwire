@@ -1172,6 +1172,43 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		}
 	});
 
+	it("refuses to turn coexistence off while sync work is busy, without a confirmation", async () => {
+		host.settingsData = { coexistenceMode: true };
+		const plugin = await startConnectedPlugin();
+		const journal = Reflect.get(plugin, "journal") as DeviceJournal;
+		const controller = Reflect.get(plugin, "desktopSync") as object;
+		let busy = true;
+		Object.defineProperty(controller, "isBusy", {
+			configurable: true,
+			get: () => busy,
+		});
+		try {
+			expect(journal.snapshot().coexistence_confirmations).toHaveLength(0);
+			const saves = host.calls.filter((call) => call === "saveData").length;
+			await expect(host.coexistenceModeChange?.(false)).rejects.toThrow(
+				"Resolve pending coexistence work before exit",
+			);
+			expect(host.calls.filter((call) => call === "saveData")).toHaveLength(
+				saves,
+			);
+			expect(
+				(Reflect.get(plugin, "settingsValue") as { coexistenceMode: boolean })
+					.coexistenceMode,
+			).toBe(true);
+			// The same request passes when the controller is idle.
+			busy = false;
+			await host.coexistenceModeChange?.(false);
+			expect(
+				(Reflect.get(plugin, "settingsValue") as { coexistenceMode: boolean })
+					.coexistenceMode,
+			).toBe(false);
+		} finally {
+			plugin.onunload();
+			vi.useRealTimers();
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it("creates a paused controller after connection from a disconnected state", async () => {
 		const plugin = await startConnectedPlugin(false);
 		try {

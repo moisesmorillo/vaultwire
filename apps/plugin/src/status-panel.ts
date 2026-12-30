@@ -74,6 +74,16 @@ const STATE_VIEWS: Record<SyncState, StateView> = {
 /** The two file categories that the owner can list on request. */
 type FileListKind = "unsupported" | "excluded";
 
+/**
+ * States in which sync runs or can run without an owner decision. Only in these states can the
+ * panel say that nothing needs attention.
+ */
+const CALM_STATES: ReadonlySet<SyncState> = new Set([
+	"settled",
+	"syncing",
+	"pending",
+]);
+
 /** Tells if the device must authorize again before it can sync. */
 function needsReconnect(state: SyncState): boolean {
 	return state === "revoked" || state === "disconnected";
@@ -87,6 +97,8 @@ function needsReconnect(state: SyncState): boolean {
 export class SyncStatusPanel {
 	/** Open file lists and the paths that each showed when the owner opened it. */
 	private readonly openLists = new Map<FileListKind, readonly string[]>();
+	/** List element of each file list of the last render, to read its scroll position. */
+	private readonly listElements = new Map<FileListKind, HTMLElement>();
 
 	/**
 	 * Creates no host resources until a render receives an Obsidian-owned element. `text`
@@ -109,8 +121,10 @@ export class SyncStatusPanel {
 
 	/**
 	 * Replaces the hero content: dial, state name, device name, then Pause or Resume, Sync now
-	 * and, for a revoked or disconnected device, Reconnect. Sync now is always enabled. The
-	 * focused action keeps the focus, also when Pause becomes Resume.
+	 * and, for a revoked or disconnected device, Reconnect. Sync now is always enabled. One
+	 * action is the filled primary action: Reconnect when the device needs it, Resume while
+	 * paused, because Sync now does nothing then, and Sync now in each other state. The focused
+	 * action keeps the focus, also when Pause becomes Resume.
 	 */
 	renderHero(
 		container: HTMLElement,
@@ -138,15 +152,19 @@ export class SyncStatusPanel {
 			createActionButton({
 				label: t(paused ? "resume" : "pause"),
 				focusId: "pause-resume",
-				className: "vw-btn vw-btn--outline",
+				className:
+					paused && !reconnect
+						? "vw-btn vw-btn--primary"
+						: "vw-btn vw-btn--outline",
 				onClick: () => (paused ? this.actions.resume() : this.actions.pause()),
 			}),
 			createActionButton({
 				label: t("syncNow"),
 				focusId: "sync-now",
-				className: reconnect
-					? "vw-btn vw-btn--outline"
-					: "vw-btn vw-btn--primary",
+				className:
+					reconnect || paused
+						? "vw-btn vw-btn--outline"
+						: "vw-btn vw-btn--primary",
 				onClick: () => this.actions.syncNow(),
 			}),
 		);
@@ -168,11 +186,16 @@ export class SyncStatusPanel {
 	/**
 	 * Replaces the detail content: failures and warnings, coexistence confirmations, attention
 	 * items, pending files, server facts and the two file lists. The focused action keeps the
-	 * focus, and an open file list stays open with the paths that it showed.
+	 * focus, and an open file list stays open with the paths and the scroll position that it had.
+	 * The text "Nothing needs your attention." shows only for a state that is not blocked and
+	 * without a failure or a warning.
 	 */
 	render(container: HTMLElement, status: SyncStatusProjection): void {
 		const { t } = this.text;
 		const focusId = captureFocusId(container);
+		const scrolls = new Map(
+			[...this.listElements].map(([kind, list]) => [kind, list.scrollTop]),
+		);
 		container.replaceChildren();
 		this.appendNotices(container, status);
 		const confirmations = this.createConfirmations(status);
@@ -181,14 +204,19 @@ export class SyncStatusPanel {
 		for (const group of [confirmations, attention, pending])
 			if (group) container.append(group);
 		if (
+			CALM_STATES.has(status.state) &&
 			!confirmations &&
 			!attention &&
 			!pending &&
 			!status.failure &&
-			!status.storageFailure
+			!status.storageFailure &&
+			status.capacityWarnings.length === 0
 		)
 			container.append(createElement("p", "vw-info", t("nothingPending")));
 		container.append(this.createFacts(status), this.createFileLists());
+		// A scroll position applies only to an element that is in the page.
+		for (const [kind, list] of this.listElements)
+			list.scrollTop = scrolls.get(kind) ?? 0;
 		restoreFocus(container, focusId);
 	}
 
@@ -203,7 +231,9 @@ export class SyncStatusPanel {
 				createElement("p", "vw-notice vw-notice--danger", t("storageFailure")),
 			);
 		if (status.failure) {
-			const details: string[] = [status.failure.transportClass];
+			const details: string[] = [
+				this.text.transportClass(status.failure.transportClass),
+			];
 			if (status.failure.code) details.push(status.failure.code);
 			if (status.failure.retryAfterSeconds)
 				details.push(
@@ -442,6 +472,7 @@ export class SyncStatusPanel {
 		const { t } = this.text;
 		const list = createElement("ul", "vw-panel-list");
 		list.id = `vaultwire-files-${kind}`;
+		this.listElements.set(kind, list);
 		/** Shows the stored paths of an open list, or hides and clears a closed list. */
 		const show = () => {
 			const paths = this.openLists.get(kind);
@@ -459,6 +490,7 @@ export class SyncStatusPanel {
 			onClick: () => {
 				if (this.openLists.has(kind)) this.openLists.delete(kind);
 				else this.openLists.set(kind, getPaths());
+				list.scrollTop = 0;
 				show();
 				button.setAttribute("aria-expanded", String(!list.hidden));
 			},

@@ -234,22 +234,32 @@ export class FakeElement {
 		return !prevented;
 	}
 
-	/** Sends one click, unless the control is disabled. Returns false when default was prevented. */
+	/**
+	 * Sends one click, unless the control is disabled or hidden, as a person cannot click such a
+	 * control. Returns false when default was prevented.
+	 */
 	click(): boolean {
-		if (this.disabled) return true;
+		if (this.disabled || !this.isVisible()) return true;
 		return this.dispatch("click");
 	}
 
 	/** Sends one click and waits for each asynchronous listener. */
 	async clickAndWait(): Promise<void> {
-		if (this.disabled) return;
+		if (this.disabled || !this.isVisible()) return;
 		const results: unknown[] = [];
 		this.dispatch("click", {}, results);
 		await Promise.all(results);
 	}
 
-	/** Gives keyboard focus to this element. */
-	focus(): void {
+	/** Options of the last `focus` call, or null when the call gave none. */
+	focusOptions: { preventScroll?: boolean } | null = null;
+
+	/** Mirrors the `scrollTop` property. The fake has no layout, so any value stays. */
+	scrollTop = 0;
+
+	/** Gives keyboard focus to this element and records the options of the call. */
+	focus(options?: { preventScroll?: boolean }): void {
+		this.focusOptions = options ?? null;
 		activeElement = this;
 	}
 
@@ -294,12 +304,13 @@ export class FakeElement {
 		return this.querySelectorAll(selectors)[0] ?? null;
 	}
 
-	/** This element or a descendant button with the exact accessible label, or null. */
+	/** This element or a descendant: the visible button with the exact accessible label, or null. */
 	findButton(label: string): FakeElement | null {
 		return (
 			[this, ...this.descendants()].find(
 				(element) =>
 					element.tagName === "button" &&
+					element.isVisible() &&
 					element.getAttribute("aria-label") === label,
 			) ?? null
 		);
