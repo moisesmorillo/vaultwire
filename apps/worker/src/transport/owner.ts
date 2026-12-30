@@ -33,6 +33,11 @@ import type { Env } from "@worker/env";
 import { verifyOwnerAccess } from "@worker/infrastructure/auth/access";
 import { createProviderGrantCleanup } from "@worker/infrastructure/auth/oauth";
 import {
+	apiRefusal,
+	registerOwnerApiRoutes,
+} from "@worker/transport/owner-api";
+import { registerOwnerMemoryApiRoutes } from "@worker/transport/owner-api-memory";
+import {
 	isCanonicalOwnerOrigin,
 	isSameOrigin,
 	isUuid,
@@ -246,8 +251,18 @@ export function createOwnerHandler(
 	resolveMemoryOwner?: OwnerMemoryResolver,
 ): ExportedHandler<Env> {
 	const app = new Hono<{ Bindings: Env }>();
-	if (resolveMemoryOwner)
+	registerOwnerApiRoutes(app, {
+		registry: resolveRegistry,
+		measurements: resolveMeasurements,
+		exports: resolveExports,
+		blobGc: resolveBlobGc,
+	});
+	if (resolveMemoryOwner) {
+		registerOwnerMemoryApiRoutes(app, resolveRegistry, resolveMemoryOwner);
 		registerOwnerMemoryRoutes(app, resolveRegistry, resolveMemoryOwner);
+	}
+	// An unknown API route answers in JSON, as each other API route does.
+	app.all("/owner/api/*", () => apiRefusal.notFound());
 	app.get("/owner/clients", async (context) => {
 		const owner = await verifyOwnerAccess(context.req.raw, context.env);
 		if (!owner) return context.text("Unauthorized", 401);
