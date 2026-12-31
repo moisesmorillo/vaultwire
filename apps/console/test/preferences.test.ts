@@ -20,6 +20,7 @@ function handApi() {
 	const reads: ((result: ApiResult<OwnerPreferences>) => void)[] = [];
 	const changes: {
 		body: OwnerPreferences;
+		/** End the change with this result. */
 		end(result: ApiResult<OwnerPreferences>): void;
 	}[] = [];
 	const api = {

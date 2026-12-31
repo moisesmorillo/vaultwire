@@ -6,7 +6,7 @@
  */
 import type { ApiResult } from "@console/api";
 import { useConsole } from "@console/context";
-import { formatCount, formatUtcDateTime } from "@console/format";
+import { formatCount, formatDateTime } from "@console/format";
 import { type Changes, useChanges, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
 import { parseRoute, type Route, rowsOf } from "@console/router";
@@ -435,7 +435,7 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 										<span class="vw-cell-label">
 											{`${translator.t("grants.column.granted")}: `}
 										</span>
-										{formatUtcDateTime(translator, grant.created_at)}
+										{formatDateTime(translator, grant.created_at)}
 									</td>
 									<td class="vw-fact">
 										<span class="vw-cell-label">

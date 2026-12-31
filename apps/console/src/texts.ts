@@ -21,16 +21,16 @@ export const TEXTS = defineCatalog(
 		"nav.backups": "Backups",
 		"nav.storage": "Storage",
 		"nav.memory": "Memory",
-		"nav.appearance": "Appearance",
+		"nav.profile": "Profile",
 		"nav.open": "Open menu",
 		"nav.close": "Close menu",
 		"service.label": "Service",
 		"service.host": "Host",
 		"service.worker": "Worker",
-		"live.updated": "Updated {time} UTC",
+		"live.updated": "Updated {time}",
 		"live.updating": "Updating",
-		"live.offline": "Offline. Showing data from {time} UTC.",
-		"live.stale": "Not updated since {time} UTC.",
+		"live.offline": "Offline. Showing data from {time}.",
+		"live.stale": "Not updated since {time}.",
 		"common.unknown": "Unknown",
 		"common.never": "Never",
 		"common.cancel": "Cancel",
@@ -147,7 +147,6 @@ export const TEXTS = defineCatalog(
 		"overview.devices": "Devices",
 		"overview.devices.empty":
 			"No device is connected. Connect Obsidian with the Vaultwire plugin.",
-		"overview.devices.view": "Device view",
 		"overview.devices.lastSeen": "Last seen {time}",
 		"overview.devices.neverSeen": "Not seen yet",
 		"overview.devices.more":
@@ -215,7 +214,7 @@ export const TEXTS = defineCatalog(
 		"clients.remove.done": "The client is removed.",
 		"grants.title": "Client grants",
 		"grants.column.grant": "Grant",
-		"grants.column.granted": "Granted (UTC)",
+		"grants.column.granted": "Granted",
 		"grants.column.cleanup": "Cleanup",
 		"grants.cleanup.pending": "Pending",
 		"grants.cleanup.complete": "Complete",
@@ -650,9 +649,7 @@ export const TEXTS = defineCatalog(
 			"Published {project} to the project and {general} to general memory, with {duplicate} duplicate, {retired} retired and {discarded} discarded.",
 
 		// Appearance
-		"appearance.title": "Appearance",
-		"appearance.lead":
-			"The theme, the device view and the language stay in this browser.",
+		"profile.lead": "Your preferences and the view options of this device.",
 		"appearance.theme": "Theme",
 		"appearance.theme.system": "Match the system",
 		"appearance.theme.system.note":
@@ -660,7 +657,6 @@ export const TEXTS = defineCatalog(
 		"appearance.view": "Device view",
 		"appearance.view.note": "The Overview shows your devices in this view.",
 		"appearance.language": "Language",
-		"appearance.saved": "The appearance is saved in this browser.",
 		"error.unknown":
 			"The console did not get the result of this change. The change is possibly complete.",
 		"error.unknown.wait":
@@ -837,6 +833,33 @@ export const TEXTS = defineCatalog(
 		"overview.activity.all": "All activity",
 		"common.bytes": "{value} B",
 		"common.kilobytes": "{value} kB",
+		"profile.account": "Account preferences",
+		"profile.account.note": "Saved in your account, the same on each device.",
+		"profile.account.unread": "Your account preferences did not load.",
+		"profile.language.auto": "Browser language",
+		"profile.zone": "Time zone",
+		"profile.zone.note":
+			"Each date and time of the console shows in this time zone.",
+		"profile.zone.search": "Search time zones",
+		"profile.zone.device": "Same as this device ({zone})",
+		"profile.zone.none": "No time zone has this text.",
+		"profile.device": "This device",
+		"profile.device.note": "Saved in this browser only.",
+		"profile.identity": "Account",
+		"profile.identity.note":
+			"Cloudflare Access controls the sign-in. The service does not give the name of the account to the console.",
+		"profile.identity.service": "Service",
+		"profile.identity.version": "Version",
+		"profile.note.saving": "Saving…",
+		"profile.note.saved": "Saved",
+		"profile.note.savedHere": "Saved in this browser",
+		"profile.note.elsewhere":
+			"Another device changed your preferences first. Your change was not saved, and this shows the current value.",
+		"profile.note.checking":
+			"The service did not confirm the save. The console reads the stored value now.",
+		"profile.note.unconfirmed":
+			"The service did not confirm the save. This shows the stored value.",
+		"profile.note.failed": "Not saved. {reason}",
 	},
 	{
 		es: {
@@ -851,16 +874,16 @@ export const TEXTS = defineCatalog(
 			"nav.backups": "Copias",
 			"nav.storage": "Almacenamiento",
 			"nav.memory": "Memoria",
-			"nav.appearance": "Apariencia",
+			"nav.profile": "Perfil",
 			"nav.open": "Abrir el menú",
 			"nav.close": "Cerrar el menú",
 			"service.label": "Servicio",
 			"service.host": "Host",
 			"service.worker": "Worker",
-			"live.updated": "Actualizado a las {time} UTC",
+			"live.updated": "Actualizado a las {time}",
 			"live.updating": "Actualizando",
-			"live.offline": "Sin conexión. Datos de las {time} UTC.",
-			"live.stale": "Sin actualizar desde las {time} UTC.",
+			"live.offline": "Sin conexión. Datos de las {time}.",
+			"live.stale": "Sin actualizar desde las {time}.",
 			"common.unknown": "Desconocido",
 			"common.never": "Nunca",
 			"common.cancel": "Cancelar",
@@ -978,7 +1001,6 @@ export const TEXTS = defineCatalog(
 			"overview.devices": "Dispositivos",
 			"overview.devices.empty":
 				"No hay dispositivos conectados. Conecta Obsidian con el plugin de Vaultwire.",
-			"overview.devices.view": "Vista de dispositivos",
 			"overview.devices.lastSeen": "Visto por última vez: {time}",
 			"overview.devices.neverSeen": "Aún sin actividad",
 			"overview.devices.more":
@@ -1047,7 +1069,7 @@ export const TEXTS = defineCatalog(
 			"clients.remove.done": "El cliente se quitó.",
 			"grants.title": "Concesiones del cliente",
 			"grants.column.grant": "Concesión",
-			"grants.column.granted": "Concedida (UTC)",
+			"grants.column.granted": "Concedida",
 			"grants.column.cleanup": "Limpieza",
 			"grants.cleanup.pending": "Pendiente",
 			"grants.cleanup.complete": "Completa",
@@ -1492,9 +1514,8 @@ export const TEXTS = defineCatalog(
 			"import.published":
 				"Se publicaron {project} en el proyecto y {general} en la memoria general, con {duplicate} duplicados, {retired} retirados y {discarded} descartados.",
 
-			"appearance.title": "Apariencia",
-			"appearance.lead":
-				"El tema, la vista de dispositivos y el idioma se guardan en este navegador.",
+			"profile.lead":
+				"Tus preferencias y las opciones de vista de este dispositivo.",
 			"appearance.theme": "Tema",
 			"appearance.theme.system": "Igual que el sistema",
 			"appearance.theme.system.note":
@@ -1503,7 +1524,6 @@ export const TEXTS = defineCatalog(
 			"appearance.view.note":
 				"El Resumen muestra tus dispositivos en esta vista.",
 			"appearance.language": "Idioma",
-			"appearance.saved": "La apariencia se guardó en este navegador.",
 			"error.unknown":
 				"La consola no recibió el resultado de este cambio. Es posible que el cambio esté completo.",
 			"error.unknown.wait":
@@ -1686,6 +1706,34 @@ export const TEXTS = defineCatalog(
 			"overview.activity.all": "Toda la actividad",
 			"common.bytes": "{value} B",
 			"common.kilobytes": "{value} kB",
+			"profile.account": "Preferencias de la cuenta",
+			"profile.account.note":
+				"Se guardan en tu cuenta y son iguales en cada dispositivo.",
+			"profile.account.unread": "Las preferencias de tu cuenta no cargaron.",
+			"profile.language.auto": "Idioma del navegador",
+			"profile.zone": "Zona horaria",
+			"profile.zone.note":
+				"Cada fecha y hora de la consola se muestra en esta zona horaria.",
+			"profile.zone.search": "Buscar zonas horarias",
+			"profile.zone.device": "Igual que este dispositivo ({zone})",
+			"profile.zone.none": "Ninguna zona horaria tiene este texto.",
+			"profile.device": "Este dispositivo",
+			"profile.device.note": "Se guardan solo en este navegador.",
+			"profile.identity": "Cuenta",
+			"profile.identity.note":
+				"Cloudflare Access controla el inicio de sesión. El servicio no le da el nombre de la cuenta a la consola.",
+			"profile.identity.service": "Servicio",
+			"profile.identity.version": "Versión",
+			"profile.note.saving": "Guardando…",
+			"profile.note.saved": "Guardado",
+			"profile.note.savedHere": "Guardado en este navegador",
+			"profile.note.elsewhere":
+				"Otro dispositivo cambió tus preferencias antes. Tu cambio no se guardó, y aquí ves el valor actual.",
+			"profile.note.checking":
+				"El servicio no confirmó el guardado. La consola lee ahora el valor guardado.",
+			"profile.note.unconfirmed":
+				"El servicio no confirmó el guardado. Aquí ves el valor guardado.",
+			"profile.note.failed": "No se guardó. {reason}",
 		},
 	},
 );

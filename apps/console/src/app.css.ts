@@ -76,6 +76,20 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-palette .vw-btn{min-height:var(--vw-tap)}
 .vw-palette .vw-btn[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--vw-accent)}
 .vw-segmented{width:fit-content;max-width:100%;flex-wrap:wrap}
+.vw-pref{max-width:560px;margin-top:16px}
+.vw-pref>.vw-h3{margin:0 0 10px}
+.vw-pref>.vw-note{margin:-4px 0 10px}
+.vw-pref .vw-palette{margin:0}
+.vw-pref-note{display:flex;align-items:start;gap:6px;min-height:21px;margin:8px 0 0;color:var(--vw-muted);font-size:var(--vw-text-sm);overflow-wrap:anywhere}
+.vw-pref-note.is-urgent{color:var(--vw-warning)}
+.vw-pref-note .vw-icon{flex:none;width:15px;height:15px;margin-top:3px;color:var(--vw-success)}
+.vw-pref-note.is-urgent .vw-icon{color:inherit}
+.vw-segmented .vw-btn[aria-disabled=true],.vw-palette .vw-btn[aria-disabled=true],.vw-select[aria-disabled=true]{cursor:default}
+.vw-select[aria-disabled=true]{opacity:.6}
+.vw-zone{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:10px 14px;align-items:end}
+.vw-zone :is(.vw-select,.vw-input){box-sizing:border-box;width:100%;min-width:0;height:44px;margin:0;padding:0 12px;font-size:16px}
+.vw-zone>.vw-note{grid-column:1/-1;margin:0}
+.vw-zone .vw-field label{font-size:var(--vw-text-sm);color:var(--vw-muted)}
 .vw-device{text-decoration:none}
 .vw-devices--bars .vw-device .vw-icon{color:var(--vw-muted)}
 @media (min-width:701px){.vw-devices--bars .vw-device{grid-template-columns:26px minmax(0,180px) minmax(60px,1fr) 270px}
@@ -162,6 +176,7 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-table--rows .vw-row-link.vw-path{display:inline;min-height:0}
 .vw-fold summary:after{content:'';position:absolute;inset:-12px -10px}}
 @media (max-width:700px){.vw-heading-tools{justify-content:start}
+.vw-zone{grid-template-columns:minmax(0,1fr)}
 .vw-filters{grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px 12px;margin:-6px 0 4px}
 .vw-filter-toggle{display:inline-flex}
 .vw-filter-panel{display:grid;gap:10px;grid-column:1/-1;grid-row:2}

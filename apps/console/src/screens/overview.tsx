@@ -6,10 +6,10 @@
  */
 import type { ApiFailure, ApiResult } from "@console/api";
 import { useConsole } from "@console/context";
-import { formatCount, formatUtcDateTime } from "@console/format";
+import { formatCount, formatDateTime } from "@console/format";
 import { useLive } from "@console/hooks";
 import { type PluralKey, useTranslator } from "@console/i18n";
-import { SYNC_VIEWS, type SyncView } from "@console/preferences";
+import type { SyncView } from "@console/preferences";
 import type { Route } from "@console/router";
 import {
 	activityPagePath,
@@ -28,7 +28,6 @@ import {
 	Loaded,
 	Metrics,
 	Section,
-	Segmented,
 	Skeleton,
 } from "@console/ui";
 import {
@@ -43,7 +42,6 @@ import {
 	type OwnerApiMemory,
 	OwnerApiMemorySchema,
 } from "@vaultwire/protocol";
-import type { IconName } from "@vaultwire/ui";
 import type { ComponentChildren, JSX } from "preact";
 
 /**
@@ -69,13 +67,6 @@ type OwnerClient = ListClientsResult["clients"][number];
 
 /** Most vault changes that the overview shows. */
 const LATEST_CHANGES = 5;
-
-/** Icon of each device view in the view control. */
-export const VIEW_ICONS: Readonly<Record<SyncView, IconName>> = {
-	bars: "bars",
-	compact: "rings",
-	large: "ring",
-};
 
 /** One thing that needs the attention of the owner. */
 interface Attention {
@@ -205,7 +196,7 @@ function LatestChanges(): JSX.Element {
 							</Link>
 							<PathMark path={entry.path} />
 							<small>
-								{`${operationText(translator, entry)} · ${originText(translator, entry)} · ${formatUtcDateTime(translator, entry.at)}`}
+								{`${operationText(translator, entry)} · ${originText(translator, entry)} · ${formatDateTime(translator, entry.at)}`}
 							</small>
 						</li>
 					))}
@@ -236,7 +227,7 @@ export function Devices(props: {
 					device.last_seen_at === null
 						? translator.t("overview.devices.neverSeen")
 						: translator.t("overview.devices.lastSeen", {
-								time: formatUtcDateTime(translator, device.last_seen_at),
+								time: formatDateTime(translator, device.last_seen_at),
 							});
 				const name = <b>{clientName(device)}</b>;
 				const facts = (
@@ -284,7 +275,7 @@ function totalFailure(parts: readonly ApiResult<unknown>[]): ApiFailure | null {
 
 /** The overview screen. */
 export function OverviewScreen(): JSX.Element {
-	const { api, session, preferences, setPreferences } = useConsole();
+	const { api, session, preferences } = useConsole();
 	const translator = useTranslator();
 	const memory =
 		session === null ? "unknown" : session.memory_enabled ? "on" : "off";
@@ -390,24 +381,7 @@ export function OverviewScreen(): JSX.Element {
 							>
 								<LatestChanges />
 							</Section>
-							<Section
-								title={translator.t("overview.devices")}
-								tools={
-									<Segmented
-										compact
-										label={translator.t("overview.devices.view")}
-										value={preferences.view}
-										onChange={(view) =>
-											setPreferences({ ...preferences, view })
-										}
-										choices={SYNC_VIEWS.map((view) => ({
-											value: view,
-											label: translator.t(`view.${view}`),
-											icon: VIEW_ICONS[view],
-										}))}
-									/>
-								}
-							>
+							<Section title={translator.t("overview.devices")}>
 								<Part part={data.clients}>
 									{(clients) => {
 										const devices = clients.clients.filter(

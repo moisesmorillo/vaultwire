@@ -1,10 +1,11 @@
 /**
- * Formats of the values that the console shows: byte counts, counts and UTC instants. They match
- * the formats of the retired server-rendered pages. The hour labels of the charts are the
- * exception: they show the time of a time zone, in {@link formatHour} only.
+ * Formats of the values that the console shows: byte counts, counts and instants. This module is
+ * the one place that selects a time zone: it holds the time zone and the language of the owner,
+ * which the preferences store sets, and each date and time function uses them.
  * @packageDocumentation
  */
 import type { Translator } from "@console/i18n";
+import { DEFAULT_LOCALE_ID, type LocaleId } from "@vaultwire/ui";
 
 /** Smallest byte count that shows as a number. Below it, the text is a bound. */
 const BYTES_FLOOR = 100_000;
@@ -85,27 +86,190 @@ function instant(value: string | number | null | undefined): Date | null {
 	return Number.isNaN(date.getTime()) ? null : date;
 }
 
-/** Show an instant as `YYYY-MM-DD HH:mm UTC`. An absent or bad instant shows as unknown. */
-export function formatUtcDateTime(
+/** Give the IANA name of the time zone of this device now. */
+export function deviceTimeZone(): string {
+	return new Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+/** Time zone that the owner selected. `null` for the time zone of the device. */
+let ownerZone: string | null = null;
+
+/** Time zone of the device at the last call of {@link setFormatPreferences}. */
+let deviceZone = deviceTimeZone();
+
+/** Language of the texts that a function makes without a translator, such as a zone name. */
+let language: LocaleId = DEFAULT_LOCALE_ID;
+
+/** Clock formatters by time zone name. To make one is slow. */
+const CLOCKS = new Map<string, Intl.DateTimeFormat | null>();
+
+/**
+ * Give the formatter of the wall clock of one time zone: Gregorian date and 24-hour time in
+ * ASCII digits. `null` when this browser does not know the time zone name.
+ */
+function clockOf(zone: string): Intl.DateTimeFormat | null {
+	let clock = CLOCKS.get(zone);
+	if (clock === undefined) {
+		try {
+			clock = new Intl.DateTimeFormat("en-US-u-ca-gregory-nu-latn", {
+				timeZone: zone,
+				year: "numeric",
+				month: "2-digit",
+				day: "2-digit",
+				hour: "2-digit",
+				minute: "2-digit",
+				second: "2-digit",
+				hourCycle: "h23",
+			});
+		} catch {
+			clock = null;
+		}
+		CLOCKS.set(zone, clock);
+	}
+	return clock;
+}
+
+/**
+ * Set the time zone and the language of each later format. `timeZone` is an IANA name, or `null`
+ * for the time zone of the device. A name that this browser does not know counts as `null`. The
+ * call also reads the time zone of the device again. The preferences store is the one caller in
+ * the application, and it calls before the screens render.
+ */
+export function setFormatPreferences(next: {
+	readonly timeZone: string | null;
+	readonly locale: LocaleId;
+}): void {
+	deviceZone = deviceTimeZone();
+	ownerZone =
+		next.timeZone !== null && clockOf(next.timeZone) ? next.timeZone : null;
+	language = next.locale;
+}
+
+/** Time zone names that mean UTC as the choice of the owner. */
+const UTC_ZONES: readonly string[] = ["UTC", "Etc/UTC"];
+
+/** The wall clock of an instant in one time zone. */
+interface WallClock {
+	/** Date as `YYYY-MM-DD`. */
+	readonly date: string;
+	/** Time as `HH:mm`, on a 24-hour clock. */
+	readonly time: string;
+	/** Minutes that the time zone is ahead of UTC at the instant. */
+	readonly offset: number;
+}
+
+/** Read the wall clock of `date` in `zone`. `null` when the browser does not know the zone. */
+function wallClock(date: Date, zone: string): WallClock | null {
+	const clock = clockOf(zone);
+	if (!clock) return null;
+	const parts: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
+	for (const part of clock.formatToParts(date)) parts[part.type] = part.value;
+	const { year = "", month = "", day = "", hour = "", minute = "" } = parts;
+	const local = Date.UTC(
+		Number(year),
+		Number(month) - 1,
+		Number(day),
+		Number(hour),
+		Number(minute),
+		Number(parts.second),
+	);
+	return {
+		date: `${year}-${month}-${day}`,
+		time: `${hour}:${minute}`,
+		offset: Math.round((local - date.getTime()) / 60_000),
+	};
+}
+
+/** Read the wall clock of `date` in the time zone of the owner, else of the device, else UTC. */
+function ownerClock(date: Date): WallClock {
+	return (
+		wallClock(date, ownerZone ?? deviceZone) ??
+		wallClock(date, deviceZone) ?? {
+			date: date.toISOString().slice(0, 10),
+			time: date.toISOString().slice(11, 16),
+			offset: 0,
+		}
+	);
+}
+
+/**
+ * Show an instant as `YYYY-MM-DD HH:mm` in the time zone of the owner. The text has no time zone
+ * name: {@link formatZoneMark} gives the name, and a screen shows it one time. The exception is
+ * the owner who selected UTC: the text then ends with `UTC`, as before the owner could select a
+ * time zone. An absent or bad instant shows as unknown.
+ */
+export function formatDateTime(
 	translator: Translator,
 	value: string | number | null | undefined,
 ): string {
 	const date = instant(value);
 	if (!date) return translator.t("common.unknown");
-	return translator.t("common.utc", {
-		value: date.toISOString().slice(0, 16).replace("T", " "),
-	});
+	const clock = ownerClock(date);
+	const text = `${clock.date} ${clock.time}`;
+	return ownerZone !== null && UTC_ZONES.includes(ownerZone)
+		? translator.t("common.utc", { value: text })
+		: text;
 }
 
-/** Show an instant as `HH:mm` in UTC. An absent or bad instant shows as unknown. */
-export function formatUtcTime(
+/**
+ * Show an instant as `HH:mm` in the time zone of the owner, without a time zone name. An absent
+ * or bad instant shows as unknown.
+ */
+export function formatTime(
 	translator: Translator,
 	value: string | number | null | undefined,
 ): string {
 	const date = instant(value);
-	return date
-		? date.toISOString().slice(11, 16)
-		: translator.t("common.unknown");
+	return date ? ownerClock(date).time : translator.t("common.unknown");
+}
+
+/**
+ * Earlier name of {@link formatDateTime}, from when each time was UTC. The Measurements, Memory
+ * and Backups screens still call it. It follows the time zone of the owner.
+ */
+export const formatUtcDateTime = formatDateTime;
+
+/**
+ * Earlier name of {@link formatTime}, from when each time was UTC. The Measurements screen still
+ * calls it. It follows the time zone of the owner.
+ */
+export const formatUtcTime = formatTime;
+
+/**
+ * Give the short name of the time zone of the owner at an instant, such as `GMT-5`, `CEST` or
+ * `UTC`, for the one place of a screen that names the time zone. `null` when the times need no
+ * name: the owner selected no time zone, or selected the time zone of this device. The owner who
+ * selected UTC always gets the name. `at` is in milliseconds since the epoch.
+ */
+export function formatZoneMark(at: number = Date.now()): string | null {
+	if (ownerZone === null) return null;
+	if (ownerZone === deviceZone && !UTC_ZONES.includes(ownerZone)) return null;
+	try {
+		const parts = new Intl.DateTimeFormat(language, {
+			timeZone: ownerZone,
+			timeZoneName: "short",
+		}).formatToParts(at);
+		return (
+			parts.find((part) => part.type === "timeZoneName")?.value ?? ownerZone
+		);
+	} catch {
+		return ownerZone;
+	}
+}
+
+/**
+ * Give the distance of a time zone from UTC at an instant, as `UTC-5`, `UTC+5:30` or `UTC+0`.
+ * `null` when this browser does not know the time zone name. `at` is in milliseconds since the
+ * epoch.
+ */
+export function zoneOffset(zone: string, at: number): string | null {
+	const clock = wallClock(new Date(at), zone);
+	if (!clock) return null;
+	const minutes = Math.abs(clock.offset);
+	const rest = minutes % 60;
+	return `UTC${clock.offset < 0 ? "-" : "+"}${Math.floor(minutes / 60)}${
+		rest ? `:${String(rest).padStart(2, "0")}` : ""
+	}`;
 }
 
 /** Seconds of each unit of an age, from the largest unit. A month has 30 days here. */
@@ -139,7 +303,11 @@ export function formatAge(
 	return format.format(Math.trunc(seconds / unit[1]), unit[0]);
 }
 
-/** Give the ISO 8601 text of an instant, for a `time` element. `undefined` for a bad instant. */
+/**
+ * Give the ISO 8601 text of an instant in UTC, for the `datetime` attribute of a `time` element.
+ * A program reads it, so it does not follow the time zone of the owner. `undefined` for a bad
+ * instant.
+ */
 export function isoInstant(
 	value: string | number | null | undefined,
 ): string | undefined {

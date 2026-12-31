@@ -72,7 +72,7 @@ function pressed(group: string): string[] {
 /** The part of the screen with this heading of the second or third level. */
 function part(title: string): HTMLElement {
 	const heading = byRole("heading", title);
-	return (heading.closest(".vw-setting") ??
+	return (heading.closest(".vw-pref") ??
 		heading.closest("section")) as HTMLElement;
 }
 
@@ -102,7 +102,9 @@ describe("profile screen", () => {
 		expect(textOf(part("Account preferences"))).toContain(
 			"Saved in your account, the same on each device.",
 		);
-		expect(textOf(part("This device"))).toContain("Saved in this browser only.");
+		expect(textOf(part("This device"))).toContain(
+			"Saved in this browser only.",
+		);
 		expect(
 			allByRole("heading")
 				.filter((heading) => heading.tagName === "H3")
@@ -180,7 +182,7 @@ describe("profile screen", () => {
 		const server = fakeServer();
 		const held = gate();
 		server.onRead("/preferences", held.answer);
-		await mount("/owner/profile", { server });
+		await mount("/owner/profile", { server, keepPreferences: true });
 		expect(document.documentElement.getAttribute("data-vw-theme")).toBe("nova");
 		expect(byRole("heading", "Perfil")).toBeTruthy();
 		// The service did not answer: the controls show the last known value and refuse a change.
@@ -199,7 +201,9 @@ describe("profile screen", () => {
 
 	it("ignores a cache that is not preferences", async () => {
 		localStorage.setItem(PREFERENCES_CACHE_KEY, '{"theme":"neon"');
-		await profile();
+		const server = fakeServer();
+		servePreferences(server, STORED);
+		await mount("/owner/profile", { server, keepPreferences: true });
 		expect(byRole("button", "Argus").getAttribute("aria-pressed")).toBe("true");
 	});
 
@@ -465,7 +469,7 @@ describe("first save of the preferences of this browser", () => {
 		servePreferences(server, NEVER);
 		// The change is recorded and fails before it leaves the browser.
 		const send = server.api.change;
-		server.api.change = async (path, body, schema) => {
+		server.api.change = async (path, body) => {
 			server.changes.push({ path, body });
 			return failed({ kind: "offline" });
 		};

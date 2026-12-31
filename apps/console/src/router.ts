@@ -74,7 +74,7 @@ export type Route =
 			/** Project id of the staged items. Absent when the URL names none. */
 			readonly project?: string;
 	  }
-	| { readonly screen: "appearance" }
+	| { readonly screen: "profile" }
 	| { readonly screen: "missing" };
 
 /** Sections of the memory screen that a URL names. The project list is the section of a URL without a name. */
@@ -96,13 +96,26 @@ export const CONSOLE_ROOT = "/owner";
  */
 export const OVERVIEW_PATH = `${CONSOLE_ROOT}/`;
 
+/** Path below the root of the retired Appearance screen. The Profile replaced it. */
+const RETIRED_APPEARANCE = "/appearance";
+
 /** Fixed paths below the root and their screens. */
 const FIXED: Readonly<Record<string, Route>> = {
 	"": { screen: "overview" },
 	"/": { screen: "overview" },
 	"/blob-gc": { screen: "storage" },
-	"/appearance": { screen: "appearance" },
+	"/profile": { screen: "profile" },
+	[RETIRED_APPEARANCE]: { screen: "profile" },
 };
+
+/**
+ * Tell if a path is a retired page URL that opens a screen with another URL. The application
+ * then replaces the URL with the one of the screen, so the retired URL does not stay in the
+ * address bar or in the history.
+ */
+export function isRetiredPath(pathname: string): boolean {
+	return pathname === `${CONSOLE_ROOT}${RETIRED_APPEARANCE}`;
+}
 
 /** Read a positive whole number of decimal digits. `undefined` for each other text. */
 function positive(text: string | undefined): number | undefined {
@@ -277,7 +290,7 @@ export function routeHref(route: Route): string {
 			return withQuery(`${CONSOLE_ROOT}/memory/import`, {
 				project: route.project,
 			});
-		case "appearance":
-			return `${CONSOLE_ROOT}/appearance`;
+		case "profile":
+			return `${CONSOLE_ROOT}/profile`;
 	}
 }

@@ -8,8 +8,9 @@ import type { ApiFailure } from "@console/api";
 import { useConsole } from "@console/context";
 import {
 	formatAge,
-	formatUtcDateTime,
-	formatUtcTime,
+	formatDateTime,
+	formatTime,
+	formatZoneMark,
 	isoInstant,
 } from "@console/format";
 import type { Live } from "@console/hooks";
@@ -142,7 +143,10 @@ export function Link(props: LinkProps): JSX.Element {
 function liveText(translator: Translator, live: Live<unknown>): string {
 	const { state } = live;
 	if (state.loadedAt === null) return translator.t("live.updating");
-	const time = formatUtcTime(translator, state.loadedAt);
+	// This is the one place of a screen that names the time zone of its times.
+	const mark = formatZoneMark(state.loadedAt);
+	const clock = formatTime(translator, state.loadedAt);
+	const time = mark ? `${clock} ${mark}` : clock;
 	if (state.failure?.kind === "offline")
 		return translator.t("live.offline", { time });
 	if (state.failure) return translator.t("live.stale", { time });
@@ -703,6 +707,10 @@ interface SegmentedProps<Value extends string> {
 	onChange(value: Value): void;
 	/** Hide the texts on a narrow window, where the icons stay. */
 	compact?: boolean;
+	/**
+	 * True while no choice can change. The buttons stay in the focus order and ignore a click.
+	 */
+	blocked?: boolean;
 }
 
 /** A small set of exclusive choices. Each choice is a toggle button with a pressed state. */
@@ -723,7 +731,10 @@ export function Segmented<Value extends string>(
 					class="vw-btn"
 					aria-pressed={choice.value === props.value}
 					aria-label={props.compact ? choice.label : undefined}
-					onClick={() => props.onChange(choice.value)}
+					aria-disabled={props.blocked ? "true" : undefined}
+					onClick={() => {
+						if (!props.blocked) props.onChange(choice.value);
+					}}
 				>
 					{choice.icon ? <Icon name={choice.icon} /> : null}
 					<span>{choice.label}</span>
@@ -1060,7 +1071,7 @@ export function Metrics(props: {
 
 /**
  * Make the metric of an instant. Its value is the age of the instant, such as "20 days ago", and
- * its note is the exact UTC time. An absent instant shows `absent` and no note. `short` is the
+ * its note is the exact time in the time zone of the owner. An absent instant shows `absent` and no note. `short` is the
  * short name of the metric for a phone.
  */
 export function ageMetric(
@@ -1080,14 +1091,14 @@ export function ageMetric(
 	return {
 		label,
 		value: formatAge(translator, at),
-		note: <time dateTime={iso}>{formatUtcDateTime(translator, at)}</time>,
+		note: <time dateTime={iso}>{formatDateTime(translator, at)}</time>,
 		help: options.help,
 		short: options.short,
 	};
 }
 
 /**
- * An instant as its age with the exact UTC time after it, for a fact of a detail. An absent
+ * An instant as its age with the exact time after it, in the time zone of the owner, for a fact of a detail. An absent
  * instant shows `absent`.
  */
 export function Age(props: {
@@ -1102,7 +1113,7 @@ export function Age(props: {
 		<>
 			{formatAge(translator, props.at)}
 			{" · "}
-			<time dateTime={iso}>{formatUtcDateTime(translator, props.at)}</time>
+			<time dateTime={iso}>{formatDateTime(translator, props.at)}</time>
 		</>
 	);
 }

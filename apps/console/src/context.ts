@@ -1,13 +1,18 @@
 /**
  * Services that every screen of the console shares: the API client, the current route, the
- * session facts, the appearance preferences and the status message.
+ * session facts, the preferences of the owner and the status message.
  * @packageDocumentation
  */
 import type { ApiFailure, ConsoleApi } from "@console/api";
 import type { ChangeStore } from "@console/changes";
-import type { Preferences } from "@console/preferences";
+import type {
+	Preferences,
+	ProfileState,
+	SharedField,
+	SyncView,
+} from "@console/preferences";
 import type { Route } from "@console/router";
-import type { OwnerApiSession } from "@vaultwire/protocol";
+import type { OwnerApiSession, OwnerPreferences } from "@vaultwire/protocol";
 import { createContext } from "preact";
 import { useContext } from "preact/hooks";
 
@@ -24,8 +29,10 @@ export interface ConsoleServices {
 	readonly session: OwnerApiSession | null;
 	/** Current place in the console. */
 	readonly route: Route;
-	/** Appearance preferences of this browser. */
+	/** What the console shows now: the applied theme, the language and the device view. */
 	readonly preferences: Preferences;
+	/** The preferences of the owner and the state of their load and of their changes. */
+	readonly profile: ProfileState;
 	/** True when the window is at most 700 px wide. */
 	readonly narrow: boolean;
 	/** Milliseconds between two loads of the visible screen. */
@@ -51,8 +58,18 @@ export interface ConsoleServices {
 	readonly sessionFailure: ApiFailure | null;
 	/** Read the session facts again now. */
 	retrySession(): void;
-	/** Apply and keep new appearance preferences. */
-	setPreferences(preferences: Preferences): void;
+	/**
+	 * Save one shared preference in the service at the revision that the console read. It does
+	 * nothing while `profile.busy` is true. The result shows in `profile`.
+	 */
+	changePreference<Field extends SharedField>(
+		field: Field,
+		value: OwnerPreferences[Field],
+	): void;
+	/** Keep the view of the device indicators in this browser. */
+	setView(view: SyncView): void;
+	/** Read the preferences of the service again now. */
+	retryPreferences(): void;
 	/**
 	 * Tell a new screen heading if it must take the focus. It is true one time after each
 	 * navigation in the application, and false at the first load of the page.

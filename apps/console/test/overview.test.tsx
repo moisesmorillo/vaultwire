@@ -216,8 +216,9 @@ describe("overview screen", () => {
 
 	it("has no selector of the device view: the Profile has it", async () => {
 		await mount("/owner");
-		expect(document.querySelector('[role="group"][aria-label="Device view"]'))
-			.toBeNull();
+		expect(
+			document.querySelector('[role="group"][aria-label="Device view"]'),
+		).toBeNull();
 		expect(allByRole("button", /rings|Bars/)).toEqual([]);
 	});
 
