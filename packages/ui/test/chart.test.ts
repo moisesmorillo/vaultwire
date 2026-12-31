@@ -1,5 +1,6 @@
 import { CHART_CSS } from "@ui/components/chart.css";
 import { COMPONENTS_CSS } from "@ui/components/index";
+import { PRIMITIVES_CSS } from "@ui/components/primitives.css";
 import { contrastRatio } from "@ui/contrast";
 import { listRules } from "@ui/scope";
 import { THEMES } from "@ui/themes/registry";
@@ -95,5 +96,33 @@ describe("chart styles", () => {
 		expect(
 			phone.find((rule) => rule.selector === ".vw-bar-name")?.declarations,
 		).toBe("grid-column:1/-1");
+	});
+
+	it("draws the axis text, the grid and the bands in system colors in forced colors", () => {
+		const forced = listRules(CHART_CSS).filter((rule) =>
+			rule.conditions.includes("@media (forced-colors:active)"),
+		);
+		/** Declarations of one selector inside the forced colors block. */
+		const of = (selector: string) =>
+			forced.find((rule) => rule.selector.split(",").includes(selector))
+				?.declarations;
+		// The muted text token is pale on a forced background. The system text color is not.
+		expect(of(".vw-chart-axis")).toBe("fill:CanvasText");
+		expect(of(".vw-chart-grid")).toBe("stroke:GrayText");
+		expect(of(".vw-chart-band")).toBe("fill:GrayText");
+		expect(of(".vw-bar-track")).toBe("fill:GrayText");
+	});
+
+	it("gives the value readout no transform: the script keeps it inside the chart", () => {
+		expect(CHART_CSS).not.toContain(".vw-chart-tip.is-before");
+	});
+
+	it("hides the box around a table for a screen reader without layout width", () => {
+		const hidden = listRules(PRIMITIVES_CSS).find(
+			(rule) => rule.selector === ".vw-sr",
+		)?.declarations;
+		expect(hidden).toContain("position:absolute");
+		expect(hidden).toContain("width:1px");
+		expect(hidden).toContain("overflow:hidden");
 	});
 });
