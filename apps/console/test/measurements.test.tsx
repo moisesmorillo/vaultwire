@@ -1418,7 +1418,7 @@ describe("table view of the history", () => {
 		expect(shownHours()).toBe("Hours 1 to 50 of 720");
 		const paging = byRole("navigation", "Pages");
 		expect(blocked(byRole("button", "Previous", paging))).toBe(true);
-		expect(allByRole("link", "Newest hours", paging)).toHaveLength(0);
+		expect(allByRole("link", "Newest", paging)).toHaveLength(0);
 		await click(byRole("link", "Next", paging));
 		expect(location.search).toBe(
 			`?range=30d&view=table&before=${to - 50 * HOUR}`,
@@ -1448,7 +1448,7 @@ describe("table view of the history", () => {
 		expect(shownHours()).toBe("Hours 101 to 168 of 168");
 		const paging = byRole("navigation", "Pages");
 		expect(blocked(byRole("button", "Next", paging))).toBe(true);
-		expect(byRole("link", "Newest hours", paging).getAttribute("href")).toBe(
+		expect(byRole("link", "Newest", paging).getAttribute("href")).toBe(
 			"/owner/measurements?range=7d&view=table&size=100",
 		);
 	});

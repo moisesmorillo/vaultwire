@@ -132,6 +132,12 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-filters .vw-select{width:100%;min-width:0;padding:0 12px;font-size:16px}
 .vw-filters :is(.vw-select,.vw-input){box-sizing:border-box;height:40px;margin:0}
 .vw-feed{position:relative}
+.vw-section:has(.vw-history-tools){flex-wrap:wrap}
+.vw-history-tools{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-left:auto}
+.vw-hours-tools{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 16px;padding-inline:var(--vw-cell-x)}
+.vw-hours-filter{display:inline-flex;align-items:center;gap:10px;min-height:var(--vw-tap);cursor:pointer}
+.vw-hours-note{padding-inline:var(--vw-cell-x)}
+.vw-hours-count{margin:0;color:var(--vw-muted);font-size:var(--vw-text-sm);font-variant-numeric:tabular-nums}
 .vw-feed[aria-busy=true]:before{content:'';position:absolute;z-index:1;top:0;left:0;right:0;height:2px;background:var(--vw-accent);transform-origin:left;animation:vw-feed-busy 1.1s ease-out infinite}
 @keyframes vw-feed-busy{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 .vw-table--rows tr[aria-disabled=true]{cursor:default}
@@ -206,6 +212,7 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-fold summary:after{content:'';position:absolute;inset:-12px -10px}}
 @media (max-width:700px){.vw-heading-tools{justify-content:start}
 .vw-zone{grid-template-columns:minmax(0,1fr)}
+.vw-history-tools{flex:1 0 100%;justify-content:flex-start;margin-left:0}
 .vw-filters{grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px 12px;margin:-6px 0 4px}
 .vw-filter-toggle{display:inline-flex}
 .vw-filter-panel{display:grid;gap:10px;grid-column:1/-1;grid-row:2}

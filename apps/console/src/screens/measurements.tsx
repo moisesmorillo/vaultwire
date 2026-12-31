@@ -1,13 +1,21 @@
 /**
- * Measurements screen: the numbers of the current UTC day, the charts of the hourly history for
- * a range that the owner selects, the storage sizes, the clients of today and, folded at the
- * end, the diagnostics of the responding server instance. Each number that needs an explanation
- * has a help button beside it.
+ * Measurements screen: the numbers of the current UTC day, the hourly history for a range that
+ * the owner selects, the storage sizes, the clients of today and, folded at the end, the
+ * diagnostics of the responding server instance. The history shows as charts or, when the owner
+ * selects it, as a table of hours. Each number that needs an explanation has a help button
+ * beside it.
  * @packageDocumentation
  */
 import type { ApiResult } from "@console/api";
 import { BarList, type BarRow } from "@console/charts/bars";
 import { Help } from "@console/charts/help";
+import type { History } from "@console/charts/history";
+import {
+	clientBars,
+	HourTable,
+	largestTotal,
+	type MeasurementsRoute,
+} from "@console/charts/hour-table";
 import {
 	binSlots,
 	clientTotals,
@@ -66,17 +74,6 @@ type Isolate = NonNullable<MeasurementResponse["worker_isolate"]>;
 
 /** A storage observation of a measurement response. */
 type StorageValue = MeasurementResponse["storage"]["database_bytes"];
-
-/**
- * The history of one range. `main` has each hour of the range. `clients` has the hours with the
- * counts of each client: it is `main` when the range is short enough for client counts, else a
- * second answer for the last hours that the server gives client counts for.
- */
-interface History {
-	readonly main: MeasurementHistoryResponse;
-	/** A failure when the second read failed. The charts of `main` show without it. */
-	readonly clients: ApiResult<MeasurementHistoryResponse>;
-}
 
 /** Give the UTC date of an instant as `2026-01-15`. The measured day is a UTC day. */
 function utcDay(instant: number): string {
@@ -261,33 +258,10 @@ function ClientsChart(props: {
 	const totals = clientTotals(history.hours);
 	// Only an observed hour says that a client made no request. No such hour is no data.
 	const observed = history.hours.some((hour) => hour.status === "observed");
-	/** Make the row of one client or of the group of the other clients. */
-	const row = (
-		key: string,
-		name: string,
-		counts: { rest: number; mcp: number },
-	): BarRow => ({
-		key,
-		name,
-		detail: translator.t("measure.clients.split", {
-			rest: formatWhole(translator, counts.rest),
-			mcp: formatWhole(translator, counts.mcp),
-		}),
-		parts: [{ value: counts.rest }, { value: counts.mcp, second: true }],
-		value: formatWhole(translator, counts.rest + counts.mcp),
-	});
-	const rows = totals.clients.map((client) =>
-		row(`client:${client.id}`, nameOf(props.clients, client.id), client),
+	const rows = clientBars(translator, totals, (id) =>
+		nameOf(props.clients, id),
 	);
-	if (totals.other)
-		rows.push(
-			row("other", translator.t("measure.clients.unnamed"), totals.other),
-		);
-	const largest = Math.max(
-		0,
-		...totals.clients.map((client) => client.rest + client.mcp),
-		totals.other ? totals.other.rest + totals.other.mcp : 0,
-	);
+	const largest = largestTotal(totals);
 	return (
 		<div class="vw-chart">
 			<ChartHead
@@ -323,15 +297,18 @@ function covers(history: History, range: HistoryRange): boolean {
 }
 
 /**
- * The charts of one range, or the reason why they do not show: a first load, a failed load, or
- * a range without data. While a new range loads, the charts of the range before stay, marked as
- * busy, so the page does not jump. They do not stay when the new range fails: old charts under
- * a new range name would be wrong.
+ * The charts or the table of one range, or the reason why they do not show: a first load, a
+ * failed load, or a range without data. While a new range loads, the charts or the rows of the
+ * range before stay, marked as busy, so the page does not jump. They do not stay when the new
+ * range fails: old data under a new range name would be wrong. The two views show one answer,
+ * so a change of the view reads nothing.
  */
 function HistoryCharts(props: {
 	live: Live<History>;
 	clients: Day["clients"];
 	range: HistoryRange;
+	/** Route of the screen. Its view selects the charts or the table. */
+	route: MeasurementsRoute;
 }): JSX.Element {
 	const translator = useTranslator();
 	const { data, failure } = props.live.state;
@@ -343,19 +320,15 @@ function HistoryCharts(props: {
 		</p>
 	) : null;
 	if (data === null || (failure && !current)) return notice ?? <Skeleton />;
-	// While a new range loads, the charts of the range before keep the bins of that range.
-	const shown =
-		HISTORY_RANGES.find((range) => covers(data, range)) ?? props.range;
-	const size = RANGE_BIN_HOURS[shown];
-	// The one place that selects the time zone of the bins and of their labels: the time zone
-	// of the Profile, or the one of the device for an owner who saved none.
+	// The one place that selects the time zone of the bins, of the rows and of their labels:
+	// the time zone of the Profile, or the one of the device for an owner who saved none.
 	const { name: timeZone, saved } = chartTimeZone();
-	const bins = binSlots(
-		hourSlots(data.main),
-		size,
-		timeZone,
-		data.main.latency_bucket_upper_bounds_ms,
-		data.main.hour_ms,
+	const zoneNote = (
+		<p class="vw-note">
+			{saved
+				? translator.t("measure.history.zone.owner", { zone: timeZone })
+				: translator.t("measure.history.zone")}
+		</p>
 	);
 	if (data.main.hours.length === 0)
 		return (
@@ -372,14 +345,35 @@ function HistoryCharts(props: {
 				</div>
 			</>
 		);
+	if (props.route.view === "table")
+		return (
+			<>
+				{notice}
+				{zoneNote}
+				<HourTable
+					route={props.route}
+					history={data}
+					busy={!current}
+					timeZone={timeZone}
+					nameOf={(id) => nameOf(props.clients, id)}
+				/>
+			</>
+		);
+	// While a new range loads, the charts of the range before keep the bins of that range.
+	const shown =
+		HISTORY_RANGES.find((range) => covers(data, range)) ?? props.range;
+	const size = RANGE_BIN_HOURS[shown];
+	const bins = binSlots(
+		hourSlots(data.main),
+		size,
+		timeZone,
+		data.main.latency_bucket_upper_bounds_ms,
+		data.main.hour_ms,
+	);
 	return (
 		<>
 			{notice}
-			<p class="vw-note">
-				{saved
-					? translator.t("measure.history.zone.owner", { zone: timeZone })
-					: translator.t("measure.history.zone")}
-			</p>
+			{zoneNote}
 			<div class="vw-charts" aria-busy={!current}>
 				<RequestsChart bins={bins} size={size} timeZone={timeZone} />
 				<LatencyChart
@@ -804,10 +798,15 @@ function Diagnostics({ view }: { view: MeasurementResponse }): JSX.Element {
 	);
 }
 
+/** Views of the history, in the order of the selector. The first one is the default. */
+const VIEWS = ["charts", "table"] as const;
+
 /** Properties of the body of the screen. */
 interface MeasurementsProps {
 	day: Day;
 	range: HistoryRange;
+	/** Route of the screen. It holds the view of the history and the state of the table. */
+	route: MeasurementsRoute;
 	history: Live<History>;
 }
 
@@ -815,33 +814,66 @@ interface MeasurementsProps {
 function Measurements(props: MeasurementsProps): JSX.Element {
 	const translator = useTranslator();
 	const { navigate } = useConsole();
-	const { range } = props;
+	const { range, route } = props;
 	const { view, clients } = props.day;
+	/**
+	 * The route of the history without a page and without an open hour: a new view and a new
+	 * range start at the newest hour. The filter and the row count of the table stay.
+	 */
+	const place: MeasurementsRoute = {
+		screen: "measurements",
+		range: route.range,
+		view: route.view,
+		requests: route.requests,
+		size: route.size,
+	};
 	return (
 		<>
 			<Today view={view} />
 			<Section
 				title={translator.t("measure.history")}
 				tools={
-					<Segmented
-						label={translator.t("measure.range")}
-						choices={HISTORY_RANGES.map((value) => ({
-							value,
-							label: translator.t(`measure.range.${value}`),
-						}))}
-						value={range}
-						onChange={(next) =>
-							navigate(
-								next === HISTORY_RANGES[0]
-									? { screen: "measurements" }
-									: { screen: "measurements", range: next },
-								{ replace: true },
-							)
-						}
-					/>
+					<div class="vw-history-tools">
+						<Segmented
+							label={translator.t("measure.view")}
+							choices={VIEWS.map((value) => ({
+								value,
+								label: translator.t(`measure.view.${value}`),
+							}))}
+							value={route.view ?? "charts"}
+							onChange={(next) =>
+								navigate(
+									{ ...place, view: next === "table" ? next : undefined },
+									{ replace: true },
+								)
+							}
+						/>
+						<Segmented
+							label={translator.t("measure.range")}
+							choices={HISTORY_RANGES.map((value) => ({
+								value,
+								label: translator.t(`measure.range.${value}`),
+							}))}
+							value={range}
+							onChange={(next) =>
+								navigate(
+									{
+										...place,
+										range: next === HISTORY_RANGES[0] ? undefined : next,
+									},
+									{ replace: true },
+								)
+							}
+						/>
+					</div>
 				}
 			>
-				<HistoryCharts live={props.history} range={range} clients={clients} />
+				<HistoryCharts
+					live={props.history}
+					range={range}
+					clients={clients}
+					route={route}
+				/>
 			</Section>
 			<Section title={translator.t("measure.storage")}>
 				<Storage view={view} />
@@ -871,9 +903,9 @@ function Measurements(props: MeasurementsProps): JSX.Element {
 export function MeasurementsScreen(): JSX.Element {
 	const { api, route } = useConsole();
 	const translator = useTranslator();
-	const range =
-		(route.screen === "measurements" ? route.range : undefined) ??
-		HISTORY_RANGES[0];
+	const place: MeasurementsRoute =
+		route.screen === "measurements" ? route : { screen: "measurements" };
+	const range = place.range ?? HISTORY_RANGES[0];
 	const live = useLive<Day>(
 		"measurements",
 		async (signal): Promise<ApiResult<Day>> => {
@@ -934,7 +966,14 @@ export function MeasurementsScreen(): JSX.Element {
 				)}
 			</Heading>
 			<Loaded live={live}>
-				{(day) => <Measurements day={day} range={range} history={history} />}
+				{(day) => (
+					<Measurements
+						day={day}
+						range={range}
+						route={place}
+						history={history}
+					/>
+				)}
 			</Loaded>
 		</>
 	);
