@@ -960,6 +960,18 @@ export const memoryDeletionReceipts = sqliteTable("memory_deletion_receipts", {
 	createdAt: integer("created_at").notNull(),
 });
 
+/**
+ * Defines the hourly measurement history: one row for each UTC hour that has an observation.
+ * The application validates `value`, deletes a row 30 days after its hour, and never reads the
+ * table for a sync decision.
+ */
+export const measurementHours = sqliteTable("measurement_hours", {
+	/** Start of the UTC hour in Unix milliseconds. It is the row key. */
+	hourStart: integer("hour_start").primaryKey().notNull(),
+	/** JSON text of one `MeasurementHourSchema` value of the protocol package. */
+	value: text("value").notNull(),
+});
+
 /** Gives the synchronous Drizzle adapter its canonical relational models. Engine-specific FTS remains outside this model collection. */
 export const vaultSchema = {
 	meta,
@@ -1002,4 +1014,5 @@ export const vaultSchema = {
 	memorySemanticUse,
 	memorySemanticBudget,
 	transferGrants,
+	measurementHours,
 };

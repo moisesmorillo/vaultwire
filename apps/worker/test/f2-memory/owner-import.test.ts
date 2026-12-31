@@ -179,6 +179,7 @@ it.each(["capture", "stage"])(
 			);
 			storage.sql.exec("DELETE FROM memory_registry");
 			storage.sql.exec("UPDATE meta SET value='21' WHERE key='schema_version'");
+			storage.sql.exec("DROP TABLE measurement_hours");
 			initializeVaultStorage(storage, crypto.randomUUID.bind(crypto), Date.now);
 		});
 		if (operation === "stage") {
