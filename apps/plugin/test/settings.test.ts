@@ -84,6 +84,11 @@ vi.mock("obsidian", async () => {
 				host.root = container;
 				this.containerEl = container as unknown as HTMLElement;
 			}
+
+			/** Removes the tab content, as Obsidian does when the owner leaves the tab. */
+			hide(): void {
+				(this.containerEl as unknown as FakeElement).empty();
+			}
 		},
 		Setting: class {
 			private readonly row: CapturedSetting;
@@ -1186,7 +1191,16 @@ describe("VaultwireSettingTab status hero", () => {
 	it("renders the sync details in the Sync section", () => {
 		createTab({
 			projection: () =>
-				makeProjection({ counts: { live: 4, deleted: 1 }, state: "settled" }),
+				makeProjection({
+					counts: { live: 4, deleted: 1 },
+					capacity: {
+						used: 512,
+						limit: 2_000_000_000,
+						attachmentBytes: 0,
+						fileLimit: 10_000,
+					},
+					state: "settled",
+				}),
 		});
 		const sync = sectionTabs()[1];
 		const panel = panelOf(sync);
@@ -1195,8 +1209,45 @@ describe("VaultwireSettingTab status hero", () => {
 		expect(details?.isVisible()).toBe(false);
 		sync?.click();
 		expect(details?.isVisible()).toBe(true);
-		expect(texts()).toContain("4 live, 1 deleted");
+		expect(texts()).toContain("4 of 10,000");
+		expect(texts()).toContain("less than 0.1 MB of 2 GB");
 		expect(panel.findButton("Sync now")).toBeNull();
+	});
+
+	it("updates the last sync time while the tab is open and stops when it closes", () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date("2026-11-09T12:00:10.000Z"));
+			const test = createTab({
+				projection: () =>
+					makeProjection({ lastSuccessAt: "2026-11-09T12:00:00.000Z" }),
+			});
+			/** Relative text of the last successful sync. */
+			const shown = () => root().querySelector("time")?.textContent;
+			const element = root().querySelector("time");
+			expect(shown()).toBe("now");
+			vi.advanceTimersByTime(3 * 60_000);
+			expect(shown()).toBe("3 minutes ago");
+			// The clock changes the text in place. It does not render the panel again.
+			expect(root().querySelector("time")).toBe(element);
+			// A second full render keeps one clock, not two.
+			test.tab.display();
+			expect(vi.getTimerCount()).toBe(1);
+			test.tab.hide();
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("starts no clock without a sync projection", () => {
+		vi.useFakeTimers();
+		try {
+			createTab();
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("keeps the selected tab, an open file list and the focus after a status refresh", () => {

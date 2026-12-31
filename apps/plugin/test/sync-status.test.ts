@@ -172,14 +172,19 @@ describe("projectSyncStatus", () => {
 				},
 				capacity: {
 					database_bytes: 512,
-					database_limit_bytes: 2_000_000_000,
-					live_file_limit: 10_000,
+					database_limit_bytes: 9_000_000_000,
+					live_file_limit: 50_000,
 					history_pressure_bytes: 0,
-					referenced_blob_bytes: 0,
+					referenced_blob_bytes: 2048,
 				},
 				attention: [],
 			}).capacity,
-		).toEqual({ used: 512, limit: 2_000_000_000 });
+		).toEqual({
+			used: 512,
+			limit: 9_000_000_000,
+			attachmentBytes: 2048,
+			fileLimit: 50_000,
+		});
 	});
 
 	it("keeps only retry delays within the inclusive 1 to 300 second range", () => {

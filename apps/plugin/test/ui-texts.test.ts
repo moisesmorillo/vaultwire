@@ -198,8 +198,8 @@ describe("plugin text catalog", () => {
 		expect(createPluginText("en").t("credentialWarning")).toBe(
 			"Tokens stored unencrypted on this device",
 		);
-		expect(spanish.t("serverFiles", { live: 1, deleted: 1 })).toBe(
-			"Activos: 1. Eliminados: 1.",
+		expect(spanish.t("capacityOf", { used: "1", limit: "10.000" })).toBe(
+			"1 de 10.000",
 		);
 	});
 

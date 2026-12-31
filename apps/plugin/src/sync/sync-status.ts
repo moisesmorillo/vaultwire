@@ -61,6 +61,21 @@ export interface SyncStatusInput {
 	coexistenceEnabled?: boolean;
 }
 
+/**
+ * Server use and limits of one validated vault summary. The server owns each limit, and a later
+ * server can report other values, so no consumer may assume a fixed one.
+ */
+export interface SyncCapacity {
+	/** Bytes of the server database, which holds the notes and their history. */
+	used: number;
+	/** Largest database size in bytes that the server accepts. Always positive. */
+	limit: number;
+	/** Bytes of the attachments that a file or a kept revision references. It has no limit here. */
+	attachmentBytes: number;
+	/** Largest count of live files that the server accepts. Always positive. */
+	fileLimit: number;
+}
+
 /** Plain-language vault state and safe path-specific attention for the status view. */
 export interface SyncStatusProjection {
 	/** Projected user state after applying authorization, persistence, and work precedence. */
@@ -91,8 +106,8 @@ export interface SyncStatusProjection {
 	coexistenceEnabled: boolean;
 	/** Paths with unresolved persisted operations, unique in journal order. */
 	pendingPaths: string[];
-	/** Latest validated server database usage and limit, in bytes, or unknown. */
-	capacity: "unknown" | { used: number; limit: number };
+	/** Capacity facts of the latest validated server summary, or unknown before one. */
+	capacity: "unknown" | SyncCapacity;
 	/** True when journal persistence or payload integrity cannot be verified. */
 	storageFailure: boolean;
 	/** Fixed non-secret journal failure stage, or null when no stage is recorded. */
@@ -170,6 +185,8 @@ export function projectSyncStatus(
 			? {
 					used: remoteSummary.capacity.database_bytes,
 					limit: remoteSummary.capacity.database_limit_bytes,
+					attachmentBytes: remoteSummary.capacity.referenced_blob_bytes,
+					fileLimit: remoteSummary.capacity.live_file_limit,
 				}
 			: "unknown",
 		storageFailure: !input.persisted,

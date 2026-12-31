@@ -33,6 +33,12 @@ const THEME_ATTRIBUTE = "data-vw-theme";
  */
 const OWNER_ACTION_WINDOW_MS = 10_000;
 
+/**
+ * Time in milliseconds between two updates of the relative times of the sync panel. A relative
+ * text changes at most once a minute, so it is at most this much late.
+ */
+const CLOCK_INTERVAL_MS = 15_000;
+
 /** One section of the settings tab. Each section has one tab and one panel. */
 type SectionId = "connection" | "sync" | "categories";
 
@@ -123,6 +129,8 @@ export class VaultwireSettingTab extends PluginSettingTab {
 	private text: PluginText = currentPluginText();
 	/** One panel for the life of the tab, so its open file lists survive a refresh. */
 	private statusPanel: SyncStatusPanel | null = null;
+	/** Timer that keeps the relative times of the panel current, or null while none runs. */
+	private clockTimer: ReturnType<typeof setInterval> | null = null;
 	/** State that the live region announced last, to announce only a change. Null before the first. */
 	private announcedState: SyncStatusProjection["state"] | null = null;
 	/**
@@ -168,6 +176,7 @@ export class VaultwireSettingTab extends PluginSettingTab {
 		this.text = currentPluginText();
 		const { t } = this.text;
 		containerEl.empty();
+		this.startClock();
 		this.authorizationElement = null;
 		this.announcedState = null;
 		const root = createElement("div", SCOPE_CLASS);
@@ -540,6 +549,33 @@ export class VaultwireSettingTab extends PluginSettingTab {
 			// started from another control never enables it, so this request must.
 			button?.setDisabled(false);
 		}
+	}
+
+	/** Stops the clock of the relative times, then lets Obsidian remove the tab content. */
+	hide(): void {
+		this.stopClock();
+		super.hide();
+	}
+
+	/**
+	 * Starts the one timer that keeps the relative times of the sync panel current while the tab
+	 * is open. It does nothing for a tab without a sync panel. A tab that left the page without
+	 * {@link hide}, as after a plugin unload, stops the timer at its next tick.
+	 */
+	private startClock(): void {
+		this.stopClock();
+		if (!this.syncProjection || !this.syncActions) return;
+		this.clockTimer = setInterval(() => {
+			if (this.containerEl.isConnected === false) this.stopClock();
+			else this.statusPanel?.refreshTimes();
+		}, CLOCK_INTERVAL_MS);
+	}
+
+	/** Stops the timer of {@link startClock}. It does nothing when no timer runs. */
+	private stopClock(): void {
+		if (this.clockTimer === null) return;
+		clearInterval(this.clockTimer);
+		this.clockTimer = null;
 	}
 
 	/** Updates the visible status with a fixed enum value and no OAuth response data. */
