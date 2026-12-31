@@ -39,8 +39,9 @@ describe("console build", () => {
 		// The corrections of OAB-127.9 and the Activity filters of OAB-127 brought the script to 343,748 characters.
 		// The measurement charts of OAB-127.5 added about 30,300 characters of drawing code and texts, and no dependency.
 		// The Profile of OAB-127.12 added about 13,500: the preferences store, the time zone formats, the time zone select and their texts in two languages.
-		// The script is 387,503 characters, and the bound is that size plus about 1,000.
-		expect(script.length).toBeLessThan(1);
+		// The storage screen of OAB-127.8 added about 11,600: its texts in two languages, the question before a cleanup, the progress, the storage use and their schemas.
+		// The script is 399,147 characters, and the bound is that size plus about 950.
+		expect(script.length).toBeLessThan(400_100);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {
