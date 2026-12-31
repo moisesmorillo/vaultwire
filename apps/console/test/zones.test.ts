@@ -1,5 +1,6 @@
 import {
 	findZones,
+	listPlace,
 	searchText,
 	UTC,
 	type ZoneGroup,
@@ -144,5 +145,48 @@ describe("time zone search", () => {
 			"Europe/Paris",
 			"America/Port_of_Spain",
 		]);
+	});
+});
+
+describe("place of the time zone list", () => {
+	it("scrolls nothing when the list has room below the input", () => {
+		expect(
+			listPlace({ top: 300, bottom: 344 }, { top: 0, height: 900 }, 2000),
+		).toEqual({ height: 340, scroll: 0 });
+	});
+
+	it("scrolls the page only as far as a short list needs", () => {
+		// The list of 90 px ends at 438, and the window ends at 400: 38 px and the margin.
+		expect(
+			listPlace({ top: 300, bottom: 344 }, { top: 0, height: 400 }, 90),
+		).toEqual({ height: 336, scroll: 46 });
+	});
+
+	it("moves the input up in the visible area of a phone with a keyboard, and keeps the list in that area", () => {
+		// A visible area of 390 by 500 that starts 120 px below the top of the page view.
+		const place = listPlace(
+			{ top: 456, bottom: 500 },
+			{ top: 120, height: 500 },
+			2000,
+		);
+		expect(place).toEqual({ height: 340, scroll: 232 });
+		// After the scroll the input is in the visible area, and the list ends 8 px above its end.
+		expect(456 - place.scroll).toBeGreaterThanOrEqual(120 + 8);
+		expect(500 - place.scroll + 4 + place.height + 8).toBe(120 + 500);
+	});
+
+	it("makes the list shorter in a low visible area, and never shorter than three options", () => {
+		expect(
+			listPlace({ top: 100, bottom: 144 }, { top: 0, height: 300 }, 2000),
+		).toEqual({ height: 236, scroll: 92 });
+		expect(
+			listPlace({ top: 8, bottom: 52 }, { top: 0, height: 120 }, 2000).height,
+		).toBe(132);
+	});
+
+	it("does not scroll up for an input that is above the visible area", () => {
+		expect(
+			listPlace({ top: -40, bottom: 4 }, { top: 0, height: 200 }, 2000).scroll,
+		).toBe(0);
 	});
 });

@@ -78,6 +78,11 @@ export interface AppProps {
 	sessionRetry?: number;
 	/** Most milliseconds of one read of the session facts. Tests set their own value. */
 	sessionTimeLimit?: number;
+	/**
+	 * Instant of the time zone offsets of the Profile, in milliseconds. Tests set their own
+	 * value. The default is the moment that the Profile opens.
+	 */
+	zoneInstant?: number;
 }
 
 /** Read the route of the current URL. */
@@ -254,6 +259,7 @@ export function App(props: AppProps): JSX.Element {
 	const changes = useMemo(() => new ChangeStore(), []);
 	const sessionRetry = props.sessionRetry ?? SESSION_RETRY;
 	const sessionTimeLimit = props.sessionTimeLimit ?? LOAD_TIME_LIMIT;
+	const { zoneInstant } = props;
 	// `sessionAttempt` starts a new read: the timer, the retry button and a tab that shows again.
 	useEffect(() => {
 		if (session) return;
@@ -333,7 +339,7 @@ export function App(props: AppProps): JSX.Element {
 		[],
 	);
 	const changePreference = useCallback<ConsoleServices["changePreference"]>(
-		(field, value) => void store.change(field, value),
+		(field, value, observed) => void store.change(field, value, observed),
 		[store],
 	);
 	const setView = useCallback<ConsoleServices["setView"]>(
@@ -383,6 +389,7 @@ export function App(props: AppProps): JSX.Element {
 			setView,
 			retryPreferences,
 			takeHeadingFocus,
+			zoneInstant,
 		}),
 		[
 			api,
@@ -403,6 +410,7 @@ export function App(props: AppProps): JSX.Element {
 			setView,
 			retryPreferences,
 			takeHeadingFocus,
+			zoneInstant,
 		],
 	);
 

@@ -9,6 +9,7 @@ import {
 	byRole,
 	click,
 	focus,
+	keyIn,
 	mainText,
 	mount,
 	pointerClick,
@@ -419,7 +420,7 @@ describe("profile screen", () => {
 		expect(byRole("button", "Rosé Pine").getAttribute("aria-pressed")).toBe(
 			"true",
 		);
-		expect(zoneInput().value).toMatch(/^Europe\/Madrid \(UTC\+[12]\)$/);
+		expect(zoneInput().value).toBe("Europe/Madrid (UTC+1)");
 		expect(note("Theme")).toBe(
 			"Another device changed your preferences first. Your change was not saved, and this shows the current value.",
 		);
@@ -792,7 +793,7 @@ describe("time zone of the profile", () => {
 		expect(zoneOptions().map((text) => text.split(" ")[0])).toEqual([
 			"Europe/Madrid",
 		]);
-		expect(activeOption()).toMatch(/^Europe\/Madrid UTC\+[12]$/);
+		expect(activeOption()).toBe("Europe/Madrid UTC+1");
 		expect(zoneSaid()).toEqual(["1 time zone."]);
 		await press("Enter", zoneInput());
 		expect(server.changes).toEqual([
@@ -806,7 +807,7 @@ describe("time zone of the profile", () => {
 				},
 			},
 		]);
-		expect(zoneInput().value).toMatch(/^Europe\/Madrid \(UTC\+[12]\)$/);
+		expect(zoneInput().value).toBe("Europe/Madrid (UTC+1)");
 		expect(zoneInput().getAttribute("aria-expanded")).toBe("false");
 		expect(allByRole("option")).toEqual([]);
 		expect(note("Time zone")).toBe("Saved");
@@ -915,6 +916,216 @@ describe("time zone of the profile", () => {
 		expect(zoneInput().value).toBe("America/Bogota (UTC-5)");
 		expect(allByRole("option")).toEqual([]);
 		expect(document.activeElement).toBe(zoneInput());
+	});
+
+	it("starts a new search with the first key after a choice, and does not add it to the shown choice", async () => {
+		const { server } = await profile();
+		await focus(zoneInput());
+		await pickZone("Madrid");
+		expect(zoneInput().value).toBe("Europe/Madrid (UTC+1)");
+		// The focus is in the input, and no new focus event selects its text.
+		expect(document.activeElement).toBe(zoneInput());
+		await keyIn(zoneInput(), "Tokyo");
+		expect(zoneInput().value).toBe("Tokyo");
+		expect(zoneOptions()).toEqual(["Asia/Tokyo UTC+9"]);
+		await press("Enter", zoneInput());
+		expect(server.changes[1]?.body).toMatchObject({
+			revision: 5,
+			time_zone: "Asia/Tokyo",
+		});
+		expect(zoneInput().value).toBe("Asia/Tokyo (UTC+9)");
+	});
+
+	it("starts a new search with the first key after Escape, and after a second click", async () => {
+		await profile();
+		const input = zoneInput();
+		await focus(input);
+		await keyIn(input, "Madrid");
+		await press("Escape", input);
+		expect(input.value).toBe("Asia/Kolkata (UTC+5:30)");
+		await keyIn(input, "toky");
+		expect(input.value).toBe("toky");
+		expect(zoneOptions()).toEqual(["Asia/Tokyo UTC+9"]);
+		await press("Escape", input);
+		// A click on the input that has the focus opens the complete list.
+		await pointerClick(input);
+		expect(zoneOptions().length).toBeGreaterThan(100);
+		expect(input.value).toBe("Asia/Kolkata (UTC+5:30)");
+		await keyIn(input, "bog");
+		expect(input.value).toBe("bog");
+		expect(zoneOptions()).toEqual(["America/Bogota UTC-5"]);
+		// A second click while the owner searches keeps the search.
+		await pointerClick(input);
+		await keyIn(input, "o");
+		expect(input.value).toBe("bogo");
+	});
+
+	it("shows each time zone when the first key deletes a part of the shown choice", async () => {
+		const { server } = await profile();
+		const input = zoneInput();
+		await focus(input);
+		await act(async () => {
+			input.value = input.value.slice(0, -1);
+			input.dispatchEvent(
+				new InputEvent("input", {
+					bubbles: true,
+					inputType: "deleteContentBackward",
+				}),
+			);
+		});
+		await settle();
+		expect(input.value).toBe("");
+		expect(zoneOptions().length).toBeGreaterThan(100);
+		// Enter on an empty search keeps the current choice and sends nothing.
+		expect(activeOption()).toMatch(/^Asia\/(Kolkata|Calcutta) /);
+		await press("Enter", input);
+		expect(server.changes).toEqual([]);
+		expect(input.value).toBe("Asia/Kolkata (UTC+5:30)");
+		expect(allByRole("option")).toEqual([]);
+	});
+
+	it("sends the option that the owner moved to from an empty search", async () => {
+		const { server } = await profile();
+		const input = zoneInput();
+		await focus(input);
+		await type(input, "  ");
+		await press("ArrowDown", input);
+		const moved = activeOption().split(" ")[0];
+		expect(moved).not.toMatch(/Kolkata|Calcutta/);
+		await press("Enter", input);
+		expect(server.changes).toHaveLength(1);
+		expect(server.changes[0]?.body).toMatchObject({ time_zone: moved });
+	});
+
+	it("keeps the typed text and the active option when another device changes the preferences, and sends the option that shows at the revision of the open list", async () => {
+		const { server, service } = await profile();
+		const input = zoneInput();
+		await focus(input);
+		await keyIn(input, "a");
+		await press("ArrowDown", input);
+		await press("ArrowDown", input);
+		const seen = activeOption();
+		expect(seen).toMatch(/^Africa\//);
+		// Another device stores a name that this browser does not know: the list gets one more
+		// entry above the regions, so each option below it has a new place.
+		service.value = { ...STORED, revision: 5, time_zone: "Mars/Olympus_Mons" };
+		await act(async () => {
+			window.dispatchEvent(new Event("focus"));
+		});
+		await settle();
+		expect(input.value).toBe("a");
+		expect(activeOption()).toBe(seen);
+		await press("Enter", input);
+		// The change names the revision that the owner read, and the service refuses it.
+		expect(server.changes).toEqual([
+			{
+				path: "/preferences",
+				body: {
+					revision: 4,
+					theme: "argus",
+					language: "en",
+					time_zone: seen.split(" ")[0],
+				},
+			},
+		]);
+		expect(service.value.revision).toBe(5);
+		expect(input.value).toBe("Mars/Olympus_Mons");
+		expect(note("Time zone")).toBe(
+			"Another device changed your preferences first. Your change was not saved, and this shows the current value.",
+		);
+		// The next list reads the current revision.
+		await pickZone("Madrid");
+		expect(server.changes[1]?.body).toMatchObject({
+			revision: 5,
+			time_zone: "Europe/Madrid",
+		});
+		expect(note("Time zone")).toBe("Saved");
+	});
+
+	it("sends nothing for the option that another device stored while the list was open", async () => {
+		const { server, service } = await profile();
+		const input = zoneInput();
+		await focus(input);
+		await keyIn(input, "Madrid");
+		service.value = { ...STORED, revision: 5, time_zone: "Europe/Madrid" };
+		await act(async () => {
+			window.dispatchEvent(new Event("focus"));
+		});
+		await settle();
+		expect(activeOption()).toBe("Europe/Madrid UTC+1");
+		await press("Enter", input);
+		expect(server.changes).toEqual([]);
+		expect(input.value).toBe("Europe/Madrid (UTC+1)");
+	});
+
+	it("does not refuse a list that opened before a save of this console ended", async () => {
+		const server = fakeServer();
+		const service = servePreferences(server, STORED);
+		const held = gate();
+		let sent = 0;
+		server.onChange("/preferences", (body) => {
+			sent += 1;
+			if (sent === 1) return held.answer();
+			service.value = {
+				...(body as OwnerPreferences),
+				revision: (body as OwnerPreferences).revision + 1,
+			};
+			return service.value;
+		});
+		await mount("/owner/profile", { server });
+		await pickZone("Madrid");
+		// The list opens at revision 4, and the save of Madrid ends after that.
+		await keyIn(zoneInput(), "bogo");
+		service.value = { ...STORED, revision: 5, time_zone: "Europe/Madrid" };
+		await act(async () => held.open(service.value));
+		await settle();
+		await press("Enter", zoneInput());
+		expect(server.changes[1]?.body).toMatchObject({
+			revision: 5,
+			time_zone: "America/Bogota",
+		});
+		expect(zoneInput().value).toBe("America/Bogota (UTC-5)");
+		expect(note("Time zone")).toBe("Saved");
+	});
+
+	it("keeps the last of two quick selections: one request at a time, the second one after the answer at the new revision", async () => {
+		const server = fakeServer();
+		const service = servePreferences(server, STORED);
+		const held = gate();
+		let sent = 0;
+		server.onChange("/preferences", (body) => {
+			sent += 1;
+			if (sent === 1) return held.answer();
+			service.value = {
+				...(body as OwnerPreferences),
+				revision: (body as OwnerPreferences).revision + 1,
+			};
+			return service.value;
+		});
+		await mount("/owner/profile", { server });
+		await pickZone("Madrid");
+		expect(note("Time zone")).toBe("Saving…");
+		// The control is not blocked while the save runs, as the theme and the language.
+		expect(blocked(zoneInput())).toBe(false);
+		await pickZone("bogota");
+		await pickZone("tokyo");
+		expect(server.changes).toHaveLength(1);
+		expect(zoneInput().value).toBe("Asia/Tokyo (UTC+9)");
+		service.value = { ...STORED, revision: 5, time_zone: "Europe/Madrid" };
+		await act(async () => held.open(service.value));
+		await settle();
+		// One more request holds the last choice only. The choice between is never sent.
+		expect(server.changes.map((change) => change.body)).toEqual([
+			{ ...STORED, time_zone: "Europe/Madrid" },
+			{ ...STORED, revision: 5, time_zone: "Asia/Tokyo" },
+		]);
+		expect(service.value).toEqual({
+			...STORED,
+			revision: 6,
+			time_zone: "Asia/Tokyo",
+		});
+		expect(zoneInput().value).toBe("Asia/Tokyo (UTC+9)");
+		expect(note("Time zone")).toBe("Saved");
 	});
 
 	it("says in the list and in a live region that a search has no match", async () => {

@@ -20,6 +20,9 @@ interface TestWindow {
 	};
 }
 
+/** Instant of the time zone offsets in a test: 2026-01-15 12:00 UTC, in the northern winter. */
+export const ZONE_INSTANT = Date.UTC(2026, 0, 15, 12);
+
 /** A mounted application. */
 export interface Mounted {
 	/** The fake API of the application. */
@@ -50,6 +53,11 @@ export interface MountOptions {
 	sessionRetry?: number;
 	/** Most milliseconds of one read of the session facts. The default is the product limit. */
 	sessionTimeLimit?: number;
+	/**
+	 * Instant of the time zone offsets of the Profile, in milliseconds. The default is
+	 * {@link ZONE_INSTANT}, so no test reads the clock for an offset.
+	 */
+	zoneInstant?: number;
 	/**
 	 * Keep the last known owner preferences that an earlier mount, or the test, left in the local
 	 * storage. The default removes them, so each mount starts from its document and its server.
@@ -93,6 +101,7 @@ export async function mount(
 				api={server.api}
 				pollInterval={options.pollInterval ?? 0}
 				sessionRetry={options.sessionRetry ?? 0}
+				zoneInstant={options.zoneInstant ?? ZONE_INSTANT}
 				{...(options.sessionTimeLimit === undefined
 					? {}
 					: { sessionTimeLimit: options.sessionTimeLimit })}
@@ -269,6 +278,33 @@ export async function type(element: HTMLElement, value: string): Promise<void> {
 		(element as HTMLInputElement).value = value;
 		element.dispatchEvent(new Event("input", { bubbles: true }));
 	});
+	await settle();
+}
+
+/**
+ * Type text as a keyboard does it in a browser that dropped the selection: each character goes
+ * after the text that the field shows, with the key event and the input event of an insertion.
+ */
+export async function keyIn(element: HTMLElement, text: string): Promise<void> {
+	const field = element as HTMLInputElement;
+	for (const data of text)
+		await act(async () => {
+			field.dispatchEvent(
+				new KeyboardEvent("keydown", {
+					key: data,
+					bubbles: true,
+					cancelable: true,
+				}),
+			);
+			field.value = `${field.value}${data}`;
+			field.dispatchEvent(
+				new InputEvent("input", {
+					bubbles: true,
+					data,
+					inputType: "insertText",
+				}),
+			);
+		});
 	await settle();
 }
 
