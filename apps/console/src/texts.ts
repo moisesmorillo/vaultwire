@@ -348,7 +348,7 @@ export const TEXTS = defineCatalog(
 		"measure.lowerBound": "Observed lower bound. {status}, {freshness}.",
 		"measure.requests.help":
 			"Requests that the service counted since 00:00 UTC. The real count can be higher, because a request that the service did not record is not here. This is not a billing number.",
-		"measure.p95": "Feed answer time (p95)",
+		"measure.p95": "Sync response time (95 of 100)",
 		"measure.p95.help":
 			"Of each 100 feed answers of this UTC day, 95 were ready in this time or less. The time starts when the request arrives and ends when the answer starts. It does not include the download or the work of the plugin.",
 		"measure.slots": "Read slots in use",
@@ -368,7 +368,7 @@ export const TEXTS = defineCatalog(
 			"Hours and days show in the time zone of your Profile ({zone}).",
 		"measure.history.empty": "No data in this range yet",
 		"measure.history.empty.body":
-			"The service keeps one record for each hour with a request, for {days} days. The charts show here after the next request of a client.",
+			"The service keeps one record for each hour with a request, for {days} days. The history shows here after the next request of a client.",
 		"measure.history.failed": "The history did not load.",
 		"measure.chart.requests.1": "Requests by hour",
 		"measure.chart.requests.6": "Requests for each 6 hours",
@@ -482,10 +482,10 @@ export const TEXTS = defineCatalog(
 		"measure.table.clients.week":
 			"The service gives the clients of the last {days} days only.",
 		"measure.table.clients.none": "No client made a request in this hour.",
-		"measure.table.p95.short": "p95",
+		"measure.table.p95.short": "sync",
 		"measure.table.requests": "Only hours with requests",
 		"measure.table.count": "Hours {from} to {to} of {total}",
-		"measure.table.empty.filtered": "No hour of this range has a request.",
+		"measure.table.empty.filtered": "No recorded hours match.",
 		"measure.table.empty.page": "No older hour in this range.",
 		"measure.table.absent": "No data",
 		"measure.table.noFeed": "No answer",
@@ -494,10 +494,13 @@ export const TEXTS = defineCatalog(
 		"measure.table.detail.title": "{start} to {end}",
 		"measure.table.detail.numbers": "Numbers of this hour",
 		"measure.table.detail.total": "Total requests",
-		"measure.table.detail.within": "{value} or less",
-		"measure.table.detail.over": "more than {value}",
+		"measure.table.atMost": "≤ {value}",
+		"measure.table.p95.help":
+			"Of each 100 sync responses of the hour, 95 were ready in this time or less. The time starts when the request arrives and ends when the response starts.",
+		"measure.table.clients.newer":
+			"The client counts of this hour are from a newer read than its totals. They show after the next update.",
 		"measure.table.detail.buckets": "Feed answers by time",
-		"measure.table.detail.gone": "This hour is not in the range that shows.",
+		"measure.table.detail.gone": "This hour left the selected range.",
 		"measure.table.bucket.first": "Up to {to}",
 		"measure.table.bucket.middle": "Above {from}, up to {to}",
 		"measure.table.bucket.last": "Above {from}",
@@ -1287,7 +1290,7 @@ export const TEXTS = defineCatalog(
 			"measure.lowerBound": "Mínimo observado. {status}, {freshness}.",
 			"measure.requests.help":
 				"Solicitudes que el servicio contó desde las 00:00 UTC. El número real puede ser mayor, porque aquí no está una solicitud que el servicio no registró. No es un número de facturación.",
-			"measure.p95": "Tiempo de respuesta del feed (p95)",
+			"measure.p95": "Respuesta de sincronización (95 de 100)",
 			"measure.p95.help":
 				"De cada 100 respuestas del feed de este día UTC, 95 estuvieron listas en este tiempo o menos. El tiempo empieza cuando llega la solicitud y termina cuando empieza la respuesta. No incluye la descarga ni el trabajo del plugin.",
 			"measure.slots": "Ranuras de lectura en uso",
@@ -1307,7 +1310,7 @@ export const TEXTS = defineCatalog(
 				"Las horas y los días se muestran en la zona horaria de tu Perfil ({zone}).",
 			"measure.history.empty": "Todavía no hay datos en este rango",
 			"measure.history.empty.body":
-				"El servicio guarda un registro por cada hora con solicitudes, durante {days} días. Las gráficas aparecen aquí después de la próxima solicitud de un cliente.",
+				"El servicio guarda un registro por cada hora con solicitudes, durante {days} días. El historial aparece aquí después de la próxima solicitud de un cliente.",
 			"measure.history.failed": "El historial no cargó.",
 			"measure.chart.requests.1": "Solicitudes por hora",
 			"measure.chart.requests.6": "Solicitudes cada 6 horas",
@@ -1411,7 +1414,7 @@ export const TEXTS = defineCatalog(
 			"measure.diag.reclaimed": "Lecturas liberadas tras la gracia de {grace}",
 			"measure.json": "JSON de las mediciones",
 			"measure.view": "Vista",
-			"measure.view.charts": "Gráficos",
+			"measure.view.charts": "Gráficas",
 			"measure.view.table": "Tabla",
 			"measure.table": "Historial por hora",
 			"measure.table.hour": "Hora",
@@ -1425,11 +1428,10 @@ export const TEXTS = defineCatalog(
 				"El servicio solo da los clientes de los últimos {days} días.",
 			"measure.table.clients.none":
 				"Ningún cliente hizo solicitudes en esta hora.",
-			"measure.table.p95.short": "p95",
+			"measure.table.p95.short": "sinc.",
 			"measure.table.requests": "Solo horas con solicitudes",
 			"measure.table.count": "Horas {from} a {to} de {total}",
-			"measure.table.empty.filtered":
-				"Ninguna hora de este rango tiene solicitudes.",
+			"measure.table.empty.filtered": "Ninguna hora registrada coincide.",
 			"measure.table.empty.page": "No hay horas más antiguas en este rango.",
 			"measure.table.absent": "Sin datos",
 			"measure.table.noFeed": "Sin respuesta",
@@ -1438,11 +1440,13 @@ export const TEXTS = defineCatalog(
 			"measure.table.detail.title": "{start} a {end}",
 			"measure.table.detail.numbers": "Números de esta hora",
 			"measure.table.detail.total": "Solicitudes totales",
-			"measure.table.detail.within": "{value} o menos",
-			"measure.table.detail.over": "más de {value}",
+			"measure.table.atMost": "≤ {value}",
+			"measure.table.p95.help":
+				"De cada 100 respuestas de sincronización de la hora, 95 estuvieron listas en este tiempo o menos. El tiempo empieza cuando llega la solicitud y termina cuando empieza la respuesta.",
+			"measure.table.clients.newer":
+				"Los conteos por cliente de esta hora son de una lectura más nueva que sus totales. Aparecen después de la próxima actualización.",
 			"measure.table.detail.buckets": "Respuestas del feed por tiempo",
-			"measure.table.detail.gone":
-				"Esta hora no está en el rango que se muestra.",
+			"measure.table.detail.gone": "Esta hora salió del rango seleccionado.",
 			"measure.table.bucket.first": "Hasta {to}",
 			"measure.table.bucket.middle": "Más de {from}, hasta {to}",
 			"measure.table.bucket.last": "Más de {from}",

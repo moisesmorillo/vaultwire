@@ -137,6 +137,9 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-hours-tools{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 16px;padding-inline:var(--vw-cell-x)}
 .vw-hours-filter{display:inline-flex;align-items:center;gap:10px;min-height:var(--vw-tap);cursor:pointer}
 .vw-hours-note{padding-inline:var(--vw-cell-x)}
+.vw-hours-help{display:inline-flex;justify-content:flex-end}
+.vw-dialog--detail:has(.vw-hours-detail) .vw-dialog-head .vw-h3{font-size:21px;letter-spacing:-.02em}
+.vw-hours-subhead{margin:24px 0 8px;font-size:var(--vw-text-md);font-weight:600}
 .vw-hours-count{margin:0;color:var(--vw-muted);font-size:var(--vw-text-sm);font-variant-numeric:tabular-nums}
 .vw-feed[aria-busy=true]:before{content:'';position:absolute;z-index:1;top:0;left:0;right:0;height:2px;background:var(--vw-accent);transform-origin:left;animation:vw-feed-busy 1.1s ease-out infinite}
 @keyframes vw-feed-busy{from{transform:scaleX(0)}to{transform:scaleX(1)}}

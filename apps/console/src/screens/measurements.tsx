@@ -13,6 +13,7 @@ import type { History } from "@console/charts/history";
 import {
 	clientBars,
 	HourTable,
+	HourWindow,
 	largestTotal,
 	type MeasurementsRoute,
 } from "@console/charts/hour-table";
@@ -33,6 +34,7 @@ import {
 } from "@console/charts/time-chart";
 import { useConsole } from "@console/context";
 import {
+	type ChartTimeZone,
 	chartTimeZone,
 	formatBytes,
 	formatCompact,
@@ -290,6 +292,38 @@ function ClientsChart(props: {
 	);
 }
 
+/** Properties of the history of the screen. */
+interface HistoryProps {
+	live: Live<History>;
+	clients: Day["clients"];
+	range: HistoryRange;
+	/** Route of the screen. Its view selects the charts or the table. */
+	route: MeasurementsRoute;
+}
+
+/**
+ * The history of the screen and the detail window of the open hour of its table. This is the
+ * one place that selects the time zone of the bins, of the rows and of their labels: the time
+ * zone of the Profile, or the one of the device for an owner who saved none. The window is
+ * beside the charts and the table, so it keeps its numbers when they leave the page.
+ */
+function HistoryView(props: HistoryProps): JSX.Element {
+	const zone = chartTimeZone();
+	const { data } = props.live.state;
+	return (
+		<>
+			<HistoryCharts {...props} {...zone} />
+			<HourWindow
+				route={props.route}
+				history={data}
+				current={data !== null && covers(data, props.range)}
+				timeZone={zone.name}
+				nameOf={(id) => nameOf(props.clients, id)}
+			/>
+		</>
+	);
+}
+
 /** Tell if a history answer covers the count of hours of a range. */
 function covers(history: History, range: HistoryRange): boolean {
 	const { from, to, hour_ms } = history.main;
@@ -303,13 +337,7 @@ function covers(history: History, range: HistoryRange): boolean {
  * range fails: old data under a new range name would be wrong. The two views show one answer,
  * so a change of the view reads nothing.
  */
-function HistoryCharts(props: {
-	live: Live<History>;
-	clients: Day["clients"];
-	range: HistoryRange;
-	/** Route of the screen. Its view selects the charts or the table. */
-	route: MeasurementsRoute;
-}): JSX.Element {
+function HistoryCharts(props: HistoryProps & ChartTimeZone): JSX.Element {
 	const translator = useTranslator();
 	const { data, failure } = props.live.state;
 	const current = data !== null && covers(data, props.range);
@@ -320,9 +348,7 @@ function HistoryCharts(props: {
 		</p>
 	) : null;
 	if (data === null || (failure && !current)) return notice ?? <Skeleton />;
-	// The one place that selects the time zone of the bins, of the rows and of their labels:
-	// the time zone of the Profile, or the one of the device for an owner who saved none.
-	const { name: timeZone, saved } = chartTimeZone();
+	const { name: timeZone, saved } = props;
 	const zoneNote = (
 		<p class="vw-note">
 			{saved
@@ -355,7 +381,6 @@ function HistoryCharts(props: {
 					history={data}
 					busy={!current}
 					timeZone={timeZone}
-					nameOf={(id) => nameOf(props.clients, id)}
 				/>
 			</>
 		);
@@ -868,7 +893,7 @@ function Measurements(props: MeasurementsProps): JSX.Element {
 					</div>
 				}
 			>
-				<HistoryCharts
+				<HistoryView
 					live={props.history}
 					range={range}
 					clients={clients}

@@ -25,11 +25,14 @@ export interface History {
 /**
  * What the table knows about the clients of one hour. `known` has the entry of the hour from
  * the read with client counts. `outside` is an hour before the hours of that read. `failed` is
- * an hour whose client read failed.
+ * an hour whose client read failed. `newer` is an hour whose client counts do not add up to its
+ * totals: the two reads of a long range run at two times, and the hour got a request between
+ * them. The table then shows no client count, because the parts would not match the total.
  */
 export type HourClients =
 	| { readonly state: "known"; readonly hour: MeasurementHistoryHour }
 	| { readonly state: "outside" }
+	| { readonly state: "newer" }
 	| { readonly state: "failed" };
 
 /** One hour of the table. */
@@ -51,21 +54,27 @@ export function hourRows(history: History): HourRow[] {
 	const byStart = new Map(
 		(counted?.hours ?? []).map((hour) => [hour.hour_start, hour]),
 	);
-	/** Give the clients of one observed hour. */
-	const clientsOf = (start: number): HourClients => {
+	/** Give the clients of one observed hour with `rest` and `mcp` requests. */
+	const clientsOf = (start: number, rest: number, mcp: number): HourClients => {
 		if (!counted) return { state: "failed" };
+		if (start < counted.from) return { state: "outside" };
 		const hour = byStart.get(start);
 		// An answer without the client lists, as for `clients=0`, knows no client of the hour.
-		return hour?.status === "observed" && hour.clients !== undefined
+		if (hour?.status !== "observed" || hour.clients === undefined)
+			return { state: "failed" };
+		return hour.requests_rest === rest && hour.requests_mcp === mcp
 			? { state: "known", hour }
-			: { state: start < counted.from ? "outside" : "failed" };
+			: { state: "newer" };
 	};
 	return hourSlots(history.main)
 		.reverse()
 		.map((slot) => ({
 			start: slot.start,
 			slot,
-			clients: slot.state === "observed" ? clientsOf(slot.start) : null,
+			clients:
+				slot.state === "observed"
+					? clientsOf(slot.start, slot.rest, slot.mcp)
+					: null,
 		}));
 }
 
