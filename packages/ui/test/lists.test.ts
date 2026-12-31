@@ -300,14 +300,15 @@ describe("metric cards", () => {
 		expect(declarationsOf(last, WIDE)).toBe("left:auto;right:var(--vw-cell-x)");
 	});
 
-	it("shows two cards in each row of a phone, and a last card alone takes the row", () => {
+	it("shows an even count of cards in two columns on a phone, with rows of one height", () => {
 		const row = declarationsOf(".vw-metrics", PHONE);
 		expect(row).toContain("grid-auto-flow:row");
 		expect(row).toContain("grid-template-columns:repeat(2,minmax(0,1fr))");
 		expect(row).toContain("gap:8px");
-		expect(declarationsOf(".vw-metric:last-child:nth-child(odd)", PHONE)).toBe(
-			"grid-column:1/-1",
-		);
+		// Each row of the grid has the height of the tallest card, also with a wrapped label.
+		expect(declarationsOf(".vw-metrics")).toContain("grid-auto-rows:1fr");
+		// No card of a group is wider than another one.
+		expect(LISTS_CSS).not.toContain("grid-column:1/-1");
 		expect(declarationsOf(".vw-metric", PHONE)).toContain(
 			"padding:9px 12px 11px",
 		);
@@ -318,8 +319,23 @@ describe("metric cards", () => {
 		expect(
 			declarationsOf(".vw-metric .vw-tip-btn.vw-focusable:after", PHONE),
 		).toBe("inset:-11px");
-		// No phone rule puts the value beside the label.
+		// No phone rule puts the value beside the label in a card of two columns.
 		expect(declarationsOf(".vw-metric dd", PHONE)).toBe("");
+	});
+
+	it("shows an odd count of cards in one column on a phone: equal compact cards with the label left and the value right", () => {
+		const odd = ".vw-metrics:has(>.vw-metric:last-child:nth-child(odd))";
+		expect(declarationsOf(odd, PHONE)).toBe(
+			"grid-template-columns:minmax(0,1fr)",
+		);
+		const card = declarationsOf(`${odd} .vw-metric`, PHONE);
+		expect(card).toContain("grid-template-columns:minmax(0,1fr) auto");
+		expect(card).toContain("align-items:center");
+		expect(card).toContain("min-height:56px");
+		expect(card).toContain("box-sizing:border-box");
+		const value = declarationsOf(`${odd} .vw-metric dd`, PHONE);
+		expect(value).toContain("justify-items:end");
+		expect(value).toContain("text-align:right");
 	});
 
 	it("lets a long name without a break wrap in its cell, and not run below the end cell", () => {

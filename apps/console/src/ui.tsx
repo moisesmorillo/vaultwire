@@ -1073,6 +1073,11 @@ export interface Metric {
 	note?: ComponentChildren;
 	/** Help text in plain words, which shows on request. */
 	help?: string;
+	/**
+	 * A help control of the screen beside the label, in place of the help button of `help`. A
+	 * screen with its own help component uses it, so the cards stay one component.
+	 */
+	aside?: ComponentChildren;
 }
 
 /**
@@ -1102,9 +1107,10 @@ export function Metrics(props: {
 									<span class="vw-only-phone">{metric.short}</span>
 								</>
 							)}
-							{metric.help ? (
-								<Tip label={metric.label} text={metric.help} />
-							) : null}
+							{metric.aside ??
+								(metric.help ? (
+									<Tip label={metric.label} text={metric.help} />
+								) : null)}
 						</dt>
 						<dd>
 							<span class="vw-metric-value">{metric.value}</span>

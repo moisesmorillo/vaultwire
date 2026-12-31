@@ -52,6 +52,7 @@ import {
 	Icon,
 	Link,
 	Loaded,
+	Metrics,
 	Row,
 	Section,
 	Segmented,
@@ -202,31 +203,19 @@ function Today({ view }: { view: MeasurementResponse }): JSX.Element {
 		},
 	];
 	return (
-		<div class="vw-metric-group">
-			<dl
-				class="vw-metrics"
-				aria-label={
-					view.day_start === null
-						? translator.t("measure.today.unknown")
-						: translator.t("measure.today", { day: utcDay(view.day_start) })
-				}
-			>
-				{facts.map((fact) => (
-					<div class="vw-metric" key={fact.label}>
-						<dt class="vw-help-row">
-							<span>{fact.label}</span>
-							<Help subject={fact.label} text={fact.help} />
-						</dt>
-						<dd>
-							<span class="vw-metric-value">{fact.value}</span>
-							{fact.extra ? (
-								<span class="vw-metric-note">{fact.extra}</span>
-							) : null}
-						</dd>
-					</div>
-				))}
-			</dl>
-		</div>
+		<Metrics
+			label={
+				view.day_start === null
+					? translator.t("measure.today.unknown")
+					: translator.t("measure.today", { day: utcDay(view.day_start) })
+			}
+			metrics={facts.map((fact) => ({
+				label: fact.label,
+				value: fact.value,
+				note: fact.extra,
+				aside: <Help subject={fact.label} text={fact.help} />,
+			}))}
+		/>
 	);
 }
 

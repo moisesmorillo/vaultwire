@@ -202,7 +202,7 @@ The console has a fixed glass sidebar (`clamp(212px, 17.5vw, 274px)`) and one co
 | Width | Change |
 | --- | --- |
 | 1050 px and below | The sidebar becomes a drawer |
-| 700 px and below | Page padding 16 px, header 56 px, smaller headings, stat grids in two columns. A row table shows each row as a card of two lines, a metric group shows two cards in each row, and a detail window fills the screen |
+| 700 px and below | Page padding 16 px, header 56 px, smaller headings, stat grids in two columns. A row table shows each row as a card of two lines, a metric group shows an even count of cards in two columns and an odd count in one column of compact cards, and a detail window fills the screen |
 | 370 px and below | The smallest heading sizes |
 
 Some screens add 1180, 860, 740 and 480 px for their own grids. Where a control shows only on hover, a coarse pointer gets the rules of a narrow window.
@@ -279,7 +279,7 @@ Quiet by default: a plain button has no fill and no border.
 - **Table** (`.vw-table`): no outer border. Hairline between rows, head text at 13 px in `muted`, a selected row on `wash`.
 - **Stat** (`.vw-stat`): a label and a value of 22 px in a grid with a hairline above and below. It is not a card.
 - **Row table** (`.vw-table--rows`): the table of a list. See the Row Card Rule.
-- **Metric cards** (`.vw-metrics` in `.vw-metric-group`): the facts above a table, and the numbers of the day on the Measurements screen. Each metric is a card with the `wash` surface, a hairline border and the `md` radius. It has a label, a value of 20 px and a short note. A date shows its age as the value and the exact time as the note. Help text shows on request, with the pointer, the focus or a touch (`.vw-tip`). A wide window shows the cards in one row of equal columns. A phone shows two cards in each row, and a last card alone takes the complete row. A metric can have a short label for a phone. The help text of a phone shows below the complete group, so it covers no help button. A card has no shadow, no gradient, no icon and no accent color. A caption (`.vw-metric-caption`) below the cards says what they count.
+- **Metric cards** (`.vw-metrics` in `.vw-metric-group`): the facts above a table, and the numbers of the day on the Measurements screen. Each metric is a card with the `wash` surface, a hairline border and the `md` radius. It has a label, a value of 20 px and a short note. A date shows its age as the value and the exact time as the note. Help text shows on request, with the pointer, the focus or a touch (`.vw-tip`). A wide window shows the cards in one row of equal columns. A phone shows an even count of cards in two columns. It shows an odd count in one column of compact cards of about 56 px, with the label left and the value right. Each card of a group has the same width and the same height at each width of the window. A metric can have a short label for a phone. The help text of a phone shows below the complete group, so it covers no help button. A card has no shadow, no gradient, no icon and no accent color. A caption (`.vw-metric-caption`) below the cards says what they count.
 - **Paging control** (`.vw-paging`): "Previous", "Next" and the row count of a page (50 or 100). A direction without a page shows as a blocked button. On a phone the row count has its own line, so the two buttons stay on one line. After a step, the screen heading has the focus.
 - **State** (`.vw-state`) and **empty line** (`.vw-empty`): the loading, empty and error forms of a screen.
 
