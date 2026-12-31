@@ -56,6 +56,19 @@ export type Route =
 			readonly screen: "measurements";
 			/** Range of the charts. Absent for the default range, the first of the ranges. */
 			readonly range?: HistoryRange;
+			/** View of the history. Absent for the charts, which are the default view. */
+			readonly view?: "table";
+			/** True when the table shows only the hours with requests. Absent for each hour. */
+			readonly requests?: true;
+			/**
+			 * Cursor of the table page: the page starts below this hour start, in Unix
+			 * milliseconds. Only the table view has it.
+			 */
+			readonly before?: number;
+			/** Row count of a table page. Absent for the default count. */
+			readonly size?: PageSize;
+			/** Start, in Unix milliseconds, of the hour whose detail is open. Only the table view has it. */
+			readonly hour?: number;
 	  }
 	| {
 			readonly screen: "memory";
@@ -176,9 +189,15 @@ export function parseRoute(pathname: string, search: string): Route {
 		});
 	if (rest === "/measurements") {
 		const range = parseRange(value("range"));
+		const table = value("view") === "table";
 		return compact({
 			screen: "measurements",
 			range: range === HISTORY_RANGES[0] ? undefined : range,
+			view: table ? "table" : undefined,
+			requests: value("requests") === "1" ? true : undefined,
+			before: table ? positive(value("before")) : undefined,
+			size: pageSize(value("size")),
+			hour: table ? positive(value("hour")) : undefined,
 		});
 	}
 	if (rest === "/clients")
@@ -278,6 +297,11 @@ export function routeHref(route: Route): string {
 		case "measurements":
 			return withQuery(`${CONSOLE_ROOT}/measurements`, {
 				range: route.range === HISTORY_RANGES[0] ? undefined : route.range,
+				view: route.view,
+				requests: route.requests ? "1" : undefined,
+				before: route.view ? route.before?.toString() : undefined,
+				size: route.size?.toString(),
+				hour: route.view ? route.hour?.toString() : undefined,
 			});
 		case "memory":
 			return withQuery(`${CONSOLE_ROOT}/memory`, { tab: route.tab });
