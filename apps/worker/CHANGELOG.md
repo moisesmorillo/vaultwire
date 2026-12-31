@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.36.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.35.0...worker-v2.36.0) (2026-12-31)
+
+
+### Features
+
+* **worker:** raise the database limit to 9 GB and the alert to 7 GB (OAB-127.3) ([e616ea0](https://github.com/moisesmorillo/vaultwire/commit/e616ea04047cfd362c06a23f76584b2384e17801))
+
+
+### Bug Fixes
+
+* **deps:** bump @cloudflare/workers-oauth-provider from 1.2.4 to 1.5.0 ([#410](https://github.com/moisesmorillo/vaultwire/issues/410)) ([691405f](https://github.com/moisesmorillo/vaultwire/commit/691405f604a5d4e46e58f087a11b9dc40c165d9b))
+* **worker:** record a refused export capture as a failed run (OAB-127.3) ([273d36b](https://github.com/moisesmorillo/vaultwire/commit/273d36b029510cb7127972a8b0e36c09948923a5))
+* **worker:** refuse an export capture that has no database room (OAB-127.3) ([e882f2d](https://github.com/moisesmorillo/vaultwire/commit/e882f2da124ff16356be69b5e54f1b9170ea07e9))
+
+
+### Performance Improvements
+
+* **worker:** add schema 24 with the history indexes (OAB-127.3) ([f764336](https://github.com/moisesmorillo/vaultwire/commit/f764336eff4918989082e10a88e44c1fa4e39134))
+
 ## [2.35.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.34.0...worker-v2.35.0) (2026-12-31)
 
 
