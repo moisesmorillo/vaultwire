@@ -263,6 +263,23 @@ describe("owner console API pages and text answers", () => {
 		expect(second.client?.client_id).toBe(clientId);
 	});
 
+	it("refuses a cursor that is not a page cursor, and an unknown query name", async () => {
+		const bindings = memoryEnv(env);
+		const clientId = await seedGrants(bindings, 1);
+		const session = await openApiSession(bindings);
+		for (const path of [
+			"/clients?cursor=next",
+			"/clients?cursor=v1:-1",
+			`/clients/${clientId}/grants?cursor=${"9".repeat(40)}`,
+			"/clients?page=2",
+		])
+			expect([path, ...(await refusal(await apiGet(session, path)))]).toEqual([
+				path,
+				400,
+				"invalid_form",
+			]);
+	});
+
 	it("gives the expiry of a staged item in Unix milliseconds, in the list and in the preview", async () => {
 		const bindings = memoryEnv(env);
 		const { token, projectId } = await enrollProject(bindings);

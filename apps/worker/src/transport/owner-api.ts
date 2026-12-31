@@ -25,6 +25,7 @@ import {
 	type OwnerApiErrorCode,
 	OwnerApiErrorSchema,
 	OwnerApiExportsSchema,
+	OwnerApiPageQuerySchema,
 	OwnerApiRenameRequestSchema,
 	OwnerApiSessionSchema,
 	type OwnerClientSchema,
@@ -453,12 +454,14 @@ export function registerOwnerApiRoutes(
 		guarded(async (context) => {
 			const call = await authorizeRead(context);
 			if (call instanceof Response) return call;
+			const query = OwnerApiPageQuerySchema.safeParse(context.req.query());
+			if (!query.success) return apiRefusal.invalidForm();
 			return apiJson(
 				ListClientsResultSchema,
 				await listClients(
 					registry(call.env, call.request),
 					call.owner,
-					context.req.query("cursor"),
+					query.data.cursor,
 				),
 			);
 		}),
@@ -469,15 +472,12 @@ export function registerOwnerApiRoutes(
 		guarded(async (context) => {
 			const call = await authorizeRead(context);
 			if (call instanceof Response) return call;
+			const query = OwnerApiPageQuerySchema.safeParse(context.req.query());
+			if (!query.success) return apiRefusal.invalidForm();
 			const clients = registry(call.env, call.request);
 			const clientId = context.req.param("clientId");
 			const [page, client] = await Promise.all([
-				listClientGrants(
-					clients,
-					call.owner,
-					clientId,
-					context.req.query("cursor"),
-				),
+				listClientGrants(clients, call.owner, clientId, query.data.cursor),
 				findListedClient(clients, call.owner, clientId),
 			]);
 			return apiJson(OwnerApiClientGrantsSchema, { ...page, client });

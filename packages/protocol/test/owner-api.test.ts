@@ -4,6 +4,7 @@ import {
 	OwnerApiBlobGcSchema,
 	OwnerApiClientGrantsSchema,
 	OwnerApiCsrfSchema,
+	OwnerApiEmptyRequestSchema,
 	OwnerApiErrorCodeSchema,
 	OwnerApiErrorSchema,
 	OwnerApiExportsSchema,
@@ -12,6 +13,7 @@ import {
 	OwnerApiMemoryImportSchema,
 	OwnerApiMemoryRecordsSchema,
 	OwnerApiMemorySchema,
+	OwnerApiPageQuerySchema,
 	OwnerApiRecordSelectionSchema,
 	OwnerApiRecordsDeletedSchema,
 	OwnerApiRenameRequestSchema,
@@ -191,6 +193,62 @@ describe("owner console API contracts", () => {
 				action: { action: "unknown", expected_owner_revision: 1 },
 			}).success,
 		).toBe(false);
+	});
+
+	it("needs both values of a semantic budget in a request", () => {
+		/** Parse a budget action with this raw budget. */
+		const accepts = (budget: unknown) =>
+			OwnerApiMemoryActionRequestSchema.safeParse({
+				action: {
+					action: "set_semantic_budget",
+					budget,
+					expected_owner_revision: 1,
+				},
+				confirm_zero: true,
+			}).success;
+		expect(accepts({ daily_recalls: 1, monthly_recalls: 2 })).toBe(true);
+		for (const budget of [
+			{},
+			{ daily_recalls: 1 },
+			{ monthly_recalls: 2 },
+			{ daily_recalls: "1", monthly_recalls: 2 },
+			null,
+			undefined,
+		])
+			expect(accepts(budget), JSON.stringify(budget)).toBe(false);
+		// The rule is for the budget action only.
+		expect(
+			OwnerApiMemoryActionRequestSchema.safeParse({
+				action: {
+					action: "resolve_conflict",
+					conflict_id: "0190a5d2-7c4e-7a3b-8f00-0123456789ab",
+					expected_owner_revision: 1,
+				},
+			}).success,
+		).toBe(true);
+		for (const body of [null, [], "text", { action: null }])
+			expect(OwnerApiMemoryActionRequestSchema.safeParse(body).success).toBe(
+				false,
+			);
+	});
+
+	it("accepts only an empty object for a change without parameters", () => {
+		expect(OwnerApiEmptyRequestSchema.parse({})).toEqual({});
+		expect(OwnerApiEmptyRequestSchema.safeParse({ force: true }).success).toBe(
+			false,
+		);
+	});
+
+	it("accepts only a page cursor that the API gave", () => {
+		expect(OwnerApiPageQuerySchema.parse({})).toEqual({});
+		expect(OwnerApiPageQuerySchema.parse({ cursor: "v1:32" })).toEqual({
+			cursor: "v1:32",
+		});
+		for (const cursor of ["", "next", "v1:-1", "v1:01", `v1:${"9".repeat(10)}`])
+			expect(OwnerApiPageQuerySchema.safeParse({ cursor }).success).toBe(false);
+		expect(OwnerApiPageQuerySchema.safeParse({ page: "2" }).success).toBe(
+			false,
+		);
 	});
 
 	it("bounds a record selection from 1 through 64 different records", () => {

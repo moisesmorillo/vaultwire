@@ -393,6 +393,53 @@ describe("owner console API guards", () => {
 		]);
 	});
 
+	it("refuses a state that another tab replaced, changes nothing, and accepts one retry of each tab", async () => {
+		const bindings = plainEnv();
+		const first = await seedClient(bindings, "First");
+		const second = await seedClient(bindings, "Second");
+		const tabA: ApiSession = await openApiSession(bindings);
+		// Both tabs share the browser cookie. Each one issues a state before its change.
+		const stateA = await tabA.csrf();
+		const tabB: ApiSession = { ...tabA };
+		const stateB = await tabB.csrf();
+		/** Names of the two clients as the list gives them now. */
+		const names = async () =>
+			ListClientsResultSchema.parse(
+				await (await apiGet(tabA, "/clients")).json(),
+			)
+				.clients.map((client) => client.name)
+				.sort();
+		// Tab A sends with the state that tab B replaced. The server refuses and changes nothing.
+		const lost = await tabA.send(
+			`/clients/${first}/rename`,
+			{ name: "From A" },
+			stateA,
+		);
+		expect(lost.status).toBe(403);
+		expect(await errorCode(lost)).toBe("csrf_rejected");
+		expect(await names()).toEqual(["First", "Second"]);
+		// The refusal of tab A did not consume the state of tab B.
+		const fromB = await tabB.send(
+			`/clients/${second}/rename`,
+			{ name: "From B" },
+			stateB,
+		);
+		expect(fromB.status).toBe(200);
+		// A used state is refused, so a repeat of the same request changes nothing more.
+		const replay = await tabB.send(
+			`/clients/${second}/rename`,
+			{ name: "Replay" },
+			stateB,
+		);
+		expect(replay.status).toBe(403);
+		// The one retry of tab A, with a new state, applies its change. No change is lost.
+		const retried = await apiPost(tabA, `/clients/${first}/rename`, {
+			name: "From A",
+		});
+		expect(retried.status).toBe(200);
+		expect(await names()).toEqual(["From A", "From B"]);
+	});
+
 	it("answers an unknown API route in JSON", async () => {
 		const response = await call(plainEnv(), "/owner/api/v1/unknown");
 		expect(response.status).toBe(404);
