@@ -39,7 +39,6 @@ export const CHART_CSS = `.vw-help-wrap{position:relative;display:inline-flex;ve
 .vw-chart-reader{position:absolute;inset:0;border-radius:var(--vw-radius-sm);touch-action:pan-y}
 .vw-chart-cursor{position:absolute;top:0;width:1px;margin-left:-.5px;background:var(--vw-muted);pointer-events:none}
 .vw-chart-tip{position:absolute;top:0;z-index:2;box-sizing:border-box;width:max-content;min-width:150px;max-width:300px;padding:8px 11px;border:1px solid var(--vw-edge);border-radius:var(--vw-radius-md);background:var(--vw-panel);color:var(--vw-fg);box-shadow:0 8px 28px var(--vw-dark-20);font-size:var(--vw-text-sm);line-height:1.45;pointer-events:none}
-.vw-chart-tip.is-before{transform:translateX(-100%)}
 .vw-chart-tip-hour{display:block;margin-bottom:4px;font-weight:600}
 .vw-chart-tip-row{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:8px;align-items:center}
 .vw-chart-tip-row span{color:var(--vw-muted)}
@@ -64,4 +63,7 @@ export const CHART_CSS = `.vw-help-wrap{position:relative;display:inline-flex;ve
 .vw-chart-tip{min-width:132px;max-width:232px}}
 @media (forced-colors:active){.vw-chart-s1,.vw-chart-s2,.vw-chart-zero{fill:CanvasText}
 .vw-chart-line{stroke:CanvasText}
+.vw-chart-axis{fill:CanvasText}
+.vw-chart-grid,.vw-chart-base{stroke:GrayText}
+.vw-chart-band,.vw-chart-lane,.vw-bar-track{fill:GrayText}
 .vw-chart-stripe{stroke:Canvas}}`;
