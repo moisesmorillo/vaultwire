@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.8.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.7.1...vaultwire-v1.8.0) (2026-12-31)
+
+
+### Features
+
+* **plugin:** show clear capacity lines and a relative last sync time (OAB-127.6) ([79c094f](https://github.com/moisesmorillo/vaultwire/commit/79c094fa454eec02a3b809fa01225d7984286ca8))
+
+
+### Bug Fixes
+
+* **plugin:** accept the database limit that the server reports (OAB-127.3) ([a0234cc](https://github.com/moisesmorillo/vaultwire/commit/a0234ccf6f759bfcf3601d6d0ce5d8d592bad2a3))
+* **plugin:** accept the live file limit that the server reports (OAB-127.3) ([c8c0b4d](https://github.com/moisesmorillo/vaultwire/commit/c8c0b4d31b6e26d028456a6d7f106e17e2fcc267))
+* **plugin:** accept unknown attention codes and correct the capacity review findings (OAB-127.6) ([5914b02](https://github.com/moisesmorillo/vaultwire/commit/5914b02d7df134b4173ec2ebee3740ce61143976))
+* **plugin:** show plain capacity warnings and a short exact time (OAB-127.6) ([132360a](https://github.com/moisesmorillo/vaultwire/commit/132360abe941bfa173835079325c8b769d0cc225))
+
 ## [1.7.1](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.7.0...vaultwire-v1.7.1) (2026-12-31)
 
 
