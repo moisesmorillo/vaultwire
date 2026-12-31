@@ -74,12 +74,12 @@ interface ConsentRequest {
 	headers?: Record<string, string>;
 }
 
-/** Open `/authorize` as the owner and return the response and its body. */
+/** Open `/authorize` as the owner. Return the response, its body and the PKCE verifier. */
 async function openConsent(
 	bindings: Env,
 	request: ConsentRequest,
-): Promise<{ response: Response; html: string }> {
-	const { challenge } = await pkce();
+): Promise<{ response: Response; html: string; verifier: string }> {
+	const { challenge, verifier } = await pkce();
 	const query = new URLSearchParams({
 		response_type: "code",
 		client_id: request.clientId,
@@ -99,7 +99,7 @@ async function openConsent(
 			...request.headers,
 		},
 	});
-	return { response, html: await response.text() };
+	return { response, html: await response.text(), verifier };
 }
 
 /** Post the consent form with the cookie of its page. `fields` are the complete form body. */
@@ -175,15 +175,14 @@ describe("vault consent page", () => {
 		expectConsentHeaders(page.response);
 		const form = expectDecisionForm(page.html);
 
+		// The untouched form sends read and write. Delete needs a selection by the owner.
 		const fields = defaultFields(form);
 		expect(fields.filter(([name]) => name === "scope").sort()).toEqual([
-			["scope", "vault:delete"],
 			["scope", "vault:read"],
 			["scope", "vault:write"],
 		]);
 		expect(fields.map(([name]) => name).sort()).toEqual([
 			"handle",
-			"scope",
 			"scope",
 			"scope",
 		]);
@@ -201,14 +200,18 @@ describe("vault consent page", () => {
 		expect(shown[0]?.checked).toBe(true);
 		expect(shown[0]?.disabled).toBe(true);
 
-		// Write and delete are two separate checkboxes that the owner can clear.
-		for (const scope of ["vault:write", "vault:delete"]) {
+		// Write and delete are two separate checkboxes that the owner can change. Write is
+		// selected at the start. Delete is not.
+		for (const [scope, checked] of [
+			["vault:write", true],
+			["vault:delete", false],
+		] as const) {
 			const controls = form.controls.filter(
 				(control) => control.name === "scope" && control.value === scope,
 			);
 			expect(controls).toHaveLength(1);
 			expect(controls[0]?.type).toBe("checkbox");
-			expect(controls[0]?.checked).toBe(true);
+			expect(controls[0]?.checked).toBe(checked);
 			expect(controls[0]?.disabled).toBe(false);
 		}
 
@@ -253,9 +256,7 @@ describe("vault consent page", () => {
 		};
 		const first = await openConsent(bindings, request);
 		const approved = await postConsent(bindings, first.response, [
-			...defaultFields(onlyForm(first.html)).filter(
-				([, value]) => value !== "vault:delete",
-			),
+			...defaultFields(onlyForm(first.html)),
 			["decision", "approve"],
 		]);
 		expect(approved.status).toBe(302);
@@ -275,6 +276,85 @@ describe("vault consent page", () => {
 		expect(
 			new URL(denied.headers.get("location") ?? "").searchParams.get("error"),
 		).toBe("access_denied");
+	});
+});
+
+/** Exchange the code of an approval redirect and return the scopes of the token. */
+async function grantedScopes(
+	bindings: Env,
+	clientId: string,
+	approved: Response,
+	verifier: string,
+): Promise<string[]> {
+	expect(approved.status).toBe(302);
+	const code =
+		new URL(approved.headers.get("location") ?? "").searchParams.get("code") ??
+		"";
+	const token = await call(bindings, "/oauth/token", {
+		method: "POST",
+		headers: { "content-type": "application/x-www-form-urlencoded" },
+		body: new URLSearchParams({
+			grant_type: "authorization_code",
+			client_id: clientId,
+			code,
+			redirect_uri: WEB_REDIRECT,
+			code_verifier: verifier,
+			resource: `${ORIGIN}/mcp`,
+		}),
+	});
+	expect(token.status).toBe(200);
+	return ((await token.json()) as { scope: string }).scope.split(" ").sort();
+}
+
+describe("default grant of the vault consent form", () => {
+	/** A request for the three vault scopes from a new client. */
+	async function requestAll(bindings: Env) {
+		const clientId = await registerClient(bindings, WEB_REDIRECT);
+		const page = await openConsent(bindings, {
+			clientId,
+			redirect: WEB_REDIRECT,
+			scope: "vault:read vault:write vault:delete",
+			resource: `${ORIGIN}/mcp`,
+		});
+		return { clientId, page, fields: defaultFields(onlyForm(page.html)) };
+	}
+
+	it("grants read and write, without delete, when the owner changes nothing", async () => {
+		const bindings = vaultEnv();
+		const { clientId, page, fields } = await requestAll(bindings);
+		expect(fields.map(([, value]) => value)).not.toContain("vault:delete");
+		const approved = await postConsent(bindings, page.response, [
+			...fields,
+			["decision", "approve"],
+		]);
+		expect(
+			await grantedScopes(bindings, clientId, approved, page.verifier),
+		).toEqual(["vault:read", "vault:write"]);
+	});
+
+	it("grants delete only when the form sends it", async () => {
+		const bindings = vaultEnv();
+		const { clientId, page, fields } = await requestAll(bindings);
+		const approved = await postConsent(bindings, page.response, [
+			...fields,
+			["scope", "vault:delete"],
+			["decision", "approve"],
+		]);
+		expect(
+			await grantedScopes(bindings, clientId, approved, page.verifier),
+		).toEqual(["vault:delete", "vault:read", "vault:write"]);
+	});
+
+	it("grants read alone when the owner clears write", async () => {
+		const bindings = vaultEnv();
+		const { clientId, page, fields } = await requestAll(bindings);
+		const approved = await postConsent(bindings, page.response, [
+			...fields.filter(([, value]) => value !== "vault:write"),
+			["decision", "approve"],
+		]);
+		expect(
+			await grantedScopes(bindings, clientId, approved, page.verifier),
+		).toEqual(["vault:read"]);
 	});
 });
 

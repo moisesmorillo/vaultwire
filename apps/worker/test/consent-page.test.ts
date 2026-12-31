@@ -156,13 +156,13 @@ describe("vault consent page", () => {
 			["checkbox", null, null, true, true],
 			["hidden", "scope", "vault:read", false, false],
 			["checkbox", "scope", "vault:write", true, false],
-			["checkbox", "scope", "vault:delete", true, false],
+			["checkbox", "scope", "vault:delete", false, false],
 		]);
 	});
 
 	it("warns about delete inside the Delete row and links the warning to its checkbox", () => {
 		const caution =
-			"This application will be able to delete notes. Clear this permission if it must not delete notes.";
+			"If you select this permission, the application can delete notes from your vault.";
 		const html = renderConsentPage(vaultView());
 		const row = Array.from(
 			html.matchAll(/<li>([\s\S]*?)<\/li>/g),
@@ -173,7 +173,7 @@ describe("vault consent page", () => {
 		expect(id).toBeTruthy();
 		expect(row[0]).toContain(`<p class="vw-caution" id="${id}">${caution}</p>`);
 		expect(row[0]).toContain(
-			`<input class="vw-check" type="checkbox" name="scope" value="vault:delete" checked aria-describedby="${id}">`,
+			`<input class="vw-check" type="checkbox" name="scope" value="vault:delete" aria-describedby="${id}">`,
 		);
 		// One element has the identifier, and no other control refers to it.
 		expect(html.split(`id="${id}"`)).toHaveLength(2);
@@ -183,7 +183,7 @@ describe("vault consent page", () => {
 		);
 		expect(without).not.toContain('class="vw-caution"');
 		expect(without).not.toContain("aria-describedby");
-		expect(without).not.toContain("will be able to delete");
+		expect(without).not.toContain("If you select this permission");
 	});
 
 	it("groups the scope checkboxes under the permissions heading", () => {
@@ -236,6 +236,20 @@ describe("vault consent page", () => {
 			);
 			expect(html).toContain("<h1>Authorize client-&lt;0001&gt;?</h1>");
 		}
+	});
+
+	it("selects write and leaves delete clear at the start, in each language", () => {
+		for (const locale of ["en", "es"] as const) {
+			const html = renderConsentPage(vaultView({ locale }));
+			expect(defaultFields(onlyForm(html))).toEqual([
+				["handle", "consent-handle"],
+				["scope", "vault:read"],
+				["scope", "vault:write"],
+			]);
+		}
+		expect(renderConsentPage(vaultView({ locale: "es" }))).toContain(
+			"Si seleccionas este permiso, la aplicación podrá eliminar notas de tu bóveda.",
+		);
 	});
 
 	it("preserves the provider consent form contract", () => {

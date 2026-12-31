@@ -127,8 +127,10 @@ function renderConsentDocument(
 }
 
 /**
- * One row of the vault scope list. The row of `vault:delete` has a caution inside it, and its
- * checkbox refers to the caution, so a screen reader says the effect with the control.
+ * One row of the vault scope list. Each optional scope is selected at the start, except
+ * `vault:delete`: the owner must select it, so an untouched form never grants delete. The
+ * Delete row has a caution inside it, and its checkbox refers to the caution, so a screen
+ * reader says the effect with the control.
  */
 function vaultScopeRow(locale: LocaleId, scope: string): string {
 	const texts = Object.hasOwn(VAULT_SCOPE_TEXTS, scope)
@@ -139,7 +141,7 @@ function vaultScopeRow(locale: LocaleId, scope: string): string {
 	const destructive = scope === DESTRUCTIVE_SCOPE;
 	const control = mandatory
 		? `<input class="vw-check" type="checkbox" checked disabled><input type="hidden" name="scope" value="${id}">`
-		: `<input class="vw-check" type="checkbox" name="scope" value="${id}" checked${destructive ? ` aria-describedby="${DELETE_CAUTION_ID}"` : ""}>`;
+		: `<input class="vw-check" type="checkbox" name="scope" value="${id}"${destructive ? ` aria-describedby="${DELETE_CAUTION_ID}"` : " checked"}>`;
 	const required = mandatory
 		? ` <em>${pageText(locale, "scopeRequired")}</em>`
 		: "";
@@ -155,8 +157,8 @@ function vaultScopeRow(locale: LocaleId, scope: string): string {
 /**
  * Render the consent page of a vault request. `vault:read` is a hidden field with a checked,
  * disabled checkbox beside it, so the owner cannot clear it. Each other scope is its own
- * checkbox, checked at the start. The checkboxes are one group that the heading names. A
- * request for `vault:delete` shows a caution in the Delete row.
+ * checkbox. Write is selected at the start and Delete is not. The checkboxes are one group
+ * that the heading names. A request for `vault:delete` shows a caution in the Delete row.
  */
 export function renderConsentPage(view: ConsentPageView): string {
 	const { locale } = view;
