@@ -30,7 +30,7 @@
     },
     "apps/plugin": {
       "name": "@vaultwire/plugin",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "dependencies": {
         "@vaultwire/protocol": "workspace:*",
         "@vaultwire/ui": "workspace:*",

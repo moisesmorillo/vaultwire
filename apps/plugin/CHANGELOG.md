@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.1](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.7.0...vaultwire-v1.7.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **plugin:** show the capacity in megabytes or gigabytes (OAB-124) ([e59de86](https://github.com/moisesmorillo/vaultwire/commit/e59de861b47be59ced59bc68d060d343ee7aa1ed))
+
 ## [1.7.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.6.0...vaultwire-v1.7.0) (2026-12-31)
 
 
