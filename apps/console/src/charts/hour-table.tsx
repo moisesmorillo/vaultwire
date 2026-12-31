@@ -1,10 +1,11 @@
 /**
  * Table view of the measurement history: one row for each hour, newest first. It has a filter,
- * pages and the detail window of one hour, and it uses the list pattern of the console. The
+ * pages and the detail window of one hour. It uses the list pattern of the console. The
  * table shows the answer that the charts read, so a page and a filter never read the service.
  * @packageDocumentation
  */
 import { BarList, type BarRow } from "@console/charts/bars";
+import { Help } from "@console/charts/help";
 import {
 	clientCount,
 	type History,
@@ -16,20 +17,30 @@ import {
 } from "@console/charts/history";
 import { type ClientTotals, clientTotals } from "@console/charts/scale";
 import { useConsole } from "@console/context";
-import { formatHour, formatLatency, formatWhole } from "@console/format";
+import {
+	formatHour,
+	formatLatency,
+	formatWhole,
+	zoneOffset,
+} from "@console/format";
 import { type Translator, useTranslator } from "@console/i18n";
 import { type Route, rowsOf } from "@console/router";
 import {
 	Button,
 	Dialog,
+	failureText,
 	findRow,
 	Link,
 	Pager,
 	Row,
+	Skeleton,
 	screenTitle,
 	TableArea,
 } from "@console/ui";
-import { OWNER_DEFAULT_PAGE_SIZE } from "@vaultwire/protocol";
+import {
+	MEASUREMENT_HISTORY_LIMITS,
+	OWNER_DEFAULT_PAGE_SIZE,
+} from "@vaultwire/protocol";
 import type { JSX } from "preact";
 import { useId, useRef } from "preact/hooks";
 
@@ -38,6 +49,9 @@ export type MeasurementsRoute = Extract<Route, { screen: "measurements" }>;
 
 /** Give the name that the owner reads for a client id. */
 type NameOf = (id: string) => string;
+
+/** Length of one hour of the history in milliseconds. */
+const HOUR_MS = MEASUREMENT_HISTORY_LIMITS.hourMs;
 
 /**
  * Make the bar rows of some client totals: one row for each client. One last row has the
@@ -83,34 +97,41 @@ export function largestTotal(totals: ClientTotals): number {
 }
 
 /**
- * Show the bound of the 95th percentile of an hour. `null` is a percentile above `last`, the
- * last bucket bound of the server in milliseconds. `exact` gives the full words of the detail
- * window, and without it the text is the short form of a table cell.
+ * Name the hour that starts at `start` by its day and its time in the time zone `timeZone`.
+ * `start` is a Unix time in milliseconds. On the day that a clock goes back, two hours in a row
+ * have one local time. Each of the two names then ends with its distance from UTC: `(UTC-4)`.
+ */
+export function hourName(
+	translator: Translator,
+	start: number,
+	timeZone: string,
+): string {
+	/** Give the plain name of an hour. */
+	const plain = (at: number) => formatHour(translator, at, timeZone).full;
+	const name = plain(start);
+	if (name !== plain(start - HOUR_MS) && name !== plain(start + HOUR_MS))
+		return name;
+	const offset = zoneOffset(timeZone, start);
+	return offset === null ? name : `${name} (${offset})`;
+}
+
+/**
+ * Show the bound of the 95th percentile of an hour: `≤ 20 ms`. The server gives a time that the
+ * percentile does not exceed, so the text is never a plain time. `null` is a percentile above
+ * `last`, the last bucket bound of the server in milliseconds.
  */
 function p95Text(
 	translator: Translator,
 	p95: number | null,
 	last: number,
-	exact: boolean,
 ): string {
-	if (p95 === null)
-		return translator.t(
-			exact ? "measure.table.detail.over" : "measure.above.short",
-			{ value: formatLatency(translator, last) },
-		);
-	const value = formatLatency(translator, p95);
-	return exact ? translator.t("measure.table.detail.within", { value }) : value;
-}
-
-/** Properties of the detail of one hour. */
-interface HourDetailProps {
-	/** The hour. `null` for an hour that the range does not hold. */
-	row: HourRow | null;
-	/** Bucket bounds of the server in milliseconds, in ascending order. */
-	bounds: readonly number[];
-	/** Count of days that the service gives client counts for. */
-	clientDays: number;
-	nameOf: NameOf;
+	return p95 === null
+		? translator.t("measure.above.short", {
+				value: formatLatency(translator, last),
+			})
+		: translator.t("measure.table.atMost", {
+				value: formatLatency(translator, p95),
+			});
 }
 
 /** The clients of one hour as bars, or the reason why the hour shows none. */
@@ -128,7 +149,11 @@ function HourClientList(props: {
 					? translator.t("measure.table.clients.week", {
 							days: props.clientDays,
 						})
-					: translator.t("measure.chart.clients.failed")}
+					: translator.t(
+							clients.state === "newer"
+								? "measure.table.clients.newer"
+								: "measure.chart.clients.failed",
+						)}
 			</p>
 		);
 	const all = clientTotals([clients.hour]);
@@ -149,17 +174,28 @@ function HourClientList(props: {
 	);
 }
 
+/** The data of the detail of one hour, as the last read that had the hour gave it. */
+interface HourSnapshot {
+	/** The hour. */
+	readonly row: HourRow;
+	/** Bucket bounds of the server in milliseconds, in ascending order. */
+	readonly bounds: readonly number[];
+	/** Count of days that the service gives client counts for. */
+	readonly clientDays: number;
+}
+
 /**
  * Each number of one hour: the requests, the feed answer times and the clients. The answer
  * times have the count of answers in each time bucket of the server. An hour without data says
  * so and shows no number, because no data is not a zero.
  */
-function HourDetail(props: HourDetailProps): JSX.Element {
+function HourDetail(props: {
+	snapshot: HourSnapshot;
+	nameOf: NameOf;
+}): JSX.Element {
 	const translator = useTranslator();
 	const clientsTitle = useId();
-	const { row, bounds } = props;
-	if (row === null)
-		return <p class="vw-notice">{translator.t("measure.table.detail.gone")}</p>;
+	const { row, bounds } = props.snapshot;
 	const { slot } = row;
 	if (slot.state !== "observed")
 		return (
@@ -177,17 +213,16 @@ function HourDetail(props: HourDetailProps): JSX.Element {
 	const bucketName = (index: number): string => {
 		const to = bounds[index];
 		const from = bounds[index - 1];
-		const values = {
-			from: from === undefined ? "" : formatLatency(translator, from),
-			to: to === undefined ? "" : formatLatency(translator, to),
-		};
 		return translator.t(
 			from === undefined
 				? "measure.table.bucket.first"
 				: to === undefined
 					? "measure.table.bucket.last"
 					: "measure.table.bucket.middle",
-			values,
+			{
+				from: from === undefined ? "" : formatLatency(translator, from),
+				to: to === undefined ? "" : formatLatency(translator, to),
+			},
 		);
 	};
 	return (
@@ -207,7 +242,7 @@ function HourDetail(props: HourDetailProps): JSX.Element {
 				{latency ? (
 					<>
 						<dt>{translator.t("measure.series.p95")}</dt>
-						<dd>{p95Text(translator, latency.p95, last, true)}</dd>
+						<dd>{p95Text(translator, latency.p95, last)}</dd>
 						<dt>{translator.t("measure.series.max")}</dt>
 						<dd>{formatLatency(translator, latency.max)}</dd>
 					</>
@@ -215,7 +250,7 @@ function HourDetail(props: HourDetailProps): JSX.Element {
 			</dl>
 			{latency ? (
 				<>
-					<h3 class="vw-subhead">
+					<h3 class="vw-hours-subhead">
 						{translator.t("measure.table.detail.buckets")}
 					</h3>
 					<dl
@@ -238,18 +273,109 @@ function HourDetail(props: HourDetailProps): JSX.Element {
 				<p class="vw-note">{translator.t("measure.hour.noFeed")}</p>
 			)}
 			<section aria-labelledby={clientsTitle}>
-				<h3 id={clientsTitle} class="vw-subhead">
+				<h3 id={clientsTitle} class="vw-hours-subhead">
 					{translator.t("measure.chart.clients")}
 				</h3>
 				{row.clients ? (
 					<HourClientList
 						clients={row.clients}
-						clientDays={props.clientDays}
+						clientDays={props.snapshot.clientDays}
 						nameOf={props.nameOf}
 					/>
 				) : null}
 			</section>
 		</>
+	);
+}
+
+/** Tell if the current history entry is a detail that opened from the table. See `navigate`. */
+function openedFromTable(): boolean {
+	return (history.state as { opened?: boolean } | null)?.opened === true;
+}
+
+/** Properties of the detail window of one hour. */
+interface HourWindowProps {
+	/** Route of the screen. The window shows for a table route with an open hour. */
+	route: MeasurementsRoute;
+	/** The history that the screen has now. `null` before the first answer. */
+	history: History | null;
+	/** True when `history` is the answer of the range of the route. */
+	current: boolean;
+	/** IANA name of the time zone of the hour names. */
+	timeZone: string;
+	nameOf: NameOf;
+}
+
+/**
+ * The detail window of the hour in the URL. It keeps the numbers of the last read that had the
+ * hour. So the window stays open with its numbers when a poll moves the hour out of the range.
+ * It also stays when a later read fails and when the range has no data left. It then says that
+ * the hour left the range. The window is apart from the table, because the table leaves the
+ * page in those cases. A close goes back to the table entry of the history, or replaces a
+ * direct link.
+ */
+export function HourWindow(props: HourWindowProps): JSX.Element | null {
+	const translator = useTranslator();
+	const { navigate } = useConsole();
+	const kept = useRef<HourSnapshot | null>(null);
+	const { route, history: data } = props;
+	const hour = route.view === "table" ? route.hour : undefined;
+	if (hour === undefined) {
+		kept.current = null;
+		return null;
+	}
+	if (kept.current?.row.start !== hour) kept.current = null;
+	const row = data
+		? hourRows(data).find((item) => item.start === hour)
+		: undefined;
+	// An hour that had numbers keeps them when a later read has no record of it.
+	const found =
+		row && (row.slot.state === "observed" || kept.current === null)
+			? row
+			: undefined;
+	if (data && found)
+		kept.current = {
+			row: found,
+			bounds: data.main.latency_bucket_upper_bounds_ms,
+			clientDays: data.main.client_range_hours / 24,
+		};
+	const snapshot = kept.current;
+	/** Close the detail. A detail that opened from the table goes back to the table entry. */
+	const close = () => {
+		if (openedFromTable()) history.back();
+		else navigate({ ...route, hour: undefined }, { replace: true });
+	};
+	return (
+		<Dialog
+			title={translator.t("measure.table.detail.title", {
+				start: hourName(translator, hour, props.timeZone),
+				end: formatHour(translator, hour + HOUR_MS, props.timeZone).time,
+			})}
+			detail
+			onClose={close}
+			// A poll or a filter can remove the row while the detail is open.
+			restore={() => findRow(String(hour)) ?? screenTitle()}
+		>
+			<div class="vw-hours-detail">
+				{snapshot === null ? (
+					// No read gave the hour: the first read runs, or it failed.
+					data === null ? (
+						<Skeleton />
+					) : (
+						<p class="vw-notice">{translator.t("measure.table.detail.gone")}</p>
+					)
+				) : (
+					<>
+						{props.current && !found ? (
+							<p class="vw-notice" role="status">
+								{translator.t("measure.table.detail.gone")}
+							</p>
+						) : null}
+						<HourDetail snapshot={snapshot} nameOf={props.nameOf} />
+					</>
+				)}
+			</div>
+		</Dialog>
 	);
 }
 
@@ -283,7 +409,7 @@ function HourCells(props: { row: HourRow; last: number }): JSX.Element {
 					{`${translator.t("measure.table.p95.short")} `}
 				</span>
 				{slot.latency
-					? p95Text(translator, slot.latency.p95, props.last, false)
+					? p95Text(translator, slot.latency.p95, props.last)
 					: translator.t("measure.table.noFeed")}
 			</td>
 			<td class="vw-num vw-cell-end">
@@ -320,11 +446,6 @@ function HourCells(props: { row: HourRow; last: number }): JSX.Element {
 	);
 }
 
-/** Tell if the current history entry is a detail that opened from the table. See `navigate`. */
-function openedFromTable(): boolean {
-	return (history.state as { opened?: boolean } | null)?.opened === true;
-}
-
 /** Properties of the table view. */
 interface HourTableProps {
 	/** Route of the screen. It holds the filter, the page and the open hour. */
@@ -337,28 +458,25 @@ interface HourTableProps {
 	 * focus order.
 	 */
 	busy: boolean;
-	/** Time zone of the hour names: an IANA name, or `undefined` for the zone of the device. */
-	timeZone: string | undefined;
-	nameOf: NameOf;
+	/** IANA name of the time zone of the hour names. */
+	timeZone: string;
 }
 
 /**
- * The table of the hours with its filter, its pages and the detail of one hour. The filter and
- * the row count apply at once and start at the newest hour. The page is a cursor of an hour in
- * the URL, so a poll keeps the hours of the page. The open detail keeps the last numbers of its
- * hour when a poll moves that hour out of the range. "Previous" goes toward the newest hour and
- * "Next" toward the oldest one.
+ * The table of the hours with its filter and its pages. The filter and the row count apply at
+ * once and start at the newest hour. The page is a cursor of an hour in the URL, so a poll
+ * keeps the hours of the page. The URL also holds the cursors of the pages before it. So
+ * "Previous" returns the exact page that the owner left, also after a newer hour arrived.
+ * "Previous" goes toward the newest hour and "Next" toward the oldest one.
  */
 export function HourTable(props: HourTableProps): JSX.Element {
 	const translator = useTranslator();
 	const { navigate } = useConsole();
 	const { route, history: data, busy, timeZone } = props;
-	const hourMs = data.main.hour_ms;
 	const all = hourRows(data);
 	const listed = route.requests ? all.filter(hasRequests) : all;
 	const page = pageOfHours(listed, route.before, rowsOf(route));
 	const last = data.main.latency_bucket_upper_bounds_ms.at(-1) ?? 0;
-	const clientDays = data.main.client_range_hours / 24;
 	/** The route of the table without a page and without an open hour. */
 	const list: MeasurementsRoute = {
 		screen: "measurements",
@@ -367,28 +485,39 @@ export function HourTable(props: HourTableProps): JSX.Element {
 		requests: route.requests,
 		size: route.size,
 	};
-	const here: MeasurementsRoute = { ...list, before: route.before };
-	// The open hour keeps its last row, so a poll that drops the hour does not empty the detail.
-	const kept = useRef<HourRow | null>(null);
-	const found =
-		route.hour === undefined
-			? null
-			: (all.find((row) => row.start === route.hour) ?? null);
-	if (route.hour === undefined || kept.current?.start !== route.hour)
-		kept.current = null;
-	if (found) kept.current = found;
-	const open = found ?? kept.current;
-	/** Name an hour by its day and its time. */
-	const nameOfHour = (start: number) =>
-		formatHour(translator, start, timeZone).full;
-	/** Close the detail. A detail that opened from the table goes back to the table entry. */
-	const close = () => {
-		if (openedFromTable()) history.back();
-		else navigate(here, { replace: true });
+	const here: MeasurementsRoute = {
+		...list,
+		before: route.before,
+		trail: route.trail,
 	};
+	const trail = route.trail ?? [];
+	const left = trail.at(-1);
+	const earlier = trail.slice(0, -1);
+	// The page that the owner left, when the URL has it. A direct link has no trail, so its
+	// page before comes from the rows.
+	const previous: MeasurementsRoute | null =
+		left === undefined
+			? page.previous && { ...list, ...page.previous }
+			: left === 0
+				? list
+				: {
+						...list,
+						before: left,
+						trail: earlier.length > 0 ? earlier : undefined,
+					};
+	const next: MeasurementsRoute | null =
+		page.next === null
+			? null
+			: { ...list, before: page.next, trail: [...trail, route.before ?? 0] };
 	const empty = page.rows.length === 0;
 	return (
 		<div class="vw-wrap vw-feed" aria-busy={busy ? "true" : "false"}>
+			{data.clients.ok ? null : (
+				<p class="vw-notice vw-notice--warning" role="status">
+					{translator.t("measure.chart.clients.failed")}{" "}
+					{failureText(translator, data.clients.failure)}
+				</p>
+			)}
 			<div class="vw-hours-tools">
 				<label class="vw-hours-filter">
 					<input
@@ -435,7 +564,13 @@ export function HourTable(props: HourTableProps): JSX.Element {
 									{translator.t("measure.mcp")}
 								</th>
 								<th scope="col" class="vw-num">
-									{translator.t("measure.p95")}
+									<span class="vw-help-row vw-hours-help">
+										{translator.t("measure.p95")}
+										<Help
+											subject={translator.t("measure.p95")}
+											text={translator.t("measure.table.p95.help")}
+										/>
+									</span>
 								</th>
 								<th scope="col" class="vw-num">
 									{translator.t("measure.table.clients")}
@@ -446,7 +581,7 @@ export function HourTable(props: HourTableProps): JSX.Element {
 							{page.rows.map((row) => {
 								const detail: MeasurementsRoute = { ...here, hour: row.start };
 								const selected = row.start === route.hour;
-								const name = nameOfHour(row.start);
+								const name = hourName(translator, row.start, timeZone);
 								const opens = row.slot.state === "observed";
 								return (
 									<Row
@@ -488,14 +623,16 @@ export function HourTable(props: HourTableProps): JSX.Element {
 			)}
 			{page.rows.some((row) => row.clients?.state === "outside") ? (
 				<p class="vw-note vw-hours-note">
-					{translator.t("measure.table.clients.week", { days: clientDays })}
+					{translator.t("measure.table.clients.week", {
+						days: data.main.client_range_hours / 24,
+					})}
 				</p>
 			) : null}
-			{page.previous || page.next !== null || route.before || route.size ? (
+			{previous || next || route.before || route.size ? (
 				<Pager
 					blocked={busy}
-					previous={page.previous ? { ...list, ...page.previous } : null}
-					next={page.next === null ? null : { ...list, before: page.next }}
+					previous={previous}
+					next={next}
 					size={rowsOf(route)}
 					resize={(size) => ({
 						...list,
@@ -513,25 +650,6 @@ export function HourTable(props: HourTableProps): JSX.Element {
 					)}
 				</Pager>
 			) : null}
-			{route.hour === undefined ? null : (
-				<Dialog
-					title={translator.t("measure.table.detail.title", {
-						start: nameOfHour(route.hour),
-						end: formatHour(translator, route.hour + hourMs, timeZone).time,
-					})}
-					detail
-					onClose={close}
-					// A poll or a filter can remove the row while the detail is open.
-					restore={() => findRow(String(route.hour)) ?? screenTitle()}
-				>
-					<HourDetail
-						row={open}
-						bounds={data.main.latency_bucket_upper_bounds_ms}
-						clientDays={clientDays}
-						nameOf={props.nameOf}
-					/>
-				</Dialog>
-			)}
 		</div>
 	);
 }

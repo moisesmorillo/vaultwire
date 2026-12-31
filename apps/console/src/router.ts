@@ -7,8 +7,13 @@ import {
 	HISTORY_RANGES,
 	type HistoryRange,
 	parseRange,
+	RANGE_HOURS,
 } from "@console/charts/scale";
-import { OWNER_DEFAULT_PAGE_SIZE, OWNER_PAGE_SIZES } from "@vaultwire/protocol";
+import {
+	MEASUREMENT_HISTORY_LIMITS,
+	OWNER_DEFAULT_PAGE_SIZE,
+	OWNER_PAGE_SIZES,
+} from "@vaultwire/protocol";
 
 /** Row count of one list page. The owner selects it, and the URL holds it. */
 export type PageSize = (typeof OWNER_PAGE_SIZES)[number];
@@ -65,6 +70,12 @@ export type Route =
 			 * milliseconds. Only the table view has it.
 			 */
 			readonly before?: number;
+			/**
+			 * Cursors of the pages that the owner came through to this page, first page first, so
+			 * "Previous" returns the exact page that the owner left. `0` is the first page, which
+			 * has no cursor. Only a page with a cursor has it.
+			 */
+			readonly trail?: readonly number[];
 			/** Row count of a table page. Absent for the default count. */
 			readonly size?: PageSize;
 			/** Start, in Unix milliseconds, of the hour whose detail is open. Only the table view has it. */
@@ -146,6 +157,60 @@ function pageSize(text: string | undefined): PageSize | undefined {
 	return size === OWNER_DEFAULT_PAGE_SIZE ? undefined : size;
 }
 
+/** Most cursors of a table trail: the pages of the longest range with the smallest page. */
+const TRAIL_LIMIT = Math.ceil(
+	MEASUREMENT_HISTORY_LIMITS.retentionHours / Math.min(...OWNER_PAGE_SIZES),
+);
+
+/**
+ * Read the page and the open hour of the measurement table. `range` is the range of the route
+ * and `now` the current time in Unix milliseconds. The screen reads the hours from `from`
+ * through the current hour, so a value outside them names no row. An hour is the start of a
+ * whole hour in the range. A cursor is a whole hour above the oldest hour and below the end of
+ * the range. A trail is `0` for the first page, then cursors in descending order, each above
+ * the cursor of the page. Each other text gives no value, so no bad number reaches a date format.
+ */
+function tablePlace(
+	text: {
+		readonly before: string | undefined;
+		readonly trail: string | undefined;
+		readonly hour: string | undefined;
+	},
+	range: HistoryRange,
+	now: number,
+): { before?: number; trail?: number[]; hour?: number } {
+	const { hourMs } = MEASUREMENT_HISTORY_LIMITS;
+	const to = Math.floor(now / hourMs) * hourMs + hourMs;
+	const from = to - RANGE_HOURS[range] * hourMs;
+	/** Read a whole hour from `low` and below `to`. */
+	const hourOf = (value: string | undefined, low: number) => {
+		const time = positive(value);
+		return time !== undefined && time % hourMs === 0 && time >= low && time < to
+			? time
+			: undefined;
+	};
+	const before = hourOf(text.before, from + hourMs);
+	const parts = before === undefined ? [] : (text.trail?.split(".") ?? []);
+	const trail = parts.map((part, index) =>
+		index === 0 && part === "0" ? 0 : hourOf(part, from + hourMs),
+	);
+	// Each page is older than the page before it, so the cursors go down to the cursor now.
+	const ordered =
+		parts.length > 0 &&
+		parts.length <= TRAIL_LIMIT &&
+		trail.every(
+			(cursor, index) =>
+				cursor !== undefined &&
+				(cursor === 0 || cursor > (before ?? 0)) &&
+				(index === 0 || cursor < (trail[index - 1] || Number.MAX_VALUE)),
+		);
+	return {
+		before,
+		trail: ordered ? (trail as number[]) : undefined,
+		hour: hourOf(text.hour, from),
+	};
+}
+
 /** Give the row count of a page for a route: its size, or the default size. */
 export function rowsOf(route: { readonly size?: PageSize }): PageSize {
 	return route.size ?? OWNER_DEFAULT_PAGE_SIZE;
@@ -162,9 +227,15 @@ function compact<T extends object>(route: T): T {
  * Read a route from a path and a query string. The Overview has two forms, `/owner` and
  * `/owner/`: an old link or a history entry can hold the bare form. An unknown path, and a client id with a bad
  * percent escape, give the `missing` screen. The values are not trusted: the caller sends them to
- * the API, which checks them.
+ * the API, which checks them. The measurement table is the exception: the console pages its
+ * hours itself, so this function checks each of its values, and a value that occurs two times
+ * counts as absent. `now` is the current time in Unix milliseconds, for those checks.
  */
-export function parseRoute(pathname: string, search: string): Route {
+export function parseRoute(
+	pathname: string,
+	search: string,
+	now: number = Date.now(),
+): Route {
 	if (!pathname.startsWith(CONSOLE_ROOT)) return { screen: "missing" };
 	const rest = pathname.slice(CONSOLE_ROOT.length);
 	const query = new URLSearchParams(search);
@@ -188,16 +259,27 @@ export function parseRoute(pathname: string, search: string): Route {
 			seq: positive(value("seq")),
 		});
 	if (rest === "/measurements") {
-		const range = parseRange(value("range"));
-		const table = value("view") === "table";
+		/** Give one query value that occurs one time. Two values of one name count as absent. */
+		const one = (name: string) =>
+			query.getAll(name).length === 1 ? value(name) : undefined;
+		const range = parseRange(one("range"));
+		const table = one("view") === "table";
+		const place = table
+			? tablePlace(
+					{ before: one("before"), trail: one("trail"), hour: one("hour") },
+					range,
+					now,
+				)
+			: {};
 		return compact({
 			screen: "measurements",
 			range: range === HISTORY_RANGES[0] ? undefined : range,
 			view: table ? "table" : undefined,
-			requests: value("requests") === "1" ? true : undefined,
-			before: table ? positive(value("before")) : undefined,
-			size: pageSize(value("size")),
-			hour: table ? positive(value("hour")) : undefined,
+			requests: one("requests") === "1" ? true : undefined,
+			before: place.before,
+			trail: place.trail,
+			size: pageSize(one("size")),
+			hour: place.hour,
 		});
 	}
 	if (rest === "/clients")
@@ -300,6 +382,10 @@ export function routeHref(route: Route): string {
 				view: route.view,
 				requests: route.requests ? "1" : undefined,
 				before: route.view ? route.before?.toString() : undefined,
+				trail:
+					route.view && route.before !== undefined && route.trail?.length
+						? route.trail.join(".")
+						: undefined,
 				size: route.size?.toString(),
 				hour: route.view ? route.hour?.toString() : undefined,
 			});
