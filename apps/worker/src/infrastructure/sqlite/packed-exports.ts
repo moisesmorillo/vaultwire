@@ -847,26 +847,23 @@ function insertExportChunks(
 	}
 }
 
-/** Copy only pruned current text payloads into their immutable export snapshot rows. */
+/**
+ * Copy only pruned current text payloads into their immutable export snapshot rows.
+ *
+ * Each file gets its own statement. A compound `SELECT` is not safe here: SQLite in a Durable
+ * Object refuses more than a few `UNION ALL` terms, and that limit is not the bound-parameter limit.
+ * A refusal rolls the capture back, so no export of the vault can start.
+ */
 function insertFrozenTextSources(
 	tx: PackedExportTransaction,
 	exportId: string,
 	filesSnapshot: readonly PackedExportFile[],
 ): void {
-	const snapshotText = filesSnapshot.filter(
-		(file) => file.sourceType === "snapshot_text",
-	);
-	const batchSize = Math.floor(SQLITE_BOUND_PARAMETER_LIMIT / 3);
-	for (let offset = 0; offset < snapshotText.length; offset += batchSize) {
-		const batch = snapshotText.slice(offset, offset + batchSize);
-		for (const file of batch)
-			assertExportChunkRowSize(exportId, "source", file.ordinal, file.size);
-		const inserts = batch.map(
-			(file) =>
-				sql`SELECT ${exportId}, 'source', ${file.ordinal}, CAST(content AS BLOB) FROM files WHERE path = ${file.path} AND deleted = 0 AND content IS NOT NULL`,
-		);
+	for (const file of filesSnapshot) {
+		if (file.sourceType !== "snapshot_text") continue;
+		assertExportChunkRowSize(exportId, "source", file.ordinal, file.size);
 		tx.run(
-			sql`INSERT INTO packed_export_chunks (export_id, kind, ordinal, data) ${sql.join(inserts, sql` UNION ALL `)}`,
+			sql`INSERT INTO packed_export_chunks (export_id, kind, ordinal, data) SELECT ${exportId}, 'source', ${file.ordinal}, CAST(content AS BLOB) FROM files WHERE path = ${file.path} AND deleted = 0 AND content IS NOT NULL`,
 		);
 	}
 }

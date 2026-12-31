@@ -395,6 +395,58 @@ describe("packed export after retention", () => {
 	);
 });
 
+describe("packed export after retention of many files", () => {
+	it.each([6, 34])(
+		"captures %i current text files whose revisions were pruned",
+		async (count) => {
+			const stub = env.VAULTS.get(
+				env.VAULTS.idFromName(
+					`packed-export-pruned-many-${count}-${crypto.randomUUID()}`,
+				),
+			);
+			await runInDurableObject(stub, async (_instance, state) => {
+				initializeVaultStorage(
+					state.storage,
+					() => "e".repeat(32),
+					() => 1,
+				);
+				const texts = Array.from(
+					{ length: count },
+					(_unused, index) => `pruned current text ${index}\n`,
+				);
+				for (const [index, text] of texts.entries())
+					seedExportText(
+						state.storage,
+						`notes/pruned-${String(index).padStart(2, "0")}.md`,
+						index + 1,
+						text,
+						await hashExportText(text),
+						1,
+					);
+				state.storage.sql.exec(
+					"UPDATE meta SET value = ? WHERE key IN ('live_file_count', 'head_seq')",
+					String(count),
+				);
+				// A direct delete gives the state that retention leaves: live files without their revision.
+				state.storage.sql.exec("DELETE FROM revisions");
+
+				const store = new SqlitePackedExportStore(
+					state.storage,
+					noExportBlobReads(),
+				);
+				const captured = await store.capture(exportCreatedAt, 2);
+				const frozen = state.storage.sql
+					.exec(
+						"SELECT ordinal, CAST(data AS TEXT) AS text FROM packed_export_chunks WHERE export_id = ? AND kind = 'source' ORDER BY ordinal",
+						captured.id,
+					)
+					.toArray();
+				expect(frozen.map((row) => row.text)).toEqual(texts);
+			});
+		},
+	);
+});
+
 describe("SQLite packed export parameter bounds", () => {
 	it.each([17, 35])(
 		"captures %i current files across parameter-safe batches and pins each one",
