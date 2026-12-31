@@ -7,12 +7,16 @@ import {
 } from "@console/test-fixtures/data";
 import {
 	allByRole,
+	blocked,
 	byRole,
+	cellText,
+	choose,
 	click,
 	mainText,
 	mount,
 	nameOf,
 	press,
+	rowOf,
 	settle,
 	textOf,
 } from "@console/test-fixtures/mount";
@@ -160,7 +164,7 @@ function hour(
  * a slow hour with a p95 above the last bound, an hour with a bad row and an hour without a
  * feed sample.
  */
-async function mountCrafted() {
+async function mountCrafted(path = "/owner/measurements") {
 	const server = fakeServer();
 	server.onRead("/measurements/history", (_body, read) => {
 		const base = historyOf(read, "empty");
@@ -178,12 +182,12 @@ async function mountCrafted() {
 			],
 		};
 	});
-	const mounted = await mount("/owner/measurements", { server });
+	const mounted = await mount(path, { server });
 	const to = historyReads(server.reads)[0]?.to ?? 0;
 	/** Label of the hour that starts `back` hours before the end of the range. */
 	const label = (back: number) =>
 		formatHour(createTranslator("en"), to - back * HOUR, undefined).full;
-	return { ...mounted, label };
+	return { ...mounted, label, to };
 }
 
 describe("measurements screen", () => {
@@ -1217,7 +1221,533 @@ describe("help of the measurements", () => {
 			allByRole("button", /./, main)
 				.map(nameOf)
 				.filter((name) => !name.startsWith("Explain: ")),
-		).toEqual(["24 hours", "7 days", "30 days"]);
+		).toEqual(["Charts", "Table", "24 hours", "7 days", "30 days"]);
+	});
+});
+
+/** The table of the hours. */
+function hourTable(label = "History by hour"): HTMLElement {
+	return document.querySelector(
+		`[role="group"][aria-label="${label}"] table`,
+	) as HTMLElement;
+}
+
+/** The cells of each row of the hour table, as a wide window shows them. */
+function hourRows(): string[][] {
+	return Array.from(hourTable().querySelectorAll("tbody tr"), (row) =>
+		Array.from(row.children, (cell) => cellText(cell)),
+	);
+}
+
+/** The ids of the rows of the hour table, in order. Each id is the start of its hour. */
+function hourIds(): number[] {
+	return Array.from(
+		hourTable().querySelectorAll<HTMLElement>("tbody tr"),
+		(row) => Number(row.dataset.row),
+	);
+}
+
+/** The end of the range of a history read that starts now: the end of the current hour. */
+function rangeEnd(): number {
+	return Math.floor(Date.now() / HOUR) * HOUR + HOUR;
+}
+
+/** The sentence that says which hours the table shows. */
+function shownHours(): string {
+	return textOf(document.querySelector(".vw-hours-count") as Element);
+}
+
+describe("table view of the history", () => {
+	it("shows the charts first, with a selector of the view that has no view in the URL", async () => {
+		await mountFilled("full");
+		const selector = document.querySelector(
+			'[role="group"][aria-label="View"]',
+		) as HTMLElement;
+		expect(allByRole("button", undefined, selector).map(nameOf)).toEqual([
+			"Charts",
+			"Table",
+		]);
+		expect(byRole("button", "Charts").getAttribute("aria-pressed")).toBe(
+			"true",
+		);
+		expect(byRole("button", "Table").getAttribute("aria-pressed")).toBe(
+			"false",
+		);
+		expect(location.search).toBe("");
+		expect(hourTable()).toBeNull();
+		expect(byRole("heading", "Requests by hour")).toBeTruthy();
+	});
+
+	it("shows the table in place of the charts, with the view in the URL and no new read", async () => {
+		const { server } = await mountFilled("full");
+		const reads = server.reads.length;
+		await click(byRole("button", "Table"));
+		expect(location.pathname + location.search).toBe(
+			"/owner/measurements?view=table",
+		);
+		expect(byRole("button", "Table").getAttribute("aria-pressed")).toBe("true");
+		expect(allByRole("heading", "Requests by hour")).toHaveLength(0);
+		expect(hourTable()).toBeTruthy();
+		// The table shows the answer that the charts read.
+		expect(server.reads).toHaveLength(reads);
+		// The other parts of the screen stay.
+		expect(byRole("heading", "Storage")).toBeTruthy();
+		await click(byRole("button", "Charts"));
+		expect(location.pathname + location.search).toBe("/owner/measurements");
+		expect(byRole("heading", "Requests by hour")).toBeTruthy();
+		expect(hourTable()).toBeNull();
+	});
+
+	it("has one row for each hour, newest first, with the hour, the requests, the feed answer time and the clients", async () => {
+		const { label, to } = await mountCrafted("/owner/measurements?view=table");
+		expect(
+			Array.from(hourTable().querySelectorAll("thead th"), (cell) =>
+				textOf(cell),
+			),
+		).toEqual([
+			"Hour",
+			"REST requests",
+			"MCP requests",
+			"Feed answer time (p95)",
+			"Clients",
+		]);
+		expect(hourIds()).toEqual(
+			Array.from({ length: 24 }, (_, index) => to - (index + 1) * HOUR),
+		);
+		const rows = hourRows();
+		expect(rows[0]).toEqual([label(1), "41", "3", "50 ms", "2"]);
+		// A p95 above the last bound of the server shows with that bound.
+		expect(rows[2]).toEqual([label(3), "12", "1", "> 30 s", "2"]);
+		// An hour without a feed answer says so. An observed zero is a zero.
+		expect(rows[5]).toEqual([label(6), "7", "0", "No answer", "1"]);
+		expect(shownHours()).toBe("Hours 1 to 24 of 24");
+	});
+
+	it("says no data for an hour without data, and never a zero", async () => {
+		const { label } = await mountCrafted("/owner/measurements?view=table");
+		const rows = hourRows();
+		expect(rows[1]).toEqual([label(2), "No data"]);
+		expect(rows[3]).toEqual([
+			label(4),
+			"The stored data of this time is not valid",
+		]);
+		// An hour without data has no detail to open.
+		const absent = hourTable().querySelectorAll("tbody tr")[1] as HTMLElement;
+		expect(absent.hasAttribute("tabindex")).toBe(false);
+		expect(absent.querySelector("a")).toBeNull();
+		await click(absent);
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(location.search).toBe("?view=table");
+	});
+
+	it("says that the range has no data in place of a table of empty hours", async () => {
+		await mountFilled("empty", "/owner/measurements?view=table");
+		expect(byRole("heading", "No data in this range yet")).toBeTruthy();
+		expect(hourTable()).toBeNull();
+		expect(byRole("button", "Table").getAttribute("aria-pressed")).toBe("true");
+	});
+
+	it("filters to the hours with requests at once, with the filter in the URL", async () => {
+		const { label } = await mountCrafted("/owner/measurements?view=table");
+		const filter = byRole("checkbox", "Only hours with requests");
+		expect((filter as HTMLInputElement).checked).toBe(false);
+		await click(filter);
+		expect(location.search).toBe("?view=table&requests=1");
+		expect(hourRows().map((cells) => cells[0])).toEqual([
+			label(1),
+			label(3),
+			label(6),
+		]);
+		expect(shownHours()).toBe("Hours 1 to 3 of 3");
+		// The filter replaces the history entry, as the filters of the activity do.
+		await click(byRole("checkbox", "Only hours with requests"));
+		expect(location.search).toBe("?view=table");
+		expect(hourRows()).toHaveLength(24);
+	});
+
+	it("says that no hour has a request when the filter leaves none", async () => {
+		const server = fakeServer();
+		// The hour has a feed sample only, so it is observed and has no request.
+		server.onRead("/measurements/history", (_body, read) => {
+			const base = historyOf(read, "empty");
+			return {
+				...base,
+				hours: [hour(base.to - 2 * HOUR, 0, 0, { max: 40, p95: 40 })],
+			};
+		});
+		await mount("/owner/measurements?view=table&requests=1", { server });
+		expect(hourTable()).toBeNull();
+		expect(mainText()).toContain("No hour of this range has a request.");
+		expect(
+			(byRole("checkbox", "Only hours with requests") as HTMLInputElement)
+				.checked,
+		).toBe(true);
+	});
+
+	it("shares the range with the charts, and a new range starts at the newest hour", async () => {
+		const before = rangeEnd() - 30 * HOUR;
+		const { server } = await mountFilled(
+			"full",
+			`/owner/measurements?view=table&requests=1&before=${before}&size=100`,
+		);
+		await click(byRole("button", "7 days"));
+		expect(location.search).toBe("?range=7d&view=table&requests=1&size=100");
+		expect(historyReads(server.reads).at(-1)).toMatchObject({
+			hours: 168,
+			clients: "1",
+		});
+		expect(hourIds()[0]).toBe(rangeEnd() - HOUR);
+		await click(byRole("button", "Charts"));
+		expect(location.search).toBe("?range=7d&requests=1&size=100");
+		expect(byRole("heading", "Requests for each 6 hours")).toBeTruthy();
+	});
+
+	it("pages 30 days in the console over one read of the hours, with 50 or 100 rows", async () => {
+		const { server } = await mountFilled(
+			"full",
+			"/owner/measurements?range=30d&view=table",
+		);
+		const to = rangeEnd();
+		const reads = server.reads.length;
+		expect(historyReads(server.reads).map((read) => read.hours)).toEqual([
+			720, 168,
+		]);
+		expect(hourIds()).toEqual(
+			Array.from({ length: 50 }, (_, index) => to - (index + 1) * HOUR),
+		);
+		expect(shownHours()).toBe("Hours 1 to 50 of 720");
+		const paging = byRole("navigation", "Pages");
+		expect(blocked(byRole("button", "Previous", paging))).toBe(true);
+		expect(allByRole("link", "Newest hours", paging)).toHaveLength(0);
+		await click(byRole("link", "Next", paging));
+		expect(location.search).toBe(
+			`?range=30d&view=table&before=${to - 50 * HOUR}`,
+		);
+		expect(hourIds()[0]).toBe(to - 51 * HOUR);
+		expect(shownHours()).toBe("Hours 51 to 100 of 720");
+		// The step moves the focus to the heading of the screen, as each list does.
+		expect(document.activeElement).toBe(
+			byRole("heading", "Service measurements"),
+		);
+		await click(byRole("link", "Previous", byRole("navigation", "Pages")));
+		expect(location.search).toBe("?range=30d&view=table");
+		await choose(byRole("combobox", "Rows per page"), "100");
+		expect(location.search).toBe("?range=30d&view=table&size=100");
+		expect(hourIds()).toHaveLength(100);
+		// No step and no row count reads the service again.
+		expect(server.reads).toHaveLength(reads);
+	});
+
+	it("ends the paging at the oldest hour of the range", async () => {
+		const to = rangeEnd();
+		await mountFilled(
+			"full",
+			`/owner/measurements?range=7d&view=table&size=100&before=${to - 100 * HOUR}`,
+		);
+		expect(hourIds()).toHaveLength(68);
+		expect(shownHours()).toBe("Hours 101 to 168 of 168");
+		const paging = byRole("navigation", "Pages");
+		expect(blocked(byRole("button", "Next", paging))).toBe(true);
+		expect(byRole("link", "Newest hours", paging).getAttribute("href")).toBe(
+			"/owner/measurements?range=7d&view=table&size=100",
+		);
+	});
+
+	it("opens the detail of an hour with a click on its row, with each number and the clients of the hour", async () => {
+		const { label, to } = await mountCrafted("/owner/measurements?view=table");
+		const start = to - HOUR;
+		const row = rowOf(String(start));
+		expect(row.getAttribute("tabindex")).toBe("0");
+		// The row keeps one real link, out of the Tab order.
+		const link = row.querySelector("a") as HTMLElement;
+		expect(link.getAttribute("href")).toBe(
+			`/owner/measurements?view=table&hour=${start}`,
+		);
+		expect(link.getAttribute("tabindex")).toBe("-1");
+		await click(row.children[2] as HTMLElement);
+		expect(location.search).toBe(`?view=table&hour=${start}`);
+		const dialog = byRole("dialog");
+		const end = formatHour(createTranslator("en"), to, undefined).time;
+		expect(nameOf(dialog)).toBe(`${label(1)} to ${end}`);
+		expect(dialog.classList.contains("vw-dialog--detail")).toBe(true);
+		expect(pairs("Numbers of this hour")).toEqual([
+			"REST requests 41",
+			"MCP requests 3",
+			"Total requests 44",
+			"Answers measured 38",
+			"Time for 95 of 100 answers 50 ms or less",
+			"Slowest answer 64 ms",
+		]);
+		expect(pairs("Feed answers by time")).toEqual([
+			"Above 20 ms, up to 50 ms 38",
+		]);
+		expect(items("Requests by client")).toEqual([
+			"Studio laptop REST 41 · MCP 0 41",
+			"Research agent with a long descriptive name REST 0 · MCP 3 3",
+		]);
+		expect(rowOf(String(start)).classList.contains("is-selected")).toBe(true);
+		await click(byRole("button", "Close", dialog));
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(location.search).toBe("?view=table");
+		expect(document.activeElement).toBe(rowOf(String(start)));
+	});
+
+	it("opens the detail with Enter on a row", async () => {
+		const { to } = await mountCrafted("/owner/measurements?view=table");
+		const row = rowOf(String(to - 3 * HOUR));
+		await press("Enter", row);
+		expect(location.search).toBe(`?view=table&hour=${to - 3 * HOUR}`);
+		// The p95 of this hour is above the last bound of the server.
+		expect(pairs("Numbers of this hour")).toContain(
+			"Time for 95 of 100 answers more than 30 s",
+		);
+		expect(pairs("Feed answers by time")).toEqual(["Above 30 s 38"]);
+	});
+
+	it("says in the detail that an hour has no feed answer, and shows no list of answer times", async () => {
+		const { to } = await mountCrafted(
+			`/owner/measurements?view=table&hour=${rangeEnd() - 6 * HOUR}`,
+		);
+		expect(to).toBe(rangeEnd());
+		expect(pairs("Numbers of this hour")).toEqual([
+			"REST requests 7",
+			"MCP requests 0",
+			"Total requests 7",
+			"Answers measured 0",
+		]);
+		expect(textOf(byRole("dialog"))).toContain("No feed answer in this time");
+		expect(pairs("Feed answers by time")).toEqual([]);
+		// A client without a request in the hour is not a client of the hour.
+		expect(items("Requests by client")).toEqual([
+			"Studio laptop REST 7 · MCP 0 7",
+		]);
+	});
+
+	it("says in the detail of an hour of a direct link without data that it has no data", async () => {
+		await mountCrafted(
+			`/owner/measurements?view=table&hour=${rangeEnd() - 2 * HOUR}`,
+		);
+		const dialog = byRole("dialog");
+		expect(textOf(dialog)).toContain("No data for this time");
+		expect(dialog.querySelector("dl")).toBeNull();
+		// The detail of a direct link has no list entry behind it, so a close replaces it.
+		await click(byRole("button", "Close", dialog));
+		expect(location.search).toBe("?view=table");
+	});
+
+	it("says in the detail that an hour is not in the range", async () => {
+		await mountCrafted(
+			`/owner/measurements?view=table&hour=${rangeEnd() - 400 * HOUR}`,
+		);
+		expect(textOf(byRole("dialog"))).toContain(
+			"This hour is not in the range that shows.",
+		);
+	});
+
+	it("shows the clients of the last 7 days only in a range of 30 days, and says so", async () => {
+		const to = rangeEnd();
+		const old = to - 200 * HOUR;
+		await mountFilled(
+			"full",
+			`/owner/measurements?range=30d&view=table&size=100&before=${to - 100 * HOUR}`,
+		);
+		// The page holds the hours 101 through 200. The clients end at hour 168.
+		const inside = rowOf(String(to - 168 * HOUR));
+		const outside = rowOf(String(to - 169 * HOUR));
+		expect(cellText(inside.lastElementChild as Element)).toMatch(/^\d+/);
+		expect(cellText(outside.lastElementChild as Element)).toBe(
+			"— Not available",
+		);
+		expect(mainText()).toContain(
+			"The service gives the clients of the last 7 days only.",
+		);
+		await click(rowOf(String(old)));
+		expect(textOf(byRole("dialog"))).toContain(
+			"The service gives the clients of the last 7 days only.",
+		);
+		expect(
+			byRole("dialog").querySelector('[aria-label="Requests by client"]'),
+		).toBeNull();
+	});
+
+	it("counts the clients past the client bound of an hour as more clients", async () => {
+		const to = rangeEnd();
+		// Each hour whose index gives 4 for the rest of 9 has requests of other clients.
+		const index = Array.from({ length: 24 }, (_, back) => to / HOUR - 1 - back)
+			.filter((value) => value % 29 !== 5 && value % 29 !== 6)
+			.find((value) => value % 9 === 4 && value % 53 !== 17) as number;
+		await mountFilled("full", "/owner/measurements?view=table");
+		const row = rowOf(String(index * HOUR));
+		expect(cellText(row.lastElementChild as Element)).toMatch(/^[12] or more$/);
+		await click(row);
+		expect(items("Requests by client").at(-1)).toBe(
+			"Other clients REST 6 · MCP 0 6",
+		);
+	});
+
+	it("keeps the selector, the filter, the page and the open detail through a poll", async () => {
+		const to = rangeEnd();
+		const before = to - 100 * HOUR;
+		const open = Array.from(
+			{ length: 40 },
+			(_, back) => before - (back + 1) * HOUR,
+		).find((start) => {
+			const index = start / HOUR;
+			return index % 29 !== 5 && index % 29 !== 6 && index % 53 !== 17;
+		}) as number;
+		const server = fakeServer();
+		server.onRead("/measurements/history", (_body, read) => historyOf(read));
+		const search = `?range=30d&view=table&requests=1&before=${before}&size=100&hour=${open}`;
+		const { poll } = await mount(`/owner/measurements${search}`, {
+			server,
+			pollInterval: 20,
+		});
+		const ids = hourIds();
+		expect(ids).toHaveLength(100);
+		expect(ids[0]).toBeLessThan(before);
+		const dialog = byRole("dialog");
+		const numbers = pairs("Numbers of this hour");
+		expect(numbers).toHaveLength(6);
+		const reads = historyReads(server.reads).length;
+		await poll();
+		await poll();
+		expect(historyReads(server.reads).length).toBeGreaterThan(reads);
+		expect(location.search).toBe(search);
+		expect(hourIds()).toEqual(ids);
+		// The poll keeps the dialog element, so the focus and the scroll place stay in it.
+		expect(byRole("dialog")).toBe(dialog);
+		expect(pairs("Numbers of this hour")).toEqual(numbers);
+		expect(byRole("button", "Table").getAttribute("aria-pressed")).toBe("true");
+		expect(byRole("button", "30 days").getAttribute("aria-pressed")).toBe(
+			"true",
+		);
+		expect(
+			(byRole("checkbox", "Only hours with requests") as HTMLInputElement)
+				.checked,
+		).toBe(true);
+		expect(
+			(byRole("combobox", "Rows per page") as HTMLSelectElement).value,
+		).toBe("100");
+	});
+
+	it("keeps the open detail with its numbers when a poll moves its hour out of the range", async () => {
+		const server = fakeServer();
+		let shift = 0;
+		// A later poll answers as the service does some hours later: the range moved on.
+		server.onRead("/measurements/history", (_body, read) => {
+			const base = historyOf(read);
+			const moved = historyOf(
+				`?from=${base.from + shift * HOUR}&to=${base.to + shift * HOUR}&clients=1`,
+			);
+			return moved;
+		});
+		const to = rangeEnd();
+		const oldest = Array.from(
+			{ length: 3 },
+			(_, back) => to - (24 - back) * HOUR,
+		)
+			.filter((start) => {
+				const index = start / HOUR;
+				return index % 29 !== 5 && index % 29 !== 6 && index % 53 !== 17;
+			})
+			.at(0) as number;
+		const { poll } = await mount(
+			`/owner/measurements?view=table&hour=${oldest}`,
+			{ server, pollInterval: 20 },
+		);
+		const numbers = pairs("Numbers of this hour");
+		expect(numbers).toHaveLength(6);
+		shift = 5;
+		await poll();
+		await poll();
+		expect(hourIds()).not.toContain(oldest);
+		expect(pairs("Numbers of this hour")).toEqual(numbers);
+		expect(location.search).toBe(`?view=table&hour=${oldest}`);
+	});
+
+	it("blocks the rows and the paging while a new range loads, and keeps the rows of the range before", async () => {
+		const server = fakeServer();
+		const held = gate();
+		server.onRead("/measurements/history", (_body, read) =>
+			historyReads([read])[0]?.hours === 168 ? held.answer() : historyOf(read),
+		);
+		await mount("/owner/measurements?view=table&size=100", { server });
+		const ids = hourIds();
+		await click(byRole("button", "7 days"));
+		expect(hourIds()).toEqual(ids);
+		const feed = hourTable().closest(".vw-feed") as HTMLElement;
+		expect(feed.getAttribute("aria-busy")).toBe("true");
+		const row = rowOf(String(ids[0]));
+		expect(row.getAttribute("aria-disabled")).toBe("true");
+		expect(row.querySelector("a")).toBeNull();
+		await click(row);
+		expect(allByRole("dialog")).toHaveLength(0);
+		const to = rangeEnd();
+		held.open(historyOf(`?from=${to - 168 * HOUR}&to=${to}&clients=1`));
+		await settle();
+		expect(hourIds()).toHaveLength(100);
+		expect(
+			(hourTable().closest(".vw-feed") as HTMLElement).getAttribute(
+				"aria-busy",
+			),
+		).toBe("false");
+	});
+
+	it("uses the list pattern: a card of two lines on a phone and a table on a wide window", async () => {
+		const { to } = await mountCrafted("/owner/measurements?view=table");
+		const table = hourTable();
+		expect(table.classList.contains("vw-table--rows")).toBe(true);
+		// The rows have no icon, so line 2 starts at the edge of the cell.
+		expect(table.classList.contains("vw-table--plain")).toBe(true);
+		const cells = Array.from(rowOf(String(to - HOUR)).children);
+		expect(cells[0]?.classList.contains("vw-cell-head")).toBe(true);
+		// Line 2 has the two request counts and the feed answer time, each with a short name.
+		expect(
+			cells
+				.slice(1, 4)
+				.map(
+					(cell) =>
+						cell.classList.contains("vw-fact") &&
+						cell.querySelector(".vw-only-phone")?.textContent?.trim(),
+				),
+		).toEqual(["REST", "MCP", "p95"]);
+		// Line 1 ends with the clients of the hour.
+		expect(cells[4]?.classList.contains("vw-cell-end")).toBe(true);
+		expect(cellText(cells[4] as Element)).toBe("2");
+		expect(cells[4]?.querySelector(".vw-only-phone")?.textContent).toBe(
+			"2 clients",
+		);
+		// A row without data has its sentence on line 2.
+		const absent = Array.from(rowOf(String(to - 2 * HOUR)).children);
+		expect(absent).toHaveLength(2);
+		expect(absent[1]?.classList.contains("vw-fact")).toBe(true);
+		expect(absent[1]?.getAttribute("colspan")).toBe("4");
+	});
+
+	it("shows the table view in Spanish", async () => {
+		document.documentElement.lang = "es";
+		const { to } = await mountCrafted("/owner/measurements?view=table");
+		expect(byRole("button", "Tabla").getAttribute("aria-pressed")).toBe("true");
+		expect(byRole("button", "Gráficos")).toBeTruthy();
+		expect(byRole("checkbox", "Solo horas con solicitudes")).toBeTruthy();
+		expect(
+			Array.from(
+				hourTable("Historial por hora").querySelectorAll("thead th"),
+				(cell) => textOf(cell),
+			),
+		).toEqual([
+			"Hora",
+			"Solicitudes REST",
+			"Solicitudes MCP",
+			"Tiempo de respuesta del feed (p95)",
+			"Clientes",
+		]);
+		expect(
+			cellText(rowOf(String(to - 2 * HOUR)).lastElementChild as Element),
+		).toBe("Sin datos");
+		expect(shownHours()).toBe("Horas 1 a 24 de 24");
+		await click(rowOf(String(to - HOUR)));
+		expect(pairs("Números de esta hora")[2]).toBe("Solicitudes totales 44");
 	});
 });
 

@@ -83,6 +83,69 @@ describe("console routes", () => {
 		});
 	});
 
+	it("reads the table view of the measurements with its filter, its page and its open hour", () => {
+		const route = parseRoute(
+			"/owner/measurements",
+			"?range=30d&view=table&requests=1&before=1798624800000&size=100&hour=1798621200000",
+		);
+		expect(route).toEqual({
+			screen: "measurements",
+			range: "30d",
+			view: "table",
+			requests: true,
+			before: 1798624800000,
+			size: 100,
+			hour: 1798621200000,
+		});
+		expect(routeHref(route)).toBe(
+			"/owner/measurements?range=30d&view=table&requests=1&before=1798624800000&size=100&hour=1798621200000",
+		);
+		// The charts are the default view, so their URL names no view.
+		for (const view of ["charts", "list", ""])
+			expect(parseRoute("/owner/measurements", `?view=${view}`)).toEqual({
+				screen: "measurements",
+			});
+		expect(parseRoute("/owner/measurements", "?view=table")).toEqual({
+			screen: "measurements",
+			view: "table",
+		});
+		expect(routeHref({ screen: "measurements", view: "table" })).toBe(
+			"/owner/measurements?view=table",
+		);
+	});
+
+	it("keeps the filter and the row count of the table for the charts, and drops its page and its open hour", () => {
+		const route = parseRoute(
+			"/owner/measurements",
+			"?requests=1&before=1798624800000&size=100&hour=1798621200000",
+		);
+		expect(route).toEqual({
+			screen: "measurements",
+			requests: true,
+			size: 100,
+		});
+		expect(routeHref(route)).toBe("/owner/measurements?requests=1&size=100");
+		// The charts have no page and no open hour, so a route to them gives none in the URL.
+		expect(
+			routeHref({
+				screen: "measurements",
+				before: 1798624800000,
+				hour: 1798621200000,
+			}),
+		).toBe("/owner/measurements");
+	});
+
+	it("ignores a table filter, page or hour that is not of the contract", () => {
+		for (const bad of ["0", "-1", "1.5", "abc", "true", "01"])
+			expect(
+				parseRoute(
+					"/owner/measurements",
+					`?view=table&requests=${bad}&before=${bad}&hour=${bad}&size=${bad}`,
+				),
+				bad,
+			).toEqual({ screen: "measurements", view: "table" });
+	});
+
 	it("reads the filters, the range and the open change of the activity screen", () => {
 		expect(parseRoute("/owner/activity", "")).toEqual({ screen: "activity" });
 		const route = parseRoute(
