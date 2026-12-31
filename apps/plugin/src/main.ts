@@ -376,6 +376,7 @@ export default class VaultwirePlugin extends Plugin {
 
 	/** Blocks session and journal actions immediately without deleting local data. */
 	onunload(): void {
+		this.settingsTab?.stopClock();
 		this.cancelOpenRequest();
 		this.lifecycleGeneration += 1;
 		this.sessionRestoreComplete = false;

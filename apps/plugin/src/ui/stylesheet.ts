@@ -52,7 +52,11 @@ const PLUGIN_PARTS_CSS = `.vw-plug-title{margin:0 0 4px}
 .vw-capacity{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:14px}
 .vw-capacity-line{display:grid;gap:6px;margin:0;padding:0}
 .vw-capacity-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 16px;font-size:var(--vw-text-sm)}
-.vw-capacity-label{color:var(--vw-fg)}
+.vw-capacity-name{display:inline-flex;align-items:center;gap:6px;min-width:0;color:var(--vw-fg)}
+.vw-capacity-mark{display:inline-flex;color:var(--vw-warning)}
+.vw-capacity-mark .vw-icon{width:15px;height:15px}
+.vw-capacity-line.is-danger .vw-capacity-mark{color:var(--vw-danger)}
+.vw-capacity-line.is-warning .vw-capacity-value,.vw-capacity-line.is-danger .vw-capacity-value{color:var(--vw-fg);font-weight:600}
 .vw-capacity-value{color:var(--vw-muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .vw-capacity-bar{appearance:none;-webkit-appearance:none;display:block;width:100%;height:6px;border:0;border-radius:3px;background:var(--vw-hair);color:var(--vw-accent);overflow:hidden}
 .vw-capacity-bar::-webkit-progress-bar{background:transparent}

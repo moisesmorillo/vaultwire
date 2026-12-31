@@ -88,6 +88,7 @@ export const TEXTS = defineCatalog(
 		capacityHistoryReduced: "The server removed old history to save space.",
 		capacityAttachmentsHigh: "Attachments use a lot of storage.",
 		capacityWarningOther: "The server reports a capacity warning.",
+		capacityMark: "Warning",
 		capacityNoteNearLimit: "At the limit, the server accepts only deletions.",
 		capacityNoteOnlyDeletions: "The server accepts only deletions now.",
 		sizeMegabytes: "{value} MB",
@@ -370,6 +371,7 @@ export const TEXTS = defineCatalog(
 				"El servidor eliminó historial antiguo para ahorrar espacio.",
 			capacityAttachmentsHigh: "Los adjuntos usan mucho almacenamiento.",
 			capacityWarningOther: "El servidor informa de un aviso de capacidad.",
+			capacityMark: "Aviso",
 			capacityNoteNearLimit:
 				"En el límite, el servidor solo acepta eliminaciones.",
 			capacityNoteOnlyDeletions:
@@ -667,8 +669,10 @@ export interface PluginText {
 	size(bytes: number): string;
 	/**
 	 * Tells how long before `now` the time `at` was, in the words of the language: "now" below
-	 * one minute, then whole minutes, hours or days, rounded down. Both values are epoch
-	 * milliseconds. A time after `now`, as a device clock that runs behind gives, shows as "now".
+	 * one minute, then whole minutes, then whole hours below 24 hours, rounded down. From 24
+	 * hours it counts the calendar days of the device time zone between the two dates, so
+	 * "yesterday" always means the date before today. Both values are epoch milliseconds. A time
+	 * after `now`, as a device clock that runs behind gives, shows as "now".
 	 */
 	relativeTime(at: number, now: number): string;
 	/**
@@ -692,6 +696,24 @@ const HOUR_MS = 60 * MINUTE_MS;
 
 /** Milliseconds in one day of 24 hours. */
 const DAY_MS = 24 * HOUR_MS;
+
+/** Epoch milliseconds of the start of the calendar day of the device that holds `at`. */
+function startOfLocalDay(at: number): number {
+	const date = new Date(at);
+	return new Date(
+		date.getFullYear(),
+		date.getMonth(),
+		date.getDate(),
+	).getTime();
+}
+
+/**
+ * Count of calendar days of the device time zone from the date of `from` to the date of `to`.
+ * The count is rounded, because a day with a clock change has 23 or 25 hours.
+ */
+function calendarDaysBetween(from: number, to: number): number {
+	return Math.round((startOfLocalDay(to) - startOfLocalDay(from)) / DAY_MS);
+}
 
 /**
  * Makes the texts of one language. Each result is plain text. Put it in a text node or in a
@@ -746,7 +768,7 @@ export function createPluginText(locale: LocaleId): PluginText {
 				return relative.format(-Math.floor(elapsed / MINUTE_MS), "minute");
 			if (elapsed < DAY_MS)
 				return relative.format(-Math.floor(elapsed / HOUR_MS), "hour");
-			return relative.format(-Math.floor(elapsed / DAY_MS), "day");
+			return relative.format(-calendarDaysBetween(at, now), "day");
 		},
 		dateTime: (at) => dates.format(at),
 	};

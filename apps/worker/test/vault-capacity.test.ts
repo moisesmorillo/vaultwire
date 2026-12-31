@@ -1,5 +1,6 @@
 import {
 	type AuthorizationContext,
+	CapacityAttentionCodeSchema,
 	FileCommandSchema,
 	formatETag,
 	IdempotencyKeySchema,
@@ -88,6 +89,15 @@ describe("SQLite capacity observations", () => {
 		expect(
 			capacityAttention(SQLITE_CAPACITY_LIMITS.databaseLimitBytes, 0, false, 0),
 		).toEqual(["storage_high", "capacity_exceeded"]);
+		// The server sends only the closed code set of the protocol, in its order.
+		expect(
+			capacityAttention(
+				SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
+				SQLITE_CAPACITY_LIMITS.liveFileLimit,
+				true,
+				SQLITE_CAPACITY_LIMITS.blobAlertBytes,
+			),
+		).toEqual(CapacityAttentionCodeSchema.options);
 	});
 
 	it("counts deterministic UTF-8 JSON payload bytes and null values", () => {

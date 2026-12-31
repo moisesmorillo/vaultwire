@@ -129,8 +129,11 @@ export class VaultwireSettingTab extends PluginSettingTab {
 	private text: PluginText = currentPluginText();
 	/** One panel for the life of the tab, so its open file lists survive a refresh. */
 	private statusPanel: SyncStatusPanel | null = null;
-	/** Timer that keeps the relative times of the panel current, or null while none runs. */
-	private clockTimer: ReturnType<typeof setInterval> | null = null;
+	/**
+	 * Timer and visibility listener that keep the relative times of the panel current, or null
+	 * while no clock runs. See {@link startClock}.
+	 */
+	private clock: { timer: number; onVisibility: () => void } | null = null;
 	/** State that the live region announced last, to announce only a change. Null before the first. */
 	private announcedState: SyncStatusProjection["state"] | null = null;
 	/**
@@ -147,7 +150,7 @@ export class VaultwireSettingTab extends PluginSettingTab {
 	/** Binds non-secret settings and controller access to the plugin settings host. */
 	constructor(
 		app: App,
-		plugin: Plugin,
+		private readonly owner: Plugin,
 		private readonly settings: VaultwireSettings,
 		private readonly getSession: () => DeviceSession,
 		private readonly credentials: CredentialStorage,
@@ -163,7 +166,7 @@ export class VaultwireSettingTab extends PluginSettingTab {
 			policy: SettingsSyncPolicy,
 		) => Promise<void> = async () => undefined,
 	) {
-		super(app, plugin);
+		super(app, owner);
 	}
 
 	/**
@@ -559,23 +562,37 @@ export class VaultwireSettingTab extends PluginSettingTab {
 
 	/**
 	 * Starts the one timer that keeps the relative times of the sync panel current while the tab
-	 * is open. It does nothing for a tab without a sync panel. A tab that left the page without
-	 * {@link hide}, as after a plugin unload, stops the timer at its next tick.
+	 * is open. It does nothing for a tab without a sync panel. The timer is registered with the
+	 * plugin, so Obsidian clears it when the plugin unloads. A tick does no work while the
+	 * document is hidden. When the document shows again, the times update at once. A tab that
+	 * left the page without {@link hide} stops the timer at its next tick.
 	 */
 	private startClock(): void {
 		this.stopClock();
 		if (!this.syncProjection || !this.syncActions) return;
-		this.clockTimer = setInterval(() => {
+		const timer = window.setInterval(() => {
 			if (this.containerEl.isConnected === false) this.stopClock();
-			else this.statusPanel?.refreshTimes();
+			else if (!document.hidden) this.statusPanel?.refreshTimes();
 		}, CLOCK_INTERVAL_MS);
+		this.owner.registerInterval(timer);
+		/** Updates the times when the document shows again. */
+		const onVisibility = () => {
+			if (!document.hidden) this.statusPanel?.refreshTimes();
+		};
+		document.addEventListener("visibilitychange", onVisibility);
+		this.clock = { timer, onVisibility };
 	}
 
-	/** Stops the timer of {@link startClock}. It does nothing when no timer runs. */
-	private stopClock(): void {
-		if (this.clockTimer === null) return;
-		clearInterval(this.clockTimer);
-		this.clockTimer = null;
+	/**
+	 * Stops the timer and removes the visibility listener of {@link startClock}. It does nothing
+	 * when no clock runs. The plugin calls it at unload, because Obsidian clears a registered
+	 * timer but not this listener.
+	 */
+	stopClock(): void {
+		if (!this.clock) return;
+		window.clearInterval(this.clock.timer);
+		document.removeEventListener("visibilitychange", this.clock.onVisibility);
+		this.clock = null;
 	}
 
 	/** Updates the visible status with a fixed enum value and no OAuth response data. */

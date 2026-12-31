@@ -23,7 +23,34 @@ function compareSqliteBinaryPath(left: string, right: string): number {
 	return leftBytes.length - rightBytes.length;
 }
 
-/** Exact vault summary returned before bounded read traversal. */
+/**
+ * Capacity attention codes that the server sends in a vault summary. The server types its own
+ * output with this enum, so it cannot send another code by accident. A client must not use it to
+ * validate a summary. See {@link VaultAttentionCodeSchema}.
+ */
+export const CapacityAttentionCodeSchema = z.enum([
+	"storage_high",
+	"capacity_exceeded",
+	"history_reduced",
+	"blob_storage_high",
+]);
+
+/** Largest count of attention codes that one vault summary can carry. */
+export const VAULT_ATTENTION_MAX_CODES = 32;
+
+/**
+ * One attention code as a client accepts it: 1 through 64 lower-case ASCII letters, digits and
+ * underscores. It is not limited to {@link CapacityAttentionCodeSchema}, because a later server
+ * can add a code, and an installed client must still read that summary. A client shows a known
+ * code in its own words and an unknown code as a general warning. The character set keeps an
+ * unknown code safe to log.
+ */
+export const VaultAttentionCodeSchema = z.string().regex(/^[a-z0-9_]{1,64}$/);
+
+/**
+ * Exact vault summary returned before bounded read traversal. `attention` accepts each code of
+ * {@link VaultAttentionCodeSchema}, at most {@link VAULT_ATTENTION_MAX_CODES}.
+ */
 export const VaultReadResultSchema = z
 	.object({
 		epoch: EpochSchema,
@@ -50,14 +77,7 @@ export const VaultReadResultSchema = z
 				referenced_blob_bytes: SafeSequenceSchema,
 			})
 			.strict(),
-		attention: z.array(
-			z.enum([
-				"storage_high",
-				"capacity_exceeded",
-				"history_reduced",
-				"blob_storage_high",
-			]),
-		),
+		attention: z.array(VaultAttentionCodeSchema).max(VAULT_ATTENTION_MAX_CODES),
 	})
 	.strict();
 

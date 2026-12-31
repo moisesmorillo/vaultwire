@@ -1,4 +1,7 @@
-import type { OperationDescriptor } from "@vaultwire/protocol";
+import type {
+	CapacityAttentionCode,
+	OperationDescriptor,
+} from "@vaultwire/protocol";
 import { FileOperationDenied } from "@worker/application/files";
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import {
@@ -199,7 +202,7 @@ export function readCapacitySummary(
 		history_pressure_bytes: number;
 		referenced_blob_bytes: number;
 	};
-	attention: string[];
+	attention: CapacityAttentionCode[];
 } {
 	const databaseBytes = storage.sql.databaseSize;
 	const historyBytes = readCounter(tx, "history_pressure_bytes");
@@ -232,14 +235,18 @@ export function readCapacitySummary(
 	};
 }
 
-/** Return stable attention codes at exact physical, live-file, and referenced-blob thresholds. */
+/**
+ * Return stable attention codes at exact physical, live-file, and referenced-blob thresholds.
+ * The result type is the closed code set of the protocol, so a code that clients do not know
+ * cannot leave the server without a protocol change.
+ */
 export function capacityAttention(
 	databaseBytes: number,
 	liveFiles: number,
 	historyReduced: boolean,
 	referencedBlobBytes: number,
-): string[] {
-	const attention: string[] = [];
+): CapacityAttentionCode[] {
+	const attention: CapacityAttentionCode[] = [];
 	if (databaseBytes >= SQLITE_CAPACITY_LIMITS.databaseAlertBytes)
 		attention.push("storage_high");
 	if (

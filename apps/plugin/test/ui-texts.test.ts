@@ -213,6 +213,50 @@ describe("plugin text catalog", () => {
 	});
 });
 
+describe("relative time", () => {
+	/** Epoch milliseconds of one time of the device time zone in November 2026. */
+	const local = (day: number, hour: number, minute = 0) =>
+		new Date(2026, 10, day, hour, minute).getTime();
+
+	it("counts calendar days of the device, so a day word is true", () => {
+		const cases: Array<[at: number, now: number, en: string, es: string]> = [
+			// 23 hours, across one midnight: still hours.
+			[local(9, 10), local(10, 9), "23 hours ago", "hace 23 horas"],
+			// 25 hours, across one midnight.
+			[local(9, 23), local(11, 0), "2 days ago", "anteayer"],
+			[local(9, 10), local(10, 11), "yesterday", "ayer"],
+			// 47 hours: one midnight or two.
+			[local(9, 0, 30), local(10, 23, 30), "yesterday", "ayer"],
+			[local(9, 10), local(11, 9), "2 days ago", "anteayer"],
+			// 71 hours.
+			[local(9, 10), local(12, 9), "3 days ago", "hace 3 días"],
+			[local(9, 0, 30), local(11, 23, 30), "2 days ago", "anteayer"],
+		];
+		for (const [at, now, en, es] of cases) {
+			const hours = (now - at) / 3_600_000;
+			expect(createPluginText("en").relativeTime(at, now), `${hours} h`).toBe(
+				en,
+			);
+			expect(createPluginText("es").relativeTime(at, now), `${hours} h`).toBe(
+				es,
+			);
+		}
+	});
+
+	it("shows minutes and hours below one day and never a future time", () => {
+		const english = createPluginText("en");
+		const at = local(9, 10);
+		expect(english.relativeTime(at, at + 59_000)).toBe("now");
+		expect(english.relativeTime(at, at + 60_000)).toBe("1 minute ago");
+		expect(english.relativeTime(at, at + 59 * 60_000)).toBe("59 minutes ago");
+		expect(english.relativeTime(at, at + 60 * 60_000)).toBe("1 hour ago");
+		expect(english.relativeTime(at, at - 60_000)).toBe("now");
+		expect(createPluginText("es").relativeTime(at, at + 180_000)).toBe(
+			"hace 3 minutos",
+		);
+	});
+});
+
 describe("plugin language", () => {
 	it("follows the Obsidian language by its primary subtag and falls back to English", () => {
 		const cases: Array<[unknown, string]> = [

@@ -1,4 +1,5 @@
 import type {
+	CapacityAttentionCodeSchema,
 	ChangeEntrySchema,
 	ChangesPageSchema,
 	HistoryPageEntrySchema,
@@ -27,6 +28,8 @@ export type VaultReadResponse = z.infer<typeof VaultReadResponseSchema>;
 export type MetadataBatchResponse = z.infer<typeof MetadataBatchResponseSchema>;
 /** Captured history upper revision response with structured policy failures. */
 export type HistoryUpperResponse = z.infer<typeof HistoryUpperResponseSchema>;
+/** One capacity attention code that the server sends in a vault summary. */
+export type CapacityAttentionCode = z.infer<typeof CapacityAttentionCodeSchema>;
 /** Current vault summary with live and tombstone counts and published limits. */
 export type VaultReadResult = z.infer<typeof VaultReadResultSchema>;
 /** Current manifest row identified by its epoch-bound ETag. */

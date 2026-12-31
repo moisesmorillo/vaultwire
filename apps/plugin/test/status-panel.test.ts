@@ -4,6 +4,7 @@ import { TFile } from "obsidian";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DeviceSession } from "../src/auth/device-session";
 import type { OAuthTransportResponse } from "../src/infrastructure/oauth-transport";
+import { SyncTransport } from "../src/infrastructure/sync-transport";
 import VaultwirePlugin from "../src/main";
 import { SyncStatusPanel } from "../src/status-panel";
 import { CoexistenceController } from "../src/sync/coexistence";
@@ -1640,6 +1641,7 @@ function capacityLine(
  */
 function readCapacityLine(line: FakeElement | null) {
 	const bar = line?.querySelector("progress.vw-capacity-bar");
+	const mark = line?.querySelector(".vw-capacity-mark");
 	return {
 		label: line?.querySelector(".vw-capacity-label")?.textContent,
 		value: line?.querySelector(".vw-capacity-value")?.textContent,
@@ -1647,6 +1649,12 @@ function readCapacityLine(line: FakeElement | null) {
 			? `${bar.getAttribute("value")} of ${bar.getAttribute("max")}`
 			: null,
 		barHidden: bar ? bar.getAttribute("aria-hidden") : null,
+		mark: mark
+			? {
+					text: mark.querySelector(".vw-sr")?.textContent,
+					icon: mark.querySelector("svg")?.getAttribute("aria-hidden"),
+				}
+			: null,
 		warning: line?.classList.contains("is-warning") ?? false,
 		danger: line?.classList.contains("is-danger") ?? false,
 		notes: line
@@ -1694,6 +1702,7 @@ describe("SyncStatusPanel capacity and last sync", () => {
 			value: "1 GB of 2 GB",
 			bar: "1000000000 of 2000000000",
 			barHidden: "true",
+			mark: null,
 			warning: false,
 			danger: false,
 			notes: [],
@@ -1703,6 +1712,7 @@ describe("SyncStatusPanel capacity and last sync", () => {
 			value: "34.5 MB",
 			bar: null,
 			barHidden: null,
+			mark: null,
 			warning: false,
 			danger: false,
 			notes: [],
@@ -1712,6 +1722,7 @@ describe("SyncStatusPanel capacity and last sync", () => {
 			value: "312 of 10,000",
 			bar: "312 of 10000",
 			barHidden: "true",
+			mark: null,
 			warning: false,
 			danger: false,
 			notes: [],
@@ -1836,6 +1847,120 @@ describe("SyncStatusPanel capacity and last sync", () => {
 		expect(unknown.attachments.warning).toBe(false);
 	});
 
+	it("marks a warned line with an icon and a text, not with color alone", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		/** Renders one summary with the given codes and reads the mark of each line. */
+		const marks = (codes: string[], locale: "en" | "es" = "en") => {
+			new SyncStatusPanel(makeActions(), createPluginText(locale)).render(
+				container as unknown as HTMLElement,
+				makeCapacityStatus(2_000_000_000, 10_000, codes),
+			);
+			return {
+				database: readCapacityLine(capacityLine(container, "database")).mark,
+				attachments: readCapacityLine(capacityLine(container, "attachments"))
+					.mark,
+				files: readCapacityLine(capacityLine(container, "files")).mark,
+			};
+		};
+		const mark = { text: "Warning", icon: "true" };
+
+		expect(marks([])).toEqual({
+			database: null,
+			attachments: null,
+			files: null,
+		});
+		expect(marks(["future_code"])).toEqual({
+			database: null,
+			attachments: null,
+			files: null,
+		});
+		expect(marks(["storage_high"])).toEqual({
+			database: mark,
+			attachments: null,
+			files: null,
+		});
+		expect(marks(["history_reduced"]).database).toEqual(mark);
+		// The attachments line has no bar, so the mark is its only sign.
+		expect(marks(["blob_storage_high"])).toEqual({
+			database: null,
+			attachments: mark,
+			files: null,
+		});
+		expect(marks(["capacity_exceeded"])).toEqual({
+			database: mark,
+			attachments: null,
+			files: mark,
+		});
+		expect(marks(["blob_storage_high"], "es").attachments).toEqual({
+			text: "Aviso",
+			icon: "true",
+		});
+		// The mark does not change the name of the line.
+		expect(readCapacityLine(capacityLine(container, "attachments")).label).toBe(
+			"Adjuntos",
+		);
+	});
+
+	it("shows the general sentence for an unknown code of a real server summary", async () => {
+		vi.stubGlobal("document", fakeDocument);
+		const transport = new SyncTransport("https://service.test", {
+			requestResponse: async () =>
+				makeTransportResponse({
+					epoch: "c".repeat(32),
+					head_seq: 0,
+					counts: { live: 2, deleted: 0 },
+					limits: {
+						manifest_page: 256,
+						feed_page: 1000,
+						text_bytes: 1_000_000,
+						blob_bytes: 25_000_000,
+					},
+					capacity: {
+						database_bytes: 512,
+						database_limit_bytes: 9_000_000_000,
+						live_file_limit: 10_000,
+						history_pressure_bytes: 0,
+						referenced_blob_bytes: 0,
+					},
+					attention: ["storage_high", "quota_review_2027"],
+				}),
+		} as unknown as ConstructorParameters<typeof SyncTransport>[1]);
+		const summary = await transport.vault();
+		expect(summary.attention).toEqual(["storage_high", "quota_review_2027"]);
+		const journal = await openJournal();
+		const status = projectSyncStatus(
+			{
+				state: journal.snapshot(),
+				session: "connected",
+				head: null,
+				persisted: true,
+				active: false,
+				paused: false,
+				revoked: false,
+			},
+			summary,
+		);
+		const container = new FakeElement("div");
+		new SyncStatusPanel(makeActions()).render(
+			container as unknown as HTMLElement,
+			status,
+		);
+
+		expect(
+			container
+				.querySelectorAll("p.vw-notice--warning")
+				.map((notice) => notice.textContent),
+		).toEqual([
+			"Storage is almost full.",
+			"The server reports a capacity warning.",
+		]);
+		expect(container.textContent).not.toContain("quota_review_2027");
+		expect(readCapacityLine(capacityLine(container, "database")).value).toBe(
+			"less than 0.1 MB of 9 GB",
+		);
+	});
+
 	it("shows one plain sentence for each attention code and never the code", () => {
 		vi.stubGlobal("document", fakeDocument);
 		const sentences: Record<"en" | "es", Record<string, string>> = {
@@ -1862,6 +1987,10 @@ describe("SyncStatusPanel capacity and last sync", () => {
 				makeActions(),
 				createPluginText(locale),
 			);
+			const markText = locale === "en" ? "Warning" : "Aviso";
+			/** Visible texts without the short mark of a warned line, which each such line repeats. */
+			const sentencesShown = () =>
+				container.texts().filter((text) => text !== markText);
 			/** Texts of the warning banners of one render with the given codes. */
 			const banners = (codes: string[]) => {
 				panel.render(
@@ -1874,7 +2003,7 @@ describe("SyncStatusPanel capacity and last sync", () => {
 			};
 			for (const [code, sentence] of Object.entries(sentences[locale])) {
 				expect(banners([code]), `${locale} ${code}`).toEqual([sentence]);
-				const shown = container.texts();
+				const shown = sentencesShown();
 				expect(shown.join("\n"), `${locale} ${code}`).not.toContain(code);
 				// No sentence shows two times on the screen.
 				expect(new Set(shown).size, `${locale} ${code}`).toBe(shown.length);
@@ -1889,7 +2018,7 @@ describe("SyncStatusPanel capacity and last sync", () => {
 				"another_future_code",
 			]);
 			expect(all).toEqual(Object.values(sentences[locale]));
-			const shown = container.texts();
+			const shown = sentencesShown();
 			expect(new Set(shown).size).toBe(shown.length);
 			expect(shown.join("\n")).not.toMatch(/[a-z]+_[a-z]+/);
 		}
