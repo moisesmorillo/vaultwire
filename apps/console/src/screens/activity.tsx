@@ -12,7 +12,7 @@
 import type { ApiResult } from "@console/api";
 import { useConsole } from "@console/context";
 import { type DiffLine, type LineDiff, lineDiff } from "@console/diff";
-import { formatCount, formatSize, formatUtcDateTime } from "@console/format";
+import { formatCount, formatDateTime, formatSize } from "@console/format";
 import { type Live, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
 import { boundedLoad } from "@console/poller";
@@ -313,7 +313,7 @@ function ChangeDetail({
 		<>
 			<PathMark path={entry.path} />
 			<p class="vw-keyfacts">
-				{`${operationText(translator, entry)} · ${originText(translator, entry)} · ${formatUtcDateTime(translator, entry.at)}`}
+				{`${operationText(translator, entry)} · ${originText(translator, entry)} · ${formatDateTime(translator, entry.at)}`}
 			</p>
 			{entry.from_path === null ? null : (
 				<p class="vw-keyfacts vw-path">
@@ -1011,7 +1011,7 @@ function Feed(props: FeedProps): JSX.Element {
 												<span class="vw-cell-label">
 													{`${translator.t("activity.column.time")}: `}
 												</span>
-												{formatUtcDateTime(translator, entry.at)}
+												{formatDateTime(translator, entry.at)}
 											</td>
 										</Row>
 									);

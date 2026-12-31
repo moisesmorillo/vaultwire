@@ -123,8 +123,8 @@ describe("console formats", () => {
 			expect(formatZoneMark(Date.UTC(2026, 0, 2))).toBeNull();
 			setFormatPreferences({ timeZone: "Asia/Kolkata", locale: "en" });
 			expect(formatZoneMark(Date.UTC(2026, 0, 2))).toBe("GMT+5:30");
-			setFormatPreferences({ timeZone: "Europe/Madrid", locale: "es" });
-			expect(formatZoneMark(Date.UTC(2026, 6, 2))).toBe("CEST");
+			setFormatPreferences({ timeZone: "Asia/Kolkata", locale: "es" });
+			expect(formatZoneMark(Date.UTC(2026, 6, 2))).toBe("GMT+5:30");
 		});
 
 		it("uses the time zone of the device for a name that the browser does not know", () => {

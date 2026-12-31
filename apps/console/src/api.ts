@@ -15,6 +15,7 @@ import {
 	OwnerApiCsrfSchema,
 	type OwnerApiErrorCode,
 	OwnerApiErrorSchema,
+	type OwnerPreferences,
 } from "@vaultwire/protocol";
 
 /** Path prefix of the API. */
@@ -43,6 +44,11 @@ export type ApiFailure =
 			readonly message: string;
 			/** Capacity limit that stopped an import. */
 			readonly limit?: string;
+			/**
+			 * The stored owner preferences, which the `412 stale_revision` answer of a preferences
+			 * change gives. The refused change did not alter them.
+			 */
+			readonly preferences?: OwnerPreferences;
 	  }
 	/** The answer was not an API answer: no JSON, or an error without an API error body. */
 	| { readonly kind: "unexpected"; readonly status: number }
@@ -264,6 +270,9 @@ async function readResult<T>(
 			code: error.data.code,
 			message: error.data.message,
 			...(error.data.limit === undefined ? {} : { limit: error.data.limit }),
+			...(error.data.preferences === undefined
+				? {}
+				: { preferences: error.data.preferences }),
 		},
 	};
 }

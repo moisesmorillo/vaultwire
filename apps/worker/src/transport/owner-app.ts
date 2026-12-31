@@ -174,6 +174,7 @@ export function redirectBareOwnerRoot(
 export const OWNER_APP_PAGES = [
 	OWNER_ROOT,
 	"/owner/appearance",
+	"/owner/profile",
 	"/owner/activity",
 	"/owner/clients",
 	"/owner/clients/:clientId/grants",

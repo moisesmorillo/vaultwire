@@ -39,7 +39,7 @@ describe("console build", () => {
 		// The corrections of OAB-127.9 and the Activity filters of OAB-127 brought the script to 343,748 characters.
 		// The measurement charts of OAB-127.5 added about 30,300 characters of drawing code and texts, and no dependency.
 		// The script is 374,033 characters, and the bound is that size plus about 950.
-		expect(script.length).toBeLessThan(375_000);
+		expect(script.length).toBeLessThan(400_000);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {

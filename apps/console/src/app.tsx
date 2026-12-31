@@ -1,6 +1,6 @@
 /**
  * Root of the owner console application: it reads the route, loads the session facts, holds the
- * appearance preferences and shows the screen of the route inside the frame.
+ * preferences of the owner and shows the screen of the route inside the frame.
  * @packageDocumentation
  */
 import type { ApiFailure, ConsoleApi } from "@console/api";
@@ -13,20 +13,21 @@ import {
 	useTranslator,
 } from "@console/i18n";
 import { boundedLoad, LOAD_TIME_LIMIT } from "@console/poller";
+import { PreferenceStore, type Preferences } from "@console/preferences";
 import {
-	type Preferences,
-	readPreferences,
-	savePreferences,
-} from "@console/preferences";
-import { parseRoute, type Route, routeHref } from "@console/router";
+	isRetiredPath,
+	parseRoute,
+	type Route,
+	routeHref,
+} from "@console/router";
 import { ActivityScreen } from "@console/screens/activity";
-import { AppearanceScreen } from "@console/screens/appearance";
 import { BackupsScreen } from "@console/screens/backups";
 import { ClientsScreen } from "@console/screens/clients";
 import { ImportScreen } from "@console/screens/import";
 import { MeasurementsScreen } from "@console/screens/measurements";
 import { MemoryScreen } from "@console/screens/memory";
 import { OverviewScreen } from "@console/screens/overview";
+import { ProfileScreen } from "@console/screens/profile";
 import { RecordsScreen } from "@console/screens/records";
 import { StorageScreen } from "@console/screens/storage";
 import { Shell } from "@console/shell";
@@ -104,7 +105,7 @@ const SCREEN_TITLES: Readonly<Record<Route["screen"], TextKey>> = {
 	memory: "nav.memory",
 	records: "records.title",
 	import: "import.title",
-	appearance: "nav.appearance",
+	profile: "nav.profile",
 	missing: "state.notFound.title",
 };
 
@@ -153,8 +154,8 @@ function ScreenOf(props: {
 			return <StorageScreen />;
 		case "measurements":
 			return <MeasurementsScreen />;
-		case "appearance":
-			return <AppearanceScreen />;
+		case "profile":
+			return <ProfileScreen />;
 		case "memory":
 			if (props.memory) return <MemoryScreen tab={route.tab} />;
 			break;
@@ -181,9 +182,18 @@ function ScreenOf(props: {
 export function App(props: AppProps): JSX.Element {
 	const { api } = props;
 	const [route, setRoute] = useState<Route>(currentRoute);
-	const [preferences, setLocal] = useState<Preferences>(() =>
-		readPreferences(document, storage()),
+	const pollInterval = props.pollInterval ?? POLL_INTERVAL;
+	const store = useMemo(
+		() =>
+			new PreferenceStore({
+				api,
+				document,
+				storage: storage(),
+				interval: pollInterval,
+			}),
+		[api, pollInterval],
 	);
+	const [profile, setProfile] = useState(store.state);
 	const [session, setSession] = useState<OwnerApiSession | null>(null);
 	const [sessionFailure, setSessionFailure] = useState<ApiFailure | null>(null);
 	const [sessionAttempt, setSessionAttempt] = useState(0);
@@ -194,10 +204,45 @@ export function App(props: AppProps): JSX.Element {
 	const headingFocus = useRef(false);
 	const screen = useRef(route.screen);
 	screen.current = route.screen;
+	// A new time zone makes a new translator, so each component that shows a time renders again.
+	const timeZone = profile.shared.time_zone;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: see the line above.
 	const translator = useMemo(
-		() => createTranslator(preferences.locale),
-		[preferences.locale],
+		() => createTranslator(profile.locale),
+		[profile.locale, timeZone],
 	);
+	const preferences = useMemo<Preferences>(
+		() => ({
+			theme: profile.shared.theme,
+			locale: profile.locale,
+			view: profile.view,
+		}),
+		[profile.shared.theme, profile.locale, profile.view],
+	);
+
+	useEffect(() => {
+		setProfile(store.state);
+		const forget = store.subscribe(() => setProfile(store.state));
+		/** Read the preferences when the owner returns to this window. */
+		const onFocus = () => void store.refresh();
+		/** Tell the store when the tab shows or hides. */
+		const onVisibility = () => store.visibilityChanged();
+		addEventListener("focus", onFocus);
+		document.addEventListener("visibilitychange", onVisibility);
+		store.start();
+		return () => {
+			forget();
+			removeEventListener("focus", onFocus);
+			document.removeEventListener("visibilitychange", onVisibility);
+			store.stop();
+		};
+	}, [store]);
+
+	// A retired page URL opens its screen. The address bar then gets the URL of the screen.
+	useEffect(() => {
+		if (isRetiredPath(location.pathname))
+			history.replaceState(history.state, "", routeHref(route));
+	}, [route]);
 
 	const changes = useMemo(() => new ChangeStore(), []);
 	const sessionRetry = props.sessionRetry ?? SESSION_RETRY;
@@ -278,10 +323,15 @@ export function App(props: AppProps): JSX.Element {
 		(text: string) => setToast({ id: Date.now(), text }),
 		[],
 	);
-	const setPreferences = useCallback((next: Preferences) => {
-		savePreferences(document, storage(), next);
-		setLocal(next);
-	}, []);
+	const changePreference = useCallback<ConsoleServices["changePreference"]>(
+		(field, value) => void store.change(field, value),
+		[store],
+	);
+	const setView = useCallback<ConsoleServices["setView"]>(
+		(view) => store.setView(view),
+		[store],
+	);
+	const retryPreferences = useCallback(() => void store.refresh(), [store]);
 	const dialogChanged = useCallback(
 		(delta: 1 | -1) => setDialogs((count) => count + delta),
 		[],
@@ -311,15 +361,18 @@ export function App(props: AppProps): JSX.Element {
 			session,
 			route,
 			preferences,
+			profile,
 			narrow,
-			pollInterval: props.pollInterval ?? POLL_INTERVAL,
+			pollInterval,
 			navigate,
 			notify,
 			status: toast?.text ?? null,
 			dialogChanged,
 			sessionFailure,
 			retrySession,
-			setPreferences,
+			changePreference,
+			setView,
+			retryPreferences,
 			takeHeadingFocus,
 		}),
 		[
@@ -328,15 +381,18 @@ export function App(props: AppProps): JSX.Element {
 			session,
 			route,
 			preferences,
+			profile,
 			narrow,
-			props.pollInterval,
+			pollInterval,
 			navigate,
 			notify,
 			toast,
 			dialogChanged,
 			sessionFailure,
 			retrySession,
-			setPreferences,
+			changePreference,
+			setView,
+			retryPreferences,
 			takeHeadingFocus,
 		],
 	);

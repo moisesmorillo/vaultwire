@@ -1,9 +1,4 @@
-import {
-	isRetiredPath,
-	parseRoute,
-	routeHref,
-	rowsOf,
-} from "@console/router";
+import { isRetiredPath, parseRoute, routeHref, rowsOf } from "@console/router";
 import { describe, expect, it } from "vitest";
 
 describe("console routes", () => {

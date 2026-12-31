@@ -126,9 +126,7 @@ export function Shell(props: { children: ComponentChildren }): JSX.Element {
 	const entries = NAV.filter((entry) => !entry.memory || memoryEntry);
 	const current = NAV.find((entry) => entry.screens.includes(route.screen));
 	const place = translator.t(
-		route.screen === "appearance"
-			? "nav.appearance"
-			: (current?.text ?? "app.name"),
+		route.screen === "profile" ? "nav.profile" : (current?.text ?? "app.name"),
 	);
 	return (
 		<div class={shown ? "is-drawer" : undefined}>
@@ -166,9 +164,9 @@ export function Shell(props: { children: ComponentChildren }): JSX.Element {
 					))}
 					<div class="vw-spacer" />
 					<Link
-						route={{ screen: "appearance" }}
+						route={{ screen: "profile" }}
 						class="vw-btn vw-nav-item vw-theme-button"
-						current={route.screen === "appearance" ? "page" : undefined}
+						current={route.screen === "profile" ? "page" : undefined}
 						onGo={close}
 					>
 						{theme ? (
@@ -177,7 +175,7 @@ export function Shell(props: { children: ComponentChildren }): JSX.Element {
 							<Icon name="theme" />
 						)}
 						<span class="vw-wrap">
-							{translator.t("nav.appearance")}{" "}
+							{translator.t("nav.profile")}{" "}
 							<small class="vw-theme-name">
 								{theme?.label ?? translator.t("appearance.theme.system")}
 							</small>

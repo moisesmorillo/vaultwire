@@ -4,6 +4,7 @@
  * @packageDocumentation
  */
 import { App } from "@console/app";
+import { PREFERENCES_CACHE_KEY } from "@console/preferences";
 import { type FakeServer, fakeServer } from "@console/test-fixtures/server";
 import { options, render } from "preact";
 import { act } from "preact/test-utils";
@@ -49,6 +50,11 @@ export interface MountOptions {
 	sessionRetry?: number;
 	/** Most milliseconds of one read of the session facts. The default is the product limit. */
 	sessionTimeLimit?: number;
+	/**
+	 * Keep the last known owner preferences that an earlier mount, or the test, left in the local
+	 * storage. The default removes them, so each mount starts from its document and its server.
+	 */
+	keepPreferences?: boolean;
 }
 
 /** Let promises, timers of zero delay and Preact effects settle. */
@@ -72,6 +78,7 @@ export async function mount(
 			render(null, old);
 		});
 	}
+	if (!options.keepPreferences) localStorage.removeItem(PREFERENCES_CACHE_KEY);
 	control.setURL(`${ORIGIN}${path}`);
 	// `setURL` moves the location and not the history entry. Without this line, a later
 	// `history.back()` opens the URL that an earlier test left in the entry.

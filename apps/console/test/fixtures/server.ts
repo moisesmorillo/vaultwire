@@ -186,7 +186,8 @@ export function fakeServer(): FakeServer {
 		["/memory", memory()],
 		["/memory/records", records()],
 		["/memory/import", importView()],
-		[PREFERENCES, documentPreferences],
+		// The document as it is now, before the application starts and changes it.
+		[PREFERENCES, documentPreferences()],
 	]);
 	const changes = new Map<string, Answer>();
 	let failure: ApiFailure | null = null;
