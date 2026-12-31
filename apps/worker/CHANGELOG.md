@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.36.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.36.0...worker-v2.36.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **deps:** bump @modelcontextprotocol/server from 2.4.0 to 2.6.0 ([#409](https://github.com/moisesmorillo/vaultwire/issues/409)) ([3810d0b](https://github.com/moisesmorillo/vaultwire/commit/3810d0bf3f63e1472d0df53755eeacc01ae0eb6c))
+* **deps:** bump jose from 6.2.13 to 6.3.1 ([#419](https://github.com/moisesmorillo/vaultwire/issues/419)) ([ea6ca80](https://github.com/moisesmorillo/vaultwire/commit/ea6ca80c6bd721e6293a44c9d917018814a0bea2))
+
 ## [2.36.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.35.0...worker-v2.36.0) (2026-12-31)
 
 
