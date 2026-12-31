@@ -4,8 +4,9 @@
  *
  * The metrics above a table are a group of cards (`.vw-metric-group`). Each card has the same
  * surface, border, radius and padding. A wide window shows the cards in one row of equal
- * columns, and the grid gives them one height. A phone shows two cards in each row, and a last
- * card alone takes the complete row. The help text of a phone shows below the complete group,
+ * columns, and the grid gives them one height. A phone shows an even count of cards in two
+ * columns. It shows an odd count in one column of compact cards, with the label left and the
+ * value right, so each card of a group has the same size. The help text of a phone shows below the complete group,
  * so it covers no help button. The caption below the cards (`.vw-metric-caption`) says what
  * they count, and it shows at each width. The group shares no rule with the table.
  *
@@ -38,7 +39,7 @@ export const LISTS_CSS = `.vw-table--rows .vw-cell-head{text-align:left;font-wei
 .vw-paging .vw-btn{white-space:nowrap}
 .vw-paging-size{display:flex;align-items:center;gap:8px;margin-left:auto;color:var(--vw-muted);font-size:var(--vw-text-sm)}
 .vw-metric-group{margin:0 0 24px}
-.vw-metrics{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:12px;margin:0}
+.vw-metrics{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);grid-auto-rows:1fr;gap:12px;margin:0}
 .vw-metric{position:relative;padding:12px 16px 14px;display:grid;gap:3px;align-content:start;min-width:0;border:1px solid var(--vw-hair);border-radius:var(--vw-radius-md);background:var(--vw-wash)}
 .vw-metric dt{display:flex;align-items:center;gap:2px;min-height:26px;color:var(--vw-muted);font-size:var(--vw-text-sm)}
 .vw-metric dd{margin:0;display:grid;gap:3px;min-width:0}
@@ -84,7 +85,9 @@ export const LISTS_CSS = `.vw-table--rows .vw-cell-head{text-align:left;font-wei
 .vw-metric-group{margin-bottom:16px}
 .vw-metrics{position:relative;grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .vw-metric{position:static;gap:1px;padding:9px 12px 11px}
-.vw-metric:last-child:nth-child(odd){grid-column:1/-1}
+.vw-metrics:has(>.vw-metric:last-child:nth-child(odd)){grid-template-columns:minmax(0,1fr)}
+.vw-metrics:has(>.vw-metric:last-child:nth-child(odd)) .vw-metric{grid-template-columns:minmax(0,1fr) auto;align-content:center;align-items:center;gap:2px 12px;box-sizing:border-box;min-height:56px;padding-block:8px}
+.vw-metrics:has(>.vw-metric:last-child:nth-child(odd)) .vw-metric dd{align-content:center;justify-items:end;text-align:right}
 .vw-metric dt{font-size:var(--vw-text-xs);line-height:1.2}
 .vw-metric-value{font-size:var(--vw-text-md);letter-spacing:-.01em}
 .vw-metric .vw-tip-btn.vw-focusable{width:22px;height:22px}
