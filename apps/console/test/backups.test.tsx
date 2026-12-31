@@ -158,6 +158,9 @@ describe("backups screen", () => {
 			() => refused("unavailable", 503),
 			() => failed({ kind: "offline" }),
 			() => failed({ kind: "unexpected", status: 502 }),
+			// The export started, the browser sent the request again, and the state was used.
+			() => refused("csrf_rejected", 403),
+			() => refused("stale_revision", 500),
 		]) {
 			server.onChange("/exports", answer);
 			server.onRead("/exports", exportsView());
@@ -170,7 +173,7 @@ describe("backups screen", () => {
 			await click(byRole("button", "Create export now"));
 			expect(server.reads.slice(reads)).toEqual(["/exports"]);
 			// No new start can run before that read ends.
-			const button = byRole("button", "Working…");
+			const button = byRole("button", "Create export now");
 			expect(blocked(button)).toBe(true);
 			await click(button);
 			expect(server.changes).toHaveLength(1);
@@ -184,6 +187,75 @@ describe("backups screen", () => {
 			expect(alert).not.toContain("Nothing changed");
 			expect(blocked(byRole("button", "Create export now"))).toBe(false);
 		}
+	});
+
+	it("keeps a running start and its unknown result when the owner leaves the screen and returns", async () => {
+		const server = fakeServer();
+		const held = gate();
+		server.onChange("/exports", held.answer);
+		await mount("/owner/exports", { server, pollInterval: 40 });
+		await click(byRole("button", "Create export now"));
+		expect(server.changes).toHaveLength(1);
+		await click(byRole("link", "Clients", byRole("navigation")));
+		expect(byRole("heading", "Connected clients")).toBeTruthy();
+		await click(byRole("link", "Backups", byRole("navigation")));
+		// The new screen knows that the start still runs.
+		const working = byRole("button", "Working…");
+		expect(blocked(working)).toBe(true);
+		await click(working);
+		expect(server.changes).toHaveLength(1);
+		// The request fails after it left the browser, and each read fails too.
+		server.onRead("/exports", () => failed({ kind: "offline" }));
+		const reads = server.reads.length;
+		held.open(failed({ kind: "offline" }));
+		await settle();
+		expect(byRole("alert").textContent).toContain(
+			"The console did not get the result of this change. The change is possibly complete.",
+		);
+		expect(server.reads.slice(reads)).toContain("/exports");
+		const button = byRole("button", "Create export now");
+		expect(blocked(button)).toBe(true);
+		await click(button);
+		expect(server.changes).toHaveLength(1);
+		// The owner leaves and returns one more time: the guard stays.
+		await click(byRole("link", "Clients", byRole("navigation")));
+		await click(byRole("link", "Backups", byRole("navigation")));
+		expect(blocked(byRole("button", "Create export now"))).toBe(true);
+		await click(byRole("button", "Create export now"));
+		expect(server.changes).toHaveLength(1);
+		// The new screen has no data yet, so it also shows why its read failed.
+		expect(
+			allByRole("alert")
+				.map((alert) => alert.textContent)
+				.join(" "),
+		).toContain("possibly complete");
+		// A good read that started after the change frees the start.
+		server.onRead("/exports", exportsView());
+		for (let turn = 0; turn < 40; turn += 1) {
+			if (!blocked(byRole("button", "Create export now"))) break;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			await settle();
+		}
+		expect(blocked(byRole("button", "Create export now"))).toBe(false);
+		await click(byRole("button", "Create export now"));
+		expect(server.changes).toHaveLength(2);
+	});
+
+	it("shows the screen that returns a start that ended well while the owner was away", async () => {
+		const server = fakeServer();
+		const held = gate();
+		server.onChange("/exports", held.answer);
+		await mount("/owner/exports", { server });
+		await click(byRole("button", "Create export now"));
+		await click(byRole("link", "Clients", byRole("navigation")));
+		await click(byRole("link", "Backups", byRole("navigation")));
+		const reads = server.reads.length;
+		held.open(exportResult());
+		await settle();
+		// The view that shows the resource now reads the data after the change.
+		expect(server.reads.slice(reads)).toContain("/exports");
+		expect(blocked(byRole("button", "Create export now"))).toBe(false);
+		expect(allByRole("alert")).toHaveLength(0);
 	});
 
 	it("keeps each start blocked while the read after an unknown result fails, and frees it after a good read", async () => {

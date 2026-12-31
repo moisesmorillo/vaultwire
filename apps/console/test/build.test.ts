@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { readdir, readFile } from "node:fs/promises";
+import { runInThisContext } from "node:vm";
 import { APP_CSS } from "@console/app.css";
 import { buildConsole, bundleConsole } from "@console-tools/build";
 import { CONSOLE_CSS, listSelectors, THEMES } from "@vaultwire/ui";
@@ -55,6 +56,46 @@ describe("console build", () => {
 		expect(/\beval\(|new Function\(|\bimport\(/.test(script)).toBe(false);
 	});
 
+	it("makes no code from text while the script loads, so the document policy records no violation", async () => {
+		const { script } = await bundleConsole();
+		const original = globalThis.Function;
+		const made: unknown[][] = [];
+		/** Record each use of the Function constructor, which the document policy forbids. */
+		const recorder = Object.assign(
+			function (this: unknown, ...parts: string[]) {
+				made.push(parts);
+				return original(...parts);
+			},
+			{ prototype: original.prototype },
+		) as unknown as FunctionConstructor;
+		const globals = globalThis as { Function: FunctionConstructor };
+		const page = globalThis as { document?: unknown };
+		const hadDocument = "document" in page;
+		try {
+			globals.Function = recorder;
+			// The script finds no application root, so it builds its schemas and mounts nothing.
+			if (!hadDocument) page.document = { getElementById: () => null };
+			runInThisContext(script);
+		} finally {
+			globals.Function = original;
+			if (!hadDocument) delete page.document;
+		}
+		// The schema library tests if it can compile a parser from text, unless it is told not
+		// to before the first schema exists.
+		expect(made).toEqual([]);
+	});
+
+	it("configures the schema library before each schema module", async () => {
+		const entry = await readFile(
+			new URL("../src/main.tsx", import.meta.url),
+			"utf8",
+		);
+		const imports = [...entry.matchAll(/^import .*$/gm)].map(
+			(match) => match[0],
+		);
+		expect(imports[0]).toBe('import "@console/zod-config";');
+	});
+
 	it("never writes markup from text in the application source", async () => {
 		const directory = new URL("../src/", import.meta.url);
 		const files = (await readdir(directory, { recursive: true })).filter(
@@ -95,6 +136,14 @@ describe("console build", () => {
 			),
 		);
 		expect(foreign).toEqual([]);
+	});
+
+	it("gives the section tabs a row that fits a phone, and a wrap before a cut name", () => {
+		// Four section tabs with Spanish names need 365 px at the desktop gap, and a 390 px
+		// window gives 358 px.
+		expect(APP_CSS).toContain(
+			"@media (max-width:480px){.vw-tabs--section{gap:4px 12px;flex-wrap:wrap;overflow:visible}}",
+		);
 	});
 
 	it("gives each device of the bar view the same columns, so a track length is not a value", () => {

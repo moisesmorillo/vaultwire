@@ -283,6 +283,10 @@ export function failureText(
 			return translator.t("error.unauthorized");
 		case "unexpected":
 			return translator.t("error.unexpected");
+		case "mismatch":
+			return translator.t("error.mismatch");
+		case "not_sent":
+			return translator.t(`error.not_sent.${failure.reason}`);
 		case "unknown":
 			return translator.t("error.unknown");
 		case "refused": {
@@ -294,8 +298,11 @@ export function failureText(
 	}
 }
 
-/** Reload the page, which starts the Cloudflare Access sign-in when the session ended. */
-function reload(): void {
+/**
+ * Reload the page. That starts the Cloudflare Access sign-in when the session ended, and it
+ * gets the console of the server version after a version difference.
+ */
+export function reload(): void {
 	location.reload();
 }
 
@@ -320,13 +327,26 @@ export function FailureNotice(props: {
 					)}
 				</p>
 			) : null}
-			{failure.kind === "session" ? (
+			{failure.kind === "session" || failure.kind === "mismatch" ? (
 				<button type="button" class="vw-btn vw-btn--outline" onClick={reload}>
-					{translator.t("state.session.reload")}
+					{translator.t(RELOAD_TEXT[failure.kind])}
 				</button>
 			) : null}
 		</div>
 	);
+}
+
+/** Text of the reload button, for each failure that only a page reload recovers. */
+const RELOAD_TEXT = {
+	session: "state.session.reload",
+	mismatch: "state.mismatch.reload",
+} as const satisfies Partial<Record<ApiFailure["kind"], TextKey>>;
+
+/** Give the reload button text of a failure, or `null` when a retry can recover it. */
+function reloadText(failure: ApiFailure | null | undefined): TextKey | null {
+	return failure?.kind === "session" || failure?.kind === "mismatch"
+		? RELOAD_TEXT[failure.kind]
+		: null;
 }
 
 /** Title and body texts of the full-screen state of a failure. */
@@ -335,6 +355,8 @@ function stateTexts(failure: ApiFailure): readonly [TextKey, TextKey] {
 		return ["state.offline.title", "state.offline.body"];
 	if (failure.kind === "session")
 		return ["state.session.title", "state.session.body"];
+	if (failure.kind === "mismatch")
+		return ["state.mismatch.title", "state.mismatch.body"];
 	if (failure.kind === "refused" && failure.code === "blob_gc_unavailable")
 		return ["storage.retry.title", "storage.retry.body"];
 	if (failure.kind === "refused" && failure.code === "import_suspended")
@@ -364,7 +386,7 @@ interface FailureStateProps {
 export function FailureState(props: FailureStateProps): JSX.Element {
 	const translator = useTranslator();
 	const [title, body] = stateTexts(props.failure);
-	const session = props.failure.kind === "session";
+	const reloads = reloadText(props.failure);
 	return (
 		<div class="vw-state" role="alert">
 			<Icon name={props.failure.kind === "offline" ? "refresh" : "alert"} />
@@ -373,10 +395,10 @@ export function FailureState(props: FailureStateProps): JSX.Element {
 			<Button
 				class="vw-btn vw-btn--outline"
 				blocked={props.loading}
-				onClick={session ? reload : props.retry}
+				onClick={reloads ? reload : props.retry}
 			>
-				{session
-					? translator.t("state.session.reload")
+				{reloads
+					? translator.t(reloads)
 					: props.loading
 						? translator.t("common.working")
 						: translator.t("common.retry")}
@@ -424,7 +446,7 @@ export function Loaded<T>(props: LoadedProps<T>): JSX.Element {
 			/>
 		);
 	}
-	const session = state.failure?.kind === "session";
+	const reloads = reloadText(state.failure);
 	return (
 		<>
 			{state.failure ? (
@@ -437,11 +459,9 @@ export function Loaded<T>(props: LoadedProps<T>): JSX.Element {
 					<Button
 						class="vw-btn vw-btn--outline vw-push"
 						blocked={state.loading}
-						onClick={session ? reload : () => void refresh()}
+						onClick={reloads ? reload : () => void refresh()}
 					>
-						{session
-							? translator.t("state.session.reload")
-							: translator.t("common.retry")}
+						{translator.t(reloads ?? "common.retry")}
 					</Button>
 				</div>
 			) : null}

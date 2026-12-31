@@ -86,6 +86,71 @@ interface Pending {
 	 * this revision and no newer one, so the server refuses the action when the state moved.
 	 */
 	revision: number;
+	/**
+	 * Facts of the target when the dialog opened, from {@link targetFacts}. A rename of a client
+	 * does not move the owner revision, so the revision alone does not prove that the texts of
+	 * the dialog are still true.
+	 */
+	reviewed: string | null;
+}
+
+/**
+ * Give the facts of the target of `action` that a confirmation shows or depends on: its ids,
+ * its names and its state. Two results are equal only when the target did not change. `null`
+ * when the target is not in `state`.
+ */
+export function targetFacts(
+	state: MemoryOwnerState,
+	action: ActionBody,
+): string | null {
+	/** Find one project of the state. */
+	const projectOf = (id: unknown) =>
+		state.projects.find((project) => project.project_id === id);
+	switch (action.action) {
+		case "revoke_client": {
+			const grant = state.grants.find(
+				(candidate) => candidate.grant_id === action.grant_id,
+			);
+			if (!grant) return null;
+			return JSON.stringify([
+				grant.grant_id,
+				grant.client_id,
+				grant.client_name,
+				grant.role,
+				grant.project_id,
+				projectOf(grant.project_id)?.display_path ?? null,
+			]);
+		}
+		case "withdraw_alias": {
+			for (const project of state.projects) {
+				const alias = project.aliases.find(
+					(candidate) => candidate.remote_key === action.remote_key,
+				);
+				if (alias)
+					return JSON.stringify([
+						alias.remote_key,
+						alias.display,
+						alias.state,
+						project.project_id,
+						project.display_path,
+					]);
+			}
+			return null;
+		}
+		case "delete_project":
+		case "set_project_state": {
+			const project = projectOf(action.project_id);
+			if (!project) return null;
+			return JSON.stringify([
+				project.project_id,
+				project.display_path,
+				project.state,
+				project.grants,
+			]);
+		}
+		default:
+			return "";
+	}
 }
 
 /** What each section needs to send a memory action. */
@@ -99,8 +164,8 @@ interface Actions {
 		done: string,
 		revision: number,
 	): Promise<boolean>;
-	/** Ask for a confirmation, then send the action. */
-	ask(pending: Pending): void;
+	/** Ask for a confirmation, then send the action. The screen adds the reviewed facts. */
+	ask(pending: Omit<Pending, "reviewed">): void;
 }
 
 /** Give the display path of a project, or its id when the list does not have it. */
@@ -731,7 +796,7 @@ export function MemoryScreen(): JSX.Element {
 	const live = useLive("memory", (signal) =>
 		api.read("/memory", OwnerApiMemorySchema, signal),
 	);
-	const changes = useChanges(live);
+	const changes = useChanges(live, "memory");
 	const [tab, setTab] = useState<Tab>("projects");
 	const [pending, setPending] = useState<Pending | null>(null);
 	const tabsId = useId();
@@ -770,10 +835,19 @@ export function MemoryScreen(): JSX.Element {
 		changes,
 		act,
 		ask: (next) => {
+			const now = live.peek().data;
 			changes.clear();
-			setPending(next);
+			setPending({
+				...next,
+				reviewed: now ? targetFacts(now.state, next.action) : null,
+			});
 		},
 	};
+	/** Tell if the target of the open confirmation differs from the facts that the owner read. */
+	const targetMoved = (state: MemoryOwnerState | undefined) =>
+		pending !== null &&
+		state !== undefined &&
+		targetFacts(state, pending.action) !== pending.reviewed;
 	const failedCode =
 		changes.failed?.failure.kind === "refused"
 			? changes.failed.failure.code
@@ -784,6 +858,7 @@ export function MemoryScreen(): JSX.Element {
 		pending !== null &&
 		changes.pending !== pending.id &&
 		((shown !== undefined && shown !== pending.revision) ||
+			targetMoved(live.state.data?.state) ||
 			(failedCode !== null && REVIEW_AGAIN.includes(failedCode)));
 	/** Move between tabs with the arrow keys, as the tab pattern needs. */
 	const onTabKey = (event: KeyboardEvent) => {
@@ -871,9 +946,16 @@ export function MemoryScreen(): JSX.Element {
 						setPending(null);
 						changes.clear();
 					}}
-					onConfirm={() =>
-						void act(pending.id, pending.action, pending.done, pending.revision)
-					}
+					onConfirm={() => {
+						// The newest data can be ahead of the render that the owner saw.
+						if (targetMoved(live.peek().data?.state)) return;
+						void act(
+							pending.id,
+							pending.action,
+							pending.done,
+							pending.revision,
+						);
+					}}
 				/>
 			) : null}
 		</>

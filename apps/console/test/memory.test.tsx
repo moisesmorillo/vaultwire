@@ -1,5 +1,9 @@
 import { createTranslator } from "@console/i18n";
-import { issueText, parseBudgetCount } from "@console/screens/memory";
+import {
+	issueText,
+	parseBudgetCount,
+	targetFacts,
+} from "@console/screens/memory";
 import { memory, PROJECT_A, PROJECT_B } from "@console/test-fixtures/data";
 import {
 	allByRole,
@@ -840,6 +844,87 @@ describe.each(CONFIRMATIONS)(
 		});
 	},
 );
+
+describe("memory confirmation of a target that changed at the same revision", () => {
+	it("ends the revocation when the client has another name, and sends nothing", async () => {
+		const server = fakeServer();
+		const { poll } = await mount("/owner/memory", {
+			server,
+			pollInterval: 40,
+		});
+		await click(byRole("tab", "Machines"));
+		await click(byRole("button", "Revoke client Research agent"));
+		expect(byRole("button", "Confirm: revoke client")).toBeTruthy();
+		// A rename of a client does not move the owner revision.
+		const renamed = memory();
+		const grant = renamed.state.grants[0];
+		if (!grant) throw new Error("The fixture has a grant");
+		grant.client_name = "Another machine";
+		server.onRead("/memory", renamed);
+		await poll();
+		const dialog = byRole("dialog");
+		expect(textOf(dialog)).toContain("Research agent");
+		expect(allByRole("button", "Confirm: revoke client")).toHaveLength(0);
+		expect(textOf(dialog)).toContain(
+			"Close this window, examine the current state, then decide again.",
+		);
+		expect(server.changes).toEqual([]);
+	});
+
+	it("sends nothing when the newest data, not yet on the screen, has another client name", async () => {
+		const server = fakeServer();
+		const { poll } = await mount("/owner/memory", {
+			server,
+			pollInterval: 40,
+		});
+		await click(byRole("tab", "Machines"));
+		await click(byRole("button", "Revoke client Research agent"));
+		const confirm = byRole("button", "Confirm: revoke client");
+		const renamed = memory();
+		const grant = renamed.state.grants[0];
+		if (!grant) throw new Error("The fixture has a grant");
+		grant.client_name = "Another machine";
+		server.onRead("/memory", renamed);
+		await poll();
+		confirm.click();
+		await settle();
+		expect(server.changes).toEqual([]);
+	});
+
+	it("gives equal facts only for an equal target", () => {
+		const { state } = memory();
+		const grant = state.grants[0];
+		const project = state.projects[0];
+		const alias = project?.aliases[0];
+		if (!grant || !project || !alias) throw new Error("The fixture is empty");
+		const actions = [
+			{ action: "revoke_client", grant_id: grant.grant_id },
+			{ action: "withdraw_alias", remote_key: alias.remote_key },
+			{ action: "delete_project", project_id: project.project_id },
+			{ action: "set_project_state", project_id: project.project_id },
+		];
+		for (const action of actions) {
+			expect(targetFacts(state, action)).toBe(
+				targetFacts(memory().state, action),
+			);
+			expect(targetFacts(state, action)).not.toBeNull();
+		}
+		const next = memory().state;
+		const [nextGrant] = next.grants;
+		const [nextProject] = next.projects;
+		const nextAlias = nextProject?.aliases[0];
+		if (!nextGrant || !nextProject || !nextAlias) throw new Error("Empty");
+		nextGrant.client_name = "Renamed";
+		nextProject.display_path = "github.com/example/renamed";
+		nextAlias.display = "github.com/example/other";
+		for (const action of actions)
+			expect(targetFacts(next, action)).not.toBe(targetFacts(state, action));
+		next.grants = [];
+		next.projects = [];
+		for (const action of actions) expect(targetFacts(next, action)).toBeNull();
+		expect(targetFacts(state, { action: "set_semantic_budget" })).toBe("");
+	});
+});
 
 describe("memory confirmation", () => {
 	it("needs a new decision on the current target after the state moved", async () => {

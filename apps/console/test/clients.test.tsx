@@ -272,7 +272,7 @@ describe("clients screen", () => {
 		await click(byRole("button", "Revoke"));
 		await click(byRole("button", "Confirm: revoke"));
 		expect(server.changes).toEqual([
-			{ path: "/clients/client-laptop/revoke", body: {} },
+			{ path: "/clients/client-laptop/revoke", body: { generation: 1 } },
 		]);
 		expect(allByRole("dialog")).toHaveLength(0);
 		expect(byRole("status").textContent).toBe("The client is revoked.");
@@ -342,7 +342,7 @@ describe("clients screen", () => {
 		);
 		await click(byRole("button", "Confirm: remove", dialog));
 		expect(server.changes).toEqual([
-			{ path: "/clients/client-old/remove", body: {} },
+			{ path: "/clients/client-old/remove", body: { generation: 1 } },
 		]);
 		expect(location.pathname).toBe("/owner/clients");
 		expect(byRole("status").textContent).toBe("The client is removed.");
@@ -568,6 +568,144 @@ describe("clients screen", () => {
 			"The grants of this client changed after this confirmation opened.",
 		);
 		expect(server.changes).toEqual([]);
+	});
+
+	it("ends an open removal when the same client id comes back with another name and generation", async () => {
+		const server = removable();
+		const { poll } = await mount("/owner/clients/client-old/grants", {
+			server,
+			pollInterval: 40,
+		});
+		await click(byRole("button", "Remove"));
+		expect(byRole("dialog", "Remove Old phone?")).toBeTruthy();
+		// The owner removed the client in another tab, and a new client registered with its id.
+		const again = client({
+			client_id: "client-old",
+			name: "New phone",
+			generation: 2,
+			active_grant_count: 0,
+		});
+		server.onRead("/clients", { clients: [again], next_cursor: null });
+		server.onRead("/clients/client-old/grants", {
+			client: again,
+			grants: [],
+			next_cursor: null,
+		});
+		await poll();
+		// The dialog keeps the name that the owner decided about, and it has no confirm button.
+		const dialog = byRole("dialog", "Remove Old phone?");
+		expect(allByRole("dialog", "Remove New phone?")).toHaveLength(0);
+		expect(allByRole("button", "Confirm: remove")).toHaveLength(0);
+		expect(textOf(dialog)).toContain(
+			"This client changed after you opened this dialog. Close the dialog and review the client.",
+		);
+		expect(server.changes).toEqual([]);
+	});
+
+	it.each([
+		["another name", { name: "Renamed laptop" }],
+		["another generation", { generation: 2 }],
+	])(
+		"ends an open revocation when a poll shows %s for the client",
+		async (_label, change) => {
+			const server = fakeServer();
+			const { poll } = await mount("/owner/clients/client-laptop/grants", {
+				server,
+				pollInterval: 40,
+			});
+			await click(byRole("button", "Revoke"));
+			expect(byRole("dialog", "Revoke Studio laptop?")).toBeTruthy();
+			const next = client(change);
+			server.onRead("/clients", { clients: [next], next_cursor: null });
+			server.onRead("/clients/client-laptop/grants", {
+				client: next,
+				grants: [],
+				next_cursor: null,
+			});
+			await poll();
+			expect(byRole("dialog", "Revoke Studio laptop?")).toBeTruthy();
+			expect(allByRole("button", "Confirm: revoke")).toHaveLength(0);
+			expect(server.changes).toEqual([]);
+		},
+	);
+
+	it("keeps an open revocation while a poll shows the same client facts", async () => {
+		const server = fakeServer();
+		const { poll } = await mount("/owner/clients/client-laptop/grants", {
+			server,
+			pollInterval: 40,
+		});
+		await click(byRole("button", "Revoke"));
+		await poll();
+		await click(byRole("button", "Confirm: revoke"));
+		expect(server.changes).toEqual([
+			{ path: "/clients/client-laptop/revoke", body: { generation: 1 } },
+		]);
+	});
+
+	it("sends nothing when the newest data, not yet on the screen, shows another generation", async () => {
+		const server = fakeServer();
+		const { poll } = await mount("/owner/clients/client-laptop/grants", {
+			server,
+			pollInterval: 40,
+		});
+		await click(byRole("button", "Revoke"));
+		const confirm = byRole("button", "Confirm: revoke");
+		const next = client({ generation: 2 });
+		server.onRead("/clients", { clients: [next], next_cursor: null });
+		server.onRead("/clients/client-laptop/grants", {
+			client: next,
+			grants: [],
+			next_cursor: null,
+		});
+		await poll();
+		// A click on the button of the old render arrives after the new data.
+		confirm.click();
+		await settle();
+		expect(server.changes).toEqual([]);
+	});
+
+	it("says that the client changed when the server refuses the observed generation", async () => {
+		const server = fakeServer();
+		server.onChange("/clients/client-laptop/revoke", () =>
+			refused("client_changed", 412),
+		);
+		await mount("/owner/clients/client-laptop/grants", { server });
+		await click(byRole("button", "Revoke"));
+		await click(byRole("button", "Confirm: revoke"));
+		expect(byRole("alert", undefined, byRole("dialog")).textContent).toBe(
+			"The client changed after you read it. Nothing changed. Review the client and decide again.",
+		);
+	});
+
+	it("does not offer a revocation of a client that the server does not list", async () => {
+		const server = fakeServer();
+		server.onRead("/clients/client-gone/grants", {
+			client: null,
+			grants: [],
+			next_cursor: null,
+		});
+		await mount("/owner/clients/client-gone/grants", { server });
+		// No generation was read, so no revocation can name one.
+		expect(blocked(byRole("button", "Revoke"))).toBe(true);
+	});
+
+	it("does not send a removal again, or say that a revoke is missing, after a refused state", async () => {
+		const server = removable();
+		// The removal ran. The browser sent the request again, and the server refused its state.
+		server.onChange("/clients/client-old/remove", () =>
+			refused("csrf_rejected", 403),
+		);
+		await mount("/owner/clients/client-old/grants", { server });
+		await click(byRole("button", "Remove"));
+		const reads = server.reads.length;
+		await click(byRole("button", "Confirm: remove"));
+		expect(server.changes).toHaveLength(1);
+		const alert = byRole("alert", undefined, byRole("dialog")).textContent;
+		expect(alert).toContain("The change is possibly complete.");
+		expect(alert).not.toContain("Nothing changed");
+		expect(alert).not.toContain("revocation");
+		expect(server.reads.length).toBeGreaterThan(reads);
 	});
 
 	it("keeps the focus in the dialog after a refused revocation", async () => {

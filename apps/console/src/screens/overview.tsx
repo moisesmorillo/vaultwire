@@ -239,9 +239,12 @@ export function OverviewScreen(): JSX.Element {
 			const state: OverviewData["memory"] =
 				read ?? (memory === "off" ? "off" : "unknown");
 			const parts = [clients, measurements, exports];
-			// An ended session and a complete outage are states of the complete screen.
-			const ended = parts.find(
-				(part) => !part.ok && part.failure.kind === "session",
+			// An ended session, a version difference and a complete outage are states of the
+			// complete screen. Only a page reload recovers the first two.
+			const ended = [...parts, ...(read ? [read] : [])].find(
+				(part) =>
+					!part.ok &&
+					(part.failure.kind === "session" || part.failure.kind === "mismatch"),
 			);
 			if (ended && !ended.ok) return ended;
 			const failure = totalFailure(parts);

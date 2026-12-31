@@ -35,7 +35,7 @@ export function BackupsScreen(): JSX.Element {
 	const live = useLive("backups", (signal) =>
 		api.read("/exports", OwnerApiExportsSchema, signal),
 	);
-	const changes = useChanges(live);
+	const changes = useChanges(live, "exports");
 	const [failedKind, setFailedKind] = useState<FailureKind | null>(null);
 
 	/** Start one export now. The list shows it when it is complete. */

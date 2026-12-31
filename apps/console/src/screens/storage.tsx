@@ -38,7 +38,7 @@ export function StorageScreen(): JSX.Element {
 	const live = useLive("storage", (signal) =>
 		api.read("/blob-gc", OwnerApiBlobGcSchema, signal),
 	);
-	const changes = useChanges(live);
+	const changes = useChanges(live, "blob-gc");
 
 	/** Run one collection batch, then read the new inventory. */
 	const collect = async () => {
@@ -51,6 +51,8 @@ export function StorageScreen(): JSX.Element {
 					phase: translator.t(`storage.phase.${result.data.phase}`),
 				}),
 			);
+		// After an unknown result, the change state reads the inventory by itself.
+		if (result && !result.ok && result.failure.kind === "unknown") return;
 		await live.refresh();
 	};
 

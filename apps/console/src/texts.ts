@@ -78,7 +78,7 @@ export const TEXTS = defineCatalog(
 			"The service is not available now. Try again in a moment.",
 		"error.invalid_form": "The request was not valid. Nothing changed.",
 		"error.csrf_rejected":
-			"The request expired before it arrived. Nothing changed. Try again.",
+			"The server did not accept the state of the request.",
 		"error.invalid_client_name": "Write a name of 1 to 80 characters.",
 		"error.client_not_found": "The client no longer exists.",
 		"error.client_removal_blocked":
@@ -115,10 +115,10 @@ export const TEXTS = defineCatalog(
 		"error.import_capacity":
 			"Import stopped at the {limit} limit. Nothing changed.",
 		"error.blob_gc_unavailable":
-			"Blob collection is not available now. Marks remain. Try again in a moment.",
+			"Blob collection is not available now. Marks remain.",
 		"error.offline": "You are offline. Nothing changed. Try again.",
 		"error.unexpected":
-			"The server gave an answer that the console cannot read.",
+			"The server gave an answer that is not an answer of the console API.",
 
 		// Overview
 		"overview.title": "Overview",
@@ -599,6 +599,23 @@ export const TEXTS = defineCatalog(
 		"import.suspended.title": "The project is suspended",
 		"import.suspended.memory": "Open Memory to resume the project",
 		"session.retry": "Read the service facts again",
+		"error.mismatch":
+			"The console and the server have different versions. Reload the page to get the current console.",
+		"error.not_sent.busy":
+			"Another tab of this browser was busy with a change, so the console did not send this one. Nothing changed. Try again.",
+		"error.not_sent.lock":
+			"The browser did not let the console send the change. Nothing changed. Try again.",
+		"error.client_changed":
+			"The client changed after you read it. Nothing changed. Review the client and decide again.",
+		"state.mismatch.title":
+			"The console and the server have different versions",
+		"state.mismatch.body":
+			"The server gave an answer that this console does not know. Reload the page to get the current console.",
+		"state.mismatch.reload": "Reload the page",
+		"change.waiting":
+			"A change in another tab of this browser runs now. Your change waits for it.",
+		"clients.review.changed":
+			"This client changed after you opened this dialog. Close the dialog and review the client.",
 	},
 	{
 		es: {
@@ -667,8 +684,7 @@ export const TEXTS = defineCatalog(
 			"error.unavailable":
 				"El servicio no está disponible ahora. Reintenta en un momento.",
 			"error.invalid_form": "La solicitud no era válida. Nada cambió.",
-			"error.csrf_rejected":
-				"La solicitud venció antes de llegar. Nada cambió. Reintenta.",
+			"error.csrf_rejected": "El servidor no aceptó el estado de la solicitud.",
 			"error.invalid_client_name": "Escribe un nombre de 1 a 80 caracteres.",
 			"error.client_not_found": "El cliente ya no existe.",
 			"error.client_removal_blocked":
@@ -706,10 +722,10 @@ export const TEXTS = defineCatalog(
 			"error.import_capacity":
 				"La importación se detuvo en el límite {limit}. Nada cambió.",
 			"error.blob_gc_unavailable":
-				"La limpieza de blobs no está disponible ahora. Las marcas se conservan. Reintenta en un momento.",
+				"La recolección de blobs no está disponible ahora. Las marcas permanecen.",
 			"error.offline": "No tienes conexión. Nada cambió. Reintenta.",
 			"error.unexpected":
-				"El servidor dio una respuesta que la consola no puede leer.",
+				"El servidor dio una respuesta que no es una respuesta de la API de la consola.",
 
 			"overview.title": "Resumen",
 			"overview.attention": "Requiere atención",
@@ -1209,6 +1225,23 @@ export const TEXTS = defineCatalog(
 			"import.suspended.title": "El proyecto está suspendido",
 			"import.suspended.memory": "Abrir Memoria para reanudar el proyecto",
 			"session.retry": "Leer otra vez los datos del servicio",
+			"error.mismatch":
+				"La consola y el servidor tienen versiones diferentes. Recarga la página para obtener la consola actual.",
+			"error.not_sent.busy":
+				"Otra pestaña de este navegador estaba ocupada con un cambio, así que la consola no envió este. Nada cambió. Reintenta.",
+			"error.not_sent.lock":
+				"El navegador no permitió que la consola enviara el cambio. Nada cambió. Reintenta.",
+			"error.client_changed":
+				"El cliente cambió después de que lo leíste. Nada cambió. Revisa el cliente y decide otra vez.",
+			"state.mismatch.title":
+				"La consola y el servidor tienen versiones diferentes",
+			"state.mismatch.body":
+				"El servidor dio una respuesta que esta consola no conoce. Recarga la página para obtener la consola actual.",
+			"state.mismatch.reload": "Recargar la página",
+			"change.waiting":
+				"Un cambio en otra pestaña de este navegador está en curso. Tu cambio lo espera.",
+			"clients.review.changed":
+				"Este cliente cambió después de que abriste este diálogo. Cierra el diálogo y revisa el cliente.",
 		},
 	},
 );

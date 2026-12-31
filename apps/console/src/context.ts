@@ -4,6 +4,7 @@
  * @packageDocumentation
  */
 import type { ApiFailure, ConsoleApi } from "@console/api";
+import type { ChangeStore } from "@console/changes";
 import type { Preferences } from "@console/preferences";
 import type { Route } from "@console/router";
 import type { OwnerApiSession } from "@vaultwire/protocol";
@@ -14,6 +15,8 @@ import { useContext } from "preact/hooks";
 export interface ConsoleServices {
 	/** Client of the owner API. */
 	readonly api: ConsoleApi;
+	/** State of the changes, which stays while screens leave and return. */
+	readonly changes: ChangeStore;
 	/**
 	 * Facts of the service. `null` until the session read gives them. `null` means unknown, never
 	 * that a feature is off.

@@ -47,6 +47,8 @@ export interface MountOptions {
 	pollInterval?: number;
 	/** Milliseconds before a new read of the session facts. The default never reads again. */
 	sessionRetry?: number;
+	/** Most milliseconds of one read of the session facts. The default is the product limit. */
+	sessionTimeLimit?: number;
 }
 
 /** Let promises, timers of zero delay and Preact effects settle. */
@@ -81,6 +83,9 @@ export async function mount(
 				api={server.api}
 				pollInterval={options.pollInterval ?? 0}
 				sessionRetry={options.sessionRetry ?? 0}
+				{...(options.sessionTimeLimit === undefined
+					? {}
+					: { sessionTimeLimit: options.sessionTimeLimit })}
 			/>,
 			root,
 		);
