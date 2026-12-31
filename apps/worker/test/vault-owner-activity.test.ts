@@ -416,7 +416,7 @@ describe("owner activity page", () => {
 				"Other/plan.md",
 				"Folder/plan.md",
 			]);
-			// SQLite `LIKE` ignores the case of ASCII letters.
+			// The match ignores the case of ASCII letters.
 			expect(await pagePaths(vault, { limit: 50, query: "PLAN." })).toEqual([
 				"Other/plan.md",
 				"Folder/plan.md",
@@ -480,6 +480,147 @@ describe("owner activity page", () => {
 			expect(await pagePaths(vault, { limit: 50, path_prefix: "%" })).toEqual(
 				[],
 			);
+		});
+	});
+
+	it("ignores the case of ASCII letters in the folder and in the query, and of no other letter", async () => {
+		await withVault(async (vault, storage) => {
+			seedPuts(storage, [
+				"Folder/Plan.md",
+				"folder/b.md",
+				"FOLDER/sub/c.md",
+				"A\u00f1o/D\u00eda.md",
+			]);
+			expect(
+				await pagePaths(vault, { limit: 50, path_prefix: "fOLDER" }),
+			).toEqual(["FOLDER/sub/c.md", "folder/b.md", "Folder/Plan.md"]);
+			expect(await pagePaths(vault, { limit: 50, query: "pLAN" })).toEqual([
+				"Folder/Plan.md",
+			]);
+			// The fold covers the letters A to Z only, so the result does not depend on a locale.
+			expect(await pagePaths(vault, { limit: 50, query: "d\u00edA" })).toEqual([
+				"A\u00f1o/D\u00eda.md",
+			]);
+			expect(await pagePaths(vault, { limit: 50, query: "D\u00cdA" })).toEqual(
+				[],
+			);
+			expect(
+				await pagePaths(vault, { limit: 50, path_prefix: "a\u00f1O" }),
+			).toEqual(["A\u00f1o/D\u00eda.md"]);
+			expect(
+				await pagePaths(vault, { limit: 50, path_prefix: "A\u00d1O" }),
+			).toEqual([]);
+			// A filter in a decomposed form finds the composed path that the vault stores.
+			expect(await pagePaths(vault, { limit: 50, query: "Di\u0301a" })).toEqual(
+				["A\u00f1o/D\u00eda.md"],
+			);
+			expect(
+				await pagePaths(vault, { limit: 50, path_prefix: "An\u0303o" }),
+			).toEqual(["A\u00f1o/D\u00eda.md"]);
+		});
+	});
+
+	it("accepts each filter up to the length limit, with any count of wildcard characters", async () => {
+		await withVault(async (vault, storage) => {
+			const folder49 = "f".repeat(49);
+			const folder59 = `Carpeta de s\u00edntesis ${"\u00f1".repeat(19)}`;
+			const marks = "_".repeat(25);
+			const percents = "%".repeat(30);
+			const longest = `${"p".repeat(509)}.md`;
+			expect(new TextEncoder().encode(folder59).byteLength).toBe(59);
+			seedPuts(storage, [
+				`${folder49}/a.md`,
+				`${folder59}/b.md`,
+				`${marks}/c.md`,
+				`${percents}/d.md`,
+				longest,
+				"plain/e.md",
+			]);
+			for (const [filter, path] of [
+				[folder49, `${folder49}/a.md`],
+				[folder59, `${folder59}/b.md`],
+				[marks, `${marks}/c.md`],
+				[percents, `${percents}/d.md`],
+			] as const) {
+				expect(
+					await pagePaths(vault, { limit: 50, path_prefix: filter }),
+					filter,
+				).toEqual([path]);
+				expect(await pagePaths(vault, { limit: 50, query: filter })).toEqual([
+					path,
+				]);
+			}
+			// The longest filter is the longest path. A longer folder can hold no note.
+			expect(longest).toHaveLength(OWNER_ACTIVITY_LIMITS.filterChars);
+			expect(await pagePaths(vault, { limit: 50, query: longest })).toEqual([
+				longest,
+			]);
+			expect(
+				await pagePaths(vault, { limit: 50, path_prefix: longest }),
+			).toEqual([]);
+			expect(
+				await pagePaths(vault, {
+					limit: 50,
+					query: "\u00f1".repeat(OWNER_ACTIVITY_LIMITS.filterChars),
+				}),
+			).toEqual([]);
+		});
+	});
+
+	it("refuses a NUL character in a filter", async () => {
+		await withVault(async (vault, storage) => {
+			seedPuts(storage, ["Folder/foo.md", "Other/bar.md"]);
+			for (const filter of [
+				{ query: "\u0000foo" },
+				{ query: "foo\u0000" },
+				{ path_prefix: "\u0000" },
+				{ path_prefix: "Folder\u0000x" },
+			])
+				await expect(
+					vault.readOwnerActivity(OWNER, { limit: 50, ...filter }),
+				).rejects.toThrow();
+		});
+	});
+
+	it("finds a renamed note by its earlier folder and by its earlier name", async () => {
+		await withVault(async (vault, storage) => {
+			seedPuts(storage, ["Old/First.md", "Other/z.md"]);
+			insertRevision(storage, {
+				path: "New/second.md",
+				rev: 1,
+				content: "x\n",
+			});
+			insertChange(storage, {
+				op: "rename",
+				path: "New/second.md",
+				rev: 1,
+				fromPath: "Old/First.md",
+				fromRev: 1,
+			});
+			const both = ["New/second.md", "Old/First.md"];
+			expect(await pagePaths(vault, { limit: 50, path_prefix: "old" })).toEqual(
+				both,
+			);
+			expect(await pagePaths(vault, { limit: 50, query: "first" })).toEqual(
+				both,
+			);
+			expect(await pagePaths(vault, { limit: 50, path_prefix: "New" })).toEqual(
+				["New/second.md"],
+			);
+			expect(await pagePaths(vault, { limit: 50, query: "second" })).toEqual([
+				"New/second.md",
+			]);
+			// The two filters apply together, each on the earlier or on the new path.
+			expect(
+				await pagePaths(vault, {
+					limit: 50,
+					path_prefix: "Old",
+					query: "second",
+				}),
+			).toEqual(["New/second.md"]);
+			expect(
+				await pagePaths(vault, { limit: 50, path_prefix: "Old/First.md" }),
+			).toEqual([]);
 		});
 	});
 
@@ -1020,6 +1161,9 @@ describe("owner activity read cost", () => {
 				{ query: "target" },
 				{ client: "client-rare" },
 				{ path_prefix: "rare" },
+				// A long filter that almost matches each path costs the same count of rows.
+				{ query: `${"bulk/".repeat(100)}x` },
+				{ path_prefix: "b".repeat(OWNER_ACTIVITY_LIMITS.filterChars) },
 			]) {
 				const miss = store.page({ limit: 50, ...filter });
 				expect(miss.rows).toEqual([]);

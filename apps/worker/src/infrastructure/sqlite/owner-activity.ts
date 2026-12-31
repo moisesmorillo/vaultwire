@@ -31,6 +31,28 @@ const CHANGE_COLUMNS = `c.seq, c.at, c.op, c.path, c.rev, c.from_path, c.from_re
 const CHANGE_JOINS = `LEFT JOIN revisions r ON r.path = c.path AND r.rev = c.rev
 	LEFT JOIN client_generations g ON g.client_id = c.origin`;
 
+/**
+ * Condition for a change in one folder. Its one binding is the folder with a final slash. It
+ * compares the start of the path, and of the earlier path of a rename, as plain text. Each `?`
+ * takes the same value. No `LIKE`: a Durable Object refuses a `LIKE` pattern above 50 bytes.
+ * SQLite `lower` folds only the letters A to Z.
+ */
+const FOLDER_MATCH = `(substr(lower(c.path), 1, length(?)) = lower(?)
+	OR substr(lower(c.from_path), 1, length(?)) = lower(?))`;
+
+/** Count of bindings of {@link FOLDER_MATCH}, each with the same value. */
+const FOLDER_BINDINGS = 4;
+
+/**
+ * Condition for a change whose path, or whose earlier path, contains one text. Its bindings hold
+ * the text, matched as plain text with the case rule of {@link FOLDER_MATCH}.
+ */
+const TEXT_MATCH = `(instr(lower(c.path), lower(?)) > 0
+	OR instr(lower(c.from_path), lower(?)) > 0)`;
+
+/** Count of bindings of {@link TEXT_MATCH}, each with the same value. */
+const TEXT_BINDINGS = 2;
+
 /** One joined feed row as SQLite returns it. */
 type ChangeRecord = {
 	seq: number;
@@ -70,7 +92,8 @@ export class SqliteOwnerActivity implements OwnerActivityStore {
 	 * `request.before`, or at the head, and holds at most {@link OWNER_ACTIVITY_SCAN_ROWS}
 	 * sequences. When the range has more matches than `request.limit`, the cursor is the last
 	 * returned sequence. Otherwise it is the lower bound of the range, or `null` when no older row
-	 * exists. The folder and path filters ignore the case of ASCII letters, as SQLite `LIKE` does.
+	 * exists. The folder and path filters match plain text, ignore the case of the letters A to Z
+	 * only, and also match the earlier path of a rename.
 	 */
 	page(request: OwnerActivityPageRequest): ActivityRows {
 		const sql = this.storage.sql;
@@ -88,12 +111,12 @@ export class SqliteOwnerActivity implements OwnerActivityStore {
 		}
 		const folder = request.path_prefix?.replace(/\/+$/, "");
 		if (folder) {
-			conditions.push("c.path LIKE ? ESCAPE '\\'");
-			bindings.push(`${escapeLike(folder)}/%`);
+			conditions.push(FOLDER_MATCH);
+			bindings.push(...Array<string>(FOLDER_BINDINGS).fill(`${folder}/`));
 		}
 		if (request.query !== undefined) {
-			conditions.push("c.path LIKE ? ESCAPE '\\'");
-			bindings.push(`%${escapeLike(request.query)}%`);
+			conditions.push(TEXT_MATCH);
+			bindings.push(...Array<string>(TEXT_BINDINGS).fill(request.query));
 		}
 		const records = sql
 			.exec<ChangeRecord>(
@@ -165,11 +188,6 @@ export class SqliteOwnerActivity implements OwnerActivityStore {
 			text: record.content,
 		};
 	}
-}
-
-/** Escape the `LIKE` wildcards `%` and `_` and the escape character `\` in a literal text. */
-function escapeLike(text: string): string {
-	return text.replace(/[\\%_]/g, "\\$&");
 }
 
 /** Application form of one joined feed row. */
