@@ -49,8 +49,15 @@ export type Route =
 /** Name of a screen. */
 export type Screen = Route["screen"];
 
-/** Path prefix of every console page. */
+/** Path prefix of every console page. It is not a page URL: see {@link OVERVIEW_PATH}. */
 export const CONSOLE_ROOT = "/owner";
+
+/**
+ * URL of the Overview, with the final slash. Cloudflare Access covers `/owner/*` only, so the
+ * bare `/owner` reaches the Worker without the owner session. The Worker answers it with a
+ * redirect to this path. Each link uses this path, so a reload stays behind Access.
+ */
+export const OVERVIEW_PATH = `${CONSOLE_ROOT}/`;
 
 /** Fixed paths below the root and their screens. */
 const FIXED: Readonly<Record<string, Route>> = {
@@ -78,7 +85,8 @@ function compact<T extends object>(route: T): T {
 }
 
 /**
- * Read a route from a path and a query string. An unknown path, and a client id with a bad
+ * Read a route from a path and a query string. The Overview has two forms, `/owner` and
+ * `/owner/`: an old link or a history entry can hold the bare form. An unknown path, and a client id with a bad
  * percent escape, give the `missing` screen. The values are not trusted: the caller sends them to
  * the API, which checks them.
  */
@@ -133,12 +141,15 @@ function withQuery(
 	return text ? `${path}?${text}` : path;
 }
 
-/** Give the URL of a route. `parseRoute` reads it back as the same route. */
+/**
+ * Give the URL of a route. `parseRoute` reads it back as the same route, except `missing`, which
+ * gives the URL of the Overview. No route gives the bare `/owner`: see {@link OVERVIEW_PATH}.
+ */
 export function routeHref(route: Route): string {
 	switch (route.screen) {
 		case "overview":
 		case "missing":
-			return CONSOLE_ROOT;
+			return OVERVIEW_PATH;
 		case "activity":
 			return withQuery(`${CONSOLE_ROOT}/activity`, {
 				client: route.client,

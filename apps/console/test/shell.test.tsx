@@ -101,6 +101,27 @@ describe("console frame", () => {
 		expect(document.body.textContent).not.toMatch(/Folders|Requests\b/);
 	});
 
+	it("marks Overview as the current place on both forms of its URL", async () => {
+		for (const path of ["/owner", "/owner/"]) {
+			const app = await mount(path);
+			const links = allByRole("link", undefined, byRole("navigation"));
+			const current = links.filter(
+				(link) => link.getAttribute("aria-current") === "page",
+			);
+			expect(current.map(nameOf), path).toEqual(["Overview"]);
+			// Access covers `/owner/*` only, so each link to the Overview has the final slash.
+			expect(current[0]?.getAttribute("href"), path).toBe("/owner/");
+			await app.unmount();
+		}
+	});
+
+	it("goes to the Overview URL with the final slash from another screen", async () => {
+		await mount("/owner/exports");
+		await click(byRole("link", "Overview", byRole("navigation")));
+		expect(location.pathname).toBe("/owner/");
+		expect(byRole("heading", "Overview").tagName).toBe("H1");
+	});
+
 	it("shows the host and the Worker version of the session", async () => {
 		await mount("/owner");
 		const service = document.querySelector(".vw-service");
