@@ -88,8 +88,8 @@ describe("storage screen", () => {
 		const actions = allByRole("button", undefined, main);
 		expect(actions.map(nameOf)).toEqual(["Free space"]);
 		expect(actions[0]?.className).toContain("vw-btn--primary");
-		// Only the owner starts a cleanup, so the screen promises no automatic one.
-		expect(mainText()).not.toMatch(/automatic/i);
+		// The automatic cleanup is off, so the card promises none.
+		expect(card().textContent).not.toMatch(/automatic/i);
 	});
 
 	it("uses the singular for one unused file", async () => {
@@ -261,15 +261,16 @@ describe("storage screen", () => {
 			name.textContent,
 			name.nextElementSibling?.textContent,
 		]);
-		expect(facts[4]?.[0]).toBe("Last cleanup");
+		expect(facts[5]?.[0]).toBe("Last cleanup");
 		expect(details?.querySelector("time")?.getAttribute("datetime")).toBe(
 			new Date(NOW - 2 * 86_400_000).toISOString(),
 		);
-		expect(facts.slice(0, 4)).toEqual([
+		expect(facts.slice(0, 5)).toEqual([
 			["State", "Removing files"],
 			["Files selected for removal", "12 (64 MB)"],
 			["Removal", "None"],
 			["Last step", "No failure"],
+			["Automatic cleanup", "Off. Only you start a cleanup."],
 		]);
 	});
 
@@ -384,16 +385,89 @@ describe("storage screen", () => {
 		expect(allByRole("button", undefined, main)).toHaveLength(0);
 	});
 
-	it("says that a failed step runs again by itself", async () => {
+	it("says when the service tries a failed step again", async () => {
 		await mount("/owner/blob-gc", {
 			server: serverWith({
 				...REMOVING,
 				status: { ...REMOVING.status, failure: "blob_gc_unavailable" },
+				cleanup: view({
+					cleanup: { retry: { failures: 3, next_at: NOW + 4 * 60_000 } },
+				}).cleanup,
 			}),
 		});
 		expect(card().textContent).toContain(
-			"A step failed. The service tries it again by itself.",
+			"A step failed. The service tries it again in 4 minutes.",
 		);
+	});
+
+	it("says that the service stopped its tries at the limit, and what the owner can do", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith({
+				...REMOVING,
+				status: { ...REMOVING.status, failure: "blob_gc_unavailable" },
+				cleanup: view({
+					cleanup: { retry: { failures: 8, next_at: null } },
+				}).cleanup,
+			}),
+		});
+		expect(card().textContent).toContain(
+			"8 steps failed in sequence, and the service stopped its tries. To try again, open Details and select “Run the next step now”.",
+		);
+		expect(card().textContent).not.toContain("tries it again");
+	});
+
+	it("shows the next automatic cleanup only when the service has it on", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith(
+				view({
+					cleanup: {
+						automatic: { enabled: true, next_at: NOW + 15 * 3_600_000 },
+					},
+				}),
+			),
+		});
+		expect(card().textContent).toContain(
+			"Automatic cleanup: next run in 15 hours.",
+		);
+		const details = document.querySelector("main details")?.textContent ?? "";
+		expect(details).toContain("Automatic cleanupOn");
+	});
+
+	it("says when the owner can continue a stopped cleanup, with no action before", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith({
+				...REMOVING,
+				status: { ...REMOVING.status, delete_state: "unknown" },
+				cleanup: view({
+					cleanup: { stopped: { continue_at: NOW + 20 * 60_000 } },
+				}).cleanup,
+			}),
+		});
+		expect(card().textContent).toContain(
+			"You can continue the cleanup in 20 minutes.",
+		);
+		expect(allByRole("button", undefined, card())).toHaveLength(0);
+	});
+
+	it("lets the owner continue a stopped cleanup after the wait, with a question first", async () => {
+		const stopped = {
+			...REMOVING,
+			status: { ...REMOVING.status, delete_state: "unknown" as const },
+			cleanup: view({ cleanup: { stopped: { continue_at: NOW - 1 } } }).cleanup,
+		};
+		const server = serverWith(stopped);
+		server.onChange("/blob-gc", { ...REMOVING.status, marked_count: 0 });
+		await mount("/owner/blob-gc", { server });
+		expect(card().textContent).toContain("You can continue the cleanup now.");
+		await click(byRole("button", "Continue the cleanup", card()));
+		const dialog = byRole("dialog", "Continue the cleanup?");
+		expect(dialog.textContent).toContain(
+			"The service cannot prove that its earlier removal request ended. It sends the removal of the same 12 files again.",
+		);
+		expect(server.changes).toHaveLength(0);
+		await click(byRole("button", "Continue the cleanup", dialog));
+		expect(server.changes).toHaveLength(1);
+		expect(allByRole("dialog", "Continue the cleanup?")).toHaveLength(0);
 	});
 
 	it("lets the owner run the next step of a cleanup from the details", async () => {
@@ -471,7 +545,7 @@ describe("storage screen", () => {
 		const main = card();
 		expect(byRole("heading", "Cleanup stopped", main)).toBeTruthy();
 		expect(main.textContent).toContain(
-			"The service does not know if its last removal finished. To keep your files safe, it removes nothing more. Your notes do not change. A new cleanup cannot start from this page.",
+			"The service does not know if its last removal finished. To keep your files safe, it removes nothing more. Your notes do not change. A new cleanup cannot start while this state lasts.",
 		);
 		expect(allByRole("button", "Free space")).toHaveLength(0);
 		expect(allByRole("button", "Run the next step now")).toHaveLength(0);
@@ -603,7 +677,7 @@ describe("storage screen", () => {
 		expect(byRole("heading", "Almacenamiento").tagName).toBe("H1");
 		expect(byRole("heading", "128,5 MB por liberar")).toBeTruthy();
 		expect(card().textContent).toContain("24 archivos sin uso");
-		expect(mainText()).not.toMatch(/automátic/i);
+		expect(card().textContent).not.toMatch(/automátic/i);
 		await click(byRole("button", "Liberar espacio"));
 		expect(byRole("dialog", "¿Liberar 128,5 MB?").textContent).toContain(
 			"Tus notas, su historial y tus copias de seguridad no cambian.",
