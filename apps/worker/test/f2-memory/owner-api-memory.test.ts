@@ -424,7 +424,7 @@ describe("owner console API for memory records", () => {
 		expect(await changed.json()).toEqual({
 			code: "records_changed",
 			message:
-				"Some of these memories changed or are already deleted. This form deleted nothing. The list shows the current memories.",
+				"Some of these memories changed or are already deleted. The list shows the current memories.",
 		});
 
 		// A used state with current records deletes nothing and says so.

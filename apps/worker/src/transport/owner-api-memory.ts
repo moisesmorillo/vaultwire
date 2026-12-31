@@ -136,7 +136,7 @@ const REFUSALS = {
 	],
 	records_changed: [
 		412,
-		"Some of these memories changed or are already deleted. This form deleted nothing. The list shows the current memories.",
+		"Some of these memories changed or are already deleted. The list shows the current memories.",
 	],
 	import_invalid: [
 		400,

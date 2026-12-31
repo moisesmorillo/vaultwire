@@ -278,7 +278,7 @@ describe("memory records screen", () => {
 		[
 			"records_changed",
 			412,
-			"Some of these memories changed or are already deleted. This form deleted nothing. The list shows the current memories.",
+			"Some of these memories changed or are already deleted. The list shows the current memories.",
 		],
 	])(
 		"returns to the current list and says why the deletion was refused with %s",
@@ -312,6 +312,21 @@ describe("memory records screen", () => {
 		const alert = byRole("alert", undefined, byRole("dialog")).textContent;
 		expect(alert).toContain("The change is possibly complete.");
 		expect(alert).not.toContain("deleted nothing");
+	});
+
+	it("does not say that it deleted nothing after a deletion that the browser sent again", async () => {
+		const server = previewServer();
+		// The deletion ran and its connection dropped. The browser sent it again. The server
+		// then finds no record of the selection and answers `records_changed`.
+		server.onChange("/memory/records/delete", () =>
+			refused("records_changed", 412),
+		);
+		await open(undefined, server);
+		const dialog = await preview(0);
+		await click(byRole("button", /^Delete 1 memory/, dialog));
+		const alert = byRole("alert").textContent ?? "";
+		expect(alert).toContain("already deleted");
+		expect(alert).not.toMatch(/deleted nothing|nothing changed/i);
 	});
 
 	it("says why the preview was refused and reads the list again", async () => {
