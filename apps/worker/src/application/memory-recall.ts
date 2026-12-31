@@ -384,8 +384,7 @@ export type MemoryRecallSessionCounts = Readonly<{
 
 /** Admission decision: the counts to store, or a refusal (`429 capped`). */
 export type MemoryRecallAdmission =
-	| { ok: true; next: MemoryRecallSessionCounts }
-	| { ok: false };
+	{ ok: true; next: MemoryRecallSessionCounts } | { ok: false };
 
 /** Most recalls of each kind in one host turn. */
 const PER_TURN: Readonly<Record<MemoryRecallKind, number>> = {

@@ -5,11 +5,7 @@ export type HttpStatusClass = "1xx" | "2xx" | "3xx" | "4xx" | "5xx" | "other";
 
 /** Response ETag classification that does not retain its value. */
 export type ResponseETagClass =
-	| "strong"
-	| "weak"
-	| "missing"
-	| "invalid"
-	| "unavailable";
+	"strong" | "weak" | "missing" | "invalid" | "unavailable";
 
 /** Error code derived from the canonical HTTP failure schema. */
 export type CanonicalSyncErrorKind = FileHttpFailure["body"]["error"];

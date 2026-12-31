@@ -48,13 +48,7 @@ const APPLE_MODEL_NAMES: Readonly<Record<string, string>> = {
 
 /** Device family of the Obsidian host, from the Obsidian Platform flags. */
 export type DevicePlatform =
-	| "iphone"
-	| "ipad"
-	| "android"
-	| "mac"
-	| "windows"
-	| "linux"
-	| "unknown";
+	"iphone" | "ipad" | "android" | "mac" | "windows" | "linux" | "unknown";
 
 /** Visible label for each platform in the last-resort name. */
 const PLATFORM_LABELS: Readonly<Record<DevicePlatform, string>> = {

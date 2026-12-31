@@ -26,9 +26,7 @@ type OperationKind = (typeof operationKinds)[number];
 type AdmissionTestState = (typeof states)[number];
 /** Result union returned by either request reservation or operation authorization. */
 type AdmissionResultForKind =
-	| RequestAdmissionResult
-	| AdmissionResult
-	| TextMutationBeginResult;
+	RequestAdmissionResult | AdmissionResult | TextMutationBeginResult;
 
 /** Raw SQL projection of the persisted admission ledger, including expired rows. */
 type AdmissionTestRow = {

@@ -84,10 +84,7 @@ const PACKED_EXPORT_MAINTENANCE_FAILED_EVENT =
 
 /** Selects retained revision bytes or a transaction-frozen live-file fallback. */
 export type PackedExportSourceType =
-	| "revision_text"
-	| "revision_blob"
-	| "snapshot_text"
-	| "snapshot_blob";
+	"revision_text" | "revision_blob" | "snapshot_text" | "snapshot_blob";
 
 /** One captured live path and exact immutable bytes used to restore its cut. */
 export interface PackedExportFile {

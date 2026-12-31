@@ -296,9 +296,7 @@ export async function cleanupRevokedGrants(
  * subject or client ID.
  */
 type GrantCleanupIncompleteReason =
-	| `exception:${string}`
-	| "budget_exhausted"
-	| "no_progress";
+	`exception:${string}` | "budget_exhausted" | "no_progress";
 
 /**
  * Run one provider cleanup pass for a grant and record durable completion.

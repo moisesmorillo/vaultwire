@@ -19,8 +19,7 @@ export interface VaultEventObserver {
 
 /** Exact visible content that one plugin mutation intends to leave at its target path. */
 export type PluginMutationTarget =
-	| { kind: "text"; value: string }
-	| { kind: "binary"; value: Uint8Array };
+	{ kind: "text"; value: string } | { kind: "binary"; value: Uint8Array };
 
 /** Tracks one mutation's evidence until its effect settles. */
 interface PluginEventMarker {

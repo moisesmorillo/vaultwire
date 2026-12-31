@@ -70,13 +70,7 @@ export function iconSvg(name: IconName): string {
  * is a device whose name gives no form. `unknown` is a client without a kind.
  */
 export type ClientForm =
-	| "phone"
-	| "tablet"
-	| "laptop"
-	| "device"
-	| "agent"
-	| "app"
-	| "unknown";
+	"phone" | "tablet" | "laptop" | "device" | "agent" | "app" | "unknown";
 
 /** The facts of a client that select its form: the kind from the server and the name. */
 export interface ClientFacts {

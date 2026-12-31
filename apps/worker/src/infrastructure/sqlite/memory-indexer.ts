@@ -67,9 +67,7 @@ type RowStep = "worked" | "waiting" | "budget" | "blocked";
 
 /** Outcome of one external call: settled in time with a value, failed, or not settled in time. */
 type CallOutcome<T> =
-	| { state: "done"; value: T }
-	| { state: "failed" }
-	| { state: "late" };
+	{ state: "done"; value: T } | { state: "failed" } | { state: "late" };
 
 /** Eligibility check of a registry row for {@link findLocalVectorGaps}. */
 const mayHaveVector = (

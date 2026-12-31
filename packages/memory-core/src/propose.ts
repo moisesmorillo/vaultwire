@@ -404,8 +404,7 @@ export async function proposeCandidate(
 
 /** Result of {@link observeTest}: recorded, or skipped with the reason. */
 export type ObserveResult =
-	| { status: "observed" }
-	| { status: "skipped"; reason: TestRunRefusal };
+	{ status: "observed" } | { status: "skipped"; reason: TestRunRefusal };
 
 /**
  * Record one test run from the host post-tool event. The host passes the raw fields, and
