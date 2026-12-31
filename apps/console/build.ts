@@ -5,9 +5,10 @@
  * starts this build, so a fresh checkout needs no manual step.
  * @packageDocumentation
  */
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Lang, parse } from "@ast-grep/napi";
 import { build, type Plugin } from "esbuild";
 
 const packageDirectory = fileURLToPath(new URL(".", import.meta.url));
@@ -80,13 +81,73 @@ const ENGLISH_SCHEMA_TEXTS: Plugin = {
 	},
 };
 
+/**
+ * Prepare the text of one protocol source file for the script bundle. The result has the same
+ * exports with the same values. It only lets the bundler remove what the console does not use:
+ *
+ * - `import { z } from "zod"` becomes a namespace import. `z` is one object that holds each
+ *   export of the schema library, so the named form keeps the complete library. The library
+ *   exports each member of `z` from its root also.
+ * - A top-level constant that a call makes, for example a schema, gets a marker that the call
+ *   has no effect when nothing reads its result. Without the marker the script holds each schema
+ *   of a file from which the console uses one schema, and the JSON Schema generator of the
+ *   library, which only tool listings of the Worker use.
+ *
+ * The marker is correct only while no constant of the protocol package is made for an effect,
+ * for example an entry in a shared registry. {@link PURE_PROTOCOL} has the same condition for a
+ * complete module.
+ */
+export function shakeProtocolSource(text: string): string {
+	const calls: [start: number, end: number][] = [];
+	for (const statement of parse(Lang.TypeScript, text).root().children()) {
+		const declaration =
+			statement.kind() === "export_statement"
+				? statement.field("declaration")
+				: statement;
+		if (declaration?.kind() !== "lexical_declaration") continue;
+		if (declaration.child(0)?.text() !== "const") continue;
+		for (const declarator of declaration.children()) {
+			const value = declarator.field("value");
+			if (value?.kind() !== "call_expression") continue;
+			const { start, end } = value.range();
+			// A position that does not give the text of the call would damage the file.
+			if (text.slice(start.index, end.index) !== value.text())
+				throw new Error("The parser position does not match the source text");
+			calls.push([start.index, end.index]);
+		}
+	}
+	let result = text;
+	// From the end to the start, so an edit does not move the position of an earlier call.
+	for (const [start, end] of calls.reverse())
+		result = `${result.slice(0, start)}/* @__PURE__ */ (() => ${result.slice(start, end)})()${result.slice(end)}`;
+	return result.replace(
+		/^import \{ z \} from "zod";$/m,
+		'import * as z from "zod";',
+	);
+}
+
+/** Gives each source file of the protocol package to {@link shakeProtocolSource}. */
+const SHAKE_PROTOCOL: Plugin = {
+	name: "shake-protocol",
+	/** Load each protocol source file as its prepared text. */
+	setup(context) {
+		context.onLoad(
+			{ filter: /[\\/]packages[\\/]protocol[\\/]src[\\/].*\.ts$/ },
+			async (file) => ({
+				contents: shakeProtocolSource(await readFile(file.path, "utf8")),
+				loader: "ts",
+			}),
+		);
+	},
+};
+
 /** Bundle the application script. Throws when esbuild reports an error. */
 async function bundleScript(): Promise<string> {
 	const result = await build({
 		...SHARED_OPTIONS,
 		entryPoints: [resolve(packageDirectory, "src/main.tsx")],
 		platform: "browser",
-		plugins: [PURE_PROTOCOL, ENGLISH_SCHEMA_TEXTS],
+		plugins: [PURE_PROTOCOL, ENGLISH_SCHEMA_TEXTS, SHAKE_PROTOCOL],
 		metafile: process.env.CONSOLE_BUILD_META !== undefined,
 		minify: true,
 		jsx: "automatic",

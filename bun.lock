@@ -22,6 +22,7 @@
         "zod": "4.1.5",
       },
       "devDependencies": {
+        "@ast-grep/napi": "0.51.4",
         "@vaultwire/tooling": "workspace:*",
         "esbuild": "0.28.2",
         "happy-dom": "21.0.4",

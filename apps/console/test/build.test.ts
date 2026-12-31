@@ -2,7 +2,11 @@
 import { readdir, readFile } from "node:fs/promises";
 import { runInThisContext } from "node:vm";
 import { APP_CSS } from "@console/app.css";
-import { buildConsole, bundleConsole } from "@console-tools/build";
+import {
+	buildConsole,
+	bundleConsole,
+	shakeProtocolSource,
+} from "@console-tools/build";
 import { CONSOLE_CSS, listSelectors, THEMES } from "@vaultwire/ui";
 import { describe, expect, it } from "vitest";
 
@@ -34,6 +38,11 @@ describe("console build", () => {
 		expect(script.includes("Неверный ввод")).toBe(false);
 		expect(script.includes("Entrada inválida")).toBe(false);
 		expect(script.includes("idempotency_key")).toBe(false);
+		// It holds a constant of the protocol package only when the console reads it. So it has no
+		// JSON Schema generator, which only the tool listings of the Worker use, and no schema of
+		// the recall route, which is in a file from which the console reads other schemas.
+		expect(script.includes("draft-2020-12")).toBe(false);
+		expect(script.includes("budget_ms")).toBe(false);
 		// The list pattern, the paging and the help texts of OAB-127.1 added about 10,000 characters, and the measurement history schemas about 3,000.
 		// The memory list of OAB-127.9 added about 10,000: the row menu, the project search, the import section, the record detail window and their texts in two languages.
 		// The corrections of OAB-127.9 and the Activity filters of OAB-127 brought the script to 343,748 characters.
@@ -50,22 +59,23 @@ describe("console build", () => {
 		// The plain words of OAB-127.15 added about 16,700: longer sentences that say what the owner does, in two languages, a help text for each of the 15 diagnostics facts, and a text for each limit that stops an import. One key for each repeated text and one function for each kind of number took about 1,000 back.
 		// The script was then 441,010 characters.
 		// The time zone combobox of OAB-127.16 added about 4,100: the list with its regions, the keyboard of the combobox pattern, the search without accents and with a rank, the place of the list in the visible area of a phone, the revision of the open list in a change, and the count texts in two languages. It replaced the native select, which the browser drew without script.
-		// The script is 444,942 characters, and the bound is that size plus about 750.
-		expect(script.length).toBeLessThan(445_692);
+		// The script was then 444,942 characters.
+		// The build of OAB-127.18 took about 66,000 back and changed no source of the console: the schema library by name, which removed about 45,500 of it, and only the constants of the protocol package that the console reads, which removed about 20,600 of schemas.
+		// The script is 378,962 characters, and the bound is that size plus about 750.
+		//
+		// When a change passes the bound, do not raise it first. Build with `CONSOLE_BUILD_META=<file> bun build.ts` and read in that file which module grew.
+		// Then remove what the change does not need: an import that keeps a complete module or a complete library, a schema that the console does not parse, a text that the catalog has two times.
+		// Raise the bound only for what stays, to the new size plus about 750, and add a line here that says what the new characters hold.
+		expect(script.length).toBeLessThan(379_712);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {
 		const { script, style } = await bundleConsole();
 		const hosts = [...`${script}${style}`.matchAll(/https?:\/\/([^/"'`\s)]+)/g)]
 			.map((match) => match[1])
-			// These are names and not repository repository addresses that the page loads: the SVG namespace, the schema
-			// dialect name of the schema library, and its template for the parse of an IPv6 host.
-			.filter(
-				(host) =>
-					host !== "www.w3.org" &&
-					host !== "json-schema.org" &&
-					!host?.startsWith("[${"),
-			);
+			// These are names and not addresses that the page loads: the SVG namespace, and the
+			// template of the schema library for the parse of an IPv6 host.
+			.filter((host) => host !== "www.w3.org" && !host?.startsWith("[${"));
 		expect(hosts).toEqual([]);
 		// The policy of the document forbids code from text, so the schema library must not try.
 		expect(script).toContain("jitless:!0");
@@ -100,6 +110,54 @@ describe("console build", () => {
 		// The schema library tests if it can compile a parser from text, unless it is told not
 		// to before the first schema exists.
 		expect(made).toEqual([]);
+	});
+
+	it("marks each top-level constant of a protocol file that a call makes, and imports the schema library by name", () => {
+		const source = [
+			'import { z } from "zod";',
+			'import { OtherSchema } from "@protocol/schemas/other";',
+			"/** «Límite» of a name. */",
+			"const LIMIT = 64;",
+			"const NameSchema = z.string().max(LIMIT);",
+			"export const PairSchema = z",
+			"\t.object({ name: NameSchema, other: OtherSchema })",
+			"\t.strict();",
+			"export const ToolSchema = z.toJSONSchema(PairSchema);",
+			"export const AliasSchema = PairSchema;",
+			'export const NAMES = new Set(["a"]);',
+			"export let count = read();",
+			"export function read(): number {",
+			"\tconst inner = z.number().parse(1);",
+			"\treturn inner;",
+			"}",
+			"export const check = (value: unknown) => NameSchema.parse(value);",
+			"",
+		].join("\n");
+		expect(shakeProtocolSource(source)).toBe(
+			[
+				'import * as z from "zod";',
+				'import { OtherSchema } from "@protocol/schemas/other";',
+				"/** «Límite» of a name. */",
+				"const LIMIT = 64;",
+				"const NameSchema = /* @__PURE__ */ (() => z.string().max(LIMIT))();",
+				"export const PairSchema = /* @__PURE__ */ (() => z",
+				"\t.object({ name: NameSchema, other: OtherSchema })",
+				"\t.strict())();",
+				"export const ToolSchema = /* @__PURE__ */ (() => z.toJSONSchema(PairSchema))();",
+				"export const AliasSchema = PairSchema;",
+				'export const NAMES = new Set(["a"]);',
+				"export let count = read();",
+				"export function read(): number {",
+				"\tconst inner = z.number().parse(1);",
+				"\treturn inner;",
+				"}",
+				"export const check = (value: unknown) => NameSchema.parse(value);",
+				"",
+			].join("\n"),
+		);
+		// A file without a schema stays as it is.
+		const plain = "export const SIZE = 4;\nexport type Size = typeof SIZE;\n";
+		expect(shakeProtocolSource(plain)).toBe(plain);
 	});
 
 	it("configures the schema library before each schema module", async () => {
