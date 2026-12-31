@@ -33,6 +33,7 @@ import {
 	Row,
 	reload,
 	Skeleton,
+	screenTitle,
 	TableArea,
 } from "@console/ui";
 import {
@@ -678,11 +679,13 @@ function Feed(props: FeedProps): JSX.Element {
 								translator,
 								translator.t("activity.total.newest"),
 								shown.entries[0]?.at,
+								{ short: translator.t("activity.total.newest.short") },
 							),
 							ageMetric(
 								translator,
 								translator.t("activity.total.oldest"),
 								shown.entries.at(-1)?.at,
+								{ short: translator.t("activity.total.oldest.short") },
 							),
 						]}
 					/>
@@ -732,7 +735,7 @@ function Feed(props: FeedProps): JSX.Element {
 														</Link>
 														<PathMark path={entry.path} />
 														{entry.from_path === null ? null : (
-															<small class="vw-only-desk">
+															<small>
 																{`${translator.t("activity.from")}: `}
 																<PathName path={entry.from_path} />{" "}
 																<PathMark path={entry.from_path} />
@@ -790,11 +793,6 @@ function Feed(props: FeedProps): JSX.Element {
 			) : null}
 		</div>
 	);
-}
-
-/** Find the title of the screen, which gets the focus when no better target exists. */
-function screenTitle(): HTMLElement | null {
-	return document.querySelector<HTMLElement>("#vw-main h1");
 }
 
 /** The activity screen. */

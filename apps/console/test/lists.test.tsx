@@ -1,4 +1,5 @@
 import {
+	activityEntry,
 	activityPage,
 	client,
 	EPOCH,
@@ -16,9 +17,11 @@ import {
 	nameOf,
 	press,
 	rowOf,
+	settle,
 	textOf,
 } from "@console/test-fixtures/mount";
-import { fakeServer } from "@console/test-fixtures/server";
+import { fakeServer, gate } from "@console/test-fixtures/server";
+import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 beforeEach(() => {
@@ -45,6 +48,22 @@ function metrics(label: string): string[] {
 			),
 		].join(" | "),
 	);
+}
+
+/**
+ * Press and release the pointer as one click does: the press on `from`, the click on `to`.
+ * A text selection that ends on another element gives a click there with a press elsewhere.
+ */
+async function pointerClick(from: HTMLElement, to: HTMLElement): Promise<void> {
+	await act(async () => {
+		from.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+	});
+	await click(to);
+}
+
+/** Find the row of an item, or `null` when the list does not show it. */
+function shownRow(id: string): Element | null {
+	return document.querySelector(`tr[data-row="${id}"]`);
 }
 
 /** Make a client page of `count` synthetic clients that starts at `offset`. */
@@ -151,8 +170,20 @@ describe("row of a list", () => {
 		const dialog = byRole("dialog", "Reading tablet") as HTMLDialogElement;
 		await click(dialog.querySelector(".vw-dialog-body") as HTMLElement);
 		expect(byRole("dialog", "Reading tablet")).toBeTruthy();
-		// A click on the backdrop has the dialog element as its target.
-		await click(dialog);
+		// A text selection that starts inside and ends on the backdrop is not a click on it.
+		await pointerClick(
+			dialog.querySelector(".vw-dialog-body") as HTMLElement,
+			dialog,
+		);
+		expect(byRole("dialog", "Reading tablet")).toBeTruthy();
+		// A press on the backdrop that ends inside does not close the window either.
+		await pointerClick(
+			dialog,
+			dialog.querySelector(".vw-dialog-body") as HTMLElement,
+		);
+		expect(byRole("dialog", "Reading tablet")).toBeTruthy();
+		// A press and a click on the backdrop have the dialog element as their target.
+		await pointerClick(dialog, dialog);
 		expect(allByRole("dialog")).toHaveLength(0);
 		expect(document.activeElement).toBe(rowOf("client-tablet"));
 
@@ -169,7 +200,7 @@ describe("row of a list", () => {
 		await mount("/owner/clients/client-laptop/grants");
 		await click(byRole("button", "Revoke"));
 		const confirm = byRole("dialog", "Revoke Studio laptop?");
-		await click(confirm);
+		await pointerClick(confirm, confirm);
 		expect(byRole("dialog", "Revoke Studio laptop?")).toBeTruthy();
 		expect(byRole("dialog", "Studio laptop")).toBeTruthy();
 	});
@@ -230,6 +261,63 @@ describe("client icon and kind", () => {
 		expect(dialog.querySelector("h2 svg.vw-icon path")?.getAttribute("d")).toBe(
 			path("c-agent"),
 		);
+	});
+
+	it("shows a short id on a phone for clients that have one name, and for no other client", async () => {
+		const server = fakeServer();
+		server.onRead("/clients", {
+			clients: [
+				client({
+					client_id: "synthetic-0001-alpha9",
+					name: "Obsidian · iPhone",
+				}),
+				client({
+					client_id: "synthetic-0002-alpha9",
+					name: "Obsidian · iPhone",
+				}),
+				client({ client_id: "synthetic-0003-gamma7", name: "Studio laptop" }),
+			],
+			next_cursor: null,
+		});
+		await mount("/owner/clients", { server, width: 390 });
+		/** The id text that a phone shows in the second line of one row. */
+		const short = (id: string) =>
+			rowOf(id).querySelector("td .vw-only-phone.vw-fact-id")?.textContent;
+		// Six characters do not tell the two clients apart, so the short id is longer.
+		expect(short("synthetic-0001-alpha9")).toBe("…1-alpha9");
+		expect(short("synthetic-0002-alpha9")).toBe("…2-alpha9");
+		expect(short("synthetic-0003-gamma7")).toBeUndefined();
+		// A wide window keeps the complete id below the name.
+		expect(
+			rowOf("synthetic-0001-alpha9").querySelector("th small.vw-only-desk")
+				?.textContent,
+		).toBe("synthetic-0001-alpha9");
+	});
+
+	it("shows the earlier path of a rename on a phone", async () => {
+		await mount("/owner/activity", { width: 390 });
+		const earlier = rowOf("39").querySelector("th small:not(.vw-path-mark)");
+		expect(textOf(earlier as Element)).toContain(
+			"Earlier path: Drafts/roadmap.md",
+		);
+		expect(earlier?.classList.contains("vw-only-desk")).toBe(false);
+	});
+
+	it("draws one line above the grants of a client, not two", async () => {
+		await mount("/owner/clients/client-laptop/grants");
+		const dialog = byRole("dialog", "Studio laptop");
+		expect(
+			dialog
+				.querySelector("table")
+				?.parentElement?.classList.contains("vw-table-wrap--plain"),
+		).toBe(true);
+	});
+
+	it("moves the focus to the screen heading when the open client is not in the list", async () => {
+		await mount("/owner/clients/client-absent/grants");
+		await click(byRole("button", "Close"));
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(document.activeElement).toBe(byRole("heading", "Connected clients"));
 	});
 
 	it("writes each kind with a capital letter, in English and in Spanish", async () => {
@@ -294,6 +382,76 @@ describe("metrics above a list", () => {
 		expect(help.getAttribute("aria-expanded")).toBe("false");
 	});
 
+	it("closes the help text with Escape when the pointer opened it, and with a touch outside it", async () => {
+		await mount("/owner/clients");
+		const help = byRole("button", "About: Active grants");
+		const wrap = help.parentElement as HTMLElement;
+		// The pointer is on the button, and the button does not have the focus.
+		await act(async () => {
+			wrap.dispatchEvent(new Event("mouseenter"));
+		});
+		expect(document.activeElement).not.toBe(help);
+		await press("Escape");
+		expect(wrap.classList.contains("is-closed")).toBe(true);
+		// The text can show again after the pointer leaves.
+		await act(async () => {
+			wrap.dispatchEvent(new Event("mouseleave"));
+		});
+		expect(wrap.className).toBe("vw-tip");
+		// Escape with no help text open is not for the help text.
+		await press("Escape");
+		expect(wrap.className).toBe("vw-tip");
+		// A touch opens the text. A touch on another part of the page closes it, also in a
+		// browser that does not move the focus for a touch.
+		await click(help);
+		expect(wrap.classList.contains("is-open")).toBe(true);
+		await act(async () => {
+			help.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+		});
+		expect(wrap.classList.contains("is-open")).toBe(true);
+		await act(async () => {
+			rowOf("client-tablet").dispatchEvent(
+				new Event("pointerdown", { bubbles: true }),
+			);
+		});
+		expect(wrap.classList.contains("is-open")).toBe(false);
+		expect(help.getAttribute("aria-expanded")).toBe("false");
+	});
+
+	it("gives each metric a short label for a phone and keeps the complete label for a wide window", async () => {
+		await mount("/owner/clients");
+		const list = document.querySelector("dl.vw-metrics") as Element;
+		expect(
+			Array.from(list.querySelectorAll("dt"), (term) => [
+				term.querySelector(".vw-only-desk")?.textContent,
+				term.querySelector(".vw-only-phone")?.textContent,
+			]),
+		).toEqual([
+			["Active grants", "Active"],
+			["Revoked grants", "Revoked"],
+			["Cleanup pending", "Cleanup"],
+		]);
+		document.documentElement.lang = "es";
+		await mount("/owner/clients");
+		expect(
+			Array.from(
+				document.querySelectorAll("dl.vw-metrics dt .vw-only-phone"),
+				(label) => label.textContent,
+			),
+		).toEqual(["Activas", "Revocadas", "Pendientes"]);
+	});
+
+	it("says what the retained count holds today: also a snapshot whose file the storage removed", async () => {
+		await mount("/owner/exports");
+		const help = byRole("button", "About: Retained");
+		expect(
+			document.getElementById(help.getAttribute("aria-describedby") ?? "")
+				?.textContent,
+		).toBe(
+			"The count is each completed snapshot of the list. The storage removes the file of a snapshot after 15 days, but the snapshot stays in the list and in the count. The download of such a snapshot fails.",
+		);
+	});
+
 	it("shows a date as its age first and the exact time below it", async () => {
 		await mount("/owner/exports");
 		expect(metrics("Export schedule")).toEqual([
@@ -349,6 +507,8 @@ describe("paging control", () => {
 		// The first page has no page before it. The control keeps its place and is blocked.
 		expect(blocked(byRole("button", "Previous", pager))).toBe(true);
 		await click(byRole("link", "Next", pager));
+		// The link of the first page is gone, so the screen heading gets the focus.
+		expect(document.activeElement).toBe(byRole("heading", "Connected clients"));
 		expect(location.search).toBe("?cursor=v1%3A50");
 		expect(server.reads.at(-1)).toBe("/clients?limit=50&cursor=v1%3A50");
 		expect(nameOf(allByRole("row")[0] as Element)).toContain("Synthetic 50");
@@ -397,29 +557,59 @@ describe("paging control", () => {
 
 	it("pages the changes in both directions with the cursors of the service", async () => {
 		const server = fakeServer();
+		const newest = activityPage({ next_before: 37, next_after: null });
+		const older = activityPage({
+			entries: [36, 35, 34, 33].map((seq) =>
+				activityEntry({ seq, path: `Older/note-${seq}.md` }),
+			),
+			next_before: null,
+			next_after: 36,
+		});
+		/** Holds the next read of the older page, when a test sets it. */
+		let held: ReturnType<typeof gate> | null = null;
 		server.onRead("/activity", (_body: unknown, path: string) => {
 			const query = new URLSearchParams(path.split("?")[1] ?? "");
-			if (query.has("before"))
-				return activityPage({ next_before: null, next_after: 39 });
-			if (query.has("after"))
-				return activityPage({ next_before: 37, next_after: null });
-			return activityPage({ next_before: 37, next_after: null });
+			if (!query.has("before")) return newest;
+			return held ? held.answer() : older;
 		});
-		await mount("/owner/activity", { server });
+		/** Sequences of the rows on the screen, in order. */
+		const shown = () =>
+			Array.from(
+				document.querySelectorAll("tbody tr[data-row]"),
+				(row) => (row as HTMLElement).dataset.row,
+			);
+		const { poll } = await mount("/owner/activity", {
+			server,
+			pollInterval: 40,
+		});
 		expect(server.reads).toContain("/activity?limit=50");
+		expect(shown()).toEqual(["40", "39", "38", "37"]);
 		const pager = byRole("navigation", "Pages");
 		expect(blocked(byRole("button", "Previous", pager))).toBe(true);
 		await click(byRole("link", "Next", pager));
 		expect(location.search).toBe("?before=37");
-		expect(server.reads.at(-2)).toBe("/activity?limit=50&before=37");
+		expect(server.reads).toContain("/activity?limit=50&before=37");
+		expect(shown()).toEqual(["36", "35", "34", "33"]);
 		expect(blocked(byRole("button", "Next"))).toBe(true);
-		// The page toward the newest change is the previous page.
+		expect(document.activeElement).toBe(byRole("heading", "Activity"));
+		// A poll of the older page starts and stays open.
+		held = gate();
+		await poll();
+		// The page toward the newest change is the previous page. It has the first rows again.
 		await click(byRole("link", "Previous"));
-		expect(location.search).toBe("?after=39");
-		expect(server.reads.at(-2)).toBe("/activity?limit=50&after=39");
+		expect(location.search).toBe("?after=36");
+		expect(server.reads).toContain("/activity?limit=50&after=36");
+		expect(shown()).toEqual(["40", "39", "38", "37"]);
+		expect(shownRow("36")).toBeNull();
+		// The old poll ends last. Its rows are of another page, so the screen ignores them.
+		held.open(older);
+		held = null;
+		await settle();
+		expect(shown()).toEqual(["40", "39", "38", "37"]);
+		expect(location.search).toBe("?after=36");
 		await choose(byRole("combobox", "Rows per page"), "100");
 		expect(location.search).toBe("?size=100");
-		expect(server.reads.at(-2)).toBe("/activity?limit=100");
+		expect(server.reads).toContain("/activity?limit=100");
 	});
 
 	it("pages the completed backups and keeps the totals of all of them", async () => {

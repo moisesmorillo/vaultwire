@@ -34,7 +34,8 @@ describe("console build", () => {
 		expect(script.includes("Неверный ввод")).toBe(false);
 		expect(script.includes("Entrada inválida")).toBe(false);
 		expect(script.includes("idempotency_key")).toBe(false);
-		expect(script.length).toBeLessThan(320_000);
+		// The list pattern, the paging and the help texts of OAB-127.1 added about 10,000 characters.
+		expect(script.length).toBeLessThan(325_000);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {

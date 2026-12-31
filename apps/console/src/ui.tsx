@@ -516,8 +516,8 @@ interface DialogProps {
  * A modal dialog. It opens when it mounts and keeps the focus inside. When it leaves, the focus
  * returns to the control that opened it, also in a browser that does not focus a clicked control.
  * While it is open, it shows the status message of the console, because the page behind it is
- * inert and can be under the dialog. Escape closes each form. A click on the backdrop closes
- * the detail form only: another form asks a question, and a click beside it is not an answer.
+ * inert and can be under the dialog. Escape closes each form. A press and a click on the
+ * backdrop close the detail form only: another form asks a question, and a click beside it is not an answer.
  */
 export function Dialog(props: DialogProps): JSX.Element {
 	const translator = useTranslator();
@@ -526,6 +526,8 @@ export function Dialog(props: DialogProps): JSX.Element {
 	const element = useRef<HTMLDialogElement>(null);
 	const restore = useRef(props.restore);
 	restore.current = props.restore;
+	/** True while the last pointer press was on the backdrop. */
+	const pressedBackdrop = useRef(false);
 	useEffect(() => {
 		const dialog = element.current;
 		const opener = document.activeElement;
@@ -571,10 +573,16 @@ export function Dialog(props: DialogProps): JSX.Element {
 				event.preventDefault();
 				props.onClose();
 			}}
+			onPointerDown={(event) => {
+				pressedBackdrop.current = event.target === event.currentTarget;
+			}}
 			onClick={(event) => {
 				// The detail form has no padding, so only a click on the backdrop has the dialog
-				// element as its target.
-				if (props.detail && event.target === event.currentTarget)
+				// element as its target. A text selection that starts inside the window and ends
+				// on the backdrop also gives such a click, so the press must be there too.
+				const pressed = pressedBackdrop.current;
+				pressedBackdrop.current = false;
+				if (props.detail && pressed && event.target === event.currentTarget)
 					props.onClose();
 			}}
 		>
@@ -804,6 +812,11 @@ export function Row(props: RowProps): JSX.Element {
 	);
 }
 
+/** Find the title of the screen, which gets the focus when no better target exists. */
+export function screenTitle(): HTMLElement | null {
+	return document.querySelector<HTMLElement>("#vw-main h1");
+}
+
 /** Properties of the paging control of a list. */
 interface PagerProps {
 	/** Route of the page before this one. `null` when this page is the first one. */
@@ -823,7 +836,8 @@ interface PagerProps {
 /**
  * The paging control of a list: "Previous", "Next" and the row count of a page. The position and
  * the row count are in the URL, and the service gives each page. A direction without a page
- * shows as a blocked button, so the two controls keep their places.
+ * shows as a blocked button, so the two controls keep their places. After a step, the screen
+ * heading has the focus.
  */
 export function Pager(props: PagerProps): JSX.Element {
 	const { navigate } = useConsole();
@@ -832,7 +846,13 @@ export function Pager(props: PagerProps): JSX.Element {
 	/** One direction: a link when a page exists there, else a blocked button. */
 	const step = (route: Route | null, text: string) =>
 		route ? (
-			<Link route={route} class="vw-btn vw-btn--outline">
+			<Link
+				route={route}
+				class="vw-btn vw-btn--outline"
+				// The link can change to a blocked button on the new page, and the focus would
+				// then go to the document. The screen heading is the start of the new page.
+				onGo={() => screenTitle()?.focus()}
+			>
 				{text}
 			</Link>
 		) : (
@@ -875,18 +895,58 @@ type TipState = "auto" | "open" | "closed";
 
 /**
  * The help text of a metric, behind a small button. It shows while the pointer is on the button,
- * while the button has the focus, and after a touch. A second touch and Escape close it. The
- * text is the description of the button, so a screen reader reads it with the button.
+ * while the button has the focus, and after a touch. A second touch, a touch on another part of
+ * the page and Escape close it. Escape also closes a text that the pointer opened, when the
+ * button does not have the focus. The text is the description of the button, so a screen reader
+ * reads it with the button.
  */
 function Tip(props: { label: string; text: string }): JSX.Element {
 	const translator = useTranslator();
 	const id = useId();
+	const wrap = useRef<HTMLSpanElement>(null);
+	const hovered = useRef(false);
 	const [state, setState] = useState<TipState>("auto");
+	useEffect(() => {
+		/** Tell if an event target is a part of this help text or its button. */
+		const inside = (target: EventTarget | null) =>
+			target instanceof Node && wrap.current?.contains(target) === true;
+		/** Close the text with Escape, when the text shows. */
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key !== "Escape") return;
+			const shows =
+				state === "open" ||
+				(state === "auto" &&
+					(hovered.current || inside(document.activeElement)));
+			if (!shows) return;
+			// Escape closes the help text and not the dialog around it.
+			event.preventDefault();
+			event.stopPropagation();
+			setState("closed");
+		};
+		/**
+		 * Close the text for a press outside it. Some browsers do not move the focus for a
+		 * touch, so the blur of the button is not enough.
+		 */
+		const onPress = (event: Event) => {
+			if (state === "open" && !inside(event.target)) setState("closed");
+		};
+		document.addEventListener("keydown", onKey, true);
+		document.addEventListener("pointerdown", onPress, true);
+		return () => {
+			document.removeEventListener("keydown", onKey, true);
+			document.removeEventListener("pointerdown", onPress, true);
+		};
+	}, [state]);
 	return (
-		// biome-ignore lint/a11y/noStaticElementInteractions: the pointer events only reset the state that Escape set. The button inside is the control.
+		// biome-ignore lint/a11y/noStaticElementInteractions: the pointer events only record the hover and reset the state that Escape set. The button inside is the control.
 		<span
+			ref={wrap}
 			class={`vw-tip${state === "auto" ? "" : ` is-${state}`}`}
+			onMouseEnter={() => {
+				hovered.current = true;
+			}}
 			onMouseLeave={() => {
+				hovered.current = false;
 				if (state === "closed") setState("auto");
 			}}
 		>
@@ -897,19 +957,12 @@ function Tip(props: { label: string; text: string }): JSX.Element {
 				aria-describedby={id}
 				aria-expanded={state === "open"}
 				onClick={(event) => {
-					// Some browsers do not focus a button on a click. The focus lets a touch beside
-					// the button close the text.
+					// Some browsers do not focus a button on a click. The focus lets the keyboard
+					// continue from the button.
 					event.currentTarget.focus();
 					setState(state === "open" ? "closed" : "open");
 				}}
 				onBlur={() => setState("auto")}
-				onKeyDown={(event) => {
-					if (event.key !== "Escape" || state === "closed") return;
-					// Escape closes the help text and not the dialog around it.
-					event.preventDefault();
-					event.stopPropagation();
-					setState("closed");
-				}}
 			>
 				<Icon name="info" />
 			</button>
@@ -924,6 +977,11 @@ function Tip(props: { label: string; text: string }): JSX.Element {
 export interface Metric {
 	/** Name of the metric. */
 	label: string;
+	/**
+	 * Short name for a phone, where three metrics share one row. A wide window and the help
+	 * button use `label`. Without it, each width shows `label`.
+	 */
+	short?: string;
 	/** Value of the metric. */
 	value: ComponentChildren;
 	/** Short note below the value: a unit, an exact time or a limit. */
@@ -946,7 +1004,14 @@ export function Metrics(props: {
 			{props.metrics.map((metric) => (
 				<div class="vw-metric" key={metric.label}>
 					<dt>
-						{metric.label}
+						{metric.short === undefined ? (
+							metric.label
+						) : (
+							<>
+								<span class="vw-only-desk">{metric.label}</span>
+								<span class="vw-only-phone">{metric.short}</span>
+							</>
+						)}
 						{metric.help ? (
 							<Tip label={metric.label} text={metric.help} />
 						) : null}
@@ -965,13 +1030,14 @@ export function Metrics(props: {
 
 /**
  * Make the metric of an instant. Its value is the age of the instant, such as "20 days ago", and
- * its note is the exact UTC time. An absent instant shows `absent` and no note.
+ * its note is the exact UTC time. An absent instant shows `absent` and no note. `short` is the
+ * short name of the metric for a phone.
  */
 export function ageMetric(
 	translator: Translator,
 	label: string,
 	at: string | number | null | undefined,
-	options: { absent?: string; help?: string } = {},
+	options: { absent?: string; help?: string; short?: string } = {},
 ): Metric {
 	const iso = isoInstant(at);
 	if (iso === undefined)
@@ -979,12 +1045,14 @@ export function ageMetric(
 			label,
 			value: options.absent ?? translator.t("common.unknown"),
 			help: options.help,
+			short: options.short,
 		};
 	return {
 		label,
 		value: formatAge(translator, at),
 		note: <time dateTime={iso}>{formatUtcDateTime(translator, at)}</time>,
 		help: options.help,
+		short: options.short,
 	};
 }
 

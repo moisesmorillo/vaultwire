@@ -139,7 +139,10 @@ export function BackupsScreen({ route }: { route: BackupsRoute }): JSX.Element {
 										translator,
 										translator.t("backups.next"),
 										data.next_run,
-										{ help: translator.t("backups.help.next") },
+										{
+											help: translator.t("backups.help.next"),
+											short: translator.t("backups.next.short"),
+										},
 									),
 									...(completed.count === 0
 										? []
