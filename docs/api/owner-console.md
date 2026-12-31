@@ -20,7 +20,7 @@ The Worker serves the same document at each page URL, so a reload or a shared li
 | `/owner/exports` | Backups. The query keeps the page (`cursor`) and the row count of a page (`size`) |
 | `/owner/blob-gc` | Storage |
 | `/owner/measurements` | Measurements. See [Service measurements API](measurements.md) for the JSON answer of this URL |
-| `/owner/profile` | Profile: the preferences of the account (theme, language, time zone), the view options of this device and the account block. The retired URL `/owner/appearance` gives the same document, and the application replaces it with `/owner/profile` |
+| `/owner/profile` | Profile: the preferences of the account (theme, language, time zone), and the view options of this device. The retired URL `/owner/appearance` gives the same document, and the application replaces it with `/owner/profile` |
 | `/owner/memory`, `/owner/memory/records`, `/owner/memory/import` | Memory. These URLs give `404` when `MEMORY_ENABLED` is not `true` |
 
 - Each page URL needs a verified Access owner (`401`) and the service origin (`404`).
@@ -132,7 +132,7 @@ A saved change also sets the two cookies that these Worker pages read: the docum
 
 The console reads `GET /preferences` when it starts, when its window gets the focus and at its poll interval, on each screen. It applies the stored value to the document, shows each date and time in the stored time zone, and writes the same two cookies in the browser, so the next document starts with the stored theme and language on a device that never saved. It keeps the last value in the local storage entry `vw-owner-preferences` only to start without a change of the look. The service is the source. The console sends `POST /preferences` one time for each choice of the owner, with the revision that it read. After `412 stale_revision` it shows the `preferences` of the answer and sends nothing more. After a result that is not known it reads again before the owner can change a preference.
 
-First save: when `GET /preferences` gives revision `0` and the browser holds a `vw-theme` or `vw-locale` cookie from before the service stored preferences, the console sends those values one time. It then sets the local storage entry `vw-preferences-migrated` and does not read the cookies as a source again.
+First save: when `GET /preferences` gives revision `0` and the browser holds a `vw-theme` or `vw-locale` cookie from before the service stored preferences, the console sends those values one time for each page load. After a `200` answer, or after a value of the service with a revision above `0`, it sets the local storage entry `vw-preferences-migrated` and does not read the cookies as a source again. After each other result the cookies keep the old values, and a later page load sends them. A choice of the owner that waits for its answer is not in a cookie or in the local storage, so a page load never sends it again.
 
 The Worker keeps the preferences in two rows of the `meta` table of the Vault: the three values as one JSON object under `owner_preferences_v1`, and the revision as a decimal counter under `owner_preferences_revision_v1`. A saved change writes both rows in one transaction. The counter is apart from the values, so the revision never goes back:
 

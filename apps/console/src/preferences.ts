@@ -14,7 +14,7 @@ import {
 	type ConsoleApi,
 	parseAnswer,
 } from "@console/api";
-import { setFormatPreferences } from "@console/format";
+import { deviceTimeZone, setFormatPreferences } from "@console/format";
 import { nextSequence, Poller } from "@console/poller";
 import {
 	DEFAULT_OWNER_PREFERENCES,
@@ -81,6 +81,11 @@ export type FieldNote =
 	| { readonly kind: "elsewhere" }
 	/** The change has no known result, and the read of the stored value did not end. */
 	| { readonly kind: "checking" }
+	/**
+	 * The service refused the change for another revision and did not give the current value.
+	 * The read of that value did not end.
+	 */
+	| { readonly kind: "stale" }
 	/** The change had no known result. The control shows the stored value, which is another one. */
 	| { readonly kind: "unconfirmed" }
 	/** The change did not run. */
@@ -98,10 +103,13 @@ export interface ProfileState {
 	/** Why the last read of the preferences gave no data. `null` after a read that gave data. */
 	readonly failure: ApiFailure | null;
 	/**
-	 * True while no change of a shared preference can start: before the first data, while a
-	 * change runs, and after a change with an unknown result until a later read gives data.
+	 * True while no change of a shared preference can start: before the first data, and after a
+	 * change whose result or current value is not known, until a later read gives data. A choice
+	 * that the owner makes while another change runs is not refused: it waits for that answer.
 	 */
 	readonly busy: boolean;
+	/** IANA name of the time zone of this device at the last check. */
+	readonly deviceZone: string;
 	/** Language of the texts: the selected one, or the language of the browser for `auto`. */
 	readonly locale: LocaleId;
 	/** View of the device indicators, of this browser. */
@@ -179,14 +187,37 @@ function sameShared(one: OwnerPreferences, other: OwnerPreferences): boolean {
 	);
 }
 
+/** The shared values without their revision. */
+type SharedValues = Omit<OwnerPreferences, "revision">;
+
+/** A change whose effect the store does not know, until a later read gives the stored value. */
+interface Doubt {
+	/** Control that shows the state of the change. */
+	readonly field: SharedField;
+	/** The values that the change asked for. */
+	readonly wanted: OwnerPreferences;
+	/**
+	 * True when the service refused the change for another revision without the current value.
+	 * The change then did not run. False for a change with an unknown result.
+	 */
+	readonly refused: boolean;
+	/** True for the first save, whose result no control shows. */
+	readonly silent?: boolean;
+}
+
 /**
  * Holds the preferences of the owner for the application. It reads the shared ones from the
  * service at the start, at each interval and on request, applies them to the document and to
  * the formats, and saves one change at a time at the revision that it read.
  *
- * It never sends a change again by itself. After a change with an unknown result, no change can
- * start until a read that started after that change gave data. A read that started before a
- * change ended never shows, because it can hold the value from before the change.
+ * It never sends a change again by itself. A choice that the owner makes while a change runs is
+ * a new change: the store keeps the latest one for each field and sends it one time after the
+ * answer, at the revision of that answer. After a change whose effect is not known, no change
+ * can start until a read that started after that change gave data. A read that started before
+ * a change ended never shows, because it can hold the value from before the change.
+ *
+ * Only a value that the service gave enters the cookies and the local storage entry. A choice
+ * that waits for its answer is only in memory and on the screen, so a reload never sends it.
  */
 export class PreferenceStore {
 	/** Current state. Each change of it makes a new object. */
@@ -195,14 +226,22 @@ export class PreferenceStore {
 	private readonly poller: Poller<OwnerPreferences>;
 	private readonly listeners = new Set<() => void>();
 	/**
-	 * Theme and language cookies that this browser held when the store was made, before the
-	 * first save. `null` after the first save is done, and when the browser held none.
+	 * Theme and language cookies that this browser held when the store was made, from before
+	 * the service stored preferences. `null` when the first save is done, and when the browser
+	 * held none.
 	 */
 	private legacy: Pick<OwnerPreferences, "theme" | "language"> | null;
 	/** True after this page sent, or tried to send, the first save. It tries one time. */
 	private migrationTried = false;
-	/** Shared field of the change that runs now. `null` when none runs. */
-	private saving: SharedField | null = null;
+	/** True while a change runs. */
+	private saving = false;
+	/** The latest choice of each field that the owner made while a change ran. */
+	private queued: Partial<SharedValues> = {};
+	/**
+	 * The last value that the service gave. `null` before the first one. The next change names
+	 * its revision.
+	 */
+	private stored: OwnerPreferences | null = null;
 	/**
 	 * Order number of the end of the last change. A read shows only when it started after this
 	 * number.
@@ -210,18 +249,14 @@ export class PreferenceStore {
 	private barrier = 0;
 	/** Order number of the read whose data shows now. */
 	private shownSequence = 0;
-	/**
-	 * The field and the wanted value of a change with an unknown result, until a read that
-	 * started after it gives data. `null` without such a change.
-	 */
-	private doubt: { field: SharedField; wanted: OwnerPreferences } | null = null;
-	/** True when the store started from a cache entry and not from the document. */
-	private readonly cached: boolean;
+	/** The change whose effect is not known. `null` without one. */
+	private doubt: Doubt | null = null;
 	private running = false;
 
 	/**
-	 * Read the last known preferences of this browser and set the formats to them. Nothing loads,
-	 * and the document does not change, before `start`.
+	 * Read the last known preferences of this browser, show them on the document and set the
+	 * formats to them. The application makes the store before its first render, so the first
+	 * paint has the cached theme and language. Nothing loads before `start`.
 	 */
 	constructor(options: PreferenceStoreOptions) {
 		this.options = options;
@@ -254,13 +289,13 @@ export class PreferenceStore {
 					? (locale as OwnerPreferences["language"])
 					: "auto",
 		};
-		this.cached = cached !== null;
 		const stored = readStored(storage, SYNC_VIEW_KEY);
 		this.state = {
 			shared,
 			loaded: false,
 			failure: null,
 			busy: true,
+			deviceZone: deviceTimeZone(),
 			locale:
 				shared.language !== "auto"
 					? shared.language
@@ -270,10 +305,13 @@ export class PreferenceStore {
 			view: isSyncView(stored) ? stored : DEFAULT_SYNC_VIEW,
 			notes: {},
 		};
-		setFormatPreferences({
-			timeZone: shared.time_zone,
-			locale: this.state.locale,
-		});
+		// Without a cache entry the document already shows the last known value.
+		if (cached) this.applyLook(shared, this.state.locale);
+		else
+			setFormatPreferences({
+				timeZone: shared.time_zone,
+				locale: this.state.locale,
+			});
 		this.poller = new Poller<OwnerPreferences>({
 			load: (signal) =>
 				this.options.api.read(PREFERENCES_PATH, OwnerPreferencesSchema, signal),
@@ -283,13 +321,9 @@ export class PreferenceStore {
 		});
 	}
 
-	/**
-	 * Apply the cached preferences to the document, then read the service and keep reading.
-	 * Without a cache entry the document already shows the last known value, and it stays as it is.
-	 */
+	/** Read the service and keep reading. */
 	start(): void {
 		this.running = true;
-		if (this.cached) this.apply(this.state.shared, this.state.locale);
 		this.poller.start();
 	}
 
@@ -309,9 +343,12 @@ export class PreferenceStore {
 
 	/**
 	 * Read the service now, for a window that got the focus or a retry of the owner. It sends no
-	 * change. The promise gives `true` when a read that started after this call gave data.
+	 * change. It also checks the time zone of the device, which can change while the page is
+	 * open. The promise gives `true` when a read that started after this call gave data.
 	 */
 	refresh(): Promise<boolean> {
+		const deviceZone = deviceTimeZone();
+		if (deviceZone !== this.state.deviceZone) this.publish({ deviceZone });
 		return this.poller.refresh();
 	}
 
@@ -321,21 +358,29 @@ export class PreferenceStore {
 	}
 
 	/**
-	 * Save one shared preference at the revision that the store read. The new value shows at
-	 * once. The call does nothing while `busy` is true and for the value that is already stored.
-	 * The store sends the change one time:
+	 * Save one shared preference at the revision that the service gave last. The new value shows
+	 * at once. The call does nothing while `busy` is true and for the value that already shows.
+	 * While another change runs, the store keeps this choice and sends it after that answer, when
+	 * the answer is a saved change. The store sends each change one time:
 	 * - A saved change shows the answer of the service.
-	 * - The `412 stale_revision` refusal shows the current value that the refusal carries.
-	 * - A failure that proves that nothing changed shows the earlier value again.
+	 * - The `412 stale_revision` refusal shows the current value that the refusal carries. Without
+	 *   that value, each change is blocked until a later read gives it.
+	 * - A failure that proves that nothing changed shows the stored value again.
 	 * - An unknown result blocks each change until a later read gives the stored value.
 	 */
 	async change<Field extends SharedField>(
 		field: Field,
 		value: OwnerPreferences[Field],
 	): Promise<void> {
-		const before = this.state.shared;
-		if (this.state.busy || before[field] === value) return;
-		await this.send(field, { ...before, [field]: value }, before);
+		const { shared } = this.state;
+		const stored = this.stored;
+		if (this.state.busy || !stored || shared[field] === value) return;
+		if (this.saving) {
+			this.queued = { ...this.queued, [field]: value };
+			this.show({ ...shared, [field]: value }, { [field]: { kind: "saving" } });
+			return;
+		}
+		await this.send(field, { ...stored, [field]: value });
 	}
 
 	/** Keep the view of the device indicators in this browser. It sends nothing. */
@@ -348,52 +393,64 @@ export class PreferenceStore {
 	}
 
 	/**
-	 * Send one change and show its result. `wanted` holds the revision that the store read.
-	 * `before` is the value to show again when the change provably did not run.
+	 * Send one change and show its result. `wanted` holds the revision that the service gave
+	 * last. After a saved change, the choices that the owner made meanwhile go out as one more
+	 * change. Each other result drops those choices: the owner then sees the stored value and
+	 * decides again.
 	 */
 	private async send(
 		field: SharedField,
 		wanted: OwnerPreferences,
-		before: OwnerPreferences,
 	): Promise<ApiResult<OwnerPreferences>> {
-		this.saving = field;
+		this.saving = true;
 		this.show(wanted, { [field]: { kind: "saving" } });
 		const result = await this.options.api.change(
 			PREFERENCES_PATH,
 			wanted,
 			OwnerPreferencesSchema,
 		);
-		this.saving = null;
+		this.saving = false;
+		const queued = this.queued;
+		this.queued = {};
 		// A read that is open now can hold the value from before this change.
 		this.barrier = nextSequence();
 		if (!this.running) return result;
 		if (result.ok) {
+			const next = { ...result.data, ...queued };
+			const more = (Object.keys(queued) as SharedField[]).find(
+				(name) => next[name] !== result.data[name],
+			);
 			this.accept(result.data, { [field]: { kind: "saved" } });
+			if (more) await this.send(more, next);
 			return result;
 		}
 		const { failure } = result;
-		if (failure.kind === "unknown") {
-			this.doubt = { field, wanted };
-			this.show(wanted, { [field]: { kind: "checking" } });
-			void this.poller.refresh();
-			return result;
-		}
-		if (
-			failure.kind === "refused" &&
-			failure.code === "stale_revision" &&
-			failure.preferences
-		) {
+		const stale =
+			failure.kind === "refused" && failure.code === "stale_revision";
+		if (stale && failure.preferences) {
 			this.accept(failure.preferences, { [field]: { kind: "elsewhere" } });
 			return result;
 		}
-		// A stale revision without the current value: the next read gives it.
-		const stale =
-			failure.kind === "refused" && failure.code === "stale_revision";
-		this.show(before, {
-			[field]: stale ? { kind: "elsewhere" } : { kind: "failed", failure },
-		});
-		if (stale) void this.poller.refresh();
+		if (failure.kind === "unknown" || stale) {
+			// The stored value is not known. The owner sees the choice until the read gives it.
+			this.doubt = { field, wanted, refused: stale };
+			this.show(wanted, { [field]: { kind: stale ? "stale" : "checking" } });
+			void this.poller.refresh();
+			return result;
+		}
+		this.show(this.fallback(), { [field]: { kind: "failed", failure } });
 		return result;
+	}
+
+	/**
+	 * Give the value to show when a change provably did not run: the last value of the service,
+	 * with the old theme and language of this browser while the first save is not done.
+	 */
+	private fallback(): OwnerPreferences {
+		const stored = this.stored ?? this.state.shared;
+		return stored.revision === 0 && this.legacy
+			? { ...stored, ...this.legacy }
+			: stored;
 	}
 
 	/** Handle a new state of the reads. */
@@ -403,98 +460,103 @@ export class PreferenceStore {
 		const sequence = this.poller.dataSequence ?? 0;
 		const fresh =
 			data !== null &&
-			this.saving === null &&
+			failure === null &&
+			!this.saving &&
 			sequence > this.barrier &&
 			sequence !== this.shownSequence;
 		if (!fresh) {
-			if (failure !== this.state.failure && this.saving === null)
-				this.publish({ failure });
+			if (failure !== this.state.failure) this.publish({ failure });
 			return;
 		}
 		this.shownSequence = sequence;
 		const doubt = this.doubt;
 		this.doubt = null;
+		// The service has no saved value, and this browser has old ones: they show, and the first
+		// save sends them.
+		const first = data.revision === 0 && this.legacy !== null;
 		if (doubt) {
-			// The read started after the change with the unknown result ended, so it says what
-			// that change did.
-			const ran = doubt.wanted[doubt.field] === data[doubt.field];
-			this.accept(data, {
-				[doubt.field]: { kind: ran ? "saved" : "unconfirmed" },
-			});
-			return;
-		}
-		if (data.revision === 0 && this.legacy) {
-			void this.migrate(data);
+			// The read started after the change ended, so it says what that change did.
+			const ran =
+				!doubt.refused && doubt.wanted[doubt.field] === data[doubt.field];
+			this.accept(
+				data,
+				doubt.silent
+					? {}
+					: {
+							[doubt.field]: {
+								kind: ran
+									? "saved"
+									: doubt.refused
+										? "elsewhere"
+										: "unconfirmed",
+							},
+						},
+			);
 			return;
 		}
 		this.accept(data);
+		if (first && !this.migrationTried) void this.migrate(this.fallback());
 	}
 
 	/**
 	 * First save: the service has no saved preferences, and this browser held a theme or a
 	 * language from before the service stored them. Send those values one time for this page.
-	 * The browser is done with the first save when the change reached the service, whatever the
-	 * service answered. A change that was not sent keeps the browser values on the screen, and
-	 * a later visit sends them.
+	 * The old values stay in the browser until the service saved them (a `200` answer) or a value
+	 * of the service has a revision above 0. After each other result they stay on the screen and
+	 * in the cookies, and a later visit sends them.
 	 */
-	private async migrate(read: OwnerPreferences): Promise<void> {
-		const legacy = this.legacy;
-		if (!legacy) return;
-		const wanted = { ...read, ...legacy };
-		if (this.migrationTried) {
-			this.accept(wanted);
-			return;
-		}
+	private async migrate(wanted: OwnerPreferences): Promise<void> {
 		this.migrationTried = true;
-		const result = await this.send("theme", wanted, wanted);
-		const sent =
-			result.ok ||
-			(result.failure.kind !== "offline" && result.failure.kind !== "not_sent");
-		if (sent) this.finishMigration();
-		// The browser values stay on the screen, and the owner can change them.
-		else if (this.running) this.accept(wanted);
-		// The first save is not a choice that the owner made now, so no control shows its state.
+		await this.send("theme", wanted);
+		// The first save is not a choice that the owner made now, so no control shows its result.
 		// A result that is not known keeps its state: the controls stay blocked until a read.
-		if (this.doubt === null && this.running)
+		if (this.doubt) this.doubt = { ...this.doubt, silent: true };
+		else if (this.running)
 			this.publish({ notes: { ...this.state.notes, theme: undefined } });
 	}
 
-	/** Mark the first save as done. The store then never reads the old cookie values again. */
-	private finishMigration(): void {
-		this.legacy = null;
-		writeStored(this.options.storage, PREFERENCES_MIGRATED_KEY, "1");
-	}
-
 	/**
-	 * Show preferences that the service gave: keep them as the last known value, apply them and
-	 * open the controls. `notes` replaces the save state of its controls.
+	 * Show a value that the service gave, and keep it as the last known value of this browser:
+	 * the local storage entry and the two cookies, which make the next document of the Worker
+	 * start with it. A value with a revision above 0 ends the first save: the store then never
+	 * reads the old cookie values again. `notes` replaces the save state of its controls.
 	 */
 	private accept(
 		shared: OwnerPreferences,
 		notes: ProfileState["notes"] = {},
 	): void {
-		// A service with saved preferences, or a browser without old values, needs no first save.
-		if (shared.revision > 0 || !this.legacy) this.finishMigration();
-		writeStored(
-			this.options.storage,
-			PREFERENCES_CACHE_KEY,
-			JSON.stringify(shared),
-		);
-		const first = !this.state.loaded;
+		this.stored = shared;
+		const { document, storage } = this.options;
+		if (shared.revision > 0) {
+			this.legacy = null;
+			writeStored(storage, PREFERENCES_MIGRATED_KEY, "1");
+		}
+		// While the first save is not done, the cookies keep the old values of this browser.
+		if (!this.legacy) {
+			writeStored(storage, PREFERENCES_CACHE_KEY, JSON.stringify(shared));
+			writeCookie(document, THEME_COOKIE, shared.theme);
+			writeCookie(
+				document,
+				LOCALE_COOKIE,
+				shared.language === "auto" ? null : shared.language,
+			);
+		}
+		// The old values of this browser show while the first save is not done.
+		const shown = this.fallback();
 		const same =
-			!first &&
+			this.state.loaded &&
 			this.state.failure === null &&
 			!this.state.busy &&
-			sameShared(shared, this.state.shared) &&
+			sameShared(shown, this.state.shared) &&
 			Object.keys(notes).length === 0;
 		// A read that changed nothing must not render the application again.
 		if (same) return;
-		this.show(shared, notes, true);
+		this.show(shown, notes, true);
 	}
 
 	/**
-	 * Show shared preferences and apply them. `loaded` marks them as a value of the service, which
-	 * also ends a read failure.
+	 * Show shared preferences on the screen. `loaded` marks them as a value of the service, which
+	 * also ends a read failure. The value does not enter the cookies or the local storage.
 	 */
 	private show(
 		shared: OwnerPreferences,
@@ -503,16 +565,23 @@ export class PreferenceStore {
 	): void {
 		const locale =
 			shared.language === "auto" ? this.browserLocale() : shared.language;
-		this.apply(shared, locale);
+		this.applyLook(shared, locale);
 		this.publish({
 			shared,
 			locale,
 			loaded,
 			...(loaded ? { failure: null } : {}),
-			// One shared control at a time has a save state, so an old "Saved" never stays beside
-			// a value that changed after it.
+			// Only the controls of the change that runs, or of the last result, have a save state,
+			// so an old "Saved" never stays beside a value that changed after it.
 			notes: {
 				...(this.state.notes.view ? { view: this.state.notes.view } : {}),
+				...(this.saving
+					? Object.fromEntries(
+							Object.entries(this.state.notes).filter(
+								([, note]) => note?.kind === "saving",
+							),
+						)
+					: {}),
 				...notes,
 			},
 		});
@@ -530,22 +599,12 @@ export class PreferenceStore {
 		);
 	}
 
-	/**
-	 * Apply preferences to the document, to its two cookies and to the formats. The cookies make
-	 * the next document of the Worker start with these values.
-	 */
-	private apply(shared: OwnerPreferences, locale: LocaleId): void {
-		const { document } = this.options;
-		const root = document.documentElement;
+	/** Show preferences on the document and set the formats to them. It stores nothing. */
+	private applyLook(shared: OwnerPreferences, locale: LocaleId): void {
+		const root = this.options.document.documentElement;
 		if (shared.theme === null) root.removeAttribute("data-vw-theme");
 		else root.setAttribute("data-vw-theme", shared.theme);
 		root.lang = locale;
-		writeCookie(document, THEME_COOKIE, shared.theme);
-		writeCookie(
-			document,
-			LOCALE_COOKIE,
-			shared.language === "auto" ? null : shared.language,
-		);
 		setFormatPreferences({ timeZone: shared.time_zone, locale });
 	}
 
@@ -565,10 +624,7 @@ export class PreferenceStore {
 	/** Keep a new state and tell the listeners. */
 	private publish(part: Partial<ProfileState>): void {
 		const next = { ...this.state, ...part };
-		this.state = {
-			...next,
-			busy: !next.loaded || this.saving !== null || this.doubt !== null,
-		};
+		this.state = { ...next, busy: !next.loaded || this.doubt !== null };
 		for (const listener of this.listeners) listener();
 	}
 }

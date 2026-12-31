@@ -94,9 +94,6 @@ export function deviceTimeZone(): string {
 /** Time zone that the owner selected. `null` for the time zone of the device. */
 let ownerZone: string | null = null;
 
-/** Time zone of the device at the last call of {@link setFormatPreferences}. */
-let deviceZone = deviceTimeZone();
-
 /** Language of the texts that a function makes without a translator, such as a zone name. */
 let language: LocaleId = DEFAULT_LOCALE_ID;
 
@@ -131,18 +128,23 @@ function clockOf(zone: string): Intl.DateTimeFormat | null {
 
 /**
  * Set the time zone and the language of each later format. `timeZone` is an IANA name, or `null`
- * for the time zone of the device. A name that this browser does not know counts as `null`. The
- * call also reads the time zone of the device again. The preferences store is the one caller in
- * the application, and it calls before the screens render.
+ * for the time zone of the device. A name that this browser does not know counts as `null`, and
+ * no text makes the call throw. Each format reads the time zone of the device again, so a device
+ * that moves to another zone shows the new one. The preferences store is the one caller in the
+ * application, and it calls before the screens render.
  */
 export function setFormatPreferences(next: {
 	readonly timeZone: string | null;
 	readonly locale: LocaleId;
 }): void {
-	deviceZone = deviceTimeZone();
 	ownerZone =
 		next.timeZone !== null && clockOf(next.timeZone) ? next.timeZone : null;
 	language = next.locale;
+}
+
+/** Tell if this browser knows a time zone name. It never throws, whatever the text. */
+export function knowsTimeZone(zone: string): boolean {
+	return clockOf(zone) !== null;
 }
 
 /** Time zone names that mean UTC as the choice of the owner. */
@@ -183,8 +185,7 @@ function wallClock(date: Date, zone: string): WallClock | null {
 /** Read the wall clock of `date` in the time zone of the owner, else of the device, else UTC. */
 function ownerClock(date: Date): WallClock {
 	return (
-		wallClock(date, ownerZone ?? deviceZone) ??
-		wallClock(date, deviceZone) ?? {
+		wallClock(date, ownerZone ?? deviceTimeZone()) ?? {
 			date: date.toISOString().slice(0, 10),
 			time: date.toISOString().slice(11, 16),
 			offset: 0,
@@ -243,7 +244,8 @@ export const formatUtcTime = formatTime;
  */
 export function formatZoneMark(at: number = Date.now()): string | null {
 	if (ownerZone === null) return null;
-	if (ownerZone === deviceZone && !UTC_ZONES.includes(ownerZone)) return null;
+	if (ownerZone === deviceTimeZone() && !UTC_ZONES.includes(ownerZone))
+		return null;
 	try {
 		const parts = new Intl.DateTimeFormat(language, {
 			timeZone: ownerZone,
@@ -284,8 +286,10 @@ const AGE_UNITS: readonly (readonly [Intl.RelativeTimeFormatUnit, number])[] = [
 /**
  * Show an instant as its distance from `now` in the language of the console, such as
  * "20 days ago" or "in 14 minutes". The unit is the largest one that has a whole part. A distance
- * below one minute shows as "now". An absent or bad instant shows as unknown. `now` is in
- * milliseconds since the epoch.
+ * below one minute shows as "now". From 24 hours, the count of days is the distance between the
+ * two calendar dates in the time zone of the owner, so "yesterday" is the date before today
+ * also on a day of 23 or 25 hours. Two instants of one date that are 24 hours apart show as
+ * hours. An absent or bad instant shows as unknown. `now` is in milliseconds since the epoch.
  */
 export function formatAge(
 	translator: Translator,
@@ -300,7 +304,18 @@ export function formatAge(
 	const seconds = (date.getTime() - now) / 1_000;
 	const unit = AGE_UNITS.find(([, size]) => Math.abs(seconds) >= size);
 	if (!unit) return format.format(0, "second");
-	return format.format(Math.trunc(seconds / unit[1]), unit[0]);
+	if (unit[0] !== "day")
+		return format.format(Math.trunc(seconds / unit[1]), unit[0]);
+	// "Yesterday" is a calendar day of the owner, and a day with a clock change has 23 or 25
+	// hours. So the day count is the distance between the two local dates.
+	const days = Math.round(
+		(Date.parse(ownerClock(date).date) -
+			Date.parse(ownerClock(new Date(now)).date)) /
+			86_400_000,
+	);
+	return days === 0
+		? format.format(Math.trunc(seconds / 3_600), "hour")
+		: format.format(days, "day");
 }
 
 /**
