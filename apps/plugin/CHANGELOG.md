@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.7.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.6.0...vaultwire-v1.7.0) (2026-12-31)
+
+
+### Features
+
+* **plugin:** redesign the settings tab with the design system (OAB-92.4) ([6a0b251](https://github.com/moisesmorillo/vaultwire/commit/6a0b251b1397f986c630be356aacc3e59d2ff077))
+* **plugin:** ship styles.css with the plugin (OAB-92.4) ([47db87b](https://github.com/moisesmorillo/vaultwire/commit/47db87b274495e0d0ac345646163c9f7f6436060))
+* **ui:** add interface languages and apply the design review rules (OAB-92) ([0effbf7](https://github.com/moisesmorillo/vaultwire/commit/0effbf7911671ec7730dc7f56745bef25fe51503))
+
+
+### Bug Fixes
+
+* **plugin:** correct the review findings of the settings tab (OAB-92.4) ([9b54a95](https://github.com/moisesmorillo/vaultwire/commit/9b54a95faa5ff4baa1d4fe446e7f07cfd7b9bfa5))
+* **plugin:** correct touch sizes, contrast and narrow layout of the settings tab (OAB-92.4) ([469a642](https://github.com/moisesmorillo/vaultwire/commit/469a6423b84109ad5e6a24b569c41cdd2ee61222))
+* **plugin:** match Obsidian control sizes and contrast in the settings tab (OAB-92.4) ([56759a7](https://github.com/moisesmorillo/vaultwire/commit/56759a7ea11106b25c34ed2695cd85326e7d69eb))
+
 ## [1.6.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.5.0...vaultwire-v1.6.0) (2026-12-15)
 
 
