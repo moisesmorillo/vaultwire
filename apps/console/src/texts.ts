@@ -251,38 +251,80 @@ export const TEXTS = defineCatalog(
 		"backups.failed.empty": "No failed exports.",
 
 		// Storage
-		"storage.title": "Blob cleanup",
+		"storage.title": "Storage",
 		"storage.lead":
-			"Review unreferenced blob inventory and run one bounded collection batch.",
-		"storage.observations": "Blob collection observations",
-		"storage.unreferenced": "Unreferenced blobs",
-		"storage.reclaimable": "Reclaimable bytes",
-		"storage.phase": "Run phase",
-		"storage.marked": "Marked blobs: {count}. Marked bytes: {bytes}.",
-		"storage.run": "Collection run",
-		"storage.dryRun":
-			"Dry run: {count} unreferenced blobs, {bytes} reclaimable.",
-		"storage.steps": "Collection steps",
-		"storage.step.inventory": "Inventory",
-		"storage.step.mark": "Mark",
-		"storage.step.delete": "Delete",
-		"storage.step.clear": "Clear",
-		"storage.markedCounts": "Marked counts: {count} blobs, {bytes}.",
-		"storage.delete.unknown":
-			"Delete outcome is unknown. Marks and publication remain blocked. An owner retry cannot clear this claim.",
-		"storage.delete.active":
-			"A delete request is active. Its claim stays until R2 reports settlement.",
-		"storage.failure.none": "No collection failure.",
-		"storage.failure.some": "Collection failed. Marks remain for a retry.",
-		"storage.collect": "Confirm or continue blob collection",
-		"storage.batch": "Each request and alarm handles one bounded batch.",
-		"storage.done": "One collection batch ran. The phase is {phase}.",
-		"storage.safety": "Collection safety",
-		"storage.safety.body":
-			"Backups are excluded. The mark fence protects published blobs.",
-		"storage.retry.title": "Blob collection is not available now",
+			"See what uses space, and free the space of files that nothing uses.",
+		"storage.free.value": "{bytes} to free",
+		"storage.free.files.one": "{count} unused file",
+		"storage.free.files.other": "{count} unused files",
+		"storage.free.what":
+			"An unused file is an attachment that no note and no kept version uses.",
+		"storage.free.action": "Free space",
+		"storage.none.title": "Nothing to free",
+		"storage.none.never": "No cleanup has run yet.",
+		"storage.last": "The last cleanup, {age}, freed {bytes} ({files}).",
+		"storage.files.one": "{count} file",
+		"storage.files.other": "{count} files",
+		"storage.run.title": "Freeing space",
+		"storage.run.checking": "The service checks which files are still in use.",
+		"storage.run.freed.one": "Freed {freed} of {count} file",
+		"storage.run.freed.other": "Freed {freed} of {count} files",
+		"storage.run.self":
+			"The service continues this cleanup by itself. You can leave this page.",
+		"storage.run.retry": "A step failed. The service tries it again by itself.",
+		"storage.stopped.title": "Cleanup stopped",
+		"storage.stopped.body":
+			"The service does not know if its last removal finished. To keep your files safe, it removes nothing more. Your notes do not change. A new cleanup cannot start from this page.",
+		"storage.stopped.uploads.one":
+			"Until this state is resolved, the service refuses the upload of an attachment that has the same content as the {count} file that the cleanup selected. Other uploads work.",
+		"storage.stopped.uploads.other":
+			"Until this state is resolved, the service refuses the upload of an attachment that has the same content as one of the {count} files that the cleanup selected. Other uploads work.",
+		"storage.usage": "What uses space",
+		"storage.usage.notes": "Notes and history",
+		"storage.usage.notes.help":
+			"The text of your notes and their kept versions. At the limit, the service accepts no new content.",
+		"storage.usage.attachments": "Attachments",
+		"storage.usage.attachments.help":
+			"Images, PDF files and other files that a note or a kept version uses. They have no limit. Above the warning level, the service tells you that the use is high.",
+		"storage.usage.backups": "Backups",
+		"storage.usage.backups.help":
+			"Each completed backup that the service recorded. The cleanup never removes a backup.",
+		"storage.usage.limit": "of {limit} limit",
+		"storage.usage.warning": "of {limit} warning level",
+		"storage.usage.backups.one": "{count} backup",
+		"storage.usage.backups.other": "{count} backups",
+		"storage.confirm.title": "Free {bytes}?",
+		"storage.confirm.removes.one":
+			"This removes {count} file that no note and no kept version uses.",
+		"storage.confirm.removes.other":
+			"This removes {count} files that no note and no kept version uses.",
+		"storage.confirm.keeps":
+			"Your notes, their history and your backups do not change.",
+		"storage.confirm.undo": "You cannot undo this.",
+		"storage.confirm.changed":
+			"The numbers changed while this window was open. Close it and read them again.",
+		"storage.started":
+			"The cleanup started. The service continues it by itself.",
+		"storage.done": "Cleanup complete. Freed {bytes}.",
+		"storage.details": "Details",
+		"storage.details.selected": "Files selected for removal",
+		"storage.details.selected.value": "{count} ({bytes})",
+		"storage.details.request": "Removal request",
+		"storage.delete.idle": "None open",
+		"storage.delete.active": "Open",
+		"storage.delete.unknown": "Result unknown",
+		"storage.details.step": "Last step",
+		"storage.failure.none": "No failure",
+		"storage.failure.some": "Failed. The selection stays for the next try.",
+		"storage.details.last": "Last cleanup",
+		"storage.details.next": "Run the next step now",
+		"storage.details.steps":
+			"A cleanup runs in small steps: it selects the unused files, then it removes them. The service runs one step each minute.",
+		"storage.details.safety":
+			"The cleanup looks only at attachment files and never at backups. It selects a file only when no note, no kept version and no running backup uses it. It makes this check one time, when it selects the file. From then until the removal, the service refuses each new use of that file.",
+		"storage.retry.title": "The storage facts are not available now",
 		"storage.retry.body":
-			"The inventory did not complete. Marks remain. Try again in a moment.",
+			"The service could not count the unused files. This read removed nothing. Try again in a moment.",
 
 		// Measurements
 		"measure.title": "Service measurements",
@@ -687,9 +729,9 @@ export const TEXTS = defineCatalog(
 		"measure.reason.not_observed": "not observed",
 		"measure.reason.invalid_state": "invalid state",
 		"measure.reason.storage_error": "storage error",
-		"storage.phase.idle": "idle",
-		"storage.phase.marking": "marking",
-		"storage.phase.deleting": "deleting",
+		"storage.phase.idle": "Not running",
+		"storage.phase.marking": "Selecting files",
+		"storage.phase.deleting": "Removing files",
 		"backups.kind.export_storage_unavailable":
 			"The export storage was not available.",
 		"backups.kind.export_limit_exceeded":
@@ -1108,39 +1150,83 @@ export const TEXTS = defineCatalog(
 			"backups.failed": "Exportaciones fallidas",
 			"backups.failed.empty": "No hay exportaciones fallidas.",
 
-			"storage.title": "Limpieza de blobs",
+			"storage.title": "Almacenamiento",
 			"storage.lead":
-				"Revisa el inventario de blobs sin referencia y ejecuta un lote acotado de recolección.",
-			"storage.observations": "Observaciones de la recolección de blobs",
-			"storage.unreferenced": "Blobs sin referencia",
-			"storage.reclaimable": "Bytes recuperables",
-			"storage.phase": "Fase de la ejecución",
-			"storage.marked": "Blobs marcados: {count}. Bytes marcados: {bytes}.",
-			"storage.run": "Ejecución de la recolección",
-			"storage.dryRun":
-				"Simulación: {count} blobs sin referencia, {bytes} recuperables.",
-			"storage.steps": "Pasos de la recolección",
-			"storage.step.inventory": "Inventario",
-			"storage.step.mark": "Marcar",
-			"storage.step.delete": "Eliminar",
-			"storage.step.clear": "Limpiar",
-			"storage.markedCounts": "Marcados: {count} blobs, {bytes}.",
-			"storage.delete.unknown":
-				"El resultado de la eliminación es desconocido. Las marcas y la publicación siguen bloqueadas. Un reintento tuyo no puede liberar este bloqueo.",
-			"storage.delete.active":
-				"Hay una solicitud de eliminación activa. Su bloqueo sigue hasta que R2 informe el cierre.",
-			"storage.failure.none": "Sin fallos de recolección.",
+				"Mira qué ocupa espacio y libera el espacio de los archivos que nada usa.",
+			"storage.free.value": "{bytes} por liberar",
+			"storage.free.files.one": "{count} archivo sin uso",
+			"storage.free.files.other": "{count} archivos sin uso",
+			"storage.free.what":
+				"Un archivo sin uso es un adjunto que ninguna nota y ninguna versión guardada usa.",
+			"storage.free.action": "Liberar espacio",
+			"storage.none.title": "Nada por liberar",
+			"storage.none.never": "Todavía no se ha hecho ninguna limpieza.",
+			"storage.last": "La última limpieza, {age}, liberó {bytes} ({files}).",
+			"storage.files.one": "{count} archivo",
+			"storage.files.other": "{count} archivos",
+			"storage.run.title": "Liberando espacio",
+			"storage.run.checking":
+				"El servicio comprueba qué archivos siguen en uso.",
+			"storage.run.freed.one": "Liberados {freed} de {count} archivo",
+			"storage.run.freed.other": "Liberados {freed} de {count} archivos",
+			"storage.run.self":
+				"El servicio continúa esta limpieza solo. Puedes salir de esta página.",
+			"storage.run.retry":
+				"Un paso falló. El servicio lo intenta de nuevo solo.",
+			"storage.stopped.title": "Limpieza detenida",
+			"storage.stopped.body":
+				"El servicio no sabe si su última eliminación terminó. Para proteger tus archivos, no elimina nada más. Tus notas no cambian. Desde esta página no se puede iniciar otra limpieza.",
+			"storage.stopped.uploads.one":
+				"Hasta que este estado se resuelva, el servicio rechaza la subida de un adjunto con el mismo contenido que el {count} archivo que la limpieza seleccionó. Las demás subidas funcionan.",
+			"storage.stopped.uploads.other":
+				"Hasta que este estado se resuelva, el servicio rechaza la subida de un adjunto con el mismo contenido que uno de los {count} archivos que la limpieza seleccionó. Las demás subidas funcionan.",
+			"storage.usage": "Qué ocupa espacio",
+			"storage.usage.notes": "Notas e historial",
+			"storage.usage.notes.help":
+				"El texto de tus notas y sus versiones guardadas. En el límite, el servicio no acepta contenido nuevo.",
+			"storage.usage.attachments": "Adjuntos",
+			"storage.usage.attachments.help":
+				"Imágenes, archivos PDF y otros archivos que una nota o una versión guardada usa. No tienen límite. Por encima del nivel de aviso, el servicio te dice que el uso es alto.",
+			"storage.usage.backups": "Copias de seguridad",
+			"storage.usage.backups.help":
+				"Cada copia de seguridad completa que el servicio registró. La limpieza nunca elimina una copia de seguridad.",
+			"storage.usage.limit": "de {limit} de límite",
+			"storage.usage.warning": "de {limit} de nivel de aviso",
+			"storage.usage.backups.one": "{count} copia",
+			"storage.usage.backups.other": "{count} copias",
+			"storage.confirm.title": "¿Liberar {bytes}?",
+			"storage.confirm.removes.one":
+				"Esto elimina {count} archivo que ninguna nota y ninguna versión guardada usa.",
+			"storage.confirm.removes.other":
+				"Esto elimina {count} archivos que ninguna nota y ninguna versión guardada usa.",
+			"storage.confirm.keeps":
+				"Tus notas, su historial y tus copias de seguridad no cambian.",
+			"storage.confirm.undo": "No puedes deshacer esto.",
+			"storage.confirm.changed":
+				"Los números cambiaron mientras esta ventana estaba abierta. Ciérrala y léelos de nuevo.",
+			"storage.started": "La limpieza empezó. El servicio la continúa solo.",
+			"storage.done": "Limpieza completa. Se liberaron {bytes}.",
+			"storage.details": "Detalles",
+			"storage.details.selected": "Archivos seleccionados para eliminar",
+			"storage.details.selected.value": "{count} ({bytes})",
+			"storage.details.request": "Solicitud de eliminación",
+			"storage.delete.idle": "Ninguna abierta",
+			"storage.delete.active": "Abierta",
+			"storage.delete.unknown": "Resultado desconocido",
+			"storage.details.step": "Último paso",
+			"storage.failure.none": "Sin fallos",
 			"storage.failure.some":
-				"La recolección falló. Las marcas se conservan para un reintento.",
-			"storage.collect": "Confirmar o continuar la recolección de blobs",
-			"storage.batch": "Cada solicitud y cada alarma procesa un lote acotado.",
-			"storage.done": "Se ejecutó un lote de recolección. La fase es {phase}.",
-			"storage.safety": "Seguridad de la recolección",
-			"storage.safety.body":
-				"Las copias quedan excluidas. La barrera de marcas protege los blobs publicados.",
-			"storage.retry.title": "La limpieza de blobs no está disponible ahora",
+				"Falló. La selección se conserva para el siguiente intento.",
+			"storage.details.last": "Última limpieza",
+			"storage.details.next": "Ejecutar el siguiente paso ahora",
+			"storage.details.steps":
+				"Una limpieza avanza en pasos pequeños: selecciona los archivos sin uso y después los elimina. El servicio ejecuta un paso cada minuto.",
+			"storage.details.safety":
+				"La limpieza solo mira los adjuntos y nunca las copias de seguridad. Selecciona un archivo solo cuando ninguna nota, ninguna versión guardada y ninguna copia en curso lo usa. Hace esta comprobación una vez, cuando selecciona el archivo. Desde entonces hasta la eliminación, el servicio rechaza cada uso nuevo de ese archivo.",
+			"storage.retry.title":
+				"Los datos de almacenamiento no están disponibles ahora",
 			"storage.retry.body":
-				"El inventario no terminó. Las marcas se conservan. Reintenta en un momento.",
+				"El servicio no pudo contar los archivos sin uso. Esta lectura no eliminó nada. Inténtalo de nuevo en un momento.",
 
 			"measure.title": "Mediciones del servicio",
 			"measure.fresh": "Reciente",
@@ -1561,9 +1647,9 @@ export const TEXTS = defineCatalog(
 			"measure.reason.not_observed": "sin observación",
 			"measure.reason.invalid_state": "estado no válido",
 			"measure.reason.storage_error": "error de almacenamiento",
-			"storage.phase.idle": "en reposo",
-			"storage.phase.marking": "marcado",
-			"storage.phase.deleting": "eliminación",
+			"storage.phase.idle": "Sin actividad",
+			"storage.phase.marking": "Seleccionando archivos",
+			"storage.phase.deleting": "Eliminando archivos",
 			"backups.kind.export_storage_unavailable":
 				"El almacenamiento de exportaciones no estaba disponible.",
 			"backups.kind.export_limit_exceeded": "La exportación superó su límite.",

@@ -639,6 +639,8 @@ interface ConfirmProps {
 	 * then shows this text and has no confirm button, so the owner must read the current facts.
 	 */
 	invalid?: string;
+	/** More sentences below `body`, each in its own paragraph. */
+	notes?: readonly string[];
 }
 
 /**
@@ -656,6 +658,9 @@ export function ConfirmDialog(props: ConfirmProps): JSX.Element {
 	return (
 		<Dialog title={props.title} onClose={props.onClose} restore={props.restore}>
 			<p>{props.body}</p>
+			{props.notes?.map((note) => (
+				<p key={note}>{note}</p>
+			))}
 			<FailureNotice failure={props.failure} unverified={props.unverified} />
 			{invalid ? (
 				<p class="vw-notice vw-notice--warning" role="alert">

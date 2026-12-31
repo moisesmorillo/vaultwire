@@ -26,7 +26,7 @@ const SCREENS = [
 	["/owner", "/clients", "Overview"],
 	["/owner/clients", "/clients", "Connected clients"],
 	["/owner/exports", "/exports", "Packed baseline exports"],
-	["/owner/blob-gc", "/blob-gc", "Blob cleanup"],
+	["/owner/blob-gc", "/blob-gc", "Storage"],
 	["/owner/measurements", "/measurements", "Service measurements"],
 	["/owner/memory", "/memory", "Memory"],
 	["/owner/memory/records?scope=general", "/memory/records", "Memories"],
@@ -152,14 +152,16 @@ describe("refused reads", () => {
 		expect(byRole("alert").textContent).toContain("This page does not exist");
 	});
 
-	it("says that marks remain when blob collection is not available", async () => {
+	it("says that the read removed nothing when the storage facts are not available", async () => {
 		const server = fakeServer();
 		server.onRead("/blob-gc", () => refused("blob_gc_unavailable", 503));
 		await mount("/owner/blob-gc", { server });
 		const alert = byRole("alert");
-		expect(alert.textContent).toContain("Blob collection is not available now");
 		expect(alert.textContent).toContain(
-			"The inventory did not complete. Marks remain. Try again in a moment.",
+			"The storage facts are not available now",
+		);
+		expect(alert.textContent).toContain(
+			"The service could not count the unused files. This read removed nothing. Try again in a moment.",
 		);
 	});
 });

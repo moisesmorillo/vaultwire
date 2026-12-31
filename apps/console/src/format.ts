@@ -37,6 +37,20 @@ export function formatSize(translator: Translator, bytes: number): string {
 	});
 }
 
+/**
+ * Show the size of a store or of a limit: decimal gigabytes with one decimal from one gigabyte,
+ * else the megabytes of {@link formatBytes}.
+ */
+export function formatStorage(translator: Translator, bytes: number): string {
+	if (bytes < 1_000_000_000) return formatBytes(translator, bytes);
+	const value = new Intl.NumberFormat(translator.locale, {
+		minimumFractionDigits: 1,
+		maximumFractionDigits: 1,
+		useGrouping: false,
+	}).format(bytes / 1_000_000_000);
+	return translator.t("common.gigabytes", { value });
+}
+
 /** Show a count. From one thousand, the text is thousands with at most one decimal. */
 export function formatCount(count: number): string {
 	if (count < 1_000) return String(count);
