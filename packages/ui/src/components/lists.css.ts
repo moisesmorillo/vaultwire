@@ -3,7 +3,9 @@
  * paging control and the metric row above a table.
  *
  * On a phone the metrics are one row of equal columns, with the label above the value. The
- * help text of a phone shows below the complete row, so it covers no help button.
+ * help text of a phone shows below the complete row, so it covers no help button. The note
+ * below the metrics does not show on a phone, so the first row starts higher. The note stays in
+ * the page for a screen reader, and the table starts at the line below the metrics.
  *
  * A row table (`.vw-table--rows`) is a table on a wide window. At 700 px and below each row is
  * a card of two lines: the icon, the name and the end cell on line 1, and the facts in small
@@ -53,6 +55,8 @@ export const LISTS_CSS = `.vw-table--rows .vw-cell-head{text-align:left;font-wei
 .vw-tip.is-closed .vw-tip-text{display:none}
 @media (min-width:701px){.vw-metric:last-child:not(:first-child) .vw-tip-text{left:auto;right:var(--vw-cell-x)}}
 @media (max-width:700px){.vw-table--rows thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.vw-metrics+.vw-note{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.vw-metrics+.vw-note+.vw-table-wrap{margin-top:-1px}
 .vw-table--rows,.vw-table--rows tbody{display:block}
 .vw-table--rows tbody tr{display:flex;flex-wrap:wrap;align-items:center;min-height:var(--vw-tap);padding:9px var(--vw-cell-x);border-top:1px solid var(--vw-hair)}
 .vw-table--rows tbody tr:before{content:'';order:2;flex:0 0 100%;height:0}
