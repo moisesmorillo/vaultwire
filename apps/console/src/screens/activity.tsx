@@ -1,6 +1,7 @@
 /**
  * Activity screen: the changes of the vault newest first, with the client of each change, the
- * filters by client, folder and path, and for one change its facts and the diff of its text. The
+ * filters by client, folder and path that apply without a button, and for one change its facts
+ * and the diff of its text. The
  * detail opens in a modal window above the list: a wide window in the center of a desktop, and
  * the full screen of a phone.
  *
@@ -12,7 +13,7 @@ import type { ApiResult } from "@console/api";
 import { useConsole } from "@console/context";
 import { type DiffLine, type LineDiff, lineDiff } from "@console/diff";
 import { formatCount, formatSize, formatUtcDateTime } from "@console/format";
-import { useLive } from "@console/hooks";
+import { type Live, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
 import { boundedLoad } from "@console/poller";
 import { type Route, rowsOf } from "@console/router";
@@ -56,6 +57,11 @@ type ActivityRoute = Extract<Route, { screen: "activity" }>;
 
 /** Data of one load of the screen. */
 interface ActivityData {
+	/**
+	 * Name of the filters, the range and the page size of `page`. The screen keeps the data of
+	 * the earlier name while a new one loads, so the data says what it belongs to.
+	 */
+	range: string;
 	/** One page of changes. */
 	page: OwnerActivityPage;
 	/**
@@ -472,115 +478,275 @@ function clientChoices(
 	);
 }
 
+/** Milliseconds between the last key in a text filter and the read with that filter. */
+export const FILTER_WAIT = 300;
+
+/** The values of the three filter controls. An empty text is a filter that is not set. */
+interface FilterValues {
+	/** Client ID of the client filter. */
+	readonly client: string;
+	/** Folder of the folder filter, as the owner wrote it. */
+	readonly folder: string;
+	/** Text that the path must contain, as the owner wrote it. */
+	readonly query: string;
+}
+
+/** Give the filter values of a route. */
+function filtersOf(route: ActivityRoute): FilterValues {
+	return {
+		client: route.client ?? "",
+		folder: route.folder ?? "",
+		query: route.query ?? "",
+	};
+}
+
+/** Tell if a route has a filter. A range and a page size are not filters. */
+function isFiltered(route: ActivityRoute): boolean {
+	return (
+		route.client !== undefined ||
+		route.folder !== undefined ||
+		route.query !== undefined
+	);
+}
+
 /**
- * The filter form. It starts with the filters of the URL, and a submit puts new ones there. It
- * never changes a value: a value with a hidden or direction character stays as it is, and a
- * sentence below the form shows the value with its codes.
+ * Give the focus to a filter control that never leaves the page: the control that opens the
+ * filters of a phone, or the client filter of a wide window, where the first one does not show
+ * and cannot hold the focus.
  */
-function Filters(props: {
+function focusFilters(form: HTMLElement | null): void {
+	const toggle = form?.querySelector<HTMLElement>(".vw-filter-toggle");
+	toggle?.focus();
+	if (document.activeElement !== toggle)
+		form?.querySelector<HTMLElement>("select")?.focus();
+}
+
+/** The result of the last filter change, for the live region of the filters. */
+interface FilterResult {
+	/** Number of the result. A new number is a new sentence for a screen reader. */
+	readonly id: number;
+	/** The sentence. */
+	readonly text: string;
+}
+
+/** Properties of the filter form. */
+interface FiltersProps {
+	/** Route of the screen. It holds the filters that the list shows. */
 	route: ActivityRoute;
+	/** Choices of the client filter. */
 	choices: readonly ClientChoice[];
-}): JSX.Element {
+	/** Result of the last filter change. `null` before the first one. */
+	result: FilterResult | null;
+	/** Remove each filter of the route and move the focus to a control that stays. */
+	onClear(): void;
+}
+
+/**
+ * The filter form. It has no button to apply: the client filter applies at once, and a text
+ * filter applies {@link FILTER_WAIT} milliseconds after the last key, or at once on Enter. A new
+ * filter replaces the history entry and starts at the newest change. The controls follow the URL
+ * when another action changes it, for example Back. The form never changes a value: a value with
+ * a hidden or direction character stays as it is, and a sentence below the form shows the value
+ * with its codes. A phone folds the fields into one control. The form stays mounted while the
+ * list changes, so the focus stays in a field.
+ */
+function Filters(props: FiltersProps): JSX.Element {
 	const { navigate } = useConsole();
 	const translator = useTranslator();
 	const { route } = props;
-	const [client, setClient] = useState(route.client ?? "");
-	const [folder, setFolder] = useState(route.folder ?? "");
-	const [query, setQuery] = useState(route.query ?? "");
+	const [values, setValues] = useState(() => filtersOf(route));
+	const [open, setOpen] = useState(false);
+	// The values of the controls now, for the timer, which runs after a later render.
+	const draft = useRef(values);
+	// The values that the route got from this form. Other values in the route came from outside.
+	const applied = useRef(values);
+	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const id = useId();
-	const filtered =
-		route.client !== undefined ||
-		route.folder !== undefined ||
-		route.query !== undefined;
+	/** Stop the wait of a text filter. */
+	const stop = () => {
+		if (timer.current !== null) clearTimeout(timer.current);
+		timer.current = null;
+	};
+	/** Put the values of the controls in the URL now, when they differ from the ones there. */
+	const apply = () => {
+		stop();
+		const next = draft.current;
+		const last = applied.current;
+		if (
+			next.client === last.client &&
+			next.folder === last.folder &&
+			next.query === last.query
+		)
+			return;
+		applied.current = next;
+		// New filters start at the newest change and close the open detail. A filter is literal:
+		// the form sends each value as the owner wrote it.
+		navigate(
+			{
+				screen: "activity",
+				client: next.client || undefined,
+				folder: next.folder || undefined,
+				query: next.query || undefined,
+				size: route.size,
+			},
+			{ replace: true },
+		);
+	};
+	const applyRef = useRef(apply);
+	applyRef.current = apply;
+	/** Keep a new value of one control. */
+	const change = (part: Partial<FilterValues>) => {
+		draft.current = { ...draft.current, ...part };
+		setValues(draft.current);
+	};
+	/** Keep a new text and start the wait again. */
+	const write = (part: Partial<FilterValues>) => {
+		change(part);
+		stop();
+		timer.current = setTimeout(() => applyRef.current(), FILTER_WAIT);
+	};
+	/** Apply a text filter at once on Enter. Enter that ends a text composition is not one. */
+	const onKey = (event: KeyboardEvent) => {
+		if (event.key !== "Enter" || event.isComposing) return;
+		event.preventDefault();
+		apply();
+	};
+	const { client, folder, query } = filtersOf(route);
+	useEffect(() => {
+		const last = applied.current;
+		if (
+			client === last.client &&
+			folder === last.folder &&
+			query === last.query
+		)
+			return;
+		// Another action changed the filters of the URL: Back, a link, or the clear control.
+		if (timer.current !== null) clearTimeout(timer.current);
+		timer.current = null;
+		applied.current = { client, folder, query };
+		draft.current = applied.current;
+		setValues(applied.current);
+	}, [client, folder, query]);
+	useEffect(
+		() => () => {
+			if (timer.current !== null) clearTimeout(timer.current);
+		},
+		[],
+	);
+	const fields = [
+		{ name: "client", label: "activity.filter.client", value: values.client },
+		{ name: "folder", label: "activity.filter.folder", value: values.folder },
+		{ name: "query", label: "activity.filter.query", value: values.query },
+	] as const;
+	const active = fields.filter((field) => field.value !== "").length;
 	/** Id of the warning of one field. `undefined` when its value has no hidden character. */
 	const warning = (name: string, value: string) =>
 		safePath(value).hidden ? `${id}-${name}-hidden` : undefined;
-	const fields = [
-		{ name: "client", label: "activity.filter.client", value: client },
-		{ name: "folder", label: "activity.filter.folder", value: folder },
-		{ name: "query", label: "activity.filter.query", value: query },
-	] as const;
 	return (
+		// biome-ignore lint/a11y/useSemanticElements: a form keeps the submit event, and the role also names the landmark in a browser without the search element.
 		<form
 			class="vw-filters"
+			role="search"
 			aria-label={translator.t("activity.filters")}
 			onSubmit={(event) => {
 				event.preventDefault();
-				// New filters start at the newest change and close the open detail.
-				navigate({
-					screen: "activity",
-					client: client || undefined,
-					// A filter is literal: the form sends each value as the owner wrote it.
-					folder: folder || undefined,
-					query: query || undefined,
-					size: route.size,
-				});
+				apply();
 			}}
 		>
-			<div class="vw-field">
-				<label for={`${id}-client`}>
-					{translator.t("activity.filter.client")}
-				</label>
-				<select
-					id={`${id}-client`}
-					class="vw-select"
-					value={client}
-					aria-describedby={warning("client", client)}
-					onChange={(event) => setClient(event.currentTarget.value)}
-				>
-					<option value="">{translator.t("activity.filter.client.all")}</option>
-					{props.choices.map((choice) => (
-						<option key={choice.id} value={choice.id}>
-							{choice.name}
+			<Button
+				class="vw-btn vw-btn--outline vw-filter-toggle"
+				aria-expanded={open ? "true" : "false"}
+				aria-controls={`${id}-panel`}
+				aria-describedby={active > 0 ? `${id}-count` : undefined}
+				onClick={() => setOpen(!open)}
+			>
+				<Icon name="next" />
+				{translator.t("activity.filters")}
+			</Button>
+			<div
+				id={`${id}-panel`}
+				class="vw-filter-panel"
+				data-open={open ? "true" : "false"}
+			>
+				<div class="vw-field">
+					<label for={`${id}-client`}>
+						{translator.t("activity.filter.client")}
+					</label>
+					<select
+						id={`${id}-client`}
+						class="vw-select"
+						value={values.client}
+						aria-describedby={warning("client", values.client)}
+						onChange={(event) => {
+							change({ client: event.currentTarget.value });
+							apply();
+						}}
+					>
+						<option value="">
+							{translator.t("activity.filter.client.all")}
 						</option>
-					))}
-				</select>
+						{props.choices.map((choice) => (
+							<option key={choice.id} value={choice.id}>
+								{choice.name}
+							</option>
+						))}
+					</select>
+				</div>
+				<div class="vw-field">
+					<label for={`${id}-folder`}>
+						{translator.t("activity.filter.folder")}
+					</label>
+					<input
+						id={`${id}-folder`}
+						class="vw-input"
+						type="text"
+						autocomplete="off"
+						spellcheck={false}
+						maxLength={OWNER_ACTIVITY_LIMITS.filterChars}
+						value={values.folder}
+						aria-describedby={warning("folder", values.folder)}
+						onInput={(event) => write({ folder: event.currentTarget.value })}
+						onKeyDown={onKey}
+					/>
+				</div>
+				<div class="vw-field">
+					<label for={`${id}-query`}>
+						{translator.t("activity.filter.query")}
+					</label>
+					<input
+						id={`${id}-query`}
+						class="vw-input"
+						type="text"
+						autocomplete="off"
+						spellcheck={false}
+						maxLength={OWNER_ACTIVITY_LIMITS.filterChars}
+						value={values.query}
+						aria-describedby={warning("query", values.query)}
+						onInput={(event) => write({ query: event.currentTarget.value })}
+						onKeyDown={onKey}
+					/>
+				</div>
 			</div>
-			<div class="vw-field">
-				<label for={`${id}-folder`}>
-					{translator.t("activity.filter.folder")}
-				</label>
-				<input
-					id={`${id}-folder`}
-					class="vw-input"
-					type="text"
-					autocomplete="off"
-					spellcheck={false}
-					maxLength={OWNER_ACTIVITY_LIMITS.filterChars}
-					value={folder}
-					aria-describedby={warning("folder", folder)}
-					onInput={(event) => setFolder(event.currentTarget.value)}
-				/>
-			</div>
-			<div class="vw-field">
-				<label for={`${id}-query`}>
-					{translator.t("activity.filter.query")}
-				</label>
-				<input
-					id={`${id}-query`}
-					class="vw-input"
-					type="text"
-					autocomplete="off"
-					spellcheck={false}
-					maxLength={OWNER_ACTIVITY_LIMITS.filterChars}
-					value={query}
-					aria-describedby={warning("query", query)}
-					onInput={(event) => setQuery(event.currentTarget.value)}
-				/>
-			</div>
-			<div class="vw-row vw-row--wrap">
-				<Button type="submit" class="vw-btn vw-btn--outline">
-					{translator.t("activity.filter.apply")}
-				</Button>
-				{filtered ? (
-					<Link
-						route={{ screen: "activity", size: route.size }}
+			{active > 0 ? (
+				<div class="vw-filter-tools">
+					<span id={`${id}-count`} class="vw-filter-count">
+						{translator.plural("activity.filter.active", active)}
+					</span>
+					<Button
 						class="vw-btn vw-btn--link"
+						onClick={() => {
+							// A text that still waits is not in the URL, so the form drops it here.
+							stop();
+							applied.current = { client: "", folder: "", query: "" };
+							draft.current = applied.current;
+							setValues(applied.current);
+							props.onClear();
+						}}
 					>
 						{translator.t("activity.filter.clear")}
-					</Link>
-				) : null}
-			</div>
+					</Button>
+				</div>
+			) : null}
 			{fields.map((field) => {
 				const mark = warning(field.name, field.value);
 				return mark ? (
@@ -593,6 +759,11 @@ function Filters(props: {
 					</p>
 				) : null;
 			})}
+			<p class="vw-sr" role="status" aria-live="polite">
+				{props.result ? (
+					<span key={props.result.id}>{props.result.text}</span>
+				) : null}
+			</p>
 		</form>
 	);
 }
@@ -600,6 +771,24 @@ function Filters(props: {
 /** Tell if the current history entry is a detail that opened from the list. See `navigate`. */
 function openedFromList(): boolean {
 	return (history.state as { opened?: boolean } | null)?.opened === true;
+}
+
+/**
+ * Say why a page has no change: no match in this range while older changes exist, no match for
+ * the filters, or an empty history.
+ */
+function emptyText(
+	translator: Translator,
+	page: OwnerActivityPage,
+	filtered: boolean,
+): string {
+	return translator.t(
+		page.next_before !== null
+			? "activity.range.empty"
+			: filtered
+				? "activity.empty.filtered"
+				: "activity.empty",
+	);
 }
 
 /** Properties of the change list. */
@@ -610,6 +799,14 @@ interface FeedProps {
 	range: string;
 	/** Newest page that the poll gave. */
 	page: OwnerActivityPage;
+	/**
+	 * True while `page` belongs to earlier filters or an earlier range and the read of the
+	 * current ones runs. The list then shows dimmed, and assistive technology hears that it
+	 * changes. It still takes input, so a control of the list that has the focus keeps it.
+	 */
+	busy: boolean;
+	/** Remove each filter. The empty result of a filter offers it. */
+	onClear(): void;
 }
 
 /**
@@ -628,10 +825,7 @@ function Feed(props: FeedProps): JSX.Element {
 	else if (held.current === null || held.current.range !== range)
 		held.current = { range, page };
 	const shown = held.current?.page ?? page;
-	const filtered =
-		route.client !== undefined ||
-		route.folder !== undefined ||
-		route.query !== undefined;
+	const filtered = isFiltered(route);
 	const filters = {
 		client: route.client,
 		folder: route.folder,
@@ -655,17 +849,16 @@ function Feed(props: FeedProps): JSX.Element {
 	const replaces = route.seq !== undefined;
 	const opened = replaces ? openedFromList() : true;
 	return (
-		<div class="vw-wrap">
+		<div class="vw-wrap vw-feed" aria-busy={props.busy ? "true" : "false"}>
 			{empty ? (
-				<p class="vw-empty">
-					{translator.t(
-						older
-							? "activity.range.empty"
-							: filtered
-								? "activity.empty.filtered"
-								: "activity.empty",
-					)}
-				</p>
+				<div class="vw-empty">
+					<p>{emptyText(translator, shown, filtered)}</p>
+					{filtered ? (
+						<Button class="vw-btn vw-btn--outline" onClick={props.onClear}>
+							{translator.t("activity.filter.clear")}
+						</Button>
+					) : null}
+				</div>
 			) : (
 				<>
 					<Metrics
@@ -822,9 +1015,14 @@ export function ActivityScreen({
 			if (!page.ok) return page;
 			return {
 				ok: true,
-				data: { page: page.data, clients: clients.ok ? clients.data : null },
+				data: {
+					range,
+					page: page.data,
+					clients: clients.ok ? clients.data : null,
+				},
 			};
 		},
+		true,
 	);
 	const detail = useDetail(seq);
 	const closeRoute: ActivityRoute = { ...route, seq: undefined };
@@ -837,10 +1035,45 @@ export function ActivityScreen({
 		else navigate(closeRoute, { replace: true });
 	};
 	const { state } = live;
+	const fresh = state.data?.range === range;
+	// The rows of earlier filters stay only while the read of the current ones runs. After a
+	// failure of that read, the screen shows the failure and no row of other filters.
+	const shown: Live<ActivityData> =
+		fresh || state.failure === null
+			? live
+			: { ...live, state: { ...state, data: null } };
 	const refused =
-		state.data === null &&
+		shown.state.data === null &&
 		state.failure?.kind === "refused" &&
 		state.failure.status === 400;
+	const filtered = isFiltered(route);
+	const form = useRef<HTMLDivElement>(null);
+	/** Remove each filter, in a new history entry, so Back shows the filters again. */
+	const clear = () => {
+		if (filtered) navigate({ screen: "activity", size: route.size });
+		focusFilters(form.current);
+	};
+	// The live region says the result of each filter change, and not the first load or a poll.
+	const said = useRef(filterKey);
+	const waits = useRef(false);
+	if (said.current !== filterKey) {
+		said.current = filterKey;
+		waits.current = true;
+	}
+	const [result, setResult] = useState<FilterResult | null>(null);
+	const page = fresh ? (state.data?.page ?? null) : null;
+	useEffect(() => {
+		if (!waits.current || page === null) return;
+		waits.current = false;
+		const count = page.entries.length;
+		setResult((last) => ({
+			id: (last?.id ?? 0) + 1,
+			text:
+				count > 0
+					? translator.plural("activity.filter.results", count)
+					: emptyText(translator, page, filtered),
+		}));
+	}, [page, filtered, translator]);
 	return (
 		<>
 			<Heading
@@ -849,17 +1082,20 @@ export function ActivityScreen({
 				live={live}
 			/>
 			{/* The form is outside the data area, so a failed read keeps the filters on screen. */}
-			<Filters
-				key={filterKey}
-				route={route}
-				choices={clientChoices(translator, state.data, route.client)}
-			/>
+			<div ref={form}>
+				<Filters
+					route={route}
+					choices={clientChoices(translator, state.data, route.client)}
+					result={result}
+					onClear={clear}
+				/>
+			</div>
 			{refused ? (
 				<p class="vw-notice vw-notice--danger" role="alert">
 					{translator.t("activity.filter.refused")}
 				</p>
 			) : (
-				<Loaded live={live}>
+				<Loaded live={shown}>
 					{(data) => {
 						const opened =
 							seq === undefined
@@ -872,7 +1108,13 @@ export function ActivityScreen({
 						});
 						return (
 							<>
-								<Feed route={route} range={range} page={data.page} />
+								<Feed
+									route={route}
+									range={range}
+									page={data.page}
+									busy={!fresh}
+									onClear={clear}
+								/>
 								{seq === undefined ? null : (
 									<Dialog
 										title={opened ? safePath(opened.path).text : fallback}

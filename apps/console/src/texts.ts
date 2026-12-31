@@ -648,7 +648,10 @@ export const TEXTS = defineCatalog(
 		"activity.filter.client.all": "All clients",
 		"activity.filter.folder": "Folder",
 		"activity.filter.query": "Path contains",
-		"activity.filter.apply": "Apply filters",
+		"activity.filter.active.one": "{count} active",
+		"activity.filter.active.other": "{count} active",
+		"activity.filter.results.one": "{count} change on this page.",
+		"activity.filter.results.other": "{count} changes on this page.",
 		"activity.filter.clear": "Clear filters",
 		"activity.list": "Changes",
 		"activity.column.change": "Note or file",
@@ -662,7 +665,7 @@ export const TEXTS = defineCatalog(
 		"activity.filter.hidden":
 			"The filter “{field}” holds characters that do not show: {value}",
 		"activity.filter.refused":
-			"The server did not accept these filters. Change the filters and apply them again.",
+			"The server did not accept these filters. Change a filter.",
 		"activity.detail.more": "Details",
 		"activity.diff.ending.added":
 			"The new text ends with a line feed. The old text did not.",
@@ -1387,7 +1390,10 @@ export const TEXTS = defineCatalog(
 			"activity.filter.client.all": "Todos los clientes",
 			"activity.filter.folder": "Carpeta",
 			"activity.filter.query": "La ruta contiene",
-			"activity.filter.apply": "Aplicar filtros",
+			"activity.filter.active.one": "{count} activo",
+			"activity.filter.active.other": "{count} activos",
+			"activity.filter.results.one": "{count} cambio en esta página.",
+			"activity.filter.results.other": "{count} cambios en esta página.",
 			"activity.filter.clear": "Quitar filtros",
 			"activity.list": "Cambios",
 			"activity.column.change": "Nota o archivo",
@@ -1401,7 +1407,7 @@ export const TEXTS = defineCatalog(
 			"activity.filter.hidden":
 				"El filtro «{field}» contiene caracteres que no se ven: {value}",
 			"activity.filter.refused":
-				"El servidor no aceptó estos filtros. Cambia los filtros y aplícalos de nuevo.",
+				"El servidor no aceptó estos filtros. Cambia un filtro.",
 			"activity.detail.more": "Detalles",
 			"activity.diff.ending.added":
 				"El texto nuevo termina con un salto de línea. El texto anterior no.",
