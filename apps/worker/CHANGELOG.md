@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.34.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.33.2...worker-v2.34.0) (2026-12-31)
+
+
+### Features
+
+* **worker:** add schema 23 with the measurement hours table (OAB-127.2) ([e6eef54](https://github.com/moisesmorillo/vaultwire/commit/e6eef54f788413699942a1a175530472e7370d14))
+* **worker:** add the owner read of the measurement history (OAB-127.2) ([fa38aea](https://github.com/moisesmorillo/vaultwire/commit/fa38aea2f5c91fd328ab2ba439e47255b25ae9d2))
+* **worker:** record and prune measurement hours (OAB-127.2) ([066650f](https://github.com/moisesmorillo/vaultwire/commit/066650f1508a68faec3707328147425cabc56653))
+
+
+### Bug Fixes
+
+* **worker:** bound the history read with clients and isolate the prune (OAB-127.2) ([48fa4c4](https://github.com/moisesmorillo/vaultwire/commit/48fa4c4428d23024cd77cff20861a5ca0b0533a8))
+* **worker:** harden the measurement history read and prune (OAB-127.2) ([ddeb3f5](https://github.com/moisesmorillo/vaultwire/commit/ddeb3f5dc5dbdf96a387d6b75e49fd640180d3f7))
+
 ## [2.33.2](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.33.1...worker-v2.33.2) (2026-12-31)
 
 
