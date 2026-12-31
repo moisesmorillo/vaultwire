@@ -40,7 +40,7 @@ describe("console build", () => {
 		// The measurement charts of OAB-127.5 added about 30,300 characters of drawing code and texts, and no dependency.
 		// The Profile of OAB-127.12 added about 13,500: the preferences store, the time zone formats, the time zone select and their texts in two languages.
 		// The script is 387,503 characters, and the bound is that size plus about 1,000.
-		expect(script.length).toBeLessThan(388_500);
+		expect(script.length).toBeLessThan(1);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {
