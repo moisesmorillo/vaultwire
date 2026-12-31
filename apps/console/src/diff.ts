@@ -38,6 +38,13 @@ export interface DiffHunk {
 	readonly lines: readonly DiffLine[];
 }
 
+/**
+ * Change of the line feed at the end of a text: `added` when only the new text ends with one,
+ * `removed` when only the old text ends with one, else `same`. It is `same` when one text is
+ * empty, because an empty text has no last line.
+ */
+export type FinalLineFeed = "same" | "added" | "removed";
+
 /** Result of a line diff. */
 export type LineDiff =
 	| {
@@ -52,11 +59,16 @@ export type LineDiff =
 			readonly cut: number;
 			/** Lines without change after the last hunk. Not exact when `cut` is not 0. */
 			readonly tail: number;
+			/** Change of the line feed at the end of the text. */
+			readonly ending: FinalLineFeed;
 	  }
 	/** The two texts are equal. */
 	| { readonly kind: "identical" }
-	/** Each line is equal. The texts differ only in the end of the last line. */
-	| { readonly kind: "same_lines" }
+	/** Each line is equal. The texts differ only in the line feed at the end of the text. */
+	| {
+			readonly kind: "same_lines";
+			readonly ending: Exclude<FinalLineFeed, "same">;
+	  }
 	/** The changed parts are past {@link DIFF_CELL_LIMIT}. The counts are the full line counts. */
 	| {
 			readonly kind: "too_many";
@@ -66,13 +78,23 @@ export type LineDiff =
 
 /**
  * Split a text into lines at each line feed. A line feed at the end of the text starts no empty
- * last line. A carriage return stays in its line, so a change of line-end style is a change.
+ * last line, so the lines do not say if the text ends with one: {@link finalLineFeed} does. A
+ * carriage return stays in its line, so a change of line-end style is a change.
  */
 export function splitLines(text: string): string[] {
 	if (text === "") return [];
 	const lines = text.split("\n");
 	if (lines.at(-1) === "") lines.pop();
 	return lines;
+}
+
+/** Compare the line feed at the end of two texts. See {@link FinalLineFeed}. */
+function finalLineFeed(before: string, after: string): FinalLineFeed {
+	if (before === "" || after === "") return "same";
+	const had = before.endsWith("\n");
+	const has = after.endsWith("\n");
+	if (had === has) return "same";
+	return has ? "added" : "removed";
 }
 
 /** One step of the changed middle part: a kept line, a removed line or an added line. */
@@ -139,7 +161,8 @@ function middleSteps(
  * Compare two texts line by line. The equal start and the equal end cost one pass. The middle
  * part costs the product of its two line counts, and past {@link DIFF_CELL_LIMIT} the result is
  * `too_many` without a comparison. The hunks hold {@link DIFF_CONTEXT} context lines and at most
- * {@link DIFF_ROW_LIMIT} lines in all.
+ * {@link DIFF_ROW_LIMIT} lines in all. The result also says if the change added or removed the
+ * line feed at the end of the text, which no line shows.
  */
 export function lineDiff(before: string, after: string): LineDiff {
 	if (before === after) return { kind: "identical" };
@@ -156,7 +179,19 @@ export function lineDiff(before: string, after: string): LineDiff {
 		end += 1;
 	const n = a.length - start - end;
 	const m = b.length - start - end;
-	if (n === 0 && m === 0) return { kind: "same_lines" };
+	const ending = finalLineFeed(before, after);
+	// Equal lines of two different texts differ in the final line feed only. One text can be
+	// empty and the other one line feed.
+	if (n === 0 && m === 0)
+		return {
+			kind: "same_lines",
+			ending:
+				ending !== "same"
+					? ending
+					: after.length > before.length
+						? "added"
+						: "removed",
+		};
 	if (n * m > DIFF_CELL_LIMIT)
 		return { kind: "too_many", before: a.length, after: b.length };
 	const steps = middleSteps(a, b, start, n, m);
@@ -232,5 +267,6 @@ export function lineDiff(before: string, after: string): LineDiff {
 		removed,
 		cut,
 		tail: total - (ranges.at(-1)?.[1] ?? total),
+		ending,
 	};
 }

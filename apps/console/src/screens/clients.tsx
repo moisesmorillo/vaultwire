@@ -674,7 +674,17 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 																				class="vw-row-link"
 																				current={selected ? "true" : undefined}
 																				row={client.client_id}
-																				opened
+																				// Second details replace the first ones and keep what
+																				// the entry was: details from the list, or details
+																				// of a direct link with no list entry behind them.
+																				opened={
+																					clientId === undefined ||
+																					(
+																						history.state as {
+																							opened?: boolean;
+																						} | null
+																					)?.opened === true
+																				}
 																				replace={clientId !== undefined}
 																			>
 																				{clientName(client)}

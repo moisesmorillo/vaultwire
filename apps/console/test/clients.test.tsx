@@ -838,6 +838,21 @@ describe("clients screen", () => {
 		expect(push).not.toHaveBeenCalled();
 	});
 
+	it("closes second details after a direct URL without a step back in the history", async () => {
+		await mount("/owner/clients/client-tablet/grants");
+		const back = vi.spyOn(history, "back");
+		// The second details replace the first ones. No list entry is behind them.
+		await click(byRole("link", "Studio laptop"));
+		expect(location.pathname).toBe("/owner/clients/client-laptop/grants");
+		expect(history.state).toBeNull();
+		await click(
+			byRole("button", "Close", byRole("complementary", "Studio laptop")),
+		);
+		expect(location.pathname).toBe("/owner/clients");
+		expect(back).not.toHaveBeenCalled();
+		expect(allByRole("complementary", /./)).toHaveLength(0);
+	});
+
 	it("shows each text in Spanish", async () => {
 		document.documentElement.lang = "es";
 		const server = fakeServer();

@@ -101,6 +101,15 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-changes li+li{border-top:1px solid var(--vw-hair)}
 .vw-changes small{color:var(--vw-muted);font-size:var(--vw-text-sm);overflow-wrap:break-word}
 .vw-changes .vw-row-link{justify-self:start;max-width:100%}
+.vw-changes small.vw-path-mark{color:var(--vw-warning)}
+.vw-filters .vw-filter-mark{grid-column:1/-1;margin:0;overflow-wrap:anywhere}
+.vw-keyfacts{margin:6px 0;color:var(--vw-muted);font-size:var(--vw-text-md);overflow-wrap:break-word}
+.vw-more{margin-top:14px;border-top:1px solid var(--vw-hair)}
+.vw-more summary{padding:12px 2px;cursor:pointer;font-size:var(--vw-text-md);border-radius:var(--vw-radius-md)}
+.vw-more summary:focus-visible{outline:2px solid var(--vw-accent);outline-offset:2px}
+.vw-more .vw-pairs{margin-top:4px}
+.vw-fresh{position:sticky;bottom:12px;z-index:1;margin:12px 0 0;border:1px solid var(--vw-edge);background:linear-gradient(100deg,color-mix(in srgb,var(--vw-warning) 11%,transparent),var(--vw-wash) 40%,var(--vw-ice)),var(--vw-panel)}
+.vw-inspector h2:focus-visible{outline:2px solid var(--vw-accent);outline-offset:4px;border-radius:var(--vw-radius-md)}
 .vw-inspector .vw-between{align-items:start}
 .vw-diff{list-style:none;padding:8px 0;margin:10px 0}
 .vw-diff .vw-diff-line{display:grid;grid-template-columns:5ch 5ch 2ch minmax(0,1fr);gap:0 6px;margin:0;padding:4px 6px;border-radius:0}
@@ -131,4 +140,8 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-table--stack :is(td,th.vw-cell-head){border-top:0;padding:4px 2px;text-align:left}
 .vw-table--stack td[data-label]::before{content:attr(data-label);display:block;color:var(--vw-muted);font-size:var(--vw-text-xs)}
 .vw-table--stack .vw-num{text-align:left;white-space:normal}
-.vw-table--stack tr.is-selected{background:var(--vw-wash)}}`;
+.vw-table--stack tr.is-selected{background:var(--vw-wash)}
+.vw-table--stack.vw-table--line td{display:inline;padding:0;color:var(--vw-muted);font-size:var(--vw-text-sm)}
+.vw-table--stack.vw-table--line td[data-label]::before{content:none}
+.vw-table--stack.vw-table--line td[data-label]+td[data-label]::before{content:"·";display:inline;margin:0 6px}
+.vw-table--stack.vw-table--line td:first-of-type{padding-left:2px}}`;
