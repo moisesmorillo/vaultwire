@@ -349,6 +349,11 @@ function createTab(
 		credentialWarning?: boolean;
 		/** Saved value of the settings master switch. */
 		master?: boolean;
+		/**
+		 * Manifest object of the plugin, as Obsidian gives it. Absent leaves the plugin without
+		 * a manifest, as a small harness does.
+		 */
+		manifest?: unknown;
 	} = {},
 ) {
 	vi.stubGlobal("document", fakeDocument);
@@ -427,7 +432,10 @@ function createTab(
 	let rejectDeviceNameUpdate = false;
 	const tab = new VaultwireSettingTab(
 		app,
-		{ registerInterval } as unknown as Plugin,
+		{
+			registerInterval,
+			...("manifest" in options ? { manifest: options.manifest } : {}),
+		} as unknown as Plugin,
 		settings,
 		() => session,
 		credentials,
@@ -1160,6 +1168,75 @@ describe("VaultwireSettingTab layout", () => {
 		await host.controls[3]?.buttons[0]?.onClick?.();
 		expect(message?.textContent).toBe("Could not start device authorization");
 		expect(message?.classList.contains("is-error")).toBe(true);
+	});
+});
+
+describe("VaultwireSettingTab version", () => {
+	/** The version element of the current tab, or null. */
+	const versionElement = () => root().querySelector(".vw-version");
+
+	it("shows the manifest version at the end of the title line, outside the status hero", () => {
+		createTab({
+			manifest: { version: "1.8.1" },
+			projection: () => makeProjection(),
+		});
+		const title = root().querySelector("h2.vw-plug-title");
+		const version = versionElement();
+		expect(title?.textContent).toBe("Vaultwire");
+		expect(title?.parent?.className).toBe("vw-plug-head");
+		expect(title?.parent?.children).toEqual([title, version]);
+		expect(version?.tagName).toBe("span");
+		// The eye gets the short form. A screen reader gets the full name in its place.
+		const [visible, named] = version?.children ?? [];
+		expect(version?.children).toHaveLength(2);
+		expect(visible?.textContent).toBe("v1.8.1");
+		expect(visible?.getAttribute("aria-hidden")).toBe("true");
+		expect(named?.textContent).toBe("Version 1.8.1");
+		expect(named?.className).toBe("vw-sr");
+		// Plain text: no control, no badge and no place in the Tab key order.
+		expect(version?.hasAttribute("role")).toBe(false);
+		expect(version?.hasAttribute("tabindex")).toBe(false);
+		expect(version?.className).toBe("vw-version");
+		const hero = root().querySelector(".vw-hero");
+		expect(hero?.hidden).toBe(false);
+		expect(version?.isWithin(hero as FakeElement)).toBe(false);
+	});
+
+	it("names the version in the Obsidian language", () => {
+		createTab({ language: "es", manifest: { version: "1.8.1" } });
+		const [visible, named] = versionElement()?.children ?? [];
+		expect(visible?.textContent).toBe("v1.8.1");
+		expect(named?.textContent).toBe("Versión 1.8.1");
+	});
+
+	it("shows the version again after a full render", () => {
+		const test = createTab({ manifest: { version: "2.0.0" } });
+		test.tab.display();
+		expect(root().querySelectorAll(".vw-version")).toHaveLength(1);
+		expect(versionElement()?.children[0]?.textContent).toBe("v2.0.0");
+	});
+
+	it("shows nothing when the manifest gives no version", () => {
+		const manifests: unknown[] = [
+			undefined,
+			null,
+			{},
+			{ version: undefined },
+			{ version: "" },
+			{ version: "   " },
+			{ version: 3 },
+		];
+		for (const manifest of manifests) {
+			createTab({ manifest });
+			expect(versionElement(), JSON.stringify(manifest)).toBeNull();
+			expect(root().querySelector("h2.vw-plug-title")?.textContent).toBe(
+				"Vaultwire",
+			);
+			expect(texts().join(" ")).not.toMatch(/undefined|null|\bv\b/);
+		}
+		// A plugin object without a manifest, as the other tests of this file use.
+		createTab();
+		expect(versionElement()).toBeNull();
 	});
 });
 

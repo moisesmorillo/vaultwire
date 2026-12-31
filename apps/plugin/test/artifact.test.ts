@@ -199,6 +199,26 @@ describe("production plugin artifact", () => {
 		);
 	});
 
+	it("ships the quiet version text of the title line", () => {
+		const styles = readFileSync(resolve(outputDirectory, "styles.css"), "utf8");
+		// The version goes below the title when the line has no room. The title never wraps.
+		expect(styles).toMatch(
+			/\.vaultwire-ui \.vw-plug-head\{display:flex;flex-wrap:wrap;[^}]*justify-content:space-between/,
+		);
+		expect(styles).toContain(
+			".vaultwire-ui .vw-plug-title{margin:0;white-space:nowrap}",
+		);
+		// Secondary text in the muted token, and text that the owner can select.
+		const version = /\.vaultwire-ui \.vw-version\{([^}]*)\}/.exec(styles)?.[1];
+		expect(version).toContain("color:var(--vw-muted)");
+		expect(version).toContain("font-size:var(--vw-text-sm)");
+		expect(version).toContain("user-select:text");
+		expect(version).not.toMatch(/background|border|font-weight/);
+		expect(styles).toMatch(
+			/\.vaultwire-ui \.vw-version \.vw-sr\{user-select:none/,
+		);
+	});
+
 	it("keeps the stylesheet text out of the script bundle", async () => {
 		await buildPlugin();
 		const bundle = readFileSync(resolve(outputDirectory, "main.js"), "utf8");

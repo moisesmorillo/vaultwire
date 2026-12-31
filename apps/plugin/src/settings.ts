@@ -90,6 +90,20 @@ function serverUrlDisplay(origin: string): string {
 	return `${origin}${API_PATH}`;
 }
 
+/**
+ * Version of the running plugin, or null when the host gives none. The source is the manifest
+ * object that Obsidian gives to the plugin instance, so the text always names the loaded
+ * release and the source holds no second copy of the number. A host without a manifest, or with
+ * a version that is not a text with content, gives null. Surrounding space is removed.
+ */
+export function readPluginVersion(plugin: Plugin): string | null {
+	const manifest: unknown = (plugin as { manifest?: unknown }).manifest;
+	if (typeof manifest !== "object" || manifest === null) return null;
+	const version: unknown = (manifest as { version?: unknown }).version;
+	if (typeof version !== "string") return null;
+	return version.trim() || null;
+}
+
 /** The tab button and the panel of one section. */
 interface SectionElements {
 	tab: HTMLButtonElement;
@@ -187,7 +201,11 @@ export class VaultwireSettingTab extends PluginSettingTab {
 		this.applyTheme(readThemePreference(this.app));
 		const surface = createElement("div", "vw-plug");
 		root.append(surface);
-		surface.append(createElement("h2", "vw-h1 vw-plug-title", "Vaultwire"));
+		const head = createElement("div", "vw-plug-head");
+		head.append(createElement("h2", "vw-h1 vw-plug-title", "Vaultwire"));
+		const version = this.renderVersion();
+		if (version) head.append(version);
+		surface.append(head);
 		this.liveElement = createElement("p", "vw-sr");
 		this.liveElement.setAttribute("role", "status");
 		this.liveElement.setAttribute("aria-live", "polite");
@@ -265,6 +283,25 @@ export class VaultwireSettingTab extends PluginSettingTab {
 			this.showAuthorizationInstructions();
 		}
 		this.renderSyncStatus();
+	}
+
+	/**
+	 * Makes the version text for the title line, or null when the plugin has no version. The
+	 * element is plain text that the owner can select and copy. The eye gets the short form,
+	 * for example "v1.8.1". A screen reader gets the full name in the language of the render,
+	 * for example "Version 1.8.1", and not the short form.
+	 */
+	private renderVersion(): HTMLElement | null {
+		const version = readPluginVersion(this.owner);
+		if (version === null) return null;
+		const element = createElement("span", "vw-version");
+		const visible = createElement("span", "", `v${version}`);
+		visible.setAttribute("aria-hidden", "true");
+		element.append(
+			visible,
+			createElement("span", "vw-sr", this.text.t("versionLabel", { version })),
+		);
+		return element;
 	}
 
 	/**
