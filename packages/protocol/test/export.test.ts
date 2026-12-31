@@ -27,6 +27,20 @@ describe("packed export protocol contracts", () => {
 		).toBe(false);
 	});
 
+	it("gives a parse failure and never throws for a text that is not a date", () => {
+		// A schema must return a failure: a throw reads as a network failure in the console.
+		for (const created_at of [
+			"not a date",
+			"",
+			"2026-13-45T99:99:99.000Z",
+			"2026-02-30T00:00:00.000Z",
+		]) {
+			const result = OwnerExportRequestSchema.safeParse({ created_at });
+			expect(result.success, created_at).toBe(false);
+			expect(result.error?.issues[0]?.path, created_at).toEqual(["created_at"]);
+		}
+	});
+
 	it("accepts the canonical live-file manifest and rejects duplicate or unsorted paths", () => {
 		const manifest = {
 			epoch,
