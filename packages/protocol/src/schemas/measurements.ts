@@ -305,12 +305,14 @@ export const MeasurementResponseSchema = z
  * `retentionHours` is 30 days: the server keeps, and a read answers, only the hours that start
  * at most this many hours before the current hour. `clientsPerHour` is the largest count of
  * clients that one hour names. The requests of each later client go into the `other` counts of
- * that hour.
+ * that hour. `clientRangeHours` is 7 days: the longest range of one read that asks for the
+ * counts of each client, because a client ID can be long and that bounds the answer size.
  */
 export const MEASUREMENT_HISTORY_LIMITS = {
 	hourMs: 3_600_000,
 	retentionHours: 720,
 	clientsPerHour: 32,
+	clientRangeHours: 168,
 } as const;
 
 /**
@@ -424,28 +426,35 @@ const MeasurementHistoryRangeFields = {
 	include_clients: z.boolean(),
 } as const;
 
-/** Add an issue when a range is empty, reversed, inside an hour or longer than the retention. */
+/**
+ * Add an issue when a range is empty, reversed, inside an hour or too long. The longest range is
+ * the retention, or `clientRangeHours` when the read asks for the counts of each client.
+ */
 function validateHistoryRange(
-	range: { from: number; to: number },
+	range: { from: number; to: number; include_clients: boolean },
 	ctx: z.RefinementCtx,
 ): void {
-	const { hourMs, retentionHours } = MEASUREMENT_HISTORY_LIMITS;
+	const { hourMs, retentionHours, clientRangeHours } =
+		MEASUREMENT_HISTORY_LIMITS;
+	const longest = range.include_clients ? clientRangeHours : retentionHours;
 	if (
 		range.from % hourMs !== 0 ||
 		range.to % hourMs !== 0 ||
 		range.from >= range.to ||
-		range.to - range.from > retentionHours * hourMs
+		range.to - range.from > longest * hourMs
 	)
 		ctx.addIssue({
 			code: "custom",
 			path: ["from"],
-			message: "a range must hold 1 through 720 whole UTC hours",
+			message:
+				"a range must hold whole UTC hours: 1 through 720, or 1 through 168 with clients",
 		});
 }
 
 /**
  * Range of one history read, as the application gets it: `from` inclusive and `to` exclusive,
- * both at a whole UTC hour, with 1 through 720 hours between them.
+ * both at a whole UTC hour, with 1 through 720 hours between them. With `include_clients`, the
+ * range holds at most 168 hours.
  */
 export const MeasurementHistoryRangeSchema = z
 	.object(MeasurementHistoryRangeFields)
@@ -551,6 +560,8 @@ export const MeasurementHistoryResponseSchema = z
 		/** Start of the oldest hour that the server answers at the time of this read. */
 		retained_from: TimestampSchema,
 		client_limit: z.literal(MEASUREMENT_HISTORY_LIMITS.clientsPerHour),
+		/** Longest range, in hours, of a read that asks for the counts of each client. */
+		client_range_hours: z.literal(MEASUREMENT_HISTORY_LIMITS.clientRangeHours),
 		latency_bucket_upper_bounds_ms: z
 			.array(CountSchema)
 			.length(MEASUREMENT_HISTORY_LATENCY_BOUNDS_MS.length),

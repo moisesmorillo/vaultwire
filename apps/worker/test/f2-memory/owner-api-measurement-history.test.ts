@@ -107,6 +107,7 @@ describe("owner console API for the measurement history", () => {
 			hour_ms: HOUR,
 			retention_hours: 720,
 			client_limit: 32,
+			client_range_hours: 168,
 		});
 		// The two idle hours of the range are absent. They are not zero rows.
 		expect(body.hours).toHaveLength(1);
@@ -166,6 +167,7 @@ describe("owner console API for the measurement history", () => {
 			`from=${current + 1}&to=${current + HOUR}`,
 			`from=${current}&to=${current + HOUR + 1}`,
 			`from=${current - 721 * HOUR}&to=${current}`,
+			`from=${current - 169 * HOUR}&to=${current}&clients=1`,
 			`from=${current}&from=${current}&to=${current + HOUR}`,
 			`from=${current}&to=${current + HOUR}&clients=yes`,
 			`from=${current}&to=${current + HOUR}&limit=1`,
@@ -194,6 +196,16 @@ describe("owner console API for the measurement history", () => {
 			from: current - 720 * HOUR,
 			to: current,
 			include_clients: false,
+		});
+		await direct(
+			handlerWith({ readMeasurementHistory }),
+			`${ROUTE}?from=${current - 168 * HOUR}&to=${current}&clients=1`,
+			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+		);
+		expect(readMeasurementHistory).toHaveBeenLastCalledWith("synthetic-owner", {
+			from: current - 168 * HOUR,
+			to: current,
+			include_clients: true,
 		});
 		// The Vault refused the subject: `null`.
 		expect(response.status).toBe(403);
