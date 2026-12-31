@@ -82,4 +82,23 @@ describe("console build", () => {
 		);
 		expect(foreign).toEqual([]);
 	});
+
+	it("gives the device caption its full width in the bar view, so the last-seen time is not cut", () => {
+		// The design system sizes that column for a short label. The console shows a state and a time.
+		expect(APP_CSS).toContain(
+			"@media (min-width:701px){.vw-devices--bars .vw-device{grid-template-columns:26px minmax(0,160px) minmax(60px,1fr) max-content}",
+		);
+		expect(APP_CSS).toContain(
+			".vw-devices--bars .vw-device small{overflow:visible}",
+		);
+	});
+
+	it("keeps a line of prose near 80 characters", () => {
+		for (const rule of [
+			".vw-prose{max-width:58ch}",
+			"max-width:60ch",
+			"max-width:62ch",
+		])
+			expect(APP_CSS).toContain(rule);
+	});
 });
