@@ -10,6 +10,7 @@ import {
 	changeLogicalPayloadBytes,
 	SQLITE_CAPACITY_LIMITS,
 } from "@worker/infrastructure/sqlite/capacity";
+import type { SqliteMeasurementsStore } from "@worker/infrastructure/sqlite/measurements";
 import { describe, expect, it, vi } from "vitest";
 
 /** Milliseconds in one retention day for the alarm continuation fixture. */
@@ -831,9 +832,10 @@ describe("Vault retention alarm lifecycle", () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 		await runInDurableObject(stub, async (instance, state) => {
 			Reflect.set(instance, "env", { ...env, OWNER_SUBJECT: "owner" });
-			const store = Reflect.get(instance, "measurementStore") as {
-				readStorage(): unknown;
-			};
+			const store = Reflect.get(
+				instance,
+				"measurementStore",
+			) as SqliteMeasurementsStore;
 			const scan = vi.spyOn(store, "readStorage");
 			const clock = vi.spyOn(Date, "now");
 			try {
