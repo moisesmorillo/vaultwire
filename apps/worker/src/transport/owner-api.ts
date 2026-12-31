@@ -17,6 +17,11 @@ import {
 	MeasurementResponseSchema,
 	OWNER_API_CSRF_HEADER,
 	OWNER_API_PREFIX,
+	type OwnerActivityDetailRequest,
+	OwnerActivityDetailSchema,
+	type OwnerActivityPageRequest,
+	OwnerActivityPageSchema,
+	OwnerActivityQuerySchema,
 	OwnerApiBlobGcSchema,
 	OwnerApiClientChangeRequestSchema,
 	OwnerApiClientGrantsSchema,
@@ -75,6 +80,15 @@ const API_HEADERS = {
 	"x-content-type-options": "nosniff",
 } as const;
 
+/**
+ * Cache rule of an answer that holds note paths or note text. `no-transform` stops an edge
+ * feature that rewrites a body, for example an e-mail address in a note.
+ */
+const NOTE_ANSWER = { "cache-control": "no-store, no-transform" } as const;
+
+/** A feed sequence in a URL path: a positive whole number without a sign or a leading zero. */
+const SEQ_PATTERN = /^[1-9]\d{0,15}$/;
+
 /** Hono context of an owner route. */
 export type OwnerApiContext = Context<{ Bindings: Env }>;
 
@@ -115,6 +129,25 @@ export interface OwnerApiGateways {
 		start(ownerSubject: string, createdAt: string): Promise<unknown | null>;
 		/** List the completed and the failed exports, newest first. `null` for another subject. */
 		list(ownerSubject: string): Promise<readonly unknown[] | null>;
+	};
+	/**
+	 * Vault changes of the configured Vault. Each read gives `null` when the Vault refuses the
+	 * subject. The results hold note paths and note text.
+	 */
+	activity?: (
+		env: Env,
+		request: Request,
+	) => {
+		/** Read one newest-first page of changes. It changes no row. */
+		readPage(
+			ownerSubject: string,
+			request: OwnerActivityPageRequest,
+		): Promise<unknown | null>;
+		/** Read one change with the texts of its diff. Also `null` for an absent sequence. */
+		readDetail(
+			ownerSubject: string,
+			request: OwnerActivityDetailRequest,
+		): Promise<unknown | null>;
 	};
 	/** Blob collection of the configured Vault. */
 	blobGc?: (
@@ -414,6 +447,10 @@ async function findListedClient(
  *   Both need the observed client generation and give `412 client_changed` for another one.
  * - `GET /measurements`: the body of `GET /owner/measurements?format=json`.
  * - `GET /exports`, `POST /exports` (the state of the started export).
+ * - `GET /activity?before=&limit=&client=&path_prefix=&query=` and `GET /activity/:seq`: the
+ *   vault changes newest first, and one change with the texts of its diff. Both answers hold
+ *   note paths, and the second holds note text, so both have `no-store, no-transform`. No
+ *   handler logs a value of them.
  * - `GET /blob-gc`, `POST /blob-gc` (one bounded batch). Both keep the `503` body
  *   `blob_gc_unavailable` with `retry-after`. On the `POST`, that body does not say if the
  *   batch ran: the failure can come after the batch committed.
@@ -609,6 +646,51 @@ export function registerOwnerApiRoutes(
 				...(response as z.input<typeof MeasurementResponseSchema>),
 				worker_isolate: readSlotCapacitySnapshot(),
 			});
+		}),
+	);
+
+	app.get(
+		path("/activity"),
+		guarded(async (context) => {
+			const call = await authorizeRead(context);
+			if (call instanceof Response) return call;
+			if (!gateways.activity) return apiRefusal.unavailable();
+			const query = OwnerActivityQuerySchema.safeParse(context.req.query());
+			if (!query.success) return apiRefusal.invalidForm();
+			const page = await gateways
+				.activity(call.env, call.request)
+				.readPage(call.owner, query.data);
+			if (!page) return apiRefusal.forbidden();
+			return apiJson(
+				OwnerActivityPageSchema,
+				page as z.input<typeof OwnerActivityPageSchema>,
+				200,
+				NOTE_ANSWER,
+			);
+		}),
+	);
+
+	app.get(
+		path("/activity/:seq"),
+		guarded(async (context) => {
+			const call = await authorizeRead(context);
+			if (call instanceof Response) return call;
+			if (!gateways.activity) return apiRefusal.unavailable();
+			const text = context.req.param("seq");
+			const seq = Number(text);
+			if (!SEQ_PATTERN.test(text) || !Number.isSafeInteger(seq))
+				return apiRefusal.notFound();
+			// The Vault gives `null` for another subject and for an absent sequence.
+			const detail = await gateways
+				.activity(call.env, call.request)
+				.readDetail(call.owner, { seq });
+			if (!detail) return apiRefusal.notFound();
+			return apiJson(
+				OwnerActivityDetailSchema,
+				detail as z.input<typeof OwnerActivityDetailSchema>,
+				200,
+				NOTE_ANSWER,
+			);
 		}),
 	);
 

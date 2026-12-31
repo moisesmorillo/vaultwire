@@ -30,7 +30,7 @@ The routes sit behind Cloudflare Access and follow the rules of [Owner console](
 
 ### Records
 
-`GET /owner/api/v1/memory/records?scope=<project_id|general>` gives the current memory records of one scope, newest first. Four browser routes give note text: this one, `POST /memory/records/preview`, `GET /memory/import` and `POST /memory/import/preview`. Each of them, and `GET /memory` with its vault paths, answers with `Cache-Control: no-store, no-transform`.
+`GET /owner/api/v1/memory/records?scope=<project_id|general>` gives the current memory records of one scope, newest first. Four memory routes give memory text: this one, `POST /memory/records/preview`, `GET /memory/import` and `POST /memory/import/preview`. Each of them, and `GET /memory` with its vault paths, answers with `Cache-Control: no-store, no-transform`. They are not the only owner routes with note text: the Activity routes of the [Owner console](owner-console.md) give the paths of all vault changes and the text of one change.
 
 - Each record has its condition, its learning, its kind, the time of its first capture and the client that wrote the live revision. A client without a name shows its client ID. The server does not store the host program of a client. The owner can name a client in `/owner/clients`.
 - The list holds only records that recall can serve: the registry, the ledger and the live file name the same revision. `suppressed` is the number of suppressed records. Their issues are on `/owner/memory`.

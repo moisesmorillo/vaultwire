@@ -19,8 +19,9 @@ import {
 } from "@vaultwire/protocol";
 
 /**
- * Origin of a change that the owner made in the console, such as a memory record deletion. No
- * OAuth client has this ID.
+ * Origin of the feed row and the revision of a change that the owner made in the console, such as
+ * a memory record deletion. No OAuth client has this ID, so each device applies that change. The
+ * writers and the activity read use this one value.
  */
 export const OWNER_CONSOLE_ORIGIN = "owner-console";
 

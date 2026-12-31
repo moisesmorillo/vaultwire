@@ -42,6 +42,8 @@ const PAGES = [
 	"/owner",
 	"/owner/",
 	"/owner/appearance",
+	"/owner/activity",
+	"/owner/activity?seq=7&folder=Synthetic",
 	"/owner/clients",
 	"/owner/clients/synthetic-client/grants",
 	"/owner/exports",

@@ -1,4 +1,5 @@
 import {
+	OWNER_ACTIVITY_DEFAULT_PAGE,
 	OWNER_ACTIVITY_LIMITS,
 	OwnerActivityDetailRequestSchema,
 	OwnerActivityDetailSchema,
@@ -6,6 +7,7 @@ import {
 	OwnerActivityEntrySchema,
 	OwnerActivityPageRequestSchema,
 	OwnerActivityPageSchema,
+	OwnerActivityQuerySchema,
 } from "@protocol/schemas/owner-activity";
 import { describe, expect, it } from "vitest";
 
@@ -63,6 +65,45 @@ describe("owner activity contracts", () => {
 			{ limit: 5, after: 3 },
 		])
 			expect(OwnerActivityPageRequestSchema.safeParse(bad).success).toBe(false);
+	});
+
+	it("reads a page request from the query of the browser route", () => {
+		expect(OWNER_ACTIVITY_DEFAULT_PAGE).toBe(25);
+		expect(OwnerActivityQuerySchema.parse({})).toEqual({ limit: 25 });
+		expect(
+			OwnerActivityQuerySchema.parse({
+				before: "120",
+				limit: "5",
+				client: "client-a",
+				path_prefix: "Synthetic/folder",
+				query: "note",
+			}),
+		).toEqual({
+			before: 120,
+			limit: 5,
+			client: "client-a",
+			path_prefix: "Synthetic/folder",
+			query: "note",
+		});
+		for (const bad of [
+			{ limit: "0" },
+			{ limit: "51" },
+			{ limit: "5.0" },
+			{ limit: "05" },
+			{ limit: "" },
+			{ limit: " 5" },
+			{ limit: "1e1" },
+			{ before: "0" },
+			{ before: "-1" },
+			{ before: "9007199254740993" },
+			{ before: "12a" },
+			{ client: "" },
+			{ query: "" },
+			{ path_prefix: "p".repeat(513) },
+			{ cursor: "v1:0" },
+			{ limit: 5 },
+		])
+			expect(OwnerActivityQuerySchema.safeParse(bad).success).toBe(false);
 	});
 
 	it("accepts an entry of a client, of a removed client and of the owner console", () => {

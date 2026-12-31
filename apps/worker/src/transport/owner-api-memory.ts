@@ -4,7 +4,8 @@
  * guards are those of `owner-api.ts`. Every route answers `404` while memory is off.
  *
  * Record text and staged text leave the Worker only in these JSON bodies. The application shows
- * them as text nodes.
+ * them as text nodes. Note paths and note text of vault changes leave the Worker in the activity
+ * routes of `owner-api.ts`.
  * @packageDocumentation
  */
 import {

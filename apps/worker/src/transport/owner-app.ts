@@ -149,6 +149,7 @@ export const OWNER_APP_PAGES = [
 	"/owner",
 	"/owner/",
 	"/owner/appearance",
+	"/owner/activity",
 	"/owner/clients",
 	"/owner/clients/:clientId/grants",
 	"/owner/exports",

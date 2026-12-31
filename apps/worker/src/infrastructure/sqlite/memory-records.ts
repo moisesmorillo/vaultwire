@@ -11,6 +11,7 @@ import type {
 	MemoryRecordEntry,
 	MemoryRecordsView,
 } from "@worker/application/memory-owner";
+import { OWNER_CONSOLE_ORIGIN } from "@worker/application/owner-activity";
 import {
 	MEMORY_REGISTRY_READ_MAX,
 	type MemoryProjection,
@@ -22,12 +23,6 @@ import {
 import { publishTombstoneAt } from "@worker/infrastructure/sqlite/text-publication";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
-
-/**
- * Origin of the feed row and the revision of an owner deletion. No OAuth client has this ID, so
- * each device applies the deletion.
- */
-const OWNER_ORIGIN = "owner-console";
 
 /** Label and state of one known scope. */
 interface RecordScope {
@@ -121,7 +116,7 @@ export class SqliteMemoryRecords {
 			}
 			const now = this.now();
 			for (const path of paths) {
-				publishTombstoneAt(tx, { client_id: OWNER_ORIGIN }, path, now);
+				publishTombstoneAt(tx, { client_id: OWNER_CONSOLE_ORIGIN }, path, now);
 				this.projection.afterFileChange(tx, { op: "delete", path });
 			}
 			for (const item of request.items) {
