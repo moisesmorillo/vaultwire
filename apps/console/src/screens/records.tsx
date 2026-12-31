@@ -5,7 +5,7 @@
  * @packageDocumentation
  */
 import { useConsole } from "@console/context";
-import { formatAge, formatUtcDateTime } from "@console/format";
+import { formatAge, formatDateTime } from "@console/format";
 import { useChanges, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
 import type { Route } from "@console/router";
@@ -59,7 +59,7 @@ function RecordText({ record }: { record: MemoryRecord }): JSX.Element {
 				<bdi>
 					{translator.t("records.meta", {
 						kind: kindText(translator, record.kind),
-						time: formatUtcDateTime(translator, record.learned_at),
+						time: formatDateTime(translator, record.learned_at),
 						writer: record.writer,
 					})}
 				</bdi>
@@ -424,10 +424,7 @@ export function RecordsScreen({ route }: { route: RecordsRoute }) {
 																{`${translator.t("records.column.learned")}: `}
 															</span>
 															<span class="vw-only-desk">
-																{formatUtcDateTime(
-																	translator,
-																	record.learned_at,
-																)}
+																{formatDateTime(translator, record.learned_at)}
 															</span>
 															<span class="vw-only-phone">
 																{formatAge(translator, record.learned_at)}

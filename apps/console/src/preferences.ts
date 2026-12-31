@@ -591,7 +591,7 @@ export class PreferenceStore {
 	private browserLocale(): LocaleId {
 		const languages =
 			this.options.languages?.() ??
-			(typeof navigator === "object" ? navigator.languages : []);
+			(typeof navigator === "object" ? (navigator.languages ?? []) : []);
 		return negotiateLocale(
 			languages
 				.map((language, index) => `${language};q=${1 - index / 1_000}`)
