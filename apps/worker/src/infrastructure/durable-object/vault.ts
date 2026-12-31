@@ -1353,8 +1353,8 @@ export class Vault extends DurableObject<Env> {
 	/**
 	 * Read the owner preferences. It checks the configured owner first, and another subject gets
 	 * `null` before any read. `input` is an {@link OwnerPreferencesReadRequestSchema} value. A
-	 * Vault without a saved value, or with a stored value that does not decode, gives the
-	 * defaults at revision 0. The read writes nothing.
+	 * Vault without a saved value gives the defaults at revision 0. A stored value that does not
+	 * decode gives the defaults at the stored revision. The read writes nothing.
 	 *
 	 * @throws If `input` is not valid.
 	 */
@@ -1376,7 +1376,8 @@ export class Vault extends DurableObject<Env> {
 	 * revision is `input.revision`, in one SQLite transaction. A stale revision gives the current
 	 * value and an unknown time zone gives `invalid_time_zone`, and both store nothing.
 	 *
-	 * @throws If `input` is not valid, for example an absent member. Nothing is stored then.
+	 * @throws If `input` is not valid, for example an absent member, or if the stored revision
+	 * counter is unreadable. Nothing is stored then.
 	 */
 	async writeOwnerPreferences(
 		input: unknown,

@@ -14,13 +14,18 @@ import {
 /** Durable value of the preferences of one Vault. */
 export interface OwnerPreferencesStore {
 	/**
-	 * Read the stored preferences. An absent value, and a stored value that does not decode,
-	 * give the defaults at revision 0. The read writes nothing and does not throw for bad data.
+	 * Read the stored preferences. An absent value gives the defaults at revision 0. A stored
+	 * value that does not decode gives the defaults at the stored revision. While the revision
+	 * counter is unreadable, the read gives the defaults at revision 0. The read writes nothing
+	 * and does not throw for bad data.
 	 */
 	read(): OwnerPreferences;
 	/**
 	 * Read the current value and store the result of `change` in one transaction. `null` from
 	 * `change` stores nothing.
+	 *
+	 * @throws If the revision counter is unreadable. `change` does not run then and nothing is
+	 * stored, because a change at a guessed revision could overwrite a newer value.
 	 */
 	update(change: (current: OwnerPreferences) => OwnerPreferences | null): void;
 }
@@ -32,6 +37,8 @@ export interface OwnerPreferencesGateway {
 	/**
 	 * Apply one change when `request.revision` is the stored revision. A stale revision and an
 	 * unknown time zone store nothing.
+	 *
+	 * @throws If the store cannot read its revision counter. Nothing is stored then.
 	 */
 	write(request: OwnerPreferencesChangeRequest): OwnerPreferencesWriteResult;
 }
