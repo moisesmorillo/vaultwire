@@ -39,6 +39,17 @@ describe("console routes", () => {
 		});
 	});
 
+	it("gives the overview the URL with the final slash and reads both forms", () => {
+		// Cloudflare Access covers `/owner/*` only, so a link never gives the bare `/owner`.
+		expect(routeHref({ screen: "overview" })).toBe("/owner/");
+		expect(routeHref({ screen: "missing" })).toBe("/owner/");
+		for (const path of ["/owner", "/owner/"])
+			expect(parseRoute(path, ""), path).toEqual({ screen: "overview" });
+		expect(parseRoute(routeHref({ screen: "overview" }), "")).toEqual({
+			screen: "overview",
+		});
+	});
+
 	it("reads the filters, the range and the open change of the activity screen", () => {
 		expect(parseRoute("/owner/activity", "")).toEqual({ screen: "activity" });
 		const route = parseRoute(
