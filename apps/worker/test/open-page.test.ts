@@ -101,7 +101,9 @@ describe("public note open page", () => {
 		expect(page).toContain("Vaultwire");
 		expect(page).not.toContain("Owner navigation");
 		expect(page).toContain("<h1>Open in Obsidian</h1>");
-		expect(page).toContain("If the note does not open, use the button below.");
+		expect(page).toContain("This page sends the note link to Obsidian.");
+		// With an invalid link the page shows no button, so no text points to one.
+		expect(page).not.toMatch(/button below|botón de abajo/);
 		expect(page).toContain(
 			"This page does not confirm that Obsidian opened the note.",
 		);
@@ -115,6 +117,11 @@ describe("public note open page", () => {
 		expect(open.attributes["aria-disabled"]).toBe("true");
 		expect(open.attributes.tabindex).toBe("-1");
 		expect(open.text).toBe("Open in Obsidian");
+		// A disabled link is hard to read, so the page hides it until it has a target.
+		expect(open.attributes.class?.split(" ")).toContain("vw-hide-disabled");
+		expect(page).toContain(
+			'.vw-hide-disabled[aria-disabled="true"]{display:none}',
+		);
 
 		const copy = elementWithId(page, "copy");
 		expect(copy.tag).toBe("button");

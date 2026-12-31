@@ -189,7 +189,7 @@ function openPageHtml({ locale, theme }: PagePreferences): string {
 			`<h1>${pageText(locale, "openHeading")}</h1>`,
 			`<p>${pageText(locale, "openLead")}</p>`,
 			'<div class="vw-actions vw-actions--start">',
-			`<a id="open" class="vw-btn vw-btn--primary" aria-disabled="true" tabindex="-1">${pageText(locale, "openAction")}</a>`,
+			`<a id="open" class="vw-btn vw-btn--primary vw-hide-disabled" aria-disabled="true" tabindex="-1">${pageText(locale, "openAction")}</a>`,
 			`<button id="copy" class="vw-btn vw-btn--outline" type="button" hidden disabled>${pageText(locale, "openCopy")}</button>`,
 			"</div>",
 			`<p id="status" class="vw-notice" role="status" aria-live="polite" data-invalid="${pageText(locale, "openStatusInvalid")}" data-ready="${pageText(locale, "openStatusReady")}" data-blocked="${pageText(locale, "openStatusBlocked")}" data-copied="${pageText(locale, "openStatusCopied")}" data-copy-failed="${pageText(locale, "openStatusCopyFailed")}">${pageText(locale, "openChecking")}</p>`,
