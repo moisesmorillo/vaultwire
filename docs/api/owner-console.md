@@ -14,10 +14,10 @@ The Worker serves the same document at each page URL, so a reload or a shared li
 | Page URL | Screen |
 | --- | --- |
 | `/owner/` | Overview |
-| `/owner/activity` | Activity: the vault changes, with the text change of one of them. The query keeps the filters (`client`, `folder`, `q`), the range (`before`) and the open change (`seq`) |
-| `/owner/clients` | Connected clients |
+| `/owner/activity` | Activity: the vault changes, with the text change of one of them. The query keeps the filters (`client`, `folder`, `q`), the range (`before` or `after`), the row count of a page (`size`) and the open change (`seq`) |
+| `/owner/clients` | Connected clients. The query keeps the page (`cursor`) and the row count of a page (`size`) |
 | `/owner/clients/{clientId}/grants` | Clients, with the grants of one client |
-| `/owner/exports` | Backups |
+| `/owner/exports` | Backups. The query keeps the page (`cursor`) and the row count of a page (`size`) |
 | `/owner/blob-gc` | Storage |
 | `/owner/measurements` | Measurements. See [Service measurements API](measurements.md) for the JSON answer of this URL |
 | `/owner/appearance` | Theme, language and device view |
@@ -37,9 +37,10 @@ The Worker serves the same document at each page URL, so a reload or a shared li
 
 ### Activity in the application
 
-- The Activity screen reads one page of 25 changes and reads it again at the interval. The Overview shows the 5 newest changes in a block with its own poller, its own time limit and its own failure state. A slow read of the changes holds no other part of the Overview, and a failed read or an answer that is not of the contract hides only that block.
+- The Clients, Backups and Activity screens read one page of 50 rows, or of 100 rows when the owner selects that count. The page URL keeps the count as `size=100` and has no `size` for 50. Each screen has a "Previous" and a "Next" control, and the service gives each page.
+- The Activity screen reads its page again at the interval. The Overview shows the 5 newest changes in a block with its own poller, its own time limit and its own failure state. A slow read of the changes holds no other part of the Overview, and a failed read or an answer that is not of the contract hides only that block.
 - The server examines a bounded range of the feed for each page. A page with a filter can thus be empty and still have older changes. The screen then says that no change matches in this range, and it offers the next range. The application never follows a cursor by itself.
-- The application reads the detail of a change one time, when the owner opens it, and not at the interval. A detail holds up to two texts of 256 KiB. A close drops the read text, so a later opening of the same change shows no earlier text while its read runs. While a detail is open, a poll that brings new changes does not move the list: the list keeps the rows that the owner read, and a notice offers the new changes. The notice is the last part of the list and stays at the lower edge of the window, so it moves no row. Behind the dialog of a narrow window the list is inert and shows no notice. The list is current again when the dialog closes.
+- The application reads the detail of a change one time, when the owner opens it, and not at the interval. A detail holds up to two texts of 256 KiB. A close drops the read text, so a later opening of the same change shows no earlier text while its read runs. The detail opens in a modal window at each width. While it is open, a poll that brings new changes does not move the list: the list behind the window is inert and keeps the rows that the owner read, so the row of the open change keeps its place for the focus. The list is current again when the window closes.
 - The detail is a column beside the list, or a dialog at 1050 px and below. When the owner opens a detail beside the list, its title gets the focus, and Escape closes it. The focus returns to the row of the change when the detail closes, or to the screen title when the current list no longer has that row.
 - The detail shows one line of key facts (change, client, time), then the other facts (client ID, revision, size, content, sequence) in a closed "Details" disclosure of one row, then the text change. On a narrow window each row of the list is the path and one line of facts.
 - A second detail replaces the history entry of the first one and keeps what that entry was. Close goes one step back only for a detail that opened from the list. For a detail of a direct link, Close replaces the entry with the filtered list. The Clients screen has the same rule.
@@ -87,16 +88,16 @@ Every route is under `/owner/api/v1` and answers JSON with `Cache-Control: no-st
 | --- | --- |
 | `GET /session` | The service host, the Worker version and `memory_enabled` |
 | `POST /csrf` | One new CSRF state. It also sets the browser cookie when the browser has none |
-| `GET /clients?cursor=` | One page of clients with their kind and grant counts |
+| `GET /clients?cursor=&limit=` | One page of clients with their kind and grant counts. Without `limit` a page has 32 clients. With `limit` (`50` or `100`) a page has that count, and the answer also has `previous_cursor`: the cursor of the page before this one, or `null` on the first page. Another `limit` gets `400 invalid_form` |
 | `GET /clients/{clientId}/grants?cursor=` | `200` with `client` and one page of its grants. For a client ID that the registry does not list, `client` is `null` and `grants` holds the retained grants of that ID, or is empty. This route never gives `404 client_not_found` |
 | `POST /clients/{clientId}/rename` | Body `{ "name" }`. `400 invalid_client_name`, `404 client_not_found` |
 | `POST /clients/{clientId}/revoke` | Body `{ "generation" }`. Revokes every grant of the client and adds 1 to its generation. `503 oauth_cleanup_unavailable` without the provider store, before the change. `412 client_changed` for another generation, `404 client_not_found` |
 | `POST /clients/{clientId}/remove` | Body `{ "generation" }`. Removes a client without live grants. `412 client_changed` for another generation, `409 client_removal_blocked` |
-| `GET /activity?before=&limit=&client=&path_prefix=&query=` | One page of vault changes, newest first. See "Activity routes" below |
+| `GET /activity?before=&after=&limit=&client=&path_prefix=&query=` | One page of vault changes, newest first. See "Activity routes" below |
 | `GET /activity/{seq}` | One change and the state of its texts. `404 not_found` for a sequence that the feed does not hold |
 | `GET /measurements` | The body of `GET /owner/measurements?format=json` |
 | `GET /measurements/history?from=&to=&clients=` | The observations of 1 through 720 UTC hours, or 1 through 168 with `clients=1`. See "Hourly history" in [Service measurements API](measurements.md) |
-| `GET /exports` | Completed snapshots with their download URL, failed exports and the time of the next scheduled export |
+| `GET /exports?cursor=&limit=` | Completed snapshots with their download URL, failed exports and the time of the next scheduled export. Without `limit` the answer holds each completed snapshot, and a `cursor` gets `400 invalid_form`. With `limit` (`50` or `100`) `snapshots` is one page, newest first, and the answer also has `next_cursor`, `previous_cursor` and `completed`. `completed` is `{ "count", "bytes", "latest_created_at" }` for each completed export, not only for the page. `failed` is whole on each page |
 | `POST /exports` | Body `{}`. Starts an export and gives its state |
 | `GET /blob-gc` | The dry run and the collection state |
 | `POST /blob-gc` | Body `{}`. Starts or advances one bounded batch. A `503 blob_gc_unavailable` answer does not say if the batch ran. See [Blob garbage collection API](blob-gc.md) |
@@ -109,12 +110,13 @@ The memory routes `/memory`, `/memory/actions`, `/memory/records` and `/memory/i
 
 The owner accepted that the console shows note paths and note text. Both routes are reads. They change no row, they need the verified Access owner and the service origin, and the Vault checks the owner subject again. No handler writes a path or a text to a log line. The schemas are in `packages/protocol/src/schemas/owner-activity.ts`.
 
-`GET /activity` gives `{ "entries", "next_before", "floor_reached" }`.
+`GET /activity` gives `{ "entries", "next_before", "next_after", "floor_reached" }`.
 
 | Query | Meaning |
 | --- | --- |
-| `limit` | Largest count of entries, from 1 through 50. The default is 25 |
+| `limit` | Largest count of entries, from 1 through 100. The default is 25 |
 | `before` | A `next_before` of an earlier answer: the page starts below this sequence |
+| `after` | A `next_after` of an earlier answer: the page holds the changes above this sequence that are nearest to it, newest first. A request with `before` and `after` gets `400 invalid_form` |
 | `client` | One exact client ID, of 1 through 2,048 UTF-16 code units. `owner-console` selects the changes that the owner made in the console |
 | `path_prefix` | One folder and its subfolders, of 1 through 512 UTF-16 code units |
 | `query` | A text that the path contains, of 1 through 512 UTF-16 code units |
@@ -125,7 +127,7 @@ The owner accepted that the console shows note paths and note text. Both routes 
 - The filters use the SQLite functions `substr` and `instr` on `lower` values, not `LIKE`, because a Durable Object refuses a `LIKE` pattern above 50 bytes. Measured in local workerd on 20,000 rows with paths of about 500 bytes: a filter that matches no row takes at most 66 ms for `query` and 18 ms for `path_prefix`.
 - An entry has `seq`, `at` (Unix milliseconds), `op` (`put`, `delete` or `rename`), `path`, `from_path` (the source of a rename, else `null`), `rev`, `size` and `kind` (`text` or `blob`), `origin` and `client`. `size` and `kind` are `null` when retention removed the revision.
 - `origin` is `client` or `owner_console`. For `client`, `client` is `{ "id", "name", "kind" }`. The name is the raw ID when the registry has no name, as for a removed client. For `owner_console`, `client` is `null`.
-- One request examines at most 20,000 rows of the feed, newest first, by the primary key. So a page can hold fewer entries than `limit`, or none, and still give `next_before`. `next_before` is `null` only when the feed has no older row. A client that wants an older match sends the cursor.
+- One request examines at most 20,000 rows of the feed, newest first, by the primary key. So a page can hold fewer entries than `limit`, or none, and still give `next_before`. `next_before` is `null` only when the feed has no older row. A client that wants an older match sends the cursor. `next_after` is the cursor of the page toward the newest change, and it is `null` when the feed has no newer row. A request with `after` examines the feed from that sequence toward the newest row, with the same bound.
 - `floor_reached` is `true` on the last page when retention removed older changes. The feed keeps a change for 30 days.
 
 `GET /activity/{seq}` gives `{ "entry", "diff" }`. The route has no query: each query name gets `400 invalid_form`. `diff.state` is one of these:
