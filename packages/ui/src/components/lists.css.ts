@@ -6,7 +6,8 @@
  *
  * A row table (`.vw-table--rows`) is a table on a wide window. At 700 px and below each row is
  * a card of two lines: the icon, the name and the end cell on line 1, and the facts in small
- * text on line 2. No cell is removed. The head and the cell labels stay for assistive
+ * text on line 2. Line 2 starts below the name. A table without icons adds `.vw-table--plain`, so
+ * line 2 starts at the cell edge. The phone form removes no cell. The head and the cell labels stay for assistive
  * technology, and no label shows before a cell.
  * @packageDocumentation
  */
@@ -54,6 +55,7 @@ export const LISTS_CSS = `.vw-table--rows .vw-cell-head{text-align:left;font-wei
 .vw-table--rows tbody tr{display:flex;flex-wrap:wrap;align-items:center;min-height:var(--vw-tap);padding:9px var(--vw-cell-x);border-top:1px solid var(--vw-hair)}
 .vw-table--rows tbody tr:before{content:'';order:2;flex:0 0 100%;height:0}
 .vw-table--rows tbody tr:after{content:'';order:3;flex:0 0 28px;height:0}
+.vw-table--rows.vw-table--plain tbody tr:after{flex-basis:0}
 .vw-table.vw-table--rows tbody :is(th,td){display:block;width:auto;min-width:0;padding:0;border:0;background:none;text-align:left}
 .vw-table--rows tbody tr.vw-focusable:hover,.vw-table--rows tbody tr.is-selected{background:var(--vw-wash)}
 .vw-table--rows tbody tr.vw-focusable:hover :is(th,td),.vw-table--rows tbody tr.is-selected :is(th,td){background:none}

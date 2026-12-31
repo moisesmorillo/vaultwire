@@ -104,6 +104,17 @@ describe("row table", () => {
 		expect(
 			declarationsOf(".vw-table--rows .vw-fact~.vw-fact:before", PHONE),
 		).toContain("content:'·'");
+		// Line 2 starts below the name, after the icon. A table without icons starts it at the edge.
+		expect(declarationsOf(".vw-table--rows tbody tr:after", PHONE)).toContain(
+			"order:3;flex:0 0 28px",
+		);
+		expect(
+			declarationsOf(".vw-table--rows.vw-table--plain tbody tr:after", PHONE),
+		).toContain("flex-basis:0");
+		// A row action fills the two lines and does not make the card higher.
+		expect(
+			declarationsOf(".vw-table--rows .vw-cell-end--action", PHONE),
+		).toContain("margin:-3px 0 -25px 10px");
 		// No rule of the phone layout removes a cell.
 		const hidden = rules
 			.filter(onPhone)

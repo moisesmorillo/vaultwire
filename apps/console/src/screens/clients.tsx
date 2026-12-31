@@ -413,7 +413,7 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 				<p class="vw-empty">{translator.t("grants.empty")}</p>
 			) : (
 				<TableArea label={translator.t("grants.title")}>
-					<table class="vw-table vw-table--rows">
+					<table class="vw-table vw-table--rows vw-table--plain">
 						<thead>
 							<tr>
 								<th scope="col">{translator.t("grants.column.grant")}</th>
