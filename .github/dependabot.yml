@@ -1,0 +1,40 @@
+# Dependabot does not cover mise.toml. The owner updates Bun and Node there by hand.
+# Both ecosystems wait seven days before proposing new versions to reduce supply chain risk.
+version: 2
+updates:
+  - package-ecosystem: "bun"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    # Release Please uses fix for a patch release of the affected component.
+    # Development and action updates use chore so they do not trigger releases.
+    commit-message:
+      prefix: "fix"
+      prefix-development: "chore"
+      include: "scope"
+    # Each production dependency gets its own pull request so the release has one clear cause.
+    groups:
+      dev-dependencies:
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    groups:
+      actions:
+        patterns:
+          - "*"
