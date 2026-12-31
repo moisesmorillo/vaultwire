@@ -52,6 +52,7 @@ import {
 	ListClientGrantsResultSchema,
 	ListClientsRequestSchema,
 	ListClientsResultSchema,
+	MeasurementHistoryResponseSchema,
 	MeasurementResponseSchema,
 	MemoryAuthorizationContextSchema,
 	MemoryCaptureRequestSchema,
@@ -67,6 +68,7 @@ import {
 	MemoryRemoteSchema,
 	normalizeGitRemote,
 	OwnerCsrfConsumeRequestSchema,
+	OwnerMeasurementHistoryRequestSchema,
 	OwnerMeasurementsRequestSchema,
 	RegisterClientGrantRequestSchema,
 	RegisterMemoryGrantRequestSchema,
@@ -92,6 +94,10 @@ import {
 	verifyGuideTokens,
 } from "@worker/application/guide-tokens";
 import type { ImmutableFileCommand } from "@worker/application/history";
+import {
+	createMeasurementHistory,
+	type MeasurementHistoryGateway,
+} from "@worker/application/measurement-history";
 import {
 	createMeasurementGateway,
 	type MeasurementGateway,
@@ -128,6 +134,7 @@ import { R2PackedArchiveStore } from "@worker/infrastructure/r2/packed-export";
 import { SqliteAdmissionAuthority } from "@worker/infrastructure/sqlite/admission";
 import { SqliteBlobGcStore } from "@worker/infrastructure/sqlite/blob-gc";
 import { SqliteClientRegistry } from "@worker/infrastructure/sqlite/clients";
+import { SqliteMeasurementHistoryStore } from "@worker/infrastructure/sqlite/measurement-history";
 import { SqliteMeasurementsStore } from "@worker/infrastructure/sqlite/measurements";
 import { SqliteMemoryAuthority } from "@worker/infrastructure/sqlite/memory";
 import { SqliteMemoryCapture } from "@worker/infrastructure/sqlite/memory-capture";
@@ -256,6 +263,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly textStore: SqliteTextStore;
 	private readonly measurementStore: SqliteMeasurementsStore;
 	private readonly measurementGateway: MeasurementGateway;
+	/** Hourly measurement history: one row for each UTC hour, kept for 30 days. */
+	private readonly measurementHistory: MeasurementHistoryGateway;
 	/** Read-only feed and revision storage of the owner activity read. */
 	private readonly ownerActivity: SqliteOwnerActivity;
 	private readonly readStore: SqliteReadStore;
@@ -311,6 +320,9 @@ export class Vault extends DurableObject<Env> {
 		this.memoryOwner = new SqliteMemoryOwner(ctx.storage, Date.now);
 		this.measurementStore = new SqliteMeasurementsStore(ctx.storage);
 		this.measurementGateway = createMeasurementGateway(this.measurementStore);
+		this.measurementHistory = createMeasurementHistory(
+			new SqliteMeasurementHistoryStore(ctx.storage),
+		);
 		this.ownerActivity = new SqliteOwnerActivity(ctx.storage);
 		this.admissionAuthority = new SqliteAdmissionAuthority(ctx.storage, {
 			now: Date.now,
@@ -470,6 +482,7 @@ export class Vault extends DurableObject<Env> {
 	 * Run one retention batch and return whether work remains. Within {@link RETENTION_IDLE_MS} of
 	 * a batch that left no work it runs nothing and returns `false`, except when a nightly time
 	 * passed since that batch. So index alarms do not repeat the scan, and no nightly run is lost.
+	 * The batch also deletes one bounded batch of measurement hours older than 30 days.
 	 */
 	private runRetentionBatch(now: number): boolean {
 		const idle = this.retentionIdleSince;
@@ -479,7 +492,9 @@ export class Vault extends DurableObject<Env> {
 			now < nextRetentionNightly(idle)
 		)
 			return false;
-		const { more } = this.retentionStore.runBatch(now);
+		const historyMore = this.retentionStore.runBatch(now).more;
+		const hoursMore = this.measurementHistory.prune(now);
+		const more = historyMore || hoursMore;
 		this.retentionIdleSince = more ? null : now;
 		return more;
 	}
@@ -1226,16 +1241,56 @@ export class Vault extends DurableObject<Env> {
 	/** Persist one provider-verified resource-router request observation. */
 	async recordMeasurementRequest(input: unknown): Promise<void> {
 		await this.initialization;
-		this.measurementGateway.recordRequest(
-			RequestObservationSchema.parse(input),
+		const observation = RequestObservationSchema.parse(input);
+		this.recordMeasurementHour(() =>
+			this.measurementHistory.recordRequest(observation),
 		);
+		this.measurementGateway.recordRequest(observation);
 	}
 
 	/** Persist one successful feed response-preparation sample in milliseconds. */
 	async recordFeedPreparation(input: unknown): Promise<void> {
 		await this.initialization;
-		this.measurementGateway.recordFeedPreparation(
-			FeedPreparationObservationSchema.parse(input),
+		const observation = FeedPreparationObservationSchema.parse(input);
+		this.recordMeasurementHour(() =>
+			this.measurementHistory.recordFeedPreparation(observation),
+		);
+		this.measurementGateway.recordFeedPreparation(observation);
+	}
+
+	/**
+	 * Run one write of the hourly history. The history is secondary: a failure drops that
+	 * observation from its hour and logs a fixed text, and the daily aggregate still records it.
+	 */
+	private recordMeasurementHour(write: () => void): void {
+		try {
+			write();
+		} catch {
+			console.warn("measurement history write failed");
+		}
+	}
+
+	/**
+	 * Read a range of measurement hours. It checks the configured owner first, and another
+	 * subject gets `null` before any read. `input` is an
+	 * {@link OwnerMeasurementHistoryRequestSchema} value.
+	 *
+	 * @throws If `input` is not valid, for example a range longer than 720 hours.
+	 */
+	async readMeasurementHistory(input: unknown) {
+		const request = OwnerMeasurementHistoryRequestSchema.parse(input);
+		if (
+			!this.env.OWNER_SUBJECT ||
+			request.owner_subject !== this.env.OWNER_SUBJECT
+		)
+			return null;
+		await this.initialization;
+		return MeasurementHistoryResponseSchema.parse(
+			this.measurementHistory.read({
+				from: request.from,
+				to: request.to,
+				include_clients: request.include_clients,
+			}),
 		);
 	}
 
