@@ -14,7 +14,9 @@ import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import {
 	capacityAttention,
 	changeLogicalPayloadBytes,
+	EXPORT_CAPTURE_DATABASE_BUDGET_BYTES,
 	logicalPayloadBytes,
+	PLATFORM_DATABASE_LIMIT_BYTES,
 	receiptLogicalPayloadBytes,
 	revisionLogicalPayloadBytes,
 	SQLITE_CAPACITY_LIMITS,
@@ -138,6 +140,18 @@ describe("SQLite capacity observations", () => {
 		expect(SQLITE_CAPACITY_LIMITS.historyPressureLimitBytes).toBe(
 			SQLITE_CAPACITY_LIMITS.databaseLimitBytes / 2,
 		);
+	});
+
+	it("keeps the export capture budget between the database limit and the platform limit", () => {
+		expect(PLATFORM_DATABASE_LIMIT_BYTES).toBe(10_000_000_000);
+		expect(EXPORT_CAPTURE_DATABASE_BUDGET_BYTES).toBe(9_500_000_000);
+		expect(EXPORT_CAPTURE_DATABASE_BUDGET_BYTES).toBeGreaterThan(
+			SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
+		);
+		// The deletes, read tickets and transfer grants above the limit keep 0.5 GB.
+		expect(
+			PLATFORM_DATABASE_LIMIT_BYTES - EXPORT_CAPTURE_DATABASE_BUDGET_BYTES,
+		).toBeGreaterThanOrEqual(500_000_000);
 	});
 
 	it("raises the alert and the refusal code at the exact values of an injected small policy", () => {

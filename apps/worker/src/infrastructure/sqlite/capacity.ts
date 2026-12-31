@@ -12,10 +12,30 @@ import {
 import { eq, sql } from "drizzle-orm";
 
 /**
+ * Byte limit of one SQLite Durable Object on Workers Paid, as Cloudflare lists it. SQLite
+ * refuses each write at this size, also a delete. No code path may plan to reach it.
+ */
+export const PLATFORM_DATABASE_LIMIT_BYTES = 10_000_000_000;
+
+/**
+ * Largest database size, in bytes of `sql.databaseSize`, that an export capture may reach: 9.5 GB.
+ * A capture copies each live text whose revision was pruned into the database before the archive
+ * exists, so it can add more than 1 GB in one transaction. Without this budget that copy can
+ * reach the platform limit, fail with a full database, and fail again at each scheduled run.
+ *
+ * The room between the 9 GB limit and this budget belongs to the capture. The 0.5 GB between
+ * this budget and the platform limit belongs to the small writes that continue above the limit:
+ * a delete (feed row, tombstone revision, receipt), a read ticket, and retention bookkeeping.
+ * The download of a complete export reads its archive from the bucket.
+ */
+export const EXPORT_CAPTURE_DATABASE_BUDGET_BYTES = 9_500_000_000;
+
+/**
  * Fixed product limits. Test policies may use smaller values through construction.
  * - `databaseLimitBytes`: 9 GB of native `sql.databaseSize`. Cloudflare stops one SQLite Durable
- *   Object at 10 GB on Workers Paid. The 1 GB of room lets the service refuse a write with its
- *   own answer and still run retention, deletes and export checkpoints.
+ *   Object at 10 GB on Workers Paid. The limit refuses new content only. A delete, a read and
+ *   an export download stay possible above it, and an export capture has its own budget
+ *   ({@link EXPORT_CAPTURE_DATABASE_BUDGET_BYTES}).
  * - `databaseAlertBytes`: 7 GB. The summary reports `storage_high` from this value.
  * - `liveFileLimit`: live files in the vault.
  * - `historyPressureLimitBytes`: 4.5 GB of logical history payload, half of the database limit.
