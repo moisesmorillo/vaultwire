@@ -33,8 +33,8 @@ export const SETTINGS_CSS = `.vw-plug{container-type:inline-size;min-width:0;col
 .vw-tabs{gap:15px}
 .vw-setting{flex-wrap:wrap}
 .vw-setting>div:first-child{min-width:min(230px,100%)}}
-@container (max-width:480px){.vw-tabs{justify-content:space-between;gap:7px}
-.vw-tab{font-size:var(--vw-text-sm)}
+@container (max-width:480px){.vw-tabs{gap:0}
+.vw-tab{flex:1;min-width:0;text-align:center;padding-inline:6px;font-size:var(--vw-text-sm)}
 .vw-setting{gap:8px}
 .vw-setting>div:first-child{min-width:min(165px,100%)}
 .vw-setting small{font-size:var(--vw-text-xs)}
