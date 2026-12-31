@@ -26,8 +26,7 @@ const unknownFailure = "unknown_wrangler_failure";
 
 /** Union of the fixed class names that may appear in preflight or deploy logs. */
 type WranglerFailureLabel =
-	| (typeof failureClasses)[number]["label"]
-	| typeof unknownFailure;
+	(typeof failureClasses)[number]["label"] | typeof unknownFailure;
 
 /** Return fixed failure labels without exposing Wrangler output. */
 export function classifyWranglerFailure(

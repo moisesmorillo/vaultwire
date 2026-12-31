@@ -109,8 +109,7 @@ export type McpReadOutcome<T extends object> =
 
 /** Current epoch or the authoritative scope and revocation failure. */
 export type McpEpochOutcome =
-	| { ok: true; epoch: string }
-	| { ok: false; failure: FileFailure };
+	{ ok: true; epoch: string } | { ok: false; failure: FileFailure };
 
 /**
  * Build a path-only bridge URL from the configured canonical Worker origin.

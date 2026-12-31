@@ -84,13 +84,7 @@ const LOCAL_BRAND_RULES: readonly LocalBrandRule[] = [
 
 /** Display platform names that a consent browser can report. */
 type ClientPlatform =
-	| "macOS"
-	| "iOS"
-	| "iPadOS"
-	| "Android"
-	| "Windows"
-	| "Linux"
-	| "ChromeOS";
+	"macOS" | "iOS" | "iPadOS" | "Android" | "Windows" | "Linux" | "ChromeOS";
 
 /** Raw platform signals of the owner's consent browser; `null` means absent. */
 export interface ClientPlatformHints {

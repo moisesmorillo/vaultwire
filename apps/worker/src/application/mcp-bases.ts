@@ -37,8 +37,7 @@ const MCP_BASE_MANIFEST_SCAN_LIMIT = Number.MAX_SAFE_INTEGER;
 
 /** Failure-free current mutation authority and epoch before Base content parsing. */
 type BaseMutationPrecheck =
-	| { ok: true; epoch: string }
-	| { ok: false; outcome: McpMutationOutcome };
+	{ ok: true; epoch: string } | { ok: false; outcome: McpMutationOutcome };
 
 /** Verify one canonical vault path names a Base file by its final suffix. */
 function isBasePath(path: string): boolean {

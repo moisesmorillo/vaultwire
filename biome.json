@@ -1,5 +1,5 @@
 {
-	"$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+	"$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
 	"vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
 	"files": {
 		"includes": [
@@ -9,10 +9,11 @@
 			"!**/dist",
 			"!**/.vitest",
 			"!.agents/skills",
-			"!.claude/skills/impeccable",
+			"!.claude/skills",
 			"!.impeccable"
 		]
 	},
+	"markdown": { "formatter": { "enabled": false } },
 	"linter": {
 		"rules": {
 			"style": {

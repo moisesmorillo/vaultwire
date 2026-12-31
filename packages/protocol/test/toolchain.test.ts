@@ -53,24 +53,24 @@ describe("repository toolchain configuration", () => {
 			await readManifest("apps/worker/package.json"),
 		);
 		expect(rootVersions).toMatchObject({
-			"@biomejs/biome": "2.5.15",
-			"@types/bun": "1.4.3",
-			typescript: "7.0.2",
+			"@biomejs/biome": "2.6.12",
+			"@types/bun": "1.5.0",
+			typescript: "7.1.2",
 			vitest: "5.0.4",
 		});
 		expect(pluginVersions).toMatchObject({
-			"@codemirror/view": "6.43.13",
+			"@codemirror/view": "6.44.5",
 			esbuild: "0.28.2",
-			obsidian: "1.14.4",
+			obsidian: "1.16.0",
 		});
 		expect(workerVersions).toMatchObject({
-			"@cloudflare/vitest-plugin": "1.4.0",
+			"@cloudflare/vitest-plugin": "1.13.2",
 		});
 		expect(workerVersions).not.toHaveProperty(
 			"@cloudflare/vitest-pool-workers",
 		);
 		expect(await readRootFile("biome.json")).toContain(
-			"https://biomejs.dev/schemas/2.5.15/schema.json",
+			"https://biomejs.dev/schemas/2.6.12/schema.json",
 		);
 	});
 

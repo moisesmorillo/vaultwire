@@ -126,10 +126,7 @@ export function authorizeUrl(request: AuthorizeRequest): string {
  * differ, or the call failed.
  */
 export type TokenFailure =
-	| "invalid_grant"
-	| "invalid_client"
-	| "scope_mismatch"
-	| "unavailable";
+	"invalid_grant" | "invalid_client" | "scope_mismatch" | "unavailable";
 
 /**
  * Post one form to the token endpoint and parse the token reply. The reply must carry exactly

@@ -86,10 +86,7 @@ export interface NormalizedGitRemote {
 
 /** Why a remote cannot bind. Every refusal disables automatic memory for that checkout. */
 export type GitRemoteRefusal =
-	| "malformed"
-	| "local_path"
-	| "unsupported_scheme"
-	| "unknown_host";
+	"malformed" | "local_path" | "unsupported_scheme" | "unknown_host";
 
 /** Result of {@link normalizeGitRemote}: one identity or one refusal reason, never credentials. */
 export type NormalizedGitRemoteResult =

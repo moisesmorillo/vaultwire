@@ -52,11 +52,7 @@ type PeriodUse = Readonly<{
 
 /** Kind of an external call. */
 export type MemoryExternalCallKind =
-	| "embed"
-	| "query"
-	| "upsert"
-	| "delete"
-	| "get";
+	"embed" | "query" | "upsert" | "delete" | "get";
 
 /**
  * Semantic budget of one Vault in recalls per UTC day and per UTC month. The default applies

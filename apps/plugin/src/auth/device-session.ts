@@ -34,10 +34,7 @@ export class DeviceSessionNetworkError extends Error {
 
 /** Safe enrollment state exposed to settings without credential or callback data. */
 export type DeviceSessionStatus =
-	| "disconnected"
-	| "connecting"
-	| "connected"
-	| "reconnect";
+	"disconnected" | "connecting" | "connected" | "reconnect";
 
 /** Host effects required for browser consent and journal identity persistence. */
 export interface DeviceSessionHost {

@@ -333,9 +333,7 @@ const SAFE_CASE_TRANSPORT_ERROR_CODES = FileHttpErrorSchema.options;
 
 /** Safe failure labels returned after exact allowlist matching. */
 type SafeCaseFailureReason =
-	| (typeof SAFE_CASE_FAILURE_CODES)[number]
-	| "unknown-error"
-	| "cleanup-error";
+	(typeof SAFE_CASE_FAILURE_CODES)[number] | "unknown-error" | "cleanup-error";
 
 /** Allowlisted operation boundaries used in safe case diagnostics. */
 type SafeCaseFailureBoundary = (typeof SAFE_CASE_FAILURE_BOUNDARIES)[number];
@@ -1100,10 +1098,7 @@ export function runHostCase(
 
 /** Values that can describe a mismatch without exposing payloads or identities. */
 type SafeAc30ObservationValue =
-	| boolean
-	| number
-	| null
-	| (typeof AC30_SAFE_OBSERVATION_STATES)[number];
+	boolean | number | null | (typeof AC30_SAFE_OBSERVATION_STATES)[number];
 
 /** Ordinal label for one observed AC-30 request without exposing its key. */
 type SafeAc30CallOrdinal = (typeof AC30_DIAGNOSTIC_CALL_ORDINALS)[number];

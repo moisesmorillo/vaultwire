@@ -88,8 +88,7 @@ export type MemoryNoteParse =
 
 /** Serialization result: the note text, or the reason that its own parse would fail. */
 export type MemoryNoteSerialization =
-	| { ok: true; text: string }
-	| { ok: false; reason: MemoryNoteInvalidReason };
+	{ ok: true; text: string } | { ok: false; reason: MemoryNoteInvalidReason };
 
 /** Frontmatter keys of schema version 1. Any other key makes the note invalid. */
 const NOTE_KEYS = new Set([

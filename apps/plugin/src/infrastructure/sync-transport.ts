@@ -762,12 +762,7 @@ function encodePath(path: string): string {
 
 /** JSON-compatible values accepted before a canonical protocol schema validates metadata. */
 type JsonValue =
-	| null
-	| boolean
-	| number
-	| string
-	| JsonValue[]
-	| { [key: string]: JsonValue };
+	null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 /** Hashes exact UTF-8 response text for pinned identity verification. */
 async function hashText(text: string): Promise<string> {
