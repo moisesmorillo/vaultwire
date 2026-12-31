@@ -1,9 +1,12 @@
 import {
+	BlobGcCleanupSchema,
 	BlobGcFailureSchema,
 	BlobGcPreviewSchema,
 	BlobGcStatusSchema,
 	encodeFileFailure,
 	FileFailureSchema,
+	OwnerApiBlobGcSchema,
+	StorageUsageSchema,
 } from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
 
@@ -44,5 +47,78 @@ describe("blob garbage collection contracts", () => {
 			FileFailureSchema.safeParse({ ...failure, retry_after_seconds: 0 })
 				.success,
 		).toBe(false);
+	});
+
+	it("accepts the facts of a run and of the last cleanup, and no automatic plan", () => {
+		const cleanup = {
+			run: { freed_count: 12, freed_bytes: 640 },
+			last: {
+				finished_at: 1_800_000_000_000,
+				freed_count: 24,
+				freed_bytes: 1_280,
+			},
+		};
+		expect(BlobGcCleanupSchema.parse(cleanup)).toEqual(cleanup);
+		const never = { run: null, last: null };
+		expect(BlobGcCleanupSchema.parse(never)).toEqual(never);
+		// The service starts no cleanup by itself, so the contract has no automatic plan.
+		expect(
+			BlobGcCleanupSchema.safeParse({
+				...never,
+				automatic: { last_started_at: null, next_at: 5 },
+			}).success,
+		).toBe(false);
+		expect(
+			BlobGcCleanupSchema.safeParse({
+				...never,
+				run: { freed_count: -1, freed_bytes: 0 },
+			}).success,
+		).toBe(false);
+	});
+
+	it("accepts storage use with the limits that the server reports", () => {
+		const usage = {
+			database: { bytes: 1_000, limit_bytes: 2_000 },
+			attachments: { bytes: null, warning_bytes: 4_000 },
+			backups: { count: 3, bytes: 900 },
+		};
+		expect(StorageUsageSchema.parse(usage)).toEqual(usage);
+		expect(
+			StorageUsageSchema.parse({ ...usage, backups: null }).backups,
+		).toBeNull();
+		// A limit of zero gives no bar, so the contract refuses it.
+		expect(
+			StorageUsageSchema.safeParse({
+				...usage,
+				database: { bytes: 1, limit_bytes: 0 },
+			}).success,
+		).toBe(false);
+	});
+
+	it("keeps the cleanup facts and the storage use optional in the owner body", () => {
+		const body = {
+			preview: { count: 0, bytes: 0 },
+			status: {
+				phase: "idle" as const,
+				marked_count: 0,
+				marked_bytes: 0,
+				delete_state: "idle" as const,
+				failure: null,
+			},
+		};
+		expect(OwnerApiBlobGcSchema.parse(body)).toEqual(body);
+		const full = {
+			...body,
+			cleanup: { run: null, last: null },
+			usage: {
+				database: { bytes: 1, limit_bytes: 2 },
+				attachments: { bytes: 3, warning_bytes: 4 },
+				backups: null,
+			},
+		};
+		expect(OwnerApiBlobGcSchema.parse(full)).toEqual(full);
+		expect(OwnerApiBlobGcSchema.safeParse({ ...full, more: 1 }).success).toBe(
+			false,
+		);
 	});
 });
