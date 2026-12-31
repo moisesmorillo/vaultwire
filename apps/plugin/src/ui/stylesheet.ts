@@ -61,7 +61,6 @@ const PLUGIN_PARTS_CSS = `.vw-plug-title{margin:0 0 4px}
 .vw-capacity-line.is-warning .vw-capacity-bar{color:var(--vw-warning)}
 .vw-capacity-line.is-danger .vw-capacity-bar{color:var(--vw-danger)}
 .vw-capacity-note{color:var(--vw-fg);font-size:var(--vw-text-sm);line-height:1.5}
-.vw-capacity-source{margin:10px 0 0;color:var(--vw-muted);font-size:var(--vw-text-sm)}
 .vw-time,.vw-time-exact{white-space:nowrap}
 .vw-time-exact{display:block;color:var(--vw-muted);font-size:var(--vw-text-xs)}
 .vw-plug .vw-notice{color:var(--vw-fg)}

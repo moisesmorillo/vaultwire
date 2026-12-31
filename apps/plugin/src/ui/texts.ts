@@ -83,19 +83,19 @@ export const TEXTS = defineCatalog(
 		capacityDatabase: "Notes and history",
 		capacityAttachments: "Attachments",
 		capacityFiles: "Files",
-		capacityLimitsSource: "The server sets these limits.",
-		capacityNoteStorageHigh: "Storage is almost full.",
-		capacityNoteHistoryReduced: "The server removed old history to save space.",
-		capacityNoteAttachmentsHigh: "Attachments use a lot of storage.",
-		capacityNoteLimitReached:
-			"The vault reached a limit. The server accepts only deletions.",
+		capacityStorageHigh: "Storage is almost full.",
+		capacityLimitReached: "The storage or the file count is at its limit.",
+		capacityHistoryReduced: "The server removed old history to save space.",
+		capacityAttachmentsHigh: "Attachments use a lot of storage.",
+		capacityWarningOther: "The server reports a capacity warning.",
+		capacityNoteNearLimit: "At the limit, the server accepts only deletions.",
+		capacityNoteOnlyDeletions: "The server accepts only deletions now.",
 		sizeMegabytes: "{value} MB",
 		sizeGigabytes: "{value} GB",
 		sizeUnderTenthMb: "less than 0.1 MB",
 		factDeletedFiles: "Deleted files on the server",
 		factLastSuccess: "Last successful sync",
 		factLastFailure: "Last sync failure",
-		capacityWarning: "Server capacity warning: {code}",
 		requestFailed: "Sync request failed. {details}.",
 		transportNetwork: "network",
 		transportOther: "other",
@@ -363,20 +363,23 @@ export const TEXTS = defineCatalog(
 			capacityDatabase: "Notas e historial",
 			capacityAttachments: "Adjuntos",
 			capacityFiles: "Archivos",
-			capacityLimitsSource: "El servidor fija estos límites.",
-			capacityNoteStorageHigh: "El almacenamiento está casi lleno.",
-			capacityNoteHistoryReduced:
+			capacityStorageHigh: "El almacenamiento está casi lleno.",
+			capacityLimitReached:
+				"El almacenamiento o el número de archivos llegó a su límite.",
+			capacityHistoryReduced:
 				"El servidor eliminó historial antiguo para ahorrar espacio.",
-			capacityNoteAttachmentsHigh: "Los adjuntos usan mucho almacenamiento.",
-			capacityNoteLimitReached:
-				"La bóveda llegó a un límite. El servidor solo acepta eliminaciones.",
+			capacityAttachmentsHigh: "Los adjuntos usan mucho almacenamiento.",
+			capacityWarningOther: "El servidor informa de un aviso de capacidad.",
+			capacityNoteNearLimit:
+				"En el límite, el servidor solo acepta eliminaciones.",
+			capacityNoteOnlyDeletions:
+				"El servidor solo acepta eliminaciones por ahora.",
 			sizeMegabytes: "{value} MB",
 			sizeGigabytes: "{value} GB",
 			sizeUnderTenthMb: "menos de 0,1 MB",
 			factDeletedFiles: "Archivos eliminados en el servidor",
 			factLastSuccess: "Última sincronización correcta",
 			factLastFailure: "Último fallo de sincronización",
-			capacityWarning: "Aviso de capacidad del servidor: {code}",
 			requestFailed: "Falló la solicitud de sincronización. {details}.",
 			transportNetwork: "Error de red",
 			transportOther: "Otro error",
@@ -668,7 +671,10 @@ export interface PluginText {
 	 * milliseconds. A time after `now`, as a device clock that runs behind gives, shows as "now".
 	 */
 	relativeTime(at: number, now: number): string;
-	/** Shows one time in epoch milliseconds as a date and a time of the device time zone. */
+	/**
+	 * Shows one time in epoch milliseconds as a date with the hours and the minutes, without
+	 * seconds, in the device time zone and in the format of the language.
+	 */
 	dateTime(at: number): string;
 }
 
@@ -698,7 +704,7 @@ export function createPluginText(locale: LocaleId): PluginText {
 	const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
 	const dates = new Intl.DateTimeFormat(locale, {
 		dateStyle: "medium",
-		timeStyle: "medium",
+		timeStyle: "short",
 	});
 	return {
 		locale,

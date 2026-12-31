@@ -90,51 +90,64 @@ const CALM_STATES: ReadonlySet<SyncState> = new Set([
 /** The three capacity lines of the panel, in display order. */
 type CapacityKind = "database" | "attachments" | "files";
 
-/** How one server attention code shows in the capacity lines. */
+/** How one server attention code shows in the notices and in the capacity lines. */
 interface CapacityCodeView {
+	/** Catalog key of the one sentence that names the problem in a notice. */
+	sentence: TextKey;
 	/** Lines that the code puts in a state. */
 	lines: readonly CapacityKind[];
 	/** `danger` when the server refuses changes, `warning` when it still accepts them. */
 	level: "warning" | "danger";
-	/** Line that shows the plain-text note of the code. */
-	noteLine: CapacityKind;
-	/** Catalog key of the note. */
-	note: TextKey;
 }
 
 /**
- * Presentation of each capacity attention code of the server summary. Only these codes put a
- * line in a warning state. The panel never compares a use with a limit to decide a state,
- * because the server owns the thresholds. The server sends `capacity_exceeded` for a full
- * database and for a full file count without telling which, so both limited lines show it. A
- * code that this version does not know changes no line. It still shows as a notice.
+ * Presentation of each capacity attention code of the server summary. The owner reads the
+ * sentence, never the code. Only these codes put a line in a warning state. The panel never
+ * compares a use with a limit to decide a state, because the server owns the thresholds. The
+ * server sends `capacity_exceeded` for a full database and for a full file count without
+ * telling which, so both limited lines show it and its sentence names both. A code that this
+ * version does not know changes no line. It shows as one general sentence.
  */
 const CAPACITY_CODE_VIEWS: Readonly<Record<string, CapacityCodeView>> = {
 	storage_high: {
+		sentence: "capacityStorageHigh",
 		lines: ["database"],
 		level: "warning",
-		noteLine: "database",
-		note: "capacityNoteStorageHigh",
-	},
-	history_reduced: {
-		lines: ["database"],
-		level: "warning",
-		noteLine: "database",
-		note: "capacityNoteHistoryReduced",
-	},
-	blob_storage_high: {
-		lines: ["attachments"],
-		level: "warning",
-		noteLine: "attachments",
-		note: "capacityNoteAttachmentsHigh",
 	},
 	capacity_exceeded: {
+		sentence: "capacityLimitReached",
 		lines: ["database", "files"],
 		level: "danger",
-		noteLine: "files",
-		note: "capacityNoteLimitReached",
+	},
+	history_reduced: {
+		sentence: "capacityHistoryReduced",
+		lines: ["database"],
+		level: "warning",
+	},
+	blob_storage_high: {
+		sentence: "capacityAttachmentsHigh",
+		lines: ["attachments"],
+		level: "warning",
 	},
 };
+
+/** Gives the presentation of one attention code, or null for a code that this version does not know. */
+function capacityCodeView(code: string): CapacityCodeView | null {
+	return Object.hasOwn(CAPACITY_CODE_VIEWS, code)
+		? (CAPACITY_CODE_VIEWS[code] ?? null)
+		: null;
+}
+
+/**
+ * Catalog key of the note below the database line, or null without one. A notice already names
+ * the problem, so the note says only what comes next: at the limit the server refuses each
+ * change but a deletion. The note shows one time, also when both codes are present.
+ */
+function capacityNote(codes: readonly string[]): TextKey | null {
+	if (codes.includes("capacity_exceeded")) return "capacityNoteOnlyDeletions";
+	if (codes.includes("storage_high")) return "capacityNoteNearLimit";
+	return null;
+}
 
 /** One capacity line before it becomes elements. */
 interface CapacityLine {
@@ -312,7 +325,11 @@ export class SyncStatusPanel {
 		restoreFocus(container, focusId);
 	}
 
-	/** Appends the journal failure, the request failure, capacity warnings and the coexistence risk. */
+	/**
+	 * Appends the journal failure, the request failure, capacity warnings and the coexistence
+	 * risk. Each capacity attention code of the server shows as one plain sentence, never as the
+	 * code. A code that this version does not know shows as one general sentence.
+	 */
 	private appendNotices(
 		container: HTMLElement,
 		status: SyncStatusProjection,
@@ -339,13 +356,15 @@ export class SyncStatusPanel {
 				),
 			);
 		}
-		for (const code of status.capacityWarnings)
+		// A set keeps one notice for each sentence, so several unknown codes show one sentence.
+		const sentences = new Set(
+			status.capacityWarnings.map((code) =>
+				t(capacityCodeView(code)?.sentence ?? "capacityWarningOther"),
+			),
+		);
+		for (const sentence of sentences)
 			container.append(
-				createElement(
-					"p",
-					"vw-notice vw-notice--warning",
-					t("capacityWarning", { code }),
-				),
+				createElement("p", "vw-notice vw-notice--warning", sentence),
 			);
 		if (status.coexistenceEnabled)
 			container.append(createElement("p", "vw-info", t("coexistenceRisk")));
@@ -503,19 +522,19 @@ export class SyncStatusPanel {
 	 * `progress` element whose `value` and `max` are the use and the limit, so the browser draws
 	 * the width and the panel needs no inline style. A use above the limit fills the bar. The bar
 	 * is hidden from assistive technology, because the text beside it gives the same use and
-	 * limit. A server attention code sets the state of a line and adds a plain-text note, so
-	 * color is never the only sign.
+	 * limit. A server attention code sets the state of a line. Its sentence is in a notice, so
+	 * color is never the only sign. See {@link capacityNote} for the note of the database line.
 	 */
 	private createCapacity(status: SyncStatusProjection): HTMLElement | null {
 		if (typeof status.capacity === "string") return null;
 		const { t } = this.text;
 		const group = this.createGroup("factCapacity");
 		const list = createElement("ul", "vw-capacity");
-		const views = status.capacityWarnings.flatMap((code) =>
-			Object.hasOwn(CAPACITY_CODE_VIEWS, code)
-				? [CAPACITY_CODE_VIEWS[code] as CapacityCodeView]
-				: [],
-		);
+		const views = status.capacityWarnings.flatMap((code) => {
+			const view = capacityCodeView(code);
+			return view ? [view] : [];
+		});
+		const note = capacityNote(status.capacityWarnings);
 		for (const line of this.capacityLines(status.capacity, status.counts)) {
 			const states = views.filter((view) => view.lines.includes(line.kind));
 			const item = createElement("li", "vw-capacity-line");
@@ -539,15 +558,11 @@ export class SyncStatusPanel {
 				);
 				item.append(bar);
 			}
-			for (const view of views)
-				if (view.noteLine === line.kind)
-					item.append(createElement("span", "vw-capacity-note", t(view.note)));
+			if (note && line.kind === "database")
+				item.append(createElement("span", "vw-capacity-note", t(note)));
 			list.append(item);
 		}
-		group.append(
-			list,
-			createElement("p", "vw-capacity-source", t("capacityLimitsSource")),
-		);
+		group.append(list);
 		return group;
 	}
 

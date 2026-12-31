@@ -910,8 +910,10 @@ describe("SyncStatusPanel contract", () => {
 		);
 		const rendered = container.texts().join("\n");
 		expect(fact(container, "Deleted files on the server")).toBe("3");
-		expect(rendered).toContain("Server capacity warning: storage_high");
-		expect(rendered).toContain("Server capacity warning: history_reduced");
+		expect(rendered).toContain("Storage is almost full.");
+		expect(rendered).toContain("The server removed old history to save space.");
+		expect(rendered).not.toContain("storage_high");
+		expect(rendered).not.toContain("history_reduced");
 		expect(rendered).toContain(
 			"Local sync state could not be verified. Publishing is paused.",
 		);
@@ -1496,16 +1498,17 @@ describe("SyncStatusPanel contract", () => {
 			});
 			expect(container.texts(), state).not.toContain(calm);
 		}
-		for (const code of ["storage_high", "capacity_exceeded"]) {
+		for (const [code, sentence] of [
+			["storage_high", "Storage is almost full."],
+			["capacity_exceeded", "The storage or the file count is at its limit."],
+		] as const) {
 			panel.render(container as unknown as HTMLElement, {
 				...makeStatus(),
 				state: "settled",
 				capacityWarnings: [code],
 			});
 			expect(container.texts(), code).not.toContain(calm);
-			expect(container.texts(), code).toContain(
-				`Server capacity warning: ${code}`,
-			);
+			expect(container.texts(), code).toContain(sentence);
 		}
 	});
 
@@ -1713,7 +1716,7 @@ describe("SyncStatusPanel capacity and last sync", () => {
 			danger: false,
 			notes: [],
 		});
-		expect(container.texts()).toContain("The server sets these limits.");
+		expect(container.texts()).not.toContain("The server sets these limits.");
 		expect(fact(container, "Deleted files on the server")).toBe("3");
 		expect(fact(container, "Capacity")).toBeUndefined();
 	});
@@ -1767,7 +1770,6 @@ describe("SyncStatusPanel capacity and last sync", () => {
 
 		expect(fact(container, "Capacity")).toBe("Unknown");
 		expect(container.querySelectorAll("li[data-capacity]")).toEqual([]);
-		expect(container.texts()).not.toContain("The server sets these limits.");
 	});
 
 	it("sets the warning state of a line only from the server attention codes", () => {
@@ -1797,40 +1799,100 @@ describe("SyncStatusPanel capacity and last sync", () => {
 		expect(quiet.database.warning).toBe(false);
 		expect(quiet.database.danger).toBe(false);
 
-		// The server code sets the state, also for a low use.
+		// The server code sets the state, also for a low use. The banner names the problem,
+		// so the line gives only what comes next.
 		const high = lines(["storage_high"], 1);
 		expect(high.database.warning).toBe(true);
-		expect(high.database.notes).toEqual(["Storage is almost full."]);
+		expect(high.database.notes).toEqual([
+			"At the limit, the server accepts only deletions.",
+		]);
 		expect(high.files.warning).toBe(false);
 		expect(high.attachments.warning).toBe(false);
 
 		const reduced = lines(["history_reduced"]);
 		expect(reduced.database.warning).toBe(true);
-		expect(reduced.database.notes).toEqual([
-			"The server removed old history to save space.",
-		]);
+		expect(reduced.database.notes).toEqual([]);
 
 		const blobs = lines(["blob_storage_high"]);
 		expect(blobs.attachments.warning).toBe(true);
-		expect(blobs.attachments.notes).toEqual([
-			"Attachments use a lot of storage.",
-		]);
+		expect(blobs.attachments.notes).toEqual([]);
 		expect(blobs.database.warning).toBe(false);
 
+		// The server sends one code for a full database and for a full file count, so both
+		// limited lines get the mark. The note about the limit shows one time.
 		const full = lines(["storage_high", "capacity_exceeded"]);
 		expect(full.database.danger).toBe(true);
 		expect(full.database.warning).toBe(false);
 		expect(full.files.danger).toBe(true);
 		expect(full.attachments.danger).toBe(false);
-		expect(full.database.notes).toEqual(["Storage is almost full."]);
-		expect(container.texts()).toContain(
-			"The vault reached a limit. The server accepts only deletions.",
-		);
+		expect(full.database.notes).toEqual([
+			"The server accepts only deletions now.",
+		]);
+		expect(full.files.notes).toEqual([]);
 
 		const unknown = lines(["future_code"]);
 		expect(unknown.database.warning).toBe(false);
 		expect(unknown.files.warning).toBe(false);
 		expect(unknown.attachments.warning).toBe(false);
+	});
+
+	it("shows one plain sentence for each attention code and never the code", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const sentences: Record<"en" | "es", Record<string, string>> = {
+			en: {
+				storage_high: "Storage is almost full.",
+				capacity_exceeded: "The storage or the file count is at its limit.",
+				history_reduced: "The server removed old history to save space.",
+				blob_storage_high: "Attachments use a lot of storage.",
+				future_code: "The server reports a capacity warning.",
+			},
+			es: {
+				storage_high: "El almacenamiento está casi lleno.",
+				capacity_exceeded:
+					"El almacenamiento o el número de archivos llegó a su límite.",
+				history_reduced:
+					"El servidor eliminó historial antiguo para ahorrar espacio.",
+				blob_storage_high: "Los adjuntos usan mucho almacenamiento.",
+				future_code: "El servidor informa de un aviso de capacidad.",
+			},
+		};
+		for (const locale of ["en", "es"] as const) {
+			const container = new FakeElement("div");
+			const panel = new SyncStatusPanel(
+				makeActions(),
+				createPluginText(locale),
+			);
+			/** Texts of the warning banners of one render with the given codes. */
+			const banners = (codes: string[]) => {
+				panel.render(
+					container as unknown as HTMLElement,
+					makeCapacityStatus(2_000_000_000, 10_000, codes),
+				);
+				return container
+					.querySelectorAll("p.vw-notice--warning")
+					.map((notice) => notice.textContent);
+			};
+			for (const [code, sentence] of Object.entries(sentences[locale])) {
+				expect(banners([code]), `${locale} ${code}`).toEqual([sentence]);
+				const shown = container.texts();
+				expect(shown.join("\n"), `${locale} ${code}`).not.toContain(code);
+				// No sentence shows two times on the screen.
+				expect(new Set(shown).size, `${locale} ${code}`).toBe(shown.length);
+			}
+			// Each known code keeps its own sentence. Unknown codes share one general sentence.
+			const all = banners([
+				"storage_high",
+				"capacity_exceeded",
+				"history_reduced",
+				"blob_storage_high",
+				"future_code",
+				"another_future_code",
+			]);
+			expect(all).toEqual(Object.values(sentences[locale]));
+			const shown = container.texts();
+			expect(new Set(shown).size).toBe(shown.length);
+			expect(shown.join("\n")).not.toMatch(/[a-z]+_[a-z]+/);
+		}
 	});
 
 	it("renders the capacity lines and the times in Spanish", () => {
@@ -1856,7 +1918,9 @@ describe("SyncStatusPanel capacity and last sync", () => {
 		expect(database.label).toBe("Notas e historial");
 		expect(database.value).toBe("12,4 MB de 9 GB");
 		expect(database.bar).toBe("12400000 of 9000000000");
-		expect(database.notes).toEqual(["El almacenamiento está casi lleno."]);
+		expect(database.notes).toEqual([
+			"En el límite, el servidor solo acepta eliminaciones.",
+		]);
 		expect(readCapacityLine(capacityLine(container, "attachments")).label).toBe(
 			"Adjuntos",
 		);
@@ -1887,10 +1951,12 @@ describe("SyncStatusPanel capacity and last sync", () => {
 		});
 		/** The two time elements of the panel: last success, then last failure. */
 		const times = () => container.querySelectorAll("time");
+		// The exact time has the date, the hours and the minutes, without seconds.
 		const exact = new Intl.DateTimeFormat("en", {
 			dateStyle: "medium",
-			timeStyle: "medium",
+			timeStyle: "short",
 		});
+		expect(exact.format(new Date(success))).toMatch(/:00(?!:)/);
 
 		expect(times().map((time) => time.getAttribute("datetime"))).toEqual([
 			success,
