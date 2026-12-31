@@ -27,6 +27,18 @@ describe("console routes", () => {
 			screen: "measurements",
 		});
 		expect(parseRoute("/owner/memory", "")).toEqual({ screen: "memory" });
+		expect(parseRoute("/owner/memory", "?tab=import")).toEqual({
+			screen: "memory",
+			tab: "import",
+		});
+		// The project list is the section of a URL without a name, and of an unknown name.
+		for (const tab of ["projects", "other", ""])
+			expect(parseRoute("/owner/memory", `?tab=${tab}`)).toEqual({
+				screen: "memory",
+			});
+		expect(
+			parseRoute("/owner/memory/records", "?scope=general&record=abc"),
+		).toEqual({ screen: "records", scope: "general", record: "abc" });
 		expect(parseRoute("/owner/memory/records", "?scope=general")).toEqual({
 			screen: "records",
 			scope: "general",
@@ -176,7 +188,10 @@ describe("console routes", () => {
 			{ screen: "storage" },
 			{ screen: "measurements" },
 			{ screen: "memory" },
+			{ screen: "memory", tab: "import" },
+			{ screen: "memory", tab: "health" },
 			{ screen: "records", scope: "general" },
+			{ screen: "records", scope: "general", record: "c".repeat(32) },
 			{ screen: "import", project: "b".repeat(32) },
 			{ screen: "appearance" },
 		] as const;

@@ -191,7 +191,10 @@ export function ImportScreen({ project }: { project: string | undefined }) {
 	return (
 		<>
 			<p class="vw-crumbs">
-				<Link route={{ screen: "memory" }} class="vw-btn vw-btn--link">
+				<Link
+					route={{ screen: "memory", tab: "import" }}
+					class="vw-btn vw-btn--link"
+				>
 					{translator.t("records.back")}
 				</Link>
 			</p>

@@ -156,11 +156,11 @@ function ScreenOf(props: {
 		case "appearance":
 			return <AppearanceScreen />;
 		case "memory":
-			if (props.memory) return <MemoryScreen />;
+			if (props.memory) return <MemoryScreen tab={route.tab} />;
 			break;
 		case "records":
 			if (props.memory)
-				return <RecordsScreen key={route.scope} scope={route.scope} />;
+				return <RecordsScreen key={route.scope} route={route} />;
 			break;
 		case "import":
 			if (props.memory)
