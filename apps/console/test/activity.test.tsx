@@ -7,6 +7,7 @@ import {
 } from "@console/test-fixtures/data";
 import {
 	allByRole,
+	blocked,
 	byRole,
 	cellText,
 	choose,
@@ -872,11 +873,15 @@ describe("activity screen", () => {
 		expect(byRole("button", "Clear filters")).toBeTruthy();
 	});
 
-	it("drops the range and the open change when the filters change, and keeps them out of an empty filter", async () => {
-		await mount("/owner/activity?before=30&seq=40&q=plan");
+	it("drops the range when the filters change, and keeps an empty filter out of the URL", async () => {
+		const { server } = await mount("/owner/activity?before=30&q=plan");
 		await type(byRole("textbox", "Path contains"), "");
 		await press("Enter", byRole("textbox", "Path contains"));
 		expect(url()).toBe("/owner/activity");
+		expect(pageReads(server.reads)).toEqual([
+			"/activity?limit=50&before=30&query=plan",
+			"/activity?limit=50",
+		]);
 	});
 
 	it("sends a filter as the owner wrote it, with its spaces at the start and the end, and warns about them", async () => {
@@ -1259,8 +1264,20 @@ describe("automatic filters of the activity screen", () => {
 		);
 		await type(queryField(), "old");
 		await press("Enter", queryField());
+		// The read of the first filter is open, and the rows of the first load still show.
+		expect(pageReads(server.reads)).toEqual([
+			"/activity?limit=50",
+			"/activity?limit=50&query=old",
+		]);
+		expect(rows()).toHaveLength(4);
 		await type(queryField(), "new");
 		await press("Enter", queryField());
+		// Both reads started before the first one ends.
+		expect(pageReads(server.reads)).toEqual([
+			"/activity?limit=50",
+			"/activity?limit=50&query=old",
+			"/activity?limit=50&query=new",
+		]);
 		expect(rows()).toEqual([
 			expect.stringContaining("Current/new.md") as unknown as string,
 		]);
@@ -1269,6 +1286,165 @@ describe("automatic filters of the activity screen", () => {
 		expect(url()).toBe("/owner/activity?q=new");
 		expect(mainText()).not.toContain("Late/old.md");
 		expect(rows()).toHaveLength(1);
+	});
+
+	it("blocks the pager and the rows while the rows belong to an earlier filter", async () => {
+		const server = fakeServer();
+		server.onRead("/activity", activityPage({ next_before: 37 }));
+		await mount("/owner/activity?before=90", { server });
+		const slow = gate();
+		server.onRead("/activity", slow.answer);
+		await type(queryField(), "roadmap");
+		await press("Enter", queryField());
+		expect(rows()).toHaveLength(4);
+		// A cursor of the earlier filter must not mix with the new filter.
+		expect(allByRole("link", "Next")).toHaveLength(0);
+		expect(blocked(byRole("button", "Next"))).toBe(true);
+		expect(allByRole("link", "Newest changes")).toHaveLength(0);
+		const size = byRole("combobox", "Rows per page") as HTMLSelectElement;
+		expect(size.getAttribute("aria-disabled")).toBe("true");
+		await choose(size, "100");
+		expect(url()).toBe("/owner/activity?q=roadmap");
+		expect(size.value).toBe("50");
+		// A row of the earlier filter opens no detail, by a click or by Enter.
+		expect(allByRole("link", undefined, table())).toHaveLength(0);
+		const row = rowOf("40");
+		expect(row.getAttribute("aria-disabled")).toBe("true");
+		await click(row);
+		await press("Enter", row);
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(url()).toBe("/owner/activity?q=roadmap");
+		expect(detailReads(server.reads)).toEqual([]);
+		slow.open(activityPage({ next_before: 37 }));
+		await settle();
+		expect(byRole("link", "Next").getAttribute("href")).toBe(
+			"/owner/activity?q=roadmap&before=37",
+		);
+		expect(rowOf("40").hasAttribute("aria-disabled")).toBe(false);
+		expect(size.hasAttribute("aria-disabled")).toBe(false);
+		await click(byRole("link", "Projects/plan.md"));
+		expect(byRole("dialog", "Projects/plan.md")).toBeTruthy();
+	});
+
+	it("does not return to Activity when the wait of a text filter ends after the owner left", async () => {
+		await mount("/owner/activity");
+		vi.useFakeTimers();
+		await key(folderField(), "Projects");
+		await advance(299);
+		// No wait here: the timer must lose also before the screen leaves the page.
+		byRole("link", "Clients", byRole("navigation")).click();
+		vi.advanceTimersByTime(1);
+		await advance(1_000);
+		expect(url()).toBe("/owner/clients");
+		expect(byRole("heading", "Connected clients").tagName).toBe("H1");
+	});
+
+	it("does not put a text that waits over the clear action of the empty result", async () => {
+		const server = fakeServer();
+		server.onRead("/activity", activityPage({ entries: [] }));
+		await mount("/owner/activity?q=zzz", { server });
+		vi.useFakeTimers();
+		await key(queryField(), "zzzz");
+		await advance(299);
+		const empty = document.querySelector(".vw-empty") as HTMLElement;
+		byRole("button", "Clear filters", empty).click();
+		vi.advanceTimersByTime(1);
+		await advance(1_000);
+		expect(url()).toBe("/owner/activity");
+		expect(queryField().value).toBe("");
+		expect(pageReads(server.reads).at(-1)).toBe("/activity?limit=50");
+	});
+
+	it("does not put a text that waits over the place that Back opens", async () => {
+		await mount("/owner/exports");
+		await click(byRole("link", "Activity", byRole("navigation")));
+		vi.useFakeTimers();
+		await key(queryField(), "plan");
+		await advance(299);
+		history.back();
+		await advance(1_000);
+		expect(url()).toBe("/owner/exports");
+	});
+
+	it("keeps a detail open while a text filter waits, and applies the filter when the detail closes", async () => {
+		const { server } = await mount("/owner/activity");
+		vi.useFakeTimers();
+		await key(queryField(), "plan");
+		await advance(100);
+		await act(async () => {
+			byRole("link", "Projects/roadmap.md").click();
+		});
+		await advance(1_000);
+		// The wait ended behind the detail. The detail stays, and the list did not change.
+		const detail = byRole("dialog", "Projects/roadmap.md");
+		expect(url()).toBe("/owner/activity?seq=39");
+		expect(pageReads(server.reads)).toEqual(["/activity?limit=50"]);
+		expect(queryField().value).toBe("plan");
+		await act(async () => {
+			byRole("button", "Close", detail).click();
+		});
+		await advance(50);
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(url()).toBe("/owner/activity?q=plan");
+		expect(pageReads(server.reads).at(-1)).toBe(
+			"/activity?limit=50&query=plan",
+		);
+		expect(document.activeElement).toBe(rowOf("39"));
+	});
+
+	it("keeps the open detail when the read of another filter fails behind it", async () => {
+		const server = fakeServer();
+		await mount("/owner/activity?seq=40", { server });
+		server.onRead("/activity", refused("unavailable", 503));
+		await act(async () => {
+			history.pushState(null, "", "/owner/activity?q=other&seq=40");
+			dispatchEvent(new PopStateEvent("popstate"));
+		});
+		await settle();
+		const detail = byRole("dialog", "Projects/plan.md");
+		expect(textOf(detail)).toContain("Ship the first part");
+		// The list behind the detail is the one that showed the detail, and it is not current.
+		expect(rows()).toHaveLength(4);
+		expect(table().closest("[aria-busy]")?.getAttribute("aria-busy")).toBe(
+			"true",
+		);
+	});
+
+	it("does not search a text that a composition did not commit", async () => {
+		const { server } = await mount("/owner/activity");
+		vi.useFakeTimers();
+		const field = queryField();
+		await act(async () => {
+			field.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+		});
+		await key(field, "nih");
+		await advance(600);
+		expect(url()).toBe("/owner/activity");
+		expect(pageReads(server.reads)).toEqual(["/activity?limit=50"]);
+		await key(field, "日本");
+		await act(async () => {
+			field.dispatchEvent(new Event("compositionend", { bubbles: true }));
+		});
+		await advance(299);
+		expect(pageReads(server.reads)).toEqual(["/activity?limit=50"]);
+		await advance(1);
+		expect(url()).toBe("/owner/activity?q=%E6%97%A5%E6%9C%AC");
+		// Some browsers send the last input event after the end of the composition.
+		await act(async () => {
+			field.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+			field.dispatchEvent(new Event("compositionend", { bubbles: true }));
+		});
+		await key(field, "日本語");
+		await advance(300);
+		expect(url()).toBe("/owner/activity?q=%E6%97%A5%E6%9C%AC%E8%AA%9E");
+	});
+
+	it("shows the busy state with a line and keeps the text of the rows at full contrast", async () => {
+		const { APP_CSS } = await import("@console/app.css");
+		expect(APP_CSS).not.toMatch(/aria-busy=true\][^{]*\{[^}]*opacity/);
+		expect(APP_CSS).toMatch(
+			/\.vw-feed\[aria-busy=true\]:before\{[^}]*background:var\(--vw-accent\)/,
+		);
 	});
 
 	it("keeps the rows while the new filter loads, and never shows them for a filter that failed", async () => {
@@ -1282,6 +1458,7 @@ describe("automatic filters of the activity screen", () => {
 		expect(rows()).toHaveLength(4);
 		const stale = table().closest("[aria-busy]") as HTMLElement;
 		expect(stale.getAttribute("aria-busy")).toBe("true");
+		expect(rowOf("40").getAttribute("aria-disabled")).toBe("true");
 		slow.open(refused("unavailable", 503));
 		await settle();
 		expect(allByRole("row")).toHaveLength(0);
