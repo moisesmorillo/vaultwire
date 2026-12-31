@@ -60,12 +60,20 @@ export interface ConsoleServices {
 	retrySession(): void;
 	/**
 	 * Save one shared preference in the service at the revision that the console read. It does
-	 * nothing while `profile.busy` is true. The result shows in `profile`.
+	 * nothing while `profile.busy` is true. The result shows in `profile`. `observed` is the
+	 * revision that the owner read when a control with a list opened: a change of another device
+	 * after that read makes the service refuse the save.
 	 */
 	changePreference<Field extends SharedField>(
 		field: Field,
 		value: OwnerPreferences[Field],
+		observed?: number,
 	): void;
+	/**
+	 * Instant of the time zone offsets of the Profile, in milliseconds. `undefined` for the
+	 * moment that the Profile opens.
+	 */
+	readonly zoneInstant: number | undefined;
 	/** Keep the view of the device indicators in this browser. */
 	setView(view: SyncView): void;
 	/** Read the preferences of the service again now. */

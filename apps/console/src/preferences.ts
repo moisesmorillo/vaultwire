@@ -235,6 +235,11 @@ export class PreferenceStore {
 	private migrationTried = false;
 	/** True while a change runs. */
 	private saving = false;
+	/**
+	 * The revision that each saved change of this console made, by the revision that the change
+	 * named. It tells a save of this console from a change of another device.
+	 */
+	private readonly own = new Map<number, number>();
 	/** The latest choice of each field that the owner made while a change ran. */
 	private queued: Partial<SharedValues> = {};
 	/**
@@ -367,10 +372,18 @@ export class PreferenceStore {
 	 *   that value, each change is blocked until a later read gives it.
 	 * - A failure that proves that nothing changed shows the stored value again.
 	 * - An unknown result blocks each change until a later read gives the stored value.
+	 *
+	 * `observed` is the revision that the owner read when a control with a list opened. The
+	 * saves of this console after that read move it forward. When another device changed the
+	 * preferences after that read, the change goes out at the observed revision, so the service
+	 * refuses it and the owner sees the current value. The store never sends such a choice at a
+	 * revision that the owner did not read. Without `observed`, the change names the last
+	 * revision of the service.
 	 */
 	async change<Field extends SharedField>(
 		field: Field,
 		value: OwnerPreferences[Field],
+		observed?: number,
 	): Promise<void> {
 		const { shared } = this.state;
 		const stored = this.stored;
@@ -380,7 +393,15 @@ export class PreferenceStore {
 			this.show({ ...shared, [field]: value }, { [field]: { kind: "saving" } });
 			return;
 		}
-		await this.send(field, { ...stored, [field]: value });
+		let revision = observed ?? stored.revision;
+		// A save of this console is not a change of another device.
+		for (
+			let next = this.own.get(revision);
+			next !== undefined;
+			next = this.own.get(revision)
+		)
+			revision = next;
+		await this.send(field, { ...stored, [field]: value, revision });
 	}
 
 	/** Keep the view of the device indicators in this browser. It sends nothing. */
@@ -416,6 +437,8 @@ export class PreferenceStore {
 		this.barrier = nextSequence();
 		if (!this.running) return result;
 		if (result.ok) {
+			if (result.data.revision > wanted.revision)
+				this.own.set(wanted.revision, result.data.revision);
 			const next = { ...result.data, ...queued };
 			const more = (Object.keys(queued) as SharedField[]).find(
 				(name) => next[name] !== result.data[name],

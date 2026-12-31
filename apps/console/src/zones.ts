@@ -137,3 +137,46 @@ export function findZones(
 		.sort((one, other) => one.best - other.best)
 		.map(({ group }) => group);
 }
+
+/** Most pixels of the height of the open list. */
+const LIST_MOST = 340;
+
+/** Least pixels of the height of the open list: three options of a phone. */
+const LIST_LEAST = 132;
+
+/** Pixels between the input and its list. */
+const LIST_GAP = 4;
+
+/** Least pixels between the control and an edge of the visible area. */
+const LIST_EDGE = 8;
+
+/**
+ * Give the place of the open list below its input, in CSS pixels of the page view. `input` is
+ * the box of the input. `view` is the visible area, which is smaller than the window while a
+ * phone shows its keyboard. `content` is the height of the complete list.
+ *
+ * `height` is the most height of the list: the input and the list fit in the visible area.
+ * `scroll` is how far the page must scroll down so that the list ends inside the visible area.
+ * It is never more than the input can move up and stay visible, and never negative.
+ */
+export function listPlace(
+	input: { top: number; bottom: number },
+	view: { top: number; height: number },
+	content: number,
+): { height: number; scroll: number } {
+	const height = Math.max(
+		LIST_LEAST,
+		Math.min(
+			LIST_MOST,
+			view.height - (input.bottom - input.top) - LIST_GAP - 2 * LIST_EDGE,
+		),
+	);
+	const over =
+		input.bottom +
+		LIST_GAP +
+		Math.min(content, height) +
+		LIST_EDGE -
+		(view.top + view.height);
+	const room = input.top - view.top - LIST_EDGE;
+	return { height, scroll: Math.max(0, Math.min(over, room)) };
+}

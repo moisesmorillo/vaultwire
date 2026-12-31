@@ -24,6 +24,7 @@ import {
 } from "@console/ui";
 import {
 	findZones,
+	listPlace,
 	searchText,
 	UTC,
 	type ZoneOption,
@@ -151,30 +152,61 @@ function Setting(props: {
 }
 
 /**
+ * Give the search text that starts when an input event arrives while the input shows the
+ * choice, whose text is `label`. The input then holds the choice and the new text, in an order
+ * that depends on the selection, and a touch keyboard can drop the selection. So the event
+ * says what the owner did: an insertion starts a search with the inserted text, and a deletion
+ * starts an empty search. An event without these facts gives the text of the input without
+ * the choice.
+ */
+function firstText(event: Event, value: string, label: string): string {
+	if (typeof InputEvent !== "undefined" && event instanceof InputEvent) {
+		if (event.inputType.startsWith("delete")) return "";
+		if (event.inputType.startsWith("insert") && event.data !== null)
+			return event.data;
+	}
+	if (value.startsWith(label)) return value.slice(label.length);
+	return value.endsWith(label) ? value.slice(0, -label.length) : value;
+}
+
+/**
  * The time zone control: one combobox with a list popup, after the WAI-ARIA combobox pattern.
- * Closed, the input shows the current choice. The focus or a text opens the list of the matches
- * by region, below the entries of the device time zone and of UTC. The focus stays in the input,
- * and `aria-activedescendant` names the option that the keyboard is on. A selection calls
- * `onChange` one time, with `null` for the device time zone, and closes the list. A blocked
- * control opens no list and calls nothing. A stored name that this browser does not know stays
- * in the list and shows a warning.
+ *
+ * The shown choice and the search text are two states. Closed, and open before the owner
+ * writes, the input shows the choice. The first key then starts a new search with that key
+ * only, also when the focus was in the input before. The focus, a click or a text opens the
+ * list of the matches by region, below the entries of the device time zone and of UTC. The
+ * focus stays in the input, and `aria-activedescendant` names the active option.
+ *
+ * The active option is a time zone name, not a place in the list: a read of the preferences
+ * that changes the list keeps the text of the owner and the active option. A selection calls
+ * `onChange` one time with the option that shows as active, with `null` for the device time
+ * zone, and with the revision of the moment that the list opened. It then closes the list. The
+ * current choice calls nothing. A blocked control opens no list and calls nothing. A stored
+ * name that this browser does not know stays in the list and shows a warning.
  */
 function TimeZoneField(props: {
 	value: string | null;
+	/** Revision of the preferences that `value` is a part of. */
+	revision: number;
 	blocked: boolean;
-	onChange(value: string | null): void;
+	/** Instant of the offsets, in milliseconds. */
+	at: number;
+	onChange(value: string | null, observed: number): void;
 }): JSX.Element {
 	const translator = useTranslator();
 	const id = useId();
+	const input = useRef<HTMLInputElement>(null);
 	const popup = useRef<HTMLDivElement>(null);
-	// The text of the owner. `null` while the owner did not write: the input shows the choice.
+	// The search text. `null` while the owner did not write: the input shows the choice.
 	const [query, setQuery] = useState<string | null>(null);
 	const [wanted, setWanted] = useState(false);
-	const [active, setActive] = useState(0);
-	// The offsets are those of the moment that the screen opened.
-	const at = useMemo(() => Date.now(), []);
+	// Name of the active option. `null` for the first option of the list.
+	const [active, setActive] = useState<string | null>(null);
+	// Revision that the owner read when the list opened.
+	const observed = useRef(props.revision);
+	const { value, at } = props;
 	const groups = useMemo(() => zoneGroups(at), [at]);
-	const { value } = props;
 	const name = value ?? DEVICE_OPTION;
 	const device = deviceTimeZone();
 	const deviceText = translator.t("profile.zone.device", { zone: device });
@@ -204,26 +236,48 @@ function TimeZoneField(props: {
 	);
 	const shown = sections.flatMap((section) => section.zones);
 	const open = wanted && !props.blocked;
-	// The height of the list follows the count of its options.
 	const count = shown.length;
 	const label = stored ? stored.label : deviceText;
+	// An active option that is not in the list, or no active option, is the first option.
+	const index = Math.max(
+		0,
+		shown.findIndex((zone) => zone.name === active),
+	);
 
-	// An open list is inside the window, also on a phone: the page scrolls when it must. The
-	// active option is in the visible part of the list. Both run again for a new count of
-	// options, which changes the height of the list and the place of each option.
+	// The list fits in the visible area, also above the keyboard of a phone: the list gets
+	// shorter and the page scrolls when it must. It runs again for a new count of options and
+	// for a new size of the visible area.
 	useLayoutEffect(() => {
 		const box = popup.current;
-		if (!open || !box) return;
-		box.scrollIntoView?.({ block: "nearest" });
+		const field = input.current;
+		if (!open || !box || !field) return;
+		const view = window.visualViewport;
+		/** Set the height of the list and scroll the page for the visible area of now. */
+		const place = () => {
+			const spot = listPlace(
+				field.getBoundingClientRect(),
+				{ top: view?.offsetTop ?? 0, height: view?.height ?? innerHeight },
+				box.scrollHeight,
+			);
+			box.style.maxHeight = `${spot.height}px`;
+			if (spot.scroll > 0) window.scrollBy?.(0, spot.scroll);
+		};
+		place();
+		view?.addEventListener("resize", place);
+		return () => view?.removeEventListener("resize", place);
+	}, [open, count]);
+	// The active option is in the visible part of the list.
+	useLayoutEffect(() => {
+		const box = popup.current;
 		const option =
-			count > 0 ? document.getElementById(`${id}-${active}`) : null;
-		if (!option) return;
+			open && count > 0 ? document.getElementById(`${id}-${index}`) : null;
+		if (!box || !option) return;
 		const top = option.offsetTop;
 		const bottom = top + option.offsetHeight;
 		if (top < box.scrollTop) box.scrollTop = top - LIST_LEAD;
 		else if (bottom > box.scrollTop + box.clientHeight)
 			box.scrollTop = bottom - box.clientHeight + LIST_PAD;
-	}, [open, active, id, count]);
+	}, [open, index, id, count]);
 	// A list that a block closed stays closed after the block ends.
 	useEffect(() => {
 		if (props.blocked) {
@@ -231,59 +285,68 @@ function TimeZoneField(props: {
 			setQuery(null);
 		}
 	}, [props.blocked]);
+	// A closed input that keeps the focus shows its choice as selected text. This is a sign
+	// only: the first key starts a new search also without the selection.
+	useLayoutEffect(() => {
+		const field = input.current;
+		if (!open && field && document.activeElement === field) field.select();
+	}, [open]);
 
 	/** Close the list and show the current choice again. */
 	const close = () => {
 		setWanted(false);
 		setQuery(null);
 	};
-	/** Open the list of each time zone, with the keyboard on the current choice. */
+	/** Open the list of each time zone, with the current choice as the active option. */
 	const show = () => {
 		if (open || props.blocked) return;
+		observed.current = props.revision;
 		setWanted(true);
 		setQuery(null);
-		setActive(
-			Math.max(
-				0,
-				[...head, ...groups.flatMap((group) => group.zones)].findIndex(
-					(zone) => zone.name === name,
-				),
-			),
-		);
+		setActive(name);
+	};
+	/** Start or continue a search with `text`. A new list reads the revision of now. */
+	const search = (text: string) => {
+		if (!open) observed.current = props.revision;
+		setWanted(true);
+		setQuery(text);
+		// An empty search keeps the current choice active, so Enter changes nothing.
+		setActive(searchText(text) ? null : name);
 	};
 	/** Save one entry of the list, unless it is the current choice, and close the list. */
 	const select = (zone: ZoneOption | undefined) => {
 		if (!zone || props.blocked) return;
 		close();
 		if (zone.name === name) return;
-		if (zone.name === DEVICE_OPTION) props.onChange(null);
+		if (zone.name === DEVICE_OPTION) props.onChange(null, observed.current);
 		else if (OwnerTimeZoneSchema.safeParse(zone.name).success)
-			props.onChange(zone.name);
+			props.onChange(zone.name, observed.current);
 	};
 	/** Do the key of the combobox pattern. A key of a closed list keeps its usual effect. */
 	const onKey = (event: KeyboardEvent) => {
 		const last = shown.length - 1;
+		/** Make the option at a place of the list the active one. */
+		const move = (place: number) => setActive(shown[place]?.name ?? null);
 		switch (event.key) {
 			case "ArrowDown":
 			case "ArrowUp": {
 				event.preventDefault();
 				if (!open) show();
-				else if (event.key === "ArrowDown")
-					setActive(active >= last ? 0 : active + 1);
-				else setActive(active <= 0 ? last : active - 1);
+				else if (event.key === "ArrowDown") move(index >= last ? 0 : index + 1);
+				else move(index <= 0 ? last : index - 1);
 				break;
 			}
 			case "Home":
 			case "End":
 				if (!open || last < 0) break;
 				event.preventDefault();
-				setActive(event.key === "Home" ? 0 : last);
+				move(event.key === "Home" ? 0 : last);
 				break;
 			case "Enter":
 				// Enter that ends a text composition is not a selection.
 				if (!open || event.isComposing) break;
 				event.preventDefault();
-				select(shown[active]);
+				select(shown[index]);
 				break;
 			case "Escape":
 				if (!open) break;
@@ -302,12 +365,13 @@ function TimeZoneField(props: {
 		open && shown.length === 0
 			? translator.t("profile.zone.none", { query: (query ?? "").trim() })
 			: null;
-	let index = 0;
+	let place = 0;
 	return (
 		<div class="vw-zone">
 			<div class="vw-zone-box">
 				<Icon name="search" />
 				<input
+					ref={input}
 					id={id}
 					class="vw-input"
 					type="text"
@@ -317,7 +381,7 @@ function TimeZoneField(props: {
 					aria-expanded={open && !none ? "true" : "false"}
 					aria-controls={open && !none ? `${id}-list` : undefined}
 					aria-activedescendant={
-						open && shown[active] ? `${id}-${active}` : undefined
+						open && shown[index] ? `${id}-${index}` : undefined
 					}
 					aria-disabled={props.blocked ? "true" : undefined}
 					readOnly={props.blocked}
@@ -326,22 +390,38 @@ function TimeZoneField(props: {
 					spellcheck={false}
 					value={open ? (query ?? label) : label}
 					onFocus={(event) => {
-						// The first key then replaces the shown choice.
 						event.currentTarget.select();
 						show();
 					}}
-					onClick={show}
+					onClick={(event) => {
+						// A click while the owner searches puts the caret and keeps the search.
+						if (query === null) event.currentTarget.select();
+						show();
+					}}
 					onBlur={close}
 					onKeyDown={onKey}
 					onInput={(event) => {
+						const field = event.currentTarget;
 						// A blocked input returns to the stored choice.
 						if (props.blocked) {
-							event.currentTarget.value = label;
+							field.value = label;
 							return;
 						}
-						setWanted(true);
-						setQuery(event.currentTarget.value);
-						setActive(0);
+						if (open && query !== null) {
+							search(field.value);
+							return;
+						}
+						// A text composition ends with its own event, which has the complete text.
+						if (event instanceof InputEvent && event.isComposing) return;
+						const text = firstText(event, field.value, label);
+						// The input held the choice and the new text. It now holds the search only.
+						field.value = text;
+						search(text);
+					}}
+					onCompositionEnd={(event) => {
+						if (props.blocked || (open && query !== null)) return;
+						event.currentTarget.value = event.data;
+						search(event.data);
 					}}
 				/>
 				{open ? (
@@ -370,15 +450,15 @@ function TimeZoneField(props: {
 							>
 								{sections.map((section) => {
 									const options = section.zones.map((zone) => {
-										const at = index;
-										index += 1;
+										const at = place;
+										place += 1;
 										return (
 											<div
 												key={zone.name}
 												id={`${id}-${at}`}
 												role="option"
 												tabIndex={-1}
-												class={`vw-zone-opt${at === active ? " is-active" : ""}`}
+												class={`vw-zone-opt${at === index ? " is-active" : ""}`}
 												aria-selected={zone.name === name ? "true" : "false"}
 												data-zone={at}
 											>
@@ -432,7 +512,10 @@ function TimeZoneField(props: {
 
 /** The Profile screen. */
 export function ProfileScreen(): JSX.Element {
-	const { profile, changePreference, setView, retryPreferences } = useConsole();
+	const { profile, changePreference, setView, retryPreferences, zoneInstant } =
+		useConsole();
+	// The offsets of the time zones are those of the moment that the screen opened.
+	const zonesAt = useMemo(() => zoneInstant ?? Date.now(), [zoneInstant]);
 	const translator = useTranslator();
 	const { shared, notes, busy } = profile;
 	const save = changePreference;
@@ -526,8 +609,10 @@ export function ProfileScreen(): JSX.Element {
 				>
 					<TimeZoneField
 						value={shared.time_zone}
+						revision={shared.revision}
 						blocked={busy}
-						onChange={(zone) => save("time_zone", zone)}
+						at={zonesAt}
+						onChange={(zone, observed) => save("time_zone", zone, observed)}
 					/>
 				</Setting>
 			</Section>
