@@ -25,8 +25,9 @@ describe("production Worker configuration", () => {
 			),
 			"utf8",
 		);
-		// One more than before OAB-92.5: the owner activity reads use the configured name too.
-		expect(entry.split("idFromName(")).toHaveLength(12);
+		// One more for OAB-92.5 and one more for OAB-127.4: the owner activity reads and the owner
+		// preferences use the configured name too.
+		expect(entry.split("idFromName(")).toHaveLength(13);
 		expect(oauth.split("idFromName(")).toHaveLength(7);
 		expect(entry).not.toContain("idFromName(new URL");
 		expect(oauth).not.toContain("idFromName(new URL");
