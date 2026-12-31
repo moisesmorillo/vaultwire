@@ -5,6 +5,7 @@ import type { Env } from "@worker/env";
 import {
 	call,
 	memoryEnv,
+	ORIGIN,
 	ownerAssertion,
 } from "@worker/test-fixtures/f2-memory-oauth";
 import { describe, expect, it } from "vitest";
@@ -39,7 +40,6 @@ function assetPath(html: string, extension: "js" | "css"): string {
 
 /** Each page URL of the console. All give the same document. */
 const PAGES = [
-	"/owner",
 	"/owner/",
 	"/owner/appearance",
 	"/owner/activity",
@@ -67,8 +67,72 @@ describe("owner console application shell", () => {
 		}
 	});
 
+	it("sends the bare root to the root with the final slash, before the Access check", async () => {
+		// Cloudflare Access covers `/owner/*` only, so `/owner` never has an assertion.
+		const cases = [
+			["/owner", "/owner/"],
+			[
+				"/owner?seq=7&next=%2F%2Fother.example",
+				"/owner/?seq=7&next=%2F%2Fother.example",
+			],
+			["/owner?", "/owner/"],
+		] as const;
+		for (const method of ["GET", "HEAD"]) {
+			for (const [path, target] of cases) {
+				const response = await call(bindings(), path, { method });
+				expect(response.status, `${method} ${path}`).toBe(302);
+				expect(response.headers.get("location"), path).toBe(target);
+				expect(response.headers.get("cache-control"), path).toBe("no-store");
+				expect(response.headers.get("set-cookie"), path).toBeNull();
+				// The redirect shows nothing: no console document and no asset name.
+				expect(await response.text(), path).toBe("");
+			}
+		}
+		// An assertion changes nothing: the answer is the same redirect.
+		const owner = await open("/owner");
+		expect(owner.status).toBe(302);
+		expect(owner.headers.get("location")).toBe("/owner/");
+		expect(await owner.text()).toBe("");
+	});
+
+	it("keeps each redirect target on the service origin", async () => {
+		// A browser resolves `Location` against the request URL. Only the query comes from input.
+		for (const query of [
+			"?//other.example",
+			"?\\\\other.example",
+			"?%2F%2Fother.example",
+			"?%5C%5Cother.example",
+			"?https://other.example/",
+			"?a=1#//other.example",
+		]) {
+			const response = await call(bindings(), `/owner${query}`);
+			expect(response.status, query).toBe(302);
+			const location = response.headers.get("location") ?? "";
+			expect(location.startsWith("/owner/"), query).toBe(true);
+			const target = new URL(location, `${ORIGIN}/owner${query}`);
+			expect(target.origin, query).toBe(ORIGIN);
+			expect(target.pathname, query).toBe("/owner/");
+		}
+	});
+
+	it("does not redirect a path that only looks like the bare root", async () => {
+		for (const path of ["//owner", "/owner%2F", "/owner%5C", "/owner/..%2F"]) {
+			const response = await call(bindings(), path);
+			expect(response.status, path).not.toBe(302);
+			expect(response.headers.get("location"), path).toBeNull();
+		}
+	});
+
+	it("refuses each other method on the bare root", async () => {
+		for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+			const response = await call(bindings(), "/owner", { method });
+			expect(response.status, method).toBe(404);
+			expect(response.headers.get("location"), method).toBeNull();
+		}
+	});
+
 	it("serves one script-free document with the strict policy and no stored copy", async () => {
-		const response = await open("/owner");
+		const response = await open("/owner/");
 		expect(response.status).toBe(200);
 		expect(response.headers.get("content-type")).toBe(
 			"text/html; charset=utf-8",
@@ -106,7 +170,7 @@ describe("owner console application shell", () => {
 
 	it("applies the theme and the language of the cookies before the first paint", async () => {
 		const html = await (
-			await open("/owner", {
+			await open("/owner/", {
 				Cookie: "vw-theme=rose-pine-dawn; other=1; vw-locale=es",
 				"Accept-Language": "en",
 			})
@@ -119,14 +183,14 @@ describe("owner console application shell", () => {
 
 	it("follows the browser language when no cookie selects one", async () => {
 		const html = await (
-			await open("/owner", { "Accept-Language": "fr;q=0.9, es-MX;q=0.8" })
+			await open("/owner/", { "Accept-Language": "fr;q=0.9, es-MX;q=0.8" })
 		).text();
 		expect(html).toContain('<html lang="es">');
 	});
 
 	it("ignores a cookie value that is not a registered theme or language", async () => {
 		const html = await (
-			await open("/owner", {
+			await open("/owner/", {
 				Cookie: 'vw-theme="><script>alert(1)</script>; vw-locale=xx',
 			})
 		).text();
@@ -135,7 +199,7 @@ describe("owner console application shell", () => {
 	});
 
 	it("serves the hashed script and stylesheet as immutable private files", async () => {
-		const html = await (await open("/owner")).text();
+		const html = await (await open("/owner/")).text();
 		const files = [
 			[assetPath(html, "js"), "text/javascript; charset=utf-8", script],
 			[assetPath(html, "css"), "text/css; charset=utf-8", style],
@@ -173,7 +237,7 @@ describe("owner console application shell", () => {
 	});
 
 	it("serves the same document at each page URL, so a reload keeps the screen", async () => {
-		const expected = await (await open("/owner")).text();
+		const expected = await (await open("/owner/")).text();
 		for (const path of PAGES) {
 			const response = await open(path);
 			expect(response.status, path).toBe(200);

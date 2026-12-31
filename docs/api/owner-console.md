@@ -1,6 +1,6 @@
 # Owner console
 
-The owner console is a browser application at `/owner`, behind Cloudflare Access. The Worker serves one document and two files. The application reads and changes all data through the JSON API `/owner/api/v1`. The Zod schemas in `packages/protocol/src/schemas/owner-api.ts` define every body of that API.
+The owner console is a browser application at `/owner/`, behind Cloudflare Access. The Worker serves one document and two files. The application reads and changes all data through the JSON API `/owner/api/v1`. The Zod schemas in `packages/protocol/src/schemas/owner-api.ts` define every body of that API.
 
 ## Application
 
@@ -13,7 +13,7 @@ The Worker serves the same document at each page URL, so a reload or a shared li
 
 | Page URL | Screen |
 | --- | --- |
-| `/owner` | Overview |
+| `/owner/` | Overview |
 | `/owner/activity` | Activity: the vault changes, with the text change of one of them. The query keeps the filters (`client`, `folder`, `q`), the range (`before`) and the open change (`seq`) |
 | `/owner/clients` | Connected clients |
 | `/owner/clients/{clientId}/grants` | Clients, with the grants of one client |
@@ -24,6 +24,7 @@ The Worker serves the same document at each page URL, so a reload or a shared li
 | `/owner/memory`, `/owner/memory/records`, `/owner/memory/import` | Memory. These URLs give `404` when `MEMORY_ENABLED` is not `true` |
 
 - Each page URL needs a verified Access owner (`401`) and the service origin (`404`).
+- The bare `/owner` is not a page URL. Cloudflare Access covers `/owner/*` only, so a request for `/owner` has no Access assertion. The Worker answers `GET` and `HEAD` on exactly `/owner` with `302`, `Location: /owner/` and the query of the request, `Cache-Control: no-store` and no body. This answer needs no Access owner, because it shows nothing. The target is a fixed path on the same origin. Each other method on `/owner` gives `404`. Each link of the application to the Overview is `/owner/`.
 - The document holds no data, no inline script and no inline style. Its `Content-Security-Policy` is `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. It has `Cache-Control: no-store, no-transform`, so an edge feature cannot add a script that the policy then refuses.
 - The script and the stylesheet are at `/owner/assets/console.<digest>.js` and `.css`. The digest is of the file content. They have `Cache-Control: private, max-age=31536000, immutable`. Another digest gives `404`.
 - The Worker reads the cookies `vw-theme` and `vw-locale` and writes the theme and the language into the document, so the first paint is correct. Without a language cookie it uses `Accept-Language`. It ignores a value that is not a registered theme or language.

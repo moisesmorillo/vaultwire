@@ -12,7 +12,7 @@ const APP_POLICY =
 describe("production owner console", () => {
 	it("denies callers without a verified Access identity", async () => {
 		for (const path of [
-			"/owner",
+			"/owner/",
 			"/owner/clients",
 			"/owner/clients/any/grants",
 			"/owner/exports",
@@ -23,6 +23,17 @@ describe("production owner console", () => {
 			expect(response.status, path).toBe(401);
 			expect(response.headers.get("cache-control"), path).toBe("no-store");
 			await response.body?.cancel();
+		}
+		// Access does not cover the bare root, so the production entry sends it to `/owner/`.
+		for (const method of ["GET", "HEAD"]) {
+			const bare = await SELF.fetch("https://service.test/owner?seq=7", {
+				method,
+				redirect: "manual",
+			});
+			expect(bare.status, method).toBe(302);
+			expect(bare.headers.get("location"), method).toBe("/owner/?seq=7");
+			expect(bare.headers.get("cache-control"), method).toBe("no-store");
+			expect(await bare.text(), method).toBe("");
 		}
 		const blobGc = await SELF.fetch("https://service.test/owner/blob-gc");
 		expect(blobGc.status).toBe(401);
