@@ -29,6 +29,29 @@ async function open(
 	});
 }
 
+/** An origin that is not the canonical service origin. */
+const FOREIGN_ORIGIN = "https://other.example";
+
+/**
+ * Read one console URL as the owner on {@link FOREIGN_ORIGIN}. The origin is the fourth argument
+ * of `call`, which puts its origin before the path: an absolute URL as the path would give a
+ * request to a host that only starts with the canonical host name.
+ */
+async function callForeign(
+	path: string,
+	init: RequestInit = {},
+): Promise<Response> {
+	return call(
+		bindings(),
+		path,
+		{
+			...init,
+			headers: { "Cf-Access-Jwt-Assertion": await ownerAssertion() },
+		},
+		FOREIGN_ORIGIN,
+	);
+}
+
 /** Give the `src` or `href` of the one hashed asset of a kind in the page. */
 function assetPath(html: string, extension: "js" | "css"): string {
 	const found = html.match(
@@ -60,11 +83,25 @@ describe("owner console application shell", () => {
 			const anonymous = await call(bindings(), path);
 			expect(anonymous.status, path).toBe(401);
 			expect(await anonymous.text()).toBe("Unauthorized");
-			const foreign = await call(bindings(), `https://other.example${path}`, {
-				headers: { "Cf-Access-Jwt-Assertion": await ownerAssertion() },
-			});
+			const foreign = await callForeign(path);
 			expect(foreign.status, path).toBe(404);
+			expect(await foreign.text(), path).toBe("Not found");
 		}
+	});
+
+	it("gives 404 and no redirect for the bare root on another origin", async () => {
+		// The entry refuses another origin before the route of the bare root, so the answer
+		// names no path of the console. The assertion changes nothing.
+		for (const method of ["GET", "HEAD"]) {
+			for (const path of ["/owner", "/owner?seq=7"]) {
+				const response = await callForeign(path, { method });
+				expect(response.status, `${method} ${path}`).toBe(404);
+				expect(response.headers.get("location"), path).toBeNull();
+			}
+		}
+		const anonymous = await call(bindings(), "/owner", {}, FOREIGN_ORIGIN);
+		expect(anonymous.status).toBe(404);
+		expect(anonymous.headers.get("location")).toBeNull();
 	});
 
 	it("sends the bare root to the root with the final slash, before the Access check", async () => {
@@ -216,9 +253,7 @@ describe("owner console application shell", () => {
 			expect(text.length).toBeGreaterThan(1_000);
 			const anonymous = await call(bindings(), path);
 			expect(anonymous.status, path).toBe(401);
-			const foreign = await call(bindings(), `https://other.example${path}`, {
-				headers: { "Cf-Access-Jwt-Assertion": await ownerAssertion() },
-			});
+			const foreign = await callForeign(path);
 			expect(foreign.status, path).toBe(404);
 		}
 	});
