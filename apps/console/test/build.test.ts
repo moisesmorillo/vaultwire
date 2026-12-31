@@ -7,6 +7,7 @@ import * as fixtures from "@console/test-fixtures/data";
 import {
 	buildConsole,
 	bundleConsole,
+	dropJsonSchemaLinks,
 	SCRIPT_PLUGINS,
 	shakeProtocolSource,
 } from "@console-tools/build";
@@ -144,12 +145,32 @@ describe("console build", () => {
 		// The script was then 444,942 characters.
 		// The build of OAB-127.18 took about 66,000 back and changed no source of the console: the schema library by name, which removed about 45,500 of it, and only the constants of the protocol package that the console reads, which removed about 20,600 of schemas.
 		// The timestamp check of the export schemas that does not throw added 44.
-		// The script is 379,006 characters, and the bound is that size plus about 700.
+		// The script was then 379,006 characters.
+		// The update of the schema library from 4.1.5 to 4.6.7 added about 21,100: larger code that parses and checks each schema. The build removes its links to the JSON Schema generator, which would add about 16,400 more.
+		// The script is 400,148 characters, and the bound is that size plus about 750.
 		//
 		// When a change passes the bound, do not raise it first. Build with `CONSOLE_BUILD_META=<file> bun build.ts` and read in that file which module grew.
 		// Then remove what the change does not need: an import that keeps a complete module or a complete library, a schema that the console does not parse, a text that the catalog has two times.
 		// Raise the bound only for what stays, to the new size plus about 750, and add a line here that says what the new characters hold.
-		expect(script.length).toBeLessThan(379_712);
+		expect(script.length).toBeLessThan(400_898);
+	});
+
+	it("removes each link from a schema to the JSON Schema generator, and refuses a library without them", () => {
+		const prepared = dropJsonSchemaLinks(
+			[
+				"inst._zod.processJSONSchema = (ctx, json, params) => processors.stringProcessor(inst, ctx, json, params);",
+				'input: createStandardJSONSchemaMethod(this, "input"),',
+				"return createToJSONSchemaMethod(this, {})(params);",
+				"format: (inst) => processors.aggregateChecks(inst).format ?? null,",
+			].join("\n"),
+		);
+		expect(prepared).not.toContain("stringProcessor");
+		expect(prepared).not.toContain("JSONSchemaMethod");
+		// The limits that a schema reports come from this function, so it stays.
+		expect(prepared).toContain("processors.aggregateChecks(inst).format");
+		expect(() => dropJsonSchemaLinks("const inst = {};")).toThrow(
+			"no link to the JSON Schema generator",
+		);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {

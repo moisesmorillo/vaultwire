@@ -217,6 +217,48 @@ const SHAKE_PROTOCOL: Plugin = {
 };
 
 /**
+ * Remove the calls that link each schema of the library to its JSON Schema generator. `text` is
+ * the source of the module of the library that defines the schemas. The console only parses, and
+ * the bundler keeps the generator while each schema can call it. A call of `toJSONSchema` in the
+ * console then fails, because its method is not there. The function that reads the limits of a
+ * schema stays. Throws when the text has no such call, because the step would then do nothing.
+ */
+export function dropJsonSchemaLinks(text: string): string {
+	let links = 0;
+	const result = text.replace(
+		/processors\.\w+Processor\(inst, ctx, json, params\)|create(?:Standard|To)JSONSchemaMethod\(this, (?:"input"|"output"|\{\})\)/g,
+		() => {
+			links += 1;
+			return "undefined";
+		},
+	);
+	if (links === 0)
+		throw new Error(
+			"The schema library has no link to the JSON Schema generator that the console build knows",
+		);
+	return result;
+}
+
+/**
+ * Gives the schema module of the library to {@link dropJsonSchemaLinks}. It is not one of
+ * {@link SCRIPT_PLUGINS}: a bundle of the complete protocol package makes JSON Schema documents
+ * when it loads, and the console script does not hold those constants.
+ */
+const NO_JSON_SCHEMA: Plugin = {
+	name: "no-json-schema",
+	/** Load the schema module of the library without the links. */
+	setup(context) {
+		context.onLoad(
+			{ filter: /[\\/]zod[\\/]v4[\\/]classic[\\/]schemas\.js$/ },
+			async (file) => ({
+				contents: dropJsonSchemaLinks(await readFile(file.path, "utf8")),
+				loader: "js",
+			}),
+		);
+	},
+};
+
+/**
  * Plugins of the script bundle, in their order. {@link PURE_PROTOCOL} is still necessary after
  * {@link SHAKE_PROTOCOL}: without it the script has 44,229 characters more, because a file
  * also holds statements that are not constants.
@@ -237,7 +279,7 @@ async function bundleScript(): Promise<string> {
 		...SHARED_OPTIONS,
 		entryPoints: [resolve(packageDirectory, "src/main.tsx")],
 		platform: "browser",
-		plugins: [...SCRIPT_PLUGINS],
+		plugins: [...SCRIPT_PLUGINS, NO_JSON_SCHEMA],
 		metafile: process.env.CONSOLE_BUILD_META !== undefined,
 		minify: true,
 		jsx: "automatic",
