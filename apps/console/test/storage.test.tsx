@@ -173,7 +173,7 @@ describe("storage screen", () => {
 			(value) => value.textContent,
 		);
 		expect(values[0]).toContain("412.0 MB");
-		expect(values[0]).toContain("of 2.0 GB limit");
+		expect(values[0]).toContain("of 9.0 GB limit");
 		expect(values[1]).toContain("1.3 GB");
 		expect(values[1]).toContain("of 4.0 GB warning level");
 		expect(values[2]).toContain("96.4 MB");
@@ -187,7 +187,7 @@ describe("storage screen", () => {
 				meter.getAttribute("aria-valuetext"),
 			]),
 		).toEqual([
-			["Database", "412000000", "2000000000", "412.0 MB of 2.0 GB limit"],
+			["Database", "412000000", "9000000000", "412.0 MB of 9.0 GB limit"],
 			[
 				"Attachments",
 				"1300000000",
@@ -195,8 +195,8 @@ describe("storage screen", () => {
 				"1.3 GB of 4.0 GB warning level",
 			],
 		]);
-		// The bar is the share of the limit that the server gave: 412 of 2000.
-		expect(meters[0]?.style.getPropertyValue("--vw-progress")).toBe("20.6%");
+		// The bar is the share of the limit that the server gave: 412 of 9000.
+		expect(meters[0]?.style.getPropertyValue("--vw-progress")).toBe("4.6%");
 	});
 
 	it("gives a plain help text for each use of space", async () => {
@@ -217,7 +217,7 @@ describe("storage screen", () => {
 			server: serverWith(
 				view({
 					usage: {
-						database: { bytes: null, limit_bytes: 2_000_000_000 },
+						database: { bytes: null, limit_bytes: 9_000_000_000 },
 						backups: null,
 					},
 				}),
