@@ -94,6 +94,9 @@ export const BASE_TOKENS_CSS = [
 function themeDeclarations(theme: ThemeDefinition): string {
 	return [
 		...THEME_COLOR_ROLES.map((role) => `--vw-${role}:${theme.colors[role]}`),
+		...theme.categories.map(
+			(color, index) => `--vw-category-${index + 1}:${color}`,
+		),
 		`color-scheme:${theme.scheme}`,
 	].join(";");
 }

@@ -1,3 +1,4 @@
+import { DARK_CATEGORY_COLORS } from "@ui/themes/categories";
 import type { ThemeDefinition } from "@ui/themes/registry";
 
 /** Nova: deep violet with lavender accents. */
@@ -18,5 +19,6 @@ export const NOVA: ThemeDefinition = {
 		warning: "#ffc48c",
 		danger: "#ffacae",
 	},
+	categories: DARK_CATEGORY_COLORS,
 	swatch: ["#48305c", "#d7adff"],
 };

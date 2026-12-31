@@ -32,7 +32,14 @@ import { RecordsScreen } from "@console/screens/records";
 import { StorageScreen } from "@console/screens/storage";
 import { Shell } from "@console/shell";
 import type { TextKey } from "@console/texts";
-import { Button, FailureState, Heading, reload, Skeleton } from "@console/ui";
+import {
+	Button,
+	FailureState,
+	Heading,
+	reload,
+	Skeleton,
+	watchInput,
+} from "@console/ui";
 import {
 	type OwnerApiSession,
 	OwnerApiSessionSchema,
@@ -288,6 +295,8 @@ export function App(props: AppProps): JSX.Element {
 			document.removeEventListener("visibilitychange", again);
 		};
 	}, [api, session, sessionAttempt, sessionRetry, sessionTimeLimit]);
+
+	useEffect(() => watchInput(), []);
 
 	useEffect(() => {
 		const onPop = () => {

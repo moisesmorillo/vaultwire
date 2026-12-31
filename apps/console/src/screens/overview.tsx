@@ -1,12 +1,25 @@
 /**
- * Overview screen: what needs the attention of the owner, the devices with their state and
- * last-seen time, the requests of the day and the clients by kind. It shows only values that
- * the server has. A device indicator shows a state, never a progress value.
+ * Overview screen: what needs the attention of the owner, the newest vault changes, the devices
+ * with their state and last-seen time, the requests of the last 24 hours as a chart, and the
+ * clients by kind as one divided bar. It shows only values that the server has. A device
+ * indicator shows a state, never a progress value.
  * @packageDocumentation
  */
-import type { ApiFailure, ApiResult } from "@console/api";
+import type { ApiResult } from "@console/api";
+import {
+	binSlots,
+	historyPath,
+	hourSlots,
+	RANGE_HOURS,
+} from "@console/charts/scale";
+import { RequestsChart } from "@console/charts/time-chart";
 import { useConsole } from "@console/context";
-import { formatCount, formatDateTime } from "@console/format";
+import {
+	chartTimeZone,
+	formatCount,
+	formatDateTime,
+	formatWhole,
+} from "@console/format";
 import { useLive } from "@console/hooks";
 import { type PluralKey, type Translator, useTranslator } from "@console/i18n";
 import type { SyncView } from "@console/preferences";
@@ -19,23 +32,25 @@ import {
 	PathName,
 } from "@console/screens/activity";
 import { backupAttention } from "@console/screens/backups";
-import { clientName } from "@console/screens/clients";
+import { clientName, shortIds } from "@console/screens/clients";
 import type { TextKey } from "@console/texts";
 import {
+	Age,
+	Button,
 	failureText,
 	Heading,
 	Icon,
 	Link,
 	Loaded,
-	Metrics,
 	Section,
 	Skeleton,
 } from "@console/ui";
 import {
 	type ListClientsResult,
 	ListClientsResultSchema,
-	type MeasurementResponse,
-	MeasurementResponseSchema,
+	MEASUREMENT_HISTORY_LIMITS,
+	type MeasurementHistoryResponse,
+	MeasurementHistoryResponseSchema,
 	OWNER_DEFAULT_PAGE_SIZE,
 	type OwnerActivityPage,
 	OwnerActivityPageSchema,
@@ -44,17 +59,23 @@ import {
 	type OwnerApiMemory,
 	OwnerApiMemorySchema,
 } from "@vaultwire/protocol";
+import {
+	type ClientForm,
+	clientForm,
+	clientIcon,
+	formIcon,
+	type IconName,
+} from "@vaultwire/ui";
 import type { ComponentChildren, JSX } from "preact";
 
 /**
  * Data of the overview. Each part is the result of its own read, so one failed read hides only
- * its part of the screen.
+ * its part of the screen. The newest changes and the request history are not here: each has a
+ * poller of its own.
  */
 interface OverviewData {
 	/** First page of registered clients. */
 	clients: ApiResult<ListClientsResult>;
-	/** Measurements of the current UTC day. */
-	measurements: ApiResult<MeasurementResponse>;
 	/** First page of export runs, with what the backups need from the owner. */
 	exports: ApiResult<OwnerApiExports>;
 	/**
@@ -119,8 +140,8 @@ function attentionOf(data: OverviewData, translator: Translator): Attention[] {
 }
 
 /**
- * Name each source that the attention list did not read. With one or more, an empty list does
- * not mean that nothing needs attention.
+ * Give the text key of each source that the attention list did not read. With one or more, an
+ * empty list does not mean that nothing needs attention.
  */
 function unreadOf(data: OverviewData): TextKey[] {
 	const clients = dataOf(data.clients);
@@ -134,18 +155,27 @@ function unreadOf(data: OverviewData): TextKey[] {
 	return unread;
 }
 
-/** Show one part of the overview, or say why its read gave no data. */
+/**
+ * Show one part of the overview, or say why its read gave no data. The failure state has a
+ * control that starts `retry`, the reads of the screen, again.
+ */
 function Part<T>(props: {
 	part: ApiResult<T>;
+	retry(): void;
 	children(data: T): ComponentChildren;
 }): JSX.Element {
 	const translator = useTranslator();
 	if (props.part.ok) return <>{props.children(props.part.data)}</>;
 	return (
-		<p class="vw-notice vw-notice--warning" role="status">
-			{translator.t("overview.part.failed")}{" "}
-			{failureText(translator, props.part.failure)}
-		</p>
+		<div class="vw-notice vw-notice--warning" role="status">
+			<p>
+				{translator.t("overview.part.failed")}{" "}
+				{failureText(translator, props.part.failure)}
+			</p>
+			<Button class="vw-btn vw-btn--outline" onClick={props.retry}>
+				{translator.t("common.retry")}
+			</Button>
+		</div>
 	);
 }
 
@@ -199,10 +229,171 @@ function LatestChanges(): JSX.Element {
 	);
 }
 
-/** The device indicators in one view. Each device links to its client details. */
+/**
+ * The requests of the last 24 hours, by hour, as the chart of the Measurements screen: REST and
+ * MCP stacked, with the same value readout, keyboard use and table for a screen reader. The
+ * block has its own poller, so a failed history read shows in this block only. An hour without
+ * data is a gap in the chart and has no part in the sums below it, so it never reads as zero.
+ */
+function LastRequests(): JSX.Element {
+	const { api } = useConsole();
+	const translator = useTranslator();
+	const live = useLive<MeasurementHistoryResponse>(
+		"overview:history",
+		(signal) =>
+			api.read(
+				historyPath(
+					RANGE_HOURS["24h"],
+					Date.now(),
+					MEASUREMENT_HISTORY_LIMITS.hourMs,
+					false,
+				),
+				MeasurementHistoryResponseSchema,
+				signal,
+			),
+	);
+	const { data, failure } = live.state;
+	const failed = failure ? (
+		<p class="vw-notice vw-notice--warning" role="status">
+			{translator.t("measure.history.failed")}{" "}
+			{failureText(translator, failure)}
+		</p>
+	) : null;
+	if (data === null) return failed ?? <Skeleton />;
+	if (data.hours.length === 0)
+		return (
+			<>
+				{failed}
+				<p class="vw-empty">{translator.t("measure.history.empty")}</p>
+			</>
+		);
+	// The time zone of the hours is the one of the Measurements screen: the time zone of the
+	// Profile, or the one of the device for an owner who saved none.
+	const { name: timeZone, saved } = chartTimeZone();
+	const bins = binSlots(
+		hourSlots(data),
+		1,
+		timeZone,
+		data.latency_bucket_upper_bounds_ms,
+		data.hour_ms,
+	);
+	const observed = bins.filter((bin) => bin.state === "observed");
+	const newest = observed.at(-1);
+	/** Add one count of the observed hours, and show the sum in full. */
+	const sum = (count: (bin: (typeof bins)[number]) => number) =>
+		formatWhole(
+			translator,
+			observed.reduce((total, bin) => total + count(bin), 0),
+		);
+	return (
+		<>
+			{failed}
+			<RequestsChart bins={bins} size={1} timeZone={timeZone} />
+			<p class="vw-note">
+				{observed.length > 0
+					? `${translator.t("overview.requests.sum", {
+							rest: sum((bin) => bin.rest),
+							mcp: sum((bin) => bin.mcp),
+						})} `
+					: null}
+				{newest
+					? `${translator.t("overview.requests.newest", {
+							time: formatDateTime(translator, newest.start),
+						})} `
+					: null}
+				{saved
+					? translator.t("measure.history.zone.owner", { zone: timeZone })
+					: translator.t("measure.history.zone")}
+			</p>
+		</>
+	);
+}
+
+/** The client forms, in the order of the parts of the bar of {@link Kinds}. */
+const FORMS: readonly ClientForm[] = [
+	"laptop",
+	"phone",
+	"tablet",
+	"device",
+	"agent",
+	"app",
+	"unknown",
+];
+
+/**
+ * The clients of one page by kind, as one divided bar with a legend. The kind of a client is
+ * its form, from the one function that also selects its icon. Each part of the bar is as wide
+ * as the count of its kind, and a kind without a client has no part. The legend has the icon,
+ * the name and the count of each kind, in the order of the parts, so the tone of a part is not
+ * the only sign of its kind. The bar is decoration for assistive technology.
+ */
+function Kinds({ clients }: { clients: readonly OwnerClient[] }): JSX.Element {
+	const translator = useTranslator();
+	const title = translator.t("overview.clients");
+	const kinds = FORMS.map((form) => ({
+		form,
+		count: clients.filter((client) => clientForm(client) === form).length,
+	})).filter((kind) => kind.count > 0);
+	if (kinds.length === 0)
+		return <p class="vw-empty">{translator.t("clients.empty")}</p>;
+	/**
+	 * Give the place of an edge of a part, in tenths of a percent of the bar: the share of the
+	 * clients before the edge. The width of a part is the distance of its two edges, so the
+	 * widths add to exactly 100 percent and a part ends where the next part starts.
+	 */
+	const edge = (before: number) => Math.round((before / clients.length) * 1000);
+	let start = 0;
+	return (
+		<>
+			<svg class="vw-kinds-bar" aria-hidden="true">
+				{kinds.map((kind, index) => {
+					const x = start;
+					start += kind.count;
+					return (
+						<rect
+							key={kind.form}
+							class={`vw-kinds-part vw-kinds-part--${index}`}
+							x={`${edge(x) / 10}%`}
+							width={`${(edge(start) - edge(x)) / 10}%`}
+							height="12"
+							rx="2"
+						/>
+					);
+				})}
+			</svg>
+			<ul class="vw-kinds" aria-label={title}>
+				{kinds.map((kind, index) => (
+					<li key={kind.form}>
+						<svg class="vw-kinds-key" viewBox="0 0 12 12" aria-hidden="true">
+							<rect
+								class={`vw-kinds-part vw-kinds-part--${index}`}
+								width="12"
+								height="12"
+								rx="2"
+							/>
+						</svg>
+						<Icon name={formIcon(kind.form)} />
+						<span>{translator.t(`form.${kind.form}`)}</span>
+						<b>{formatCount(kind.count)}</b>
+					</li>
+				))}
+			</ul>
+		</>
+	);
+}
+
+/**
+ * The device indicators in one view. Each device links to its client details and has the icon
+ * of its form. `short` has a short id for each client whose name another client of the page
+ * also has, so two devices with one name differ. The id is outside the element of the name,
+ * which shows two lines at most: a ring has the id on a line of its own, and a bar has it
+ * before the state. No rule cuts the id, so a long name cannot hide it. The last-seen time is
+ * an age, with the exact time in its title.
+ */
 export function Devices(props: {
 	devices: readonly OwnerClient[];
 	view: SyncView;
+	short?: ReadonlyMap<string, string>;
 }): JSX.Element {
 	const translator = useTranslator();
 	return (
@@ -216,16 +407,23 @@ export function Devices(props: {
 							? "common.active"
 							: "common.revoked",
 				);
-				const seen =
-					device.last_seen_at === null
-						? translator.t("overview.devices.neverSeen")
-						: translator.t("overview.devices.lastSeen", {
-								time: formatDateTime(translator, device.last_seen_at),
-							});
+				const short = props.short?.get(device.client_id);
+				const bars = props.view === "bars";
 				const name = <b>{clientName(device)}</b>;
+				const id =
+					short === undefined ? null : (
+						<span class="vw-device-id">{short}</span>
+					);
+				const icon = <Icon name={clientIcon(device)} />;
 				const facts = (
 					<small>
-						{state} · {seen}
+						{bars && id ? <>{id} · </> : null}
+						{state} ·{" "}
+						<Age
+							short
+							at={device.last_seen_at}
+							absent={translator.t("overview.devices.neverSeen")}
+						/>
 					</small>
 				);
 				return (
@@ -234,20 +432,19 @@ export function Devices(props: {
 						route={{ screen: "clients", clientId: device.client_id }}
 						class="vw-btn vw-device"
 					>
-						{props.view === "bars" ? (
+						{bars ? (
 							<>
-								<Icon name="laptop" />
+								{icon}
 								{name}
 								<span class={`vw-track${active ? " is-active" : ""}`} />
 								{facts}
 							</>
 						) : (
 							<>
-								<span class={`vw-dial${active ? " is-live" : ""}`}>
-									<Icon name="laptop" />
-								</span>
+								<span class={`vw-dial${active ? " is-live" : ""}`}>{icon}</span>
 								<span class="vw-caption">
 									{name}
+									{id}
 									{facts}
 								</span>
 							</>
@@ -259,13 +456,6 @@ export function Devices(props: {
 	);
 }
 
-/** Failure of the first read that failed. `null` when one read or more gave data. */
-function totalFailure(parts: readonly ApiResult<unknown>[]): ApiFailure | null {
-	if (parts.some((part) => part.ok)) return null;
-	const first = parts.find((part) => !part.ok);
-	return first && !first.ok ? first.failure : null;
-}
-
 /** The overview screen. */
 export function OverviewScreen(): JSX.Element {
 	const { api, session, preferences } = useConsole();
@@ -275,9 +465,8 @@ export function OverviewScreen(): JSX.Element {
 	const live = useLive<OverviewData>(
 		`overview:${memory}`,
 		async (signal): Promise<ApiResult<OverviewData>> => {
-			const [clients, measurements, exports, read] = await Promise.all([
+			const [clients, exports, read] = await Promise.all([
 				api.read("/clients", ListClientsResultSchema, signal),
-				api.read("/measurements", MeasurementResponseSchema, signal),
 				api.read(
 					`/exports?limit=${OWNER_DEFAULT_PAGE_SIZE}`,
 					OwnerApiExportsAnswerSchema,
@@ -289,24 +478,20 @@ export function OverviewScreen(): JSX.Element {
 			]);
 			const state: OverviewData["memory"] =
 				read ?? (memory === "off" ? "off" : "unknown");
-			const parts = [clients, measurements, exports];
-			// An ended session, a version difference and a complete outage are states of the
-			// complete screen. Only a page reload recovers the first two.
-			const ended = [...parts, ...(read ? [read] : [])].find(
+			// An ended session, a version difference and no network are states of the complete
+			// screen: no section can load then. Each other failure stays in its own section.
+			const ended = [clients, exports, ...(read ? [read] : [])].find(
 				(part) =>
 					!part.ok &&
-					(part.failure.kind === "session" || part.failure.kind === "mismatch"),
+					["session", "mismatch", "offline"].includes(part.failure.kind),
 			);
 			if (ended && !ended.ok) return ended;
-			const failure = totalFailure(parts);
-			if (failure) return { ok: false, failure };
 			return {
 				ok: true,
-				data: { clients, measurements, exports, memory: state },
+				data: { clients, exports, memory: state },
 			};
 		},
 	);
-	const unknown = translator.t("common.unknown");
 	return (
 		<>
 			<Heading title={translator.t("overview.title")} live={live} />
@@ -314,7 +499,8 @@ export function OverviewScreen(): JSX.Element {
 				{(data) => {
 					const attention = attentionOf(data, translator);
 					const unread = unreadOf(data);
-					const listed = translator.t("overview.clients.note");
+					// Count of the clients that the console read, for the texts that name it.
+					const count = dataOf(data.clients)?.clients.length ?? 0;
 					return (
 						<>
 							<Section title={translator.t("overview.attention")}>
@@ -339,19 +525,19 @@ export function OverviewScreen(): JSX.Element {
 									</p>
 								) : null}
 								{unread.length > 0 ? (
-									<div class="vw-notice vw-notice--warning" role="status">
-										<p>
+									<>
+										<p class="vw-notice vw-notice--warning" role="status">
 											{translator.t(
 												attention.length > 0
 													? "overview.unread.more"
 													: "overview.unread.none",
+												{
+													list: new Intl.ListFormat(translator.locale).format(
+														unread.map((key) => translator.t(key, { count })),
+													),
+												},
 											)}
 										</p>
-										<ul class="vw-list vw-list--marks">
-											{unread.map((key) => (
-												<li key={key}>{translator.t(key)}</li>
-											))}
-										</ul>
 										{unread.includes("overview.unread.clientPages") ? (
 											<Link
 												route={{ screen: "clients" }}
@@ -360,7 +546,7 @@ export function OverviewScreen(): JSX.Element {
 												{translator.t("overview.clients.manage")}
 											</Link>
 										) : null}
-									</div>
+									</>
 								) : null}
 							</Section>
 							<Section
@@ -377,7 +563,7 @@ export function OverviewScreen(): JSX.Element {
 								<LatestChanges />
 							</Section>
 							<Section title={translator.t("overview.devices")}>
-								<Part part={data.clients}>
+								<Part part={data.clients} retry={() => void live.refresh()}>
 									{(clients) => {
 										const devices = clients.clients.filter(
 											(client) => client.kind === "device",
@@ -391,14 +577,19 @@ export function OverviewScreen(): JSX.Element {
 															more
 																? "overview.devices.emptyPage"
 																: "overview.devices.empty",
+															{ count },
 														)}
 													</p>
 												) : (
-													<Devices devices={devices} view={preferences.view} />
+													<Devices
+														devices={devices}
+														view={preferences.view}
+														short={shortIds(clients.clients)}
+													/>
 												)}
-												{more ? (
+												{more && devices.length > 0 ? (
 													<p class="vw-note">
-														{translator.t("overview.devices.more")}
+														{translator.t("overview.devices.more", { count })}
 													</p>
 												) : null}
 											</>
@@ -417,43 +608,7 @@ export function OverviewScreen(): JSX.Element {
 									</Link>
 								}
 							>
-								<Part part={data.measurements}>
-									{({ requests }) => (
-										<>
-											<Metrics
-												label={translator.t("overview.requests")}
-												metrics={[
-													{
-														label: translator.t("measure.rest"),
-														value:
-															requests.rest_count === null
-																? unknown
-																: formatCount(requests.rest_count),
-													},
-													{
-														label: translator.t("measure.mcp"),
-														value:
-															requests.mcp_count === null
-																? unknown
-																: formatCount(requests.mcp_count),
-													},
-												]}
-											/>
-											<p class="vw-note">
-												{translator.t("measure.lowerBound", {
-													status: translator.t(
-														`measure.status.${requests.status}`,
-													),
-													freshness: translator.t(
-														requests.stale
-															? "measure.freshness.stale"
-															: "measure.freshness.fresh",
-													),
-												})}
-											</p>
-										</>
-									)}
-								</Part>
+								<LastRequests />
 							</Section>
 							<Section
 								title={translator.t("overview.clients")}
@@ -466,23 +621,17 @@ export function OverviewScreen(): JSX.Element {
 									</Link>
 								}
 							>
-								<Part part={data.clients}>
+								<Part part={data.clients} retry={() => void live.refresh()}>
 									{(clients) => (
 										<>
-											<Metrics
-												label={translator.t("overview.clients")}
-												metrics={(["device", "agent", "app"] as const).map(
-													(kind) => ({
-														label: translator.t(`kind.${kind}`),
-														value: formatCount(
-															clients.clients.filter(
-																(client) => client.kind === kind,
-															).length,
-														),
-													}),
-												)}
-											/>
-											<p class="vw-note">{listed}</p>
+											<Kinds clients={clients.clients} />
+											{clients.next_cursor === null ? null : (
+												<p class="vw-note">
+													{translator.t("overview.clients.note", {
+														count: clients.clients.length,
+													})}
+												</p>
+											)}
 										</>
 									)}
 								</Part>

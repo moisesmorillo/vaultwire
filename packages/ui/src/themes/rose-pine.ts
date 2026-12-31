@@ -1,3 +1,4 @@
+import { DARK_CATEGORY_COLORS } from "@ui/themes/categories";
 import type { ThemeDefinition } from "@ui/themes/registry";
 
 /**
@@ -21,5 +22,6 @@ export const ROSE_PINE: ThemeDefinition = {
 		warning: "#f6c177",
 		danger: "#f4adc1",
 	},
+	categories: DARK_CATEGORY_COLORS,
 	swatch: ["#191724", "#ebbcba"],
 };

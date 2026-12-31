@@ -1,3 +1,4 @@
+import { LIGHT_CATEGORY_COLORS } from "@ui/themes/categories";
 import type { ThemeDefinition } from "@ui/themes/registry";
 
 /**
@@ -21,5 +22,6 @@ export const ROSE_PINE_DAWN: ThemeDefinition = {
 		warning: "#7e4906",
 		danger: "#982f51",
 	},
+	categories: LIGHT_CATEGORY_COLORS,
 	swatch: ["#faf4ed", "#ce889b"],
 };

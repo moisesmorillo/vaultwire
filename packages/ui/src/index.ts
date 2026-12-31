@@ -29,6 +29,7 @@ export {
 	type ClientForm,
 	clientForm,
 	clientIcon,
+	formIcon,
 	ICON_NAMES,
 	ICON_PATHS,
 	type IconName,

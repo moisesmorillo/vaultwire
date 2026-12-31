@@ -1,6 +1,7 @@
 import { COMPONENTS_CSS } from "@ui/components/index";
 import { compositeHex, contrastRatio } from "@ui/contrast";
 import { listRules } from "@ui/scope";
+import { CATEGORY_COLOR_COUNT } from "@ui/themes/categories";
 import {
 	DEFAULT_DARK_THEME_ID,
 	DEFAULT_LIGHT_THEME_ID,
@@ -21,6 +22,76 @@ import { describe, expect, it } from "vitest";
 const AA_TEXT = 4.5;
 /** Smallest WCAG AA contrast for a graphic control part. */
 const AA_GRAPHIC = 3;
+
+/**
+ * Matrices that give what a person without one cone type sees, on linear RGB channels: `deutan`
+ * for no green cones and `protan` for no red cones. From Machado, Oliveira and Fernandes (2009),
+ * at the full strength.
+ */
+const VISION = {
+	deutan: [
+		[0.367322, 0.860646, -0.227968],
+		[0.280085, 0.672501, 0.047413],
+		[-0.01182, 0.04294, 0.968881],
+	],
+	protan: [
+		[0.152286, 1.052583, -0.204868],
+		[0.114503, 0.786281, 0.099216],
+		[-0.003882, -0.048116, 1.051998],
+	],
+} as const;
+
+/** Smallest distance of {@link seenDistance} between two category colors of one theme. */
+const SEEN_APART = 15;
+
+/**
+ * Give a `#rrggbb` color as CIE L*a*b* coordinates, as a person with the vision of `matrix`
+ * sees it. The white point is D65.
+ */
+function seenLab(
+	hex: string,
+	matrix: (typeof VISION)[keyof typeof VISION],
+): [number, number, number] {
+	const linear = [1, 3, 5].map((start) => {
+		const channel = Number.parseInt(hex.slice(start, start + 2), 16) / 255;
+		return channel <= 0.04045
+			? channel / 12.92
+			: ((channel + 0.055) / 1.055) ** 2.4;
+	});
+	const [r, g, b] = matrix.map((row) =>
+		Math.min(
+			1,
+			Math.max(
+				0,
+				row.reduce(
+					(sum, weight, index) => sum + weight * (linear[index] ?? 0),
+					0,
+				),
+			),
+		),
+	) as [number, number, number];
+	/** The step of the L*a*b* formula for one coordinate. */
+	const step = (value: number) =>
+		value > 0.008856 ? Math.cbrt(value) : 7.787 * value + 16 / 116;
+	const x = step((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047);
+	const y = step(0.2126 * r + 0.7152 * g + 0.0722 * b);
+	const z = step((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+	return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+
+/**
+ * Distance of two `#rrggbb` colors for a person with the vision of `matrix`: the CIE76 color
+ * difference of the two seen colors. About 2 is the smallest difference that a person sees.
+ */
+function seenDistance(
+	first: string,
+	second: string,
+	matrix: (typeof VISION)[keyof typeof VISION],
+): number {
+	const a = seenLab(first, matrix);
+	const b = seenLab(second, matrix);
+	return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
 
 describe("theme registry", () => {
 	it("ships the six approved themes, and accepts more", () => {
@@ -49,6 +120,40 @@ describe("theme registry", () => {
 			for (const swatch of theme.swatch)
 				expect(swatch).toMatch(/^#[0-9a-f]{6}$/);
 		}
+	});
+
+	it("gives every theme seven category colors that differ from their neighbours and from the page", () => {
+		for (const theme of THEMES) {
+			expect(theme.categories, theme.id).toHaveLength(CATEGORY_COLOR_COUNT);
+			expect(new Set(theme.categories).size).toBe(CATEGORY_COLOR_COUNT);
+			theme.categories.forEach((color, index) => {
+				const name = `${theme.id} category ${index + 1}`;
+				expect(color, name).toMatch(/^#[0-9a-f]{6}$/);
+				// A part of a divided bar is a graphic: it must show on the page.
+				expect(
+					contrastRatio(color, theme.colors.bg),
+					name,
+				).toBeGreaterThanOrEqual(AA_GRAPHIC);
+				// Two parts in a row must differ by more than their hue.
+				const next = theme.categories[index + 1];
+				if (next !== undefined)
+					expect(contrastRatio(color, next), name).toBeGreaterThanOrEqual(
+						AA_GRAPHIC,
+					);
+			});
+		}
+	});
+
+	it("keeps each two category colors of a theme apart for a person with red-green color vision deficiency", () => {
+		for (const theme of THEMES)
+			for (const [vision, matrix] of Object.entries(VISION))
+				theme.categories.forEach((color, index) => {
+					for (const other of theme.categories.slice(index + 1))
+						expect(
+							seenDistance(color, other, matrix),
+							`${theme.id} ${vision} ${color} ${other}`,
+						).toBeGreaterThanOrEqual(SEEN_APART);
+				});
 	});
 
 	it("uses unique kebab-case identifiers", () => {
@@ -189,6 +294,9 @@ describe("theme CSS", () => {
 			for (const role of THEME_COLOR_ROLES)
 				expect(css).toContain(`--vw-${role}:${theme.colors[role]}`);
 			expect(css).toContain(`color-scheme:${theme.scheme}`);
+			theme.categories.forEach((color, index) => {
+				expect(css).toContain(`--vw-category-${index + 1}:${color}`);
+			});
 		}
 	});
 

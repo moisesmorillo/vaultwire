@@ -22,7 +22,7 @@ import {
 	clientTotals,
 	HISTORY_RANGES,
 	type HistoryRange,
-	historyWindow,
+	historyPath,
 	hourSlots,
 	RANGE_BIN_HOURS,
 	RANGE_HOURS,
@@ -960,14 +960,12 @@ export function MeasurementsScreen(): JSX.Element {
 			const { hourMs, clientRangeHours } = MEASUREMENT_HISTORY_LIMITS;
 			const now = Date.now();
 			/** Read the last `hours` hours, with or without the counts of each client. */
-			const read = (hours: number, clients: boolean) => {
-				const { from, to } = historyWindow(hours, now, hourMs);
-				return api.read(
-					`/measurements/history?from=${from}&to=${to}&clients=${clients ? 1 : 0}`,
+			const read = (hours: number, clients: boolean) =>
+				api.read(
+					historyPath(hours, now, hourMs, clients),
 					MeasurementHistoryResponseSchema,
 					signal,
 				);
-			};
 			const hours = RANGE_HOURS[range];
 			const withClients = hours <= clientRangeHours;
 			const main = await read(hours, withClients);

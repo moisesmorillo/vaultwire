@@ -531,7 +531,7 @@ const SHORT_ID_SIZE = 6;
  * id is the end of the client id, with as many characters as tell the clients of one name
  * apart, and not fewer than {@link SHORT_ID_SIZE}. A client with a name of its own gets none.
  */
-function shortIds(
+export function shortIds(
 	clients: readonly OwnerClient[],
 ): ReadonlyMap<string, string> {
 	const groups = new Map<string, string[]>();

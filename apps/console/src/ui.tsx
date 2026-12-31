@@ -139,6 +139,31 @@ export function Link(props: LinkProps): JSX.Element {
 	);
 }
 
+/** True while the newest input of the owner came from the keyboard, and not from a pointer. */
+let keyboardInput = false;
+
+/**
+ * Follow the kind of the newest input of the owner: a key or a pointer press. A screen title
+ * that a script gives the focus shows its focus ring for the keyboard only. See {@link Heading}.
+ * The function that it gives stops the listeners.
+ */
+export function watchInput(): () => void {
+	/** Record a key press. */
+	const onKey = () => {
+		keyboardInput = true;
+	};
+	/** Record a press of a mouse, a pen or a finger. */
+	const onPointer = () => {
+		keyboardInput = false;
+	};
+	document.addEventListener("keydown", onKey, true);
+	document.addEventListener("pointerdown", onPointer, true);
+	return () => {
+		document.removeEventListener("keydown", onKey, true);
+		document.removeEventListener("pointerdown", onPointer, true);
+	};
+}
+
 /** Text of the data age mark beside a screen heading. */
 function liveText(translator: Translator, live: Live<unknown>): string {
 	const { state } = live;
@@ -169,7 +194,10 @@ interface HeadingProps {
 
 /**
  * Heading of a screen. After a navigation inside the application, the title takes the focus, so
- * a keyboard or screen reader user starts at the new screen.
+ * a keyboard or screen reader user starts at the new screen. The title is not a Tab stop. Its
+ * focus ring is a `:focus-visible` rule, and a focus after a pointer press also gets the
+ * `data-quiet` mark, which removes the ring: some browsers show the ring for each focus that a
+ * script moves. So a pointer user never sees a ring on the title.
  */
 export function Heading(props: HeadingProps): JSX.Element {
 	const services = useConsole();
@@ -184,7 +212,14 @@ export function Heading(props: HeadingProps): JSX.Element {
 	return (
 		<div class="vw-heading">
 			<div class="vw-heading-copy">
-				<h1 ref={title} tabIndex={-1} class="vw-focusable">
+				<h1
+					ref={title}
+					tabIndex={-1}
+					class="vw-focusable"
+					onFocus={(event) =>
+						event.currentTarget.toggleAttribute("data-quiet", !keyboardInput)
+					}
+				>
 					{props.title}
 				</h1>
 				{props.lead ? <p class="vw-lead">{props.lead}</p> : null}
@@ -1104,16 +1139,24 @@ export function ageMetric(
 
 /**
  * An instant as its age with the exact time after it, in the time zone of the owner, for a fact of a detail. An absent
- * instant shows `absent`.
+ * instant shows `absent`. With `short`, it shows only the age, with short unit names, for a
+ * place without room: the exact time is then the title of the time element.
  */
 export function Age(props: {
 	at: string | number | null | undefined;
 	absent?: string;
+	short?: boolean;
 }): JSX.Element {
 	const translator = useTranslator();
 	const iso = isoInstant(props.at);
 	if (iso === undefined)
 		return <>{props.absent ?? translator.t("common.unknown")}</>;
+	if (props.short)
+		return (
+			<time dateTime={iso} title={formatDateTime(translator, props.at)}>
+				{formatAge(translator, props.at, Date.now(), "short")}
+			</time>
+		);
 	return (
 		<>
 			{formatAge(translator, props.at)}

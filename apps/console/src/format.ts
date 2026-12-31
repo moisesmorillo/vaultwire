@@ -327,19 +327,28 @@ const AGE_UNITS: readonly (readonly [Intl.RelativeTimeFormatUnit, number])[] = [
  * two calendar dates in the time zone of the owner, so "yesterday" is the date before today
  * also on a day of 23 or 25 hours. Two instants of one date that are 24 hours apart show as
  * hours. An absent or bad instant shows as unknown. `now` is in milliseconds since the epoch.
+ * `style` selects the unit names: `long` gives "2 minutes ago", `short` gives "2 min. ago".
+ * The short form shortens the minutes and the hours only, because the short Spanish names of
+ * the other units are one letter. It is for the age of a past event, so it shows an instant
+ * after `now` as "now": a clock that is not exact must not put a past event in the future.
  */
 export function formatAge(
 	translator: Translator,
 	value: string | number | null | undefined,
 	now: number = Date.now(),
+	style: "long" | "short" = "long",
 ): string {
 	const date = instant(value);
 	if (!date) return translator.t("common.unknown");
+	const seconds = (date.getTime() - now) / 1_000;
+	const unit =
+		style === "short" && seconds > 0
+			? undefined
+			: AGE_UNITS.find(([, size]) => Math.abs(seconds) >= size);
 	const format = new Intl.RelativeTimeFormat(translator.locale, {
 		numeric: "auto",
+		style: unit?.[0] === "hour" || unit?.[0] === "minute" ? style : "long",
 	});
-	const seconds = (date.getTime() - now) / 1_000;
-	const unit = AGE_UNITS.find(([, size]) => Math.abs(seconds) >= size);
 	if (!unit) return format.format(0, "second");
 	if (unit[0] !== "day")
 		return format.format(Math.trunc(seconds / unit[1]), unit[0]);
