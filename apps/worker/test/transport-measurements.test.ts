@@ -44,7 +44,7 @@ function emptyFeedGateway(): ReadVaultGateway {
 				},
 				capacity: {
 					database_bytes: 0,
-					database_limit_bytes: 2_000_000_000,
+					database_limit_bytes: 9_000_000_000,
 					live_file_limit: 10_000,
 					history_pressure_bytes: 0,
 					referenced_blob_bytes: 0,
