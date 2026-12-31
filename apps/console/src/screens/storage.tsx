@@ -8,6 +8,7 @@ import { formatBytes, formatCount } from "@console/format";
 import { useChanges, useLive } from "@console/hooks";
 import { useTranslator } from "@console/i18n";
 import {
+	Button,
 	Chip,
 	Facts,
 	FailureNotice,
@@ -15,7 +16,11 @@ import {
 	Loaded,
 	Section,
 } from "@console/ui";
-import type { BlobGcStatus, OwnerApiBlobGc } from "@vaultwire/protocol";
+import {
+	type BlobGcStatus,
+	BlobGcStatusSchema,
+	OwnerApiBlobGcSchema,
+} from "@vaultwire/protocol";
 import type { JSX } from "preact";
 
 /** Steps of a collection run, in order. */
@@ -30,16 +35,22 @@ const PHASE_STEP: Readonly<
 export function StorageScreen(): JSX.Element {
 	const { api, notify } = useConsole();
 	const translator = useTranslator();
-	const changes = useChanges();
-	const live = useLive("storage", () => api.read<OwnerApiBlobGc>("/blob-gc"));
+	const live = useLive("storage", (signal) =>
+		api.read("/blob-gc", OwnerApiBlobGcSchema, signal),
+	);
+	const changes = useChanges(live);
 
 	/** Run one collection batch, then read the new inventory. */
 	const collect = async () => {
 		const result = await changes.run("collect", () =>
-			api.change<BlobGcStatus>("/blob-gc", {}),
+			api.change("/blob-gc", {}, BlobGcStatusSchema),
 		);
 		if (result?.ok)
-			notify(translator.t("storage.done", { phase: result.data.phase }));
+			notify(
+				translator.t("storage.done", {
+					phase: translator.t(`storage.phase.${result.data.phase}`),
+				}),
+			);
 		await live.refresh();
 	};
 
@@ -71,7 +82,11 @@ export function StorageScreen(): JSX.Element {
 									},
 									{
 										label: translator.t("storage.phase"),
-										value: <Chip tone="accent">{status.phase}</Chip>,
+										value: (
+											<Chip tone="accent">
+												{translator.t(`storage.phase.${status.phase}`)}
+											</Chip>
+										),
 										note: translator.t("storage.marked", marked),
 									},
 								]}
@@ -113,18 +128,20 @@ export function StorageScreen(): JSX.Element {
 										)}
 									</p>
 								</div>
-								<FailureNotice failure={changes.failed?.failure ?? null} />
+								<FailureNotice
+									failure={changes.failed?.failure ?? null}
+									unverified={changes.unverified}
+								/>
 								<div class="vw-actions vw-actions--start">
-									<button
-										type="button"
+									<Button
 										class="vw-btn vw-btn--outline"
-										disabled={changes.pending !== null}
+										blocked={changes.busy}
 										onClick={() => void collect()}
 									>
 										{changes.pending
 											? translator.t("common.working")
 											: translator.t("storage.collect")}
-									</button>
+									</Button>
 								</div>
 								<p class="vw-note">{translator.t("storage.batch")}</p>
 							</Section>

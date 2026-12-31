@@ -8,22 +8,26 @@ import { useConsole } from "@console/context";
 import { formatUtcDateTime } from "@console/format";
 import { useChanges, useLive } from "@console/hooks";
 import { useTranslator } from "@console/i18n";
+import { kindText } from "@console/screens/records";
 import {
+	Button,
 	FailureNotice,
 	FailureState,
 	Heading,
 	Link,
 	Loaded,
 } from "@console/ui";
-import type {
-	OwnerApiImportCounts,
-	OwnerApiMemoryImport,
+import {
+	MEMORY_IMPORT_SELECTION_MAX,
+	OwnerApiImportResultSchema,
+	type OwnerApiMemoryImport,
+	OwnerApiMemoryImportSchema,
 } from "@vaultwire/protocol";
 import type { JSX } from "preact";
 import { useState } from "preact/hooks";
 
-/** Most items of one import. It equals `MEMORY_IMPORT_SELECTION_MAX` of the protocol. */
-const SELECTION_MAX = 25;
+/** Most items of one import. */
+const SELECTION_MAX = MEMORY_IMPORT_SELECTION_MAX;
 
 /** Where a staged item goes. */
 const DESTINATIONS = ["project", "general", "discard"] as const;
@@ -51,9 +55,11 @@ function ItemText({ item }: { item: ImportItem }): JSX.Element {
 			<small>
 				<bdi>
 					{translator.t("import.meta", {
-						kind: item.kind,
+						kind: kindText(translator, item.kind),
 						origin: item.origin,
-						hint: item.hint,
+						hint: isDestination(item.hint)
+							? translator.t(`import.destination.${item.hint}`)
+							: item.hint,
 						client: item.client,
 						time: formatUtcDateTime(translator, item.expires_at),
 					})}
@@ -67,12 +73,14 @@ function ItemText({ item }: { item: ImportItem }): JSX.Element {
 export function ImportScreen({ project }: { project: string | undefined }) {
 	const { api, notify } = useConsole();
 	const translator = useTranslator();
-	const changes = useChanges();
-	const live = useLive(`import:${project ?? ""}`, () =>
-		api.read<OwnerApiMemoryImport>(
+	const live = useLive(`import:${project ?? ""}`, (signal) =>
+		api.read(
 			`/memory/import?project=${encodeURIComponent(project ?? "")}`,
+			OwnerApiMemoryImportSchema,
+			signal,
 		),
 	);
+	const changes = useChanges(live);
 	const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
 	const [destinations, setDestinations] = useState<
 		Readonly<Record<string, Destination>>
@@ -90,14 +98,18 @@ export function ImportScreen({ project }: { project: string | undefined }) {
 	const askPreview = async () => {
 		if (!view) return;
 		const result = await changes.run("preview", () =>
-			api.change<OwnerApiMemoryImport>("/memory/import/preview", {
-				project: view.project,
-				epoch: view.epoch,
-				items: chosen.map((item) => ({
-					id: item.id,
-					destination: destinationOf(item),
-				})),
-			}),
+			api.change(
+				"/memory/import/preview",
+				{
+					project: view.project,
+					epoch: view.epoch,
+					items: chosen.map((item) => ({
+						id: item.id,
+						destination: destinationOf(item),
+					})),
+				},
+				OwnerApiMemoryImportSchema,
+			),
 		);
 		if (result?.ok) {
 			setGeneral(false);
@@ -107,21 +119,25 @@ export function ImportScreen({ project }: { project: string | undefined }) {
 
 	/** Publish the preview. The binding makes the server refuse a selection that changed. */
 	const publish = async () => {
-		if (!preview) return;
+		if (!preview || moved) return;
 		const needsGeneral = preview.items.some(
 			(item) => item.choice?.destination === "general",
 		);
 		const result = await changes.run("publish", () =>
-			api.change<{ counts: OwnerApiImportCounts }>("/memory/import/publish", {
-				project: preview.project,
-				epoch: preview.epoch,
-				items: preview.items.map((item) => ({
-					id: item.id,
-					destination: item.choice?.destination ?? "discard",
-				})),
-				binding: preview.binding,
-				...(needsGeneral ? { confirm_general: general } : {}),
-			}),
+			api.change(
+				"/memory/import/publish",
+				{
+					project: preview.project,
+					epoch: preview.epoch,
+					items: preview.items.map((item) => ({
+						id: item.id,
+						destination: item.choice?.destination ?? "discard",
+					})),
+					binding: preview.binding,
+					...(needsGeneral ? { confirm_general: general } : {}),
+				},
+				OwnerApiImportResultSchema,
+			),
 		);
 		if (!result) return;
 		if (result.ok) {
@@ -152,9 +168,23 @@ export function ImportScreen({ project }: { project: string | undefined }) {
 		setSelected(next);
 	};
 
+	// The preview shows staged items and their effects. When the list no longer has one of
+	// them, or the vault epoch moved, the owner did not read what a publication would now do.
+	const moved =
+		preview !== null &&
+		view !== null &&
+		changes.pending !== "publish" &&
+		(view.epoch !== preview.epoch ||
+			preview.items.some(
+				(item) => !view.items.some((current) => current.id === item.id),
+			));
 	const failure = live.state.failure;
-	const missing =
-		view === null && failure?.kind === "refused" && failure.status === 404;
+	const suspended =
+		failure?.kind === "refused" && failure.code === "import_suspended";
+	// A refusal of the read says that no list exists for the owner to act on.
+	const refusedRead =
+		failure?.kind === "refused" &&
+		(suspended || (view === null && failure.status === 404));
 	const needsGeneral =
 		preview?.items.some((item) => item.choice?.destination === "general") ??
 		false;
@@ -172,12 +202,18 @@ export function ImportScreen({ project }: { project: string | undefined }) {
 				lead={view?.label}
 				live={live}
 			/>
-			{missing && failure ? (
+			{refusedRead && failure ? (
 				<FailureState
 					failure={failure}
 					retry={() => void live.refresh()}
 					loading={live.state.loading}
-				/>
+				>
+					{suspended ? (
+						<Link route={{ screen: "memory" }} class="vw-btn vw-btn--outline">
+							{translator.t("import.suspended.memory")}
+						</Link>
+					) : null}
+				</FailureState>
 			) : preview ? (
 				<form
 					onSubmit={(event) => {
@@ -200,8 +236,16 @@ export function ImportScreen({ project }: { project: string | undefined }) {
 							</li>
 						))}
 					</ul>
-					<FailureNotice failure={changes.failed?.failure ?? null} />
-					{needsGeneral ? (
+					<FailureNotice
+						failure={changes.failed?.failure ?? null}
+						unverified={changes.unverified}
+					/>
+					{moved ? (
+						<p class="vw-notice vw-notice--warning" role="alert">
+							{translator.t("import.review.changed")}
+						</p>
+					) : null}
+					{needsGeneral && !moved ? (
 						<label class="vw-row vw-confirm">
 							<input
 								type="checkbox"
@@ -214,15 +258,17 @@ export function ImportScreen({ project }: { project: string | undefined }) {
 						</label>
 					) : null}
 					<div class="vw-actions vw-actions--start">
-						<button
-							type="submit"
-							class="vw-btn vw-btn--primary"
-							disabled={changes.pending !== null}
-						>
-							{changes.pending === "publish"
-								? translator.t("common.working")
-								: translator.t("import.confirm")}
-						</button>
+						{moved ? null : (
+							<Button
+								type="submit"
+								class="vw-btn vw-btn--primary"
+								blocked={changes.busy}
+							>
+								{changes.pending === "publish"
+									? translator.t("common.working")
+									: translator.t("import.confirm")}
+							</Button>
+						)}
 						<button
 							type="button"
 							class="vw-btn vw-btn--outline"
@@ -239,7 +285,10 @@ export function ImportScreen({ project }: { project: string | undefined }) {
 				<Loaded live={live}>
 					{(data) => (
 						<>
-							<FailureNotice failure={changes.failed?.failure ?? null} />
+							<FailureNotice
+								failure={changes.failed?.failure ?? null}
+								unverified={changes.unverified}
+							/>
 							{data.more > 0 ? (
 								<p class="vw-note">
 									{translator.t("import.more", { count: data.more })}
@@ -296,20 +345,19 @@ export function ImportScreen({ project }: { project: string | undefined }) {
 										<span aria-live="polite">
 											{translator.plural("import.selected", chosen.length)}
 										</span>
-										<button
-											type="button"
+										<Button
 											class="vw-btn vw-btn--primary"
-											disabled={
+											blocked={
 												chosen.length === 0 ||
 												chosen.length > SELECTION_MAX ||
-												changes.pending !== null
+												changes.busy
 											}
 											onClick={() => void askPreview()}
 										>
 											{changes.pending === "preview"
 												? translator.t("common.working")
 												: translator.t("import.preview")}
-										</button>
+										</Button>
 									</div>
 								</>
 							)}

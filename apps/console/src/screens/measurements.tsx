@@ -13,8 +13,19 @@ import {
 } from "@console/format";
 import { useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
-import { Chip, Facts, Heading, Link, Loaded, Section } from "@console/ui";
-import type { MeasurementResponse } from "@vaultwire/protocol";
+import {
+	Chip,
+	Facts,
+	Heading,
+	Link,
+	Loaded,
+	Section,
+	TableArea,
+} from "@console/ui";
+import {
+	type MeasurementResponse,
+	MeasurementResponseSchema,
+} from "@vaultwire/protocol";
 import type { JSX } from "preact";
 
 /** Isolate observation of a measurement response. */
@@ -27,16 +38,18 @@ function observation(
 ): string {
 	return value.status === "observed"
 		? formatBytes(translator, value.value)
-		: translator.t("measure.unknownReason", { reason: value.reason });
+		: translator.t("measure.unknownReason", {
+				reason: translator.t(`measure.reason.${value.reason}`),
+			});
 }
 
 /** Show the status and the freshness of an observation, as the server names them. */
 function stateOf(
 	translator: Translator,
-	observed: { status: string; stale: boolean },
+	observed: { status: "observed" | "unknown"; stale: boolean },
 ): { status: string; freshness: string } {
 	return {
-		status: observed.status,
+		status: translator.t(`measure.status.${observed.status}`),
 		freshness: translator.t(
 			observed.stale ? "measure.freshness.stale" : "measure.freshness.fresh",
 		),
@@ -133,7 +146,7 @@ function Measurements({ view }: { view: MeasurementResponse }): JSX.Element {
 					),
 					from: formatUtcTime(translator, view.observed_from),
 					through: formatUtcTime(translator, view.observed_through),
-					coverage: view.coverage,
+					coverage: translator.t(`measure.coverage.${view.coverage}`),
 				})}{" "}
 				{translator.t("measure.note", latency)}
 			</p>
@@ -219,8 +232,8 @@ function Measurements({ view }: { view: MeasurementResponse }): JSX.Element {
 				{view.requests.clients.length === 0 ? (
 					<p class="vw-empty">{translator.t("measure.clients.empty")}</p>
 				) : (
-					<div class="vw-table-wrap">
-						<table class="vw-table">
+					<TableArea label={translator.t("measure.clients")}>
+						<table class="vw-table vw-table--stack">
 							<thead>
 								<tr>
 									<th scope="col">{translator.t("measure.column.client")}</th>
@@ -243,18 +256,25 @@ function Measurements({ view }: { view: MeasurementResponse }): JSX.Element {
 										<th scope="row" class="vw-cell-head vw-mono">
 											{client.client_id}
 										</th>
-										<td class="vw-num">{formatCount(client.requests_rest)}</td>
-										<td class="vw-num">{formatCount(client.requests_mcp)}</td>
-										<td class="vw-num">
+										<td class="vw-num" data-label="REST">
+											{formatCount(client.requests_rest)}
+										</td>
+										<td class="vw-num" data-label="MCP">
+											{formatCount(client.requests_mcp)}
+										</td>
+										<td
+											class="vw-num"
+											data-label={translator.t("measure.column.total")}
+										>
 											{formatCount(client.requests_rest + client.requests_mcp)}
 										</td>
-										<td>
+										<td data-label={translator.t("measure.column.lastFeed")}>
 											{formatUtcDateTime(
 												translator,
 												client.last_feed_request_at,
 											)}
 										</td>
-										<td>
+										<td data-label={translator.t("measure.column.interval")}>
 											{client.poll_cadence_incomplete
 												? translator.t("measure.interval.outOfOrder")
 												: client.minimum_poll_interval_ms === null &&
@@ -273,7 +293,7 @@ function Measurements({ view }: { view: MeasurementResponse }): JSX.Element {
 								))}
 							</tbody>
 						</table>
-					</div>
+					</TableArea>
 				)}
 			</Section>
 			<Section title={translator.t("measure.about")}>
@@ -326,8 +346,8 @@ function Measurements({ view }: { view: MeasurementResponse }): JSX.Element {
 export function MeasurementsScreen(): JSX.Element {
 	const { api } = useConsole();
 	const translator = useTranslator();
-	const live = useLive("measurements", () =>
-		api.read<MeasurementResponse>("/measurements"),
+	const live = useLive("measurements", (signal) =>
+		api.read("/measurements", MeasurementResponseSchema, signal),
 	);
 	const stale = live.state.data?.requests.stale;
 	return (

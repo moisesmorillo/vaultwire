@@ -1,4 +1,9 @@
-import { client, clients, memory } from "@console/test-fixtures/data";
+import {
+	client,
+	clients,
+	exportsView,
+	memory,
+} from "@console/test-fixtures/data";
 import {
 	allByRole,
 	byRole,
@@ -8,7 +13,7 @@ import {
 	nameOf,
 	textOf,
 } from "@console/test-fixtures/mount";
-import { fakeServer } from "@console/test-fixtures/server";
+import { fakeServer, refused } from "@console/test-fixtures/server";
 import { afterEach, describe, expect, it } from "vitest";
 
 afterEach(() => {
@@ -29,10 +34,11 @@ function devices(): Element[] {
 }
 
 describe("overview screen", () => {
-	it("reads the clients, the measurements and the memory state once each", async () => {
+	it("reads the clients, the exports, the measurements and the memory state once each", async () => {
 		const { server } = await mount("/owner");
 		expect([...server.reads].sort()).toEqual([
 			"/clients",
+			"/exports",
 			"/measurements",
 			"/memory",
 			"/session",
@@ -56,11 +62,23 @@ describe("overview screen", () => {
 		const list = byRole("list", undefined, section("Needs attention"));
 		expect(Array.from(list.children, (item) => nameOf(item))).toEqual([
 			"1 grant waits for provider cleanup on the listed client page. Review",
+			"1 backup export failed. Review",
 			"2 memory issues are open. Review",
 			"1 memory conflict is open. Review",
 			"3 staged import items wait for your review. Review",
 		]);
-		await click(allByRole("link", "Review", list)[1] as HTMLElement);
+		expect(
+			allByRole("link", "Review", list).map((link) =>
+				link.getAttribute("href"),
+			),
+		).toEqual([
+			"/owner/clients",
+			"/owner/exports",
+			"/owner/memory",
+			"/owner/memory",
+			"/owner/memory",
+		]);
+		await click(allByRole("link", "Review", list)[2] as HTMLElement);
 		expect(location.pathname).toBe("/owner/memory");
 	});
 
@@ -76,9 +94,97 @@ describe("overview screen", () => {
 			conflicts: [],
 			issues: { ...memory().issues, issues: [] },
 		});
+		server.onRead("/exports", { ...exportsView(), failed: [] });
 		await mount("/owner", { server });
-		expect(section("Needs attention").textContent).toContain(
-			"Nothing needs attention.",
+		expect(section("Needs attention").textContent).toBe(
+			"Needs attentionNothing needs attention.",
+		);
+	});
+
+	/** A server where nothing needs attention on the data that the overview reads. */
+	function quietServer() {
+		const server = fakeServer();
+		server.onRead("/clients", { clients: [client()], next_cursor: null });
+		server.onRead("/memory", {
+			...memory(),
+			imports: {},
+			conflicts: [],
+			issues: { ...memory().issues, issues: [] },
+		});
+		server.onRead("/exports", { ...exportsView(), failed: [] });
+		return server;
+	}
+
+	it("makes no claim about client pages that it did not read", async () => {
+		const server = quietServer();
+		// 32 active applications fill the first page. A later page can hold cleanup debt or a device.
+		server.onRead("/clients", {
+			clients: Array.from({ length: 32 }, (_, index) =>
+				client({ client_id: `client-app-${index}`, kind: "app" }),
+			),
+			next_cursor: "v1:32",
+		});
+		await mount("/owner", { server });
+		const attention = section("Needs attention");
+		expect(attention.textContent).not.toContain("Nothing needs attention.");
+		expect(textOf(attention)).toContain(
+			"No item needs attention in the data that loaded. The console did not read: the client pages after the first page",
+		);
+		expect(
+			byRole("link", "Manage clients", attention).getAttribute("href"),
+		).toBe("/owner/clients");
+		const devices = section("Devices");
+		expect(devices.textContent).not.toContain("No device is connected");
+		expect(devices.textContent).toContain(
+			"No device is on the first client page.",
+		);
+	});
+
+	it("adds the unread sources below a list that has items", async () => {
+		const server = fakeServer();
+		server.onRead("/exports", () => refused("unavailable", 503));
+		await mount("/owner", { server });
+		const attention = section("Needs attention");
+		expect(allByRole("list", undefined, attention)[0]?.children.length).toBe(4);
+		expect(textOf(attention)).toContain(
+			"This list is possibly not complete. The console did not read: the backup exports",
+		);
+	});
+
+	it("keeps each other part when one read fails", async () => {
+		for (const [read, title] of [
+			["/measurements", "Requests today"],
+			["/clients", "Devices"],
+			["/memory", "Needs attention"],
+		] as const) {
+			const server = fakeServer();
+			server.onRead(read, () => refused("unavailable", 503));
+			await mount("/owner", { server });
+			expect(allByRole("alert"), read).toHaveLength(0);
+			expect(byRole("heading", "Overview")).toBeTruthy();
+			if (read !== "/memory")
+				expect(textOf(section(title)), read).toContain(
+					"This part did not load. The service is not available now.",
+				);
+			else
+				expect(textOf(section(title))).toContain(
+					"The console did not read: the state of agent memory",
+				);
+			// The parts with data stay.
+			if (read !== "/clients")
+				expect(devices().length, read).toBeGreaterThan(0);
+			if (read !== "/measurements")
+				expect(textOf(section("Requests today"))).toContain("REST requests");
+		}
+	});
+
+	it("shows the state of the complete screen only when each read failed", async () => {
+		const server = fakeServer();
+		for (const read of ["/clients", "/measurements", "/exports", "/memory"])
+			server.onRead(read, () => refused("unavailable", 503));
+		await mount("/owner", { server });
+		expect(byRole("alert").textContent).toContain(
+			"The service is not available now",
 		);
 	});
 

@@ -2,7 +2,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { APP_CSS } from "@console/app.css";
 import { buildConsole, bundleConsole } from "@console-tools/build";
-import { CONSOLE_CSS, listSelectors } from "@vaultwire/ui";
+import { CONSOLE_CSS, listSelectors, THEMES } from "@vaultwire/ui";
 import { describe, expect, it } from "vitest";
 
 /** Read one build output file. */
@@ -21,22 +21,36 @@ describe("console build", () => {
 
 	it("puts the design system sheet first, then the application rules", async () => {
 		const { style } = await bundleConsole();
-		expect(style).toBe(`${CONSOLE_CSS}\n${APP_CSS}`);
+		expect(style.startsWith(`${CONSOLE_CSS}\n`)).toBe(true);
+		expect(style.endsWith(`\n${APP_CSS}`)).toBe(true);
 	});
 
-	it("keeps the schema library and the stylesheet text out of the script", async () => {
+	it("keeps the stylesheet text and the unused parts of the schema library out of the script", async () => {
 		const { script } = await bundleConsole();
-		expect(script.includes("ZodError")).toBe(false);
 		expect(script.includes(".vw-dial{")).toBe(false);
-		expect(script.length).toBeLessThan(200_000);
+		// The script checks each answer with the protocol schemas, so it holds the schema library.
+		// It holds the English error texts only, and no schema of a route that it does not call.
+		expect(script.includes("Неверный ввод")).toBe(false);
+		expect(script.includes("Entrada inválida")).toBe(false);
+		expect(script.includes("idempotency_key")).toBe(false);
+		expect(script.length).toBeLessThan(320_000);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {
 		const { script, style } = await bundleConsole();
 		const hosts = [...`${script}${style}`.matchAll(/https?:\/\/([^/"'`\s)]+)/g)]
 			.map((match) => match[1])
-			.filter((host) => host !== "www.w3.org");
+			// These are names and not addresses that the page loads: the SVG namespace, the schema
+			// dialect name of the schema library, and its template for the parse of an IPv6 host.
+			.filter(
+				(host) =>
+					host !== "www.w3.org" &&
+					host !== "json-schema.org" &&
+					!host?.startsWith("[${"),
+			);
 		expect(hosts).toEqual([]);
+		// The policy of the document forbids code from text, so the schema library must not try.
+		expect(script).toContain("jitless:!0");
 		expect(/@import|url\(/.test(style)).toBe(false);
 		expect(/\beval\(|new Function\(|\bimport\(/.test(script)).toBe(false);
 	});
@@ -83,13 +97,61 @@ describe("console build", () => {
 		expect(foreign).toEqual([]);
 	});
 
-	it("gives the device caption its full width in the bar view, so the last-seen time is not cut", () => {
-		// The design system sizes that column for a short label. The console shows a state and a time.
+	it("gives each device of the bar view the same columns, so a track length is not a value", () => {
+		// A column that follows its text gives each row a different track. That reads as progress.
 		expect(APP_CSS).toContain(
-			"@media (min-width:701px){.vw-devices--bars .vw-device{grid-template-columns:26px minmax(0,160px) minmax(60px,1fr) max-content}",
+			"@media (min-width:701px){.vw-devices--bars .vw-device{grid-template-columns:26px minmax(0,180px) minmax(60px,1fr) 270px}",
+		);
+		expect(APP_CSS).not.toMatch(
+			/\.vw-devices--bars \.vw-device\{grid-template-columns:[^}]*(max-content|auto)/,
+		);
+		// On a phone the name and the facts each get the full row, so no name is cut to two letters.
+		expect(APP_CSS).toContain(
+			".vw-devices--bars .vw-device{grid-template-columns:20px minmax(0,1fr)}",
 		);
 		expect(APP_CSS).toContain(
-			".vw-devices--bars .vw-device small{overflow:visible}",
+			".vw-devices--bars .vw-device :is(b,small){grid-column:2;grid-row:auto;white-space:normal;overflow:visible;overflow-wrap:anywhere}",
+		);
+	});
+
+	it("gives each theme preview its two colors from the theme registry", async () => {
+		const { style } = await bundleConsole();
+		expect(THEMES.length).toBe(6);
+		for (const theme of THEMES)
+			expect(style, theme.id).toContain(
+				`.vw-swatch[data-vw-theme="${theme.id}"]{--vw-swatch-a:${theme.swatch[0]};--vw-swatch-b:${theme.swatch[1]}}`,
+			);
+		// The application rules hold no color of their own: the registry gives each one.
+		expect(APP_CSS).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(/i);
+	});
+
+	it("stacks a marked table on a phone with a label for each value", () => {
+		for (const rule of [
+			".vw-table--stack thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}",
+			".vw-table--stack :is(tbody,tr,td,th.vw-cell-head){display:block}",
+			".vw-table--stack td[data-label]::before{content:attr(data-label);display:block;",
+		])
+			expect(APP_CSS).toContain(rule);
+		const phone = APP_CSS.slice(
+			APP_CSS.lastIndexOf("@media (max-width:700px)"),
+		);
+		expect(phone).toContain(".vw-table--stack thead{");
+	});
+
+	it("gives each control a target of 44 pixels where a finger is the pointer", () => {
+		expect(APP_CSS).toContain(
+			"@media (pointer:coarse),(max-width:1050px){.vw-header .vw-btn,.vw-content .vw-btn,.vw-dialog .vw-btn,.vw-nav-item{min-height:var(--vw-tap);min-width:var(--vw-tap)}",
+		);
+	});
+
+	it("marks the first cell of a selected row and shows a status message above an open dialog", () => {
+		expect(APP_CSS).toContain(
+			".vw-table tr.is-selected th.vw-cell-head{background:var(--vw-wash)}",
+		);
+		expect(APP_CSS).toContain(".vw-toast--dialog{");
+		// A blocked control stays in the focus order, so its text must stay readable.
+		expect(APP_CSS).toContain(
+			".vw-switch[aria-disabled=true]{cursor:default;opacity:.6}\n.vw-btn[aria-disabled=true]{opacity:.6}",
 		);
 	});
 

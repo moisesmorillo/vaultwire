@@ -93,7 +93,7 @@ function Silk(): JSX.Element {
 
 /** The console frame around one screen. */
 export function Shell(props: { children: ComponentChildren }): JSX.Element {
-	const { route, session, preferences } = useConsole();
+	const { route, session, sessionFailure, preferences } = useConsole();
 	const translator = useTranslator();
 	const isDrawer = useMedia(DRAWER_QUERY);
 	const [open, setOpen] = useState(false);
@@ -114,9 +114,10 @@ export function Shell(props: { children: ComponentChildren }): JSX.Element {
 	}, [shown]);
 	const close = () => setOpen(false);
 	const theme = findTheme(preferences.theme);
-	const entries = NAV.filter(
-		(entry) => !entry.memory || session?.memory_enabled,
-	);
+	// After a failed session read, memory is not known. The entry then stays, and its screen
+	// says what happened. Only a session that says "off" removes it.
+	const memoryEntry = session?.memory_enabled ?? sessionFailure !== null;
+	const entries = NAV.filter((entry) => !entry.memory || memoryEntry);
 	const current = NAV.find((entry) => entry.screens.includes(route.screen));
 	const place = translator.t(
 		route.screen === "appearance"

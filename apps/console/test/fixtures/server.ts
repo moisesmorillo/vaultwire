@@ -3,10 +3,17 @@
  * each request, so a test can change an answer and read what the application sent.
  * @packageDocumentation
  */
-import type { ApiFailure, ApiResult, ConsoleApi } from "@console/api";
+import {
+	type AnswerSchema,
+	type ApiFailure,
+	type ApiResult,
+	afterDispatch,
+	type ConsoleApi,
+} from "@console/api";
 import {
 	blobGc,
 	clients,
+	exportResult,
 	exportsView,
 	grants,
 	importView,
@@ -42,7 +49,10 @@ export interface FakeServer {
 	onRead(path: string, answer: Answer): void;
 	/** Set the answer of a change path. */
 	onChange(path: string, answer: Answer): void;
-	/** Make each request fail in one way, or stop that with `null`. */
+	/**
+	 * Make each request fail in one way before it leaves the browser, or stop that with `null`.
+	 * A change then fails as when its state request fails: the change itself is not sent.
+	 */
 	failAll(failure: ApiFailure | null): void;
 }
 
@@ -66,13 +76,39 @@ export function refused(
 	});
 }
 
-/** Give a result: the value when it is one already, else the value as data. */
-function toResult<T>(value: object): ApiResult<T> {
-	const result =
-		("ok" in value && value.ok === false && "failure" in value) ||
-		("ok" in value && value.ok === true && "data" in value);
-	return (result ? value : { ok: true, data: value }) as ApiResult<T>;
+/**
+ * Give a result: the value when it is one already, else the value as data. Data must have the
+ * shape of the API contract, as the real client checks it. A fixture that the schema refuses
+ * throws, so a test never passes with data that the server cannot send.
+ */
+function toResult<T>(
+	value: object,
+	schema: AnswerSchema<T>,
+	path: string,
+): ApiResult<T> {
+	if ("ok" in value && value.ok === false && "failure" in value)
+		return value as ApiResult<T>;
+	const data =
+		"ok" in value && value.ok === true && "data" in value ? value.data : value;
+	const parsed = schema.safeParse(data);
+	if (!parsed.success)
+		throw new Error(
+			`The answer of ${path} does not match its API schema: ${JSON.stringify(
+				(parsed as { error?: { issues?: unknown } }).error?.issues,
+			)}`,
+		);
+	return { ok: true, data: parsed.data };
 }
+
+/** Answer of a client change. The outer object marks a result, so the data is `{ ok: true }`. */
+const DONE = { ok: true, data: { ok: true } } as const;
+
+/** Default answer of each change that has its own result shape. */
+const DEFAULT_CHANGES: Readonly<Record<string, object>> = {
+	"/memory/actions": { owner_revision: 8 },
+	"/exports": exportResult(),
+	"/blob-gc": blobGc().status,
+};
 
 /** Make a fake API with synthetic data for each read of the console. */
 export function fakeServer(): FakeServer {
@@ -93,7 +129,7 @@ export function fakeServer(): FakeServer {
 		changes: [],
 		api: {
 			/** Answer a read from the table. A grants path gives the grants of its client. */
-			async read<T>(path: string) {
+			async read<T>(path: string, schema: AnswerSchema<T>) {
 				server.reads.push(path);
 				if (failure) return failed(failure);
 				const bare = path.split("?")[0] ?? path;
@@ -105,15 +141,22 @@ export function fakeServer(): FakeServer {
 				if (value === null) return refused("not_found", 404);
 				return toResult<T>(
 					typeof value === "function" ? await value(null, path) : value,
+					schema,
+					path,
 				);
 			},
 			/** Record a change and answer from the table. The default answer is `{ ok: true }`. */
-			async change<T>(path: string, body: unknown) {
+			async change<T>(path: string, body: unknown, schema: AnswerSchema<T>) {
 				server.changes.push({ path, body });
 				if (failure) return failed(failure);
-				const answer = changes.get(path) ?? { ok: true };
-				return toResult<T>(
-					typeof answer === "function" ? await answer(body, path) : answer,
+				const answer = changes.get(path) ?? DEFAULT_CHANGES[path] ?? DONE;
+				// An answer of the table arrives after the change left the browser, as in the client.
+				return afterDispatch(
+					toResult<T>(
+						typeof answer === "function" ? await answer(body, path) : answer,
+						schema,
+						path,
+					),
 				);
 			},
 		},
@@ -150,3 +193,8 @@ export function gate(): Gate {
 	});
 	return { answer: () => held, open: (value) => release(value) };
 }
+
+/** A check that accepts each body, for a test that reads a fixture through the fake API. */
+export const ANY_ANSWER: AnswerSchema<object> = {
+	safeParse: (value) => ({ success: true, data: value as object }),
+};

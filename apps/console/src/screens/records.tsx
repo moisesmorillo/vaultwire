@@ -6,8 +6,10 @@
 import { useConsole } from "@console/context";
 import { formatUtcDateTime } from "@console/format";
 import { useChanges, useLive } from "@console/hooks";
-import { useTranslator } from "@console/i18n";
+import { type Translator, useTranslator } from "@console/i18n";
+import type { TextKey } from "@console/texts";
 import {
+	Button,
 	Dialog,
 	FailureNotice,
 	FailureState,
@@ -15,15 +17,27 @@ import {
 	Link,
 	Loaded,
 } from "@console/ui";
-import type { OwnerApiMemoryRecords } from "@vaultwire/protocol";
+import {
+	MEMORY_RECORD_SELECTION_MAX,
+	type OwnerApiMemoryRecords,
+	OwnerApiMemoryRecordsSchema,
+	type OwnerApiRecordSelection,
+	OwnerApiRecordsDeletedSchema,
+} from "@vaultwire/protocol";
 import type { JSX } from "preact";
 import { useState } from "preact/hooks";
 
-/** Most records of one deletion. It equals `MEMORY_RECORD_SELECTION_MAX` of the protocol. */
-const SELECTION_MAX = 64;
+/** Most records of one deletion. */
+const SELECTION_MAX = MEMORY_RECORD_SELECTION_MAX;
 
 /** One memory record of the API. */
 type MemoryRecord = OwnerApiMemoryRecords["records"][number];
+
+/** Text of a memory kind. A kind that the console does not know shows as the server names it. */
+export function kindText(translator: Translator, kind: string): string {
+	const key = `memory.kind.${kind}`;
+	return translator.has(key) ? translator.t(key as TextKey) : kind;
+}
 
 /** The stored text of one record. It is what an agent reads, so it shows as it is. */
 function RecordText({ record }: { record: MemoryRecord }): JSX.Element {
@@ -37,7 +51,7 @@ function RecordText({ record }: { record: MemoryRecord }): JSX.Element {
 			<small>
 				<bdi>
 					{translator.t("records.meta", {
-						kind: record.kind,
+						kind: kindText(translator, record.kind),
 						time: formatUtcDateTime(translator, record.learned_at),
 						writer: record.writer,
 					})}
@@ -51,12 +65,14 @@ function RecordText({ record }: { record: MemoryRecord }): JSX.Element {
 export function RecordsScreen({ scope }: { scope: string | undefined }) {
 	const { api, notify } = useConsole();
 	const translator = useTranslator();
-	const changes = useChanges();
-	const live = useLive(`records:${scope ?? ""}`, () =>
-		api.read<OwnerApiMemoryRecords>(
+	const live = useLive(`records:${scope ?? ""}`, (signal) =>
+		api.read(
 			`/memory/records?scope=${encodeURIComponent(scope ?? "")}`,
+			OwnerApiMemoryRecordsSchema,
+			signal,
 		),
 	);
+	const changes = useChanges(live);
 	const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
 	const [preview, setPreview] = useState<OwnerApiMemoryRecords | null>(null);
 	const view = live.state.data;
@@ -65,8 +81,11 @@ export function RecordsScreen({ scope }: { scope: string | undefined }) {
 	);
 
 	/** Body of a preview or a deletion: the scope, the epoch and the exact record revisions. */
-	const selection = (records: readonly MemoryRecord[], epoch: string) => ({
-		scope: scope ?? "",
+	const selection = (
+		records: readonly MemoryRecord[],
+		epoch: string,
+	): OwnerApiRecordSelection => ({
+		scope: (scope ?? "") as OwnerApiRecordSelection["scope"],
 		epoch,
 		items: records.map((record) => ({
 			memory_id: record.memory_id,
@@ -78,9 +97,10 @@ export function RecordsScreen({ scope }: { scope: string | undefined }) {
 	const askPreview = async () => {
 		if (!view) return;
 		const result = await changes.run("preview", () =>
-			api.change<OwnerApiMemoryRecords>(
+			api.change(
 				"/memory/records/preview",
 				selection(chosen, view.epoch),
+				OwnerApiMemoryRecordsSchema,
 			),
 		);
 		if (result?.ok) setPreview(result.data);
@@ -91,9 +111,10 @@ export function RecordsScreen({ scope }: { scope: string | undefined }) {
 	const remove = async () => {
 		if (!preview) return;
 		const result = await changes.run("delete", () =>
-			api.change<{ deleted: number }>(
+			api.change(
 				"/memory/records/delete",
 				selection(preview.records, preview.epoch),
+				OwnerApiRecordsDeletedSchema,
 			),
 		);
 		if (!result) return;
@@ -116,6 +137,22 @@ export function RecordsScreen({ scope }: { scope: string | undefined }) {
 		setSelected(next);
 	};
 
+	// The preview shows records at exact revisions. When the list no longer has one of them at
+	// that revision, the owner did not read what a deletion would now act on.
+	const moved =
+		preview !== null &&
+		view !== null &&
+		changes.pending !== "delete" &&
+		(view.epoch !== preview.epoch ||
+			view.suspended ||
+			preview.records.some(
+				(record) =>
+					!view.records.some(
+						(current) =>
+							current.memory_id === record.memory_id &&
+							current.ledger_rev === record.ledger_rev,
+					),
+			));
 	const failure = live.state.failure;
 	const missing =
 		view === null && failure?.kind === "refused" && failure.status === 404;
@@ -163,7 +200,10 @@ export function RecordsScreen({ scope }: { scope: string | undefined }) {
 								</p>
 							) : null}
 							{preview === null ? (
-								<FailureNotice failure={changes.failed?.failure ?? null} />
+								<FailureNotice
+									failure={changes.failed?.failure ?? null}
+									unverified={changes.unverified}
+								/>
 							) : null}
 							<p class="vw-note">
 								{translator.t("records.reads")}
@@ -199,20 +239,19 @@ export function RecordsScreen({ scope }: { scope: string | undefined }) {
 									<span aria-live="polite">
 										{translator.plural("records.selected", chosen.length)}
 									</span>
-									<button
-										type="button"
+									<Button
 										class="vw-btn vw-btn--danger"
-										disabled={
+										blocked={
 											chosen.length === 0 ||
 											chosen.length > SELECTION_MAX ||
-											changes.pending !== null
+											changes.busy
 										}
 										onClick={() => void askPreview()}
 									>
 										{changes.pending === "preview"
 											? translator.t("common.working")
 											: translator.t("records.preview")}
-									</button>
+									</Button>
 								</div>
 							)}
 						</>
@@ -253,29 +292,41 @@ export function RecordsScreen({ scope }: { scope: string | undefined }) {
 						<li>{translator.t("records.delete.effect3")}</li>
 						<li>{translator.t("records.delete.effect4")}</li>
 					</ul>
-					<FailureNotice failure={changes.failed?.failure ?? null} />
+					<FailureNotice
+						failure={changes.failed?.failure ?? null}
+						unverified={changes.unverified}
+					/>
+					{moved ? (
+						<p class="vw-notice vw-notice--warning" role="alert">
+							{translator.t("records.review.changed")}
+						</p>
+					) : null}
 					<div class="vw-actions">
 						<button
 							type="button"
 							class="vw-btn vw-btn--outline"
-							onClick={() => setPreview(null)}
+							onClick={() => {
+								setPreview(null);
+								changes.clear();
+							}}
 						>
-							{translator.t("common.cancel")}
+							{translator.t(moved ? "common.close" : "common.cancel")}
 						</button>
-						<button
-							type="button"
-							class="vw-btn vw-btn--danger"
-							disabled={changes.pending !== null}
-							onClick={() => void remove()}
-						>
-							{changes.pending === "delete"
-								? translator.t("common.working")
-								: translator.plural(
-										"records.delete.confirm",
-										preview.records.length,
-										{ label: preview.label },
-									)}
-						</button>
+						{moved ? null : (
+							<Button
+								class="vw-btn vw-btn--danger"
+								blocked={changes.busy}
+								onClick={() => void remove()}
+							>
+								{changes.pending === "delete"
+									? translator.t("common.working")
+									: translator.plural(
+											"records.delete.confirm",
+											preview.records.length,
+											{ label: preview.label },
+										)}
+							</Button>
+						)}
 					</div>
 				</Dialog>
 			) : null}

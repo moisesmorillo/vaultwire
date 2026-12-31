@@ -5,7 +5,7 @@
  */
 
 /** Rules of the application, after the design system sheet. */
-export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;transform:translateY(-200%)}
+export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;transform:translateY(-200%);min-height:var(--vw-tap)}
 .vw-skip:focus{transform:none}
 #vw-main:focus{outline:none}
 .vw-crumb{color:var(--vw-muted);font-size:var(--vw-text-sm);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -38,9 +38,9 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-pairs dt{color:var(--vw-muted)}
 .vw-pairs dd{margin:0;overflow-wrap:anywhere}
 .vw-table-wrap--plain{border-top:0;margin-top:14px}
-.vw-table th.vw-cell-head{text-align:left;font-weight:500;font-size:var(--vw-text-md);color:var(--vw-fg);white-space:normal;padding:13px 12px;border-top:1px solid var(--vw-hair);overflow-wrap:anywhere}
+.vw-table th.vw-cell-head{text-align:left;font-weight:500;font-size:var(--vw-text-md);color:var(--vw-fg);white-space:normal;padding:13px 12px;border-top:1px solid var(--vw-hair);overflow-wrap:break-word}
 .vw-table .vw-btn{padding:7px 11px;font-size:var(--vw-text-sm)}
-.vw-row-link{color:var(--vw-fg);font-weight:600;text-decoration:none;border-radius:4px;overflow-wrap:anywhere}
+.vw-row-link{color:var(--vw-fg);font-weight:600;text-decoration:none;border-radius:4px;overflow-wrap:break-word}
 .vw-row-link:hover{text-decoration:underline;text-underline-offset:3px}
 .vw-row-link:focus-visible{outline:2px solid var(--vw-accent);outline-offset:3px}
 .vw-row-link[aria-current]{color:var(--vw-accent)}
@@ -71,20 +71,36 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-segmented{width:fit-content;max-width:100%;flex-wrap:wrap}
 .vw-device{text-decoration:none}
 .vw-devices--bars .vw-device .vw-icon{color:var(--vw-muted)}
-@media (min-width:701px){.vw-devices--bars .vw-device{grid-template-columns:26px minmax(0,160px) minmax(60px,1fr) max-content}
-.vw-devices--bars .vw-device small{overflow:visible}}
+@media (min-width:701px){.vw-devices--bars .vw-device{grid-template-columns:26px minmax(0,180px) minmax(60px,1fr) 270px}
+.vw-devices--bars .vw-device small{white-space:normal;overflow:visible}}
 .vw-meter{max-width:260px}
 .vw-prose{max-width:58ch}
 .vw-prose p,.vw-note,.vw-lead{text-wrap:pretty}
 .vw-dialog{overflow:auto}
 .vw-dialog .vw-table-wrap{margin-top:6px}
 .vw-toast{font-size:var(--vw-text-sm)}
+.vw-toast--dialog{position:sticky;bottom:0;left:auto;transform:none;width:auto;max-width:none;margin-top:14px}
+.vw-table tr.is-selected th.vw-cell-head{background:var(--vw-wash)}
+.vw-switch[aria-disabled=true]{cursor:default;opacity:.6}
+.vw-btn[aria-disabled=true]{opacity:.6}
+.vw-table-wrap.vw-focusable:focus-visible{outline:2px solid var(--vw-accent);outline-offset:2px}
+.vw-stat dd small{display:block;font-weight:400;letter-spacing:0;margin-top:4px}
 .vw-main{min-width:0}
 .vw-content{min-width:0}
-@media (pointer:coarse){.vw-table .vw-btn,.vw-links .vw-btn,.vw-pager .vw-btn,.vw-actions .vw-btn,.vw-nav-item,.vw-segmented .vw-btn{min-height:var(--vw-tap)}
+@media (pointer:coarse),(max-width:1050px){.vw-header .vw-btn,.vw-content .vw-btn,.vw-dialog .vw-btn,.vw-nav-item{min-height:var(--vw-tap);min-width:var(--vw-tap)}
+.vw-content :is(.vw-select,.vw-input),.vw-dialog :is(.vw-select,.vw-input){min-height:var(--vw-tap)}
 .vw-switch{margin:10px 0}}
 @media (max-width:700px){.vw-heading-tools{justify-content:start}
 .vw-pairs{grid-template-columns:minmax(0,1fr)}
 .vw-pairs dt{margin-top:6px}
 .vw-record-side{margin-left:32px}
-.vw-devices--bars .vw-device b{grid-column:2}}`;
+.vw-devices--bars .vw-device{grid-template-columns:20px minmax(0,1fr)}
+.vw-devices--bars .vw-device :is(b,small){grid-column:2;grid-row:auto;white-space:normal;overflow:visible;overflow-wrap:anywhere}
+.vw-devices--bars .vw-track{grid-column:2;grid-row:auto}
+.vw-table--stack thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.vw-table--stack,.vw-table--stack :is(tbody,tr,td,th.vw-cell-head){display:block}
+.vw-table--stack tr{padding:10px 0;border-top:1px solid var(--vw-hair)}
+.vw-table--stack :is(td,th.vw-cell-head){border-top:0;padding:4px 2px;text-align:left}
+.vw-table--stack td[data-label]::before{content:attr(data-label);display:block;color:var(--vw-muted);font-size:var(--vw-text-xs)}
+.vw-table--stack .vw-num{text-align:left;white-space:normal}
+.vw-table--stack tr.is-selected{background:var(--vw-wash)}}`;

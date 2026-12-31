@@ -58,7 +58,7 @@ describe("measurements screen", () => {
 		await mount("/owner/measurements");
 		expect(facts("Storage and isolate measurements")).toEqual([
 			"Durable Object SQLite bytes 48.0 MB Allocated bytes observed.",
-			"Referenced R2 blob bytes Unknown (storage_error) Distinct referenced blobs.",
+			"Referenced R2 blob bytes Unknown (storage error) Distinct referenced blobs.",
 			"Isolate read slots Held 2 of 6 Worker isolate-local observation.",
 			"REST read leases held 1 Includes leases past the hold deadline until work settles or the grace reclaims them.",
 		]);
@@ -175,10 +175,36 @@ describe("measurements screen", () => {
 			"Earlier samples were removed by the daily cap.",
 			"DO SQLite allocated bytes do not imply a capacity. Referenced R2 bytes count distinct blobs, not total bucket allocation.",
 			"Responding Worker isolate isolate-test: 2 active read slots, 4 available, limit 6. Hold deadline: 30000 ms. Incomplete read responses that reached the lease deadline since isolate start: 1.",
-			"Held leases: REST 1, MCP 1, including leases past the hold deadline whose work has not settled. Oldest held REST lease: changes, held 1200 ms. Reserved bytes: REST read 2.0 MB, shared under 0.1 MB.",
+			// The two counts are different in the fixture, so a swap of the two shows.
+			"Held leases: REST 1, MCP 3, including leases past the hold deadline whose work has not settled. Oldest held REST lease: changes, held 1200 ms. Reserved bytes: REST read 2.0 MB, shared under 0.1 MB.",
 			"Leases reclaimed after the 5000 ms grace with unsettled work since isolate start: 0.",
 		])
 			expect(text).toContain(sentence);
+	});
+
+	it("gives the keyboard a named group around the table, which scrolls on a narrow window", async () => {
+		await mount("/owner/measurements");
+		const area = document.querySelector(".vw-table-wrap") as HTMLElement;
+		// A scroll area without focus hides its columns from a keyboard user.
+		expect(area.tabIndex).toBe(0);
+		expect(area.getAttribute("role")).toBe("group");
+		expect(area.getAttribute("aria-label")).toBe("Observed clients");
+		// A second landmark with the name of its section hides which one is which.
+		expect(area.tagName).toBe("DIV");
+	});
+
+	it("puts only terms and descriptions in a description list", async () => {
+		await mount("/owner/measurements");
+		const lists = Array.from(document.querySelectorAll("dl"));
+		expect(lists.length).toBeGreaterThan(0);
+		for (const list of lists)
+			for (const child of Array.from(list.querySelectorAll("*"))) {
+				const parent = child.parentElement;
+				if (parent === list)
+					expect(["DIV", "DT", "DD"]).toContain(child.tagName);
+				else if (parent?.parentElement === list && parent.tagName === "DIV")
+					expect(["DT", "DD"], child.outerHTML).toContain(child.tagName);
+			}
 	});
 
 	it("links to the clients and to the measurement JSON of the server", async () => {

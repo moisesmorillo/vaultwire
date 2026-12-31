@@ -42,6 +42,8 @@ export interface MountOptions {
 	width?: number;
 	/** Milliseconds between two loads of the visible screen. The default never loads again. */
 	pollInterval?: number;
+	/** Milliseconds before a new read of the session facts. The default never reads again. */
+	sessionRetry?: number;
 }
 
 /** Let promises, timers of zero delay and Preact effects settle. */
@@ -72,7 +74,11 @@ export async function mount(
 	const server = options.server ?? fakeServer();
 	await act(async () => {
 		render(
-			<App api={server.api} pollInterval={options.pollInterval ?? 0} />,
+			<App
+				api={server.api}
+				pollInterval={options.pollInterval ?? 0}
+				sessionRetry={options.sessionRetry ?? 0}
+			/>,
 			root,
 		);
 	});
@@ -231,4 +237,16 @@ export async function press(
 /** Text of the main content, with single spaces. */
 export function mainText(): string {
 	return nameOf(document.getElementById("vw-main") as HTMLElement);
+}
+
+/**
+ * Tell if an action control refuses a click now. A blocked control has `aria-disabled` and stays
+ * in the focus order. It must never have the `disabled` attribute, which drops the focus.
+ */
+export function blocked(element: HTMLElement): boolean {
+	if ((element as HTMLButtonElement).disabled)
+		throw new Error(
+			`${nameOf(element)} is disabled, so it cannot hold the focus`,
+		);
+	return element.getAttribute("aria-disabled") === "true";
 }

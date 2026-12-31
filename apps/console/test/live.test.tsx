@@ -8,7 +8,12 @@ import {
 	settle,
 	type,
 } from "@console/test-fixtures/mount";
-import { failed, fakeServer, gate } from "@console/test-fixtures/server";
+import {
+	ANY_ANSWER,
+	failed,
+	fakeServer,
+	gate,
+} from "@console/test-fixtures/server";
 import { act } from "preact/test-utils";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -86,7 +91,7 @@ describe("live updates", () => {
 			server,
 			pollInterval: INTERVAL,
 		});
-		const data = await server.api.read<object>("/exports");
+		const data = await server.api.read("/exports", ANY_ANSWER);
 		const held = gate();
 		server.onRead("/exports", held.answer);
 		server.reads.length = 0;
@@ -180,19 +185,18 @@ describe("live updates", () => {
 	it("keeps the selected memory tab and a typed budget across a load", async () => {
 		const { poll } = await mount("/owner/memory", { pollInterval: INTERVAL });
 		await click(byRole("tab", "Semantic recall"));
-		await type(byRole("spinbutton", "Recalls per UTC day"), "75");
+		await type(byRole("textbox", "Recalls per UTC day"), "75");
 		await poll();
 		expect(byRole("tab", "Semantic recall").getAttribute("aria-selected")).toBe(
 			"true",
 		);
 		expect(
-			(byRole("spinbutton", "Recalls per UTC day") as HTMLInputElement).value,
+			(byRole("textbox", "Recalls per UTC day") as HTMLInputElement).value,
 		).toBe("75");
 	});
 
 	it("loads the data at once after a change, without a wait for the interval", async () => {
 		const server = fakeServer();
-		server.onChange("/exports", { status: "queued", failure: null });
 		await mount("/owner/exports", { server, pollInterval: 60_000 });
 		server.reads.length = 0;
 		await click(byRole("button", "Create export now"));
@@ -229,7 +233,6 @@ describe("live updates", () => {
 	it("sends a change from a page that stayed open for a long time, with a new request token each time", async () => {
 		// The API client asks for a token before each change, so an old page has no old token.
 		const { server } = await mount("/owner/exports");
-		server.onChange("/exports", { status: "queued", failure: null });
 		await click(byRole("button", "Create export now"));
 		await click(byRole("button", "Create export now"));
 		expect(server.changes).toHaveLength(2);

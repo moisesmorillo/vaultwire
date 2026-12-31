@@ -3,7 +3,7 @@
  * appearance preferences and shows the screen of the route inside the frame.
  * @packageDocumentation
  */
-import type { ConsoleApi } from "@console/api";
+import type { ApiFailure, ConsoleApi } from "@console/api";
 import { ConsoleContext, type ConsoleServices } from "@console/context";
 import { useMedia } from "@console/hooks";
 import {
@@ -27,8 +27,12 @@ import { OverviewScreen } from "@console/screens/overview";
 import { RecordsScreen } from "@console/screens/records";
 import { StorageScreen } from "@console/screens/storage";
 import { Shell } from "@console/shell";
-import { FailureState, Heading, Skeleton } from "@console/ui";
-import type { OwnerApiSession } from "@vaultwire/protocol";
+import type { TextKey } from "@console/texts";
+import { Button, FailureState, Heading, Skeleton } from "@console/ui";
+import {
+	type OwnerApiSession,
+	OwnerApiSessionSchema,
+} from "@vaultwire/protocol";
 import type { JSX } from "preact";
 import {
 	useCallback,
@@ -40,6 +44,12 @@ import {
 
 /** Milliseconds between two loads of the visible screen. */
 export const POLL_INTERVAL = 15_000;
+
+/** Milliseconds before the first new read of the session facts after a failed read. */
+export const SESSION_RETRY = 5_000;
+
+/** Largest factor of {@link SESSION_RETRY} after repeated failed reads. */
+const SESSION_RETRY_MAX = 12;
 
 /** Milliseconds that a status message stays visible. */
 const TOAST_MS = 6_000;
@@ -53,6 +63,8 @@ export interface AppProps {
 	api: ConsoleApi;
 	/** Milliseconds between two loads of the visible screen. Tests set their own value. */
 	pollInterval?: number;
+	/** Milliseconds before the first new read of the session facts. Tests set their own value. */
+	sessionRetry?: number;
 }
 
 /** Read the route of the current URL. */
@@ -69,26 +81,59 @@ function storage(): Storage | null {
 	}
 }
 
-/** Screens that need to know if agent memory is on before they send a request. */
+/** Screens that exist only when the deployment has agent memory. */
 const MEMORY_SCREENS: readonly Route["screen"][] = [
-	"overview",
 	"memory",
 	"records",
 	"import",
 ];
 
+/** Title text of each screen, for the document title and the missing-facts state. */
+const SCREEN_TITLES: Readonly<Record<Route["screen"], TextKey>> = {
+	overview: "nav.overview",
+	clients: "nav.clients",
+	measurements: "nav.measurements",
+	backups: "nav.backups",
+	storage: "nav.storage",
+	memory: "nav.memory",
+	records: "records.title",
+	import: "import.title",
+	appearance: "nav.appearance",
+	missing: "state.notFound.title",
+};
+
+/** What the console knows about agent memory: on, off, or not known yet. */
+type MemoryFact = boolean | null;
+
 /**
  * Show the screen of a route. A memory route without agent memory is the missing screen. While
- * `memory` is `null`, the session did not say yet, so a memory route waits and sends no request.
+ * `memory` is `null`, the session did not say, so a memory route sends no request: it waits, or
+ * it shows `failure` with a retry. Unknown is never shown as off.
  */
 function ScreenOf(props: {
 	route: Route;
-	memory: boolean | null;
+	memory: MemoryFact;
+	failure: ApiFailure | null;
+	retry(): void;
 }): JSX.Element {
 	const { route } = props;
 	const translator = useTranslator();
-	if (props.memory === null && MEMORY_SCREENS.includes(route.screen))
+	// The overview waits for the first session read, so it does not load two times.
+	if (props.memory === null && !props.failure && route.screen === "overview")
 		return <Skeleton />;
+	if (props.memory === null && MEMORY_SCREENS.includes(route.screen)) {
+		if (!props.failure) return <Skeleton />;
+		return (
+			<>
+				<Heading title={translator.t(SCREEN_TITLES[route.screen])} />
+				<FailureState
+					failure={props.failure}
+					retry={props.retry}
+					loading={false}
+				/>
+			</>
+		);
+	}
 	switch (route.screen) {
 		case "overview":
 			return <OverviewScreen />;
@@ -132,9 +177,11 @@ export function App(props: AppProps): JSX.Element {
 		readPreferences(document, storage()),
 	);
 	const [session, setSession] = useState<OwnerApiSession | null>(null);
-	const [sessionEnded, setSessionEnded] = useState(false);
-	const [sessionRead, setSessionRead] = useState(false);
+	const [sessionFailure, setSessionFailure] = useState<ApiFailure | null>(null);
+	const [sessionAttempt, setSessionAttempt] = useState(0);
+	const sessionFailures = useRef(0);
 	const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+	const [dialogs, setDialogs] = useState(0);
 	const narrow = useMedia(NARROW_QUERY);
 	const headingFocus = useRef(false);
 	const screen = useRef(route.screen);
@@ -144,18 +191,39 @@ export function App(props: AppProps): JSX.Element {
 		[preferences.locale],
 	);
 
+	const sessionRetry = props.sessionRetry ?? SESSION_RETRY;
+	// `sessionAttempt` starts a new read: the timer, the retry button and a tab that shows again.
 	useEffect(() => {
+		if (session) return;
 		let live = true;
-		void api.read<OwnerApiSession>("/session").then((result) => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		/** Start one more read, when the tab is visible. */
+		const again = () => {
+			if (live && document.visibilityState !== "hidden")
+				setSessionAttempt((count) => count + 1);
+		};
+		void api.read("/session", OwnerApiSessionSchema).then((result) => {
 			if (!live) return;
-			if (result.ok) setSession(result.data);
-			else if (result.failure.kind === "session") setSessionEnded(true);
-			setSessionRead(true);
+			if (result.ok) {
+				sessionFailures.current = 0;
+				setSessionFailure(null);
+				setSession(result.data);
+				return;
+			}
+			setSessionFailure(result.failure);
+			// A new sign-in is the only way to recover an ended session.
+			if (result.failure.kind === "session" || sessionRetry <= 0) return;
+			const factor = Math.min(2 ** sessionFailures.current, SESSION_RETRY_MAX);
+			sessionFailures.current += 1;
+			timer = setTimeout(again, sessionRetry * factor);
+			document.addEventListener("visibilitychange", again);
 		});
 		return () => {
 			live = false;
+			clearTimeout(timer);
+			document.removeEventListener("visibilitychange", again);
 		};
-	}, [api]);
+	}, [api, session, sessionAttempt, sessionRetry]);
 
 	useEffect(() => {
 		const onPop = () => {
@@ -175,9 +243,10 @@ export function App(props: AppProps): JSX.Element {
 
 	const navigate = useCallback<ConsoleServices["navigate"]>((next, options) => {
 		const href = routeHref(next);
-		if (options?.replace) history.replaceState(null, "", href);
+		const state = options?.opened ? { opened: true } : null;
+		if (options?.replace) history.replaceState(state, "", href);
 		else {
-			history.pushState(null, "", href);
+			history.pushState(state, "", href);
 			// A move inside one screen keeps the focus and the scroll position.
 			if (next.screen !== screen.current) {
 				headingFocus.current = true;
@@ -193,6 +262,14 @@ export function App(props: AppProps): JSX.Element {
 	const setPreferences = useCallback((next: Preferences) => {
 		savePreferences(document, storage(), next);
 		setLocal(next);
+	}, []);
+	const dialogChanged = useCallback(
+		(delta: 1 | -1) => setDialogs((count) => count + delta),
+		[],
+	);
+	const retrySession = useCallback(() => {
+		sessionFailures.current = 0;
+		setSessionAttempt((count) => count + 1);
 	}, []);
 	const takeHeadingFocus = useCallback(() => {
 		const take = headingFocus.current;
@@ -210,6 +287,10 @@ export function App(props: AppProps): JSX.Element {
 			pollInterval: props.pollInterval ?? POLL_INTERVAL,
 			navigate,
 			notify,
+			status: toast?.text ?? null,
+			dialogChanged,
+			sessionFailure,
+			retrySession,
 			setPreferences,
 			takeHeadingFocus,
 		}),
@@ -222,15 +303,20 @@ export function App(props: AppProps): JSX.Element {
 			props.pollInterval,
 			navigate,
 			notify,
+			toast,
+			dialogChanged,
+			sessionFailure,
+			retrySession,
 			setPreferences,
 			takeHeadingFocus,
 		],
 	);
 
 	useEffect(() => {
-		document.title = translator.t("app.title");
-	}, [translator]);
+		document.title = `${translator.t(SCREEN_TITLES[route.screen])} · ${translator.t("app.title")}`;
+	}, [translator, route.screen]);
 
+	const sessionEnded = sessionFailure?.kind === "session";
 	return (
 		<TranslatorContext.Provider value={translator}>
 			<ConsoleContext.Provider value={services}>
@@ -242,22 +328,35 @@ export function App(props: AppProps): JSX.Element {
 							loading={false}
 						/>
 					) : (
-						<ScreenOf
-							key={route.screen}
-							route={route}
-							// Without session facts, a memory screen asks the API, which answers for itself.
-							memory={
-								session ? session.memory_enabled : sessionRead ? true : null
-							}
-						/>
+						<>
+							{sessionFailure ? (
+								<div class="vw-banner" role="status">
+									<span class="vw-wrap">{translator.t("session.unknown")}</span>
+									<Button
+										class="vw-btn vw-btn--outline vw-push"
+										onClick={retrySession}
+									>
+										{translator.t("session.retry")}
+									</Button>
+								</div>
+							) : null}
+							<ScreenOf
+								key={route.screen}
+								route={route}
+								memory={session ? session.memory_enabled : null}
+								failure={sessionFailure}
+								retry={retrySession}
+							/>
+						</>
 					)}
 				</Shell>
+				{/* An open modal dialog shows the message, because this region is then inert. */}
 				<div
-					class={toast ? "vw-toast" : "vw-sr"}
+					class={toast && dialogs === 0 ? "vw-toast" : "vw-sr"}
 					role="status"
 					aria-live="polite"
 				>
-					{toast?.text}
+					{dialogs === 0 ? toast?.text : null}
 				</div>
 			</ConsoleContext.Provider>
 		</TranslatorContext.Provider>

@@ -4,7 +4,7 @@
  * the server has. A device indicator shows a state, never a progress value.
  * @packageDocumentation
  */
-import type { ApiResult } from "@console/api";
+import type { ApiFailure, ApiResult } from "@console/api";
 import { useConsole } from "@console/context";
 import { formatCount, formatUtcDateTime } from "@console/format";
 import { useLive } from "@console/hooks";
@@ -12,8 +12,10 @@ import { type PluralKey, useTranslator } from "@console/i18n";
 import { SYNC_VIEWS, type SyncView } from "@console/preferences";
 import type { Route } from "@console/router";
 import { clientName } from "@console/screens/clients";
+import type { TextKey } from "@console/texts";
 import {
 	Facts,
+	failureText,
 	Heading,
 	Icon,
 	Link,
@@ -21,22 +23,35 @@ import {
 	Section,
 	Segmented,
 } from "@console/ui";
-import type {
-	ListClientsResult,
-	MeasurementResponse,
-	OwnerApiMemory,
+import {
+	type ListClientsResult,
+	ListClientsResultSchema,
+	type MeasurementResponse,
+	MeasurementResponseSchema,
+	type OwnerApiExports,
+	OwnerApiExportsSchema,
+	type OwnerApiMemory,
+	OwnerApiMemorySchema,
 } from "@vaultwire/protocol";
 import type { IconName } from "@vaultwire/ui";
-import type { JSX } from "preact";
+import type { ComponentChildren, JSX } from "preact";
 
-/** Data of the overview. */
+/**
+ * Data of the overview. Each part is the result of its own read, so one failed read hides only
+ * its part of the screen.
+ */
 interface OverviewData {
 	/** First page of registered clients. */
-	clients: ListClientsResult;
+	clients: ApiResult<ListClientsResult>;
 	/** Measurements of the current UTC day. */
-	measurements: MeasurementResponse;
-	/** Memory state. `null` when the deployment has no agent memory. */
-	memory: OwnerApiMemory | null;
+	measurements: ApiResult<MeasurementResponse>;
+	/** Completed and failed exports. */
+	exports: ApiResult<OwnerApiExports>;
+	/**
+	 * Memory state. `"off"` when the deployment has no agent memory. `"unknown"` when the session
+	 * facts did not load, so the console does not know and did not ask.
+	 */
+	memory: ApiResult<OwnerApiMemory> | "off" | "unknown";
 }
 
 /** One registered client of the API. */
@@ -59,13 +74,20 @@ interface Attention {
 	route: Route;
 }
 
-/** List what needs attention, from counts that the server gave. An empty list is a good state. */
+/** Give the data of a part, or `null` when its read failed or did not run. */
+function dataOf<T>(part: ApiResult<T> | "off" | "unknown"): T | null {
+	return typeof part === "object" && part.ok ? part.data : null;
+}
+
+/** List what needs attention, from counts that the server gave. */
 function attentionOf(data: OverviewData): Attention[] {
-	const cleanup = data.clients.clients.reduce(
+	const clients = dataOf(data.clients);
+	const memory = dataOf(data.memory);
+	const cleanup = (clients?.clients ?? []).reduce(
 		(sum, client) => sum + client.cleanup_pending_count,
 		0,
 	);
-	const staged = Object.values(data.memory?.imports ?? {}).reduce(
+	const staged = Object.values(memory?.imports ?? {}).reduce(
 		(sum, count) => sum + count,
 		0,
 	);
@@ -76,13 +98,18 @@ function attentionOf(data: OverviewData): Attention[] {
 			route: { screen: "clients" },
 		},
 		{
+			text: "overview.attention.exports",
+			count: dataOf(data.exports)?.failed.length ?? 0,
+			route: { screen: "backups" },
+		},
+		{
 			text: "overview.attention.issues",
-			count: data.memory?.issues.issues.length ?? 0,
+			count: memory?.issues.issues.length ?? 0,
 			route: { screen: "memory" },
 		},
 		{
 			text: "overview.attention.conflicts",
-			count: data.memory?.conflicts.length ?? 0,
+			count: memory?.conflicts.length ?? 0,
 			route: { screen: "memory" },
 		},
 		{
@@ -92,6 +119,37 @@ function attentionOf(data: OverviewData): Attention[] {
 		},
 	];
 	return items.filter((item) => item.count > 0);
+}
+
+/**
+ * Name each source that the attention list did not read. With one or more, an empty list does
+ * not mean that nothing needs attention.
+ */
+function unreadOf(data: OverviewData): TextKey[] {
+	const clients = dataOf(data.clients);
+	const unread: TextKey[] = [];
+	if (clients === null) unread.push("overview.unread.clients");
+	else if (clients.next_cursor !== null)
+		unread.push("overview.unread.clientPages");
+	if (dataOf(data.exports) === null) unread.push("overview.unread.exports");
+	if (data.memory !== "off" && dataOf(data.memory) === null)
+		unread.push("overview.unread.memory");
+	return unread;
+}
+
+/** Show one part of the overview, or say why its read gave no data. */
+function Part<T>(props: {
+	part: ApiResult<T>;
+	children(data: T): ComponentChildren;
+}): JSX.Element {
+	const translator = useTranslator();
+	if (props.part.ok) return <>{props.children(props.part.data)}</>;
+	return (
+		<p class="vw-notice vw-notice--warning" role="status">
+			{translator.t("overview.part.failed")}{" "}
+			{failureText(translator, props.part.failure)}
+		</p>
+	);
 }
 
 /** The device indicators in one view. Each device links to its client details. */
@@ -154,29 +212,43 @@ export function Devices(props: {
 	);
 }
 
+/** Failure of the first read that failed. `null` when one read or more gave data. */
+function totalFailure(parts: readonly ApiResult<unknown>[]): ApiFailure | null {
+	if (parts.some((part) => part.ok)) return null;
+	const first = parts.find((part) => !part.ok);
+	return first && !first.ok ? first.failure : null;
+}
+
 /** The overview screen. */
 export function OverviewScreen(): JSX.Element {
 	const { api, session, preferences, setPreferences } = useConsole();
 	const translator = useTranslator();
-	const memory = session?.memory_enabled === true;
+	const memory =
+		session === null ? "unknown" : session.memory_enabled ? "on" : "off";
 	const live = useLive<OverviewData>(
 		`overview:${memory}`,
-		async (): Promise<ApiResult<OverviewData>> => {
-			const [clients, measurements, state] = await Promise.all([
-				api.read<ListClientsResult>("/clients"),
-				api.read<MeasurementResponse>("/measurements"),
-				memory ? api.read<OwnerApiMemory>("/memory") : null,
+		async (signal): Promise<ApiResult<OverviewData>> => {
+			const [clients, measurements, exports, read] = await Promise.all([
+				api.read("/clients", ListClientsResultSchema, signal),
+				api.read("/measurements", MeasurementResponseSchema, signal),
+				api.read("/exports", OwnerApiExportsSchema, signal),
+				memory === "on"
+					? api.read("/memory", OwnerApiMemorySchema, signal)
+					: null,
 			]);
-			if (!clients.ok) return clients;
-			if (!measurements.ok) return measurements;
-			if (state && !state.ok) return state;
+			const state: OverviewData["memory"] =
+				read ?? (memory === "off" ? "off" : "unknown");
+			const parts = [clients, measurements, exports];
+			// An ended session and a complete outage are states of the complete screen.
+			const ended = parts.find(
+				(part) => !part.ok && part.failure.kind === "session",
+			);
+			if (ended && !ended.ok) return ended;
+			const failure = totalFailure(parts);
+			if (failure) return { ok: false, failure };
 			return {
 				ok: true,
-				data: {
-					clients: clients.data,
-					measurements: measurements.data,
-					memory: state?.data ?? null,
-				},
+				data: { clients, measurements, exports, memory: state },
 			};
 		},
 	);
@@ -187,20 +259,12 @@ export function OverviewScreen(): JSX.Element {
 			<Loaded live={live}>
 				{(data) => {
 					const attention = attentionOf(data);
-					const all = data.clients.clients;
-					const devices = all.filter((client) => client.kind === "device");
-					const requests = data.measurements.requests;
-					const kindCount = (kind: OwnerClient["kind"]) =>
-						formatCount(all.filter((client) => client.kind === kind).length);
+					const unread = unreadOf(data);
 					const listed = translator.t("clients.total.note");
 					return (
 						<>
 							<Section title={translator.t("overview.attention")}>
-								{attention.length === 0 ? (
-									<p class="vw-empty">
-										{translator.t("overview.attention.none")}
-									</p>
-								) : (
+								{attention.length > 0 ? (
 									<ul class="vw-attention">
 										{attention.map((item) => (
 											<li key={item.text}>
@@ -217,7 +281,35 @@ export function OverviewScreen(): JSX.Element {
 											</li>
 										))}
 									</ul>
-								)}
+								) : unread.length === 0 ? (
+									<p class="vw-empty">
+										{translator.t("overview.attention.none")}
+									</p>
+								) : null}
+								{unread.length > 0 ? (
+									<div class="vw-notice vw-notice--warning" role="status">
+										<p>
+											{translator.t(
+												attention.length > 0
+													? "overview.unread.more"
+													: "overview.unread.none",
+											)}
+										</p>
+										<ul class="vw-list vw-list--marks">
+											{unread.map((key) => (
+												<li key={key}>{translator.t(key)}</li>
+											))}
+										</ul>
+										{unread.includes("overview.unread.clientPages") ? (
+											<Link
+												route={{ screen: "clients" }}
+												class="vw-btn vw-btn--outline"
+											>
+												{translator.t("overview.clients.manage")}
+											</Link>
+										) : null}
+									</div>
+								) : null}
 							</Section>
 							<Section
 								title={translator.t("overview.devices")}
@@ -237,16 +329,34 @@ export function OverviewScreen(): JSX.Element {
 									/>
 								}
 							>
-								{devices.length === 0 ? (
-									<p class="vw-empty">
-										{translator.t("overview.devices.empty")}
-									</p>
-								) : (
-									<Devices devices={devices} view={preferences.view} />
-								)}
-								{data.clients.next_cursor ? (
-									<p class="vw-note">{translator.t("overview.devices.more")}</p>
-								) : null}
+								<Part part={data.clients}>
+									{(clients) => {
+										const devices = clients.clients.filter(
+											(client) => client.kind === "device",
+										);
+										const more = clients.next_cursor !== null;
+										return (
+											<>
+												{devices.length === 0 ? (
+													<p class="vw-empty">
+														{translator.t(
+															more
+																? "overview.devices.emptyPage"
+																: "overview.devices.empty",
+														)}
+													</p>
+												) : (
+													<Devices devices={devices} view={preferences.view} />
+												)}
+												{more ? (
+													<p class="vw-note">
+														{translator.t("overview.devices.more")}
+													</p>
+												) : null}
+											</>
+										);
+									}}
+								</Part>
 							</Section>
 							<Section
 								title={translator.t("overview.requests")}
@@ -259,35 +369,43 @@ export function OverviewScreen(): JSX.Element {
 									</Link>
 								}
 							>
-								<Facts
-									label={translator.t("overview.requests")}
-									facts={[
-										{
-											label: translator.t("measure.rest"),
-											value:
-												requests.rest_count === null
-													? unknown
-													: formatCount(requests.rest_count),
-										},
-										{
-											label: translator.t("measure.mcp"),
-											value:
-												requests.mcp_count === null
-													? unknown
-													: formatCount(requests.mcp_count),
-										},
-									]}
-								/>
-								<p class="vw-note">
-									{translator.t("measure.lowerBound", {
-										status: requests.status,
-										freshness: translator.t(
-											requests.stale
-												? "measure.freshness.stale"
-												: "measure.freshness.fresh",
-										),
-									})}
-								</p>
+								<Part part={data.measurements}>
+									{({ requests }) => (
+										<>
+											<Facts
+												label={translator.t("overview.requests")}
+												facts={[
+													{
+														label: translator.t("measure.rest"),
+														value:
+															requests.rest_count === null
+																? unknown
+																: formatCount(requests.rest_count),
+													},
+													{
+														label: translator.t("measure.mcp"),
+														value:
+															requests.mcp_count === null
+																? unknown
+																: formatCount(requests.mcp_count),
+													},
+												]}
+											/>
+											<p class="vw-note">
+												{translator.t("measure.lowerBound", {
+													status: translator.t(
+														`measure.status.${requests.status}`,
+													),
+													freshness: translator.t(
+														requests.stale
+															? "measure.freshness.stale"
+															: "measure.freshness.fresh",
+													),
+												})}
+											</p>
+										</>
+									)}
+								</Part>
 							</Section>
 							<Section
 								title={translator.t("overview.clients")}
@@ -300,14 +418,26 @@ export function OverviewScreen(): JSX.Element {
 									</Link>
 								}
 							>
-								<Facts
-									label={translator.t("overview.clients")}
-									facts={(["device", "agent", "app"] as const).map((kind) => ({
-										label: translator.t(`kind.${kind}`),
-										value: kindCount(kind),
-									}))}
-								/>
-								<p class="vw-note">{listed}</p>
+								<Part part={data.clients}>
+									{(clients) => (
+										<>
+											<Facts
+												label={translator.t("overview.clients")}
+												facts={(["device", "agent", "app"] as const).map(
+													(kind) => ({
+														label: translator.t(`kind.${kind}`),
+														value: formatCount(
+															clients.clients.filter(
+																(client) => client.kind === kind,
+															).length,
+														),
+													}),
+												)}
+											/>
+											<p class="vw-note">{listed}</p>
+										</>
+									)}
+								</Part>
 							</Section>
 						</>
 					);

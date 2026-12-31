@@ -1,6 +1,7 @@
 import { EPOCH, PROJECT_A, records } from "@console/test-fixtures/data";
 import {
 	allByRole,
+	blocked,
 	byRole,
 	click,
 	mainText,
@@ -175,13 +176,9 @@ describe("memory records screen", () => {
 		const boxes = allByRole("checkbox");
 		for (const box of boxes.slice(0, 65)) await click(box);
 		expect(mainText()).toContain("65 memories selected");
-		expect(
-			(byRole("button", "Preview the deletion") as HTMLButtonElement).disabled,
-		).toBe(true);
+		expect(blocked(byRole("button", "Preview the deletion"))).toBe(true);
 		await click(boxes[0] as HTMLElement);
-		expect(
-			(byRole("button", "Preview the deletion") as HTMLButtonElement).disabled,
-		).toBe(false);
+		expect(blocked(byRole("button", "Preview the deletion"))).toBe(false);
 	});
 
 	it("counts the selection and needs one record for a preview", async () => {
@@ -190,11 +187,11 @@ describe("memory records screen", () => {
 			"button",
 			"Preview the deletion",
 		) as HTMLButtonElement;
-		expect(button.disabled).toBe(true);
+		expect(blocked(button)).toBe(true);
 		expect(mainText()).toContain("0 memories selected");
 		await click(allByRole("checkbox")[0] as HTMLElement);
 		expect(mainText()).toContain("1 memory selected");
-		expect(button.disabled).toBe(false);
+		expect(blocked(button)).toBe(false);
 	});
 
 	it("previews the selection with the exact revisions and says what a deletion does", async () => {
@@ -321,7 +318,7 @@ describe("memory records screen", () => {
 		expect(server.reads.length).toBe(reads + 1);
 	});
 
-	it("keeps the preview when the deletion did not reach the server", async () => {
+	it("keeps the preview and says that the result is unknown when no answer arrived", async () => {
 		const server = previewServer();
 		server.onChange("/memory/records/delete", () =>
 			failed({ kind: "offline" }),
@@ -329,9 +326,11 @@ describe("memory records screen", () => {
 		await open(undefined, server);
 		const dialog = await preview(0);
 		await click(byRole("button", /^Delete 1 memory/, dialog));
-		expect(byRole("alert", undefined, byRole("dialog")).textContent).toBe(
-			"You are offline. Nothing changed. Try again.",
+		const alert = byRole("alert", undefined, byRole("dialog")).textContent;
+		expect(alert).toContain(
+			"The console did not get the result of this change. The change is possibly complete.",
 		);
+		expect(alert).not.toContain("Nothing changed");
 	});
 
 	it("shows a running deletion and sends one request for two clicks", async () => {
@@ -346,9 +345,8 @@ describe("memory records screen", () => {
 			dialog,
 		) as HTMLButtonElement;
 		await click(button);
-		expect(button.disabled).toBe(true);
+		expect(blocked(button)).toBe(true);
 		expect(button.textContent).toBe("Working…");
-		button.disabled = false;
 		await click(button);
 		expect(
 			server.changes.filter(
@@ -373,6 +371,73 @@ describe("memory records screen", () => {
 		expect(
 			allByRole("checkbox").map((box) => (box as HTMLInputElement).checked),
 		).toEqual([true, false]);
+	});
+
+	it("ends the preview when a poll shows a new revision of a previewed record, and deletes nothing", async () => {
+		const server = previewServer();
+		const { poll } = await mount(PATH, { server, pollInterval: 40 });
+		const dialog = await preview(0, 1);
+		expect(byRole("button", /^Delete 2 memories/, dialog)).toBeTruthy();
+		// Another place replaces the first record. The preview shows the old text.
+		const next = records();
+		const [first] = next.records;
+		if (first) first.ledger_rev += 1;
+		server.onRead("/memory/records", next);
+		await poll();
+		expect(allByRole("button", /^Delete 2 memories/)).toHaveLength(0);
+		expect(textOf(byRole("dialog"))).toContain(
+			"One or more of these memories changed after this preview opened.",
+		);
+		expect(
+			server.changes.filter(
+				(change) => change.path === "/memory/records/delete",
+			),
+		).toEqual([]);
+	});
+
+	it.each([
+		[
+			"a previewed record left the list",
+			(view: OwnerApiMemoryRecords) => view.records.shift(),
+		],
+		[
+			"the vault has a new epoch",
+			(view: OwnerApiMemoryRecords) => {
+				view.epoch = "c".repeat(32);
+			},
+		],
+		[
+			"the project is suspended",
+			(view: OwnerApiMemoryRecords) => {
+				view.suspended = true;
+			},
+		],
+	])("ends the preview when %s", async (_name, change) => {
+		const server = previewServer();
+		const { poll } = await mount(PATH, { server, pollInterval: 40 });
+		await preview(0);
+		const next = records();
+		change(next);
+		server.onRead("/memory/records", next);
+		await poll();
+		expect(allByRole("button", /^Delete 1 memory/)).toHaveLength(0);
+		expect(allByRole("button", "Close", byRole("dialog"))).toHaveLength(2);
+	});
+
+	it("keeps the preview while a poll brings the same revisions", async () => {
+		const server = previewServer();
+		const { poll } = await mount(PATH, { server, pollInterval: 40 });
+		const dialog = await preview(0);
+		await poll();
+		await click(byRole("button", /^Delete 1 memory/, dialog));
+		expect(server.changes.at(-1)).toEqual({
+			path: "/memory/records/delete",
+			body: {
+				scope: PROJECT_A,
+				epoch: EPOCH,
+				items: [{ memory_id: "1".repeat(32), ledger_rev: 3 }],
+			},
+		});
 	});
 
 	it("shows each text in Spanish", async () => {

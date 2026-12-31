@@ -1,6 +1,7 @@
 import { EPOCH, importView, PROJECT_A } from "@console/test-fixtures/data";
 import {
 	allByRole,
+	blocked,
 	byRole,
 	choose,
 	click,
@@ -152,11 +153,11 @@ describe("memory import screen", () => {
 	it("counts the selection and needs one item for a preview", async () => {
 		await open();
 		const button = byRole("button", "Preview import") as HTMLButtonElement;
-		expect(button.disabled).toBe(true);
+		expect(blocked(button)).toBe(true);
 		expect(mainText()).toContain("0 items selected");
 		await click(allByRole("checkbox")[0] as HTMLElement);
 		expect(mainText()).toContain("1 item selected");
-		expect(button.disabled).toBe(false);
+		expect(blocked(button)).toBe(false);
 	});
 
 	it("previews the selection with the destination that the owner selected", async () => {
@@ -280,12 +281,6 @@ describe("memory import screen", () => {
 			{ limit: "active_entries" },
 			"Import stopped at the active_entries limit. Nothing changed.",
 		],
-		[
-			"unavailable",
-			503,
-			{},
-			"The service is not available now. Nothing changed. Try again.",
-		],
 	])(
 		"returns to the current list and says why the publication was refused with %s",
 		async (code, status, extra, text) => {
@@ -317,18 +312,23 @@ describe("memory import screen", () => {
 		expect(server.reads.length).toBe(reads + 1);
 	});
 
-	it("keeps the preview when the publication did not reach the server", async () => {
+	it("keeps the preview and says that the result is unknown when no answer arrived", async () => {
 		const server = previewServer();
 		server.onChange("/memory/import/publish", () =>
 			failed({ kind: "offline" }),
 		);
 		await open(server);
 		await preview(0);
+		const reads = server.reads.length;
 		await click(byRole("button", "Confirm import"));
-		expect(byRole("alert").textContent).toBe(
-			"You are offline. Nothing changed. Try again.",
+		const alert = byRole("alert").textContent;
+		expect(alert).toContain(
+			"The console did not get the result of this change. The change is possibly complete.",
 		);
+		expect(alert).not.toContain("Nothing changed");
 		expect(byRole("heading", "Preview import")).toBeTruthy();
+		// The list behind the preview is newer than the change.
+		expect(server.reads.length).toBe(reads + 1);
 	});
 
 	it("shows a running publication and sends one request for two clicks", async () => {
@@ -339,9 +339,8 @@ describe("memory import screen", () => {
 		await preview(0);
 		const button = byRole("button", "Confirm import") as HTMLButtonElement;
 		await click(button);
-		expect(button.disabled).toBe(true);
+		expect(blocked(button)).toBe(true);
 		expect(button.textContent).toBe("Working…");
-		button.disabled = false;
 		await click(button);
 		expect(
 			server.changes.filter(
@@ -372,10 +371,71 @@ describe("memory import screen", () => {
 		});
 		for (const box of allByRole("checkbox")) await click(box);
 		expect(mainText()).toContain("26 items selected");
-		expect(
-			(byRole("button", "Preview import") as HTMLButtonElement).disabled,
-		).toBe(true);
+		expect(blocked(byRole("button", "Preview import"))).toBe(true);
 	});
+
+	it("ends the preview when a poll shows that a previewed item left, and publishes nothing", async () => {
+		const server = previewServer();
+		const { poll } = await mount(PATH, { server, pollInterval: 40 });
+		await preview(0, 1);
+		expect(byRole("button", "Confirm import")).toBeTruthy();
+		// Another tab published or discarded the first item.
+		const next = importView();
+		next.items.shift();
+		server.onRead("/memory/import", next);
+		await poll();
+		expect(allByRole("button", "Confirm import")).toHaveLength(0);
+		expect(mainText()).toContain(
+			"The staged items changed after this preview opened. Go back to the list, examine it, then select again.",
+		);
+		expect(
+			server.changes.filter(
+				(change) => change.path === "/memory/import/publish",
+			),
+		).toEqual([]);
+	});
+
+	it("keeps the preview while a poll brings the same items", async () => {
+		const server = previewServer();
+		const { poll } = await mount(PATH, { server, pollInterval: 40 });
+		await preview(0);
+		await poll();
+		expect(byRole("button", "Confirm import")).toBeTruthy();
+	});
+
+	it.each([
+		["at the first read", false],
+		["at a later read", true],
+	])(
+		"says that the project is suspended %s, with a link to Memory",
+		async (_name, later) => {
+			const server = previewServer();
+			const refuse = () =>
+				server.onRead("/memory/import", () => refused("import_suspended", 409));
+			if (!later) refuse();
+			const { poll } = await mount(PATH, { server, pollInterval: 40 });
+			if (later) {
+				refuse();
+				await poll();
+			}
+			const alert = byRole("alert");
+			expect(textOf(alert)).toContain("The project is suspended");
+			expect(textOf(alert)).toContain(
+				"The project is suspended. Nothing changed.",
+			);
+			// A suspended project is a state of the service, not a load failure.
+			expect(textOf(alert)).not.toContain("did not load");
+			expect(mainText()).not.toContain("Showing data from");
+			expect(
+				byRole("link", "Open Memory to resume the project").getAttribute(
+					"href",
+				),
+			).toBe("/owner/memory");
+			// The old list gives no action on a suspended project.
+			expect(allByRole("checkbox")).toHaveLength(0);
+			expect(allByRole("button", "Preview import")).toHaveLength(0);
+		},
+	);
 
 	it("shows each text in Spanish", async () => {
 		document.documentElement.lang = "es";

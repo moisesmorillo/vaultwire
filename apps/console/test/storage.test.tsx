@@ -1,6 +1,7 @@
 import { blobGc } from "@console/test-fixtures/data";
 import {
 	allByRole,
+	blocked,
 	byRole,
 	click,
 	mainText,
@@ -115,7 +116,7 @@ describe("storage screen", () => {
 
 	it("says that the collection failed and that marks remain", async () => {
 		await mount("/owner/blob-gc", {
-			server: serverWith({ failure: { kind: "blob_gc_unavailable" } as never }),
+			server: serverWith({ failure: "blob_gc_unavailable" }),
 		});
 		expect(mainText()).toContain(
 			"Collection failed. Marks remain for a retry.",
@@ -129,7 +130,7 @@ describe("storage screen", () => {
 		await mount("/owner/blob-gc", { server });
 		const reads = server.reads.length;
 		const button = byRole("button", "Confirm or continue blob collection");
-		expect((button as HTMLButtonElement).disabled).toBe(false);
+		expect(blocked(button)).toBe(false);
 		await click(button);
 		expect(server.changes).toEqual([{ path: "/blob-gc", body: {} }]);
 		expect(byRole("status").textContent).toBe(
@@ -148,9 +149,8 @@ describe("storage screen", () => {
 			"Confirm or continue blob collection",
 		) as HTMLButtonElement;
 		await click(button);
-		expect(button.disabled).toBe(true);
+		expect(blocked(button)).toBe(true);
 		expect(button.textContent).toBe("Working…");
-		button.disabled = false;
 		await click(button);
 		expect(server.changes).toHaveLength(1);
 		held.open(blobGc().status);
@@ -169,13 +169,13 @@ describe("storage screen", () => {
 		expect(mainText()).not.toContain("{");
 	});
 
-	it("says when the batch did not reach the server", async () => {
+	it("says that the result is unknown when no answer arrived for the batch", async () => {
 		const server = fakeServer();
 		server.onChange("/blob-gc", () => failed({ kind: "offline" }));
 		await mount("/owner/blob-gc", { server });
 		await click(byRole("button", "Confirm or continue blob collection"));
-		expect(byRole("alert").textContent).toBe(
-			"You are offline. Nothing changed. Try again.",
+		expect(byRole("alert").textContent).toContain(
+			"The console did not get the result of this change. The change is possibly complete.",
 		);
 	});
 

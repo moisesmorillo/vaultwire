@@ -17,10 +17,16 @@ export interface PollerState<T> {
 	readonly loadedAt: number | null;
 }
 
+/** Most milliseconds that one load can take. After that, the load counts as failed. */
+export const LOAD_TIME_LIMIT = 20_000;
+
+/** Largest factor of the interval after repeated failed loads. */
+export const BACKOFF_MAX = 8;
+
 /** Parts that a poller needs. */
 export interface PollerOptions<T> {
-	/** Load the data of the screen. It must not throw. */
-	load(): Promise<ApiResult<T>>;
+	/** Load the data of the screen. It must not throw. `signal` stops the request. */
+	load(signal: AbortSignal): Promise<ApiResult<T>>;
 	/** Milliseconds between the end of a load and the next one. Zero or less loads one time. */
 	interval: number;
 	/** Tell if the tab is visible now. */
@@ -29,9 +35,25 @@ export interface PollerOptions<T> {
 	onChange(state: PollerState<T>): void;
 	/** Data that the screen already shows. The first load then replaces it without a gap. */
 	initial?: PollerState<T>;
+	/** Most milliseconds of one load. The default is {@link LOAD_TIME_LIMIT}. */
+	timeLimit?: number;
 }
 
-/** Loads the data of one screen and keeps it current. */
+/** One open load. */
+interface OpenLoad {
+	/** Stops the request. */
+	readonly controller: AbortController;
+	/** True when a later refresh asked for newer data, so this result must not show. */
+	superseded: boolean;
+	/** Settles when the load ended and its result was handled. `true` when its data shows. */
+	done: Promise<boolean>;
+}
+
+/**
+ * Loads the data of one screen and keeps it current. No load starts before `start`, after
+ * `stop` or while the tab is hidden. A refresh in those states is kept as a need, and the load
+ * runs when the tab shows again.
+ */
 export class Poller<T> {
 	/** Current state. */
 	state: PollerState<T> = {
@@ -42,9 +64,13 @@ export class Poller<T> {
 	};
 	private readonly options: PollerOptions<T>;
 	private timer: ReturnType<typeof setTimeout> | null = null;
-	private open: Promise<void> | null = null;
-	private again: Promise<void> | null = null;
+	private open: OpenLoad | null = null;
+	private again: Promise<boolean> | null = null;
 	private running = false;
+	/** True when a refresh waits for the tab to show. */
+	private dirty = false;
+	/** Count of failed loads since the last load that gave data. */
+	private errors = 0;
 
 	/** Keep the options and the initial data. Nothing loads before `start`. */
 	constructor(options: PollerOptions<T>) {
@@ -53,34 +79,48 @@ export class Poller<T> {
 			this.state = { ...options.initial, failure: null, loading: false };
 	}
 
-	/** Start: load now and keep the data current. */
+	/** Start: load now when the tab is visible, and keep the data current. */
 	start(): void {
 		this.running = true;
 		void this.refresh();
 	}
 
-	/** Stop: cancel the timer and ignore the answer of an open request. */
+	/** Stop: cancel the timer, stop the open request and ignore its answer. */
 	stop(): void {
 		this.running = false;
+		this.dirty = false;
 		this.clearTimer();
+		this.open?.controller.abort();
 	}
 
 	/**
 	 * Load data that is newer than this call. With no open request, one starts now. With an open
-	 * request, one more starts after it ends, because the open one can hold older data. Calls
-	 * that arrive during the same open request share that one later request.
+	 * request, one more starts after it ends, because the open one can hold older data, and the
+	 * result of the open one does not show. Calls that arrive during the same open request share
+	 * that one later request. A stopped poller does nothing. While the tab is hidden, the poller
+	 * keeps the need and the promise resolves without a load. The promise gives `true` only when
+	 * a load that started after this call gave data.
 	 */
-	refresh(): Promise<void> {
-		if (!this.open) {
-			this.clearTimer();
-			this.open = this.run();
-			return this.open;
+	refresh(): Promise<boolean> {
+		if (!this.running) return Promise.resolve(false);
+		if (this.open) {
+			const open = this.open;
+			open.superseded = true;
+			this.again ??= open.done.then(() => {
+				this.again = null;
+				return this.refresh();
+			});
+			return this.again;
 		}
-		this.again ??= this.open.then(() => {
-			this.again = null;
-			return this.refresh();
-		});
-		return this.again;
+		if (!this.options.isVisible()) {
+			this.dirty = true;
+			this.clearTimer();
+			if (this.state.loading) this.publish({ ...this.state, loading: false });
+			return Promise.resolve(false);
+		}
+		this.clearTimer();
+		this.dirty = false;
+		return this.run();
 	}
 
 	/** Tell the poller that the tab changed between visible and hidden. */
@@ -91,42 +131,75 @@ export class Poller<T> {
 			return;
 		}
 		if (this.open || this.timer !== null) return;
-		this.schedule();
+		if (this.dirty) void this.refresh();
+		else this.schedule();
+	}
+
+	/** Load one time with the time limit. A load past the limit stops and gives a failure. */
+	private load(controller: AbortController): Promise<ApiResult<T>> {
+		const limit = this.options.timeLimit ?? LOAD_TIME_LIMIT;
+		return new Promise((resolve) => {
+			const timer = setTimeout(() => {
+				controller.abort();
+				resolve({ ok: false, failure: { kind: "offline" } });
+			}, limit);
+			void this.options.load(controller.signal).then((result) => {
+				clearTimeout(timer);
+				resolve(result);
+			});
+		});
 	}
 
 	/** Run one load and publish its states. */
-	private async run(): Promise<void> {
+	private run(): Promise<boolean> {
+		const open: OpenLoad = {
+			controller: new AbortController(),
+			superseded: false,
+			done: Promise.resolve(false),
+		};
+		this.open = open;
 		this.publish({ ...this.state, loading: true });
-		const result = await this.options.load();
-		this.open = null;
-		if (!this.running) return;
-		this.publish(
-			result.ok
-				? {
-						data: result.data,
-						failure: null,
-						loading: false,
-						loadedAt: Date.now(),
-					}
-				: { ...this.state, failure: result.failure, loading: false },
-		);
-		if (!this.again) this.schedule();
+		open.done = this.load(open.controller).then((result) => {
+			this.open = null;
+			// A stopped poller shows nothing. A superseded result is older than the refresh that
+			// asked for new data, and that refresh runs next.
+			if (!this.running || open.superseded) return false;
+			this.errors = result.ok ? 0 : this.errors + 1;
+			this.publish(
+				result.ok
+					? {
+							data: result.data,
+							failure: null,
+							loading: false,
+							loadedAt: Date.now(),
+						}
+					: { ...this.state, failure: result.failure, loading: false },
+			);
+			this.schedule();
+			return result.ok;
+		});
+		return open.done;
 	}
 
 	/**
 	 * Set the timer of the next load. No timer runs while the tab is hidden, without an interval,
-	 * and after the session ended, because a request cannot succeed before a new sign-in.
+	 * and after the session ended, because a request cannot succeed before a new sign-in. After a
+	 * failed load the wait is the interval, and it doubles for each more failure in a row, up to
+	 * {@link BACKOFF_MAX} intervals.
 	 */
 	private schedule(): void {
 		this.clearTimer();
 		const { interval } = this.options;
 		if (!this.running || interval <= 0 || !this.options.isVisible()) return;
 		if (this.state.failure?.kind === "session") return;
+		const failed = this.state.failure !== null;
 		const age =
-			this.state.failure === null && this.state.loadedAt !== null
+			!failed && this.state.loadedAt !== null
 				? Date.now() - this.state.loadedAt
 				: 0;
-		const wait = interval - age;
+		const wait = failed
+			? interval * Math.min(2 ** Math.max(this.errors - 1, 0), BACKOFF_MAX)
+			: interval - age;
 		if (wait <= 0) {
 			void this.refresh();
 			return;

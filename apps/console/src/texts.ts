@@ -75,7 +75,7 @@ export const TEXTS = defineCatalog(
 		"error.forbidden": "The server refused the request.",
 		"error.not_found": "The item no longer exists.",
 		"error.unavailable":
-			"The service is not available now. Nothing changed. Try again.",
+			"The service is not available now. Try again in a moment.",
 		"error.invalid_form": "The request was not valid. Nothing changed.",
 		"error.csrf_rejected":
 			"The request expired before it arrived. Nothing changed. Try again.",
@@ -161,20 +161,14 @@ export const TEXTS = defineCatalog(
 		"clients.total.revoked": "Revoked grants on listed page",
 		"clients.total.cleanup": "Cleanup pending on listed page",
 		"clients.total.note": "Listed client page only.",
-		"clients.filter": "Client kind",
-		"clients.filter.all": "All",
 		"clients.column.client": "Client",
 		"clients.column.kind": "Kind",
 		"clients.column.grants": "Active grants",
-		"clients.column.state": "State",
 		"clients.state.none": "No grants",
 		"clients.footnote":
 			"Grant counts show retained grant history. Active registry grants do not prove that provider tokens are current or unexpired.",
 		"clients.empty": "No connected clients.",
-		"clients.empty.filtered": "No client of this kind is on the listed page.",
 		"clients.select": "Select a client to see its grants and actions.",
-		"clients.inspect": "Open {name}",
-		"clients.inspector": "Client details",
 		"clients.unknown": "Unknown client",
 		"clients.unknown.body":
 			"The client list does not have this client. Its retained grants are below.",
@@ -219,7 +213,7 @@ export const TEXTS = defineCatalog(
 		"backups.create": "Create export now",
 		"backups.started":
 			"The export started. It appears in the list when it is complete.",
-		"backups.failedNow": "The export failed: {kind}.",
+		"backups.failedNow": "The export failed. {kind}",
 		"backups.schedule": "Export schedule",
 		"backups.last": "Last snapshot",
 		"backups.next": "Next run",
@@ -425,7 +419,7 @@ export const TEXTS = defineCatalog(
 		"memory.conflicts.empty": "No open conflicts.",
 		"memory.conflicts.opened": "{project}, opened {time}",
 		"memory.conflicts.resolve": "Mark as resolved",
-		"memory.conflicts.resolve.label": "Mark {path} as resolved",
+		"memory.conflicts.resolve.label": "Mark as resolved: {path}",
 		"memory.conflicts.done": "The conflict is resolved.",
 		"memory.quarantine": "Quarantine",
 		"memory.quarantine.note": "Recall never reads these files.",
@@ -544,6 +538,67 @@ export const TEXTS = defineCatalog(
 		"appearance.view.note": "The Overview shows your devices in this view.",
 		"appearance.language": "Language",
 		"appearance.saved": "The appearance is saved in this browser.",
+		"error.unknown":
+			"The console did not get the result of this change. The change is possibly complete.",
+		"error.unknown.wait":
+			"The console reads the current data now. You can make a change after that read.",
+		"error.unknown.current":
+			"This screen now shows the current data. Examine it before you decide again.",
+		"session.unknown":
+			"The console could not read the service facts, so it does not know if agent memory is on. It tries again by itself.",
+		"overview.attention.exports.one": "{count} backup export failed.",
+		"overview.attention.exports.other": "{count} backup exports failed.",
+		"overview.unread.none":
+			"No item needs attention in the data that loaded. The console did not read:",
+		"overview.unread.more":
+			"This list is possibly not complete. The console did not read:",
+		"overview.unread.clients": "the registered clients",
+		"overview.unread.clientPages": "the client pages after the first page",
+		"overview.unread.exports": "the backup exports",
+		"overview.unread.memory": "the state of agent memory",
+		"overview.part.failed": "This part did not load.",
+		"overview.devices.emptyPage": "No device is on the first client page.",
+		"measure.status.observed": "observed",
+		"measure.status.unknown": "unknown",
+		"measure.coverage.partial": "partial",
+		"measure.coverage.complete": "complete",
+		"measure.coverage.unknown": "unknown",
+		"measure.reason.not_observed": "not observed",
+		"measure.reason.invalid_state": "invalid state",
+		"measure.reason.storage_error": "storage error",
+		"storage.phase.idle": "idle",
+		"storage.phase.marking": "marking",
+		"storage.phase.deleting": "deleting",
+		"backups.kind.export_storage_unavailable":
+			"The export storage was not available.",
+		"backups.kind.export_limit_exceeded":
+			"The export was larger than its limit.",
+		"backups.kind.export_source_unavailable":
+			"The vault data was not available.",
+		"backups.kind.unknown": "The server gave no cause.",
+		"memory.role.recall": "recall",
+		"memory.role.adapter": "adapter",
+		"memory.role.importer": "importer",
+		"memory.kind.decision": "decision",
+		"memory.kind.convention": "convention",
+		"memory.kind.incident": "incident",
+		"memory.kind.procedure": "procedure",
+		"memory.review.changed":
+			"The memory state changed after this confirmation opened, so the console sent nothing new. Close this window, examine the current state, then decide again.",
+		"records.review.changed":
+			"One or more of these memories changed after this preview opened. Close this window, examine the current list, then select again.",
+		"import.review.changed":
+			"The staged items changed after this preview opened. Go back to the list, examine it, then select again.",
+		"clients.remove.changed":
+			"The grants of this client changed after this confirmation opened. Close this window and examine the client again.",
+		"memory.budget.invalid":
+			"Write a whole number from 0 through 1000000 in each field. An empty field is not zero.",
+		"memory.budget.order": "The daily budget cannot exceed the monthly budget.",
+		"clients.late.failed": "{name}: the change failed. {reason}",
+		"clients.late.done": "{name}: {done}",
+		"import.suspended.title": "The project is suspended",
+		"import.suspended.memory": "Open Memory to resume the project",
+		"session.retry": "Read the service facts again",
 	},
 	{
 		es: {
@@ -610,7 +665,7 @@ export const TEXTS = defineCatalog(
 			"error.forbidden": "El servidor rechazó la solicitud.",
 			"error.not_found": "El elemento ya no existe.",
 			"error.unavailable":
-				"El servicio no está disponible ahora. Nada cambió. Reintenta.",
+				"El servicio no está disponible ahora. Reintenta en un momento.",
 			"error.invalid_form": "La solicitud no era válida. Nada cambió.",
 			"error.csrf_rejected":
 				"La solicitud venció antes de llegar. Nada cambió. Reintenta.",
@@ -624,7 +679,7 @@ export const TEXTS = defineCatalog(
 			"error.invalid_budget":
 				"Escribe números enteros de 0 a 1000000. El presupuesto diario no puede superar el mensual.",
 			"error.confirm_zero_required":
-				"Confirma el presupuesto cero. Con cero se detienen el recuerdo semántico y la indexación.",
+				"Confirma el presupuesto cero. Con cero se detienen la consulta semántica y la indexación.",
 			"error.alias_gone": "El alias ya no está activo.",
 			"error.project_gone": "El proyecto ya no existe.",
 			"error.grant_gone": "La concesión ya no está vigente.",
@@ -700,22 +755,15 @@ export const TEXTS = defineCatalog(
 			"clients.total.revoked": "Concesiones revocadas en la página listada",
 			"clients.total.cleanup": "Limpiezas pendientes en la página listada",
 			"clients.total.note": "Solo la página de clientes listada.",
-			"clients.filter": "Tipo de cliente",
-			"clients.filter.all": "Todos",
 			"clients.column.client": "Cliente",
 			"clients.column.kind": "Tipo",
 			"clients.column.grants": "Concesiones activas",
-			"clients.column.state": "Estado",
 			"clients.state.none": "Sin concesiones",
 			"clients.footnote":
 				"Los conteos muestran el historial de concesiones conservado. Una concesión activa en el registro no prueba que los tokens del proveedor sigan vigentes.",
 			"clients.empty": "No hay clientes conectados.",
-			"clients.empty.filtered":
-				"No hay clientes de este tipo en la página listada.",
 			"clients.select":
 				"Selecciona un cliente para ver sus concesiones y acciones.",
-			"clients.inspect": "Abrir {name}",
-			"clients.inspector": "Detalles del cliente",
 			"clients.unknown": "Cliente desconocido",
 			"clients.unknown.body":
 				"La lista de clientes no tiene este cliente. Abajo están sus concesiones conservadas.",
@@ -760,7 +808,7 @@ export const TEXTS = defineCatalog(
 			"backups.create": "Crear exportación ahora",
 			"backups.started":
 				"La exportación comenzó. Aparece en la lista cuando está completa.",
-			"backups.failedNow": "La exportación falló: {kind}.",
+			"backups.failedNow": "La exportación falló. {kind}",
 			"backups.schedule": "Calendario de exportaciones",
 			"backups.last": "Última copia",
 			"backups.next": "Próxima ejecución",
@@ -889,7 +937,7 @@ export const TEXTS = defineCatalog(
 			"memory.tabs": "Secciones de la memoria",
 			"memory.tab.projects": "Proyectos",
 			"memory.tab.machines": "Máquinas",
-			"memory.tab.recall": "Recuerdo semántico",
+			"memory.tab.recall": "Consulta semántica",
 			"memory.tab.health": "Salud",
 			"memory.memories": "Recuerdos",
 			"memory.memories.note": "Lee lo que aprendieron los agentes.",
@@ -932,11 +980,11 @@ export const TEXTS = defineCatalog(
 			"memory.column.role": "Rol",
 			"memory.column.lastUsed": "Último uso",
 			"memory.column.capture": "Captura",
-			"memory.column.recall": "Recuerdo",
+			"memory.column.recall": "Consulta",
 			"memory.noProject": "Sin proyecto",
 			"memory.created": "Creada: {time}",
 			"memory.switch.capture": "Captura de {name}",
-			"memory.switch.recall": "Recuerdo de {name}",
+			"memory.switch.recall": "Consulta de {name}",
 			"memory.switch.done": "El interruptor cambió.",
 			"memory.revoke": "Revocar cliente",
 			"memory.revoke.label": "Revocar el cliente {name}",
@@ -946,17 +994,17 @@ export const TEXTS = defineCatalog(
 			"memory.revoke.confirm": "Confirmar: revocar cliente",
 			"memory.revoke.done": "El cliente está revocado.",
 			"memory.recall.note":
-				"El presupuesto es un límite de seguridad. Pasado el límite, el recuerdo usa solo texto.",
+				"El presupuesto es un límite de seguridad. Pasado el límite, la consulta usa solo texto.",
 			"memory.budget.default":
-				"Presupuesto predeterminado: {daily} recuerdos por día, {monthly} por mes.",
+				"Presupuesto predeterminado: {daily} consultas por día, {monthly} por mes.",
 			"memory.budget.owner":
-				"Presupuesto que definiste: {daily} recuerdos por día, {monthly} por mes.",
-			"memory.budget.off": "El recuerdo semántico está desactivado.",
+				"Presupuesto que definiste: {daily} consultas por día, {monthly} por mes.",
+			"memory.budget.off": "La consulta semántica está desactivada.",
 			"memory.use.none": "Uso semántico: aún sin conteo.",
 			"memory.use.counts":
-				"Uso semántico: {today} recuerdos hoy, {month} este mes, {reserve} en reserva.",
-			"memory.budget.daily": "Recuerdos por día UTC",
-			"memory.budget.monthly": "Recuerdos por mes UTC",
+				"Uso semántico: {today} consultas hoy, {month} este mes, {reserve} en reserva.",
+			"memory.budget.daily": "Consultas por día UTC",
+			"memory.budget.monthly": "Consultas por mes UTC",
 			"memory.budget.confirmZero": "Confirmar un presupuesto cero",
 			"memory.budget.save": "Guardar presupuesto",
 			"memory.budget.done": "El presupuesto se guardó.",
@@ -971,10 +1019,10 @@ export const TEXTS = defineCatalog(
 			"memory.conflicts.empty": "No hay conflictos abiertos.",
 			"memory.conflicts.opened": "{project}, abierto: {time}",
 			"memory.conflicts.resolve": "Marcar como resuelto",
-			"memory.conflicts.resolve.label": "Marcar {path} como resuelto",
+			"memory.conflicts.resolve.label": "Marcar como resuelto: {path}",
 			"memory.conflicts.done": "El conflicto está resuelto.",
 			"memory.quarantine": "Cuarentena",
-			"memory.quarantine.note": "El recuerdo nunca lee estos archivos.",
+			"memory.quarantine.note": "La consulta nunca lee estos archivos.",
 			"memory.quarantine.empty": "No hay archivos en cuarentena.",
 			"memory.quarantine.more": "Hay más archivos.",
 
@@ -998,17 +1046,17 @@ export const TEXTS = defineCatalog(
 				"Una nota de memoria es demasiado grande para leerla: {subject}.",
 			"issue.invalid": "Una nota de memoria no se puede analizar: {subject}.",
 			"issue.mismatch":
-				"Una nota de memoria tiene campos de autoridad distintos del registro, así que el recuerdo la omite: {subject}.",
+				"Una nota de memoria tiene campos de autoridad distintos del registro, así que la consulta la omite: {subject}.",
 			"issue.misnamed":
 				"Una nota de memoria tiene un nombre de archivo que no coincide con su id. de memoria: {subject}.",
 			"issue.duplicate":
-				"Una nota de memoria repite otro dato vigente, así que el recuerdo la omite: {subject}.",
+				"Una nota de memoria repite otro dato vigente, así que la consulta la omite: {subject}.",
 			"issue.unbound":
 				"Un archivo en una carpeta de memoria no está vinculado a un registro de memoria: {subject}.",
 			"issue.inactive":
 				"Hay un archivo en la ruta de un registro de memoria retirado, reemplazado o anulado: {subject}.",
 			"issue.index_debt":
-				"Un registro de memoria espera la indexación semántica, así que el recuerdo lo encuentra solo por texto: {subject}.",
+				"Un registro de memoria espera la indexación semántica, así que la consulta lo encuentra solo por texto: {subject}.",
 			"issue.projection_error":
 				"La memoria no pudo procesar un cambio en {subject}.",
 			"issue.configuration":
@@ -1029,9 +1077,9 @@ export const TEXTS = defineCatalog(
 			"records.incomplete":
 				"La lista no está completa. El servidor revisa las notas otra vez. Abre la página más tarde.",
 			"records.suppressed.one":
-				"El recuerdo omite {count} registro más. Las incidencias de la página de memoria explican por qué.",
+				"La consulta omite {count} registro más. Las incidencias de la página de memoria explican por qué.",
 			"records.suppressed.other":
-				"El recuerdo omite {count} registros más. Las incidencias de la página de memoria explican por qué.",
+				"La consulta omite {count} registros más. Las incidencias de la página de memoria explican por qué.",
 			"records.empty": "No hay recuerdos.",
 			"records.meta": "{kind} · aprendido: {time} · última escritura: {writer}",
 			"records.preview": "Vista previa de la eliminación",
@@ -1097,6 +1145,70 @@ export const TEXTS = defineCatalog(
 				"El Resumen muestra tus dispositivos en esta vista.",
 			"appearance.language": "Idioma",
 			"appearance.saved": "La apariencia se guardó en este navegador.",
+			"error.unknown":
+				"La consola no recibió el resultado de este cambio. Es posible que el cambio esté completo.",
+			"error.unknown.wait":
+				"La consola lee ahora los datos actuales. Puedes hacer un cambio después de esa lectura.",
+			"error.unknown.current":
+				"Esta pantalla ya muestra los datos actuales. Examínalos antes de decidir otra vez.",
+			"session.unknown":
+				"La consola no pudo leer los datos del servicio, así que no sabe si la memoria de agentes está activa. Lo intenta otra vez por sí sola.",
+			"overview.attention.exports.one": "{count} exportación de copia falló.",
+			"overview.attention.exports.other":
+				"{count} exportaciones de copia fallaron.",
+			"overview.unread.none":
+				"Nada requiere atención en los datos que cargaron. La consola no leyó:",
+			"overview.unread.more":
+				"Es posible que esta lista no esté completa. La consola no leyó:",
+			"overview.unread.clients": "los clientes registrados",
+			"overview.unread.clientPages":
+				"las páginas de clientes después de la primera",
+			"overview.unread.exports": "las exportaciones de copia",
+			"overview.unread.memory": "el estado de la memoria de agentes",
+			"overview.part.failed": "Esta parte no cargó.",
+			"overview.devices.emptyPage":
+				"No hay ningún dispositivo en la primera página de clientes.",
+			"measure.status.observed": "observado",
+			"measure.status.unknown": "desconocido",
+			"measure.coverage.partial": "parcial",
+			"measure.coverage.complete": "completa",
+			"measure.coverage.unknown": "desconocida",
+			"measure.reason.not_observed": "sin observación",
+			"measure.reason.invalid_state": "estado no válido",
+			"measure.reason.storage_error": "error de almacenamiento",
+			"storage.phase.idle": "en reposo",
+			"storage.phase.marking": "marcado",
+			"storage.phase.deleting": "eliminación",
+			"backups.kind.export_storage_unavailable":
+				"El almacenamiento de exportaciones no estaba disponible.",
+			"backups.kind.export_limit_exceeded": "La exportación superó su límite.",
+			"backups.kind.export_source_unavailable":
+				"Los datos de la bóveda no estaban disponibles.",
+			"backups.kind.unknown": "El servidor no indicó la causa.",
+			"memory.role.recall": "consulta",
+			"memory.role.adapter": "adaptador",
+			"memory.role.importer": "importador",
+			"memory.kind.decision": "decisión",
+			"memory.kind.convention": "convención",
+			"memory.kind.incident": "incidente",
+			"memory.kind.procedure": "procedimiento",
+			"memory.review.changed":
+				"El estado de la memoria cambió después de abrir esta confirmación, así que la consola no envió nada nuevo. Cierra esta ventana, examina el estado actual y decide otra vez.",
+			"records.review.changed":
+				"Uno o más de estos recuerdos cambiaron después de abrir esta vista previa. Cierra esta ventana, examina la lista actual y selecciona otra vez.",
+			"import.review.changed":
+				"Los elementos en espera cambiaron después de abrir esta vista previa. Vuelve a la lista, examínala y selecciona otra vez.",
+			"clients.remove.changed":
+				"Las concesiones de este cliente cambiaron después de abrir esta confirmación. Cierra esta ventana y examina el cliente otra vez.",
+			"memory.budget.invalid":
+				"Escribe un número entero de 0 a 1000000 en cada campo. Un campo vacío no es cero.",
+			"memory.budget.order":
+				"El presupuesto diario no puede superar el mensual.",
+			"clients.late.failed": "{name}: el cambio falló. {reason}",
+			"clients.late.done": "{name}: {done}",
+			"import.suspended.title": "El proyecto está suspendido",
+			"import.suspended.memory": "Abrir Memoria para reanudar el proyecto",
+			"session.retry": "Leer otra vez los datos del servicio",
 		},
 	},
 );

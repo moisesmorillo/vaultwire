@@ -32,6 +32,43 @@ export function Icon({ name }: { name: IconName }): JSX.Element {
 	);
 }
 
+/** Properties of an action button. Each other property goes to the button element. */
+type ButtonProps = Omit<
+	JSX.IntrinsicElements["button"],
+	"disabled" | "onClick"
+> & {
+	/** True while the action cannot run. The button stays in the focus order. */
+	blocked?: boolean;
+	/** Runs for a click while the button is not blocked. */
+	onClick?(): void;
+};
+
+/**
+ * An action button. A blocked button has `aria-disabled` and ignores a click, and it never has
+ * the `disabled` attribute. A disabled element loses the focus, and the browser then moves the
+ * focus to the document body, so a keyboard user loses the place after each action.
+ */
+export function Button(props: ButtonProps): JSX.Element {
+	const { blocked, onClick, type, children, ...rest } = props;
+	return (
+		<button
+			{...rest}
+			type={type ?? "button"}
+			aria-disabled={blocked ? "true" : undefined}
+			onClick={(event) => {
+				if (blocked) {
+					// A blocked submit button must not send its form.
+					event.preventDefault();
+					return;
+				}
+				onClick?.();
+			}}
+		>
+			{children}
+		</button>
+	);
+}
+
 /** Properties of a link to a console route. */
 interface LinkProps {
 	/** Target route. */
@@ -46,6 +83,10 @@ interface LinkProps {
 	row?: string;
 	/** Runs after the navigation starts. */
 	onGo?: () => void;
+	/** Replace the current history entry, for a move between two details of one list. */
+	replace?: boolean;
+	/** Mark the new history entry as details that opened from this page. See `navigate`. */
+	opened?: boolean;
 	children: ComponentChildren;
 }
 
@@ -72,7 +113,10 @@ export function Link(props: LinkProps): JSX.Element {
 				)
 					return;
 				event.preventDefault();
-				navigate(props.route);
+				navigate(props.route, {
+					replace: props.replace,
+					opened: props.opened,
+				});
 				props.onGo?.();
 			}}
 		>
@@ -168,6 +212,32 @@ export function Section(props: SectionProps): JSX.Element {
 	);
 }
 
+/**
+ * The area around a table. A wide table scrolls inside it, so the area is a named group that
+ * the keyboard can focus and scroll. It is a group and not a region: the section around it is
+ * the landmark, and two landmarks with one name hide which one is which.
+ */
+export function TableArea(props: {
+	/** Name of the table for assistive technology. */
+	label: string;
+	/** Draw no line above the table. */
+	plain?: boolean;
+	children: ComponentChildren;
+}): JSX.Element {
+	return (
+		// biome-ignore lint/a11y/useSemanticElements: a field set is for form controls. This group holds a table.
+		<div
+			role="group"
+			class={`vw-table-wrap vw-focusable${props.plain ? " vw-table-wrap--plain" : ""}`}
+			aria-label={props.label}
+			// biome-ignore lint/a11y/noNoninteractiveTabindex: a region that scrolls needs the keyboard focus, or a keyboard user cannot read the hidden columns.
+			tabIndex={0}
+		>
+			{props.children}
+		</div>
+	);
+}
+
 /** One fact of a fact grid. */
 export interface Fact {
 	/** Name of the fact. */
@@ -178,15 +248,20 @@ export interface Fact {
 	note?: ComponentChildren;
 }
 
-/** A grid of named facts. It is a description list, not a row of cards. */
+/**
+ * A grid of named facts. It is a description list, not a row of cards. The note is in the
+ * description element, because a list group can hold only terms and descriptions.
+ */
 export function Facts(props: { label: string; facts: readonly Fact[] }) {
 	return (
 		<dl class="vw-stats" aria-label={props.label}>
 			{props.facts.map((fact) => (
 				<div class="vw-stat" key={fact.label}>
 					<dt>{fact.label}</dt>
-					<dd>{fact.value}</dd>
-					{fact.note ? <small>{fact.note}</small> : null}
+					<dd>
+						{fact.value}
+						{fact.note ? <small>{fact.note}</small> : null}
+					</dd>
 				</div>
 			))}
 		</dl>
@@ -208,6 +283,8 @@ export function failureText(
 			return translator.t("error.unauthorized");
 		case "unexpected":
 			return translator.t("error.unexpected");
+		case "unknown":
+			return translator.t("error.unknown");
 		case "refused": {
 			const key = `error.${failure.code}`;
 			if (translator.has(key))
@@ -222,13 +299,27 @@ function reload(): void {
 	location.reload();
 }
 
-/** Announce why a change failed. A session failure also gives the way to sign in again. */
-export function FailureNotice({ failure }: { failure: ApiFailure | null }) {
+/**
+ * Announce why a change failed. A session failure also gives the way to sign in again. After a
+ * change with an unknown result, `unverified` says if the screen still waits for current data.
+ */
+export function FailureNotice(props: {
+	failure: ApiFailure | null;
+	unverified?: boolean;
+}) {
 	const translator = useTranslator();
+	const { failure } = props;
 	if (!failure) return null;
 	return (
 		<div class="vw-notice vw-notice--danger" role="alert">
 			<p>{failureText(translator, failure)}</p>
+			{failure.kind === "unknown" ? (
+				<p>
+					{translator.t(
+						props.unverified ? "error.unknown.wait" : "error.unknown.current",
+					)}
+				</p>
+			) : null}
 			{failure.kind === "session" ? (
 				<button type="button" class="vw-btn vw-btn--outline" onClick={reload}>
 					{translator.t("state.session.reload")}
@@ -246,6 +337,8 @@ function stateTexts(failure: ApiFailure): readonly [TextKey, TextKey] {
 		return ["state.session.title", "state.session.body"];
 	if (failure.kind === "refused" && failure.code === "blob_gc_unavailable")
 		return ["storage.retry.title", "storage.retry.body"];
+	if (failure.kind === "refused" && failure.code === "import_suspended")
+		return ["import.suspended.title", "error.import_suspended"];
 	if (failure.kind === "refused" && failure.status === 403)
 		return ["state.forbidden.title", "state.forbidden.body"];
 	if (failure.kind === "refused" && failure.status === 404)
@@ -263,6 +356,8 @@ interface FailureStateProps {
 	retry(): void;
 	/** True while a load runs. */
 	loading: boolean;
+	/** A way to recover that is not a retry, below the retry button. */
+	children?: ComponentChildren;
 }
 
 /** The state of a screen that has no data: what happened and how to recover. */
@@ -275,10 +370,9 @@ export function FailureState(props: FailureStateProps): JSX.Element {
 			<Icon name={props.failure.kind === "offline" ? "refresh" : "alert"} />
 			<h2 class="vw-h3">{translator.t(title)}</h2>
 			<p>{translator.t(body)}</p>
-			<button
-				type="button"
+			<Button
 				class="vw-btn vw-btn--outline"
-				disabled={props.loading}
+				blocked={props.loading}
 				onClick={session ? reload : props.retry}
 			>
 				{session
@@ -286,7 +380,8 @@ export function FailureState(props: FailureStateProps): JSX.Element {
 					: props.loading
 						? translator.t("common.working")
 						: translator.t("common.retry")}
-			</button>
+			</Button>
+			{props.children}
 		</div>
 	);
 }
@@ -339,16 +434,15 @@ export function Loaded<T>(props: LoadedProps<T>): JSX.Element {
 						{translator.t(stateTexts(state.failure)[0])}.{" "}
 						{liveText(translator, props.live)}
 					</span>
-					<button
-						type="button"
+					<Button
 						class="vw-btn vw-btn--outline vw-push"
-						disabled={state.loading}
+						blocked={state.loading}
 						onClick={session ? reload : () => void refresh()}
 					>
 						{session
 							? translator.t("state.session.reload")
 							: translator.t("common.retry")}
-					</button>
+					</Button>
 				</div>
 			) : null}
 			{props.children(state.data)}
@@ -375,9 +469,12 @@ interface DialogProps {
 /**
  * A modal dialog. It opens when it mounts and keeps the focus inside. When it leaves, the focus
  * returns to the control that opened it, also in a browser that does not focus a clicked control.
+ * While it is open, it shows the status message of the console, because the page behind it is
+ * inert and can be under the dialog.
  */
 export function Dialog(props: DialogProps): JSX.Element {
 	const translator = useTranslator();
+	const { status, dialogChanged } = useConsole();
 	const id = useId();
 	const element = useRef<HTMLDialogElement>(null);
 	const restore = useRef(props.restore);
@@ -386,13 +483,15 @@ export function Dialog(props: DialogProps): JSX.Element {
 		const dialog = element.current;
 		const opener = document.activeElement;
 		if (dialog && !dialog.open) dialog.showModal();
+		dialogChanged(1);
 		return () => {
+			dialogChanged(-1);
 			if (dialog?.open) dialog.close();
 			const target =
 				restore.current?.() ?? (opener instanceof HTMLElement ? opener : null);
 			if (target?.isConnected) target.focus();
 		};
-	}, []);
+	}, [dialogChanged]);
 	return (
 		<dialog
 			ref={element}
@@ -417,6 +516,10 @@ export function Dialog(props: DialogProps): JSX.Element {
 				</button>
 			</div>
 			{props.children}
+			{/* The page behind a modal dialog is inert, so the status message shows here. */}
+			<div class={status ? "vw-toast vw-toast--dialog" : "vw-sr"} role="status">
+				{status}
+			</div>
 		</dialog>
 	);
 }
@@ -439,31 +542,54 @@ interface ConfirmProps {
 	onClose(): void;
 	/** Find the element that gets the focus after the dialog leaves. */
 	restore?(): HTMLElement | null;
+	/** True after a change with an unknown result, while no current data proves the result. */
+	unverified?: boolean;
+	/**
+	 * Why the confirmation is no longer valid: the facts that the owner read changed. The dialog
+	 * then shows this text and has no confirm button, so the owner must read the current facts.
+	 */
+	invalid?: string;
 }
 
-/** Ask before an action that stops access or deletes data. The effect is in plain words. */
+/**
+ * Ask before an action that stops access or deletes data. The effect is in plain words. The
+ * confirm button sends what the owner read when the dialog opened. See `invalid`.
+ */
 export function ConfirmDialog(props: ConfirmProps): JSX.Element {
 	const translator = useTranslator();
+	const closeButton = useRef<HTMLButtonElement>(null);
+	const invalid = props.invalid !== undefined;
+	useEffect(() => {
+		// The confirm button leaves, so the focus goes to the button that stays.
+		if (invalid) closeButton.current?.focus();
+	}, [invalid]);
 	return (
 		<Dialog title={props.title} onClose={props.onClose} restore={props.restore}>
 			<p>{props.body}</p>
-			<FailureNotice failure={props.failure} />
+			<FailureNotice failure={props.failure} unverified={props.unverified} />
+			{invalid ? (
+				<p class="vw-notice vw-notice--warning" role="alert">
+					{props.invalid}
+				</p>
+			) : null}
 			<div class="vw-actions">
 				<button
+					ref={closeButton}
 					type="button"
 					class="vw-btn vw-btn--outline"
 					onClick={props.onClose}
 				>
-					{translator.t("common.cancel")}
+					{translator.t(invalid ? "common.close" : "common.cancel")}
 				</button>
-				<button
-					type="button"
-					class="vw-btn vw-btn--danger"
-					disabled={props.pending}
-					onClick={props.onConfirm}
-				>
-					{props.pending ? translator.t("common.working") : props.confirm}
-				</button>
+				{invalid ? null : (
+					<Button
+						class="vw-btn vw-btn--danger"
+						blocked={props.pending || props.unverified}
+						onClick={props.onConfirm}
+					>
+						{props.pending ? translator.t("common.working") : props.confirm}
+					</Button>
+				)}
 			</div>
 		</Dialog>
 	);

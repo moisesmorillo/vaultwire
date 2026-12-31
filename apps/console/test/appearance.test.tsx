@@ -1,3 +1,4 @@
+import { STYLESHEET } from "@console/stylesheet";
 import {
 	allByRole,
 	byRole,
@@ -108,7 +109,9 @@ describe("appearance screen", () => {
 		expect(byRole("status").textContent).toBe(
 			"La apariencia se guardó en este navegador.",
 		);
-		expect(document.title).toBe("Vaultwire · Consola del propietario");
+		expect(document.title).toBe(
+			"Apariencia · Vaultwire · Consola del propietario",
+		);
 		await click(byRole("button", "English"));
 		expect(document.documentElement.lang).toBe("en");
 		expect(byRole("heading", "Appearance")).toBeTruthy();
@@ -143,5 +146,28 @@ describe("appearance screen", () => {
 
 	it("has each text in English and in Spanish", () => {
 		expect(catalogProblems(TEXTS)).toEqual([]);
+	});
+
+	it("gives each theme preview the two colors of its theme as computed values", async () => {
+		const sheet = document.createElement("style");
+		sheet.textContent = STYLESHEET;
+		document.head.append(sheet);
+		await mount("/owner/appearance");
+		const previews = Array.from(
+			document.querySelectorAll<HTMLElement>("#vw-main .vw-swatch"),
+		);
+		expect(previews).toHaveLength(THEMES.length);
+		for (const preview of previews) {
+			const theme = THEMES.find(
+				(entry) => entry.id === preview.dataset.vwTheme,
+			);
+			const style = getComputedStyle(preview);
+			// An absent token makes the gradient not valid, and the preview has no color.
+			expect([
+				style.getPropertyValue("--vw-swatch-a").trim(),
+				style.getPropertyValue("--vw-swatch-b").trim(),
+			]).toEqual(theme?.swatch);
+		}
+		sheet.remove();
 	});
 });

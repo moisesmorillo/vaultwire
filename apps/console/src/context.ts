@@ -3,7 +3,7 @@
  * session facts, the appearance preferences and the status message.
  * @packageDocumentation
  */
-import type { ConsoleApi } from "@console/api";
+import type { ApiFailure, ConsoleApi } from "@console/api";
 import type { Preferences } from "@console/preferences";
 import type { Route } from "@console/router";
 import type { OwnerApiSession } from "@vaultwire/protocol";
@@ -14,20 +14,40 @@ import { useContext } from "preact/hooks";
 export interface ConsoleServices {
 	/** Client of the owner API. */
 	readonly api: ConsoleApi;
-	/** Facts of the service. `null` until the session read gives them. */
+	/**
+	 * Facts of the service. `null` until the session read gives them. `null` means unknown, never
+	 * that a feature is off.
+	 */
 	readonly session: OwnerApiSession | null;
 	/** Current place in the console. */
 	readonly route: Route;
 	/** Appearance preferences of this browser. */
 	readonly preferences: Preferences;
-	/** True when the window is at most 700 px wide. The inspector is then a dialog. */
+	/** True when the window is at most 700 px wide. */
 	readonly narrow: boolean;
 	/** Milliseconds between two loads of the visible screen. */
 	readonly pollInterval: number;
-	/** Go to a route. `replace` keeps the history entry count. */
-	navigate(route: Route, options?: { replace?: boolean }): void;
+	/**
+	 * Go to a route. `replace` keeps the history entry count. `opened` marks the new entry as
+	 * details that opened from the page before it, so a close can go back to that page.
+	 */
+	navigate(
+		route: Route,
+		options?: { replace?: boolean; opened?: boolean },
+	): void;
 	/** Show a short status message and announce it to assistive technology. */
 	notify(message: string): void;
+	/** Text of the status message that shows now. `null` when none shows. */
+	readonly status: string | null;
+	/** Count one modal dialog that opened (`1`) or closed (`-1`). */
+	dialogChanged(delta: 1 | -1): void;
+	/**
+	 * Why the session facts are not known. `null` while the first read runs and after it gave
+	 * the facts. The console then does not know if the deployment has agent memory.
+	 */
+	readonly sessionFailure: ApiFailure | null;
+	/** Read the session facts again now. */
+	retrySession(): void;
 	/** Apply and keep new appearance preferences. */
 	setPreferences(preferences: Preferences): void;
 	/**

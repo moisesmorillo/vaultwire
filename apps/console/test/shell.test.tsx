@@ -7,8 +7,11 @@ import {
 	mount,
 	nameOf,
 	press,
+	settle,
+	textOf,
 } from "@console/test-fixtures/mount";
-import { fakeServer } from "@console/test-fixtures/server";
+import { failed, fakeServer, refused } from "@console/test-fixtures/server";
+import { act } from "preact/test-utils";
 import { afterEach, describe, expect, it } from "vitest";
 
 afterEach(() => {
@@ -144,7 +147,7 @@ describe("console frame", () => {
 			"Clientes",
 			"Mediciones",
 		]);
-		expect(document.title).toBe("Vaultwire · Consola del propietario");
+		expect(document.title).toBe("Copias · Vaultwire · Consola del propietario");
 		expect(byRole("button", "Crear exportación ahora")).toBeTruthy();
 	});
 
@@ -154,5 +157,92 @@ describe("console frame", () => {
 		await mount("/owner/clients", { server });
 		expect(byRole("alert").textContent).toContain("Your session ended");
 		expect(byRole("button", "Reload and sign in")).toBeTruthy();
+	});
+
+	it("keeps an unknown memory state apart from a memory that is off", async () => {
+		const server = fakeServer();
+		server.onRead("/session", () => refused("unavailable", 503));
+		await mount("/owner/memory", { server });
+		// The owner must not read "this page does not exist" for a screen that exists.
+		expect(mainText()).not.toContain("This page does not exist");
+		expect(navNames()).toContain("Memory");
+		expect(byRole("heading", "Memory").tagName).toBe("H1");
+		expect(textOf(byRole("status", /service facts/))).toContain(
+			"The console could not read the service facts, so it does not know if agent memory is on.",
+		);
+		// No memory data is read before the console knows that memory is on.
+		expect(server.reads).not.toContain("/memory");
+	});
+
+	it("reads the session again by itself and then shows the memory screen", async () => {
+		const server = fakeServer();
+		server.onRead("/session", () => failed({ kind: "offline" }));
+		await mount("/owner/memory", { server, sessionRetry: 30 });
+		expect(allByRole("tab")).toHaveLength(0);
+		server.onRead("/session", session(true));
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 60));
+		});
+		await settle();
+		expect(server.reads.filter((read) => read === "/session")).toHaveLength(2);
+		expect(allByRole("status", /service facts/)).toHaveLength(0);
+		expect(byRole("tab", "Projects")).toBeTruthy();
+		expect(server.reads).toContain("/memory");
+	});
+
+	it("waits longer after each failed session read", async () => {
+		const server = fakeServer();
+		server.onRead("/session", () => failed({ kind: "offline" }));
+		await mount("/owner/clients", { server, sessionRetry: 40 });
+		const count = () =>
+			server.reads.filter((read) => read === "/session").length;
+		expect(count()).toBe(1);
+		// The waits are 40 ms, then 80 ms, then 160 ms. A constant wait gives 3 reads at 100 ms.
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		});
+		expect(count()).toBe(2);
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		});
+		expect(count()).toBe(3);
+	});
+
+	it("reads the session again on the retry button, and then the dependent screen", async () => {
+		const server = fakeServer();
+		server.onRead("/session", () => refused("unavailable", 503));
+		await mount("/owner", { server });
+		const reads = server.reads.length;
+		server.onRead("/session", session(true));
+		await click(byRole("button", "Read the service facts again"));
+		expect(server.reads.slice(reads)).toContain("/session");
+		// The overview now knows that memory is on, so it reads the memory state.
+		expect(server.reads.slice(reads)).toContain("/memory");
+		expect(navNames()).toContain("Memory");
+		expect(allByRole("status", /service facts/)).toHaveLength(0);
+	});
+
+	it("removes the memory entry when a later session read says that memory is off", async () => {
+		const server = fakeServer();
+		server.onRead("/session", () => refused("unavailable", 503));
+		await mount("/owner/memory", { server });
+		server.onRead("/session", session(false));
+		await click(byRole("button", "Read the service facts again"));
+		expect(navNames()).not.toContain("Memory");
+		expect(mainText()).toContain("This page does not exist");
+	});
+
+	it("shows the other screens while the session facts are unknown", async () => {
+		const server = fakeServer();
+		server.onRead("/session", () => refused("unavailable", 503));
+		await mount("/owner/clients", { server });
+		expect(byRole("link", "Studio laptop")).toBeTruthy();
+		await mount("/owner", { server });
+		// The overview does not wait without end: it shows the parts that do not need the session.
+		expect(allByRole("status", "Loading…")).toHaveLength(0);
+		expect(mainText()).toContain("REST requests");
+		expect(mainText()).toContain(
+			"The console did not read: the state of agent memory",
+		);
 	});
 });
