@@ -44,8 +44,8 @@ describe("console build", () => {
 		// The script was then 413,001 characters.
 		// The run list of the backups, its detail window, its states and its texts in two languages (OAB-127.10) added about 6,100.
 		// The tolerant export schemas and the rows for an older service (OAB-127.10) added about 2,500.
-		// The script is 413,001 characters, and the bound is that size plus about 1,000.
-		expect(script.length).toBeLessThan(414_000);
+		// The script is 421,634 characters, and the bound is that size plus about 950.
+		expect(script.length).toBeLessThan(422_580);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {
