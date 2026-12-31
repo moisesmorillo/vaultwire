@@ -37,6 +37,15 @@ function onPhone(rule: StyleRule): boolean {
 }
 
 describe("list parts in the component sheet", () => {
+	it("hides the note of the page totals on a phone from the eye only, so the first row starts higher", () => {
+		const phone = declarationsOf(".vw-metrics+.vw-note", PHONE);
+		expect(phone).toContain("position:absolute");
+		expect(phone).toContain("clip-path:inset(50%)");
+		// The note stays in the page for a screen reader.
+		expect(phone).not.toContain("display:none");
+		expect(declarationsOf(".vw-metrics+.vw-note")).not.toContain("position");
+	});
+
 	it("is a part of each bundle, before the fallback rules", () => {
 		expect(COMPONENTS_CSS).toContain(LISTS_CSS);
 		expect(COMPONENTS_CSS.indexOf(LISTS_CSS)).toBeLessThan(
