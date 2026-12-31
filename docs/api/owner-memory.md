@@ -23,12 +23,14 @@ The routes sit behind Cloudflare Access and follow the rules of [Owner console](
 - An applied action answers `200` with the new `owner_revision`.
 - A request from another origin gets `403`. A request without an Access assertion gets `401`. A missing browser cookie or CSRF header gets `400 invalid_form`. A used CSRF state gets `403 csrf_rejected`. None of them changes the memory state.
 - A refused action answers with a code and a message: `400 invalid_action` or `invalid_budget` for a body that is not valid, `404` (`alias_gone`, `project_gone`, `grant_gone`, `conflict_gone`) for an absent target, `409 project_in_use`, and `412 stale_revision` when the owner revision changed. The console then reads the state again.
+- `set_semantic_budget` needs both `daily_recalls` and `monthly_recalls` in `budget`. An absent value gets `400 invalid_budget`. It is never read as zero, because zero stops semantic recall.
 - A budget that changes semantic recall from on to off needs `confirm_zero: true`. Without it the answer is `400 confirm_zero_required`.
+- The console sends the owner revision that the owner read when a confirmation opened. It does not replace it with a newer revision.
 - Promotion has no action, because the server answers `501` for it. Record deletion is on the record routes.
 
 ### Records
 
-`GET /owner/api/v1/memory/records?scope=<project_id|general>` gives the current memory records of one scope, newest first. It is the only browser route that gives note text.
+`GET /owner/api/v1/memory/records?scope=<project_id|general>` gives the current memory records of one scope, newest first. Four browser routes give note text: this one, `POST /memory/records/preview`, `GET /memory/import` and `POST /memory/import/preview`. Each of them, and `GET /memory` with its vault paths, answers with `Cache-Control: no-store, no-transform`.
 
 - Each record has its condition, its learning, its kind, the time of its first capture and the client that wrote the live revision. A client without a name shows its client ID. The server does not store the host program of a client. The owner can name a client in `/owner/clients`.
 - The list holds only records that recall can serve: the registry, the ledger and the live file name the same revision. `suppressed` is the number of suppressed records. Their issues are on `/owner/memory`.
@@ -41,7 +43,7 @@ The owner selects memories on the records screen and deletes them in two steps:
 
 | Route | Body | Effect |
 | --- | --- | --- |
-| `POST /owner/api/v1/memory/records/preview` | `scope`, `epoch`, 1 to 64 `items` | Gives the selected memories again. It changes no record. The console shows them with the effects and one confirm button |
+| `POST /owner/api/v1/memory/records/preview` | `scope`, `epoch`, 1 to 64 `items` | Gives the selected memories again, with their condition and learning text. It changes no record. The console shows them with the effects and one confirm button |
 | `POST /owner/api/v1/memory/records/delete` | The same body | Deletes all selected memories or none. `200` with `{ "deleted": N }` |
 
 - Each item is `{ "memory_id", "ledger_rev" }`, with the ledger revision that the list showed. A new revision of the note always changes the ledger revision.
@@ -50,7 +52,10 @@ The owner selects memories on the records screen and deletes them in two steps:
 - The history keeps the old text under the retention rule of `docs/spec.md` section 12, so the owner can restore the note. A restored note does not return to recall, and an `inactive` issue names it.
 - A capture of the same fact with the same words then answers `retired`. No operation reinstates a retired record.
 - The deletion does not change the owner revision, because that revision does not cover records. The ledger row stays, so a project with deleted memories still answers `409` to `delete_project`.
-- A refusal has a code and a message: `400 invalid_selection`, `409 project_suspended`, and `412 records_changed` when a memory changed or is already deleted. A repeated confirm gets this `412`. A used CSRF state whose memories are still current gets `403 form_used`. The console then reads the list again.
+- A refusal has a code and a message: `400 invalid_selection`, `409 project_suspended`, and `412 records_changed` when a memory changed or is already deleted. A repeated confirm gets this `412`. The console then reads the list again.
+- The record routes do not use `csrf_rejected`. The order of the checks is: the selection (`400 invalid_selection`), then the records (`412 records_changed`), then the CSRF state (`403 form_used`), then the project state (`409 project_suspended`). So a repeated confirm says what is true for the memories.
+- A used, unknown, expired or absent CSRF state, or an absent browser cookie, with memories that are still current, gets `403 form_used`. The message tells the owner to select the memories again. Nothing is deleted.
+- A body larger than 16 KiB gets `400 invalid_form`.
 
 ### Import
 
@@ -69,7 +74,9 @@ The GET returns `200` with `{ "staged": N }` for all unexpired items in the gran
 - The preview binds the choices with lowercase hex SHA-256 of UTF-8 JSON `[epoch,project,[id,destination,fingerprint],...]` in item ID order. Confirmation checks the stored rows again. General memory needs its own approval.
 - Publication uses the capture writer with feed origin `owner-console`. A current match counts as duplicate. A past match counts as retired. Neither writes a note. All confirmed rows leave staging, including discards.
 - The result counts `published_project`, `published_general`, `duplicate`, `retired` and `discarded`. It contains no item text.
-- An invalid selection, a preview with a `binding`, a publication without one, and missing general approval get `400 import_invalid`. Another origin gets `403`, and a used CSRF state gets `403 import_form_used`. An unknown project gets `404` and a suspended project gets `409 import_suspended`.
+- An invalid selection, a preview with a `binding`, a publication without one, and missing general approval get `400 import_invalid`. Another origin gets `403`. An unknown project gets `404` and a suspended project gets `409 import_suspended`, also on the list read.
+- The import routes do not use `csrf_rejected`. A used, unknown or expired CSRF state gets `403 import_form_used`. An absent state header or browser cookie gets `400 invalid_form`. A publication with a used state and a binding that no longer matches gets `412 import_changed` first.
+- The preview returns the condition and learning text of each selected item. The list and the preview give `expires_at` in Unix milliseconds.
 - A changed epoch or binding, expiry or a missing item gets `412 import_changed`, including a repeated confirmation after success. A capture limit gets `507 import_capacity` with the limit name. A storage failure gets `503`. No refusal changes staging or memory.
 
 ## Console credential
