@@ -33,9 +33,19 @@ export const OBSIDIAN_HOST_TOKENS = [
  * break falls inside a number. A capacity bar is a `progress` element. Its fill takes the text
  * color of the bar, so one rule for each state colors it in each engine. They hold no selector of the scope. {@link renderPluginStylesheet} scopes them.
  * They read colors only through the tokens.
+ *
+ * A settings tab is a `button`, so the Obsidian button rules also select it. Obsidian styles a
+ * pressed button with `button:not(.clickable-icon).mobile-tap` and a focused one with
+ * `button:focus-visible`, and a theme can style `:hover` the same way. Each of these has two
+ * classes and one element, which is more than the tab rule of the design system has. The tab
+ * rules here have four classes, so each state of a tab keeps the shape of the design system: no
+ * button shadow, no button height and no movement. `mobile-tap` is the class that Obsidian
+ * sets on a touched button, so it gets the pressed background.
  */
 const PLUGIN_PARTS_CSS = `.vw-plug-title{margin:0 0 4px}
 .vw-tabpanel{padding-top:4px}
+.vw-plug .vw-tabs .vw-tab,.vw-plug .vw-tabs .vw-tab:is(:hover,:active,:focus-visible,.mobile-tap){height:auto;box-shadow:none;transform:none;filter:none}
+.vw-plug .vw-tabs .vw-tab.mobile-tap{background:var(--vw-ice)}
 .vw-hero-copy{min-width:0;overflow-wrap:anywhere;display:grid;gap:3px}
 .vw-hero-copy small{color:var(--vw-muted);font-size:var(--vw-text-sm)}
 .vw-plug .vw-btn{min-height:var(--input-height,30px);padding:var(--size-4-1,4px) var(--size-4-3,12px);font-size:var(--font-ui-small,13px);border-radius:var(--button-radius,var(--vw-radius-md))}

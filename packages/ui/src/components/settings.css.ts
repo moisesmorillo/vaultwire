@@ -1,6 +1,13 @@
 /**
  * Settings surface of the plugin: status hero, tab panels and setting rows. Its narrow layout
  * follows the width of its own container, because Obsidian decides the width of the pane.
+ *
+ * The tab row has one layout for each width: the tabs share the row in equal parts, and the
+ * label is in the center. No width condition changes that layout. A narrow container only makes
+ * the label smaller. A cell is never narrower than its label, so in a row that is too narrow for
+ * equal parts a long label gets more width and does not cover the next tab. The hover, pressed and selected states fill the whole cell. The top corners
+ * take a radius token, and the bottom stays square, so the selected line spans the cell. Only a
+ * device with a real pointer gets the hover state, because a touch screen keeps it after a tap.
  * @packageDocumentation
  */
 
@@ -12,6 +19,10 @@ export const SETTINGS_CSS = `.vw-plug{container-type:inline-size;min-width:0;col
 .vw-plug .vw-btn--primary{flex-shrink:0}
 .vw-plug .vw-between{flex-wrap:wrap}
 .vw-plug .vw-h1{font-size:clamp(23px,2vw,30px);line-height:1.2;letter-spacing:-.035em}
+.vw-plug .vw-tabs{gap:0}
+.vw-plug .vw-tab{flex:1 1 0;text-align:center;padding-inline:6px;background:none;border-radius:var(--vw-radius-sm) var(--vw-radius-sm) 0 0;transition:background-color var(--vw-ease),color var(--vw-ease)}
+@media (hover:hover){.vw-plug .vw-tab:hover{background:var(--vw-wash);color:var(--vw-fg)}}
+.vw-plug .vw-tab:active{background:var(--vw-ice);color:var(--vw-fg)}
 .vw-hero{padding:20px;margin:22px 0 15px;position:relative;overflow:hidden;background:linear-gradient(118deg,var(--vw-side),var(--vw-ice) 65%,var(--vw-wash));border-radius:18px}
 .vw-hero .vw-dial{width:68px}
 .vw-hero .vw-row{gap:17px;min-width:0}
@@ -30,11 +41,9 @@ export const SETTINGS_CSS = `.vw-plug{container-type:inline-size;min-width:0;col
 .vw-panel-list{margin:8px 0;padding:0;list-style:none;display:grid;gap:4px;font:var(--vw-text-sm)/1.55 var(--vw-font-mono);color:var(--vw-muted);overflow-wrap:anywhere}
 @container (max-width:640px){.vw-hero .vw-dial{width:54px}
 .vw-hero{padding:15px}
-.vw-tabs{gap:15px}
 .vw-setting{flex-wrap:wrap}
 .vw-setting>div:first-child{min-width:min(230px,100%)}}
-@container (max-width:480px){.vw-tabs{gap:0}
-.vw-tab{flex:1;min-width:0;text-align:center;padding-inline:6px;font-size:var(--vw-text-sm)}
+@container (max-width:480px){.vw-tab{font-size:var(--vw-text-sm)}
 .vw-setting{gap:8px}
 .vw-setting>div:first-child{min-width:min(165px,100%)}
 .vw-setting small{font-size:var(--vw-text-xs)}

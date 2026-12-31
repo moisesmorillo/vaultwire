@@ -250,15 +250,59 @@ describe("bundles", () => {
 			expect(() => renderPluginCss(bad), bad).toThrow(/host token/i);
 	});
 
-	it("gives each tab of a narrow settings view an equal part of the width", () => {
-		// With the label width only, the pressed background of a tab on a phone stops at the
-		// text, and the first and the last tab sit against the edges.
-		const narrow = /@container \(max-width:480px\)\{(.*?)\}\}/s.exec(
-			COMPONENTS_CSS,
-		)?.[1];
-		expect(narrow).toContain(".vw-tabs{gap:0}");
-		expect(narrow).toMatch(/\.vw-tab\{[^}]*flex:1[^}]*text-align:center/);
-		expect(narrow).not.toContain("space-between");
+	it("gives each tab of the settings view an equal part of the width at each width", () => {
+		// With the label width only, the tabs sit together at the left of a wide pane, and the
+		// background of a hovered or pressed tab stops at the text.
+		const rules = listRules(COMPONENTS_CSS);
+		/** Joined declarations of the rules with this selector outside each condition. */
+		const base = (selector: string) =>
+			rules
+				.filter((rule) => rule.selector === selector)
+				.filter((rule) => rule.conditions.length === 0)
+				.map((rule) => rule.declarations)
+				.join(";");
+		expect(base(".vw-plug .vw-tabs")).toContain("gap:0");
+		const tab = base(".vw-plug .vw-tab");
+		expect(tab).toContain("flex:1 1 0");
+		// A cell is never narrower than its label, so a long label cannot cover the next tab.
+		expect(tab).not.toContain("min-width");
+		expect(tab).toContain("text-align:center");
+		// One rule: no width condition changes the layout of the row. Only the font size may.
+		const conditional = rules
+			.filter((rule) => rule.conditions.length > 0)
+			.filter((rule) => /\.vw-tabs?(?::[a-z-]+)?$/.test(rule.selector))
+			.filter((rule) => !rule.selector.includes("vw-tabs--"));
+		for (const rule of conditional)
+			expect(rule.declarations, rule.selector).toMatch(
+				/^(?:font-size:var\(--vw-text-(?:sm|xs)\)|background:var\(--vw-wash\);color:var\(--vw-fg\))$/,
+			);
+	});
+
+	it("gives each state of a settings tab one shape for the whole cell", () => {
+		const rules = listRules(COMPONENTS_CSS);
+		/** Declarations of one selector, with the conditions around its rule. */
+		const find = (selector: string) =>
+			rules.find((rule) => rule.selector === selector);
+		// The top corners take a radius token. The bottom stays square on the selected line.
+		expect(find(".vw-plug .vw-tab")?.declarations).toContain(
+			"border-radius:var(--vw-radius-sm) var(--vw-radius-sm) 0 0",
+		);
+		// A touch screen keeps the hover state after a tap, so only a real pointer gets it.
+		const hover = find(".vw-plug .vw-tab:hover");
+		expect(hover?.conditions).toEqual(["@media (hover:hover)"]);
+		expect(hover?.declarations).toBe(
+			"background:var(--vw-wash);color:var(--vw-fg)",
+		);
+		const pressed = find(".vw-plug .vw-tab:active");
+		expect(pressed?.conditions).toEqual([]);
+		expect(pressed?.declarations).toContain("background:var(--vw-ice)");
+		// No state changes the box of the cell, so a tab never moves against the others.
+		for (const rule of rules.filter((item) =>
+			/^\.vw-plug \.vw-tab:/.test(item.selector),
+		))
+			expect(rule.declarations, rule.selector).not.toMatch(
+				/(?:^|;)(?:padding|margin|height|min-height|border(?:-width|-bottom)?|border-radius|flex)[:-]/,
+			);
 	});
 
 	it("lets the plugin select each theme on its own root", () => {

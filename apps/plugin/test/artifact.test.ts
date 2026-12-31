@@ -171,6 +171,34 @@ describe("production plugin artifact", () => {
 		);
 	});
 
+	it("keeps the Obsidian button look out of each state of a settings tab", () => {
+		const styles = readFileSync(resolve(outputDirectory, "styles.css"), "utf8");
+		// Obsidian styles a pressed button with `button:not(.clickable-icon).mobile-tap` and a
+		// focused one with `button:focus-visible`. A theme can do the same for `:hover`. Each of
+		// these selectors has two classes and one element, so the tab rules need more classes.
+		const reset =
+			".vaultwire-ui .vw-plug .vw-tabs .vw-tab,.vaultwire-ui .vw-plug .vw-tabs .vw-tab:is(:hover,:active,:focus-visible,.mobile-tap){height:auto;box-shadow:none;transform:none;filter:none}";
+		expect(styles).toContain(reset);
+		expect(styles).toContain(
+			".vaultwire-ui .vw-plug .vw-tabs .vw-tab.mobile-tap{background:var(--vw-ice)}",
+		);
+		// Each rule that gives a tab a background has at least three classes.
+		const tabBackgrounds = listSelectors(styles).filter((selector) =>
+			/\.vw-plug [^,]*\.vw-tab(?:[:.][^ ]*)?$/.test(selector),
+		);
+		expect(tabBackgrounds.length).toBeGreaterThan(3);
+		for (const selector of tabBackgrounds)
+			expect(
+				(selector.match(/\.[a-z]/g) ?? []).length,
+				selector,
+			).toBeGreaterThanOrEqual(3);
+		// The layout of the row has no width condition in the shipped file.
+		expect(styles).toContain(".vaultwire-ui .vw-plug .vw-tabs{gap:0}");
+		expect(styles).not.toMatch(
+			/@container[^{]*\{[^@]*\.vw-tabs?\{[^}]*(?:flex|gap)/,
+		);
+	});
+
 	it("keeps the stylesheet text out of the script bundle", async () => {
 		await buildPlugin();
 		const bundle = readFileSync(resolve(outputDirectory, "main.js"), "utf8");
