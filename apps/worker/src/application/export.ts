@@ -10,6 +10,7 @@ import {
 	ExportOperationResultSchema,
 	MAX_EXPORT_FILE_COUNT,
 } from "@vaultwire/protocol";
+import { exportArchiveRemovedBefore } from "@worker/application/export-retention";
 
 export { MAX_EXPORT_FILE_COUNT } from "@vaultwire/protocol";
 
@@ -42,13 +43,6 @@ export const EXPORT_STEP_SOURCE_READS = 16;
 export const EXPORT_INTERVAL_MS = 60 * 60 * 1000;
 /** Count of schedule intervals without a complete export after which the owner must look. */
 export const EXPORT_STALE_INTERVALS = 3;
-/**
- * Age at which the bucket lifecycle rule deletes an archive, in milliseconds: 15 days. The rule
- * is in the infrastructure repository, not in this code. A complete export older than this has
- * no archive. The Worker deletes no archive and no complete export row. It deletes a failed
- * row at the same age, because a failed row has no archive.
- */
-export const EXPORT_ARCHIVE_RETENTION_MS = 15 * 24 * 60 * 60 * 1000;
 /**
  * Longest time that an active export can stay without progress, in milliseconds: six hours.
  * Progress is a saved checkpoint or an attached upload. An active export without progress for
@@ -262,7 +256,7 @@ export interface PackedExportRepository {
 	/**
 	 * Give one page of runs in each state with the completed totals.
 	 * `now` is the time of the read in milliseconds: it decides which archives the bucket rule
-	 * removed ({@link EXPORT_ARCHIVE_RETENTION_MS}).
+	 * removed (`isExportArchiveRetained`).
 	 */
 	listResultPage(
 		request: ExportListPageRequest,
@@ -522,7 +516,8 @@ export class PackedExportService {
 		try {
 			await this.recoverStalled(now);
 			await this.repository.pruneFailed(
-				now - EXPORT_ARCHIVE_RETENTION_MS,
+				// A failed row has no archive, so it goes at the age at which an archive goes.
+				exportArchiveRemovedBefore(now),
 				EXPORT_FAILED_PRUNE_BATCH,
 			);
 			await this.repository.compactFinished(EXPORT_COMPACT_BATCH);
