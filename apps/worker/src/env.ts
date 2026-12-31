@@ -13,6 +13,11 @@ interface WorkerBindings {
 	ACCESS_AUDIENCE?: string;
 	OWNER_SUBJECT?: string;
 	/**
+	 * Lets the Vault start a cleanup of unused blobs each night only when it equals `"on"`. Any
+	 * other value, or absence, means that only the owner starts a cleanup.
+	 */
+	BLOB_GC_AUTOMATIC?: string;
+	/**
 	 * Optional MCP `serverInfo.title` for this deployment. Trimmed. Empty, whitespace-only, or
 	 * longer than 100 UTF-16 code units after trimming means the default "Vaultwire".
 	 */

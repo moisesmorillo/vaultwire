@@ -1,4 +1,4 @@
-import { BlobGcService } from "@worker/application/blob-gc";
+import { BLOB_GC_GRACE_MS, BlobGcService } from "@worker/application/blob-gc";
 import { describe, expect, it, vi } from "vitest";
 
 const hash = "a".repeat(64);
@@ -213,7 +213,7 @@ describe("blob garbage collection", () => {
 		};
 		const storage = {
 			list: vi.fn(async () => ({
-				objects: [{ hash, size: 13 }],
+				objects: [{ hash, size: 13, uploadedAt: 0 }],
 				cursor: null,
 			})),
 			delete: vi.fn(),
@@ -225,5 +225,65 @@ describe("blob garbage collection", () => {
 		expect(repository.markAndAdvance).not.toHaveBeenCalled();
 		expect(repository.clear).not.toHaveBeenCalled();
 		expect(storage.delete).not.toHaveBeenCalled();
+	});
+
+	it("never selects an object that the bucket received less than 24 hours before", async () => {
+		const now = 10 * BLOB_GC_GRACE_MS;
+		const settled = { hash, size: 13 };
+		const page = {
+			objects: [
+				{ ...settled, uploadedAt: now - BLOB_GC_GRACE_MS },
+				{
+					hash: "b".repeat(64),
+					size: 17,
+					uploadedAt: now - BLOB_GC_GRACE_MS + 1,
+				},
+				{ hash: "c".repeat(64), size: 19, uploadedAt: now },
+				{ hash: "d".repeat(64), size: 23, uploadedAt: Number.NaN },
+			],
+			cursor: null,
+		};
+		const status = {
+			phase: "marking" as const,
+			marked_count: 0,
+			marked_bytes: 0,
+			delete_state: "idle" as const,
+			failure: null,
+		};
+		const repository = {
+			preview: vi.fn(async (objects: readonly { size: number }[]) => ({
+				count: objects.length,
+				bytes: objects.reduce((sum, { size }) => sum + size, 0),
+			})),
+			start: vi.fn(),
+			runState: vi.fn(async () => ({
+				runId: "11111111-1111-4111-8111-111111111111",
+				phase: "marking" as const,
+				cursor: null,
+			})),
+			markAndAdvance: vi.fn(async () => true),
+			recordInventoryFailure: vi.fn(),
+			claimDeleteBatch: vi.fn(),
+			recordFailure: vi.fn(),
+			clear: vi.fn(),
+			finish: vi.fn(),
+			status: vi.fn(async () => status),
+		};
+		const objects = { list: vi.fn(async () => page), delete: vi.fn() };
+		const service = new BlobGcService(repository, objects, () => now);
+
+		// The preview, the start of the owner and a continuation use the same filter.
+		expect(await service.preview()).toEqual({ count: 1, bytes: 13 });
+		await service.startBatch();
+		await service.collectBatch();
+		expect(repository.markAndAdvance).toHaveBeenCalledTimes(2);
+		for (const call of repository.markAndAdvance.mock.calls)
+			expect(call).toEqual([
+				"11111111-1111-4111-8111-111111111111",
+				null,
+				[settled],
+				null,
+			]);
+		expect(objects.delete).not.toHaveBeenCalled();
 	});
 });

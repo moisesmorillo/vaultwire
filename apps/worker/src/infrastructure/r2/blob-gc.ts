@@ -1,5 +1,5 @@
 import type {
-	BlobGcObject,
+	BlobGcListedObject,
 	BlobGcObjectStore,
 } from "@worker/application/blob-gc";
 
@@ -11,9 +11,12 @@ export class R2BlobGcStore implements BlobGcObjectStore {
 	/** Bind the existing private bucket without exposing archive keys to GC. */
 	constructor(private readonly bucket: R2Bucket) {}
 
-	/** Read one R2 page under `blobs/`; other prefixes, including backups, stay excluded. */
+	/**
+	 * Read one R2 page under `blobs/`, with the upload time of each object in Unix milliseconds.
+	 * Other prefixes, including backups, stay excluded.
+	 */
 	async list(cursor: string | null): Promise<{
-		objects: readonly BlobGcObject[];
+		objects: readonly BlobGcListedObject[];
 		cursor: string | null;
 	}> {
 		const page = await this.bucket.list({
@@ -29,7 +32,17 @@ export class R2BlobGcStore implements BlobGcObjectStore {
 		const objects = page.objects.flatMap((object) => {
 			const match = /^blobs\/([0-9a-f]{64})$/.exec(object.key);
 			return match && Number.isSafeInteger(object.size) && object.size >= 0
-				? [{ hash: match[1] ?? "", size: object.size }]
+				? [
+						{
+							hash: match[1] ?? "",
+							size: object.size,
+							// Without a valid upload time the object counts as new.
+							uploadedAt:
+								object.uploaded instanceof Date
+									? object.uploaded.getTime()
+									: Number.NaN,
+						},
+					]
 				: [];
 		});
 		return { objects, cursor: page.truncated ? (page.cursor ?? null) : null };
