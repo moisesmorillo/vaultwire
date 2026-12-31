@@ -250,6 +250,17 @@ describe("bundles", () => {
 			expect(() => renderPluginCss(bad), bad).toThrow(/host token/i);
 	});
 
+	it("gives each tab of a narrow settings view an equal part of the width", () => {
+		// With the label width only, the pressed background of a tab on a phone stops at the
+		// text, and the first and the last tab sit against the edges.
+		const narrow = /@container \(max-width:480px\)\{(.*?)\}\}/s.exec(
+			COMPONENTS_CSS,
+		)?.[1];
+		expect(narrow).toContain(".vw-tabs{gap:0}");
+		expect(narrow).toMatch(/\.vw-tab\{[^}]*flex:1[^}]*text-align:center/);
+		expect(narrow).not.toContain("space-between");
+	});
+
 	it("lets the plugin select each theme on its own root", () => {
 		const css = renderPluginCss();
 		for (const theme of THEMES)
