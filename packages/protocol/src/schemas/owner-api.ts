@@ -123,6 +123,12 @@ export const OwnerApiRenameRequestSchema = z
 	.object({ name: z.string().trim().min(1).max(80) })
 	.strict();
 
+/**
+ * Body of a change without parameters: revoke, remove, export start and blob collection. The
+ * object must be empty, so a request with a condition that the route does not know is refused.
+ */
+export const OwnerApiEmptyRequestSchema = z.object({}).strict();
+
 /** Body of each successful change that has no other result. */
 export const OwnerApiDoneSchema = z.object({ ok: z.literal(true) }).strict();
 
@@ -206,16 +212,41 @@ export const OwnerApiMemorySchema = z
 	})
 	.strict();
 
-/**
- * Body of `POST /memory/actions`: one owner action at the owner revision that the screen showed.
- * `confirm_zero` approves a budget that turns semantic recall off.
- */
-export const OwnerApiMemoryActionRequestSchema = z
+/** One owner action with the zero budget confirmation, after the check of its body. */
+const MemoryActionRequestBodySchema = z
 	.object({
 		action: MemoryOwnerActionSchema,
 		confirm_zero: z.boolean().default(false),
 	})
 	.strict();
+
+/**
+ * Tell if a raw request body states both values of a semantic budget, or is not a budget
+ * action. The budget schema gives 0 to an absent value, and 0 turns semantic work off, so the
+ * owner must state both.
+ */
+function statesBothBudgetValues(raw: unknown): boolean {
+	const action = (raw as { action?: unknown } | null)?.action as
+		| { action?: unknown; budget?: unknown }
+		| null
+		| undefined;
+	if (action?.action !== "set_semantic_budget") return true;
+	const budget = action.budget as Record<string, unknown> | null | undefined;
+	return ["daily_recalls", "monthly_recalls"].every(
+		(name) => typeof budget?.[name] === "number",
+	);
+}
+
+/**
+ * Body of `POST /memory/actions`: one owner action at the owner revision that the screen showed.
+ * `confirm_zero` approves a budget that turns semantic recall off.
+ */
+export const OwnerApiMemoryActionRequestSchema = z
+	.unknown()
+	.refine(statesBothBudgetValues, {
+		message: "State the daily and the monthly budget",
+	})
+	.pipe(MemoryActionRequestBodySchema);
 
 /** Scope of memory records: a project ID or general memory. */
 const RecordScopeSchema = z.union([
@@ -365,7 +396,7 @@ export type OwnerApiBlobGc = z.infer<typeof OwnerApiBlobGcSchema>;
 export type OwnerApiMemory = z.infer<typeof OwnerApiMemorySchema>;
 /** One owner action with the zero budget confirmation, before validation defaults. */
 export type OwnerApiMemoryActionRequest = z.input<
-	typeof OwnerApiMemoryActionRequestSchema
+	typeof MemoryActionRequestBodySchema
 >;
 /** Current records of one memory scope. */
 export type OwnerApiMemoryRecords = z.infer<typeof OwnerApiMemoryRecordsSchema>;

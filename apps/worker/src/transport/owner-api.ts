@@ -21,6 +21,7 @@ import {
 	OwnerApiClientGrantsSchema,
 	OwnerApiCsrfSchema,
 	OwnerApiDoneSchema,
+	OwnerApiEmptyRequestSchema,
 	type OwnerApiErrorCode,
 	OwnerApiErrorSchema,
 	OwnerApiExportsSchema,
@@ -197,8 +198,48 @@ export async function authorizeChange(
 }
 
 /**
+ * Tell if a JSON text names one member two times in the same object, at any depth. `JSON.parse`
+ * keeps the last value of a repeated name, so the checked value could differ from the value
+ * that another parser reads. `text` must be valid JSON. Two names are equal after the decoding
+ * of their escapes.
+ */
+export function hasDuplicateMember(text: string): boolean {
+	/** Member names of each open object. An open array holds `null`. */
+	const open: (Set<string> | null)[] = [];
+	let expectsName = false;
+	for (let index = 0; index < text.length; index += 1) {
+		const character = text[index];
+		if (character === '"') {
+			let end = index + 1;
+			while (text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+			const names = open.at(-1);
+			if (expectsName && names) {
+				const name = JSON.parse(text.slice(index, end + 1)) as string;
+				if (names.has(name)) return true;
+				names.add(name);
+				expectsName = false;
+			}
+			index = end;
+		} else if (character === "{") {
+			open.push(new Set());
+			expectsName = true;
+		} else if (character === "[") {
+			open.push(null);
+			expectsName = false;
+		} else if (character === "}" || character === "]") {
+			open.pop();
+			expectsName = false;
+		} else if (character === ",") {
+			expectsName = open.at(-1) instanceof Set;
+		}
+	}
+	return false;
+}
+
+/**
  * Read the JSON object body of a change, at most `limit` bytes. `null` for another content type,
- * a body past the limit, invalid UTF-8, invalid JSON, or a value that is not a plain object.
+ * a body past the limit, invalid UTF-8, invalid JSON, a value that is not a plain object, or an
+ * object that names one member two times at any depth.
  */
 export async function readJsonBody(
 	request: Request,
@@ -236,12 +277,12 @@ export async function readJsonBody(
 			bytes.set(chunk, offset);
 			offset += chunk.byteLength;
 		}
-		const parsed: unknown = JSON.parse(
-			new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-		);
+		const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		const parsed: unknown = JSON.parse(text);
 		return parsed !== null &&
 			typeof parsed === "object" &&
-			!Array.isArray(parsed)
+			!Array.isArray(parsed) &&
+			!hasDuplicateMember(text)
 			? (parsed as Record<string, unknown>)
 			: null;
 	} catch {
@@ -284,19 +325,24 @@ export async function consumeCsrf(
  * Run the common start of a change: origin, owner, JSON body of at most `limit` bytes, then the
  * CSRF state. `400` for a malformed body, header or cookie, and `403` for a rejected state.
  * `available` is `false` when the gateway of the route is absent. That check comes before the
- * body, as on the retired pages.
+ * body, as on the retired pages. `schema` checks the body before the state is consumed. A change
+ * without parameters gives `OwnerApiEmptyRequestSchema`, so a body with a condition that the
+ * route does not support never runs the change.
  */
 export async function beginChange(
 	context: OwnerApiContext,
 	registry: OwnerApiRegistryResolver,
 	available = true,
 	limit = API_BODY_LIMIT,
+	schema?: z.ZodType,
 ): Promise<{ call: OwnerApiCall; body: Record<string, unknown> } | Response> {
 	const call = await authorizeChange(context);
 	if (call instanceof Response) return call;
 	if (!available) return apiRefusal.unavailable();
 	const body = await readJsonBody(call.request, limit);
 	if (!body || !readCsrf(call.request)) return apiRefusal.invalidForm();
+	if (schema && !schema.safeParse(body).success)
+		return apiRefusal.invalidForm();
 	if (!(await consumeCsrf(call, registry))) return apiRefusal.csrfRejected();
 	return { call, body };
 }
@@ -462,7 +508,13 @@ export function registerOwnerApiRoutes(
 	app.post(
 		path("/clients/:clientId/remove"),
 		guarded(async (context) => {
-			const begun = await beginChange(context, registry);
+			const begun = await beginChange(
+				context,
+				registry,
+				true,
+				API_BODY_LIMIT,
+				OwnerApiEmptyRequestSchema,
+			);
 			if (begun instanceof Response) return begun;
 			const { call } = begun;
 			const removed = await removeClient(
@@ -483,7 +535,13 @@ export function registerOwnerApiRoutes(
 	app.post(
 		path("/clients/:clientId/revoke"),
 		guarded(async (context) => {
-			const begun = await beginChange(context, registry);
+			const begun = await beginChange(
+				context,
+				registry,
+				true,
+				API_BODY_LIMIT,
+				OwnerApiEmptyRequestSchema,
+			);
 			if (begun instanceof Response) return begun;
 			const { call } = begun;
 			// The CSRF call already spent one external call of this request.
@@ -570,6 +628,8 @@ export function registerOwnerApiRoutes(
 				context,
 				registry,
 				gateways.exports !== undefined,
+				API_BODY_LIMIT,
+				OwnerApiEmptyRequestSchema,
 			);
 			if (begun instanceof Response) return begun;
 			const { call } = begun;
@@ -618,6 +678,8 @@ export function registerOwnerApiRoutes(
 				context,
 				registry,
 				gateways.blobGc !== undefined,
+				API_BODY_LIMIT,
+				OwnerApiEmptyRequestSchema,
 			);
 			if (begun instanceof Response) return begun;
 			const { call } = begun;

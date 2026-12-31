@@ -7,23 +7,16 @@
 import style from "@vaultwire/console/dist/console.css.txt";
 import script from "@vaultwire/console/dist/console.js.txt";
 import { TEXTS } from "@vaultwire/console/texts";
-import {
-	isLocaleId,
-	isThemeId,
-	LOCALE_COOKIE,
-	type LocaleId,
-	negotiateLocale,
-	THEME_COOKIE,
-	translate,
-} from "@vaultwire/ui";
+import { type LocaleId, translate } from "@vaultwire/ui";
 import type { Env } from "@worker/env";
 import { verifyOwnerAccess } from "@worker/infrastructure/auth/access";
 import { BRAND_ICON_ICO_PATH } from "@worker/transport/brand-assets";
 import {
 	isCanonicalOwnerOrigin,
 	noStoreText,
-	readCookie,
 } from "@worker/transport/owner-http";
+import { escapeHtml } from "@worker/transport/pages/html";
+import { readPagePreferences } from "@worker/transport/pages/preferences";
 import type { Context, Hono } from "hono";
 
 /**
@@ -32,6 +25,12 @@ import type { Context, Hono } from "hono";
  */
 export const OWNER_APP_POLICY =
 	"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/**
+ * Cache rule of the console document. `no-transform` stops an edge feature that rewrites a
+ * document, for example to hide e-mail addresses with a script that the policy would refuse.
+ */
+export const OWNER_APP_CACHE = "no-store, no-transform";
 
 /** Cache rule of a file whose path carries the digest of its content. The owner alone caches it. */
 const IMMUTABLE = "private, max-age=31536000, immutable";
@@ -89,34 +88,6 @@ function readAssets(): Promise<OwnerAppAssets> {
 }
 
 /**
- * Select the interface language of a request: the `vw-locale` cookie when it names a registered
- * language, else the `Accept-Language` header. Neither value is trusted.
- */
-export function requestLocale(request: Request): LocaleId {
-	const cookie = readCookie(request, LOCALE_COOKIE);
-	return isLocaleId(cookie)
-		? (cookie as LocaleId)
-		: negotiateLocale(request.headers.get("accept-language"));
-}
-
-/**
- * Give the theme of the `vw-theme` cookie when it names a registered theme. `null` lets the
- * stylesheet follow the color scheme of the system. The cookie is not trusted.
- */
-export function requestTheme(request: Request): string | null {
-	const cookie = readCookie(request, THEME_COOKIE);
-	return isThemeId(cookie) ? cookie : null;
-}
-
-/** Escape a catalog text for HTML text content. */
-function escapeText(value: string): string {
-	return value
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;");
-}
-
-/**
  * Build the console document. `theme` and `locale` must be registered ids, because they enter
  * attributes. The document sets them on the root element, so the first paint is correct.
  */
@@ -126,8 +97,8 @@ export function renderOwnerApp(
 	theme: string | null,
 ): string {
 	const themeAttribute = theme ? ` data-vw-theme="${theme}"` : "";
-	const title = escapeText(translate(TEXTS, locale, "app.title"));
-	const noscript = escapeText(translate(TEXTS, locale, "app.noscript"));
+	const title = escapeHtml(translate(TEXTS, locale, "app.title"));
+	const noscript = escapeHtml(translate(TEXTS, locale, "app.noscript"));
 	return `<!doctype html><html lang="${locale}"${themeAttribute}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark light"><title>${title}</title><link rel="icon" href="${BRAND_ICON_ICO_PATH}"><link rel="stylesheet" href="/owner/assets/${files.style.name}"><script type="module" src="/owner/assets/${files.script.name}"></script></head><body><div id="app"></div><noscript><p class="vw-state">${noscript}</p></noscript></body></html>`;
 }
 
@@ -154,16 +125,14 @@ export async function serveOwnerApp(
 ): Promise<Response> {
 	const refusal = await refuseRead(context);
 	if (refusal) return refusal;
-	const html = renderOwnerApp(
-		await readAssets(),
-		requestLocale(context.req.raw),
-		requestTheme(context.req.raw),
-	);
+	// The shared reader of the static pages: only a registered theme or language passes.
+	const { locale, theme } = readPagePreferences(context.req.raw.headers);
+	const html = renderOwnerApp(await readAssets(), locale, theme);
 	return new Response(html, {
 		headers: {
 			"content-type": "text/html; charset=utf-8",
 			"content-security-policy": OWNER_APP_POLICY,
-			"cache-control": "no-store",
+			"cache-control": OWNER_APP_CACHE,
 			"x-content-type-options": "nosniff",
 			"x-frame-options": "DENY",
 			"referrer-policy": "no-referrer",

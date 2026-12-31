@@ -211,7 +211,7 @@ it("lists items as inert data, counts only pending projects and publishes a pars
 	expect(await pending()).toEqual({ [projectId]: 2 });
 	const page = await open();
 	expect(page.status).toBe(200);
-	expect(page.headers.get("cache-control")).toBe("no-store");
+	expect(page.headers.get("cache-control")).toBe("no-store, no-transform");
 	expect(page.headers.get("content-type")).toBe(
 		"application/json; charset=utf-8",
 	);
