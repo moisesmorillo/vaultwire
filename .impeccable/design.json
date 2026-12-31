@@ -1,0 +1,254 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-31T12:05:22Z",
+  "title": "Design System: Vaultwire",
+  "extensions": {
+    "colorMeta": {
+      "bg": {
+        "role": "neutral",
+        "displayName": "Page",
+        "canonical": "#05111e"
+      },
+      "side": {
+        "role": "neutral",
+        "displayName": "Sidebar tint",
+        "canonical": "#0b3450"
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Panel",
+        "canonical": "#102435"
+      },
+      "fg": {
+        "role": "neutral",
+        "displayName": "Text",
+        "canonical": "#edf5ff"
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Secondary text",
+        "canonical": "#9eb4c9"
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Accent",
+        "canonical": "#72e2f9"
+      },
+      "info": {
+        "role": "tertiary",
+        "displayName": "Info",
+        "canonical": "#72e2f9"
+      },
+      "highlight": {
+        "role": "tertiary",
+        "displayName": "Highlight",
+        "canonical": "#c5a6ff"
+      },
+      "success": {
+        "role": "tertiary",
+        "displayName": "Success",
+        "canonical": "#70e5c2"
+      },
+      "warning": {
+        "role": "tertiary",
+        "displayName": "Warning",
+        "canonical": "#ffc48c"
+      },
+      "danger": {
+        "role": "tertiary",
+        "displayName": "Danger",
+        "canonical": "#ffacae"
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "The one heading of a page."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "A section of a page."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "A panel, a dialog, an empty state."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Default text."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "A field label, a column head, a secondary line."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "A time, an identifier, a path, a line of note text."
+      }
+    },
+    "shadows": [
+      {
+        "name": "glass",
+        "value": "inset 0 1px 0 rgb(255 255 255/.09), 0 8px 28px rgb(0 0 0/.03)",
+        "purpose": "A panel in the page."
+      },
+      {
+        "name": "dialog",
+        "value": "inset 0 1px 0 rgb(255 255 255/.09), 0 30px 80px rgb(0 0 0/.33)",
+        "purpose": "A layer above the page."
+      },
+      {
+        "name": "sidebar",
+        "value": "inset -2px 0 5px rgb(255 255 255/.09), inset -1px 0 1px rgb(255 255 255/.26), 6px 0 26px rgb(0 0 0/.07)",
+        "purpose": "The one lit edge of the frame."
+      },
+      {
+        "name": "segment",
+        "value": "0 1px 4px rgb(0 0 0/.13)",
+        "purpose": "The pressed option of a segmented control."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": ".15s",
+        "purpose": "The transition of a control. It stops with prefers-reduced-motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "drawer",
+        "value": "1050px"
+      },
+      {
+        "name": "phone",
+        "value": "700px"
+      },
+      {
+        "name": "small-phone",
+        "value": "370px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one main action of a view.",
+      "html": "<div class=\"ds-root\"><button class=\"ds-btn ds-btn-primary\">Approve access</button></div>",
+      "css": ".ds-root{--vw-bg:#05111e;--vw-panel:#102435;--vw-fg:#edf5ff;--vw-muted:#9eb4c9;--vw-accent:#72e2f9;--vw-danger:#ffacae;--vw-success:#70e5c2;--vw-hair:color-mix(in srgb,#edf5ff 14%,transparent);--vw-edge:color-mix(in srgb,#9eb4c9 72%,transparent);--vw-wash:color-mix(in srgb,#edf5ff 6%,transparent);--vw-ice:color-mix(in srgb,#72e2f9 12%,transparent);font:15px/1.45 -apple-system,BlinkMacSystemFont,Inter,'Segoe UI',Arial,sans-serif;color:var(--vw-fg);background:var(--vw-bg);padding:16px}.ds-btn{cursor:pointer;background:none;border:0;display:inline-flex;align-items:center;gap:9px;padding:9px 12px;border-radius:10px;font:inherit;color:inherit;transition:background .15s}.ds-btn:hover{background:var(--vw-wash)}.ds-btn:active{transform:translateY(1px)}.ds-btn:focus-visible{outline:2px solid var(--vw-accent);outline-offset:2px}.ds-btn-primary{background:var(--vw-fg);color:var(--vw-bg);font-weight:600;padding:8px 16px}.ds-btn-primary:hover{background:var(--vw-accent)}"
+    },
+    {
+      "name": "Outline Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "A secondary action with a hairline border.",
+      "html": "<div class=\"ds-root\"><button class=\"ds-btn ds-btn-outline\">Download</button></div>",
+      "css": ".ds-root{--vw-bg:#05111e;--vw-panel:#102435;--vw-fg:#edf5ff;--vw-muted:#9eb4c9;--vw-accent:#72e2f9;--vw-danger:#ffacae;--vw-success:#70e5c2;--vw-hair:color-mix(in srgb,#edf5ff 14%,transparent);--vw-edge:color-mix(in srgb,#9eb4c9 72%,transparent);--vw-wash:color-mix(in srgb,#edf5ff 6%,transparent);--vw-ice:color-mix(in srgb,#72e2f9 12%,transparent);font:15px/1.45 -apple-system,BlinkMacSystemFont,Inter,'Segoe UI',Arial,sans-serif;color:var(--vw-fg);background:var(--vw-bg);padding:16px}.ds-btn{cursor:pointer;background:none;border:0;display:inline-flex;align-items:center;gap:9px;padding:9px 12px;border-radius:10px;font:inherit;color:inherit;transition:background .15s}.ds-btn:hover{background:var(--vw-wash)}.ds-btn:active{transform:translateY(1px)}.ds-btn:focus-visible{outline:2px solid var(--vw-accent);outline-offset:2px}.ds-btn-outline{border:1px solid var(--vw-hair);background:var(--vw-wash)}.ds-btn-outline:hover{background:var(--vw-ice)}"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "A destructive action, after a confirmation that names the target.",
+      "html": "<div class=\"ds-root\"><button class=\"ds-btn ds-btn-danger\">Revoke</button></div>",
+      "css": ".ds-root{--vw-bg:#05111e;--vw-panel:#102435;--vw-fg:#edf5ff;--vw-muted:#9eb4c9;--vw-accent:#72e2f9;--vw-danger:#ffacae;--vw-success:#70e5c2;--vw-hair:color-mix(in srgb,#edf5ff 14%,transparent);--vw-edge:color-mix(in srgb,#9eb4c9 72%,transparent);--vw-wash:color-mix(in srgb,#edf5ff 6%,transparent);--vw-ice:color-mix(in srgb,#72e2f9 12%,transparent);font:15px/1.45 -apple-system,BlinkMacSystemFont,Inter,'Segoe UI',Arial,sans-serif;color:var(--vw-fg);background:var(--vw-bg);padding:16px}.ds-btn{cursor:pointer;background:none;border:0;display:inline-flex;align-items:center;gap:9px;padding:9px 12px;border-radius:10px;font:inherit;color:inherit;transition:background .15s}.ds-btn:hover{background:var(--vw-wash)}.ds-btn:active{transform:translateY(1px)}.ds-btn:focus-visible{outline:2px solid var(--vw-accent);outline-offset:2px}.ds-btn-danger{border:1px solid color-mix(in srgb,var(--vw-danger) 45%,transparent);background:color-mix(in srgb,var(--vw-danger) 5%,transparent);color:var(--vw-danger)}.ds-btn-danger:hover{background:color-mix(in srgb,var(--vw-danger) 10%,transparent)}"
+    },
+    {
+      "name": "Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "A text field with the edge border.",
+      "html": "<div class=\"ds-root\"><label class=\"ds-field\"><span>Folder</span><input class=\"ds-input\" placeholder=\"Projects/\"></label></div>",
+      "css": ".ds-root{--vw-bg:#05111e;--vw-panel:#102435;--vw-fg:#edf5ff;--vw-muted:#9eb4c9;--vw-accent:#72e2f9;--vw-danger:#ffacae;--vw-success:#70e5c2;--vw-hair:color-mix(in srgb,#edf5ff 14%,transparent);--vw-edge:color-mix(in srgb,#9eb4c9 72%,transparent);--vw-wash:color-mix(in srgb,#edf5ff 6%,transparent);--vw-ice:color-mix(in srgb,#72e2f9 12%,transparent);font:15px/1.45 -apple-system,BlinkMacSystemFont,Inter,'Segoe UI',Arial,sans-serif;color:var(--vw-fg);background:var(--vw-bg);padding:16px}.ds-field{display:grid;gap:6px}.ds-field>span{font-size:13px;color:var(--vw-muted)}.ds-input{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid var(--vw-edge);background:var(--vw-wash);color:var(--vw-fg);font:inherit;font-size:16px}.ds-input::placeholder{color:var(--vw-muted)}.ds-input:focus-visible{outline:2px solid var(--vw-accent);outline-offset:2px}"
+    },
+    {
+      "name": "Status Chip",
+      "kind": "chip",
+      "refersTo": "button",
+      "description": "A state as a dot and a word. The variant changes the text color only.",
+      "html": "<div class=\"ds-root\"><span class=\"ds-chip ds-chip-success\">Active</span> <span class=\"ds-chip ds-chip-danger\">Revoked</span></div>",
+      "css": ".ds-root{--vw-bg:#05111e;--vw-panel:#102435;--vw-fg:#edf5ff;--vw-muted:#9eb4c9;--vw-accent:#72e2f9;--vw-danger:#ffacae;--vw-success:#70e5c2;--vw-hair:color-mix(in srgb,#edf5ff 14%,transparent);--vw-edge:color-mix(in srgb,#9eb4c9 72%,transparent);--vw-wash:color-mix(in srgb,#edf5ff 6%,transparent);--vw-ice:color-mix(in srgb,#72e2f9 12%,transparent);font:15px/1.45 -apple-system,BlinkMacSystemFont,Inter,'Segoe UI',Arial,sans-serif;color:var(--vw-fg);background:var(--vw-bg);padding:16px}.ds-chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--vw-muted);padding:3px 9px;border-radius:20px;border:1px solid var(--vw-hair);white-space:nowrap}.ds-chip:before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor}.ds-chip-success{color:var(--vw-success)}.ds-chip-danger{color:var(--vw-danger)}"
+    },
+    {
+      "name": "Glass Panel",
+      "kind": "card",
+      "refersTo": "dialog",
+      "description": "A raised surface: hairline border, faint gradient and a solid background.",
+      "html": "<div class=\"ds-root\"><div class=\"ds-glass\"><strong>Backup</strong><p>The last export is complete.</p></div></div>",
+      "css": ".ds-root{--vw-bg:#05111e;--vw-panel:#102435;--vw-fg:#edf5ff;--vw-muted:#9eb4c9;--vw-accent:#72e2f9;--vw-danger:#ffacae;--vw-success:#70e5c2;--vw-hair:color-mix(in srgb,#edf5ff 14%,transparent);--vw-edge:color-mix(in srgb,#9eb4c9 72%,transparent);--vw-wash:color-mix(in srgb,#edf5ff 6%,transparent);--vw-ice:color-mix(in srgb,#72e2f9 12%,transparent);font:15px/1.45 -apple-system,BlinkMacSystemFont,Inter,'Segoe UI',Arial,sans-serif;color:var(--vw-fg);background:var(--vw-bg);padding:16px}.ds-glass{padding:21px 24px;border:1px solid var(--vw-hair);border-radius:16px;background:linear-gradient(135deg,var(--vw-wash),transparent 42%),var(--vw-panel);box-shadow:inset 0 1px 0 rgb(255 255 255/.09),0 8px 28px rgb(0 0 0/.03)}.ds-glass p{margin:6px 0 0;color:var(--vw-muted);font-size:14px}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Quiet Instrument",
+    "overview": "**Creative North Star: \"The Quiet Instrument\"**\n\nVaultwire is an instrument that one expert owner reads. It shows the state of a vault and of each client that touches it. The surfaces are dark glass on a plain page, with thin hairlines and one accent color.\n\nColor marks a state or a selection. It does not decorate. The owner rejected a generic dashboard look. The system has no grid of identical cards, no tag-style label above a heading and no row of badges.\n\nThree surfaces use the same tokens:",
+    "keyCharacteristics": [
+      "Glass surfaces with a hairline border, on a plain page background.",
+      "One accent for focus, selection and links. Five state colors that also work as text.",
+      "System fonts. Tight tracking on headings, tabular numbers in data.",
+      "A touch target of 44 px and a visible focus ring on each control.",
+      "Each interface text exists in English and in Spanish."
+    ],
+    "rules": [
+      {
+        "name": "The No Literal Rule",
+        "body": "A component style holds no color literal. It reads each color through a token, so a theme controls each color. `packages/ui/test/bundles.test.ts` fails on a literal.",
+        "section": "colors"
+      },
+      {
+        "name": "The Text Contrast Rule",
+        "body": "In each theme, each text color meets WCAG AA (4.5) on `bg`, on `panel` and on glass. A state tint behind text of the same state stays at 10 percent or below. `packages/ui/test/themes.test.ts` measures it.",
+        "section": "colors"
+      },
+      {
+        "name": "The Edge Rule",
+        "body": "The border of a form control uses `--vw-edge` and has a contrast of 3 or more with the surface around it.",
+        "section": "colors"
+      },
+      {
+        "name": "The Stacked Table Rule",
+        "body": "On a phone a table uses `.vw-table--stack`. Each row becomes a block, the head stays for a screen reader only, and each cell names itself with `data-label`. Do not hide a column with `display: none` to make a table fit.",
+        "section": "layout"
+      },
+      {
+        "name": "The Whole Word Rule",
+        "body": "A table cell breaks between words (`overflow-wrap: break-word`). Only an identifier breaks at any character: `code`, `.vw-wrap` and the small line of `.vw-cell-main`. A table button does not wrap.",
+        "section": "layout"
+      },
+      {
+        "name": "The Neutral Shadow Rule",
+        "body": "A shadow is black or white at a low opacity, with an offset. No blurred color glow without an offset, and no halo that fades a theme color to transparent. The page background is plain.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do read each color through a `--vw-` token.",
+      "Do give each control a target of 44 px on a touch device and a visible focus ring.",
+      "Do use `.vw-table--stack` with `data-label` cells for a table on a phone.",
+      "Do open a detail as a dialog at 1050 px and below, and beside the list above it.",
+      "Do name the target in the confirmation of a destructive action, and use `.vw-btn--danger` for it.",
+      "Do make Deny the default action of a consent page, and leave the delete permission clear at the start.",
+      "Do show a path with each hidden character and each lost space as a visible code.",
+      "Do write each interface text in the catalog of its surface, in English and in Spanish.",
+      "Do keep the solid background of a blurred surface and the reduced-motion rule.",
+      "Do show only data that the server has."
+    ],
+    "donts": [
+      "Do not put a color literal in a component style.",
+      "Do not use `overflow-wrap: anywhere` on a table cell.",
+      "Do not hide a table column on a phone to make the table fit.",
+      "Do not build a grid of identical cards, put a tag-style label above a heading, or line up many badges.",
+      "Do not use a blurred color glow, a color halo or a gradient page background.",
+      "Do not put a colored divider on one side of a row or a card.",
+      "Do not lower the opacity of text to show a state. Use a state color.",
+      "Do not name a bare element in a rule of the plugin bundle.",
+      "Do not show an invented metric, percentage or history."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "b5ec3e34a93b3a935c5aecd1db21ca7a514dd7a6b18117ca31a0a40a32b5e48e"
+  }
+}
