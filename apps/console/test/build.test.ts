@@ -36,7 +36,8 @@ describe("console build", () => {
 		expect(script.includes("idempotency_key")).toBe(false);
 		// The list pattern, the paging and the help texts of OAB-127.1 added about 10,000 characters, and the measurement history schemas about 3,000.
 		// The memory list of OAB-127.9 added about 10,000: the row menu, the project search, the import section, the record detail window and their texts in two languages.
-		expect(script.length).toBeLessThan(340_000);
+		// The corrections of OAB-127.9 and the Activity filters of OAB-127 brought the script to 343,748 characters.
+		expect(script.length).toBeLessThan(346_000);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {
