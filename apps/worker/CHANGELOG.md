@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.33.2](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.33.1...worker-v2.33.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **worker:** capture an export with many pruned text files (OAB-126) ([74b8303](https://github.com/moisesmorillo/vaultwire/commit/74b83036bddb41b2b7cbee365bbc26eba218fbef))
+
 ## [2.33.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.33.0...worker-v2.33.1) (2026-12-31)
 
 
