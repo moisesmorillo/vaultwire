@@ -83,29 +83,37 @@ describe("console routes", () => {
 		});
 	});
 
+	/** A fixed clock for the routes of the measurement table: half past an hour. */
+	const NOW = Date.UTC(2026, 5, 15, 10, 30);
+	/** Length of one hour in milliseconds. */
+	const HOUR = 3_600_000;
+	/** End of the range of a history read at {@link NOW}: the end of the current hour. */
+	const TO = Date.UTC(2026, 5, 15, 11);
+	/** Read the route of a measurements URL at {@link NOW}. */
+	const measure = (search: string) =>
+		parseRoute("/owner/measurements", search, NOW);
+
 	it("reads the table view of the measurements with its filter, its page and its open hour", () => {
-		const route = parseRoute(
-			"/owner/measurements",
-			"?range=30d&view=table&requests=1&before=1798624800000&size=100&hour=1798621200000",
-		);
+		const before = TO - 100 * HOUR;
+		const earlier = TO - 50 * HOUR;
+		const hour = TO - 120 * HOUR;
+		const search = `?range=30d&view=table&requests=1&before=${before}&trail=0.${earlier}&size=100&hour=${hour}`;
+		const route = measure(search);
 		expect(route).toEqual({
 			screen: "measurements",
 			range: "30d",
 			view: "table",
 			requests: true,
-			before: 1798624800000,
+			before,
+			trail: [0, earlier],
 			size: 100,
-			hour: 1798621200000,
+			hour,
 		});
-		expect(routeHref(route)).toBe(
-			"/owner/measurements?range=30d&view=table&requests=1&before=1798624800000&size=100&hour=1798621200000",
-		);
+		expect(routeHref(route)).toBe(`/owner/measurements${search}`);
 		// The charts are the default view, so their URL names no view.
 		for (const view of ["charts", "list", ""])
-			expect(parseRoute("/owner/measurements", `?view=${view}`)).toEqual({
-				screen: "measurements",
-			});
-		expect(parseRoute("/owner/measurements", "?view=table")).toEqual({
+			expect(measure(`?view=${view}`)).toEqual({ screen: "measurements" });
+		expect(measure("?view=table")).toEqual({
 			screen: "measurements",
 			view: "table",
 		});
@@ -115,9 +123,8 @@ describe("console routes", () => {
 	});
 
 	it("keeps the filter and the row count of the table for the charts, and drops its page and its open hour", () => {
-		const route = parseRoute(
-			"/owner/measurements",
-			"?requests=1&before=1798624800000&size=100&hour=1798621200000",
+		const route = measure(
+			`?requests=1&before=${TO - 5 * HOUR}&trail=0&size=100&hour=${TO - 3 * HOUR}`,
 		);
 		expect(route).toEqual({
 			screen: "measurements",
@@ -129,21 +136,124 @@ describe("console routes", () => {
 		expect(
 			routeHref({
 				screen: "measurements",
-				before: 1798624800000,
-				hour: 1798621200000,
+				before: TO - 5 * HOUR,
+				trail: [0],
+				hour: TO - 3 * HOUR,
 			}),
 		).toBe("/owner/measurements");
 	});
 
-	it("ignores a table filter, page or hour that is not of the contract", () => {
-		for (const bad of ["0", "-1", "1.5", "abc", "true", "01"])
-			expect(
-				parseRoute(
-					"/owner/measurements",
-					`?view=table&requests=${bad}&before=${bad}&hour=${bad}&size=${bad}`,
-				),
-				bad,
-			).toEqual({ screen: "measurements", view: "table" });
+	it("reads the hours of the measurement table at the two ends of the range", () => {
+		// The newest hour of the range is the current hour, and the oldest one starts the range.
+		for (const hour of [TO - HOUR, TO - 24 * HOUR])
+			expect(measure(`?view=table&hour=${hour}`)).toEqual({
+				screen: "measurements",
+				view: "table",
+				hour,
+			});
+		// A page starts below its cursor, so the cursor is above the oldest hour.
+		for (const before of [TO - HOUR, TO - 23 * HOUR])
+			expect(measure(`?view=table&before=${before}`)).toEqual({
+				screen: "measurements",
+				view: "table",
+				before,
+			});
+		expect(measure(`?range=7d&view=table&hour=${TO - 168 * HOUR}`)).toEqual({
+			screen: "measurements",
+			range: "7d",
+			view: "table",
+			hour: TO - 168 * HOUR,
+		});
+	});
+
+	it("uses the default for each value of the measurement table that is not of the contract", () => {
+		const good = TO - 3 * HOUR;
+		const table = { screen: "measurements", view: "table" };
+		const cases: [string, string, object][] = [
+			// Malformed numbers.
+			...["0", "-1", "1.5", "abc", "true", "01", " 5", "1e12", ""].flatMap(
+				(bad): [string, string, object][] => [
+					[`hour ${bad}`, `?view=table&hour=${bad}`, table],
+					[`before ${bad}`, `?view=table&before=${bad}`, table],
+					[`size ${bad}`, `?view=table&size=${bad}`, table],
+					[`requests ${bad}`, `?view=table&requests=${bad}`, table],
+					[
+						`trail ${bad}`,
+						// `0` alone is a trail: the first page. A trail of two has it in a bad place.
+						`?view=table&before=${good}&trail=${bad}.${bad}`,
+						{
+							...table,
+							before: good,
+						},
+					],
+				],
+			),
+			// A number that a date cannot hold, and the largest safe whole number.
+			["hour above each date", "?view=table&hour=8640000000000001", table],
+			["hour max safe", "?view=table&hour=9007199254740991", table],
+			["before max safe", "?view=table&before=9007199254740991", table],
+			["hour too long", "?view=table&hour=99999999999999999999", table],
+			// Not at a whole hour.
+			["hour inside an hour", `?view=table&hour=${good + 1}`, table],
+			["before inside an hour", `?view=table&before=${good + 60_000}`, table],
+			// In the future.
+			["hour in the future", `?view=table&hour=${TO}`, table],
+			["hour tomorrow", `?view=table&hour=${TO + 24 * HOUR}`, table],
+			["before in the future", `?view=table&before=${TO}`, table],
+			// Before the range that the screen reads.
+			["hour before 24 hours", `?view=table&hour=${TO - 25 * HOUR}`, table],
+			[
+				"before at the oldest hour",
+				`?view=table&before=${TO - 24 * HOUR}`,
+				table,
+			],
+			[
+				"hour before 7 days",
+				`?range=7d&view=table&hour=${TO - 169 * HOUR}`,
+				{ ...table, range: "7d" },
+			],
+			["hour at the epoch", `?view=table&hour=${HOUR}`, table],
+			// A name that occurs two times.
+			["two hours", `?view=table&hour=${good}&hour=${good}`, table],
+			["two cursors", `?view=table&before=${good}&before=${good}`, table],
+			["two sizes", "?view=table&size=100&size=100", table],
+			["two filters", "?view=table&requests=1&requests=1", table],
+			["two views", "?view=table&view=table", { screen: "measurements" }],
+			["two ranges", "?range=7d&range=30d&view=table", table],
+			// A view that does not exist.
+			["view Table", "?view=Table", { screen: "measurements" }],
+			// A trail that is not the cursors of earlier pages, newest first after the first page.
+			...[
+				`${good}`,
+				`0.${good - HOUR}`,
+				`0.${TO}`,
+				`${good + HOUR}.0`,
+				"0.0",
+				`0.${good + 2 * HOUR}.${good + 3 * HOUR}`,
+				`0.${good + HOUR + 1}`,
+			].map((trail): [string, string, object] => [
+				`trail ${trail}`,
+				`?view=table&before=${good}&trail=${trail}`,
+				{ ...table, before: good },
+			]),
+			["trail without a cursor", "?view=table&trail=0", table],
+			[
+				"trail that is too long",
+				`?range=30d&view=table&before=${TO - 100 * HOUR}&trail=${["0", ...Array.from({ length: 20 }, (_, index) => String(TO - (index + 1) * HOUR))].join(".")}`,
+				{ ...table, range: "30d", before: TO - 100 * HOUR },
+			],
+		];
+		for (const [name, search, route] of cases)
+			expect(measure(search), name).toEqual(route);
+	});
+
+	it("gives a table URL with a bad hour no value that a date format can refuse", () => {
+		for (const bad of ["9007199254740991", "8640000000000001", "-1", "x"]) {
+			const route = measure(`?view=table&hour=${bad}&before=${bad}`);
+			if (route.screen !== "measurements") throw new Error("another screen");
+			expect(route.hour, bad).toBeUndefined();
+			expect(route.before, bad).toBeUndefined();
+		}
 	});
 
 	it("reads the filters, the range and the open change of the activity screen", () => {
