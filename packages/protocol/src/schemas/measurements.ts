@@ -366,7 +366,11 @@ const MeasurementHourFieldsSchema = z
 /** Validated field values of one hour before the cross-field checks. */
 type MeasurementHourFields = z.infer<typeof MeasurementHourFieldsSchema>;
 
-/** Add an issue when the start, the client counts or the bucket counts of an hour disagree. */
+/**
+ * Add an issue when the start, the client counts or the bucket counts of an hour disagree. It
+ * also refuses an hour without an observation, and a maximum outside the highest bucket that has
+ * a sample, because the longest sample is in that bucket.
+ */
 function validateMeasurementHour(
 	hour: MeasurementHourFields,
 	ctx: z.RefinementCtx,
@@ -394,11 +398,26 @@ function validateMeasurementHour(
 			path: ["clients"],
 			message: "client counts must be unique and add up to the hour counts",
 		});
+	if (hour.requests_rest + hour.requests_mcp + hour.feed_sample_count === 0)
+		ctx.addIssue({
+			code: "custom",
+			path: ["requests_rest"],
+			message: "an hour must hold one observation or more",
+		});
 	let samples = 0;
-	for (const count of hour.feed_bucket_counts) samples += count;
+	let highest = -1;
+	for (const [index, count] of hour.feed_bucket_counts.entries()) {
+		samples += count;
+		if (count > 0) highest = index;
+	}
+	const above = MEASUREMENT_HISTORY_LATENCY_BOUNDS_MS[highest - 1] ?? -1;
+	const atMost =
+		MEASUREMENT_HISTORY_LATENCY_BOUNDS_MS[highest] ?? Number.MAX_SAFE_INTEGER;
 	if (
 		samples !== hour.feed_sample_count ||
-		(hour.feed_max_ms === null) !== (hour.feed_sample_count === 0)
+		(hour.feed_max_ms === null) !== (hour.feed_sample_count === 0) ||
+		(hour.feed_max_ms !== null &&
+			(hour.feed_max_ms <= above || hour.feed_max_ms > atMost))
 	)
 		ctx.addIssue({
 			code: "custom",
@@ -410,7 +429,9 @@ function validateMeasurementHour(
 /**
  * One UTC hour of observations, stored as one row of the `measurement_hours` table. The request
  * counts of the named clients plus the `other` counts equal the hour counts. The bucket counts
- * add up to the sample count. The schema refuses each other value.
+ * add up to the sample count, and the maximum is in the highest bucket that has a sample. An
+ * hour holds one observation or more. The schema refuses each other value, so a read reports
+ * such a row as unknown.
  */
 export const MeasurementHourSchema = MeasurementHourFieldsSchema.superRefine(
 	validateMeasurementHour,
@@ -512,7 +533,8 @@ const MeasurementHistoryObservedHourSchema = z
 				/**
 				 * A value that the nearest-rank 95th percentile of the hour does not exceed: the
 				 * upper bound of its bucket, or the maximum when that is smaller. `null` without
-				 * a sample.
+				 * a sample. Also `null` when that percentile is in the last bucket, which has no
+				 * upper bound. Then only `max` bounds it.
 				 */
 				p95_upper_bound: CountSchema.nullable(),
 				bucket_counts: HistoryBucketCountsSchema,
