@@ -370,6 +370,73 @@ describe("native conditional text storage", () => {
 		});
 	});
 
+	it("keeps a delete possible when the database limit refuses a create and an update", async () => {
+		const limits = {
+			databaseAlertBytes: 1,
+			databaseLimitBytes: Number.MAX_SAFE_INTEGER,
+			liveFileLimit: 10_000,
+			historyPressureLimitBytes: Number.MAX_SAFE_INTEGER,
+			blobAlertBytes: 1,
+		};
+		await withTextStore(
+			async (fixture) => {
+				const path = "notes/full.md";
+				await seedLiveTextState(fixture.storage, { path, content: "before" });
+				// The database is exactly at its limit: the admission check refuses from equality.
+				limits.databaseLimitBytes = fixture.storage.sql.databaseSize;
+				expect(
+					await commitMutation(
+						fixture,
+						await putIntent("notes/new.md", "x", { kind: "absent" }),
+						"x",
+						"database-limit-create",
+					),
+				).toEqual({ ok: false, failure: { kind: "capacity_exceeded" } });
+				expect(
+					await commitMutation(
+						fixture,
+						await putIntent(path, "after", {
+							kind: "match",
+							etag: formatETag(TEXT_FIXTURE_EPOCH, 1),
+						}),
+						"after",
+						"database-limit-update",
+					),
+				).toEqual({ ok: false, failure: { kind: "capacity_exceeded" } });
+				const deletion = TextMutationIntentSchema.parse({
+					op: "delete",
+					epoch: TEXT_FIXTURE_EPOCH,
+					paths: [path],
+					precondition: {
+						kind: "match",
+						etag: formatETag(TEXT_FIXTURE_EPOCH, 1),
+					},
+					payload_hash: EMPTY_PAYLOAD_HASH,
+					size: 0,
+				});
+				// The limit is now below the database size. The delete writes its feed row, its
+				// tombstone revision and its receipt in the room above the limit.
+				limits.databaseLimitBytes = 1;
+				expect(
+					await commitMutation(
+						fixture,
+						deletion,
+						undefined,
+						"database-limit-delete",
+					),
+				).toMatchObject({ ok: true, response: { body: { deleted: true } } });
+				expect(
+					fixture.storage.sql
+						.exec("SELECT deleted, rev FROM files WHERE path = ?", path)
+						.toArray(),
+				).toEqual([{ deleted: 1, rev: 2 }]);
+			},
+			undefined,
+			undefined,
+			limits,
+		);
+	});
+
 	it("rolls back every publication row when real native growth crosses a small database limit", async () => {
 		const limits = {
 			databaseAlertBytes: 1,

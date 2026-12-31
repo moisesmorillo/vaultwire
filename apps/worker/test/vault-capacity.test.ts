@@ -20,6 +20,7 @@ import {
 	SQLITE_CAPACITY_LIMITS,
 	SqliteCapacityPolicy,
 } from "@worker/infrastructure/sqlite/capacity";
+import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
 import type { TextStoreFixture } from "@worker/test-fixtures/text-files";
 import {
 	captureTextStoreState,
@@ -28,6 +29,7 @@ import {
 	TEXT_FIXTURE_EPOCH,
 	withTextStore,
 } from "@worker/test-fixtures/text-files";
+import { drizzle } from "drizzle-orm/durable-sqlite";
 import { describe, expect, it } from "vitest";
 
 /** Reserve, authorize, and commit one valid history command through native SQLite. */
@@ -194,6 +196,38 @@ describe("SQLite capacity observations", () => {
 			FileOperationDenied,
 		);
 		expect(() => policyAt(91).assertPublishedSize(tx, deletion)).not.toThrow();
+	});
+
+	it("admits a publication one byte below the database limit and refuses it at the exact limit", async () => {
+		await withTextStore(async ({ storage }) => {
+			const limits = {
+				databaseAlertBytes: 70,
+				databaseLimitBytes: 90,
+				liveFileLimit: 3,
+				historyPressureLimitBytes: 45,
+				blobAlertBytes: 40,
+			};
+			const put: OperationDescriptor = {
+				op: "put",
+				epoch: TEXT_FIXTURE_EPOCH,
+				paths: ["notes/a.md"],
+				precondition: { kind: "absent" },
+			};
+			const db = drizzle(storage, { schema: vaultSchema });
+			/** Run the admission check at one exact database size with the real file count. */
+			const admit = (databaseSize: number, op: "put" | "delete" = "put") =>
+				db.transaction((tx) =>
+					new SqliteCapacityPolicy(
+						{ sql: { databaseSize } } as unknown as DurableObjectStorage,
+						limits,
+					).assertCanPublish(tx, { ...put, op }),
+				);
+			expect(() => admit(89)).not.toThrow();
+			expect(() => admit(90)).toThrow(FileOperationDenied);
+			expect(() => admit(91)).toThrow(FileOperationDenied);
+			expect(() => admit(90, "delete")).not.toThrow();
+			expect(() => admit(10_000_000_000, "delete")).not.toThrow();
+		});
 	});
 
 	it("counts deterministic UTF-8 JSON payload bytes and null values", () => {
