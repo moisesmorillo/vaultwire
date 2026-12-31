@@ -15,6 +15,7 @@ import {
 	runs,
 	thinTicks,
 	timeTicks,
+	tipLeft,
 } from "@console/charts/scale";
 import { measurementHistory } from "@console/test-fixtures/data";
 import type { MeasurementHistoryHour } from "@vaultwire/protocol";
@@ -45,7 +46,14 @@ function observed(
 			sample_count: latency ? 8 : 0,
 			max: latency?.max ?? null,
 			p95_upper_bound: latency?.p95 ?? null,
-			bucket_counts: NO_BUCKETS,
+			// Each sample is in the bucket of the p95, as an answer of the server can have it.
+			bucket_counts: latency
+				? buckets({
+						[latency.p95 === null
+							? BOUNDS.length
+							: BOUNDS.findIndex((bound) => bound >= (latency.p95 ?? 0))]: 8,
+					})
+				: NO_BUCKETS,
 		},
 	};
 }
@@ -90,9 +98,6 @@ describe("history range", () => {
 	});
 });
 
-/** Hour of the day of an instant, as the UTC clock shows it. */
-const utcHour = (start: number) => new Date(start).getUTCHours();
-
 /** Bucket bounds of the synthetic history, in milliseconds. */
 const BOUNDS = [
 	5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 30_000,
@@ -136,7 +141,7 @@ describe("latency of a drawn bin", () => {
 			const measured = binSlots(
 				hourSlots(answer),
 				size,
-				utcHour,
+				"UTC",
 				answer.latency_bucket_upper_bounds_ms,
 				HOUR,
 			).flatMap((bin) => (bin.latency ? [bin.latency] : []));
@@ -180,7 +185,7 @@ describe("bins of a range", () => {
 		const slots = hourSlots(
 			history(3, [observed(0, { rest: 3, mcp: 1 }, { max: 64, p95: 50 })]),
 		);
-		const bins = binSlots(slots, 1, utcHour, BOUNDS, HOUR);
+		const bins = binSlots(slots, 1, "UTC", BOUNDS, HOUR);
 		expect(bins).toHaveLength(3);
 		expect(bins[0]).toEqual({
 			start: START,
@@ -191,6 +196,7 @@ describe("bins of a range", () => {
 			rest: 3,
 			mcp: 1,
 			latency: { samples: 8, max: 64, p95: 50 },
+			full: 1,
 		});
 		expect(bins[1]).toMatchObject({ state: "absent", hours: 1, observed: 0 });
 	});
@@ -204,7 +210,7 @@ describe("bins of a range", () => {
 			hour_ms: HOUR,
 			hours,
 		} as const;
-		const bins = binSlots(hourSlots(range), 6, utcHour, BOUNDS, HOUR);
+		const bins = binSlots(hourSlots(range), 6, "UTC", BOUNDS, HOUR);
 		expect(bins.map((bin) => [bin.start - START, bin.hours])).toEqual([
 			[3 * HOUR, 3],
 			[6 * HOUR, 6],
@@ -228,7 +234,7 @@ describe("bins of a range", () => {
 				]),
 			),
 			6,
-			utcHour,
+			"UTC",
 			BOUNDS,
 			HOUR,
 		);
@@ -254,7 +260,7 @@ describe("bins of a range", () => {
 				]),
 			),
 			6,
-			utcHour,
+			"UTC",
 			BOUNDS,
 			HOUR,
 		);
@@ -272,7 +278,7 @@ describe("bins of a range", () => {
 				]),
 			),
 			6,
-			utcHour,
+			"UTC",
 			BOUNDS,
 			HOUR,
 		);
@@ -289,7 +295,7 @@ describe("bins of a range", () => {
 				]),
 			),
 			24,
-			utcHour,
+			"UTC",
 			BOUNDS,
 			HOUR,
 		);
@@ -307,7 +313,7 @@ describe("bins of a range", () => {
 				),
 			),
 			24,
-			utcHour,
+			"UTC",
 			BOUNDS,
 			HOUR,
 		);
@@ -322,7 +328,7 @@ describe("bins of a range", () => {
 
 	it("gives one bin for one hour and 30 bins for 720 hours that start at midnight", () => {
 		expect(
-			binSlots(hourSlots(history(1, [observed(0)])), 24, utcHour, BOUNDS, HOUR),
+			binSlots(hourSlots(history(1, [observed(0)])), 24, "UTC", BOUNDS, HOUR),
 		).toHaveLength(1);
 		const month = binSlots(
 			hourSlots(
@@ -334,13 +340,117 @@ describe("bins of a range", () => {
 				),
 			),
 			24,
-			utcHour,
+			"UTC",
 			BOUNDS,
 			HOUR,
 		);
 		expect(month).toHaveLength(30);
 		expect(month.every((bin) => bin.rest === 48 && bin.mcp === 24)).toBe(true);
-		expect(binSlots([], 24, utcHour, BOUNDS, HOUR)).toEqual([]);
+		expect(binSlots([], 24, "UTC", BOUNDS, HOUR)).toEqual([]);
+	});
+});
+
+/** The bins of `count` absent hours from a UTC instant, in a time zone. */
+function binsIn(timeZone: string, from: number, count: number, size: number) {
+	return binSlots(
+		hourSlots({ from, to: from + count * HOUR, hour_ms: HOUR, hours: [] }),
+		size,
+		timeZone,
+		BOUNDS,
+		HOUR,
+	);
+}
+
+describe("bins at a change of the clock", () => {
+	it("keeps one bin for each local day when the day has no midnight (America/Santiago)", () => {
+		// 2025-09-06 00:00 local is 04:00 UTC. On 2025-09-07 the clock goes from 23:59 to 01:00.
+		const days = binsIn("America/Santiago", Date.UTC(2025, 8, 6, 4), 71, 24);
+		expect(days.map((bin) => bin.hours)).toEqual([24, 23, 24]);
+		expect(days.every((bin) => bin.full === bin.hours)).toBe(true);
+		const blocks = binsIn("America/Santiago", Date.UTC(2025, 8, 6, 4), 71, 6);
+		// The first block of the short day has the hours 01:00 through 05:00.
+		expect(blocks.map((bin) => bin.hours)).toEqual([
+			6, 6, 6, 6, 5, 6, 6, 6, 6, 6, 6, 6,
+		]);
+	});
+
+	it("keeps one bin for each local day when an hour comes two times (Africa/Cairo)", () => {
+		// 2025-10-30 00:00 local is 2025-10-29 21:00 UTC. At the end of that day the clock goes
+		// back from 24:00 to 23:00, so the day has 25 hours.
+		const days = binsIn("Africa/Cairo", Date.UTC(2025, 9, 29, 21), 73, 24);
+		expect(days.map((bin) => bin.hours)).toEqual([25, 24, 24]);
+		const blocks = binsIn("Africa/Cairo", Date.UTC(2025, 9, 29, 21), 25, 6);
+		expect(blocks.map((bin) => bin.hours)).toEqual([6, 6, 6, 7]);
+	});
+
+	it("has days of 23 and 25 hours in America/New_York", () => {
+		// 2025-03-09 has 23 hours and 2025-11-02 has 25 hours. Midnight is 05:00 or 04:00 UTC.
+		expect(
+			binsIn("America/New_York", Date.UTC(2025, 2, 8, 5), 71, 24).map(
+				(bin) => bin.hours,
+			),
+		).toEqual([24, 23, 24]);
+		expect(
+			binsIn("America/New_York", Date.UTC(2025, 10, 1, 4), 73, 24).map(
+				(bin) => bin.hours,
+			),
+		).toEqual([24, 25, 24]);
+	});
+
+	it("puts an hour of the service in the local day and block of its start, in a zone at a half hour (Asia/Kolkata)", () => {
+		// 18:00 UTC is 23:30 local. That hour is the last one of its local day.
+		const days = binsIn("Asia/Kolkata", Date.UTC(2025, 5, 1, 18), 49, 24);
+		expect(days.map((bin) => bin.hours)).toEqual([1, 24, 24]);
+		expect(days[1]?.start).toBe(Date.UTC(2025, 5, 1, 19));
+		const blocks = binsIn("Asia/Kolkata", Date.UTC(2025, 5, 1, 19), 24, 6);
+		expect(blocks.map((bin) => bin.hours)).toEqual([6, 6, 6, 6]);
+	});
+});
+
+describe("a bin that the range cuts", () => {
+	it("has the hours of a complete bin as its full count, so 10 hours of a day do not read as a complete day", () => {
+		// The range starts at 14:00 UTC and ends at 10:00 UTC two days later.
+		const days = binsIn("UTC", START + 14 * HOUR, 44, 24);
+		expect(days.map((bin) => [bin.hours, bin.full])).toEqual([
+			[10, 24],
+			[24, 24],
+			[10, 24],
+		]);
+		const blocks = binsIn("UTC", START + 3 * HOUR, 17, 6);
+		expect(blocks.map((bin) => [bin.hours, bin.full])).toEqual([
+			[3, 6],
+			[6, 6],
+			[6, 6],
+			[2, 6],
+		]);
+	});
+
+	it("is complete when the range starts and ends at the edge of a bin", () => {
+		const days = binsIn("UTC", START, 48, 24);
+		expect(days.map((bin) => [bin.hours, bin.full])).toEqual([
+			[24, 24],
+			[24, 24],
+		]);
+	});
+});
+
+describe("place of the readout box", () => {
+	it("goes after the cursor in the first half of the chart and before it in the second half", () => {
+		expect(tipLeft(100, 150, 720)).toBe(112);
+		expect(tipLeft(600, 150, 720)).toBe(600 - 12 - 150);
+	});
+
+	it("stays inside the chart box when the box is narrow", () => {
+		// A phone: the box is 232 px wide in a chart of 358 px.
+		expect(tipLeft(170, 232, 358)).toBe(358 - 232);
+		expect(tipLeft(200, 232, 358)).toBe(0);
+		for (let x = 0; x <= 358; x += 7) {
+			const left = tipLeft(x, 232, 358);
+			expect(left).toBeGreaterThanOrEqual(0);
+			expect(left + 232).toBeLessThanOrEqual(358);
+		}
+		// A box wider than the chart starts at the left side.
+		expect(tipLeft(50, 400, 358)).toBe(0);
 	});
 });
 
@@ -392,7 +502,12 @@ describe("hour slots", () => {
 			]),
 		);
 		expect(slots[0]).toMatchObject({
-			latency: { samples: 8, max: 41_000, p95: null, buckets: NO_BUCKETS },
+			latency: {
+				samples: 8,
+				max: 41_000,
+				p95: null,
+				buckets: buckets({ 12: 8 }),
+			},
 		});
 		expect(slots[1]).toMatchObject({ state: "observed", latency: null });
 		expect(slots[2]).toMatchObject({ latency: { max: 64, p95: 50 } });
@@ -458,8 +573,21 @@ describe("latency scale", () => {
 	it("uses one tick for each factor of ten on a wide range, and never passes the last bound", () => {
 		const scale = latencyScale([3, 20_000], 30_000);
 		expect(scale.bottom).toBe(1);
-		expect(scale.top).toBe(30_000);
-		expect(scale.ticks).toEqual([1, 10, 100, 1_000, 10_000, 30_000]);
+		expect(scale.top).toBe(20_000);
+		expect(scale.ticks).toEqual([1, 10, 100, 1_000, 10_000, 20_000]);
+		expect(latencyScale([3, 29_000], 30_000).top).toBe(30_000);
+	});
+
+	it("ends at the smallest 1, 2 or 5 of a power of ten that is not below the longest value", () => {
+		expect(latencyScale([50, 433], 30_000).top).toBe(500);
+		expect(latencyScale([50, 120], 30_000).top).toBe(200);
+		// One value that is a power of ten: the axis ends there, and starts one power below.
+		expect(latencyScale([10_000, 10_000], 30_000)).toMatchObject({
+			bottom: 1_000,
+			top: 10_000,
+			ticks: [1_000, 2_000, 5_000, 10_000],
+		});
+		expect(latencyScale([1], 30_000)).toMatchObject({ bottom: 1, top: 10 });
 	});
 
 	it("adds a lane above the last bound for a null p95, and puts each longer value in it", () => {
@@ -498,17 +626,27 @@ describe("runs", () => {
 });
 
 describe("time ticks", () => {
-	it("marks each slot that starts at a multiple of the step of the day", () => {
+	it("marks each sixth hour of the day on a chart of hours, and the first bin of each day on a chart of larger bins", () => {
 		const day = Array.from({ length: 24 }, (_, index) => ({
 			start: START + (index + 3) * HOUR,
 		}));
-		expect(timeTicks(day, utcHour, 6)).toEqual([3, 9, 15, 21]);
-		const week = Array.from({ length: 168 }, (_, index) => ({
-			start: START + (index + 3) * HOUR,
+		expect(timeTicks(day, 1, "UTC", HOUR)).toEqual([3, 9, 15, 21]);
+		// Bins of 6 hours from 03:00: a short one, then 06:00, 12:00, 18:00, 00:00 and so on.
+		const blocks = [3, 6, 12, 18, 24, 30, 36, 42, 48].map((hour) => ({
+			start: START + hour * HOUR,
 		}));
-		expect(timeTicks(week, utcHour, 24)).toEqual([
-			21, 45, 69, 93, 117, 141, 165,
-		]);
+		expect(timeTicks(blocks, 6, "UTC", HOUR)).toEqual([4, 8]);
+		// A first bin that starts at the start of a day has a label too.
+		expect(timeTicks([{ start: START }], 24, "UTC", HOUR)).toEqual([0]);
+	});
+
+	it("marks the first bin of a day that has no midnight", () => {
+		// America/Santiago, 2025-09-07: the clock goes from 23:59 to 01:00.
+		const first = Date.UTC(2025, 8, 7, 4);
+		const hours = [-1, 0, 1].map((offset) => ({
+			start: first + offset * HOUR,
+		}));
+		expect(timeTicks(hours, 24, "America/Santiago", HOUR)).toEqual([1]);
 	});
 
 	it("drops ticks at a regular step until the labels have room", () => {

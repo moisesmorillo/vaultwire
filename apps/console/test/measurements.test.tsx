@@ -137,7 +137,10 @@ function hour(
 			sample_count: latency ? 38 : 0,
 			max: latency?.max ?? null,
 			p95_upper_bound: latency?.p95 ?? null,
-			bucket_counts: Array.from({ length: 13 }, () => 0),
+			// Each sample is in the bucket of the p95, as an answer of the server can have it.
+			bucket_counts: Array.from({ length: 13 }, (_, index) =>
+				latency && index === (latency.p95 === null ? 12 : 3) ? 38 : 0,
+			),
 		},
 		clients: [
 			{ client_id: "client-laptop", requests_rest: rest, requests_mcp: 0 },
@@ -187,14 +190,14 @@ describe("measurements screen", () => {
 
 	it("shows the numbers of today without a note about the kind of observation", async () => {
 		await mount("/owner/measurements");
-		expect(items("Today (UTC day)")).toEqual([
+		expect(items("UTC day 2026-01-15")).toEqual([
 			"REST requests 1.2K",
 			"MCP requests 290",
 			"Feed answer time (p95) 42 ms",
 			"Read slots in use 2 of 6",
 		]);
 		// The kind of observation is a diagnostic fact now, not a note below each number.
-		const today = document.querySelector('[aria-label="Today (UTC day)"]');
+		const today = document.querySelector('[aria-label="UTC day 2026-01-15"]');
 		expect(textOf(today as Element)).not.toMatch(/lower bound|observed|fresh/i);
 	});
 
@@ -213,7 +216,7 @@ describe("measurements screen", () => {
 			view.feed_latency.p95 = null;
 			delete (view as { worker_isolate?: unknown }).worker_isolate;
 		});
-		expect(items("Today (UTC day)")).toEqual([
+		expect(items("UTC day 2026-01-15")).toEqual([
 			"REST requests Unknown",
 			"MCP requests Unknown",
 			"Feed answer time (p95) Unknown",
@@ -329,7 +332,7 @@ describe("range of the history", () => {
 		);
 		expect(notice).toBeTruthy();
 		expect(allByRole("alert")).toHaveLength(0);
-		expect(items("Today (UTC day)")).toHaveLength(4);
+		expect(items("UTC day 2026-01-15")).toHaveLength(4);
 		expect(allByRole("heading", "Requests by hour")).toHaveLength(0);
 	});
 });
@@ -364,8 +367,14 @@ describe("history charts", () => {
 		// A bar of some hours says how many of its hours have data.
 		const control = reader("Requests by day");
 		await focus(control);
+		// The last day is the current one. The range cuts it, and the text says so: its hours
+		// are a part of 24, not a complete count.
 		expect(control.getAttribute("aria-valuetext")).toMatch(
-			/: REST [\d,]+, MCP [\d,]+, total [\d,]+, hours with data: \d+ of \d+$/,
+			/: REST [\d,]+, MCP [\d,]+, total [\d,]+, hours with data: \d+ of 24$/,
+		);
+		await press("ArrowLeft", control);
+		expect(control.getAttribute("aria-valuetext")).toMatch(
+			/hours with data: \d+ of 2[345]$/,
 		);
 		expect(
 			Array.from(
@@ -384,7 +393,7 @@ describe("history charts", () => {
 		).toBeGreaterThan(0);
 		expect(requests.querySelector("pattern")).toBeTruthy();
 		expect(items("Series of Feed answer time by hour")).toEqual([
-			"95 of 100 answers, at most",
+			"Time for 95 of 100 answers",
 			"Up to the slowest answer",
 		]);
 	});
@@ -395,7 +404,7 @@ describe("history charts", () => {
 		// Three observed hours have a mark. The bad hour and the 20 absent hours have none.
 		expect(requests.querySelectorAll("[data-hour]")).toHaveLength(3);
 		const table = requests.querySelector("table") as HTMLElement;
-		expect(table.classList.contains("vw-sr")).toBe(true);
+		expect(table.closest(".vw-sr")).toBeTruthy();
 		expect(textOf(table.querySelector("caption") as HTMLElement)).toBe(
 			"Requests by hour: times with data",
 		);
@@ -444,20 +453,120 @@ describe("history charts", () => {
 				crafted.querySelectorAll(".vw-legend li"),
 				(entry) => entry.textContent,
 			),
-		).toEqual(["95 of 100 answers, at most", "Up to the slowest answer"]);
+		).toEqual(["Time for 95 of 100 answers", "Up to the slowest answer"]);
 	});
 
-	it("never draws the slowest answer below the p95 line", async () => {
-		await mountFilled("full");
-		const bands = Array.from(
-			chart("Feed answer time by hour").querySelectorAll(
-				".vw-chart-svg .vw-chart-band",
-			),
+	it("draws each band from the place of the slowest answer down to the p95 line", async () => {
+		const server = fakeServer();
+		// Two hours in a row with one p95 of 50 ms. The slowest answer is 64 ms, then 400 ms.
+		server.onRead("/measurements/history", (_body, read) => {
+			const base = historyOf(read, "empty");
+			return {
+				...base,
+				hours: [
+					hour(base.to - 2 * HOUR, 5, 0, { max: 64, p95: 50 }),
+					hour(base.to - HOUR, 5, 0, { max: 400, p95: 50 }),
+				],
+			};
+		});
+		await mount("/owner/measurements", { server });
+		const latency = chart("Feed answer time by hour");
+		const [near, far] = Array.from(
+			latency.querySelectorAll(".vw-chart-svg .vw-chart-band"),
+			(band) => ({
+				top: Number(band.getAttribute("y")),
+				height: Number(band.getAttribute("height")),
+			}),
 		);
-		expect(bands.length).toBeGreaterThan(10);
-		// A band starts at the slowest answer and ends at the p95 line below it.
-		for (const band of bands)
-			expect(Number(band.getAttribute("height"))).toBeGreaterThan(0);
+		if (!near || !far) throw new Error("two bands expected");
+		// The line of the two hours is level, at the base of the two bands.
+		const line = latency
+			.querySelector(".vw-chart-svg .vw-chart-line")
+			?.getAttribute("d") as string;
+		const level = Number(/^M[\d.]+,([\d.]+)H[\d.]+V\1H[\d.]+$/.exec(line)?.[1]);
+		expect(level).toBeGreaterThan(0);
+		expect(near.top + near.height).toBeCloseTo(level, 0);
+		expect(far.top + far.height).toBeCloseTo(level, 0);
+		// A slower answer is higher on the chart: its band starts nearer to the top.
+		expect(near.height).toBeGreaterThan(1);
+		expect(far.top).toBeLessThan(near.top - 20);
+	});
+
+	it("gives a small count a bar that shows", async () => {
+		const server = fakeServer();
+		server.onRead("/measurements/history", (_body, read) => {
+			const base = historyOf(read, "empty");
+			return {
+				...base,
+				hours: [
+					hour(base.to - 2 * HOUR, 1, 1, null),
+					hour(base.to - HOUR, 5_000, 0, null),
+				],
+			};
+		});
+		await mount("/owner/measurements", { server });
+		const small = chart("Requests by hour").querySelector(
+			".vw-chart-svg g[data-hour]",
+		) as Element;
+		// One request of 5,000 is less than a tenth of a pixel. Each part still has 2 px.
+		const marks = Array.from(small.querySelectorAll(".vw-chart-bar"));
+		expect(marks).toHaveLength(2);
+		const rest = marks[0] as Element;
+		expect(Number(rest.getAttribute("height"))).toBeGreaterThanOrEqual(2);
+		expect(marks[1]?.getAttribute("d")).toMatch(/^M/);
+	});
+
+	it("keeps the table for a screen reader out of the layout, so it never widens the page", async () => {
+		await mountFilled("full");
+		for (const title of ["Requests by hour", "Feed answer time by hour"]) {
+			const table = chart(title).querySelector("table") as HTMLElement;
+			// A table grows to its content and ignores a width. The box around it does not.
+			expect(table.classList.contains("vw-sr")).toBe(false);
+			expect(table.parentElement?.tagName).toBe("DIV");
+			expect(table.parentElement?.classList.contains("vw-sr")).toBe(true);
+		}
+	});
+
+	it("selects the bar under a tap, and keeps it when the pointer of a touch leaves", async () => {
+		await mountCrafted();
+		const control = reader("Requests by hour");
+		/** Send a pointer event of a touch at a horizontal place. */
+		const touch = async (type: string, clientX: number) => {
+			await act(async () => {
+				const event = new Event(type, { bubbles: true });
+				Object.assign(event, { clientX, pointerType: "touch" });
+				control.dispatchEvent(event);
+			});
+			await settle();
+		};
+		// Without layout a chart is 720 px wide: 52 px of axis, then 24 bars of 27.4 px.
+		const x = 52 + 7.5 * ((720 - 52 - 10) / 24);
+		await touch("pointerdown", x);
+		await touch("pointerup", x);
+		await touch("pointerleave", x);
+		expect(control.getAttribute("aria-valuenow")).toBe("7");
+		expect(document.activeElement).toBe(control);
+		expect(
+			chart("Requests by hour").querySelector(".vw-chart-tip"),
+		).toBeTruthy();
+	});
+
+	it("closes a readout that the pointer opened with Escape", async () => {
+		await mountCrafted();
+		const control = reader("Requests by hour");
+		await act(async () => {
+			const event = new Event("pointermove", { bubbles: true });
+			Object.assign(event, { clientX: 300, pointerType: "mouse" });
+			control.dispatchEvent(event);
+		});
+		await settle();
+		expect(
+			chart("Requests by hour").querySelector(".vw-chart-tip"),
+		).toBeTruthy();
+		// The control does not have the focus, so the key goes to the document.
+		expect(document.activeElement).not.toBe(control);
+		await press("Escape");
+		expect(chart("Requests by hour").querySelector(".vw-chart-tip")).toBeNull();
 	});
 
 	it("reads one hour with the keyboard: the last hour first, then each arrow moves one hour", async () => {
@@ -503,12 +612,12 @@ describe("history charts", () => {
 		const control = reader("Feed answer time by hour");
 		await focus(control);
 		expect(control.getAttribute("aria-valuetext")).toBe(
-			`${label(1)}: 95 of 100 answers at most 50 ms, slowest 64 ms, 38 answers`,
+			`${label(1)}: 95 of 100 answers took 50 ms or less, slowest 64 ms, 38 answers`,
 		);
 		await press("ArrowLeft", control);
 		await press("ArrowLeft", control);
 		expect(control.getAttribute("aria-valuetext")).toBe(
-			`${label(3)}: 95 of 100 answers at most above 30 s, slowest 41 s, 38 answers`,
+			`${label(3)}: 95 of 100 answers took more than 30 s, slowest 41 s, 38 answers`,
 		);
 		await press("ArrowLeft", control);
 		expect(control.getAttribute("aria-valuetext")).toBe(
@@ -540,8 +649,9 @@ describe("history charts", () => {
 		]);
 	});
 
-	it("says that no client made a request when the hours name none", async () => {
+	it("says that the range has no data for the clients when no hour of it is observed, and never a zero", async () => {
 		const server = fakeServer();
+		// One hour with a bad row and 23 hours without a row: no hour says that requests were zero.
 		server.onRead("/measurements/history", (_body, read) => {
 			const base = historyOf(read, "empty");
 			return {
@@ -556,9 +666,42 @@ describe("history charts", () => {
 			};
 		});
 		await mount("/owner/measurements", { server });
+		const text = textOf(chart("Requests by client"));
+		expect(text).toContain("No data for this time");
+		expect(text).not.toContain("No client made a request");
+	});
+
+	it("says that no client made a request only when an observed hour names none", async () => {
+		const server = fakeServer();
+		server.onRead("/measurements/history", (_body, read) => {
+			const base = historyOf(read, "empty");
+			return {
+				...base,
+				hours: [{ ...hour(base.to - HOUR, 0, 0, null), clients: [] }],
+			};
+		});
+		await mount("/owner/measurements", { server });
 		expect(textOf(chart("Requests by client"))).toContain(
 			"No client made a request in this range.",
 		);
+	});
+
+	it("keeps the two time charts when the read of the client counts of 30 days fails", async () => {
+		const server = fakeServer();
+		server.onRead("/measurements/history", (_body, read) =>
+			read.includes("clients=1")
+				? refused("unavailable", 503)
+				: historyOf(read, "full"),
+		);
+		await mount("/owner/measurements?range=30d", { server });
+		expect(byRole("heading", "Requests by day")).toBeTruthy();
+		expect(byRole("heading", "Feed answer time by day")).toBeTruthy();
+		// Only the chart of the clients says that its data did not load.
+		const clients = chart("Requests by client");
+		expect(textOf(clients)).toContain("The client counts did not load.");
+		expect(clients.querySelector('[role="status"]')).toBeTruthy();
+		expect(clients.querySelector(".vw-bars")).toBeNull();
+		expect(mainText()).not.toContain("The history did not load.");
 	});
 });
 
@@ -592,6 +735,24 @@ describe("storage", () => {
 			"Attachments 12.0 MB",
 		]);
 		expect(widths()).toEqual(["100%", "2.4%"]);
+	});
+
+	it("names the bar in the help of the database only when the bar shows", async () => {
+		await mount("/owner/measurements");
+		await click(help("Database"));
+		expect(tip()).toBe(
+			"Size of the database that holds the notes and their history, read when this page loaded. The bar shows the size as a part of the limit of the service.",
+		);
+	});
+
+	it("does not name a bar in the help of the database for a server that reports no limit", async () => {
+		await mountWith((view) => {
+			delete view.storage.database_limit_bytes;
+		});
+		await click(help("Database"));
+		expect(tip()).toBe(
+			"Size of the database that holds the notes and their history, read when this page loaded.",
+		);
 	});
 
 	it("shows the sizes only, and no bar, for a server that reports no limit", async () => {
@@ -633,10 +794,48 @@ describe("clients of today", () => {
 			Array.from(row.children, (cell) => textOf(cell)),
 		);
 
+	it("names the UTC day and the recorded time of the answer, and never says today", async () => {
+		// The answer is the one of the day before: the page loaded one minute after midnight UTC.
+		await mountWith((view) => {
+			/** Move an instant of the answer one day back. */
+			const before = (instant: number | null) =>
+				instant === null ? null : instant - 86_400_000;
+			view.day_start = before(view.day_start);
+			view.day_end = before(view.day_end);
+			view.observed_from = before(view.observed_from);
+			view.observed_through = before(view.observed_through);
+		});
+		expect(byRole("heading", "Clients of the UTC day")).toBeTruthy();
+		const section = byRole("heading", "Clients of the UTC day").closest(
+			"section",
+		) as HTMLElement;
+		expect(textOf(section)).toContain(
+			"UTC day 2026-01-14. Recorded from 00:01 to 12:00 UTC.",
+		);
+		expect(items("UTC day 2026-01-14")).toHaveLength(4);
+		expect(mainText()).not.toMatch(/today/i);
+	});
+
+	it("says that the time of the data is unknown for an answer without its window", async () => {
+		await mountWith((view) => {
+			view.day_start = null;
+			view.day_end = null;
+			view.observed_from = null;
+			view.observed_through = null;
+		});
+		expect(items("UTC day, date unknown")).toHaveLength(4);
+		expect(mainText()).toContain(
+			"The service did not say which time this data covers.",
+		);
+	});
+
 	it("lists each client with its name, its counts and the time between its feed requests", async () => {
 		await mount("/owner/measurements");
 		const area = document.querySelector(".vw-table-wrap") as HTMLElement;
-		expect(area.getAttribute("aria-label")).toBe("Clients today");
+		expect(area.getAttribute("aria-label")).toBe("Clients of the UTC day");
+		// A scroll area without focus hides its columns from a keyboard user.
+		expect(area.tabIndex).toBe(0);
+		expect(area.getAttribute("role")).toBe("group");
 		expect(
 			Array.from(area.querySelectorAll("thead th"), (cell) => cell.textContent),
 		).toEqual([
@@ -708,7 +907,7 @@ describe("clients of today", () => {
 		await mount("/owner/measurements");
 		await click(help("Time between feed requests, Studio laptop"));
 		expect(tip()).toBe(
-			"The shortest time between two feed requests of this client today was 4,900 ms. The longest time was 30,200 ms.",
+			"The shortest time between two feed requests of this client in this UTC day was 4,900 ms. The longest time was 30,200 ms.",
 		);
 	});
 
@@ -736,7 +935,7 @@ describe("clients of today", () => {
 			),
 		);
 		expect(tip()).toBe(
-			"The service needs two feed requests of this client today to calculate this time.",
+			"The service needs two feed requests of this client in this UTC day to calculate this time.",
 		);
 	});
 
@@ -745,7 +944,7 @@ describe("clients of today", () => {
 			view.requests.clients = [];
 		});
 		expect(mainText()).toContain(
-			"No client has a recorded request today. That does not mean zero requests.",
+			"No client has a recorded request in this UTC day. That does not mean zero requests.",
 		);
 		expect(document.querySelector(".vw-table-wrap")).toBeNull();
 	});
@@ -868,7 +1067,7 @@ describe("help of the measurements", () => {
 		expect(button.getAttribute("aria-expanded")).toBe("false");
 		await focus(button);
 		expect(tip()).toBe(
-			"Of each 100 feed answers of today, 95 were ready in this time or less. The time starts when the request arrives and ends when the answer starts. It does not include the download or the work of the plugin.",
+			"Of each 100 feed answers of this UTC day, 95 were ready in this time or less. The time starts when the request arrives and ends when the answer starts. It does not include the download or the work of the plugin.",
 		);
 		expect(button.getAttribute("aria-expanded")).toBe("true");
 		const described = button.getAttribute("aria-describedby") ?? "";
@@ -970,7 +1169,7 @@ describe("measurements in Spanish", () => {
 	it("shows the numbers with the decimal comma and the words of Spanish", async () => {
 		document.documentElement.lang = "es";
 		await mount("/owner/measurements");
-		expect(items("Hoy (día UTC)")[0]).toBe("Solicitudes REST 1,2 mil");
+		expect(items("Día UTC 2026-01-15")[0]).toBe("Solicitudes REST 1,2 mil");
 		expect(items("Almacenamiento")[0]).toBe("Base de datos 48,0 MB de 2 GB");
 		const cells = Array.from(
 			document.querySelectorAll(".vw-table-wrap tbody tr:first-child > *"),

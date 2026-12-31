@@ -70,4 +70,23 @@ describe("place of a help text", () => {
 			expect(place.left + TIP.width).toBeLessThanOrEqual(VIEW.width - 8);
 		}
 	});
+
+	it("stays inside the window at the end of the page, above a help button that is above its own", () => {
+		// The last fact of the page: no room below, and the place above covers the button
+		// of the fact before it.
+		const anchor = button(120, 760);
+		const other = button(120, 700);
+		const place = placeTip(anchor, TIP, VIEW, [other]);
+		expect(place.top).toBeGreaterThanOrEqual(8);
+		expect(place.top + TIP.height).toBeLessThanOrEqual(VIEW.height - 8);
+		expect(overlaps({ ...place, ...TIP }, other)).toBe(false);
+	});
+
+	it("stays inside the window when no place is free", () => {
+		// A window as high as the text: the text shows, and covers what it must.
+		const small = { width: 390, height: 140 };
+		const place = placeTip(button(120, 100), TIP, small, [button(120, 20)]);
+		expect(place.top).toBeGreaterThanOrEqual(8);
+		expect(place.top + TIP.height).toBeLessThanOrEqual(small.height - 8);
+	});
 });
