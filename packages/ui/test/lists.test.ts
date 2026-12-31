@@ -25,6 +25,12 @@ function declarationsOf(selector: string, condition?: string): string {
 		.join(";");
 }
 
+/** Media condition of a window above the phone layout. */
+const WIDE = "@media (min-width:701px)";
+
+/** Media condition of a device whose pointer can hover. */
+const HOVER = "@media (hover:hover)";
+
 /** Tell if a rule is a part of the phone layout. */
 function onPhone(rule: StyleRule): boolean {
 	return rule.conditions.includes(PHONE);
@@ -125,10 +131,27 @@ describe("row table", () => {
 
 	it("shows no label before a cell on a phone, and keeps each label for assistive technology", () => {
 		expect(LISTS_CSS).not.toContain("attr(data-label)");
+		// On a wide window the head names each column, so the label is absent.
+		expect(declarationsOf(".vw-cell-label")).toBe("display:none");
+		// The phone rule comes later and puts the label back in the accessibility tree. It
+		// hides the label from the eye only.
 		const label = declarationsOf(".vw-cell-label", PHONE);
+		expect(label).toContain("display:block");
 		expect(label).toContain("position:absolute");
 		expect(label).toContain("clip-path:inset(50%)");
-		expect(label).not.toContain("display:none");
+		const places = rules
+			.map((rule, index) => ({ rule, index }))
+			.filter(({ rule }) => rule.selector === ".vw-cell-label");
+		expect(places.map(({ rule }) => onPhone(rule))).toEqual([false, true]);
+		// No rule of the sheet hides the label again on a phone.
+		expect(
+			rules
+				.filter((rule) => rule.selector.includes(".vw-cell-label"))
+				.filter(onPhone)
+				.some((rule) =>
+					/display:none|visibility:hidden/.test(rule.declarations),
+				),
+		).toBe(false);
 		expect(declarationsOf(".vw-only-phone", PHONE)).toBe("display:inline");
 	});
 });
@@ -178,6 +201,12 @@ describe("paging control", () => {
 		);
 		expect(declarationsOf(".vw-paging-size")).toContain("margin-left:auto");
 	});
+
+	it("gives the size selector its own line on a phone, so the two page buttons stay on one line", () => {
+		const size = declarationsOf(".vw-paging-size", PHONE);
+		expect(size).toContain("flex:0 0 100%");
+		expect(size).toContain("margin-left:0");
+	});
 });
 
 describe("metric cards", () => {
@@ -213,11 +242,16 @@ describe("metric cards", () => {
 	it("opens the help text with the pointer, with the focus and with a touch", () => {
 		expect(declarationsOf(".vw-tip-text")).toContain("display:none");
 		for (const selector of [
-			".vw-tip:hover .vw-tip-text",
 			".vw-tip:focus-within .vw-tip-text",
 			".vw-tip.is-open .vw-tip-text",
 		])
 			expect(declarationsOf(selector), selector).toBe("display:block");
+		// A touch leaves a hover state that does not end, so only a pointer that can hover
+		// opens the text by hover.
+		expect(declarationsOf(".vw-tip:hover .vw-tip-text")).toBe("");
+		expect(declarationsOf(".vw-tip:hover .vw-tip-text", HOVER)).toBe(
+			"display:block",
+		);
 		// Escape closes it while the pointer or the focus stays.
 		expect(declarationsOf(".vw-tip.is-closed .vw-tip-text")).toBe(
 			"display:none",
@@ -235,22 +269,52 @@ describe("metric cards", () => {
 		expect(declarationsOf(".vw-tip-text")).toContain(
 			"max-width:min(300px,calc(100vw - 40px))",
 		);
-		// On a phone the text starts at the label edge, below the row of its metric.
-		expect(declarationsOf(".vw-metric .vw-tip-text", PHONE)).toBe(
-			"top:100%;left:var(--vw-cell-x);right:auto",
+	});
+
+	it("puts the help text of a phone below the complete metric row, so it covers no help button", () => {
+		// The row is the positioned box on a phone, not one metric.
+		expect(declarationsOf(".vw-metrics", PHONE)).toContain("position:relative");
+		expect(declarationsOf(".vw-metric", PHONE)).toContain("position:static");
+		expect(declarationsOf(".vw-metrics .vw-tip-text", PHONE)).toBe(
+			"top:100%;left:var(--vw-cell-x);right:var(--vw-cell-x);width:auto;max-width:none",
+		);
+		// The rule for the last metric of a wide window does not apply on a phone.
+		const last = ".vw-metric:last-child:not(:first-child) .vw-tip-text";
+		expect(declarationsOf(last)).toBe("");
+		expect(declarationsOf(last, WIDE)).toBe("left:auto;right:var(--vw-cell-x)");
+	});
+
+	it("shows the metrics of a phone in one row of equal columns, with the label above the value", () => {
+		const row = declarationsOf(".vw-metrics", PHONE);
+		expect(row).toContain("grid-template-columns:none");
+		expect(row).toContain("grid-auto-flow:column");
+		expect(row).toContain("grid-auto-columns:minmax(0,1fr)");
+		// Each metric starts at the text edge of the table cells.
+		expect(declarationsOf(".vw-metric", PHONE)).toContain(
+			"padding:8px 4px 9px var(--vw-cell-x)",
+		);
+		expect(declarationsOf(".vw-metric dt", PHONE)).toContain(
+			"font-size:var(--vw-text-xs)",
+		);
+		// No phone rule puts the value beside the label.
+		expect(declarationsOf(".vw-metric dd", PHONE)).toBe("");
+		// The note of the totals is small text below the row.
+		expect(declarationsOf(".vw-metrics+.vw-note", PHONE)).toContain(
+			"font-size:var(--vw-text-xs)",
 		);
 	});
 
-	it("shows each metric as one row on a phone: the label at the left and the value at the right", () => {
-		expect(declarationsOf(".vw-metrics", PHONE)).toBe(
-			"grid-template-columns:minmax(0,1fr)",
-		);
-		const row = declarationsOf(".vw-metric", PHONE);
-		expect(row).toContain("grid-template-columns:minmax(0,1fr) auto");
-		expect(row).toContain("padding:6px var(--vw-cell-x)");
-		expect(declarationsOf(".vw-metric dd", PHONE)).toContain(
-			"text-align:right",
-		);
+	it("lets a long name without a break wrap in its cell, and not run below the end cell", () => {
+		const main = declarationsOf(".vw-cell-title .vw-cell-main");
+		expect(main).toContain("grid-template-columns:minmax(0,1fr)");
+		expect(main).toContain("min-width:0");
+	});
+});
+
+describe("removed parts", () => {
+	it("has no inspector column, because a detail opens in the detail window", () => {
+		expect(COMPONENTS_CSS).not.toContain(".vw-inspector");
+		expect(COMPONENTS_CSS).not.toContain(".vw-columns");
 	});
 });
 
@@ -289,6 +353,30 @@ describe("client icon", () => {
 
 	it("gives a device without a known word the neutral device icon, and an unknown kind the key", () => {
 		expect(clientForm({ kind: "device", name: "Synthetic" })).toBe("device");
+		// A part of a word is not a device word, and a brand does not give the form.
+		for (const name of [
+			"Galaxy Tab S9",
+			"Pharmacy reader",
+			"Android TV",
+			"Kitchen display",
+			"Bookshelf sync",
+			"Macro pad",
+			"Tabletop display",
+			"Telephony gateway",
+			"Pixelated frame",
+			"Windowsill sensor",
+			"Phonebook import",
+			"Computing node",
+			"Linuxbox",
+			"Pcap recorder",
+		]) {
+			expect(clientForm({ kind: "device", name }), name).toBe("device");
+			expect(clientIcon({ kind: "device", name }), name).toBe("devices");
+		}
+		// A complete word gives the form, also with a number or a mark beside it.
+		expect(clientForm({ kind: "device", name: "iPhone15" })).toBe("phone");
+		expect(clientForm({ kind: "device", name: "work-PC" })).toBe("laptop");
+		expect(clientForm({ kind: "device", name: "Pixel Tablet" })).toBe("tablet");
 		expect(clientIcon({ kind: "device", name: "" })).toBe("devices");
 		// A name is not trusted for a client without a kind.
 		expect(clientForm({ kind: null, name: "iPhone" })).toBe("unknown");
