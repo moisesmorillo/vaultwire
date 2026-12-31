@@ -322,7 +322,7 @@ describe("release workflow publication shell", () => {
 		expect(publishJob).toContain("permissions:\n      contents: write");
 		expect(publishJob).toContain("fetch-depth: 0");
 		expect(publishJob).toContain(
-			"jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8",
+			"jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28",
 		);
 		expect(publishJob.indexOf("jdx/mise-action")).toBeLessThan(
 			publishJob.indexOf("Record published compatibility entry on main"),

@@ -36,7 +36,7 @@ describe("repository toolchain configuration", () => {
 			"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
 		);
 		expect(workflow).toContain(
-			"jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8",
+			"jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28",
 		);
 		expect(workflow).toMatch(/version:\s*["']?2026\.10\.8["']?/);
 		expect(workflow).not.toMatch(/setup-bun|bun-version|node-version/);
