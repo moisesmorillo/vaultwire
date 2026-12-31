@@ -105,7 +105,7 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-changes small.vw-path-mark{color:var(--vw-warning)}
 .vw-filters .vw-filter-mark{grid-column:1/-1;margin:0;overflow-wrap:anywhere}
 .vw-keyfacts{margin:6px 0;color:var(--vw-muted);font-size:var(--vw-text-md);overflow-wrap:break-word}
-.vw-more{margin-top:14px;border-top:1px solid var(--vw-hair)}
+.vw-more{margin-top:8px;border-block:1px solid var(--vw-hair)}
 .vw-more summary{padding:12px 2px;cursor:pointer;font-size:var(--vw-text-md);border-radius:var(--vw-radius-md)}
 .vw-more summary:focus-visible{outline:2px solid var(--vw-accent);outline-offset:2px}
 .vw-more .vw-pairs{margin-top:4px}

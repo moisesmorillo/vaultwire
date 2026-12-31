@@ -138,7 +138,7 @@ describe("activity screen", () => {
 		expect(detailReads(server.reads)).toEqual(["/activity/40"]);
 		const detail = byRole("complementary", "Projects/plan.md");
 		expect(allByRole("dialog")).toHaveLength(0);
-		// The key facts are one line, then the text change, then the other facts.
+		// The key facts are one line, then the other facts in a closed disclosure, then the text.
 		const key = detail.querySelector(".vw-keyfacts") as HTMLElement;
 		expect(textOf(key)).toBe("Written · Studio laptop · 2026-01-15 11:58 UTC");
 		const change = byRole("heading", "Text change", detail);
@@ -152,8 +152,9 @@ describe("activity screen", () => {
 			(first.compareDocumentPosition(second) &
 				Node.DOCUMENT_POSITION_FOLLOWING) !==
 			0;
-		expect(before(key, change)).toBe(true);
-		expect(before(byRole("list", "Changed lines", detail), more)).toBe(true);
+		expect(before(key, more)).toBe(true);
+		expect(before(more, change)).toBe(true);
+		expect(key.nextElementSibling).toBe(more);
 		expect(
 			Array.from(
 				more.querySelectorAll("dt"),
@@ -459,6 +460,12 @@ describe("activity screen", () => {
 		expect(link?.textContent).toBe(path);
 		const run = link?.firstElementChild as HTMLElement;
 		expect(run.getAttribute("dir")).toBe("ltr");
+		// Each run reads from the left, also when its first strong letter is right-to-left.
+		expect(
+			Array.from(document.querySelectorAll("#vw-main bdi"), (part) =>
+				part.getAttribute("dir"),
+			).every((direction) => direction === "ltr"),
+		).toBe(true);
 		expect(Array.from(run.children, (part) => part.tagName)).toEqual([
 			"BDI",
 			"BDI",
@@ -900,9 +907,69 @@ describe("activity screen", () => {
 
 	it("drops the range and the open change when the filters change, and keeps them out of an empty filter", async () => {
 		await mount("/owner/activity?before=30&seq=40&q=plan");
-		await type(byRole("textbox", "Path contains"), "  ");
+		await type(byRole("textbox", "Path contains"), "");
 		await click(byRole("button", "Apply filters"));
 		expect(url()).toBe("/owner/activity");
+	});
+
+	it("sends a filter as the owner wrote it, with its spaces at the start and the end, and warns about them", async () => {
+		const { server } = await mount("/owner/activity");
+		const folder = byRole("textbox", "Folder") as HTMLInputElement;
+		const query = byRole("textbox", "Path contains") as HTMLInputElement;
+		await type(folder, " Projects");
+		await type(query, "\u00A0plan\uFEFF ");
+		await click(byRole("button", "Apply filters"));
+		expect(pageReads(server.reads).at(-1)).toBe(
+			"/activity?limit=25&path_prefix=+Projects&query=%C2%A0plan%EF%BB%BF+",
+		);
+		const after = byRole("textbox", "Path contains") as HTMLInputElement;
+		expect(after.value).toBe("\u00A0plan\uFEFF ");
+		expect(
+			textOf(
+				document.getElementById(
+					after.getAttribute("aria-describedby") ?? "",
+				) as HTMLElement,
+			),
+		).toBe(
+			"The filter “Path contains” holds characters that do not show: ⟨U+00A0⟩plan⟨U+FEFF⟩⟨U+0020⟩",
+		);
+		expect(
+			textOf(
+				document.getElementById(
+					(byRole("textbox", "Folder") as HTMLInputElement).getAttribute(
+						"aria-describedby",
+					) ?? "",
+				) as HTMLElement,
+			),
+		).toContain("⟨U+0020⟩Projects");
+	});
+
+	it("gives two paths that differ by plain spaces two different link names", async () => {
+		const server = fakeServer();
+		server.onRead(
+			"/activity",
+			activityPage({
+				entries: [
+					activityEntry({ seq: 12, path: "Projects/my  plan.md" }),
+					activityEntry({ seq: 11, path: "Projects/my plan.md" }),
+					activityEntry({ seq: 10, path: "Projects/plan.md " }),
+					activityEntry({ seq: 9, path: "Projects/plan.md" }),
+					activityEntry({ seq: 8, path: "\u05D0 /b  c.md" }),
+				],
+			}),
+		);
+		await mount("/owner/activity", { server });
+		expect(
+			allByRole("link", undefined, table()).map((link) => link.textContent),
+		).toEqual([
+			"Projects/my⟨U+0020⟩⟨U+0020⟩plan.md",
+			"Projects/my plan.md",
+			"Projects/plan.md⟨U+0020⟩",
+			"Projects/plan.md",
+			"\u05D0⟨U+0020⟩/b⟨U+0020⟩⟨U+0020⟩c.md",
+		]);
+		expect(rows()[0]).toContain("Hidden characters show as codes");
+		expect(rows()[1]).not.toContain("Hidden characters");
 	});
 
 	it("still offers the clients of the page when the client list does not load", async () => {
