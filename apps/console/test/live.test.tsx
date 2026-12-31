@@ -143,13 +143,13 @@ describe("live updates", () => {
 			pollInterval: INTERVAL,
 		});
 		const row = byRole("link", "Reading tablet");
-		const revoke = byRole("button", "Revoke");
+		const revoke = byRole("button", "Remove access");
 		revoke.focus();
 		await poll();
 		await poll();
 		// The same elements stay in the document, so the scroll position stays too.
 		expect(byRole("link", "Reading tablet")).toBe(row);
-		expect(byRole("button", "Revoke")).toBe(revoke);
+		expect(byRole("button", "Remove access")).toBe(revoke);
 		expect(document.activeElement).toBe(revoke);
 		expect(byRole("dialog", "Reading tablet")).toBeTruthy();
 		expect(allByRole("status", "Loading…")).toHaveLength(0);
@@ -173,12 +173,14 @@ describe("live updates", () => {
 		const { poll } = await mount("/owner/clients/client-tablet/grants", {
 			pollInterval: INTERVAL,
 		});
-		await click(byRole("button", "Revoke"));
-		const dialog = byRole("dialog", "Revoke Reading tablet?");
-		const confirm = byRole("button", "Confirm: revoke", dialog);
+		await click(byRole("button", "Remove access"));
+		const dialog = byRole("dialog", "Remove the access of Reading tablet?");
+		const confirm = byRole("button", "Confirm: remove access", dialog);
 		confirm.focus();
 		await poll();
-		expect(byRole("dialog", "Revoke Reading tablet?")).toBe(dialog);
+		expect(byRole("dialog", "Remove the access of Reading tablet?")).toBe(
+			dialog,
+		);
 		expect(document.activeElement).toBe(confirm);
 	});
 
@@ -202,14 +204,14 @@ describe("live updates", () => {
 
 	it("keeps the selected memory tab and a typed budget across a load", async () => {
 		const { poll } = await mount("/owner/memory", { pollInterval: INTERVAL });
-		await click(byRole("tab", "Semantic recall"));
-		await type(byRole("textbox", "Recalls per UTC day"), "75");
+		await click(byRole("tab", "Search by meaning"));
+		await type(byRole("textbox", "Searches per UTC day"), "75");
 		await poll();
-		expect(byRole("tab", "Semantic recall").getAttribute("aria-selected")).toBe(
-			"true",
-		);
 		expect(
-			(byRole("textbox", "Recalls per UTC day") as HTMLInputElement).value,
+			byRole("tab", "Search by meaning").getAttribute("aria-selected"),
+		).toBe("true");
+		expect(
+			(byRole("textbox", "Searches per UTC day") as HTMLInputElement).value,
 		).toBe("75");
 	});
 

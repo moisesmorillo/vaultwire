@@ -167,15 +167,15 @@ describe("storage screen", () => {
 				list?.querySelectorAll("dt") ?? [],
 				(name) => name.firstChild?.textContent,
 			),
-		).toEqual(["Database", "Attachments", "Backups"]);
+		).toEqual(["Notes and history", "Attachments", "Backups"]);
 		const values = Array.from(
 			list?.querySelectorAll("dd") ?? [],
 			(value) => value.textContent,
 		);
-		expect(values[0]).toContain("412.0 MB");
-		expect(values[0]).toContain("of 9.0 GB limit");
+		expect(values[0]).toContain("412 MB");
+		expect(values[0]).toContain("of 9 GB limit");
 		expect(values[1]).toContain("1.3 GB");
-		expect(values[1]).toContain("of 4.0 GB warning level");
+		expect(values[1]).toContain("of 4 GB warning level");
 		expect(values[2]).toContain("96.4 MB");
 		expect(values[2]).toContain("14 backups");
 		const meters = allByRole("meter");
@@ -187,12 +187,12 @@ describe("storage screen", () => {
 				meter.getAttribute("aria-valuetext"),
 			]),
 		).toEqual([
-			["Database", "412000000", "9000000000", "412.0 MB of 9.0 GB limit"],
+			["Notes and history", "412000000", "9000000000", "412 MB of 9 GB limit"],
 			[
 				"Attachments",
 				"1300000000",
 				"4000000000",
-				"1.3 GB of 4.0 GB warning level",
+				"1.3 GB of 4 GB warning level",
 			],
 		]);
 		// The bar is the share of the limit that the server gave: 412 of 9000.
@@ -202,11 +202,14 @@ describe("storage screen", () => {
 	it("gives a plain help text for each use of space", async () => {
 		await mount("/owner/blob-gc");
 		for (const [label, text] of [
-			["Database", "the activity record and the other records of the service"],
+			[
+				"Notes and history",
+				"the activity history and the other records of the service",
+			],
 			["Attachments", "Images, PDF files and other files"],
 			["Backups", "The storage removes a backup after 15 days"],
 		] as const) {
-			const help = byRole("button", `About: ${label}`);
+			const help = byRole("button", `Help: ${label}`);
 			const id = help.getAttribute("aria-describedby") ?? "";
 			expect(document.getElementById(id)?.textContent).toContain(text);
 		}
@@ -264,8 +267,8 @@ describe("storage screen", () => {
 		);
 		expect(facts.slice(0, 4)).toEqual([
 			["State", "Removing files"],
-			["Files selected for removal", "12 (64.0 MB)"],
-			["Removal request", "None open"],
+			["Files selected for removal", "12 (64 MB)"],
+			["Removal in progress", "None"],
 			["Last step", "No failure"],
 		]);
 	});
@@ -542,7 +545,7 @@ describe("storage screen", () => {
 		expect(attachments?.className).toBe("vw-bar is-high");
 		expect(attachments?.getAttribute("aria-valuenow")).toBe("4000000000");
 		expect(attachments?.getAttribute("aria-valuetext")).toBe(
-			"5.2 GB of 4.0 GB warning level",
+			"5.2 GB of 4 GB warning level",
 		);
 	});
 

@@ -40,7 +40,7 @@ describe.each(SCREENS)("states of %s", (path, read, title) => {
 		await mount(path, { server });
 		const alert = byRole("alert");
 		expect(alert.textContent).toContain(
-			"The console and the server have different versions",
+			"The console and the service have different versions",
 		);
 		expect(alert.textContent).toContain(
 			"Reload the page to get the current console.",
@@ -82,7 +82,7 @@ describe.each(SCREENS)("states of %s", (path, read, title) => {
 					status.querySelector("button"),
 			);
 			expect(notice?.textContent).toContain(
-				"The server gave an answer that is not an answer of the console API.",
+				"The console did not understand the answer of the service. Reload the page.",
 			);
 			server.failAll(null);
 			await click(byRole("button", "Try again", notice));
@@ -159,7 +159,7 @@ describe("refused reads", () => {
 		server.onRead("/clients", () => refused("forbidden", 403));
 		await mount("/owner/clients", { server });
 		expect(byRole("alert").textContent).toContain(
-			"The signed-in account is not the owner of this vault.",
+			"The account that you used is not the owner of this vault. Sign in with the account of the owner.",
 		);
 	});
 

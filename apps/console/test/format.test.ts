@@ -4,16 +4,13 @@ import {
 	formatAge,
 	formatBytes,
 	formatCompact,
-	formatCount,
 	formatDateTime,
-	formatElapsed,
+	formatDuration,
 	formatHour,
-	formatLatency,
-	formatLimit,
+	formatShare,
 	formatSize,
 	formatSpan,
 	formatTime,
-	formatUtcDateTime,
 	formatZoneMark,
 	isoInstant,
 	knowsTimeZone,
@@ -28,9 +25,12 @@ const es = createTranslator("es");
 
 describe("console formats", () => {
 	it("shows small byte counts as a bound and larger counts as decimal megabytes", () => {
-		expect(formatBytes(en, 99_999)).toBe("under 0.1 MB");
+		expect(formatBytes(en, 99_999)).toBe("less than 0.1 MB");
 		expect(formatBytes(en, 100_000)).toBe("0.1 MB");
 		expect(formatBytes(en, 999_949_999)).toBe("999.9 MB");
+		// One decimal at most: a zero decimal does not show.
+		expect(formatBytes(en, 12_000_000)).toBe("12 MB");
+		expect(formatBytes(es, 500_000_000)).toBe("500 MB");
 		// From one gigabyte the unit is gigabytes, with one decimal at most.
 		expect(formatBytes(en, 1_000_000_000)).toBe("1 GB");
 		expect(formatBytes(en, 1_234_567_890)).toBe("1.2 GB");
@@ -41,30 +41,35 @@ describe("console formats", () => {
 		expect(formatBytes(es, 5)).toBe("menos de 0,1 MB");
 	});
 
-	it("shows a time span in its two largest units and drops a part of a second", () => {
-		expect(formatElapsed(en, 0)).toBe("0 s");
-		expect(formatElapsed(en, 59_999)).toBe("59 s");
-		expect(formatElapsed(en, 60_000)).toBe("1 min 0 s");
-		expect(formatElapsed(en, 3_599_000)).toBe("59 min 59 s");
-		expect(formatElapsed(en, 6 * 3_600_000 + 61_000)).toBe("6 h 1 min");
-		expect(formatElapsed(es, 65_000)).toBe("1 min 5 s");
+	it("shows each duration with one function: milliseconds, seconds, then the two largest units", () => {
+		expect(formatDuration(en, 0)).toBe("0 ms");
+		expect(formatDuration(en, 64)).toBe("64 ms");
+		expect(formatDuration(en, 999)).toBe("999 ms");
+		expect(formatDuration(en, 1_000)).toBe("1 s");
+		expect(formatDuration(en, 2_500)).toBe("2.5 s");
+		expect(formatDuration(es, 2_500)).toBe("2,5 s");
+		expect(formatDuration(en, 30_000)).toBe("30 s");
+		// A part of a second never rounds up to the next unit.
+		expect(formatDuration(en, 59_999)).toBe("59.9 s");
+		expect(formatDuration(en, 60_000)).toBe("1 min");
+		expect(formatDuration(es, 65_000)).toBe("1 min 5 s");
+		expect(formatDuration(en, 3_599_000)).toBe("59 min 59 s");
+		expect(formatDuration(en, 2 * 3_600_000)).toBe("2 h");
+		expect(formatDuration(en, 6 * 3_600_000 + 61_000)).toBe("6 h 1 min");
 		// A clock difference between the browser and the service must not show a negative time.
-		expect(formatElapsed(en, -5_000)).toBe("0 s");
+		expect(formatDuration(en, -5_000)).toBe("0 ms");
 	});
 
-	it("shows the size of a note in bytes, kilobytes or megabytes", () => {
+	it("shows the size of one note below 0.1 MB in bytes or kilobytes, then as each other size", () => {
 		expect(formatSize(en, 0)).toBe("0 B");
 		expect(formatSize(en, 999)).toBe("999 B");
 		expect(formatSize(en, 1_000)).toBe("1 kB");
 		expect(formatSize(en, 2_048)).toBe("2 kB");
-		expect(formatSize(es, 262_144)).toBe("262,1 kB");
+		expect(formatSize(es, 99_940)).toBe("99,9 kB");
+		// From 0.1 MB, the text is the one of formatBytes.
+		expect(formatSize(es, 262_144)).toBe("0,3 MB");
 		expect(formatSize(en, 1_500_000)).toBe("1.5 MB");
-	});
-
-	it("shortens counts from one thousand", () => {
-		expect(formatCount(999)).toBe("999");
-		expect(formatCount(1_000)).toBe("1k");
-		expect(formatCount(1_240)).toBe("1.2k");
+		expect(formatSize(en, 1_500_000_000)).toBe("1.5 GB");
 	});
 
 	it("shows instants in UTC with the name when the owner selected UTC", () => {
@@ -80,10 +85,6 @@ describe("console formats", () => {
 		expect(formatTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe("03:04");
 		expect(formatTime(es, undefined)).toBe("Desconocido");
 		expect(formatZoneMark(Date.UTC(2026, 0, 2))).toBe("UTC");
-	});
-
-	it("keeps the earlier names of the two time functions for the screens that still use them", () => {
-		expect(formatUtcDateTime).toBe(formatDateTime);
 	});
 
 	it("shows instants in a time zone with a 30-minute offset, without a name on each value", () => {
@@ -340,22 +341,12 @@ describe("console formats", () => {
 		);
 	});
 
-	it("shows a latency in milliseconds, and in seconds from one second", () => {
-		expect(formatLatency(en, 0)).toBe("0 ms");
-		expect(formatLatency(en, 64)).toBe("64 ms");
-		expect(formatLatency(en, 999)).toBe("999 ms");
-		expect(formatLatency(en, 1_000)).toBe("1 s");
-		expect(formatLatency(en, 2_500)).toBe("2.5 s");
-		expect(formatLatency(es, 2_500)).toBe("2,5 s");
-		expect(formatLatency(en, 30_000)).toBe("30 s");
-	});
-
 	it("selects the plural form of the language and fills the count", () => {
 		expect(en.plural("records.selected", 1)).toBe("1 memory selected");
 		expect(en.plural("records.selected", 3)).toBe("3 memories selected");
 		expect(es.plural("records.selected", 1)).toBe("1 recuerdo seleccionado");
 		expect(en.t("clients.revoke.title", { name: "{count}" })).toBe(
-			"Revoke {count}?",
+			"Remove the access of {count}?",
 		);
 	});
 
@@ -392,8 +383,9 @@ describe("console formats", () => {
 describe("numbers in the language of the console", () => {
 	it("shows a count in full below one thousand, then in the short form of the language", () => {
 		expect(formatCompact(en, 999)).toBe("999");
-		expect(formatCompact(en, 1_240)).toBe("1.2K");
-		expect(formatCompact(en, 2_000)).toBe("2K");
+		expect(formatCompact(en, 1_240)).toBe("1.2k");
+		expect(formatCompact(en, 2_000)).toBe("2k");
+		expect(formatCompact(en, 1_500_000)).toBe("1.5M");
 		// Spanish has the decimal comma and its own word for thousands.
 		expect(formatCompact(es, 1_240)).toBe("1,2\u00a0mil");
 		expect(formatCompact(es, 2_000)).toBe("2\u00a0mil");
@@ -410,9 +402,25 @@ describe("numbers in the language of the console", () => {
 		expect(formatSpan(en, 30_100, 30_300)).toBe("30 s");
 	});
 
-	it("shows a byte limit in gigabytes from one gigabyte, without a decimal that is zero", () => {
-		expect(formatLimit(en, 2_000_000_000)).toBe("2 GB");
-		expect(formatLimit(es, 1_500_000_000)).toBe("1,5 GB");
-		expect(formatLimit(en, 500_000_000)).toBe("500.0 MB");
+	it("gives a part of a whole as a CSS percentage from 0 through 100", () => {
+		expect(formatShare(1, 4)).toBe("25%");
+		expect(formatShare(1, 3)).toBe("33.3%");
+		expect(formatShare(5, 4)).toBe("100%");
+		expect(formatShare(-1, 4)).toBe("0%");
+	});
+
+	it("has one function for each kind of number", async () => {
+		const names = Object.keys(await import("@console/format"));
+		// A second function for a count, a size, a duration or a date gives two formats.
+		for (const gone of [
+			"formatCount",
+			"formatWhole",
+			"formatStorage",
+			"formatLimit",
+			"formatLatency",
+			"formatElapsed",
+			"formatUtcDateTime",
+		])
+			expect(names).not.toContain(gone);
 	});
 });

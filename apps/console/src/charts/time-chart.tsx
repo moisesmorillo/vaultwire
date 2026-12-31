@@ -21,9 +21,8 @@ import {
 } from "@console/charts/scale";
 import {
 	formatCompact,
+	formatDuration,
 	formatHour,
-	formatLatency,
-	formatWhole,
 	type HourLabel,
 } from "@console/format";
 import { type Translator, useTranslator } from "@console/i18n";
@@ -726,8 +725,8 @@ export function RequestsChart(props: TimeChartProps): JSX.Element {
 		};
 	};
 	const series: readonly LegendEntry[] = [
-		{ kind: "bar", name: "REST" },
-		{ kind: "bar-hatched", name: "MCP" },
+		{ kind: "bar", name: translator.t("measure.short.rest") },
+		{ kind: "bar-hatched", name: translator.t("measure.short.mcp") },
 	];
 	return (
 		<Shell
@@ -739,9 +738,9 @@ export function RequestsChart(props: TimeChartProps): JSX.Element {
 			legend={series}
 			columns={[...series, { name: translator.t("measure.column.total") }]}
 			values={(bin, hour) => {
-				const rest = formatWhole(translator, bin.rest);
-				const mcp = formatWhole(translator, bin.mcp);
-				const total = formatWhole(translator, bin.rest + bin.mcp);
+				const rest = formatCompact(translator, bin.rest);
+				const mcp = formatCompact(translator, bin.mcp);
+				const total = formatCompact(translator, bin.rest + bin.mcp);
 				return {
 					cells: [rest, mcp, total],
 					text: translator.t("measure.readout.requests", {
@@ -774,7 +773,7 @@ export function LatencyChart(
 		measured.flatMap((latency) => (latency ? [latency.p95, latency.max] : [])),
 		bound,
 	);
-	const limit = formatLatency(translator, bound);
+	const limit = formatDuration(translator, bound);
 	/** Give the axis labels, the bands and the line for a frame. */
 	const draw = (frame: Frame): Drawing => {
 		const mainTop = frame.top + (scale.overflow ? LANE_HEIGHT : 0);
@@ -828,7 +827,7 @@ export function LatencyChart(
 		});
 		const ticks: ValueTick[] = scale.ticks.map((tick) => ({
 			y: yOf(tick),
-			text: formatLatency(translator, tick),
+			text: formatDuration(translator, tick),
 		}));
 		if (scale.overflow)
 			ticks.push({
@@ -868,10 +867,10 @@ export function LatencyChart(
 				const known = bin.latency.p95 !== null;
 				const cells = [
 					known
-						? formatLatency(translator, bin.latency.p95 ?? 0)
+						? formatDuration(translator, bin.latency.p95 ?? 0)
 						: translator.t("measure.above", { value: limit }),
-					formatLatency(translator, bin.latency.max),
-					formatWhole(translator, bin.latency.samples),
+					formatDuration(translator, bin.latency.max),
+					formatCompact(translator, bin.latency.samples),
 				];
 				return {
 					cells,

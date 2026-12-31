@@ -40,9 +40,7 @@ import {
 	formatCompact,
 	formatDateTime,
 	formatDuration,
-	formatLimit,
 	formatSpan,
-	formatWhole,
 } from "@console/format";
 import { type Live, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
@@ -170,16 +168,15 @@ function Today({ view }: { view: MeasurementResponse }): JSX.Element {
 	const count = (value: number | null) =>
 		value === null ? unknown : formatCompact(translator, value);
 	const isolate = view.worker_isolate;
-	const requestsHelp = translator.t("measure.requests.help");
 	const facts: TodayFact[] = [
 		{
 			label: translator.t("measure.rest"),
-			help: requestsHelp,
+			help: translator.t("measure.rest.help"),
 			value: count(view.requests.rest_count),
 		},
 		{
 			label: translator.t("measure.mcp"),
-			help: requestsHelp,
+			help: translator.t("measure.mcp.help"),
 			value: count(view.requests.mcp_count),
 		},
 		{
@@ -464,7 +461,7 @@ function Storage({ view }: { view: MeasurementResponse }): JSX.Element {
 						part
 							? translator.t("measure.storage.of", {
 									value: formatBytes(translator, part.size),
-									limit: formatLimit(translator, part.limit),
+									limit: formatBytes(translator, part.limit),
 								})
 							: observation(translator, database),
 					),
@@ -496,11 +493,6 @@ function Interval(props: {
 		longest !== null
 			? { shortest, longest }
 			: null;
-	/** Show a duration in full milliseconds, with the digit groups of the language. */
-	const exact = (value: number) =>
-		translator.t("common.milliseconds", {
-			value: formatWhole(translator, value),
-		});
 	return (
 		<span class="vw-only-desk">
 			<span class="vw-help-row">
@@ -515,8 +507,8 @@ function Interval(props: {
 					text={
 						known
 							? translator.t("measure.interval.help", {
-									min: exact(known.shortest),
-									max: exact(known.longest),
+									min: formatDuration(translator, known.shortest),
+									max: formatDuration(translator, known.longest),
 								})
 							: translator.t(
 									props.client.poll_cadence_incomplete
@@ -567,10 +559,10 @@ function ClientsToday({ view, clients }: Day): JSX.Element {
 						<tr>
 							<th scope="col">{translator.t("measure.column.client")}</th>
 							<th scope="col" class="vw-num">
-								REST
+								{translator.t("measure.short.rest")}
 							</th>
 							<th scope="col" class="vw-num">
-								MCP
+								{translator.t("measure.short.mcp")}
 							</th>
 							<th scope="col" class="vw-num">
 								{translator.t("measure.column.total")}
@@ -610,11 +602,15 @@ function ClientsToday({ view, clients }: Day): JSX.Element {
 										</span>
 									</th>
 									<td class="vw-fact vw-num">
-										<span class="vw-only-phone">REST </span>
+										<span class="vw-only-phone">
+											{`${translator.t("measure.short.rest")} `}
+										</span>
 										{formatCompact(translator, client.requests_rest)}
 									</td>
 									<td class="vw-fact vw-num">
-										<span class="vw-only-phone">MCP </span>
+										<span class="vw-only-phone">
+											{`${translator.t("measure.short.mcp")} `}
+										</span>
 										{formatCompact(translator, client.requests_mcp)}
 									</td>
 									<td class="vw-num vw-cell-end">
@@ -648,6 +644,8 @@ function ClientsToday({ view, clients }: Day): JSX.Element {
 /** One fact of the diagnostics. */
 interface DiagnosticFact {
 	readonly label: string;
+	/** What the fact means, in plain words, for the help tip of its name. */
+	readonly help: string;
 	readonly value: string;
 	/** True when the value is an identifier. */
 	readonly code?: boolean;
@@ -666,7 +664,13 @@ function isolateFacts(
 ): DiagnosticFact[] {
 	const unknown = translator.t("common.unknown");
 	if (!isolate)
-		return [{ label: translator.t("measure.diag.isolate"), value: unknown }];
+		return [
+			{
+				label: translator.t("measure.diag.isolate"),
+				help: translator.t("measure.diag.isolate.help"),
+				value: unknown,
+			},
+		];
 	const {
 		held_rest_slots: rest,
 		held_mcp_slots: mcp,
@@ -679,12 +683,13 @@ function isolateFacts(
 	const facts: DiagnosticFact[] = [
 		{
 			label: translator.t("measure.diag.isolate"),
+			help: translator.t("measure.diag.isolate.help"),
 			value: isolate.isolate_id,
 			code: true,
-			note: translator.t("measure.diag.isolate.note"),
 		},
 		{
 			label: translator.t("measure.diag.slots"),
+			help: translator.t("measure.diag.slots.help"),
 			value: translator.t("measure.diag.slots.value", {
 				active: isolate.active_slots,
 				available: isolate.available_slots,
@@ -693,14 +698,17 @@ function isolateFacts(
 		},
 		{
 			label: translator.t("measure.diag.deadline"),
+			help: translator.t("measure.diag.deadline.help"),
 			value: formatDuration(translator, isolate.deadline_ms),
 		},
 		{
 			label: translator.t("measure.diag.expired"),
-			value: formatWhole(translator, isolate.expired_count),
+			help: translator.t("measure.diag.expired.help"),
+			value: formatCompact(translator, isolate.expired_count),
 		},
 		{
 			label: translator.t("measure.diag.leases"),
+			help: translator.t("measure.diag.leases.help"),
 			value:
 				rest === undefined || mcp === undefined
 					? unknown
@@ -708,6 +716,7 @@ function isolateFacts(
 		},
 		{
 			label: translator.t("measure.diag.oldest"),
+			help: translator.t("measure.diag.oldest.help"),
 			value:
 				oldest === undefined
 					? unknown
@@ -720,6 +729,7 @@ function isolateFacts(
 		},
 		{
 			label: translator.t("measure.diag.bytes"),
+			help: translator.t("measure.diag.bytes.help"),
 			value:
 				restBytes === undefined || sharedBytes === undefined
 					? unknown
@@ -734,7 +744,8 @@ function isolateFacts(
 			label: translator.t("measure.diag.reclaimed", {
 				grace: formatDuration(translator, grace),
 			}),
-			value: formatWhole(translator, reclaimed),
+			help: translator.t("measure.diag.reclaimed.help"),
+			value: formatCompact(translator, reclaimed),
 		});
 	return facts;
 }
@@ -759,6 +770,7 @@ function Diagnostics({ view }: { view: MeasurementResponse }): JSX.Element {
 	const facts: DiagnosticFact[] = [
 		{
 			label: translator.t("measure.diag.window"),
+			help: translator.t("measure.diag.window.help"),
 			value: span(
 				view.day_start,
 				view.day_end === null ? null : view.day_end - 60_000,
@@ -766,22 +778,27 @@ function Diagnostics({ view }: { view: MeasurementResponse }): JSX.Element {
 		},
 		{
 			label: translator.t("measure.diag.observed"),
+			help: translator.t("measure.diag.observed.help"),
 			value: span(view.observed_from, view.observed_through),
 		},
 		{
 			label: translator.t("measure.diag.coverage"),
+			help: translator.t("measure.diag.coverage.help"),
 			value: translator.t(`measure.coverage.${view.coverage}`),
 		},
 		{
 			label: translator.t("measure.diag.requests"),
+			help: translator.t("measure.diag.requests.help"),
 			value: stateOf(translator, view.requests),
 		},
 		{
 			label: translator.t("measure.diag.latency"),
+			help: translator.t("measure.diag.latency.help"),
 			value: stateOf(translator, latency),
 		},
 		{
 			label: translator.t("measure.diag.samples"),
+			help: translator.t("measure.diag.samples.help"),
 			value: translator.t("measure.samples.value", {
 				count: formatCompact(translator, latency.sample_count),
 				total: formatCompact(translator, latency.total_sample_count),
@@ -794,6 +811,7 @@ function Diagnostics({ view }: { view: MeasurementResponse }): JSX.Element {
 		},
 		{
 			label: translator.t("measure.diag.sampleSpan"),
+			help: translator.t("measure.diag.sampleSpan.help"),
 			value: span(latency.first_sample_at, latency.last_sample_at),
 		},
 		...isolateFacts(translator, view.worker_isolate),
@@ -804,7 +822,10 @@ function Diagnostics({ view }: { view: MeasurementResponse }): JSX.Element {
 			<dl class="vw-pairs" aria-label={translator.t("measure.diag")}>
 				{facts.map((fact) => (
 					<Fragment key={fact.label}>
-						<dt>{fact.label}</dt>
+						<dt class="vw-help-row">
+							<span>{fact.label}</span>
+							<Help subject={fact.label} text={fact.help} />
+						</dt>
 						<dd>
 							<span class={fact.code ? "vw-mono" : undefined}>
 								{fact.value}
@@ -981,7 +1002,11 @@ export function MeasurementsScreen(): JSX.Element {
 	const stale = live.state.data?.view.requests.stale;
 	return (
 		<>
-			<Heading title={translator.t("measure.title")} live={live}>
+			<Heading
+				title={translator.t("measure.title")}
+				lead={translator.t("measure.lead")}
+				live={live}
+			>
 				{stale === undefined ? null : (
 					<Chip tone={stale ? "warning" : "success"}>
 						{translator.t(stale ? "measure.stale" : "measure.fresh")}

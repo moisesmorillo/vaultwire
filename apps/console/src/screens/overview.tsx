@@ -14,12 +14,7 @@ import {
 } from "@console/charts/scale";
 import { RequestsChart } from "@console/charts/time-chart";
 import { useConsole } from "@console/context";
-import {
-	chartTimeZone,
-	formatCount,
-	formatDateTime,
-	formatWhole,
-} from "@console/format";
+import { chartTimeZone, formatCompact, formatDateTime } from "@console/format";
 import { useLive } from "@console/hooks";
 import { type PluralKey, type Translator, useTranslator } from "@console/i18n";
 import type { SyncView } from "@console/preferences";
@@ -281,7 +276,7 @@ function LastRequests(): JSX.Element {
 	const newest = observed.at(-1);
 	/** Add one count of the observed hours, and show the sum in full. */
 	const sum = (count: (bin: (typeof bins)[number]) => number) =>
-		formatWhole(
+		formatCompact(
 			translator,
 			observed.reduce((total, bin) => total + count(bin), 0),
 		);
@@ -374,7 +369,7 @@ function Kinds({ clients }: { clients: readonly OwnerClient[] }): JSX.Element {
 						</svg>
 						<Icon name={formIcon(kind.form)} />
 						<span>{translator.t(`form.${kind.form}`)}</span>
-						<b>{formatCount(kind.count)}</b>
+						<b>{formatCompact(translator, kind.count)}</b>
 					</li>
 				))}
 			</ul>

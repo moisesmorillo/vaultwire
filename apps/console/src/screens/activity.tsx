@@ -12,7 +12,7 @@
 import type { ApiResult } from "@console/api";
 import { useConsole } from "@console/context";
 import { type DiffLine, type LineDiff, lineDiff } from "@console/diff";
-import { formatCount, formatDateTime, formatSize } from "@console/format";
+import { formatCompact, formatDateTime, formatSize } from "@console/format";
 import { type Live, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
 import { boundedLoad } from "@console/poller";
@@ -916,7 +916,7 @@ function Feed(props: FeedProps): JSX.Element {
 						metrics={[
 							{
 								label: translator.t("activity.list"),
-								value: formatCount(shown.entries.length),
+								value: formatCompact(translator, shown.entries.length),
 							},
 							ageMetric(
 								translator,

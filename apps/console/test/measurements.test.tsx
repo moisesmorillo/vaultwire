@@ -1,4 +1,4 @@
-import { formatHour } from "@console/format";
+import { formatCompact, formatHour } from "@console/format";
 import { createTranslator } from "@console/i18n";
 import {
 	type HistoryFill,
@@ -102,7 +102,7 @@ function reader(title: string): HTMLElement {
 
 /** The help button of a subject. */
 function help(subject: string): HTMLElement {
-	return byRole("button", `Explain: ${subject}`);
+	return byRole("button", `Help: ${subject}`);
 }
 
 /** The help text that shows now. `null` when none shows. */
@@ -194,16 +194,16 @@ describe("measurements screen", () => {
 	it("shows the heading and the freshness of the request data", async () => {
 		await mount("/owner/measurements");
 		expect(byRole("heading", "Service measurements").tagName).toBe("H1");
-		expect(mainText()).toContain("Fresh");
+		expect(mainText()).toContain("Up to date");
 	});
 
 	it("shows the numbers of today without a note about the kind of observation", async () => {
 		await mount("/owner/measurements");
 		expect(items("UTC day 2026-01-15")).toEqual([
-			"REST requests 1.2K",
-			"MCP requests 290",
-			"Sync response time (95 of 100) 42 ms",
-			"Read slots in use 2 of 6",
+			"Sync from the plugin 1.2k",
+			"Requests from agents 290",
+			"Sync response time 42 ms",
+			"Reads in progress 2 of 6",
 		]);
 		// The kind of observation is a diagnostic fact now, not a note below each number.
 		const today = document.querySelector('[aria-label="UTC day 2026-01-15"]');
@@ -213,7 +213,7 @@ describe("measurements screen", () => {
 	it("keeps the meter of the read slots, one part for each slot", async () => {
 		await mount("/owner/measurements");
 		const meter = document.querySelector('.vw-meter[role="img"]');
-		expect(meter?.getAttribute("aria-label")).toBe("2 of 6 read slots in use");
+		expect(meter?.getAttribute("aria-label")).toBe("2 of 6 reads in progress");
 		expect(meter?.children).toHaveLength(6);
 		expect(meter?.querySelectorAll(".is-held")).toHaveLength(2);
 	});
@@ -226,16 +226,16 @@ describe("measurements screen", () => {
 			delete (view as { worker_isolate?: unknown }).worker_isolate;
 		});
 		expect(items("UTC day 2026-01-15")).toEqual([
-			"REST requests Unknown",
-			"MCP requests Unknown",
-			"Sync response time (95 of 100) Unknown",
-			"Read slots in use Unknown",
+			"Sync from the plugin Unknown",
+			"Requests from agents Unknown",
+			"Sync response time Unknown",
+			"Reads in progress Unknown",
 		]);
 		expect(
 			document
 				.querySelector('.vw-meter[role="img"]')
 				?.getAttribute("aria-label"),
-		).toBe("Read slot use is unknown");
+		).toBe("The number of reads in progress is unknown");
 	});
 
 	it("marks stale request data", async () => {
@@ -243,9 +243,9 @@ describe("measurements screen", () => {
 			view.requests.stale = true;
 			view.feed_latency.stale = true;
 		});
-		expect(mainText()).toContain("Stale");
-		expect(pairs("Diagnostics")).toContain("Request data observed, stale");
-		expect(pairs("Diagnostics")).toContain("Latency data observed, stale");
+		expect(mainText()).toContain("Old data");
+		expect(pairs("Diagnostics")).toContain("Request data Measured, old");
+		expect(pairs("Diagnostics")).toContain("Response time data Measured, old");
 	});
 });
 
@@ -351,7 +351,7 @@ describe("history charts", () => {
 		await mountFilled("empty");
 		expect(byRole("heading", "No data in this range yet")).toBeTruthy();
 		expect(mainText()).toContain(
-			"The service keeps one record for each hour with a request, for 30 days.",
+			"The service keeps one record for each hour that has a request, for 30 days.",
 		);
 		expect(document.querySelectorAll(".vw-chart svg")).toHaveLength(0);
 		expect(allByRole("heading", "Requests by hour")).toHaveLength(0);
@@ -365,21 +365,23 @@ describe("history charts", () => {
 		const places = (title: string) =>
 			Number(reader(title).getAttribute("aria-valuemax")) + 1;
 		expect(places("Requests by hour")).toBe(24);
-		expect(places("Feed answer time by hour")).toBe(24);
+		expect(places("Sync response time by hour")).toBe(24);
 		await click(byRole("button", "7 days"));
 		// A range that does not start at a multiple of 6 hours has one short bin more.
 		expect([28, 29]).toContain(places("Requests for each 6 hours"));
-		expect(byRole("heading", "Feed answer time for each 6 hours")).toBeTruthy();
+		expect(
+			byRole("heading", "Sync response time for each 6 hours"),
+		).toBeTruthy();
 		await click(byRole("button", "30 days"));
 		expect([30, 31]).toContain(places("Requests by day"));
-		expect(byRole("heading", "Feed answer time by day")).toBeTruthy();
+		expect(byRole("heading", "Sync response time by day")).toBeTruthy();
 		// A bar of some hours says how many of its hours have data.
 		const control = reader("Requests by day");
 		await focus(control);
 		// The last day is the current one. The range cuts it, and the text says so: its hours
 		// are a part of 24, not a complete count.
 		expect(control.getAttribute("aria-valuetext")).toMatch(
-			/: REST [\d,]+, MCP [\d,]+, total [\d,]+, hours with data: \d+ of 24$/,
+			/: plugin [\d.k]+, agents [\d.k]+, total [\d.k]+, hours with data: \d+ of 24$/,
 		);
 		await press("ArrowLeft", control);
 		expect(control.getAttribute("aria-valuetext")).toMatch(
@@ -390,20 +392,20 @@ describe("history charts", () => {
 				chart("Requests by day").querySelectorAll("thead th"),
 				(cell) => cell.textContent,
 			),
-		).toEqual(["Time", "REST", "MCP", "Total", "Hours with data"]);
+		).toEqual(["Time", "Plugin", "Agents", "Total", "Hours with data"]);
 	});
 
 	it("names each series in a legend and marks the second one with a pattern, not with color only", async () => {
 		await mountFilled("full");
-		expect(items("Series of Requests by hour")).toEqual(["REST", "MCP"]);
+		expect(items("Series of Requests by hour")).toEqual(["Plugin", "Agents"]);
 		const requests = chart("Requests by hour");
 		expect(
 			requests.querySelectorAll(".vw-chart-bar.is-hatched").length,
 		).toBeGreaterThan(0);
 		expect(requests.querySelector("pattern")).toBeTruthy();
-		expect(items("Series of Feed answer time by hour")).toEqual([
-			"Time for 95 of 100 answers",
-			"Up to the slowest answer",
+		expect(items("Series of Sync response time by hour")).toEqual([
+			"Time for 95 of 100 responses",
+			"Up to the slowest response",
 		]);
 	});
 
@@ -431,7 +433,7 @@ describe("history charts", () => {
 
 	it("shows a p95 above the last bound of the server in words, with that bound", async () => {
 		const { label } = await mountCrafted();
-		const table = chart("Feed answer time by hour").querySelector(
+		const table = chart("Sync response time by hour").querySelector(
 			"table",
 		) as HTMLElement;
 		expect(
@@ -439,18 +441,18 @@ describe("history charts", () => {
 				Array.from(row.children, (cell) => cell.textContent),
 			),
 		).toEqual([
-			[label(6), "No feed answer in this time"],
+			[label(6), "No sync response in this time"],
 			[label(4), "The stored data of this time is not valid"],
 			[label(3), "above 30 s", "41 s", "38"],
 			[label(1), "50 ms", "64 ms", "38"],
 		]);
 		// The axis has a lane for that hour, named with the same bound.
-		expect(textOf(chart("Feed answer time by hour"))).toContain("above 30 s");
+		expect(textOf(chart("Sync response time by hour"))).toContain("above 30 s");
 	});
 
 	it("draws the slowest answer as a band from the p95 line up, not as a second line", async () => {
 		await mountCrafted();
-		const crafted = chart("Feed answer time by hour");
+		const crafted = chart("Sync response time by hour");
 		expect(crafted.querySelectorAll(".vw-chart-line.is-faint")).toHaveLength(0);
 		// One hour has a p95 of 50 ms and a slowest answer of 64 ms: one band. The slow hour has
 		// its p95 and its slowest answer above the last bound: both are in the lane, with no band.
@@ -462,7 +464,7 @@ describe("history charts", () => {
 				crafted.querySelectorAll(".vw-legend li"),
 				(entry) => entry.textContent,
 			),
-		).toEqual(["Time for 95 of 100 answers", "Up to the slowest answer"]);
+		).toEqual(["Time for 95 of 100 responses", "Up to the slowest response"]);
 	});
 
 	it("draws each band from the place of the slowest answer down to the p95 line", async () => {
@@ -479,7 +481,7 @@ describe("history charts", () => {
 			};
 		});
 		await mount("/owner/measurements", { server });
-		const latency = chart("Feed answer time by hour");
+		const latency = chart("Sync response time by hour");
 		const [near, far] = Array.from(
 			latency.querySelectorAll(".vw-chart-svg .vw-chart-band"),
 			(band) => ({
@@ -527,7 +529,7 @@ describe("history charts", () => {
 
 	it("keeps the table for a screen reader out of the layout, so it never widens the page", async () => {
 		await mountFilled("full");
-		for (const title of ["Requests by hour", "Feed answer time by hour"]) {
+		for (const title of ["Requests by hour", "Sync response time by hour"]) {
 			const table = chart(title).querySelector("table") as HTMLElement;
 			// A table grows to its content and ignores a width. The box around it does not.
 			expect(table.classList.contains("vw-sr")).toBe(false);
@@ -588,21 +590,21 @@ describe("history charts", () => {
 		expect(chart("Requests by hour").querySelector(".vw-chart-tip")).toBeNull();
 		await focus(control);
 		expect(control.getAttribute("aria-valuetext")).toBe(
-			`${label(1)}: REST 41, MCP 3, total 44`,
+			`${label(1)}: plugin 41, agents 3, total 44`,
 		);
 		expect(control.getAttribute("aria-valuenow")).toBe("23");
 		expect(control.getAttribute("aria-valuemax")).toBe("23");
 		const shown = chart("Requests by hour").querySelector(
 			".vw-chart-tip",
 		) as HTMLElement;
-		expect(textOf(shown)).toBe(`${label(1)} REST 41 MCP 3 Total 44`);
+		expect(textOf(shown)).toBe(`${label(1)} Plugin 41 Agents 3 Total 44`);
 		await press("ArrowLeft", control);
 		expect(control.getAttribute("aria-valuetext")).toBe(
 			`${label(2)}: No data for this time`,
 		);
 		await press("ArrowLeft", control);
 		expect(control.getAttribute("aria-valuetext")).toBe(
-			`${label(3)}: REST 12, MCP 1, total 13`,
+			`${label(3)}: plugin 12, agents 1, total 13`,
 		);
 		await press("ArrowRight", control);
 		await press("ArrowRight", control);
@@ -618,15 +620,15 @@ describe("history charts", () => {
 
 	it("reads the latency of one hour with the keyboard, also above the last bound", async () => {
 		const { label } = await mountCrafted();
-		const control = reader("Feed answer time by hour");
+		const control = reader("Sync response time by hour");
 		await focus(control);
 		expect(control.getAttribute("aria-valuetext")).toBe(
-			`${label(1)}: 95 of 100 answers took 50 ms or less, slowest 64 ms, 38 answers`,
+			`${label(1)}: 95 of 100 responses took 50 ms or less, slowest 64 ms, 38 responses`,
 		);
 		await press("ArrowLeft", control);
 		await press("ArrowLeft", control);
 		expect(control.getAttribute("aria-valuetext")).toBe(
-			`${label(3)}: 95 of 100 answers took more than 30 s, slowest 41 s, 38 answers`,
+			`${label(3)}: 95 of 100 responses took more than 30 s, slowest 41 s, 38 responses`,
 		);
 		await press("ArrowLeft", control);
 		expect(control.getAttribute("aria-valuetext")).toBe(
@@ -634,7 +636,7 @@ describe("history charts", () => {
 		);
 		await focus(control, false);
 		expect(
-			chart("Feed answer time by hour").querySelector(".vw-chart-tip"),
+			chart("Sync response time by hour").querySelector(".vw-chart-tip"),
 		).toBeNull();
 	});
 
@@ -652,9 +654,9 @@ describe("history charts", () => {
 		});
 		await mount("/owner/measurements", { server });
 		expect(items("Requests by client")).toEqual([
-			"Research agent with a long descriptive name REST 0 · MCP 30 30",
-			"Studio laptop REST 5 · MCP 0 5",
-			"Other clients REST 900 · MCP 0 900",
+			"Research agent with a long descriptive name Plugin 0 · Agents 30 30",
+			"Studio laptop Plugin 5 · Agents 0 5",
+			"Other clients Plugin 900 · Agents 0 900",
 		]);
 	});
 
@@ -704,7 +706,7 @@ describe("history charts", () => {
 		);
 		await mount("/owner/measurements?range=30d", { server });
 		expect(byRole("heading", "Requests by day")).toBeTruthy();
-		expect(byRole("heading", "Feed answer time by day")).toBeTruthy();
+		expect(byRole("heading", "Sync response time by day")).toBeTruthy();
 		// Only the chart of the clients says that its data did not load.
 		const clients = chart("Requests by client");
 		expect(textOf(clients)).toContain("The client counts did not load.");
@@ -746,7 +748,7 @@ describe("time zone of the measurements", () => {
 		expect(here).not.toBe(formatHour(en, to - HOUR, undefined).full);
 		expect(here).toMatch(/:30$/);
 		expect(control.getAttribute("aria-valuetext")).toBe(
-			`${here}: REST 41, MCP 3, total 44`,
+			`${here}: plugin 41, agents 3, total 44`,
 		);
 	});
 
@@ -758,7 +760,7 @@ describe("time zone of the measurements", () => {
 		const control = reader("Requests by hour");
 		await focus(control);
 		expect(control.getAttribute("aria-valuetext")).toBe(
-			`${formatHour(createTranslator("en"), to - HOUR, undefined).full}: REST 41, MCP 3, total 44`,
+			`${formatHour(createTranslator("en"), to - HOUR, undefined).full}: plugin 41, agents 3, total 44`,
 		);
 	});
 
@@ -789,7 +791,7 @@ describe("storage", () => {
 	it("shows the database as a part of the limit that the server reports", async () => {
 		await mount("/owner/measurements");
 		expect(items("Storage")).toEqual([
-			"Database 48.0 MB of 9 GB",
+			"Notes and history 48 MB of 9 GB",
 			"Attachments Unknown (storage error)",
 		]);
 		// One bar: a track for the limit and the size on it. 48 MB of 9 GB shows as 0.5%.
@@ -804,17 +806,17 @@ describe("storage", () => {
 			};
 		});
 		expect(items("Storage")).toEqual([
-			"Database 48.0 MB of 9 GB",
-			"Attachments 12.0 MB",
+			"Notes and history 48 MB of 9 GB",
+			"Attachments 12 MB",
 		]);
 		expect(widths()).toEqual(["100%", "0.5%"]);
 	});
 
 	it("names the bar in the help of the database only when the bar shows", async () => {
 		await mount("/owner/measurements");
-		await click(help("Database"));
+		await click(help("Notes and history"));
 		expect(tip()).toBe(
-			"Size of the database that holds the notes and their history, read when this page loaded. The bar shows the size as a part of the limit of the service.",
+			"Size of the database that holds your notes and their history, read when this page loaded. The bar shows the size as a part of the limit of the service.",
 		);
 	});
 
@@ -822,9 +824,9 @@ describe("storage", () => {
 		await mountWith((view) => {
 			delete view.storage.database_limit_bytes;
 		});
-		await click(help("Database"));
+		await click(help("Notes and history"));
 		expect(tip()).toBe(
-			"Size of the database that holds the notes and their history, read when this page loaded.",
+			"Size of the database that holds your notes and their history, read when this page loaded.",
 		);
 	});
 
@@ -837,8 +839,8 @@ describe("storage", () => {
 			};
 		});
 		expect(items("Storage")).toEqual([
-			"Database 48.0 MB",
-			"Attachments 12.0 MB",
+			"Notes and history 48 MB",
+			"Attachments 12 MB",
 		]);
 		expect(document.querySelectorAll(".vw-bars--storage .vw-bar")).toHaveLength(
 			0,
@@ -855,7 +857,9 @@ describe("storage", () => {
 				reason: "storage_error",
 			};
 		});
-		expect(items("Storage")[0]).toBe("Database Unknown (storage error)");
+		expect(items("Storage")[0]).toBe(
+			"Notes and history Unknown (storage error)",
+		);
 		expect(widths()).toEqual([]);
 	});
 });
@@ -913,26 +917,26 @@ describe("clients of today", () => {
 			Array.from(area.querySelectorAll("thead th"), (cell) => cell.textContent),
 		).toEqual([
 			"Client",
-			"REST",
-			"MCP",
+			"Plugin",
+			"Agents",
 			"Total",
-			"Last feed request",
-			"Time between feed requests",
+			"Last sync",
+			"Time between syncs",
 		]);
 		// A phone shows the words "REST", "MCP" and "last request" in the second line of a card.
 		expect(rows()).toEqual([
 			[
 				"Studio laptop client-laptop",
-				"REST 1.2K",
-				"MCP 0",
-				"1.2K",
+				"Plugin 1.2k",
+				"Agents 0",
+				"1.2k",
 				"last request 2026-01-15 11:59",
 				"5–30 s",
 			],
 			[
 				"Research agent with a long descriptive name client-agent",
-				"REST 40",
-				"MCP 290",
+				"Plugin 40",
+				"Agents 290",
 				"330",
 				"last request 2026-01-15 11:58",
 				"Unknown",
@@ -954,7 +958,7 @@ describe("clients of today", () => {
 		expect(row.querySelectorAll(".vw-fact")).toHaveLength(3);
 		const cells = Array.from(row.children);
 		expect(cells[3]?.classList.contains("vw-cell-end")).toBe(true);
-		expect(cells[3]?.textContent).toBe("1.2K");
+		expect(cells[3]?.textContent).toBe("1.2k");
 		expect(
 			cells[5]?.firstElementChild?.classList.contains("vw-only-desk"),
 		).toBe(true);
@@ -976,23 +980,21 @@ describe("clients of today", () => {
 		]);
 	});
 
-	it("gives the exact milliseconds of the time between feed requests in a help text", async () => {
+	it("gives the two times between sync requests in a help text", async () => {
 		await mount("/owner/measurements");
-		await click(help("Time between feed requests, Studio laptop"));
+		await click(help("Time between syncs, Studio laptop"));
 		expect(tip()).toBe(
-			"The shortest time between two feed requests of this client in this UTC day was 4,900 ms. The longest time was 30,200 ms.",
+			"The shortest time between two sync requests of this client in this UTC day was 4.9 s. The longest time was 30.2 s.",
 		);
 	});
 
 	it("says in a help text why an interval is unknown", async () => {
 		await mount("/owner/measurements");
 		await click(
-			help(
-				"Time between feed requests, Research agent with a long descriptive name",
-			),
+			help("Time between syncs, Research agent with a long descriptive name"),
 		);
 		expect(tip()).toBe(
-			"Some feed requests of this client arrived out of order, so the service cannot calculate this time.",
+			"Some sync requests of this client arrived out of order, so the service cannot calculate this time.",
 		);
 	});
 
@@ -1003,12 +1005,10 @@ describe("clients of today", () => {
 		});
 		expect(rows()[1]?.at(-1)).toBe("Unknown");
 		await click(
-			help(
-				"Time between feed requests, Research agent with a long descriptive name",
-			),
+			help("Time between syncs, Research agent with a long descriptive name"),
 		);
 		expect(tip()).toBe(
-			"The service needs two feed requests of this client in this UTC day to calculate this time.",
+			"The service needs two sync requests of this client in this UTC day to calculate this time.",
 		);
 	});
 
@@ -1030,6 +1030,18 @@ describe("clients of today", () => {
 });
 
 describe("diagnostics", () => {
+	it("explains each technical fact in plain words, with its technical name at the end", async () => {
+		await mount("/owner/measurements");
+		const fold = document.querySelector("details") as HTMLDetailsElement;
+		fold.open = true;
+		await click(help("Copy of the service"));
+		expect(tip()).toBe(
+			"The service runs as one or more copies. The numbers below are of the copy that answered this page. They start again when that copy restarts. (Technical name: Worker isolate.)",
+		);
+		await click(help("Reads at one time"));
+		expect(tip()).toContain("(Technical name: read slots.)");
+	});
+
 	it("is folded at the end and holds the facts of the instance and of its reads", async () => {
 		await mount("/owner/measurements");
 		const fold = document.querySelector("details") as HTMLDetailsElement;
@@ -1042,20 +1054,20 @@ describe("diagnostics", () => {
 		expect(pairs("Diagnostics")).toEqual([
 			"Day 2026-01-15 00:00 to 2026-01-15 23:59",
 			"Recorded 2026-01-15 00:01 to 2026-01-15 12:00",
-			"Coverage partial",
-			"Request data observed, fresh",
-			"Latency data observed, fresh",
-			"Latency samples kept 2K of 5K The daily limit removed older samples.",
-			"Sample window 2026-01-15 00:02 to 2026-01-15 11:59",
-			"Server instance isolate-test The numbers below are of the instance that answered this page. They start again when the instance restarts.",
-			"Read slots 2 in use, 4 free, limit 6",
-			"Longest time of one read 30000 ms",
+			"Coverage Partial",
+			"Request data Measured, up to date",
+			"Response time data Measured, up to date",
+			"Response times kept 2k of 5k The daily limit removed older response times.",
+			"First and last response time 2026-01-15 00:02 to 2026-01-15 11:59",
+			"Copy of the service isolate-test",
+			"Reads at one time 2 in use, 4 free, limit 6",
+			"Longest time of one read 30 s",
 			"Reads that reached that time 1",
 			// The two counts are different in the fixture, so a swap of the two shows.
-			"Reads not yet settled REST 1, MCP 3",
-			"Oldest REST read changes, 1200 ms",
-			"Memory reserved for reads REST 2.0 MB, shared under 0.1 MB",
-			"Reads released after the grace of 5000 ms 0",
+			"Reads not yet complete Plugin 1, agents 3",
+			"Oldest read of the plugin changes, 1.2 s",
+			"Memory reserved for reads Plugin 2 MB, shared less than 0.1 MB",
+			"Reads stopped after 5 s of extra time 0",
 		]);
 	});
 
@@ -1065,9 +1077,9 @@ describe("diagnostics", () => {
 			delete (view as { worker_isolate?: unknown }).worker_isolate;
 		});
 		expect(pairs("Diagnostics").slice(5)).toEqual([
-			"Latency samples kept 2K of 2K The daily limit removed no sample.",
-			"Sample window 2026-01-15 00:02 to 2026-01-15 11:59",
-			"Server instance Unknown",
+			"Response times kept 2k of 2k The daily limit removed no response time.",
+			"First and last response time 2026-01-15 00:02 to 2026-01-15 11:59",
+			"Copy of the service Unknown",
 		]);
 	});
 
@@ -1081,8 +1093,8 @@ describe("diagnostics", () => {
 			isolate.oldest_rest_lease = null;
 		});
 		expect(pairs("Diagnostics").slice(11)).toEqual([
-			"Reads not yet settled Unknown",
-			"Oldest REST read None",
+			"Reads not yet complete Unknown",
+			"Oldest read of the plugin None",
 			"Memory reserved for reads Unknown",
 		]);
 	});
@@ -1103,7 +1115,7 @@ describe("diagnostics", () => {
 
 	it("links to the measurement JSON of the server", async () => {
 		await mount("/owner/measurements");
-		const json = byRole("link", "Measurement JSON");
+		const json = byRole("link", "Raw data (JSON)");
 		expect(json.getAttribute("href")).toBe("/owner/measurements?format=json");
 	});
 });
@@ -1115,32 +1127,48 @@ describe("help of the measurements", () => {
 		});
 		expect(allByRole("heading", "About these numbers")).toHaveLength(0);
 		expect(
-			allByRole("button", /^Explain: /).map((button) =>
+			allByRole("button", /^Help: /).map((button) =>
 				button.getAttribute("aria-label"),
 			),
 		).toEqual([
-			"Explain: REST requests",
-			"Explain: MCP requests",
-			"Explain: Sync response time (95 of 100)",
-			"Explain: Read slots in use",
-			"Explain: Requests by hour",
-			"Explain: Feed answer time by hour",
-			"Explain: Requests by client",
-			"Explain: Database",
-			"Explain: Attachments",
-			"Explain: Time between feed requests, Studio laptop",
-			"Explain: Time between feed requests, Research agent with a long descriptive name",
+			"Help: Sync from the plugin",
+			"Help: Requests from agents",
+			"Help: Sync response time",
+			"Help: Reads in progress",
+			"Help: Requests by hour",
+			"Help: Sync response time by hour",
+			"Help: Requests by client",
+			"Help: Notes and history",
+			"Help: Attachments",
+			"Help: Time between syncs, Studio laptop",
+			"Help: Time between syncs, Research agent with a long descriptive name",
+			// Each fact of the diagnostics has a help text for its technical name.
+			"Help: Day",
+			"Help: Recorded",
+			"Help: Coverage",
+			"Help: Request data",
+			"Help: Response time data",
+			"Help: Response times kept",
+			"Help: First and last response time",
+			"Help: Copy of the service",
+			"Help: Reads at one time",
+			"Help: Longest time of one read",
+			"Help: Reads that reached that time",
+			"Help: Reads not yet complete",
+			"Help: Oldest read of the plugin",
+			"Help: Memory reserved for reads",
+			"Help: Reads stopped after 5 s of extra time",
 		]);
 		expect(tip()).toBeNull();
 	});
 
 	it("opens on focus, names the button with its text, and closes with Escape", async () => {
 		await mount("/owner/measurements");
-		const button = help("Sync response time (95 of 100)");
+		const button = help("Sync response time");
 		expect(button.getAttribute("aria-expanded")).toBe("false");
 		await focus(button);
 		expect(tip()).toBe(
-			"Of each 100 feed answers of this UTC day, 95 were ready in this time or less. The time starts when the request arrives and ends when the answer starts. It does not include the download or the work of the plugin.",
+			"How fast the service answers the plugin when it asks for changes. Of each 100 responses of this UTC day, 95 were ready in this time or less. The time starts when the request arrives and ends when the response starts. It does not include the download or the work of the plugin. (Technical name: p95 of the feed.)",
 		);
 		expect(button.getAttribute("aria-expanded")).toBe("true");
 		const described = button.getAttribute("aria-describedby") ?? "";
@@ -1184,7 +1212,7 @@ describe("help of the measurements", () => {
 
 	it("opens while the pointer is over the button and closes when it leaves", async () => {
 		await mount("/owner/measurements");
-		const button = help("Database");
+		const button = help("Notes and history");
 		/** Send one mouse pointer event to the button. */
 		const pointer = (type: string) =>
 			act(async () => {
@@ -1204,13 +1232,17 @@ describe("help of the measurements", () => {
 
 	it("shows one help text at a time", async () => {
 		await mount("/owner/measurements");
-		await click(help("REST requests"));
-		await click(help("MCP requests"));
+		await click(help("Sync from the plugin"));
+		await click(help("Requests from agents"));
 		expect(tip()).toContain(
-			"Requests that the service counted since 00:00 UTC.",
+			"Requests that your agents and apps sent to read or change your notes",
 		);
-		expect(help("REST requests").getAttribute("aria-expanded")).toBe("false");
-		expect(help("MCP requests").getAttribute("aria-expanded")).toBe("true");
+		expect(help("Sync from the plugin").getAttribute("aria-expanded")).toBe(
+			"false",
+		);
+		expect(help("Requests from agents").getAttribute("aria-expanded")).toBe(
+			"true",
+		);
 	});
 
 	it("sends no change, and each button of the screen is a range or a help button", async () => {
@@ -1220,7 +1252,7 @@ describe("help of the measurements", () => {
 		expect(
 			allByRole("button", /./, main)
 				.map(nameOf)
-				.filter((name) => !name.startsWith("Explain: ")),
+				.filter((name) => !name.startsWith("Help: ")),
 		).toEqual(["Charts", "Table", "24 hours", "7 days", "30 days"]);
 	});
 });
@@ -1363,13 +1395,7 @@ describe("table view of the history", () => {
 			Array.from(hourTable().querySelectorAll("thead th"), (cell) =>
 				textOf(cell),
 			),
-		).toEqual([
-			"Hour",
-			"REST requests",
-			"MCP requests",
-			"Sync response time (95 of 100)",
-			"Clients",
-		]);
+		).toEqual(["Hour", "Plugin", "Agents", "Response time", "Clients"]);
 		expect(hourIds()).toEqual(
 			Array.from({ length: 24 }, (_, index) => to - (index + 1) * HOUR),
 		);
@@ -1378,7 +1404,7 @@ describe("table view of the history", () => {
 		// A p95 above the last bound of the server shows with that bound.
 		expect(rows[2]).toEqual([label(3), "12", "1", "> 30 s", "2"]);
 		// An hour without a feed answer says so. An observed zero is a zero.
-		expect(rows[5]).toEqual([label(6), "7", "0", "No answer", "1"]);
+		expect(rows[5]).toEqual([label(6), "7", "0", "No response", "1"]);
 		expect(shownHours()).toBe("Hours 1 to 24 of 24");
 	});
 
@@ -1530,19 +1556,19 @@ describe("table view of the history", () => {
 		expect(nameOf(dialog)).toBe(`${label(1)} to ${end}`);
 		expect(dialog.classList.contains("vw-dialog--detail")).toBe(true);
 		expect(pairs("Numbers of this hour")).toEqual([
-			"REST requests 41",
-			"MCP requests 3",
+			"Sync from the plugin 41",
+			"Requests from agents 3",
 			"Total requests 44",
-			"Answers measured 38",
-			"Time for 95 of 100 answers ≤ 50 ms",
-			"Slowest answer 64 ms",
+			"Responses measured 38",
+			"Time for 95 of 100 responses ≤ 50 ms",
+			"Slowest response 64 ms",
 		]);
-		expect(pairs("Feed answers by time")).toEqual([
+		expect(pairs("Sync responses by time")).toEqual([
 			"Above 20 ms, up to 50 ms 38",
 		]);
 		expect(items("Requests by client")).toEqual([
-			"Studio laptop REST 41 · MCP 0 41",
-			"Research agent with a long descriptive name REST 0 · MCP 3 3",
+			"Studio laptop Plugin 41 · Agents 0 41",
+			"Research agent with a long descriptive name Plugin 0 · Agents 3 3",
 		]);
 		expect(rowOf(String(start)).classList.contains("is-selected")).toBe(true);
 		await click(byRole("button", "Close", dialog));
@@ -1558,9 +1584,9 @@ describe("table view of the history", () => {
 		expect(location.search).toBe(`?view=table&hour=${to - 3 * HOUR}`);
 		// The p95 of this hour is above the last bound of the server.
 		expect(pairs("Numbers of this hour")).toContain(
-			"Time for 95 of 100 answers > 30 s",
+			"Time for 95 of 100 responses > 30 s",
 		);
-		expect(pairs("Feed answers by time")).toEqual(["Above 30 s 38"]);
+		expect(pairs("Sync responses by time")).toEqual(["Above 30 s 38"]);
 	});
 
 	it("says in the detail that an hour has no feed answer, and shows no list of answer times", async () => {
@@ -1569,16 +1595,16 @@ describe("table view of the history", () => {
 		);
 		expect(to).toBe(rangeEnd());
 		expect(pairs("Numbers of this hour")).toEqual([
-			"REST requests 7",
-			"MCP requests 0",
+			"Sync from the plugin 7",
+			"Requests from agents 0",
 			"Total requests 7",
-			"Answers measured 0",
+			"Responses measured 0",
 		]);
-		expect(textOf(byRole("dialog"))).toContain("No feed answer in this time");
-		expect(pairs("Feed answers by time")).toEqual([]);
+		expect(textOf(byRole("dialog"))).toContain("No sync response in this time");
+		expect(pairs("Sync responses by time")).toEqual([]);
 		// A client without a request in the hour is not a client of the hour.
 		expect(items("Requests by client")).toEqual([
-			"Studio laptop REST 7 · MCP 0 7",
+			"Studio laptop Plugin 7 · Agents 0 7",
 		]);
 	});
 
@@ -1657,7 +1683,7 @@ describe("table view of the history", () => {
 		expect(cellText(row.lastElementChild as Element)).toMatch(/^[12] or more$/);
 		await click(row);
 		expect(items("Requests by client").at(-1)).toBe(
-			"Other clients REST 6 · MCP 0 6",
+			"Other clients Plugin 6 · Agents 0 6",
 		);
 	});
 
@@ -1775,7 +1801,7 @@ describe("table view of the history", () => {
 						cell.classList.contains("vw-fact") &&
 						cell.querySelector(".vw-only-phone")?.textContent?.trim(),
 				),
-		).toEqual(["REST", "MCP", "sync"]);
+		).toEqual(["Plugin", "Agents", "response"]);
 		// Line 1 ends with the clients of the hour.
 		expect(cells[4]?.classList.contains("vw-cell-end")).toBe(true);
 		expect(cellText(cells[4] as Element)).toBe("2");
@@ -1859,11 +1885,11 @@ describe("table view of the history", () => {
 		expect(hourRows()[0]?.slice(1)).toEqual([
 			"1",
 			"0",
-			"No answer",
+			"No response",
 			"— Not available",
 		]);
 		// The hour before it has the same counts in the two reads.
-		expect(hourRows()[1]?.slice(1)).toEqual(["5", "0", "No answer", "1"]);
+		expect(hourRows()[1]?.slice(1)).toEqual(["5", "0", "No response", "1"]);
 		await click(rowOf(String(newest)));
 		const dialog = byRole("dialog");
 		expect(pairs("Numbers of this hour")[2]).toBe("Total requests 1");
@@ -2027,9 +2053,11 @@ describe("table view of the history", () => {
 			chart("Requests by day").querySelectorAll("tbody tr"),
 			(row) => Array.from(row.children, (cell) => cell.textContent ?? ""),
 		).find((cells) => cells[0] === "Nov 1") as string[];
-		/** Read a count that has digit groups. */
-		const count = (text: string | undefined) =>
-			Number((text ?? "").replace(/,/g, ""));
+		/** Read the count of one hour. An hour of this fixture has less than 1,000 requests. */
+		const count = (text: string | undefined) => Number(text ?? "");
+		/** Show a count as the bar shows it. */
+		const short = (value: number) =>
+			formatCompact(createTranslator("en"), value);
 		await click(byRole("button", "Table"));
 		await choose(byRole("combobox", "Rows per page"), "100");
 		const day = hourRows().filter(
@@ -2038,10 +2066,11 @@ describe("table view of the history", () => {
 		expect(day.length).toBeGreaterThan(20);
 		const sum = (index: number) =>
 			day.reduce((total, cells) => total + count(cells[index]), 0);
-		expect([sum(1), sum(2), sum(1) + sum(2)]).toEqual([
-			count(bar[1]),
-			count(bar[2]),
-			count(bar[3]),
+		expect(sum(1) + sum(2)).toBeGreaterThan(1_000);
+		expect([short(sum(1)), short(sum(2)), short(sum(1) + sum(2))]).toEqual([
+			bar[1],
+			bar[2],
+			bar[3],
 		]);
 	});
 
@@ -2140,11 +2169,7 @@ describe("table view of the history", () => {
 	it("explains the sync response time of the table with a help button in its column", async () => {
 		await mountCrafted("/owner/measurements?view=table");
 		const head = hourTable().querySelectorAll("thead th")[3] as HTMLElement;
-		const button = byRole(
-			"button",
-			"Explain: Sync response time (95 of 100)",
-			head,
-		);
+		const button = byRole("button", "Help: Sync response time", head);
 		await focus(button);
 		expect(tip()).toBe(
 			"Of each 100 sync responses of the hour, 95 were ready in this time or less. The time starts when the request arrives and ends when the response starts.",
@@ -2162,7 +2187,7 @@ describe("table view of the history", () => {
 		expect(dialog.querySelectorAll("h2")).toHaveLength(1);
 		const sections = Array.from(dialog.querySelectorAll("h3"));
 		expect(sections.map((title) => textOf(title))).toEqual([
-			"Feed answers by time",
+			"Sync responses by time",
 			"Requests by client",
 		]);
 		for (const title of sections)
@@ -2182,13 +2207,7 @@ describe("table view of the history", () => {
 				hourTable("Historial por hora").querySelectorAll("thead th"),
 				(cell) => textOf(cell),
 			),
-		).toEqual([
-			"Hora",
-			"Solicitudes REST",
-			"Solicitudes MCP",
-			"Respuesta de sincronización (95 de 100)",
-			"Clientes",
-		]);
+		).toEqual(["Hora", "Plugin", "Agentes", "Tiempo de respuesta", "Clientes"]);
 		expect(
 			cellText(rowOf(String(to - 2 * HOUR)).lastElementChild as Element),
 		).toBe("Sin datos");
@@ -2206,22 +2225,24 @@ describe("measurements in Spanish", () => {
 		expect(byRole("button", "7 días")).toBeTruthy();
 		expect(byRole("heading", "Solicitudes por hora")).toBeTruthy();
 		expect(
-			byRole("heading", "Tiempo de respuesta del feed por hora"),
+			byRole("heading", "Tiempo de respuesta de la sincronización por hora"),
 		).toBeTruthy();
-		await click(byRole("button", "Explicación: Solicitudes por hora"));
+		await click(byRole("button", "Ayuda: Solicitudes por hora"));
 		expect(tip()).toContain("Eso no significa cero solicitudes.");
 	});
 
 	it("shows the numbers with the decimal comma and the words of Spanish", async () => {
 		document.documentElement.lang = "es";
 		await mount("/owner/measurements");
-		expect(items("Día UTC 2026-01-15")[0]).toBe("Solicitudes REST 1,2 mil");
-		expect(items("Almacenamiento")[0]).toBe("Base de datos 48,0 MB de 9 GB");
+		expect(items("Día UTC 2026-01-15")[0]).toBe(
+			"Sincronización del plugin 1,2 mil",
+		);
+		expect(items("Almacenamiento")[0]).toBe("Notas e historial 48 MB de 9 GB");
 		const cells = Array.from(
 			document.querySelectorAll(".vw-table-wrap tbody tr:first-child > *"),
 			(cell) => textOf(cell),
 		);
-		expect(cells[1]).toBe("REST 1,2 mil");
+		expect(cells[1]).toBe("Plugin 1,2 mil");
 		expect(cells[5]).toBe("5–30 s");
 	});
 

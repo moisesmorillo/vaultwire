@@ -92,10 +92,10 @@ describe("activity screen", () => {
 		expect(pageReads(server.reads)).toEqual(["/activity?limit=50"]);
 		expect(detailReads(server.reads)).toEqual([]);
 		expect(rows()).toEqual([
-			"Projects/plan.md Written Studio laptop 2026-01-15 11:58",
-			"Projects/roadmap.md Earlier path: Drafts/roadmap.md Renamed Research agent with a long descriptive name 2026-01-15 11:00",
+			"Projects/plan.md Created or edited Studio laptop 2026-01-15 11:58",
+			"Projects/roadmap.md Earlier name and folder: Drafts/roadmap.md Moved or renamed Research agent with a long descriptive name 2026-01-15 11:00",
 			"Agents/Memory/general/old-rule.md Deleted Owner console 2026-01-15 10:00",
-			"Archive/diagram.png Written client-gone 2026-01-14 12:00",
+			"Archive/diagram.png Created or edited client-gone 2026-01-14 12:00",
 		]);
 	});
 
@@ -147,7 +147,9 @@ describe("activity screen", () => {
 		expect(detail.classList.contains("vw-dialog--detail")).toBe(true);
 		// The key facts are one line, then the other facts in a closed disclosure, then the text.
 		const key = detail.querySelector(".vw-keyfacts") as HTMLElement;
-		expect(textOf(key)).toBe("Written · Studio laptop · 2026-01-15 11:58");
+		expect(textOf(key)).toBe(
+			"Created or edited · Studio laptop · 2026-01-15 11:58",
+		);
 		const change = byRole("heading", "Text change", detail);
 		const more = detail.querySelector("details") as HTMLDetailsElement;
 		expect(textOf(more.querySelector("summary") as HTMLElement)).toBe(
@@ -170,10 +172,10 @@ describe("activity screen", () => {
 			),
 		).toEqual([
 			"Client ID client-laptop",
-			"Revision 3",
+			"Version 3",
 			"Size 2 kB",
 			"Content Text",
-			"Sequence 40",
+			"Change number 40",
 		]);
 		expect(textOf(detail)).toContain("Added lines: 2. Removed lines: 1.");
 		expect(textOf(detail)).toContain(
@@ -212,13 +214,15 @@ describe("activity screen", () => {
 	it("shows the earlier path and the client facts of a rename, and no client ID for the owner console", async () => {
 		await mount("/owner/activity?seq=39");
 		const rename = byRole("dialog", "Projects/roadmap.md");
-		expect(textOf(rename)).toContain("Earlier path: Drafts/roadmap.md");
 		expect(textOf(rename)).toContain(
-			"Renamed · Research agent with a long descriptive name · 2026-01-15 11:00",
+			"Earlier name and folder: Drafts/roadmap.md",
+		);
+		expect(textOf(rename)).toContain(
+			"Moved or renamed · Research agent with a long descriptive name · 2026-01-15 11:00",
 		);
 		expect(textOf(rename)).toContain("Client ID client-agent");
 		expect(textOf(rename)).toContain(
-			"This change moved the note to a new path. The text did not change.",
+			"This change moved the note or gave it a new name. The text did not change.",
 		);
 		await click(byRole("link", "Agents/Memory/general/old-rule.md"));
 		const removal = byRole("dialog", "Agents/Memory/general/old-rule.md");
@@ -240,17 +244,17 @@ describe("activity screen", () => {
 		],
 		[
 			{ state: "renamed_only" },
-			"This change moved the note to a new path. The text did not change.",
+			"This change moved the note or gave it a new name. The text did not change.",
 			0,
 		],
 		[
 			{ state: "binary" },
-			"The server keeps this revision as a file without text lines: an attachment, or a note above 1,000,000 bytes. The console shows no text change for it.",
+			"The service keeps this version as a file without text lines: an attachment, or a note larger than 1 MB. The console shows no text change for it.",
 			0,
 		],
 		[
 			{ state: "too_large" },
-			"A text of this change has more than 256 KiB. The console does not show it.",
+			"A text of this change is too large, so the console does not show it.",
 			0,
 		],
 		[
@@ -265,17 +269,17 @@ describe("activity screen", () => {
 		],
 		[
 			{ state: "already_absent" },
-			"This change deleted a path that had no content. No text changed.",
+			"This change deleted a note that had no content. No text changed.",
 			0,
 		],
 		[
 			{ state: "text", before: "a\nb\n", after: "a\nb" },
-			"Each line is equal. Only the end of the text changed. The new text has no line feed at its end. The old text had one.",
+			"Each line is equal. Only the end of the text changed. The new text has no line break at its end. The old text had one.",
 			0,
 		],
 		[
 			{ state: "text", before: "a\nb", after: "a\nb\n" },
-			"Each line is equal. Only the end of the text changed. The new text ends with a line feed. The old text did not.",
+			"Each line is equal. Only the end of the text changed. The new text ends with a line break. The old text did not.",
 			0,
 		],
 		[
@@ -423,7 +427,9 @@ describe("activity screen", () => {
 			"Notes/c.md",
 		]);
 		expect(
-			rows().map((row) => row.replace(/ (Written|Renamed).*$/, "")),
+			rows().map((row) =>
+				row.replace(/ (Created or edited|Moved or renamed).*$/, ""),
+			),
 		).toEqual([
 			"Photos/⟨U+202E⟩gpj.exe Hidden characters show as codes",
 			"Notes/a⟨U+202E⟩b.md Hidden characters show as codes",
@@ -431,7 +437,7 @@ describe("activity screen", () => {
 			"Notes/a⟨U+034F⟩b.md Hidden characters show as codes",
 			"Notes/a⟨U+FE0F⟩b.md Hidden characters show as codes",
 			"Notes/ab.md",
-			"Notes/c.md Earlier path: Notes/⟨U+200B⟩ Hidden characters show as codes",
+			"Notes/c.md Earlier name and folder: Notes/⟨U+200B⟩ Hidden characters show as codes",
 		]);
 		const detail = byRole("dialog", "Photos/⟨U+202E⟩gpj.exe");
 		expect(textOf(detail)).toContain("Hidden characters show as codes");
@@ -497,8 +503,11 @@ describe("activity screen", () => {
 			"/activity?limit=50&client=client%CD%8Fold&path_prefix=Notes%2Fa%E2%80%8Bb&query=pl%E2%80%AEan",
 		]);
 		const folder = byRole("textbox", "Folder") as HTMLInputElement;
-		const query = byRole("textbox", "Path contains") as HTMLInputElement;
-		const client = byRole("combobox", "Client") as HTMLSelectElement;
+		const query = byRole(
+			"textbox",
+			"Name or folder contains",
+		) as HTMLInputElement;
+		const client = byRole("combobox", "Made by") as HTMLSelectElement;
 		expect(folder.value).toBe("Notes/a\u200Bb");
 		expect(query.value).toBe("pl\u202Ean");
 		expect(client.value).toBe("client\u034Fold");
@@ -514,10 +523,10 @@ describe("activity screen", () => {
 			"The filter “Folder” holds characters that do not show: Notes/a⟨U+200B⟩b",
 		);
 		expect(described(query)).toBe(
-			"The filter “Path contains” holds characters that do not show: pl⟨U+202E⟩an",
+			"The filter “Name or folder contains” holds characters that do not show: pl⟨U+202E⟩an",
 		);
 		expect(described(client)).toBe(
-			"The filter “Client” holds characters that do not show: client⟨U+034F⟩old",
+			"The filter “Made by” holds characters that do not show: client⟨U+034F⟩old",
 		);
 		// A plain value has no warning, and a pasted value gets one before the filter applies.
 		await type(folder, "Notes");
@@ -535,7 +544,7 @@ describe("activity screen", () => {
 		server.onRead("/activity", refused("invalid_form", 400));
 		await mount("/owner/activity?folder=Bad&q=plan", { server });
 		expect(textOf(byRole("alert"))).toBe(
-			"The server did not accept these filters. Change a filter.",
+			"The service did not accept these filters. Change a filter.",
 		);
 		expect((byRole("textbox", "Folder") as HTMLInputElement).value).toBe("Bad");
 		expect(allByRole("row")).toHaveLength(0);
@@ -572,11 +581,11 @@ describe("activity screen", () => {
 		);
 		await mount("/owner/activity?seq=40", { server });
 		expect(textOf(byRole("dialog"))).toContain(
-			"The new text has no line feed at its end. The old text had one.",
+			"The new text has no line break at its end. The old text had one.",
 		);
 		await click(byRole("link", "Projects/roadmap.md"));
 		expect(textOf(byRole("dialog"))).toContain(
-			"The new text ends with a line feed. The old text did not.",
+			"The new text ends with a line break. The old text did not.",
 		);
 		await click(byRole("link", "Agents/Memory/general/old-rule.md"));
 		expect(diffLines(byRole("dialog"))).toEqual([
@@ -791,7 +800,7 @@ describe("activity screen", () => {
 		const dialog = byRole("dialog", "Projects/roadmap.md");
 		expect(document.querySelectorAll("aside.vw-inspector")).toHaveLength(0);
 		expect(textOf(dialog)).toContain(
-			"This change moved the note to a new path. The text did not change.",
+			"This change moved the note or gave it a new name. The text did not change.",
 		);
 		expect(allByRole("status", undefined, dialog)).toHaveLength(1);
 		await click(byRole("button", "Close", dialog));
@@ -825,7 +834,7 @@ describe("activity screen", () => {
 		const { server } = await mount("/owner/activity");
 		expect(
 			Array.from(
-				byRole("combobox", "Client").querySelectorAll("option"),
+				byRole("combobox", "Made by").querySelectorAll("option"),
 				(option) => [option.value, option.textContent],
 			),
 		).toEqual([
@@ -838,10 +847,10 @@ describe("activity screen", () => {
 			["client-app", "Notes app"],
 			["client-gone", "client-gone"],
 		]);
-		await choose(byRole("combobox", "Client"), "client-agent");
+		await choose(byRole("combobox", "Made by"), "client-agent");
 		await type(byRole("textbox", "Folder"), "Projects/Año 1");
-		await type(byRole("textbox", "Path contains"), "road&map");
-		await press("Enter", byRole("textbox", "Path contains"));
+		await type(byRole("textbox", "Name or folder contains"), "road&map");
+		await press("Enter", byRole("textbox", "Name or folder contains"));
 		expect(url()).toBe(
 			"/owner/activity?client=client-agent&folder=Projects%2FA%C3%B1o+1&q=road%26map",
 		);
@@ -861,22 +870,22 @@ describe("activity screen", () => {
 		expect(pageReads(server.reads)).toEqual([
 			"/activity?limit=50&client=client-old&path_prefix=Drafts&query=road",
 		]);
-		expect((byRole("combobox", "Client") as HTMLSelectElement).value).toBe(
+		expect((byRole("combobox", "Made by") as HTMLSelectElement).value).toBe(
 			"client-old",
 		);
 		expect((byRole("textbox", "Folder") as HTMLInputElement).value).toBe(
 			"Drafts",
 		);
-		expect((byRole("textbox", "Path contains") as HTMLInputElement).value).toBe(
-			"road",
-		);
+		expect(
+			(byRole("textbox", "Name or folder contains") as HTMLInputElement).value,
+		).toBe("road");
 		expect(byRole("button", "Clear filters")).toBeTruthy();
 	});
 
 	it("drops the range when the filters change, and keeps an empty filter out of the URL", async () => {
 		const { server } = await mount("/owner/activity?before=30&q=plan");
-		await type(byRole("textbox", "Path contains"), "");
-		await press("Enter", byRole("textbox", "Path contains"));
+		await type(byRole("textbox", "Name or folder contains"), "");
+		await press("Enter", byRole("textbox", "Name or folder contains"));
 		expect(url()).toBe("/owner/activity");
 		expect(pageReads(server.reads)).toEqual([
 			"/activity?limit=50&before=30&query=plan",
@@ -887,14 +896,20 @@ describe("activity screen", () => {
 	it("sends a filter as the owner wrote it, with its spaces at the start and the end, and warns about them", async () => {
 		const { server } = await mount("/owner/activity");
 		const folder = byRole("textbox", "Folder") as HTMLInputElement;
-		const query = byRole("textbox", "Path contains") as HTMLInputElement;
+		const query = byRole(
+			"textbox",
+			"Name or folder contains",
+		) as HTMLInputElement;
 		await type(folder, " Projects");
 		await type(query, "\u00A0plan\uFEFF ");
 		await press("Enter", query);
 		expect(pageReads(server.reads).at(-1)).toBe(
 			"/activity?limit=50&path_prefix=+Projects&query=%C2%A0plan%EF%BB%BF+",
 		);
-		const after = byRole("textbox", "Path contains") as HTMLInputElement;
+		const after = byRole(
+			"textbox",
+			"Name or folder contains",
+		) as HTMLInputElement;
 		expect(after.value).toBe("\u00A0plan\uFEFF ");
 		expect(
 			textOf(
@@ -903,7 +918,7 @@ describe("activity screen", () => {
 				) as HTMLElement,
 			),
 		).toBe(
-			"The filter “Path contains” holds characters that do not show: ⟨U+00A0⟩plan⟨U+FEFF⟩⟨U+0020⟩",
+			"The filter “Name or folder contains” holds characters that do not show: ⟨U+00A0⟩plan⟨U+FEFF⟩⟨U+0020⟩",
 		);
 		expect(
 			textOf(
@@ -950,7 +965,7 @@ describe("activity screen", () => {
 		await mount("/owner/activity", { server });
 		expect(
 			Array.from(
-				byRole("combobox", "Client").querySelectorAll("option"),
+				byRole("combobox", "Made by").querySelectorAll("option"),
 				(option) => option.value,
 			),
 		).toEqual([
@@ -998,7 +1013,7 @@ describe("activity screen", () => {
 			pollInterval: 20,
 		});
 		expect(mainText()).toContain(
-			"No change matches in this range. Older changes exist.",
+			"No change matches in this part of the history. Older changes exist. Select Search older changes.",
 		);
 		expect(allByRole("row")).toHaveLength(0);
 		await poll();
@@ -1022,7 +1037,7 @@ describe("activity screen", () => {
 		server.onRead("/activity", activityPage({ next_before: 20 }));
 		await mount("/owner/activity?q=md", { server });
 		expect(mainText()).toContain(
-			"The server examined one range of the history. Older changes can match.",
+			"The service searched one part of the history. Older changes can match. Select Search older changes.",
 		);
 		expect(byRole("link", "Next").getAttribute("href")).toBe(
 			"/owner/activity?q=md&before=20",
@@ -1060,7 +1075,7 @@ describe("activity screen", () => {
 		await click(byRole("link", "Projects/roadmap.md"));
 		const offline = byRole("dialog", "Projects/roadmap.md");
 		expect(textOf(byRole("alert", undefined, offline))).toContain(
-			"The detail did not load.",
+			"The details did not load.",
 		);
 		server.onRead("/activity/39", activityDetail(39));
 		await click(byRole("button", "Try again", offline));
@@ -1099,7 +1114,7 @@ describe("activity screen", () => {
 		server.onRead("/activity", failed({ kind: "mismatch", status: 200 }));
 		await mount("/owner/activity", { server });
 		expect(mainText()).toContain(
-			"The console and the server have different versions",
+			"The console and the service have different versions",
 		);
 		expect(byRole("button", "Reload the page")).toBeTruthy();
 	});
@@ -1111,7 +1126,7 @@ describe("activity screen", () => {
 			"Actividad · Vaultwire · Consola del propietario",
 		);
 		expect(rows()[0]).toBe(
-			"Projects/plan.md Escritura Studio laptop 2026-01-15 11:58",
+			"Projects/plan.md Creación o edición Studio laptop 2026-01-15 11:58",
 		);
 		expect(rows()[2]).toContain("Eliminación Consola del propietario");
 		const detail = byRole("dialog", "Projects/plan.md");
@@ -1133,7 +1148,7 @@ describe("automatic filters of the activity screen", () => {
 	const folderField = () => byRole("textbox", "Folder") as HTMLInputElement;
 	/** The field of the path text. */
 	const queryField = () =>
-		byRole("textbox", "Path contains") as HTMLInputElement;
+		byRole("textbox", "Name or folder contains") as HTMLInputElement;
 	/** Text of the polite live region of the filters. */
 	const said = () => textOf(byRole("status", undefined, form()));
 
@@ -1201,7 +1216,7 @@ describe("automatic filters of the activity screen", () => {
 		vi.useFakeTimers();
 		await key(folderField(), "Projects");
 		await act(async () => {
-			const client = byRole("combobox", "Client") as HTMLSelectElement;
+			const client = byRole("combobox", "Made by") as HTMLSelectElement;
 			client.value = "client-agent";
 			client.dispatchEvent(new Event("change", { bubbles: true }));
 		});
@@ -1218,7 +1233,7 @@ describe("automatic filters of the activity screen", () => {
 		await mount("/owner");
 		await click(byRole("link", "Activity", byRole("navigation")));
 		const entries = history.length;
-		await choose(byRole("combobox", "Client"), "client-laptop");
+		await choose(byRole("combobox", "Made by"), "client-laptop");
 		await type(folderField(), "Projects");
 		await press("Enter", folderField());
 		await type(queryField(), "plan");
@@ -1242,7 +1257,7 @@ describe("automatic filters of the activity screen", () => {
 
 	it("returns to the first page when a filter changes, and keeps the page size", async () => {
 		const { server } = await mount("/owner/activity?q=plan&before=30&size=100");
-		await choose(byRole("combobox", "Client"), "client-agent");
+		await choose(byRole("combobox", "Made by"), "client-agent");
 		expect(url()).toBe("/owner/activity?client=client-agent&q=plan&size=100");
 		expect(pageReads(server.reads).at(-1)).toBe(
 			"/activity?limit=100&client=client-agent&query=plan",
@@ -1503,7 +1518,7 @@ describe("automatic filters of the activity screen", () => {
 		const { server } = await mount("/owner/activity");
 		expect(allByRole("button", "Clear filters")).toHaveLength(0);
 		expect(form().querySelector(".vw-filter-count")).toBeNull();
-		await choose(byRole("combobox", "Client"), "client-agent");
+		await choose(byRole("combobox", "Made by"), "client-agent");
 		expect(textOf(form().querySelector(".vw-filter-count") as Element)).toBe(
 			"1 active",
 		);
@@ -1518,7 +1533,7 @@ describe("automatic filters of the activity screen", () => {
 		expect(url()).toBe("/owner/activity");
 		expect(pageReads(server.reads).at(-1)).toBe("/activity?limit=50");
 		expect(folderField().value).toBe("");
-		expect((byRole("combobox", "Client") as HTMLSelectElement).value).toBe("");
+		expect((byRole("combobox", "Made by") as HTMLSelectElement).value).toBe("");
 		expect(allByRole("button", "Clear filters")).toHaveLength(0);
 		expect(form().querySelector(".vw-filter-count")).toBeNull();
 		// The control left the page, so the focus goes to a control that stays.
@@ -1552,7 +1567,7 @@ describe("automatic filters of the activity screen", () => {
 		expect(toggle.getAttribute("aria-expanded")).toBe("false");
 		expect(panel.dataset.open).toBe("false");
 		expect(panel.contains(folderField())).toBe(true);
-		expect(panel.contains(byRole("combobox", "Client"))).toBe(true);
+		expect(panel.contains(byRole("combobox", "Made by"))).toBe(true);
 		// The count is the description of the control, and the clear control is outside the fold.
 		expect(
 			textOf(
@@ -1636,7 +1651,7 @@ describe("automatic filters of the activity screen", () => {
 		await mount("/owner/activity");
 		expect(form().getAttribute("role")).toBe("search");
 		expect(form().getAttribute("aria-label")).toBe("Filters");
-		expect(byRole("combobox", "Client")).toBeTruthy();
+		expect(byRole("combobox", "Made by")).toBeTruthy();
 		expect(folderField()).toBeTruthy();
 		expect(queryField()).toBeTruthy();
 	});
@@ -1649,12 +1664,12 @@ describe("automatic filters of the activity screen", () => {
 		);
 		expect(byRole("button", "Quitar filtros", form())).toBeTruthy();
 		await type(
-			byRole("textbox", "La ruta contiene") as HTMLInputElement,
+			byRole("textbox", "El nombre o la carpeta contiene") as HTMLInputElement,
 			"road",
 		);
 		await press(
 			"Enter",
-			byRole("textbox", "La ruta contiene") as HTMLInputElement,
+			byRole("textbox", "El nombre o la carpeta contiene") as HTMLInputElement,
 		);
 		expect(said()).toBe("4 cambios en esta página.");
 	});
@@ -1672,10 +1687,10 @@ describe("latest changes of the overview", () => {
 		expect(pageReads(server.reads)).toEqual(["/activity?limit=5"]);
 		const list = byRole("list", "Latest changes", section());
 		expect(Array.from(list.children, textOf)).toEqual([
-			"Projects/plan.md Written · Studio laptop · 2026-01-15 11:58",
-			"Projects/roadmap.md Renamed · Research agent with a long descriptive name · 2026-01-15 11:00",
+			"Projects/plan.md Created or edited · Studio laptop · 2026-01-15 11:58",
+			"Projects/roadmap.md Moved or renamed · Research agent with a long descriptive name · 2026-01-15 11:00",
 			"Agents/Memory/general/old-rule.md Deleted · Owner console · 2026-01-15 10:00",
-			"Archive/diagram.png Written · client-gone · 2026-01-14 12:00",
+			"Archive/diagram.png Created or edited · client-gone · 2026-01-14 12:00",
 		]);
 		expect(
 			allByRole("link", undefined, list).map((link) =>

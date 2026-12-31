@@ -11,8 +11,8 @@ import { useConsole } from "@console/context";
 import {
 	formatAge,
 	formatBytes,
-	formatCount,
-	formatStorage,
+	formatCompact,
+	formatShare,
 } from "@console/format";
 import { type Changes, useChanges, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
@@ -36,12 +36,6 @@ import { useEffect, useRef, useState } from "preact/hooks";
 
 /** The count and the size of the unused files that the owner read when the question opened. */
 type Review = OwnerApiBlobGc["preview"];
-
-/** Give the share of `limit` that `bytes` fills, as a CSS percentage of 0 through 100. */
-function share(bytes: number, limit: number): string {
-	const percent = Math.min(100, Math.max(0, (bytes / limit) * 100));
-	return `${Number(percent.toFixed(1))}%`;
-}
 
 /** One use of the storage: its name, its help, its size and the level that the bar measures. */
 interface Use {
@@ -70,7 +64,7 @@ function usesOf(
 			level: {
 				bytes: usage.database.limit_bytes,
 				text: translator.t("storage.usage.limit", {
-					limit: formatStorage(translator, usage.database.limit_bytes),
+					limit: formatBytes(translator, usage.database.limit_bytes),
 				}),
 			},
 		},
@@ -81,7 +75,7 @@ function usesOf(
 			level: {
 				bytes: usage.attachments.warning_bytes,
 				text: translator.t("storage.usage.warning", {
-					limit: formatStorage(translator, usage.attachments.warning_bytes),
+					limit: formatBytes(translator, usage.attachments.warning_bytes),
 				}),
 			},
 		},
@@ -91,7 +85,7 @@ function usesOf(
 			bytes: usage.backups?.bytes ?? null,
 			note: usage.backups
 				? translator.plural("storage.usage.backups", usage.backups.count, {
-						count: formatCount(usage.backups.count),
+						count: formatCompact(translator, usage.backups.count),
 					})
 				: undefined,
 		},
@@ -108,7 +102,7 @@ function Usage(props: {
 			<dl class="vw-uses" aria-label={translator.t("storage.usage")}>
 				{usesOf(translator, props.usage).map((use) => {
 					const size =
-						use.bytes === null ? null : formatStorage(translator, use.bytes);
+						use.bytes === null ? null : formatBytes(translator, use.bytes);
 					return (
 						<div class="vw-use" key={use.label}>
 							<dt>
@@ -134,7 +128,10 @@ function Usage(props: {
 											aria-valuenow={Math.min(use.bytes, use.level.bytes)}
 											aria-valuetext={`${size} ${use.level.text}`}
 											style={{
-												"--vw-progress": share(use.bytes, use.level.bytes),
+												"--vw-progress": formatShare(
+													use.bytes,
+													use.level.bytes,
+												),
 											}}
 										>
 											<i />
@@ -200,7 +197,7 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 							{translator.plural(
 								"storage.stopped.uploads",
 								status.marked_count,
-								{ count: formatCount(status.marked_count) },
+								{ count: formatCompact(translator, status.marked_count) },
 							)}
 						</p>
 						<p class="vw-free-help">{translator.t("storage.stopped.do")}</p>
@@ -215,8 +212,8 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 		const progress =
 			cleanup && status.phase === "deleting" && total > 0
 				? translator.plural("storage.run.freed", total, {
-						freed: formatCount(freed),
-						count: formatCount(total),
+						freed: formatCompact(translator, freed),
+						count: formatCompact(translator, total),
 					})
 				: null;
 		return frame(
@@ -240,7 +237,7 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 							aria-valuemin={0}
 							aria-valuemax={total}
 							aria-valuenow={freed}
-							style={{ "--vw-progress": share(freed, total) }}
+							style={{ "--vw-progress": formatShare(freed, total) }}
 						>
 							<i />
 						</span>
@@ -267,19 +264,19 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 								age: formatAge(translator, last.finished_at),
 								bytes: formatBytes(translator, last.freed_bytes),
 								files: translator.plural("storage.files", last.freed_count, {
-									count: formatCount(last.freed_count),
+									count: formatCompact(translator, last.freed_count),
 								}),
 							})}
 			</p>,
 		);
 	return frame(
 		translator.t("storage.free.value", {
-			bytes: formatStorage(translator, preview.bytes),
+			bytes: formatBytes(translator, preview.bytes),
 		}),
 		<>
 			<p class="vw-free-sub">
 				{translator.plural("storage.free.files", preview.count, {
-					count: formatCount(preview.count),
+					count: formatCompact(translator, preview.count),
 				})}
 			</p>
 			<p class="vw-free-help">{translator.t("storage.free.what")}</p>
@@ -389,7 +386,7 @@ export function StorageScreen(): JSX.Element {
 									<dt>{translator.t("storage.details.selected")}</dt>
 									<dd>
 										{translator.t("storage.details.selected.value", {
-											count: formatCount(status.marked_count),
+											count: formatCompact(translator, status.marked_count),
 											bytes: formatBytes(translator, status.marked_bytes),
 										})}
 									</dd>
@@ -433,12 +430,12 @@ export function StorageScreen(): JSX.Element {
 							{review ? (
 								<ConfirmDialog
 									title={translator.t("storage.confirm.title", {
-										bytes: formatStorage(translator, review.bytes),
+										bytes: formatBytes(translator, review.bytes),
 									})}
 									body={translator.plural(
 										"storage.confirm.removes",
 										review.count,
-										{ count: formatCount(review.count) },
+										{ count: formatCompact(translator, review.count) },
 									)}
 									notes={[
 										translator.t("storage.confirm.keeps"),

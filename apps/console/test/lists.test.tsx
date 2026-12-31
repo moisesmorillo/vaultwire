@@ -203,10 +203,12 @@ describe("row of a list", () => {
 
 	it("keeps a confirmation open for a click on its backdrop, because a click beside a question is no answer", async () => {
 		await mount("/owner/clients/client-laptop/grants");
-		await click(byRole("button", "Revoke"));
-		const confirm = byRole("dialog", "Revoke Studio laptop?");
+		await click(byRole("button", "Remove access"));
+		const confirm = byRole("dialog", "Remove the access of Studio laptop?");
 		await pointerClick(confirm, confirm);
-		expect(byRole("dialog", "Revoke Studio laptop?")).toBeTruthy();
+		expect(
+			byRole("dialog", "Remove the access of Studio laptop?"),
+		).toBeTruthy();
 		expect(byRole("dialog", "Studio laptop")).toBeTruthy();
 	});
 
@@ -222,7 +224,7 @@ describe("row of a list", () => {
 		// The column heads stay in the table for a screen reader.
 		expect(
 			Array.from(document.querySelectorAll("thead th"), (head) => textOf(head)),
-		).toEqual(["Client", "Kind", "Active grants", "State"]);
+		).toEqual(["Client", "Kind", "Active accesses", "State"]);
 	});
 });
 
@@ -303,7 +305,7 @@ describe("client icon and kind", () => {
 		await mount("/owner/activity", { width: 390 });
 		const earlier = rowOf("39").querySelector("th small:not(.vw-path-mark)");
 		expect(textOf(earlier as Element)).toContain(
-			"Earlier path: Drafts/roadmap.md",
+			"Earlier name and folder: Drafts/roadmap.md",
 		);
 		expect(earlier?.classList.contains("vw-only-desk")).toBe(false);
 	});
@@ -350,9 +352,9 @@ describe("metrics above a list", () => {
 	it("shows the totals of the client page with one note, and no words about a listed page", async () => {
 		await mount("/owner/clients");
 		expect(metrics("Totals of this page")).toEqual([
-			"Active grants | 4",
-			"Revoked grants | 3",
-			"Cleanup pending | 1",
+			"Active accesses | 4",
+			"Removed accesses | 3",
+			"Removal not complete | 1",
 		]);
 		const text = mainText();
 		expect(text.match(/Totals of this page/g)).toHaveLength(1);
@@ -363,13 +365,13 @@ describe("metrics above a list", () => {
 
 	it("says in plain words what an active grant is, on request, with the pointer, the focus or a touch", async () => {
 		await mount("/owner/clients");
-		const help = byRole("button", "About: Active grants");
+		const help = byRole("button", "Help: Active accesses");
 		const tip = document.getElementById(
 			help.getAttribute("aria-describedby") ?? "",
 		);
 		expect(tip?.getAttribute("role")).toBe("tooltip");
 		expect(tip?.textContent).toBe(
-			"A grant is the permission that you gave a client on the consent page. While a grant is active, the client can read and change your vault. Revoke the client to stop it.",
+			"An access is the permission that you gave a client on the consent page. While an access is active, the client can read and change your vault. Select Remove access to stop it. (Technical name: grant.)",
 		);
 		const wrap = help.parentElement as HTMLElement;
 		// Hover and focus show the text through the style sheet. A touch sets a state.
@@ -389,7 +391,7 @@ describe("metrics above a list", () => {
 
 	it("closes the help text with Escape when the pointer opened it, and with a touch outside it", async () => {
 		await mount("/owner/clients");
-		const help = byRole("button", "About: Active grants");
+		const help = byRole("button", "Help: Active accesses");
 		const wrap = help.parentElement as HTMLElement;
 		// The pointer is on the button, and the button does not have the focus.
 		await act(async () => {
@@ -432,9 +434,9 @@ describe("metrics above a list", () => {
 				term.querySelector(".vw-only-phone")?.textContent,
 			]),
 		).toEqual([
-			["Active grants", "Active"],
-			["Revoked grants", "Revoked"],
-			["Cleanup pending", "Cleanup"],
+			["Active accesses", "Active"],
+			["Removed accesses", "Removed"],
+			["Removal not complete", "Not complete"],
 		]);
 		document.documentElement.lang = "es";
 		await mount("/owner/clients");
@@ -443,12 +445,12 @@ describe("metrics above a list", () => {
 				document.querySelectorAll("dl.vw-metrics dt .vw-only-phone"),
 				(label) => label.textContent,
 			),
-		).toEqual(["Activas", "Revocadas", "Pendientes"]);
+		).toEqual(["Activos", "Retirados", "Incompletos"]);
 	});
 
 	it("says what the retained count holds: only the copies that the owner can download", async () => {
 		await mount("/owner/exports");
-		const help = byRole("button", "About: Retained");
+		const help = byRole("button", "Help: Kept");
 		expect(
 			document.getElementById(help.getAttribute("aria-describedby") ?? "")
 				?.textContent,
@@ -461,8 +463,8 @@ describe("metrics above a list", () => {
 		await mount("/owner/exports");
 		expect(metrics("Backup schedule")).toEqual([
 			"Last backup | 1 hour ago | 2026-01-15 11:00",
-			"Next run | in 1 hour | 2026-01-15 13:00",
-			"Retained | 2 backups | 2.6 MB",
+			"Next backup | in 1 hour | 2026-01-15 13:00",
+			"Kept | 2 backups | 2.6 MB",
 		]);
 		const exact = document.querySelector("dl.vw-metrics time");
 		expect(exact?.getAttribute("datetime")).toBe("2026-01-15T11:00:00.000Z");
@@ -652,8 +654,8 @@ describe("paging control", () => {
 		// The second page shows an old backup, and the totals still cover each backup.
 		expect(metrics("Backup schedule")).toEqual([
 			"Last backup | 1 hour ago | 2026-01-15 11:00",
-			"Next run | in 1 hour | 2026-01-15 13:00",
-			"Retained | 70 backups | 21.0 MB",
+			"Next backup | in 1 hour | 2026-01-15 13:00",
+			"Kept | 70 backups | 21 MB",
 		]);
 		await click(byRole("link", "Previous"));
 		expect(location.search).toBe("");
