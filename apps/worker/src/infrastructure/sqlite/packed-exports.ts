@@ -699,6 +699,8 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 	 * Give one page of the completed outcomes, newest first, with each failed outcome and the
 	 * totals of each completed outcome. One transaction reads the three parts, so the page and
 	 * the totals describe the same rows. It exposes no object key and changes no row.
+	 * The unique id is the second sort key, so exports with one start time keep one order on
+	 * each page and in the lookup of the newest one.
 	 */
 	async listResultPage(
 		request: ExportListPageRequest,
@@ -715,7 +717,7 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 				.select(columns)
 				.from(packedExports)
 				.where(eq(packedExports.status, "complete"))
-				.orderBy(desc(packedExports.startedAt))
+				.orderBy(desc(packedExports.startedAt), desc(packedExports.id))
 				.limit(request.limit)
 				.offset(request.offset)
 				.all();
@@ -723,7 +725,7 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 				.select(columns)
 				.from(packedExports)
 				.where(eq(packedExports.status, "failed"))
-				.orderBy(desc(packedExports.startedAt))
+				.orderBy(desc(packedExports.startedAt), desc(packedExports.id))
 				.all();
 			const totals = tx
 				.select({
@@ -737,7 +739,7 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 				.select({ created_at: packedExports.createdAt })
 				.from(packedExports)
 				.where(eq(packedExports.status, "complete"))
-				.orderBy(desc(packedExports.startedAt))
+				.orderBy(desc(packedExports.startedAt), desc(packedExports.id))
 				.limit(1)
 				.all()[0];
 			/** Contract form of one stored outcome. */
