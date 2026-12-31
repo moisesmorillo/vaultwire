@@ -8,33 +8,41 @@ import { formatBytes, formatCount, formatUtcDateTime } from "@console/format";
 import { useChanges, useLive } from "@console/hooks";
 import { useTranslator } from "@console/i18n";
 import {
+	Button,
 	Facts,
 	FailureNotice,
 	Heading,
 	Icon,
 	Loaded,
 	Section,
+	TableArea,
 } from "@console/ui";
-import type {
-	ExportOperationResult,
-	OwnerApiExports,
+import {
+	ExportOperationResultSchema,
+	type OwnerApiExports,
+	OwnerApiExportsSchema,
 } from "@vaultwire/protocol";
 import type { JSX } from "preact";
 import { useState } from "preact/hooks";
+
+/** Why an export failed, as the API names it. */
+type FailureKind = OwnerApiExports["failed"][number]["kind"];
 
 /** The backups screen. */
 export function BackupsScreen(): JSX.Element {
 	const { api, notify } = useConsole();
 	const translator = useTranslator();
-	const changes = useChanges();
-	const live = useLive("backups", () => api.read<OwnerApiExports>("/exports"));
-	const [failedKind, setFailedKind] = useState<string | null>(null);
+	const live = useLive("backups", (signal) =>
+		api.read("/exports", OwnerApiExportsSchema, signal),
+	);
+	const changes = useChanges(live);
+	const [failedKind, setFailedKind] = useState<FailureKind | null>(null);
 
 	/** Start one export now. The list shows it when it is complete. */
 	const create = async () => {
 		setFailedKind(null);
 		const result = await changes.run("create", () =>
-			api.change<ExportOperationResult>("/exports", {}),
+			api.change("/exports", {}, ExportOperationResultSchema),
 		);
 		if (!result?.ok) return;
 		if (result.data.status === "failed")
@@ -50,21 +58,25 @@ export function BackupsScreen(): JSX.Element {
 				lead={translator.t("backups.lead")}
 				live={live}
 			>
-				<button
-					type="button"
+				<Button
 					class="vw-btn vw-btn--primary"
-					disabled={changes.pending !== null}
+					blocked={changes.busy}
 					onClick={() => void create()}
 				>
 					{changes.pending
 						? translator.t("common.working")
 						: translator.t("backups.create")}
-				</button>
+				</Button>
 			</Heading>
-			<FailureNotice failure={changes.failed?.failure ?? null} />
+			<FailureNotice
+				failure={changes.failed?.failure ?? null}
+				unverified={changes.unverified}
+			/>
 			{failedKind ? (
 				<p class="vw-notice vw-notice--danger" role="alert">
-					{translator.t("backups.failedNow", { kind: failedKind })}
+					{translator.t("backups.failedNow", {
+						kind: translator.t(`backups.kind.${failedKind}`),
+					})}
 				</p>
 			) : null}
 			<Loaded live={live}>
@@ -111,8 +123,8 @@ export function BackupsScreen(): JSX.Element {
 										{translator.t("backups.completed.empty")}
 									</p>
 								) : (
-									<div class="vw-table-wrap">
-										<table class="vw-table">
+									<TableArea label={translator.t("backups.completed")}>
+										<table class="vw-table vw-table--stack">
 											<thead>
 												<tr>
 													<th scope="col">
@@ -136,8 +148,13 @@ export function BackupsScreen(): JSX.Element {
 														<tr
 															key={`${snapshot.epoch}/${snapshot.created_at}`}
 														>
-															<td>{time}</td>
-															<td class="vw-num">
+															<th scope="row" class="vw-cell-head">
+																{time}
+															</th>
+															<td
+																class="vw-num"
+																data-label={translator.t("backups.column.size")}
+															>
 																{formatBytes(translator, snapshot.size)}
 															</td>
 															<td>
@@ -158,7 +175,7 @@ export function BackupsScreen(): JSX.Element {
 												})}
 											</tbody>
 										</table>
-									</div>
+									</TableArea>
 								)}
 							</Section>
 							<Section title={translator.t("backups.failed")}>
@@ -169,7 +186,8 @@ export function BackupsScreen(): JSX.Element {
 										{data.failed.map((failure) => (
 											<li key={failure.created_at}>
 												{formatUtcDateTime(translator, failure.created_at)} —{" "}
-												<code>{failure.kind}</code>
+												{translator.t(`backups.kind.${failure.kind}`)}{" "}
+												<code class="vw-muted">{failure.kind}</code>
 											</li>
 										))}
 									</ul>

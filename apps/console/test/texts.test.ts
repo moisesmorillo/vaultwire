@@ -4,6 +4,11 @@ import { TEXTS } from "@console/texts";
 import { catalogProblems, LOCALES } from "@vaultwire/ui";
 import { describe, expect, it } from "vitest";
 
+/** Make a text safe as a literal part of a regular expression. */
+function literal(text: string): string {
+	return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 describe("console catalog", () => {
 	it("has every text in every language with the same placeholders", () => {
 		expect(catalogProblems(TEXTS)).toEqual([]);
@@ -46,16 +51,23 @@ describe("console catalog", () => {
 			),
 		);
 		const source = sources.join("\n");
-		// A key that the code builds from a value starts with a fixed text, such as `error.`.
-		const built = [...source.matchAll(/`([a-z][\w.]*\.)\$\{/g)].map(
-			(match) => match[1] ?? "",
+		// A key that the code builds from one value has a fixed start and a fixed end, such as
+		// `clients.${confirm}.title`. The value is one part of the key, so it has no dot. A fixed
+		// start alone is not proof: it hid keys that no code used.
+		const built = [
+			...source.matchAll(/`([a-z][\w.]*\.)\$\{[^}`]+\}([\w.]*)`/g),
+		].map(
+			(match) =>
+				new RegExp(
+					`^${literal(match[1] ?? "")}[^.]+${literal(match[2] ?? "")}$`,
+				),
 		);
 		const unused = Object.keys(TEXTS.en).filter((key) => {
 			const base = key.replace(/\.(one|other)$/, "");
 			return (
 				!source.includes(`"${key}"`) &&
 				!source.includes(`"${base}"`) &&
-				!built.some((prefix) => key.startsWith(prefix))
+				!built.some((pattern) => pattern.test(key) || pattern.test(base))
 			);
 		});
 		expect(unused).toEqual([]);

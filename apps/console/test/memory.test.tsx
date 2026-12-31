@@ -1,8 +1,9 @@
 import { createTranslator } from "@console/i18n";
-import { issueText } from "@console/screens/memory";
+import { issueText, parseBudgetCount } from "@console/screens/memory";
 import { memory, PROJECT_A, PROJECT_B } from "@console/test-fixtures/data";
 import {
 	allByRole,
+	blocked,
 	byRole,
 	click,
 	mainText,
@@ -316,8 +317,7 @@ describe("memory projects", () => {
 			"Suspend: github.com/example/alpha",
 		) as HTMLButtonElement;
 		await click(button);
-		expect(button.disabled).toBe(true);
-		button.disabled = false;
+		expect(blocked(button)).toBe(true);
 		await click(button);
 		await click(byRole("button", "Resume: github.com/example/beta"));
 		expect(server.changes).toHaveLength(1);
@@ -325,10 +325,22 @@ describe("memory projects", () => {
 		await settle();
 	});
 
-	it("says when an action did not reach the server", async () => {
+	it("says that the result is unknown when no answer arrived", async () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => failed({ kind: "offline" }));
 		await open("Projects", undefined, server);
+		await click(byRole("button", "Suspend: github.com/example/alpha"));
+		const alert = byRole("alert").textContent;
+		expect(alert).toContain(
+			"The console did not get the result of this change. The change is possibly complete.",
+		);
+		expect(alert).not.toContain("Nothing changed");
+	});
+
+	it("says that nothing changed when an action did not leave the browser", async () => {
+		const server = fakeServer();
+		await open("Projects", undefined, server);
+		server.failAll({ kind: "offline" });
 		await click(byRole("button", "Suspend: github.com/example/alpha"));
 		expect(byRole("alert").textContent).toBe(
 			"You are offline. Nothing changed. Try again.",
@@ -446,10 +458,10 @@ describe("memory semantic recall", () => {
 			"Semantic use: 12 recalls today, 340 this month, 5 held in reserve.",
 		);
 		expect(
-			(byRole("spinbutton", "Recalls per UTC day") as HTMLInputElement).value,
+			(byRole("textbox", "Recalls per UTC day") as HTMLInputElement).value,
 		).toBe("200");
 		expect(
-			(byRole("spinbutton", "Recalls per UTC month") as HTMLInputElement).value,
+			(byRole("textbox", "Recalls per UTC month") as HTMLInputElement).value,
 		).toBe("4000");
 	});
 
@@ -467,8 +479,8 @@ describe("memory semantic recall", () => {
 
 	it("saves a new budget", async () => {
 		const { server } = await open("Semantic recall");
-		await type(byRole("spinbutton", "Recalls per UTC day"), "50");
-		await type(byRole("spinbutton", "Recalls per UTC month"), "900");
+		await type(byRole("textbox", "Recalls per UTC day"), "50");
+		await type(byRole("textbox", "Recalls per UTC month"), "900");
 		await click(byRole("button", "Save budget"));
 		expect(server.changes[0]?.body).toEqual({
 			action: {
@@ -483,7 +495,7 @@ describe("memory semantic recall", () => {
 
 	it("sends the confirmation of a zero budget only when the owner checks it", async () => {
 		const { server } = await open("Semantic recall");
-		await type(byRole("spinbutton", "Recalls per UTC day"), "0");
+		await type(byRole("textbox", "Recalls per UTC day"), "0");
 		await click(byRole("checkbox", "Confirm a zero budget"));
 		await click(byRole("button", "Save budget"));
 		expect(server.changes[0]?.body).toMatchObject({
@@ -507,11 +519,11 @@ describe("memory semantic recall", () => {
 			const server = fakeServer();
 			server.onChange("/memory/actions", () => refused(code, 400));
 			await open("Semantic recall", undefined, server);
-			await type(byRole("spinbutton", "Recalls per UTC day"), "0");
+			await type(byRole("textbox", "Recalls per UTC day"), "0");
 			await click(byRole("button", "Save budget"));
 			expect(byRole("alert").textContent).toBe(text);
 			expect(
-				(byRole("spinbutton", "Recalls per UTC day") as HTMLInputElement).value,
+				(byRole("textbox", "Recalls per UTC day") as HTMLInputElement).value,
 			).toBe("0");
 		},
 	);
@@ -548,7 +560,7 @@ describe("memory health", () => {
 		await click(
 			byRole(
 				"button",
-				"Mark Agents/Memory/repos/alpha/conflict.md as resolved",
+				"Mark as resolved: Agents/Memory/repos/alpha/conflict.md",
 			),
 		);
 		expect(server.changes[0]?.body).toEqual({
@@ -714,5 +726,261 @@ describe("memory issue sentences", () => {
 		);
 		expect(text).toContain("github.com/example/alpha");
 		expect(text).not.toContain("Replacements stopped");
+	});
+});
+
+/** The owner revision of each memory action that the application sent. */
+function sentRevisions(server: FakeServer): number[] {
+	return server.changes.map(
+		(change) =>
+			(change.body as { action: { expected_owner_revision: number } }).action
+				.expected_owner_revision,
+	);
+}
+
+/** The memory state after another place moved the alias of alpha to beta, at revision 9. */
+function movedState(): OwnerApiMemory {
+	const next = memory();
+	next.state.owner_revision = 9;
+	const [alpha, beta] = next.state.projects;
+	if (!alpha || !beta) throw new Error("The fixture has two projects");
+	beta.aliases = alpha.aliases.splice(0, 1);
+	return next;
+}
+
+/** Each confirmation of the memory screen: its tab, its opener, its confirm button and its action. */
+const CONFIRMATIONS = [
+	[
+		"Projects",
+		"Withdraw github.com/example/alpha",
+		"Confirm: withdraw",
+		"withdraw_alias",
+	],
+	[
+		"Projects",
+		"Delete: github.com/example/beta",
+		"Confirm: delete",
+		"delete_project",
+	],
+	[
+		"Machines",
+		"Revoke client Research agent",
+		"Confirm: revoke client",
+		"revoke_client",
+	],
+] as const;
+
+describe.each(CONFIRMATIONS)(
+	"memory confirmation of %s: %s",
+	(tab, opener, confirm, action) => {
+		it("sends the revision that the owner read, and never a newer one, when the state moved", async () => {
+			const server = fakeServer();
+			// The server refuses an old revision, as the real one does.
+			server.onChange("/memory/actions", (body) =>
+				(body as { action: { expected_owner_revision: number } }).action
+					.expected_owner_revision === 9
+					? { owner_revision: 10 }
+					: refused("stale_revision", 412),
+			);
+			await open(tab, undefined, server);
+			await click(byRole("button", opener));
+			// Another place changes the state. This screen did not read it yet.
+			server.onRead("/memory", movedState());
+			await click(byRole("button", confirm));
+			expect(server.changes).toHaveLength(1);
+			expect(sentRevisions(server)).toEqual([7]);
+			expect(server.changes[0]?.body).toMatchObject({ action: { action } });
+			// The refusal and the new state end this confirmation. No button sends revision 9.
+			const dialog = byRole("dialog");
+			expect(allByRole("button", confirm)).toHaveLength(0);
+			expect(textOf(dialog)).toContain(
+				"The memory state changed. Review it and try again.",
+			);
+			expect(textOf(dialog)).toContain(
+				"The memory state changed after this confirmation opened, so the console sent nothing new.",
+			);
+			// The dialog has the close control of its header and the Close button of its actions.
+			const close = allByRole("button", "Close", dialog).at(-1) as HTMLElement;
+			expect(document.activeElement).toBe(close);
+			await click(close);
+			expect(allByRole("dialog")).toHaveLength(0);
+			expect(sentRevisions(server)).toEqual([7]);
+		});
+
+		it("ends the confirmation when a poll brings a new revision before the confirm", async () => {
+			const server = fakeServer();
+			const { poll } = await mount("/owner/memory", {
+				server,
+				pollInterval: 40,
+			});
+			if (tab !== "Projects") await click(byRole("tab", tab));
+			await click(byRole("button", opener));
+			expect(byRole("button", confirm)).toBeTruthy();
+			server.onRead("/memory", movedState());
+			await poll();
+			expect(allByRole("button", confirm)).toHaveLength(0);
+			expect(textOf(byRole("dialog"))).toContain(
+				"Close this window, examine the current state, then decide again.",
+			);
+			expect(server.changes).toEqual([]);
+		});
+
+		it("keeps the confirmation while a poll brings the same revision", async () => {
+			const server = fakeServer();
+			const { poll } = await mount("/owner/memory", {
+				server,
+				pollInterval: 40,
+			});
+			if (tab !== "Projects") await click(byRole("tab", tab));
+			await click(byRole("button", opener));
+			await poll();
+			await click(byRole("button", confirm));
+			expect(sentRevisions(server)).toEqual([7]);
+			expect(allByRole("dialog")).toHaveLength(0);
+		});
+	},
+);
+
+describe("memory confirmation", () => {
+	it("needs a new decision on the current target after the state moved", async () => {
+		const server = fakeServer();
+		const { poll } = await mount("/owner/memory", {
+			server,
+			pollInterval: 40,
+		});
+		await click(byRole("button", "Withdraw github.com/example/alpha"));
+		expect(textOf(byRole("dialog"))).toContain(
+			"Withdraw github.com/example/alpha from github.com/example/alpha.",
+		);
+		server.onRead("/memory", movedState());
+		await poll();
+		await click(
+			allByRole("button", "Close", byRole("dialog"))[0] as HTMLElement,
+		);
+		// The new dialog names the project that the alias belongs to now.
+		await click(byRole("button", "Withdraw github.com/example/alpha"));
+		expect(textOf(byRole("dialog"))).toContain(
+			"Withdraw github.com/example/alpha from github.com/example/beta.",
+		);
+		await click(byRole("button", "Confirm: withdraw"));
+		expect(sentRevisions(server)).toEqual([9]);
+	});
+
+	it("ends the confirmation when the server says that the target left", async () => {
+		const server = fakeServer();
+		server.onChange("/memory/actions", () => refused("alias_gone", 404));
+		await open("Projects", undefined, server);
+		await click(byRole("button", "Withdraw github.com/example/alpha"));
+		await click(byRole("button", "Confirm: withdraw"));
+		expect(allByRole("button", "Confirm: withdraw")).toHaveLength(0);
+		expect(textOf(byRole("dialog"))).toContain(
+			"The alias is no longer active.",
+		);
+	});
+
+	it("keeps the confirm button for a refusal that does not change the facts", async () => {
+		const server = fakeServer();
+		server.onChange("/memory/actions", () => refused("project_in_use", 409));
+		await open("Projects", undefined, server);
+		await click(byRole("button", "Delete: github.com/example/beta"));
+		await click(byRole("button", "Confirm: delete"));
+		expect(byRole("button", "Confirm: delete")).toBeTruthy();
+	});
+});
+
+describe("memory budget form", () => {
+	it.each([
+		["", "4000"],
+		["  ", "4000"],
+		["200", ""],
+		["1e2", "4000"],
+		["-1", "4000"],
+		["1.5", "4000"],
+		["1000001", "1000001"],
+	])(
+		"sends nothing for the daily text %j and the monthly text %j",
+		async (daily, monthly) => {
+			const { server } = await open("Semantic recall");
+			await type(byRole("textbox", "Recalls per UTC day"), daily);
+			await type(byRole("textbox", "Recalls per UTC month"), monthly);
+			// An empty field with the zero confirmation was a valid stop request.
+			await click(byRole("checkbox", "Confirm a zero budget"));
+			await click(byRole("button", "Save budget"));
+			expect(server.changes).toEqual([]);
+			expect(byRole("alert").textContent).toBe(
+				"Write a whole number from 0 through 1000000 in each field. An empty field is not zero.",
+			);
+			expect(
+				allByRole("textbox").filter(
+					(field) => field.getAttribute("aria-invalid") === "true",
+				).length,
+			).toBeGreaterThan(0);
+		},
+	);
+
+	it("sends nothing when the daily budget is larger than the monthly budget", async () => {
+		const { server } = await open("Semantic recall");
+		await type(byRole("textbox", "Recalls per UTC day"), "500");
+		await type(byRole("textbox", "Recalls per UTC month"), "100");
+		await click(byRole("button", "Save budget"));
+		expect(server.changes).toEqual([]);
+		expect(byRole("alert").textContent).toBe(
+			"The daily budget cannot exceed the monthly budget.",
+		);
+	});
+
+	it("reads a count from decimal digits only", () => {
+		expect(parseBudgetCount("0")).toBe(0);
+		expect(parseBudgetCount(" 250 ")).toBe(250);
+		expect(parseBudgetCount("1000000")).toBe(1_000_000);
+		for (const text of ["", " ", "1000001", "12345678", "0x10", "١٢", "1,000"])
+			expect(parseBudgetCount(text), text).toBeNull();
+	});
+});
+
+describe("focus on the memory screen", () => {
+	it("keeps the focus on the control of an action, while it runs and after it", async () => {
+		const server = fakeServer();
+		const held = gate();
+		server.onChange("/memory/actions", held.answer);
+		await open("Projects", undefined, server);
+		const suspend = byRole("button", "Suspend: github.com/example/alpha");
+		suspend.focus();
+		await click(suspend);
+		expect(blocked(suspend)).toBe(true);
+		expect(document.activeElement).toBe(suspend);
+		const next = memory();
+		next.state.owner_revision = 8;
+		const [alpha] = next.state.projects;
+		if (alpha) alpha.state = "suspended";
+		server.onRead("/memory", next);
+		held.open({ owner_revision: 8 });
+		await settle();
+		// The same control is now the Resume button, and it still has the focus.
+		expect(document.activeElement).toBe(
+			byRole("button", "Resume: github.com/example/alpha"),
+		);
+	});
+
+	it("keeps the focus on a switch after it changes", async () => {
+		const { server } = await open("Machines");
+		const control = byRole("switch", "Capture for Research agent");
+		control.focus();
+		await click(control);
+		expect(server.changes).toHaveLength(1);
+		expect(document.activeElement).toBe(control);
+		expect(document.activeElement).not.toBe(document.body);
+	});
+
+	it("keeps the focus in the dialog after a refused confirmation", async () => {
+		const server = fakeServer();
+		server.onChange("/memory/actions", () => refused("project_in_use", 409));
+		await open("Projects", undefined, server);
+		await click(byRole("button", "Delete: github.com/example/beta"));
+		const confirm = byRole("button", "Confirm: delete");
+		confirm.focus();
+		await click(confirm);
+		expect(byRole("dialog").contains(document.activeElement)).toBe(true);
+		expect(document.activeElement).toBe(byRole("button", "Confirm: delete"));
 	});
 });

@@ -3,6 +3,7 @@
  * @packageDocumentation
  */
 import type {
+	ExportOperationResult,
 	ListClientsResult,
 	MeasurementResponse,
 	OwnerApiBlobGc,
@@ -142,6 +143,20 @@ export function exportsView(): OwnerApiExports {
 	} as OwnerApiExports;
 }
 
+/** The result of an export that the owner started: queued, or `overrides`. */
+export function exportResult(
+	overrides: Partial<ExportOperationResult> = {},
+): ExportOperationResult {
+	return {
+		epoch: EPOCH,
+		created_at: new Date(NOW).toISOString(),
+		status: "queued",
+		size: null,
+		failure: null,
+		...overrides,
+	};
+}
+
 /** A blob inventory in the marking phase. */
 export function blobGc(): OwnerApiBlobGc {
 	return {
@@ -219,7 +234,7 @@ export function measurements(): MeasurementResponse {
 			reclaimed_unsettled_count: 0,
 			reclaim_grace_ms: 5_000,
 			held_rest_slots: 1,
-			held_mcp_slots: 1,
+			held_mcp_slots: 3,
 			rest_read_bytes: 2_000_000,
 			shared_bytes: 50_000,
 			oldest_rest_lease: { route: "changes", age_ms: 1_200 },

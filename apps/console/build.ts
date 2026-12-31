@@ -6,9 +6,9 @@
  * @packageDocumentation
  */
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { build, type Plugin } from "esbuild";
 
 const packageDirectory = fileURLToPath(new URL(".", import.meta.url));
 const outputDirectory = resolve(packageDirectory, "dist");
@@ -32,18 +32,73 @@ const SHARED_OPTIONS = {
 	logLevel: "silent",
 } as const;
 
+/** Marks a resolve request that {@link PURE_PROTOCOL} sent, so it does not handle it again. */
+const RESOLVED = Symbol("resolved by pure-protocol");
+
+/**
+ * Tells esbuild that a module of the protocol package has no effect at import. The console uses
+ * some schemas only. Without this, the script holds each schema of the package, because the
+ * package does not declare `sideEffects`.
+ */
+const PURE_PROTOCOL: Plugin = {
+	name: "pure-protocol",
+	/** Resolve each protocol import with the default rules, then mark it as free of effects. */
+	setup(context) {
+		context.onResolve(
+			{ filter: /^@(protocol\/|vaultwire\/protocol$)/ },
+			async (request) => {
+				if (request.pluginData === RESOLVED) return undefined;
+				const found = await context.resolve(request.path, {
+					kind: request.kind,
+					importer: request.importer,
+					resolveDir: request.resolveDir,
+					pluginData: RESOLVED,
+				});
+				return { ...found, sideEffects: false };
+			},
+		);
+	},
+};
+
+/**
+ * Keeps only the English error texts of the schema library. The library exports each language
+ * in one namespace object, so the bundle would hold about 40 languages that the console never
+ * shows: it shows its own texts for a failure, not the texts of the library.
+ */
+const ENGLISH_SCHEMA_TEXTS: Plugin = {
+	name: "english-schema-texts",
+	/** Replace the language index of the library with one that has English only. */
+	setup(context) {
+		context.onLoad(
+			{ filter: /[\\/]zod[\\/]v4[\\/]locales[\\/]index\.js$/ },
+			(file) => ({
+				contents: 'export { default as en } from "./en.js";',
+				resolveDir: dirname(file.path),
+				loader: "js",
+			}),
+		);
+	},
+};
+
 /** Bundle the application script. Throws when esbuild reports an error. */
 async function bundleScript(): Promise<string> {
 	const result = await build({
 		...SHARED_OPTIONS,
 		entryPoints: [resolve(packageDirectory, "src/main.tsx")],
 		platform: "browser",
+		plugins: [PURE_PROTOCOL, ENGLISH_SCHEMA_TEXTS],
+		metafile: process.env.CONSOLE_BUILD_META !== undefined,
 		minify: true,
 		jsx: "automatic",
 		jsxImportSource: "preact",
 	});
 	const text = result.outputFiles[0]?.text;
 	if (!text) throw new Error("The console script bundle is empty");
+	if (result.metafile && process.env.CONSOLE_BUILD_META)
+		await writeFile(
+			process.env.CONSOLE_BUILD_META,
+			JSON.stringify(result.metafile),
+		);
 	return text;
 }
 

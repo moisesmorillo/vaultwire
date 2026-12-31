@@ -7,27 +7,45 @@
 import type { ApiResult } from "@console/api";
 import { useConsole } from "@console/context";
 import { formatCount, formatUtcDateTime } from "@console/format";
-import { type Changes, useChanges, useLive } from "@console/hooks";
+import { type Changes, useChanges, useLive, useMedia } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
-import type { Route } from "@console/router";
+import { parseRoute, type Route } from "@console/router";
 import {
+	Button,
 	Chip,
 	ConfirmDialog,
 	Dialog,
 	Facts,
 	FailureNotice,
+	failureText,
 	Heading,
 	Icon,
 	Link,
 	Loaded,
 	Skeleton,
+	TableArea,
 } from "@console/ui";
-import type {
-	ListClientsResult,
-	OwnerApiClientGrants,
+import {
+	type ListClientsResult,
+	ListClientsResultSchema,
+	type OwnerApiClientGrants,
+	OwnerApiClientGrantsSchema,
+	OwnerApiDoneSchema,
 } from "@vaultwire/protocol";
 import type { JSX } from "preact";
-import { useEffect, useId, useState } from "preact/hooks";
+import { useEffect, useId, useRef, useState } from "preact/hooks";
+
+/**
+ * Media query of the window widths where the client details are a dialog. Up to this width the
+ * list and the details are one column, so details below a long list would be off the screen.
+ */
+const DETAILS_DIALOG_QUERY = "(max-width: 1050px)";
+
+/** Give the id of the client whose details the URL shows now. `null` when it shows none. */
+function openClientId(): string | null {
+	const route = parseRoute(location.pathname, location.search);
+	return route.screen === "clients" ? (route.clientId ?? null) : null;
+}
 
 /** One registered client of the API. */
 type OwnerClient = ListClientsResult["clients"][number];
@@ -100,7 +118,7 @@ interface DetailsProps {
 	/** Changes of this client. */
 	changes: Changes;
 	/** Load the screen data again. */
-	refresh(): Promise<void>;
+	refresh(): Promise<unknown>;
 }
 
 /** Facts, actions and grants of one client. */
@@ -115,23 +133,55 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 	const [confirm, setConfirm] = useState<"revoke" | "remove" | null>(null);
 	const nameField = useId();
 	const base = `/clients/${encodeURIComponent(clientId)}`;
-	const busy = changes.pending !== null;
+	const { busy } = changes;
+	const shown = useRef(true);
+	useEffect(() => {
+		shown.current = true;
+		return () => {
+			shown.current = false;
+		};
+	}, []);
+	// The changes belong to the screen, so a failure of one client must not show under another.
+	const failure = changes.failed?.id.endsWith(`:${clientId}`)
+		? changes.failed.failure
+		: null;
+	const running = (id: string) => changes.pending === `${id}:${clientId}`;
 
-	/** Run one client change, then show its result in fresh data. */
+	/**
+	 * Run one client change, then show its result in fresh data. The request can end after the
+	 * owner left this client or this screen. The result then changes no route and no view of
+	 * another client: the status message names the client instead.
+	 */
 	const change = async (
 		id: "rename" | "revoke" | "remove",
 		body: unknown,
 		done: string,
 	) => {
-		const result = await changes.run(id, () =>
-			api.change<{ ok: true }>(`${base}/${id}`, body),
+		const result = await changes.run(`${id}:${clientId}`, () =>
+			api.change(`${base}/${id}`, body, OwnerApiDoneSchema),
 		);
-		if (!result?.ok) return;
-		setConfirm(null);
-		setRenaming(false);
-		notify(done);
-		if (id === "remove")
-			navigate({ screen: "clients", cursor: props.route.cursor });
+		if (!result) return;
+		const here = shown.current && openClientId() === clientId;
+		if (!result.ok) {
+			if (!here)
+				notify(
+					translator.t("clients.late.failed", {
+						name,
+						reason: failureText(translator, result.failure),
+					}),
+				);
+			return;
+		}
+		notify(here ? done : translator.t("clients.late.done", { name, done }));
+		if (here) {
+			setConfirm(null);
+			setRenaming(false);
+			if (id === "remove")
+				navigate(
+					{ screen: "clients", cursor: props.route.cursor },
+					{ replace: true },
+				);
+		}
 		await props.refresh();
 	};
 
@@ -139,6 +189,9 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 		client !== null && client.generation > 0 && client.active_grant_count === 0;
 	const removeBlocked = client !== null && client.cleanup_pending_count > 0;
 	const unknown = translator.t("common.unknown");
+	// A removal needs a client without live grants and without cleanup debt. When that is no
+	// longer true, an open confirmation shows facts that changed.
+	const removalMoved = confirm === "remove" && (!canRemove || removeBlocked);
 	return (
 		<>
 			{client ? null : (
@@ -172,7 +225,7 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 				</p>
 			) : null}
 			{confirm === null ? (
-				<FailureNotice failure={changes.failed?.failure ?? null} />
+				<FailureNotice failure={failure} unverified={changes.unverified} />
 			) : null}
 			{renaming ? (
 				<form
@@ -200,15 +253,11 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 						/>
 					</label>
 					<div class="vw-actions vw-actions--start">
-						<button
-							type="submit"
-							class="vw-btn vw-btn--primary"
-							disabled={busy}
-						>
-							{changes.pending === "rename"
+						<Button type="submit" class="vw-btn vw-btn--primary" blocked={busy}>
+							{running("rename")
 								? translator.t("common.working")
 								: translator.t("clients.rename.save")}
-						</button>
+						</Button>
 						<button
 							type="button"
 							class="vw-btn vw-btn--outline"
@@ -223,10 +272,9 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 				</form>
 			) : (
 				<div class="vw-actions vw-actions--start">
-					<button
-						type="button"
+					<Button
 						class="vw-btn vw-btn--outline"
-						disabled={busy}
+						blocked={busy}
 						onClick={() => {
 							setDraft(client?.name ?? "");
 							changes.clear();
@@ -234,23 +282,21 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 						}}
 					>
 						{translator.t("clients.rename")}
-					</button>
-					<button
-						type="button"
+					</Button>
+					<Button
 						class="vw-btn vw-btn--danger"
-						disabled={busy}
+						blocked={busy}
 						onClick={() => {
 							changes.clear();
 							setConfirm("revoke");
 						}}
 					>
 						{translator.t("clients.revoke")}
-					</button>
+					</Button>
 					{canRemove ? (
-						<button
-							type="button"
+						<Button
 							class="vw-btn vw-btn--danger"
-							disabled={busy || removeBlocked}
+							blocked={busy || removeBlocked}
 							aria-describedby={
 								removeBlocked ? `${nameField}-blocked` : undefined
 							}
@@ -260,7 +306,7 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 							}}
 						>
 							{translator.t("clients.remove")}
-						</button>
+						</Button>
 					) : null}
 				</div>
 			)}
@@ -273,8 +319,8 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 			{details.grants.length === 0 ? (
 				<p class="vw-empty">{translator.t("grants.empty")}</p>
 			) : (
-				<div class="vw-table-wrap">
-					<table class="vw-table">
+				<TableArea label={translator.t("grants.title")}>
+					<table class="vw-table vw-table--stack">
 						<thead>
 							<tr>
 								<th scope="col">{translator.t("grants.column.grant")}</th>
@@ -286,9 +332,16 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 						<tbody>
 							{details.grants.map((grant) => (
 								<tr key={grant.grant_id}>
-									<td class="vw-mono">{grant.grant_id}</td>
-									<td>{formatUtcDateTime(translator, grant.created_at)}</td>
-									<td>
+									<td
+										class="vw-mono"
+										data-label={translator.t("grants.column.grant")}
+									>
+										{grant.grant_id}
+									</td>
+									<td data-label={translator.t("grants.column.granted")}>
+										{formatUtcDateTime(translator, grant.created_at)}
+									</td>
+									<td data-label={translator.t("common.state")}>
 										{grant.revoked ? (
 											<Chip>{translator.t("common.revoked")}</Chip>
 										) : (
@@ -297,7 +350,7 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 											</Chip>
 										)}
 									</td>
-									<td>
+									<td data-label={translator.t("grants.column.cleanup")}>
 										{translator.t(
 											grant.cleanup_pending
 												? "grants.cleanup.pending"
@@ -310,13 +363,17 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 							))}
 						</tbody>
 					</table>
-				</div>
+				</TableArea>
 			)}
 			{details.next_cursor ? (
 				<p class="vw-pager">
 					<Link
 						route={{ ...props.route, grantsCursor: details.next_cursor }}
 						class="vw-btn vw-btn--outline"
+						replace
+						opened={
+							(history.state as { opened?: boolean } | null)?.opened === true
+						}
 					>
 						{translator.t("common.nextPage")}
 					</Link>
@@ -327,8 +384,12 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 					title={translator.t(`clients.${confirm}.title`, { name })}
 					body={translator.t(`clients.${confirm}.body`)}
 					confirm={translator.t(`clients.${confirm}.confirm`)}
-					pending={changes.pending === confirm}
-					failure={changes.failed?.failure ?? null}
+					pending={running(confirm)}
+					failure={failure}
+					unverified={changes.unverified}
+					invalid={
+						removalMoved ? translator.t("clients.remove.changed") : undefined
+					}
 					onClose={() => {
 						setConfirm(null);
 						changes.clear();
@@ -344,22 +405,28 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 
 /** The clients screen. */
 export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
-	const { api, navigate, narrow } = useConsole();
+	const { api, navigate } = useConsole();
 	const translator = useTranslator();
-	const changes = useChanges();
+	const asDialog = useMedia(DETAILS_DIALOG_QUERY);
 	const { clientId } = route;
 	const live = useLive<ClientsData>(
 		`clients:${route.cursor ?? ""}:${clientId ?? ""}:${route.grantsCursor ?? ""}`,
-		async (): Promise<ApiResult<ClientsData>> => {
+		async (signal): Promise<ApiResult<ClientsData>> => {
 			const [list, details] = await Promise.all([
-				api.read<ListClientsResult>(withCursor("/clients", route.cursor)),
+				api.read(
+					withCursor("/clients", route.cursor),
+					ListClientsResultSchema,
+					signal,
+				),
 				clientId === undefined
 					? null
-					: api.read<OwnerApiClientGrants>(
+					: api.read(
 							withCursor(
 								`/clients/${encodeURIComponent(clientId)}/grants`,
 								route.grantsCursor,
 							),
+							OwnerApiClientGrantsSchema,
+							signal,
 						),
 			]);
 			if (!list.ok) return list;
@@ -376,13 +443,16 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 		},
 		true,
 	);
-	const clearChanges = changes.clear;
-	// A failure belongs to the client that was open when it happened.
-	useEffect(() => {
-		if (clientId !== undefined) clearChanges();
-	}, [clientId, clearChanges]);
+	const changes = useChanges(live);
 	const closeRoute: ClientsRoute = { screen: "clients", cursor: route.cursor };
-	const close = () => navigate(closeRoute, { replace: true });
+	/**
+	 * Close the details. Details that opened from the list go back to the list entry of the
+	 * history, so Back does not open them again. Details from a direct URL replace their entry.
+	 */
+	const close = () => {
+		if ((history.state as { opened?: boolean } | null)?.opened) history.back();
+		else navigate(closeRoute, { replace: true });
+	};
 	const title = useId();
 	return (
 		<>
@@ -445,20 +515,20 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 									},
 								]}
 							/>
-							<div class={body && !narrow ? "vw-columns" : undefined}>
+							<div class={body && !asDialog ? "vw-columns" : undefined}>
 								<div class="vw-wrap">
 									{list.clients.length === 0 ? (
 										<p class="vw-empty">{translator.t("clients.empty")}</p>
 									) : (
 										<>
-											<div class="vw-table-wrap vw-table-wrap--plain">
-												<table class="vw-table">
+											<TableArea plain label={translator.t("clients.title")}>
+												<table class="vw-table vw-table--stack">
 													<thead>
 														<tr>
 															<th scope="col">
 																{translator.t("clients.column.client")}
 															</th>
-															<th scope="col" class="vw-hide-narrow">
+															<th scope="col">
 																{translator.t("clients.column.kind")}
 															</th>
 															<th scope="col" class="vw-num">
@@ -488,19 +558,30 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 																				class="vw-row-link"
 																				current={selected ? "true" : undefined}
 																				row={client.client_id}
+																				opened
+																				replace={clientId !== undefined}
 																			>
 																				{clientName(client)}
 																			</Link>
 																			<small>{client.client_id}</small>
 																		</span>
 																	</th>
-																	<td class="vw-hide-narrow">
+																	<td
+																		data-label={translator.t(
+																			"clients.column.kind",
+																		)}
+																	>
 																		{kindText(translator, client.kind)}
 																	</td>
-																	<td class="vw-num">
+																	<td
+																		class="vw-num"
+																		data-label={translator.t(
+																			"clients.column.grants",
+																		)}
+																	>
 																		{formatCount(client.active_grant_count)}
 																	</td>
-																	<td>
+																	<td data-label={translator.t("common.state")}>
 																		<ClientState client={client} />
 																	</td>
 																</tr>
@@ -508,7 +589,7 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 														})}
 													</tbody>
 												</table>
-											</div>
+											</TableArea>
 											<p class="vw-note">{translator.t("clients.footnote")}</p>
 										</>
 									)}
@@ -537,7 +618,7 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 									) : null}
 								</div>
 								{body && clientId !== undefined ? (
-									narrow ? (
+									asDialog ? (
 										<Dialog
 											title={openName}
 											wide
@@ -554,14 +635,18 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 														? openName
 														: translator.t("clients.unknown")}
 												</h2>
-												<Link
-													route={closeRoute}
+												<button
+													type="button"
 													class="vw-btn vw-btn--icon"
-													label={translator.t("common.close")}
-													onGo={() => rowLink(clientId)?.focus()}
+													aria-label={translator.t("common.close")}
+													onClick={() => {
+														const row = rowLink(clientId);
+														close();
+														row?.focus();
+													}}
 												>
 													<Icon name="close" />
-												</Link>
+												</button>
 											</div>
 											{body}
 										</aside>

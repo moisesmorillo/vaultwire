@@ -1,6 +1,7 @@
-import { EPOCH, exportsView } from "@console/test-fixtures/data";
+import { EPOCH, exportResult, exportsView } from "@console/test-fixtures/data";
 import {
 	allByRole,
+	blocked,
 	byRole,
 	click,
 	mainText,
@@ -52,18 +53,30 @@ describe("backups screen", () => {
 			["2026-01-15 11:00 UTC", "2.5 MB", "Download"],
 			["2026-01-15 10:00 UTC", "under 0.1 MB", "Download"],
 		]);
-		const link = byRole("link", "Download the export of 2026-01-15 11:00 UTC");
+		// Each link downloads the archive of its own row, not the newest archive.
 		// The download is a document of the server, not a screen of the console.
-		expect(link.getAttribute("href")).toBe(
-			`/owner/exports/${EPOCH}/1/download`,
-		);
+		expect(
+			allByRole("link", /^Download the export of/).map((link) => [
+				nameOf(link),
+				link.getAttribute("href"),
+			]),
+		).toEqual([
+			[
+				"Download the export of 2026-01-15 11:00 UTC",
+				`/owner/exports/${EPOCH}/1/download`,
+			],
+			[
+				"Download the export of 2026-01-15 10:00 UTC",
+				`/owner/exports/${EPOCH}/2/download`,
+			],
+		]);
 	});
 
 	it("lists each failed export with its failure kind", async () => {
 		await mount("/owner/exports");
 		const section = byRole("heading", "Failed exports").closest("section");
 		expect(nameOf(byRole("list", undefined, section as HTMLElement))).toBe(
-			"2026-01-15 09:00 UTC — export_storage_unavailable",
+			"2026-01-15 09:00 UTC — The export storage was not available. export_storage_unavailable",
 		);
 	});
 
@@ -96,12 +109,11 @@ describe("backups screen", () => {
 
 	it("starts an export, says that it runs and reads the list again", async () => {
 		const server = fakeServer();
-		server.onChange("/exports", { status: "queued", failure: null });
 		await mount("/owner/exports", { server });
 		const reads = server.reads.length;
 		await click(byRole("button", "Create export now"));
 		expect(server.changes).toEqual([{ path: "/exports", body: {} }]);
-		expect(byRole("status").textContent).toBe(
+		expect(allByRole("status").map((status) => status.textContent)).toContain(
 			"The export started. It appears in the list when it is complete.",
 		);
 		expect(server.reads.slice(reads)).toEqual(["/exports"]);
@@ -114,47 +126,101 @@ describe("backups screen", () => {
 		await mount("/owner/exports", { server });
 		const button = byRole("button", "Create export now") as HTMLButtonElement;
 		await click(button);
-		expect(button.disabled).toBe(true);
+		expect(blocked(button)).toBe(true);
 		expect(button.textContent).toBe("Working…");
-		button.disabled = false;
 		await click(button);
 		expect(server.changes).toHaveLength(1);
-		held.open({ status: "queued", failure: null });
+		held.open(exportResult());
 		await settle();
 		expect(byRole("button", "Create export now")).toBeTruthy();
 	});
 
 	it("says at once when the export failed, with the failure kind", async () => {
 		const server = fakeServer();
-		server.onChange("/exports", {
-			status: "failed",
-			failure: { kind: "export_limit_exceeded" },
-		});
+		server.onChange(
+			"/exports",
+			exportResult({
+				status: "failed",
+				failure: { kind: "export_limit_exceeded" },
+			}),
+		);
 		await mount("/owner/exports", { server });
 		await click(byRole("button", "Create export now"));
 		expect(byRole("alert").textContent).toBe(
-			"The export failed: export_limit_exceeded.",
+			"The export failed. The export was larger than its limit.",
 		);
 	});
 
-	it("says that nothing changed when the service refused the start", async () => {
+	it("says that the result is unknown after an outage, reads the list and lets no start run before that read", async () => {
 		const server = fakeServer();
-		server.onChange("/exports", () => refused("unavailable", 503));
-		await mount("/owner/exports", { server });
-		await click(byRole("button", "Create export now"));
-		expect(byRole("alert").textContent).toBe(
-			"The service is not available now. Nothing changed. Try again.",
-		);
+		// A second export has a new server time, so a blind retry can start two exports.
+		for (const answer of [
+			() => refused("unavailable", 503),
+			() => failed({ kind: "offline" }),
+			() => failed({ kind: "unexpected", status: 502 }),
+		]) {
+			server.onChange("/exports", answer);
+			server.onRead("/exports", exportsView());
+			server.changes.length = 0;
+			await mount("/owner/exports", { server });
+			// The read after the change stays open.
+			const held = gate();
+			server.onRead("/exports", held.answer);
+			const reads = server.reads.length;
+			await click(byRole("button", "Create export now"));
+			expect(server.reads.slice(reads)).toEqual(["/exports"]);
+			// No new start can run before that read ends.
+			const button = byRole("button", "Working…");
+			expect(blocked(button)).toBe(true);
+			await click(button);
+			expect(server.changes).toHaveLength(1);
+			held.open(exportsView());
+			await settle();
+			const alert = byRole("alert").textContent ?? "";
+			expect(alert).toContain(
+				"The console did not get the result of this change. The change is possibly complete.",
+			);
+			expect(alert).toContain("This screen now shows the current data.");
+			expect(alert).not.toContain("Nothing changed");
+			expect(blocked(byRole("button", "Create export now"))).toBe(false);
+		}
 	});
 
-	it("says when the start did not reach the server", async () => {
+	it("keeps each start blocked while the read after an unknown result fails, and frees it after a good read", async () => {
 		const server = fakeServer();
 		server.onChange("/exports", () => failed({ kind: "offline" }));
+		const { poll } = await mount("/owner/exports", {
+			server,
+			pollInterval: 40,
+		});
+		server.onRead("/exports", () => failed({ kind: "offline" }));
+		await click(byRole("button", "Create export now"));
+		const button = byRole("button", "Create export now");
+		expect(blocked(button)).toBe(true);
+		expect(byRole("alert").textContent).toContain(
+			"The console reads the current data now. You can make a change after that read.",
+		);
+		await click(button);
+		expect(server.changes).toHaveLength(1);
+		server.onRead("/exports", exportsView());
+		await poll();
+		expect(blocked(byRole("button", "Create export now"))).toBe(false);
+		expect(byRole("alert").textContent).toContain(
+			"This screen now shows the current data. Examine it before you decide again.",
+		);
+		await click(byRole("button", "Create export now"));
+		expect(server.changes).toHaveLength(2);
+	});
+
+	it("says when the start did not leave the browser", async () => {
+		const server = fakeServer();
 		await mount("/owner/exports", { server });
+		server.failAll({ kind: "offline" });
 		await click(byRole("button", "Create export now"));
 		expect(byRole("alert").textContent).toBe(
 			"You are offline. Nothing changed. Try again.",
 		);
+		expect(blocked(byRole("button", "Create export now"))).toBe(false);
 	});
 
 	it("shows each text in Spanish", async () => {

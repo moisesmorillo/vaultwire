@@ -1,23 +1,27 @@
 import { client, clients, grants } from "@console/test-fixtures/data";
 import {
 	allByRole,
+	blocked,
 	byRole,
 	click,
 	mainText,
 	mount,
 	nameOf,
 	settle,
+	textOf,
 	type,
 } from "@console/test-fixtures/mount";
 import {
+	type FakeServer,
 	failed,
 	fakeServer,
 	gate,
 	refused,
 } from "@console/test-fixtures/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	document.body.innerHTML = "";
 	document.documentElement.lang = "";
 });
@@ -27,6 +31,26 @@ function rows(): string[][] {
 	return allByRole("row").map((row) =>
 		Array.from(row.children, (cell) => nameOf(cell)),
 	);
+}
+
+/** A server with one revoked client that the owner can remove. */
+function removable(): FakeServer {
+	const server = fakeServer();
+	const revoked = client({
+		client_id: "client-old",
+		name: "Old phone",
+		active_grant_count: 0,
+	});
+	server.onRead("/clients", {
+		clients: [revoked, ...clients().clients],
+		next_cursor: null,
+	});
+	server.onRead("/clients/client-old/grants", {
+		client: revoked,
+		grants: [],
+		next_cursor: null,
+	});
+	return server;
 }
 
 describe("clients screen", () => {
@@ -288,7 +312,7 @@ describe("clients screen", () => {
 	it("blocks Remove while provider cleanup is pending and says why", async () => {
 		await mount("/owner/clients/client-phone/grants");
 		const remove = byRole("button", "Remove") as HTMLButtonElement;
-		expect(remove.disabled).toBe(true);
+		expect(blocked(remove)).toBe(true);
 		const reason = document.getElementById(
 			remove.getAttribute("aria-describedby") ?? "",
 		);
@@ -352,9 +376,8 @@ describe("clients screen", () => {
 		await click(byRole("button", "Revoke"));
 		const confirm = byRole("button", "Confirm: revoke") as HTMLButtonElement;
 		await click(confirm);
-		expect(confirm.disabled).toBe(true);
+		expect(blocked(confirm)).toBe(true);
 		expect(confirm.textContent).toBe("Working…");
-		confirm.disabled = false;
 		await click(confirm);
 		expect(server.changes).toHaveLength(1);
 		held.open({ ok: true });
@@ -362,15 +385,34 @@ describe("clients screen", () => {
 		expect(allByRole("dialog")).toHaveLength(0);
 	});
 
-	it("says that nothing changed when the change did not reach the server", async () => {
+	it("says that the result is unknown when no answer arrived, and reads the client again", async () => {
 		const server = fakeServer();
 		server.onChange("/clients/client-laptop/revoke", () =>
 			failed({ kind: "offline" }),
 		);
 		await mount("/owner/clients/client-laptop/grants", { server });
 		await click(byRole("button", "Revoke"));
+		const reads = server.reads.length;
 		await click(byRole("button", "Confirm: revoke"));
-		expect(byRole("alert").textContent).toBe(
+		const alert = byRole("alert", undefined, byRole("dialog")).textContent;
+		expect(alert).toContain(
+			"The console did not get the result of this change. The change is possibly complete.",
+		);
+		expect(alert).not.toContain("Nothing changed");
+		// The grant facts behind the dialog are newer than the change.
+		expect(server.reads.slice(reads).sort()).toEqual([
+			"/clients",
+			"/clients/client-laptop/grants",
+		]);
+	});
+
+	it("says that nothing changed when the change did not leave the browser", async () => {
+		const server = fakeServer();
+		await mount("/owner/clients/client-laptop/grants", { server });
+		await click(byRole("button", "Revoke"));
+		server.failAll({ kind: "offline" });
+		await click(byRole("button", "Confirm: revoke"));
+		expect(byRole("alert", undefined, byRole("dialog")).textContent).toBe(
 			"You are offline. Nothing changed. Try again.",
 		);
 	});
@@ -411,6 +453,174 @@ describe("clients screen", () => {
 		expect(allByRole("dialog")).toHaveLength(0);
 		expect(location.pathname).toBe("/owner/clients");
 		expect(document.activeElement).toBe(byRole("link", "Reading tablet"));
+	});
+
+	it.each([768, 834, 1024, 1050])(
+		"shows the details as a dialog at %i pixels, where the list has no room beside them",
+		async (width) => {
+			await mount("/owner/clients/client-tablet/grants", { width });
+			expect(allByRole("complementary", /./)).toHaveLength(0);
+			const dialog = byRole("dialog", "Reading tablet");
+			expect(byRole("button", "Revoke", dialog)).toBeTruthy();
+			// The list stays behind the dialog.
+			expect(byRole("link", "Notes app")).toBeTruthy();
+		},
+	);
+
+	it.each([1051, 1280, 1440])(
+		"shows the details beside the list at %i pixels",
+		async (width) => {
+			await mount("/owner/clients/client-tablet/grants", { width });
+			expect(allByRole("dialog")).toHaveLength(0);
+			expect(byRole("complementary", "Reading tablet")).toBeTruthy();
+		},
+	);
+
+	it("shows the status of a change inside the open dialog on a phone", async () => {
+		await mount("/owner/clients/client-laptop/grants", { width: 390 });
+		await click(byRole("button", "Revoke"));
+		await click(byRole("button", "Confirm: revoke"));
+		// The details dialog is modal, so a message behind it is not visible.
+		const dialog = byRole("dialog", "Studio laptop");
+		const status = byRole("status", "The client is revoked.", dialog);
+		expect(dialog.contains(status)).toBe(true);
+		expect(allByRole("status", "The client is revoked.")).toHaveLength(1);
+	});
+
+	it("does not leave another screen when a removal ends late, and names the client", async () => {
+		const server = removable();
+		const held = gate();
+		server.onChange("/clients/client-old/remove", held.answer);
+		await mount("/owner/clients/client-old/grants", { server });
+		await click(byRole("button", "Remove"));
+		await click(byRole("button", "Confirm: remove"));
+		// The owner does not wait for the answer.
+		await click(byRole("link", "Backups"));
+		expect(location.pathname).toBe("/owner/exports");
+		held.open({ ok: true });
+		await settle();
+		expect(location.pathname).toBe("/owner/exports");
+		expect(byRole("heading", "Packed baseline exports")).toBeTruthy();
+		expect(byRole("status", /Old phone/).textContent).toBe(
+			"Old phone: The client is removed.",
+		);
+	});
+
+	it("does not close another client when a removal ends late", async () => {
+		const server = removable();
+		const held = gate();
+		server.onChange("/clients/client-old/remove", held.answer);
+		await mount("/owner/clients/client-old/grants", { server });
+		await click(byRole("button", "Remove"));
+		await click(byRole("button", "Confirm: remove"));
+		await click(byRole("link", "Reading tablet"));
+		held.open({ ok: true });
+		await settle();
+		expect(location.pathname).toBe("/owner/clients/client-tablet/grants");
+		expect(byRole("complementary", "Reading tablet")).toBeTruthy();
+	});
+
+	it("does not show a late failure of one client under another client", async () => {
+		const server = fakeServer();
+		const held = gate();
+		server.onChange("/clients/client-laptop/revoke", held.answer);
+		await mount("/owner/clients/client-laptop/grants", { server });
+		await click(byRole("button", "Revoke"));
+		await click(byRole("button", "Confirm: revoke"));
+		await click(byRole("link", "Reading tablet"));
+		held.open(refused("oauth_cleanup_unavailable", 409));
+		await settle();
+		const details = byRole("complementary", "Reading tablet");
+		expect(allByRole("alert", undefined, details)).toHaveLength(0);
+		expect(allByRole("alert")).toHaveLength(0);
+		expect(byRole("status", /Studio laptop/).textContent).toBe(
+			"Studio laptop: the change failed. OAuth cleanup is unavailable. The client was not revoked.",
+		);
+		// The owner returns to the first client: the failure belongs there.
+		await click(byRole("link", "Studio laptop"));
+		expect(
+			allByRole("alert", undefined, byRole("complementary", "Studio laptop")),
+		).toHaveLength(1);
+	});
+
+	it("ends an open removal when a poll shows that the client has grants again", async () => {
+		const server = removable();
+		const { poll } = await mount("/owner/clients/client-old/grants", {
+			server,
+			pollInterval: 40,
+		});
+		await click(byRole("button", "Remove"));
+		expect(byRole("button", "Confirm: remove")).toBeTruthy();
+		const active = client({
+			client_id: "client-old",
+			name: "Old phone",
+			active_grant_count: 1,
+		});
+		server.onRead("/clients", { clients: [active], next_cursor: null });
+		server.onRead("/clients/client-old/grants", {
+			client: active,
+			grants: [],
+			next_cursor: null,
+		});
+		await poll();
+		expect(allByRole("button", "Confirm: remove")).toHaveLength(0);
+		expect(textOf(byRole("dialog"))).toContain(
+			"The grants of this client changed after this confirmation opened.",
+		);
+		expect(server.changes).toEqual([]);
+	});
+
+	it("keeps the focus in the dialog after a refused revocation", async () => {
+		const server = fakeServer();
+		server.onChange("/clients/client-laptop/revoke", () =>
+			refused("oauth_cleanup_unavailable", 409),
+		);
+		await mount("/owner/clients/client-laptop/grants", { server });
+		await click(byRole("button", "Revoke"));
+		const confirm = byRole("button", "Confirm: revoke");
+		confirm.focus();
+		await click(confirm);
+		expect(document.activeElement).toBe(byRole("button", "Confirm: revoke"));
+		expect(document.activeElement).not.toBe(document.body);
+	});
+
+	it("does not open the details again on Back after the owner closed them", async () => {
+		await mount("/owner/clients");
+		const push = vi.spyOn(history, "pushState");
+		// The test browser does not keep the entries as a real browser does, so the test does Back.
+		const back = vi.spyOn(history, "back").mockImplementation(() => {
+			history.replaceState(null, "", "/owner/clients");
+			dispatchEvent(new PopStateEvent("popstate"));
+		});
+		await click(byRole("link", "Reading tablet"));
+		expect(location.pathname).toBe("/owner/clients/client-tablet/grants");
+		expect(history.state).toEqual({ opened: true });
+		// A second client replaces the open details: the list stays one step back.
+		await click(byRole("link", "Studio laptop"));
+		expect(location.pathname).toBe("/owner/clients/client-laptop/grants");
+		expect(history.state).toEqual({ opened: true });
+		expect(push).toHaveBeenCalledTimes(1);
+		await click(
+			byRole("button", "Close", byRole("complementary", "Studio laptop")),
+		);
+		// The close goes back to the list entry. It adds no entry that Back opens again.
+		expect(back).toHaveBeenCalledTimes(1);
+		expect(push).toHaveBeenCalledTimes(1);
+		expect(location.pathname).toBe("/owner/clients");
+		expect(allByRole("complementary", /./)).toHaveLength(0);
+	});
+
+	it("replaces the entry of details that opened from a direct URL", async () => {
+		await mount("/owner/clients/client-tablet/grants");
+		const push = vi.spyOn(history, "pushState");
+		const back = vi.spyOn(history, "back");
+		await click(
+			byRole("button", "Close", byRole("complementary", "Reading tablet")),
+		);
+		// No list entry is behind these details, so Back must leave the console as before.
+		expect(location.pathname).toBe("/owner/clients");
+		expect(back).not.toHaveBeenCalled();
+		expect(push).not.toHaveBeenCalled();
 	});
 
 	it("shows each text in Spanish", async () => {

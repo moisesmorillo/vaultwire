@@ -8,6 +8,7 @@ import {
 	settle,
 } from "@console/test-fixtures/mount";
 import {
+	ANY_ANSWER,
 	failed,
 	fakeServer,
 	gate,
@@ -36,7 +37,7 @@ describe.each(SCREENS)("states of %s", (path, read, title) => {
 	it("shows a loading state with the heading, then the data", async () => {
 		const server = fakeServer();
 		const held = gate();
-		const data = await server.api.read<object>(read);
+		const data = await server.api.read(read, ANY_ANSWER);
 		server.reads.length = 0;
 		server.onRead(read, held.answer);
 		await mount(path, { server });
@@ -84,15 +85,21 @@ describe.each(SCREENS)("states of %s", (path, read, title) => {
 		const server = fakeServer();
 		server.onRead(read, () => refused("unavailable", 503));
 		await mount(path, { server });
-		expect(byRole("alert").textContent).toContain(
-			"The service is not available now",
+		// The overview has more reads, so one failed read is a notice in its part of the screen.
+		const notices = allByRole(path === "/owner" ? "status" : "alert").filter(
+			(notice) => notice.textContent?.includes("The service is not available"),
 		);
+		expect(notices.length).toBeGreaterThan(0);
 	});
 
 	it("keeps the old data and says that it is old when a later read fails", async () => {
 		const server = fakeServer();
 		const { poll } = await mount(path, { server, pollInterval: 40 });
-		server.onRead(read, () => failed({ kind: "offline" }));
+		// Each read of the overview must fail for the state of the complete screen.
+		const reads =
+			path === "/owner" ? ["/clients", "/measurements", "/exports"] : [read];
+		for (const name of reads)
+			server.onRead(name, () => failed({ kind: "offline" }));
 		await poll();
 		const banner = allByRole("status").find((status) =>
 			status.textContent?.includes("You are offline"),

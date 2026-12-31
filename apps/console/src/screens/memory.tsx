@@ -10,6 +10,7 @@ import { type Changes, useChanges, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
 import type { TextKey } from "@console/texts";
 import {
+	Button,
 	Chip,
 	ConfirmDialog,
 	FailureNotice,
@@ -17,21 +18,48 @@ import {
 	Link,
 	Loaded,
 	Section,
+	TableArea,
 } from "@console/ui";
-import type {
-	MemoryOwnerGrant,
-	MemoryOwnerIssue,
-	MemoryOwnerState,
-	OwnerApiMemory,
+import {
+	MEMORY_SEMANTIC_BUDGET_MAX,
+	type MemoryOwnerGrant,
+	type MemoryOwnerIssue,
+	type MemoryOwnerState,
+	type OwnerApiMemory,
+	OwnerApiMemoryActionResultSchema,
+	OwnerApiMemorySchema,
 } from "@vaultwire/protocol";
 import type { JSX } from "preact";
 import { useId, useState } from "preact/hooks";
 
-/** Largest budget value. It equals `MEMORY_SEMANTIC_BUDGET_MAX` of the protocol package. */
-const BUDGET_MAX = 1_000_000;
+/** Largest budget value. */
+const BUDGET_MAX = MEMORY_SEMANTIC_BUDGET_MAX;
 
 /** A memory action without the owner revision, which `act` adds. */
 type ActionBody = Readonly<Record<string, unknown>> & { action: string };
+
+/**
+ * Refusal codes that say that the facts of an open confirmation are no longer true: the owner
+ * revision moved, or the target left.
+ */
+const REVIEW_AGAIN: readonly string[] = [
+	"stale_revision",
+	"alias_gone",
+	"project_gone",
+	"grant_gone",
+];
+
+/**
+ * Read a budget count from the text of a field. It gives `null` for an empty field, for text
+ * that is not decimal digits and for a value past the limit. An empty field is never zero,
+ * because zero stops semantic recall.
+ */
+export function parseBudgetCount(text: string): number | null {
+	const digits = text.trim();
+	if (!/^\d{1,7}$/.test(digits)) return null;
+	const value = Number(digits);
+	return value <= BUDGET_MAX ? value : null;
+}
 
 /** Sections of the screen, which the tabs select. */
 const TABS = ["projects", "machines", "recall", "health"] as const;
@@ -53,14 +81,24 @@ interface Pending {
 	done: string;
 	/** The action to send. */
 	action: ActionBody;
+	/**
+	 * Owner revision of the state that gave the texts of the dialog. The confirm button sends
+	 * this revision and no newer one, so the server refuses the action when the state moved.
+	 */
+	revision: number;
 }
 
 /** What each section needs to send a memory action. */
 interface Actions {
 	/** State of the changes of the screen. */
 	changes: Changes;
-	/** Send one action now. */
-	act(id: string, action: ActionBody, done: string): Promise<boolean>;
+	/** Send one action now, at the owner revision of the data that the control shows. */
+	act(
+		id: string,
+		action: ActionBody,
+		done: string,
+		revision: number,
+	): Promise<boolean>;
 	/** Ask for a confirmation, then send the action. */
 	ask(pending: Pending): void;
 }
@@ -104,12 +142,13 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 	const translator = useTranslator();
 	const { state } = props.data;
 	const { changes, act, ask } = props.actions;
-	const busy = changes.pending !== null;
+	const { busy } = changes;
+	const revision = state.owner_revision;
 	if (state.projects.length === 0)
 		return <p class="vw-empty">{translator.t("memory.projects.empty")}</p>;
 	return (
-		<div class="vw-table-wrap">
-			<table class="vw-table">
+		<TableArea label={translator.t("memory.tab.projects")}>
+			<table class="vw-table vw-table--stack">
 				<thead>
 					<tr>
 						<th scope="col">{translator.t("memory.column.project")}</th>
@@ -133,13 +172,18 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 										<small>{project.project_id}</small>
 									</span>
 								</th>
-								<td>
+								<td data-label={translator.t("common.state")}>
 									<Chip tone={active ? "success" : "warning"}>
 										{translator.t(`memory.state.${project.state}`)}
 									</Chip>
 								</td>
-								<td class="vw-num">{project.grants}</td>
-								<td>
+								<td
+									class="vw-num"
+									data-label={translator.t("memory.column.grants")}
+								>
+									{project.grants}
+								</td>
+								<td data-label={translator.t("memory.column.aliases")}>
 									<ul class="vw-list">
 										{project.aliases.map((alias) => (
 											<li key={alias.remote_key} class="vw-row vw-row--wrap">
@@ -148,10 +192,9 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 													{translator.t(`memory.state.${alias.state}`)}
 												</span>
 												{alias.state === "active" ? (
-													<button
-														type="button"
+													<Button
 														class="vw-btn vw-btn--link"
-														disabled={busy}
+														blocked={busy}
 														aria-label={translator.t("memory.withdraw.label", {
 															alias: alias.display,
 														})}
@@ -173,22 +216,22 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 																	action: "withdraw_alias",
 																	remote_key: alias.remote_key,
 																},
+																revision,
 															})
 														}
 													>
 														{translator.t("memory.withdraw")}
-													</button>
+													</Button>
 												) : null}
 											</li>
 										))}
 									</ul>
 								</td>
-								<td>
+								<td data-label={translator.t("common.actions")}>
 									<div class="vw-row vw-row--wrap">
-										<button
-											type="button"
+										<Button
 											class="vw-btn vw-btn--outline"
-											disabled={busy}
+											blocked={busy}
 											aria-label={`${translator.t(active ? "memory.suspend" : "memory.resume")}: ${path}`}
 											onClick={() =>
 												void act(
@@ -203,18 +246,18 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 															? "memory.suspend.done"
 															: "memory.resume.done",
 													),
+													revision,
 												)
 											}
 										>
 											{translator.t(
 												active ? "memory.suspend" : "memory.resume",
 											)}
-										</button>
+										</Button>
 										{project.grants === 0 ? (
-											<button
-												type="button"
+											<Button
 												class="vw-btn vw-btn--danger"
-												disabled={busy}
+												blocked={busy}
 												aria-label={`${translator.t("memory.delete")}: ${path}`}
 												onClick={() =>
 													ask({
@@ -229,11 +272,12 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 															action: "delete_project",
 															project_id: project.project_id,
 														},
+														revision,
 													})
 												}
 											>
 												{translator.t("memory.delete")}
-											</button>
+											</Button>
 										) : null}
 									</div>
 								</td>
@@ -242,7 +286,7 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 					})}
 				</tbody>
 			</table>
-		</div>
+		</TableArea>
 	);
 }
 
@@ -251,7 +295,8 @@ function Machines(props: { data: OwnerApiMemory; actions: Actions }) {
 	const translator = useTranslator();
 	const { state } = props.data;
 	const { changes, act, ask } = props.actions;
-	const busy = changes.pending !== null;
+	const { busy } = changes;
+	const revision = state.owner_revision;
 	if (state.grants.length === 0)
 		return <p class="vw-empty">{translator.t("memory.machines.empty")}</p>;
 	/** One capture or recall switch of a grant. The other control keeps its value. */
@@ -260,8 +305,7 @@ function Machines(props: { data: OwnerApiMemory; actions: Actions }) {
 		which: "capture_enabled" | "recall_enabled",
 		name: string,
 	) => (
-		<button
-			type="button"
+		<Button
 			role="switch"
 			class="vw-switch"
 			aria-checked={grant[which]}
@@ -271,7 +315,7 @@ function Machines(props: { data: OwnerApiMemory; actions: Actions }) {
 					: "memory.switch.recall",
 				{ name },
 			)}
-			disabled={busy}
+			blocked={busy}
 			onClick={() =>
 				void act(
 					`${which}:${grant.grant_id}`,
@@ -283,23 +327,20 @@ function Machines(props: { data: OwnerApiMemory; actions: Actions }) {
 						[which]: !grant[which],
 					},
 					translator.t("memory.switch.done"),
+					revision,
 				)
 			}
 		/>
 	);
 	return (
-		<div class="vw-table-wrap">
-			<table class="vw-table">
+		<TableArea label={translator.t("memory.tab.machines")}>
+			<table class="vw-table vw-table--stack">
 				<thead>
 					<tr>
 						<th scope="col">{translator.t("memory.column.client")}</th>
-						<th scope="col" class="vw-hide-narrow">
-							{translator.t("memory.column.role")}
-						</th>
+						<th scope="col">{translator.t("memory.column.role")}</th>
 						<th scope="col">{translator.t("memory.column.project")}</th>
-						<th scope="col" class="vw-hide-narrow">
-							{translator.t("memory.column.lastUsed")}
-						</th>
+						<th scope="col">{translator.t("memory.column.lastUsed")}</th>
 						<th scope="col">{translator.t("memory.column.capture")}</th>
 						<th scope="col">{translator.t("memory.column.recall")}</th>
 						<th scope="col">{translator.t("common.actions")}</th>
@@ -316,8 +357,10 @@ function Machines(props: { data: OwnerApiMemory; actions: Actions }) {
 										<small>{grant.client_id}</small>
 									</span>
 								</th>
-								<td class="vw-hide-narrow">{grant.role}</td>
-								<td>
+								<td data-label={translator.t("memory.column.role")}>
+									{translator.t(`memory.role.${grant.role}`)}
+								</td>
+								<td data-label={translator.t("memory.column.project")}>
 									{grant.project_id === null ? (
 										translator.t("memory.noProject")
 									) : (
@@ -327,7 +370,7 @@ function Machines(props: { data: OwnerApiMemory; actions: Actions }) {
 										</span>
 									)}
 								</td>
-								<td class="vw-hide-narrow">
+								<td data-label={translator.t("memory.column.lastUsed")}>
 									<span class="vw-cell-main">
 										{grant.last_used_at === null
 											? translator.t("common.never")
@@ -339,13 +382,16 @@ function Machines(props: { data: OwnerApiMemory; actions: Actions }) {
 										</small>
 									</span>
 								</td>
-								<td>{control(grant, "capture_enabled", name)}</td>
-								<td>{control(grant, "recall_enabled", name)}</td>
-								<td>
-									<button
-										type="button"
+								<td data-label={translator.t("memory.column.capture")}>
+									{control(grant, "capture_enabled", name)}
+								</td>
+								<td data-label={translator.t("memory.column.recall")}>
+									{control(grant, "recall_enabled", name)}
+								</td>
+								<td data-label={translator.t("common.actions")}>
+									<Button
 										class="vw-btn vw-btn--danger"
-										disabled={busy}
+										blocked={busy}
 										aria-label={translator.t("memory.revoke.label", { name })}
 										onClick={() =>
 											ask({
@@ -358,18 +404,19 @@ function Machines(props: { data: OwnerApiMemory; actions: Actions }) {
 													action: "revoke_client",
 													grant_id: grant.grant_id,
 												},
+												revision,
 											})
 										}
 									>
 										{translator.t("memory.revoke")}
-									</button>
+									</Button>
 								</td>
 							</tr>
 						);
 					})}
 				</tbody>
 			</table>
-		</div>
+		</TableArea>
 	);
 }
 
@@ -386,20 +433,28 @@ function Recall(props: { data: OwnerApiMemory; actions: Actions }) {
 	});
 	const dailyId = useId();
 	const monthlyId = useId();
+	const errorId = useId();
+	const [invalid, setInvalid] = useState<TextKey | null>(null);
 	const use = issues.budget_use;
-	/** One number field of the budget form. */
+	/** One count field of the budget form. */
 	const field = (id: string, key: "daily" | "monthly", label: TextKey) => (
 		<label class="vw-field" for={id}>
 			<span>{translator.t(label)}</span>
 			<input
 				id={id}
 				class="vw-input"
-				type="number"
+				type="text"
 				inputMode="numeric"
-				min={0}
-				max={BUDGET_MAX}
-				step={1}
+				pattern="[0-9]*"
+				maxLength={7}
+				autocomplete="off"
 				required
+				aria-invalid={
+					invalid !== null && parseBudgetCount(draft[key]) === null
+						? "true"
+						: undefined
+				}
+				aria-describedby={invalid ? errorId : undefined}
 				value={draft[key]}
 				onInput={(event) =>
 					setDraft({ ...draft, [key]: event.currentTarget.value })
@@ -407,6 +462,30 @@ function Recall(props: { data: OwnerApiMemory; actions: Actions }) {
 			/>
 		</label>
 	);
+	/** Check both fields, then send the budget. A field that is not a count sends nothing. */
+	const save = () => {
+		const dailyCount = parseBudgetCount(draft.daily);
+		const monthlyCount = parseBudgetCount(draft.monthly);
+		if (dailyCount === null || monthlyCount === null) {
+			setInvalid("memory.budget.invalid");
+			return;
+		}
+		if (dailyCount > monthlyCount) {
+			setInvalid("memory.budget.order");
+			return;
+		}
+		setInvalid(null);
+		void act(
+			"budget",
+			{
+				action: "set_semantic_budget",
+				budget: { daily_recalls: dailyCount, monthly_recalls: monthlyCount },
+				confirm_zero: draft.zero,
+			},
+			translator.t("memory.budget.done"),
+			state.owner_revision,
+		);
+	};
 	return (
 		<>
 			<div class="vw-prose">
@@ -436,24 +515,18 @@ function Recall(props: { data: OwnerApiMemory; actions: Actions }) {
 				noValidate
 				onSubmit={(event) => {
 					event.preventDefault();
-					void act(
-						"budget",
-						{
-							action: "set_semantic_budget",
-							budget: {
-								daily_recalls: Number(draft.daily),
-								monthly_recalls: Number(draft.monthly),
-							},
-							confirm_zero: draft.zero,
-						},
-						translator.t("memory.budget.done"),
-					);
+					save();
 				}}
 			>
 				<div class="vw-form-row">
 					{field(dailyId, "daily", "memory.budget.daily")}
 					{field(monthlyId, "monthly", "memory.budget.monthly")}
 				</div>
+				{invalid ? (
+					<p id={errorId} class="vw-notice vw-notice--danger" role="alert">
+						{translator.t(invalid)}
+					</p>
+				) : null}
 				<label class="vw-row">
 					<input
 						type="checkbox"
@@ -466,15 +539,15 @@ function Recall(props: { data: OwnerApiMemory; actions: Actions }) {
 					{translator.t("memory.budget.confirmZero")}
 				</label>
 				<div class="vw-actions vw-actions--start">
-					<button
+					<Button
 						type="submit"
 						class="vw-btn vw-btn--primary"
-						disabled={changes.pending !== null}
+						blocked={changes.busy}
 					>
 						{changes.pending === "budget"
 							? translator.t("common.working")
 							: translator.t("memory.budget.save")}
-					</button>
+					</Button>
 				</div>
 			</form>
 		</>
@@ -531,10 +604,9 @@ function Health(props: { data: OwnerApiMemory; actions: Actions }) {
 									})}
 								</small>
 								<div class="vw-actions vw-actions--start">
-									<button
-										type="button"
+									<Button
 										class="vw-btn vw-btn--outline"
-										disabled={changes.pending !== null}
+										blocked={changes.busy}
 										aria-label={translator.t("memory.conflicts.resolve.label", {
 											path: conflict.path,
 										})}
@@ -546,11 +618,12 @@ function Health(props: { data: OwnerApiMemory; actions: Actions }) {
 													conflict_id: conflict.conflict_id,
 												},
 												translator.t("memory.conflicts.done"),
+												state.owner_revision,
 											)
 										}
 									>
 										{translator.t("memory.conflicts.resolve")}
-									</button>
+									</Button>
 								</div>
 							</li>
 						))}
@@ -655,22 +728,35 @@ const TAB_TEXTS: Readonly<Record<Tab, readonly [TextKey, TextKey | null]>> = {
 export function MemoryScreen(): JSX.Element {
 	const { api, notify } = useConsole();
 	const translator = useTranslator();
-	const changes = useChanges();
-	const live = useLive("memory", () => api.read<OwnerApiMemory>("/memory"));
+	const live = useLive("memory", (signal) =>
+		api.read("/memory", OwnerApiMemorySchema, signal),
+	);
+	const changes = useChanges(live);
 	const [tab, setTab] = useState<Tab>("projects");
 	const [pending, setPending] = useState<Pending | null>(null);
 	const tabsId = useId();
-	const revision = live.state.data?.state.owner_revision;
+	const shown = live.state.data?.state.owner_revision;
 
-	/** Send one action with the owner revision that the screen shows, then load fresh data. */
-	const act = async (id: string, action: ActionBody, done: string) => {
-		if (revision === undefined) return false;
+	/**
+	 * Send one action with `revision`, the owner revision of the facts that the owner read, then
+	 * load fresh data. It never uses a revision that arrived after the owner decided.
+	 */
+	const act = async (
+		id: string,
+		action: ActionBody,
+		done: string,
+		revision: number,
+	) => {
 		const { confirm_zero: confirmZero, ...rest } = action;
 		const result = await changes.run(id, () =>
-			api.change<{ owner_revision: number }>("/memory/actions", {
-				action: { ...rest, expected_owner_revision: revision },
-				confirm_zero: confirmZero === true,
-			}),
+			api.change(
+				"/memory/actions",
+				{
+					action: { ...rest, expected_owner_revision: revision },
+					confirm_zero: confirmZero === true,
+				},
+				OwnerApiMemoryActionResultSchema,
+			),
 		);
 		if (result?.ok) {
 			setPending(null);
@@ -688,6 +774,17 @@ export function MemoryScreen(): JSX.Element {
 			setPending(next);
 		},
 	};
+	const failedCode =
+		changes.failed?.failure.kind === "refused"
+			? changes.failed.failure.code
+			: null;
+	// The dialog shows facts of one owner revision. When the state moved, when the server said
+	// so, or when the target left, the owner must read the current facts before a new decision.
+	const moved =
+		pending !== null &&
+		changes.pending !== pending.id &&
+		((shown !== undefined && shown !== pending.revision) ||
+			(failedCode !== null && REVIEW_AGAIN.includes(failedCode)));
 	/** Move between tabs with the arrow keys, as the tab pattern needs. */
 	const onTabKey = (event: KeyboardEvent) => {
 		const step =
@@ -742,7 +839,10 @@ export function MemoryScreen(): JSX.Element {
 							>
 								{note ? <p class="vw-note">{translator.t(note)}</p> : null}
 								{pending === null ? (
-									<FailureNotice failure={changes.failed?.failure ?? null} />
+									<FailureNotice
+										failure={changes.failed?.failure ?? null}
+										unverified={changes.unverified}
+									/>
 								) : null}
 								{tab === "projects" ? <Projects {...panel} /> : null}
 								{tab === "machines" ? <Machines {...panel} /> : null}
@@ -765,11 +865,15 @@ export function MemoryScreen(): JSX.Element {
 					confirm={pending.confirm}
 					pending={changes.pending === pending.id}
 					failure={changes.failed?.failure ?? null}
+					unverified={changes.unverified}
+					invalid={moved ? translator.t("memory.review.changed") : undefined}
 					onClose={() => {
 						setPending(null);
 						changes.clear();
 					}}
-					onConfirm={() => void act(pending.id, pending.action, pending.done)}
+					onConfirm={() =>
+						void act(pending.id, pending.action, pending.done, pending.revision)
+					}
 				/>
 			) : null}
 		</>
