@@ -114,6 +114,21 @@ describe.each([390, 768, 1280, 1920])("row of a list at %i pixels", (width) => {
 });
 
 describe("row of a list", () => {
+	it("shows no underline below the link of a row that opens with a click on each part", async () => {
+		const { APP_CSS } = await import("@console/app.css");
+		// The whole row shows the hover, so the link of the row adds no second sign.
+		expect(APP_CSS).toContain(
+			".vw-table tr.vw-focusable .vw-row-link:hover{text-decoration:none}",
+		);
+		// A row link outside such a row keeps its underline, and each one keeps its focus mark.
+		expect(APP_CSS).toContain(
+			".vw-row-link:hover{text-decoration:underline;text-underline-offset:3px}",
+		);
+		expect(APP_CSS).toContain(
+			".vw-row-link:focus-visible{outline:2px solid var(--vw-accent);outline-offset:3px}",
+		);
+	});
+
 	it("is one Tab stop that opens its detail with Enter, and keeps one real link for assistive technology", async () => {
 		await mount("/owner/clients");
 		const row = rowOf("client-laptop");

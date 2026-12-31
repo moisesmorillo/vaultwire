@@ -43,6 +43,7 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-table .vw-btn{padding:7px 11px;font-size:var(--vw-text-sm)}
 .vw-row-link{color:var(--vw-fg);font-weight:600;text-decoration:none;border-radius:4px;overflow-wrap:break-word}
 .vw-row-link:hover{text-decoration:underline;text-underline-offset:3px}
+.vw-table tr.vw-focusable .vw-row-link:hover{text-decoration:none}
 .vw-row-link:focus-visible{outline:2px solid var(--vw-accent);outline-offset:3px}
 .vw-row-link[aria-current]{color:var(--vw-accent)}
 button.vw-row-link{padding:0;border:0;background:none;font:inherit;font-weight:600;text-align:left;cursor:pointer}
