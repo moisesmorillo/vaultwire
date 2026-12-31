@@ -8,6 +8,8 @@
 import type {
 	BlobGcPreview,
 	BlobGcStatus,
+	ExportListPage,
+	ExportListPageRequest,
 	ExportOperationResult,
 	MeasurementHistoryRangeRequest,
 	MeasurementHistoryResponse,
@@ -80,6 +82,14 @@ export type OwnerExportResolver = (
 	): Promise<ExportOperationResult | null>;
 	/** List export outcomes without exposing private R2 object keys. */
 	list(ownerSubject: string): Promise<readonly ExportOperationResult[] | null>;
+	/**
+	 * Give one page of completed exports with each failed export and the completed totals.
+	 * `null` for a subject that is not the configured owner.
+	 */
+	listPage(
+		ownerSubject: string,
+		request: ExportListPageRequest,
+	): Promise<ExportListPage | null>;
 	/** Stream a completed archive only for its exact completed owner record. */
 	download(
 		ownerSubject: string,

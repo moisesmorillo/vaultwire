@@ -1,7 +1,13 @@
 import {
+	ExportListPageRequestSchema,
+	ExportListPageSchema,
+	ListClientsRequestSchema,
+	ListClientsResultSchema,
 	OWNER_API_CSRF_HEADER,
 	OWNER_API_PREFIX,
 	OWNER_API_REFUSALS_BEFORE_EFFECT_5XX,
+	OWNER_DEFAULT_PAGE_SIZE,
+	OWNER_PAGE_SIZES,
 	OwnerApiBlobGcSchema,
 	OwnerApiClientChangeRequestSchema,
 	OwnerApiClientGrantsSchema,
@@ -11,6 +17,7 @@ import {
 	OwnerApiErrorSchema,
 	OwnerApiExportsSchema,
 	OwnerApiImportResultSchema,
+	OwnerApiListQuerySchema,
 	OwnerApiMemoryActionRequestSchema,
 	OwnerApiMemoryImportSchema,
 	OwnerApiMemoryRecordsSchema,
@@ -287,6 +294,135 @@ describe("owner console API contracts", () => {
 		expect(OwnerApiPageQuerySchema.safeParse({ page: "2" }).success).toBe(
 			false,
 		);
+	});
+
+	it("reads the cursor and the page size of a paged list, and only a size of 50 or 100", () => {
+		expect(OWNER_PAGE_SIZES).toEqual([50, 100]);
+		expect(OWNER_DEFAULT_PAGE_SIZE).toBe(50);
+		expect(OwnerApiListQuerySchema.parse({})).toEqual({});
+		expect(
+			OwnerApiListQuerySchema.parse({ cursor: "v1:50", limit: "100" }),
+		).toEqual({ cursor: "v1:50", limit: 100 });
+		expect(OwnerApiListQuerySchema.parse({ limit: "50" })).toEqual({
+			limit: 50,
+		});
+		for (const bad of [
+			{ limit: "32" },
+			{ limit: "0" },
+			{ limit: "101" },
+			{ limit: "050" },
+			{ limit: "" },
+			{ limit: 50 },
+			{ cursor: "next" },
+			{ page: "2" },
+		])
+			expect(OwnerApiListQuerySchema.safeParse(bad).success).toBe(false);
+	});
+
+	it("lets a client page hold 100 clients and the cursor of the page before it", () => {
+		const client = {
+			client_id: "client-a",
+			name: "Synthetic device",
+			kind: "device",
+			generation: 0,
+			created_at: 1,
+			last_seen_at: null,
+			grant_count: 0,
+			active_grant_count: 0,
+			cleanup_pending_count: 0,
+			grants: [],
+			grants_cursor: null,
+		};
+		const page = {
+			clients: Array.from({ length: 100 }, () => client),
+			next_cursor: "v1:150",
+			previous_cursor: "v1:0",
+		};
+		expect(ListClientsResultSchema.parse(page)).toEqual(page);
+		// An answer without the earlier cursor stays valid, for a list without a page size.
+		expect(
+			ListClientsResultSchema.parse({ clients: [], next_cursor: null }),
+		).toEqual({ clients: [], next_cursor: null });
+		expect(
+			ListClientsResultSchema.safeParse({
+				clients: Array.from({ length: 101 }, () => client),
+				next_cursor: null,
+			}).success,
+		).toBe(false);
+		for (const limit of [1, 50, 100])
+			expect(
+				ListClientsRequestSchema.safeParse({ owner_subject: "owner", limit })
+					.success,
+			).toBe(true);
+		for (const limit of [0, 101, 1.5])
+			expect(
+				ListClientsRequestSchema.safeParse({ owner_subject: "owner", limit })
+					.success,
+			).toBe(false);
+	});
+
+	it("gives one page of completed exports with the two cursors and the totals of all of them", () => {
+		const paged = {
+			next_run: "2026-12-30T13:00:00.000Z",
+			snapshots: [],
+			failed: [],
+			next_cursor: "v1:100",
+			previous_cursor: null,
+			completed: {
+				count: 120,
+				bytes: 4096,
+				latest_created_at: "2026-12-30T12:00:00.000Z",
+			},
+		};
+		expect(OwnerApiExportsSchema.parse(paged)).toEqual(paged);
+		const none = {
+			...paged,
+			next_cursor: null,
+			completed: { count: 0, bytes: 0, latest_created_at: null },
+		};
+		expect(OwnerApiExportsSchema.parse(none)).toEqual(none);
+		expect(
+			OwnerApiExportsSchema.safeParse({
+				...paged,
+				completed: { count: -1, bytes: 0, latest_created_at: null },
+			}).success,
+		).toBe(false);
+	});
+
+	it("bounds the request and the answer of one export list page", () => {
+		expect(ExportListPageRequestSchema.parse({ offset: 0, limit: 50 })).toEqual(
+			{ offset: 0, limit: 50 },
+		);
+		for (const bad of [
+			{ offset: -1, limit: 50 },
+			{ offset: 0, limit: 0 },
+			{ offset: 0, limit: 101 },
+			{ offset: 0 },
+			{ offset: 0, limit: 50, order: "asc" },
+		])
+			expect(ExportListPageRequestSchema.safeParse(bad).success).toBe(false);
+		const page = {
+			completed: [
+				{
+					epoch: EPOCH,
+					created_at: "2026-12-30T12:00:00.000Z",
+					status: "complete",
+					size: 12,
+					failure: null,
+				},
+			],
+			failed: [],
+			count: 1,
+			bytes: 12,
+			latest_created_at: "2026-12-30T12:00:00.000Z",
+		};
+		expect(ExportListPageSchema.parse(page)).toEqual(page);
+		expect(
+			ExportListPageSchema.safeParse({
+				...page,
+				completed: [{ ...page.completed[0], status: "failed" }],
+			}).success,
+		).toBe(false);
 	});
 
 	it("bounds a record selection from 1 through 64 different records", () => {

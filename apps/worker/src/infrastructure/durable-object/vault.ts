@@ -11,6 +11,7 @@ import type {
 	ClientKind,
 	CurrentEpochOperation,
 	CurrentEpochResult,
+	ExportListPage,
 	ExportOperationResult,
 	FileFailure,
 	GuideReadOptions,
@@ -550,6 +551,21 @@ export class Vault extends DurableObject<Env> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
 		return [...(await this.packedExportService.list())];
+	}
+
+	/**
+	 * Give one page of completed archives with the failed exports and the totals of each
+	 * completed archive, without exposing bucket keys. `input` is an `ExportListPageRequest`,
+	 * and an invalid one throws. Gives `null` to a subject that is not the configured owner.
+	 * The read changes no row.
+	 */
+	async listPackedExportPage(
+		ownerSubject: string,
+		input: unknown,
+	): Promise<ExportListPage | null> {
+		if (!this.isConfiguredOwner(ownerSubject)) return null;
+		await this.initialization;
+		return this.packedExportService.listPage(input);
 	}
 
 	/** Stream one completed owner archive only when its export status and size match. */
@@ -1110,14 +1126,23 @@ export class Vault extends DurableObject<Env> {
 		return changed;
 	}
 
-	/** Return a bounded page of clients for the configured owner. */
-	listClients(ownerSubject: string, cursor?: string) {
+	/**
+	 * Return a bounded page of clients for the configured owner. `limit` is the largest count
+	 * of clients, and it adds the cursor of the page before to the answer. Throws on a request
+	 * outside the contract.
+	 */
+	listClients(ownerSubject: string, cursor?: string, limit?: number) {
 		const request = ListClientsRequestSchema.parse({
 			owner_subject: ownerSubject,
 			cursor,
+			limit,
 		});
 		return ListClientsResultSchema.parse(
-			this.clientRegistry.listClients(request.owner_subject, request.cursor),
+			this.clientRegistry.listClients(
+				request.owner_subject,
+				request.cursor,
+				request.limit,
+			),
 		);
 	}
 

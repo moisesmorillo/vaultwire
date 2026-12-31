@@ -88,12 +88,14 @@ export class SqliteOwnerActivity implements OwnerActivityStore {
 	constructor(private readonly storage: DurableObjectStorage) {}
 
 	/**
-	 * Read the matching rows of one `seq` range, newest first. The range ends below
-	 * `request.before`, or at the head, and holds at most {@link OWNER_ACTIVITY_SCAN_ROWS}
-	 * sequences. When the range has more matches than `request.limit`, the cursor is the last
-	 * returned sequence. Otherwise it is the lower bound of the range, or `null` when no older row
-	 * exists. The folder and path filters match plain text, ignore the case of the letters A to Z
-	 * only, and also match the earlier path of a rename.
+	 * Read the matching rows of one `seq` range, newest first. Without `request.after`, the range
+	 * ends below `request.before`, or at the head, and holds at most
+	 * {@link OWNER_ACTIVITY_SCAN_ROWS} sequences. When the range has more matches than
+	 * `request.limit`, the older cursor is the last returned sequence. Otherwise it is the lower
+	 * bound of the range, or `null` when no older row exists. The newer cursor is the sequence
+	 * below the range end, or `null` when the range ends at the head. With `request.after`, see
+	 * {@link SqliteOwnerActivity.newer}. The folder and path filters match plain text, ignore the
+	 * case of the letters A to Z only, and also match the earlier path of a rename.
 	 */
 	page(request: OwnerActivityPageRequest): ActivityRows {
 		const sql = this.storage.sql;
@@ -101,31 +103,7 @@ export class SqliteOwnerActivity implements OwnerActivityStore {
 			sql
 				.exec<{ head: number | null }>("SELECT MAX(seq) AS head FROM changes")
 				.one().head ?? 0;
-		const upper = Math.min(request.before ?? head + 1, head + 1);
-		const lower = Math.max(upper - OWNER_ACTIVITY_SCAN_ROWS, 1);
-		const conditions = ["c.seq < ?", "c.seq >= ?"];
-		const bindings: (string | number)[] = [upper, lower];
-		if (request.client !== undefined) {
-			conditions.push("c.origin = ?");
-			bindings.push(request.client);
-		}
-		const folder = request.path_prefix?.replace(/\/+$/, "");
-		if (folder) {
-			conditions.push(FOLDER_MATCH);
-			bindings.push(...Array<string>(FOLDER_BINDINGS).fill(`${folder}/`));
-		}
-		if (request.query !== undefined) {
-			conditions.push(TEXT_MATCH);
-			bindings.push(...Array<string>(TEXT_BINDINGS).fill(request.query));
-		}
-		const records = sql
-			.exec<ChangeRecord>(
-				`SELECT ${CHANGE_COLUMNS} FROM changes c ${CHANGE_JOINS}
-				WHERE ${conditions.join(" AND ")} ORDER BY c.seq DESC LIMIT ?`,
-				...bindings,
-				request.limit + 1,
-			)
-			.toArray();
+		const filter = filterOf(request);
 		const pruned =
 			Number(
 				sql
@@ -134,9 +112,26 @@ export class SqliteOwnerActivity implements OwnerActivityStore {
 					)
 					.toArray()[0]?.value ?? "0",
 			) > 0;
+		if (request.after !== undefined)
+			return this.newer(request.after, request.limit, head, filter, pruned);
+		const upper = Math.min(request.before ?? head + 1, head + 1);
+		const lower = Math.max(upper - OWNER_ACTIVITY_SCAN_ROWS, 1);
+		const records = sql
+			.exec<ChangeRecord>(
+				`SELECT ${CHANGE_COLUMNS} FROM changes c ${CHANGE_JOINS}
+				WHERE ${["c.seq < ?", "c.seq >= ?", ...filter.conditions].join(" AND ")}
+				ORDER BY c.seq DESC LIMIT ?`,
+				upper,
+				lower,
+				...filter.bindings,
+				request.limit + 1,
+			)
+			.toArray();
+		// A row at the head exists, so a range that ends below the head has newer rows.
+		const nextAfter = upper <= head && upper > 1 ? upper - 1 : null;
 		if (records.length > request.limit) {
 			const rows = records.slice(0, request.limit).map(rowOf);
-			return { rows, nextBefore: rows.at(-1)?.seq ?? null, pruned };
+			return { rows, nextBefore: rows.at(-1)?.seq ?? null, nextAfter, pruned };
 		}
 		const older =
 			sql.exec("SELECT 1 FROM changes WHERE seq < ? LIMIT 1", lower).toArray()
@@ -144,6 +139,54 @@ export class SqliteOwnerActivity implements OwnerActivityStore {
 		return {
 			rows: records.map(rowOf),
 			nextBefore: older ? lower : null,
+			nextAfter,
+			pruned,
+		};
+	}
+
+	/**
+	 * Read the oldest matching rows above the cursor `after`, newest first. The range starts
+	 * above `after` and holds at most {@link OWNER_ACTIVITY_SCAN_ROWS} sequences, up to `head`.
+	 * When the range has more matches than `limit`, the newer cursor is the newest returned
+	 * sequence. Otherwise it is the upper bound of the range, or `null` when the range reached the
+	 * head. The older cursor is the sequence above `after`, or `null` when no row exists at
+	 * `after` or below it.
+	 */
+	private newer(
+		after: number,
+		limit: number,
+		head: number,
+		filter: ActivityFilter,
+		pruned: boolean,
+	): ActivityRows {
+		const sql = this.storage.sql;
+		const upper = Math.min(after + OWNER_ACTIVITY_SCAN_ROWS, head);
+		const records =
+			upper <= after
+				? []
+				: sql
+						.exec<ChangeRecord>(
+							`SELECT ${CHANGE_COLUMNS} FROM changes c ${CHANGE_JOINS}
+							WHERE ${["c.seq > ?", "c.seq <= ?", ...filter.conditions].join(" AND ")}
+							ORDER BY c.seq ASC LIMIT ?`,
+							after,
+							upper,
+							...filter.bindings,
+							limit + 1,
+						)
+						.toArray();
+		const older =
+			sql.exec("SELECT 1 FROM changes WHERE seq <= ? LIMIT 1", after).toArray()
+				.length > 0;
+		const nextBefore = older ? after + 1 : null;
+		if (records.length > limit) {
+			const rows = records.slice(0, limit).reverse().map(rowOf);
+			return { rows, nextBefore, nextAfter: rows[0]?.seq ?? null, pruned };
+		}
+		return {
+			rows: records.reverse().map(rowOf),
+			nextBefore,
+			nextAfter: upper > after && upper < head ? upper : null,
 			pruned,
 		};
 	}
@@ -188,6 +231,37 @@ export class SqliteOwnerActivity implements OwnerActivityStore {
 			text: record.content,
 		};
 	}
+}
+
+/** The filter conditions of one page request, with the bindings of their `?` marks. */
+interface ActivityFilter {
+	/** SQL conditions on the feed row `c`. Empty for a request without a filter. */
+	conditions: string[];
+	/** Values of the `?` marks of `conditions`, in order. */
+	bindings: string[];
+}
+
+/**
+ * Give the conditions of the client, folder and path filters of a request. A folder filter
+ * loses its final slashes, and a folder of slashes only is no filter.
+ */
+function filterOf(request: OwnerActivityPageRequest): ActivityFilter {
+	const conditions: string[] = [];
+	const bindings: string[] = [];
+	if (request.client !== undefined) {
+		conditions.push("c.origin = ?");
+		bindings.push(request.client);
+	}
+	const folder = request.path_prefix?.replace(/\/+$/, "");
+	if (folder) {
+		conditions.push(FOLDER_MATCH);
+		bindings.push(...Array<string>(FOLDER_BINDINGS).fill(`${folder}/`));
+	}
+	if (request.query !== undefined) {
+		conditions.push(TEXT_MATCH);
+		bindings.push(...Array<string>(TEXT_BINDINGS).fill(request.query));
+	}
+	return { conditions, bindings };
 }
 
 /** Application form of one joined feed row. */

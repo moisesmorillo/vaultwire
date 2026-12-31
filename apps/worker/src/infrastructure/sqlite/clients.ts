@@ -9,6 +9,7 @@ import {
 	BeginClientConsentResultSchema,
 	ListClientGrantsResultSchema,
 	ListClientsResultSchema,
+	OWNER_CLIENT_PAGE_MAX,
 	OwnerCsrfConsumeRequestSchema,
 	OwnerCsrfStateRequestSchema,
 	RegisterClientGrantRequestSchema,
@@ -29,7 +30,7 @@ const CONSENT_TTL_MS = 10 * 60 * 1_000;
 const STALE_CLIENT_AGE_MS = 24 * 60 * 60 * 1_000;
 /** Maximum provider grants selected for cleanup by one owner request. */
 export const MAX_GRANT_CLEANUP_BATCH = 16;
-/** Maximum returned clients or grants in one owner page. */
+/** Returned clients or grants in one owner page when the request names no size. */
 export const OWNER_PAGE_SIZE = 32;
 
 /** SQLite client row used only inside the registry adapter. */
@@ -187,9 +188,24 @@ export class SqliteClientRegistry {
 	 *
 	 * Active counts exclude durable denial rows. Provider KV is not consulted, so
 	 * these counts do not prove token presence, currency, expiry, or cleanup outcome.
+	 *
+	 * `limit` is the largest count of clients, from 1 through `OWNER_CLIENT_PAGE_MAX`. The
+	 * answer then also has `previous_cursor`: the offset one page before, or `null` on the first
+	 * page. Without `limit` the page holds {@link OWNER_PAGE_SIZE} clients and no such cursor.
+	 * Throws on a cursor that is not an offset cursor and on a `limit` outside the bounds.
 	 */
-	listClients(ownerSubject: string, cursor?: string): ListClientsResult {
+	listClients(
+		ownerSubject: string,
+		cursor?: string,
+		limit?: number,
+	): ListClientsResult {
 		const offset = parsePageCursor(cursor);
+		if (
+			limit !== undefined &&
+			(!Number.isInteger(limit) || limit < 1 || limit > OWNER_CLIENT_PAGE_MAX)
+		)
+			throw new Error("Invalid owner page size");
+		const size = limit ?? OWNER_PAGE_SIZE;
 		return this.db.transaction((tx) => {
 			const total =
 				tx.all<{ count: number }>(
@@ -202,7 +218,7 @@ export class SqliteClientRegistry {
 							AND NOT EXISTS (SELECT 1 FROM revoked_grants WHERE revoked_grants.grant_id = client_grants.grant_id)) THEN 0
 						WHEN NOT EXISTS (SELECT 1 FROM client_grants WHERE client_grants.client_id = client_generations.client_id) THEN 1
 						ELSE 2 END, client_id
-					LIMIT ${OWNER_PAGE_SIZE} OFFSET ${offset}`,
+					LIMIT ${size} OFFSET ${offset}`,
 			);
 			const clients = page.map((client) => {
 				const grantCounts = tx.all<{
@@ -235,6 +251,12 @@ export class SqliteClientRegistry {
 				clients,
 				next_cursor:
 					offset + page.length < total ? `v1:${offset + page.length}` : null,
+				...(limit === undefined
+					? {}
+					: {
+							previous_cursor:
+								offset > 0 ? `v1:${Math.max(offset - limit, 0)}` : null,
+						}),
 			});
 		});
 	}

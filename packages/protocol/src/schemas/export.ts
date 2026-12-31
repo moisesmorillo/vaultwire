@@ -132,11 +132,51 @@ export const ExportSnapshotSchema = z
 /** Canonical completed-snapshot listing returned to the owner console. */
 export const ExportSnapshotsSchema = z.array(ExportSnapshotSchema);
 
+/** Largest count of completed exports in one list page. */
+export const EXPORT_LIST_PAGE_MAX = 100;
+
+/**
+ * Request of one page of completed exports, newest first. `offset` is the count of newer
+ * completed exports that the page skips. `limit` is the largest count of exports in the page.
+ */
+export const ExportListPageRequestSchema = z
+	.object({
+		offset: z.number().int().nonnegative().max(999_999_999),
+		limit: z.number().int().min(1).max(EXPORT_LIST_PAGE_MAX),
+	})
+	.strict();
+
+/** One export outcome with the `complete` status, which always has a final size. */
+const CompletedExportSchema = ExportOperationResultSchema.refine(
+	(result) => result.status === "complete",
+	"a completed export has the complete status",
+);
+
+/**
+ * One page of the export list. `completed` holds the completed exports of the page, newest first.
+ * `failed` holds each failed export, as the list without pages does. `count` and `bytes` cover
+ * each completed export, not only the page. `latest_created_at` is the identity time of the
+ * newest completed export, or `null` when none is complete.
+ */
+export const ExportListPageSchema = z
+	.object({
+		completed: z.array(CompletedExportSchema).max(EXPORT_LIST_PAGE_MAX),
+		failed: z.array(ExportOperationResultSchema),
+		count: z.number().int().nonnegative().safe(),
+		bytes: z.number().int().nonnegative().safe(),
+		latest_created_at: UtcTimestampSchema.nullable(),
+	})
+	.strict();
+
 /** Validated current-file manifest DTO used by archive restore procedures. */
 export type ExportManifest = z.infer<typeof ExportManifestSchema>;
 /** Validated asynchronous owner operation state. */
 export type ExportOperationResult = z.infer<typeof ExportOperationResultSchema>;
 /** Validated persisted or returned export failure. */
 export type ExportFailure = z.infer<typeof ExportFailureSchema>;
+/** Validated request of one export list page. */
+export type ExportListPageRequest = z.infer<typeof ExportListPageRequestSchema>;
+/** Validated page of the export list with the totals of each completed export. */
+export type ExportListPage = z.infer<typeof ExportListPageSchema>;
 /** Validated completed owner snapshot and protected download path. */
 export type ExportSnapshot = z.infer<typeof ExportSnapshotSchema>;

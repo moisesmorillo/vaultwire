@@ -666,6 +666,8 @@ describe("production owner console", () => {
 						failure: { kind: "export_source_unavailable" },
 					},
 				],
+				/** Refuse a page read, which this test does not make. */
+				listPage: async () => null,
 				/** Return the bounded archive stream for the protected download test. */
 				download,
 			}),

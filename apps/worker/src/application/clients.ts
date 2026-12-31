@@ -40,10 +40,14 @@ export interface ClientRegistryGateway {
 	): Promise<number | null>;
 	/** Delete registrations older than 24 hours with no grants or current consent. */
 	sweepStaleClients(ownerSubject: string): Promise<void>;
-	/** Read a finite client page from the selected vault. */
+	/**
+	 * Read a finite client page from the selected vault. `limit` is the largest count of
+	 * clients. Without it the page has the fixed size of the registry.
+	 */
 	listClients(
 		ownerSubject: string,
 		cursor?: string,
+		limit?: number,
 	): Promise<ListClientsResult>;
 	/** Read a finite grant page without exposing provider tokens. */
 	listClientGrants(
@@ -179,14 +183,18 @@ export async function clientMovedFrom(
 	return current !== null && current !== observed;
 }
 
-/** Sweep stale registrations before reading a bounded owner page. */
+/**
+ * Sweep stale registrations before reading a bounded owner page. `limit` is the page size that
+ * the owner selected. Without it the page has the fixed size of the registry.
+ */
 export async function listClients(
 	registry: ClientRegistryGateway,
 	ownerSubject: string,
 	cursor?: string,
+	limit?: number,
 ): Promise<ListClientsResult> {
 	await registry.sweepStaleClients(ownerSubject);
-	return registry.listClients(ownerSubject, cursor);
+	return registry.listClients(ownerSubject, cursor, limit);
 }
 
 /** List one finite page of known grants without exposing provider token data. */

@@ -1,5 +1,12 @@
-import type { ExportFailure, ExportOperationResult } from "@vaultwire/protocol";
+import type {
+	ExportFailure,
+	ExportListPage,
+	ExportListPageRequest,
+	ExportOperationResult,
+} from "@vaultwire/protocol";
 import {
+	ExportListPageRequestSchema,
+	ExportListPageSchema,
 	ExportOperationResultSchema,
 	MAX_EXPORT_FILE_COUNT,
 } from "@vaultwire/protocol";
@@ -149,6 +156,8 @@ export interface PackedExportRepository {
 	): Promise<void>;
 	/** List durable export outcomes in newest-first order for the owner page. */
 	listResults(): Promise<readonly ExportOperationResult[]>;
+	/** Give one page of completed outcomes with each failed outcome and the completed totals. */
+	listResultPage(request: ExportListPageRequest): Promise<ExportListPage>;
 	/** Return key and exact size only when its export row is complete. */
 	getCompletedArchive(
 		exportId: string,
@@ -277,6 +286,18 @@ export class PackedExportService {
 	async list(): Promise<readonly ExportOperationResult[]> {
 		return (await this.repository.listResults()).map((item) =>
 			ExportOperationResultSchema.parse(item),
+		);
+	}
+
+	/**
+	 * Give one page of completed outcomes, newest first, with each failed outcome and the totals
+	 * of each completed outcome. Throws a `ZodError` on a request outside the contract.
+	 */
+	async listPage(input: unknown): Promise<ExportListPage> {
+		return ExportListPageSchema.parse(
+			await this.repository.listResultPage(
+				ExportListPageRequestSchema.parse(input),
+			),
 		);
 	}
 

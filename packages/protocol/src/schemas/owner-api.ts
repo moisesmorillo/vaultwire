@@ -175,15 +175,53 @@ export const OwnerApiPageQuerySchema = z
 	})
 	.strict();
 
+/** Page sizes that the owner can select for a list of the console. */
+export const OWNER_PAGE_SIZES = [50, 100] as const;
+
+/** Page size of a console list when the URL names none. */
+export const OWNER_DEFAULT_PAGE_SIZE = 50;
+
+/**
+ * Query of a read with a page size: `GET /clients` and `GET /exports`. `cursor` has the form of
+ * {@link OwnerApiPageQuerySchema}. `limit` is one of {@link OWNER_PAGE_SIZES} in decimal digits,
+ * and the parsed value is a number. Without `limit`, each route answers as before the page size
+ * existed: the client list in pages of 32, and the export list whole.
+ */
+export const OwnerApiListQuerySchema = z
+	.object({
+		cursor: ClientPageCursorSchema.regex(/^v1:(0|[1-9]\d{0,8})$/).optional(),
+		limit: z
+			.enum(OWNER_PAGE_SIZES.map(String) as [string, ...string[]])
+			.transform(Number)
+			.optional(),
+	})
+	.strict();
+
 /**
  * Body of `GET /exports`. `next_run` is the next full UTC hour. `snapshots` are the completed
  * exports, newest first. `failed` holds the failed exports. An export that still runs is in
  * neither list.
+ *
+ * A request with a `limit` gets one page of `snapshots` and three more members. `next_cursor`
+ * and `previous_cursor` are the cursors of the older and of the newer page, or `null` when the
+ * list ends there. `completed` covers each completed export, not only the page: their `count`,
+ * the sum of their sizes in `bytes`, and the identity time of the newest one. A request without
+ * a `limit` gets each completed export and none of the three members.
  */
 export const OwnerApiExportsSchema = z
 	.object({
 		next_run: z.iso.datetime(),
 		snapshots: ExportSnapshotsSchema,
+		next_cursor: ClientPageCursorSchema.nullable().optional(),
+		previous_cursor: ClientPageCursorSchema.nullable().optional(),
+		completed: z
+			.object({
+				count: z.number().int().nonnegative().safe(),
+				bytes: z.number().int().nonnegative().safe(),
+				latest_created_at: z.iso.datetime().nullable(),
+			})
+			.strict()
+			.optional(),
 		failed: z.array(
 			z
 				.object({

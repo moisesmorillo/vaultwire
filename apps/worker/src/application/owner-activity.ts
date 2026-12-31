@@ -63,6 +63,8 @@ export interface ActivityRows {
 	rows: ActivityChangeRow[];
 	/** Exclusive cursor of the next older range, or `null` when no older row exists. */
 	nextBefore: number | null;
+	/** Exclusive cursor of the next newer range, or `null` when no newer row exists. */
+	nextAfter: number | null;
 	/** Whether retention removed feed rows below the oldest row. */
 	pruned: boolean;
 }
@@ -111,6 +113,7 @@ export function readOwnerActivityPage(
 	return OwnerActivityPageSchema.parse({
 		entries: range.rows.map(entryOf),
 		next_before: range.nextBefore,
+		next_after: range.nextAfter,
 		floor_reached: range.nextBefore === null && range.pruned,
 	});
 }

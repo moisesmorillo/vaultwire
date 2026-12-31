@@ -14,7 +14,7 @@ import { z } from "zod";
  * detail returns, in UTF-8 bytes (256 KiB). A larger text gives the `too_large` state.
  */
 export const OWNER_ACTIVITY_LIMITS = {
-	pageEntries: 50,
+	pageEntries: 100,
 	filterChars: 512,
 	textBytes: 262_144,
 } as const;
@@ -52,20 +52,27 @@ const RevisionTextSchema = z
 	.refine(fitsTextLimit, "text is above the activity byte limit");
 
 /**
- * One page request. `before` is an exclusive sequence cursor, absent for the newest page. `limit`
- * is the largest count of entries, from 1 through 50. `client` selects one exact client ID,
- * `path_prefix` selects one folder and its subfolders, and `query` selects the paths that contain
- * the text. The filters apply together.
+ * One page request. `before` is an exclusive sequence cursor of the older direction: the page
+ * holds the newest matches below it. `after` is an exclusive cursor of the newer direction: the
+ * page holds the oldest matches above it. A request has at most one of them, and none for the
+ * newest page. `limit` is the largest count of entries, from 1 through 100. `client` selects one
+ * exact client ID, `path_prefix` selects one folder and its subfolders, and `query` selects the
+ * paths that contain the text. The filters apply together.
  */
 export const OwnerActivityPageRequestSchema = z
 	.object({
 		before: SeqSchema.optional(),
+		after: SeqSchema.optional(),
 		limit: z.number().int().min(1).max(OWNER_ACTIVITY_LIMITS.pageEntries),
 		client: ClientIdSchema.optional(),
 		path_prefix: FilterSchema.optional(),
 		query: FilterSchema.optional(),
 	})
-	.strict();
+	.strict()
+	.refine(
+		(request) => request.before === undefined || request.after === undefined,
+		{ message: "a page has one direction", path: ["after"] },
+	);
 
 /**
  * Origin of a change that the owner made in the console, such as a memory record deletion. No
@@ -90,6 +97,7 @@ const DigitsSchema = z
 export const OwnerActivityQuerySchema = z
 	.object({
 		before: DigitsSchema.optional(),
+		after: DigitsSchema.optional(),
 		limit: DigitsSchema.optional(),
 		client: ClientIdSchema.optional(),
 		path_prefix: FilterSchema.optional(),
@@ -156,6 +164,8 @@ export const OwnerActivityEntrySchema = z
  * feed has no older change. A page can hold fewer entries than the limit, or none, and still have
  * a cursor, because the server examines a bounded range of the feed for each page.
  * `floor_reached` is true when the feed ended at changes that retention removed.
+ * `next_after` is the cursor of the next newer page, or `null` when the feed has no newer change.
+ * It is absent only in an answer of a server from before the newer direction existed.
  */
 export const OwnerActivityPageSchema = z
 	.object({
@@ -163,6 +173,7 @@ export const OwnerActivityPageSchema = z
 			.array(OwnerActivityEntrySchema)
 			.max(OWNER_ACTIVITY_LIMITS.pageEntries),
 		next_before: SeqSchema.nullable(),
+		next_after: SeqSchema.nullable().optional(),
 		floor_reached: z.boolean(),
 	})
 	.strict()
