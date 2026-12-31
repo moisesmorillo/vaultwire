@@ -85,28 +85,69 @@ export interface ClientFacts {
 	readonly name: string;
 }
 
-/** Words of a device name that say the device is a tablet. The tablet words come first. */
-const TABLET_NAME = /ipad|tablet|tableta/i;
+/** Complete words of a device name that say the device is a tablet. They come first. */
+const TABLET_WORDS: ReadonlySet<string> = new Set([
+	"ipad",
+	"tablet",
+	"tableta",
+]);
 
-/** Words of a device name that say the device is a phone. */
-const PHONE_NAME =
-	/iphone|phone|android|pixel|galaxy|m[oó]vil|celular|tel[eé]fono/i;
+/**
+ * Complete words of a device name that say the device is a phone. A brand or a system that
+ * also has tablets, such as `galaxy` or `android`, is not a phone word.
+ */
+const PHONE_WORDS: ReadonlySet<string> = new Set([
+	"iphone",
+	"phone",
+	"smartphone",
+	"pixel",
+	"móvil",
+	"movil",
+	"celular",
+	"teléfono",
+	"telefono",
+]);
 
-/** Words of a device name that say the device is a laptop or a desktop computer. */
-const LAPTOP_NAME =
-	/mac|book|laptop|desktop|windows|linux|port[aá]til|ordenador|comput|\bpc\b/i;
+/** Complete words of a device name that say the device is a laptop or a desktop computer. */
+const LAPTOP_WORDS: ReadonlySet<string> = new Set([
+	"mac",
+	"macbook",
+	"imac",
+	"macos",
+	"laptop",
+	"notebook",
+	"desktop",
+	"windows",
+	"linux",
+	"pc",
+	"portátil",
+	"portatil",
+	"ordenador",
+	"computer",
+	"computadora",
+]);
+
+/**
+ * Give the words of a name in lower case. A word is a run of letters, so a number or a mark
+ * beside a word does not hide it, and a part of a longer word is not a word.
+ */
+function wordsOf(name: string): readonly string[] {
+	return name.toLowerCase().match(/\p{L}+/gu) ?? [];
+}
 
 /**
  * Give the form of a client. The kind selects `agent` and `app`. The server has no fact for the
- * form of a device, so a word of the device name selects it, and a name without such a word
- * gives `device`. A client without a kind gives `unknown`: its name is not a device name.
+ * form of a device, so a complete word of the device name selects it. A name without such a
+ * word gives `device`: an unsure name gets the neutral form, not a wrong one. A client without
+ * a kind gives `unknown`: its name is not a device name.
  */
 export function clientForm(client: ClientFacts): ClientForm {
 	if (client.kind === null) return "unknown";
 	if (client.kind !== "device") return client.kind;
-	if (TABLET_NAME.test(client.name)) return "tablet";
-	if (PHONE_NAME.test(client.name)) return "phone";
-	if (LAPTOP_NAME.test(client.name)) return "laptop";
+	const words = wordsOf(client.name);
+	if (words.some((word) => TABLET_WORDS.has(word))) return "tablet";
+	if (words.some((word) => PHONE_WORDS.has(word))) return "phone";
+	if (words.some((word) => LAPTOP_WORDS.has(word))) return "laptop";
 	return "device";
 }
 
