@@ -22,6 +22,7 @@ import type { Env } from "@worker/env";
 import { verifyOwnerAccess } from "@worker/infrastructure/auth/access";
 import {
 	apiRefusal,
+	type OwnerApiGateways,
 	registerOwnerApiRoutes,
 } from "@worker/transport/owner-api";
 import {
@@ -88,6 +89,9 @@ export type OwnerBlobGcResolver = (
 	/** Start or advance one bounded confirmed collection batch. */
 	collect(ownerSubject: string): Promise<BlobGcStatus | null>;
 };
+
+/** Resolve the owner-only reads of the vault changes from the configured Vault. */
+export type OwnerActivityResolver = NonNullable<OwnerApiGateways["activity"]>;
 
 /** One supported Accept range and its validated quality weight. */
 interface OwnerAcceptRange {
@@ -170,7 +174,8 @@ function prefersMeasurementHtml(accept: string | null): boolean {
 
 /**
  * Build the handler of every `/owner` route. Without `resolveMemoryOwner`, or when it gives
- * `null` for a request, the memory API and the memory page URLs answer 404.
+ * `null` for a request, the memory API and the memory page URLs answer 404. Without
+ * `resolveActivity`, the activity routes answer 503.
  */
 export function createOwnerHandler(
 	resolveRegistry: OwnerRegistryResolver,
@@ -178,6 +183,7 @@ export function createOwnerHandler(
 	resolveExports?: OwnerExportResolver,
 	resolveBlobGc?: OwnerBlobGcResolver,
 	resolveMemoryOwner?: OwnerApiMemoryResolver,
+	resolveActivity?: OwnerActivityResolver,
 ): ExportedHandler<Env> {
 	const app = new Hono<{ Bindings: Env }>();
 	registerOwnerApiRoutes(app, {
@@ -185,6 +191,7 @@ export function createOwnerHandler(
 		measurements: resolveMeasurements,
 		exports: resolveExports,
 		blobGc: resolveBlobGc,
+		activity: resolveActivity,
 	});
 	if (resolveMemoryOwner)
 		registerOwnerMemoryApiRoutes(app, resolveRegistry, resolveMemoryOwner);

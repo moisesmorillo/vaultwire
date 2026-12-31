@@ -57,6 +57,35 @@ export const OwnerActivityPageRequestSchema = z
 	})
 	.strict();
 
+/** Entries of a page when the browser route gets no `limit`. */
+export const OWNER_ACTIVITY_DEFAULT_PAGE = 25;
+
+/** A positive whole number in decimal digits, without a sign, a space or a leading zero. */
+const DigitsSchema = z
+	.string()
+	.regex(/^[1-9]\d{0,15}$/)
+	.transform(Number);
+
+/**
+ * Query of the browser route `GET /owner/api/v1/activity`. Each value arrives as text. The result
+ * is an {@link OwnerActivityPageRequestSchema} value. An absent `limit` gives
+ * {@link OWNER_ACTIVITY_DEFAULT_PAGE}. An unknown name is refused.
+ */
+export const OwnerActivityQuerySchema = z
+	.object({
+		before: DigitsSchema.optional(),
+		limit: DigitsSchema.optional(),
+		client: ClientIdSchema.optional(),
+		path_prefix: FilterSchema.optional(),
+		query: FilterSchema.optional(),
+	})
+	.strict()
+	.transform((query) => ({
+		...query,
+		limit: query.limit ?? OWNER_ACTIVITY_DEFAULT_PAGE,
+	}))
+	.pipe(OwnerActivityPageRequestSchema);
+
 /**
  * Client of one change. `name` is the registered name, or the raw `id` when the registry has no
  * name for it, which is the case for a removed client. `kind` is `null` for an unknown kind and

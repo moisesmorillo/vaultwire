@@ -483,6 +483,7 @@ export type {
 	OwnerActivityPageRequest,
 } from "@protocol/schemas/owner-activity";
 export {
+	OWNER_ACTIVITY_DEFAULT_PAGE,
 	OWNER_ACTIVITY_LIMITS,
 	OwnerActivityClientSchema,
 	OwnerActivityDetailRequestSchema,
@@ -491,6 +492,7 @@ export {
 	OwnerActivityEntrySchema,
 	OwnerActivityPageRequestSchema,
 	OwnerActivityPageSchema,
+	OwnerActivityQuerySchema,
 } from "@protocol/schemas/owner-activity";
 export {
 	OWNER_API_CSRF_HEADER,

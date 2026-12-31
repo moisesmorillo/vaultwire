@@ -34,6 +34,7 @@ import { openPage } from "@worker/transport/open-page";
 import {
 	createOwnerHandler,
 	OWNER_CLEANUP_EXTERNAL_CALL_LIMIT,
+	type OwnerActivityResolver,
 	type OwnerBlobGcResolver,
 	type OwnerExportResolver,
 } from "@worker/transport/owner";
@@ -248,6 +249,25 @@ function resolveBlobGc(
 	};
 }
 
+/**
+ * Expose only the owner reads of the vault changes of the configured canonical Vault object. The
+ * Vault checks the subject again. The results hold note paths and note text.
+ */
+function resolveActivity(
+	env: Env,
+	_request: Request,
+): ReturnType<OwnerActivityResolver> {
+	const stub = env.VAULTS.get(
+		env.VAULTS.idFromName(configuredVaultObjectName(env)),
+	);
+	return {
+		readPage: async (ownerSubject, request) =>
+			await stub.readOwnerActivity(ownerSubject, request),
+		readDetail: async (ownerSubject, request) =>
+			await stub.readOwnerActivityDetail(ownerSubject, request),
+	};
+}
+
 /** Select the owner memory operations of the configured Vault, or `null` when memory is off. */
 function resolveMemoryOwner(
 	env: Env,
@@ -291,6 +311,7 @@ function createLocalAuthHandler(): ExportedHandler<Env> {
 		resolveExports,
 		resolveBlobGc,
 		resolveMemoryOwner,
+		resolveActivity,
 	);
 	return {
 		/** Route owner pages to verified Access handlers and all other local auth paths to consent. */

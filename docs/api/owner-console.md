@@ -14,6 +14,7 @@ The Worker serves the same document at each page URL, so a reload or a shared li
 | Page URL | Screen |
 | --- | --- |
 | `/owner` | Overview |
+| `/owner/activity` | Activity: the vault changes, with the text change of one of them. The query keeps the filters (`client`, `folder`, `q`), the range (`before`) and the open change (`seq`) |
 | `/owner/clients` | Connected clients |
 | `/owner/clients/{clientId}/grants` | Clients, with the grants of one client |
 | `/owner/exports` | Backups |
@@ -33,6 +34,15 @@ The Worker serves the same document at each page URL, so a reload or a shared li
 - The first read of the session facts has the same 20-second limit and the same longer waits after a failure.
 - Each screen has its own document title: the screen name, then the product name.
 
+### Activity in the application
+
+- The Activity screen reads one page of 25 changes and reads it again at the interval. The Overview shows the 5 newest changes from its own read, so a failure of that read hides only that block.
+- The server examines a bounded range of the feed for each page. A page with a filter can thus be empty and still have older changes. The screen then says that no change matches in this range, and it offers the next range. The application never follows a cursor by itself.
+- The application reads the detail of a change one time, when the owner opens it, and not at the interval. A detail holds up to two texts of 256 KiB. While a detail is open, a poll that brings new changes does not move the list: the list keeps the rows that the owner read, and a notice offers the new changes.
+- The detail is a column beside the list, or a dialog at 1050 px and below. The focus returns to the row of the change when it closes.
+- The line diff runs in the browser. It shows the changed lines with 3 lines of context, each with a sign and a spoken label, not by color alone. When the two texts have too many different lines to compare (the product of the two changed line counts is more than 4,000,000, after the equal start and end are removed), the application says so and shows no diff.
+- A path can hold a character that does not show or that changes the text direction. The application shows such a path without those characters and marks it, so one path cannot look like another. The diff shows each such character of a note line as a visible code.
+
 ### Changes in the application
 
 - A confirmation keeps the facts that the owner read when it opened: the owner revision, the record revisions or the import binding, and the identity of the target. For a client that is its ID, its name and its generation. For a memory action that is the IDs, the names and the state of the grant, the alias or the project. The application sends the reviewed revision or generation, never a newer one. When a later read shows different facts, or the server answers `412` or says that the target left, the confirmation ends and the owner must decide again on the current data. A rename of a client does not move the owner revision, so the revision alone is not enough.
@@ -48,7 +58,7 @@ The Worker serves the same document at each page URL, so a reload or a shared li
 
 ## API rules
 
-Every route is under `/owner/api/v1` and answers JSON with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The memory routes that give stored text or vault paths answer with `Cache-Control: no-store, no-transform`.
+Every route is under `/owner/api/v1` and answers JSON with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The memory routes that give stored text or vault paths, and the two activity routes, answer with `Cache-Control: no-store, no-transform`.
 
 - Every route needs a verified Access owner (`401 unauthorized`) and the service origin (`404 not_found`).
 - A read is a `GET`. It never writes CSRF state and sets no cookie.
@@ -74,6 +84,8 @@ Every route is under `/owner/api/v1` and answers JSON with `Cache-Control: no-st
 | `POST /clients/{clientId}/rename` | Body `{ "name" }`. `400 invalid_client_name`, `404 client_not_found` |
 | `POST /clients/{clientId}/revoke` | Body `{ "generation" }`. Revokes every grant of the client and adds 1 to its generation. `503 oauth_cleanup_unavailable` without the provider store, before the change. `412 client_changed` for another generation, `404 client_not_found` |
 | `POST /clients/{clientId}/remove` | Body `{ "generation" }`. Removes a client without live grants. `412 client_changed` for another generation, `409 client_removal_blocked` |
+| `GET /activity?before=&limit=&client=&path_prefix=&query=` | One page of vault changes, newest first. See "Activity routes" below |
+| `GET /activity/{seq}` | One change and the state of its texts. `404 not_found` for a sequence that the feed does not hold |
 | `GET /measurements` | The body of `GET /owner/measurements?format=json` |
 | `GET /exports` | Completed snapshots with their download URL, failed exports and the time of the next scheduled export |
 | `POST /exports` | Body `{}`. Starts an export and gives its state |
@@ -83,6 +95,43 @@ Every route is under `/owner/api/v1` and answers JSON with `Cache-Control: no-st
 A registry or Vault failure gets `503 unavailable`. The archive download stays at `GET /owner/exports/{epoch}/{created_at}/download`, outside the API, because it streams a file.
 
 The memory routes `/memory`, `/memory/actions`, `/memory/records` and `/memory/import` are in [Owner memory administration](owner-memory.md).
+
+## Activity routes
+
+The owner accepted that the console shows note paths and note text. Both routes are reads. They change no row, they need the verified Access owner and the service origin, and the Vault checks the owner subject again. No handler writes a path or a text to a log line. The schemas are in `packages/protocol/src/schemas/owner-activity.ts`.
+
+`GET /activity` gives `{ "entries", "next_before", "floor_reached" }`.
+
+| Query | Meaning |
+| --- | --- |
+| `limit` | Largest count of entries, from 1 through 50. The default is 25 |
+| `before` | A `next_before` of an earlier answer: the page starts below this sequence |
+| `client` | One exact client ID. `owner-console` selects the changes that the owner made in the console |
+| `path_prefix` | One folder and its subfolders. The match ignores the case of ASCII letters |
+| `query` | A text that the path contains, as plain text without wildcards. The match ignores the case of ASCII letters |
+
+- A value that is not of this contract, or an unknown query name, gets `400 invalid_form`. A filter has at most 512 characters.
+- An entry has `seq`, `at` (Unix milliseconds), `op` (`put`, `delete` or `rename`), `path`, `from_path` (the source of a rename, else `null`), `rev`, `size` and `kind` (`text` or `blob`), `origin` and `client`. `size` and `kind` are `null` when retention removed the revision.
+- `origin` is `client` or `owner_console`. For `client`, `client` is `{ "id", "name", "kind" }`. The name is the raw ID when the registry has no name, as for a removed client. For `owner_console`, `client` is `null`.
+- One request examines at most 20,000 rows of the feed, newest first, by the primary key. So a page can hold fewer entries than `limit`, or none, and still give `next_before`. `next_before` is `null` only when the feed has no older row. A client that wants an older match sends the cursor.
+- `floor_reached` is `true` on the last page when retention removed older changes. The feed keeps a change for 30 days.
+
+`GET /activity/{seq}` gives `{ "entry", "diff" }`. `diff.state` is one of these:
+
+| State | Fields | Meaning |
+| --- | --- | --- |
+| `text` | `before`, `after` | Both revisions are text |
+| `created` | `after` | The path had no live content before the change |
+| `deleted` | `before` | The change removed a live text |
+| `renamed_only` | | A rename that kept the content hash |
+| `binary` | | A revision is a blob, which has no inline text |
+| `too_large` | | A text has more than 262,144 UTF-8 bytes |
+| `predecessor_pruned` | | Retention removed the revision before the change |
+| `revision_pruned` | | Retention removed the revision of the change |
+| `already_absent` | | A delete found no live content at the path |
+
+- A text is whole or absent. The Worker never cuts a text.
+- The predecessor of a write or a delete is the revision below it on the same path. The predecessor of a rename is the last live revision of the source path.
 
 ## What the console does not have
 
