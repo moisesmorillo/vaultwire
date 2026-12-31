@@ -24,7 +24,12 @@ import {
 	Zip32SourceFailure,
 } from "@worker/application/export-zip";
 
-/** Exact encoded archive ceiling from the Worker product envelope. */
+/**
+ * Exact encoded archive ceiling in bytes. It is not the database limit and did not rise with it.
+ * The ZIP32 fields end at 4,294,967,295 bytes, and one alarm step emits 1 MiB, so this value also
+ * bounds the count of alarm steps of one backup. A larger archive fails at start with
+ * `export_limit_exceeded`.
+ */
 export const MAX_EXPORT_ARCHIVE_BYTES = 2_000_000_000;
 /** Maximum canonical manifest bytes held while emitting its ZIP member. */
 export const MAX_EXPORT_MANIFEST_BYTES = 32 * 1024 * 1024;
