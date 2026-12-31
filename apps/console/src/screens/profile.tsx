@@ -152,12 +152,10 @@ function Setting(props: {
 }
 
 /**
- * Give the search text that starts when an input event arrives while the input shows the
- * choice, whose text is `label`. The input then holds the choice and the new text, in an order
- * that depends on the selection, and a touch keyboard can drop the selection. So the event
- * says what the owner did: an insertion starts a search with the inserted text, and a deletion
- * starts an empty search. An event without these facts gives the text of the input without
- * the choice.
+ * Give the search text of an input event that arrives while the input has the text of the
+ * choice, `label`. That is the case only for an input without the focus, which a browser
+ * cannot type in: a script wrote the text. An insertion gives the inserted text, a deletion
+ * gives an empty search, and an event without these facts gives the text without the choice.
  */
 function firstText(event: Event, value: string, label: string): string {
 	if (typeof InputEvent !== "undefined" && event instanceof InputEvent) {
@@ -172,11 +170,18 @@ function firstText(event: Event, value: string, label: string): string {
 /**
  * The time zone control: one combobox with a list popup, after the WAI-ARIA combobox pattern.
  *
- * The shown choice and the search text are two states. Closed, and open before the owner
- * writes, the input shows the choice. The first key then starts a new search with that key
- * only, also when the focus was in the input before. The focus, a click or a text opens the
- * list of the matches by region, below the entries of the device time zone and of UTC. The
- * focus stays in the input, and `aria-activedescendant` names the active option.
+ * The shown choice and the search text are two states, and the input never holds the two. An
+ * input without the focus has the choice as its text. An input with the focus has only the
+ * search text, and it shows the choice as its placeholder while that text is empty. So each
+ * text that arrives is a new search: a key, a paste, or the composing text of a touch keyboard
+ * or an input method, at each step of the composition. No selection of text is needed. The
+ * focus, a click or a text opens the list of the matches by region, below the entries of the
+ * device time zone and of UTC. The focus stays in the input, and `aria-activedescendant` names
+ * the active option.
+ *
+ * The keyboard commands wait while a text composition runs, so Enter ends the composition and
+ * selects nothing. With an empty search the current choice is the active option: Enter keeps
+ * it, and Down or Up moves from it to the entry after or before it, which Enter then selects.
  *
  * The active option is a time zone name, not a place in the list: a read of the preferences
  * that changes the list keeps the text of the owner and the active option. A selection calls
@@ -201,6 +206,8 @@ function TimeZoneField(props: {
 	// The search text. `null` while the owner did not write: the input shows the choice.
 	const [query, setQuery] = useState<string | null>(null);
 	const [wanted, setWanted] = useState(false);
+	// True while the input has the focus. Its text is then the search text only.
+	const [focused, setFocused] = useState(false);
 	// Name of the active option. `null` for the first option of the list.
 	const [active, setActive] = useState<string | null>(null);
 	// Revision that the owner read when the list opened.
@@ -245,14 +252,15 @@ function TimeZoneField(props: {
 	);
 
 	// The list fits in the visible area, also above the keyboard of a phone: the list gets
-	// shorter and the page scrolls when it must. It runs again for a new count of options and
-	// for a new size of the visible area.
+	// shorter and the page scrolls when it must. The active option is in the visible part of
+	// the list. Both run again for a new count of options, a new active option and a new size
+	// of the visible area.
 	useLayoutEffect(() => {
 		const box = popup.current;
 		const field = input.current;
 		if (!open || !box || !field) return;
 		const view = window.visualViewport;
-		/** Set the height of the list and scroll the page for the visible area of now. */
+		/** Set the height of the list, scroll the page and show the active option. */
 		const place = () => {
 			const spot = listPlace(
 				field.getBoundingClientRect(),
@@ -261,22 +269,18 @@ function TimeZoneField(props: {
 			);
 			box.style.maxHeight = `${spot.height}px`;
 			if (spot.scroll > 0) window.scrollBy?.(0, spot.scroll);
+			const option =
+				count > 0 ? document.getElementById(`${id}-${index}`) : null;
+			if (!option) return;
+			const top = option.offsetTop;
+			const bottom = top + option.offsetHeight;
+			if (top < box.scrollTop) box.scrollTop = top - LIST_LEAD;
+			else if (bottom > box.scrollTop + box.clientHeight)
+				box.scrollTop = bottom - box.clientHeight + LIST_PAD;
 		};
 		place();
 		view?.addEventListener("resize", place);
 		return () => view?.removeEventListener("resize", place);
-	}, [open, count]);
-	// The active option is in the visible part of the list.
-	useLayoutEffect(() => {
-		const box = popup.current;
-		const option =
-			open && count > 0 ? document.getElementById(`${id}-${index}`) : null;
-		if (!box || !option) return;
-		const top = option.offsetTop;
-		const bottom = top + option.offsetHeight;
-		if (top < box.scrollTop) box.scrollTop = top - LIST_LEAD;
-		else if (bottom > box.scrollTop + box.clientHeight)
-			box.scrollTop = bottom - box.clientHeight + LIST_PAD;
 	}, [open, index, id, count]);
 	// A list that a block closed stays closed after the block ends.
 	useEffect(() => {
@@ -285,13 +289,6 @@ function TimeZoneField(props: {
 			setQuery(null);
 		}
 	}, [props.blocked]);
-	// A closed input that keeps the focus shows its choice as selected text. This is a sign
-	// only: the first key starts a new search also without the selection.
-	useLayoutEffect(() => {
-		const field = input.current;
-		if (!open && field && document.activeElement === field) field.select();
-	}, [open]);
-
 	/** Close the list and show the current choice again. */
 	const close = () => {
 		setWanted(false);
@@ -324,6 +321,9 @@ function TimeZoneField(props: {
 	};
 	/** Do the key of the combobox pattern. A key of a closed list keeps its usual effect. */
 	const onKey = (event: KeyboardEvent) => {
+		// A key of a text composition belongs to the keyboard or the input method. Some
+		// browsers report it with the code 229 and without the flag.
+		if (event.isComposing || event.keyCode === 229) return;
 		const last = shown.length - 1;
 		/** Make the option at a place of the list the active one. */
 		const move = (place: number) => setActive(shown[place]?.name ?? null);
@@ -343,8 +343,7 @@ function TimeZoneField(props: {
 				move(event.key === "Home" ? 0 : last);
 				break;
 			case "Enter":
-				// Enter that ends a text composition is not a selection.
-				if (!open || event.isComposing) break;
+				if (!open) break;
 				event.preventDefault();
 				select(shown[index]);
 				break;
@@ -388,40 +387,33 @@ function TimeZoneField(props: {
 					autocomplete="off"
 					autocapitalize="off"
 					spellcheck={false}
-					value={open ? (query ?? label) : label}
-					onFocus={(event) => {
-						event.currentTarget.select();
+					// The input with the focus holds the search only, and shows the choice beside it.
+					value={focused || open ? (query ?? "") : label}
+					placeholder={label}
+					onFocus={() => {
+						setFocused(true);
 						show();
 					}}
-					onClick={(event) => {
-						// A click while the owner searches puts the caret and keeps the search.
-						if (query === null) event.currentTarget.select();
-						show();
+					onClick={show}
+					onBlur={() => {
+						setFocused(false);
+						close();
 					}}
-					onBlur={close}
 					onKeyDown={onKey}
 					onInput={(event) => {
 						const field = event.currentTarget;
-						// A blocked input returns to the stored choice.
+						const held = focused || open;
+						// A blocked input keeps what it shows.
 						if (props.blocked) {
-							field.value = label;
+							field.value = held ? "" : label;
 							return;
 						}
-						if (open && query !== null) {
-							search(field.value);
-							return;
-						}
-						// A text composition ends with its own event, which has the complete text.
-						if (event instanceof InputEvent && event.isComposing) return;
-						const text = firstText(event, field.value, label);
-						// The input held the choice and the new text. It now holds the search only.
-						field.value = text;
+						// Each text is the search, also the composing text of a keyboard.
+						const text = held
+							? field.value
+							: firstText(event, field.value, label);
+						if (!held) field.value = text;
 						search(text);
-					}}
-					onCompositionEnd={(event) => {
-						if (props.blocked || (open && query !== null)) return;
-						event.currentTarget.value = event.data;
-						search(event.data);
 					}}
 				/>
 				{open ? (
