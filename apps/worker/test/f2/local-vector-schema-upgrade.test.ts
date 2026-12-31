@@ -4,7 +4,10 @@ import {
 	SCHEMA_VERSION,
 } from "@worker/infrastructure/sqlite/schema";
 import { MEMORY_LOCAL_VECTOR_BYTES } from "@worker/infrastructure/sqlite/schema-model";
-import { dropLocalVectorTable } from "@worker/test-fixtures/memory-schema";
+import {
+	dropHistoryIndexes,
+	dropLocalVectorTable,
+} from "@worker/test-fixtures/memory-schema";
 import { describe, expect, it, vi } from "vitest";
 
 /** Application tables whose rows the upgrade must keep. FTS shadow tables are not in the list. */
@@ -108,14 +111,14 @@ function insertVector(storage: DurableObjectStorage, bytes: number): void {
 
 describe("schema-20 local vector table", () => {
 	it("upgrades a schema-19 store with records and open and settled outbox rows", async () => {
-		expect(SCHEMA_VERSION).toBe(23);
+		expect(SCHEMA_VERSION).toBe(24);
 		const expected = await withVault(catalog);
 		await withVault((storage) => {
 			downgradeToSchema19(storage);
 			seedMemory(storage);
 			const before = rowsByTable(storage);
 			initializeVaultStorage(storage, ...keepIdentity);
-			expect(version(storage)).toBe("23");
+			expect(version(storage)).toBe("24");
 			storage.sql.exec(
 				"UPDATE meta SET value = '19' WHERE key = 'schema_version'",
 			);
@@ -151,7 +154,7 @@ describe("schema-20 local vector table", () => {
 				catalog(storage).some((row) => row.name === "memory_local_vectors"),
 			).toBe(false);
 			initializeVaultStorage(storage, ...keepIdentity);
-			expect(version(storage)).toBe("23");
+			expect(version(storage)).toBe("24");
 		});
 	});
 
@@ -159,6 +162,7 @@ describe("schema-20 local vector table", () => {
 		await withVault((storage) => {
 			storage.sql.exec("DROP TABLE memory_import_items");
 			storage.sql.exec("DROP TABLE measurement_hours");
+			dropHistoryIndexes(storage);
 			storage.sql.exec(
 				"UPDATE meta SET value = '19' WHERE key = 'schema_version'",
 			);

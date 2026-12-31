@@ -71,4 +71,7 @@ export const RELATIONAL_SCHEMA_STATEMENTS = [
 	"CREATE UNIQUE INDEX `memory_import_items_project_fingerprint` ON `memory_import_items` (`project_id`,`fingerprint`);",
 	"CREATE INDEX `memory_import_items_grant_created` ON `memory_import_items` (`grant_id`,`created_at`);",
 	"CREATE TABLE `measurement_hours` (\n\t`hour_start` integer PRIMARY KEY NOT NULL,\n\t`value` text NOT NULL\n);",
+	"CREATE INDEX `changes_at` ON `changes` (`at`);",
+	"CREATE INDEX `export_pins_revision` ON `export_pins` (`path`,`rev`);",
+	"CREATE INDEX `revisions_at` ON `revisions` (`at`,`path`,`rev`);",
 ] as const;

@@ -88,7 +88,14 @@ export const revisions = sqliteTable(
 		origin: text("origin").notNull(),
 		at: integer("at").notNull(),
 	},
-	(table) => [primaryKey({ columns: [table.path, table.rev] })],
+	(table) => [
+		primaryKey({ columns: [table.path, table.rev] }),
+		/**
+		 * Retention selects the oldest revisions in the order `(at, path, rev)`. The index holds
+		 * the complete order and identity, so one batch reads only the entries that it selects.
+		 */
+		index("revisions_at").on(table.at, table.path, table.rev),
+	],
 );
 
 /** Stores the vault-global feed sequence. Rename fields describe the source tombstone, not a second pending operation. */
@@ -108,6 +115,8 @@ export const changes = sqliteTable(
 	},
 	(table) => [
 		check("changes_op_check", sql`${table.op} IN ('put', 'delete', 'rename')`),
+		/** Feed reads and retention find the rows older than the 30-day cutoff by this index. */
+		index("changes_at").on(table.at),
 	],
 );
 
@@ -134,7 +143,11 @@ export const exportPins = sqliteTable(
 		path: text("path").notNull(),
 		rev: integer("rev").notNull(),
 	},
-	(table) => [primaryKey({ columns: [table.exportId, table.path, table.rev] })],
+	(table) => [
+		primaryKey({ columns: [table.exportId, table.path, table.rev] }),
+		/** Retention asks whether any export pins one revision. The primary key starts with the export. */
+		index("export_pins_revision").on(table.path, table.rev),
+	],
 );
 
 /** Stores client identities independently of transport tokens. Client kinds use the frozen persisted spelling. */

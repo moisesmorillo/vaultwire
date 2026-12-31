@@ -33,7 +33,7 @@ import {
 	vaultSchema,
 } from "@worker/infrastructure/sqlite/schema-model";
 import type { Logger } from "drizzle-orm";
-import { and, asc, eq, gt, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gt, lt, lte, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
 /** Read bounded metadata batches from SQLite without selecting content columns. */
@@ -328,26 +328,35 @@ function readMeta(tx: VaultTransaction, key: string): string {
 	return row.value;
 }
 
-/** Use the inclusive 30-day Unix-millisecond cutoff for feed availability. Rows at the cutoff remain available.
+/**
+ * Use the inclusive 30-day Unix-millisecond cutoff for feed availability. Rows at the cutoff remain available.
  * Raise the sequence floor past every expired row so clock rollback cannot expose an expired later entry.
+ * Both boundary reads do work in proportion to the expired rows that retention has not pruned
+ * yet, not to the feed: the last expired row comes from the `changes_at` index, and the first
+ * retained row from the sequence order, which stops at its first match.
  */
 function feedFloor(tx: VaultTransaction, now: number): number {
 	const cutoff = now - 30 * 24 * 60 * 60 * 1000;
-	const boundary = tx
-		.select({
-			firstRetained: sql<
-				number | null
-			>`min(case when ${changes.at} >= ${cutoff} then ${changes.seq} end)`,
-			lastExpired: sql<
-				number | null
-			>`max(case when ${changes.at} < ${cutoff} then ${changes.seq} end)`,
-		})
-		.from(changes)
-		.all()[0];
+	// The unary plus keeps SQLite on the age index. Without it, SQLite walks the sequence down
+	// from the head and reads each retained row until it meets an expired one.
+	const lastExpired =
+		tx
+			.select({ seq: sql<number | null>`max(+${changes.seq})` })
+			.from(changes)
+			.where(lt(changes.at, cutoff))
+			.all()[0]?.seq ?? null;
+	// Here the unary plus keeps the read on the sequence order. With the age index SQLite would
+	// read each retained row and sort.
+	const firstRetained =
+		tx
+			.select({ seq: changes.seq })
+			.from(changes)
+			.where(sql`+${changes.at} >= ${cutoff}`)
+			.orderBy(asc(changes.seq))
+			.limit(1)
+			.all()[0]?.seq ?? null;
 	const head = Number(readMeta(tx, "head_seq"));
 	if (head === 0) return 0;
-	const firstRetained = boundary?.firstRetained ?? null;
-	const lastExpired = boundary?.lastExpired ?? null;
 	const retainedFloor = firstRetained ?? 0;
 	const expiryFloor = lastExpired === null ? 0 : lastExpired + 1;
 	const timeDerivedFloor = Math.max(retainedFloor, expiryFloor);

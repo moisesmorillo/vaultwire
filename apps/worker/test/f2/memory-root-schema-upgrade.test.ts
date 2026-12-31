@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
+import { dropHistoryIndexes } from "@worker/test-fixtures/memory-schema";
 import { expect, it, vi } from "vitest";
 
 it.each([false, true])(
@@ -13,6 +14,7 @@ it.each([false, true])(
 				const other = "Agents/Memory/_pilot0/general/m.md";
 				db.exec("UPDATE meta SET value='21' WHERE key='schema_version'");
 				db.exec("DROP TABLE measurement_hours");
+				dropHistoryIndexes(storage);
 				db.exec(
 					"INSERT OR REPLACE INTO meta VALUES ('memory_projection','old')",
 				);
@@ -119,7 +121,7 @@ it.each([false, true])(
 					before.meta
 						?.filter((row) => row.key !== "memory_projection")
 						.map((row) =>
-							row.key === "schema_version" ? { ...row, value: "23" } : row,
+							row.key === "schema_version" ? { ...row, value: "24" } : row,
 						),
 				);
 				expect(after.memory_enrollments).toEqual(before.memory_enrollments);

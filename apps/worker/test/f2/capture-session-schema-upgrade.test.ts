@@ -62,7 +62,7 @@ describe("schema-13 capture session table", () => {
 		await runInDurableObject(
 			freshVault("capture-fresh"),
 			(_instance, state) => {
-				expect(metaValue(state.storage, "schema_version")).toBe("23");
+				expect(metaValue(state.storage, "schema_version")).toBe("24");
 				expect(hasSessionTable(state.storage)).toBe(true);
 			},
 		);
@@ -94,7 +94,7 @@ describe("schema-13 capture session table", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "23" } : row,
+						row.key === "schema_version" ? { ...row, value: "24" } : row,
 					),
 				);
 				expect(

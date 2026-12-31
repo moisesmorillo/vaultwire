@@ -3,10 +3,11 @@ import {
 	initializeVaultStorage,
 	SCHEMA_VERSION,
 } from "@worker/infrastructure/sqlite/schema";
+import { dropHistoryIndexes } from "@worker/test-fixtures/memory-schema";
 import { expect, it, vi } from "vitest";
 
 it("creates the same empty hour table on fresh and upgraded vaults and rolls back interruptions", async () => {
-	expect(SCHEMA_VERSION).toBe(23);
+	expect(SCHEMA_VERSION).toBe(24);
 	await runInDurableObject(
 		env.VAULTS.get(env.VAULTS.newUniqueId()),
 		(_instance, { storage }) => {
@@ -24,7 +25,7 @@ it("creates the same empty hour table on fresh and upgraded vaults and rolls bac
 			};
 			const fresh = catalog();
 			const before = metadata();
-			expect(before).toContainEqual({ key: "schema_version", value: "23" });
+			expect(before).toContainEqual({ key: "schema_version", value: "24" });
 			expect(
 				storage.sql.exec("SELECT * FROM measurement_hours").toArray(),
 			).toEqual([]);
@@ -34,6 +35,8 @@ it("creates the same empty hour table on fresh and upgraded vaults and rolls bac
 			);
 			const withDaily = metadata();
 			storage.sql.exec("UPDATE meta SET value='22' WHERE key='schema_version'");
+			// Schema 22 also lacks the schema-24 history indexes.
+			dropHistoryIndexes(storage);
 			expect(() => initializeVaultStorage(storage, fail, fail)).toThrow(
 				/Unexpected vault table: measurement_hours/,
 			);
