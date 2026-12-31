@@ -417,7 +417,7 @@ function noteGuarded(
  * because a parser that keeps one value hides the other from the check. A query without a pair
  * gives an empty object. The result has own members only, also for a name such as `__proto__`.
  */
-function queryMembers(request: Request): Record<string, string> | null {
+export function queryMembers(request: Request): Record<string, string> | null {
 	const members = new Map<string, string>();
 	for (const [name, value] of new URL(request.url).searchParams) {
 		if (members.has(name)) return null;
@@ -474,7 +474,8 @@ async function findListedClient(
  *   `POST /clients/:clientId/revoke` (`503 oauth_cleanup_unavailable` before the change,
  *   `404 client_not_found`), `POST /clients/:clientId/remove` (`409 client_removal_blocked`).
  *   Both need the observed client generation and give `412 client_changed` for another one.
- * - `GET /measurements`: the body of `GET /owner/measurements?format=json`.
+ * - `GET /measurements`: the body of `GET /owner/measurements?format=json`. The route
+ *   `GET /measurements/history` is in `owner-api-measurements.ts`.
  * - `GET /exports`, `POST /exports` (the state of the started export).
  * - `GET /activity?before=&limit=&client=&path_prefix=&query=` and `GET /activity/:seq`: the
  *   vault changes newest first, and one change with the texts of its diff. Both answers hold

@@ -9,6 +9,8 @@ import type {
 	BlobGcPreview,
 	BlobGcStatus,
 	ExportOperationResult,
+	MeasurementHistoryRangeRequest,
+	MeasurementHistoryResponse,
 	MeasurementResponse,
 } from "@vaultwire/protocol";
 import {
@@ -25,6 +27,7 @@ import {
 	type OwnerApiGateways,
 	registerOwnerApiRoutes,
 } from "@worker/transport/owner-api";
+import { registerOwnerMeasurementHistoryRoute } from "@worker/transport/owner-api-measurements";
 import {
 	type OwnerApiMemoryResolver,
 	registerOwnerMemoryApiRoutes,
@@ -55,6 +58,14 @@ export type OwnerMeasurementResolver = (
 ) => {
 	/** Verify owner subject in the Vault before any measurement observation read. */
 	readMeasurements(ownerSubject: string): Promise<MeasurementResponse | null>;
+	/**
+	 * Verify the owner subject in the Vault before the read of a range of measurement hours.
+	 * Without this operation, the history route answers `503`.
+	 */
+	readMeasurementHistory?(
+		ownerSubject: string,
+		range: MeasurementHistoryRangeRequest,
+	): Promise<MeasurementHistoryResponse | null>;
 };
 
 /** Resolve owner-only snapshot creation, listing, and streamed download capabilities. */
@@ -193,6 +204,7 @@ export function createOwnerHandler(
 		blobGc: resolveBlobGc,
 		activity: resolveActivity,
 	});
+	registerOwnerMeasurementHistoryRoute(app, resolveMeasurements);
 	if (resolveMemoryOwner)
 		registerOwnerMemoryApiRoutes(app, resolveRegistry, resolveMemoryOwner);
 	// An unknown API route answers in JSON, as each other API route does.
