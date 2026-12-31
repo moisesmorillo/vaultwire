@@ -745,8 +745,12 @@ export function Chip(props: {
 	);
 }
 
-/** Selector of the controls of a row. A click on one of them does only the action of that control. */
-const ROW_CONTROLS = "a,button,input,select,textarea,summary,label";
+/**
+ * Selector of the controls of a row and of the parts with a click of their own: a folded list, a
+ * help text and a row menu with its padding. A click on one of them does not open the row.
+ */
+const ROW_CONTROLS =
+	"a,button,input,select,textarea,summary,label,details,.vw-tip,.vw-menu-wrap";
 
 /** Find the table row of an item, which gets the focus back when the detail of the item closes. */
 export function findRow(id: string): HTMLElement | null {
@@ -803,10 +807,13 @@ export function Row(props: RowProps): JSX.Element {
 			aria-disabled={props.blocked ? "true" : undefined}
 			onClick={(event) => {
 				if (props.blocked) return;
-				const control =
-					event.target instanceof Element
-						? event.target.closest(ROW_CONTROLS)
-						: null;
+				// A control that its own click removed, like a menu action, is not a part of the row.
+				if (
+					!(event.target instanceof Element) ||
+					!event.currentTarget.contains(event.target)
+				)
+					return;
+				const control = event.target.closest(ROW_CONTROLS);
 				if (control && event.currentTarget.contains(control)) return;
 				// A drag that selects text in the row is not a click on the row.
 				if (getSelection()?.toString()) return;

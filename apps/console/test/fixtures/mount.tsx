@@ -5,7 +5,7 @@
  */
 import { App } from "@console/app";
 import { type FakeServer, fakeServer } from "@console/test-fixtures/server";
-import { render } from "preact";
+import { options, render } from "preact";
 import { act } from "preact/test-utils";
 
 /** Origin of the synthetic service. */
@@ -292,4 +292,58 @@ export function blocked(element: HTMLElement): boolean {
 			`${nameOf(element)} is disabled, so it cannot hold the focus`,
 		);
 	return element.getAttribute("aria-disabled") === "true";
+}
+
+/**
+ * Run `send` while Preact renders each state change at once. A browser renders between two
+ * listeners of one real event, so a control that a listener removes is not in the document when
+ * the event arrives at an outer listener. A dispatched test event has no such render.
+ */
+function withRenderBetweenListeners(send: () => void): void {
+	const before = options.debounceRendering;
+	options.debounceRendering = (callback) => callback();
+	try {
+		send();
+	} finally {
+		options.debounceRendering = before;
+	}
+}
+
+/**
+ * Click an element as a pointer does: the press, the release and the click, each with bubbling,
+ * and a render between the listeners of each event. Then wait for the application to settle.
+ */
+export async function pointerClick(element: HTMLElement): Promise<void> {
+	withRenderBetweenListeners(() => {
+		for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"])
+			element.dispatchEvent(
+				new MouseEvent(type, { bubbles: true, cancelable: true }),
+			);
+		// A control that the press removed gets no click.
+		if (element.isConnected)
+			element.dispatchEvent(
+				new MouseEvent("click", { bubbles: true, cancelable: true }),
+			);
+	});
+	await settle();
+}
+
+/**
+ * Press Enter on an element as a keyboard does: the key, then the click that a browser sends to
+ * a button, with a render between the listeners of each event. Then wait.
+ */
+export async function enterKey(element: HTMLElement): Promise<void> {
+	withRenderBetweenListeners(() => {
+		const down = new KeyboardEvent("keydown", {
+			key: "Enter",
+			bubbles: true,
+			cancelable: true,
+		});
+		element.dispatchEvent(down);
+		if (!down.defaultPrevented && element.tagName === "BUTTON")
+			element.dispatchEvent(
+				new MouseEvent("click", { bubbles: true, cancelable: true }),
+			);
+	});
+	await settle();
 }

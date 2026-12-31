@@ -36,7 +36,7 @@ import {
 	OwnerApiMemorySchema,
 } from "@vaultwire/protocol";
 import type { JSX } from "preact";
-import { useId, useState } from "preact/hooks";
+import { useEffect, useId, useState } from "preact/hooks";
 
 /** Largest budget value. */
 const BUDGET_MAX = MEMORY_SEMANTIC_BUDGET_MAX;
@@ -83,6 +83,48 @@ function recordsRoute(scope: string): Route {
 	return { screen: "records", scope };
 }
 
+/** What the row of tabs needs to show the open tab and the edges that hide a tab. */
+interface ScrollEdges {
+	/** Reference callback for the row of tabs. */
+	list(row: HTMLDivElement | null): void;
+	/** True while the row hides a tab before its first visible tab. */
+	start: boolean;
+	/** True while the row hides a tab after its last visible tab. */
+	end: boolean;
+}
+
+/**
+ * Keep the row of tabs on one line that scrolls. It scrolls the tab `open` into view, and it
+ * tells which edges hide a tab, so the style can fade them. It reads the row again for a scroll
+ * and for a new window size.
+ */
+function useScrollEdges(open: string): ScrollEdges {
+	const [row, setRow] = useState<HTMLDivElement | null>(null);
+	const [edges, setEdges] = useState({ start: false, end: false });
+	useEffect(() => {
+		if (!row) return;
+		/** Read which edges hide a tab. One pixel of rounding is not a hidden tab. */
+		const read = () => {
+			const start = row.scrollLeft > 1;
+			const end = row.scrollLeft + row.clientWidth < row.scrollWidth - 1;
+			setEdges((before) =>
+				before.start === start && before.end === end ? before : { start, end },
+			);
+		};
+		row
+			.querySelector<HTMLElement>(`[data-tab="${open}"]`)
+			?.scrollIntoView({ block: "nearest", inline: "nearest" });
+		read();
+		row.addEventListener("scroll", read, { passive: true });
+		window.addEventListener("resize", read);
+		return () => {
+			row.removeEventListener("scroll", read);
+			window.removeEventListener("resize", read);
+		};
+	}, [open, row]);
+	return { list: setRow, ...edges };
+}
+
 /** A destructive action that waits for the confirmation of the owner. */
 interface Pending {
 	/** Id of the change, which also names the busy button. */
@@ -108,6 +150,11 @@ interface Pending {
 	 * the dialog are still true.
 	 */
 	reviewed: string | null;
+	/**
+	 * True after the facts of the dialog stopped being true one time. It never returns to false:
+	 * facts that change back are not facts that the owner read again.
+	 */
+	stale: boolean;
 }
 
 /**
@@ -181,7 +228,7 @@ interface Actions {
 		revision: number,
 	): Promise<boolean>;
 	/** Ask for a confirmation, then send the action. The screen adds the reviewed facts. */
-	ask(pending: Omit<Pending, "reviewed">): void;
+	ask(pending: Omit<Pending, "reviewed" | "stale">): void;
 }
 
 /** Give the display path of a project, or its id when the list does not have it. */
@@ -456,9 +503,6 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 													<Link route={route} class="vw-row-link" skipTab>
 														<bdi>{path}</bdi>
 													</Link>
-													<small class="vw-only-desk">
-														{project.project_id}
-													</small>
 												</span>
 											</span>
 										</th>
@@ -490,6 +534,7 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 											<RowMenu
 												label={translator.t("memory.row.actions", { path })}
 												actions={actionsOf(project)}
+												facts={JSON.stringify([revision, project])}
 												blocked={busy}
 											/>
 										</td>
@@ -502,7 +547,7 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 			) : null}
 			{state.projects.length === 0 ? (
 				<p class="vw-empty">{translator.t("memory.projects.empty")}</p>
-			) : shown.length === 0 && search.trim() ? (
+			) : shown.length === 0 && !showGeneral ? (
 				<p class="vw-empty">{translator.t("memory.search.none")}</p>
 			) : null}
 		</>
@@ -675,27 +720,33 @@ function Machines(props: { data: OwnerApiMemory; actions: Actions }) {
 									{control(grant, "recall_enabled", name)}
 								</td>
 								<td data-label={translator.t("common.actions")}>
-									<Button
-										class="vw-btn vw-btn--danger"
+									<RowMenu
+										label={translator.t("memory.row.actions", { path: name })}
+										facts={JSON.stringify([revision, grant])}
 										blocked={busy}
-										aria-label={translator.t("memory.revoke.label", { name })}
-										onClick={() =>
-											ask({
-												id: `revoke:${grant.grant_id}`,
-												title: translator.t("memory.revoke.title", { name }),
-												body: translator.t("memory.revoke.body", { name }),
-												confirm: translator.t("memory.revoke.confirm"),
-												done: translator.t("memory.revoke.done"),
-												action: {
-													action: "revoke_client",
-													grant_id: grant.grant_id,
-												},
-												revision,
-											})
-										}
-									>
-										{translator.t("memory.revoke")}
-									</Button>
+										actions={[
+											{
+												id: "revoke",
+												label: translator.t("memory.revoke.label", { name }),
+												danger: true,
+												run: () =>
+													ask({
+														id: `revoke:${grant.grant_id}`,
+														title: translator.t("memory.revoke.title", {
+															name,
+														}),
+														body: translator.t("memory.revoke.body", { name }),
+														confirm: translator.t("memory.revoke.confirm"),
+														done: translator.t("memory.revoke.done"),
+														action: {
+															action: "revoke_client",
+															grant_id: grant.grant_id,
+														},
+														revision,
+													}),
+											},
+										]}
+									/>
 								</td>
 							</tr>
 						);
@@ -1004,6 +1055,7 @@ export function MemoryScreen(props: { tab?: MemoryTab }): JSX.Element {
 			setPending({
 				...next,
 				reviewed: now ? targetFacts(now.state, next.action) : null,
+				stale: false,
 			});
 		},
 	};
@@ -1024,6 +1076,13 @@ export function MemoryScreen(props: { tab?: MemoryTab }): JSX.Element {
 		((shown !== undefined && shown !== pending.revision) ||
 			targetMoved(live.state.data?.state) ||
 			(failedCode !== null && REVIEW_AGAIN.includes(failedCode)));
+	// A confirmation that a change ended stays ended until the owner closes it.
+	useEffect(() => {
+		if (moved && pending && !pending.stale)
+			setPending({ ...pending, stale: true });
+	}, [moved, pending]);
+	const ended = moved || pending?.stale === true;
+	const edges = useScrollEdges(tab);
 	/** Move between tabs with the arrow keys, as the tab pattern needs. */
 	const onTabKey = (event: KeyboardEvent) => {
 		const step =
@@ -1053,7 +1112,8 @@ export function MemoryScreen(props: { tab?: MemoryTab }): JSX.Element {
 					return (
 						<>
 							<div
-								class="vw-tabs vw-tabs--section"
+								ref={edges.list}
+								class={`vw-tabs vw-tabs--section${edges.start ? " is-more-start" : ""}${edges.end ? " is-more-end" : ""}`}
 								role="tablist"
 								aria-label={translator.t("memory.tabs")}
 							>
@@ -1064,6 +1124,7 @@ export function MemoryScreen(props: { tab?: MemoryTab }): JSX.Element {
 										role="tab"
 										id={`${tabsId}-${name}`}
 										class="vw-tab"
+										data-tab={name}
 										aria-selected={name === tab}
 										aria-controls={`${tabsId}-panel`}
 										tabIndex={name === tab ? 0 : -1}
@@ -1113,14 +1174,18 @@ export function MemoryScreen(props: { tab?: MemoryTab }): JSX.Element {
 					pending={changes.pending === pending.id}
 					failure={changes.failed?.failure ?? null}
 					unverified={changes.unverified}
-					invalid={moved ? translator.t("memory.review.changed") : undefined}
+					invalid={ended ? translator.t("memory.review.changed") : undefined}
 					onClose={() => {
 						setPending(null);
 						changes.clear();
 					}}
 					onConfirm={() => {
 						// The newest data can be ahead of the render that the owner saw.
-						if (targetMoved(live.peek().data?.state)) return;
+						if (ended) return;
+						if (targetMoved(live.peek().data?.state)) {
+							setPending({ ...pending, stale: true });
+							return;
+						}
 						void act(
 							pending.id,
 							pending.action,

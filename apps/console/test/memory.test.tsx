@@ -1,4 +1,5 @@
 import { createTranslator } from "@console/i18n";
+import { placeMenu } from "@console/menu";
 import {
 	issueText,
 	parseBudgetCount,
@@ -12,9 +13,11 @@ import {
 	byRole,
 	cellText,
 	click,
+	enterKey,
 	mainText,
 	mount,
 	nameOf,
+	pointerClick,
 	press,
 	rowOf,
 	settle,
@@ -29,7 +32,7 @@ import {
 	refused,
 } from "@console/test-fixtures/server";
 import type { OwnerApiMemory } from "@vaultwire/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(() => {
 	document.body.innerHTML = "";
@@ -366,26 +369,20 @@ describe("memory row menu", () => {
 });
 
 describe("memory projects", () => {
-	it("lists each project with its id, state, grants and aliases", async () => {
+	it("lists each project with its state, grants and aliases, and without its id", async () => {
 		await open("Projects");
 		expect(panel().textContent).toContain(
 			"A suspended project stops all its grants.",
 		);
 		expect(rows().slice(1)).toEqual([
 			[
-				`github.com/example/alpha ${PROJECT_A}`,
+				"github.com/example/alpha",
 				"active",
 				"1",
 				"2 aliases github.com/example/alpha github.com/example/alpha-old withdrawn",
 				"",
 			],
-			[
-				`github.com/example/beta ${PROJECT_B}`,
-				"suspended",
-				"0",
-				"0 aliases",
-				"",
-			],
+			["github.com/example/beta", "suspended", "0", "0 aliases", ""],
 		]);
 		// The aliases are folded under their count, and the count is what a phone shows.
 		const fold = rowOf(PROJECT_A).querySelector(
@@ -676,7 +673,7 @@ describe("memory machines", () => {
 
 	it("asks before it revokes a client and says that vault grants stop too", async () => {
 		const { server } = await open("Machines");
-		await click(byRole("button", "Revoke client Research agent"));
+		await pick("Research agent", "Revoke client Research agent");
 		const dialog = byRole("dialog", "Revoke Research agent?");
 		expect(dialog.textContent).toContain(
 			"Revoke Research agent. Every grant of this client stops, its vault grants included.",
@@ -1011,7 +1008,7 @@ const CONFIRMATIONS = [
 	["Projects", `${BETA} > Delete`, "Confirm: delete", "delete_project"],
 	[
 		"Machines",
-		"Revoke client Research agent",
+		"Research agent > Revoke client Research agent",
 		"Confirm: revoke client",
 		"revoke_client",
 	],
@@ -1020,8 +1017,8 @@ const CONFIRMATIONS = [
 /** Open one confirmation of {@link CONFIRMATIONS}. */
 async function openConfirmation(opener: string): Promise<void> {
 	const [path, action] = opener.split(" > ");
-	if (path && action) await pick(path, action);
-	else await click(byRole("button", opener));
+	if (!path || !action) throw new Error("An opener names a row and an action");
+	await pick(path, action);
 }
 
 describe.each(CONFIRMATIONS)(
@@ -1103,7 +1100,7 @@ describe("memory confirmation of a target that changed at the same revision", ()
 			pollInterval: 40,
 		});
 		await click(byRole("tab", "Machines"));
-		await click(byRole("button", "Revoke client Research agent"));
+		await pick("Research agent", "Revoke client Research agent");
 		expect(byRole("button", "Confirm: revoke client")).toBeTruthy();
 		// A rename of a client does not move the owner revision.
 		const renamed = memory();
@@ -1128,7 +1125,7 @@ describe("memory confirmation of a target that changed at the same revision", ()
 			pollInterval: 40,
 		});
 		await click(byRole("tab", "Machines"));
-		await click(byRole("button", "Revoke client Research agent"));
+		await pick("Research agent", "Revoke client Research agent");
 		const confirm = byRole("button", "Confirm: revoke client");
 		const renamed = memory();
 		const grant = renamed.state.grants[0];
@@ -1316,5 +1313,357 @@ describe("focus on the memory screen", () => {
 		await click(confirm);
 		expect(byRole("dialog").contains(document.activeElement)).toBe(true);
 		expect(document.activeElement).toBe(byRole("button", "Confirm: delete"));
+	});
+});
+
+/** The owner revision moved to 9, and one project changed: its state, or nothing of it. */
+function nextState(change?: (view: OwnerApiMemory) => void): OwnerApiMemory {
+	const next = memory();
+	next.state.owner_revision = 9;
+	change?.(next);
+	return next;
+}
+
+describe("memory row menu with the events of a real pointer and keyboard", () => {
+	it.each([
+		[BETA, "Delete", "Delete"],
+		[ALPHA, `Withdraw ${ALPHA}`, "Withdraw"],
+	])(
+		"opens the confirmation of %s > %s, and not the memories of the row",
+		async (path, action, word) => {
+			const { server } = await open("Projects");
+			await pointerClick(byRole("menuitem", action, await menuOf(path)));
+			expect(location.pathname).toBe("/owner/memory");
+			expect(nameOf(byRole("dialog"))).toContain(word);
+			expect(server.changes).toEqual([]);
+		},
+	);
+
+	it.each([
+		[ALPHA, "Suspend"],
+		[BETA, "Resume"],
+	])("sends %s > %s one time, and stays on the list", async (path, action) => {
+		const { server } = await open("Projects");
+		await pointerClick(byRole("menuitem", action, await menuOf(path)));
+		expect(location.pathname).toBe("/owner/memory");
+		expect(server.changes).toHaveLength(1);
+	});
+
+	it("does the action for Enter on it, and stays on the list", async () => {
+		await open("Projects");
+		await enterKey(byRole("menuitem", "Delete", await menuOf(BETA)));
+		expect(location.pathname).toBe("/owner/memory");
+		expect(byRole("dialog")).toBeTruthy();
+	});
+
+	it("opens for a pointer click and for Enter on its button, and stays on the list", async () => {
+		await open("Projects");
+		const button = byRole("button", `Actions: ${ALPHA}`);
+		await pointerClick(button);
+		expect(byRole("menu")).toBeTruthy();
+		await pointerClick(button);
+		expect(allByRole("menu")).toHaveLength(0);
+		await enterKey(button);
+		expect(byRole("menu")).toBeTruthy();
+		expect(location.pathname).toBe("/owner/memory");
+	});
+
+	it("keeps each pointer, click and key event of the menu away from the row", async () => {
+		await open("Projects");
+		const seen: string[] = [];
+		const row = rowOf(PROJECT_A);
+		for (const type of [
+			"pointerdown",
+			"mousedown",
+			"pointerup",
+			"mouseup",
+			"click",
+			"keydown",
+		])
+			row.addEventListener(type, () => seen.push(type));
+		const menu = await menuOf(ALPHA);
+		// The padding of the menu is the menu element itself.
+		await pointerClick(menu);
+		await press("ArrowDown", byRole("menuitem", "Suspend", menu));
+		await pointerClick(byRole("button", `Actions: ${ALPHA}`));
+		expect(seen).toEqual([]);
+		expect(location.pathname).toBe("/owner/memory");
+	});
+
+	it("only closes for a click outside it, also when the click is on a row", async () => {
+		await open("Projects");
+		await menuOf(ALPHA);
+		const cell = rowOf(PROJECT_B).querySelector("td") as HTMLElement;
+		await pointerClick(cell);
+		expect(allByRole("menu")).toHaveLength(0);
+		expect(location.pathname).toBe("/owner/memory");
+		// The next click on the row opens it.
+		await pointerClick(cell);
+		expect(location.pathname).toBe("/owner/memory/records");
+	});
+
+	it("does not open the row for a click on an alias of the open list or on a help text", async () => {
+		await open("Projects");
+		const fold = rowOf(PROJECT_A).querySelector("details") as HTMLElement;
+		fold.setAttribute("open", "");
+		await pointerClick(fold.querySelector("li bdi") as HTMLElement);
+		await pointerClick(fold.querySelector("ul") as HTMLElement);
+		await pointerClick(
+			rowOf("general").querySelector("[role=tooltip]") as HTMLElement,
+		);
+		expect(location.pathname).toBe("/owner/memory");
+	});
+});
+
+describe("memory row menu while another place changes the state", () => {
+	it.each([
+		[ALPHA, "Suspend", "Resume", 0, "suspended"],
+		[BETA, "Resume", "Suspend", 1, "active"],
+	] as const)(
+		"closes the menu of %s when a poll turns %s into %s, and sends nothing",
+		async (path, shown, other, at, state) => {
+			const server = fakeServer();
+			const { poll } = await mount("/owner/memory", {
+				server,
+				pollInterval: 40,
+			});
+			const menu = await menuOf(path);
+			const item = byRole("menuitem", shown, menu);
+			server.onRead(
+				"/memory",
+				nextState((view) => {
+					const project = view.state.projects[at];
+					if (project) project.state = state;
+				}),
+			);
+			await poll();
+			// The action under the pointer never becomes the opposite action.
+			expect(allByRole("menuitem", other)).toHaveLength(0);
+			expect(allByRole("menu")).toHaveLength(0);
+			expect(document.activeElement).toBe(byRole("button", `Actions: ${path}`));
+			expect(item.isConnected).toBe(false);
+			expect(server.changes).toEqual([]);
+			expect(await actionsOf(path)).toContain(other);
+		},
+	);
+
+	it.each([
+		[ALPHA, "Suspend"],
+		[BETA, "Resume"],
+	])(
+		"closes the menu of %s with %s when a poll brings a new revision, so no action holds a revision that the owner did not read",
+		async (path, action) => {
+			const server = fakeServer();
+			const { poll } = await mount("/owner/memory", {
+				server,
+				pollInterval: 40,
+			});
+			await menuOf(path);
+			server.onRead("/memory", nextState());
+			await poll();
+			expect(allByRole("menu")).toHaveLength(0);
+			expect(server.changes).toEqual([]);
+			// The owner opens the menu again, and the action holds the revision of that menu.
+			await pick(path, action);
+			expect(sentRevisions(server)).toEqual([9]);
+		},
+	);
+
+	it.each([
+		[ALPHA, "Suspend"],
+		[BETA, "Resume"],
+	])(
+		"sends %s > %s at the revision of the open menu, and stops at the refusal of the server",
+		async (path, action) => {
+			const server = fakeServer();
+			server.onChange("/memory/actions", () => refused("stale_revision", 412));
+			await open("Projects", undefined, server);
+			const menu = await menuOf(path);
+			// Another place changes the state. This screen did not read it yet.
+			server.onRead("/memory", nextState());
+			await click(byRole("menuitem", action, menu));
+			expect(sentRevisions(server)).toEqual([7]);
+			expect(mainText()).toContain(
+				"The memory state changed. Review it and try again.",
+			);
+			expect(allByRole("dialog")).toHaveLength(0);
+		},
+	);
+
+	it("keeps the actions that the menu showed when it opened", async () => {
+		const server = fakeServer();
+		const { poll } = await mount("/owner/memory", { server, pollInterval: 40 });
+		const menu = await menuOf(ALPHA);
+		// The same data arrives again. The menu stays as it is.
+		await poll();
+		expect(menu.isConnected).toBe(true);
+		expect(
+			allByRole("menuitem", undefined, menu).map((item) => nameOf(item)),
+		).toEqual(["Suspend", `Withdraw ${ALPHA}`]);
+	});
+
+	it("moves the focus to the title when a poll removes the row of the open menu", async () => {
+		const server = fakeServer();
+		const { poll } = await mount("/owner/memory", { server, pollInterval: 40 });
+		await menuOf(ALPHA);
+		server.onRead(
+			"/memory",
+			nextState((view) => {
+				view.state.projects.shift();
+			}),
+		);
+		await poll();
+		expect(allByRole("menu")).toHaveLength(0);
+		expect(document.activeElement).toBe(byRole("heading", "Memory"));
+	});
+
+	it("moves the focus to the button when a poll removes the action that had the focus, and Escape still closes a new menu", async () => {
+		const server = fakeServer();
+		const { poll } = await mount("/owner/memory", { server, pollInterval: 40 });
+		const menu = await menuOf(ALPHA);
+		await press("End", document.activeElement as HTMLElement);
+		expect(document.activeElement).toBe(
+			byRole("menuitem", `Withdraw ${ALPHA}`, menu),
+		);
+		server.onRead("/memory", movedState());
+		await poll();
+		const button = byRole("button", `Actions: ${ALPHA}`);
+		expect(document.activeElement).toBe(button);
+		await click(button);
+		await press("Escape", document.activeElement as HTMLElement);
+		expect(allByRole("menu")).toHaveLength(0);
+		expect(document.activeElement).toBe(button);
+	});
+});
+
+describe("memory confirmation that a change ended", () => {
+	it("stays ended when the target gets its old facts back, until the owner closes it", async () => {
+		const server = fakeServer();
+		const { poll } = await mount("/owner/memory", { server, pollInterval: 40 });
+		await click(byRole("tab", "Machines"));
+		await pick("Research agent", "Revoke client Research agent");
+		expect(byRole("button", "Confirm: revoke client")).toBeTruthy();
+		const renamed = memory();
+		const grant = renamed.state.grants[0];
+		if (!grant) throw new Error("The fixture has a grant");
+		grant.client_name = "Another machine";
+		server.onRead("/memory", renamed);
+		await poll();
+		expect(allByRole("button", "Confirm: revoke client")).toHaveLength(0);
+		// The name changes back. The owner did not review the facts again.
+		server.onRead("/memory", memory());
+		await poll();
+		const dialog = byRole("dialog");
+		expect(allByRole("button", "Confirm: revoke client")).toHaveLength(0);
+		expect(textOf(dialog)).toContain(
+			"Close this window, examine the current state, then decide again.",
+		);
+		expect(server.changes).toEqual([]);
+		// A new confirmation is a new review.
+		await click(allByRole("button", "Close", dialog)[0] as HTMLElement);
+		await pick("Research agent", "Revoke client Research agent");
+		await click(byRole("button", "Confirm: revoke client"));
+		expect(sentRevisions(server)).toEqual([7]);
+	});
+});
+
+describe("memory search result", () => {
+	it("shows only the row of general memory for its name, and no empty message", async () => {
+		await open("Projects");
+		await type(byRole("textbox", "Search by project or alias"), "general");
+		expect(allByRole("row").map((row) => row.dataset.row)).toEqual(["general"]);
+		expect(mainText()).not.toContain("No project matches this search.");
+	});
+});
+
+describe("memory machines menu", () => {
+	it("holds Revoke in the menu of the row, like a project row", async () => {
+		await open("Machines");
+		expect(allByRole("button", /^Revoke/)).toHaveLength(0);
+		const button = byRole("button", "Actions: Research agent");
+		expect(button.getAttribute("aria-haspopup")).toBe("menu");
+		const menu = await menuOf("Research agent");
+		expect(
+			allByRole("menuitem", undefined, menu).map((item) => nameOf(item)),
+		).toEqual(["Revoke client Research agent"]);
+		await pointerClick(byRole("menuitem", undefined, menu));
+		expect(byRole("dialog", "Revoke Research agent?")).toBeTruthy();
+	});
+});
+
+describe("memory section tabs on a phone", () => {
+	it("scrolls the open section into view in the row of tabs", async () => {
+		const seen: string[] = [];
+		const spy = vi
+			.spyOn(HTMLElement.prototype, "scrollIntoView")
+			.mockImplementation(function (this: HTMLElement) {
+				seen.push(this.textContent ?? "");
+			});
+		try {
+			await mount("/owner/memory?tab=health", { width: 390 });
+			expect(seen).toEqual(["Health"]);
+			await click(byRole("tab", "Machines"));
+			expect(seen).toEqual(["Health", "Machines"]);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	it("marks each edge of the row that hides a tab, so the edge fades", async () => {
+		await mount("/owner/memory", { width: 390 });
+		const list = document.querySelector("[role=tablist]") as HTMLElement;
+		/** Set the scroll facts of the row, then tell the row. */
+		const scroll = async (left: number) => {
+			Object.defineProperty(list, "scrollWidth", {
+				value: 600,
+				configurable: true,
+			});
+			Object.defineProperty(list, "clientWidth", {
+				value: 358,
+				configurable: true,
+			});
+			Object.defineProperty(list, "scrollLeft", {
+				value: left,
+				configurable: true,
+			});
+			list.dispatchEvent(new Event("scroll"));
+			await settle();
+		};
+		await scroll(0);
+		expect(list.className).toContain("is-more-end");
+		expect(list.className).not.toContain("is-more-start");
+		await scroll(100);
+		expect(list.className).toContain("is-more-start");
+		expect(list.className).toContain("is-more-end");
+		await scroll(242);
+		expect(list.className).toContain("is-more-start");
+		expect(list.className).not.toContain("is-more-end");
+	});
+});
+
+describe("row menu place", () => {
+	const view = { width: 390, height: 800 };
+	const size = { width: 200, height: 150 };
+
+	it("opens below its button, with its right edge at the right edge of the button", () => {
+		expect(
+			placeMenu({ top: 100, bottom: 140, right: 380 }, size, view),
+		).toEqual({ top: 144, left: 180 });
+	});
+
+	it("opens above its button when the room below is too small", () => {
+		expect(
+			placeMenu({ top: 700, bottom: 740, right: 380 }, size, view),
+		).toEqual({ top: 546, left: 180 });
+	});
+
+	it("stays in the window when no side has room, and at the left edge", () => {
+		expect(
+			placeMenu(
+				{ top: 60, bottom: 100, right: 150 },
+				{ width: 200, height: 760 },
+				view,
+			),
+		).toEqual({ top: 32, left: 8 });
 	});
 });
