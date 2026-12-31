@@ -6,7 +6,7 @@
  */
 import type { ApiFailure } from "@console/api";
 import { useConsole } from "@console/context";
-import { deviceTimeZone, knowsTimeZone, zoneOffset } from "@console/format";
+import { deviceTimeZone, knowsTimeZone } from "@console/format";
 import { type Translator, useTranslator } from "@console/i18n";
 import {
 	type FieldNote,
@@ -23,13 +23,28 @@ import {
 	Segmented,
 } from "@console/ui";
 import {
+	findZones,
+	searchText,
+	UTC,
+	type ZoneOption,
+	zoneGroups,
+	zoneOption,
+} from "@console/zones";
+import {
 	OWNER_LANGUAGES,
 	type OwnerPreferences,
 	OwnerTimeZoneSchema,
 } from "@vaultwire/protocol";
 import { type IconName, LOCALES, THEMES } from "@vaultwire/ui";
 import type { ComponentChildren, JSX } from "preact";
-import { useId, useMemo, useState } from "preact/hooks";
+import {
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "preact/hooks";
 
 /** Icon of each device view in the view control. */
 const VIEW_ICONS: Readonly<Record<SyncView, IconName>> = {
@@ -38,71 +53,14 @@ const VIEW_ICONS: Readonly<Record<SyncView, IconName>> = {
 	large: "ring",
 };
 
-/** Value of the select option that means the time zone of the device. */
+/** Pixels of the list above an option that the keyboard scrolls up to: the region name shows. */
+const LIST_LEAD = 34;
+
+/** Pixels of the list below an option that the keyboard scrolls down to: the inner margin. */
+const LIST_PAD = 6;
+
+/** Name of the list entry that means the time zone of the device. No IANA name is empty. */
 const DEVICE_OPTION = "";
-
-/** Name of the time zone UTC, which has its own option above the regions. */
-const UTC = "UTC";
-
-/** One time zone of the select. */
-interface ZoneOption {
-	/** IANA name, which is also the value that the service stores. */
-	readonly name: string;
-	/** Text of the option: the name and the offset now, such as `America/Bogota (UTC-5)`. */
-	readonly label: string;
-	/** Text that a search compares: the name in lower case, with spaces for underscores. */
-	readonly search: string;
-}
-
-/** The time zones of one region, such as America. */
-interface ZoneGroup {
-	/** First part of the IANA names of the group. It is a proper name and has no translation. */
-	readonly region: string;
-	readonly zones: readonly ZoneOption[];
-}
-
-/** Give the text that a search compares for a time zone name or for a search text. */
-function searchText(text: string): string {
-	return text
-		.trim()
-		.toLowerCase()
-		.replace(/[_\s]+/g, " ");
-}
-
-/** Make the option of one time zone name. `at` is the instant of the offset. */
-function zoneOption(name: string, at: number): ZoneOption {
-	const offset = zoneOffset(name, at);
-	return {
-		name,
-		label: name === UTC || !offset ? name : `${name} (${offset})`,
-		search: searchText(name),
-	};
-}
-
-/**
- * List the time zones that this browser knows, by region and by name, with their offset at
- * `at`. A browser without the list gives no group: the select then has the device option, UTC
- * and the stored time zone. Names without a region, and the `Etc` names, are not in the groups.
- */
-function zoneGroups(at: number): readonly ZoneGroup[] {
-	let names: readonly string[] = [];
-	try {
-		names = Intl.supportedValuesOf("timeZone");
-	} catch {
-		// The list stays empty.
-	}
-	const groups = new Map<string, ZoneOption[]>();
-	for (const name of names) {
-		const region = name.split("/")[0] ?? "";
-		if (!name.includes("/") || region === "Etc") continue;
-		const zones = groups.get(region) ?? [];
-		zones.push(zoneOption(name, at));
-		groups.set(region, zones);
-	}
-	return [...groups.entries()]
-		.sort(([one], [other]) => one.localeCompare(other))
-		.map(([region, zones]) => ({ region, zones }));
-}
 
 /** Give the text of the save state of one control. `here` marks a value of this browser. */
 function noteText(
@@ -193,9 +151,13 @@ function Setting(props: {
 }
 
 /**
- * The time zone control: a search field and a native select with the names by region. The first
- * option is the time zone of the device, which the service stores as no time zone. The selected
- * time zone stays in the list when the search does not find it.
+ * The time zone control: one combobox with a list popup, after the WAI-ARIA combobox pattern.
+ * Closed, the input shows the current choice. The focus or a text opens the list of the matches
+ * by region, below the entries of the device time zone and of UTC. The focus stays in the input,
+ * and `aria-activedescendant` names the option that the keyboard is on. A selection calls
+ * `onChange` one time, with `null` for the device time zone, and closes the list. A blocked
+ * control opens no list and calls nothing. A stored name that this browser does not know stays
+ * in the list and shows a warning.
  */
 function TimeZoneField(props: {
 	value: string | null;
@@ -204,78 +166,258 @@ function TimeZoneField(props: {
 }): JSX.Element {
 	const translator = useTranslator();
 	const id = useId();
-	const [query, setQuery] = useState("");
+	const popup = useRef<HTMLDivElement>(null);
+	// The text of the owner. `null` while the owner did not write: the input shows the choice.
+	const [query, setQuery] = useState<string | null>(null);
+	const [wanted, setWanted] = useState(false);
+	const [active, setActive] = useState(0);
 	// The offsets are those of the moment that the screen opened.
-	const groups = useMemo(() => zoneGroups(Date.now()), []);
-	const needle = searchText(query);
-	const found = groups
-		.map((group) => ({
-			region: group.region,
-			zones: group.zones.filter((zone) => zone.search.includes(needle)),
-		}))
-		.filter((group) => group.zones.length > 0);
+	const at = useMemo(() => Date.now(), []);
+	const groups = useMemo(() => zoneGroups(at), [at]);
 	const { value } = props;
-	const listed =
-		value === null ||
-		value === UTC ||
-		found.some((group) => group.zones.some((zone) => zone.name === value));
+	const name = value ?? DEVICE_OPTION;
+	const device = deviceTimeZone();
+	const deviceText = translator.t("profile.zone.device", { zone: device });
+	const stored = value === null ? null : zoneOption(value, at);
+	const head: ZoneOption[] = [
+		{
+			name: DEVICE_OPTION,
+			offset: null,
+			label: deviceText,
+			// The search compares the words of the entry and not the name of the device time zone,
+			// which has its own entry below.
+			search: searchText(translator.t("profile.zone.device", { zone: "" })),
+			city: 0,
+			tail: 0,
+		},
+		zoneOption(UTC, at),
+	];
+	if (
+		stored &&
+		value !== UTC &&
+		!groups.some((group) => group.zones.some((zone) => zone.name === value))
+	)
+		head.push(stored);
+	const sections = findZones(
+		[{ region: "", zones: head }, ...groups],
+		query ?? "",
+	);
+	const shown = sections.flatMap((section) => section.zones);
+	const open = wanted && !props.blocked;
+	// The height of the list follows the count of its options.
+	const count = shown.length;
+	const label = stored ? stored.label : deviceText;
+
+	// An open list is inside the window, also on a phone: the page scrolls when it must. The
+	// active option is in the visible part of the list. Both run again for a new count of
+	// options, which changes the height of the list and the place of each option.
+	useLayoutEffect(() => {
+		const box = popup.current;
+		if (!open || !box) return;
+		box.scrollIntoView?.({ block: "nearest" });
+		const option =
+			count > 0 ? document.getElementById(`${id}-${active}`) : null;
+		if (!option) return;
+		const top = option.offsetTop;
+		const bottom = top + option.offsetHeight;
+		if (top < box.scrollTop) box.scrollTop = top - LIST_LEAD;
+		else if (bottom > box.scrollTop + box.clientHeight)
+			box.scrollTop = bottom - box.clientHeight + LIST_PAD;
+	}, [open, active, id, count]);
+	// A list that a block closed stays closed after the block ends.
+	useEffect(() => {
+		if (props.blocked) {
+			setWanted(false);
+			setQuery(null);
+		}
+	}, [props.blocked]);
+
+	/** Close the list and show the current choice again. */
+	const close = () => {
+		setWanted(false);
+		setQuery(null);
+	};
+	/** Open the list of each time zone, with the keyboard on the current choice. */
+	const show = () => {
+		if (open || props.blocked) return;
+		setWanted(true);
+		setQuery(null);
+		setActive(
+			Math.max(
+				0,
+				[...head, ...groups.flatMap((group) => group.zones)].findIndex(
+					(zone) => zone.name === name,
+				),
+			),
+		);
+	};
+	/** Save one entry of the list, unless it is the current choice, and close the list. */
+	const select = (zone: ZoneOption | undefined) => {
+		if (!zone || props.blocked) return;
+		close();
+		if (zone.name === name) return;
+		if (zone.name === DEVICE_OPTION) props.onChange(null);
+		else if (OwnerTimeZoneSchema.safeParse(zone.name).success)
+			props.onChange(zone.name);
+	};
+	/** Do the key of the combobox pattern. A key of a closed list keeps its usual effect. */
+	const onKey = (event: KeyboardEvent) => {
+		const last = shown.length - 1;
+		switch (event.key) {
+			case "ArrowDown":
+			case "ArrowUp": {
+				event.preventDefault();
+				if (!open) show();
+				else if (event.key === "ArrowDown")
+					setActive(active >= last ? 0 : active + 1);
+				else setActive(active <= 0 ? last : active - 1);
+				break;
+			}
+			case "Home":
+			case "End":
+				if (!open || last < 0) break;
+				event.preventDefault();
+				setActive(event.key === "Home" ? 0 : last);
+				break;
+			case "Enter":
+				// Enter that ends a text composition is not a selection.
+				if (!open || event.isComposing) break;
+				event.preventDefault();
+				select(shown[active]);
+				break;
+			case "Escape":
+				if (!open) break;
+				// The key closes the list only, not a thing around the control.
+				event.preventDefault();
+				event.stopPropagation();
+				close();
+				break;
+			case "Tab":
+				close();
+				break;
+			default:
+		}
+	};
+	const none =
+		open && shown.length === 0
+			? translator.t("profile.zone.none", { query: (query ?? "").trim() })
+			: null;
+	let index = 0;
 	return (
 		<div class="vw-zone">
-			<div class="vw-field">
-				<label for={`${id}-search`}>
-					{translator.t("profile.zone.search")}
-				</label>
+			<div class="vw-zone-box">
+				<Icon name="search" />
 				<input
-					id={`${id}-search`}
-					class="vw-input"
-					type="search"
-					autocomplete="off"
-					spellcheck={false}
-					value={query}
-					onInput={(event) => setQuery(event.currentTarget.value)}
-				/>
-			</div>
-			<div class="vw-field">
-				<label for={id}>{translator.t("profile.zone")}</label>
-				<select
 					id={id}
-					class="vw-select"
-					value={value ?? DEVICE_OPTION}
+					class="vw-input"
+					type="text"
+					role="combobox"
+					aria-label={translator.t("profile.zone")}
+					aria-autocomplete="list"
+					aria-expanded={open && !none ? "true" : "false"}
+					aria-controls={open && !none ? `${id}-list` : undefined}
+					aria-activedescendant={
+						open && shown[active] ? `${id}-${active}` : undefined
+					}
 					aria-disabled={props.blocked ? "true" : undefined}
-					onChange={(event) => {
-						const next = event.currentTarget.value;
-						// A blocked select returns to the stored value at the next render.
+					readOnly={props.blocked}
+					autocomplete="off"
+					autocapitalize="off"
+					spellcheck={false}
+					value={open ? (query ?? label) : label}
+					onFocus={(event) => {
+						// The first key then replaces the shown choice.
+						event.currentTarget.select();
+						show();
+					}}
+					onClick={show}
+					onBlur={close}
+					onKeyDown={onKey}
+					onInput={(event) => {
+						// A blocked input returns to the stored choice.
 						if (props.blocked) {
-							event.currentTarget.value = value ?? DEVICE_OPTION;
+							event.currentTarget.value = label;
 							return;
 						}
-						if (next === DEVICE_OPTION) props.onChange(null);
-						else if (OwnerTimeZoneSchema.safeParse(next).success)
-							props.onChange(next);
+						setWanted(true);
+						setQuery(event.currentTarget.value);
+						setActive(0);
 					}}
-				>
-					<option value={DEVICE_OPTION}>
-						{translator.t("profile.zone.device", { zone: deviceTimeZone() })}
-					</option>
-					<option value={UTC}>{UTC}</option>
-					{listed || value === null ? null : (
-						<option value={value}>{zoneOption(value, Date.now()).label}</option>
-					)}
-					{found.map((group) => (
-						<optgroup key={group.region} label={group.region}>
-							{group.zones.map((zone) => (
-								<option key={zone.name} value={zone.name}>
-									{zone.label}
-								</option>
-							))}
-						</optgroup>
-					))}
-				</select>
+				/>
+				{open ? (
+					// biome-ignore lint/a11y/noStaticElementInteractions: the options are not focus targets. The keyboard works them from the input, after the combobox pattern.
+					// biome-ignore lint/a11y/useKeyWithClickEvents: the key handler of the input selects the active option.
+					<div
+						ref={popup}
+						class="vw-zone-pop"
+						// A press in the list must not take the focus from the input.
+						onMouseDown={(event) => event.preventDefault()}
+						onClick={(event) => {
+							const option =
+								event.target instanceof Element
+									? event.target.closest<HTMLElement>("[data-zone]")
+									: null;
+							if (option) select(shown[Number(option.dataset.zone)]);
+						}}
+					>
+						{none ? (
+							<p class="vw-zone-none">{none}</p>
+						) : (
+							<div
+								id={`${id}-list`}
+								role="listbox"
+								aria-label={translator.t("profile.zone")}
+							>
+								{sections.map((section) => {
+									const options = section.zones.map((zone) => {
+										const at = index;
+										index += 1;
+										return (
+											<div
+												key={zone.name}
+												id={`${id}-${at}`}
+												role="option"
+												tabIndex={-1}
+												class={`vw-zone-opt${at === active ? " is-active" : ""}`}
+												aria-selected={zone.name === name ? "true" : "false"}
+												data-zone={at}
+											>
+												<span>
+													{zone.name === DEVICE_OPTION ? zone.label : zone.name}
+												</span>
+												{zone.offset ? <small>{zone.offset}</small> : null}
+											</div>
+										);
+									});
+									if (!section.region) return options;
+									const title = `${id}-${section.region}`;
+									return (
+										// biome-ignore lint/a11y/useSemanticElements: a fieldset is not a valid child of a listbox.
+										<div
+											key={section.region}
+											role="group"
+											aria-labelledby={title}
+										>
+											<div
+												id={title}
+												class="vw-zone-region"
+												role="presentation"
+											>
+												{section.region}
+											</div>
+											{options}
+										</div>
+									);
+								})}
+							</div>
+						)}
+					</div>
+				) : null}
 			</div>
 			{/* The region is always in the page, so assistive technology says a new text. */}
-			<p class="vw-note" role="status">
-				{needle && found.length === 0
-					? translator.t("profile.zone.none")
+			<p class="vw-sr" role="status">
+				{open
+					? (none ?? translator.plural("profile.zone.count", shown.length))
 					: null}
 			</p>
 			{value !== null && !knowsTimeZone(value) ? (

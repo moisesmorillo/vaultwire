@@ -190,7 +190,9 @@ const ROLE_SELECTORS: Readonly<Record<string, string>> = {
 	meter: "[role=meter]",
 	textbox: "input:not([type=checkbox]):not([type=number])",
 	spinbutton: "input[type=number]",
-	combobox: "select",
+	combobox: "select,[role=combobox]",
+	listbox: "[role=listbox]",
+	option: "[role=option]",
 	row: "tbody tr",
 	columnheader: "thead th",
 	progressbar: "progress,[role=progressbar]",
@@ -249,6 +251,14 @@ export function byRole(
 export async function click(element: HTMLElement): Promise<void> {
 	await act(async () => {
 		element.click();
+	});
+	await settle();
+}
+
+/** Move the keyboard focus to an element, as Tab or a pointer press does, and wait. */
+export async function focus(element: HTMLElement): Promise<void> {
+	await act(async () => {
+		element.focus();
 	});
 	await settle();
 }

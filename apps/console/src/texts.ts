@@ -960,9 +960,10 @@ export const TEXTS = defineCatalog(
 		"profile.zone": "Time zone",
 		"profile.zone.note":
 			"Each date and time of the console shows in this time zone.",
-		"profile.zone.search": "Search time zones",
+		"profile.zone.count.one": "{count} time zone.",
+		"profile.zone.count.other": "{count} time zones.",
 		"profile.zone.device": "Same as this device ({zone})",
-		"profile.zone.none": "No time zone has this text.",
+		"profile.zone.none": "No time zone matches «{query}».",
 		"profile.device": "This device",
 		"profile.device.note": "Saved in this browser only.",
 		"profile.zone.unknown":
@@ -1996,9 +1997,10 @@ export const TEXTS = defineCatalog(
 			"profile.zone": "Zona horaria",
 			"profile.zone.note":
 				"Cada fecha y hora de la consola se muestra en esta zona horaria.",
-			"profile.zone.search": "Buscar zonas horarias",
+			"profile.zone.count.one": "{count} zona horaria.",
+			"profile.zone.count.other": "{count} zonas horarias.",
 			"profile.zone.device": "Igual que este dispositivo ({zone})",
-			"profile.zone.none": "Ninguna zona horaria tiene este texto.",
+			"profile.zone.none": "Ninguna zona horaria coincide con «{query}».",
 			"profile.device": "Este dispositivo",
 			"profile.device.note": "Se guardan solo en este navegador.",
 			"profile.zone.unknown":

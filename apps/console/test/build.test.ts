@@ -48,8 +48,10 @@ describe("console build", () => {
 		// The Overview of OAB-127.13 added about 2,700: the kinds bar with its legend, the short ids and icons of the devices, the short age, the retry of a section, the input watch for the title focus, and their texts in two languages. The requests chart is the code of the Measurements screen, so it added almost nothing.
 		// The script was then 424,320 characters.
 		// The plain words of OAB-127.15 added about 16,700: longer sentences that say what the owner does, in two languages, a help text for each of the 15 diagnostics facts, and a text for each limit that stops an import. One key for each repeated text and one function for each kind of number took about 1,000 back.
-		// The script is 441,010 characters, and the bound is that size plus about 780.
-		expect(script.length).toBeLessThan(441_790);
+		// The script was then 441,010 characters.
+		// The time zone combobox of OAB-127.16 added about 2,690: the list with its regions, the keyboard of the combobox pattern, the search without accents and with a rank, and the count texts in two languages. It replaced the native select, which the browser drew without script.
+		// The script is 443,699 characters, and the bound is that size plus about 750.
+		expect(script.length).toBeLessThan(444_449);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {
