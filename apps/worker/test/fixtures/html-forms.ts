@@ -56,8 +56,55 @@ export function parseAttributes(source: string): Record<string, string> {
 	return attributes;
 }
 
-/** Return each form of `html` with its controls in document order. */
+/** Attributes of a `form` start tag that the pages can write. Each other one changes a submission. */
+const FORM_ATTRIBUTES = new Set(["method", "action", "class", "id"]);
+
+/** Attributes of a control that move it to another form or change how its form submits. */
+const OVERRIDE_ATTRIBUTES = [
+	"form",
+	"formaction",
+	"formmethod",
+	"formenctype",
+	"formtarget",
+	"formnovalidate",
+];
+
+/**
+ * Throw when `html` has markup that makes the form contract of a reader false: an `inert`
+ * element, a disabled `fieldset`, a form attribute that changes the submission, or a control
+ * that names another form or overrides the action, the method or the encoding. A browser
+ * would then submit something that the list of controls does not show.
+ */
+function rejectSubmissionOverrides(html: string): void {
+	const body = html
+		.replace(/<style\b[\s\S]*?<\/style>/g, "")
+		.replace(/<script\b[\s\S]*?<\/script>/g, "");
+	for (const tag of body.matchAll(/<([a-z0-9]+)\b([^>]*)>/g)) {
+		const name = tag[1] ?? "";
+		const attributes = parseAttributes(tag[2] ?? "");
+		if ("inert" in attributes) throw new Error(`Inert element: ${name}`);
+		if (name === "fieldset" && "disabled" in attributes)
+			throw new Error("Disabled fieldset");
+		if (name === "form") {
+			const unexpected = Object.keys(attributes).filter(
+				(attribute) => !FORM_ATTRIBUTES.has(attribute),
+			);
+			if (unexpected.length > 0)
+				throw new Error(`Unexpected form attribute: ${unexpected.join(", ")}`);
+		}
+		const override = OVERRIDE_ATTRIBUTES.find(
+			(attribute) => attribute in attributes,
+		);
+		if (override) throw new Error(`Submission override: ${name} ${override}`);
+	}
+}
+
+/**
+ * Return each form of `html` with its controls in document order. Throws when the page has
+ * markup that changes a submission in a way that the controls do not show.
+ */
 export function parseForms(html: string): ParsedForm[] {
+	rejectSubmissionOverrides(html);
 	return Array.from(
 		html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/g),
 		(form) => {

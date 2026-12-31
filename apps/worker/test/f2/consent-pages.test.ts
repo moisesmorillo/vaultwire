@@ -140,9 +140,10 @@ function expectDecisionForm(html: string): ParsedForm {
 	const form = onlyForm(html);
 	expect(form.method).toBe("post");
 	expect(form.action).toBe("/authorize/consent");
+	// Deny is the first submit control, so it is the default button of the form.
 	expect(submitButtons(form)).toEqual([
-		["decision", "approve"],
 		["decision", "deny"],
+		["decision", "approve"],
 	]);
 	const handles = form.controls.filter((control) => control.name === "handle");
 	expect(handles).toHaveLength(1);
@@ -429,12 +430,14 @@ async function errorOf(response: Response): Promise<{
 	status: number;
 	type: string | null;
 	cache: string | null;
+	vary: string | null;
 	body: string;
 }> {
 	return {
 		status: response.status,
 		type: response.headers.get("content-type"),
 		cache: response.headers.get("cache-control"),
+		vary: response.headers.get("vary"),
 		body: await response.text(),
 	};
 }
@@ -451,6 +454,7 @@ describe.each(PLAIN_ACCEPTS)(
 				status: 401,
 				type: "text/plain; charset=UTF-8",
 				cache: null,
+				vary: "Accept",
 				body: "Unauthorized",
 			});
 
@@ -468,6 +472,7 @@ describe.each(PLAIN_ACCEPTS)(
 				status: 400,
 				type: "text/plain; charset=UTF-8",
 				cache: null,
+				vary: "Accept",
 				body: "Invalid authorization request",
 			});
 
@@ -484,6 +489,7 @@ describe.each(PLAIN_ACCEPTS)(
 					status: 400,
 					type: "text/plain;charset=UTF-8",
 					cache: null,
+					vary: "Accept",
 					body: "Invalid authorization request",
 				},
 			);
@@ -501,6 +507,7 @@ describe.each(PLAIN_ACCEPTS)(
 				status: 400,
 				type: "text/plain;charset=UTF-8",
 				cache: "no-store",
+				vary: "Accept",
 				body: "Invalid authorization request",
 			});
 		});
@@ -527,6 +534,7 @@ describe.each(PLAIN_ACCEPTS)(
 				status: 401,
 				type: "text/plain; charset=UTF-8",
 				cache: null,
+				vary: "Accept",
 				body: "Unauthorized",
 			});
 
@@ -542,6 +550,7 @@ describe.each(PLAIN_ACCEPTS)(
 				status: 400,
 				type: "text/plain; charset=UTF-8",
 				cache: null,
+				vary: "Accept",
 				body: "Invalid consent decision",
 			});
 
@@ -559,6 +568,7 @@ describe.each(PLAIN_ACCEPTS)(
 				status: 400,
 				type: "text/plain; charset=UTF-8",
 				cache: null,
+				vary: "Accept",
 				body: "Invalid consent scopes",
 			});
 
@@ -572,6 +582,7 @@ describe.each(PLAIN_ACCEPTS)(
 				status: 400,
 				type: "text/plain; charset=UTF-8",
 				cache: null,
+				vary: "Accept",
 				body: "Invalid or expired consent",
 			});
 		});
@@ -600,6 +611,7 @@ describe.each(PLAIN_ACCEPTS)(
 				status: 400,
 				type: "text/plain;charset=UTF-8",
 				cache: null,
+				vary: "Accept",
 				body: "Invalid consent",
 			});
 
@@ -652,6 +664,67 @@ async function expectedCsp(
 		"frame-ancestors 'none'",
 	].join("; ");
 }
+
+describe("client name on the consent pages", () => {
+	it("shows a name without bidi or invisible characters on each variant", async () => {
+		const bindings = memoryEnv(env);
+		const name = "Claude\u202Etpurroc\u202C ok\u200B";
+		const web = await registerClient(bindings, WEB_REDIRECT, name);
+		const device = await registerClient(bindings, DEVICE_CALLBACK_URI, name);
+		const pages = [
+			await openConsent(bindings, {
+				clientId: web,
+				redirect: WEB_REDIRECT,
+				scope: "vault:read",
+				resource: `${ORIGIN}/mcp`,
+			}),
+			await openConsent(bindings, {
+				clientId: web,
+				redirect: WEB_REDIRECT,
+				scope: "memory:recall",
+				resource: `${ORIGIN}/memory`,
+				remote: REMOTE,
+			}),
+			await openConsent(bindings, {
+				clientId: web,
+				redirect: WEB_REDIRECT,
+				scope: "memory:recall",
+				resource: `${ORIGIN}/memory`,
+			}),
+			await openConsent(bindings, {
+				clientId: device,
+				redirect: DEVICE_CALLBACK_URI,
+				scope: "owner:memory",
+				resource: `${ORIGIN}/console`,
+			}),
+		];
+		expect(pages.map((page) => page.response.status)).toEqual([
+			200, 200, 400, 200,
+		]);
+		for (const page of pages) {
+			expect(page.html).toContain("<h1>Authorize Claudetpurroc ok?</h1>");
+			expect(page.html).not.toMatch(
+				/[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/,
+			);
+		}
+	});
+
+	it("shows the client ID of a client whose name has no visible character", async () => {
+		const bindings = vaultEnv();
+		const clientId = await registerClient(
+			bindings,
+			WEB_REDIRECT,
+			"\u202E\u200B",
+		);
+		const page = await openConsent(bindings, {
+			clientId,
+			redirect: WEB_REDIRECT,
+			scope: "vault:read",
+			resource: `${ORIGIN}/mcp`,
+		});
+		expect(page.html).toContain(`<h1>Authorize ${clientId}?</h1>`);
+	});
+});
 
 describe("consent page security headers", () => {
 	it("sends a strict policy beside the provider policy on a page with a form", async () => {
@@ -923,6 +996,7 @@ describe("consent errors for a browser navigation", () => {
 			status: 404,
 			type: "text/plain; charset=UTF-8",
 			cache: null,
+			vary: "Accept",
 			body: "404 Not Found",
 		});
 	});
@@ -958,6 +1032,7 @@ describe("entry errors before the consent routes", () => {
 					status: 503,
 					type: "text/plain;charset=UTF-8",
 					cache: "no-store",
+					vary: "Accept",
 					body: "Vault object name is not configured",
 				});
 		},
@@ -985,6 +1060,7 @@ describe("entry errors before the consent routes", () => {
 				status: 503,
 				type: "text/plain;charset=UTF-8",
 				cache: "no-store",
+				vary: "Accept",
 				body: "OAuth is not configured",
 			});
 	});
@@ -997,6 +1073,7 @@ describe("entry errors before the consent routes", () => {
 			status: 503,
 			type: "text/plain;charset=UTF-8",
 			cache: "no-store",
+			vary: null,
 			body: "Vault object name is not configured",
 		});
 		const unauthorized = await call(memoryEnv(env), "/owner/clients", {
@@ -1004,6 +1081,7 @@ describe("entry errors before the consent routes", () => {
 		});
 		expect(unauthorized.status).toBe(401);
 		expect(unauthorized.headers.get("content-type")).toContain("text/plain");
+		expect(unauthorized.headers.get("vary")).toBeNull();
 		expect(await unauthorized.text()).toBe("Unauthorized");
 	});
 });

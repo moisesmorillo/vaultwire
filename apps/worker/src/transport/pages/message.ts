@@ -65,7 +65,10 @@ export const KNOWN_MESSAGES: Readonly<Record<string, KnownMessage>> = {
 /** Plain body of a refused memory binding. The group is the reason identifier of the Vault. */
 const BINDING_REFUSED = /^Memory binding refused: ([a-z_]{1,64})$/;
 
-/** Longest plain body, in UTF-16 code units, that becomes a page. A longer body stays plain. */
+/**
+ * Longest plain body, in bytes, that the wrapper reads. Each known body is shorter. A longer
+ * body is not known, so the wrapper stops and passes the response through.
+ */
 const MESSAGE_LIMIT = 300;
 
 /** Values of one message page. */
@@ -110,12 +113,14 @@ export function renderMessagePage(view: MessagePageView): string {
 
 /**
  * Join two `Vary` values without a second copy of a header name. Names compare without
- * regard to case. The names of `current` come first, as the plain response wrote them.
+ * regard to case. The names of `current` come first, as the plain response wrote them. A
+ * `*` in `current` already covers each header, so it stays alone.
  */
 function mergeVary(current: string | null, added: string): string {
 	const names: string[] = [];
 	for (const name of `${current ?? ""},${added}`.split(",")) {
 		const trimmed = name.trim();
+		if (trimmed === "*") return "*";
 		if (
 			trimmed &&
 			!names.some((known) => known.toLowerCase() === trimmed.toLowerCase())
@@ -125,20 +130,68 @@ function mergeVary(current: string | null, added: string): string {
 	return names.join(", ");
 }
 
-/** Tell if a `Content-Type` value is plain text. */
+/**
+ * Tell if a `Content-Type` value has the media type `text/plain`, with or without
+ * parameters. A longer type name such as `text/plainx` is a different type.
+ */
 function isPlainText(contentType: string | null): boolean {
-	return (contentType ?? "").trim().toLowerCase().startsWith("text/plain");
+	return (
+		(contentType ?? "").split(";", 1)[0]?.trim().toLowerCase() === "text/plain"
+	);
+}
+
+/** Tell if the wrapper has a page for the plain body `text`: a known body or a known refusal. */
+function isKnownMessage(text: string): boolean {
+	return Object.hasOwn(KNOWN_MESSAGES, text) || BINDING_REFUSED.test(text);
+}
+
+/**
+ * Read the body of `response` as text when it has at most {@link MESSAGE_LIMIT} bytes.
+ * Returns null for a longer body, a body without bytes, or bytes that are not UTF-8. The
+ * function reads a copy and stops at the limit, so `response` keeps its complete body.
+ */
+async function readShortBody(response: Response): Promise<string | null> {
+	const declared = Number(response.headers.get("content-length") ?? "0");
+	if (declared > MESSAGE_LIMIT || response.body === null) return null;
+	const reader = response.clone().body?.getReader();
+	if (!reader) return null;
+	const bytes = new Uint8Array(MESSAGE_LIMIT);
+	let length = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		if (length + value.byteLength > MESSAGE_LIMIT) {
+			await reader.cancel();
+			return null;
+		}
+		bytes.set(value, length);
+		length += value.byteLength;
+	}
+	if (length === 0) return null;
+	try {
+		return new TextDecoder("utf-8", { fatal: true }).decode(
+			bytes.subarray(0, length),
+		);
+	} catch {
+		return null;
+	}
 }
 
 /**
  * Give a browser navigation a styled page in place of a plain-text error.
  *
- * The function changes a response only when each condition holds: the method is GET or POST,
- * the status is 400 through 599, the body is plain text of at most 300 code units, and the
- * `Accept` header strictly prefers HTML to plain text and to JSON. Each other response returns
- * as it is: the same object, or the same status, headers and body. The page keeps the status
- * and each header of the plain response, replaces the content type, and adds the page security
- * headers, `no-store` and its `Vary` names. It shows the same message, in the language of the request.
+ * A response is negotiable when the method is GET or POST, the status is 400 through 599 and
+ * the media type is exactly `text/plain`. Each other response returns as the same object.
+ *
+ * A negotiable response always gets `Accept` in its `Vary` header, so a shared cache does not
+ * give the plain body to a browser or the page to a tool. The function makes the page only
+ * when the `Accept` header strictly prefers HTML to plain text and to JSON, and the body is a
+ * known message or a known refusal reason. In each other case the client gets the original
+ * status, headers and body bytes. The function reads at most 300 bytes to decide.
+ *
+ * The page keeps the status and each header of the plain response, replaces the content type,
+ * and adds the page security headers, `no-store` and its `Vary` names. It shows the same
+ * message, in the language of the request.
  */
 export async function withMessagePage(
 	request: Request,
@@ -148,16 +201,23 @@ export async function withMessagePage(
 		(request.method !== "GET" && request.method !== "POST") ||
 		response.status < 400 ||
 		response.status > 599 ||
-		!isPlainText(response.headers.get("content-type")) ||
-		!prefersHtml(request.headers.get("accept"))
+		!isPlainText(response.headers.get("content-type"))
 	)
 		return response;
-	const text = await response.text();
-	if (text.length === 0 || text.length > MESSAGE_LIMIT)
-		return new Response(text, response);
 	const headers = new Headers(response.headers);
+	headers.set("vary", mergeVary(headers.get("vary"), "Accept"));
+	const text = prefersHtml(request.headers.get("accept"))
+		? await readShortBody(response)
+		: null;
+	if (text === null || !isKnownMessage(text))
+		return new Response(response.body, {
+			status: response.status,
+			statusText: response.statusText,
+			headers,
+		});
+	await response.body?.cancel();
 	headers.delete("content-length");
-	const vary = mergeVary(headers.get("vary"), `Accept, ${PREFERENCE_VARY}`);
+	const vary = mergeVary(headers.get("vary"), PREFERENCE_VARY);
 	for (const [name, value] of Object.entries(
 		pageHeaders({ cache: "no-store", images: true, vary }),
 	))

@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
 /** Synthetic server data of the rendered pages. A test accepts these values as they are. */
 const DATA = {
 	clientName: "Synthetic client",
+	clientId: "client-0001",
 	host: "service.test",
 	redirectUri: "https://client.test/callback",
 	requestedOn: "2026-11-07 21:30 UTC",
@@ -53,6 +54,7 @@ async function pagesIn(locale: LocaleId): Promise<Record<string, string>> {
 		locale,
 		theme: null,
 		clientName: DATA.clientName,
+		clientId: DATA.clientId,
 		host: DATA.host,
 		redirectUri: DATA.redirectUri,
 		requestedOn: DATA.requestedOn,
@@ -142,6 +144,17 @@ describe("page text catalog", () => {
 			expect(PAGE_TEXTS.en[known.message], wire).toBe(wire);
 		expect(PAGE_TEXTS.en.msgBindingRefused).toBe(
 			"Memory binding refused: {reason}",
+		);
+	});
+
+	it("uses one Spanish word for the scopes and the reviewed terms", () => {
+		const spanish = Object.values(PAGE_TEXTS.es).join("\n");
+		expect(spanish).not.toMatch(/alcance/i);
+		expect(spanish).not.toContain("interruptores de corte");
+		expect(spanish).toContain("interruptores de emergencia");
+		expect(PAGE_TEXTS.es.factScopes).toBe("Permisos");
+		expect(PAGE_TEXTS.es.scopeWriteText).toBe(
+			"Crear y editar notas. Este permiso por sí solo no permite eliminar notas.",
 		);
 	});
 

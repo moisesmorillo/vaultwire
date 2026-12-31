@@ -464,6 +464,7 @@ export function createAuthorizeHandler(): ExportedHandler<Env> {
 				renderConsentPage({
 					...readPagePreferences(context.req.raw.headers),
 					clientName: description.clientName,
+					clientId: description.clientId,
 					host: new URL(context.env.SERVICE_ORIGIN).host,
 					redirectUri: description.redirectUri,
 					requestedOn: null,
@@ -711,6 +712,7 @@ async function memoryConsentResponse(
 	const base = {
 		...readPagePreferences(request.headers),
 		clientName: description.clientName,
+		clientId: description.clientId,
 		host: new URL(configuration.origin).host,
 		redirectUri: description.redirectUri,
 		role,
@@ -924,6 +926,7 @@ async function ownerConsentResponse(
 		renderOwnerConsentPage({
 			...readPagePreferences(request.headers),
 			clientName: description.clientName,
+			clientId: description.clientId,
 			host: new URL(origin).host,
 			redirectUri: description.redirectUri,
 			requestedOn: null,

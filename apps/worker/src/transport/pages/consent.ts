@@ -4,6 +4,7 @@
  * @packageDocumentation
  */
 import { type IconName, iconSvg, type LocaleId } from "@vaultwire/ui";
+import { sanitizeClientName } from "@worker/application/client-names";
 import { escapeHtml } from "@worker/transport/pages/html";
 import { renderPage } from "@worker/transport/pages/shell";
 import {
@@ -18,8 +19,13 @@ export interface ConsentFrameView {
 	locale: LocaleId;
 	/** Identifier of a registered theme, or null for the system color scheme. */
 	theme: string | null;
-	/** Display name of the client. A client without a name shows its client ID. */
+	/**
+	 * Name that the client gives. It is not trusted. The page removes its control, bidi and
+	 * invisible characters before display.
+	 */
 	clientName: string;
+	/** Client ID. The page shows it when the name has no visible character. */
+	clientId: string;
 	/** Host of the service origin. */
 	host: string;
 	/** Redirect URI of the request, as the provider gives it. */
@@ -51,8 +57,14 @@ const VAULT_SCOPE_TEXTS: Readonly<
 /** Scope that each vault grant needs. The form sends it as a hidden field. */
 const MANDATORY_SCOPE = "vault:read";
 
-/** Scope that lets a client remove notes. The page marks it with a caution. */
+/** Scope that lets a client remove notes. Its row has a caution. */
 const DESTRUCTIVE_SCOPE = "vault:delete";
+
+/** Element ID of the heading that names the group of scope checkboxes. */
+const PERMISSIONS_ID = "vw-permissions";
+
+/** Element ID of the delete caution, which the Delete checkbox refers to. */
+const DELETE_CAUTION_ID = "vw-delete-caution";
 
 /** The one scope of the owner console. Its page offers no choice. */
 const OWNER_SCOPE = "owner:memory";
@@ -63,11 +75,24 @@ function fact(label: string, value: string): string {
 }
 
 /**
- * The two decision buttons. Approve is first in the document, as the form contract says.
- * Deny is first on screen and has the same size, so a refusal is as easy as an approval.
+ * The two decision buttons. Deny is first in the document and on screen, with the same size
+ * as Approve. A browser uses the first submit button when a person presses Enter in a field,
+ * so that default submission grants nothing. The focus order is the screen order.
  */
 function decisionButtons(locale: LocaleId): string {
-	return `<div class="vw-actions"><button class="vw-btn vw-btn--primary" name="decision" value="approve">${pageText(locale, "approve")}</button><button class="vw-btn vw-btn--outline vw-first" name="decision" value="deny">${pageText(locale, "deny")}</button></div>`;
+	return `<div class="vw-actions"><button class="vw-btn vw-btn--outline" name="decision" value="deny">${pageText(locale, "deny")}</button><button class="vw-btn vw-btn--primary" name="decision" value="approve">${pageText(locale, "approve")}</button></div>`;
+}
+
+/**
+ * Name of the client for display, as plain text. The name comes from the client, so the
+ * function removes control, bidi and invisible characters: a bidi override could show a name
+ * that the client did not send. A name without a visible character gives the client ID, with
+ * the same cleaning.
+ */
+function displayClientName(view: ConsentFrameView): string {
+	return (
+		sanitizeClientName(view.clientName) || sanitizeClientName(view.clientId)
+	);
 }
 
 /** The consent form around `fields`, with the hidden handle and the decision buttons. */
@@ -86,7 +111,8 @@ function renderConsentDocument(
 	body: string,
 ): string {
 	const { locale } = view;
-	const client = { client: view.clientName };
+	const name = displayClientName(view);
+	const client = { client: name };
 	const requestedOn =
 		view.requestedOn === null
 			? ""
@@ -95,47 +121,52 @@ function renderConsentDocument(
 		locale,
 		theme: view.theme,
 		title: pageTextPlain(locale, "consentTitle", client),
-		card: `<div class="vw-connectors" aria-hidden="true"><div class="vw-tile">${iconSvg(icon)}</div><div class="vw-bridge">${iconSvg("next")}</div><div class="vw-tile"><span class="vw-mark"></span></div></div><h1>${pageText(locale, "consentHeading", client)}</h1><p>${pageText(locale, "consentLead")}</p><dl class="vw-facts">${fact(pageText(locale, "factServer"), escapeHtml(view.host))}${fact(pageText(locale, "factApplication"), escapeHtml(view.clientName))}${fact(pageText(locale, "factRedirect"), `<code>${escapeHtml(view.redirectUri)}</code>`)}${requestedOn}</dl>${body}`,
+		card: `<div class="vw-connectors" aria-hidden="true"><div class="vw-tile">${iconSvg(icon)}</div><div class="vw-bridge">${iconSvg("next")}</div><div class="vw-tile"><span class="vw-mark"></span></div></div><h1>${pageText(locale, "consentHeading", client)}</h1><p>${pageText(locale, "consentLead")}</p><dl class="vw-facts">${fact(pageText(locale, "factServer"), escapeHtml(view.host))}${fact(pageText(locale, "factApplication"), escapeHtml(name))}${fact(pageText(locale, "factRedirect"), `<code>${escapeHtml(view.redirectUri)}</code>`)}${requestedOn}</dl>${body}`,
 		footnote: pageText(locale, "consentFooter"),
 	});
 }
 
-/** One row of the vault scope list. */
+/**
+ * One row of the vault scope list. The row of `vault:delete` has a caution inside it, and its
+ * checkbox refers to the caution, so a screen reader says the effect with the control.
+ */
 function vaultScopeRow(locale: LocaleId, scope: string): string {
 	const texts = Object.hasOwn(VAULT_SCOPE_TEXTS, scope)
 		? VAULT_SCOPE_TEXTS[scope]
 		: undefined;
 	const id = escapeHtml(scope);
 	const mandatory = scope === MANDATORY_SCOPE;
+	const destructive = scope === DESTRUCTIVE_SCOPE;
 	const control = mandatory
 		? `<input class="vw-check" type="checkbox" checked disabled><input type="hidden" name="scope" value="${id}">`
-		: `<input class="vw-check" type="checkbox" name="scope" value="${id}" checked>`;
+		: `<input class="vw-check" type="checkbox" name="scope" value="${id}" checked${destructive ? ` aria-describedby="${DELETE_CAUTION_ID}"` : ""}>`;
 	const required = mandatory
-		? `<em>${pageText(locale, "scopeRequired")}</em>`
+		? ` <em>${pageText(locale, "scopeRequired")}</em>`
 		: "";
 	const copy = texts
 		? `<b>${pageText(locale, texts.title)}${required}</b><small>${pageText(locale, texts.text)}</small>`
 		: `<b>${id}${required}</b>`;
-	return `<li><label class="vw-scope">${control}<span class="vw-scope-copy">${copy}</span><span class="vw-scope-id">${id}</span></label></li>`;
+	const caution = destructive
+		? `<p class="vw-caution" id="${DELETE_CAUTION_ID}">${pageText(locale, "deleteCaution")}</p>`
+		: "";
+	return `<li><label class="vw-scope">${control}<span class="vw-scope-copy">${copy}</span><span class="vw-scope-id">${id}</span></label>${caution}</li>`;
 }
 
 /**
  * Render the consent page of a vault request. `vault:read` is a hidden field with a checked,
  * disabled checkbox beside it, so the owner cannot clear it. Each other scope is its own
- * checkbox. A request for `vault:delete` adds a caution below the list.
+ * checkbox, checked at the start. The checkboxes are one group that the heading names. A
+ * request for `vault:delete` shows a caution in the Delete row.
  */
 export function renderConsentPage(view: ConsentPageView): string {
 	const { locale } = view;
-	const caution = view.scopes.includes(DESTRUCTIVE_SCOPE)
-		? `<p class="vw-caution">${pageText(locale, "deleteCaution")}</p>`
-		: "";
 	return renderConsentDocument(
 		view,
 		"key",
-		`<h2>${pageText(locale, "permissionsHeading")}</h2>${consentForm(
+		`<h2 id="${PERMISSIONS_ID}">${pageText(locale, "permissionsHeading")}</h2>${consentForm(
 			locale,
 			view.handle,
-			`<ul class="vw-scopes">${view.scopes.map((scope) => vaultScopeRow(locale, scope)).join("")}</ul>${caution}`,
+			`<fieldset class="vw-group" aria-labelledby="${PERMISSIONS_ID}"><ul class="vw-scopes">${view.scopes.map((scope) => vaultScopeRow(locale, scope)).join("")}</ul></fieldset>`,
 		)}`,
 	);
 }
