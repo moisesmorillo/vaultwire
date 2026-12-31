@@ -300,6 +300,266 @@ export const MeasurementResponseSchema = z
 	})
 	.strict();
 
+/**
+ * Bounds of the hourly measurement history. `hourMs` is the length of one UTC hour.
+ * `retentionHours` is 30 days: the server keeps, and a read answers, only the hours that start
+ * at most this many hours before the current hour. `clientsPerHour` is the largest count of
+ * clients that one hour names. The requests of each later client go into the `other` counts of
+ * that hour.
+ */
+export const MEASUREMENT_HISTORY_LIMITS = {
+	hourMs: 3_600_000,
+	retentionHours: 720,
+	clientsPerHour: 32,
+} as const;
+
+/**
+ * Inclusive upper bounds, in milliseconds, of the latency buckets of one hour, in ascending
+ * order. Bucket `i` counts the samples at most bound `i` and above bound `i - 1`. One more
+ * bucket follows the last bound and counts each longer sample.
+ */
+export const MEASUREMENT_HISTORY_LATENCY_BOUNDS_MS = [
+	5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 30_000,
+] as const;
+
+/** Count of latency buckets of one hour: one for each bound and one above the last bound. */
+const HISTORY_BUCKET_COUNT = MEASUREMENT_HISTORY_LATENCY_BOUNDS_MS.length + 1;
+
+/** REST and MCP request counts of one client in one UTC hour. */
+export const MeasurementHourClientSchema = z
+	.object({
+		client_id: ClientIdSchema,
+		requests_rest: CountSchema,
+		requests_mcp: CountSchema,
+	})
+	.strict();
+
+/** Sample counts of the latency buckets of one hour, in the order of the bounds. */
+const HistoryBucketCountsSchema = z
+	.array(CountSchema)
+	.length(HISTORY_BUCKET_COUNT);
+
+/** Durable field shape of one hour before the cross-field checks. */
+const MeasurementHourFieldsSchema = z
+	.object({
+		version: z.literal(1),
+		/** Start of the UTC hour, in Unix milliseconds. */
+		hour_start: TimestampSchema,
+		requests_rest: CountSchema,
+		requests_mcp: CountSchema,
+		clients: z
+			.array(MeasurementHourClientSchema)
+			.max(MEASUREMENT_HISTORY_LIMITS.clientsPerHour),
+		/** REST requests of the clients that came after the client bound was full. */
+		other_requests_rest: CountSchema,
+		/** MCP requests of the clients that came after the client bound was full. */
+		other_requests_mcp: CountSchema,
+		feed_sample_count: CountSchema,
+		/** Longest feed preparation of the hour in milliseconds. `null` without a sample. */
+		feed_max_ms: CountSchema.nullable(),
+		feed_bucket_counts: HistoryBucketCountsSchema,
+	})
+	.strict();
+
+/** Validated field values of one hour before the cross-field checks. */
+type MeasurementHourFields = z.infer<typeof MeasurementHourFieldsSchema>;
+
+/** Add an issue when the start, the client counts or the bucket counts of an hour disagree. */
+function validateMeasurementHour(
+	hour: MeasurementHourFields,
+	ctx: z.RefinementCtx,
+): void {
+	if (hour.hour_start % MEASUREMENT_HISTORY_LIMITS.hourMs !== 0)
+		ctx.addIssue({
+			code: "custom",
+			path: ["hour_start"],
+			message: "an hour must start at a whole UTC hour",
+		});
+	const clientIds = new Set(hour.clients.map((client) => client.client_id));
+	let rest = hour.other_requests_rest;
+	let mcp = hour.other_requests_mcp;
+	for (const client of hour.clients) {
+		rest += client.requests_rest;
+		mcp += client.requests_mcp;
+	}
+	if (
+		clientIds.size !== hour.clients.length ||
+		rest !== hour.requests_rest ||
+		mcp !== hour.requests_mcp
+	)
+		ctx.addIssue({
+			code: "custom",
+			path: ["clients"],
+			message: "client counts must be unique and add up to the hour counts",
+		});
+	let samples = 0;
+	for (const count of hour.feed_bucket_counts) samples += count;
+	if (
+		samples !== hour.feed_sample_count ||
+		(hour.feed_max_ms === null) !== (hour.feed_sample_count === 0)
+	)
+		ctx.addIssue({
+			code: "custom",
+			path: ["feed_bucket_counts"],
+			message: "bucket counts and the maximum must agree with the samples",
+		});
+}
+
+/**
+ * One UTC hour of observations, stored as one row of the `measurement_hours` table. The request
+ * counts of the named clients plus the `other` counts equal the hour counts. The bucket counts
+ * add up to the sample count. The schema refuses each other value.
+ */
+export const MeasurementHourSchema = MeasurementHourFieldsSchema.superRefine(
+	validateMeasurementHour,
+);
+
+/** Field shape of a history range before the range checks. */
+const MeasurementHistoryRangeFields = {
+	/** Start of the first hour of the range, in Unix milliseconds. */
+	from: TimestampSchema,
+	/** End of the range, in Unix milliseconds. The hour that starts here is not in the range. */
+	to: TimestampSchema,
+	/** `true` to get the counts of each client of each hour. */
+	include_clients: z.boolean(),
+} as const;
+
+/** Add an issue when a range is empty, reversed, inside an hour or longer than the retention. */
+function validateHistoryRange(
+	range: { from: number; to: number },
+	ctx: z.RefinementCtx,
+): void {
+	const { hourMs, retentionHours } = MEASUREMENT_HISTORY_LIMITS;
+	if (
+		range.from % hourMs !== 0 ||
+		range.to % hourMs !== 0 ||
+		range.from >= range.to ||
+		range.to - range.from > retentionHours * hourMs
+	)
+		ctx.addIssue({
+			code: "custom",
+			path: ["from"],
+			message: "a range must hold 1 through 720 whole UTC hours",
+		});
+}
+
+/**
+ * Range of one history read, as the application gets it: `from` inclusive and `to` exclusive,
+ * both at a whole UTC hour, with 1 through 720 hours between them.
+ */
+export const MeasurementHistoryRangeSchema = z
+	.object(MeasurementHistoryRangeFields)
+	.strict()
+	.superRefine(validateHistoryRange);
+
+/** Owner subject and range supplied to the Vault RPC of the history read. */
+export const OwnerMeasurementHistoryRequestSchema = z
+	.object({
+		owner_subject: OwnerSubjectSchema,
+		...MeasurementHistoryRangeFields,
+	})
+	.strict()
+	.superRefine(validateHistoryRange);
+
+/** A Unix millisecond time in decimal digits, without a sign, a space or a leading zero. */
+const HistoryTimeSchema = z
+	.string()
+	.regex(/^(?:0|[1-9]\d{0,14})$/)
+	.transform(Number);
+
+/**
+ * Query of `GET /owner/api/v1/measurements/history`. Each value is a decoded string. The result
+ * is a {@link MeasurementHistoryRangeSchema} value. `clients=1` asks for the counts of each
+ * client. An absent `clients`, or `clients=0`, leaves them out. An unknown name is refused.
+ */
+export const OwnerMeasurementHistoryQuerySchema = z
+	.object({
+		from: HistoryTimeSchema,
+		to: HistoryTimeSchema,
+		clients: z.enum(["0", "1"]).optional(),
+	})
+	.strict()
+	.transform(({ from, to, clients }) => ({
+		from,
+		to,
+		include_clients: clients === "1",
+	}))
+	.pipe(MeasurementHistoryRangeSchema);
+
+/** One hour that the server observed. An hour without an observation has no entry. */
+const MeasurementHistoryObservedHourSchema = z
+	.object({
+		hour_start: TimestampSchema,
+		status: z.literal("observed"),
+		requests_rest: CountSchema,
+		requests_mcp: CountSchema,
+		feed_latency: z
+			.object({
+				unit: z.literal("milliseconds"),
+				/** Count of successful feed preparations. Zero is an observed zero. */
+				sample_count: CountSchema,
+				/** Longest sample. `null` without a sample. */
+				max: CountSchema.nullable(),
+				/**
+				 * A value that the nearest-rank 95th percentile of the hour does not exceed: the
+				 * upper bound of its bucket, or the maximum when that is smaller. `null` without
+				 * a sample.
+				 */
+				p95_upper_bound: CountSchema.nullable(),
+				bucket_counts: HistoryBucketCountsSchema,
+			})
+			.strict(),
+		/** Counts of each named client. Present only when the read asked for clients. */
+		clients: z
+			.array(MeasurementHourClientSchema)
+			.max(MEASUREMENT_HISTORY_LIMITS.clientsPerHour)
+			.optional(),
+		/** Counts of the clients past the client bound. Present only with `clients`. */
+		other_clients: z
+			.object({ requests_rest: CountSchema, requests_mcp: CountSchema })
+			.strict()
+			.optional(),
+	})
+	.strict();
+
+/** One hour whose stored row is not valid. Its counts are unknown, not zero. */
+const MeasurementHistoryUnknownHourSchema = z
+	.object({
+		hour_start: TimestampSchema,
+		status: z.literal("unknown"),
+		reason: z.literal("invalid_state"),
+	})
+	.strict();
+
+/** One hour of the history answer: observed counts, or an explicit unknown state. */
+export const MeasurementHistoryHourSchema = z.discriminatedUnion("status", [
+	MeasurementHistoryObservedHourSchema,
+	MeasurementHistoryUnknownHourSchema,
+]);
+
+/**
+ * Owner-only answer of one history read. `hours` is in ascending order and holds only the hours
+ * of the range that have a stored row and that start at or after `retained_from`. An absent hour
+ * means that the server observed nothing in it, or no longer keeps it. It never means zero.
+ */
+export const MeasurementHistoryResponseSchema = z
+	.object({
+		from: TimestampSchema,
+		to: TimestampSchema,
+		hour_ms: z.literal(MEASUREMENT_HISTORY_LIMITS.hourMs),
+		retention_hours: z.literal(MEASUREMENT_HISTORY_LIMITS.retentionHours),
+		/** Start of the oldest hour that the server answers at the time of this read. */
+		retained_from: TimestampSchema,
+		client_limit: z.literal(MEASUREMENT_HISTORY_LIMITS.clientsPerHour),
+		latency_bucket_upper_bounds_ms: z
+			.array(CountSchema)
+			.length(MEASUREMENT_HISTORY_LATENCY_BOUNDS_MS.length),
+		hours: z
+			.array(MeasurementHistoryHourSchema)
+			.max(MEASUREMENT_HISTORY_LIMITS.retentionHours),
+	})
+	.strict();
+
 /** Validated provider-verified HTTP request observation for REST or MCP. */
 export type RequestObservation = z.infer<typeof RequestObservationSchema>;
 /** Validated successful feed preparation sample with millisecond duration. */
@@ -316,3 +576,23 @@ export type OwnerMeasurementsRequest = z.infer<
 export type ReadSlotRoute = z.infer<typeof ReadSlotRouteSchema>;
 /** Validated owner response with explicit unknown, stale, and coverage states. */
 export type MeasurementResponse = z.infer<typeof MeasurementResponseSchema>;
+/** Validated durable observations of one UTC hour. */
+export type MeasurementHour = z.infer<typeof MeasurementHourSchema>;
+/** Validated request counts of one client in one UTC hour. */
+export type MeasurementHourClient = z.infer<typeof MeasurementHourClientSchema>;
+/** Validated range of one history read. */
+export type MeasurementHistoryRangeRequest = z.infer<
+	typeof MeasurementHistoryRangeSchema
+>;
+/** Validated owner subject and range of one history read. */
+export type OwnerMeasurementHistoryRequest = z.infer<
+	typeof OwnerMeasurementHistoryRequestSchema
+>;
+/** Validated hour of the history answer. */
+export type MeasurementHistoryHour = z.infer<
+	typeof MeasurementHistoryHourSchema
+>;
+/** Validated owner answer of one history read. */
+export type MeasurementHistoryResponse = z.infer<
+	typeof MeasurementHistoryResponseSchema
+>;
