@@ -45,6 +45,9 @@ export const ICON_PATHS = {
 	edit: "M4 20h4L20 8l-4-4L4 16ZM14 6l4 4",
 	external: "M14 4h6v6M20 4 10 14M18 14v6H4V6h6",
 	back: "m15 5-7 7 7 7",
+	agent: "M12 3v3M5 6h14v13H5ZM9 11v2M15 11v2M9 16h6M2 11v4M22 11v4",
+	app: "M3 4h18v16H3ZM3 9h18M6 6.5h.1M9 6.5h.1",
+	devices: "M2 5h14v10H2ZM1 18h12M17 9h6v12h-6ZM20 18h.1",
 } as const;
 
 /** Name of one icon of {@link ICON_PATHS}. */
@@ -59,4 +62,70 @@ export const ICON_NAMES = Object.keys(ICON_PATHS) as IconName[];
  */
 export function iconSvg(name: IconName): string {
 	return `<svg class="vw-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${ICON_PATHS[name]}"/></svg>`;
+}
+
+/**
+ * Form of a client, for its icon. `phone`, `tablet` and `laptop` are forms of a device. `device`
+ * is a device whose name gives no form. `unknown` is a client without a kind.
+ */
+export type ClientForm =
+	| "phone"
+	| "tablet"
+	| "laptop"
+	| "device"
+	| "agent"
+	| "app"
+	| "unknown";
+
+/** The facts of a client that select its form: the kind from the server and the name. */
+export interface ClientFacts {
+	/** Kind that the server derived at consent. `null` for an unknown kind. */
+	readonly kind: "device" | "agent" | "app" | null;
+	/** Name of the client. It can be empty. */
+	readonly name: string;
+}
+
+/** Words of a device name that say the device is a tablet. The tablet words come first. */
+const TABLET_NAME = /ipad|tablet|tableta/i;
+
+/** Words of a device name that say the device is a phone. */
+const PHONE_NAME =
+	/iphone|phone|android|pixel|galaxy|m[oó]vil|celular|tel[eé]fono/i;
+
+/** Words of a device name that say the device is a laptop or a desktop computer. */
+const LAPTOP_NAME =
+	/mac|book|laptop|desktop|windows|linux|port[aá]til|ordenador|comput|\bpc\b/i;
+
+/**
+ * Give the form of a client. The kind selects `agent` and `app`. The server has no fact for the
+ * form of a device, so a word of the device name selects it, and a name without such a word
+ * gives `device`. A client without a kind gives `unknown`: its name is not a device name.
+ */
+export function clientForm(client: ClientFacts): ClientForm {
+	if (client.kind === null) return "unknown";
+	if (client.kind !== "device") return client.kind;
+	if (TABLET_NAME.test(client.name)) return "tablet";
+	if (PHONE_NAME.test(client.name)) return "phone";
+	if (LAPTOP_NAME.test(client.name)) return "laptop";
+	return "device";
+}
+
+/** Icon of each client form. */
+const FORM_ICONS: Readonly<Record<ClientForm, IconName>> = {
+	phone: "phone",
+	tablet: "tablet",
+	laptop: "laptop",
+	device: "devices",
+	agent: "agent",
+	app: "app",
+	unknown: "key",
+};
+
+/**
+ * Give the icon of a client. Each surface that draws a client uses this one function, so a
+ * client has the same icon in a table, in a detail and in the device rings. See
+ * {@link clientForm} for the rule.
+ */
+export function clientIcon(client: ClientFacts): IconName {
+	return FORM_ICONS[clientForm(client)];
 }

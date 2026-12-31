@@ -36,6 +36,12 @@ Each role becomes the custom property `--vw-<role>`. Hairlines and faint fills c
 
 Without a `data-vw-theme` attribute, a web page uses Nox on a dark system and Alba on a light system.
 
+## Lists
+
+`src/components/lists.css.ts` holds the list pattern of the console: the row table (`.vw-table--rows`), the detail window (`.vw-dialog--detail`), the paging control (`.vw-paging`) and the metric row (`.vw-metrics`) with its help text (`.vw-tip`). `DESIGN.md` gives the rules. The token `--vw-cell-x` is the inline padding that the table cells, the metrics and the paging control share.
+
+`clientIcon` in `src/icons.ts` selects the icon of a client, and `clientForm` gives the form behind it. The kind from the server selects the agent and the application icon. The server has no fact for the form of a device, so a word of the device name selects phone, tablet or laptop, and a name without such a word gets the neutral device icon. Each surface that draws a client uses this one function.
+
 ## Rules for component styles
 
 - Each class starts with `vw-`. Each state class starts with `is-`.

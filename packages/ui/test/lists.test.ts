@@ -1,0 +1,286 @@
+import { CONSOLE_CSS } from "@ui/bundles";
+import { COMPONENTS_CSS } from "@ui/components/index";
+import { LISTS_CSS } from "@ui/components/lists.css";
+import { clientForm, clientIcon, ICON_PATHS } from "@ui/icons";
+import { listRules, type StyleRule } from "@ui/scope";
+import { BASE_TOKENS_CSS } from "@ui/tokens.css";
+import { describe, expect, it } from "vitest";
+
+/** Rules of the list parts. */
+const rules = listRules(LISTS_CSS);
+
+/** Media condition of the phone layout. */
+const PHONE = "@media (max-width:700px)";
+
+/** Give the declarations of each rule with this selector, joined, for one condition or none. */
+function declarationsOf(selector: string, condition?: string): string {
+	return rules
+		.filter((rule) => rule.selector === selector)
+		.filter((rule) =>
+			condition
+				? rule.conditions.includes(condition)
+				: rule.conditions.length === 0,
+		)
+		.map((rule) => rule.declarations)
+		.join(";");
+}
+
+/** Tell if a rule is a part of the phone layout. */
+function onPhone(rule: StyleRule): boolean {
+	return rule.conditions.includes(PHONE);
+}
+
+describe("list parts in the component sheet", () => {
+	it("is a part of each bundle, before the fallback rules", () => {
+		expect(COMPONENTS_CSS).toContain(LISTS_CSS);
+		expect(COMPONENTS_CSS.indexOf(LISTS_CSS)).toBeLessThan(
+			COMPONENTS_CSS.indexOf("@supports not ((backdrop-filter"),
+		);
+		expect(CONSOLE_CSS).toContain(LISTS_CSS);
+	});
+
+	it("declares the one inline padding that the table cells and the metrics share", () => {
+		expect(BASE_TOKENS_CSS).toContain("--vw-cell-x:12px");
+		// The table cells of the system have this padding as a literal, which a test pins.
+		expect(COMPONENTS_CSS).toContain(".vw-table td{padding:13px 12px;");
+	});
+});
+
+describe("row table", () => {
+	it("marks a row that opens a detail with the pointer, a fill and the focus ring of the system", () => {
+		// The row has `vw-focusable`, which gives the pointer and the ring in the data rules.
+		expect(COMPONENTS_CSS).toContain(
+			".vw-table tbody tr.vw-focusable{cursor:pointer}",
+		);
+		expect(
+			declarationsOf(
+				".vw-table--rows tbody tr.vw-focusable:hover .vw-cell-head",
+			),
+		).toContain("background:var(--vw-wash)");
+		expect(
+			declarationsOf(".vw-table--rows tr.is-selected .vw-cell-head"),
+		).toContain("background:var(--vw-wash)");
+	});
+
+	it("keeps a control in a row on one line, and breaks only an identifier at any character", () => {
+		const anywhere = rules
+			.filter((rule) => rule.declarations.includes("overflow-wrap:anywhere"))
+			.map((rule) => rule.selector);
+		expect(anywhere).toEqual([".vw-table--rows .vw-fact--id"]);
+		expect(declarationsOf(".vw-table--rows .vw-cell-end")).toContain(
+			"white-space:nowrap",
+		);
+	});
+
+	it("hides the phone text and the spoken cell labels on a wide window", () => {
+		expect(declarationsOf(".vw-cell-label")).toBe("display:none");
+		expect(declarationsOf(".vw-only-phone")).toBe("display:none");
+	});
+
+	it("draws each row as a card of two lines on a phone, with no column removed", () => {
+		// The head stays for assistive technology.
+		expect(declarationsOf(".vw-table--rows thead", PHONE)).toContain(
+			"clip-path:inset(50%)",
+		);
+		const row = declarationsOf(".vw-table--rows tbody tr", PHONE);
+		expect(row).toContain("display:flex");
+		expect(row).toContain("flex-wrap:wrap");
+		// Line 1: the name fills the line, and the state is at its end.
+		expect(declarationsOf(".vw-table--rows .vw-cell-head", PHONE)).toContain(
+			"order:0;flex:1 1 0",
+		);
+		expect(declarationsOf(".vw-table--rows .vw-cell-end", PHONE)).toContain(
+			"order:1;flex:none",
+		);
+		// An empty part of the full width ends line 1.
+		expect(declarationsOf(".vw-table--rows tbody tr:before", PHONE)).toContain(
+			"order:2;flex:0 0 100%",
+		);
+		// Line 2: the facts in small text, each on one line, with a dot between two of them.
+		const fact = declarationsOf(".vw-table--rows .vw-fact", PHONE);
+		expect(fact).toContain("order:4");
+		expect(fact).toContain("font-size:var(--vw-text-sm)");
+		expect(fact).toContain("white-space:nowrap");
+		expect(
+			declarationsOf(".vw-table--rows .vw-fact~.vw-fact:before", PHONE),
+		).toContain("content:'·'");
+		// No rule of the phone layout removes a cell.
+		const hidden = rules
+			.filter(onPhone)
+			.filter((rule) => rule.declarations.includes("display:none"))
+			.map((rule) => rule.selector);
+		expect(hidden).toEqual([".vw-only-desk"]);
+	});
+
+	it("shows no label before a cell on a phone, and keeps each label for assistive technology", () => {
+		expect(LISTS_CSS).not.toContain("attr(data-label)");
+		const label = declarationsOf(".vw-cell-label", PHONE);
+		expect(label).toContain("position:absolute");
+		expect(label).toContain("clip-path:inset(50%)");
+		expect(label).not.toContain("display:none");
+		expect(declarationsOf(".vw-only-phone", PHONE)).toBe("display:inline");
+	});
+});
+
+describe("detail window", () => {
+	it("is a wide window in the center of a desktop, with a body that scrolls", () => {
+		const wide = declarationsOf(".vw-dialog.vw-dialog--detail");
+		expect(wide).toContain("width:min(980px,94vw)");
+		expect(wide).toContain("max-height:88dvh");
+		expect(wide).toContain("padding:0");
+		// A closed dialog must stay hidden, so the layout applies to an open one only.
+		expect(declarationsOf(".vw-dialog.vw-dialog--detail[open]")).toContain(
+			"display:flex",
+		);
+		expect(declarationsOf(".vw-dialog-body")).toContain("overflow:auto");
+		// It is not a panel at one side of the window.
+		expect(LISTS_CSS).not.toMatch(
+			/vw-dialog--detail[^{]*\{[^}]*(?:margin-left:auto|right:0)/,
+		);
+	});
+
+	it("fills the screen of a phone, inside the safe areas", () => {
+		const phone = declarationsOf(".vw-dialog.vw-dialog--detail", PHONE);
+		for (const part of [
+			"width:100vw",
+			"max-width:100vw",
+			"height:100dvh",
+			"max-height:100dvh",
+			"margin:0",
+			"border-radius:0",
+		])
+			expect(phone, part).toContain(part);
+		expect(declarationsOf(".vw-dialog-head", PHONE)).toContain(
+			"env(safe-area-inset-top)",
+		);
+		expect(declarationsOf(".vw-dialog-body", PHONE)).toContain(
+			"env(safe-area-inset-bottom)",
+		);
+	});
+});
+
+describe("paging control", () => {
+	it("keeps each button on one line and puts the size selector at the end", () => {
+		expect(declarationsOf(".vw-paging")).toContain("flex-wrap:wrap");
+		expect(declarationsOf(".vw-paging .vw-btn")).toContain(
+			"white-space:nowrap",
+		);
+		expect(declarationsOf(".vw-paging-size")).toContain("margin-left:auto");
+	});
+});
+
+describe("metric cards", () => {
+	it("aligns a metric with the text edge of a table cell", () => {
+		expect(declarationsOf(".vw-metric")).toContain(
+			"padding:14px var(--vw-cell-x) 15px",
+		);
+		expect(declarationsOf(".vw-paging")).toContain(
+			"padding-inline:var(--vw-cell-x)",
+		);
+	});
+
+	it("is a quiet row of facts, not a grid of decorated cards", () => {
+		const metric = declarationsOf(".vw-metric");
+		for (const decoration of [
+			"border",
+			"background",
+			"box-shadow",
+			"border-radius",
+		])
+			expect(metric, decoration).not.toMatch(
+				new RegExp(`(?:^|;)${decoration}[a-z-]*:`),
+			);
+		// One hairline above and below the row, as the stat grid has.
+		expect(declarationsOf(".vw-metrics")).toContain(
+			"border-block:1px solid var(--vw-hair)",
+		);
+		expect(declarationsOf(".vw-metric-value")).toContain(
+			"font-variant-numeric:tabular-nums",
+		);
+	});
+
+	it("opens the help text with the pointer, with the focus and with a touch", () => {
+		expect(declarationsOf(".vw-tip-text")).toContain("display:none");
+		for (const selector of [
+			".vw-tip:hover .vw-tip-text",
+			".vw-tip:focus-within .vw-tip-text",
+			".vw-tip.is-open .vw-tip-text",
+		])
+			expect(declarationsOf(selector), selector).toBe("display:block");
+		// Escape closes it while the pointer or the focus stays.
+		expect(declarationsOf(".vw-tip.is-closed .vw-tip-text")).toBe(
+			"display:none",
+		);
+		// The target of the button is 44 px, and its drawing is smaller.
+		expect(declarationsOf(".vw-tip-btn.vw-focusable:after")).toContain(
+			"inset:-9px",
+		);
+		expect(declarationsOf(".vw-tip-btn.vw-focusable")).toContain(
+			"width:26px;height:26px",
+		);
+	});
+
+	it("keeps the help text inside a phone window", () => {
+		expect(declarationsOf(".vw-tip-text")).toContain(
+			"max-width:min(300px,calc(100vw - 40px))",
+		);
+		// On a phone the text starts at the label edge, below the row of its metric.
+		expect(declarationsOf(".vw-metric .vw-tip-text", PHONE)).toBe(
+			"top:100%;left:var(--vw-cell-x);right:auto",
+		);
+	});
+
+	it("shows each metric as one row on a phone: the label at the left and the value at the right", () => {
+		expect(declarationsOf(".vw-metrics", PHONE)).toBe(
+			"grid-template-columns:minmax(0,1fr)",
+		);
+		const row = declarationsOf(".vw-metric", PHONE);
+		expect(row).toContain("grid-template-columns:minmax(0,1fr) auto");
+		expect(row).toContain("padding:6px var(--vw-cell-x)");
+		expect(declarationsOf(".vw-metric dd", PHONE)).toContain(
+			"text-align:right",
+		);
+	});
+});
+
+describe("client icon", () => {
+	it("has an icon for each form of a client", () => {
+		for (const name of ["agent", "app", "devices"] as const)
+			expect(ICON_PATHS[name], name).toBeTruthy();
+	});
+
+	it("selects the icon of an agent and of an application by the kind", () => {
+		expect(clientIcon({ kind: "agent", name: "Research agent" })).toBe("agent");
+		expect(clientIcon({ kind: "app", name: "Notes app" })).toBe("app");
+		// The kind decides, also when the name holds a device word.
+		expect(clientIcon({ kind: "agent", name: "Agent on a MacBook" })).toBe(
+			"agent",
+		);
+	});
+
+	it("selects the form of a device from its name, because the kind does not give it", () => {
+		const forms = [
+			["Obsidian · iPhone", "phone"],
+			["Obsidian · Pixel 9", "phone"],
+			["Teléfono de pruebas", "phone"],
+			["Obsidian · iPad", "tablet"],
+			["Reading tablet", "tablet"],
+			["Obsidian · MacBook Pro", "laptop"],
+			["Studio laptop", "laptop"],
+			["Portátil de pruebas", "laptop"],
+			["Obsidian · Windows", "laptop"],
+		] as const;
+		for (const [name, form] of forms) {
+			expect(clientForm({ kind: "device", name }), name).toBe(form);
+			expect(clientIcon({ kind: "device", name }), name).toBe(form);
+		}
+	});
+
+	it("gives a device without a known word the neutral device icon, and an unknown kind the key", () => {
+		expect(clientForm({ kind: "device", name: "Synthetic" })).toBe("device");
+		expect(clientIcon({ kind: "device", name: "" })).toBe("devices");
+		// A name is not trusted for a client without a kind.
+		expect(clientForm({ kind: null, name: "iPhone" })).toBe("unknown");
+		expect(clientIcon({ kind: null, name: "iPhone" })).toBe("key");
+	});
+});

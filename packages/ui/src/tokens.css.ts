@@ -39,6 +39,7 @@ export const INPUT_TOKEN_NAMES = [
  * `hair` is a hairline border. `edge` is the border of a form control, with a contrast of 3 or
  * more with the surface around it. `wash` is a faint fill and `ice` an accent-tinted fill.
  * `light-N` and `dark-N` are white and black at N percent opacity, for sheen and shadow.
+ * `cell-x` is the inline padding of a table cell, which a metric above a table also has.
  */
 export const BASE_TOKENS_CSS = [
 	"--vw-hair:color-mix(in srgb,var(--vw-fg) 14%,transparent)",
@@ -81,6 +82,7 @@ export const BASE_TOKENS_CSS = [
 	"--vw-ease:.15s",
 	"--vw-side-width:clamp(212px,17.5vw,274px)",
 	"--vw-tap:44px",
+	"--vw-cell-x:12px",
 ].join(";");
 
 /** Color declarations of one theme, without a selector. */
