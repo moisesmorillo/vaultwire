@@ -5,7 +5,7 @@
  * @packageDocumentation
  */
 import { useConsole } from "@console/context";
-import { formatUtcDateTime } from "@console/format";
+import { formatDateTime } from "@console/format";
 import { useChanges, useLive } from "@console/hooks";
 import { useTranslator } from "@console/i18n";
 import { kindText } from "@console/screens/records";
@@ -61,7 +61,7 @@ function ItemText({ item }: { item: ImportItem }): JSX.Element {
 							? translator.t(`import.destination.${item.hint}`)
 							: item.hint,
 						client: item.client,
-						time: formatUtcDateTime(translator, item.expires_at),
+						time: formatDateTime(translator, item.expires_at),
 					})}
 				</bdi>
 			</small>

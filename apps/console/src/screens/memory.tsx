@@ -5,7 +5,7 @@
  * @packageDocumentation
  */
 import { useConsole } from "@console/context";
-import { formatCount, formatUtcDateTime } from "@console/format";
+import { formatCount, formatDateTime } from "@console/format";
 import { type Changes, useChanges, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
 import { type MenuAction, RowMenu } from "@console/menu";
@@ -705,10 +705,10 @@ function Machines(props: { data: OwnerApiMemory; actions: Actions }) {
 									<span class="vw-cell-main">
 										{grant.last_used_at === null
 											? translator.t("common.never")
-											: formatUtcDateTime(translator, grant.last_used_at)}
+											: formatDateTime(translator, grant.last_used_at)}
 										<small>
 											{translator.t("memory.created", {
-												time: formatUtcDateTime(translator, grant.created_at),
+												time: formatDateTime(translator, grant.created_at),
 											})}
 										</small>
 									</span>
@@ -913,7 +913,7 @@ function Health(props: { data: OwnerApiMemory; actions: Actions }) {
 								</p>
 								<small>
 									{translator.t("memory.issues.firstSeen", {
-										time: formatUtcDateTime(translator, issue.first_seen),
+										time: formatDateTime(translator, issue.first_seen),
 									})}
 								</small>
 							</li>
@@ -937,7 +937,7 @@ function Health(props: { data: OwnerApiMemory; actions: Actions }) {
 								<small>
 									{translator.t("memory.conflicts.opened", {
 										project: projectPath(state, conflict.project_id),
-										time: formatUtcDateTime(translator, conflict.created_at),
+										time: formatDateTime(translator, conflict.created_at),
 									})}
 								</small>
 								<div class="vw-actions vw-actions--start">

@@ -317,6 +317,8 @@ export const TEXTS = defineCatalog(
 		"measure.range.30d": "30 days",
 		"measure.history.zone":
 			"Hours and days show in the time zone of this device.",
+		"measure.history.zone.owner":
+			"Hours and days show in the time zone of your Profile ({zone}).",
 		"measure.history.empty": "No data in this range yet",
 		"measure.history.empty.body":
 			"The service keeps one record for each hour with a request, for {days} days. The charts show here after the next request of a client.",
@@ -1172,6 +1174,8 @@ export const TEXTS = defineCatalog(
 			"measure.range.30d": "30 días",
 			"measure.history.zone":
 				"Las horas y los días se muestran en la zona horaria de este dispositivo.",
+			"measure.history.zone.owner":
+				"Las horas y los días se muestran en la zona horaria de tu Perfil ({zone}).",
 			"measure.history.empty": "Todavía no hay datos en este rango",
 			"measure.history.empty.body":
 				"El servicio guarda un registro por cada hora con solicitudes, durante {days} días. Las gráficas aparecen aquí después de la próxima solicitud de un cliente.",

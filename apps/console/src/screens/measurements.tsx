@@ -25,13 +25,13 @@ import {
 } from "@console/charts/time-chart";
 import { useConsole } from "@console/context";
 import {
-	DEVICE_TIME_ZONE,
+	chartTimeZone,
 	formatBytes,
 	formatCompact,
+	formatDateTime,
 	formatDuration,
 	formatLimit,
 	formatSpan,
-	formatUtcDateTime,
 	formatWhole,
 } from "@console/format";
 import { type Live, useLive } from "@console/hooks";
@@ -347,8 +347,9 @@ function HistoryCharts(props: {
 	const shown =
 		HISTORY_RANGES.find((range) => covers(data, range)) ?? props.range;
 	const size = RANGE_BIN_HOURS[shown];
-	// The one place that selects the time zone of the bins and of their labels.
-	const timeZone = DEVICE_TIME_ZONE;
+	// The one place that selects the time zone of the bins and of their labels: the time zone
+	// of the Profile, or the one of the device for an owner who saved none.
+	const { name: timeZone, saved } = chartTimeZone();
 	const bins = binSlots(
 		hourSlots(data.main),
 		size,
@@ -374,7 +375,11 @@ function HistoryCharts(props: {
 	return (
 		<>
 			{notice}
-			<p class="vw-note">{translator.t("measure.history.zone")}</p>
+			<p class="vw-note">
+				{saved
+					? translator.t("measure.history.zone.owner", { zone: timeZone })
+					: translator.t("measure.history.zone")}
+			</p>
 			<div class="vw-charts" aria-busy={!current}>
 				<RequestsChart bins={bins} size={size} timeZone={timeZone} />
 				<LatencyChart
@@ -560,7 +565,7 @@ function ClientsToday({ view, clients }: Day): JSX.Element {
 							const known = clients.get(client.client_id);
 							const name = nameOf(clients, client.client_id);
 							// The text is a day and a time, or one word for an absent time.
-							const [day, ...time] = formatUtcDateTime(
+							const [day, ...time] = formatDateTime(
 								translator,
 								client.last_feed_request_at,
 							).split(" ");
@@ -728,8 +733,8 @@ function Diagnostics({ view }: { view: MeasurementResponse }): JSX.Element {
 		to: number | null | undefined,
 	) =>
 		translator.t("measure.diag.span", {
-			from: formatUtcDateTime(translator, from),
-			to: formatUtcDateTime(translator, to),
+			from: formatDateTime(translator, from),
+			to: formatDateTime(translator, to),
 		});
 	const latency = view.feed_latency;
 	const facts: DiagnosticFact[] = [

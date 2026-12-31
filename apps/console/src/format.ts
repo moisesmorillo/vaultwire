@@ -225,16 +225,10 @@ export function formatTime(
 }
 
 /**
- * Earlier name of {@link formatDateTime}, from when each time was UTC. The Measurements, Memory
- * and Backups screens still call it. It follows the time zone of the owner.
+ * Earlier name of {@link formatDateTime}, from when each time was UTC. Only the Backups screen
+ * still calls it. It follows the time zone of the owner.
  */
 export const formatUtcDateTime = formatDateTime;
-
-/**
- * Earlier name of {@link formatTime}, from when each time was UTC. The Measurements screen still
- * calls it. It follows the time zone of the owner.
- */
-export const formatUtcTime = formatTime;
 
 /**
  * Give the short name of the time zone of the owner at an instant, such as `GMT-5`, `CEST` or
@@ -365,11 +359,22 @@ export function formatSpan(
 	});
 }
 
+/** The time zone of the hour labels and of the day bins of the charts. */
+export interface ChartTimeZone {
+	/** IANA name that this browser knows, so {@link formatHour} does not throw for it. */
+	readonly name: string;
+	/** True for the time zone that the owner saved. False for the time zone of the device. */
+	readonly saved: boolean;
+}
+
 /**
- * Time zone of the hour labels today: `undefined`, which is the time zone of the device. A
- * caller passes it to {@link formatHour}. A later task passes the time zone of the owner there.
+ * Give the time zone of the charts: the one that the owner saved, else the one of the device
+ * now. The name of the device time zone is explicit, so a device that moves to another zone
+ * gets new labels and new day bins.
  */
-export const DEVICE_TIME_ZONE: string | undefined = undefined;
+export function chartTimeZone(): ChartTimeZone {
+	return { name: ownerZone ?? deviceTimeZone(), saved: ownerZone !== null };
+}
 
 /** Texts of one hour of a chart, in one time zone. */
 export interface HourLabel {
@@ -389,7 +394,8 @@ const HOUR_FORMATS = new Map<
 
 /**
  * Give the label texts of the hour that starts at `value`, a Unix time in milliseconds. This is
- * the only function that makes an hour label, so it is the only place that selects a time zone.
+ * the only function that makes an hour label. Its caller gets the time zone from
+ * {@link chartTimeZone}.
  * `timeZone` is an IANA name, or `undefined` for the time zone of the device. Throws a
  * `RangeError` when the name is not a time zone.
  */
