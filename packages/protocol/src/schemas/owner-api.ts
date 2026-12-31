@@ -141,9 +141,15 @@ export const OwnerApiClientGrantsSchema =
 		client: OwnerClientSchema.nullable(),
 	}).strict();
 
-/** Query of the two paged client reads. */
+/**
+ * Query of the two paged client reads. `cursor` is a `next_cursor` of an earlier answer: `v1:`
+ * and a page offset. Each other text is refused, so a bad cursor is a request error and not a
+ * storage failure.
+ */
 export const OwnerApiPageQuerySchema = z
-	.object({ cursor: ClientPageCursorSchema.optional() })
+	.object({
+		cursor: ClientPageCursorSchema.regex(/^v1:(0|[1-9]\d{0,8})$/).optional(),
+	})
 	.strict();
 
 /**

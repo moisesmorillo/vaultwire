@@ -22,6 +22,7 @@ import {
 	OwnerApiMemoryImportSchema,
 	OwnerApiMemoryRecordsSchema,
 	OwnerApiMemorySchema,
+	OwnerApiRecordSelectionSchema,
 	OwnerApiRecordsDeletedSchema,
 } from "@vaultwire/protocol";
 import {
@@ -35,7 +36,6 @@ import {
 	type MemoryOwnerGateway,
 	type MemoryRecordEntry,
 	type MemoryRecordsView,
-	parseMemoryDeletion,
 } from "@worker/application/memory-owner";
 import type { Env } from "@worker/env";
 import {
@@ -471,13 +471,9 @@ export function registerOwnerMemoryApiRoutes(
 				const scope = typeof body.scope === "string" ? body.scope : "";
 				let view = await memory.readMemoryRecords(call.owner, scope);
 				if (!view) return apiRefusal.notFound();
-				const selection = parseMemoryDeletion({
-					scope: body.scope,
-					epoch: body.epoch,
-					items: body.items,
-				});
-				if (!selection || Object.keys(body).length !== 3)
-					return refuse("invalid_selection");
+				const parsed = OwnerApiRecordSelectionSchema.safeParse(body);
+				if (!parsed.success) return refuse("invalid_selection");
+				const selection: MemoryDeletion = parsed.data;
 				if (!fresh && repeatable && selectedRecords(view, selection)) {
 					await waitForOpenConfirm();
 					view = (await memory.readMemoryRecords(call.owner, scope)) ?? view;
