@@ -140,14 +140,39 @@ export async function serveOwnerApp(
 	});
 }
 
+/** The bare console root. Cloudflare Access does not cover it: its policy is for `/owner/*`. */
+export const OWNER_BARE_ROOT = "/owner";
+
+/** URL of the Overview. The bare root redirects to this fixed same-origin path. */
+export const OWNER_ROOT = "/owner/";
+
+/**
+ * Send the bare root to {@link OWNER_ROOT}, with the query of the request. A request for the
+ * bare root never has the Access assertion, so this answer does no Access check. It shows no
+ * owner data and no document: the redirect target does the check. `Location` is the fixed path
+ * and then the query, which starts with `?`, so no request input can change the host. The
+ * answer has no body and is not stored.
+ */
+export function redirectBareOwnerRoot(
+	context: Context<{ Bindings: Env }>,
+): Response {
+	return new Response(null, {
+		status: 302,
+		headers: {
+			location: `${OWNER_ROOT}${new URL(context.req.url).search}`,
+			"cache-control": "no-store",
+		},
+	});
+}
+
 /**
  * Page URLs of the console that every deployment has. They include the URLs of the retired
  * server pages, so an old link or bookmark opens the same subject in the application.
- * `/owner/measurements` is not here: its route also serves the measurement JSON.
+ * `/owner/measurements` is not here: its route also serves the measurement JSON. The bare
+ * `/owner` is not here: see {@link redirectBareOwnerRoot}.
  */
 export const OWNER_APP_PAGES = [
-	"/owner",
-	"/owner/",
+	OWNER_ROOT,
 	"/owner/appearance",
 	"/owner/activity",
 	"/owner/clients",
@@ -165,7 +190,8 @@ export const OWNER_APP_MEMORY_PAGES = [
 
 /**
  * Register the console document at each page URL and the two application files under
- * `/owner/assets/`. Each route needs the owner Access session. A memory page URL gives 404 when
+ * `/owner/assets/`. Each of these routes needs the owner Access session. The bare `/owner`
+ * answers `GET` and `HEAD` with a redirect to `/owner/` and needs no session. A memory page URL gives 404 when
  * `memoryEnabled` is false for the request, as the memory API does. A file path with another
  * digest gives 404, so an old document never gets a new file under an old name.
  */
@@ -173,6 +199,8 @@ export function registerOwnerAppRoutes(
 	app: Hono<{ Bindings: Env }>,
 	memoryEnabled: (env: Env, request: Request) => boolean,
 ): void {
+	// Hono answers `HEAD` from the `GET` route, without a body.
+	app.get(OWNER_BARE_ROOT, redirectBareOwnerRoot);
 	for (const page of OWNER_APP_PAGES) app.get(page, serveOwnerApp);
 	for (const page of OWNER_APP_MEMORY_PAGES)
 		app.get(page, async (context) => {
