@@ -80,7 +80,7 @@ Every route is under `/owner/api/v1` and answers JSON with `Cache-Control: no-st
 - A used, unknown or expired state gets `403 csrf_rejected`, and that request changes nothing. The refusal does not prove that no earlier copy of the request ran: the Worker consumes the state before the change runs. So the application does not send the change again. It treats the refusal as an unknown result. The same is true for `form_used` and `import_form_used`.
 - A `5xx` answer of a change does not say if the change ran, except `503 oauth_cleanup_unavailable` and `507 import_capacity`, which the Worker gives before the effect. A new `5xx` code that comes after an effect must not join that list.
 - A read with a `cursor` that is not a page cursor of this API, or with an unknown query name, gets `400 invalid_form`.
-- An error body is `{ "code", "message" }`. `import_capacity` adds `limit`. An unknown route gets `404 not_found` in JSON.
+- An error body is `{ "code", "message" }`. `import_capacity` adds `limit`. The `412 stale_revision` answer of `POST /preferences` adds `preferences`. An unknown route gets `404 not_found` in JSON.
 
 ## Routes
 
@@ -97,6 +97,8 @@ Every route is under `/owner/api/v1` and answers JSON with `Cache-Control: no-st
 | `GET /activity/{seq}` | One change and the state of its texts. `404 not_found` for a sequence that the feed does not hold |
 | `GET /measurements` | The body of `GET /owner/measurements?format=json` |
 | `GET /measurements/history?from=&to=&clients=` | The observations of 1 through 720 UTC hours, or 1 through 168 with `clients=1`. See "Hourly history" in [Service measurements API](measurements.md) |
+| `GET /preferences` | The stored theme, language and time zone with their revision. See "Preference routes" below |
+| `POST /preferences` | Body `{ "revision", "theme", "language", "time_zone" }`. Saves the three values at the observed revision. `412 stale_revision` with the current value for another revision |
 | `GET /exports?cursor=&limit=` | Completed snapshots with their download URL, failed exports and the time of the next scheduled export. Without `limit` the answer holds each completed snapshot, and a `cursor` gets `400 invalid_form`. With `limit` (`50` or `100`) `snapshots` is one page, newest first, and the answer also has `next_cursor`, `previous_cursor` and `completed`. `completed` is `{ "count", "bytes", "latest_created_at" }` for each completed export, not only for the page. `failed` is whole on each page |
 | `POST /exports` | Body `{}`. Starts an export and gives its state |
 | `GET /blob-gc` | The dry run and the collection state |
@@ -105,6 +107,30 @@ Every route is under `/owner/api/v1` and answers JSON with `Cache-Control: no-st
 A registry or Vault failure gets `503 unavailable`. The archive download stays at `GET /owner/exports/{epoch}/{created_at}/download`, outside the API, because it streams a file.
 
 The memory routes `/memory`, `/memory/actions`, `/memory/records` and `/memory/import` are in [Owner memory administration](owner-memory.md).
+
+## Preference routes
+
+The service stores three preferences of the owner, and each device of the owner reads the same value: the theme, the language and the time zone. The view options of one device (density, sidebar form, ring size and the other view options) stay in the browser and are not in this API. The schemas are in `packages/protocol/src/schemas/owner-preferences.ts`.
+
+| Member | Values |
+| --- | --- |
+| `revision` | A whole number from 0. `0` means that the owner never saved the preferences. Each saved change adds 1 |
+| `theme` | `nox`, `nova`, `argus`, `alba`, `rose-pine`, `rose-pine-dawn`, or `null` for the color scheme of the system |
+| `language` | `en`, `es`, or `auto` for the language of the browser |
+| `time_zone` | An IANA time zone name of at most 64 characters, for example `Europe/Madrid` or `UTC`, or `null` for the time zone of the device |
+
+`GET /preferences` gives the four members. A Vault without a saved value gives `{ "revision": 0, "theme": null, "language": "auto", "time_zone": null }`. The read writes nothing and sets no cookie. A query name gets `400 invalid_form`.
+
+`POST /preferences` needs the four members. `revision` is the revision that the owner read.
+
+- `200`: the saved value with the new revision. The Vault compares the revision and stores the value in one transaction.
+- `400 invalid_form`: a member is absent, a value is not in the table, the body has another member, or the runtime of the Worker does not know the time zone name. The Worker checks the name with `Intl.DateTimeFormat`, so an alias such as `Asia/Kolkata` is valid and an offset such as `+01:00` is not. The Worker gives this refusal before it consumes the CSRF state. An absent member never removes a stored value.
+- `412 stale_revision`: the stored revision is not the sent one. Nothing changed. The body is `{ "code", "message", "preferences" }`, where `preferences` is the current stored value. As for each other `412` of a change, this proves only that this request changed nothing: an earlier copy of the same request possibly ran.
+- `403 forbidden`: the Vault refused the subject. `503 unavailable`: the Vault failed. The `503` does not say if the change ran.
+
+A saved change also sets the two cookies that the pages without script read (the consent page, `/` and `/open`): `vw-theme` with the theme and `vw-locale` with the language, each with `Path=/; Max-Age=31536000; SameSite=Lax; Secure`. The theme `null` and the language `auto` remove their cookie, and those pages then follow the system color scheme and the `Accept-Language` header. The cookies are not `HttpOnly`, as before, because the console also writes them. Another device gets the cookies when it saves a change, or when its console writes them from the stored value.
+
+The Worker keeps the preferences as one JSON value in the `meta` table of the Vault, under the key `owner_preferences_v1`. A stored value that does not decode reads as the defaults at revision 0, and a stored member that a later release does not accept reads as its default. A stored time zone that the runtime no longer knows reads as `null`. No such read is an error, and no read repairs the stored value.
 
 ## Activity routes
 
