@@ -6,6 +6,7 @@ import type {
 	AdmissionRoute,
 	AuthorizationContext,
 	BlobAuthorizationResult,
+	BlobGcCleanup,
 	BlobGcPreview,
 	BlobGcStatus,
 	ClientKind,
@@ -82,6 +83,8 @@ import {
 	RenameClientRequestSchema,
 	RequestObservationSchema,
 	RevokeClientRequestSchema,
+	type StorageUsage,
+	StorageUsageSchema,
 	TransferGrantIssueRequestSchema,
 } from "@vaultwire/protocol";
 import { AdmissionDenied } from "@worker/application/admission";
@@ -144,6 +147,7 @@ import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { R2PackedArchiveStore } from "@worker/infrastructure/r2/packed-export";
 import { SqliteAdmissionAuthority } from "@worker/infrastructure/sqlite/admission";
 import { SqliteBlobGcStore } from "@worker/infrastructure/sqlite/blob-gc";
+import { SQLITE_CAPACITY_LIMITS } from "@worker/infrastructure/sqlite/capacity";
 import { SqliteClientRegistry } from "@worker/infrastructure/sqlite/clients";
 import { SqliteMeasurementHistoryStore } from "@worker/infrastructure/sqlite/measurement-history";
 import { SqliteMeasurementsStore } from "@worker/infrastructure/sqlite/measurements";
@@ -181,6 +185,9 @@ function nativeReadFailure(error: unknown): {
 	throw error;
 }
 
+/** Fixed log text of a refused blob cleanup. It holds no stored data. */
+const BLOB_GC_REFUSED_LOG =
+	"blob cleanup refused: this is not the configured vault object";
 /** Delay between bounded maintenance batches after an alarm finds more work. */
 const RETENTION_CONTINUATION_MS = 60_000;
 /**
@@ -295,6 +302,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly packedExportService: PackedExportService;
 	/** Marks unreachable blobs before bounded R2 deletion and publication-fence changes. */
 	private readonly blobGcService: BlobGcService;
+	/** Cleanup facts of the blob collection, in the SQLite store. */
+	private readonly blobGcStore: SqliteBlobGcStore;
 	/** Signed one-use attachment transfer grants (schema 14), keyed by token hash. */
 	private readonly transferGrants: SqliteTransferGrants;
 	/** Folder-guide configuration, parsed once from `MCP_FOLDER_GUIDE_NAME` at construction. */
@@ -429,6 +438,7 @@ export class Vault extends DurableObject<Env> {
 		);
 		const blobGcRepository = new SqliteBlobGcStore(ctx.storage);
 		blobGcRepository.markInterruptedDeleteUnknown();
+		this.blobGcStore = blobGcRepository;
 		this.blobGcService = new BlobGcService(
 			blobGcRepository,
 			new R2BlobGcStore(env.R2_BUCKET),
@@ -437,8 +447,11 @@ export class Vault extends DurableObject<Env> {
 			const alarm = await ctx.storage.getAlarm();
 			const exportPending = await this.packedExportService.hasPending();
 			const gcStatus = await this.blobGcService.status();
+			// An object that is not the configured one never continues a run.
 			const gcPending =
-				gcStatus.phase !== "idle" && gcStatus.delete_state === "idle";
+				this.isConfiguredVault() &&
+				gcStatus.phase !== "idle" &&
+				gcStatus.delete_state === "idle";
 			const memoryPending = this.mutationCoordinator.memoryReconcilePending();
 			const workPending =
 				exportPending ||
@@ -463,7 +476,9 @@ export class Vault extends DurableObject<Env> {
 
 	/**
 	 * Run one retention ({@link runRetentionBatch}), export, blob-GC, memory reconcile and memory
-	 * index batch, then schedule continuation or the next nightly cycle. The memory index batch
+	 * index batch, then schedule continuation or the next nightly cycle. The alarm starts no
+	 * blob-GC run. It only continues a run that the owner started, and only in the configured
+	 * Vault object ({@link continueBlobGc}). The memory index batch
 	 * runs last, so it never delays the other work. Its next time ({@link MemoryIndexSchedule}) can bring the alarm earlier: at
 	 * least one second from now, or 60 seconds after a failed call. An event that runs while a
 	 * batch waits, such as a capture, can request its own alarm. The schedule never delays that
@@ -475,9 +490,7 @@ export class Vault extends DurableObject<Env> {
 		try {
 			const retentionMore = this.runRetentionBatch(now);
 			const exportsPending = await this.packedExportService.runBatch();
-			const gcStatus = await this.blobGcService.collectBatch();
-			const gcMore =
-				gcStatus.phase !== "idle" && gcStatus.delete_state === "idle";
+			const gcMore = await this.continueBlobGc();
 			const memoryMore = this.mutationCoordinator.reconcileMemoryBatch();
 			const indexDue = await this.runMemoryIndexBatch();
 			const next = exportsPending
@@ -594,31 +607,125 @@ export class Vault extends DurableObject<Env> {
 		return this.packedExportService.getDownload(`${epoch}:${createdAt}`);
 	}
 
-	/** Preview reclaimable blobs without creating or changing durable collection marks. */
+	/**
+	 * Tell if this object is the Vault object of the configured name. Each Vault object of the
+	 * namespace uses one blob bucket without a prefix for each object, and an object knows only
+	 * its own references. So only the configured object may list, mark or delete blobs: another
+	 * object, such as one from before a rename, would remove blobs that the configured one needs.
+	 * Without a configured name, no object is the configured one.
+	 */
+	private isConfiguredVault(): boolean {
+		const name = this.env.VAULT_OBJECT_NAME;
+		if (!name) return false;
+		return this.ctx.id.equals(this.env.VAULTS.idFromName(name));
+	}
+
+	/**
+	 * Tell if this object may run blob cleanup ({@link isConfiguredVault}). A refusal logs a
+	 * fixed text. The caller then reads no inventory, writes no mark and deletes nothing.
+	 */
+	private blobGcAllowed(): boolean {
+		if (this.isConfiguredVault()) return true;
+		console.warn(BLOB_GC_REFUSED_LOG);
+		return false;
+	}
+
+	/**
+	 * Continue a blob-GC run from the alarm by one bounded batch, and tell if the run needs
+	 * another alarm. It starts no run. An object that is not the configured one runs no batch
+	 * and gives `false`. It logs the refusal only when it holds a run, so an idle object stays
+	 * quiet.
+	 */
+	private async continueBlobGc(): Promise<boolean> {
+		if (!this.isConfiguredVault()) {
+			if ((await this.blobGcService.status()).phase !== "idle")
+				console.warn(BLOB_GC_REFUSED_LOG);
+			return false;
+		}
+		const status = await this.blobGcService.collectBatch();
+		return status.phase !== "idle" && status.delete_state === "idle";
+	}
+
+	/**
+	 * Preview reclaimable blobs without creating or changing durable collection marks. `null`
+	 * for another subject and in an object that is not the configured one.
+	 */
 	async previewBlobGc(ownerSubject: string): Promise<BlobGcPreview | null> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
+		if (!this.blobGcAllowed()) return null;
 		return this.blobGcService.preview();
 	}
 
-	/** Return the verified owner's current durable collection phase and mark totals. */
+	/**
+	 * Return the verified owner's current durable collection phase and mark totals. `null` for
+	 * another subject and in an object that is not the configured one.
+	 */
 	async readBlobGcStatus(ownerSubject: string): Promise<BlobGcStatus | null> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
+		if (!this.blobGcAllowed()) return null;
 		return this.blobGcService.status();
 	}
 
 	/**
 	 * Start or continue one explicitly confirmed collection batch and request its next alarm. An
-	 * earlier pending alarm, such as one for the memory index, stays.
+	 * earlier pending alarm, such as one for the memory index, stays. `null` for another subject
+	 * and in an object that is not the configured one, which starts and continues nothing.
 	 */
 	async collectBlobGcBatch(ownerSubject: string): Promise<BlobGcStatus | null> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
+		if (!this.blobGcAllowed()) return null;
 		const status = await this.blobGcService.startBatch();
 		if (status.phase !== "idle" && status.delete_state === "idle")
 			await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
 		return status;
+	}
+
+	/**
+	 * Give the verified owner the cleanup facts and what uses the storage. Gives `null` to
+	 * another subject. The read changes no row.
+	 *
+	 * The database size and the attachment size come from the measurement read, and each is
+	 * `null` when that read does not know it. The limits are the capacity limits of this
+	 * service. The backups are each completed export that the store recorded, or `null` when
+	 * that read fails.
+	 */
+	async readStorageFacts(
+		ownerSubject: string,
+	): Promise<{ cleanup: BlobGcCleanup; usage: StorageUsage } | null> {
+		if (!this.isConfiguredOwner(ownerSubject)) return null;
+		await this.initialization;
+		const storage = this.measurementStore.readStorage();
+		/** The observed value, or `null` for an unknown one. */
+		const observed = (value: (typeof storage)["database_bytes"]) =>
+			value.status === "observed" ? value.value : null;
+		let backups: StorageUsage["backups"] = null;
+		try {
+			// The totals cover each completed export. The page of one row is not used.
+			const page = await this.packedExportService.listPage({
+				limit: 1,
+				offset: 0,
+			});
+			backups = { count: page.count, bytes: page.bytes };
+		} catch {
+			console.warn("storage use could not read the backups");
+		}
+		return {
+			cleanup: await this.blobGcStore.cleanup(),
+			usage: StorageUsageSchema.parse({
+				database: {
+					bytes: observed(storage.database_bytes),
+					limit_bytes: SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
+				},
+				attachments: {
+					bytes: observed(storage.referenced_blob_bytes),
+					warning_bytes: SQLITE_CAPACITY_LIMITS.blobAlertBytes,
+				},
+				backups,
+			}),
+		};
 	}
 
 	/** Match the verified Access subject to the one configured owner identity. */

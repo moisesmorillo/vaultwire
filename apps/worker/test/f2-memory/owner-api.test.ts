@@ -1051,6 +1051,85 @@ describe("owner console API for measurements, backups and storage", () => {
 		}
 	});
 
+	it("adds the cleanup facts and the storage use to the blob collection read", async () => {
+		const assertion = await ownerAssertion();
+		const registry = fakeRegistry();
+		const status = {
+			phase: "idle" as const,
+			marked_count: 0,
+			marked_bytes: 0,
+			delete_state: "idle" as const,
+			failure: null,
+		};
+		const facts = {
+			cleanup: {
+				run: null,
+				last: {
+					finished_at: 1_800_000_000_000,
+					freed_count: 24,
+					freed_bytes: 1_280,
+				},
+			},
+			usage: {
+				database: { bytes: 1_000, limit_bytes: 2_000 },
+				attachments: { bytes: 300, warning_bytes: 4_000 },
+				backups: { count: 2, bytes: 90 },
+			},
+		};
+		/** Read the blob collection through a handler whose facts come from `read`. */
+		const readWith = (
+			read: (subject: string) => Promise<typeof facts | null>,
+		) =>
+			direct(
+				createOwnerHandler(
+					() => registry as unknown as ClientRegistryGateway,
+					undefined,
+					undefined,
+					() => ({
+						preview: async () => ({ count: 2, bytes: 17 }),
+						status: async () => status,
+						collect: async () => status,
+						facts: read,
+					}),
+				),
+				"/owner/api/v1/blob-gc",
+				{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+			);
+		const subjects: string[] = [];
+		const full = await readWith(async (subject) => {
+			subjects.push(subject);
+			return facts;
+		});
+		expect(full.status).toBe(200);
+		expect(OwnerApiBlobGcSchema.parse(await full.json())).toEqual({
+			preview: { count: 2, bytes: 17 },
+			status,
+			...facts,
+		});
+		expect(subjects).toEqual(["synthetic-owner"]);
+
+		// The facts are an addition: their failure keeps the inventory and the state.
+		const partial = await readWith(async () => {
+			throw new Error("synthetic failure");
+		});
+		expect(partial.status).toBe(200);
+		expect(await partial.json()).toEqual({
+			preview: { count: 2, bytes: 17 },
+			status,
+		});
+
+		expect((await readWith(async () => null)).status).toBe(403);
+		// Facts outside the contract never leave the service.
+		const invalid = await readWith(
+			async () => ({ ...facts, usage: {} }) as unknown as typeof facts,
+		);
+		expect(invalid.status).toBe(200);
+		expect(await invalid.json()).toEqual({
+			preview: { count: 2, bytes: 17 },
+			status,
+		});
+	});
+
 	it("does not answer a lost collection result with a refusal that proves no change", async () => {
 		const assertion = await ownerAssertion();
 		const registry = fakeRegistry();

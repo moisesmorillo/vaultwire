@@ -4,8 +4,12 @@ import {
 	runDurableObjectAlarm,
 	runInDurableObject,
 } from "cloudflare:test";
+import type { BlobGcObjectStore } from "@worker/application/blob-gc";
 import { Vault } from "@worker/infrastructure/durable-object/vault";
-import { changeLogicalPayloadBytes } from "@worker/infrastructure/sqlite/capacity";
+import {
+	changeLogicalPayloadBytes,
+	SQLITE_CAPACITY_LIMITS,
+} from "@worker/infrastructure/sqlite/capacity";
 import { describe, expect, it, vi } from "vitest";
 
 /** Milliseconds in one retention day for the alarm continuation fixture. */
@@ -81,6 +85,15 @@ function seedExpiredFeed(
 	);
 }
 
+/**
+ * Give a Vault object under a new name, with that name. Blob cleanup runs only in the object of
+ * the configured name, so a test of cleanup sets `VAULT_OBJECT_NAME` of the instance to it.
+ */
+function configuredVault(): { stub: DurableObjectStub<Vault>; name: string } {
+	const name = `vault-${crypto.randomUUID()}`;
+	return { stub: env.VAULTS.get(env.VAULTS.idFromName(name)), name };
+}
+
 /** Install local service fakes that return selected alarm work states. */
 function setAlarmWork(
 	instance: object,
@@ -101,6 +114,8 @@ function setAlarmWork(
 		reconcileMemoryBatch: () => work.memoryMore ?? false,
 		memoryReconcilePending: () => work.memoryMore ?? false,
 	});
+	// These tests are about alarm times. The identity guard of blob cleanup has its own test.
+	Reflect.set(instance, "isConfiguredVault", () => true);
 	Reflect.set(instance, "blobGcService", {
 		collectBatch: async () => ({
 			phase: work.gcMore ? "marking" : "idle",
@@ -462,6 +477,8 @@ describe("Vault retention alarm lifecycle", () => {
 			const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 			await runInDurableObject(stub, async (instance, state) => {
 				Reflect.set(instance, "env", { ...env, OWNER_SUBJECT: "owner" });
+				// This test is about the alarm time. The identity guard has its own test.
+				Reflect.set(instance, "isConfiguredVault", () => true);
 				Reflect.set(instance, "blobGcService", {
 					startBatch: async () => ({ phase: "marking", delete_state: "idle" }),
 				});
@@ -630,6 +647,182 @@ describe("Vault retention alarm lifecycle", () => {
 					)
 					.toArray(),
 			).toEqual([{ value: "changes" }, { value: "0" }]);
+		});
+	});
+
+	it("removes nothing from the shared bucket in a Vault object that is not the configured one", async () => {
+		const { stub: current, name } = configuredVault();
+		const other = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const needed = "c3".repeat(32);
+		const unused = "d4".repeat(32);
+		await env.R2_BUCKET.put(`blobs/${needed}`, "needed");
+		await env.R2_BUCKET.put(`blobs/${unused}`, "unused");
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		try {
+			// Only the current object knows the revision that needs the blob.
+			await runInDurableObject(current, async (_instance, state) => {
+				state.storage.sql.exec(
+					"INSERT INTO revisions(path,rev,hash,size,kind,blob_hash,deleted,origin,at) VALUES ('needed.pdf',1,?,6,'blob',?,0,'fixture',?)",
+					needed,
+					needed,
+					Date.now(),
+				);
+			});
+			await runInDurableObject(other, async (instance, state) => {
+				// The other object has the same owner and the same bucket, and another id.
+				Reflect.set(instance, "env", {
+					...env,
+					OWNER_SUBJECT: "owner",
+					VAULT_OBJECT_NAME: name,
+				});
+				const service = Reflect.get(instance, "blobGcService") as object;
+				const bucket = Reflect.get(service, "objects") as BlobGcObjectStore;
+				const list = vi.spyOn(bucket, "list");
+				const remove = vi.spyOn(bucket, "delete");
+
+				// A forced start and a read of the inventory do nothing.
+				expect(await instance.collectBlobGcBatch("owner")).toBeNull();
+				expect(await instance.previewBlobGc("owner")).toBeNull();
+				expect(await instance.readBlobGcStatus("owner")).toBeNull();
+				expect(
+					state.storage.sql
+						.exec("SELECT value FROM meta WHERE key='blob_gc_phase'")
+						.toArray(),
+				).toEqual([{ value: "idle" }]);
+
+				// A run that this object holds from an earlier version does not continue: not in
+				// the selection phase, and not in the removal phase with a mark of the needed blob.
+				state.storage.sql.exec(
+					"UPDATE meta SET value = 'marking' WHERE key = 'blob_gc_phase'",
+				);
+				state.storage.sql.exec(
+					"UPDATE meta SET value = '11111111-1111-4111-8111-111111111111' WHERE key = 'blob_gc_run_id'",
+				);
+				await state.storage.deleteAlarm();
+				const before = Date.now();
+				await instance.alarm();
+				// The refused run asks for no continuation alarm.
+				expect([
+					expectedNextNightlyDeadline(before),
+					expectedNextNightlyDeadline(Date.now()),
+				]).toContain(await state.storage.getAlarm());
+				state.storage.sql.exec(
+					"UPDATE meta SET value = 'deleting' WHERE key = 'blob_gc_phase'",
+				);
+				state.storage.sql.exec(
+					"INSERT INTO blob_gc(hash,size,marked_at) VALUES (?,6,1)",
+					needed,
+				);
+				await state.storage.deleteAlarm();
+				await instance.alarm();
+				expect(await instance.collectBlobGcBatch("owner")).toBeNull();
+
+				expect(list).not.toHaveBeenCalled();
+				expect(remove).not.toHaveBeenCalled();
+				expect(
+					state.storage.sql.exec("SELECT hash FROM blob_gc").toArray(),
+				).toEqual([{ hash: needed }]);
+			});
+			expect(await env.R2_BUCKET.head(`blobs/${needed}`)).not.toBeNull();
+			expect(await env.R2_BUCKET.head(`blobs/${unused}`)).not.toBeNull();
+			expect(warn).toHaveBeenCalledWith(
+				"blob cleanup refused: this is not the configured vault object",
+			);
+
+			// The configured object runs the cleanup: it keeps the needed blob.
+			await runInDurableObject(current, async (instance) => {
+				Reflect.set(instance, "env", {
+					...env,
+					OWNER_SUBJECT: "owner",
+					VAULT_OBJECT_NAME: name,
+				});
+				for (let step = 0; step < 3; step += 1)
+					await instance.collectBlobGcBatch("owner");
+				expect(await instance.readBlobGcStatus("owner")).toMatchObject({
+					phase: "idle",
+				});
+			});
+			expect(await env.R2_BUCKET.head(`blobs/${needed}`)).not.toBeNull();
+			expect(await env.R2_BUCKET.head(`blobs/${unused}`)).toBeNull();
+		} finally {
+			warn.mockRestore();
+			await env.R2_BUCKET.delete([`blobs/${needed}`, `blobs/${unused}`]);
+		}
+	});
+
+	it("refuses blob cleanup when no vault object name is configured", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (instance) => {
+			Reflect.set(instance, "env", {
+				...env,
+				OWNER_SUBJECT: "owner",
+				VAULT_OBJECT_NAME: "",
+			});
+			const warn = vi
+				.spyOn(console, "warn")
+				.mockImplementation(() => undefined);
+			try {
+				expect(await instance.collectBlobGcBatch("owner")).toBeNull();
+			} finally {
+				warn.mockRestore();
+			}
+		});
+	});
+
+	it("starts no cleanup from an alarm, at the nightly time too", async () => {
+		const { stub, name } = configuredVault();
+		const unused = "e5".repeat(32);
+		await env.R2_BUCKET.put(`blobs/${unused}`, "unused");
+		try {
+			await runInDurableObject(stub, async (instance, state) => {
+				Reflect.set(instance, "env", { ...env, VAULT_OBJECT_NAME: name });
+				const clock = vi.spyOn(Date, "now");
+				try {
+					const nightly = expectedNextNightlyDeadline(Date.now());
+					for (const now of [nightly, nightly + 60_000, nightly + 86_400_000]) {
+						clock.mockReturnValue(now);
+						await state.storage.deleteAlarm();
+						await instance.alarm();
+					}
+				} finally {
+					clock.mockRestore();
+				}
+				expect(
+					state.storage.sql
+						.exec("SELECT value FROM meta WHERE key='blob_gc_phase'")
+						.toArray(),
+				).toEqual([{ value: "idle" }]);
+				expect(
+					state.storage.sql
+						.exec("SELECT key FROM meta WHERE key='blob_gc_cleanup_v1'")
+						.toArray(),
+				).toEqual([]);
+			});
+			expect(await env.R2_BUCKET.head(`blobs/${unused}`)).not.toBeNull();
+		} finally {
+			await env.R2_BUCKET.delete(`blobs/${unused}`);
+		}
+	});
+
+	it("gives the owner the cleanup facts and the storage use, and nothing to another subject", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (instance) => {
+			Reflect.set(instance, "env", { ...env, OWNER_SUBJECT: "owner" });
+			expect(await instance.readStorageFacts("another")).toBeNull();
+			const facts = await instance.readStorageFacts("owner");
+			expect(facts?.cleanup).toEqual({ run: null, last: null });
+			expect(facts?.usage).toEqual({
+				database: {
+					bytes: expect.any(Number),
+					limit_bytes: SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
+				},
+				attachments: {
+					bytes: 0,
+					warning_bytes: SQLITE_CAPACITY_LIMITS.blobAlertBytes,
+				},
+				backups: { count: 0, bytes: 0 },
+			});
+			expect(facts?.usage.database.bytes).toBeGreaterThan(0);
 		});
 	});
 });

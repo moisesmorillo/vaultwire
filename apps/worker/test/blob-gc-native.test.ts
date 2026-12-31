@@ -420,4 +420,108 @@ describe("native blob-GC authority", () => {
 			).toEqual([{ value: "2" }]);
 		});
 	});
+
+	it("records no cleanup fact before a cleanup, and writes no row for a read", async () => {
+		await withTextStore(async ({ storage }) => {
+			const gc = new SqliteBlobGcStore(storage);
+			expect(await gc.cleanup()).toEqual({ run: null, last: null });
+			expect(
+				storage.sql
+					.exec("SELECT key FROM meta WHERE key='blob_gc_cleanup_v1'")
+					.toArray(),
+			).toEqual([]);
+		});
+	});
+
+	it("counts the files that a run removed and keeps the totals of the last cleanup", async () => {
+		await withTextStore(async ({ storage }) => {
+			let now = 1_000;
+			const gc = new SqliteBlobGcStore(storage, () => now);
+			const first = { hash: "1".repeat(64), size: 30 };
+			const second = { hash: "2".repeat(64), size: 12 };
+			await gc.start();
+			expect((await gc.cleanup()).run).toEqual({
+				freed_count: 0,
+				freed_bytes: 0,
+			});
+			const run = await gc.runState();
+			if (run.runId === null)
+				throw new Error("GC start did not assign a run identity");
+			await gc.markAndAdvance(run.runId, run.cursor, [first, second], null);
+			const owner = "44444444-4444-4444-8444-444444444444";
+			await gc.claimDeleteBatch(owner);
+			await gc.clear([first], owner);
+			expect((await gc.cleanup()).run).toEqual({
+				freed_count: 1,
+				freed_bytes: 30,
+			});
+			expect(await gc.status()).toMatchObject({ marked_count: 1 });
+			await gc.claimDeleteBatch(owner);
+			// A second clear of the first file counts nothing: its mark is gone.
+			await gc.clear([first, second], owner);
+			await gc.claimDeleteBatch(owner);
+			now = 9_000;
+			await gc.finish(owner);
+			expect(await gc.cleanup()).toEqual({
+				run: null,
+				last: {
+					finished_at: 9_000,
+					freed_count: 2,
+					freed_bytes: 42,
+				},
+			});
+		});
+	});
+
+	it("does not count a failed removal as freed", async () => {
+		await withTextStore(async ({ storage }) => {
+			const gc = new SqliteBlobGcStore(storage, () => 5);
+			const candidate = { hash: "3".repeat(64), size: 8 };
+			await gc.start();
+			const run = await gc.runState();
+			if (run.runId === null)
+				throw new Error("GC start did not assign a run identity");
+			await gc.markAndAdvance(run.runId, run.cursor, [candidate], null);
+			const owner = "44444444-4444-4444-8444-444444444444";
+			await gc.claimDeleteBatch(owner);
+			await gc.recordFailure(owner);
+			expect((await gc.cleanup()).run).toEqual({
+				freed_count: 0,
+				freed_bytes: 0,
+			});
+		});
+	});
+
+	it("reads undecodable cleanup facts as absent", async () => {
+		await withTextStore(async ({ storage }) => {
+			storage.sql.exec(
+				"INSERT INTO meta(key,value) VALUES ('blob_gc_cleanup_v1','{\"last\":{\"finished_at\":1}')",
+			);
+			const gc = new SqliteBlobGcStore(storage, () => 0);
+			expect(await gc.cleanup()).toEqual({ run: null, last: null });
+			expect(await gc.status()).toMatchObject({ phase: "idle" });
+		});
+	});
+
+	it("has no way to start a cleanup by itself", () => {
+		// Only `start`, which the owner request calls, starts a run.
+		expect(
+			Object.getOwnPropertyNames(SqliteBlobGcStore.prototype).filter((name) =>
+				/automatic/i.test(name),
+			),
+		).toEqual([]);
+	});
+
+	it("shows no run while the phase is idle, also when a stored run remains", async () => {
+		await withTextStore(async ({ storage }) => {
+			storage.sql.exec(
+				"INSERT INTO meta(key,value) VALUES ('blob_gc_cleanup_v1',?)",
+				JSON.stringify({
+					run: { freed_count: 3, freed_bytes: 9 },
+					last: null,
+				}),
+			);
+			expect((await new SqliteBlobGcStore(storage).cleanup()).run).toBeNull();
+		});
+	});
 });

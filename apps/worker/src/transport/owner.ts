@@ -6,6 +6,7 @@
  * @packageDocumentation
  */
 import type {
+	BlobGcCleanup,
 	BlobGcPreview,
 	BlobGcStatus,
 	ExportListPage,
@@ -14,6 +15,7 @@ import type {
 	MeasurementHistoryRangeRequest,
 	MeasurementHistoryResponse,
 	MeasurementResponse,
+	StorageUsage,
 } from "@vaultwire/protocol";
 import {
 	EpochSchema,
@@ -113,6 +115,10 @@ export type OwnerBlobGcResolver = (
 	status(ownerSubject: string): Promise<BlobGcStatus | null>;
 	/** Start or advance one bounded confirmed collection batch. */
 	collect(ownerSubject: string): Promise<BlobGcStatus | null>;
+	/** Read the cleanup facts and the storage use. `null` for another subject. */
+	facts?(
+		ownerSubject: string,
+	): Promise<{ cleanup: BlobGcCleanup; usage: StorageUsage } | null>;
 };
 
 /** Resolve the owner-only reads of the vault changes from the configured Vault. */

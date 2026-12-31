@@ -173,6 +173,11 @@ export interface OwnerApiGateways {
 		status(ownerSubject: string): Promise<unknown | null>;
 		/** Start or continue one bounded collection batch. It throws when the batch fails. */
 		collect(ownerSubject: string): Promise<unknown | null>;
+		/**
+		 * Read the cleanup facts and the storage use, as `{ cleanup, usage }`. `null` for another
+		 * subject. A gateway without it gives a read without these two members.
+		 */
+		facts?(ownerSubject: string): Promise<unknown | null>;
 	};
 }
 
@@ -461,6 +466,35 @@ function blobGcFailure(): Response {
 /** Give the offset of a `v1:` page cursor that the query schema accepted. No cursor gives 0. */
 function pageOffset(cursor: string | undefined): number {
 	return cursor === undefined ? 0 : Number(cursor.slice("v1:".length));
+}
+
+/** The two optional members of the blob collection read, both present. */
+const StorageFactsSchema = OwnerApiBlobGcSchema.pick({
+	cleanup: true,
+	usage: true,
+}).required();
+
+/**
+ * Read the cleanup facts and the storage use for the blob collection read. `null` when the
+ * gateway refuses the subject. An empty object when the gateway has no such read, when the read
+ * fails, or when its answer is not of the contract: the facts are an addition, so their failure
+ * must not hide the inventory and the state. A failure logs a fixed text.
+ */
+async function readStorageFacts(
+	gateway: ReturnType<NonNullable<OwnerApiGateways["blobGc"]>>,
+	owner: string,
+): Promise<z.infer<typeof StorageFactsSchema> | Record<string, never> | null> {
+	if (!gateway.facts) return {};
+	try {
+		const facts = await gateway.facts(owner);
+		if (facts === null) return null;
+		const parsed = StorageFactsSchema.safeParse(facts);
+		if (parsed.success) return parsed.data;
+	} catch {
+		// The fixed text below covers a thrown read and an answer outside the contract.
+	}
+	console.warn("storage facts unavailable");
+	return {};
 }
 
 /** Give the completed exports of a result list as snapshots with their download URL. */
@@ -868,14 +902,17 @@ export function registerOwnerApiRoutes(
 			if (!gateways.blobGc) return apiRefusal.unavailable();
 			try {
 				const gateway = gateways.blobGc(call.env, call.request);
-				const [preview, status] = await Promise.all([
+				const [preview, status, facts] = await Promise.all([
 					gateway.preview(call.owner),
 					gateway.status(call.owner),
+					readStorageFacts(gateway, call.owner),
 				]);
-				if (!preview || !status) return apiRefusal.forbidden();
+				if (!preview || !status || facts === null)
+					return apiRefusal.forbidden();
 				return apiJson(OwnerApiBlobGcSchema, {
 					preview,
 					status,
+					...facts,
 				} as z.input<typeof OwnerApiBlobGcSchema>);
 			} catch {
 				return blobGcFailure();

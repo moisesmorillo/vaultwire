@@ -1,4 +1,8 @@
-import type { BlobGcStatus } from "@vaultwire/protocol";
+import {
+	type BlobGcCleanup,
+	BlobGcCleanupSchema,
+	type BlobGcStatus,
+} from "@vaultwire/protocol";
 import type {
 	BlobGcObject,
 	BlobGcRepository,
@@ -20,12 +24,32 @@ import { drizzle } from "drizzle-orm/durable-sqlite";
 /** Reserve four fixed predicates so each reachability statement stays below 100 bindings. */
 const SQLITE_BLOB_GC_BATCH_SIZE = 96;
 
+/**
+ * Key of the `meta` row that holds the cleanup facts as one JSON object of the form
+ * `BlobGcCleanup`. The row is optional and needs no schema version: an absent row, and a row
+ * that does not decode, read as {@link NO_CLEANUP_FACTS}. The row controls no removal and
+ * starts no run. It only records what the runs of the owner removed.
+ */
+export const BLOB_GC_CLEANUP_META_KEY = "blob_gc_cleanup_v1";
+
+/** The cleanup facts of a vault that recorded none: no run and no last cleanup. */
+const NO_CLEANUP_FACTS: BlobGcCleanup = Object.freeze({
+	run: null,
+	last: null,
+});
+
 /** Persists marked blob hashes and derives reachability from authoritative reference owners. */
 export class SqliteBlobGcStore implements BlobGcRepository {
 	private readonly db;
 
-	/** Bind this GC authority to the vault's native SQLite store. */
-	constructor(storage: DurableObjectStorage) {
+	/**
+	 * Bind this GC authority to the vault's native SQLite store. `now` gives the Unix time in
+	 * milliseconds for the mark time and for the end time of a cleanup.
+	 */
+	constructor(
+		storage: DurableObjectStorage,
+		private readonly now: () => number = () => Date.now(),
+	) {
 		this.db = drizzle(storage, { schema: vaultSchema });
 	}
 
@@ -51,7 +75,10 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 		return { count, bytes };
 	}
 
-	/** Start a confirmed inventory with a new identity when no earlier run remains active. */
+	/**
+	 * Start a confirmed inventory with a new identity and zero freed totals when no earlier run
+	 * remains active. While another run is active it changes nothing.
+	 */
 	async start(): Promise<void> {
 		this.db.transaction((tx) => {
 			if (readMeta(tx, "blob_gc_phase") !== "idle") return;
@@ -59,6 +86,27 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 			writeMeta(tx, "blob_gc_cursor", "");
 			writeMeta(tx, "blob_gc_run_id", crypto.randomUUID());
 			writeMeta(tx, "blob_gc_failure", "");
+			writeCleanup(tx, {
+				...readCleanup(tx),
+				run: { freed_count: 0, freed_bytes: 0 },
+			});
+		});
+	}
+
+	/**
+	 * Report the active run and the last cleanup that ended. `run` is `null`
+	 * while the phase is idle, also when a stored run remains from a state that did not end. A
+	 * read writes no row.
+	 */
+	async cleanup(): Promise<BlobGcCleanup> {
+		return this.db.transaction((tx) => {
+			const facts = readCleanup(tx);
+			if (readMeta(tx, "blob_gc_phase") === "idle")
+				return { ...facts, run: null };
+			return {
+				...facts,
+				run: facts.run ?? { freed_count: 0, freed_bytes: 0 },
+			};
 		});
 	}
 
@@ -117,7 +165,7 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 				readMeta(tx, "blob_gc_cursor") !== (cursor ?? "")
 			)
 				return false;
-			const markedAt = Date.now();
+			const markedAt = this.now();
 			let inserted = 0;
 			for (
 				let offset = 0;
@@ -201,12 +249,18 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 		});
 	}
 
-	/** Clear exact marks and release the delete claim in the same transaction. */
+	/**
+	 * Clear exact marks and release the delete claim in the same transaction. The transaction
+	 * also adds each cleared mark to the freed totals of the run. The caller clears only after
+	 * the object store confirmed the delete, so a failed delete counts nothing.
+	 */
 	async clear(objects: readonly BlobGcObject[], owner: string): Promise<void> {
 		this.db.transaction((tx) => {
 			if (readMeta(tx, "blob_gc_delete_owner") !== owner)
 				throw new Error("Blob-GC delete claim changed before settlement");
 			let removed = false;
+			let freedCount = 0;
+			let freedBytes = 0;
 			for (const object of objects) {
 				const current = tx
 					.select({ hash: blobGc.hash })
@@ -222,15 +276,30 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 					)
 					.run();
 				removed = true;
+				freedCount += 1;
+				freedBytes += object.size;
 			}
-			if (removed) incrementGeneration(tx);
+			if (removed) {
+				incrementGeneration(tx);
+				const facts = readCleanup(tx);
+				writeCleanup(tx, {
+					...facts,
+					run: {
+						freed_count: (facts.run?.freed_count ?? 0) + freedCount,
+						freed_bytes: (facts.run?.freed_bytes ?? 0) + freedBytes,
+					},
+				});
+			}
 			writeMeta(tx, "blob_gc_delete_owner", "");
 			writeMeta(tx, "blob_gc_delete_state", "");
 			writeMeta(tx, "blob_gc_failure", "");
 		});
 	}
 
-	/** Finish only when this delete owner holds the fence and no marks remain. */
+	/**
+	 * Finish only when this delete owner holds the fence and no marks remain. The transaction
+	 * also records the run as the last cleanup, with its end time and its freed totals.
+	 */
 	async finish(owner: string): Promise<void> {
 		this.db.transaction((tx) => {
 			if (
@@ -245,6 +314,16 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 			writeMeta(tx, "blob_gc_failure", "");
 			writeMeta(tx, "blob_gc_delete_owner", "");
 			writeMeta(tx, "blob_gc_delete_state", "");
+			const facts = readCleanup(tx);
+			writeCleanup(tx, {
+				...facts,
+				run: null,
+				last: {
+					finished_at: this.now(),
+					freed_count: facts.run?.freed_count ?? 0,
+					freed_bytes: facts.run?.freed_bytes ?? 0,
+				},
+			});
 		});
 	}
 
@@ -347,6 +426,34 @@ function readMeta(tx: VaultTransaction, key: string): string {
 /** Write one blob-GC control value in the caller's atomic transaction. */
 function writeMeta(tx: VaultTransaction, key: string, value: string): void {
 	tx.update(meta).set({ value }).where(eq(meta.key, key)).run();
+}
+
+/**
+ * Read the stored cleanup facts. An absent row, text that is not JSON and a value of another
+ * form give {@link NO_CLEANUP_FACTS}, so bad data fails no read.
+ */
+function readCleanup(tx: VaultTransaction): BlobGcCleanup {
+	const value = tx
+		.select({ value: meta.value })
+		.from(meta)
+		.where(eq(meta.key, BLOB_GC_CLEANUP_META_KEY))
+		.all()[0]?.value;
+	if (value === undefined) return NO_CLEANUP_FACTS;
+	try {
+		const parsed = BlobGcCleanupSchema.safeParse(JSON.parse(value));
+		return parsed.success ? parsed.data : NO_CLEANUP_FACTS;
+	} catch {
+		return NO_CLEANUP_FACTS;
+	}
+}
+
+/** Store the cleanup facts in the caller's transaction. It makes the row when it is absent. */
+function writeCleanup(tx: VaultTransaction, facts: BlobGcCleanup): void {
+	const value = JSON.stringify(BlobGcCleanupSchema.parse(facts));
+	tx.insert(meta)
+		.values({ key: BLOB_GC_CLEANUP_META_KEY, value })
+		.onConflictDoUpdate({ target: meta.key, set: { value } })
+		.run();
 }
 
 /** Parse a canonical, nonnegative publication-fence generation from metadata. */
