@@ -36,7 +36,7 @@ import {
 	TransferDownloadUrlSchema,
 	TransferUploadUrlSchema,
 } from "@protocol/schemas/transfers";
-import { z } from "zod";
+import * as z from "zod";
 
 /** Require a canonical path whose final component is a native Base file. */
 const McpBasePathSchema = PathSchema.refine(

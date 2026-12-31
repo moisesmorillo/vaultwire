@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 /** Recursive filters validate their structure without interpreting expression text. */
 const BaseFilterSchema: z.ZodType<unknown> = z.lazy(() =>

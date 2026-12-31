@@ -8,7 +8,7 @@
  * @packageDocumentation
  */
 import { OwnerSubjectSchema } from "@protocol/schemas/auth";
-import { z } from "zod";
+import * as z from "zod";
 
 /**
  * Identifiers of the themes that `@vaultwire/ui` ships, in the order of its appearance menu.

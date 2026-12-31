@@ -1,6 +1,6 @@
 import { VaultScopeSchema } from "@protocol/schemas/admission";
 import { ClientIdSchema, ServiceOriginSchema } from "@protocol/schemas/auth";
-import { z } from "zod";
+import * as z from "zod";
 
 /** Canonical Obsidian callback URI supported by the desktop OAuth flow. */
 export const DEVICE_CALLBACK_URI = "obsidian://vaultwire/callback";

@@ -4,7 +4,7 @@ import { MAX_NOTE_EDIT_IDENTITY_BYTES } from "@protocol/schemas/edits";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { MAX_APPEND_UNDER_HEADING_ENCODED_BYTES } from "@protocol/schemas/limits";
 import { PathSchema } from "@protocol/schemas/path";
-import { z } from "zod";
+import * as z from "zod";
 
 /** SHA-256 digest for an empty byte sequence. */
 export const EMPTY_PAYLOAD_HASH =
@@ -197,73 +197,85 @@ export const RequestAdmissionLeaseSchema = z.object({
 	expires_at: z.number().int().safe(),
 });
 
+/** Shape of each admission denial before the checks between the fields of one denial. */
+const AdmissionFailureVariantsSchema = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("invalid_request") }),
+	z.object({ kind: z.literal("revoked") }),
+	z.object({ kind: z.literal("forbidden_scope") }),
+	z.object({ kind: z.literal("epoch_mismatch"), current_epoch: EpochSchema }),
+	z.object({
+		kind: z.literal(AdmissionSizeFailureKindSchema.enum.text_too_large),
+	}),
+	z.object({
+		kind: z.literal(AdmissionSizeFailureKindSchema.enum.blob_too_large),
+	}),
+	z.object({
+		kind: z.literal("admission_limited"),
+		retry_after_seconds: z.number().int().positive(),
+	}),
+	z.object({ kind: z.literal("invalid_ticket") }),
+	z.object({
+		kind: z.literal("precondition_failed"),
+		etag: ETagSchema.optional(),
+		hash: z
+			.string()
+			.regex(/^(?:[0-9a-f]{64})?$/)
+			.optional(),
+		deleted: z.boolean().optional(),
+		renamed_to: PathSchema.optional(),
+		content: FullTextContentSchema.optional(),
+	}),
+]);
+
+/**
+ * Adds an issue when the current-revision details of a `precondition_failed` denial are not
+ * complete or contradict each other. It accepts each other denial. The file contracts apply it
+ * to closed variants, so both schemas keep the same rules.
+ */
+export function refineAdmissionFailure(
+	failure: z.infer<typeof AdmissionFailureVariantsSchema>,
+	ctx: z.RefinementCtx,
+): void {
+	if (failure.kind !== "precondition_failed") return;
+	if (failure.hash === "" && failure.deleted !== true) {
+		ctx.addIssue({
+			code: "custom",
+			message: "empty current hash needs a tombstone",
+		});
+	}
+	const metadata = [
+		failure.etag !== undefined,
+		failure.hash !== undefined,
+		failure.deleted !== undefined,
+	];
+	if (metadata.some(Boolean) && !metadata.every(Boolean)) {
+		ctx.addIssue({
+			code: "custom",
+			message: "current revision metadata must be complete",
+		});
+	}
+	if (failure.content !== undefined && !metadata.every(Boolean)) {
+		ctx.addIssue({
+			code: "custom",
+			message: "current content needs complete revision metadata",
+		});
+	}
+	if (
+		failure.renamed_to !== undefined &&
+		(!metadata.every(Boolean) ||
+			failure.deleted !== true ||
+			failure.hash !== "")
+	) {
+		ctx.addIssue({
+			code: "custom",
+			message: "rename destination needs complete tombstone metadata",
+		});
+	}
+}
+
 /** Internal denial codes returned by admission checks. */
-export const AdmissionFailureSchema = z
-	.discriminatedUnion("kind", [
-		z.object({ kind: z.literal("invalid_request") }),
-		z.object({ kind: z.literal("revoked") }),
-		z.object({ kind: z.literal("forbidden_scope") }),
-		z.object({ kind: z.literal("epoch_mismatch"), current_epoch: EpochSchema }),
-		z.object({
-			kind: z.literal(AdmissionSizeFailureKindSchema.enum.text_too_large),
-		}),
-		z.object({
-			kind: z.literal(AdmissionSizeFailureKindSchema.enum.blob_too_large),
-		}),
-		z.object({
-			kind: z.literal("admission_limited"),
-			retry_after_seconds: z.number().int().positive(),
-		}),
-		z.object({ kind: z.literal("invalid_ticket") }),
-		z.object({
-			kind: z.literal("precondition_failed"),
-			etag: ETagSchema.optional(),
-			hash: z
-				.string()
-				.regex(/^(?:[0-9a-f]{64})?$/)
-				.optional(),
-			deleted: z.boolean().optional(),
-			renamed_to: PathSchema.optional(),
-			content: FullTextContentSchema.optional(),
-		}),
-	])
-	.superRefine((failure, ctx) => {
-		if (failure.kind !== "precondition_failed") return;
-		if (failure.hash === "" && failure.deleted !== true) {
-			ctx.addIssue({
-				code: "custom",
-				message: "empty current hash needs a tombstone",
-			});
-		}
-		const metadata = [
-			failure.etag !== undefined,
-			failure.hash !== undefined,
-			failure.deleted !== undefined,
-		];
-		if (metadata.some(Boolean) && !metadata.every(Boolean)) {
-			ctx.addIssue({
-				code: "custom",
-				message: "current revision metadata must be complete",
-			});
-		}
-		if (failure.content !== undefined && !metadata.every(Boolean)) {
-			ctx.addIssue({
-				code: "custom",
-				message: "current content needs complete revision metadata",
-			});
-		}
-		if (
-			failure.renamed_to !== undefined &&
-			(!metadata.every(Boolean) ||
-				failure.deleted !== true ||
-				failure.hash !== "")
-		) {
-			ctx.addIssue({
-				code: "custom",
-				message: "rename destination needs complete tombstone metadata",
-			});
-		}
-	});
+export const AdmissionFailureSchema =
+	AdmissionFailureVariantsSchema.superRefine(refineAdmissionFailure);
 
 /** Result of reserving request capacity before body processing. */
 export const RequestAdmissionResultSchema = z.discriminatedUnion("ok", [

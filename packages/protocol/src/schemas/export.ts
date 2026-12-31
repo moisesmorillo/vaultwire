@@ -1,6 +1,6 @@
 import { EpochSchema } from "@protocol/schemas/etag";
 import { PathSchema } from "@protocol/schemas/path";
-import { z } from "zod";
+import * as z from "zod";
 
 /** Maximum current files in one packed baseline manifest. */
 export const MAX_EXPORT_FILE_COUNT = 10_000;

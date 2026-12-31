@@ -19,7 +19,7 @@ import {
 	MEMORY_CANDIDATE_EVIDENCE_MAX_ITEMS,
 	MemoryCandidateFields,
 } from "@protocol/schemas/memory-candidate";
-import { z } from "zod";
+import * as z from "zod";
 
 /** Most capture operations that the server admits for one authenticated session. */
 export const MEMORY_CAPTURE_SESSION_MAX = 32;

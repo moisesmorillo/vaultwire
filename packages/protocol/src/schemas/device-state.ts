@@ -2,7 +2,7 @@ import { ClientIdSchema } from "@protocol/schemas/auth";
 import { EpochSchema } from "@protocol/schemas/etag";
 import { PathSchema } from "@protocol/schemas/path";
 import { ChangeEntrySchema } from "@protocol/schemas/reads";
-import { z } from "zod";
+import * as z from "zod";
 
 /** UUIDv7 keys identify one immutable operation instance and its payload path. */
 export const DeviceOperationKeySchema = z

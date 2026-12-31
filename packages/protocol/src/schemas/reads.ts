@@ -3,7 +3,7 @@ import { classifyFilePath } from "@protocol/codecs/files";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { FileFailureSchema } from "@protocol/schemas/files";
 import { PathSchema } from "@protocol/schemas/path";
-import { z } from "zod";
+import * as z from "zod";
 
 /** Nonnegative safe integer used for vault sequences and byte counts. */
 const SafeSequenceSchema = z.number().int().nonnegative().safe();

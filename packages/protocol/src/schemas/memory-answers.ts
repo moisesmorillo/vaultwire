@@ -13,7 +13,7 @@ import {
 	MemoryRecallResultSchema,
 	MemorySnippetSchema,
 } from "@protocol/schemas/memory";
-import { z } from "zod";
+import * as z from "zod";
 
 /** Reader of {@link MemoryHandshakeResultSchema}. */
 export const MemoryHandshakeAnswerSchema = MemoryHandshakeResultSchema.strip();

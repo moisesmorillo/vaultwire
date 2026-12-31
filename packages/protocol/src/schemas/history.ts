@@ -7,7 +7,7 @@ import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { MutationReceiptSchema } from "@protocol/schemas/files";
 import { IdempotencyKeySchema } from "@protocol/schemas/idempotency";
 import { PathSchema } from "@protocol/schemas/path";
-import { z } from "zod";
+import * as z from "zod";
 
 /** Strict rename body with an NFC-normalized destination path. */
 export const RenameRequestSchema = z.object({ to: PathSchema }).strict();

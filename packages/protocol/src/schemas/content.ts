@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 /** Validates complete inline text without UTF-8 replacement or byte overflow. */
 export const FullTextContentSchema = z.string().superRefine((content, ctx) => {

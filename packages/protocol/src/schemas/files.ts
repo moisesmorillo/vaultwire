@@ -1,6 +1,7 @@
 import {
 	AdmissionFailureSchema,
 	RequestAdmissionLeaseSchema,
+	refineAdmissionFailure,
 } from "@protocol/schemas/admission";
 import { BlobGcFailureSchema } from "@protocol/schemas/blob-gc";
 import { FullTextContentSchema } from "@protocol/schemas/content";
@@ -14,20 +15,23 @@ import {
 } from "@protocol/schemas/guides";
 import { PathSchema } from "@protocol/schemas/path";
 import { VaultIdSchema } from "@protocol/schemas/vault";
-import { z } from "zod";
+import * as z from "zod";
 
 /** Adds closed-object checks without changing canonical admission refinements. */
 const [firstAdmissionFailure, ...otherAdmissionFailures] =
 	AdmissionFailureSchema.options;
 
-/** Rejects unknown admission fields for file contracts and preserves canonical union refinements. */
-const StrictAdmissionFailureSchema = z.intersection(
-	AdmissionFailureSchema,
-	z.union([
+/**
+ * Rejects unknown admission fields for file contracts and keeps the canonical checks between
+ * fields. This is not an intersection with {@link AdmissionFailureSchema}: an intersection reports
+ * an unknown field only when both sides reject it, and the canonical side accepts it.
+ */
+const StrictAdmissionFailureSchema = z
+	.union([
 		firstAdmissionFailure.strict(),
 		...otherAdmissionFailures.map((variant) => variant.strict()),
-	]),
-);
+	])
+	.superRefine(refineAdmissionFailure);
 
 /** Zero-based position of the failed item in an ordered replacement list. */
 const EditIndexSchema = z.number().int().nonnegative().max(49);

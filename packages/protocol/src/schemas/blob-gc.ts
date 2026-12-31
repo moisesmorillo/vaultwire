@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 /** Canonical count and byte total for objects that current references do not protect. */
 export const BlobGcPreviewSchema = z

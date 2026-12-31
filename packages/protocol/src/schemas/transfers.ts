@@ -3,7 +3,7 @@ import { MAX_BLOB_BYTES } from "@protocol/schemas/blobs";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { FileFailureSchema } from "@protocol/schemas/files";
 import { PathSchema } from "@protocol/schemas/path";
-import { z } from "zod";
+import * as z from "zod";
 
 /**
  * One signed capability token: 32 random bytes as unpadded base64url, so exactly 43 characters.

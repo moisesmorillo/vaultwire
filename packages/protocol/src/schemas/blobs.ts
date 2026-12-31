@@ -3,7 +3,7 @@ import { AdmissionResultSchema } from "@protocol/schemas/admission";
 import { ETagSchema } from "@protocol/schemas/etag";
 import { TextMutationResultSchema } from "@protocol/schemas/files";
 import { PathSchema } from "@protocol/schemas/path";
-import { z } from "zod";
+import * as z from "zod";
 
 /** Maximum immutable blob bytes accepted by declarations and authoritative metadata. */
 export const MAX_BLOB_BYTES = 25_000_000;

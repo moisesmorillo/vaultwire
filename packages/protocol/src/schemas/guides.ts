@@ -1,6 +1,6 @@
 import { ETagSchema } from "@protocol/schemas/etag";
 import { PathSchema } from "@protocol/schemas/path";
-import { z } from "zod";
+import * as z from "zod";
 
 /**
  * Fixed folder-guide bounds. `maxChain` is the number of guides that one chain reports.

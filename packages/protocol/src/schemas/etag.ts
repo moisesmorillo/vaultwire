@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 /** Validates a 32-character lowercase hexadecimal epoch containing a letter. */
 export const EpochSchema = z.string().regex(/^(?=.*[a-f])[0-9a-f]{32}$/);

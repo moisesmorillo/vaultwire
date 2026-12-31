@@ -50,8 +50,10 @@ describe("console build", () => {
 		// The plain words of OAB-127.15 added about 16,700: longer sentences that say what the owner does, in two languages, a help text for each of the 15 diagnostics facts, and a text for each limit that stops an import. One key for each repeated text and one function for each kind of number took about 1,000 back.
 		// The script was then 441,010 characters.
 		// The time zone combobox of OAB-127.16 added about 4,100: the list with its regions, the keyboard of the combobox pattern, the search without accents and with a rank, the place of the list in the visible area of a phone, the revision of the open list in a change, and the count texts in two languages. It replaced the native select, which the browser drew without script.
-		// The script is 444,942 characters, and the bound is that size plus about 750.
-		expect(script.length).toBeLessThan(445_692);
+		// The script was then 444,942 characters.
+		// zod 4.6.7 added about 86,600 with `import { z }`, because that name keeps the complete library in the bundle. The protocol schemas now use `import * as z`, so the bundler removes the parts that no schema uses.
+		// The script is 438,697 characters, and the bound is that size plus about 750.
+		expect(script.length).toBeLessThan(439_447);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {

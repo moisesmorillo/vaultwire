@@ -1,5 +1,5 @@
 import { ClientIdSchema, OwnerSubjectSchema } from "@protocol/schemas/auth";
-import { z } from "zod";
+import * as z from "zod";
 
 /** Canonical daily retention bounds shared by measurement schemas and services. */
 export const MEASUREMENT_LIMITS = {

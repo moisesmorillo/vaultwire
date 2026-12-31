@@ -4,7 +4,7 @@ import { MutationSuccessSchema } from "@protocol/schemas/files";
 import { GuideTokensInputSchema } from "@protocol/schemas/guides";
 import { IdempotencyKeySchema } from "@protocol/schemas/idempotency";
 import { PathSchema } from "@protocol/schemas/path";
-import { z } from "zod";
+import * as z from "zod";
 
 /** Trimmed, non-empty heading label shared by all heading-append contracts. */
 export const AppendHeadingTextSchema = z.string().trim().min(1).max(256);
