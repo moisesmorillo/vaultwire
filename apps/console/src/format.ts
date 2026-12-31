@@ -386,6 +386,23 @@ export function formatAge(
 }
 
 /**
+ * Give the UTC date of an instant as `2026-01-15`. A measured day is a UTC day, so this date
+ * does not follow the time zone of the owner. The text that holds it says UTC. `at` is in
+ * milliseconds since the epoch and must be a valid instant.
+ */
+export function formatUtcDay(at: number): string {
+	return new Date(at).toISOString().slice(0, 10);
+}
+
+/**
+ * Give the UTC time of an instant as `00:01`, for a time in a measured UTC day. The text that
+ * holds it says UTC. `at` is in milliseconds since the epoch and must be a valid instant.
+ */
+export function formatUtcTime(at: number): string {
+	return new Date(at).toISOString().slice(11, 16);
+}
+
+/**
  * Give the ISO 8601 text of an instant in UTC, for the `datetime` attribute of a `time` element.
  * A program reads it, so it does not follow the time zone of the owner. `undefined` for a bad
  * instant.
