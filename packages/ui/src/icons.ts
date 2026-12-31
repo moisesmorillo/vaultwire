@@ -48,6 +48,7 @@ export const ICON_PATHS = {
 	agent: "M12 3v3M5 6h14v13H5ZM9 11v2M15 11v2M9 16h6M2 11v4M22 11v4",
 	app: "M3 4h18v16H3ZM3 9h18M6 6.5h.1M9 6.5h.1",
 	devices: "M2 5h14v10H2ZM1 18h12M17 9h6v12h-6ZM20 18h.1",
+	more: "M4 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0M18 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
 } as const;
 
 /** Name of one icon of {@link ICON_PATHS}. */
