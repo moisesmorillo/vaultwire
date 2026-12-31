@@ -304,9 +304,26 @@ export const TEXTS = defineCatalog(
 		"storage.run.self":
 			"The service continues this cleanup by itself. You can leave this page.",
 		"storage.run.retry": "A step failed. The service tries it again by itself.",
+		"storage.run.retry.at": "A step failed. The service tries it again {when}.",
+		"storage.run.limit":
+			"{count} steps failed in sequence, and the service stopped its tries. To try again, open Details and select “Run the next step now”.",
+		"storage.auto": "Automatic cleanup: next run {when}.",
+		"storage.details.auto": "Automatic cleanup",
+		"storage.auto.on": "On. The service starts a cleanup each night.",
+		"storage.auto.off": "Off. Only you start a cleanup.",
+		"storage.stopped.wait": "You can continue the cleanup {when}.",
+		"storage.stopped.ready": "You can continue the cleanup now.",
+		"storage.stopped.action": "Continue the cleanup",
+		"storage.resume.title": "Continue the cleanup?",
+		"storage.resume.body.one":
+			"The service cannot prove that its earlier removal request ended. It sends the removal of the same {count} file again.",
+		"storage.resume.body.other":
+			"The service cannot prove that its earlier removal request ended. It sends the removal of the same {count} files again.",
+		"storage.resume.risk":
+			"These files were unused when the cleanup selected them. After the removal, uploads of this content work again.",
 		"storage.stopped.title": "Cleanup stopped",
 		"storage.stopped.body":
-			"The service does not know if its last removal finished. To keep your files safe, it removes nothing more. Your notes do not change. A new cleanup cannot start from this page.",
+			"The service does not know if its last removal finished. To keep your files safe, it removes nothing more. Your notes do not change. A new cleanup cannot start while this state lasts.",
 		"storage.stopped.uploads.one":
 			"Until this state is resolved, the service refuses the upload of an attachment that has the same content as the {count} file that the cleanup selected. Other uploads work.",
 		"storage.stopped.uploads.other":
@@ -1326,9 +1343,28 @@ export const TEXTS = defineCatalog(
 				"La limpieza continúa automáticamente. Puedes salir de esta página.",
 			"storage.run.retry":
 				"Un paso falló. El servicio lo intenta de nuevo automáticamente.",
+			"storage.run.retry.at":
+				"Un paso falló. El servicio lo intenta de nuevo {when}.",
+			"storage.run.limit":
+				"{count} pasos seguidos fallaron y el servicio dejó de intentarlo. Para intentarlo de nuevo, abre Detalles y selecciona «Ejecutar el siguiente paso ahora».",
+			"storage.auto": "Limpieza automática: próxima ejecución {when}.",
+			"storage.details.auto": "Limpieza automática",
+			"storage.auto.on":
+				"Activada. El servicio inicia una limpieza cada noche.",
+			"storage.auto.off": "Desactivada. Solo tú inicias una limpieza.",
+			"storage.stopped.wait": "Puedes continuar la limpieza {when}.",
+			"storage.stopped.ready": "Puedes continuar la limpieza ahora.",
+			"storage.stopped.action": "Continuar la limpieza",
+			"storage.resume.title": "¿Continuar la limpieza?",
+			"storage.resume.body.one":
+				"El servicio no puede probar que su solicitud de eliminación anterior terminó. Envía de nuevo la eliminación del mismo {count} archivo.",
+			"storage.resume.body.other":
+				"El servicio no puede probar que su solicitud de eliminación anterior terminó. Envía de nuevo la eliminación de los mismos {count} archivos.",
+			"storage.resume.risk":
+				"Estos archivos no tenían uso cuando la limpieza los seleccionó. Después de la eliminación, las subidas de este contenido funcionan de nuevo.",
 			"storage.stopped.title": "Limpieza detenida",
 			"storage.stopped.body":
-				"El servicio no sabe si su última eliminación terminó. Para proteger tus archivos, no elimina nada más. Tus notas no cambian. Desde esta página no se puede iniciar otra limpieza.",
+				"El servicio no sabe si su última eliminación terminó. Para proteger tus archivos, no elimina nada más. Tus notas no cambian. No se puede iniciar otra limpieza mientras dure este estado.",
 			"storage.stopped.uploads.one":
 				"Hasta que este estado se resuelva, el servicio rechaza la subida de un adjunto con el mismo contenido que el {count} archivo que la limpieza seleccionó. Las demás subidas funcionan.",
 			"storage.stopped.uploads.other":
