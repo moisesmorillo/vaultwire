@@ -204,12 +204,12 @@ export function App(props: AppProps): JSX.Element {
 	const headingFocus = useRef(false);
 	const screen = useRef(route.screen);
 	screen.current = route.screen;
-	// A new time zone makes a new translator, so each component that shows a time renders again.
+	// A new time zone, of the owner or of the device, makes a new translator, so each component
+	// that shows a time renders again.
 	const timeZone = profile.shared.time_zone;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: see the line above.
 	const translator = useMemo(
 		() => createTranslator(profile.locale),
-		[profile.locale, timeZone],
+		[profile.locale, timeZone, profile.deviceZone],
 	);
 	const preferences = useMemo<Preferences>(
 		() => ({

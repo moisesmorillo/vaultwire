@@ -241,7 +241,7 @@ export const TEXTS = defineCatalog(
 		"backups.help.retained":
 			"The count is each completed snapshot of the list. The storage removes the file of a snapshot after 15 days, but the snapshot stays in the list and in the count. The download of such a snapshot fails.",
 		"backups.completed": "Completed snapshots",
-		"backups.column.created": "Created UTC",
+		"backups.column.created": "Created",
 		"backups.column.size": "Size",
 		"backups.column.download": "Download",
 		"backups.download": "Download",
@@ -845,11 +845,13 @@ export const TEXTS = defineCatalog(
 		"profile.zone.none": "No time zone has this text.",
 		"profile.device": "This device",
 		"profile.device.note": "Saved in this browser only.",
-		"profile.identity": "Account",
-		"profile.identity.note":
-			"Cloudflare Access controls the sign-in. The service does not give the name of the account to the console.",
-		"profile.identity.service": "Service",
-		"profile.identity.version": "Version",
+		"profile.zone.unknown":
+			"This browser does not know this time zone. It shows the device time.",
+		"profile.note.stale":
+			"Another device changed your preferences first. Your change was not saved. The console reads the current value now.",
+		"profile.note.unread":
+			"The console could not read the stored value. {reason}",
+		"profile.note.reread": "Read again",
 		"profile.note.saving": "Saving…",
 		"profile.note.saved": "Saved",
 		"profile.note.savedHere": "Saved in this browser",
@@ -1095,7 +1097,7 @@ export const TEXTS = defineCatalog(
 			"backups.help.retained":
 				"El número cuenta cada copia completa de la lista. El almacenamiento elimina el archivo de una copia después de 15 días, pero la copia sigue en la lista y en el número. La descarga de esa copia falla.",
 			"backups.completed": "Copias completas",
-			"backups.column.created": "Creada (UTC)",
+			"backups.column.created": "Creada",
 			"backups.column.size": "Tamaño",
 			"backups.column.download": "Descarga",
 			"backups.download": "Descargar",
@@ -1719,11 +1721,13 @@ export const TEXTS = defineCatalog(
 			"profile.zone.none": "Ninguna zona horaria tiene este texto.",
 			"profile.device": "Este dispositivo",
 			"profile.device.note": "Se guardan solo en este navegador.",
-			"profile.identity": "Cuenta",
-			"profile.identity.note":
-				"Cloudflare Access controla el inicio de sesión. El servicio no le da el nombre de la cuenta a la consola.",
-			"profile.identity.service": "Servicio",
-			"profile.identity.version": "Versión",
+			"profile.zone.unknown":
+				"Este navegador no conoce esta zona horaria. Muestra la hora del dispositivo.",
+			"profile.note.stale":
+				"Otro dispositivo cambió tus preferencias antes. Tu cambio no se guardó. La consola lee ahora el valor actual.",
+			"profile.note.unread":
+				"La consola no pudo leer el valor guardado. {reason}",
+			"profile.note.reread": "Leer de nuevo",
 			"profile.note.saving": "Guardando…",
 			"profile.note.saved": "Guardado",
 			"profile.note.savedHere": "Guardado en este navegador",

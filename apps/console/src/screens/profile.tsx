@@ -4,8 +4,9 @@
  * account. Each choice applies and saves at once. The screen has no save button.
  * @packageDocumentation
  */
+import type { ApiFailure } from "@console/api";
 import { useConsole } from "@console/context";
-import { deviceTimeZone, zoneOffset } from "@console/format";
+import { deviceTimeZone, knowsTimeZone, zoneOffset } from "@console/format";
 import { type Translator, useTranslator } from "@console/i18n";
 import {
 	type FieldNote,
@@ -17,6 +18,7 @@ import {
 	failureText,
 	Heading,
 	Icon,
+	reload,
 	Section,
 	Segmented,
 } from "@console/ui";
@@ -134,13 +136,25 @@ function Setting(props: {
 	note: FieldNote | undefined;
 	/** True for a value that stays in this browser. */
 	here?: boolean;
+	/**
+	 * Why the read of the stored value failed, while this control waits for that read. The
+	 * control then says so and offers `retry`. `null` while the read runs or is not needed.
+	 */
+	unread?: ApiFailure | null;
+	/** Read the stored value again. */
+	retry?(): void;
 	children: ComponentChildren;
 }): JSX.Element {
 	const translator = useTranslator();
 	const { note } = props;
+	const waits = note?.kind === "checking" || note?.kind === "stale";
+	const unread = waits ? (props.unread ?? null) : null;
 	const urgent =
-		note !== undefined &&
-		["elsewhere", "unconfirmed", "failed"].includes(note.kind);
+		unread !== null ||
+		(note !== undefined &&
+			["elsewhere", "unconfirmed", "failed"].includes(note.kind));
+	// A new sign-in or a new console is the only way to recover these two failures.
+	const final = unread?.kind === "session" || unread?.kind === "mismatch";
 	return (
 		<div class="vw-pref">
 			<h3 class="vw-h3">{props.title}</h3>
@@ -152,8 +166,28 @@ function Setting(props: {
 			>
 				{note?.kind === "saved" ? <Icon name="check" /> : null}
 				{urgent ? <Icon name="alert" /> : null}
-				{note ? noteText(translator, note, props.here === true) : null}
+				{unread
+					? translator.t("profile.note.unread", {
+							reason: failureText(translator, unread),
+						})
+					: note
+						? noteText(translator, note, props.here === true)
+						: null}
 			</p>
+			{unread ? (
+				<Button
+					class="vw-btn vw-btn--outline"
+					onClick={final ? reload : props.retry}
+				>
+					{translator.t(
+						unread.kind === "session"
+							? "state.session.reload"
+							: unread.kind === "mismatch"
+								? "state.mismatch.reload"
+								: "profile.note.reread",
+					)}
+				</Button>
+			) : null}
 		</div>
 	);
 }
@@ -238,8 +272,17 @@ function TimeZoneField(props: {
 					))}
 				</select>
 			</div>
-			{needle && found.length === 0 ? (
-				<p class="vw-note">{translator.t("profile.zone.none")}</p>
+			{/* The region is always in the page, so assistive technology says a new text. */}
+			<p class="vw-note" role="status">
+				{needle && found.length === 0
+					? translator.t("profile.zone.none")
+					: null}
+			</p>
+			{value !== null && !knowsTimeZone(value) ? (
+				<p class="vw-note vw-zone-unknown">
+					<Icon name="alert" />
+					{translator.t("profile.zone.unknown")}
+				</p>
 			) : null}
 		</div>
 	);
@@ -247,17 +290,12 @@ function TimeZoneField(props: {
 
 /** The Profile screen. */
 export function ProfileScreen(): JSX.Element {
-	const { profile, session, changePreference, setView, retryPreferences } =
-		useConsole();
+	const { profile, changePreference, setView, retryPreferences } = useConsole();
 	const translator = useTranslator();
 	const { shared, notes, busy } = profile;
-	/** Save one shared preference. */
-	const save = <Field extends "theme" | "language" | "time_zone">(
-		field: Field,
-		value: OwnerPreferences[Field],
-	) => {
-		if (!busy) changePreference(field, value);
-	};
+	const save = changePreference;
+	/** What each shared control needs to show a failed read of the stored value. */
+	const read = { unread: profile.failure, retry: retryPreferences };
 	return (
 		<>
 			<Heading
@@ -279,7 +317,11 @@ export function ProfileScreen(): JSX.Element {
 						</Button>
 					</div>
 				) : null}
-				<Setting title={translator.t("appearance.theme")} note={notes.theme}>
+				<Setting
+					title={translator.t("appearance.theme")}
+					note={notes.theme}
+					{...read}
+				>
 					{/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add a second border and legend box to this grid of buttons. */}
 					<div
 						class="vw-palette"
@@ -319,6 +361,7 @@ export function ProfileScreen(): JSX.Element {
 				<Setting
 					title={translator.t("appearance.language")}
 					note={notes.language}
+					{...read}
 				>
 					<Segmented
 						label={translator.t("appearance.language")}
@@ -337,6 +380,7 @@ export function ProfileScreen(): JSX.Element {
 					title={translator.t("profile.zone")}
 					hint={translator.t("profile.zone.note")}
 					note={notes.time_zone}
+					{...read}
 				>
 					<TimeZoneField
 						value={shared.time_zone}
@@ -366,23 +410,6 @@ export function ProfileScreen(): JSX.Element {
 						}))}
 					/>
 				</Setting>
-			</Section>
-			<Section
-				title={translator.t("profile.identity")}
-				note={translator.t("profile.identity.note")}
-			>
-				{session ? (
-					<dl class="vw-pairs">
-						{session.service.host ? (
-							<>
-								<dt>{translator.t("profile.identity.service")}</dt>
-								<dd>{session.service.host}</dd>
-							</>
-						) : null}
-						<dt>{translator.t("profile.identity.version")}</dt>
-						<dd>{session.service.worker_version}</dd>
-					</dl>
-				) : null}
 			</Section>
 		</>
 	);

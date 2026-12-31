@@ -77,6 +77,12 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-palette .vw-btn[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--vw-accent)}
 .vw-segmented{width:fit-content;max-width:100%;flex-wrap:wrap}
 .vw-pref{max-width:560px;margin-top:16px}
+.vw-pref .vw-btn,.vw-pref :is(.vw-select,.vw-input){min-height:var(--vw-tap)}
+.vw-pref>.vw-btn{margin-top:8px}
+.vw-zone-unknown{display:flex;gap:6px;color:var(--vw-warning)}
+.vw-zone-unknown .vw-icon{flex:none;width:15px;height:15px;margin-top:3px}
+@media (min-width:1051px){.vw-pref:has(.vw-palette){max-width:780px}
+.vw-pref .vw-palette{grid-template-columns:repeat(3,1fr)}}
 .vw-pref>.vw-h3{margin:0 0 10px}
 .vw-pref>.vw-note{margin:-4px 0 10px}
 .vw-pref .vw-palette{margin:0}

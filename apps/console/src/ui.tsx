@@ -705,8 +705,6 @@ interface SegmentedProps<Value extends string> {
 	value: Value;
 	/** Runs with the new value. */
 	onChange(value: Value): void;
-	/** Hide the texts on a narrow window, where the icons stay. */
-	compact?: boolean;
 	/**
 	 * True while no choice can change. The buttons stay in the focus order and ignore a click.
 	 */
@@ -718,19 +716,14 @@ export function Segmented<Value extends string>(
 	props: SegmentedProps<Value>,
 ): JSX.Element {
 	return (
-		// biome-ignore lint/a11y/useSemanticElements: a fieldset would add a second border and legend box to this compact control.
-		<div
-			class={`vw-segmented${props.compact ? " vw-segmented--compact" : ""}`}
-			role="group"
-			aria-label={props.label}
-		>
+		// biome-ignore lint/a11y/useSemanticElements: a fieldset would add a second border and legend box to this small control.
+		<div class="vw-segmented" role="group" aria-label={props.label}>
 			{props.choices.map((choice) => (
 				<button
 					key={choice.value}
 					type="button"
 					class="vw-btn"
 					aria-pressed={choice.value === props.value}
-					aria-label={props.compact ? choice.label : undefined}
 					aria-disabled={props.blocked ? "true" : undefined}
 					onClick={() => {
 						if (!props.blocked) props.onChange(choice.value);
