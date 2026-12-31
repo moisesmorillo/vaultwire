@@ -146,6 +146,11 @@ function Usage(props: {
 					);
 				})}
 			</dl>
+			<p class="vw-note">
+				{translator.t("storage.usage.measured", {
+					age: formatAge(translator, props.usage.measured_at),
+				})}
+			</p>
 		</Section>
 	);
 }
@@ -190,19 +195,25 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 			<>
 				<p class="vw-free-help">{translator.t("storage.stopped.body")}</p>
 				{status.marked_count > 0 ? (
-					<p class="vw-free-help">
-						{translator.plural("storage.stopped.uploads", status.marked_count, {
-							count: formatCount(status.marked_count),
-						})}
-					</p>
+					<>
+						<p class="vw-free-help">
+							{translator.plural(
+								"storage.stopped.uploads",
+								status.marked_count,
+								{ count: formatCount(status.marked_count) },
+							)}
+						</p>
+						<p class="vw-free-help">{translator.t("storage.stopped.do")}</p>
+					</>
 				) : null}
 			</>,
 		);
 	if (status.phase !== "idle") {
+		// Without the cleanup facts, the freed count is not known: the card shows no count.
 		const freed = cleanup?.run?.freed_count ?? 0;
 		const total = freed + status.marked_count;
 		const progress =
-			status.phase === "deleting" && total > 0
+			cleanup && status.phase === "deleting" && total > 0
 				? translator.plural("storage.run.freed", total, {
 						freed: formatCount(freed),
 						count: formatCount(total),
@@ -212,7 +223,13 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 			translator.t("storage.run.title"),
 			<>
 				{progress === null ? (
-					<p class="vw-free-sub">{translator.t("storage.run.checking")}</p>
+					<p class="vw-free-sub">
+						{translator.t(
+							status.phase === "deleting"
+								? "storage.run.removing"
+								: "storage.run.checking",
+						)}
+					</p>
 				) : (
 					<>
 						<p class="vw-free-sub">{progress}</p>
@@ -242,15 +259,17 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 		return frame(
 			translator.t("storage.none.title"),
 			<p class="vw-free-help">
-				{last === null
-					? translator.t("storage.none.never")
-					: translator.t("storage.last", {
-							age: formatAge(translator, last.finished_at),
-							bytes: formatBytes(translator, last.freed_bytes),
-							files: translator.plural("storage.files", last.freed_count, {
-								count: formatCount(last.freed_count),
-							}),
-						})}
+				{!cleanup
+					? translator.t("storage.none.nodata")
+					: last === null
+						? translator.t("storage.none.never")
+						: translator.t("storage.last", {
+								age: formatAge(translator, last.finished_at),
+								bytes: formatBytes(translator, last.freed_bytes),
+								files: translator.plural("storage.files", last.freed_count, {
+									count: formatCount(last.freed_count),
+								}),
+							})}
 			</p>,
 		);
 	return frame(
@@ -307,7 +326,13 @@ export function StorageScreen(): JSX.Element {
 	 */
 	const send = async (started: boolean) => {
 		const result = await changes.run(started ? "free" : "step", () =>
-			api.change("/blob-gc", {}, BlobGcStatusSchema),
+			// A next step sends `continue`, so the service starts no cleanup when the one that
+			// the owner saw ended after the last read.
+			api.change(
+				"/blob-gc",
+				started ? {} : { continue: true },
+				BlobGcStatusSchema,
+			),
 		);
 		if (!result) return;
 		if (result.ok) {
