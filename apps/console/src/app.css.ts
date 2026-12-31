@@ -173,6 +173,29 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-cell-title--top{align-items:start}
 .vw-pick{display:flex;flex:none;margin:-11px;padding:13px 12px 12px;cursor:pointer}
 @media (min-width:701px){.vw-clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--vw-muted);font-size:var(--vw-text-sm)}}
+.vw-free{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 24px;align-items:center;margin:24px 0 4px;padding:22px 24px;border:1px solid var(--vw-hair);border-radius:var(--vw-radius-lg);background:var(--vw-wash)}
+.vw-free-copy{display:grid;gap:5px;min-width:0}
+.vw-free-copy h2{overflow-wrap:break-word;font-variant-numeric:tabular-nums}
+.vw-free-copy p{margin:0;overflow-wrap:break-word}
+.vw-free-sub{font-size:var(--vw-text-base);font-weight:600}
+.vw-free-help{max-width:62ch;color:var(--vw-muted);font-size:var(--vw-text-sm);text-wrap:pretty}
+.vw-free .vw-btn{white-space:nowrap}
+.vw-free>.vw-notice{grid-column:1/-1;margin:8px 0 0}
+.vw-bar{display:block;height:6px;border-radius:3px;overflow:hidden;background:color-mix(in srgb,var(--vw-muted) 26%,transparent)}
+.vw-bar i{display:block;height:100%;width:var(--vw-progress,0%);border-radius:3px;background:var(--vw-accent)}
+.vw-bar.is-high i{background:var(--vw-warning)}
+.vw-free .vw-bar{max-width:420px;margin:6px 0 4px}
+.vw-uses{margin:0;border-block:1px solid var(--vw-hair)}
+.vw-use{position:relative;display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:4px 24px;align-items:center;padding:12px 0}
+.vw-use+.vw-use{border-top:1px solid var(--vw-hair)}
+.vw-use dt{display:flex;align-items:center;gap:2px;min-height:26px;font-size:var(--vw-text-md);font-weight:500}
+.vw-use dd{margin:0;display:grid;gap:6px;min-width:0;font-size:var(--vw-text-md)}
+.vw-use-size{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline;font-variant-numeric:tabular-nums}
+.vw-use-size b{font-weight:600}
+.vw-use-size span{color:var(--vw-muted);font-size:var(--vw-text-sm)}
+.vw-use .vw-tip-text{top:40px;left:0}
+.vw-more--page{margin-top:30px}
+.vw-more--page>:last-child{margin-bottom:14px}
 .vw-main{min-width:0}
 .vw-content{min-width:0}
 @media (pointer:coarse),(max-width:1050px){.vw-header .vw-btn,.vw-content .vw-btn,.vw-dialog .vw-btn,.vw-nav-item{min-height:var(--vw-tap);min-width:var(--vw-tap)}
@@ -189,6 +212,13 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-filter-panel[data-open=false]{display:none}
 .vw-filter-tools{grid-column:2;grid-row:1;flex-direction:row;align-items:center;justify-content:end;gap:4px 12px;flex-wrap:wrap}
 .vw-filter-panel[data-open=true]~.vw-filter-tools{grid-column:1/-1;grid-row:3;justify-content:start}
+.vw-free{grid-template-columns:minmax(0,1fr);padding:18px 16px;gap:12px}
+.vw-free .vw-btn{justify-self:start}
+.vw-use{grid-template-columns:minmax(0,1fr);gap:2px}
+.vw-use dt{min-height:var(--vw-tap)}
+.vw-use .vw-tip-btn.vw-focusable{width:var(--vw-tap);height:var(--vw-tap);margin-left:-4px}
+.vw-use .vw-tip-btn.vw-focusable:after{inset:0}
+.vw-use .vw-tip-text{top:46px;right:0;width:auto;max-width:none}
 .vw-table--stack td.vw-when{white-space:normal}
 .vw-table--stack :is(th.vw-change,td.vw-who){width:auto;min-width:0}
 .vw-diff .vw-diff-line{grid-template-columns:4ch 4ch 2ch minmax(0,1fr);gap:0 4px;padding-inline:2px}

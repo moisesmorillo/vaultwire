@@ -162,7 +162,7 @@ describe("console frame", () => {
 			["/owner/clients", "Connected clients"],
 			["/owner/clients/client-laptop/grants", "Connected clients"],
 			["/owner/exports", "Packed baseline exports"],
-			["/owner/blob-gc", "Blob cleanup"],
+			["/owner/blob-gc", "Storage"],
 			["/owner/measurements?format=html", "Service measurements"],
 			["/owner/memory", "Memory"],
 			[`/owner/memory/records?scope=${"a".repeat(32)}`, "Memories"],

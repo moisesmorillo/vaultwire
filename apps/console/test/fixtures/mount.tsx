@@ -187,6 +187,8 @@ const ROLE_SELECTORS: Readonly<Record<string, string>> = {
 	alert: "[role=alert]",
 	status: "[role=status]",
 	dialog: "dialog[open]",
+	meter: "[role=meter]",
+	progressbar: "[role=progressbar]",
 	textbox: "input:not([type=checkbox]):not([type=number])",
 	spinbutton: "input[type=number]",
 	combobox: "select",

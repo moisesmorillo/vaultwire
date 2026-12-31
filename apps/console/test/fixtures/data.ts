@@ -163,16 +163,32 @@ export function exportResult(
 	};
 }
 
-/** A blob inventory in the marking phase. */
+/**
+ * The storage screen while no cleanup runs: 24 unused files of 128.5 MB, and the last cleanup
+ * two days before.
+ */
 export function blobGc(): OwnerApiBlobGc {
 	return {
-		preview: { count: 12, bytes: 3_400_000 },
+		preview: { count: 24, bytes: 128_500_000 },
 		status: {
-			phase: "marking",
-			marked_count: 4,
-			marked_bytes: 1_200_000,
+			phase: "idle",
+			marked_count: 0,
+			marked_bytes: 0,
 			delete_state: "idle",
 			failure: null,
+		},
+		cleanup: {
+			run: null,
+			last: {
+				finished_at: NOW - 2 * 86_400_000,
+				freed_count: 7,
+				freed_bytes: 3_400_000,
+			},
+		},
+		usage: {
+			database: { bytes: 412_000_000, limit_bytes: 2_000_000_000 },
+			attachments: { bytes: 1_300_000_000, warning_bytes: 4_000_000_000 },
+			backups: { count: 14, bytes: 96_400_000 },
 		},
 	};
 }

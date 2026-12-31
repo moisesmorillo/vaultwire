@@ -1,4 +1,5 @@
-import { blobGc } from "@console/test-fixtures/data";
+import { APP_CSS } from "@console/app.css";
+import { blobGc, NOW } from "@console/test-fixtures/data";
 import {
 	allByRole,
 	blocked,
@@ -15,187 +16,530 @@ import {
 	gate,
 	refused,
 } from "@console/test-fixtures/server";
-import type { BlobGcStatus } from "@vaultwire/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import type { OwnerApiBlobGc } from "@vaultwire/protocol";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+beforeEach(() => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(NOW);
+});
 
 afterEach(() => {
+	vi.useRealTimers();
 	document.body.innerHTML = "";
 	document.documentElement.lang = "";
 });
 
-/** A fake server whose blob collection has this status. */
-function serverWith(status: Partial<BlobGcStatus>) {
+/** The storage facts with other values for some members. */
+function view(change: {
+	preview?: Partial<OwnerApiBlobGc["preview"]>;
+	status?: Partial<OwnerApiBlobGc["status"]>;
+	cleanup?: Partial<NonNullable<OwnerApiBlobGc["cleanup"]>>;
+	usage?: Partial<NonNullable<OwnerApiBlobGc["usage"]>>;
+}): OwnerApiBlobGc {
+	const base = blobGc();
+	if (!base.cleanup || !base.usage)
+		throw new Error("The fixture has no cleanup facts");
+	return {
+		preview: { ...base.preview, ...change.preview },
+		status: { ...base.status, ...change.status },
+		cleanup: { ...base.cleanup, ...change.cleanup },
+		usage: { ...base.usage, ...change.usage },
+	};
+}
+
+/** A fake server whose storage read gives these facts. */
+function serverWith(facts: OwnerApiBlobGc) {
 	const server = fakeServer();
-	const view = blobGc();
-	server.onRead("/blob-gc", {
-		...view,
-		status: { ...view.status, ...status },
-	});
+	server.onRead("/blob-gc", facts);
 	return server;
 }
 
-/** The step that the run is at. */
-function currentSteps(): string[] {
-	return Array.from(
-		document.querySelectorAll('ol[aria-label="Collection steps"] li'),
-	)
-		.filter((step) => step.getAttribute("aria-current") === "step")
-		.map((step) => step.textContent ?? "");
+/** The main card of the screen. */
+function card(): HTMLElement {
+	const found = document.querySelector<HTMLElement>(".vw-free");
+	if (!found) throw new Error("The screen has no main card");
+	return found;
 }
 
+/** A cleanup that removes files: 12 of 24 are gone. */
+const REMOVING = view({
+	preview: { count: 12, bytes: 64_000_000 },
+	status: { phase: "deleting", marked_count: 12, marked_bytes: 64_000_000 },
+	cleanup: {
+		run: { freed_count: 12, freed_bytes: 64_500_000 },
+	},
+});
+
+/** Words of the service that the screen must not show outside the folded details. */
+const JARGON =
+	/blob|orphan|sweep|grace|generation|unreferenced|reclaim|marked|\bmark\b|batch|collection|\bR2\b|claim|fence|dry run|huérfan|barrido|recolecci|lote|marcad/i;
+
 describe("storage screen", () => {
-	it("shows the inventory, the run phase and the marked counts", async () => {
+	it("answers how much space a cleanup frees, with one primary action", async () => {
 		await mount("/owner/blob-gc");
-		expect(byRole("heading", "Blob cleanup").tagName).toBe("H1");
-		expect(mainText()).toContain(
-			"Review unreferenced blob inventory and run one bounded collection batch.",
+		expect(byRole("heading", "Storage").tagName).toBe("H1");
+		const main = card();
+		expect(byRole("heading", "128.5 MB to free", main).tagName).toBe("H2");
+		expect(main.textContent).toContain("24 unused files");
+		expect(main.textContent).toContain(
+			"An unused file is an attachment that no note and no kept version uses.",
 		);
-		const facts = document.querySelector(
-			'dl[aria-label="Blob collection observations"]',
+		const actions = allByRole("button", undefined, main);
+		expect(actions.map(nameOf)).toEqual(["Free space"]);
+		expect(actions[0]?.className).toContain("vw-btn--primary");
+		// Only the owner starts a cleanup, so the screen promises no automatic one.
+		expect(mainText()).not.toMatch(/automatic/i);
+	});
+
+	it("uses the singular for one unused file", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith(view({ preview: { count: 1, bytes: 2_000_000 } })),
+		});
+		expect(card().textContent).toContain("1 unused file");
+		expect(card().textContent).not.toContain("1 unused files");
+	});
+
+	it("shows a calm state with the last cleanup when nothing can be freed", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith(view({ preview: { count: 0, bytes: 0 } })),
+		});
+		const main = card();
+		expect(byRole("heading", "Nothing to free", main)).toBeTruthy();
+		expect(main.textContent).toContain(
+			"The last cleanup, 2 days ago, freed 3.4 MB (7 files).",
 		);
-		expect(Array.from(facts?.children ?? [], (fact) => nameOf(fact))).toEqual([
-			"Unreferenced blobs 12",
-			"Reclaimable bytes 3.4 MB",
-			"Run phase marking Marked blobs: 4. Marked bytes: 1.2 MB.",
+		expect(allByRole("button", undefined, main)).toHaveLength(0);
+	});
+
+	it("says that no cleanup ran yet", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith(
+				view({ preview: { count: 0, bytes: 0 }, cleanup: { last: null } }),
+			),
+		});
+		expect(card().textContent).toContain("No cleanup has run yet.");
+	});
+
+	it("shows the screen without the facts that an older service does not give", async () => {
+		const { preview, status } = blobGc();
+		await mount("/owner/blob-gc", { server: serverWith({ preview, status }) });
+		expect(byRole("heading", "128.5 MB to free")).toBeTruthy();
+		expect(allByRole("heading", "What uses space")).toHaveLength(0);
+	});
+
+	it("shows what uses space with each size against the limit of the server", async () => {
+		await mount("/owner/blob-gc");
+		expect(byRole("heading", "What uses space").tagName).toBe("H2");
+		const list = document.querySelector('dl[aria-label="What uses space"]');
+		expect(
+			Array.from(
+				list?.querySelectorAll("dt") ?? [],
+				(name) => name.firstChild?.textContent,
+			),
+		).toEqual(["Notes and history", "Attachments", "Backups"]);
+		const values = Array.from(
+			list?.querySelectorAll("dd") ?? [],
+			(value) => value.textContent,
+		);
+		expect(values[0]).toContain("412.0 MB");
+		expect(values[0]).toContain("of 2.0 GB limit");
+		expect(values[1]).toContain("1.3 GB");
+		expect(values[1]).toContain("of 4.0 GB warning level");
+		expect(values[2]).toContain("96.4 MB");
+		expect(values[2]).toContain("14 backups");
+		const meters = allByRole("meter");
+		expect(
+			meters.map((meter) => [
+				meter.getAttribute("aria-label"),
+				meter.getAttribute("aria-valuenow"),
+				meter.getAttribute("aria-valuemax"),
+				meter.getAttribute("aria-valuetext"),
+			]),
+		).toEqual([
+			[
+				"Notes and history",
+				"412000000",
+				"2000000000",
+				"412.0 MB of 2.0 GB limit",
+			],
+			[
+				"Attachments",
+				"1300000000",
+				"4000000000",
+				"1.3 GB of 4.0 GB warning level",
+			],
 		]);
-		expect(mainText()).toContain(
-			"Dry run: 12 unreferenced blobs, 3.4 MB reclaimable.",
-		);
-		expect(mainText()).toContain("Marked counts: 4 blobs, 1.2 MB.");
-		expect(mainText()).toContain(
-			"Each request and alarm handles one bounded batch.",
-		);
-		expect(byRole("heading", "Collection safety")).toBeTruthy();
-		expect(mainText()).toContain(
-			"Backups are excluded. The mark fence protects published blobs.",
-		);
+		// The bar is the share of the limit that the server gave: 412 of 2000.
+		expect(meters[0]?.style.getPropertyValue("--vw-progress")).toBe("20.6%");
 	});
 
-	it.each([
-		["idle", "Inventory"],
-		["marking", "Mark"],
-		["deleting", "Delete"],
-	] as const)(
-		"marks the step of the %s phase as current",
-		async (phase, step) => {
-			await mount("/owner/blob-gc", { server: serverWith({ phase }) });
-			expect(currentSteps()).toEqual([step]);
-			expect(
-				Array.from(
-					document.querySelectorAll('ol[aria-label="Collection steps"] li'),
-					(item) => item.textContent,
-				),
-			).toEqual(["Inventory", "Mark", "Delete", "Clear"]);
-		},
-	);
-
-	it("says nothing about the delete request while none is open", async () => {
+	it("gives a plain help text for each use of space", async () => {
 		await mount("/owner/blob-gc");
-		expect(mainText()).not.toContain("delete request");
-		expect(mainText()).not.toContain("Delete outcome");
-		expect(mainText()).toContain("No collection failure.");
+		for (const [label, text] of [
+			["Notes and history", "The text of your notes and their kept versions."],
+			["Attachments", "Images, PDF files and other files"],
+			["Backups", "The cleanup never removes a backup."],
+		] as const) {
+			const help = byRole("button", `About: ${label}`);
+			const id = help.getAttribute("aria-describedby") ?? "";
+			expect(document.getElementById(id)?.textContent).toContain(text);
+		}
 	});
 
-	it("says that a delete request is active", async () => {
+	it("shows no size and no bar for a use that the service could not measure", async () => {
 		await mount("/owner/blob-gc", {
-			server: serverWith({ delete_state: "active" }),
+			server: serverWith(
+				view({
+					usage: {
+						database: { bytes: null, limit_bytes: 2_000_000_000 },
+						backups: null,
+					},
+				}),
+			),
 		});
-		expect(mainText()).toContain(
-			"A delete request is active. Its claim stays until R2 reports settlement.",
+		const list = document.querySelector('dl[aria-label="What uses space"]');
+		const values = Array.from(
+			list?.querySelectorAll("dd") ?? [],
+			(value) => value.textContent,
 		);
+		expect(values[0]).toBe("Unknown");
+		expect(values[2]).toBe("Unknown");
+		expect(
+			allByRole("meter").map((meter) => meter.getAttribute("aria-label")),
+		).toEqual(["Attachments"]);
 	});
 
-	it("says that the delete outcome is unknown and that a retry cannot clear it", async () => {
-		await mount("/owner/blob-gc", {
-			server: serverWith({ delete_state: "unknown" }),
-		});
-		expect(mainText()).toContain(
-			"Delete outcome is unknown. Marks and publication remain blocked. An owner retry cannot clear this claim.",
-		);
+	it("keeps the words of the service out of the screen, in English and in Spanish", async () => {
+		for (const lang of ["en", "es"]) {
+			document.body.innerHTML = "";
+			document.documentElement.lang = lang;
+			for (const facts of [blobGc(), REMOVING]) {
+				document.body.innerHTML = "";
+				await mount("/owner/blob-gc", { server: serverWith(facts) });
+				const copy = document.querySelector("main")?.cloneNode(true) as Element;
+				for (const folded of copy.querySelectorAll("details")) folded.remove();
+				expect(copy.textContent).not.toMatch(JARGON);
+			}
+		}
 	});
 
-	it("says that the collection failed and that marks remain", async () => {
-		await mount("/owner/blob-gc", {
-			server: serverWith({ failure: "blob_gc_unavailable" }),
-		});
-		expect(mainText()).toContain(
-			"Collection failed. Marks remain for a retry.",
+	it("folds the technical facts in a details section", async () => {
+		await mount("/owner/blob-gc", { server: serverWith(REMOVING) });
+		const details = document.querySelector("main details");
+		expect(details?.hasAttribute("open")).toBe(false);
+		expect(details?.querySelector("summary")?.textContent).toBe("Details");
+		const facts = Array.from(details?.querySelectorAll("dt") ?? [], (name) => [
+			name.textContent,
+			name.nextElementSibling?.textContent,
+		]);
+		expect(facts[4]?.[0]).toBe("Last cleanup");
+		expect(details?.querySelector("time")?.getAttribute("datetime")).toBe(
+			new Date(NOW - 2 * 86_400_000).toISOString(),
 		);
-		expect(mainText()).not.toContain("No collection failure.");
+		expect(facts.slice(0, 4)).toEqual([
+			["State", "Removing files"],
+			["Files selected for removal", "12 (64.0 MB)"],
+			["Removal request", "None open"],
+			["Last step", "No failure"],
+		]);
 	});
 
-	it("runs one batch, names the new phase and reads the inventory again", async () => {
+	it("asks in plain words before it frees space, and sends one request", async () => {
 		const server = fakeServer();
-		server.onChange("/blob-gc", { ...blobGc().status, phase: "deleting" });
+		server.onChange("/blob-gc", { ...blobGc().status, phase: "marking" });
 		await mount("/owner/blob-gc", { server });
+		await click(byRole("button", "Free space"));
+		expect(server.changes).toEqual([]);
+		const dialog = byRole("dialog", "Free 128.5 MB?");
+		const text = dialog.textContent ?? "";
+		expect(text).toContain(
+			"This removes 24 files that no note and no kept version uses.",
+		);
+		expect(text).toContain(
+			"Your notes, their history and your backups do not change.",
+		);
+		expect(text).toContain("You cannot undo this.");
 		const reads = server.reads.length;
-		const button = byRole("button", "Confirm or continue blob collection");
-		expect(blocked(button)).toBe(false);
-		await click(button);
+		await click(byRole("button", "Free space", dialog));
 		expect(server.changes).toEqual([{ path: "/blob-gc", body: {} }]);
+		expect(allByRole("dialog")).toHaveLength(0);
 		expect(byRole("status").textContent).toBe(
-			"One collection batch ran. The phase is deleting.",
+			"The cleanup started. The service continues it by itself.",
 		);
 		expect(server.reads.slice(reads)).toEqual(["/blob-gc"]);
 	});
 
-	it("shows a running batch and sends one request for two clicks", async () => {
+	it("closes the question without a change", async () => {
+		const server = fakeServer();
+		await mount("/owner/blob-gc", { server });
+		await click(byRole("button", "Free space"));
+		await click(byRole("button", "Cancel"));
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(server.changes).toEqual([]);
+	});
+
+	it("ends the question when the numbers that the owner read change", async () => {
+		const server = fakeServer();
+		const mounted = await mount("/owner/blob-gc", { server, pollInterval: 40 });
+		await click(byRole("button", "Free space"));
+		server.onRead(
+			"/blob-gc",
+			view({ preview: { count: 30, bytes: 150_000_000 } }),
+		);
+		await mounted.poll();
+		const dialog = byRole("dialog", "Free 128.5 MB?");
+		expect(byRole("alert", undefined, dialog).textContent).toBe(
+			"The numbers changed while this window was open. Close it and read them again.",
+		);
+		expect(allByRole("button", "Free space", dialog)).toHaveLength(0);
+		expect(server.changes).toEqual([]);
+	});
+
+	it("ends the question when a cleanup started in the meantime", async () => {
+		const server = fakeServer();
+		const mounted = await mount("/owner/blob-gc", { server, pollInterval: 40 });
+		await click(byRole("button", "Free space"));
+		server.onRead("/blob-gc", view({ status: { phase: "marking" } }));
+		await mounted.poll();
+		const dialog = byRole("dialog", "Free 128.5 MB?");
+		expect(allByRole("button", "Free space", dialog)).toHaveLength(0);
+		expect(server.changes).toEqual([]);
+	});
+
+	it("shows a running request and sends one request for two clicks", async () => {
 		const server = fakeServer();
 		const held = gate();
 		server.onChange("/blob-gc", held.answer);
 		await mount("/owner/blob-gc", { server });
-		const button = byRole(
-			"button",
-			"Confirm or continue blob collection",
-		) as HTMLButtonElement;
-		await click(button);
-		expect(blocked(button)).toBe(true);
-		expect(button.textContent).toBe("Working…");
-		await click(button);
+		await click(byRole("button", "Free space"));
+		const confirm = byRole("button", "Free space", byRole("dialog"));
+		await click(confirm);
+		expect(blocked(confirm)).toBe(true);
+		expect(confirm.textContent).toBe("Working…");
+		await click(confirm);
 		expect(server.changes).toHaveLength(1);
-		held.open(blobGc().status);
+		held.open({ ...blobGc().status, phase: "marking" });
 		await settle();
 		expect(allByRole("alert")).toHaveLength(0);
 	});
 
+	it("says that the service checks the files while a cleanup selects them", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith(
+				view({
+					status: { phase: "marking" },
+					cleanup: { run: { freed_count: 0, freed_bytes: 0 } },
+				}),
+			),
+		});
+		const main = card();
+		expect(byRole("heading", "Freeing space", main)).toBeTruthy();
+		expect(main.textContent).toContain(
+			"The service checks which files are still in use.",
+		);
+		expect(main.textContent).toContain(
+			"The service continues this cleanup by itself. You can leave this page.",
+		);
+		expect(allByRole("button", "Free space")).toHaveLength(0);
+		expect(allByRole("progressbar")).toHaveLength(0);
+	});
+
+	it("shows the progress of a cleanup in plain words", async () => {
+		await mount("/owner/blob-gc", { server: serverWith(REMOVING) });
+		const main = card();
+		expect(byRole("heading", "Freeing space", main)).toBeTruthy();
+		expect(main.textContent).toContain("Freed 12 of 24 files");
+		const bar = byRole("progressbar", "Freed 12 of 24 files", main);
+		expect(bar.getAttribute("aria-valuenow")).toBe("12");
+		expect(bar.getAttribute("aria-valuemax")).toBe("24");
+		expect(allByRole("button", undefined, main)).toHaveLength(0);
+	});
+
+	it("says that a failed step runs again by itself", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith({
+				...REMOVING,
+				status: { ...REMOVING.status, failure: "blob_gc_unavailable" },
+			}),
+		});
+		expect(card().textContent).toContain(
+			"A step failed. The service tries it again by itself.",
+		);
+	});
+
+	it("lets the owner run the next step of a cleanup from the details", async () => {
+		const server = serverWith(REMOVING);
+		server.onChange("/blob-gc", REMOVING.status);
+		await mount("/owner/blob-gc", { server });
+		await click(byRole("button", "Run the next step now"));
+		expect(server.changes).toEqual([{ path: "/blob-gc", body: {} }]);
+		expect(allByRole("dialog")).toHaveLength(0);
+	});
+
+	it("offers no next step while no cleanup runs", async () => {
+		await mount("/owner/blob-gc");
+		expect(allByRole("button", "Run the next step now")).toHaveLength(0);
+	});
+
+	it("says the freed size when a cleanup that the owner watched ends", async () => {
+		const server = serverWith(REMOVING);
+		const mounted = await mount("/owner/blob-gc", { server, pollInterval: 40 });
+		server.onRead(
+			"/blob-gc",
+			view({
+				preview: { count: 0, bytes: 0 },
+				cleanup: {
+					last: {
+						finished_at: NOW,
+						freed_count: 24,
+						freed_bytes: 128_500_000,
+					},
+				},
+			}),
+		);
+		await mounted.poll();
+		expect(byRole("status").textContent).toBe(
+			"Cleanup complete. Freed 128.5 MB.",
+		);
+		const main = card();
+		expect(byRole("heading", "Nothing to free", main)).toBeTruthy();
+		expect(main.textContent).toContain(
+			"The last cleanup, now, freed 128.5 MB (24 files).",
+		);
+	});
+
+	it("says that the cleanup stopped when the result of a removal is unknown", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith({
+				...REMOVING,
+				status: { ...REMOVING.status, delete_state: "unknown" },
+			}),
+		});
+		const main = card();
+		expect(byRole("heading", "Cleanup stopped", main)).toBeTruthy();
+		expect(main.textContent).toContain(
+			"The service does not know if its last removal finished. To keep your files safe, it removes nothing more. Your notes do not change. A new cleanup cannot start from this page.",
+		);
+		expect(allByRole("button", "Free space")).toHaveLength(0);
+		expect(allByRole("button", "Run the next step now")).toHaveLength(0);
+		// The marks stay, so the service refuses the upload of the same content.
+		expect(main.textContent).toContain(
+			"Until this state is resolved, the service refuses the upload of an attachment that has the same content as one of the 12 files that the cleanup selected. Other uploads work.",
+		);
+	});
+
+	it("says nothing about refused uploads when a stopped cleanup selected no file", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith({
+				...REMOVING,
+				status: {
+					...REMOVING.status,
+					delete_state: "unknown",
+					marked_count: 0,
+					marked_bytes: 0,
+				},
+			}),
+		});
+		expect(byRole("heading", "Cleanup stopped", card())).toBeTruthy();
+		expect(card().textContent).not.toContain("refuses the upload");
+	});
+
+	it("does not promise a second check before the removal", async () => {
+		await mount("/owner/blob-gc");
+		const details = document.querySelector("main details")?.textContent ?? "";
+		expect(details).toContain(
+			"It makes this check one time, when it selects the file.",
+		);
+		expect(details).not.toMatch(/checks again|Before it removes/);
+	});
+
+	it("gives each help button a touch target of 44 px at phone width", () => {
+		const phone = APP_CSS.slice(APP_CSS.indexOf("@media (max-width:700px)"));
+		expect(phone).toContain(
+			".vw-use .vw-tip-btn.vw-focusable{width:var(--vw-tap);height:var(--vw-tap)",
+		);
+	});
+
+	it("ends the question when a request with an unknown result started a cleanup", async () => {
+		const server = fakeServer();
+		server.onChange("/blob-gc", () => failed({ kind: "offline" }));
+		await mount("/owner/blob-gc", { server });
+		await click(byRole("button", "Free space"));
+		// The read after the unknown result shows that the cleanup runs.
+		server.onRead("/blob-gc", view({ status: { phase: "marking" } }));
+		await click(byRole("button", "Free space", byRole("dialog")));
+		await settle();
+		const dialog = byRole("dialog");
+		expect(dialog.textContent).toContain(
+			"The numbers changed while this window was open. Close it and read them again.",
+		);
+		expect(allByRole("button", "Free space", dialog)).toHaveLength(0);
+		expect(server.changes).toHaveLength(1);
+	});
+
+	it("marks a use at or above its level", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith(
+				view({
+					usage: {
+						attachments: { bytes: 5_200_000_000, warning_bytes: 4_000_000_000 },
+					},
+				}),
+			),
+		});
+		const [notes, attachments] = allByRole("meter");
+		expect(notes?.className).toBe("vw-bar");
+		expect(attachments?.className).toBe("vw-bar is-high");
+		expect(attachments?.getAttribute("aria-valuenow")).toBe("4000000000");
+		expect(attachments?.getAttribute("aria-valuetext")).toBe(
+			"5.2 GB of 4.0 GB warning level",
+		);
+	});
+
 	it.each([
-		["the collection outage", () => refused("blob_gc_unavailable", 503)],
+		["the cleanup outage", () => refused("blob_gc_unavailable", 503)],
 		["a refused state", () => refused("csrf_rejected", 403)],
 		["an outage with another code", () => refused("unavailable", 503)],
 	])(
-		"does not offer a new batch after %s, because the batch possibly ran, until a read succeeds",
+		"does not offer a new cleanup after %s, because the request possibly ran, until a read succeeds",
 		async (_label, answer) => {
 			const server = fakeServer();
 			server.onChange("/blob-gc", answer);
 			await mount("/owner/blob-gc", { server, pollInterval: 40 });
-			// The inventory read after the change fails.
+			// The read after the change fails.
 			server.onRead("/blob-gc", () => failed({ kind: "offline" }));
-			const start = "Confirm or continue blob collection";
-			await click(byRole("button", start));
-			const alert = byRole("alert").textContent ?? "";
+			await click(byRole("button", "Free space"));
+			const dialog = byRole("dialog");
+			await click(byRole("button", "Free space", dialog));
+			const alert = byRole("alert", undefined, dialog).textContent ?? "";
 			expect(alert).toContain(
 				"The console did not get the result of this change. The change is possibly complete.",
 			);
 			expect(alert).not.toContain("Try again");
 			expect(mainText()).not.toContain("{");
-			expect(blocked(byRole("button", start))).toBe(true);
-			await click(byRole("button", start));
+			expect(blocked(byRole("button", "Free space", dialog))).toBe(true);
+			await click(byRole("button", "Free space", dialog));
 			expect(server.changes).toHaveLength(1);
+			await click(byRole("button", "Cancel"));
+			// The card keeps its action blocked while no read proves the result.
+			expect(blocked(byRole("button", "Free space"))).toBe(true);
 			server.onRead("/blob-gc", blobGc());
 			for (let turn = 0; turn < 40; turn += 1) {
-				if (!blocked(byRole("button", start))) break;
+				if (!blocked(byRole("button", "Free space"))) break;
 				await new Promise((resolve) => setTimeout(resolve, 50));
 				await settle();
 			}
-			expect(blocked(byRole("button", start))).toBe(false);
+			expect(blocked(byRole("button", "Free space"))).toBe(false);
 		},
 	);
 
-	it("says that the result is unknown when no answer arrived for the batch", async () => {
+	it("says that the result is unknown when no answer arrived", async () => {
 		const server = fakeServer();
 		server.onChange("/blob-gc", () => failed({ kind: "offline" }));
 		await mount("/owner/blob-gc", { server });
-		await click(byRole("button", "Confirm or continue blob collection"));
+		await click(byRole("button", "Free space"));
+		await click(byRole("button", "Free space", byRole("dialog")));
 		expect(byRole("alert").textContent).toContain(
 			"The console did not get the result of this change. The change is possibly complete.",
 		);
@@ -204,9 +548,13 @@ describe("storage screen", () => {
 	it("shows each text in Spanish", async () => {
 		document.documentElement.lang = "es";
 		await mount("/owner/blob-gc");
-		expect(byRole("heading", "Limpieza de blobs")).toBeTruthy();
-		expect(document.querySelector('[aria-current="step"]')?.textContent).toBe(
-			"Marcar",
+		expect(byRole("heading", "Almacenamiento").tagName).toBe("H1");
+		expect(byRole("heading", "128,5 MB por liberar")).toBeTruthy();
+		expect(card().textContent).toContain("24 archivos sin uso");
+		expect(mainText()).not.toMatch(/automátic/i);
+		await click(byRole("button", "Liberar espacio"));
+		expect(byRole("dialog", "¿Liberar 128,5 MB?").textContent).toContain(
+			"Tus notas, su historial y tus copias de seguridad no cambian.",
 		);
 	});
 });
