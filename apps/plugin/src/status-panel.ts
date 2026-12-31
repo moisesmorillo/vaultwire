@@ -406,11 +406,11 @@ export class SyncStatusPanel {
 
 	/**
 	 * Builds the fact list: capacity, server file counts and the two cycle times. Capacity is
-	 * the server database use in bytes, or unknown before the first summary. The times are UTC
+	 * the server database use in megabytes or gigabytes, or unknown before the first summary. The times are UTC
 	 * ISO strings of this plugin session.
 	 */
 	private createFacts(status: SyncStatusProjection): HTMLElement {
-		const { t, count } = this.text;
+		const { t, count, size } = this.text;
 		const group = this.createGroup("detailsTitle");
 		const facts = createElement("dl", "vw-facts");
 		const rows: Array<[TextKey, string]> = [
@@ -419,8 +419,8 @@ export class SyncStatusPanel {
 				typeof status.capacity === "string"
 					? t("capacityUnknown")
 					: t("capacityUsed", {
-							used: count(status.capacity.used),
-							limit: count(status.capacity.limit),
+							used: size(status.capacity.used),
+							limit: size(status.capacity.limit),
 						}),
 			],
 		];

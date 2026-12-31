@@ -79,7 +79,10 @@ export const TEXTS = defineCatalog(
 		nothingPending: "Nothing needs your attention.",
 		factCapacity: "Capacity",
 		capacityUnknown: "Unknown",
-		capacityUsed: "{used} of {limit} bytes used",
+		capacityUsed: "{used} of {limit} used",
+		sizeMegabytes: "{value} MB",
+		sizeGigabytes: "{value} GB",
+		sizeUnderTenthMb: "less than 0.1 MB",
 		factServerFiles: "Server files",
 		serverFiles: "{live} live, {deleted} deleted",
 		factLastSuccess: "Last successful sync (UTC)",
@@ -348,7 +351,10 @@ export const TEXTS = defineCatalog(
 			nothingPending: "Nada requiere tu atención.",
 			factCapacity: "Capacidad",
 			capacityUnknown: "Desconocida",
-			capacityUsed: "{used} de {limit} bytes usados",
+			capacityUsed: "{used} de {limit} usados",
+			sizeMegabytes: "{value} MB",
+			sizeGigabytes: "{value} GB",
+			sizeUnderTenthMb: "menos de 0,1 MB",
 			factServerFiles: "Archivos en el servidor",
 			serverFiles: "Activos: {live}. Eliminados: {deleted}.",
 			factLastSuccess: "Última sincronización correcta (UTC)",
@@ -633,7 +639,19 @@ export interface PluginText {
 	transportClass(name: string): string;
 	/** Formats a whole number with the digit grouping of the language. */
 	count(value: number): string;
+	/**
+	 * Shows a byte count in decimal units with at most one decimal: megabytes below one
+	 * gigabyte, gigabytes from there. One megabyte is 1,000,000 bytes. A count below
+	 * {@link SIZE_FLOOR_BYTES} gives a bound, not a number.
+	 */
+	size(bytes: number): string;
 }
+
+/** Smallest byte count that shows as a number. Below it, the text is "less than 0.1 MB". */
+const SIZE_FLOOR_BYTES = 100_000;
+
+/** Bytes in one decimal megabyte. */
+const MEGABYTE = 1_000_000;
 
 /**
  * Makes the texts of one language. Each result is plain text. Put it in a text node or in a
@@ -642,6 +660,7 @@ export interface PluginText {
  */
 export function createPluginText(locale: LocaleId): PluginText {
 	const numbers = new Intl.NumberFormat(locale);
+	const decimals = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
 	return {
 		locale,
 		t: (key, values) => translate(TEXTS, locale, key, values),
@@ -662,5 +681,18 @@ export function createPluginText(locale: LocaleId): PluginText {
 			return key ? translate(TEXTS, locale, key) : name;
 		},
 		count: (value) => numbers.format(value),
+		size: (bytes) => {
+			if (bytes < SIZE_FLOOR_BYTES)
+				return translate(TEXTS, locale, "sizeUnderTenthMb");
+			// Select the unit from the rounded value, so 999.96 MB shows as 1 GB.
+			const megabytes = Math.round((bytes / MEGABYTE) * 10) / 10;
+			return megabytes < 1_000
+				? translate(TEXTS, locale, "sizeMegabytes", {
+						value: decimals.format(megabytes),
+					})
+				: translate(TEXTS, locale, "sizeGigabytes", {
+						value: decimals.format(megabytes / 1_000),
+					});
+		},
 	};
 }

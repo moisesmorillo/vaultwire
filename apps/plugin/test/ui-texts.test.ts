@@ -61,6 +61,26 @@ describe("plugin text catalog", () => {
 		]);
 	});
 
+	it("shows a byte count in megabytes below one gigabyte and in gigabytes from there", () => {
+		const english = createPluginText("en");
+		const spanish = createPluginText("es");
+		expect(english.size(0)).toBe("less than 0.1 MB");
+		expect(english.size(99_999)).toBe("less than 0.1 MB");
+		expect(english.size(100_000)).toBe("0.1 MB");
+		expect(english.size(87_957_504)).toBe("88 MB");
+		expect(english.size(1_234_567)).toBe("1.2 MB");
+		expect(english.size(999_940_000)).toBe("999.9 MB");
+		// A value that rounds to 1,000 MB shows as one gigabyte, never as "1,000 MB".
+		expect(english.size(999_960_000)).toBe("1 GB");
+		expect(english.size(1_000_000_000)).toBe("1 GB");
+		expect(english.size(2_000_000_000)).toBe("2 GB");
+		expect(english.size(2_560_000_000)).toBe("2.6 GB");
+		expect(spanish.size(99_999)).toBe("menos de 0,1 MB");
+		expect(spanish.size(87_957_504)).toBe("88 MB");
+		expect(spanish.size(1_234_567)).toBe("1,2 MB");
+		expect(spanish.size(2_560_000_000)).toBe("2,6 GB");
+	});
+
 	it("translates only the shown reason and gives an unknown reason back unchanged", () => {
 		const english = createPluginText("en");
 		const spanish = createPluginText("es");
