@@ -306,6 +306,11 @@ function createLocalAuthHandler(): ExportedHandler<Env> {
 			return {
 				readMeasurements: async (ownerSubject) =>
 					await stub.readMeasurements({ owner_subject: ownerSubject }),
+				readMeasurementHistory: async (ownerSubject, range) =>
+					await stub.readMeasurementHistory({
+						owner_subject: ownerSubject,
+						...range,
+					}),
 			};
 		},
 		resolveExports,
