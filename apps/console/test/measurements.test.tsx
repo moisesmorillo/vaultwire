@@ -191,6 +191,30 @@ async function mountCrafted(path = "/owner/measurements") {
 }
 
 describe("measurements screen", () => {
+	it("shows the numbers of the day as the metric cards of each other list screen", async () => {
+		await mount("/owner/measurements");
+		const group = document.querySelector(
+			"#vw-main .vw-metric-group",
+		) as Element;
+		const list = group.firstElementChild as Element;
+		expect(list.tagName).toBe("DL");
+		expect(list.className).toBe("vw-metrics");
+		expect(list.getAttribute("aria-label")).toMatch(/\d{4}-\d\d-\d\d/);
+		const cards = Array.from(list.children);
+		expect(cards).toHaveLength(4);
+		for (const card of cards) {
+			expect(card.className).toBe("vw-metric");
+			expect(card.querySelector("dt button")).toBeTruthy();
+			expect(card.querySelector("dd .vw-metric-value")).toBeTruthy();
+		}
+		// The picture of the read slots is the note of its card.
+		expect(
+			cards[3]?.querySelector("dd .vw-metric-note .vw-meter"),
+		).toBeTruthy();
+		// The old strip, which shared its rules with the page, is not on the screen.
+		expect(document.querySelector("#vw-main .vw-stats")).toBeNull();
+	});
+
 	it("shows the heading and the freshness of the request data", async () => {
 		await mount("/owner/measurements");
 		expect(byRole("heading", "Service measurements").tagName).toBe("H1");

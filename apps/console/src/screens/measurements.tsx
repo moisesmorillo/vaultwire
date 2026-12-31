@@ -160,7 +160,8 @@ interface TodayFact {
 /**
  * The numbers of the UTC day of the answer: requests, feed answer time and read slots. Its
  * name has the date of that day and not "today": an answer can be of the day before. It is a
- * description list. Each term has a help button in place of a note about the kind of number.
+ * group of metric cards, as above each list. Each term has a help button in place of a note
+ * about the kind of number.
  */
 function Today({ view }: { view: MeasurementResponse }): JSX.Element {
 	const translator = useTranslator();
@@ -201,27 +202,31 @@ function Today({ view }: { view: MeasurementResponse }): JSX.Element {
 		},
 	];
 	return (
-		<dl
-			class="vw-stats"
-			aria-label={
-				view.day_start === null
-					? translator.t("measure.today.unknown")
-					: translator.t("measure.today", { day: utcDay(view.day_start) })
-			}
-		>
-			{facts.map((fact) => (
-				<div class="vw-stat" key={fact.label}>
-					<dt class="vw-help-row">
-						<span>{fact.label}</span>
-						<Help subject={fact.label} text={fact.help} />
-					</dt>
-					<dd>
-						{fact.value}
-						{fact.extra ? <small>{fact.extra}</small> : null}
-					</dd>
-				</div>
-			))}
-		</dl>
+		<div class="vw-metric-group">
+			<dl
+				class="vw-metrics"
+				aria-label={
+					view.day_start === null
+						? translator.t("measure.today.unknown")
+						: translator.t("measure.today", { day: utcDay(view.day_start) })
+				}
+			>
+				{facts.map((fact) => (
+					<div class="vw-metric" key={fact.label}>
+						<dt class="vw-help-row">
+							<span>{fact.label}</span>
+							<Help subject={fact.label} text={fact.help} />
+						</dt>
+						<dd>
+							<span class="vw-metric-value">{fact.value}</span>
+							{fact.extra ? (
+								<span class="vw-metric-note">{fact.extra}</span>
+							) : null}
+						</dd>
+					</div>
+				))}
+			</dl>
+		</div>
 	);
 }
 
