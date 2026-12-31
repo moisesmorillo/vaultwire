@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.33.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.33.0...worker-v2.33.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **worker:** redirect the bare owner root to the path that Access covers (OAB-92.3) ([167a60d](https://github.com/moisesmorillo/vaultwire/commit/167a60deafa1094b95418dcb1545dfe7ac6b9b5b))
+
 ## [2.33.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.32.0...worker-v2.33.0) (2026-12-31)
 
 
