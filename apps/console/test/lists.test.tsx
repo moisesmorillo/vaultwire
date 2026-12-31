@@ -70,6 +70,11 @@ describe.each([390, 768, 1280, 1920])("row of a list at %i pixels", (width) => {
 		expect(allByRole("complementary")).toHaveLength(0);
 		// The URL keeps the open client.
 		expect(location.pathname).toBe("/owner/clients/client-tablet/grants");
+		// The grant rows have no icon, so their second line starts at the cell edge.
+		expect(dialog.querySelector("table")?.className).toBe(
+			"vw-table vw-table--rows vw-table--plain",
+		);
+		expect(row.closest("table")?.className).toBe("vw-table vw-table--rows");
 		await click(byRole("button", "Close", dialog));
 		expect(allByRole("dialog")).toHaveLength(0);
 		expect(location.pathname).toBe("/owner/clients");
