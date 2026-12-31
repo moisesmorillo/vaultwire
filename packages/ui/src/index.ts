@@ -35,7 +35,7 @@ export {
 	type IconName,
 	iconSvg,
 } from "@ui/icons";
-export { listSelectors, scopeCss } from "@ui/scope";
+export { listRules, listSelectors, scopeCss } from "@ui/scope";
 export {
 	DEFAULT_DARK_THEME_ID,
 	DEFAULT_LIGHT_THEME_ID,

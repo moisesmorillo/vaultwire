@@ -3,7 +3,7 @@ import { builtinModules } from "node:module";
 import { resolve } from "node:path";
 import { renderPluginStylesheet } from "@plugin/ui/stylesheet";
 import { buildPlugin } from "@plugin-tools/build";
-import { listSelectors, PLUGIN_SCOPE, THEMES } from "@vaultwire/ui";
+import { listRules, listSelectors, PLUGIN_SCOPE, THEMES } from "@vaultwire/ui";
 import { describe, expect, it } from "vitest";
 
 const outputDirectory = resolve(import.meta.dirname, "../dist");
@@ -171,27 +171,75 @@ describe("production plugin artifact", () => {
 		);
 	});
 
-	it("keeps the Obsidian button look out of each state of a settings tab", () => {
+	it("keeps the button look of Obsidian and of a theme out of each state of a settings tab", () => {
 		const styles = readFileSync(resolve(outputDirectory, "styles.css"), "utf8");
 		// Obsidian styles a pressed button with `button:not(.clickable-icon).mobile-tap` and a
-		// focused one with `button:focus-visible`. A theme can do the same for `:hover`. Each of
-		// these selectors has two classes and one element, so the tab rules need more classes.
-		const reset =
-			".vaultwire-ui .vw-plug .vw-tabs .vw-tab,.vaultwire-ui .vw-plug .vw-tabs .vw-tab:is(:hover,:active,:focus-visible,.mobile-tap){height:auto;box-shadow:none;transform:none;filter:none}";
-		expect(styles).toContain(reset);
-		expect(styles).toContain(
-			".vaultwire-ui .vw-plug .vw-tabs .vw-tab.mobile-tap{background:var(--vw-ice)}",
+		// focused one with `button:focus-visible`. A theme styles `:hover` the same way, also
+		// below `body.theme-dark` or below the classes of the settings window.
+		const tab =
+			".vaultwire-ui .vw-plug.vw-plug.vw-plug .vw-tabs[role=tablist] .vw-tab[role=tab]";
+		const rules = listRules(styles).filter((rule) =>
+			rule.selector.startsWith(tab),
 		);
-		// Each rule that gives a tab a background has at least three classes.
-		const tabBackgrounds = listSelectors(styles).filter((selector) =>
-			/\.vw-plug [^,]*\.vw-tab(?:[:.][^ ]*)?$/.test(selector),
+		/** Declarations of the rule with this suffix after the tab selector, outside a condition. */
+		const declarationsOf = (suffix: string) =>
+			rules.find(
+				(rule) =>
+					rule.selector === `${tab}${suffix}` && rule.conditions.length === 0,
+			)?.declarations ?? "";
+		// One rule without a state sets each property of the shape of a cell. Eight classes and
+		// attributes are more than a theme selector has, so the rule also holds in each state.
+		const shape = declarationsOf("");
+		for (const declaration of [
+			"background:var(--vw-tab-bg,none)",
+			"box-shadow:none",
+			"border:0 solid transparent",
+			"border-bottom:2px solid var(--vw-tab-line,transparent)",
+			"border-radius:var(--vw-radius-sm) var(--vw-radius-sm) 0 0",
+			"corner-shape:round",
+			"height:auto",
+			"min-height:0",
+			"padding:12px var(--vw-tab-pad,6px)",
+			"margin:0",
+			"opacity:1",
+			"outline:none",
+			"outline-offset:0",
+			"transform:none",
+			"filter:none",
+		])
+			expect(shape.split(";"), declaration).toContain(declaration);
+		// A theme may change the text of a button, for example to capitals.
+		expect(shape).not.toMatch(/text-transform|letter-spacing|font/);
+		for (const rule of rules)
+			expect(rule.declarations, rule.selector).not.toContain("!important");
+		// The states change the cell only through the variables that the shape rule reads.
+		expect(declarationsOf("[aria-selected=true]")).toBe(
+			"--vw-tab-line:var(--vw-accent)",
 		);
-		expect(tabBackgrounds.length).toBeGreaterThan(3);
-		for (const selector of tabBackgrounds)
-			expect(
-				(selector.match(/\.[a-z]/g) ?? []).length,
-				selector,
-			).toBeGreaterThanOrEqual(3);
+		expect(declarationsOf(".mobile-tap")).toBe("--vw-tab-bg:var(--vw-ice)");
+		expect(declarationsOf(":focus-visible")).toBe(
+			"outline:2px solid var(--vw-accent);outline-offset:-2px",
+		);
+		// Touch: the strong shape rule keeps the 44 px target.
+		const touch = rules.find((rule) =>
+			rule.conditions.includes("@media (pointer:coarse)"),
+		);
+		expect(touch?.selector).toBe(tab);
+		expect(touch?.declarations).toBe("min-height:var(--vw-tap)");
+		expect(styles.indexOf(`{${tab}{min-height:var(--vw-tap)`)).toBeGreaterThan(
+			styles.indexOf(`${tab}{background`),
+		);
+		// The shape rule repeats two values of the design system rule. They must stay equal.
+		const design =
+			listRules(styles).find(
+				(rule) => rule.selector === ".vaultwire-ui .vw-plug .vw-tab",
+			)?.declarations ?? "";
+		for (const declaration of [
+			"background:var(--vw-tab-bg,none)",
+			"border-radius:var(--vw-radius-sm) var(--vw-radius-sm) 0 0",
+			"padding-inline:var(--vw-tab-pad,6px)",
+		])
+			expect(design.split(";"), declaration).toContain(declaration);
 		// The layout of the row has no width condition in the shipped file.
 		expect(styles).toContain(".vaultwire-ui .vw-plug .vw-tabs{gap:0}");
 		expect(styles).not.toMatch(

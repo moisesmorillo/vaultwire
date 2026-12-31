@@ -1727,6 +1727,13 @@ describe("VaultwireSettingTab language", () => {
 		expect(texts()).toContain("Estado: desconectado");
 	});
 
+	it("tells the page the language of its texts, so a long tab label breaks at a syllable", () => {
+		createTab({ language: "es" });
+		expect(root().children[0]?.getAttribute("lang")).toBe("es");
+		createTab({ language: "pt-BR" });
+		expect(root().children[0]?.getAttribute("lang")).toBe("en");
+	});
+
 	it("uses English for a language without a catalog", () => {
 		for (const language of ["fr", "pt-BR", "", "zh-TW"]) {
 			createTab({ language });

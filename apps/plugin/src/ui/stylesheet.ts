@@ -38,21 +38,33 @@ export const OBSIDIAN_HOST_TOKENS = [
  * has no room, it goes below the title, and the title stays on one line. The owner can select
  * the visible version. The name for a screen reader is not a part of a selection.
  *
- * A settings tab is a `button`, so the Obsidian button rules also select it. Obsidian styles a
- * pressed button with `button:not(.clickable-icon).mobile-tap` and a focused one with
- * `button:focus-visible`, and a theme can style `:hover` the same way. Each of these has two
- * classes and one element, which is more than the tab rule of the design system has. The tab
- * rules here have four classes, so each state of a tab keeps the shape of the design system: no
- * button shadow, no button height and no movement. `mobile-tap` is the class that Obsidian
- * sets on a touched button, so it gets the pressed background.
+ * A settings tab is a `button`, so the button rules of Obsidian and of a theme also select it.
+ * Obsidian styles a pressed button with `button:not(.clickable-icon).mobile-tap` and a focused
+ * one with `button:focus-visible`. A theme styles `:hover` the same way, also below
+ * `body.theme-dark` or below the classes of the settings window. Such a selector is stronger
+ * than the tab rule of the design system. The shape rule of a tab here repeats a class and
+ * names the roles of the row and of the tab, so its selector has eight classes and attributes.
+ * It sets each property of the shape of a cell: background, shadow, border, radius, corner
+ * shape, height, least height, padding, margin, opacity, outline, transform and filter. It has
+ * no state in its selector, so it holds in the rest, hover, pressed, focus and selected states
+ * against each rule without `!important` whose selector has fewer than eight classes and
+ * attributes. It does not hold against a stronger selector or against `!important`. No rule
+ * here uses `!important`. The states reach the cell only through variables: the design system
+ * sets `--vw-tab-bg` for hover and pressed, `mobile-tap` (the class that Obsidian sets on a
+ * touched button) sets it here, and the selected tab sets `--vw-tab-line`. The rule does not
+ * set the text of a tab, so a theme can still change it, for example to capitals. The radius,
+ * the background and the inline padding repeat the values of the design system rule, and a
+ * test keeps them equal.
  */
 const PLUGIN_PARTS_CSS = `.vw-plug-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:0 16px;margin:0 0 4px}
 .vw-plug-title{margin:0;white-space:nowrap}
 .vw-version{position:relative;min-width:0;overflow-wrap:anywhere;color:var(--vw-muted);font-size:var(--vw-text-sm);font-variant-numeric:tabular-nums;user-select:text;-webkit-user-select:text;cursor:text}
 .vw-version .vw-sr{user-select:none;-webkit-user-select:none}
 .vw-tabpanel{padding-top:4px}
-.vw-plug .vw-tabs .vw-tab,.vw-plug .vw-tabs .vw-tab:is(:hover,:active,:focus-visible,.mobile-tap){height:auto;box-shadow:none;transform:none;filter:none}
-.vw-plug .vw-tabs .vw-tab.mobile-tap{background:var(--vw-ice)}
+.vw-plug.vw-plug.vw-plug .vw-tabs[role=tablist] .vw-tab[role=tab]{background:var(--vw-tab-bg,none);box-shadow:none;border:0 solid transparent;border-bottom:2px solid var(--vw-tab-line,transparent);border-radius:var(--vw-radius-sm) var(--vw-radius-sm) 0 0;corner-shape:round;height:auto;min-height:0;padding:12px var(--vw-tab-pad,6px);margin:0;opacity:1;outline:none;outline-offset:0;transform:none;filter:none}
+.vw-plug.vw-plug.vw-plug .vw-tabs[role=tablist] .vw-tab[role=tab][aria-selected=true]{--vw-tab-line:var(--vw-accent)}
+.vw-plug.vw-plug.vw-plug .vw-tabs[role=tablist] .vw-tab[role=tab].mobile-tap{--vw-tab-bg:var(--vw-ice)}
+.vw-plug.vw-plug.vw-plug .vw-tabs[role=tablist] .vw-tab[role=tab]:focus-visible{outline:2px solid var(--vw-accent);outline-offset:-2px}
 .vw-hero-copy{min-width:0;overflow-wrap:anywhere;display:grid;gap:3px}
 .vw-hero-copy small{color:var(--vw-muted);font-size:var(--vw-text-sm)}
 .vw-plug .vw-btn{min-height:var(--input-height,30px);padding:var(--size-4-1,4px) var(--size-4-3,12px);font-size:var(--font-ui-small,13px);border-radius:var(--button-radius,var(--vw-radius-md))}
@@ -104,7 +116,8 @@ const PLUGIN_PARTS_CSS = `.vw-plug-head{display:flex;flex-wrap:wrap;align-items:
 .vw-item .vw-actions{justify-content:flex-start}
 .vw-plug .vw-facts{grid-template-columns:minmax(0,1fr);gap:2px}
 .vw-plug .vw-facts dd{margin-bottom:8px}}
-@media (pointer:coarse){.vw-plug .vw-btn,.vw-plug .vw-tab,.vw-plug .vw-link,.vw-plug .vw-hero .vw-actions .vw-btn{min-height:var(--vw-tap)}}`;
+@media (pointer:coarse){.vw-plug .vw-btn,.vw-plug .vw-tab,.vw-plug .vw-link,.vw-plug .vw-hero .vw-actions .vw-btn{min-height:var(--vw-tap)}}
+@media (pointer:coarse){.vw-plug.vw-plug.vw-plug .vw-tabs[role=tablist] .vw-tab[role=tab]{min-height:var(--vw-tap)}}`;
 
 /**
  * Rules that name the scope root itself, so `scopeCss` cannot make them.

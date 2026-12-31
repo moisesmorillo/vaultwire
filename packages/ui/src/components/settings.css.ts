@@ -4,10 +4,16 @@
  *
  * The tab row has one layout for each width: the tabs share the row in equal parts, and the
  * label is in the center. No width condition changes that layout. A narrow container only makes
- * the label smaller. A cell is never narrower than its label, so in a row that is too narrow for
- * equal parts a long label gets more width and does not cover the next tab. The hover, pressed and selected states fill the whole cell. The top corners
- * take a radius token, and the bottom stays square, so the selected line spans the cell. Only a
+ * the label smaller and the inline padding of a cell less, through `--vw-tab-pad`. The parts
+ * are equal also when a label is longer than its part: that label goes to two centered lines
+ * inside its cell, at a syllable where the page tells its language. It is never cut, and the
+ * row never scrolls. The smallest label size, 11 px, and no inline padding are only for a
+ * container of 240 px or less. The cells of one row have one
+ * height. The hover, pressed and selected states fill the whole cell. The top corners take a
+ * radius token, and the bottom stays square, so the selected line spans the cell. Only a
  * device with a real pointer gets the hover state, because a touch screen keeps it after a tap.
+ * A state sets `--vw-tab-bg`, and the cell reads it. So a host that must protect the cell
+ * against its own button styles needs one strong background rule, not one for each state.
  * @packageDocumentation
  */
 
@@ -20,9 +26,9 @@ export const SETTINGS_CSS = `.vw-plug{container-type:inline-size;min-width:0;col
 .vw-plug .vw-between{flex-wrap:wrap}
 .vw-plug .vw-h1{font-size:clamp(23px,2vw,30px);line-height:1.2;letter-spacing:-.035em}
 .vw-plug .vw-tabs{gap:0}
-.vw-plug .vw-tab{flex:1 1 0;text-align:center;padding-inline:6px;background:none;border-radius:var(--vw-radius-sm) var(--vw-radius-sm) 0 0;transition:background-color var(--vw-ease),color var(--vw-ease)}
-@media (hover:hover){.vw-plug .vw-tab:hover{background:var(--vw-wash);color:var(--vw-fg)}}
-.vw-plug .vw-tab:active{background:var(--vw-ice);color:var(--vw-fg)}
+.vw-plug .vw-tab{flex:1 1 0;min-width:0;display:flex;align-items:center;justify-content:center;text-align:center;white-space:normal;overflow-wrap:anywhere;hyphens:auto;-webkit-hyphens:auto;padding-inline:var(--vw-tab-pad,6px);background:var(--vw-tab-bg,none);border-radius:var(--vw-radius-sm) var(--vw-radius-sm) 0 0;transition:background-color var(--vw-ease),color var(--vw-ease)}
+@media (hover:hover){.vw-plug .vw-tab:hover{--vw-tab-bg:var(--vw-wash);color:var(--vw-fg)}}
+.vw-plug .vw-tab:active{--vw-tab-bg:var(--vw-ice);color:var(--vw-fg)}
 .vw-hero{padding:20px;margin:22px 0 15px;position:relative;overflow:hidden;background:linear-gradient(118deg,var(--vw-side),var(--vw-ice) 65%,var(--vw-wash));border-radius:18px}
 .vw-hero .vw-dial{width:68px}
 .vw-hero .vw-row{gap:17px;min-width:0}
@@ -44,6 +50,7 @@ export const SETTINGS_CSS = `.vw-plug{container-type:inline-size;min-width:0;col
 .vw-setting{flex-wrap:wrap}
 .vw-setting>div:first-child{min-width:min(230px,100%)}}
 @container (max-width:480px){.vw-tab{font-size:var(--vw-text-sm)}
+.vw-plug .vw-tabs{--vw-tab-pad:2px}
 .vw-setting{gap:8px}
 .vw-setting>div:first-child{min-width:min(165px,100%)}
 .vw-setting small{font-size:var(--vw-text-xs)}
@@ -55,4 +62,6 @@ export const SETTINGS_CSS = `.vw-plug{container-type:inline-size;min-width:0;col
 .vw-hero .vw-h3{font-size:16px}
 .vw-hero{margin-top:16px}}
 @container (max-width:340px){.vw-setting>div:first-child{min-width:min(125px,100%)}
-.vw-tab{font-size:var(--vw-text-xs)}}`;
+.vw-tab{font-size:var(--vw-text-xs)}}
+@container (max-width:240px){.vw-tab{font-size:11px}
+.vw-plug .vw-tabs{--vw-tab-pad:0}}`;
