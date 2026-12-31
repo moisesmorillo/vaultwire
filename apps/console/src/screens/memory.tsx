@@ -535,7 +535,7 @@ function Imports({ data }: { data: OwnerApiMemory }): JSX.Element {
 						<thead>
 							<tr>
 								<th scope="col">{translator.t("memory.column.project")}</th>
-								<th scope="col" class="vw-cell-end">
+								<th scope="col" class="vw-num">
 									{title}
 								</th>
 							</tr>
@@ -559,7 +559,7 @@ function Imports({ data }: { data: OwnerApiMemory }): JSX.Element {
 												</span>
 											</span>
 										</th>
-										<td class="vw-cell-end">
+										<td class="vw-fact vw-num">
 											<span class="vw-only-desk">{formatCount(count)}</span>
 											<span class="vw-only-phone">
 												{translator.plural("memory.import.row", count)}
