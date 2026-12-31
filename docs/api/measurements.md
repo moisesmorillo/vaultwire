@@ -1,6 +1,8 @@
 # Service measurements API
 
-`GET /owner/measurements` returns bounded service observations to the verified configured owner. It uses Cloudflare Access and returns `Cache-Control: no-store`. The owner console links to `/owner/measurements?format=html` for a browser summary and to `/owner/measurements` for JSON. The JSON route is the default. The browser summary shows each observed client's REST, MCP, and combined request total. An empty client list says that no clients were observed and does not infer zero requests.
+`GET /owner/measurements` returns bounded service observations to the verified configured owner. It uses Cloudflare Access and returns `Cache-Control: no-store`. JSON is the default answer, and `?format=json` always gives JSON.
+
+A request that prefers `text/html` in `Accept`, or that has `?format=html`, gets the document of the [owner console](owner-console.md), which opens its Measurements screen. That screen reads the same JSON body from `GET /owner/api/v1/measurements` and links to `/owner/measurements?format=json`. It shows each observed client's REST, MCP, and combined request total. An empty client list says that no clients were observed and does not infer zero requests.
 
 ## Measurement boundaries
 

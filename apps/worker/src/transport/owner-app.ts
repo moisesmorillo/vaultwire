@@ -146,35 +146,72 @@ async function refuseRead(
 }
 
 /**
- * Register the console document at each path of `pages` and the two application files under
- * `/owner/assets/`. Each route needs the owner Access session. A file path with another digest
- * gives 404, so an old document never gets a new file under an old name.
+ * Answer one page URL with the console document, after the owner Access session and the
+ * canonical origin. The document reads no vault data and starts no state.
+ */
+export async function serveOwnerApp(
+	context: Context<{ Bindings: Env }>,
+): Promise<Response> {
+	const refusal = await refuseRead(context);
+	if (refusal) return refusal;
+	const html = renderOwnerApp(
+		await readAssets(),
+		requestLocale(context.req.raw),
+		requestTheme(context.req.raw),
+	);
+	return new Response(html, {
+		headers: {
+			"content-type": "text/html; charset=utf-8",
+			"content-security-policy": OWNER_APP_POLICY,
+			"cache-control": "no-store",
+			"x-content-type-options": "nosniff",
+			"x-frame-options": "DENY",
+			"referrer-policy": "no-referrer",
+		},
+	});
+}
+
+/**
+ * Page URLs of the console that every deployment has. They include the URLs of the retired
+ * server pages, so an old link or bookmark opens the same subject in the application.
+ * `/owner/measurements` is not here: its route also serves the measurement JSON.
+ */
+export const OWNER_APP_PAGES = [
+	"/owner",
+	"/owner/",
+	"/owner/appearance",
+	"/owner/clients",
+	"/owner/clients/:clientId/grants",
+	"/owner/exports",
+	"/owner/blob-gc",
+] as const;
+
+/** Page URLs of the console that exist only with agent memory. */
+export const OWNER_APP_MEMORY_PAGES = [
+	"/owner/memory",
+	"/owner/memory/records",
+	"/owner/memory/import",
+] as const;
+
+/**
+ * Register the console document at each page URL and the two application files under
+ * `/owner/assets/`. Each route needs the owner Access session. A memory page URL gives 404 when
+ * `memoryEnabled` is false for the request, as the memory API does. A file path with another
+ * digest gives 404, so an old document never gets a new file under an old name.
  */
 export function registerOwnerAppRoutes(
 	app: Hono<{ Bindings: Env }>,
-	pages: readonly string[],
+	memoryEnabled: (env: Env, request: Request) => boolean,
 ): void {
-	/** Answer one page URL with the document. It reads no vault data and starts no state. */
-	const document = async (context: Context<{ Bindings: Env }>) => {
-		const refusal = await refuseRead(context);
-		if (refusal) return refusal;
-		const html = renderOwnerApp(
-			await readAssets(),
-			requestLocale(context.req.raw),
-			requestTheme(context.req.raw),
-		);
-		return new Response(html, {
-			headers: {
-				"content-type": "text/html; charset=utf-8",
-				"content-security-policy": OWNER_APP_POLICY,
-				"cache-control": "no-store",
-				"x-content-type-options": "nosniff",
-				"x-frame-options": "DENY",
-				"referrer-policy": "no-referrer",
-			},
+	for (const page of OWNER_APP_PAGES) app.get(page, serveOwnerApp);
+	for (const page of OWNER_APP_MEMORY_PAGES)
+		app.get(page, async (context) => {
+			const refusal = await refuseRead(context);
+			if (refusal) return refusal;
+			if (!memoryEnabled(context.env, context.req.raw))
+				return noStoreText("Not found", 404);
+			return serveOwnerApp(context);
 		});
-	};
-	for (const page of pages) app.get(page, document);
 	app.get("/owner/assets/:file", async (context) => {
 		const refusal = await refuseRead(context);
 		if (refusal) return refusal;
@@ -192,10 +229,3 @@ export function registerOwnerAppRoutes(
 		});
 	});
 }
-
-/** Page URLs that only the application serves. The retired pages keep their own URLs. */
-export const OWNER_APP_PAGES = [
-	"/owner",
-	"/owner/",
-	"/owner/appearance",
-] as const;

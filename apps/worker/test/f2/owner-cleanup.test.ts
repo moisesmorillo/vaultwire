@@ -54,38 +54,41 @@ async function ownerAssertion() {
 		.sign(pair.privateKey);
 }
 
-/** Read a fresh browser-bound form state from the production console. */
-async function ownerForm(assertion: string) {
-	const response = await SELF.fetch("https://service.test/owner/clients", {
-		headers: { "Cf-Access-Jwt-Assertion": assertion },
+/** Request a fresh browser-bound CSRF state from the production owner API. */
+async function ownerState(assertion: string) {
+	const response = await SELF.fetch("https://service.test/owner/api/v1/csrf", {
+		method: "POST",
+		headers: {
+			"Cf-Access-Jwt-Assertion": assertion,
+			origin: "https://service.test",
+		},
 	});
 	expect(response.status).toBe(200);
-	const html = await response.text();
-	const csrf = html.match(/name="csrf" value="([^"]+)"/)?.[1];
+	const { csrf } = (await response.json()) as { csrf: string };
 	const cookie = response.headers.get("set-cookie")?.split(";", 1)[0];
-	if (!csrf || !cookie) throw new Error("Owner form state is absent");
-	return { csrf, cookie, html };
+	if (!csrf || !cookie) throw new Error("Owner CSRF state is absent");
+	return { csrf, cookie };
 }
 
-/** Send a removal request through the production owner transport. */
+/** Send a removal request through the production owner API. */
 async function removeRequest(
 	assertion: string,
 	clientId: string,
-	form: { csrf: string; cookie: string },
+	state: { csrf: string; cookie: string },
 	origin = "https://service.test",
 ) {
 	return SELF.fetch(
-		`https://service.test/owner/clients/${encodeURIComponent(clientId)}/remove`,
+		`https://service.test/owner/api/v1/clients/${encodeURIComponent(clientId)}/remove`,
 		{
 			method: "POST",
-			redirect: "manual",
 			headers: {
 				"Cf-Access-Jwt-Assertion": assertion,
-				"content-type": "application/x-www-form-urlencoded",
+				"content-type": "application/json",
 				origin,
-				cookie: form.cookie,
+				cookie: state.cookie,
+				"x-vaultwire-csrf": state.csrf,
 			},
-			body: new URLSearchParams({ csrf: form.csrf }),
+			body: "{}",
 		},
 	);
 }
@@ -368,13 +371,31 @@ describe("owner client cleanup", () => {
 				Date.now() - DAY,
 			);
 		});
-		const form = await ownerForm(assertion);
-		expect(form.html).toContain("/owner/clients/a-revoked/remove");
-		expect(form.html).not.toContain("/owner/clients/z-active/remove");
-		expect(form.html).not.toContain("stale-console");
-		expect(form.html.indexOf('class="client-id">z-active')).toBeLessThan(
-			form.html.indexOf('class="client-id">a-revoked'),
-		);
+		const listed = (await (
+			await SELF.fetch("https://service.test/owner/api/v1/clients", {
+				headers: { "Cf-Access-Jwt-Assertion": assertion },
+			})
+		).json()) as {
+			clients: {
+				client_id: string;
+				generation: number;
+				active_grant_count: number;
+			}[];
+		};
+		// The list has no stale registration and puts the active client first.
+		expect(listed.clients.map((client) => client.client_id)).toEqual([
+			"z-active",
+			"a-revoked",
+		]);
+		// The console offers removal only for a registered client without active grants.
+		expect(
+			listed.clients
+				.filter(
+					(client) => client.generation > 0 && client.active_grant_count === 0,
+				)
+				.map((client) => client.client_id),
+		).toEqual(["a-revoked"]);
+		const form = await ownerState(assertion);
 		expect(
 			(
 				await removeRequest(
@@ -402,12 +423,12 @@ describe("owner client cleanup", () => {
 			).status,
 		).toBe(403);
 		expect((await removeRequest(assertion, "a-revoked", form)).status).toBe(
-			303,
+			200,
 		);
 		expect((await removeRequest(assertion, "a-revoked", form)).status).toBe(
 			403,
 		);
-		const fresh = await ownerForm(assertion);
+		const fresh = await ownerState(assertion);
 		expect((await removeRequest(assertion, "z-active", fresh)).status).toBe(
 			409,
 		);

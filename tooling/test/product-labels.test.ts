@@ -68,9 +68,7 @@ describe("Vaultwire product labels and package names", () => {
 		const settings = repositoryText("apps/plugin/src/settings.ts");
 		const plugin = repositoryText("apps/plugin/src/main.ts");
 		const pluginTexts = repositoryText("apps/plugin/src/ui/texts.ts");
-		const ownerShell = repositoryText(
-			"apps/worker/src/transport/owner-pages/shell.ts",
-		);
+		const ownerConsole = repositoryText("apps/console/src/texts.ts");
 		const pageTexts = repositoryText(
 			"apps/worker/src/transport/pages/texts.ts",
 		);
@@ -89,8 +87,10 @@ describe("Vaultwire product labels and package names", () => {
 			'DEFAULT_SERVER_URL = "https://vaultwire.mmorillo.dev"',
 		);
 		expect(pluginTexts).toContain("Vaultwire kept your version");
-		expect(ownerShell).toContain("Vaultwire · Owner console</title>");
-		expect(ownerShell).toContain(">Vaultwire</div>");
+		expect(ownerConsole).toContain('"app.title": "Vaultwire · Owner console"');
+		expect(repositoryText("apps/console/src/shell.tsx")).toMatch(
+			/class="vw-brand">[\s\S]{0,120}Vaultwire\s*<\/span>/,
+		);
 		expect(pageTexts).toContain(
 			'consentTitle: "Authorize {client} · Vaultwire"',
 		);

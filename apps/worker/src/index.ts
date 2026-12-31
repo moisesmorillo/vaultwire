@@ -37,7 +37,7 @@ import {
 	type OwnerBlobGcResolver,
 	type OwnerExportResolver,
 } from "@worker/transport/owner";
-import type { OwnerMemoryResolver } from "@worker/transport/owner-memory";
+import type { OwnerApiMemoryResolver } from "@worker/transport/owner-api-memory";
 import { withMessagePage } from "@worker/transport/pages/message";
 import { createWorker } from "@worker/transport/worker";
 
@@ -250,7 +250,7 @@ function resolveBlobGc(
 function resolveMemoryOwner(
 	env: Env,
 	request: Request,
-): ReturnType<OwnerMemoryResolver> {
+): ReturnType<OwnerApiMemoryResolver> {
 	const gateway = resolveOwnerMemory(env, request);
 	if (!gateway) return null;
 	const stub = env.VAULTS.get(

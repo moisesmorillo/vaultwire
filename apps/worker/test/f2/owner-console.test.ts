@@ -631,21 +631,20 @@ describe("owner memory actions", () => {
 		expect(absent.status).toBe(404);
 	});
 
-	it("adds 1 to the owner revision for an owner page change", async () => {
+	it("adds 1 to the owner revision for an owner console change", async () => {
 		const bindings = consoleEnv();
 		const owner = (await issueOwnerToken(bindings)).access_token;
 		await issueAdapterToken(bindings);
 		const before = await state(bindings, owner);
 		expect(
 			(
-				await postOwnerForm(
-					bindings,
-					"/owner/memory",
-					`/owner/memory/projects/${before.projects[0]?.project_id}/state`,
-					{ project_state: "suspended" },
-				)
+				await sendMemoryAction(bindings, {
+					action: "set_project_state",
+					project_id: before.projects[0]?.project_id,
+					state: "suspended",
+				})
 			).status,
-		).toBe(303);
+		).toBe(200);
 		expect((await state(bindings, owner)).owner_revision).toBe(
 			before.owner_revision + 1,
 		);
@@ -722,35 +721,49 @@ async function countRows(
 }
 
 /**
- * Post one Access-protected owner form. It opens `page` for a fresh CSRF value, the owner
- * revision (memory page only) and the browser cookie, then posts `fields` to `path` with the same-origin header.
+ * Send one change to the owner API as the console does: a new CSRF state first, then the JSON
+ * body with that state, the browser cookie and the same-origin header.
  */
-async function postOwnerForm(
+async function sendOwnerChange(
 	bindings: Env,
-	page: "/owner/memory" | "/owner/clients",
 	path: string,
-	fields: Record<string, string> = {},
+	body: unknown = {},
 ): Promise<Response> {
 	const assertion = await ownerAssertion();
-	const opened = await call(bindings, page, {
-		headers: { "Cf-Access-Jwt-Assertion": assertion },
-	});
-	const html = await opened.text();
-	return call(bindings, path, {
+	const opened = await call(bindings, "/owner/api/v1/csrf", {
 		method: "POST",
-		redirect: "manual",
+		headers: { "Cf-Access-Jwt-Assertion": assertion, origin: ORIGIN },
+	});
+	const csrf = opened.ok
+		? ((await opened.json()) as { csrf: string }).csrf
+		: "";
+	return call(bindings, `/owner/api/v1${path}`, {
+		method: "POST",
 		headers: {
-			"content-type": "application/x-www-form-urlencoded",
+			"content-type": "application/json",
 			origin: ORIGIN,
 			cookie: opened.headers.get("set-cookie")?.split(";")[0] ?? "",
+			"x-vaultwire-csrf": csrf,
 			"Cf-Access-Jwt-Assertion": assertion,
 		},
-		body: new URLSearchParams({
-			csrf: html.match(/name="csrf" value="([^"]+)"/)?.[1] ?? "",
-			expected_owner_revision:
-				html.match(/name="expected_owner_revision" value="(\d+)"/)?.[1] ?? "",
-			...fields,
-		}),
+		body: JSON.stringify(body),
+	});
+}
+
+/** Send one owner memory action with the owner revision that the owner API shows now. */
+async function sendMemoryAction(
+	bindings: Env,
+	action: Record<string, unknown>,
+): Promise<Response> {
+	const read = await call(bindings, "/owner/api/v1/memory", {
+		headers: { "Cf-Access-Jwt-Assertion": await ownerAssertion() },
+	});
+	const view = (await read.json()) as {
+		state: { owner_revision: number };
+	};
+	return sendOwnerChange(bindings, "/memory/actions", {
+		action: { ...action, expected_owner_revision: view.state.owner_revision },
+		confirm_zero: false,
 	});
 }
 
@@ -916,15 +929,13 @@ describe("owner console revocation authority", () => {
 		const bindings = consoleEnv();
 		const clientId = await registerClient(bindings, DEVICE_CALLBACK_URI);
 		await issueDeviceToken(bindings, clientId);
-		const path = `/owner/clients/${encodeURIComponent(clientId)}`;
-		expect(
-			(await postOwnerForm(bindings, "/owner/clients", `${path}/revoke`))
-				.status,
-		).toBe(303);
-		expect(
-			(await postOwnerForm(bindings, "/owner/clients", `${path}/remove`))
-				.status,
-		).toBe(303);
+		const path = `/clients/${encodeURIComponent(clientId)}`;
+		expect((await sendOwnerChange(bindings, `${path}/revoke`)).status).toBe(
+			200,
+		);
+		expect((await sendOwnerChange(bindings, `${path}/remove`)).status).toBe(
+			200,
+		);
 		expect(await ownerRevision(bindings)).toBe(0);
 	});
 
@@ -1145,13 +1156,11 @@ describe("owner revision for every owner-visible change", () => {
 		const owner = (await issueOwnerToken(bindings)).access_token;
 		await issueAdapterToken(bindings);
 		const project = (await state(bindings, owner)).projects[0];
-		const withdrawn = await postOwnerForm(
-			bindings,
-			"/owner/memory",
-			"/owner/memory/aliases/withdraw",
-			{ remote_key: project?.aliases[0]?.remote_key ?? "" },
-		);
-		expect(withdrawn.status).toBe(303);
+		const withdrawn = await sendMemoryAction(bindings, {
+			action: "withdraw_alias",
+			remote_key: project?.aliases[0]?.remote_key ?? "",
+		});
+		expect(withdrawn.status).toBe(200);
 		const before = await ownerRevision(bindings);
 		await issueAdapterTokenFor(bindings, project?.project_id ?? "");
 		expect(await ownerRevision(bindings)).toBe(before + 2);
@@ -1159,7 +1168,7 @@ describe("owner revision for every owner-visible change", () => {
 		expect(after.projects[0]?.aliases[0]?.state).toBe("active");
 	});
 
-	it("adds 1 for the alias withdraw and project delete forms", async () => {
+	it("adds 1 for the alias withdraw and project delete actions", async () => {
 		const bindings = consoleEnv();
 		const owner = (await issueOwnerToken(bindings)).access_token;
 		await issueAdapterToken(bindings);
@@ -1168,56 +1177,50 @@ describe("owner revision for every owner-visible change", () => {
 		let revision = await ownerRevision(bindings);
 		expect(
 			(
-				await postOwnerForm(
-					bindings,
-					"/owner/memory",
-					"/owner/memory/aliases/withdraw",
-					{ remote_key: project?.aliases[0]?.remote_key ?? "" },
-				)
+				await sendMemoryAction(bindings, {
+					action: "withdraw_alias",
+					remote_key: project?.aliases[0]?.remote_key ?? "",
+				})
 			).status,
-		).toBe(303);
+		).toBe(200);
 		expect(await ownerRevision(bindings)).toBe(revision + 1);
 		revision += 1;
 		expect(
 			(
-				await postOwnerForm(
+				await sendOwnerChange(
 					bindings,
-					"/owner/clients",
-					`/owner/clients/${encodeURIComponent(current.grants[0]?.client_id ?? "")}/revoke`,
+					`/clients/${encodeURIComponent(current.grants[0]?.client_id ?? "")}/revoke`,
 				)
 			).status,
-		).toBe(303);
+		).toBe(200);
 		expect(await ownerRevision(bindings)).toBe(revision + 1);
 		revision += 1;
 		expect(
 			(
-				await postOwnerForm(
-					bindings,
-					"/owner/memory",
-					`/owner/memory/projects/${project?.project_id ?? ""}/delete`,
-				)
+				await sendMemoryAction(bindings, {
+					action: "delete_project",
+					project_id: project?.project_id ?? "",
+				})
 			).status,
-		).toBe(303);
+		).toBe(200);
 		expect(await ownerRevision(bindings)).toBe(revision + 1);
 		expect((await state(bindings, owner)).projects).toEqual([]);
 	});
 
-	it("adds 1 for the client revoke and remove forms", async () => {
+	it("adds 1 for the client revoke and remove changes", async () => {
 		const bindings = consoleEnv();
 		const owner = (await issueOwnerToken(bindings)).access_token;
 		await issueAdapterToken(bindings);
 		const clientId = (await state(bindings, owner)).grants[0]?.client_id ?? "";
 		const before = await ownerRevision(bindings);
-		const path = `/owner/clients/${encodeURIComponent(clientId)}`;
-		expect(
-			(await postOwnerForm(bindings, "/owner/clients", `${path}/revoke`))
-				.status,
-		).toBe(303);
+		const path = `/clients/${encodeURIComponent(clientId)}`;
+		expect((await sendOwnerChange(bindings, `${path}/revoke`)).status).toBe(
+			200,
+		);
 		expect(await ownerRevision(bindings)).toBe(before + 1);
-		expect(
-			(await postOwnerForm(bindings, "/owner/clients", `${path}/remove`))
-				.status,
-		).toBe(303);
+		expect((await sendOwnerChange(bindings, `${path}/remove`)).status).toBe(
+			200,
+		);
 		expect(await ownerRevision(bindings)).toBe(before + 2);
 	});
 });
@@ -1248,15 +1251,13 @@ describe("owner control rows follow their grant", () => {
 				grant?.grant_id ?? "",
 			),
 		).toBe(1);
-		const path = `/owner/clients/${encodeURIComponent(grant?.client_id ?? "")}`;
-		expect(
-			(await postOwnerForm(bindings, "/owner/clients", `${path}/revoke`))
-				.status,
-		).toBe(303);
-		expect(
-			(await postOwnerForm(bindings, "/owner/clients", `${path}/remove`))
-				.status,
-		).toBe(303);
+		const path = `/clients/${encodeURIComponent(grant?.client_id ?? "")}`;
+		expect((await sendOwnerChange(bindings, `${path}/revoke`)).status).toBe(
+			200,
+		);
+		expect((await sendOwnerChange(bindings, `${path}/remove`)).status).toBe(
+			200,
+		);
 		expect(
 			await countRows(
 				bindings,
@@ -1308,15 +1309,13 @@ describe("owner control rows follow their grant", () => {
 		expect(
 			await countRows(bindings, "memory_owner_grants", "client_id", clientId),
 		).toBe(1);
-		const path = `/owner/clients/${encodeURIComponent(clientId)}`;
-		expect(
-			(await postOwnerForm(bindings, "/owner/clients", `${path}/revoke`))
-				.status,
-		).toBe(303);
-		expect(
-			(await postOwnerForm(bindings, "/owner/clients", `${path}/remove`))
-				.status,
-		).toBe(303);
+		const path = `/clients/${encodeURIComponent(clientId)}`;
+		expect((await sendOwnerChange(bindings, `${path}/revoke`)).status).toBe(
+			200,
+		);
+		expect((await sendOwnerChange(bindings, `${path}/remove`)).status).toBe(
+			200,
+		);
 		expect(
 			await countRows(bindings, "memory_owner_grants", "client_id", clientId),
 		).toBe(0);

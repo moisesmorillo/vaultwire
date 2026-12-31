@@ -1,86 +1,76 @@
 # Owner memory administration
 
-The owner administers memory on the web page `/owner/memory`. The `/console` API applies the same actions for a bearer client. Both exist only when `MEMORY_ENABLED` is `true`. Every response has `Cache-Control: no-store`. The Zod schemas in `packages/protocol/src/schemas/memory-owner.ts` define every action and every API body.
+The owner administers memory on the Memory screens of the owner console, at `/owner/memory`. The console uses the routes `/owner/api/v1/memory*` below. The `/console` API applies the same actions for a bearer client. All exist only when `MEMORY_ENABLED` is `true`. Every response has `Cache-Control: no-store`. The Zod schemas in `packages/protocol/src/schemas/memory-owner.ts` define every action. The schemas in `packages/protocol/src/schemas/owner-api.ts` define the bodies of the browser API.
 
-## Web page
+## Browser API
 
-`GET /owner/memory` sits behind Cloudflare Access, like every `/owner` page. The owner navigation links it when memory is on. The page runs no script and escapes all stored text. It shows no note text. The record pages below show it.
+The routes sit behind Cloudflare Access and follow the rules of [Owner console](owner-console.md): JSON, the service origin, and one CSRF state from `POST /owner/api/v1/csrf` for each change. The page URLs `/owner/memory`, `/owner/memory/records` and `/owner/memory/import` serve the console document, which holds no stored text. With memory off, the page URLs and the routes give `404`.
 
-| Section | Content and controls |
-| --- | --- |
-| Memories | A link to the record page of each project and of general memory |
-| Import | One link and count per project with unexpired staged items. Hidden when no items wait |
-| Projects | Up to 32 projects per vault, including suspended projects. At this limit, consent for a new project returns `400` with `project_limit`. State, live grants and aliases. Suspend or resume a project, withdraw an alias, delete a project without live grants |
-| Enrolled machines | Live memory grants with their last use. Turn capture or recall on or off, revoke the client |
-| Semantic recall | The budget, its origin (default or set by the owner) and its use. Save a budget |
-| Issues | One sentence per open issue. The server closes an issue when a later check or capture passes |
-| Conflicts | At most 64 open conflicts, newest first, with the path of the conflict note. Mark a conflict as resolved |
-| Quarantine | At most 64 live files under the quarantine folder, by path |
+`GET /owner/api/v1/memory` gives the facts of the Memory screen from one transaction:
 
-Each form is a `POST` with the fields `csrf` and `expected_owner_revision`:
-
-| Route | Other fields | Action |
+| Field | Content | Controls of the screen |
 | --- | --- | --- |
-| `/owner/memory/aliases/withdraw` | `remote_key` | `withdraw_alias` |
-| `/owner/memory/projects/{projectId}/state` | `project_state` | `set_project_state` |
-| `/owner/memory/projects/{projectId}/delete` | none | `delete_project` |
-| `/owner/memory/grants/controls` | `grant_id`, `capture_enabled`, `recall_enabled` | `set_grant_controls` |
-| `/owner/memory/grants/revoke` | `grant_id` | `revoke_client` |
-| `/owner/memory/budget` | `daily_recalls`, `monthly_recalls`, `confirm_zero` | `set_semantic_budget` |
-| `/owner/memory/conflicts/resolve` | `conflict_id` | `resolve_conflict` |
+| `state.projects` | Up to 32 projects per vault, including suspended projects. At this limit, consent for a new project returns `400` with `project_limit`. State, live grants and aliases | Suspend or resume a project, withdraw an alias, delete a project without live grants. A link to the records of each project and of general memory |
+| `state.grants` | Live memory grants with their last use | Turn capture or recall on or off, revoke the client |
+| `state.budget`, `budget_source`, `issues.budget_use` | The semantic budget, its origin (`default` or `owner`) and its use | Save a budget |
+| `imports` | The count of unexpired staged items by project. A project without items has no entry | A link to the import list of the project |
+| `issues.issues` | The open issues. The server closes an issue when a later check or capture passes | None |
+| `conflicts` | At most 64 open conflicts, newest first, with the path of the conflict note | Mark a conflict as resolved |
+| `quarantine` | At most 64 live files under the quarantine folder, by path, and `more` | None |
 
-- A form from another origin or with a used CSRF value gets `403`. A form without an Access assertion gets `401`. A missing or expired browser cookie, or a malformed CSRF value, gets a plain text `400`. None of them changes the memory state.
-- An applied action answers `303` to the page.
-- A refused action shows the page again with a message, the current state and a new CSRF value: `400` for an invalid form, `404` for an absent target, `409` for a project in use, and `412` when the owner revision changed.
-- A budget that changes semantic recall from on to off needs `confirm_zero`.
-- Promotion has no control, because the server answers `501` for it. Record deletion is on the record pages.
+`POST /owner/api/v1/memory/actions` applies one owner action. The body is `{ "action": { "action": <name>, ..., "expected_owner_revision": N }, "confirm_zero": false }`. The actions are those of the table in "Actions" below.
 
-### Record pages
+- An applied action answers `200` with the new `owner_revision`.
+- A request from another origin gets `403`. A request without an Access assertion gets `401`. A missing browser cookie or CSRF header gets `400 invalid_form`. A used CSRF state gets `403 csrf_rejected`. None of them changes the memory state.
+- A refused action answers with a code and a message: `400 invalid_action` or `invalid_budget` for a body that is not valid, `404` (`alias_gone`, `project_gone`, `grant_gone`, `conflict_gone`) for an absent target, `409 project_in_use`, and `412 stale_revision` when the owner revision changed. The console then reads the state again.
+- A budget that changes semantic recall from on to off needs `confirm_zero: true`. Without it the answer is `400 confirm_zero_required`.
+- Promotion has no action, because the server answers `501` for it. Record deletion is on the record routes.
 
-`GET /owner/memory/records?scope=<project_id|general>` shows the current memory records of one scope, newest first. It is the only owner page that shows note text.
+### Records
 
-- Each record shows its condition, its learning, its kind, the time of its first capture and the client that wrote the live revision. A client without a name shows its client ID. The server does not store the host program of a client. The owner can name a client in `/owner/clients`.
-- The page lists only records that recall can serve: the registry, the ledger and the live file name the same revision. It gives the number of suppressed records. Their issues are on `/owner/memory`.
-- While a reconcile is open, the page says that the list is not complete.
-- The server does not count the recalls of one record, so the page shows no count.
-- All stored text is escaped plain text. A URL or Markdown in it makes no link.
-- Every record page has a `Content-Security-Policy` without scripts, and `Cache-Control: no-store, no-transform`. `no-transform` stops an edge feature that rewrites e-mail addresses with a script.
+`GET /owner/api/v1/memory/records?scope=<project_id|general>` gives the current memory records of one scope, newest first. It is the only browser route that gives note text.
+
+- Each record has its condition, its learning, its kind, the time of its first capture and the client that wrote the live revision. A client without a name shows its client ID. The server does not store the host program of a client. The owner can name a client in `/owner/clients`.
+- The list holds only records that recall can serve: the registry, the ledger and the live file name the same revision. `suppressed` is the number of suppressed records. Their issues are on `/owner/memory`.
+- While a reconcile is open, `complete` is `false` and the console says that the list is not complete.
+- The server does not count the recalls of one record, so the list has no count.
+- All stored text is JSON data. The console writes it as text nodes, so a URL or Markdown in it makes no link and markup in it does not run.
 - An unknown scope gets `404`. A request without an Access assertion gets `401`.
 
-The owner selects memories on this page and deletes them in two steps:
+The owner selects memories on the records screen and deletes them in two steps:
 
-| Route | Fields | Effect |
+| Route | Body | Effect |
 | --- | --- | --- |
-| `POST /owner/memory/records/preview` | `csrf`, `scope`, `epoch`, 1 to 64 `record` | Shows the selected memories again, the effects and one confirm button. It changes no record |
-| `POST /owner/memory/records/delete` | The same fields | Deletes all selected memories or none. `303` to the list, which gives the number |
+| `POST /owner/api/v1/memory/records/preview` | `scope`, `epoch`, 1 to 64 `items` | Gives the selected memories again. It changes no record. The console shows them with the effects and one confirm button |
+| `POST /owner/api/v1/memory/records/delete` | The same body | Deletes all selected memories or none. `200` with `{ "deleted": N }` |
 
-- Each `record` field is `<memory_id>.<ledger_rev>`, with the ledger revision that the page showed. A new revision of the note always changes the ledger revision.
+- Each item is `{ "memory_id", "ledger_rev" }`, with the ledger revision that the list showed. A new revision of the note always changes the ledger revision.
 - The deletion takes the path of an ordinary note delete in one transaction: the file tombstone, the `retired` ledger state, the removal from the registry and from the local vectors, and the open vector delete. If one step fails, nothing changes and the answer is `503`.
 - Devices receive a normal `delete` feed row with the origin `owner-console`.
 - The history keeps the old text under the retention rule of `docs/spec.md` section 12, so the owner can restore the note. A restored note does not return to recall, and an `inactive` issue names it.
 - A capture of the same fact with the same words then answers `retired`. No operation reinstates a retired record.
 - The deletion does not change the owner revision, because that revision does not cover records. The ledger row stays, so a project with deleted memories still answers `409` to `delete_project`.
-- A refused form shows the current list with a message: `400` for an invalid selection, `403` for a used or expired form, `409` for a suspended project, and `412` when a memory changed or is already deleted. A repeated confirm gets this `412` page.
+- A refusal has a code and a message: `400 invalid_selection`, `409 project_suspended`, and `412 records_changed` when a memory changed or is already deleted. A repeated confirm gets this `412`. A used CSRF state whose memories are still current gets `403 form_used`. The console then reads the list again.
 
-### Import page
+### Import
 
 The adapter stages one fact with `POST /memory/v1/import`. `GET /memory/v1/import` accepts no query and reads no body. Both methods need the bound adapter role and `memory:capture`.
 
 The GET returns `200` with `{ "staged": N }` for all unexpired items in the grant's project across grants. It returns no facts and deletes no expired rows. Both methods advertise `import-count` in `Vaultwire-Memory-Features` and use the same refusals for disabled memory, missing credentials, scope, revocation and grant controls.
 
-`GET /owner/memory/import?project=<project_id>` lists up to 25 unexpired items, oldest first, and the number that wait. Each item shows the kind, condition, learning, origin, agent hint, client ID and expiry time. The page uses the record page headers and escapes all stored text. Only the Access owner can use these routes. No bearer route publishes imports.
+`GET /owner/api/v1/memory/import?project=<project_id>` lists up to 25 unexpired items, oldest first, and `more`, the number that wait. Each item has the kind, condition, learning, origin, agent hint, client ID and expiry time, as JSON data. Only the Access owner can use these routes. No bearer route publishes imports.
 
-| Route | Fields | Effect |
+| Route | Body | Effect |
 | --- | --- | --- |
-| `POST /owner/memory/import/preview` | `csrf`, `project`, `epoch`, 1 to 25 `item` values | Shows the selected facts, destinations and effects. It changes no item or note |
-| `POST /owner/memory/import/publish` | The same fields, `binding` and `confirm_general` for general memory | Applies all choices in one transaction. `303` to the list with counts only |
+| `POST /owner/api/v1/memory/import/preview` | `project`, `epoch`, 1 to 25 `items` | Gives the selected facts with the destination and the effect of each, and the `binding` of the selection. It changes no item or note |
+| `POST /owner/api/v1/memory/import/publish` | The same body, `binding`, and `confirm_general: true` for general memory | Applies all choices in one transaction. `200` with counts only |
 
-- Each `item` is `<item_id>.<destination>`. The list pairs each checked item with a `destination.<item_id>` control that defaults to the hint. The choices are `project`, `general` and `discard`.
-- The preview binds the choices with lowercase hex SHA-256 of UTF-8 JSON `[epoch,project,[id,destination,fingerprint],...]` in item ID order. Confirmation checks the stored rows again. General memory needs its own checkbox.
+- Each item is `{ "id", "destination" }`. The console offers one destination control for each item, which defaults to the hint. The choices are `project`, `general` and `discard`.
+- The preview binds the choices with lowercase hex SHA-256 of UTF-8 JSON `[epoch,project,[id,destination,fingerprint],...]` in item ID order. Confirmation checks the stored rows again. General memory needs its own approval.
 - Publication uses the capture writer with feed origin `owner-console`. A current match counts as duplicate. A past match counts as retired. Neither writes a note. All confirmed rows leave staging, including discards.
-- The report counts `published_project`, `published_general`, `duplicate`, `retired` and `discarded`. It contains no item text.
-- Invalid selections and missing general approval get `400`. Another origin or a used form gets `403`. An unknown project gets `404` and a suspended project gets `409`.
-- A changed epoch or binding, expiry or a missing item gets `412`, including a repeated confirmation after success. A capture limit gets `507` with the limit name. A storage failure gets `503`. No refusal changes staging or memory.
+- The result counts `published_project`, `published_general`, `duplicate`, `retired` and `discarded`. It contains no item text.
+- An invalid selection, a preview with a `binding`, a publication without one, and missing general approval get `400 import_invalid`. Another origin gets `403`, and a used CSRF state gets `403 import_form_used`. An unknown project gets `404` and a suspended project gets `409 import_suspended`.
+- A changed epoch or binding, expiry or a missing item gets `412 import_changed`, including a repeated confirmation after success. A capture limit gets `507 import_capacity` with the limit name. A storage failure gets `503`. No refusal changes staging or memory.
 
 ## Console credential
 
@@ -122,7 +112,7 @@ Returns the open memory issues and the semantic budget use. The owner state does
 | `issues` | Open issues, newest first, at most 513 (512 open issues and one `issue_overflow` marker). Each has `kind`, `scope` (a project ID, `general` or `null`), `subject` and `first_seen` (opening time in Unix milliseconds) |
 | `budget_use` | `today_recalls` and `month_recalls`: semantic recalls reserved in the current UTC day and month. `recovery_reserve`: recalls of the monthly value that stay back for the recovery sweep (10 %). The schema also allows `null`, which this server no longer sends |
 
-The owner page lists quarantine files under `Agents/Memory/quarantine/`. The `pilot_files` limit counts live files under `Agents/Memory/` except those under `Agents/Memory/_pilot/`.
+The Memory screen lists quarantine files under `Agents/Memory/quarantine/`. The `pilot_files` limit counts live files under `Agents/Memory/` except those under `Agents/Memory/_pilot/`.
 
 A `capacity` issue has the subject `<project_id>:<limit>`. The limits are `database`, `vault_files`, `pilot_files`, `active_entries`, `archive`, `conflicts` and `reconcile`. The server opens it when it refuses a capture at that limit, and resolves it after a capture that passes the same limit. A `429 conflict_capacity` refusal opens `<project_id>:conflicts`. Only a later `replaced` write of that project resolves the issue. A repeat of an open issue changes nothing, so the server keeps no repeat count.
 

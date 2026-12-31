@@ -8,7 +8,7 @@ import {
 	runInDurableObject,
 	waitOnExecutionContext,
 } from "cloudflare:test";
-import type { MemoryOwnerAction } from "@vaultwire/protocol";
+import type { MemoryOwnerAction, OwnerApiMemory } from "@vaultwire/protocol";
 import type { Env } from "@worker/env";
 import productionWorker from "@worker/index";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -402,55 +402,68 @@ export async function applyOwnerAction(
 	return outcome.ok;
 }
 
-/** Open the owner memory page and return its body, form guards and browser cookie. */
-export async function openOwnerMemory(
+/** Path prefix of the owner API. */
+const OWNER_API = "/owner/api/v1";
+
+/** Read the owner memory state through the owner API. `view` is `null` when the read fails. */
+export async function readOwnerMemory(
 	bindings: Env,
 	assertion: string,
-): Promise<{
-	response: Response;
-	html: string;
-	csrf: string;
-	revision: string;
-	cookie: string;
-}> {
-	const response = await call(bindings, "/owner/memory", {
+): Promise<{ response: Response; view: OwnerApiMemory | null }> {
+	const response = await call(bindings, `${OWNER_API}/memory`, {
 		headers: { "Cf-Access-Jwt-Assertion": assertion },
 	});
-	const html = await response.text();
 	return {
 		response,
-		html,
-		csrf: html.match(/name="csrf" value="([^"]+)"/)?.[1] ?? "",
-		revision:
-			html.match(/name="expected_owner_revision" value="(\d+)"/)?.[1] ?? "",
-		cookie: response.headers.get("set-cookie")?.split(";")[0] ?? "",
+		view: response.ok
+			? ((await response.clone().json()) as OwnerApiMemory)
+			: null,
 	};
 }
 
 /**
- * Post one owner memory form with a fresh CSRF value, the owner revision of the page and the
- * same-origin header. `fields` can replace the revision.
+ * Send one change to the owner API as the console does: a new CSRF state first, then the JSON
+ * body with that state, the browser cookie and the same-origin header.
  */
-export async function postOwnerMemory(
+export async function sendOwnerChange(
 	bindings: Env,
 	path: string,
-	fields: Record<string, string>,
+	body: unknown = {},
 ): Promise<Response> {
 	const assertion = await ownerAssertion();
-	const page = await openOwnerMemory(bindings, assertion);
-	return call(bindings, path, {
+	const state = await call(bindings, `${OWNER_API}/csrf`, {
 		method: "POST",
-		redirect: "manual",
+		headers: { "Cf-Access-Jwt-Assertion": assertion, origin: ORIGIN },
+	});
+	const csrf = state.ok ? ((await state.json()) as { csrf: string }).csrf : "";
+	return call(bindings, `${OWNER_API}${path}`, {
+		method: "POST",
 		headers: {
-			"content-type": "application/x-www-form-urlencoded",
+			"content-type": "application/json",
 			origin: ORIGIN,
-			cookie: page.cookie,
+			cookie: state.headers.get("set-cookie")?.split(";")[0] ?? "",
+			"x-vaultwire-csrf": csrf,
 			"Cf-Access-Jwt-Assertion": assertion,
 		},
-		body: new URLSearchParams({
-			csrf: page.csrf,
-			expected_owner_revision: page.revision,
-			...fields,
-		}),
+		body: JSON.stringify(body),
+	});
+}
+
+/**
+ * Send one owner memory action through the owner API with the owner revision that the API shows
+ * now. `confirmZero` is the separate confirmation of a zero semantic budget.
+ */
+export async function sendOwnerMemoryAction(
+	bindings: Env,
+	action: Record<string, unknown>,
+	confirmZero = false,
+): Promise<Response> {
+	const { view } = await readOwnerMemory(bindings, await ownerAssertion());
+	return sendOwnerChange(bindings, "/memory/actions", {
+		action: {
+			...action,
+			expected_owner_revision: view?.state.owner_revision ?? 0,
+		},
+		confirm_zero: confirmZero,
 	});
 }

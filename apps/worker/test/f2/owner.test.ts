@@ -2,14 +2,28 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { MEASUREMENT_LIMITS } from "@vaultwire/protocol";
 import type { ClientRegistryGateway } from "@worker/application/clients";
 import { createOwnerHandler } from "@worker/transport/owner";
-import { WORKER_VERSION } from "@worker/transport/owner-pages/version";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+/** Content Security Policy of the console document. */
+const APP_POLICY =
+	"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 describe("production owner console", () => {
 	it("denies callers without a verified Access identity", async () => {
-		const response = await SELF.fetch("https://service.test/owner/clients");
-		expect(response.status).toBe(401);
+		for (const path of [
+			"/owner",
+			"/owner/clients",
+			"/owner/clients/any/grants",
+			"/owner/exports",
+			"/owner/api/v1/session",
+			"/owner/api/v1/clients",
+		]) {
+			const response = await SELF.fetch(`https://service.test${path}`);
+			expect(response.status, path).toBe(401);
+			expect(response.headers.get("cache-control"), path).toBe("no-store");
+			await response.body?.cancel();
+		}
 		const blobGc = await SELF.fetch("https://service.test/owner/blob-gc");
 		expect(blobGc.status).toBe(401);
 		expect(blobGc.headers.get("cache-control")).toBe("no-store");
@@ -26,7 +40,7 @@ describe("production owner console", () => {
 		expect(html.headers.get("cache-control")).toBe("no-store");
 	});
 
-	it("renders escaped names from the durable registry for verified owner Access", async () => {
+	it("gives the durable registry and the measurements to verified owner Access only", async () => {
 		const pair = await generateKeyPair("RS256");
 		const jwk = await exportJWK(pair.publicKey);
 		vi.stubGlobal(
@@ -160,48 +174,87 @@ describe("production owner console", () => {
 		);
 		if (!gcHandler.fetch)
 			throw new Error("Owner GC handler has no fetch entry point");
-		const gcResponse = await gcHandler.fetch(
-			new Request("https://service.test/owner/blob-gc", {
-				headers: { "Cf-Access-Jwt-Assertion": assertion },
-			}) as Request<unknown, IncomingRequestCfProperties>,
-			env,
-			{} as ExecutionContext,
-		);
+		/** Send one request to the handler with the fake blob collection. */
+		const gcFetch = (path: string, init: RequestInit = {}) =>
+			Promise.resolve(
+				gcHandler.fetch?.(
+					new Request(`https://service.test/owner/api/v1${path}`, {
+						...init,
+						headers: {
+							"Cf-Access-Jwt-Assertion": assertion,
+							...(init.headers as Record<string, string> | undefined),
+						},
+					}) as Request<unknown, IncomingRequestCfProperties>,
+					env,
+					{} as ExecutionContext,
+				) as Response,
+			);
+		const gcResponse = await gcFetch("/blob-gc");
 		expect(gcResponse.status).toBe(200);
-		const gcHtml = await gcResponse.text();
-		expect(gcHtml).toContain("2 unreferenced blobs, under 0.1 MB reclaimable");
-		expect(gcHtml).toContain("Delete outcome is unknown.");
-		expect(gcHtml).toContain("An owner retry cannot clear this claim.");
-		const state = gcHtml.match(/name="csrf" value="([^"]+)"/)?.[1];
-		const cookie = gcResponse.headers.get("set-cookie")?.split(";")[0];
-		if (!state || !cookie) throw new Error("Owner GC form lacks CSRF state");
-		const confirmed = await gcHandler.fetch(
-			new Request("https://service.test/owner/blob-gc", {
-				method: "POST",
-				headers: {
-					"Cf-Access-Jwt-Assertion": assertion,
-					Origin: "https://service.test",
-					Cookie: cookie,
-					"Content-Type": "application/x-www-form-urlencoded",
-				},
-				body: new URLSearchParams({ csrf: state }),
-			}) as Request<unknown, IncomingRequestCfProperties>,
-			env,
-			{} as ExecutionContext,
-		);
-		expect(confirmed.status).toBe(303);
+		// A read starts no CSRF state. The console shows these facts as text.
+		expect(gcResponse.headers.get("set-cookie")).toBeNull();
+		expect(csrfRegistry.storeOwnerCsrf).not.toHaveBeenCalled();
+		expect(await gcResponse.json()).toEqual({
+			preview: { count: 2, bytes: 17 },
+			status: {
+				phase: "deleting",
+				marked_count: 1,
+				marked_bytes: 9,
+				delete_state: "unknown",
+				failure: null,
+			},
+		});
+		const opened = await gcFetch("/csrf", {
+			method: "POST",
+			headers: { Origin: "https://service.test" },
+		});
+		const state = ((await opened.json()) as { csrf: string }).csrf;
+		const cookie = opened.headers.get("set-cookie")?.split(";")[0];
+		if (!state || !cookie) throw new Error("Owner API gave no CSRF state");
+		const confirmed = await gcFetch("/blob-gc", {
+			method: "POST",
+			headers: {
+				Origin: "https://service.test",
+				Cookie: cookie,
+				"x-vaultwire-csrf": state,
+				"Content-Type": "application/json",
+			},
+			body: "{}",
+		});
+		expect(confirmed.status).toBe(200);
+		expect(await confirmed.json()).toMatchObject({ phase: "marking" });
 		expect(csrfRegistry.consumeOwnerCsrf).toHaveBeenCalledOnce();
 		expect(collectBlobGc).toHaveBeenCalledWith("synthetic-owner");
-		const response = await SELF.fetch("https://service.test/owner/clients", {
+		const response = await SELF.fetch(
+			"https://service.test/owner/api/v1/clients",
+			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+		);
+		expect(response.status).toBe(200);
+		expect(response.headers.get("content-type")).toContain("application/json");
+		expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+		const body = await response.text();
+		const listed = (
+			JSON.parse(body) as {
+				clients: {
+					client_id: string;
+					name: string;
+					kind: string | null;
+					grant_count: number;
+					active_grant_count: number;
+					cleanup_pending_count: number;
+				}[];
+			}
+		).clients;
+		// The page URL gives the console document, which holds no registry data.
+		const page = await SELF.fetch("https://service.test/owner/clients", {
 			headers: { "Cf-Access-Jwt-Assertion": assertion },
 		});
-		expect(response.status).toBe(200);
-		expect(response.headers.get("content-type")).toContain("text/html");
-		const html = await response.text();
-		expect(html).toContain("/owner/measurements?format=html");
-		expect(html).toContain(
-			`<span class="label">Worker</span> ${WORKER_VERSION}</p>`,
-		);
+		expect(page.status).toBe(200);
+		expect(page.headers.get("content-type")).toContain("text/html");
+		expect(page.headers.get("content-security-policy")).toBe(APP_POLICY);
+		const pageHtml = await page.text();
+		expect(pageHtml).not.toContain(clientId);
+		expect(pageHtml).not.toContain("unsafe()");
 		const measurements = await SELF.fetch(
 			"https://service.test/owner/measurements",
 			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
@@ -269,32 +322,64 @@ describe("production owner console", () => {
 					},
 				},
 			);
+			expect(negotiated.status).toBe(200);
 			expect(negotiated.headers.get("content-type")).toContain(expectedType);
+			// The HTML answer is the console document. The JSON answer is the measurement body.
+			expect(negotiated.headers.get("content-security-policy")).toBe(
+				expectedType === "text/html" ? APP_POLICY : null,
+			);
+			const text = await negotiated.text();
+			expect(text.startsWith("<!doctype html>")).toBe(
+				expectedType === "text/html",
+			);
 		}
-		const emptySummary = await SELF.fetch(
-			"https://service.test/owner/measurements?format=html",
-			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
-		);
-		const emptySummaryHtml = await emptySummary.text();
-		expect(emptySummaryHtml).toContain(
-			"Request observation window: Unknown to Unknown",
-		);
-		expect(emptySummaryHtml).toContain("No observed clients.");
-		expect(emptySummaryHtml).toContain("Responding Worker isolate");
-		expect(emptySummaryHtml).toContain("limit 12. Hold deadline: 60000 ms.");
-		expect(emptySummaryHtml).toContain("Held 0 of 12");
-		expect(emptySummaryHtml).toContain('aria-label="0 of 12 read slots held"');
-		expect(emptySummaryHtml.match(/class="slot-segment"/g)).toHaveLength(12);
-		expect(emptySummaryHtml).toContain(
-			"does not describe other isolates or prove physical source work stopped.",
-		);
-		expect(emptySummaryHtml).toContain("Feed response preparation p95");
-		expect(emptySummaryHtml).toContain("0 of 0");
-		expect(emptySummaryHtml).toContain("Latency observation: unknown, stale.");
-		expect(emptySummaryHtml).toContain("under 0.1 MB");
-		expect(emptySummaryHtml).toContain(
-			"Referenced R2 bytes count distinct blobs, not total bucket allocation.",
-		);
+		/** Read the measurement body that the console shows. */
+		const readMeasurementBody = async () =>
+			(await (
+				await SELF.fetch("https://service.test/owner/api/v1/measurements", {
+					headers: { "Cf-Access-Jwt-Assertion": assertion },
+				})
+			).json()) as {
+				coverage: string;
+				observed_from: number | null;
+				requests: {
+					status: string;
+					stale: boolean;
+					observed_from: number | null;
+					clients: {
+						client_id: string;
+						poll_cadence_incomplete: boolean;
+						minimum_poll_interval_ms: number | null;
+					}[];
+				};
+				feed_latency: {
+					status: string;
+					stale: boolean;
+					sample_count: number;
+					total_sample_count: number;
+				};
+				storage: {
+					database_bytes: { status: string; value?: number };
+					referenced_blob_bytes: { status: string; reason?: string };
+				};
+				worker_isolate?: { limit: number; deadline_ms: number };
+			};
+		const emptySummary = await readMeasurementBody();
+		expect(emptySummary.requests).toMatchObject({
+			status: "unknown",
+			observed_from: null,
+			clients: [],
+		});
+		expect(emptySummary.worker_isolate).toMatchObject({
+			limit: 12,
+			deadline_ms: 60_000,
+		});
+		expect(emptySummary.feed_latency).toMatchObject({
+			status: "unknown",
+			stale: true,
+			sample_count: 0,
+			total_sample_count: 0,
+		});
 		const observedFrom = 1_700_006_400_100;
 		const requestObservedAt = 1_700_006_400_101;
 		const firstRetainedSampleAt = 1_700_006_400_102;
@@ -339,36 +424,28 @@ describe("production owner console", () => {
 				JSON.stringify(aggregate),
 			);
 		});
-		const summary = await SELF.fetch(
-			"https://service.test/owner/measurements?format=html",
-			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
-		);
-		expect(summary.headers.get("cache-control")).toBe("no-store");
-		expect(summary.headers.get("content-type")).toContain("text/html");
-		const summaryHtml = await summary.text();
-		expect(summaryHtml).toContain("Feed response preparation p95");
-		expect(summaryHtml).toContain("coverage partial");
-		expect(summaryHtml).toContain("Observed lower bound. observed, stale.");
-		expect(summaryHtml).toContain("Latency observation: observed, stale.");
-		expect(summaryHtml).toContain("0.6 MB");
-		expect(summaryHtml).toContain("Request observation window:");
-		expect(summaryHtml).toContain("unknown (out-of-order requests)");
-		expect(summaryHtml).toContain("device-&lt;script&gt;");
-		expect(summaryHtml).toContain("Referenced R2 bytes count distinct blobs");
-		expect(summaryHtml).not.toContain("device-<script>");
-		expect(summaryHtml).toContain(
-			`observed ${new Date(observedFrom).toISOString().slice(11, 16)} to`,
-		);
-		expect(summaryHtml).toContain("Retained sample window:");
-		expect(summaryHtml).toContain(
-			"Earlier samples were removed by the daily cap.",
-		);
-		const jsonLink = summaryHtml.match(
-			/<a href="([^"]+)">Measurement JSON<\/a>/,
-		);
-		expect(jsonLink?.[1]).toBe("/owner/measurements?format=json");
+		const summary = await readMeasurementBody();
+		expect(summary.coverage).toBe("partial");
+		expect(summary.observed_from).toBe(observedFrom);
+		expect(summary.requests).toMatchObject({ status: "observed", stale: true });
+		expect(summary.feed_latency).toMatchObject({
+			status: "observed",
+			stale: true,
+			sample_count: retainedSampleCount,
+			total_sample_count: retainedSampleCount + 2,
+		});
+		// The id stays raw in JSON. The console shows it as text, never as markup.
+		expect(summary.requests.clients).toEqual([
+			expect.objectContaining({
+				client_id: "device-<script>",
+				poll_cadence_incomplete: true,
+				minimum_poll_interval_ms: null,
+			}),
+		]);
+		expect(summary.storage.database_bytes.status).toBe("observed");
+		// The console links to this URL for the measurement JSON.
 		const linkedJson = await SELF.fetch(
-			new URL(jsonLink?.[1] ?? "", "https://service.test"),
+			"https://service.test/owner/measurements?format=json",
 			{
 				headers: {
 					"Cf-Access-Jwt-Assertion": assertion,
@@ -380,7 +457,6 @@ describe("production owner console", () => {
 			"application/json",
 		);
 		expect(linkedJson.status).toBe(200);
-		expect(jsonLink?.[1]).toBe("/owner/measurements?format=json");
 		const canonicalJson = await SELF.fetch(
 			"https://service.test/owner/measurements?format=json",
 			{
@@ -411,21 +487,13 @@ describe("production owner console", () => {
 				"service_measurements_v1",
 			);
 		});
-		const incompleteSummary = await SELF.fetch(
-			"https://service.test/owner/measurements?format=html",
-			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
-		);
-		expect(await incompleteSummary.text()).toContain("coverage unknown");
+		expect((await readMeasurementBody()).coverage).toBe("unknown");
 
 		await runInDurableObject(stub, (_instance, state) => {
 			state.storage.sql.exec("DROP TABLE files");
 		});
-		const unknownStorageSummary = await SELF.fetch(
-			"https://service.test/owner/measurements?format=html",
-			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
-		);
-		expect(await unknownStorageSummary.text()).toContain(
-			"Unknown (storage_error)",
+		expect((await readMeasurementBody()).storage.referenced_blob_bytes).toEqual(
+			{ status: "unknown", reason: "storage_error" },
 		);
 
 		const wrongOrigin = await SELF.fetch(
@@ -433,53 +501,57 @@ describe("production owner console", () => {
 			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
 		);
 		expect(wrongOrigin.status).toBe(404);
-		expect(html).toContain("&lt;script&gt;unsafe()&lt;/script&gt;");
-		expect(html).not.toContain("<script>unsafe()");
-		expect(html).toContain("Revoked");
-		expect(html).toContain("retained grant history");
-		expect(html).toContain("Listed-page registry totals");
-		expect(html).toContain("No grants");
-		expect(html).not.toContain("synthetic-owner");
-		expect(html).not.toContain("access_token");
-		expect(html).not.toContain("refresh_token");
-		expect(html).not.toContain("client_secret");
-		expect(html).not.toContain("Set-Cookie");
+		// JSON carries the name as data. Its encoding cannot start markup in a document.
+		const unsafe = listed.find((client) => client.client_id === clientId);
+		expect(unsafe).toMatchObject({
+			name: "<script>unsafe()</script>",
+			kind: null,
+			grant_count: 1,
+			active_grant_count: 0,
+			cleanup_pending_count: 1,
+		});
+		expect(
+			listed.find((client) => client.client_id === ungrantedClientId),
+		).toMatchObject({ grant_count: 0 });
+		// The kind of the current registration wins over the kind of a revoked one.
+		expect(
+			listed.find((client) => client.client_id === mixedClientId)?.kind,
+		).toBe("device");
+		expect(listed.map((client) => client.kind)).not.toContain("agent");
+		for (const secret of [
+			"synthetic-owner",
+			"access_token",
+			"refresh_token",
+			"client_secret",
+		])
+			expect(body).not.toContain(secret);
 		const grantsResponse = await SELF.fetch(
-			`https://service.test/owner/clients/${encodeURIComponent(clientId)}/grants`,
+			`https://service.test/owner/api/v1/clients/${encodeURIComponent(clientId)}/grants`,
 			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
 		);
-		const grantHtml = await grantsResponse.text();
-		expect(grantHtml).toContain(grantId);
-		expect(grantHtml).toContain("Revoked");
-		expect(grantHtml).toContain('<p class="label">Cleanup pending</p>');
-		expect(grantHtml).toContain(">Pending</td>");
-		expect(grantHtml).toContain(
-			"Clients / &lt;script&gt;unsafe()&lt;/script&gt;",
-		);
-		expect(grantHtml).toContain('Kind</p><p class="stat-value">Unknown');
-		expect(grantHtml).not.toContain("synthetic-owner");
-		expect(html).toContain("<td>device</td>");
-		expect(html).toContain("<td>Unknown</td>");
-		expect(html).not.toContain("<td>agent</td>");
-		const mixedGrantHtml = await (
+		const grantsBody = await grantsResponse.text();
+		expect(JSON.parse(grantsBody)).toMatchObject({
+			client: { client_id: clientId, kind: null, cleanup_pending_count: 1 },
+			grants: [{ grant_id: grantId, revoked: true, cleanup_pending: true }],
+		});
+		expect(grantsBody).not.toContain("synthetic-owner");
+		const mixedGrants = (await (
 			await SELF.fetch(
-				`https://service.test/owner/clients/${encodeURIComponent(mixedClientId)}/grants`,
+				`https://service.test/owner/api/v1/clients/${encodeURIComponent(mixedClientId)}/grants`,
 				{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
 			)
-		).text();
-		expect(mixedGrantHtml).toContain(
-			'Kind</p><p class="stat-value kind-device">device</p>',
-		);
+		).json()) as { client: { kind: string | null } };
+		expect(mixedGrants.client.kind).toBe("device");
 		const oversized = await SELF.fetch(
-			"https://service.test/owner/clients/unused/rename",
+			"https://service.test/owner/api/v1/clients/unused/rename",
 			{
 				method: "POST",
 				headers: {
 					"Cf-Access-Jwt-Assertion": assertion,
-					"content-type": "application/x-www-form-urlencoded",
+					"content-type": "application/json",
 					origin: "https://service.test",
 				},
-				body: new URLSearchParams({ csrf: "a".repeat(5_000), name: "test" }),
+				body: JSON.stringify({ name: "a".repeat(5_000) }),
 			},
 		);
 		expect(oversized.status).toBe(400);
@@ -590,42 +662,51 @@ describe("production owner console", () => {
 		const ownerFetch = handler.fetch;
 		if (!ownerFetch) throw new Error("Owner handler has no fetch entry point");
 		const headers = { "Cf-Access-Jwt-Assertion": assertion };
-		const page = await ownerFetch(
-			new Request("https://service.test/owner/exports", { headers }) as Request<
-				unknown,
-				IncomingRequestCfProperties
-			>,
-			ownerEnv,
-			{} as ExecutionContext,
-		);
+		/** Send one request to the handler with the fake exports. */
+		const send = (path: string, init: RequestInit = {}) =>
+			ownerFetch(
+				new Request(`https://service.test${path}`, {
+					...init,
+					headers: {
+						...headers,
+						...(init.headers as Record<string, string> | undefined),
+					},
+				}) as Request<unknown, IncomingRequestCfProperties>,
+				ownerEnv,
+				{} as ExecutionContext,
+			);
+		const page = await send("/owner/api/v1/exports");
 		expect(page.status).toBe(200);
 		expect(page.headers.get("cache-control")).toBe("no-store");
-		const html = await page.text();
-		expect(html).toContain("Completed snapshots");
-		expect(html).toContain("Failed exports");
-		expect(html).toContain("export_source_unavailable");
-		expect(html.match(/\/download/g)).toHaveLength(1);
-		const downloadUrl = html.match(/href="([^"]+\/download)"/)?.[1];
+		const view = (await page.json()) as {
+			snapshots: { download_url: string }[];
+			failed: { kind: string }[];
+		};
+		expect(view.failed).toEqual([
+			expect.objectContaining({ kind: "export_source_unavailable" }),
+		]);
+		expect(view.snapshots).toHaveLength(1);
+		const downloadUrl = view.snapshots[0]?.download_url;
 		expect(downloadUrl).toContain("/owner/exports/");
-		const cookie = page.headers.get("set-cookie")?.split(";", 1)[0];
-		const state = html.match(/name="csrf" value="([^"]+)"/)?.[1];
-		if (!cookie || !state)
-			throw new Error("Owner export form lacks its browser state");
-		const form = await ownerFetch(
-			new Request("https://service.test/owner/exports", {
-				method: "POST",
-				headers: {
-					...headers,
-					cookie,
-					origin: "https://service.test",
-					"content-type": "application/x-www-form-urlencoded",
-				},
-				body: new URLSearchParams({ csrf: state }),
-			}) as Request<unknown, IncomingRequestCfProperties>,
-			ownerEnv,
-			{} as ExecutionContext,
-		);
-		expect(form.status).toBe(303);
+		const opened = await send("/owner/api/v1/csrf", {
+			method: "POST",
+			headers: { origin: "https://service.test" },
+		});
+		const cookie = opened.headers.get("set-cookie")?.split(";", 1)[0];
+		const state = ((await opened.json()) as { csrf: string }).csrf;
+		if (!cookie || !state) throw new Error("Owner API gave no browser state");
+		const form = await send("/owner/api/v1/exports", {
+			method: "POST",
+			headers: {
+				cookie,
+				origin: "https://service.test",
+				"x-vaultwire-csrf": state,
+				"content-type": "application/json",
+			},
+			body: "{}",
+		});
+		expect(form.status).toBe(200);
+		expect(await form.json()).toMatchObject({ status: "queued" });
 		expect(started).toHaveBeenCalledWith(
 			"synthetic-owner",
 			expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
@@ -662,18 +743,39 @@ describe("production owner console", () => {
 		expect(unavailable.headers.get("cache-control")).toBe("no-store");
 	});
 
-	it("rejects state changes from a different origin before processing the form", async () => {
+	it("rejects state changes from a different origin before the owner check", async () => {
 		const response = await SELF.fetch(
-			"https://service.test/owner/clients/fake/revoke",
+			"https://service.test/owner/api/v1/clients/fake/revoke",
 			{
 				method: "POST",
 				headers: {
 					origin: "https://attacker.test",
-					"content-type": "application/x-www-form-urlencoded",
+					"content-type": "application/json",
 				},
-				body: "csrf=fake",
+				body: "{}",
 			},
 		);
 		expect(response.status).toBe(403);
+	});
+
+	it("has no form route: a retired form POST changes nothing", async () => {
+		for (const path of [
+			"/owner/clients/fake/rename",
+			"/owner/clients/fake/revoke",
+			"/owner/clients/fake/remove",
+			"/owner/exports",
+			"/owner/blob-gc",
+		]) {
+			const response = await SELF.fetch(`https://service.test${path}`, {
+				method: "POST",
+				headers: {
+					origin: "https://service.test",
+					"content-type": "application/x-www-form-urlencoded",
+				},
+				body: "csrf=fake",
+			});
+			expect(response.status, path).toBe(404);
+			await response.body?.cancel();
+		}
 	});
 });

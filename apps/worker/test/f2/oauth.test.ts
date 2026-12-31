@@ -252,39 +252,77 @@ function trackOwnerCleanupEnv(
 	return { bindings, counts };
 }
 
-/** Revoke one client through the owner form with verified Access and CSRF. */
+/**
+ * Send one owner API change for a client as the console does: a new CSRF state from the default
+ * Worker, then the change through `send` with that state, the browser cookie and the origin.
+ */
+async function sendOwnerClientChange(
+	assertion: string,
+	clientId: string,
+	change: "revoke" | "remove",
+	send: (request: Request) => Promise<Response> = (request) =>
+		SELF.fetch(request),
+): Promise<Response> {
+	const state = await SELF.fetch("https://service.test/owner/api/v1/csrf", {
+		method: "POST",
+		headers: {
+			origin: "https://service.test",
+			"Cf-Access-Jwt-Assertion": assertion,
+		},
+	});
+	const { csrf } = (await state.json()) as { csrf: string };
+	const cookie = requireValue(
+		state.headers.get("set-cookie")?.split(";")[0],
+		"owner browser cookie",
+	);
+	return send(
+		new Request(
+			`https://service.test/owner/api/v1/clients/${encodeURIComponent(clientId)}/${change}`,
+			{
+				method: "POST",
+				headers: {
+					"content-type": "application/json",
+					origin: "https://service.test",
+					cookie,
+					"x-vaultwire-csrf": requireValue(csrf, "owner csrf state"),
+					"Cf-Access-Jwt-Assertion": assertion,
+				},
+				body: "{}",
+			},
+		),
+	);
+}
+
+/** Read the retained grants of one client through the owner API. */
+async function readOwnerGrants(
+	assertion: string,
+	clientId: string,
+): Promise<{ revoked: boolean; cleanup_pending: boolean }[]> {
+	const response = await SELF.fetch(
+		`https://service.test/owner/api/v1/clients/${encodeURIComponent(clientId)}/grants`,
+		{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+	);
+	expect(response.status).toBe(200);
+	return (
+		(await response.json()) as {
+			grants: { revoked: boolean; cleanup_pending: boolean }[];
+		}
+	).grants;
+}
+
+/** Revoke one client through the owner API with verified Access and CSRF. */
 async function revokeOwnerClient(
 	assertion: string,
 	clientId: string,
 	bindings: Env = env,
 ): Promise<void> {
-	const page = await SELF.fetch("https://service.test/owner/clients", {
-		headers: { "Cf-Access-Jwt-Assertion": assertion },
-	});
-	const html = await page.text();
-	const csrf = requireValue(
-		html.match(/name="csrf" value="([^"]+)"/)?.[1],
-		"owner csrf state",
+	const response = await sendOwnerClientChange(
+		assertion,
+		clientId,
+		"revoke",
+		(request) => Promise.resolve(productionWorker.fetch(request, bindings)),
 	);
-	const cookie = requireValue(
-		page.headers.get("set-cookie")?.split(";")[0],
-		"owner browser cookie",
-	);
-	const request = new Request(
-		`https://service.test/owner/clients/${encodeURIComponent(clientId)}/revoke`,
-		{
-			method: "POST",
-			headers: {
-				"content-type": "application/x-www-form-urlencoded",
-				origin: "https://service.test",
-				cookie,
-				"Cf-Access-Jwt-Assertion": assertion,
-			},
-			body: new URLSearchParams({ csrf }),
-		},
-	);
-	const response = await productionWorker.fetch(request, bindings);
-	expect(response.status).toBe(303);
+	expect(response.status).toBe(200);
 }
 
 /** Create an authorization code without exchanging it so a test can control its callback order. */
@@ -556,10 +594,10 @@ describe("production OAuth entry", () => {
 		expect(rest.status).toBe(200);
 		await rest.text();
 		for (const path of [
-			"/owner/clients",
+			"/owner/api/v1/clients",
 			"/owner/measurements?format=json",
-			"/owner/exports",
-			"/owner/blob-gc",
+			"/owner/api/v1/exports",
+			"/owner/api/v1/blob-gc",
 		]) {
 			const response = await productionWorker.fetch(
 				new Request(`https://service.test${path}`, {
@@ -2150,41 +2188,14 @@ describe("production OAuth entry", () => {
 		};
 
 		/** Submit a fresh browser-bound owner revocation using the supplied Worker bindings. */
-		async function revokeWith(bindings: Env): Promise<Response> {
-			const page = await SELF.fetch("https://service.test/owner/clients", {
-				headers: { "Cf-Access-Jwt-Assertion": assertion },
-			});
-			const html = await page.text();
-			const csrf = requireValue(
-				html.match(/name="csrf" value="([^"]+)"/)?.[1],
-				"owner csrf",
+		const revokeWith = (bindings: Env): Promise<Response> =>
+			sendOwnerClientChange(assertion, client.client_id, "revoke", (request) =>
+				Promise.resolve(productionWorker.fetch(request, bindings)),
 			);
-			const cookie = requireValue(
-				page.headers.get("set-cookie")?.split(";")[0],
-				"owner cookie",
-			);
-			return productionWorker.fetch(
-				new Request(
-					`https://service.test/owner/clients/${encodeURIComponent(client.client_id)}/revoke`,
-					{
-						method: "POST",
-						redirect: "manual",
-						headers: {
-							"content-type": "application/x-www-form-urlencoded",
-							origin: "https://service.test",
-							cookie,
-							"Cf-Access-Jwt-Assertion": assertion,
-						},
-						body: new URLSearchParams({ csrf }),
-					},
-				),
-				bindings,
-			);
-		}
 
 		const first = createTrackedEnv();
 		const firstResponse = await revokeWith(first.bindings);
-		expect(firstResponse.status).toBe(303);
+		expect(firstResponse.status).toBe(200);
 		expect(first.counts.registry).toBe(2);
 		expect(first.counts.list).toBe(3);
 		expect(first.counts.delete).toBe(40);
@@ -2197,7 +2208,7 @@ describe("production OAuth entry", () => {
 
 		const interrupted = createTrackedEnv(3);
 		const interruptedResponse = await revokeWith(interrupted.bindings);
-		expect(interruptedResponse.status).toBe(303);
+		expect(interruptedResponse.status).toBe(200);
 		expect(interrupted.counts.registry).toBe(2);
 		expect(interrupted.counts.list).toBe(2);
 		expect(interrupted.counts.delete).toBe(3);
@@ -2205,7 +2216,7 @@ describe("production OAuth entry", () => {
 
 		const recovery = createTrackedEnv();
 		const recovered = await revokeWith(recovery.bindings);
-		expect(recovered.status).toBe(303);
+		expect(recovered.status).toBe(200);
 		expect(recovery.counts.registry + recovery.counts.kv).toBeLessThanOrEqual(
 			48,
 		);
@@ -2233,11 +2244,11 @@ describe("production OAuth entry", () => {
 			active_grant_count: 0,
 			cleanup_pending_count: 0,
 		});
-		const grantPage = await SELF.fetch(
-			`https://service.test/owner/clients/${encodeURIComponent(client.client_id)}/grants`,
-			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+		expect(await readOwnerGrants(assertion, client.client_id)).toEqual(
+			[{ revoked: true, cleanup_pending: false }].map((grant) =>
+				expect.objectContaining(grant),
+			),
 		);
-		expect(await grantPage.text()).toContain(">Complete</td>");
 	});
 
 	it("keeps durable denial pending when provider namespace listing fails", async () => {
@@ -2371,35 +2382,19 @@ describe("production OAuth entry", () => {
 				throw new Error("synthetic provider cleanup failure");
 			await deleteKey(key);
 		});
-		const page = await SELF.fetch("https://service.test/owner/clients", {
-			headers: { "Cf-Access-Jwt-Assertion": assertion },
-		});
-		expect(page.status).toBe(200);
-		const html = await page.text();
-		expect(html).toContain(client.client_id);
-		const csrf = requireValue(
-			html.match(/name="csrf" value="([^"]+)"/)?.[1],
-			"owner csrf state",
+		const listed = await SELF.fetch(
+			"https://service.test/owner/api/v1/clients",
+			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
 		);
-		const cookie = requireValue(
-			page.headers.get("set-cookie")?.split(";")[0],
-			"owner browser cookie",
+		expect(listed.status).toBe(200);
+		expect(await listed.text()).toContain(client.client_id);
+		const revoked = await sendOwnerClientChange(
+			assertion,
+			client.client_id,
+			"revoke",
 		);
-		const revoked = await SELF.fetch(
-			`https://service.test/owner/clients/${encodeURIComponent(client.client_id)}/revoke`,
-			{
-				method: "POST",
-				redirect: "manual",
-				headers: {
-					"content-type": "application/x-www-form-urlencoded",
-					origin: "https://service.test",
-					cookie,
-					"Cf-Access-Jwt-Assertion": assertion,
-				},
-				body: new URLSearchParams({ csrf }),
-			},
-		);
-		expect(revoked.status).toBe(303);
+		// The API says that the client is revoked although the provider cleanup did not complete.
+		expect(revoked.status).toBe(200);
 		const reconnected = await issueAccessToken(
 			client.client_id,
 			assertion,
@@ -2453,43 +2448,18 @@ describe("production OAuth entry", () => {
 				(key) => key.name,
 			),
 		).toEqual(expect.arrayContaining(providerGrantsBefore));
-		const pendingPage = await SELF.fetch("https://service.test/owner/clients", {
-			headers: { "Cf-Access-Jwt-Assertion": assertion },
-		});
-		const nextState = await pendingPage.text();
-		const grantPage = await SELF.fetch(
-			`https://service.test/owner/clients/${encodeURIComponent(client.client_id)}/grants`,
-			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+		expect(await readOwnerGrants(assertion, client.client_id)).toContainEqual(
+			expect.objectContaining({ revoked: true, cleanup_pending: true }),
 		);
-		expect(await grantPage.text()).toContain(">Pending</td>");
-		const retryCsrf = requireValue(
-			nextState.match(/name="csrf" value="([^"]+)"/)?.[1],
-			"retry csrf state",
+		const repeated = await sendOwnerClientChange(
+			assertion,
+			client.client_id,
+			"revoke",
 		);
-		const retryCookie = requireValue(
-			pendingPage.headers.get("set-cookie")?.split(";")[0],
-			"retry browser cookie",
+		expect(repeated.status).toBe(200);
+		expect(await readOwnerGrants(assertion, client.client_id)).toContainEqual(
+			expect.objectContaining({ revoked: true, cleanup_pending: true }),
 		);
-		const repeated = await SELF.fetch(
-			`https://service.test/owner/clients/${encodeURIComponent(client.client_id)}/revoke`,
-			{
-				method: "POST",
-				redirect: "manual",
-				headers: {
-					"content-type": "application/x-www-form-urlencoded",
-					origin: "https://service.test",
-					cookie: retryCookie,
-					"Cf-Access-Jwt-Assertion": assertion,
-				},
-				body: new URLSearchParams({ csrf: retryCsrf }),
-			},
-		);
-		expect(repeated.status).toBe(303);
-		const stillPending = await SELF.fetch(
-			`https://service.test/owner/clients/${encodeURIComponent(client.client_id)}/grants`,
-			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
-		);
-		expect(await stillPending.text()).toContain(">Pending</td>");
 		const refresh = await SELF.fetch("https://service.test/oauth/token", {
 			method: "POST",
 			headers: { "content-type": "application/x-www-form-urlencoded" },
