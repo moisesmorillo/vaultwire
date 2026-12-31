@@ -383,6 +383,19 @@ describe("packed export stored cursor", () => {
 				'complete {"files":3} []',
 				"failed  []",
 			]);
+			// A step that changed less than its limit found each old row. The store records that,
+			// and a later step reads one metadata value and does not scan the rows again.
+			expect(
+				storage.sql
+					.exec("SELECT value FROM meta WHERE key = 'export_cursors_compact'")
+					.toArray(),
+			).toEqual([{ value: "1" }]);
+			storage.sql.exec(
+				"UPDATE packed_exports SET zip_state = ? WHERE id = 'old-1'",
+				cursor,
+			);
+			await service.runBatch(NOW);
+			expect(whole()).toBe(1);
 		});
 	});
 });
@@ -507,6 +520,7 @@ describe("packed export stalled run", () => {
 		await withService(async (service, storage, archive) => {
 			await service.start(CREATED_AT, NOW);
 			expect(await service.runBatch(NOW + 1_000)).toBe(true);
+			/** Let the held completion of the upload go on. */
 			let release: () => void = () => {};
 			archive.hold = new Promise<void>((resolve) => {
 				release = resolve;

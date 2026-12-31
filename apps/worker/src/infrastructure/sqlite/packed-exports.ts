@@ -74,6 +74,11 @@ const EXPORT_PROGRESS_META_KEY = "export_progress";
 /** Metadata key of the time of the last start that failed and left no export row. */
 const EXPORT_ATTEMPT_FAILED_META_KEY = "export_attempt_failed_at";
 /**
+ * Metadata key that is present after no finished export row holds a whole ZIP cursor. From
+ * that moment each completion and each failure writes the small form, so no scan is necessary.
+ */
+const EXPORT_CURSORS_COMPACT_META_KEY = "export_cursors_compact";
+/**
  * SQL for the last progress time of a `packed_exports` row: the stored progress time when it
  * belongs to the row, and the start time of the row in each other case.
  */
@@ -867,9 +872,31 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 	 * them, and give the count of changed rows. A complete row then holds its file count, from
 	 * the directory of its cursor, and a failed row holds nothing. Rows of a release before
 	 * OAB-127.10 hold a whole cursor for ever. This step is bounded, so no statement rewrites
-	 * each old row at one time. It changes no other column.
+	 * each old row at one time. It changes no other column. A step that changes less than
+	 * `limit` rows found each old row and records that in the metadata. Each later call reads
+	 * only that metadata value and scans no row.
 	 */
 	async compactFinished(limit: number): Promise<number> {
+		return this.storage.transactionSync(() => {
+			const done = this.storage.sql
+				.exec(
+					"SELECT 1 FROM meta WHERE key = ?",
+					EXPORT_CURSORS_COMPACT_META_KEY,
+				)
+				.toArray();
+			if (done.length > 0) return 0;
+			const changed = this.compactFinishedRows(limit);
+			if (changed < limit)
+				this.storage.sql.exec(
+					"INSERT OR IGNORE INTO meta (key, value) VALUES (?, '1')",
+					EXPORT_CURSORS_COMPACT_META_KEY,
+				);
+			return changed;
+		});
+	}
+
+	/** Do the bounded update of {@link compactFinished} and give the count of changed rows. */
+	private compactFinishedRows(limit: number): number {
 		return this.storage.sql.exec(
 			`UPDATE packed_exports SET completed_parts = '[]', zip_state = CASE
 					WHEN status = 'complete' AND json_valid(zip_state)

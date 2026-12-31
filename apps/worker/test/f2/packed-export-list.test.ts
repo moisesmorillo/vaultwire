@@ -323,6 +323,20 @@ describe("packed export list page", () => {
 			).toMatchObject({ state: "complete", files: 4 });
 			// A run that still works is not the last run that ended.
 			expect(page.last_terminal).toMatchObject({ created_at: createdAt(1) });
+			// The completion counts the files of the run before it releases them, and keeps the count.
+			expect(await store.complete("export-2", cursorAfter(2, 5), 500)).toBe(
+				true,
+			);
+			expect(
+				(await store.listResultPage({ offset: 0, limit: 50 }, NOW)).runs[0],
+			).toMatchObject({ state: "complete", files: 4, progress: null });
+			expect(
+				storage.sql
+					.exec(
+						"SELECT zip_state, completed_parts FROM packed_exports WHERE id = 'export-2'",
+					)
+					.one(),
+			).toEqual({ zip_state: '{"files":4}', completed_parts: "[]" });
 		});
 	});
 
