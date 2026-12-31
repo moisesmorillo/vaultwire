@@ -6,8 +6,9 @@
 
 /**
  * Styles of the centered card pages. `vw-stage` is the class of the page body.
- * `vw-scope-id` shows a scope identifier at each width. `vw-first` puts one action button first
- * on screen and keeps the document order. `vw-group` is a `fieldset` without a frame.
+ * `vw-scope-id` shows a scope identifier at each width. `vw-group` is a `fieldset` without a frame.
+ * The action buttons stay in the document order, so no rule moves one on screen.
+ * `vw-hide-disabled` hides a control while it has `aria-disabled="true"`.
  */
 export const AUTH_CSS = `.vw-stage{background:linear-gradient(160deg,var(--vw-side),var(--vw-bg) 58%);background-attachment:fixed;display:grid;place-items:center;padding:24px;min-height:100dvh}
 .vw-auth{width:min(100%,580px);min-width:0}
@@ -45,7 +46,8 @@ export const AUTH_CSS = `.vw-stage{background:linear-gradient(160deg,var(--vw-si
 .vw-alert{margin:0;font-size:var(--vw-text-sm);color:var(--vw-danger);background:color-mix(in srgb,var(--vw-danger) 8%,transparent);padding:10px 12px;border-radius:var(--vw-radius-md)}
 .vw-auth .vw-actions{gap:10px;margin-top:17px}
 .vw-auth .vw-actions .vw-btn{flex:1;min-height:var(--vw-tap)}
-.vw-auth .vw-actions .vw-first{order:-1}
+.vw-scopes .vw-caution{margin:0 0 12px}
+.vw-hide-disabled[aria-disabled="true"]{display:none}
 .vw-result .vw-tile{margin-bottom:18px}
 .vw-result p+p{margin-top:10px}
 @media (max-width:740px){.vw-stage{padding:16px 12px;align-items:start}
