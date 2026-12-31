@@ -197,6 +197,8 @@ export class VaultwireSettingTab extends PluginSettingTab {
 		this.authorizationElement = null;
 		this.announcedState = null;
 		const root = createElement("div", SCOPE_CLASS);
+		// The language of the texts lets the page break a long tab label at a syllable.
+		root.setAttribute("lang", this.text.locale);
 		this.rootElement = root;
 		this.applyTheme(readThemePreference(this.app));
 		const surface = createElement("div", "vw-plug");

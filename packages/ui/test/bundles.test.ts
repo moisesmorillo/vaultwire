@@ -264,18 +264,40 @@ describe("bundles", () => {
 		expect(base(".vw-plug .vw-tabs")).toContain("gap:0");
 		const tab = base(".vw-plug .vw-tab");
 		expect(tab).toContain("flex:1 1 0");
-		// A cell is never narrower than its label, so a long label cannot cover the next tab.
-		expect(tab).not.toContain("min-width");
+		// With the label as the least width, a long label made its cell wider than the others.
+		expect(tab).toContain("min-width:0");
 		expect(tab).toContain("text-align:center");
-		// One rule: no width condition changes the layout of the row. Only the font size may.
+		// A label that does not fit goes to two lines inside its cell. It is never cut, and it
+		// never makes the row scroll.
+		expect(tab).toContain("white-space:normal");
+		expect(tab).toContain("overflow-wrap:anywhere");
+		// The break is at a syllable where the page tells the language of the label.
+		expect(tab).toContain("hyphens:auto");
+		// The height of a line stays the height of the surface, so the row keeps its height.
+		expect(tab).not.toContain("line-height");
+		expect(tab).toContain("padding-inline:var(--vw-tab-pad,6px)");
+		// One rule: no width condition changes the layout of the row. A narrow container only
+		// makes the label smaller and the inline padding of a cell less.
 		const conditional = rules
 			.filter((rule) => rule.conditions.length > 0)
 			.filter((rule) => /\.vw-tabs?(?::[a-z-]+)?$/.test(rule.selector))
 			.filter((rule) => !rule.selector.includes("vw-tabs--"));
 		for (const rule of conditional)
 			expect(rule.declarations, rule.selector).toMatch(
-				/^(?:font-size:var\(--vw-text-(?:sm|xs)\)|background:var\(--vw-wash\);color:var\(--vw-fg\))$/,
+				/^(?:font-size:(?:var\(--vw-text-(?:sm|xs)\)|11px)|--vw-tab-pad:(?:2px|0)|--vw-tab-bg:var\(--vw-wash\);color:var\(--vw-fg\))$/,
 			);
+		expect(
+			conditional.some((rule) => rule.declarations === "--vw-tab-pad:2px"),
+		).toBe(true);
+		// The smallest label size is for a row that has no room for a short label at 12 px.
+		expect(
+			conditional.find((rule) => rule.declarations === "font-size:11px")
+				?.conditions,
+		).toEqual(["@container (max-width:240px)"]);
+		expect(
+			conditional.find((rule) => rule.declarations === "--vw-tab-pad:0")
+				?.conditions,
+		).toEqual(["@container (max-width:240px)"]);
 	});
 
 	it("gives each state of a settings tab one shape for the whole cell", () => {
@@ -290,12 +312,17 @@ describe("bundles", () => {
 		// A touch screen keeps the hover state after a tap, so only a real pointer gets it.
 		const hover = find(".vw-plug .vw-tab:hover");
 		expect(hover?.conditions).toEqual(["@media (hover:hover)"]);
+		// A state sets the variable that the cell reads, so the host of the surface can give the
+		// cell one strong background rule for each state.
+		expect(find(".vw-plug .vw-tab")?.declarations).toContain(
+			"background:var(--vw-tab-bg,none)",
+		);
 		expect(hover?.declarations).toBe(
-			"background:var(--vw-wash);color:var(--vw-fg)",
+			"--vw-tab-bg:var(--vw-wash);color:var(--vw-fg)",
 		);
 		const pressed = find(".vw-plug .vw-tab:active");
 		expect(pressed?.conditions).toEqual([]);
-		expect(pressed?.declarations).toContain("background:var(--vw-ice)");
+		expect(pressed?.declarations).toContain("--vw-tab-bg:var(--vw-ice)");
 		// No state changes the box of the cell, so a tab never moves against the others.
 		for (const rule of rules.filter((item) =>
 			/^\.vw-plug \.vw-tab:/.test(item.selector),
