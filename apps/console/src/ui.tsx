@@ -348,6 +348,10 @@ export function failureText(
 			return translator.t("error.unknown");
 		case "refused": {
 			const key = `error.${failure.code}`;
+			// An import that stops at a limit names the limit. Each known limit has a text in plain words.
+			const limited = `error.import_capacity.${failure.limit ?? ""}`;
+			if (failure.code === "import_capacity" && translator.has(limited))
+				return translator.t(limited);
 			if (translator.has(key))
 				return translator.t(key, { limit: failure.limit ?? "" });
 			return failure.message || translator.t("error.unavailable");

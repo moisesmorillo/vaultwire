@@ -85,10 +85,10 @@ describe("clients screen", () => {
 				"2",
 				"Active",
 			],
-			["Notes app client-app", "App", "0", "No access"],
+			["Notes app client-app", "App", "0", "No permission"],
 		]);
 		expect(mainText()).toContain(
-			"The numbers include old accesses that the history keeps. An active access is a permission that you did not remove. It does not show that the client is connected now.",
+			"The numbers include old permissions that the history keeps. An active permission is one that you did not remove. It does not show that the client is connected now.",
 		);
 	});
 
@@ -102,8 +102,8 @@ describe("clients screen", () => {
 			fact.querySelector(".vw-metric-value")?.textContent,
 		]);
 		expect(facts).toEqual([
-			["Active accesses", "4"],
-			["Removed accesses", "3"],
+			["Active permissions", "4"],
+			["Removed permissions", "3"],
 			["Removal not complete", "1"],
 		]);
 		expect(mainText().match(/Totals of this page/g)).toHaveLength(1);
@@ -158,9 +158,9 @@ describe("clients screen", () => {
 		const panel = byRole("dialog", "Studio laptop");
 		const facts = nameOf(panel.querySelector("dl") as Element);
 		expect(facts).toBe(
-			"Client ID client-laptop Kind Device Active accesses 1 Removal not complete 0 Registered yesterday · 2026-01-14 12:00 Last activity 1 minute ago · 2026-01-15 11:59",
+			"Client ID client-laptop Kind Device Active permissions 1 Removal not complete 0 Registered yesterday · 2026-01-14 12:00 Last activity 1 minute ago · 2026-01-15 11:59",
 		);
-		expect(byRole("heading", "Accesses of this client", panel)).toBeTruthy();
+		expect(byRole("heading", "Permissions of this client", panel)).toBeTruthy();
 		expect(rows(panel)).toEqual([
 			["grant-live", "2026-01-15 10:00", "Not removed", "Active"],
 			["grant-old", "2026-01-14 12:00", "Not complete", "Access removed"],
@@ -194,14 +194,14 @@ describe("clients screen", () => {
 			grants: [],
 		});
 		await mount("/owner/clients/client-app/grants", { server });
-		expect(byRole("dialog").textContent).toContain("No accesses.");
+		expect(byRole("dialog").textContent).toContain("No permissions.");
 	});
 
 	it("shows a client that the list does not have as unknown, with its grants and no counts", async () => {
 		await mount("/owner/clients/client-gone/grants");
 		const panel = byRole("dialog", "Unknown client");
 		expect(nameOf(panel.querySelector("dl") as Element)).toBe(
-			"Client ID client-gone Kind Unknown Active accesses Unknown Removal not complete Unknown",
+			"Client ID client-gone Kind Unknown Active permissions Unknown Removal not complete Unknown",
 		);
 		expect(allByRole("row", undefined, panel)).toHaveLength(2);
 		expect(allByRole("button", "Delete client", panel)).toHaveLength(0);
@@ -220,7 +220,7 @@ describe("clients screen", () => {
 		await mount("/owner/clients/client-laptop/grants", { server });
 		await click(byRole("link", "Next page", byRole("dialog")));
 		expect(location.search).toBe("?cursor=g2");
-		expect(byRole("dialog").textContent).toContain("No accesses.");
+		expect(byRole("dialog").textContent).toContain("No permissions.");
 	});
 
 	it("renames a client and shows the new data", async () => {
@@ -275,7 +275,7 @@ describe("clients screen", () => {
 		await click(opener);
 		const dialog = byRole("dialog", "Remove the access of Studio laptop?");
 		expect(dialog.textContent).toContain(
-			"The client can no longer read or change your vault. To connect again, the client must ask for access and you must approve it.",
+			"This removes all the current permissions of this client. The client can no longer read or change your vault. To connect again, the client must ask for access and you must approve it.",
 		);
 		await click(byRole("button", "Cancel", dialog));
 		// The details window stays, and the confirmation leaves.
@@ -299,7 +299,7 @@ describe("clients screen", () => {
 		await mount("/owner/clients/client-phone/grants");
 		const panel = byRole("dialog");
 		expect(panel.textContent).toContain(
-			"The removal of the access is not complete: the service did not delete the sign-in keys of this client. Select Remove access to try again.",
+			"The removal of the access is not complete: the service could not confirm that its sign-in system removed the permissions of this client. Select Remove access to try again.",
 		);
 		expect(byRole("button", "Remove access", panel)).toBeTruthy();
 	});
@@ -380,7 +380,7 @@ describe("clients screen", () => {
 		await click(byRole("button", "Delete client"));
 		await click(byRole("button", "Confirm: delete client"));
 		expect(byRole("alert").textContent).toBe(
-			"You cannot delete this client yet. It has access, or the removal of its access is not complete. Select Remove access first.",
+			"You cannot delete this client yet. It has an active permission, or the removal of its access is not complete. Select Remove access first.",
 		);
 		expect(location.pathname).toBe("/owner/clients/client-old/grants");
 	});
@@ -587,7 +587,7 @@ describe("clients screen", () => {
 		await poll();
 		expect(allByRole("button", "Confirm: delete client")).toHaveLength(0);
 		expect(textOf(byRole("dialog", "Delete the client Old phone?"))).toContain(
-			"The accesses of this client changed after this confirmation opened.",
+			"The permissions of this client changed after this confirmation opened.",
 		);
 		expect(server.changes).toEqual([]);
 	});
@@ -892,7 +892,7 @@ describe("clients screen", () => {
 			"Notes app client-app",
 			"Aplicación",
 			"0",
-			"Sin acceso",
+			"Sin permiso",
 		]);
 		await click(byRole("button", "Cambiar nombre"));
 		await click(byRole("button", "Guardar nombre"));

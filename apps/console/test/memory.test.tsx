@@ -190,8 +190,8 @@ describe("memory screen", () => {
 			]),
 		).toEqual([
 			["Projects", "2"],
-			["Addresses", "2"],
-			["Imported items to review", "3"],
+			["Repository addresses", "2"],
+			["Imported items", "3"],
 		]);
 		/** Give the help text that a help button describes. */
 		const help = (name: string) => {
@@ -200,14 +200,14 @@ describe("memory screen", () => {
 			);
 			return document.getElementById(id ?? "")?.textContent;
 		};
-		expect(help("Addresses")).toBe(
-			"An address is where a repository is, for example github.com/you/notes. A project can have more than one, for example after you rename the repository. Agents find the project by each active address. (Technical name: alias.)",
+		expect(help("Repository addresses")).toBe(
+			"A repository address is where a repository is, for example github.com/you/notes. A project can have more than one, for example after you rename the repository. Agents find the project by each active repository address. (Technical name: alias.)",
 		);
-		expect(help("Imported items to review")).toBe(
+		expect(help("Imported items")).toBe(
 			"A memory that an agent brought from another tool and that waits for you. It is not memory yet: agents do not read it before you publish it. (Technical name: staged item.)",
 		);
 		expect(help("General memory")).toBe(
-			"General memory holds what applies to all your projects. Each agent that has access to memory reads it, in each project.",
+			"General memory holds what applies to all your projects. Agents with permission to read memories find these memories in each project.",
 		);
 		// The help button is in the row of general memory, and a click on it opens no memories.
 		await click(byRole("button", "Help: General memory", rowOf("general")));
@@ -226,8 +226,8 @@ describe("memory import section", () => {
 		expect(panel().textContent).toContain(
 			"Import brings the memories of another tool into Vaultwire. An agent puts each memory in a list for one project.",
 		);
-		expect(byRole("heading", "Imported items to review", panel())).toBeTruthy();
-		expect(panel().textContent).toContain("No items to review.");
+		expect(byRole("heading", "Imported items", panel())).toBeTruthy();
+		expect(panel().textContent).toContain("No imported items.");
 		expect(panel().textContent).toContain(
 			"To import, ask an agent that has the Vaultwire memory plugin to import the memory of another tool. Its items then wait here for you. An item that you do not publish expires.",
 		);
@@ -244,7 +244,7 @@ describe("memory import section", () => {
 		expect(byRole("link", ALPHA, row).getAttribute("href")).toBe(
 			`/owner/memory/import?project=${PROJECT_A}`,
 		);
-		expect(textOf(row)).toContain("3 items to review");
+		expect(textOf(row)).toContain("3 imported items");
 		await click(row.lastElementChild as HTMLElement);
 		expect(location.pathname + location.search).toBe(
 			`/owner/memory/import?project=${PROJECT_A}`,
@@ -266,7 +266,7 @@ describe("memory import section", () => {
 		await open("Import (3)", (view) => {
 			view.imports = { [PROJECT_A]: 1, ["e".repeat(32)]: 2 };
 		});
-		expect(textOf(rowOf(`import:${PROJECT_A}`))).toContain("1 item to review");
+		expect(textOf(rowOf(`import:${PROJECT_A}`))).toContain("1 imported item");
 		expect(rows()).toEqual([
 			[ALPHA, "1"],
 			["e".repeat(32), "2"],
@@ -275,7 +275,7 @@ describe("memory import section", () => {
 
 	it("explains staged where the section shows it", async () => {
 		await mount("/owner/memory?tab=import");
-		const button = byRole("button", "Help: Imported items to review", panel());
+		const button = byRole("button", "Help: Imported items", panel());
 		expect(
 			document.getElementById(button.getAttribute("aria-describedby") ?? "")
 				?.textContent,
@@ -287,7 +287,7 @@ describe("memory project search", () => {
 	it("filters the list by project name or alias, in the browser", async () => {
 		const { server } = await mount("/owner/memory");
 		const reads = server.reads.length;
-		const search = byRole("textbox", "Search by project or address");
+		const search = byRole("textbox", "Search by project or repository address");
 		await type(search, "ALPHA-old");
 		expect(allByRole("row").map((row) => row.dataset.row)).toEqual([PROJECT_A]);
 		// A screen reader hears the count of the rows that stay.
@@ -306,7 +306,10 @@ describe("memory project search", () => {
 
 	it("says when no project matches", async () => {
 		await mount("/owner/memory");
-		await type(byRole("textbox", "Search by project or address"), "no such");
+		await type(
+			byRole("textbox", "Search by project or repository address"),
+			"no such",
+		);
 		expect(allByRole("row")).toHaveLength(0);
 		expect(panel().textContent).toContain("No project matches this search.");
 	});
@@ -341,7 +344,7 @@ describe("memory row menu", () => {
 		const items = allByRole("menuitem", undefined, menu);
 		expect(items.map((item) => nameOf(item))).toEqual([
 			"Suspend project",
-			`Remove address ${ALPHA}`,
+			`Remove repository address ${ALPHA}`,
 		]);
 		// The first action has the focus, and the arrow keys move between the actions.
 		expect(document.activeElement).toBe(items[0]);
@@ -379,10 +382,16 @@ describe("memory projects", () => {
 				"github.com/example/alpha",
 				"Active",
 				"1",
-				"2 addresses github.com/example/alpha github.com/example/alpha-old Removed",
+				"2 repository addresses github.com/example/alpha github.com/example/alpha-old Removed",
 				"",
 			],
-			["github.com/example/beta", "Suspended", "0", "0 addresses", ""],
+			[
+				"github.com/example/beta",
+				"Suspended",
+				"0",
+				"0 repository addresses",
+				"",
+			],
 		]);
 		// The aliases are folded under their count, and the count is what a phone shows.
 		const fold = rowOf(PROJECT_A).querySelector(
@@ -390,9 +399,9 @@ describe("memory projects", () => {
 		) as HTMLDetailsElement;
 		expect(fold.open).toBe(false);
 		expect(textOf(fold.querySelector("summary") as Element)).toBe(
-			"2 addresses",
+			"2 repository addresses",
 		);
-		expect(textOf(rowOf(PROJECT_A))).toContain("1 agent access");
+		expect(textOf(rowOf(PROJECT_A))).toContain("1 agent permission");
 	});
 
 	it("says when no project exists", async () => {
@@ -450,7 +459,7 @@ describe("memory projects", () => {
 			"Delete the project github.com/example/beta?",
 		);
 		expect(dialog.textContent).toContain(
-			"This deletes github.com/example/beta and its addresses. You cannot undo this.",
+			"This deletes github.com/example/beta, its repository addresses and its imported items that wait for your review. You cannot undo this.",
 		);
 		expect(server.changes).toEqual([]);
 		await click(byRole("button", "Confirm: delete project", dialog));
@@ -473,7 +482,7 @@ describe("memory projects", () => {
 		await pick(BETA, "Delete project");
 		await click(byRole("button", "Confirm: delete project"));
 		expect(byRole("alert", undefined, byRole("dialog")).textContent).toBe(
-			"You cannot delete this project now. An agent has access to it, or it has an open conflict, or it has memories. First remove the access of its agents and resolve its conflicts. You cannot delete a project that has memories yet.",
+			"You cannot delete this project now. An agent has a permission for it, or it has an open conflict, or it has or had memories. Remove the access of its agents and resolve its conflicts, then try again. You cannot delete a project that has or had memories: suspend it.",
 		);
 	});
 
@@ -482,18 +491,18 @@ describe("memory projects", () => {
 		// The withdrawn alias of alpha has no action, and beta has no alias.
 		expect(
 			[...(await actionsOf(ALPHA)), ...(await actionsOf(BETA))].filter((name) =>
-				name.startsWith("Remove address"),
+				name.startsWith("Remove repository address"),
 			),
-		).toEqual([`Remove address ${ALPHA}`]);
-		await pick(ALPHA, `Remove address ${ALPHA}`);
+		).toEqual([`Remove repository address ${ALPHA}`]);
+		await pick(ALPHA, `Remove repository address ${ALPHA}`);
 		const dialog = byRole(
 			"dialog",
-			"Remove the address github.com/example/alpha?",
+			"Remove the repository address github.com/example/alpha?",
 		);
 		expect(dialog.textContent).toContain(
-			"Agents no longer find github.com/example/alpha by github.com/example/alpha. An agent that got its access through this address loses that access.",
+			"Agents no longer find github.com/example/alpha by github.com/example/alpha. An agent that got its permission through this repository address loses that permission.",
 		);
-		await click(byRole("button", "Confirm: remove address", dialog));
+		await click(byRole("button", "Confirm: remove repository address", dialog));
 		expect(server.changes[0]?.body).toEqual({
 			action: {
 				action: "withdraw_alias",
@@ -502,12 +511,12 @@ describe("memory projects", () => {
 			},
 			confirm_zero: false,
 		});
-		expect(byRole("status").textContent).toBe("Address removed.");
+		expect(byRole("status").textContent).toBe("Repository address removed.");
 	});
 
 	it("sends nothing when the owner cancels a confirmation", async () => {
 		const { server } = await open("Projects");
-		await pick(ALPHA, `Remove address ${ALPHA}`);
+		await pick(ALPHA, `Remove repository address ${ALPHA}`);
 		await click(byRole("button", "Cancel"));
 		expect(allByRole("dialog")).toHaveLength(0);
 		expect(server.changes).toEqual([]);
@@ -517,7 +526,7 @@ describe("memory projects", () => {
 		[
 			"alias_gone",
 			404,
-			"This address is no longer active. Examine the project again.",
+			"This repository address is no longer active. Examine the project again.",
 		],
 		["project_gone", 404, "The project no longer exists."],
 		[
@@ -618,21 +627,21 @@ describe("memory machines", () => {
 	it("lists each live grant with its client, role, project and last use", async () => {
 		await open("Agents");
 		expect(panel().textContent).toContain(
-			"Each row is one access of an agent to memory. Remove the access of an agent that you no longer use.",
+			"Each row is one permission of an agent to use memory. Remove the access of an agent that you no longer use.",
 		);
 		expect(rows().map((row) => row.slice(0, 4))).toEqual([
 			[
 				"Research agent client-agent",
 				"Reads and saves memories",
 				`github.com/example/alpha ${PROJECT_A}`,
-				"2026-01-15 11:50 Access approved 2026-01-14 12:00",
+				"2026-01-15 11:50 Permission approved 2026-01-14 12:00",
 			],
 			// A client without a name shows its id. A grant without a project says so.
 			[
 				"client-importer client-importer",
-				"Imports memories",
+				"Imports memories only. It cannot read or save them, and the two switches do not change that.",
 				"No project",
-				"Never Access approved 2026-01-15 11:00",
+				"Never Permission approved 2026-01-15 11:00",
 			],
 		]);
 	});
@@ -641,7 +650,9 @@ describe("memory machines", () => {
 		await open("Agents", (view) => {
 			view.state.grants = [];
 		});
-		expect(panel().textContent).toContain("No agent has access to memory.");
+		expect(panel().textContent).toContain(
+			"No agent has a permission to use memory.",
+		);
 	});
 
 	it("shows capture and recall as switches with their state", async () => {
@@ -652,16 +663,16 @@ describe("memory machines", () => {
 				control.getAttribute("aria-checked"),
 			]),
 		).toEqual([
-			["Research agent can save memories", "true"],
-			["Research agent can read memories", "false"],
-			["client-importer can save memories", "true"],
-			["client-importer can read memories", "true"],
+			["Allow Research agent to save memories", "true"],
+			["Allow Research agent to read memories", "false"],
+			["Allow client-importer to save memories", "true"],
+			["Allow client-importer to read memories", "true"],
 		]);
 	});
 
 	it("changes one switch and always sends both values", async () => {
 		const { server } = await open("Agents");
-		await click(byRole("switch", "Research agent can read memories"));
+		await click(byRole("switch", "Allow Research agent to read memories"));
 		expect(server.changes[0]?.body).toEqual({
 			action: {
 				action: "set_grant_controls",
@@ -673,7 +684,7 @@ describe("memory machines", () => {
 			confirm_zero: false,
 		});
 		expect(byRole("status").textContent).toBe("The permission changed.");
-		await click(byRole("switch", "client-importer can save memories"));
+		await click(byRole("switch", "Allow client-importer to save memories"));
 		expect(server.changes[1]?.body).toMatchObject({
 			action: {
 				grant_id: "memory-grant-2",
@@ -687,9 +698,9 @@ describe("memory machines", () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => refused("grant_gone", 404));
 		await open("Agents", undefined, server);
-		await click(byRole("switch", "Research agent can save memories"));
+		await click(byRole("switch", "Allow Research agent to save memories"));
 		expect(byRole("alert").textContent).toBe(
-			"This access no longer exists. Examine the list again.",
+			"This permission no longer exists. Examine the list again.",
 		);
 	});
 
@@ -698,7 +709,7 @@ describe("memory machines", () => {
 		await pick("Research agent", "Remove access of Research agent");
 		const dialog = byRole("dialog", "Remove the access of Research agent?");
 		expect(dialog.textContent).toContain(
-			"Research agent loses all its access: to agent memory and to your vault. To connect again, it must ask for access and you must approve it.",
+			"Research agent loses all its permissions: for agent memory and for your vault. To connect again, it must ask for access and you must approve it.",
 		);
 		await click(byRole("button", "Confirm: remove access", dialog));
 		expect(server.changes[0]?.body).toEqual({
@@ -723,7 +734,7 @@ describe("memory semantic recall", () => {
 			"Limit that you set: 200 searches per day, 4000 per month.",
 		);
 		expect(panel().textContent).toContain(
-			"Use: 12 searches today, 340 this month. The service keeps 5 of the monthly limit for its own repair work.",
+			"Use: 12 searches today, 340 this month. The service also prepares memories for this search, with the same limits. It keeps 5 of that monthly preparation for repairs.",
 		);
 		expect(
 			(byRole("textbox", "Searches per UTC day") as HTMLInputElement).value,
@@ -804,7 +815,7 @@ describe("memory health", () => {
 			"section",
 		) as HTMLElement;
 		expect(part.textContent).toContain(
-			"A problem needs no action from you unless its text says so. The service closes a problem by itself when a later check or a later save is successful.",
+			"Some problems close by themselves, after a later check or a later save is successful. When a problem names a file, correct, move or delete that file in Obsidian. The text of each problem says what to do.",
 		);
 		expect(
 			Array.from(byRole("list", undefined, part).children, (item) =>
@@ -812,7 +823,7 @@ describe("memory health", () => {
 			),
 		).toEqual([
 			"Agents cannot replace memories in github.com/example/alpha: the project is at its limit of replaced memories. First seen 2026-01-15 10:00",
-			"The service cannot read the format of a memory note: Agents/Memory/general/broken.md. First seen 2026-01-15 11:00",
+			"The service cannot read the format of a memory note, so agents do not get it: Agents/Memory/general/broken.md. Correct the note in Obsidian, or delete it. First seen 2026-01-15 11:00",
 		]);
 	});
 
@@ -860,7 +871,7 @@ describe("memory health", () => {
 			"section",
 		) as HTMLElement;
 		expect(part.textContent).toContain(
-			"Files in the quarantine folder of agent memory. Agents never read these files.",
+			"Files that are set aside from agent memory, in their own folder. Agents never read these files.",
 		);
 		expect(part.textContent).toContain("Agents/Memory/quarantine/old.md");
 		expect(part.textContent).toContain(
@@ -929,11 +940,11 @@ describe("memory issue sentences", () => {
 		],
 		[
 			"new_limit",
-			"Agents cannot save new memories in github.com/example/alpha. It is at the limit new_limit.",
+			"Agents cannot save new memories in github.com/example/alpha. It is at a limit that this console does not know (new_limit).",
 		],
 		[
 			"limit",
-			"Agents cannot save new memories in github.com/example/alpha. It is at the limit limit.",
+			"Agents cannot save new memories in github.com/example/alpha. It is at a limit that this console does not know (limit).",
 		],
 	])(
 		"names the project and the reason of the capacity limit %s",
@@ -951,39 +962,45 @@ describe("memory issue sentences", () => {
 	});
 
 	it.each([
-		["oversized", "A memory note is too large to read: note.md."],
+		[
+			"oversized",
+			"A memory note is larger than 4,096 bytes, so agents do not get it: note.md. Make the note shorter in Obsidian.",
+		],
 		[
 			"invalid",
-			"The service cannot read the format of a memory note: note.md.",
+			"The service cannot read the format of a memory note, so agents do not get it: note.md. Correct the note in Obsidian, or delete it.",
 		],
 		[
 			"mismatch",
-			"A memory note has data that does not agree with the records of the service, so agents do not get it: note.md.",
+			"A memory note has data that does not agree with the records of the service, so agents do not get it: note.md. Restore an earlier version of the note in Obsidian, or delete the note.",
 		],
 		[
 			"misnamed",
-			"A memory note has a file name that does not match its memory ID: note.md.",
+			"A memory note has a file name that does not match its memory ID, so agents do not get it: note.md. Give the file the name of its memory ID in Obsidian.",
 		],
 		[
 			"duplicate",
-			"A memory note repeats another memory, so agents do not get it: note.md.",
+			"A memory note repeats another memory, so agents do not get it: note.md. Delete this note in Obsidian, or change its text.",
 		],
 		[
 			"unbound",
-			"A file in a memory folder is not a memory of the service: note.md.",
+			"A file in a memory folder is not a memory of the service, so agents do not get it: note.md. Move it out of the memory folder in Obsidian, or delete it.",
 		],
 		[
 			"inactive",
-			"A file is in the place of a memory that is no longer in use: note.md.",
+			"A file is in the place of a memory that is no longer in use, and agents do not get it: note.md. Move it out of the memory folder in Obsidian, or delete it.",
 		],
 		[
 			"index_debt",
-			"A memory is not yet ready for the search by meaning, so agents find it by its words only: note.md.",
+			"A memory is not yet ready for the search by meaning, so agents find it by its words only: note.md. This problem closes after the next change to that memory.",
 		],
-		["projection_error", "The service could not process a change to note.md."],
+		[
+			"projection_error",
+			"The service could not process a change to note.md. It tries again by itself.",
+		],
 		[
 			"configuration",
-			"The service is not set up for the search by meaning (note.md).",
+			"The service has no value for the setting note.md, so it records no memory. Set this value in the configuration of the service.",
 		],
 		[
 			"issue_overflow",
@@ -1036,8 +1053,8 @@ function movedState(): OwnerApiMemory {
 const CONFIRMATIONS = [
 	[
 		"Projects",
-		`${ALPHA} > Remove address ${ALPHA}`,
-		"Confirm: remove address",
+		`${ALPHA} > Remove repository address ${ALPHA}`,
+		"Confirm: remove repository address",
 		"withdraw_alias",
 	],
 	[
@@ -1220,7 +1237,7 @@ describe("memory confirmation", () => {
 			server,
 			pollInterval: 40,
 		});
-		await pick(ALPHA, `Remove address ${ALPHA}`);
+		await pick(ALPHA, `Remove repository address ${ALPHA}`);
 		expect(textOf(byRole("dialog"))).toContain(
 			"Agents no longer find github.com/example/alpha by github.com/example/alpha.",
 		);
@@ -1230,11 +1247,11 @@ describe("memory confirmation", () => {
 			allByRole("button", "Close", byRole("dialog"))[0] as HTMLElement,
 		);
 		// The new dialog names the project that the alias belongs to now.
-		await pick(BETA, `Remove address ${ALPHA}`);
+		await pick(BETA, `Remove repository address ${ALPHA}`);
 		expect(textOf(byRole("dialog"))).toContain(
 			"Agents no longer find github.com/example/beta by github.com/example/alpha.",
 		);
-		await click(byRole("button", "Confirm: remove address"));
+		await click(byRole("button", "Confirm: remove repository address"));
 		expect(sentRevisions(server)).toEqual([9]);
 	});
 
@@ -1242,11 +1259,13 @@ describe("memory confirmation", () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => refused("alias_gone", 404));
 		await open("Projects", undefined, server);
-		await pick(ALPHA, `Remove address ${ALPHA}`);
-		await click(byRole("button", "Confirm: remove address"));
-		expect(allByRole("button", "Confirm: remove address")).toHaveLength(0);
+		await pick(ALPHA, `Remove repository address ${ALPHA}`);
+		await click(byRole("button", "Confirm: remove repository address"));
+		expect(
+			allByRole("button", "Confirm: remove repository address"),
+		).toHaveLength(0);
 		expect(textOf(byRole("dialog"))).toContain(
-			"This address is no longer active. Examine the project again.",
+			"This repository address is no longer active. Examine the project again.",
 		);
 	});
 
@@ -1335,7 +1354,7 @@ describe("focus on the memory screen", () => {
 
 	it("keeps the focus on a switch after it changes", async () => {
 		const { server } = await open("Agents");
-		const control = byRole("switch", "Research agent can save memories");
+		const control = byRole("switch", "Allow Research agent to save memories");
 		control.focus();
 		await click(control);
 		expect(server.changes).toHaveLength(1);
@@ -1369,7 +1388,11 @@ function nextState(change?: (view: OwnerApiMemory) => void): OwnerApiMemory {
 describe("memory row menu with the events of a real pointer and keyboard", () => {
 	it.each([
 		[BETA, "Delete project", "Delete the project"],
-		[ALPHA, `Remove address ${ALPHA}`, "Remove the address"],
+		[
+			ALPHA,
+			`Remove repository address ${ALPHA}`,
+			"Remove the repository address",
+		],
 	])(
 		"opens the confirmation of %s > %s, and not the memories of the row",
 		async (path, action, word) => {
@@ -1541,7 +1564,7 @@ describe("memory row menu while another place changes the state", () => {
 		expect(menu.isConnected).toBe(true);
 		expect(
 			allByRole("menuitem", undefined, menu).map((item) => nameOf(item)),
-		).toEqual(["Suspend project", `Remove address ${ALPHA}`]);
+		).toEqual(["Suspend project", `Remove repository address ${ALPHA}`]);
 	});
 
 	it("moves the focus to the title when a poll removes the row of the open menu", async () => {
@@ -1565,7 +1588,7 @@ describe("memory row menu while another place changes the state", () => {
 		const menu = await menuOf(ALPHA);
 		await press("End", document.activeElement as HTMLElement);
 		expect(document.activeElement).toBe(
-			byRole("menuitem", `Remove address ${ALPHA}`, menu),
+			byRole("menuitem", `Remove repository address ${ALPHA}`, menu),
 		);
 		server.onRead("/memory", movedState());
 		await poll();
@@ -1612,7 +1635,10 @@ describe("memory confirmation that a change ended", () => {
 describe("memory search result", () => {
 	it("shows only the row of general memory for its name, and no empty message", async () => {
 		await open("Projects");
-		await type(byRole("textbox", "Search by project or address"), "general");
+		await type(
+			byRole("textbox", "Search by project or repository address"),
+			"general",
+		);
 		expect(allByRole("row").map((row) => row.dataset.row)).toEqual(["general"]);
 		expect(mainText()).not.toContain("No project matches this search.");
 	});

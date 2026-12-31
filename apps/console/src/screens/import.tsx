@@ -195,13 +195,13 @@ export function ImportScreen({ project }: { project: string | undefined }) {
 					route={{ screen: "memory", tab: "import" }}
 					class="vw-btn vw-btn--link"
 				>
-					{translator.t("records.back")}
+					{translator.t("nav.memory")}
 				</Link>
 			</p>
 			<Heading
 				key={preview ? "preview" : "list"}
 				focus={preview !== null}
-				title={translator.t(preview ? "import.preview.title" : "import.title")}
+				title={translator.t(preview ? "import.preview" : "memory.import")}
 				lead={view?.label}
 				live={live}
 			/>

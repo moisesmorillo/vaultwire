@@ -20,14 +20,25 @@ function oneDecimal(translator: Translator, value: number): string {
 }
 
 /**
+ * Tell if a number can show as a count, a size or a duration: finite and not negative. For any
+ * other value, each number function gives the text for an unknown value.
+ */
+function shows(value: number): boolean {
+	return Number.isFinite(value) && value >= 0;
+}
+
+/**
  * Show a byte count. This is the one size format of the console: decimal megabytes below one
  * gigabyte and decimal gigabytes from one gigabyte, with one decimal at most. A count below
  * 0.1 MB shows as a bound, not as a number. A size and a limit use this same function, so the
- * two always agree. The text implies no storage capacity.
+ * two always agree. The text implies no storage capacity. A count that rounds to 1000 MB shows as
+ * 1 GB. A count that is not finite or is negative shows as unknown.
  */
 export function formatBytes(translator: Translator, bytes: number): string {
+	if (!shows(bytes)) return translator.t("common.unknown");
 	if (bytes < BYTES_FLOOR) return translator.t("common.underTenthMb");
-	const giga = bytes >= 1_000_000_000;
+	// 999.95 MB is the first size that one decimal rounds to 1000 MB.
+	const giga = bytes >= 999_950_000;
 	return translator.t(giga ? "common.gigabytes" : "common.megabytes", {
 		value: oneDecimal(translator, bytes / (giga ? 1_000_000_000 : 1_000_000)),
 	});
@@ -39,6 +50,7 @@ export function formatBytes(translator: Translator, bytes: number): string {
  * decimal kilobytes with one decimal at most, because most notes are that small.
  */
 export function formatSize(translator: Translator, bytes: number): string {
+	if (!shows(bytes)) return translator.t("common.unknown");
 	if (bytes >= BYTES_FLOOR) return formatBytes(translator, bytes);
 	if (bytes < 1_000) return translator.t("common.bytes", { value: bytes });
 	return translator.t("common.kilobytes", {
@@ -48,15 +60,35 @@ export function formatSize(translator: Translator, bytes: number): string {
 }
 
 /**
- * Show a count. This is the one count format of the console. A count below one thousand shows
- * in full. From there the text is the short form of the language with one decimal at most:
- * `1.2k` in English and `1,2 mil` in Spanish.
+ * Show a whole count in full, with the digit groups of the language: `12,345` in English and
+ * `12.345` in Spanish. This is the format of each count that the owner can compare or add. A
+ * count that is not finite or is negative shows as unknown.
+ */
+export function formatInteger(translator: Translator, count: number): string {
+	if (!shows(count)) return translator.t("common.unknown");
+	return new Intl.NumberFormat(translator.locale, {
+		maximumFractionDigits: 0,
+		// Spanish groups a number of four digits only when asked.
+		useGrouping: "always" as unknown as boolean,
+	}).format(count);
+}
+
+/**
+ * Show a count in a short form, for the headline value of a card and for the scale of a chart.
+ * A count below one thousand shows in full. From there the text has one decimal at most: `1.2k`
+ * in English and `1,2 mil` in Spanish. A count that rounds to one thousand of a unit shows in
+ * the next unit, so 999,950 is `1M` and not `1000k`. A count that is not finite or is negative
+ * shows as unknown.
  */
 export function formatCompact(translator: Translator, count: number): string {
+	if (!shows(count)) return translator.t("common.unknown");
+	// The formatter selects the unit before it rounds. Round first, so the unit fits the text.
+	const unit = 1_000 ** Math.floor(Math.log10(Math.max(count, 1)) / 3);
+	const rounded = (Math.round((count / unit) * 10) / 10) * unit;
 	const text = new Intl.NumberFormat(translator.locale, {
 		notation: "compact",
 		maximumFractionDigits: 1,
-	}).format(count);
+	}).format(count < 1_000 ? Math.round(count) : rounded);
 	// English writes the thousands with a capital K. The console uses the small letter.
 	return translator.locale === "en" ? text.replace("K", "k") : text;
 }
@@ -64,15 +96,16 @@ export function formatCompact(translator: Translator, count: number): string {
 /**
  * Show a duration in milliseconds. This is the one duration format of the console: whole
  * milliseconds below one second, seconds with one decimal at most below one minute, then the
- * two largest units of minutes and seconds or of hours and minutes. A second part that is zero
- * does not show. A value never rounds up to the next unit, and a negative duration shows as
- * zero.
+ * two largest units of minutes and seconds, of hours and minutes, or of days and hours from 24
+ * hours. A second part that is zero does not show. A value never rounds up to the next unit. A
+ * duration that is not finite or is negative shows as unknown.
  */
 export function formatDuration(
 	translator: Translator,
 	milliseconds: number,
 ): string {
-	const whole = Math.max(Math.floor(milliseconds), 0);
+	if (!shows(milliseconds)) return translator.t("common.unknown");
+	const whole = Math.floor(milliseconds);
 	if (whole < 1_000)
 		return translator.t("common.milliseconds", { value: whole });
 	if (whole < 60_000)
@@ -89,6 +122,13 @@ export function formatDuration(
 					seconds: seconds % 60,
 				});
 	const hours = Math.floor(minutes / 60);
+	if (hours >= 24)
+		return hours % 24 === 0
+			? translator.t("common.days", { value: Math.floor(hours / 24) })
+			: translator.t("common.daysHours", {
+					days: Math.floor(hours / 24),
+					hours: hours % 24,
+				});
 	return minutes % 60 === 0
 		? translator.t("common.hours", { value: hours })
 		: translator.t("common.hoursMinutes", { hours, minutes: minutes % 60 });
@@ -97,10 +137,15 @@ export function formatDuration(
 /**
  * Give the part that `part` is of `whole` as a CSS percentage from `0%` through `100%`, with
  * one decimal at most. It is for the width of a bar. It is not a text for the owner, so it does
- * not follow the language.
+ * not follow the language. A whole that is zero, or a value that is not a number, gives `0%`: no
+ * share.
  */
 export function formatShare(part: number, whole: number): string {
-	const percent = Math.min(100, Math.max(0, (part / whole) * 100));
+	const ratio = whole > 0 ? part / whole : 0;
+	const percent = Math.min(
+		100,
+		Math.max(0, Number.isFinite(ratio) ? ratio * 100 : 0),
+	);
 	return `${Number(percent.toFixed(1))}%`;
 }
 

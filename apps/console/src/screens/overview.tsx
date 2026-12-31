@@ -14,7 +14,7 @@ import {
 } from "@console/charts/scale";
 import { RequestsChart } from "@console/charts/time-chart";
 import { useConsole } from "@console/context";
-import { chartTimeZone, formatCompact, formatDateTime } from "@console/format";
+import { chartTimeZone, formatDateTime, formatInteger } from "@console/format";
 import { useLive } from "@console/hooks";
 import { type PluralKey, type Translator, useTranslator } from "@console/i18n";
 import type { SyncView } from "@console/preferences";
@@ -276,7 +276,7 @@ function LastRequests(): JSX.Element {
 	const newest = observed.at(-1);
 	/** Add one count of the observed hours, and show the sum in full. */
 	const sum = (count: (bin: (typeof bins)[number]) => number) =>
-		formatCompact(
+		formatInteger(
 			translator,
 			observed.reduce((total, bin) => total + count(bin), 0),
 		);
@@ -369,7 +369,7 @@ function Kinds({ clients }: { clients: readonly OwnerClient[] }): JSX.Element {
 						</svg>
 						<Icon name={formIcon(kind.form)} />
 						<span>{translator.t(`form.${kind.form}`)}</span>
-						<b>{formatCompact(translator, kind.count)}</b>
+						<b>{formatInteger(translator, kind.count)}</b>
 					</li>
 				))}
 			</ul>
@@ -489,7 +489,7 @@ export function OverviewScreen(): JSX.Element {
 	);
 	return (
 		<>
-			<Heading title={translator.t("overview.title")} live={live} />
+			<Heading title={translator.t("nav.overview")} live={live} />
 			<Loaded live={live}>
 				{(data) => {
 					const attention = attentionOf(data, translator);

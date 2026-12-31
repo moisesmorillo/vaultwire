@@ -81,7 +81,7 @@ describe("backups screen", () => {
 		await mount("/owner/exports");
 		expect(byRole("heading", "Backups").tagName).toBe("H1");
 		expect(mainText()).toContain(
-			"The service makes a backup of your vault each hour and keeps each backup for 15 days.",
+			"The service starts a backup of your vault each hour. You can download each complete backup for 15 days.",
 		);
 		expect(schedule()).toEqual([
 			// A date shows its age first and the exact time after it.
@@ -143,7 +143,7 @@ describe("backups screen", () => {
 		await mount("/owner/exports", { server });
 		expect(rows()[0]).toEqual([
 			"2026-01-15 11:58",
-			"In progress · 500 of 1.3k files",
+			"In progress · 500 of 1,250 files",
 			"1 min 5 s",
 			"",
 			"",
@@ -197,7 +197,7 @@ describe("backups screen", () => {
 		await mount("/owner/exports", { server });
 		expect(rows()[1]).toEqual([
 			"2025-12-30 12:00",
-			"File removed",
+			"Expired",
 			"40 s",
 			"2.5 MB",
 			"",
@@ -219,7 +219,7 @@ describe("backups screen", () => {
 			"Ended: 59 minutes ago · 2026-01-15 11:00",
 			"Duration: 40 s",
 			"Size: 2.5 MB",
-			"Files: 1.3k",
+			"Files: 1,250",
 		]);
 		expect(
 			byRole("link", /^Download the backup of/, dialog).getAttribute("href"),
@@ -267,7 +267,7 @@ describe("backups screen", () => {
 			"State: In progress",
 			"Started: 1 minute ago · 2026-01-15 11:58",
 			"Duration: 1 min 5 s",
-			"Files: 500 of 1.3k",
+			"Files: 500 of 1,250",
 			"Data: 20 MB of 50 MB",
 		]);
 		expect(allByRole("progressbar", undefined, byRole("dialog"))).toHaveLength(
@@ -276,7 +276,7 @@ describe("backups screen", () => {
 		await click(byRole("button", "Close", byRole("dialog")));
 		await click(allByRole("row")[1]?.firstElementChild as HTMLElement);
 		expect(byRole("dialog").textContent).toContain(
-			"The storage removed the file of this backup after 15 days. It has no download.",
+			"This backup is more than 15 days old. It has no download.",
 		);
 	});
 
@@ -293,7 +293,7 @@ describe("backups screen", () => {
 		});
 		await mount("/owner/exports", { server });
 		expect(attention()).toBe(
-			"Needs attention The newest complete backup is from 5 hours ago. The service must complete one each hour. Select Create a backup now. If that backup fails, read its cause in the list.",
+			"Needs attention The newest complete backup is from 5 hours ago. The service starts one each hour. Select Create a backup now. If that backup fails, read its cause in the list.",
 		);
 	});
 
@@ -622,7 +622,7 @@ describe("backups screen", () => {
 			["In progress", "vw-chip vw-chip--accent vw-chip--icon", true],
 			["Complete", "vw-chip vw-chip--success vw-chip--icon", true],
 			["Failed", "vw-chip vw-chip--danger vw-chip--icon", true],
-			["File removed", "vw-chip vw-chip--icon", true],
+			["Expired", "vw-chip vw-chip--icon", true],
 		]);
 	});
 
@@ -638,12 +638,12 @@ describe("backups screen", () => {
 			return server;
 		};
 		await mount("/owner/exports", { server: largeServer() });
-		expect(schedule()[2]).toBe("Kept 1.4k backups 4.1 GB");
+		expect(schedule()[2]).toBe("Kept 1,358 backups 4.1 GB");
 		document.body.innerHTML = "";
 		document.documentElement.lang = "es";
 		await mount("/owner/exports", { server: largeServer() });
 		// The row text shows the no-break space of the count as a space.
-		expect(rows()[0]?.[1]).toBe("En curso · 500 de 1,3 mil archivos");
+		expect(rows()[0]?.[1]).toBe("En curso · 500 de 1.250 archivos");
 		expect(mainText()).toContain("4,1 GB");
 	});
 
@@ -666,7 +666,7 @@ describe("backups screen", () => {
 		await mount("/owner/exports");
 		expect(byRole("heading", "Copias de seguridad").tagName).toBe("H1");
 		expect(mainText()).toContain(
-			"El servicio crea una copia de seguridad de tu bóveda cada hora y conserva cada copia 15 días.",
+			"El servicio inicia una copia de seguridad de tu bóveda cada hora. Puedes descargar cada copia completa durante 15 días.",
 		);
 	});
 

@@ -106,7 +106,7 @@ function RecordDetail(props: RecordDetailProps): JSX.Element {
 						<bdi>{record.learning}</bdi>
 					</p>
 					<dl class="vw-pairs">
-						<dt>{translator.t("records.column.kind")}</dt>
+						<dt>{translator.t("clients.column.kind")}</dt>
 						<dd>{kindText(translator, record.kind)}</dd>
 						<dt>{translator.t("records.column.learned")}</dt>
 						<dd>
@@ -269,7 +269,7 @@ export function RecordsScreen({ route }: { route: RecordsRoute }) {
 		<>
 			<p class="vw-crumbs">
 				<Link route={{ screen: "memory" }} class="vw-btn vw-btn--link">
-					{translator.t("records.back")}
+					{translator.t("nav.memory")}
 				</Link>
 			</p>
 			<Heading
@@ -346,7 +346,7 @@ export function RecordsScreen({ route }: { route: RecordsRoute }) {
 													{translator.t("records.column.memory")}
 												</th>
 												<th scope="col">
-													{translator.t("records.column.kind")}
+													{translator.t("clients.column.kind")}
 												</th>
 												<th scope="col">
 													{translator.t("records.column.learned")}
@@ -415,7 +415,7 @@ export function RecordsScreen({ route }: { route: RecordsRoute }) {
 														</th>
 														<td class="vw-fact">
 															<span class="vw-cell-label">
-																{`${translator.t("records.column.kind")}: `}
+																{`${translator.t("clients.column.kind")}: `}
 															</span>
 															{kindText(translator, record.kind)}
 														</td>

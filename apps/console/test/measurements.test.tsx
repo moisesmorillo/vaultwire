@@ -1,4 +1,4 @@
-import { formatCompact, formatHour } from "@console/format";
+import { formatHour, formatInteger } from "@console/format";
 import { createTranslator } from "@console/i18n";
 import {
 	type HistoryFill,
@@ -381,7 +381,7 @@ describe("history charts", () => {
 		// The last day is the current one. The range cuts it, and the text says so: its hours
 		// are a part of 24, not a complete count.
 		expect(control.getAttribute("aria-valuetext")).toMatch(
-			/: plugin [\d.k]+, agents [\d.k]+, total [\d.k]+, hours with data: \d+ of 24$/,
+			/: plugin [\d,]+, agents [\d,]+, total [\d,]+, hours with data: \d+ of 24$/,
 		);
 		await press("ArrowLeft", control);
 		expect(control.getAttribute("aria-valuetext")).toMatch(
@@ -769,7 +769,7 @@ describe("time zone of the measurements", () => {
 		// The time of the last feed request of a client, and the spans of the diagnostics.
 		expect(
 			allByRole("row").some((row) =>
-				textOf(row).includes("last request 2026-01-15 17:29"),
+				textOf(row).includes("last sync 2026-01-15 17:29"),
 			),
 		).toBe(true);
 		expect(mainText()).not.toMatch(/\d\d:\d\d UTC to /);
@@ -923,14 +923,14 @@ describe("clients of today", () => {
 			"Last sync",
 			"Time between syncs",
 		]);
-		// A phone shows the words "REST", "MCP" and "last request" in the second line of a card.
+		// A phone shows the words "REST", "MCP" and "last sync" in the second line of a card.
 		expect(rows()).toEqual([
 			[
 				"Studio laptop client-laptop",
-				"Plugin 1.2k",
+				"Plugin 1,200",
 				"Agents 0",
-				"1.2k",
-				"last request 2026-01-15 11:59",
+				"1,200",
+				"last sync 2026-01-15 11:59",
 				"5–30 s",
 			],
 			[
@@ -938,7 +938,7 @@ describe("clients of today", () => {
 				"Plugin 40",
 				"Agents 290",
 				"330",
-				"last request 2026-01-15 11:58",
+				"last sync 2026-01-15 11:58",
 				"Unknown",
 			],
 		]);
@@ -958,12 +958,12 @@ describe("clients of today", () => {
 		expect(row.querySelectorAll(".vw-fact")).toHaveLength(3);
 		const cells = Array.from(row.children);
 		expect(cells[3]?.classList.contains("vw-cell-end")).toBe(true);
-		expect(cells[3]?.textContent).toBe("1.2k");
+		expect(cells[3]?.textContent).toBe("1,200");
 		expect(
 			cells[5]?.firstElementChild?.classList.contains("vw-only-desk"),
 		).toBe(true);
 		expect(cells[4]?.querySelector(".vw-only-phone")?.textContent?.trim()).toBe(
-			"last request",
+			"last sync",
 		);
 		expect(cells[4]?.querySelector(".vw-only-desk")?.textContent?.trim()).toBe(
 			"2026-01-15",
@@ -984,7 +984,7 @@ describe("clients of today", () => {
 		await mount("/owner/measurements");
 		await click(help("Time between syncs, Studio laptop"));
 		expect(tip()).toBe(
-			"The shortest time between two sync requests of this client in this UTC day was 4.9 s. The longest time was 30.2 s.",
+			"The shortest time between two sync requests of this client in this UTC day was 4,900 ms. The longest time was 30,200 ms.",
 		);
 	});
 
@@ -1034,9 +1034,9 @@ describe("diagnostics", () => {
 		await mount("/owner/measurements");
 		const fold = document.querySelector("details") as HTMLDetailsElement;
 		fold.open = true;
-		await click(help("Copy of the service"));
+		await click(help("Service instance"));
 		expect(tip()).toBe(
-			"The service runs as one or more copies. The numbers below are of the copy that answered this page. They start again when that copy restarts. (Technical name: Worker isolate.)",
+			"The service runs as one or more instances. The numbers below are of the instance that answered this page. They start again when that instance restarts. (Technical name: Worker isolate.)",
 		);
 		await click(help("Reads at one time"));
 		expect(tip()).toContain("(Technical name: read slots.)");
@@ -1057,17 +1057,17 @@ describe("diagnostics", () => {
 			"Coverage Partial",
 			"Request data Measured, up to date",
 			"Response time data Measured, up to date",
-			"Response times kept 2k of 5k The daily limit removed older response times.",
+			"Response times kept 2,048 of 5,000 The daily limit removed older response times.",
 			"First and last response time 2026-01-15 00:02 to 2026-01-15 11:59",
-			"Copy of the service isolate-test",
+			"Service instance isolate-test",
 			"Reads at one time 2 in use, 4 free, limit 6",
 			"Longest time of one read 30 s",
 			"Reads that reached that time 1",
 			// The two counts are different in the fixture, so a swap of the two shows.
 			"Reads not yet complete Plugin 1, agents 3",
 			"Oldest read of the plugin changes, 1.2 s",
-			"Memory reserved for reads Plugin 2 MB, shared less than 0.1 MB",
-			"Reads stopped after 5 s of extra time 0",
+			"Working memory in reserve Plugin reads 2 MB, other requests less than 0.1 MB",
+			"Late reads whose memory was released (5 s of extra time) 0",
 		]);
 	});
 
@@ -1077,9 +1077,9 @@ describe("diagnostics", () => {
 			delete (view as { worker_isolate?: unknown }).worker_isolate;
 		});
 		expect(pairs("Diagnostics").slice(5)).toEqual([
-			"Response times kept 2k of 2k The daily limit removed no response time.",
+			"Response times kept 2,048 of 2,048 The daily limit removed no response time.",
 			"First and last response time 2026-01-15 00:02 to 2026-01-15 11:59",
-			"Copy of the service Unknown",
+			"Service instance Unknown",
 		]);
 	});
 
@@ -1095,7 +1095,7 @@ describe("diagnostics", () => {
 		expect(pairs("Diagnostics").slice(11)).toEqual([
 			"Reads not yet complete Unknown",
 			"Oldest read of the plugin None",
-			"Memory reserved for reads Unknown",
+			"Working memory in reserve Unknown",
 		]);
 	});
 
@@ -1150,14 +1150,14 @@ describe("help of the measurements", () => {
 			"Help: Response time data",
 			"Help: Response times kept",
 			"Help: First and last response time",
-			"Help: Copy of the service",
+			"Help: Service instance",
 			"Help: Reads at one time",
 			"Help: Longest time of one read",
 			"Help: Reads that reached that time",
 			"Help: Reads not yet complete",
 			"Help: Oldest read of the plugin",
-			"Help: Memory reserved for reads",
-			"Help: Reads stopped after 5 s of extra time",
+			"Help: Working memory in reserve",
+			"Help: Late reads whose memory was released (5 s of extra time)",
 		]);
 		expect(tip()).toBeNull();
 	});
@@ -1168,7 +1168,7 @@ describe("help of the measurements", () => {
 		expect(button.getAttribute("aria-expanded")).toBe("false");
 		await focus(button);
 		expect(tip()).toBe(
-			"How fast the service answers the plugin when it asks for changes. Of each 100 responses of this UTC day, 95 were ready in this time or less. The time starts when the request arrives and ends when the response starts. It does not include the download or the work of the plugin. (Technical name: p95 of the feed.)",
+			"How fast the service answers the plugin when it asks for changes. The service keeps a limited number of response times for each UTC day. Of each 100 that it kept, 95 were this time or less. The time starts when the request arrives and ends when the response starts. It does not include the download or the work of the plugin. (Technical name: p95 of the feed.)",
 		);
 		expect(button.getAttribute("aria-expanded")).toBe("true");
 		const described = button.getAttribute("aria-describedby") ?? "";
@@ -2057,7 +2057,7 @@ describe("table view of the history", () => {
 		const count = (text: string | undefined) => Number(text ?? "");
 		/** Show a count as the bar shows it. */
 		const short = (value: number) =>
-			formatCompact(createTranslator("en"), value);
+			formatInteger(createTranslator("en"), value);
 		await click(byRole("button", "Table"));
 		await choose(byRole("combobox", "Rows per page"), "100");
 		const day = hourRows().filter(
@@ -2242,7 +2242,7 @@ describe("measurements in Spanish", () => {
 			document.querySelectorAll(".vw-table-wrap tbody tr:first-child > *"),
 			(cell) => textOf(cell),
 		);
-		expect(cells[1]).toBe("Plugin 1,2 mil");
+		expect(cells[1]).toBe("Plugin 1.200");
 		expect(cells[5]).toBe("5–30 s");
 	});
 

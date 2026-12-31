@@ -7,6 +7,7 @@ import {
 	formatDateTime,
 	formatDuration,
 	formatHour,
+	formatInteger,
 	formatShare,
 	formatSize,
 	formatSpan,
@@ -57,7 +58,7 @@ describe("console formats", () => {
 		expect(formatDuration(en, 2 * 3_600_000)).toBe("2 h");
 		expect(formatDuration(en, 6 * 3_600_000 + 61_000)).toBe("6 h 1 min");
 		// A clock difference between the browser and the service must not show a negative time.
-		expect(formatDuration(en, -5_000)).toBe("0 ms");
+		expect(formatDuration(en, -5_000)).toBe("Unknown");
 	});
 
 	it("shows the size of one note below 0.1 MB in bytes or kilobytes, then as each other size", () => {
@@ -390,6 +391,66 @@ describe("numbers in the language of the console", () => {
 		expect(formatCompact(es, 1_240)).toBe("1,2\u00a0mil");
 		expect(formatCompact(es, 2_000)).toBe("2\u00a0mil");
 		expect(formatCompact(es, 290)).toBe("290");
+	});
+
+	it("shows a count that rounds to one thousand of a unit in the next unit", () => {
+		/** Give the short form of each count on the two sides of a unit boundary. */
+		const shown = (translator: typeof en) =>
+			[999, 1_000, 999_949, 999_950, 1_000_000].map((count) =>
+				formatCompact(translator, count),
+			);
+		expect(shown(en)).toEqual(["999", "1k", "999.9k", "1M", "1M"]);
+		expect(shown(es)).toEqual([
+			"999",
+			"1\u00a0mil",
+			"999,9\u00a0mil",
+			"1\u00a0M",
+			"1\u00a0M",
+		]);
+		expect(formatCompact(en, 999_949_999)).toBe("999.9M");
+		expect(formatCompact(en, 999_950_000)).toBe("1B");
+	});
+
+	it("shows an exact count in full, with the digit groups of the language", () => {
+		expect(formatInteger(en, 12_345)).toBe("12,345");
+		expect(formatInteger(es, 12_345)).toBe("12.345");
+		// Spanish groups a number of four digits too, so 1.250 is not read as a decimal of English.
+		expect(formatInteger(es, 1_250)).toBe("1.250");
+		expect(formatInteger(en, 0)).toBe("0");
+		expect(formatInteger(en, 999)).toBe("999");
+	});
+
+	it("shows a size that rounds to 1000 MB as 1 GB", () => {
+		expect(formatBytes(en, 999_949_999)).toBe("999.9 MB");
+		expect(formatBytes(en, 999_950_000)).toBe("1 GB");
+		expect(formatBytes(en, 1_000_000_000)).toBe("1 GB");
+		expect(formatBytes(es, 999_950_000)).toBe("1 GB");
+	});
+
+	it("shows days from 24 hours", () => {
+		expect(formatDuration(en, 23 * 3_600_000 + 59 * 60_000)).toBe(
+			"23 h 59 min",
+		);
+		expect(formatDuration(en, 24 * 3_600_000)).toBe("1 d");
+		expect(formatDuration(en, 72 * 3_600_000)).toBe("3 d");
+		expect(formatDuration(es, 77 * 3_600_000 + 20 * 60_000)).toBe("3 d 5 h");
+	});
+
+	it("shows the text for an unknown value for a number that is not finite or is negative", () => {
+		for (const value of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+			expect(formatCompact(en, value)).toBe("Unknown");
+			expect(formatInteger(en, value)).toBe("Unknown");
+			expect(formatBytes(en, value)).toBe("Unknown");
+			expect(formatSize(en, value)).toBe("Unknown");
+			expect(formatDuration(es, value)).toBe("Desconocido");
+		}
+	});
+
+	it("gives no share for a whole of zero or for a value that is not a number", () => {
+		expect(formatShare(5, 0)).toBe("0%");
+		expect(formatShare(0, 0)).toBe("0%");
+		expect(formatShare(Number.NaN, 4)).toBe("0%");
+		expect(formatShare(1, Number.POSITIVE_INFINITY)).toBe("0%");
 	});
 
 	it("shows a span of two durations with one unit", () => {

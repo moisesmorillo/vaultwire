@@ -323,17 +323,17 @@ function ChangeDetail({
 				</p>
 			)}
 			<details class="vw-more">
-				<summary>{translator.t("activity.detail.more")}</summary>
+				<summary>{translator.t("storage.details")}</summary>
 				<dl class="vw-pairs" aria-label={translator.t("activity.detail.facts")}>
 					{entry.client === null ? null : (
 						<>
-							<dt>{translator.t("activity.detail.clientId")}</dt>
+							<dt>{translator.t("clients.fact.id")}</dt>
 							<dd class="vw-mono">{safePath(entry.client.id).text}</dd>
 						</>
 					)}
 					<dt>{translator.t("activity.detail.revision")}</dt>
 					<dd>{entry.rev}</dd>
-					<dt>{translator.t("activity.detail.size")}</dt>
+					<dt>{translator.t("backups.column.size")}</dt>
 					<dd>
 						{entry.size === null ? notKept : formatSize(translator, entry.size)}
 					</dd>
