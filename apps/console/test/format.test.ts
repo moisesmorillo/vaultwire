@@ -1,4 +1,5 @@
 import {
+	deviceTimeZone,
 	formatAge,
 	formatBytes,
 	formatCompact,
@@ -6,14 +7,19 @@ import {
 	formatHour,
 	formatLatency,
 	formatLimit,
+	formatDateTime,
 	formatSize,
 	formatSpan,
+	formatTime,
 	formatUtcDateTime,
 	formatUtcTime,
+	formatZoneMark,
 	isoInstant,
+	setFormatPreferences,
+	zoneOffset,
 } from "@console/format";
 import { createTranslator } from "@console/i18n";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const en = createTranslator("en");
 const es = createTranslator("es");
@@ -42,17 +48,93 @@ describe("console formats", () => {
 		expect(formatCount(1_240)).toBe("1.2k");
 	});
 
-	it("shows instants in UTC and names an instant that it cannot read", () => {
-		expect(formatUtcDateTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe(
+	it("shows instants in UTC with the name when the owner selected UTC", () => {
+		setFormatPreferences({ timeZone: "UTC", locale: "en" });
+		expect(formatDateTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe(
 			"2026-01-02 03:04 UTC",
 		);
-		expect(formatUtcDateTime(en, "2026-01-02T03:04:05.000Z")).toBe(
+		expect(formatDateTime(en, "2026-01-02T03:04:59.000Z")).toBe(
 			"2026-01-02 03:04 UTC",
 		);
-		expect(formatUtcDateTime(en, null)).toBe("Unknown");
-		expect(formatUtcDateTime(es, "not a date")).toBe("Desconocido");
-		expect(formatUtcTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe("03:04");
-		expect(formatUtcTime(es, undefined)).toBe("Desconocido");
+		expect(formatDateTime(en, null)).toBe("Unknown");
+		expect(formatDateTime(es, "not a date")).toBe("Desconocido");
+		expect(formatTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe("03:04");
+		expect(formatTime(es, undefined)).toBe("Desconocido");
+		expect(formatZoneMark(Date.UTC(2026, 0, 2))).toBe("UTC");
+	});
+
+	it("keeps the earlier names of the two time functions for the screens that still use them", () => {
+		expect(formatUtcDateTime).toBe(formatDateTime);
+		expect(formatUtcTime).toBe(formatTime);
+	});
+
+	it("shows instants in a time zone with a 30-minute offset, without a name on each value", () => {
+		setFormatPreferences({ timeZone: "Asia/Kolkata", locale: "en" });
+		expect(formatDateTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe(
+			"2026-01-02 08:34",
+		);
+		// The day changes with the time zone.
+		expect(formatDateTime(en, Date.UTC(2026, 0, 2, 20, 0))).toBe(
+			"2026-01-03 01:30",
+		);
+		expect(formatTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe("08:34");
+		expect(zoneOffset("Asia/Kolkata", Date.UTC(2026, 0, 2))).toBe("UTC+5:30");
+		expect(zoneOffset("Asia/Kathmandu", Date.UTC(2026, 0, 2))).toBe("UTC+5:45");
+		expect(zoneOffset("UTC", Date.UTC(2026, 0, 2))).toBe("UTC+0");
+	});
+
+	it("follows a daylight saving change of the time zone", () => {
+		setFormatPreferences({ timeZone: "America/New_York", locale: "en" });
+		// In 2026 the clocks of New York go from 01:59 to 03:00 on March 8.
+		const before = Date.UTC(2026, 2, 8, 6, 59);
+		const after = Date.UTC(2026, 2, 8, 7, 0);
+		expect(formatDateTime(en, before)).toBe("2026-03-08 01:59");
+		expect(formatDateTime(en, after)).toBe("2026-03-08 03:00");
+		expect(zoneOffset("America/New_York", before)).toBe("UTC-5");
+		expect(zoneOffset("America/New_York", after)).toBe("UTC-4");
+		// And back from 01:59 to 01:00 on November 1.
+		expect(formatTime(en, Date.UTC(2026, 10, 1, 5, 59))).toBe("01:59");
+		expect(formatTime(en, Date.UTC(2026, 10, 1, 6, 0))).toBe("01:00");
+	});
+
+	describe("with the time zone of the device", () => {
+		const earlier = process.env.TZ;
+		beforeEach(() => {
+			process.env.TZ = "America/Bogota";
+		});
+		afterEach(() => {
+			if (earlier === undefined) delete process.env.TZ;
+			else process.env.TZ = earlier;
+			setFormatPreferences({ timeZone: null, locale: "en" });
+		});
+
+		it("shows instants in the time zone of the device, without a name", () => {
+			setFormatPreferences({ timeZone: null, locale: "en" });
+			expect(deviceTimeZone()).toBe("America/Bogota");
+			expect(formatDateTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe(
+				"2026-01-01 22:04",
+			);
+			expect(formatTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe("22:04");
+			expect(formatZoneMark(Date.UTC(2026, 0, 2))).toBeNull();
+		});
+
+		it("names the time zone one time only when it is not the time zone of the device", () => {
+			setFormatPreferences({ timeZone: "America/Bogota", locale: "en" });
+			expect(formatZoneMark(Date.UTC(2026, 0, 2))).toBeNull();
+			setFormatPreferences({ timeZone: "Asia/Kolkata", locale: "en" });
+			expect(formatZoneMark(Date.UTC(2026, 0, 2))).toBe("GMT+5:30");
+			setFormatPreferences({ timeZone: "Europe/Madrid", locale: "es" });
+			expect(formatZoneMark(Date.UTC(2026, 6, 2))).toBe("CEST");
+		});
+
+		it("uses the time zone of the device for a name that the browser does not know", () => {
+			setFormatPreferences({ timeZone: "Mars/Olympus_Mons", locale: "en" });
+			expect(formatDateTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe(
+				"2026-01-01 22:04",
+			);
+			expect(formatZoneMark(Date.UTC(2026, 0, 2))).toBeNull();
+			expect(zoneOffset("Mars/Olympus_Mons", Date.UTC(2026, 0, 2))).toBeNull();
+		});
 	});
 
 	it("shows the hour of a chart in the time zone that the caller gives", () => {

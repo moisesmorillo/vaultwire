@@ -16,6 +16,7 @@ import {
 	OwnerApiImportResultSchema,
 	OwnerApiRecordsDeletedSchema,
 	OwnerApiSessionSchema,
+	OwnerPreferencesSchema,
 } from "@vaultwire/protocol";
 import { describe, expect, it, vi } from "vitest";
 
@@ -268,6 +269,45 @@ describe("console API client", () => {
 				limit: "files",
 			},
 		});
+	});
+
+	it("keeps the current preferences of a stale revision refusal", async () => {
+		const current = {
+			revision: 7,
+			theme: "argus",
+			language: "es",
+			time_zone: "Asia/Kolkata",
+		};
+		const { api, seen } = server((entry) =>
+			entry.url.endsWith("/csrf")
+				? json({ csrf: state() })
+				: json(
+						{
+							code: "stale_revision",
+							message: "The preferences changed",
+							preferences: current,
+						},
+						412,
+					),
+		);
+		expect(
+			await api.change(
+				"/preferences",
+				{ revision: 4, theme: "nova", language: "es", time_zone: null },
+				OwnerPreferencesSchema,
+			),
+		).toEqual({
+			ok: false,
+			failure: {
+				kind: "refused",
+				status: 412,
+				code: "stale_revision",
+				message: "The preferences changed",
+				preferences: current,
+			},
+		});
+		// One state request and one change: the client sends no second change.
+		expect(seen).toHaveLength(2);
 	});
 
 	it("reports the blob collection outage that has its own body", async () => {

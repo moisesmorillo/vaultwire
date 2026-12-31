@@ -91,7 +91,7 @@ describe("console frame", () => {
 			"Backups",
 			"Storage",
 			"Memory",
-			"Appearance Match the system",
+			"Profile Match the system",
 		]);
 		const current = allByRole("link", undefined, byRole("navigation")).filter(
 			(link) => link.getAttribute("aria-current") === "page",
@@ -167,7 +167,8 @@ describe("console frame", () => {
 			["/owner/memory", "Memory"],
 			[`/owner/memory/records?scope=${"a".repeat(32)}`, "Memories"],
 			[`/owner/memory/import?project=${"a".repeat(32)}`, "Import"],
-			["/owner/appearance", "Appearance"],
+			["/owner/appearance", "Profile"],
+			["/owner/profile", "Profile"],
 		] as const;
 		for (const [path, title] of pages) {
 			const app = await mount(path);

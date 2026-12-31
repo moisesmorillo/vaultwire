@@ -214,18 +214,20 @@ describe("overview screen", () => {
 		expect(location.pathname).toBe("/owner/clients/client-tablet/grants");
 	});
 
-	it("shows the devices in each of the three views and keeps the selected view", async () => {
+	it("has no selector of the device view: the Profile has it", async () => {
 		await mount("/owner");
-		const group = document.querySelector(
-			'[role="group"][aria-label="Device view"]',
-		);
+		expect(document.querySelector('[role="group"][aria-label="Device view"]'))
+			.toBeNull();
+		expect(allByRole("button", /rings|Bars/)).toEqual([]);
+	});
+
+	it("shows the devices in each of the three views that the Profile sets", async () => {
+		await mount("/owner");
 		expect(document.querySelector(".vw-devices")?.className).toBe(
 			"vw-devices vw-devices--compact",
 		);
-		expect(byRole("button", "Compact rings").getAttribute("aria-pressed")).toBe(
-			"true",
-		);
-		await click(byRole("button", "Bars", group as HTMLElement));
+		localStorage.setItem("vw-sync-view", "bars");
+		await mount("/owner");
 		expect(document.querySelector(".vw-devices")?.className).toBe(
 			"vw-devices vw-devices--bars",
 		);
@@ -237,14 +239,10 @@ describe("overview screen", () => {
 		expect(devices().map((device) => nameOf(device))[2]).toBe(
 			"client-phone Revoked · Not seen yet",
 		);
-		await click(byRole("button", "Large rings", group as HTMLElement));
+		localStorage.setItem("vw-sync-view", "large");
+		await mount("/owner");
 		expect(document.querySelector(".vw-devices")?.className).toBe(
 			"vw-devices vw-devices--large",
-		);
-		// The view stays for the next visit.
-		await mount("/owner");
-		expect(byRole("button", "Large rings").getAttribute("aria-pressed")).toBe(
-			"true",
 		);
 	});
 

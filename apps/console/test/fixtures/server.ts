@@ -25,6 +25,8 @@ import {
 	records,
 	session,
 } from "@console/test-fixtures/data";
+import type { OwnerPreferences } from "@vaultwire/protocol";
+import { isLocaleId, isThemeId } from "@vaultwire/ui";
 
 /** What an answer function gives: data or a result, now or later. */
 type Given = ApiResult<unknown> | object | Promise<ApiResult<unknown> | object>;
@@ -44,8 +46,13 @@ export interface SentChange {
 export interface FakeServer {
 	/** API client for the application. */
 	api: ConsoleApi;
-	/** Paths of the reads, in order. */
+	/**
+	 * Paths of the screen reads, in order. The reads of the owner preferences are not here: the
+	 * application sends them from each screen, so they are in `preferenceReads`.
+	 */
 	reads: string[];
+	/** Paths of the reads of the owner preferences, in order. */
+	preferenceReads: string[];
 	/** The changes, in order. */
 	changes: SentChange[];
 	/** Set the answer of a read path. The path can omit its query. */
@@ -68,7 +75,11 @@ export function failed(failure: ApiFailure): ApiResult<never> {
 export function refused(
 	code: string,
 	status = 409,
-	extra: { message?: string; limit?: string } = {},
+	extra: {
+		message?: string;
+		limit?: string;
+		preferences?: OwnerPreferences;
+	} = {},
 ): ApiResult<never> {
 	return failed({
 		kind: "refused",
@@ -76,6 +87,7 @@ export function refused(
 		code: code as never,
 		message: extra.message ?? `Server text for ${code}`,
 		...(extra.limit ? { limit: extra.limit } : {}),
+		...(extra.preferences ? { preferences: extra.preferences } : {}),
 	});
 }
 
@@ -103,6 +115,54 @@ function toResult<T>(
 	return { ok: true, data: parsed.data };
 }
 
+/** Path of the owner preferences. */
+const PREFERENCES = "/preferences";
+
+/**
+ * The owner preferences of a fake server whose test set none: the theme and the language that
+ * the document shows, as when the owner saved them on this device, and the time zone UTC. The
+ * revision is above 0, so the application sends no first save.
+ */
+function documentPreferences(): OwnerPreferences {
+	const root = document.documentElement;
+	const theme = root.getAttribute("data-vw-theme");
+	return {
+		revision: 3,
+		theme: isThemeId(theme) ? (theme as OwnerPreferences["theme"]) : null,
+		language: isLocaleId(root.lang)
+			? (root.lang as OwnerPreferences["language"])
+			: "auto",
+		time_zone: "UTC",
+	};
+}
+
+/** The stored owner preferences of a fake server, which a test can read and replace. */
+export interface StoredPreferences {
+	/** The value that the fake service holds now. */
+	value: OwnerPreferences;
+}
+
+/**
+ * Make a fake server keep owner preferences as the service does: a read gives the stored value,
+ * and a change at the stored revision stores the new value with the next revision. A change at
+ * another revision gets the `412 stale_revision` refusal with the stored value.
+ */
+export function servePreferences(
+	server: FakeServer,
+	initial: OwnerPreferences,
+): StoredPreferences {
+	const stored: StoredPreferences = { value: initial };
+	server.onRead(PREFERENCES, () => stored.value);
+	server.onChange(PREFERENCES, (body) => {
+		const sent = body as OwnerPreferences;
+		if (sent.revision !== stored.value.revision)
+			return refused("stale_revision", 412, { preferences: stored.value });
+		stored.value = { ...sent, revision: sent.revision + 1 };
+		return stored.value;
+	});
+	return stored;
+}
+
 /** Answer of a client change. The outer object marks a result, so the data is `{ ok: true }`. */
 const DONE = { ok: true, data: { ok: true } } as const;
 
@@ -126,11 +186,13 @@ export function fakeServer(): FakeServer {
 		["/memory", memory()],
 		["/memory/records", records()],
 		["/memory/import", importView()],
+		[PREFERENCES, documentPreferences],
 	]);
 	const changes = new Map<string, Answer>();
 	let failure: ApiFailure | null = null;
 	const server: FakeServer = {
 		reads: [],
+		preferenceReads: [],
 		changes: [],
 		api: {
 			/**
@@ -138,7 +200,8 @@ export function fakeServer(): FakeServer {
 			 * activity path with a sequence gives the detail of that change.
 			 */
 			async read<T>(path: string, schema: AnswerSchema<T>) {
-				server.reads.push(path);
+				if (path === PREFERENCES) server.preferenceReads.push(path);
+				else server.reads.push(path);
 				if (failure) return failed(failure);
 				const bare = path.split("?")[0] ?? path;
 				const answer = reads.get(path) ?? reads.get(bare);
