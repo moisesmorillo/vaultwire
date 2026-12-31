@@ -31,7 +31,7 @@
 		"@vaultwire/tooling": "workspace:*",
 		"drizzle-kit": "0.31.11",
 		"fflate": "0.8.2",
-		"wrangler": "4.45.0",
+		"wrangler": "4.59.1",
 		"zod": "4.1.5"
 	}
 }
