@@ -308,17 +308,6 @@ export class PackedExportLimitFailure extends Error {
 	}
 }
 
-/**
- * Mark a capture that would grow the database past its capture budget. The capture throws it
- * before its first write, so the database stays as it was.
- */
-export class PackedExportDatabaseSpaceFailure extends Error {
-	/** Mark the missing database room without any size or path in the message. */
-	constructor() {
-		super("Packed export capture has no database room");
-	}
-}
-
 /** Mark R2 outcomes that need a later alarm retry instead of a false terminal failure. */
 export class PackedExportStorageFailure extends Error {
 	/** Preserve a retryable archive-storage boundary without exposing provider details. */

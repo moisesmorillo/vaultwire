@@ -800,6 +800,8 @@ export const TEXTS = defineCatalog(
 			"The service could not read the vault for the backup.",
 		"backups.kind.export_stalled":
 			"The backup made no progress for 6 hours, and the service stopped it.",
+		"backups.kind.export_no_database_space":
+			"The database had no room to prepare the backup. Delete files that you do not need.",
 		"backups.kind.unknown": "The server gave no cause.",
 		"memory.role.recall": "recall",
 		"memory.role.adapter": "adapter",
@@ -1789,6 +1791,8 @@ export const TEXTS = defineCatalog(
 				"El servicio no pudo leer la bóveda para la copia.",
 			"backups.kind.export_stalled":
 				"La copia no avanzó durante 6 horas y el servicio la detuvo.",
+			"backups.kind.export_no_database_space":
+				"La base de datos no tenía espacio para preparar la copia. Elimina los archivos que no necesitas.",
 			"backups.kind.unknown": "El servidor no indicó la causa.",
 			"memory.role.recall": "consulta",
 			"memory.role.adapter": "adaptador",

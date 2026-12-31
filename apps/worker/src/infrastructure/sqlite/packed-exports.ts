@@ -24,7 +24,6 @@ import {
 	EXPORT_PART_BYTES,
 	MAX_EXPORT_FILE_COUNT,
 	MAX_EXPORT_MANIFEST_BYTES,
-	PackedExportDatabaseSpaceFailure,
 	PackedExportLimitFailure,
 	PackedExportSourceFailure,
 	PackedExportStorageFailure,
@@ -113,7 +112,7 @@ const CAPTURE_PATH_COPIES = 8;
 export type PackedExportLimits = Readonly<{
 	/**
 	 * Largest `sql.databaseSize`, in bytes, that a capture may reach. A capture whose upper
-	 * bound passes it writes nothing and throws {@link PackedExportDatabaseSpaceFailure}.
+	 * bound passes it copies nothing and stores a failed row with `export_no_database_space`.
 	 */
 	captureDatabaseBudgetBytes: number;
 }>;
@@ -319,17 +318,42 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 			const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
 			if (manifestBytes.byteLength > MAX_EXPORT_MANIFEST_BYTES)
 				throw new PackedExportLimitFailure();
-			// Both refusals come before the first write. An archive that cannot fit its limit
-			// needs no copy. A copy that passes the budget could fill the database: SQLite then
-			// rolls the capture back, and each scheduled run repeats it.
-			assertPackedArchiveFits(manifestBytes.byteLength, snapshot);
-			if (
-				this.storage.sql.databaseSize +
-					packedExportCaptureBytes(snapshot, manifestBytes.byteLength) >
-				this.limits.captureDatabaseBudgetBytes
-			)
-				throw new PackedExportDatabaseSpaceFailure();
 			const objectKey = `backups/${epoch}/${createdAt}.zip`;
+			// Both refusals come before the first copy. An archive that cannot fit its limit
+			// needs no copy. A copy that passes the budget could fill the database: SQLite then
+			// rolls the capture back, and each scheduled run repeats it without a record.
+			const refusal = this.captureRefusal(snapshot, manifestBytes.byteLength);
+			if (refusal) {
+				// The failed row is the only write: no manifest, file, pin or chunk.
+				tx.insert(packedExports)
+					.values([
+						{
+							id,
+							epoch,
+							createdAt,
+							headSeq,
+							status: "failed",
+							objectKey,
+							startedAt: now,
+							finishedAt: now,
+							size: null,
+							uploadId: null,
+							zipState: "",
+							manifestSize: manifestBytes.byteLength,
+							completedParts: "[]",
+							error: refusal.kind,
+						},
+					])
+					.run();
+				return loadWork(
+					tx,
+					tx
+						.select()
+						.from(packedExports)
+						.where(eq(packedExports.id, id))
+						.all()[0],
+				);
+			}
 			tx.insert(packedExports)
 				.values([
 					{
@@ -404,6 +428,30 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 					.all()[0],
 			);
 		});
+	}
+
+	/**
+	 * Say why a capture of `snapshot` with a manifest of `manifestSize` bytes must not copy, or
+	 * `null` when it may. It reads only `sql.databaseSize`. The archive limit decides first: an
+	 * archive that cannot fit {@link MAX_EXPORT_ARCHIVE_BYTES} fails with that reason also when
+	 * the database has no room. Another fault of the size check passes unchanged.
+	 */
+	private captureRefusal(
+		snapshot: readonly PackedExportFile[],
+		manifestSize: number,
+	): ExportFailure | null {
+		try {
+			assertPackedArchiveFits(manifestSize, snapshot);
+		} catch (error) {
+			if (error instanceof PackedExportLimitFailure)
+				return { kind: "export_limit_exceeded" };
+			throw error;
+		}
+		return this.storage.sql.databaseSize +
+			packedExportCaptureBytes(snapshot, manifestSize) >
+			this.limits.captureDatabaseBudgetBytes
+			? { kind: "export_no_database_space" }
+			: null;
 	}
 
 	/** Check for active work without loading manifests or file snapshot rows. */

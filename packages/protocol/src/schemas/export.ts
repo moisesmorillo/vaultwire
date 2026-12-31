@@ -88,6 +88,8 @@ export const OwnerExportRequestSchema = z
  * code: it holds no stored content, no path and no text of the fault. `export_capture_failed` is
  * a capture that ended with a fault that has no other kind. `export_stalled` is an active export
  * that the service ended because it made no progress for its time bound.
+ * `export_no_database_space` is a capture that the service refused before its first copy, because
+ * the copy would grow the database past the capture budget.
  */
 export const ExportFailureSchema = z
 	.object({
@@ -97,6 +99,7 @@ export const ExportFailureSchema = z
 			"export_source_unavailable",
 			"export_capture_failed",
 			"export_stalled",
+			"export_no_database_space",
 		]),
 	})
 	.strict();
