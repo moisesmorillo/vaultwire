@@ -177,11 +177,12 @@ describe("console frame", () => {
 	it("reads the session again by itself and then shows the memory screen", async () => {
 		const server = fakeServer();
 		server.onRead("/session", () => failed({ kind: "offline" }));
-		await mount("/owner/memory", { server, sessionRetry: 30 });
+		// The second read comes after 100 ms. A third read is not due before 300 ms.
+		await mount("/owner/memory", { server, sessionRetry: 100 });
 		expect(allByRole("tab")).toHaveLength(0);
 		server.onRead("/session", session(true));
 		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 60));
+			await new Promise((resolve) => setTimeout(resolve, 160));
 		});
 		await settle();
 		expect(server.reads.filter((read) => read === "/session")).toHaveLength(2);
@@ -193,17 +194,18 @@ describe("console frame", () => {
 	it("waits longer after each failed session read", async () => {
 		const server = fakeServer();
 		server.onRead("/session", () => failed({ kind: "offline" }));
-		await mount("/owner/clients", { server, sessionRetry: 40 });
+		await mount("/owner/clients", { server, sessionRetry: 100 });
 		const count = () =>
 			server.reads.filter((read) => read === "/session").length;
 		expect(count()).toBe(1);
-		// The waits are 40 ms, then 80 ms, then 160 ms. A constant wait gives 3 reads at 100 ms.
+		// The waits are 100 ms, then 200 ms, then 400 ms. A constant wait gives 3 reads at 230 ms
+		// and 5 reads at 480 ms. A late timer makes a count smaller, never larger.
 		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 100));
+			await new Promise((resolve) => setTimeout(resolve, 230));
 		});
 		expect(count()).toBe(2);
 		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 100));
+			await new Promise((resolve) => setTimeout(resolve, 250));
 		});
 		expect(count()).toBe(3);
 	});
