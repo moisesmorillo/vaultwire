@@ -493,7 +493,9 @@ export class Vault extends DurableObject<Env> {
 		)
 			return false;
 		const historyMore = this.retentionStore.runBatch(now).more;
-		const more = historyMore || this.pruneMeasurementHours(now);
+		// Both batches always run: a retention backlog must not delay the prune of the hours.
+		const hoursMore = this.pruneMeasurementHours(now);
+		const more = historyMore || hoursMore;
 		this.retentionIdleSince = more ? null : now;
 		return more;
 	}

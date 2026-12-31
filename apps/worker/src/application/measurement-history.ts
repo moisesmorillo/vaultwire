@@ -42,8 +42,17 @@ export interface MeasurementHistoryStore {
 		hourStart: number,
 		change: (current: MeasurementHour | null) => MeasurementHour,
 	): void;
-	/** Read the rows with `from <= hour_start < to` in ascending order. It writes nothing. */
-	readHours(from: number, to: number): StoredMeasurementHour[];
+	/**
+	 * Read the rows with `from <= hour_start < to` in ascending order and give the result of
+	 * `project` for each row. The store reads a bounded count of rows for each statement and
+	 * keeps only the projected values, so `project` decides how much of a row stays in memory.
+	 * It writes nothing.
+	 */
+	readHours<Kept>(
+		from: number,
+		to: number,
+		project: (row: StoredMeasurementHour) => Kept,
+	): Kept[];
 	/**
 	 * Delete at most `limit` rows with `hour_start < cutoff`, oldest first. Gives `true` when
 	 * such rows remain after the call.
@@ -176,8 +185,9 @@ function addFeedSampleToHour(
 
 /**
  * Return a value that the nearest-rank 95th percentile of an hour does not exceed. It is the
- * upper bound of the bucket of that sample. It is the hour maximum when that is smaller, or when
- * the bucket has no bound. Gives `null` for an hour without a sample.
+ * upper bound of the bucket of that sample, or the hour maximum when that is smaller. Gives
+ * `null` for an hour without a sample. Also gives `null` when that sample is in the last bucket:
+ * it has no upper bound, and the maximum can be far above the percentile.
  */
 function p95UpperBound(hour: MeasurementHour): number | null {
 	if (hour.feed_max_ms === null) return null;
@@ -185,13 +195,12 @@ function p95UpperBound(hour: MeasurementHour): number | null {
 	let seen = 0;
 	for (const [index, count] of hour.feed_bucket_counts.entries()) {
 		seen += count;
-		if (seen >= rank)
-			return Math.min(
-				MEASUREMENT_HISTORY_LATENCY_BOUNDS_MS[index] ?? hour.feed_max_ms,
-				hour.feed_max_ms,
-			);
+		if (seen >= rank) {
+			const bound = MEASUREMENT_HISTORY_LATENCY_BOUNDS_MS[index];
+			return bound === undefined ? null : Math.min(bound, hour.feed_max_ms);
+		}
 	}
-	return hour.feed_max_ms;
+	return null;
 }
 
 /** Convert one stored row into its answer hour. An invalid row becomes an unknown hour. */
@@ -272,10 +281,13 @@ export function createMeasurementHistory(
 		read(input) {
 			const range = MeasurementHistoryRangeSchema.parse(input);
 			const oldest = retainedFrom(now());
-			const rows =
+			// The projection drops the client data of each row at once for a read without clients.
+			const hours =
 				range.to <= oldest
 					? []
-					: store.readHours(Math.max(range.from, oldest), range.to);
+					: store.readHours(Math.max(range.from, oldest), range.to, (row) =>
+							answerHour(row, range.include_clients),
+						);
 			return MeasurementHistoryResponseSchema.parse({
 				from: range.from,
 				to: range.to,
@@ -287,7 +299,7 @@ export function createMeasurementHistory(
 				latency_bucket_upper_bounds_ms: [
 					...MEASUREMENT_HISTORY_LATENCY_BOUNDS_MS,
 				],
-				hours: rows.map((row) => answerHour(row, range.include_clients)),
+				hours,
 			});
 		},
 		/** Delete one batch of the hours that no read answers any more. */

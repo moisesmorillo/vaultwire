@@ -73,6 +73,31 @@ describe("measurement history contracts", () => {
 			},
 		],
 		["a sample count without buckets", { feed_sample_count: 1 }],
+		[
+			"no observation",
+			{
+				requests_rest: 0,
+				requests_mcp: 0,
+				clients: [],
+				other_requests_mcp: 0,
+			},
+		],
+		[
+			"a maximum below its highest occupied bucket",
+			{
+				feed_sample_count: 1,
+				feed_max_ms: 1,
+				feed_bucket_counts: [...NO_SAMPLES.slice(0, -1), 1],
+			},
+		],
+		[
+			"a maximum above its highest occupied bucket",
+			{
+				feed_sample_count: 1,
+				feed_max_ms: 11,
+				feed_bucket_counts: [0, 1, ...NO_SAMPLES.slice(2)],
+			},
+		],
 		["a maximum without a sample", { feed_max_ms: 4 }],
 		["a short bucket list", { feed_bucket_counts: [0] }],
 		["another version", { version: 2 }],
@@ -93,6 +118,28 @@ describe("measurement history contracts", () => {
 		expect(MeasurementHourSchema.safeParse(hour(overrides)).success).toBe(
 			false,
 		);
+	});
+
+	it("accepts a maximum at each edge of its highest occupied bucket", () => {
+		for (const [index, max] of [
+			[0, 0],
+			[1, 6],
+			[1, 10],
+			[12, 30_001],
+		] as const) {
+			const buckets = [...NO_SAMPLES];
+			buckets[index] = 1;
+			expect(
+				MeasurementHourSchema.safeParse(
+					hour({
+						feed_sample_count: 1,
+						feed_max_ms: max,
+						feed_bucket_counts: buckets,
+					}),
+				).success,
+				`${index}:${max}`,
+			).toBe(true);
+		}
 	});
 
 	it("accepts a range of whole UTC hours up to the retention", () => {

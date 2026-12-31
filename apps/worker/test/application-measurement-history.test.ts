@@ -29,12 +29,12 @@ function memoryStore(): MeasurementHistoryStore & {
 			if (current === null) return;
 			rows.set(hourStart, change(current ?? null));
 		},
-		/** Give the rows of the range in ascending order. */
-		readHours(from, to) {
+		/** Give the projected rows of the range in ascending order. */
+		readHours(from, to, project) {
 			return [...rows]
 				.filter(([start]) => start >= from && start < to)
 				.sort(([left], [right]) => left - right)
-				.map(([hour_start, hour]) => ({ hour_start, hour }));
+				.map(([hour_start, hour]) => project({ hour_start, hour }));
 		},
 		/** Delete the oldest rows before the cutoff, up to the limit. */
 		pruneBefore(cutoff, limit) {
@@ -173,6 +173,41 @@ describe("measurement history rules", () => {
 		expect(answer.client_limit).toBe(limit);
 	});
 
+	it("names clients in recording order, not in the order of their timestamps", () => {
+		const store = memoryStore();
+		const history = createMeasurementHistory(store, () => START + 1_000);
+		const limit = MEASUREMENT_HISTORY_LIMITS.clientsPerHour;
+		for (let index = 0; index < limit - 1; index += 1)
+			history.recordRequest({
+				client_id: `client-${index}`,
+				protocol: "rest",
+				feed_request: false,
+				observed_at: START + 100 + index,
+			});
+		// The later request is recorded first and takes the last name of the hour.
+		history.recordRequest({
+			client_id: "recorded-first",
+			protocol: "rest",
+			feed_request: false,
+			observed_at: START + 900,
+		});
+		history.recordRequest({
+			client_id: "recorded-second",
+			protocol: "mcp",
+			feed_request: false,
+			observed_at: START + 1,
+		});
+		const hour = observed(
+			history.read({ from: START, to: START + HOUR, include_clients: true })
+				.hours[0],
+		);
+		expect(hour.clients?.at(-1)?.client_id).toBe("recorded-first");
+		expect(
+			hour.clients?.some((client) => client.client_id === "recorded-second"),
+		).toBe(false);
+		expect(hour.other_clients).toEqual({ requests_rest: 0, requests_mcp: 1 });
+	});
+
 	it("derives an upper bound of the hour p95 from the latency buckets", () => {
 		const store = memoryStore();
 		const history = createMeasurementHistory(store, () => START + 1_000);
@@ -218,8 +253,9 @@ describe("measurement history rules", () => {
 		const second = observed(answer.hours[1]);
 		expect(second.feed_latency.bucket_counts[0]).toBe(1);
 		expect(second.feed_latency.bucket_counts.at(-1)).toBe(1);
-		// The p95 is in the open last bucket. Only the maximum bounds it.
-		expect(second.feed_latency.p95_upper_bound).toBe(45_000);
+		// The p95 is in the open last bucket, which has no bound. The maximum is beside it.
+		expect(second.feed_latency.p95_upper_bound).toBeNull();
+		expect(second.feed_latency.max).toBe(45_000);
 		expect(answer.latency_bucket_upper_bounds_ms).toEqual([
 			...MEASUREMENT_HISTORY_LATENCY_BOUNDS_MS,
 		]);

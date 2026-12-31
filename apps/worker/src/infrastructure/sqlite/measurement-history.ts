@@ -1,4 +1,5 @@
 import {
+	MEASUREMENT_HISTORY_LIMITS,
 	type MeasurementHour,
 	MeasurementHourSchema,
 } from "@vaultwire/protocol";
@@ -22,12 +23,28 @@ function parseHour(hourStart: number, value: string): MeasurementHour | null {
 	}
 }
 
+/**
+ * Largest count of hours, and so of rows, that one read statement covers. A row can hold 32
+ * client IDs of 2,048 characters, so one statement loads at most about 1.6 MB of row text.
+ */
+const READ_CHUNK_HOURS = 24;
+
 /** SQLite rows of the hourly measurement history of one Vault: table `measurement_hours`. */
 export class SqliteMeasurementHistoryStore implements MeasurementHistoryStore {
 	private readonly db;
 
-	/** Create a synchronous SQLite adapter over the storage of the Durable Object. */
-	constructor(storage: DurableObjectStorage) {
+	/**
+	 * Create a synchronous SQLite adapter over the storage of the Durable Object. `chunkHours`
+	 * is the count of hours that one read statement covers. Only a test gives another value.
+	 *
+	 * @throws If `chunkHours` is not a positive whole number.
+	 */
+	constructor(
+		storage: DurableObjectStorage,
+		private readonly chunkHours: number = READ_CHUNK_HOURS,
+	) {
+		if (!Number.isSafeInteger(chunkHours) || chunkHours < 1)
+			throw new Error("Invalid measurement history read chunk");
 		this.db = drizzle(storage, { schema: vaultSchema });
 	}
 
@@ -56,16 +73,33 @@ export class SqliteMeasurementHistoryStore implements MeasurementHistoryStore {
 		});
 	}
 
-	/** Read the rows with `from <= hour_start < to` in ascending order. It writes nothing. */
-	readHours(from: number, to: number): StoredMeasurementHour[] {
-		return this.db
-			.all<{ hour_start: number; value: string }>(
-				sql`SELECT hour_start, value FROM measurement_hours WHERE hour_start >= ${from} AND hour_start < ${to} ORDER BY hour_start`,
-			)
-			.map((row) => ({
-				hour_start: row.hour_start,
-				hour: parseHour(row.hour_start, row.value),
-			}));
+	/**
+	 * Read the rows with `from <= hour_start < to` in ascending order and give the result of
+	 * `project` for each row. Each statement covers `chunkHours` hours and has that row limit.
+	 * The row text and the parsed hour of a chunk are free for collection before the next
+	 * statement, so the read keeps only the projected values. It writes nothing.
+	 */
+	readHours<Kept>(
+		from: number,
+		to: number,
+		project: (row: StoredMeasurementHour) => Kept,
+	): Kept[] {
+		const step = this.chunkHours * MEASUREMENT_HISTORY_LIMITS.hourMs;
+		const kept: Kept[] = [];
+		for (let start = from; start < to; start += step) {
+			const end = Math.min(start + step, to);
+			const rows = this.db.all<{ hour_start: number; value: string }>(
+				sql`SELECT hour_start, value FROM measurement_hours WHERE hour_start >= ${start} AND hour_start < ${end} ORDER BY hour_start LIMIT ${this.chunkHours}`,
+			);
+			for (const row of rows)
+				kept.push(
+					project({
+						hour_start: row.hour_start,
+						hour: parseHour(row.hour_start, row.value),
+					}),
+				);
+		}
+		return kept;
 	}
 
 	/**

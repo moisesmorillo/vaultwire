@@ -9,7 +9,12 @@ import {
 	MEASUREMENT_HISTORY_PRUNE_BATCH,
 } from "@worker/application/measurement-history";
 import { SqliteMeasurementHistoryStore } from "@worker/infrastructure/sqlite/measurement-history";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
 
 /** Milliseconds of one history hour. */
 const HOUR = MEASUREMENT_HISTORY_LIMITS.hourMs;
@@ -93,7 +98,7 @@ describe("native Vault measurement history", () => {
 				feed_max_ms: 12,
 			});
 			expect(
-				store.readHours(hourOf(now), hourOf(now) + HOUR).map((row) => row.hour),
+				store.readHours(hourOf(now), hourOf(now) + HOUR, (row) => row.hour),
 			).toEqual([current]);
 		});
 	});
@@ -137,6 +142,127 @@ describe("native Vault measurement history", () => {
 					])
 					.toArray(),
 			).toEqual([{ value: "synthetic" }]);
+		});
+	});
+
+	it("reads an hour row without an observation as unknown", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, (_instance, state) => {
+			const now = Date.UTC(2026, 11, 30, 10, 30);
+			const history = createMeasurementHistory(
+				new SqliteMeasurementHistoryStore(state.storage),
+				() => now,
+			);
+			state.storage.sql.exec(
+				"INSERT INTO measurement_hours (hour_start, value) VALUES (?, ?)",
+				hourOf(now),
+				JSON.stringify({
+					version: 1,
+					hour_start: hourOf(now),
+					requests_rest: 0,
+					requests_mcp: 0,
+					clients: [],
+					other_requests_rest: 0,
+					other_requests_mcp: 0,
+					feed_sample_count: 0,
+					feed_max_ms: null,
+					feed_bucket_counts: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+				}),
+			);
+			expect(
+				history.read({
+					from: hourOf(now),
+					to: hourOf(now) + HOUR,
+					include_clients: false,
+				}).hours,
+			).toEqual([
+				{ hour_start: hourOf(now), status: "unknown", reason: "invalid_state" },
+			]);
+		});
+	});
+
+	it("reads a long range in bounded statements and keeps no client data without clients", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, (_instance, state) => {
+			const now = Date.UTC(2026, 11, 30, 10, 30);
+			const current = hourOf(now);
+			// The largest valid row: 32 clients, each with the longest client ID.
+			const clients = Array.from(
+				{ length: MEASUREMENT_HISTORY_LIMITS.clientsPerHour },
+				(_, index) => ({
+					client_id: `${String(index).padStart(2, "0")}${"c".repeat(2046)}`,
+					requests_rest: 1,
+					requests_mcp: 0,
+				}),
+			);
+			const rows = 30;
+			for (let index = 0; index < rows; index += 1)
+				state.storage.sql.exec(
+					"INSERT INTO measurement_hours (hour_start, value) VALUES (?, ?)",
+					current - index * HOUR,
+					JSON.stringify(
+						MeasurementHourSchema.parse({
+							version: 1,
+							hour_start: current - index * HOUR,
+							requests_rest: clients.length,
+							requests_mcp: 0,
+							clients,
+							other_requests_rest: 0,
+							other_requests_mcp: 0,
+							feed_sample_count: 0,
+							feed_max_ms: null,
+							feed_bucket_counts: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+						}),
+					),
+				);
+			const statements: string[] = [];
+			const execute = state.storage.sql.exec.bind(state.storage.sql);
+			vi.spyOn(state.storage.sql, "exec").mockImplementation(
+				(statement, ...args) => {
+					statements.push(statement);
+					return execute(statement, ...args);
+				},
+			);
+			const store = new SqliteMeasurementHistoryStore(state.storage);
+			let largestKept = 0;
+			let kept = 0;
+			const sizes = store.readHours(
+				current + HOUR - 720 * HOUR,
+				current + HOUR,
+				(row) => {
+					kept += 1;
+					largestKept = Math.max(largestKept, kept);
+					return row.hour?.clients.length ?? -1;
+				},
+			);
+			expect(sizes).toEqual(Array.from({ length: rows }, () => 32));
+			// 720 hours in chunks of 24 hours: 30 statements, each with at most 24 rows.
+			const reads = statements.filter((statement) =>
+				statement.includes("FROM measurement_hours"),
+			);
+			expect(reads).toHaveLength(30);
+			expect(reads.every((statement) => /LIMIT/i.test(statement))).toBe(true);
+			// An injected chunk of one hour reads one row for each statement.
+			statements.length = 0;
+			const single = new SqliteMeasurementHistoryStore(state.storage, 1);
+			expect(
+				single.readHours(
+					current - HOUR,
+					current + HOUR,
+					(row) => row.hour_start,
+				),
+			).toEqual([current - HOUR, current]);
+			expect(statements).toHaveLength(2);
+			// A read without clients keeps no client ID in its answer.
+			const history = createMeasurementHistory(store, () => now);
+			const answer = history.read({
+				from: current + HOUR - 720 * HOUR,
+				to: current + HOUR,
+				include_clients: false,
+			});
+			expect(answer.hours).toHaveLength(rows);
+			expect(JSON.stringify(answer).length).toBeLessThan(rows * 400);
+			expect(JSON.stringify(answer)).not.toContain("cccc");
 		});
 	});
 
@@ -322,8 +448,13 @@ describe("Vault measurement history operations", () => {
 	it("continues the other alarm work when the prune of the hours fails", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 		await runInDurableObject(stub, async (instance, state) => {
+			// A fixed clock far after the real time and far from the nightly time of 03:00 UTC.
+			vi.useFakeTimers({ toFake: ["Date"] });
+			vi.setSystemTime(Date.UTC(2099, 11, 15, 12));
+			let prunes = 0;
 			Reflect.set(instance, "measurementHistory", {
 				prune: () => {
+					prunes += 1;
 					throw new Error("synthetic failure");
 				},
 			});
@@ -335,11 +466,33 @@ describe("Vault measurement history operations", () => {
 				},
 			});
 			const started = Date.now();
+			// Without a pending alarm, the alarm time shows the decision of this run.
+			await state.storage.deleteAlarm();
 			await expect(instance.alarm()).resolves.toBeUndefined();
+			expect(prunes).toBe(1);
 			expect(exportBatches).toBe(1);
-			// A failed prune counts as no more hours: the alarm does not retry each minute.
-			const next = await state.storage.getAlarm();
-			expect((next ?? 0) - started).toBeGreaterThan(61_000);
+			// A failed prune counts as no more hours: the alarm waits for the nightly time.
+			expect(await state.storage.getAlarm()).toBe(Date.UTC(2099, 11, 16, 3));
+			expect(started).toBe(Date.UTC(2099, 11, 15, 12));
+		});
+	});
+
+	it("prunes old hours while the ordinary retention still has work", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (instance, state) => {
+			const current = hourOf(Date.now());
+			seedRows(state.storage, current, 1);
+			seedRows(state.storage, current - RETENTION - HOUR, 3);
+			Reflect.set(instance, "retentionStore", {
+				runBatch: () => ({ more: true, historyReduced: false }),
+			});
+			await instance.alarm();
+			await instance.alarm();
+			expect(
+				state.storage.sql
+					.exec("SELECT hour_start FROM measurement_hours")
+					.toArray(),
+			).toEqual([{ hour_start: current }]);
 		});
 	});
 
