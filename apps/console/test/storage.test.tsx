@@ -128,6 +128,36 @@ describe("storage screen", () => {
 		expect(allByRole("heading", "What uses space")).toHaveLength(0);
 	});
 
+	it("does not say that no cleanup ran when the service gives no cleanup facts", async () => {
+		const { status } = blobGc();
+		await mount("/owner/blob-gc", {
+			server: serverWith({ preview: { count: 0, bytes: 0 }, status }),
+		});
+		expect(byRole("heading", "Nothing to free", card())).toBeTruthy();
+		expect(card().textContent).toContain("No data about the last cleanup.");
+		expect(card().textContent).not.toContain("No cleanup has run yet.");
+	});
+
+	it("shows no freed count when a running cleanup comes without its facts", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith({
+				preview: REMOVING.preview,
+				status: REMOVING.status,
+			}),
+		});
+		expect(byRole("heading", "Freeing space", card())).toBeTruthy();
+		expect(card().textContent).not.toMatch(/Freed \d/);
+		expect(allByRole("progressbar")).toHaveLength(0);
+		expect(card().textContent).toContain(
+			"The service removes the selected files.",
+		);
+	});
+
+	it("says how old the measurement of the use is", async () => {
+		await mount("/owner/blob-gc");
+		expect(mainText()).toContain("Measured 4 minutes ago.");
+	});
+
 	it("shows what uses space with each size against the limit of the server", async () => {
 		await mount("/owner/blob-gc");
 		expect(byRole("heading", "What uses space").tagName).toBe("H2");
@@ -137,7 +167,7 @@ describe("storage screen", () => {
 				list?.querySelectorAll("dt") ?? [],
 				(name) => name.firstChild?.textContent,
 			),
-		).toEqual(["Notes and history", "Attachments", "Backups"]);
+		).toEqual(["Database", "Attachments", "Backups"]);
 		const values = Array.from(
 			list?.querySelectorAll("dd") ?? [],
 			(value) => value.textContent,
@@ -157,12 +187,7 @@ describe("storage screen", () => {
 				meter.getAttribute("aria-valuetext"),
 			]),
 		).toEqual([
-			[
-				"Notes and history",
-				"412000000",
-				"2000000000",
-				"412.0 MB of 2.0 GB limit",
-			],
+			["Database", "412000000", "2000000000", "412.0 MB of 2.0 GB limit"],
 			[
 				"Attachments",
 				"1300000000",
@@ -177,9 +202,9 @@ describe("storage screen", () => {
 	it("gives a plain help text for each use of space", async () => {
 		await mount("/owner/blob-gc");
 		for (const [label, text] of [
-			["Notes and history", "The text of your notes and their kept versions."],
+			["Database", "the activity record and the other records of the service"],
 			["Attachments", "Images, PDF files and other files"],
-			["Backups", "The cleanup never removes a backup."],
+			["Backups", "The storage removes a backup after 15 days"],
 		] as const) {
 			const help = byRole("button", `About: ${label}`);
 			const id = help.getAttribute("aria-describedby") ?? "";
@@ -373,8 +398,32 @@ describe("storage screen", () => {
 		server.onChange("/blob-gc", REMOVING.status);
 		await mount("/owner/blob-gc", { server });
 		await click(byRole("button", "Run the next step now"));
-		expect(server.changes).toEqual([{ path: "/blob-gc", body: {} }]);
+		// The request can only continue: the service starts no cleanup from it.
+		expect(server.changes).toEqual([
+			{ path: "/blob-gc", body: { continue: true } },
+		]);
 		expect(allByRole("dialog")).toHaveLength(0);
+	});
+
+	it("starts a confirmed cleanup with a request that has no continue member", async () => {
+		const server = fakeServer();
+		server.onChange("/blob-gc", REMOVING.status);
+		await mount("/owner/blob-gc", { server });
+		await click(byRole("button", "Free space", card()));
+		await click(byRole("button", "Free space", byRole("dialog")));
+		expect(server.changes).toEqual([{ path: "/blob-gc", body: {} }]);
+	});
+
+	it("says what the owner does while the cleanup is stopped", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith({
+				...REMOVING,
+				status: { ...REMOVING.status, delete_state: "unknown" },
+			}),
+		});
+		expect(card().textContent).toContain(
+			"What to do: keep the attachment on your device. Obsidian sends it again by itself when this state is resolved. This page has no action that resolves the state: the service needs an update.",
+		);
 	});
 
 	it("offers no next step while no cleanup runs", async () => {

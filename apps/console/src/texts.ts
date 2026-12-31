@@ -262,6 +262,11 @@ export const TEXTS = defineCatalog(
 		"storage.free.action": "Free space",
 		"storage.none.title": "Nothing to free",
 		"storage.none.never": "No cleanup has run yet.",
+		"storage.none.nodata": "No data about the last cleanup.",
+		"storage.run.removing": "The service removes the selected files.",
+		"storage.stopped.do":
+			"What to do: keep the attachment on your device. Obsidian sends it again by itself when this state is resolved. This page has no action that resolves the state: the service needs an update.",
+		"storage.usage.measured": "Measured {age}.",
 		"storage.last": "The last cleanup, {age}, freed {bytes} ({files}).",
 		"storage.files.one": "{count} file",
 		"storage.files.other": "{count} files",
@@ -280,15 +285,15 @@ export const TEXTS = defineCatalog(
 		"storage.stopped.uploads.other":
 			"Until this state is resolved, the service refuses the upload of an attachment that has the same content as one of the {count} files that the cleanup selected. Other uploads work.",
 		"storage.usage": "What uses space",
-		"storage.usage.notes": "Notes and history",
+		"storage.usage.notes": "Database",
 		"storage.usage.notes.help":
-			"The text of your notes and their kept versions. At the limit, the service accepts no new content.",
+			"The whole database of the service: the text of your notes, their kept versions, the activity record and the other records of the service. At the limit, the service accepts no new content.",
 		"storage.usage.attachments": "Attachments",
 		"storage.usage.attachments.help":
 			"Images, PDF files and other files that a note or a kept version uses. They have no limit. Above the warning level, the service tells you that the use is high.",
 		"storage.usage.backups": "Backups",
 		"storage.usage.backups.help":
-			"Each completed backup that the service recorded. The cleanup never removes a backup.",
+			"The backups that you can download now. The storage removes a backup after 15 days, and this number does not include it. The cleanup never removes a backup.",
 		"storage.usage.limit": "of {limit} limit",
 		"storage.usage.warning": "of {limit} warning level",
 		"storage.usage.backups.one": "{count} backup",
@@ -1161,6 +1166,11 @@ export const TEXTS = defineCatalog(
 			"storage.free.action": "Liberar espacio",
 			"storage.none.title": "Nada por liberar",
 			"storage.none.never": "Todavía no se ha hecho ninguna limpieza.",
+			"storage.none.nodata": "No hay datos sobre la última limpieza.",
+			"storage.run.removing": "El servicio elimina los archivos seleccionados.",
+			"storage.stopped.do":
+				"Qué hacer: conserva el adjunto en tu dispositivo. Obsidian lo envía de nuevo solo cuando este estado se resuelva. Esta página no tiene una acción que resuelva el estado: el servicio necesita una actualización.",
+			"storage.usage.measured": "Medido {age}.",
 			"storage.last": "La última limpieza, {age}, liberó {bytes} ({files}).",
 			"storage.files.one": "{count} archivo",
 			"storage.files.other": "{count} archivos",
@@ -1181,15 +1191,15 @@ export const TEXTS = defineCatalog(
 			"storage.stopped.uploads.other":
 				"Hasta que este estado se resuelva, el servicio rechaza la subida de un adjunto con el mismo contenido que uno de los {count} archivos que la limpieza seleccionó. Las demás subidas funcionan.",
 			"storage.usage": "Qué ocupa espacio",
-			"storage.usage.notes": "Notas e historial",
+			"storage.usage.notes": "Base de datos",
 			"storage.usage.notes.help":
-				"El texto de tus notas y sus versiones guardadas. En el límite, el servicio no acepta contenido nuevo.",
+				"Toda la base de datos del servicio: el texto de tus notas, sus versiones guardadas, el registro de actividad y los demás registros del servicio. En el límite, el servicio no acepta contenido nuevo.",
 			"storage.usage.attachments": "Adjuntos",
 			"storage.usage.attachments.help":
 				"Imágenes, archivos PDF y otros archivos que una nota o una versión guardada usa. No tienen límite. Por encima del nivel de aviso, el servicio te dice que el uso es alto.",
 			"storage.usage.backups": "Copias de seguridad",
 			"storage.usage.backups.help":
-				"Cada copia de seguridad completa que el servicio registró. La limpieza nunca elimina una copia de seguridad.",
+				"Las copias que puedes descargar ahora. El almacenamiento elimina una copia después de 15 días, y este número no la cuenta. La limpieza nunca elimina una copia de seguridad.",
 			"storage.usage.limit": "de {limit} de límite",
 			"storage.usage.warning": "de {limit} de nivel de aviso",
 			"storage.usage.backups.one": "{count} copia",
