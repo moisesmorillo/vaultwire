@@ -119,6 +119,23 @@ interface DetailsProps {
 	changes: Changes;
 	/** Load the screen data again. */
 	refresh(): Promise<unknown>;
+	/** Give the newest record of this client, also before the screen rendered it. */
+	current(): OwnerApiClientGrants["client"];
+}
+
+/** A client change that waits for the confirmation of the owner, with the facts that it read. */
+interface Review {
+	/** The change to confirm. */
+	step: "revoke" | "remove";
+	/** Id of the client that the owner decided about. */
+	clientId: string;
+	/** Name of the client when the dialog opened. The dialog shows this name. */
+	name: string;
+	/**
+	 * Generation of the client when the dialog opened. The change sends it, and the server
+	 * refuses the change when the client has another generation.
+	 */
+	generation: number;
 }
 
 /** Facts, actions and grants of one client. */
@@ -130,7 +147,13 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 	const name = client ? clientName(client) : clientId;
 	const [renaming, setRenaming] = useState(false);
 	const [draft, setDraft] = useState("");
-	const [confirm, setConfirm] = useState<"revoke" | "remove" | null>(null);
+	const [review, setReview] = useState<Review | null>(null);
+	const confirm = review?.step ?? null;
+	/** Open a confirmation of `step` with the facts of the client that shows now. */
+	const openReview = (step: Review["step"]) => {
+		if (client)
+			setReview({ step, clientId, name, generation: client.generation });
+	};
 	const nameField = useId();
 	const base = `/clients/${encodeURIComponent(clientId)}`;
 	const { busy } = changes;
@@ -174,7 +197,7 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 		}
 		notify(here ? done : translator.t("clients.late.done", { name, done }));
 		if (here) {
-			setConfirm(null);
+			setReview(null);
 			setRenaming(false);
 			if (id === "remove")
 				navigate(
@@ -192,6 +215,15 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 	// A removal needs a client without live grants and without cleanup debt. When that is no
 	// longer true, an open confirmation shows facts that changed.
 	const removalMoved = confirm === "remove" && (!canRemove || removeBlocked);
+	// The owner decided about one client, with one name, at one generation. The same client id
+	// can come back with another name or another generation. The decision then has no object.
+	const reviewMoved =
+		review !== null &&
+		!running(review.step) &&
+		(client === null ||
+			review.clientId !== clientId ||
+			review.name !== name ||
+			review.generation !== client.generation);
 	return (
 		<>
 			{client ? null : (
@@ -285,10 +317,10 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 					</Button>
 					<Button
 						class="vw-btn vw-btn--danger"
-						blocked={busy}
+						blocked={busy || client === null}
 						onClick={() => {
 							changes.clear();
-							setConfirm("revoke");
+							openReview("revoke");
 						}}
 					>
 						{translator.t("clients.revoke")}
@@ -302,7 +334,7 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 							}
 							onClick={() => {
 								changes.clear();
-								setConfirm("remove");
+								openReview("remove");
 							}}
 						>
 							{translator.t("clients.remove")}
@@ -379,24 +411,42 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 					</Link>
 				</p>
 			) : null}
-			{confirm ? (
+			{review && confirm ? (
 				<ConfirmDialog
-					title={translator.t(`clients.${confirm}.title`, { name })}
+					title={translator.t(`clients.${confirm}.title`, {
+						name: review.name,
+					})}
 					body={translator.t(`clients.${confirm}.body`)}
 					confirm={translator.t(`clients.${confirm}.confirm`)}
 					pending={running(confirm)}
 					failure={failure}
 					unverified={changes.unverified}
 					invalid={
-						removalMoved ? translator.t("clients.remove.changed") : undefined
+						reviewMoved
+							? translator.t("clients.review.changed")
+							: removalMoved
+								? translator.t("clients.remove.changed")
+								: undefined
 					}
 					onClose={() => {
-						setConfirm(null);
+						setReview(null);
 						changes.clear();
 					}}
-					onConfirm={() =>
-						void change(confirm, {}, translator.t(`clients.${confirm}.done`))
-					}
+					onConfirm={() => {
+						// The newest data can be ahead of the render that the owner saw.
+						const now = props.current();
+						if (
+							!now ||
+							clientName(now) !== review.name ||
+							now.generation !== review.generation
+						)
+							return;
+						void change(
+							confirm,
+							{ generation: review.generation },
+							translator.t(`clients.${confirm}.done`),
+						);
+					}}
 				/>
 			) : null}
 		</>
@@ -443,7 +493,7 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 		},
 		true,
 	);
-	const changes = useChanges(live);
+	const changes = useChanges(live, "clients");
 	const closeRoute: ClientsRoute = { screen: "clients", cursor: route.cursor };
 	/**
 	 * Close the details. Details that opened from the list go back to the list entry of the
@@ -488,6 +538,12 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 								route={route}
 								changes={changes}
 								refresh={live.refresh}
+								current={() => {
+									const newest = live.peek().data;
+									return newest?.detailsOf === clientId
+										? (newest.details?.client ?? null)
+										: null;
+								}}
 							/>
 						);
 					return (

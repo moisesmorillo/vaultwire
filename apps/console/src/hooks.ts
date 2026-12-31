@@ -26,6 +26,13 @@ export interface Live<T> {
 	refresh(): Promise<boolean>;
 	/** Give the newest state of the data, also before the screen rendered it. */
 	peek(): PollerState<T>;
+	/**
+	 * Tell if the data that shows now came, without a later failure, from a load that started
+	 * after the order number `sequence`.
+	 */
+	loadedAfter(sequence: number): boolean;
+	/** Make sure that a load that starts after the order number `sequence` runs. */
+	refreshAfter(sequence: number): void;
 }
 
 /**
@@ -76,24 +83,37 @@ export function useLive<T>(
 		[],
 	);
 	const peek = useCallback(() => pollerRef.current?.state ?? last.current, []);
+	const loadedAfter = useCallback((sequence: number) => {
+		const poller = pollerRef.current;
+		return (
+			poller !== null &&
+			poller.state.failure === null &&
+			(poller.dataSequence ?? 0) > sequence
+		);
+	}, []);
+	const refreshAfter = useCallback((sequence: number) => {
+		const poller = pollerRef.current;
+		if (poller && (poller.openSequence ?? 0) <= sequence) void poller.refresh();
+	}, []);
 	const current =
 		held.key === key
 			? held.state
 			: keep && held.state.data !== null
 				? { ...held.state, failure: null, loading: true }
 				: EMPTY;
-	return { state: current, refresh, peek };
+	return { state: current, refresh, peek, loadedAfter, refreshAfter };
 }
 
-/** Changes of one screen area: which one runs, and why the last one failed. */
+/** Changes of one resource: which one runs, and why the last one failed. */
 export interface Changes {
 	/** Id of the change that runs now. `null` when none runs. */
 	readonly pending: string | null;
 	/** Id and failure of the last change that failed. `null` after a success or `clear`. */
 	readonly failed: { readonly id: string; readonly failure: ApiFailure } | null;
 	/**
-	 * True after a change with an unknown result, until a read that started after it gave data.
-	 * The screen then shows facts that are newer than the change, and the owner can decide again.
+	 * True after a change with an unknown result, until a read that started after the change
+	 * ended gave data. The screen then shows facts that are newer than the change, and the owner
+	 * can decide again.
 	 */
 	readonly unverified: boolean;
 	/** True while a change runs or the result of one is not verified. No change can start. */
@@ -101,7 +121,7 @@ export interface Changes {
 	/**
 	 * Run one change and give its result. While `busy` is true, another call does nothing and
 	 * gives `null`, so a double click sends one request. After a result of kind `unknown`, the
-	 * hook reads the live data again before the result returns.
+	 * hook reads the live data again, and `busy` stays true until that read gives data.
 	 */
 	run<T>(
 		id: string,
@@ -112,69 +132,63 @@ export interface Changes {
 }
 
 /**
- * Track the changes of one screen area. It sets no state after the area leaves. `live` is the
- * data that the changes act on. The hook needs it to verify a change with an unknown result.
+ * Follow the changes of one resource. The state lives in the change store of the application,
+ * not in the screen, so it stays when the screen leaves and returns: a change that still runs
+ * keeps the controls blocked, and an unknown result keeps them blocked until `live` gives data
+ * from a read that started after the change ended. `resource` names what the changes act on.
+ * `live` is the data of that resource.
  */
-export function useChanges(live?: Live<unknown>): Changes {
-	const [pending, setPending] = useState<string | null>(null);
-	const [failed, setFailed] = useState<Changes["failed"]>(null);
-	/** `loadedAt` of the data that does not yet prove the result. `undefined` when verified. */
-	const [doubt, setDoubt] = useState<number | null | undefined>(undefined);
-	const busy = useRef(false);
-	const mounted = useRef(true);
+export function useChanges(live: Live<unknown>, resource: string): Changes {
+	const { changes: store } = useConsole();
+	const owner = useRef<object>({}).current;
+	const [, render] = useState(0);
+	const area = store.read(resource);
 	const liveRef = useRef(live);
 	liveRef.current = live;
+	const areaRef = useRef(area);
+	areaRef.current = area;
 	useEffect(() => {
-		mounted.current = true;
+		/** Render the view with the new state. */
+		const changed = () => render((count) => count + 1);
+		const stop = store.subscribe(resource, changed);
+		// A change can end between the render and this subscription.
+		if (store.read(resource) !== areaRef.current) changed();
 		return () => {
-			mounted.current = false;
+			stop();
+			store.leave(resource);
 		};
-	}, []);
-	const state = live?.state;
-	const verified =
-		doubt === undefined ||
-		(state !== undefined &&
-			state.failure === null &&
-			!state.loading &&
-			state.loadedAt !== doubt);
+	}, [store, resource]);
+	const { doubt, failed, settled } = area;
+	const verified = doubt === null || live.loadedAfter(doubt);
 	useEffect(() => {
-		if (verified && doubt !== undefined) {
-			busy.current = false;
-			setDoubt(undefined);
-		}
-	}, [verified, doubt]);
+		if (doubt === null) return;
+		if (verified) store.verify(resource, doubt);
+		else liveRef.current.refreshAfter(doubt);
+	}, [store, resource, doubt, verified]);
+	useEffect(() => {
+		if (failed) store.markSeen(resource);
+	}, [store, resource, failed]);
+	// A change of another view of this resource ended: this view shows data from before it.
+	const seenSettled = useRef(settled);
+	useEffect(() => {
+		if (settled === seenSettled.current) return;
+		seenSettled.current = settled;
+		const current = store.read(resource);
+		if (current.owner !== owner && current.doubt === null)
+			void liveRef.current.refresh();
+	}, [store, resource, settled, owner]);
 	const run = useCallback(
-		async <T>(
-			id: string,
-			change: () => Promise<ApiResult<T>>,
-		): Promise<ApiResult<T> | null> => {
-			if (busy.current) return null;
-			busy.current = true;
-			setPending(id);
-			setFailed(null);
-			const result = await change();
-			const unknown = !result.ok && result.failure.kind === "unknown";
-			const source = liveRef.current;
-			if (unknown && source) {
-				// The refresh gives `true` after a read that started after this call gave data.
-				const fresh = await source.refresh();
-				busy.current = !fresh;
-				if (!fresh && mounted.current) setDoubt(source.peek().loadedAt);
-			} else busy.current = false;
-			if (!mounted.current) return result;
-			setPending(null);
-			if (!result.ok) setFailed({ id, failure: result.failure });
-			return result;
-		},
-		[],
+		<T>(id: string, change: () => Promise<ApiResult<T>>) =>
+			store.run(resource, owner, id, change),
+		[store, resource, owner],
 	);
-	const clear = useCallback(() => setFailed(null), []);
+	const clear = useCallback(() => store.clear(resource), [store, resource]);
 	const unverified = !verified;
 	return {
-		pending,
+		pending: area.pending,
 		failed,
 		unverified,
-		busy: pending !== null || unverified,
+		busy: area.pending !== null || unverified,
 		run,
 		clear,
 	};

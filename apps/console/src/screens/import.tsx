@@ -80,7 +80,7 @@ export function ImportScreen({ project }: { project: string | undefined }) {
 			signal,
 		),
 	);
-	const changes = useChanges(live);
+	const changes = useChanges(live, `import:${project ?? ""}`);
 	const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
 	const [destinations, setDestinations] = useState<
 		Readonly<Record<string, Destination>>

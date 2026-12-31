@@ -5,6 +5,7 @@ import {
 	type ChangeLocks,
 	CSRF_HEADER,
 	createConsoleApi,
+	parseAnswer,
 } from "@console/api";
 import {
 	ListClientsResultSchema,
@@ -16,7 +17,7 @@ import {
 	OwnerApiRecordsDeletedSchema,
 	OwnerApiSessionSchema,
 } from "@vaultwire/protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 /** A CSRF state as the server gives it. `index` makes each one different. */
 function state(index = 0): string {
@@ -84,16 +85,70 @@ describe("console API client", () => {
 		for (const body of [
 			{ clients: [] },
 			{ clients: [{ client_id: "a" }], next_cursor: null },
-			{ ...PAGE, extra: true },
+			{ clients: "none", next_cursor: null, extra: true },
 			null,
 			"text",
 		]) {
 			const { api } = server(() => json(body));
+			// The server answered with JSON of another contract: the versions differ.
 			expect(await api.read("/clients", ListClientsResultSchema)).toEqual({
 				ok: false,
-				failure: { kind: "unexpected", status: 200 },
+				failure: { kind: "mismatch", status: 200 },
 			});
 		}
+	});
+
+	it("accepts a field that the schema does not know and drops it", async () => {
+		const session = {
+			service: { host: "service.test", worker_version: "1.2.3" },
+			memory_enabled: true,
+		};
+		const known = OwnerApiSessionSchema.safeParse(session);
+		// The fixture is a valid session. The test is about the added fields only.
+		expect(known.success).toBe(true);
+		const { api } = server(() =>
+			json({
+				service: { ...session.service, region: "synthetic" },
+				memory_enabled: true,
+				added_later: [1, 2],
+			}),
+		);
+		expect(await api.read("/session", OwnerApiSessionSchema)).toEqual({
+			ok: true,
+			data: session,
+		});
+		const nested = server(() =>
+			json({
+				clients: [],
+				next_cursor: null,
+				paging: { total: 0 },
+			}),
+		);
+		expect(await nested.api.read("/clients", ListClientsResultSchema)).toEqual({
+			ok: true,
+			data: PAGE,
+		});
+		// A known field keeps its strict check next to an unknown field.
+		expect(
+			parseAnswer(OwnerApiSessionSchema, {
+				...session,
+				memory_enabled: "yes",
+				more: 1,
+			}),
+		).toBeNull();
+		expect(parseAnswer(OwnerApiDoneSchema, { ok: true, receipt: "r" })).toEqual(
+			{ data: { ok: true } },
+		);
+	});
+
+	it("reports an error code that the contract does not have as a version difference", async () => {
+		const { api } = server(() =>
+			json({ code: "quota_exceeded", message: "A newer refusal" }, 409),
+		);
+		expect(await api.read("/clients", ListClientsResultSchema)).toEqual({
+			ok: false,
+			failure: { kind: "mismatch", status: 409 },
+		});
 	});
 
 	it("gets a new state before each change and sends it in the header", async () => {
@@ -129,7 +184,7 @@ describe("console API client", () => {
 		const { api, seen } = server(() => json({ csrf: "not-a-uuid" }));
 		expect(
 			await api.change("/clients/a/revoke", {}, OwnerApiDoneSchema),
-		).toEqual({ ok: false, failure: { kind: "unexpected", status: 200 } });
+		).toEqual({ ok: false, failure: { kind: "mismatch", status: 200 } });
 		expect(seen).toHaveLength(1);
 	});
 
@@ -162,56 +217,30 @@ describe("console API client", () => {
 		]);
 	});
 
-	it("tries a change one more time when another tab replaced the state", async () => {
-		for (const [code, schema, done] of [
-			["csrf_rejected", OwnerApiDoneSchema, { ok: true }],
-			["form_used", OwnerApiRecordsDeletedSchema, { deleted: 1 }],
-			[
-				"import_form_used",
-				OwnerApiImportResultSchema,
-				{
-					counts: {
-						published_project: 1,
-						published_general: 0,
-						duplicate: 0,
-						retired: 0,
-						discarded: 0,
-					},
-				},
-			],
+	it("never sends a change a second time after a refused state, and reports an unknown result", async () => {
+		// The browser can send a request again after its connection dropped. The server then
+		// refuses the used state, although the first request ran. The refusal proves nothing.
+		for (const [path, code] of [
+			["/exports", "csrf_rejected"],
+			["/blob-gc", "csrf_rejected"],
+			["/clients/a/remove", "csrf_rejected"],
+			["/memory/records/delete", "form_used"],
+			["/memory/import/publish", "import_form_used"],
 		] as const) {
-			let changes = 0;
-			const { api, seen } = server((entry) => {
-				if (entry.url.endsWith("/csrf")) return json({ csrf: state() });
-				changes += 1;
-				return changes === 1
-					? json({ code, message: "The state is not valid" }, 403)
-					: json(done);
+			const { api, seen } = server((entry) =>
+				entry.url.endsWith("/csrf")
+					? json({ csrf: state() })
+					: json({ code, message: "The state is not valid" }, 403),
+			);
+			expect(await api.change(path, {}, OwnerApiDoneSchema), path).toEqual({
+				ok: false,
+				failure: { kind: "unknown" },
 			});
-			expect(await api.change("/change", {}, schema as never), code).toEqual({
-				ok: true,
-				data: done,
-			});
-			expect(seen).toHaveLength(4);
+			expect(
+				seen.map((entry) => entry.url),
+				path,
+			).toEqual(["/owner/api/v1/csrf", `/owner/api/v1${path}`]);
 		}
-	});
-
-	it("reports a second state refusal and does not try again", async () => {
-		const { api, seen } = server((entry) =>
-			entry.url.endsWith("/csrf")
-				? json({ csrf: state() })
-				: json({ code: "csrf_rejected", message: "Invalid CSRF" }, 403),
-		);
-		expect(await api.change("/blob-gc", {}, OwnerApiDoneSchema)).toEqual({
-			ok: false,
-			failure: {
-				kind: "refused",
-				status: 403,
-				code: "csrf_rejected",
-				message: "Invalid CSRF",
-			},
-		});
-		expect(seen).toHaveLength(4);
 	});
 
 	it("reports a refusal with its code, message and limit", async () => {
@@ -311,6 +340,19 @@ describe("console API client", () => {
 				() =>
 					json({ code: "unavailable", message: "Service unavailable" }, 503),
 			],
+			[
+				"outage with a code that the contract does not have",
+				() => json({ code: "storage_degraded", message: "New" }, 503),
+			],
+			[
+				"collection outage that can follow a committed batch",
+				() =>
+					json({ kind: "blob_gc_unavailable", retry_after_seconds: 1 }, 503),
+			],
+			[
+				"5xx with a code that is a 4xx refusal in the contract",
+				() => json({ code: "stale_revision", message: "Late" }, 500),
+			],
 			["success with another body", () => json({ done: "yes" })],
 		];
 		for (const [label, answer] of answers) {
@@ -329,6 +371,8 @@ describe("console API client", () => {
 	it("keeps a refusal that comes from a check before the change", async () => {
 		for (const [status, code] of [
 			[503, "oauth_cleanup_unavailable"],
+			[507, "import_capacity"],
+			[412, "client_changed"],
 			[409, "client_removal_blocked"],
 			[412, "stale_revision"],
 			[400, "invalid_form"],
@@ -354,6 +398,11 @@ describe("console API client", () => {
 		expect(await html.api.read("/clients", ListClientsResultSchema)).toEqual({
 			ok: false,
 			failure: { kind: "unexpected", status: 200 },
+		});
+		const noCode = server(() => json({ error: "no" }, 500));
+		expect(await noCode.api.read("/clients", ListClientsResultSchema)).toEqual({
+			ok: false,
+			failure: { kind: "unexpected", status: 500 },
 		});
 		const bad = server(() => json(["no"], 500));
 		expect(await bad.api.read("/clients", ListClientsResultSchema)).toEqual({
@@ -403,15 +452,176 @@ function sharedLocks(): ChangeLocks & { names: string[] } {
 	const names: string[] = [];
 	return {
 		names,
-		/** Run `work` after each earlier holder ended. */
-		request<T>(name: string, work: () => Promise<T>): Promise<T> {
+		/** Run `work` after each earlier holder ended. An abort during the wait rejects. */
+		request(name, options, work) {
 			names.push(name);
-			const run = line.then(work);
-			line = run.catch(() => undefined);
+			const turn = line;
+			const run = new Promise<void>((resolve, reject) => {
+				/** Leave the line: the browser rejects the request and never runs the work. */
+				const leave = () => reject(new DOMException("Aborted", "AbortError"));
+				options.signal.addEventListener("abort", leave);
+				void turn.then(() => {
+					if (options.signal.aborted) return;
+					options.signal.removeEventListener("abort", leave);
+					work().then(resolve, reject);
+				});
+			});
+			line = Promise.all([turn, run.catch(() => undefined)]);
 			return run;
 		},
 	};
 }
+
+/** Short limits for a test of the waits. */
+const FAST = {
+	lockWait: 60,
+	waitNotice: 15,
+	stateTimeLimit: 40,
+	changeTimeLimit: 40,
+};
+
+/** A fetch double that never answers and ends when the request stops, as fetch does. */
+function hungFetch(seen: string[], hang: (url: string) => boolean) {
+	return ((url: string | URL | Request, init?: RequestInit) => {
+		seen.push(String(url));
+		if (!hang(String(url)))
+			return Promise.resolve(
+				String(url).endsWith("/csrf")
+					? json({ csrf: state() })
+					: json({ ok: true }),
+			);
+		return new Promise<Response>((_resolve, reject) => {
+			init?.signal?.addEventListener("abort", () =>
+				reject(new DOMException("Aborted", "AbortError")),
+			);
+		});
+	}) as typeof fetch;
+}
+
+describe("console API client limits", () => {
+	it("reports a refused browser lock as a change that was not sent", async () => {
+		for (const refuse of [
+			() => Promise.reject(new DOMException("No lock", "SecurityError")),
+			() => {
+				throw new DOMException("No lock", "SecurityError");
+			},
+		]) {
+			const seen: string[] = [];
+			const api = createConsoleApi(
+				hungFetch(seen, () => false),
+				{ request: refuse },
+				FAST,
+			);
+			expect(await api.change("/exports", {}, OwnerApiDoneSchema)).toEqual({
+				ok: false,
+				failure: { kind: "not_sent", reason: "lock" },
+			});
+			expect(seen).toEqual([]);
+			// The next change of the tab is not behind the failed one.
+			expect(await api.change("/exports", {}, OwnerApiDoneSchema)).toEqual({
+				ok: false,
+				failure: { kind: "not_sent", reason: "lock" },
+			});
+		}
+	});
+
+	it("sends a change without the browser lock when the browser has none", async () => {
+		const seen: string[] = [];
+		const api = createConsoleApi(
+			hungFetch(seen, () => false),
+			undefined,
+			FAST,
+		);
+		expect(await api.change("/exports", {}, OwnerApiDoneSchema)).toEqual({
+			ok: true,
+			data: { ok: true },
+		});
+		expect(api.onWaiting).toBeUndefined();
+	});
+
+	it("stops the wait for a change of another tab, says that it waits, and sends nothing", async () => {
+		const locks = sharedLocks();
+		const hungSeen: string[] = [];
+		// The other tab holds the lock with a change request that never ends.
+		const other = createConsoleApi(
+			hungFetch(hungSeen, (url) => url.endsWith("/blob-gc")),
+			locks,
+			{ ...FAST, changeTimeLimit: 100_000 },
+		);
+		void other.change("/blob-gc", {}, OwnerApiDoneSchema);
+		const seen: string[] = [];
+		const api = createConsoleApi(
+			hungFetch(seen, () => false),
+			locks,
+			FAST,
+		);
+		const waits = vi.fn();
+		const remove = api.onWaiting?.(waits);
+		const started = Date.now();
+		expect(await api.change("/exports", {}, OwnerApiDoneSchema)).toEqual({
+			ok: false,
+			failure: { kind: "not_sent", reason: "busy" },
+		});
+		expect(Date.now() - started).toBeLessThan(2_000);
+		expect(waits).toHaveBeenCalledTimes(1);
+		expect(seen).toEqual([]);
+		remove?.();
+		await api.change("/exports", {}, OwnerApiDoneSchema);
+		expect(waits).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not say that it waits when the lock is free", async () => {
+		const api = createConsoleApi(
+			hungFetch([], () => false),
+			sharedLocks(),
+			FAST,
+		);
+		const waits = vi.fn();
+		api.onWaiting?.(waits);
+		await api.change("/exports", {}, OwnerApiDoneSchema);
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(waits).not.toHaveBeenCalled();
+	});
+
+	it("ends a state request that hangs as a failure before the change", async () => {
+		const seen: string[] = [];
+		const api = createConsoleApi(
+			hungFetch(seen, (url) => url.endsWith("/csrf")),
+			sharedLocks(),
+			FAST,
+		);
+		expect(await api.change("/exports", {}, OwnerApiDoneSchema)).toEqual({
+			ok: false,
+			failure: { kind: "offline" },
+		});
+		expect(seen).toEqual(["/owner/api/v1/csrf"]);
+	});
+
+	it("ends a change request that hangs with an unknown result and frees the lock", async () => {
+		const locks = sharedLocks();
+		const seen: string[] = [];
+		const api = createConsoleApi(
+			hungFetch(seen, (url) => url.endsWith("/exports")),
+			locks,
+			FAST,
+		);
+		// The change left the browser. The time limit does not say that nothing changed.
+		expect(await api.change("/exports", {}, OwnerApiDoneSchema)).toEqual({
+			ok: false,
+			failure: { kind: "unknown" },
+		});
+		expect(seen).toHaveLength(2);
+		const next = createConsoleApi(
+			hungFetch([], () => false),
+			locks,
+			FAST,
+		);
+		expect(await next.change("/blob-gc", {}, OwnerApiDoneSchema)).toEqual({
+			ok: true,
+			data: { ok: true },
+		});
+	});
+});
 
 describe("console API client in two tabs of one browser", () => {
 	it("puts the changes of both tabs in one line with the browser lock, so no state is replaced", async () => {
@@ -436,7 +646,7 @@ describe("console API client in two tabs of one browser", () => {
 		expect(new Set(locks.names)).toEqual(new Set([CHANGE_LOCK]));
 	});
 
-	it("without the lock, sends each change at most two times and loses none without a report", async () => {
+	it("without the lock, sends each change one time and reports a replaced state as unknown", async () => {
 		const browser = browserServer();
 		const one = createConsoleApi(
 			browser.fetchOf("A") as typeof fetch,
@@ -450,25 +660,20 @@ describe("console API client in two tabs of one browser", () => {
 			one.change("/clients/a/rename", { name: "A" }, OwnerApiDoneSchema),
 			two.change("/clients/b/rename", { name: "B" }, OwnerApiDoneSchema),
 		]);
-		// The two tabs replaced the state of each other: the trace has one refusal or more.
+		// The two tabs replaced the state of each other: the trace has one refusal.
 		expect(browser.steps).toContain("A change refused");
-		for (const tab of ["A", "B"]) {
-			const sent = browser.steps.filter((step) =>
-				step.startsWith(`${tab} change`),
-			);
-			expect(sent.length).toBeLessThanOrEqual(2);
-		}
-		// Each change ran one time, or its tab got the refusal that says that nothing changed.
+		for (const tab of ["A", "B"])
+			expect(
+				browser.steps.filter((step) => step.startsWith(`${tab} change`)),
+			).toHaveLength(1);
+		// No change ran two times. A refused tab reads the facts again: it does not send again.
 		results.forEach((result, index) => {
 			const path = index === 0 ? "A/clients/a/rename" : "B/clients/b/rename";
 			const ran = browser.done.filter((entry) => entry === path).length;
 			if (result.ok) expect(ran).toBe(1);
 			else {
 				expect(ran).toBe(0);
-				expect(result.failure).toMatchObject({
-					kind: "refused",
-					code: "csrf_rejected",
-				});
+				expect(result.failure).toEqual({ kind: "unknown" });
 			}
 		});
 		expect(results.some((result) => result.ok)).toBe(true);

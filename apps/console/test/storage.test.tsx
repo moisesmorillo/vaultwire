@@ -158,16 +158,38 @@ describe("storage screen", () => {
 		expect(allByRole("alert")).toHaveLength(0);
 	});
 
-	it("says that marks remain when the batch is refused, as text and not as raw JSON", async () => {
-		const server = fakeServer();
-		server.onChange("/blob-gc", () => refused("blob_gc_unavailable", 503));
-		await mount("/owner/blob-gc", { server });
-		await click(byRole("button", "Confirm or continue blob collection"));
-		expect(byRole("alert").textContent).toBe(
-			"Blob collection is not available now. Marks remain. Try again in a moment.",
-		);
-		expect(mainText()).not.toContain("{");
-	});
+	it.each([
+		["the collection outage", () => refused("blob_gc_unavailable", 503)],
+		["a refused state", () => refused("csrf_rejected", 403)],
+		["an outage with another code", () => refused("unavailable", 503)],
+	])(
+		"does not offer a new batch after %s, because the batch possibly ran, until a read succeeds",
+		async (_label, answer) => {
+			const server = fakeServer();
+			server.onChange("/blob-gc", answer);
+			await mount("/owner/blob-gc", { server, pollInterval: 40 });
+			// The inventory read after the change fails.
+			server.onRead("/blob-gc", () => failed({ kind: "offline" }));
+			const start = "Confirm or continue blob collection";
+			await click(byRole("button", start));
+			const alert = byRole("alert").textContent ?? "";
+			expect(alert).toContain(
+				"The console did not get the result of this change. The change is possibly complete.",
+			);
+			expect(alert).not.toContain("Try again");
+			expect(mainText()).not.toContain("{");
+			expect(blocked(byRole("button", start))).toBe(true);
+			await click(byRole("button", start));
+			expect(server.changes).toHaveLength(1);
+			server.onRead("/blob-gc", blobGc());
+			for (let turn = 0; turn < 40; turn += 1) {
+				if (!blocked(byRole("button", start))) break;
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				await settle();
+			}
+			expect(blocked(byRole("button", start))).toBe(false);
+		},
+	);
 
 	it("says that the result is unknown when no answer arrived for the batch", async () => {
 		const server = fakeServer();

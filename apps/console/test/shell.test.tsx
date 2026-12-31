@@ -25,6 +25,61 @@ function navNames(): string[] {
 	return allByRole("link", undefined, byRole("navigation")).map(nameOf);
 }
 
+describe("console frame messages", () => {
+	it("says that a change waits for a change of another tab", async () => {
+		const server = fakeServer();
+		let waits: (() => void) | undefined;
+		/** Keep the listener, as the real client does. */
+		server.api.onWaiting = (listener) => {
+			waits = listener;
+			return () => undefined;
+		};
+		await mount("/owner/exports", { server });
+		expect(waits).toBeDefined();
+		waits?.();
+		await settle();
+		expect(byRole("status").textContent).toBe(
+			"A change in another tab of this browser runs now. Your change waits for it.",
+		);
+	});
+
+	it("reads the session facts again when the first read gives no answer", async () => {
+		const server = fakeServer();
+		let reads = 0;
+		// The first read never ends. The time limit must end it, and the retry must run.
+		server.onRead("/session", () => {
+			reads += 1;
+			return reads === 1 ? new Promise<object>(() => undefined) : session();
+		});
+		await mount("/owner/memory", {
+			server,
+			sessionRetry: 20,
+			sessionTimeLimit: 40,
+		});
+		expect(server.reads).toEqual(["/session"]);
+		for (let turn = 0; turn < 60 && reads < 2; turn += 1)
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		await settle();
+		expect(reads).toBe(2);
+		// The facts arrived, so the memory screen reads its data.
+		expect(server.reads).toContain("/memory");
+	});
+
+	it("says that the versions differ when the session answer has another contract", async () => {
+		const server = fakeServer();
+		server.onRead("/session", () => failed({ kind: "mismatch", status: 200 }));
+		await mount("/owner/clients", { server, sessionRetry: 20 });
+		const banner = byRole("status", /different versions/);
+		expect(banner.textContent).toContain(
+			"The console and the server have different versions. Reload the page to get the current console.",
+		);
+		expect(byRole("button", "Reload the page", banner)).toBeTruthy();
+		await new Promise((resolve) => setTimeout(resolve, 120));
+		// A retry cannot change the version, so the console does not read again by itself.
+		expect(server.reads.filter((path) => path === "/session")).toHaveLength(1);
+	});
+});
+
 describe("console frame", () => {
 	it("lists each screen that exists and marks the current one", async () => {
 		await mount("/owner/clients");

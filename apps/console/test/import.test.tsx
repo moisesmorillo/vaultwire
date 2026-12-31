@@ -267,7 +267,6 @@ describe("memory import screen", () => {
 			{},
 			"Select 1 to 25 items and confirm general memory separately.",
 		],
-		["import_form_used", 403, {}, "This form expired or was already used."],
 		["import_suspended", 409, {}, "The project is suspended. Nothing changed."],
 		[
 			"import_changed",
@@ -297,6 +296,24 @@ describe("memory import screen", () => {
 			expect(server.reads.length).toBe(reads + 1);
 		},
 	);
+
+	it("does not say that nothing changed after a refused state of a publication", async () => {
+		const server = previewServer();
+		// The publication ran. The browser sent it again, and the server refused the used state.
+		server.onChange("/memory/import/publish", () =>
+			refused("import_form_used", 403),
+		);
+		await open(server);
+		await preview(0);
+		await click(byRole("button", "Confirm import"));
+		expect(server.changes.map((change) => change.path)).toEqual([
+			"/memory/import/preview",
+			"/memory/import/publish",
+		]);
+		expect(byRole("alert").textContent).toContain(
+			"The change is possibly complete.",
+		);
+	});
 
 	it("says why the preview was refused and reads the list again", async () => {
 		const server = previewServer();

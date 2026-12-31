@@ -23,6 +23,40 @@ export const LOAD_TIME_LIMIT = 20_000;
 /** Largest factor of the interval after repeated failed loads. */
 export const BACKOFF_MAX = 8;
 
+/** Order number of the last event that this page counted. */
+let sequence = 0;
+
+/**
+ * Give the next order number of this page. A load takes one when it starts, and a change with
+ * an unknown result takes one when it ends. A load with a larger number than a change started
+ * after that change ended, so its data shows what the change did.
+ */
+export function nextSequence(): number {
+	sequence += 1;
+	return sequence;
+}
+
+/**
+ * Run one load with a time limit. A load past `limit` milliseconds stops through `controller`
+ * and gives the offline failure. `load` must not throw.
+ */
+export function boundedLoad<T>(
+	load: (signal: AbortSignal) => Promise<ApiResult<T>>,
+	controller: AbortController,
+	limit: number = LOAD_TIME_LIMIT,
+): Promise<ApiResult<T>> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(() => {
+			controller.abort();
+			resolve({ ok: false, failure: { kind: "offline" } });
+		}, limit);
+		void load(controller.signal).then((result) => {
+			clearTimeout(timer);
+			resolve(result);
+		});
+	});
+}
+
 /** Parts that a poller needs. */
 export interface PollerOptions<T> {
 	/** Load the data of the screen. It must not throw. `signal` stops the request. */
@@ -43,6 +77,8 @@ export interface PollerOptions<T> {
 interface OpenLoad {
 	/** Stops the request. */
 	readonly controller: AbortController;
+	/** Order number of the start of the load. */
+	readonly sequence: number;
 	/** True when a later refresh asked for newer data, so this result must not show. */
 	superseded: boolean;
 	/** Settles when the load ended and its result was handled. `true` when its data shows. */
@@ -62,6 +98,11 @@ export class Poller<T> {
 		loading: false,
 		loadedAt: null,
 	};
+	/**
+	 * Order number of the start of the load that gave the data. `null` before the first data of
+	 * this poller: initial data from another poller has no number.
+	 */
+	dataSequence: number | null = null;
 	private readonly options: PollerOptions<T>;
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	private open: OpenLoad | null = null;
@@ -135,36 +176,32 @@ export class Poller<T> {
 		else this.schedule();
 	}
 
-	/** Load one time with the time limit. A load past the limit stops and gives a failure. */
-	private load(controller: AbortController): Promise<ApiResult<T>> {
-		const limit = this.options.timeLimit ?? LOAD_TIME_LIMIT;
-		return new Promise((resolve) => {
-			const timer = setTimeout(() => {
-				controller.abort();
-				resolve({ ok: false, failure: { kind: "offline" } });
-			}, limit);
-			void this.options.load(controller.signal).then((result) => {
-				clearTimeout(timer);
-				resolve(result);
-			});
-		});
+	/** Order number of the open load that can still show its data. `null` without one. */
+	get openSequence(): number | null {
+		return this.open && !this.open.superseded ? this.open.sequence : null;
 	}
 
 	/** Run one load and publish its states. */
 	private run(): Promise<boolean> {
 		const open: OpenLoad = {
 			controller: new AbortController(),
+			sequence: nextSequence(),
 			superseded: false,
 			done: Promise.resolve(false),
 		};
 		this.open = open;
 		this.publish({ ...this.state, loading: true });
-		open.done = this.load(open.controller).then((result) => {
+		open.done = boundedLoad(
+			(signal) => this.options.load(signal),
+			open.controller,
+			this.options.timeLimit,
+		).then((result) => {
 			this.open = null;
 			// A stopped poller shows nothing. A superseded result is older than the refresh that
 			// asked for new data, and that refresh runs next.
 			if (!this.running || open.superseded) return false;
 			this.errors = result.ok ? 0 : this.errors + 1;
+			if (result.ok) this.dataSequence = open.sequence;
 			this.publish(
 				result.ok
 					? {

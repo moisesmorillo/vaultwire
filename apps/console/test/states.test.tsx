@@ -34,6 +34,23 @@ const SCREENS = [
 ] as const;
 
 describe.each(SCREENS)("states of %s", (path, read, title) => {
+	it("says that the versions differ and offers a page reload when an answer has another contract", async () => {
+		const server = fakeServer();
+		server.onRead(read, () => failed({ kind: "mismatch", status: 200 }));
+		await mount(path, { server });
+		const alert = byRole("alert");
+		expect(alert.textContent).toContain(
+			"The console and the server have different versions",
+		);
+		expect(alert.textContent).toContain(
+			"Reload the page to get the current console.",
+		);
+		// The server answered, so the text must not say that it did not.
+		expect(alert.textContent).not.toContain("did not answer");
+		expect(byRole("button", "Reload the page", alert)).toBeTruthy();
+		expect(allByRole("button", "Try again", alert)).toHaveLength(0);
+	});
+
 	it("shows a loading state with the heading, then the data", async () => {
 		const server = fakeServer();
 		const held = gate();

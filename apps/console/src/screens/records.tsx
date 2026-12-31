@@ -72,7 +72,7 @@ export function RecordsScreen({ scope }: { scope: string | undefined }) {
 			signal,
 		),
 	);
-	const changes = useChanges(live);
+	const changes = useChanges(live, `records:${scope ?? ""}`);
 	const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
 	const [preview, setPreview] = useState<OwnerApiMemoryRecords | null>(null);
 	const view = live.state.data;

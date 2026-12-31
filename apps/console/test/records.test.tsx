@@ -271,11 +271,6 @@ describe("memory records screen", () => {
 	it.each([
 		["invalid_selection", 400, "Select from 1 through 64 memories."],
 		[
-			"form_used",
-			403,
-			"This form was already used or is too old, so it deleted nothing. Select the memories again.",
-		],
-		[
 			"project_suspended",
 			409,
 			"The project is suspended, so nothing was deleted. Resume the project to delete memories.",
@@ -301,6 +296,23 @@ describe("memory records screen", () => {
 			]);
 		},
 	);
+
+	it("does not say that it deleted nothing after a refused state of a deletion", async () => {
+		const server = previewServer();
+		// The deletion ran. The browser sent it again, and the server refused the used state.
+		server.onChange("/memory/records/delete", () => refused("form_used", 403));
+		await open(undefined, server);
+		const dialog = await preview(0);
+		await click(byRole("button", /^Delete 1 memory/, dialog));
+		expect(
+			server.changes.filter(
+				(change) => change.path === "/memory/records/delete",
+			),
+		).toHaveLength(1);
+		const alert = byRole("alert", undefined, byRole("dialog")).textContent;
+		expect(alert).toContain("The change is possibly complete.");
+		expect(alert).not.toContain("deleted nothing");
+	});
 
 	it("says why the preview was refused and reads the list again", async () => {
 		const server = fakeServer();

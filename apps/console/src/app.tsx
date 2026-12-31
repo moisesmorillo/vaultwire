@@ -4,6 +4,7 @@
  * @packageDocumentation
  */
 import type { ApiFailure, ConsoleApi } from "@console/api";
+import { ChangeStore } from "@console/changes";
 import { ConsoleContext, type ConsoleServices } from "@console/context";
 import { useMedia } from "@console/hooks";
 import {
@@ -11,6 +12,7 @@ import {
 	TranslatorContext,
 	useTranslator,
 } from "@console/i18n";
+import { boundedLoad, LOAD_TIME_LIMIT } from "@console/poller";
 import {
 	type Preferences,
 	readPreferences,
@@ -28,7 +30,7 @@ import { RecordsScreen } from "@console/screens/records";
 import { StorageScreen } from "@console/screens/storage";
 import { Shell } from "@console/shell";
 import type { TextKey } from "@console/texts";
-import { Button, FailureState, Heading, Skeleton } from "@console/ui";
+import { Button, FailureState, Heading, reload, Skeleton } from "@console/ui";
 import {
 	type OwnerApiSession,
 	OwnerApiSessionSchema,
@@ -65,6 +67,8 @@ export interface AppProps {
 	pollInterval?: number;
 	/** Milliseconds before the first new read of the session facts. Tests set their own value. */
 	sessionRetry?: number;
+	/** Most milliseconds of one read of the session facts. Tests set their own value. */
+	sessionTimeLimit?: number;
 }
 
 /** Read the route of the current URL. */
@@ -191,7 +195,9 @@ export function App(props: AppProps): JSX.Element {
 		[preferences.locale],
 	);
 
+	const changes = useMemo(() => new ChangeStore(), []);
 	const sessionRetry = props.sessionRetry ?? SESSION_RETRY;
+	const sessionTimeLimit = props.sessionTimeLimit ?? LOAD_TIME_LIMIT;
 	// `sessionAttempt` starts a new read: the timer, the retry button and a tab that shows again.
 	useEffect(() => {
 		if (session) return;
@@ -202,7 +208,13 @@ export function App(props: AppProps): JSX.Element {
 			if (live && document.visibilityState !== "hidden")
 				setSessionAttempt((count) => count + 1);
 		};
-		void api.read("/session", OwnerApiSessionSchema).then((result) => {
+		const controller = new AbortController();
+		// A read that hangs ends at the time limit, as a screen load does. The retry then runs.
+		void boundedLoad(
+			(signal) => api.read("/session", OwnerApiSessionSchema, signal),
+			controller,
+			sessionTimeLimit,
+		).then((result) => {
 			if (!live) return;
 			if (result.ok) {
 				sessionFailures.current = 0;
@@ -211,8 +223,10 @@ export function App(props: AppProps): JSX.Element {
 				return;
 			}
 			setSessionFailure(result.failure);
-			// A new sign-in is the only way to recover an ended session.
-			if (result.failure.kind === "session" || sessionRetry <= 0) return;
+			// A new sign-in is the only way to recover an ended session, and a page reload is the
+			// only way to get a console of the server version.
+			const final = ["session", "mismatch"].includes(result.failure.kind);
+			if (final || sessionRetry <= 0) return;
 			const factor = Math.min(2 ** sessionFailures.current, SESSION_RETRY_MAX);
 			sessionFailures.current += 1;
 			timer = setTimeout(again, sessionRetry * factor);
@@ -220,10 +234,11 @@ export function App(props: AppProps): JSX.Element {
 		});
 		return () => {
 			live = false;
+			controller.abort();
 			clearTimeout(timer);
 			document.removeEventListener("visibilitychange", again);
 		};
-	}, [api, session, sessionAttempt, sessionRetry]);
+	}, [api, session, sessionAttempt, sessionRetry, sessionTimeLimit]);
 
 	useEffect(() => {
 		const onPop = () => {
@@ -277,9 +292,18 @@ export function App(props: AppProps): JSX.Element {
 		return take;
 	}, []);
 
+	useEffect(
+		() =>
+			api.onWaiting?.(() =>
+				setToast({ id: Date.now(), text: translator.t("change.waiting") }),
+			),
+		[api, translator],
+	);
+
 	const services = useMemo<ConsoleServices>(
 		() => ({
 			api,
+			changes,
 			session,
 			route,
 			preferences,
@@ -296,6 +320,7 @@ export function App(props: AppProps): JSX.Element {
 		}),
 		[
 			api,
+			changes,
 			session,
 			route,
 			preferences,
@@ -317,6 +342,7 @@ export function App(props: AppProps): JSX.Element {
 	}, [translator, route.screen]);
 
 	const sessionEnded = sessionFailure?.kind === "session";
+	const sessionMismatch = sessionFailure?.kind === "mismatch";
 	return (
 		<TranslatorContext.Provider value={translator}>
 			<ConsoleContext.Provider value={services}>
@@ -331,12 +357,20 @@ export function App(props: AppProps): JSX.Element {
 						<>
 							{sessionFailure ? (
 								<div class="vw-banner" role="status">
-									<span class="vw-wrap">{translator.t("session.unknown")}</span>
+									<span class="vw-wrap">
+										{translator.t(
+											sessionMismatch ? "error.mismatch" : "session.unknown",
+										)}
+									</span>
 									<Button
 										class="vw-btn vw-btn--outline vw-push"
-										onClick={retrySession}
+										onClick={sessionMismatch ? reload : retrySession}
 									>
-										{translator.t("session.retry")}
+										{translator.t(
+											sessionMismatch
+												? "state.mismatch.reload"
+												: "session.retry",
+										)}
 									</Button>
 								</div>
 							) : null}

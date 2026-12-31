@@ -53,6 +53,7 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-links{display:flex;gap:9px;flex-wrap:wrap;margin:6px 0}
 .vw-links .vw-btn{max-width:100%;overflow-wrap:anywhere;text-align:left}
 .vw-tabs--section{margin-top:30px}
+@media (max-width:480px){.vw-tabs--section{gap:4px 12px;flex-wrap:wrap;overflow:visible}}
 .vw-records{border-block:1px solid var(--vw-hair)}
 .vw-record-choice{display:flex;gap:13px;align-items:start;cursor:pointer;min-width:0;flex:1}
 .vw-record-choice .vw-check{margin-top:3px}
