@@ -10,7 +10,7 @@ import {
 	OwnerSubjectSchema,
 } from "@protocol/schemas/auth";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
-import * as z from "zod";
+import { z } from "zod";
 
 /** UTF-8 byte length, the unit of every memory text limit. */
 function utf8Bytes(value: string): number {

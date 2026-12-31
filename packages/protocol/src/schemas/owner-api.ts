@@ -37,7 +37,7 @@ import {
 	MemoryRecordRefSchema,
 } from "@protocol/schemas/memory-owner";
 import { OwnerPreferencesSchema } from "@protocol/schemas/owner-preferences";
-import * as z from "zod";
+import { z } from "zod";
 
 /** Path prefix of every owner console API route. */
 export const OWNER_API_PREFIX = "/owner/api/v1";

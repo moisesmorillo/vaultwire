@@ -1,4 +1,4 @@
-import * as z from "zod";
+import { z } from "zod";
 
 /** Canonical HTTPS origin used as the OAuth issuer, resource, and service base. */
 export const ServiceOriginSchema = z

@@ -6,7 +6,7 @@
  * @packageDocumentation
  */
 import { ClientIdSchema, ClientKindSchema } from "@protocol/schemas/auth";
-import * as z from "zod";
+import { z } from "zod";
 
 /**
  * Bounds of the owner activity read. `pageEntries` is the largest page. `filterChars` is the

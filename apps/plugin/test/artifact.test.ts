@@ -109,7 +109,7 @@ describe("production plugin artifact", () => {
 		);
 		expect(styles).toContain(".vaultwire-ui .vw-btn:focus-visible");
 		expect(styles).toMatch(
-			/@media \(pointer:coarse\)\{[^@{]*\.vaultwire-ui \.vw-plug \.vw-link[^{]*\{min-height:var\(--vw-tap\)\}/,
+			/@media \(any-pointer:coarse\)\{[^@{]*\.vaultwire-ui \.vw-plug \.vw-link[^{]*\{min-height:var\(--vw-tap\)\}/,
 		);
 		expect(styles).toMatch(/@media \(prefers-reduced-motion:\s*reduce\)/);
 		// The plugin buttons take the height of the Obsidian controls (finding F9).
@@ -129,10 +129,10 @@ describe("production plugin artifact", () => {
 		const styles = readFileSync(resolve(outputDirectory, "styles.css"), "utf8");
 		// Touch: the 44 px rule has the specificity of the rule that sets the desktop height.
 		expect(styles).toMatch(
-			/@media \(pointer:coarse\)\{\.vaultwire-ui \.vw-plug \.vw-btn,\.vaultwire-ui \.vw-plug \.vw-tab,\.vaultwire-ui \.vw-plug \.vw-link,\.vaultwire-ui \.vw-plug \.vw-hero \.vw-actions \.vw-btn\{min-height:var\(--vw-tap\)\}\}/,
+			/@media \(any-pointer:coarse\)\{\.vaultwire-ui \.vw-plug \.vw-btn,\.vaultwire-ui \.vw-plug \.vw-tab,\.vaultwire-ui \.vw-plug \.vw-link,\.vaultwire-ui \.vw-plug \.vw-hero \.vw-actions \.vw-btn\{min-height:var\(--vw-tap\)\}\}/,
 		);
 		expect(
-			styles.indexOf("@media (pointer:coarse){.vaultwire-ui .vw-plug"),
+			styles.indexOf("@media (any-pointer:coarse){.vaultwire-ui .vw-plug"),
 		).toBeGreaterThan(
 			styles.indexOf(
 				".vaultwire-ui .vw-plug .vw-btn{min-height:var(--input-height",
@@ -222,7 +222,7 @@ describe("production plugin artifact", () => {
 		);
 		// Touch: the strong shape rule keeps the 44 px target.
 		const touch = rules.find((rule) =>
-			rule.conditions.includes("@media (pointer:coarse)"),
+			rule.conditions.includes("@media (any-pointer:coarse)"),
 		);
 		expect(touch?.selector).toBe(tab);
 		expect(touch?.declarations).toBe("min-height:var(--vw-tap)");

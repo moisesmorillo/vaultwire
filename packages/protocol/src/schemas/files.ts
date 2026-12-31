@@ -15,7 +15,7 @@ import {
 } from "@protocol/schemas/guides";
 import { PathSchema } from "@protocol/schemas/path";
 import { VaultIdSchema } from "@protocol/schemas/vault";
-import * as z from "zod";
+import { z } from "zod";
 
 /** Adds closed-object checks without changing canonical admission refinements. */
 const [firstAdmissionFailure, ...otherAdmissionFailures] =

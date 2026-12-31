@@ -15,7 +15,7 @@ import {
 	MemoryRoleSchema,
 } from "@protocol/schemas/memory";
 import { MemoryCandidateFields } from "@protocol/schemas/memory-candidate";
-import * as z from "zod";
+import { z } from "zod";
 
 /** The only scope of the owner console resource. It never appears in a vault or memory grant. */
 export const OwnerScopeSchema = z.enum(["owner:memory"]);

@@ -6,7 +6,7 @@
  * @packageDocumentation
  */
 import { MemoryIdSchema } from "@protocol/schemas/memory";
-import * as z from "zod";
+import { z } from "zod";
 
 /** Version of the candidate schema in this file. */
 export const MEMORY_CANDIDATE_SCHEMA_VERSION = 1;

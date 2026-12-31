@@ -4,7 +4,7 @@ import { MAX_NOTE_EDIT_IDENTITY_BYTES } from "@protocol/schemas/edits";
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { MAX_APPEND_UNDER_HEADING_ENCODED_BYTES } from "@protocol/schemas/limits";
 import { PathSchema } from "@protocol/schemas/path";
-import * as z from "zod";
+import { z } from "zod";
 
 /** SHA-256 digest for an empty byte sequence. */
 export const EMPTY_PAYLOAD_HASH =

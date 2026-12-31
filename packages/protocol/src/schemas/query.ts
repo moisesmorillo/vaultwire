@@ -6,7 +6,7 @@ import {
 	toAdditiveOutputJsonSchema,
 } from "@protocol/schemas/mcp";
 import { PathSchema } from "@protocol/schemas/path";
-import * as z from "zod";
+import { z } from "zod";
 
 /**
  * Fixed bounds of `query_notes` and `read_notes` (spec §8 "Structured queries").

@@ -42,6 +42,8 @@ import {
 	formatDuration,
 	formatInteger,
 	formatSpan,
+	formatUtcDay,
+	formatUtcTime,
 } from "@console/format";
 import { type Live, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
@@ -76,16 +78,6 @@ type Isolate = NonNullable<MeasurementResponse["worker_isolate"]>;
 
 /** A storage observation of a measurement response. */
 type StorageValue = MeasurementResponse["storage"]["database_bytes"];
-
-/** Give the UTC date of an instant as `2026-01-15`. The measured day is a UTC day. */
-function utcDay(instant: number): string {
-	return new Date(instant).toISOString().slice(0, 10);
-}
-
-/** Give the UTC time of an instant as `00:01`. */
-function utcTime(instant: number): string {
-	return new Date(instant).toISOString().slice(11, 16);
-}
 
 /** A registered client, as the client list of the owner has it. */
 type Known = ListClientsResult["clients"][number];
@@ -207,7 +199,7 @@ function Today({ view }: { view: MeasurementResponse }): JSX.Element {
 			label={
 				view.day_start === null
 					? translator.t("measure.today.unknown")
-					: translator.t("measure.today", { day: utcDay(view.day_start) })
+					: translator.t("measure.today", { day: formatUtcDay(view.day_start) })
 			}
 			metrics={facts.map((fact) => ({
 				label: fact.label,
@@ -536,9 +528,9 @@ function ClientsToday({ view, clients }: Day): JSX.Element {
 			{day === null || from === null || to === null
 				? translator.t("measure.window.unknown")
 				: translator.t("measure.window", {
-						day: utcDay(day),
-						from: utcTime(from),
-						to: utcTime(to),
+						day: formatUtcDay(day),
+						from: formatUtcTime(from),
+						to: formatUtcTime(to),
 					})}
 		</p>
 	);

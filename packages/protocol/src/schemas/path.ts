@@ -1,4 +1,4 @@
-import * as z from "zod";
+import { z } from "zod";
 
 /** Checks path byte length, segment count, separators, and control characters. */
 function isValidPath(path: string): boolean {

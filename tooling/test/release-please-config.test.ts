@@ -266,7 +266,7 @@ describe("Release Please configuration", () => {
 	it("runs release follow-ups without syncing compatibility data to a mutable release PR branch", () => {
 		const workflow = workflowText("release-please.yml");
 		expect(workflow).toContain(
-			"googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071",
+			"googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc",
 		);
 		expect(workflow).toContain(
 			"needs.release-please.outputs.plugin-created == 'true'",

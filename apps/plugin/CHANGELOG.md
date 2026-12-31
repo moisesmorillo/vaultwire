@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.9.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.8.0...vaultwire-v1.9.0) (2026-12-31)
+
+
+### Features
+
+* **plugin:** show the plugin version in the settings (OAB-127.17) ([d14662d](https://github.com/moisesmorillo/vaultwire/commit/d14662d06b9d50d46c6d79b84fadcc4a7d947b2e))
+
+
+### Bug Fixes
+
+* **plugin:** give the settings tabs equal parts at each width and one state shape (OAB-127.17) ([7e03e00](https://github.com/moisesmorillo/vaultwire/commit/7e03e00a073ff1176cc86e1f15c5b867e6e6b7be))
+* **plugin:** hold the tab shape against theme button rules and keep the tabs equal on a narrow phone (OAB-127.17) ([7968b1e](https://github.com/moisesmorillo/vaultwire/commit/7968b1e95bd59e27e69376bfbb89b33a71a26b29))
+
 ## [1.8.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.7.1...vaultwire-v1.8.0) (2026-12-31)
 
 

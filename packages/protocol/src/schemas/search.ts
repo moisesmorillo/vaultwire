@@ -1,7 +1,7 @@
 import { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 import { FileFailureSchema } from "@protocol/schemas/files";
 import { PathSchema } from "@protocol/schemas/path";
-import * as z from "zod";
+import { z } from "zod";
 
 /** Search failures assigned by the canonical Unicode query bounds. */
 export const SearchQueryFailureSchema = z.enum([

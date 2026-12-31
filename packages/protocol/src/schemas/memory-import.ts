@@ -8,7 +8,7 @@ import {
 	fitsMemoryCandidateText,
 	MemoryCandidateFields,
 } from "@protocol/schemas/memory-candidate";
-import * as z from "zod";
+import { z } from "zod";
 
 /** Most unexpired items in one bound project across all grants. */
 export const MEMORY_IMPORT_STAGED_MAX = 64;

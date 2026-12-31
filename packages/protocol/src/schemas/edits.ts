@@ -1,5 +1,5 @@
 import { FullTextContentSchema } from "@protocol/schemas/content";
-import * as z from "zod";
+import { z } from "zod";
 
 /**
  * Upper bound, in UTF-8 bytes, of the canonical JSON identity of one server-computed note edit.

@@ -1,15 +1,22 @@
 import { EpochSchema } from "@protocol/schemas/etag";
 import { PathSchema } from "@protocol/schemas/path";
-import * as z from "zod";
+import { z } from "zod";
 
 /** Maximum current files in one packed baseline manifest. */
 export const MAX_EXPORT_FILE_COUNT = 10_000;
 
-/** Accept one millisecond-precise UTC timestamp as the archive idempotency identity. */
+/**
+ * Accept one millisecond-precise UTC timestamp as the archive idempotency identity. A text that
+ * is not a date gives a parse failure: the canonical check runs also after the format check
+ * fails, so it must not throw for a date that has no ISO text.
+ */
 const UtcTimestampSchema = z
 	.string()
 	.datetime({ precision: 3 })
-	.refine((value) => new Date(value).toISOString() === value);
+	.refine((value) => {
+		const date = new Date(value);
+		return !Number.isNaN(date.getTime()) && date.toISOString() === value;
+	});
 
 /** Canonical manifest stored in `manifest.json` with exact current-file revisions. */
 export const ExportManifestSchema = z
