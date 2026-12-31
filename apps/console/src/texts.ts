@@ -165,6 +165,9 @@ export const TEXTS = defineCatalog(
 		"clients.total.active": "Active grants",
 		"clients.total.revoked": "Revoked grants",
 		"clients.total.cleanup": "Cleanup pending",
+		"clients.total.active.short": "Active",
+		"clients.total.revoked.short": "Revoked",
+		"clients.total.cleanup.short": "Cleanup",
 		"clients.help.active":
 			"A grant is the permission that you gave a client on the consent page. While a grant is active, the client can read and change your vault. Revoke the client to stop it.",
 		"clients.help.revoked":
@@ -228,13 +231,14 @@ export const TEXTS = defineCatalog(
 		"backups.schedule": "Export schedule",
 		"backups.last": "Last snapshot",
 		"backups.next": "Next run",
+		"backups.next.short": "Next",
 		"backups.retained": "Retained",
 		"backups.retained.one": "{count} snapshot",
 		"backups.retained.other": "{count} snapshots",
 		"backups.help.next":
 			"The service makes one export at the start of each hour, in UTC.",
 		"backups.help.retained":
-			"The service keeps each completed export for 15 days and then deletes it.",
+			"The count is each completed snapshot of the list. The storage removes the file of a snapshot after 15 days, but the snapshot stays in the list and in the count. The download of such a snapshot fails.",
 		"backups.completed": "Completed snapshots",
 		"backups.column.created": "Created UTC",
 		"backups.column.size": "Size",
@@ -674,6 +678,8 @@ export const TEXTS = defineCatalog(
 		"activity.newest": "Newest changes",
 		"activity.total.newest": "Newest change",
 		"activity.total.oldest": "Oldest change",
+		"activity.total.newest.short": "Newest",
+		"activity.total.oldest.short": "Oldest",
 		"activity.floor":
 			"This is the oldest change that the history keeps. Older changes are no longer kept.",
 		"activity.detail.title": "Change {seq}",
@@ -883,6 +889,9 @@ export const TEXTS = defineCatalog(
 			"clients.total.active": "Concesiones activas",
 			"clients.total.revoked": "Concesiones revocadas",
 			"clients.total.cleanup": "Limpiezas pendientes",
+			"clients.total.active.short": "Activas",
+			"clients.total.revoked.short": "Revocadas",
+			"clients.total.cleanup.short": "Pendientes",
 			"clients.help.active":
 				"Una concesión es el permiso que le diste a un cliente en la página de consentimiento. Mientras una concesión está activa, el cliente puede leer y cambiar tu bóveda. Revoca el cliente para detenerlo.",
 			"clients.help.revoked":
@@ -946,13 +955,14 @@ export const TEXTS = defineCatalog(
 			"backups.schedule": "Calendario de exportaciones",
 			"backups.last": "Última copia",
 			"backups.next": "Próxima ejecución",
+			"backups.next.short": "Próxima",
 			"backups.retained": "Conservadas",
 			"backups.retained.one": "{count} copia",
 			"backups.retained.other": "{count} copias",
 			"backups.help.next":
 				"El servicio crea una exportación al inicio de cada hora, en UTC.",
 			"backups.help.retained":
-				"El servicio conserva cada exportación completa durante 15 días y después la elimina.",
+				"El número cuenta cada copia completa de la lista. El almacenamiento elimina el archivo de una copia después de 15 días, pero la copia sigue en la lista y en el número. La descarga de esa copia falla.",
 			"backups.completed": "Copias completas",
 			"backups.column.created": "Creada (UTC)",
 			"backups.column.size": "Tamaño",
@@ -1407,6 +1417,8 @@ export const TEXTS = defineCatalog(
 			"activity.newest": "Cambios más recientes",
 			"activity.total.newest": "Cambio más reciente",
 			"activity.total.oldest": "Cambio más antiguo",
+			"activity.total.newest.short": "Más reciente",
+			"activity.total.oldest.short": "Más antiguo",
 			"activity.floor":
 				"Este es el cambio más antiguo que conserva el historial. Los cambios anteriores ya no se conservan.",
 			"activity.detail.title": "Cambio {seq}",

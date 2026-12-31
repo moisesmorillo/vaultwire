@@ -79,6 +79,8 @@ export const LISTS_CSS = `.vw-table--rows .vw-cell-head{text-align:left;font-wei
 .vw-metrics{position:relative;grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
 .vw-metric{position:static;gap:1px;padding:8px 4px 9px var(--vw-cell-x)}
 .vw-metric dt{font-size:var(--vw-text-xs);line-height:1.2}
-.vw-metric-value{font-size:var(--vw-text-lg)}
+.vw-metric-value{font-size:var(--vw-text-md);letter-spacing:-.01em}
+.vw-metric .vw-tip-btn.vw-focusable{width:22px;height:22px}
+.vw-metric .vw-tip-btn.vw-focusable:after{inset:-11px}
 .vw-metrics+.vw-note{margin:6px 0 4px;font-size:var(--vw-text-xs)}
 .vw-metrics .vw-tip-text{top:100%;left:var(--vw-cell-x);right:var(--vw-cell-x);width:auto;max-width:none}}`;

@@ -124,7 +124,7 @@ Each theme gives one lowercase `#rrggbb` value for each of eleven roles. Each ro
 | --- | --- |
 | `bg` | Page background |
 | `side` | Sidebar tint and the hero gradient |
-| `panel` | Raised surface: dialog, selected control, inspector |
+| `panel` | Raised surface: dialog, selected control |
 | `fg` | Main text. Also the fill of the primary button |
 | `muted` | Secondary text, and the source of the control border |
 | `accent` | Focus ring, selection, links |
@@ -201,8 +201,8 @@ The console has a fixed glass sidebar (`clamp(212px, 17.5vw, 274px)`) and one co
 
 | Width | Change |
 | --- | --- |
-| 1050 px and below | The sidebar becomes a drawer. A list with an inspector column becomes one column |
-| 700 px and below | Page padding 16 px, header 56 px, smaller headings, stat grids in two columns. A row table shows each row as a card of two lines, a metric row shows each metric as one line, and a detail window fills the screen |
+| 1050 px and below | The sidebar becomes a drawer |
+| 700 px and below | Page padding 16 px, header 56 px, smaller headings, stat grids in two columns. A row table shows each row as a card of two lines, a metric row shows its metrics in one row of equal columns, and a detail window fills the screen |
 | 370 px and below | The smallest heading sizes |
 
 Some screens add 1180, 860, 740 and 480 px for their own grids. Where a control shows only on hover, a coarse pointer gets the rules of a narrow window.
@@ -279,9 +279,8 @@ Quiet by default: a plain button has no fill and no border.
 - **Table** (`.vw-table`): no outer border. Hairline between rows, head text at 13 px in `muted`, a selected row on `wash`.
 - **Stat** (`.vw-stat`): a label and a value of 22 px in a grid with a hairline above and below. It is not a card.
 - **Row table** (`.vw-table--rows`): the table of a list. See the Row Card Rule.
-- **Metric row** (`.vw-metrics`): the facts above a table. Each metric has a label, a value of 22 px and a short note. A date shows its age as the value and the exact time as the note. Help text shows on request, with the pointer, the focus or a touch (`.vw-tip`). It is a quiet row with a hairline above and below, not a grid of cards. On a phone each metric is one line, with the label at the left and the value at the right.
-- **Paging control** (`.vw-paging`): "Previous", "Next" and the row count of a page (50 or 100). A direction without a page shows as a blocked button.
-- **Inspector** (`.vw-inspector`): a detail column beside a list, sticky, on `panel`. The console lists do not use it: see the Detail Window Rule.
+- **Metric row** (`.vw-metrics`): the facts above a table. Each metric has a label, a value of 22 px and a short note. A date shows its age as the value and the exact time as the note. Help text shows on request, with the pointer, the focus or a touch (`.vw-tip`). It is a quiet row with a hairline above and below, not a grid of cards. On a phone the metrics share one row of equal columns, with a small label above the value. A metric can have a short label for that row. The help text of a phone shows below the complete row, so it covers no help button.
+- **Paging control** (`.vw-paging`): "Previous", "Next" and the row count of a page (50 or 100). A direction without a page shows as a blocked button. On a phone the row count has its own line, so the two buttons stay on one line. After a step, the screen heading has the focus.
 - **State** (`.vw-state`) and **empty line** (`.vw-empty`): the loading, empty and error forms of a screen.
 
 ### Layers

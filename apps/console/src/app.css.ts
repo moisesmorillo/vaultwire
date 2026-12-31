@@ -141,4 +141,6 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-table--stack .vw-num{text-align:left;white-space:normal}
 .vw-table--stack tr.is-selected{background:var(--vw-wash)}
 .vw-table--rows :is(th.vw-change,td.vw-who){width:auto;min-width:0}
-.vw-table--rows td.vw-when{white-space:nowrap}}`;
+.vw-table--rows td.vw-when{white-space:nowrap}
+.vw-fact-id{font:var(--vw-text-xs)/1.5 var(--vw-font-mono)}
+.vw-fact-id:before{content:'·';margin:0 6px}}`;

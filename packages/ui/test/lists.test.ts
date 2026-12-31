@@ -296,6 +296,13 @@ describe("metric cards", () => {
 		expect(declarationsOf(".vw-metric dt", PHONE)).toContain(
 			"font-size:var(--vw-text-xs)",
 		);
+		// The help button is smaller in a narrow column, and its target stays 44 px.
+		expect(declarationsOf(".vw-metric .vw-tip-btn.vw-focusable", PHONE)).toBe(
+			"width:22px;height:22px",
+		);
+		expect(
+			declarationsOf(".vw-metric .vw-tip-btn.vw-focusable:after", PHONE),
+		).toBe("inset:-11px");
 		// No phone rule puts the value beside the label.
 		expect(declarationsOf(".vw-metric dd", PHONE)).toBe("");
 		// The note of the totals is small text below the row.

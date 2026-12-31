@@ -81,8 +81,26 @@ describe("live updates", () => {
 		server.reads.length = 0;
 		await wait(3);
 		expect(server.reads).toEqual([]);
-		await setVisibility("visible");
+		// The load of the shown tab stays open, and the application sends no second load while
+		// one is open. So the interval cannot add a read to the count below on a slow machine.
+		const data = await server.api.read("/exports?limit=50", ANY_ANSWER);
+		server.reads.length = 0;
+		const held = gate();
+		server.onRead("/exports", held.answer);
+		Object.defineProperty(document, "visibilityState", {
+			value: "visible",
+			configurable: true,
+		});
+		await act(async () => {
+			document.dispatchEvent(new Event("visibilitychange"));
+			// The load starts in the event, before a timer can run.
+			expect(server.reads).toEqual(["/exports?limit=50"]);
+		});
+		await settle();
+		await wait(3);
 		expect(server.reads).toEqual(["/exports?limit=50"]);
+		if (data.ok) held.open(data.data);
+		await settle();
 	});
 
 	it("never sends a second load while one is open", async () => {

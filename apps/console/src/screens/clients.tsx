@@ -27,6 +27,7 @@ import {
 	Pager,
 	Row,
 	Skeleton,
+	screenTitle,
 	TableArea,
 } from "@console/ui";
 import {
@@ -412,7 +413,7 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 			{details.grants.length === 0 ? (
 				<p class="vw-empty">{translator.t("grants.empty")}</p>
 			) : (
-				<TableArea label={translator.t("grants.title")}>
+				<TableArea plain label={translator.t("grants.title")}>
 					<table class="vw-table vw-table--rows vw-table--plain">
 						<thead>
 							<tr>
@@ -522,6 +523,38 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 	);
 }
 
+/** Fewest characters of a short client id. */
+const SHORT_ID_SIZE = 6;
+
+/**
+ * Give a short id for each client whose name occurs more than one time in the page. The short
+ * id is the end of the client id, with as many characters as tell the clients of one name
+ * apart, and not fewer than {@link SHORT_ID_SIZE}. A client with a name of its own gets none.
+ */
+function shortIds(
+	clients: readonly OwnerClient[],
+): ReadonlyMap<string, string> {
+	const groups = new Map<string, string[]>();
+	for (const client of clients) {
+		const name = clientName(client);
+		groups.set(name, [...(groups.get(name) ?? []), client.client_id]);
+	}
+	const short = new Map<string, string>();
+	for (const ids of groups.values()) {
+		if (ids.length < 2) continue;
+		const longest = Math.max(...ids.map((id) => id.length));
+		let size = SHORT_ID_SIZE;
+		while (
+			size < longest &&
+			new Set(ids.map((id) => id.slice(-size))).size < ids.length
+		)
+			size += 1;
+		for (const id of ids)
+			short.set(id, id.length > size ? `…${id.slice(-size)}` : id);
+	}
+	return short;
+}
+
 /** The clients screen. */
 export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 	const { api, navigate } = useConsole();
@@ -605,6 +638,7 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 						clientId === undefined ||
 						(history.state as { opened?: boolean } | null)?.opened === true;
 					const replace = clientId !== undefined;
+					const short = shortIds(list.clients);
 					const previous = list.previous_cursor ?? null;
 					const previousRoute: ClientsRoute | null =
 						previous !== null
@@ -623,11 +657,13 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 								metrics={[
 									{
 										label: translator.t("clients.total.active"),
+										short: translator.t("clients.total.active.short"),
 										value: total((client) => client.active_grant_count),
 										help: translator.t("clients.help.active"),
 									},
 									{
 										label: translator.t("clients.total.revoked"),
+										short: translator.t("clients.total.revoked.short"),
 										value: total(
 											(client) =>
 												client.grant_count - client.active_grant_count,
@@ -636,6 +672,7 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 									},
 									{
 										label: translator.t("clients.total.cleanup"),
+										short: translator.t("clients.total.cleanup.short"),
 										value: total((client) => client.cleanup_pending_count),
 										help: translator.t("clients.help.cleanup"),
 									},
@@ -709,6 +746,12 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 																	{`${translator.t("clients.column.kind")}: `}
 																</span>
 																{kindText(translator, client.kind)}
+																{/* On a phone the id tells two clients with one name apart. */}
+																{short.has(client.client_id) ? (
+																	<span class="vw-only-phone vw-fact-id">
+																		{short.get(client.client_id)}
+																	</span>
+																) : null}
 															</td>
 															<td class="vw-fact vw-num">
 																<span class="vw-only-desk">
@@ -767,7 +810,7 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 									detail
 									icon={open ? clientIcon(open) : "key"}
 									onClose={close}
-									restore={() => findRow(clientId)}
+									restore={() => findRow(clientId) ?? screenTitle()}
 								>
 									{details === null ? (
 										<Skeleton />
