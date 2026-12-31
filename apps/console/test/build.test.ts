@@ -37,10 +37,9 @@ describe("console build", () => {
 		// The list pattern, the paging and the help texts of OAB-127.1 added about 10,000 characters, and the measurement history schemas about 3,000.
 		// The memory list of OAB-127.9 added about 10,000: the row menu, the project search, the import section, the record detail window and their texts in two languages.
 		// The corrections of OAB-127.9 and the Activity filters of OAB-127 brought the script to 343,748 characters.
-		// The measurement charts of OAB-127.5 added about 24,000 characters of drawing code and texts, and no dependency.
-		// The preferences and the Activity filters came after that. The script is 360,152 characters,
-		// and the bound is that size plus about 850.
-		expect(script.length).toBeLessThan(361_000);
+		// The measurement charts of OAB-127.5 added about 30,300 characters of drawing code and texts, and no dependency.
+		// The script is 374,033 characters, and the bound is that size plus about 950.
+		expect(script.length).toBeLessThan(375_000);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {
