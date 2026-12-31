@@ -1,4 +1,9 @@
-import { parseRoute, routeHref, rowsOf } from "@console/router";
+import {
+	isRetiredPath,
+	parseRoute,
+	routeHref,
+	rowsOf,
+} from "@console/router";
 import { describe, expect, it } from "vitest";
 
 describe("console routes", () => {
@@ -61,9 +66,15 @@ describe("console routes", () => {
 		expect(
 			parseRoute("/owner/memory/import", `?project=${"a".repeat(32)}`),
 		).toEqual({ screen: "import", project: "a".repeat(32) });
-		expect(parseRoute("/owner/appearance", "")).toEqual({
-			screen: "appearance",
-		});
+		expect(parseRoute("/owner/profile", "")).toEqual({ screen: "profile" });
+	});
+
+	it("opens the Profile for the retired Appearance URL, and names that URL as retired", () => {
+		expect(parseRoute("/owner/appearance", "")).toEqual({ screen: "profile" });
+		expect(routeHref({ screen: "profile" })).toBe("/owner/profile");
+		expect(isRetiredPath("/owner/appearance")).toBe(true);
+		expect(isRetiredPath("/owner/profile")).toBe(false);
+		expect(isRetiredPath("/owner/blob-gc")).toBe(false);
 	});
 
 	it("gives the overview the URL with the final slash and reads both forms", () => {
@@ -210,7 +221,7 @@ describe("console routes", () => {
 			{ screen: "records", scope: "general" },
 			{ screen: "records", scope: "general", record: "c".repeat(32) },
 			{ screen: "import", project: "b".repeat(32) },
-			{ screen: "appearance" },
+			{ screen: "profile" },
 		] as const;
 		for (const route of routes) {
 			const url = new URL(routeHref(route), "https://vault.example");

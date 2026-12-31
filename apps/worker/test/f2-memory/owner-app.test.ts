@@ -65,6 +65,7 @@ function assetPath(html: string, extension: "js" | "css"): string {
 const PAGES = [
 	"/owner/",
 	"/owner/appearance",
+	"/owner/profile",
 	"/owner/activity",
 	"/owner/activity?seq=7&folder=Synthetic",
 	"/owner/clients",

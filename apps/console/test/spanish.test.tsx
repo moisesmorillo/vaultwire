@@ -24,7 +24,7 @@ const SCREENS: readonly (readonly [string, readonly string[]])[] = [
 	[`/owner/memory/records?scope=${PROJECT_A}&record=${"1".repeat(32)}`, []],
 	[`/owner/memory/records?scope=${PROJECT_A}`, []],
 	[`/owner/memory/import?project=${PROJECT_A}`, []],
-	["/owner/appearance", []],
+	["/owner/profile", []],
 	["/owner/not-a-page", []],
 ];
 
@@ -125,7 +125,7 @@ describe("document title", () => {
 		["/owner/memory", "Memory"],
 		[`/owner/memory/records?scope=${PROJECT_A}`, "Memories"],
 		[`/owner/memory/import?project=${PROJECT_A}`, "Import"],
-		["/owner/appearance", "Appearance"],
+		["/owner/profile", "Profile"],
 		["/owner/not-a-page", "This page does not exist"],
 	])("names the screen of %s first", async (path, name) => {
 		await mount(path);
