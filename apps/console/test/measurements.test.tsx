@@ -188,7 +188,7 @@ describe("measurements screen", () => {
 	it("shows the numbers of today without a note about the kind of observation", async () => {
 		await mount("/owner/measurements");
 		expect(items("Today (UTC day)")).toEqual([
-			"REST requests 1.2k",
+			"REST requests 1.2K",
 			"MCP requests 290",
 			"Feed answer time (p95) 42 ms",
 			"Read slots in use 2 of 6",
@@ -385,7 +385,7 @@ describe("history charts", () => {
 		expect(requests.querySelector("pattern")).toBeTruthy();
 		expect(items("Series of Feed answer time by hour")).toEqual([
 			"95 of 100 answers, at most",
-			"Slowest answer",
+			"Up to the slowest answer",
 		]);
 	});
 
@@ -428,6 +428,36 @@ describe("history charts", () => {
 		]);
 		// The axis has a lane for that hour, named with the same bound.
 		expect(textOf(chart("Feed answer time by hour"))).toContain("above 30 s");
+	});
+
+	it("draws the slowest answer as a band from the p95 line up, not as a second line", async () => {
+		await mountCrafted();
+		const crafted = chart("Feed answer time by hour");
+		expect(crafted.querySelectorAll(".vw-chart-line.is-faint")).toHaveLength(0);
+		// One hour has a p95 of 50 ms and a slowest answer of 64 ms: one band. The slow hour has
+		// its p95 and its slowest answer above the last bound: both are in the lane, with no band.
+		expect(
+			crafted.querySelectorAll(".vw-chart-svg .vw-chart-band"),
+		).toHaveLength(1);
+		expect(
+			Array.from(
+				crafted.querySelectorAll(".vw-legend li"),
+				(entry) => entry.textContent,
+			),
+		).toEqual(["95 of 100 answers, at most", "Up to the slowest answer"]);
+	});
+
+	it("never draws the slowest answer below the p95 line", async () => {
+		await mountFilled("full");
+		const bands = Array.from(
+			chart("Feed answer time by hour").querySelectorAll(
+				".vw-chart-svg .vw-chart-band",
+			),
+		);
+		expect(bands.length).toBeGreaterThan(10);
+		// A band starts at the slowest answer and ends at the p95 line below it.
+		for (const band of bands)
+			expect(Number(band.getAttribute("height"))).toBeGreaterThan(0);
 	});
 
 	it("reads one hour with the keyboard: the last hour first, then each arrow moves one hour", async () => {
@@ -504,8 +534,8 @@ describe("history charts", () => {
 		});
 		await mount("/owner/measurements", { server });
 		expect(items("Requests by client")).toEqual([
-			"client-agent REST 0 · MCP 30 30",
-			"client-laptop REST 5 · MCP 0 5",
+			"Research agent with a long descriptive name REST 0 · MCP 30 30",
+			"Studio laptop REST 5 · MCP 0 5",
 			"Other clients REST 900 · MCP 0 900",
 		]);
 	});
@@ -533,20 +563,40 @@ describe("history charts", () => {
 });
 
 describe("storage", () => {
-	it("shows each size, and the reason of a size that the server does not know", async () => {
+	/** Widths of the drawn parts of the storage bars: the track, then the size. */
+	const widths = () =>
+		Array.from(
+			document.querySelectorAll(".vw-bars--storage .vw-bar rect"),
+			(bar) => bar.getAttribute("width"),
+		);
+
+	it("shows the database as a part of the limit that the server reports", async () => {
 		await mount("/owner/measurements");
 		expect(items("Storage")).toEqual([
-			"Database 48.0 MB",
+			"Database 48.0 MB of 2 GB",
 			"Attachments Unknown (storage error)",
 		]);
-		// One size alone has nothing to compare with, so no bar shows.
-		expect(document.querySelectorAll(".vw-bars--storage .vw-bar")).toHaveLength(
-			0,
-		);
+		// One bar: a track for the limit and the size on it. 48 MB of 2 GB is 2.4%.
+		expect(widths()).toEqual(["100%", "2.4%"]);
 	});
 
-	it("draws one bar for each size on one scale when the server knows both", async () => {
+	it("draws no bar for the attachments, which have no limit", async () => {
 		await mountWith((view) => {
+			view.storage.referenced_blob_bytes = {
+				status: "observed",
+				value: 12_000_000,
+			};
+		});
+		expect(items("Storage")).toEqual([
+			"Database 48.0 MB of 2 GB",
+			"Attachments 12.0 MB",
+		]);
+		expect(widths()).toEqual(["100%", "2.4%"]);
+	});
+
+	it("shows the sizes only, and no bar, for a server that reports no limit", async () => {
+		await mountWith((view) => {
+			delete view.storage.database_limit_bytes;
 			view.storage.referenced_blob_bytes = {
 				status: "observed",
 				value: 12_000_000,
@@ -556,29 +606,37 @@ describe("storage", () => {
 			"Database 48.0 MB",
 			"Attachments 12.0 MB",
 		]);
-		const widths = Array.from(
-			document.querySelectorAll(".vw-bars--storage .vw-bar rect"),
-			(bar) => bar.getAttribute("width"),
+		expect(document.querySelectorAll(".vw-bars--storage .vw-bar")).toHaveLength(
+			0,
 		);
-		expect(widths).toEqual(["100%", "25%"]);
+		expect(
+			textOf(document.querySelector(".vw-bars--storage") as Element),
+		).not.toMatch(/ of |limit/i);
 	});
 
-	it("says that the server reports no limit, and shows no invented one", async () => {
-		await mount("/owner/measurements");
-		expect(mainText()).toContain(
-			"The server reports no limit for these sizes.",
-		);
+	it("shows no bar for a database size that the server does not know", async () => {
+		await mountWith((view) => {
+			view.storage.database_bytes = {
+				status: "unknown",
+				reason: "storage_error",
+			};
+		});
+		expect(items("Storage")[0]).toBe("Database Unknown (storage error)");
+		expect(widths()).toEqual([]);
 	});
 });
 
 describe("clients of today", () => {
-	it("lists each client with its counts and the time between its feed requests", async () => {
+	/** The cells of each body row of the client table, as text. */
+	const rows = () =>
+		Array.from(document.querySelectorAll(".vw-table-wrap tbody tr"), (row) =>
+			Array.from(row.children, (cell) => textOf(cell)),
+		);
+
+	it("lists each client with its name, its counts and the time between its feed requests", async () => {
 		await mount("/owner/measurements");
 		const area = document.querySelector(".vw-table-wrap") as HTMLElement;
 		expect(area.getAttribute("aria-label")).toBe("Clients today");
-		// A scroll area without focus hides its columns from a keyboard user.
-		expect(area.tabIndex).toBe(0);
-		expect(area.getAttribute("role")).toBe("group");
 		expect(
 			Array.from(area.querySelectorAll("thead th"), (cell) => cell.textContent),
 		).toEqual([
@@ -589,28 +647,81 @@ describe("clients of today", () => {
 			"Last feed request",
 			"Time between feed requests",
 		]);
-		expect(
-			allByRole("row", undefined, area).map((row) =>
-				Array.from(row.children, (cell) => cell.textContent),
-			),
-		).toEqual([
+		// A phone shows the words "REST", "MCP" and "last request" in the second line of a card.
+		expect(rows()).toEqual([
 			[
-				"client-laptop",
-				"1.2k",
-				"0",
-				"1.2k",
-				"2026-01-15 11:59 UTC",
-				"4900–30200 ms",
+				"Studio laptop client-laptop",
+				"REST 1.2K",
+				"MCP 0",
+				"1.2K",
+				"last request 2026-01-15 11:59 UTC",
+				"5–30 s",
 			],
 			[
-				"client-agent",
-				"40",
-				"290",
+				"Research agent with a long descriptive name client-agent",
+				"REST 40",
+				"MCP 290",
 				"330",
-				"2026-01-15 11:58 UTC",
-				"unknown (out-of-order requests)",
+				"last request 2026-01-15 11:58 UTC",
+				"Unknown",
 			],
 		]);
+	});
+
+	it("uses the list pattern: a card of two lines on a phone and a table on a wide window", async () => {
+		await mount("/owner/measurements");
+		const table = document.querySelector(".vw-table-wrap table") as HTMLElement;
+		expect(table.classList.contains("vw-table--rows")).toBe(true);
+		expect(table.classList.contains("vw-table--stack")).toBe(false);
+		const row = table.querySelector("tbody tr") as HTMLElement;
+		// Line 1 has the icon of the client and its name. The name is not an identifier.
+		expect(row.querySelector(".vw-cell-head .vw-cell-title svg")).toBeTruthy();
+		expect(row.querySelector(".vw-cell-head .vw-mono")).toBeNull();
+		// Line 1 ends with the total, and line 2 has three facts. The interval shows on a wide
+		// window only.
+		expect(row.querySelectorAll(".vw-fact")).toHaveLength(3);
+		const cells = Array.from(row.children);
+		expect(cells[3]?.classList.contains("vw-cell-end")).toBe(true);
+		expect(cells[3]?.textContent).toBe("1.2K");
+		expect(
+			cells[5]?.firstElementChild?.classList.contains("vw-only-desk"),
+		).toBe(true);
+		expect(cells[4]?.querySelector(".vw-only-phone")?.textContent?.trim()).toBe(
+			"last request",
+		);
+		expect(cells[4]?.querySelector(".vw-only-desk")?.textContent?.trim()).toBe(
+			"2026-01-15",
+		);
+	});
+
+	it("shows the id of a client that the client list does not have, with the icon of an unknown client", async () => {
+		const server = fakeServer();
+		server.onRead("/clients", () => refused("unavailable", 503));
+		await mount("/owner/measurements", { server });
+		expect(rows().map((cells) => cells[0])).toEqual([
+			"client-laptop",
+			"client-agent",
+		]);
+	});
+
+	it("gives the exact milliseconds of the time between feed requests in a help text", async () => {
+		await mount("/owner/measurements");
+		await click(help("Time between feed requests, Studio laptop"));
+		expect(tip()).toBe(
+			"The shortest time between two feed requests of this client today was 4,900 ms. The longest time was 30,200 ms.",
+		);
+	});
+
+	it("says in a help text why an interval is unknown", async () => {
+		await mount("/owner/measurements");
+		await click(
+			help(
+				"Time between feed requests, Research agent with a long descriptive name",
+			),
+		);
+		expect(tip()).toBe(
+			"Some feed requests of this client arrived out of order, so the service cannot calculate this time.",
+		);
 	});
 
 	it("shows an interval without values as unknown", async () => {
@@ -618,10 +729,15 @@ describe("clients of today", () => {
 			const second = view.requests.clients[1];
 			if (second) second.poll_cadence_incomplete = false;
 		});
-		const area = document.querySelector(".vw-table-wrap") as HTMLElement;
-		expect(
-			allByRole("row", undefined, area)[1]?.lastElementChild?.textContent,
-		).toBe("unknown");
+		expect(rows()[1]?.at(-1)).toBe("Unknown");
+		await click(
+			help(
+				"Time between feed requests, Research agent with a long descriptive name",
+			),
+		);
+		expect(tip()).toBe(
+			"The service needs two feed requests of this client today to calculate this time.",
+		);
 	});
 
 	it("says that an empty list does not mean zero requests", async () => {
@@ -657,7 +773,7 @@ describe("diagnostics", () => {
 			"Coverage partial",
 			"Request data observed, fresh",
 			"Latency data observed, fresh",
-			"Latency samples kept 2k of 5k The daily limit removed older samples.",
+			"Latency samples kept 2K of 5K The daily limit removed older samples.",
 			"Sample window 2026-01-15 00:02 UTC to 2026-01-15 11:59 UTC",
 			"Server instance isolate-test The numbers below are of the instance that answered this page. They start again when the instance restarts.",
 			"Read slots 2 in use, 4 free, limit 6",
@@ -677,7 +793,7 @@ describe("diagnostics", () => {
 			delete (view as { worker_isolate?: unknown }).worker_isolate;
 		});
 		expect(pairs("Diagnostics").slice(5)).toEqual([
-			"Latency samples kept 2k of 2k The daily limit removed no sample.",
+			"Latency samples kept 2K of 2K The daily limit removed no sample.",
 			"Sample window 2026-01-15 00:02 UTC to 2026-01-15 11:59 UTC",
 			"Server instance Unknown",
 		]);
@@ -740,6 +856,8 @@ describe("help of the measurements", () => {
 			"Explain: Requests by client",
 			"Explain: Database",
 			"Explain: Attachments",
+			"Explain: Time between feed requests, Studio laptop",
+			"Explain: Time between feed requests, Research agent with a long descriptive name",
 		]);
 		expect(tip()).toBeNull();
 	});
@@ -847,6 +965,19 @@ describe("measurements in Spanish", () => {
 		).toBeTruthy();
 		await click(byRole("button", "Explicación: Solicitudes por hora"));
 		expect(tip()).toContain("Eso no significa cero solicitudes.");
+	});
+
+	it("shows the numbers with the decimal comma and the words of Spanish", async () => {
+		document.documentElement.lang = "es";
+		await mount("/owner/measurements");
+		expect(items("Hoy (día UTC)")[0]).toBe("Solicitudes REST 1,2 mil");
+		expect(items("Almacenamiento")[0]).toBe("Base de datos 48,0 MB de 2 GB");
+		const cells = Array.from(
+			document.querySelectorAll(".vw-table-wrap tbody tr:first-child > *"),
+			(cell) => textOf(cell),
+		);
+		expect(cells[1]).toBe("REST 1,2 mil");
+		expect(cells[5]).toBe("5–30 s");
 	});
 
 	it("shows the empty history in Spanish", async () => {

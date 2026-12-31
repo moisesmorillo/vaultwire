@@ -27,9 +27,11 @@ import { useConsole } from "@console/context";
 import {
 	DEVICE_TIME_ZONE,
 	formatBytes,
-	formatCount,
+	formatCompact,
 	formatDuration,
 	formatHour,
+	formatLimit,
+	formatSpan,
 	formatUtcDateTime,
 	formatWhole,
 } from "@console/format";
@@ -42,18 +44,22 @@ import {
 	Icon,
 	Link,
 	Loaded,
+	Row,
 	Section,
 	Segmented,
 	Skeleton,
 	TableArea,
 } from "@console/ui";
 import {
+	type ListClientsResult,
+	ListClientsResultSchema,
 	MEASUREMENT_HISTORY_LIMITS,
 	type MeasurementHistoryResponse,
 	MeasurementHistoryResponseSchema,
 	type MeasurementResponse,
 	MeasurementResponseSchema,
 } from "@vaultwire/protocol";
+import { clientIcon } from "@vaultwire/ui";
 import { type ComponentChildren, Fragment, type JSX } from "preact";
 
 /** Isolate observation of a measurement response. */
@@ -70,6 +76,23 @@ type StorageValue = MeasurementResponse["storage"]["database_bytes"];
 interface History {
 	readonly main: MeasurementHistoryResponse;
 	readonly clients: MeasurementHistoryResponse;
+}
+
+/** A registered client, as the client list of the owner has it. */
+type Known = ListClientsResult["clients"][number];
+
+/**
+ * The numbers of today with the registered clients. `clients` gives the name and the kind of a
+ * client id. It is empty when the client list did not load: each client then shows by its id.
+ */
+interface Day {
+	readonly view: MeasurementResponse;
+	readonly clients: ReadonlyMap<string, Known>;
+}
+
+/** Name that the owner reads for a client id: the name of the client, or the id without one. */
+function nameOf(clients: Day["clients"], id: string): string {
+	return clients.get(id)?.name.trim() || id;
 }
 
 /** Show a storage observation, or why the server does not know it. */
@@ -135,7 +158,7 @@ function Today({ view }: { view: MeasurementResponse }): JSX.Element {
 	const unknown = translator.t("common.unknown");
 	/** Show a count, or unknown for a count that the server does not have. */
 	const count = (value: number | null) =>
-		value === null ? unknown : formatCount(value);
+		value === null ? unknown : formatCompact(translator, value);
 	const isolate = view.worker_isolate;
 	const requestsHelp = translator.t("measure.requests.help");
 	const facts: TodayFact[] = [
@@ -162,8 +185,8 @@ function Today({ view }: { view: MeasurementResponse }): JSX.Element {
 			help: translator.t("measure.slots.help"),
 			value: isolate
 				? translator.t("measure.slots.value", {
-						held: formatCount(isolate.active_slots),
-						limit: formatCount(isolate.limit),
+						held: formatCompact(translator, isolate.active_slots),
+						limit: formatCompact(translator, isolate.limit),
 					})
 				: unknown,
 			extra: <Slots isolate={isolate} />,
@@ -194,6 +217,7 @@ function Today({ view }: { view: MeasurementResponse }): JSX.Element {
  */
 function ClientsChart(props: {
 	history: MeasurementHistoryResponse;
+	clients: Day["clients"];
 	/** True when the selected range is longer than the range of this chart. */
 	shorter: boolean;
 }): JSX.Element {
@@ -205,12 +229,10 @@ function ClientsChart(props: {
 	const row = (
 		key: string,
 		name: string,
-		code: boolean,
 		counts: { rest: number; mcp: number },
 	): BarRow => ({
 		key,
 		name,
-		code,
 		detail: translator.t("measure.clients.split", {
 			rest: formatWhole(translator, counts.rest),
 			mcp: formatWhole(translator, counts.mcp),
@@ -219,16 +241,11 @@ function ClientsChart(props: {
 		value: formatWhole(translator, counts.rest + counts.mcp),
 	});
 	const rows = totals.clients.map((client) =>
-		row(`client:${client.id}`, client.id, true, client),
+		row(`client:${client.id}`, nameOf(props.clients, client.id), client),
 	);
 	if (totals.other)
 		rows.push(
-			row(
-				"other",
-				translator.t("measure.clients.unnamed"),
-				false,
-				totals.other,
-			),
+			row("other", translator.t("measure.clients.unnamed"), totals.other),
 		);
 	const largest = Math.max(
 		0,
@@ -273,6 +290,7 @@ function covers(history: History, range: HistoryRange): boolean {
  */
 function HistoryCharts(props: {
 	live: Live<History>;
+	clients: Day["clients"];
 	range: HistoryRange;
 }): JSX.Element {
 	const translator = useTranslator();
@@ -325,6 +343,7 @@ function HistoryCharts(props: {
 				/>
 				<ClientsChart
 					history={data.clients}
+					clients={props.clients}
 					shorter={data.clients !== data.main}
 				/>
 			</div>
@@ -333,50 +352,122 @@ function HistoryCharts(props: {
 }
 
 /**
- * The storage sizes as horizontal bars on one scale. The answer of the server has no limit for
- * these sizes, so a bar shows a size beside the other size and never a part of a capacity. One
- * known size alone has nothing to compare with, so then no bar shows.
+ * The storage sizes. The database shows as a part of its limit when the answer of the server
+ * has that limit and the size: a bar on a track, and both numbers as text. The attachments have
+ * no limit, so they never have a bar. Without a limit, as from an older server, no bar shows.
  */
 function Storage({ view }: { view: MeasurementResponse }): JSX.Element {
 	const translator = useTranslator();
-	const sizes: readonly (readonly ["database" | "blobs", StorageValue])[] = [
-		["database", view.storage.database_bytes],
-		["blobs", view.storage.referenced_blob_bytes],
-	];
-	const known = sizes.flatMap(([, size]) =>
-		size.status === "observed" ? [size.value] : [],
-	);
+	const { database_bytes: database, database_limit_bytes: limit } =
+		view.storage;
+	const part =
+		limit !== undefined && limit > 0 && database.status === "observed"
+			? { size: database.value, limit }
+			: null;
+	/** Make the row of one size. */
+	const row = (name: "database" | "blobs", value: string): BarRow => {
+		const label = translator.t(`measure.${name}`);
+		return {
+			key: name,
+			name: label,
+			after: (
+				<Help subject={label} text={translator.t(`measure.${name}.help`)} />
+			),
+			value,
+		};
+	};
 	return (
 		<BarList
 			label={translator.t("measure.storage")}
 			class="vw-bars--storage"
-			max={known.length === sizes.length ? Math.max(...known) : null}
-			rows={sizes.map(([name, size]) => {
-				const label = translator.t(`measure.${name}`);
-				return {
-					key: name,
-					name: label,
-					after: (
-						<Help subject={label} text={translator.t(`measure.${name}.help`)} />
+			max={part ? part.limit : null}
+			track
+			rows={[
+				{
+					...row(
+						"database",
+						part
+							? translator.t("measure.storage.of", {
+									value: formatBytes(translator, part.size),
+									limit: formatLimit(translator, part.limit),
+								})
+							: observation(translator, database),
 					),
-					...(size.status === "observed"
-						? { parts: [{ value: size.value }] }
-						: {}),
-					value: observation(translator, size),
-				};
-			})}
+					...(part ? { parts: [{ value: part.size }] } : {}),
+				},
+				row(
+					"blobs",
+					observation(translator, view.storage.referenced_blob_bytes),
+				),
+			]}
 		/>
 	);
 }
 
-/** The clients of the current UTC day with their counts and the time between feed requests. */
-function ClientsToday({ view }: { view: MeasurementResponse }): JSX.Element {
+/** The time between the feed requests of one client of today, with a help text. */
+function Interval(props: {
+	client: MeasurementResponse["requests"]["clients"][number];
+	/** Name of the client, for the name of the help button. */
+	name: string;
+}): JSX.Element {
+	const translator = useTranslator();
+	const {
+		minimum_poll_interval_ms: shortest,
+		maximum_poll_interval_ms: longest,
+	} = props.client;
+	const known =
+		!props.client.poll_cadence_incomplete &&
+		shortest !== null &&
+		longest !== null
+			? { shortest, longest }
+			: null;
+	/** Show a duration in full milliseconds, with the digit groups of the language. */
+	const exact = (value: number) =>
+		translator.t("common.milliseconds", {
+			value: formatWhole(translator, value),
+		});
+	return (
+		<span class="vw-only-desk">
+			<span class="vw-help-row">
+				{known
+					? formatSpan(translator, known.shortest, known.longest)
+					: translator.t("measure.interval.unknown")}
+				<Help
+					subject={translator.t("measure.interval.subject", {
+						column: translator.t("measure.column.interval"),
+						client: props.name,
+					})}
+					text={
+						known
+							? translator.t("measure.interval.help", {
+									min: exact(known.shortest),
+									max: exact(known.longest),
+								})
+							: translator.t(
+									props.client.poll_cadence_incomplete
+										? "measure.interval.outOfOrder"
+										: "measure.interval.unknown.help",
+								)
+					}
+				/>
+			</span>
+		</span>
+	);
+}
+
+/**
+ * The clients of the current UTC day with their counts and the time between feed requests. It
+ * uses the list pattern: a table on a wide window, and on a phone a card of two lines for each
+ * client, with the name and the total on line 1 and the two counts and the last request on
+ * line 2. The time between requests shows on a wide window only.
+ */
+function ClientsToday({ view, clients }: Day): JSX.Element {
 	const translator = useTranslator();
 	if (view.requests.clients.length === 0)
 		return <p class="vw-empty">{translator.t("measure.clients.empty")}</p>;
 	return (
-		<TableArea label={translator.t("measure.clients")}>
-			<table class="vw-table vw-table--stack">
+		<TableArea plain label={translator.t("measure.clients")}>
+			<table class="vw-table vw-table--rows">
 				<thead>
 					<tr>
 						<th scope="col">{translator.t("measure.column.client")}</th>
@@ -394,43 +485,61 @@ function ClientsToday({ view }: { view: MeasurementResponse }): JSX.Element {
 					</tr>
 				</thead>
 				<tbody>
-					{view.requests.clients.map((client) => (
-						<tr key={client.client_id}>
-							<th scope="row" class="vw-cell-head vw-mono">
-								{client.client_id}
-							</th>
-							<td class="vw-num" data-label="REST">
-								{formatCount(client.requests_rest)}
-							</td>
-							<td class="vw-num" data-label="MCP">
-								{formatCount(client.requests_mcp)}
-							</td>
-							<td
-								class="vw-num"
-								data-label={translator.t("measure.column.total")}
-							>
-								{formatCount(client.requests_rest + client.requests_mcp)}
-							</td>
-							<td data-label={translator.t("measure.column.lastFeed")}>
-								{formatUtcDateTime(translator, client.last_feed_request_at)}
-							</td>
-							<td data-label={translator.t("measure.column.interval")}>
-								{client.poll_cadence_incomplete
-									? translator.t("measure.interval.outOfOrder")
-									: client.minimum_poll_interval_ms === null &&
-											client.maximum_poll_interval_ms === null
-										? translator.t("measure.interval.unknown")
-										: translator.t("measure.interval", {
-												min:
-													client.minimum_poll_interval_ms ??
-													translator.t("measure.interval.unknown"),
-												max:
-													client.maximum_poll_interval_ms ??
-													translator.t("measure.interval.unknown"),
+					{view.requests.clients.map((client) => {
+						const known = clients.get(client.client_id);
+						const name = nameOf(clients, client.client_id);
+						// The text is a day and a time, or one word for an absent time.
+						const [day, ...time] = formatUtcDateTime(
+							translator,
+							client.last_feed_request_at,
+						).split(" ");
+						return (
+							<Row key={client.client_id} id={client.client_id}>
+								<th scope="row" class="vw-cell-head">
+									<span class="vw-cell-title">
+										<Icon
+											name={clientIcon({
+												kind: known?.kind ?? null,
+												name: known?.name ?? "",
 											})}
-							</td>
-						</tr>
-					))}
+										/>
+										<span class="vw-cell-main">
+											{name}
+											{name === client.client_id ? null : (
+												<small class="vw-only-desk"> {client.client_id}</small>
+											)}
+										</span>
+									</span>
+								</th>
+								<td class="vw-fact vw-num">
+									<span class="vw-only-phone">REST </span>
+									{formatCompact(translator, client.requests_rest)}
+								</td>
+								<td class="vw-fact vw-num">
+									<span class="vw-only-phone">MCP </span>
+									{formatCompact(translator, client.requests_mcp)}
+								</td>
+								<td class="vw-num vw-cell-end">
+									{formatCompact(
+										translator,
+										client.requests_rest + client.requests_mcp,
+									)}
+								</td>
+								<td class="vw-fact">
+									<span class="vw-only-phone">
+										{`${translator.t("measure.lastFeed.short")} `}
+									</span>
+									{time.length > 0 ? (
+										<span class="vw-only-desk">{`${day} `}</span>
+									) : null}
+									{time.length > 0 ? time.join(" ") : day}
+								</td>
+								<td>
+									<Interval client={client} name={name} />
+								</td>
+							</Row>
+						);
+					})}
 				</tbody>
 			</table>
 		</TableArea>
@@ -575,8 +684,8 @@ function Diagnostics({ view }: { view: MeasurementResponse }): JSX.Element {
 		{
 			label: translator.t("measure.diag.samples"),
 			value: translator.t("measure.samples.value", {
-				count: formatCount(latency.sample_count),
-				total: formatCount(latency.total_sample_count),
+				count: formatCompact(translator, latency.sample_count),
+				total: formatCompact(translator, latency.total_sample_count),
 			}),
 			note: translator.t(
 				latency.total_sample_count > latency.sample_count
@@ -617,7 +726,7 @@ function Diagnostics({ view }: { view: MeasurementResponse }): JSX.Element {
 
 /** Properties of the body of the screen. */
 interface MeasurementsProps {
-	view: MeasurementResponse;
+	day: Day;
 	range: HistoryRange;
 	history: Live<History>;
 }
@@ -626,7 +735,8 @@ interface MeasurementsProps {
 function Measurements(props: MeasurementsProps): JSX.Element {
 	const translator = useTranslator();
 	const { navigate } = useConsole();
-	const { view, range } = props;
+	const { range } = props;
+	const { view, clients } = props.day;
 	return (
 		<>
 			<Today view={view} />
@@ -651,12 +761,9 @@ function Measurements(props: MeasurementsProps): JSX.Element {
 					/>
 				}
 			>
-				<HistoryCharts live={props.history} range={range} />
+				<HistoryCharts live={props.history} range={range} clients={clients} />
 			</Section>
-			<Section
-				title={translator.t("measure.storage")}
-				note={translator.t("measure.storage.note")}
-			>
+			<Section title={translator.t("measure.storage")}>
 				<Storage view={view} />
 			</Section>
 			<Section
@@ -667,7 +774,7 @@ function Measurements(props: MeasurementsProps): JSX.Element {
 					</Link>
 				}
 			>
-				<ClientsToday view={view} />
+				<ClientsToday view={view} clients={clients} />
 			</Section>
 			<Diagnostics view={view} />
 		</>
@@ -675,8 +782,8 @@ function Measurements(props: MeasurementsProps): JSX.Element {
 }
 
 /**
- * The measurements screen. It has two reads with their own pollers: the numbers of today, and
- * the history of the range in the URL. A new range starts a new history read and stops the old
+ * The measurements screen. It has two reads with their own pollers: the numbers of today with
+ * the client list, and the history of the range in the URL. A new range starts a new history read and stops the old
  * one, so a late answer of a range that the owner left never shows. The client counts come with
  * the history when the range is short enough, else from a second read of the last hours that
  * the server gives client counts for.
@@ -687,8 +794,28 @@ export function MeasurementsScreen(): JSX.Element {
 	const range =
 		(route.screen === "measurements" ? route.range : undefined) ??
 		HISTORY_RANGES[0];
-	const live = useLive("measurements", (signal) =>
-		api.read("/measurements", MeasurementResponseSchema, signal),
+	const live = useLive<Day>(
+		"measurements",
+		async (signal): Promise<ApiResult<Day>> => {
+			// The client list gives names and kinds only. The numbers show without it.
+			const [view, list] = await Promise.all([
+				api.read("/measurements", MeasurementResponseSchema, signal),
+				api.read("/clients", ListClientsResultSchema, signal),
+			]);
+			if (!view.ok) return view;
+			return {
+				ok: true,
+				data: {
+					view: view.data,
+					clients: new Map(
+						(list.ok ? list.data.clients : []).map((client) => [
+							client.client_id,
+							client,
+						]),
+					),
+				},
+			};
+		},
 	);
 	const history = useLive<History>(
 		`measurements:history:${range}`,
@@ -716,7 +843,7 @@ export function MeasurementsScreen(): JSX.Element {
 		},
 		true,
 	);
-	const stale = live.state.data?.requests.stale;
+	const stale = live.state.data?.view.requests.stale;
 	return (
 		<>
 			<Heading title={translator.t("measure.title")} live={live}>
@@ -727,7 +854,7 @@ export function MeasurementsScreen(): JSX.Element {
 				)}
 			</Heading>
 			<Loaded live={live}>
-				{(view) => <Measurements view={view} range={range} history={history} />}
+				{(day) => <Measurements day={day} range={range} history={history} />}
 			</Loaded>
 		</>
 	);

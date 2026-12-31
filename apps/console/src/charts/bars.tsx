@@ -20,8 +20,6 @@ export interface BarRow {
 	readonly key: string;
 	/** Name of the row. Text from the server is a text node here, never markup. */
 	readonly name: string;
-	/** True when the name is an identifier, which shows in the monospace face. */
-	readonly code?: boolean;
 	/** A control after the name, such as a help button. */
 	readonly after?: ComponentChildren;
 	/** Text below the name: the values of the parts. */
@@ -42,6 +40,11 @@ interface BarListProps {
 	 * the values only, for values that have nothing to compare with.
 	 */
 	max: number | null;
+	/**
+	 * True when `max` is a limit. Each bar then has a track of the full length behind it, so
+	 * the bar shows as a part of the limit.
+	 */
+	track?: boolean;
 	/** One more class for the list. */
 	class?: string;
 }
@@ -53,7 +56,8 @@ function percent(value: number, max: number): string {
 
 /**
  * A list of horizontal bars. The value of each row is text at the end of its row, so no value
- * needs a hover. A bar has no track behind it: a track shows a limit, and these lists have none.
+ * needs a hover. A bar has a track behind it only when the scale ends at a limit. A row without
+ * parts has no bar and no track.
  */
 export function BarList(props: BarListProps): JSX.Element {
 	const pattern = useId();
@@ -84,17 +88,25 @@ export function BarList(props: BarListProps): JSX.Element {
 				{props.rows.map((row) => {
 					let start = 0;
 					return (
-						<li key={row.key}>
+						<li key={row.key} class={row.parts ? undefined : "is-plain"}>
 							<span class="vw-bar-name">
 								<span class="vw-help-row">
-									<b class={row.code ? "vw-mono" : undefined}>{row.name}</b>
+									<b>{row.name}</b>
 									{row.after}
 								</span>
 								{row.detail ? <small>{row.detail}</small> : null}
 							</span>
-							{drawn ? (
+							{drawn && row.parts ? (
 								<svg class="vw-bar" aria-hidden="true">
-									{(row.parts ?? []).map((part, index) => {
+									{props.track ? (
+										<rect
+											class="vw-bar-track"
+											width="100%"
+											height="12"
+											rx="2"
+										/>
+									) : null}
+									{row.parts.map((part, index) => {
 										const x = start;
 										start += part.value;
 										if (part.value <= 0) return null;

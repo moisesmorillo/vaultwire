@@ -28,6 +28,8 @@ Client rows show last feed request time and minimum and maximum observed interva
 
 `storage.database_bytes` reports physical SQLite allocation at owner-read time. `storage.referenced_blob_bytes` reports the sum of each distinct hash referenced by a live file or a retained nondeleted revision. A repeated hash counts once. Inconsistent sizes for one hash make the referenced-byte value unknown. An empty reference set returns a known zero. The browser summary labels these as referenced distinct-blob bytes. They do not describe complete R2 bucket allocation.
 
+`storage.database_limit_bytes` is the byte limit of the database in the capacity policy of the service. It is optional: a response of an older service does not have it. The referenced blobs have no limit, so the response has no limit for them.
+
 These bytes do not report bucket allocation, orphaned R2 objects, or a fresh R2 integrity check. A storage read failure returns an explicit unknown status, never zero.
 
 ## Response states

@@ -22,22 +22,23 @@ describe("chart styles", () => {
 	});
 
 	it("takes each series color from a theme role through a series token", () => {
-		expect(BASE_TOKENS_CSS).toContain("--vw-series-1:var(--vw-accent)");
+		expect(BASE_TOKENS_CSS).toContain("--vw-series-1:var(--vw-info)");
 		expect(BASE_TOKENS_CSS).toContain("--vw-series-2:var(--vw-highlight)");
 		expect(DERIVED_TOKEN_NAMES).toContain("--vw-series-1");
 		expect(DERIVED_TOKEN_NAMES).toContain("--vw-series-2");
 		expect(declarationsOf(".vw-chart-s1")).toBe("fill:var(--vw-series-1)");
 		expect(declarationsOf(".vw-chart-s2")).toBe("fill:var(--vw-series-2)");
-		expect(declarationsOf(".vw-chart-line.is-first")).toBe(
-			"stroke:var(--vw-series-1)",
+		// The band of the slowest answer is the first series, faint, so it never hides the line.
+		expect(declarationsOf(".vw-chart-band")).toBe(
+			"fill:var(--vw-series-1);fill-opacity:.24",
 		);
 	});
 
 	it.each(THEMES.map((theme) => [theme.id, theme] as const))(
 		"gives each mark of %s a contrast of 3 or more with the page",
 		(_id, theme) => {
-			// A mark is a graphic, so WCAG 1.4.11 asks for 3. The faint line uses the muted color.
-			for (const role of ["accent", "highlight", "muted"] as const)
+			// A mark is a graphic, so WCAG 1.4.11 asks for 3. The muted color is for the labels of the axes.
+			for (const role of ["info", "highlight", "muted"] as const)
 				expect(
 					contrastRatio(theme.colors[role], theme.colors.bg),
 					role,

@@ -16,6 +16,8 @@ import {
 export interface MeasurementStorage {
 	database_bytes: MeasurementResponse["storage"]["database_bytes"];
 	referenced_blob_bytes: MeasurementResponse["storage"]["referenced_blob_bytes"];
+	/** Byte limit of the database in the capacity policy. Absent when the reader has no policy. */
+	database_limit_bytes?: number;
 }
 
 /** Ten minutes without a value observation marks that measurement stale. */

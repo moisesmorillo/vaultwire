@@ -229,6 +229,7 @@ export function measurements(): MeasurementResponse {
 		storage: {
 			database_bytes: { status: "observed", value: 48_000_000 },
 			referenced_blob_bytes: { status: "unknown", reason: "storage_error" },
+			database_limit_bytes: 2_000_000_000,
 		},
 		worker_isolate: {
 			isolate_id: "isolate-test",
