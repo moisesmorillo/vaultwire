@@ -473,6 +473,25 @@ export {
 	MemorySemanticBudgetSchema,
 	OwnerScopeSchema,
 } from "@protocol/schemas/memory-owner";
+export type {
+	OwnerActivityClient,
+	OwnerActivityDetail,
+	OwnerActivityDetailRequest,
+	OwnerActivityDiff,
+	OwnerActivityEntry,
+	OwnerActivityPage,
+	OwnerActivityPageRequest,
+} from "@protocol/schemas/owner-activity";
+export {
+	OWNER_ACTIVITY_LIMITS,
+	OwnerActivityClientSchema,
+	OwnerActivityDetailRequestSchema,
+	OwnerActivityDetailSchema,
+	OwnerActivityDiffSchema,
+	OwnerActivityEntrySchema,
+	OwnerActivityPageRequestSchema,
+	OwnerActivityPageSchema,
+} from "@protocol/schemas/owner-activity";
 export {
 	OWNER_API_CSRF_HEADER,
 	OWNER_API_PREFIX,
