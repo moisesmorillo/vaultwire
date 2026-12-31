@@ -827,7 +827,7 @@ Usage examples (synthetic paths):
 - Notes that have a property at all, newest first: `query_notes({glob: "Areas/**/*.md", where: [{property: "reviewed", op: "exists", value: true}], sort: [{field: "updated_at", direction: "desc"}], limit: 50})`.
 - Read the selected notes: `read_notes({items: [{path: "Projects/Alpha/plan.md"}, {path: "Projects/Beta/plan.md", offset: 0, length: 4000}]})`, then edit one note at its returned `etag`.
 
-Migration and rollback: no schema change and no new storage. The deploy adds the two tools to `tools/list`. Clients that do not call them see no change. Rollback is a redeploy of the previous Worker version: the two tools disappear, and no stored data needs repair.
+Migration and rollback: no schema change and no new storage. The deploy adds the two tools to `tools/list`. Clients that do not call them see no change. This change alone needs no stored data repair, and a Worker without it only lacks the two tools. But a redeploy of an earlier Worker version is not a recovery path now: an earlier Worker refuses a store with a newer schema (§12, "No rollback"). The recovery is a new release.
 
 ### Folder guides (OAB-101)
 
@@ -1046,7 +1046,7 @@ Room above the database limit: the 9 GB limit refuses new content, but some work
 
 At the platform limit SQLite refuses each write, also these. The service does not test that state. The owner must delete files or wait for retention before the database reaches it.
 
-Rollback of the 9 GB limit: a Worker release with the 2 GB limit is not a safe rollback target after the database grows. That release refuses each mutation except `delete` with `507 capacity_exceeded` while the database is above 2 GB. Its history pressure threshold is 1 GB, so its retention permanently deletes revisions older than 7 days, oldest first, until the logical history is below 1 GB. It also rejects schema 24. So do not roll back below this release when the database is above 2 GB or the logical history is above 1 GB. To roll back anyway, first export the Vault, accept the loss of the revisions between 7 and 30 days, and reduce the database below 2 GB.
+No rollback: after this release starts on a Vault, no earlier Worker release can serve it, at any database size. The first start upgrades the store to schema 24, and an earlier Worker refuses a store with a newer schema when the Vault starts, so the Vault is down until a Worker with schema 24 is deployed again. The recovery from a bad release is a new release (roll forward). No step on the data makes a rollback possible: do not delete files, history or rows for that purpose. The earlier limits give a second reason and no procedure: a release with the 2 GB limit refuses each mutation except `delete` while the database is above 2 GB, and its 1 GB history pressure threshold lets retention permanently delete revisions older than 7 days.
 
 The 9 GB total cap uses `sql.databaseSize`, including admission storage. Logical history counters do not replace this physical database observation. Retention runs in synchronous transactions of at most 64 selected feed rows or 49 composite-key rows. The native Vault alarm owner schedules continuation separately from the next nightly 03:00 UTC cycle. An alarm for other work, such as the memory index, also runs retention, but not within 60 seconds of a run that left no work. A nightly run is never skipped for that reason.
 
