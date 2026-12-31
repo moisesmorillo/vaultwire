@@ -1,4 +1,8 @@
-import { pageOfHours } from "@console/charts/history";
+import { type History, hourRows, pageOfHours } from "@console/charts/history";
+import type {
+	MeasurementHistoryHour,
+	MeasurementHistoryResponse,
+} from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
 
 /** Length of one hour in milliseconds. */
@@ -74,5 +78,108 @@ describe("page of the hours of a history", () => {
 			previous: null,
 			next: null,
 		});
+	});
+});
+
+/** One observed hour with one client. `counted` adds the client list. */
+function observed(
+	start: number,
+	rest: number,
+	counted: boolean,
+): MeasurementHistoryHour {
+	return {
+		hour_start: start,
+		status: "observed",
+		requests_rest: rest,
+		requests_mcp: 0,
+		feed_latency: {
+			unit: "milliseconds",
+			sample_count: 0,
+			max: null,
+			p95_upper_bound: null,
+			bucket_counts: Array.from({ length: 13 }, () => 0),
+		},
+		...(counted
+			? {
+					clients: [
+						{ client_id: "client-a", requests_rest: rest, requests_mcp: 0 },
+					],
+					other_clients: { requests_rest: 0, requests_mcp: 0 },
+				}
+			: {}),
+	};
+}
+
+/** A history answer of the hours from `from` to `to`. */
+function answer(
+	from: number,
+	to: number,
+	hours: MeasurementHistoryHour[],
+): MeasurementHistoryResponse {
+	return {
+		from: from * HOUR,
+		to: to * HOUR,
+		hour_ms: HOUR,
+		retention_hours: 720,
+		retained_from: 0,
+		client_limit: 32,
+		client_range_hours: 168,
+		latency_bucket_upper_bounds_ms: [5, 10],
+		hours,
+	};
+}
+
+describe("rows of the hours of a history", () => {
+	/** A history of six hours whose client read has the last three, read a moment later. */
+	const history: History = {
+		main: answer(10, 16, [
+			observed(11 * HOUR, 4, false),
+			observed(14 * HOUR, 7, false),
+			observed(15 * HOUR, 1, false),
+		]),
+		clients: {
+			ok: true,
+			data: answer(13, 16, [
+				observed(14 * HOUR, 7, true),
+				observed(15 * HOUR, 2, true),
+			]),
+		},
+	};
+
+	it("gives one row for each hour, newest first, with the hours without data", () => {
+		const rows = hourRows(history);
+		expect(rows.map((row) => row.start / HOUR)).toEqual([
+			15, 14, 13, 12, 11, 10,
+		]);
+		expect(rows.map((row) => row.slot.state)).toEqual([
+			"observed",
+			"observed",
+			"absent",
+			"absent",
+			"observed",
+			"absent",
+		]);
+	});
+
+	it("gives the clients of an hour only when they add up to the total of the hour", () => {
+		const rows = hourRows(history);
+		// The newest hour got a request between the two reads: 1 in one and 2 in the other.
+		expect(rows[0]?.clients).toEqual({ state: "newer" });
+		expect(rows[1]?.clients).toMatchObject({ state: "known" });
+		// An hour before the hours of the client read, and an hour without data.
+		expect(rows[4]?.clients).toEqual({ state: "outside" });
+		expect(rows[2]?.clients).toBeNull();
+	});
+
+	it("says that the client read failed for each observed hour", () => {
+		const failed: History = {
+			...history,
+			clients: { ok: false, failure: { kind: "offline" } },
+		};
+		expect(
+			hourRows(failed)
+				.filter((row) => row.clients)
+				.map((row) => row.clients?.state),
+		).toEqual(["failed", "failed", "failed"]);
 	});
 });

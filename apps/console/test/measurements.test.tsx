@@ -31,7 +31,7 @@ import type {
 	MeasurementResponse,
 } from "@vaultwire/protocol";
 import { act } from "preact/test-utils";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** Length of one hour in milliseconds. */
 const HOUR = 3_600_000;
@@ -202,7 +202,7 @@ describe("measurements screen", () => {
 		expect(items("UTC day 2026-01-15")).toEqual([
 			"REST requests 1.2K",
 			"MCP requests 290",
-			"Feed answer time (p95) 42 ms",
+			"Sync response time (95 of 100) 42 ms",
 			"Read slots in use 2 of 6",
 		]);
 		// The kind of observation is a diagnostic fact now, not a note below each number.
@@ -228,7 +228,7 @@ describe("measurements screen", () => {
 		expect(items("UTC day 2026-01-15")).toEqual([
 			"REST requests Unknown",
 			"MCP requests Unknown",
-			"Feed answer time (p95) Unknown",
+			"Sync response time (95 of 100) Unknown",
 			"Read slots in use Unknown",
 		]);
 		expect(
@@ -1121,7 +1121,7 @@ describe("help of the measurements", () => {
 		).toEqual([
 			"Explain: REST requests",
 			"Explain: MCP requests",
-			"Explain: Feed answer time (p95)",
+			"Explain: Sync response time (95 of 100)",
 			"Explain: Read slots in use",
 			"Explain: Requests by hour",
 			"Explain: Feed answer time by hour",
@@ -1136,7 +1136,7 @@ describe("help of the measurements", () => {
 
 	it("opens on focus, names the button with its text, and closes with Escape", async () => {
 		await mount("/owner/measurements");
-		const button = help("Feed answer time (p95)");
+		const button = help("Sync response time (95 of 100)");
 		expect(button.getAttribute("aria-expanded")).toBe("false");
 		await focus(button);
 		expect(tip()).toBe(
@@ -1257,7 +1257,66 @@ function shownHours(): string {
 	return textOf(document.querySelector(".vw-hours-count") as Element);
 }
 
+/**
+ * The time of each test of the table: half past an hour. The tests read the hours of the
+ * synthetic history by their place from the current hour, so the real date must not select them.
+ */
+const TABLE_NOW = Date.UTC(2026, 5, 15, 10, 30);
+
+/**
+ * Stop the clock of the tests of a group at `now`. Only the date is fake: the timers run, so a
+ * poll and a wait work as before. A test moves the clock with `vi.setSystemTime`.
+ */
+function freezeClock(now: number): void {
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(now);
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+}
+
+/** Make a fake server whose owner saved a time zone, with a full history. */
+function zoneServer(zone: string) {
+	const server = fakeServer();
+	servePreferences(server, {
+		revision: 4,
+		theme: null,
+		language: "en",
+		time_zone: zone,
+	});
+	server.onRead("/measurements/history", (_body, read) => historyOf(read));
+	return server;
+}
+
+/**
+ * Tell if the synthetic full history has data for the hour that starts at `start`. The fixture
+ * gives no data, or data that is not valid, to some hours by their count from the epoch.
+ */
+function hasData(start: number): boolean {
+	const index = start / HOUR;
+	return index % 29 !== 5 && index % 29 !== 6 && index % 53 !== 17;
+}
+
+/**
+ * Find the first hour with data in the synthetic full history, from `start` toward the past
+ * (`step` -1) or toward now (`step` 1). So no test needs a date whose hours have data.
+ */
+function hourWithData(start: number, step: 1 | -1): number {
+	let found = start;
+	while (!hasData(found)) found += step * HOUR;
+	return found;
+}
+
+/** The names of the hours of the table rows, in order. */
+function hourNames(): string[] {
+	return hourRows().map((cells) => cells[0] ?? "");
+}
+
 describe("table view of the history", () => {
+	freezeClock(TABLE_NOW);
+
 	it("shows the charts first, with a selector of the view that has no view in the URL", async () => {
 		await mountFilled("full");
 		const selector = document.querySelector(
@@ -1308,14 +1367,14 @@ describe("table view of the history", () => {
 			"Hour",
 			"REST requests",
 			"MCP requests",
-			"Feed answer time (p95)",
+			"Sync response time (95 of 100)",
 			"Clients",
 		]);
 		expect(hourIds()).toEqual(
 			Array.from({ length: 24 }, (_, index) => to - (index + 1) * HOUR),
 		);
 		const rows = hourRows();
-		expect(rows[0]).toEqual([label(1), "41", "3", "50 ms", "2"]);
+		expect(rows[0]).toEqual([label(1), "41", "3", "≤ 50 ms", "2"]);
 		// A p95 above the last bound of the server shows with that bound.
 		expect(rows[2]).toEqual([label(3), "12", "1", "> 30 s", "2"]);
 		// An hour without a feed answer says so. An observed zero is a zero.
@@ -1377,7 +1436,7 @@ describe("table view of the history", () => {
 		});
 		await mount("/owner/measurements?view=table&requests=1", { server });
 		expect(hourTable()).toBeNull();
-		expect(mainText()).toContain("No hour of this range has a request.");
+		expect(mainText()).toContain("No recorded hours match.");
 		expect(
 			(byRole("checkbox", "Only hours with requests") as HTMLInputElement)
 				.checked,
@@ -1421,7 +1480,7 @@ describe("table view of the history", () => {
 		expect(allByRole("link", "Newest", paging)).toHaveLength(0);
 		await click(byRole("link", "Next", paging));
 		expect(location.search).toBe(
-			`?range=30d&view=table&before=${to - 50 * HOUR}`,
+			`?range=30d&view=table&before=${to - 50 * HOUR}&trail=0`,
 		);
 		expect(hourIds()[0]).toBe(to - 51 * HOUR);
 		expect(shownHours()).toBe("Hours 51 to 100 of 720");
@@ -1475,7 +1534,7 @@ describe("table view of the history", () => {
 			"MCP requests 3",
 			"Total requests 44",
 			"Answers measured 38",
-			"Time for 95 of 100 answers 50 ms or less",
+			"Time for 95 of 100 answers ≤ 50 ms",
 			"Slowest answer 64 ms",
 		]);
 		expect(pairs("Feed answers by time")).toEqual([
@@ -1499,7 +1558,7 @@ describe("table view of the history", () => {
 		expect(location.search).toBe(`?view=table&hour=${to - 3 * HOUR}`);
 		// The p95 of this hour is above the last bound of the server.
 		expect(pairs("Numbers of this hour")).toContain(
-			"Time for 95 of 100 answers more than 30 s",
+			"Time for 95 of 100 answers > 30 s",
 		);
 		expect(pairs("Feed answers by time")).toEqual(["Above 30 s 38"]);
 	});
@@ -1535,25 +1594,42 @@ describe("table view of the history", () => {
 		expect(location.search).toBe("?view=table");
 	});
 
-	it("says in the detail that an hour is not in the range", async () => {
+	it("opens no detail for an hour of the URL that is not in the range", async () => {
 		await mountCrafted(
 			`/owner/measurements?view=table&hour=${rangeEnd() - 400 * HOUR}`,
 		);
-		expect(textOf(byRole("dialog"))).toContain(
-			"This hour is not in the range that shows.",
-		);
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(hourRows()).toHaveLength(24);
+	});
+
+	it.each([
+		"hour=9007199254740991",
+		"hour=8640000000000001",
+		"before=9007199254740991",
+		"hour=-1&before=abc&size=7&requests=yes",
+		"hour=1&hour=2",
+		`hour=${TABLE_NOW + 48 * HOUR}`,
+	])("keeps the whole screen for the bad table URL value %s", async (bad) => {
+		await mountCrafted(`/owner/measurements?view=table&${bad}`);
+		expect(hourRows()).toHaveLength(24);
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(shownHours()).toBe("Hours 1 to 24 of 24");
+		// Each part of the screen below the history is there.
+		expect(byRole("heading", "Storage")).toBeTruthy();
+		expect(byRole("heading", "Clients of the UTC day")).toBeTruthy();
+		expect(allByRole("alert")).toHaveLength(0);
 	});
 
 	it("shows the clients of the last 7 days only in a range of 30 days, and says so", async () => {
 		const to = rangeEnd();
-		const old = to - 200 * HOUR;
+		const old = hourWithData(to - 190 * HOUR, -1);
 		await mountFilled(
 			"full",
 			`/owner/measurements?range=30d&view=table&size=100&before=${to - 100 * HOUR}`,
 		);
 		// The page holds the hours 101 through 200. The clients end at hour 168.
-		const inside = rowOf(String(to - 168 * HOUR));
-		const outside = rowOf(String(to - 169 * HOUR));
+		const inside = rowOf(String(hourWithData(to - 168 * HOUR, 1)));
+		const outside = rowOf(String(hourWithData(to - 169 * HOUR, -1)));
 		expect(cellText(inside.lastElementChild as Element)).toMatch(/^\d+/);
 		expect(cellText(outside.lastElementChild as Element)).toBe(
 			"— Not available",
@@ -1632,36 +1708,25 @@ describe("table view of the history", () => {
 
 	it("keeps the open detail with its numbers when a poll moves its hour out of the range", async () => {
 		const server = fakeServer();
-		let shift = 0;
-		// A later poll answers as the service does some hours later: the range moved on.
-		server.onRead("/measurements/history", (_body, read) => {
-			const base = historyOf(read);
-			const moved = historyOf(
-				`?from=${base.from + shift * HOUR}&to=${base.to + shift * HOUR}&clients=1`,
-			);
-			return moved;
-		});
-		const to = rangeEnd();
-		const oldest = Array.from(
-			{ length: 3 },
-			(_, back) => to - (24 - back) * HOUR,
-		)
-			.filter((start) => {
-				const index = start / HOUR;
-				return index % 29 !== 5 && index % 29 !== 6 && index % 53 !== 17;
-			})
-			.at(0) as number;
+		server.onRead("/measurements/history", (_body, read) => historyOf(read));
+		const oldest = hourWithData(rangeEnd() - 24 * HOUR, 1);
 		const { poll } = await mount(
 			`/owner/measurements?view=table&hour=${oldest}`,
 			{ server, pollInterval: 20 },
 		);
 		const numbers = pairs("Numbers of this hour");
 		expect(numbers).toHaveLength(6);
-		shift = 5;
+		expect(mainText()).not.toContain("This hour left the selected range.");
+		expect(textOf(byRole("dialog"))).not.toContain("left the selected range");
+		// Some hours pass, and a poll reads a range that starts after the open hour.
+		vi.setSystemTime(Date.now() + 8 * HOUR);
 		await poll();
 		await poll();
 		expect(hourIds()).not.toContain(oldest);
 		expect(pairs("Numbers of this hour")).toEqual(numbers);
+		expect(textOf(byRole("status", "This hour left the selected range."))).toBe(
+			"This hour left the selected range.",
+		);
 		expect(location.search).toBe(`?view=table&hour=${oldest}`);
 	});
 
@@ -1710,7 +1775,7 @@ describe("table view of the history", () => {
 						cell.classList.contains("vw-fact") &&
 						cell.querySelector(".vw-only-phone")?.textContent?.trim(),
 				),
-		).toEqual(["REST", "MCP", "p95"]);
+		).toEqual(["REST", "MCP", "sync"]);
 		// Line 1 ends with the clients of the hour.
 		expect(cells[4]?.classList.contains("vw-cell-end")).toBe(true);
 		expect(cellText(cells[4] as Element)).toBe("2");
@@ -1724,11 +1789,393 @@ describe("table view of the history", () => {
 		expect(absent[1]?.getAttribute("colspan")).toBe("4");
 	});
 
+	it("returns to the exact page that the owner left when a newer hour arrived", async () => {
+		const server = fakeServer();
+		server.onRead("/measurements/history", (_body, read) => historyOf(read));
+		const { poll } = await mount("/owner/measurements?range=7d&view=table", {
+			server,
+			pollInterval: 20,
+		});
+		const to = rangeEnd();
+		const first = hourIds();
+		expect(first[0]).toBe(to - HOUR);
+		await click(byRole("link", "Next", byRole("navigation", "Pages")));
+		const second = hourIds();
+		expect(second[0]).toBe(to - 51 * HOUR);
+		await click(byRole("link", "Next", byRole("navigation", "Pages")));
+		expect(location.search).toBe(
+			`?range=7d&view=table&before=${to - 100 * HOUR}&trail=0.${to - 50 * HOUR}`,
+		);
+		const third = hourIds();
+		// One hour passes, and a poll reads the range that now has one newer hour.
+		vi.setSystemTime(TABLE_NOW + HOUR);
+		await poll();
+		await poll();
+		expect(hourIds()).toEqual(third);
+		expect(shownHours()).toBe("Hours 102 to 151 of 168");
+		await click(byRole("link", "Previous", byRole("navigation", "Pages")));
+		expect(hourIds()).toEqual(second);
+		expect(shownHours()).toBe("Hours 52 to 101 of 168");
+		expect(location.search).toBe(
+			`?range=7d&view=table&before=${to - 50 * HOUR}&trail=0`,
+		);
+		await click(byRole("link", "Previous", byRole("navigation", "Pages")));
+		// The first page has no cursor, so it is the newest hours, with the new one.
+		expect(location.search).toBe("?range=7d&view=table");
+		expect(hourIds()).toEqual([to, ...first.slice(0, 49)]);
+		expect(shownHours()).toBe("Hours 1 to 50 of 168");
+	});
+
+	it("finds the page before a page of a direct link from the rows", async () => {
+		const to = rangeEnd();
+		await mountFilled(
+			"full",
+			`/owner/measurements?range=7d&view=table&before=${to - 120 * HOUR}`,
+		);
+		expect(shownHours()).toBe("Hours 121 to 168 of 168");
+		await click(byRole("link", "Previous", byRole("navigation", "Pages")));
+		expect(shownHours()).toBe("Hours 71 to 120 of 168");
+	});
+
+	it("shows no client count for an hour whose client counts do not add up to its total", async () => {
+		const server = fakeServer();
+		// The read of the clients runs after the read of the hours, and the newest hour got a
+		// request between them.
+		server.onRead("/measurements/history", (_body, read) => {
+			const base = historyOf(read, "empty");
+			const newest = base.to - HOUR;
+			return {
+				...base,
+				hours: [
+					hour(newest - HOUR, 5, 0, null),
+					read.includes("clients=1")
+						? hour(newest, 2, 0, null)
+						: { ...hour(newest, 1, 0, null), clients: undefined },
+				],
+			};
+		});
+		await mount("/owner/measurements?range=30d&view=table", { server });
+		const newest = rangeEnd() - HOUR;
+		expect(hourRows()[0]?.slice(1)).toEqual([
+			"1",
+			"0",
+			"No answer",
+			"— Not available",
+		]);
+		// The hour before it has the same counts in the two reads.
+		expect(hourRows()[1]?.slice(1)).toEqual(["5", "0", "No answer", "1"]);
+		await click(rowOf(String(newest)));
+		const dialog = byRole("dialog");
+		expect(pairs("Numbers of this hour")[2]).toBe("Total requests 1");
+		expect(textOf(dialog)).toContain(
+			"The client counts of this hour are from a newer read than its totals. They show after the next update.",
+		);
+		expect(
+			dialog.querySelector('[aria-label="Requests by client"]'),
+		).toBeNull();
+	});
+
+	it("shows client bars that add up to the total of the hour", async () => {
+		await mountFilled("full", "/owner/measurements?range=30d&view=table");
+		for (const id of hourIds().slice(0, 6)) {
+			const row = rowOf(String(id));
+			if (row.children.length < 5) continue;
+			const [rest, mcp] = [1, 2].map((index) =>
+				Number(cellText(row.children[index] as Element)),
+			);
+			await click(row);
+			const bars = Array.from(
+				byRole("dialog").querySelectorAll(".vw-bar-value"),
+				(value) => Number(value.textContent),
+			);
+			expect(bars.length).toBeGreaterThan(0);
+			expect(bars.reduce((sum, value) => sum + value, 0)).toBe(
+				(rest ?? 0) + (mcp ?? 0),
+			);
+			await click(byRole("button", "Close", byRole("dialog")));
+		}
+	});
+
+	it("says that no recorded hour matches the filter when the range has a bad row only, and never that no request happened", async () => {
+		const server = fakeServer();
+		server.onRead("/measurements/history", (_body, read) => {
+			const base = historyOf(read, "empty");
+			return {
+				...base,
+				hours: [
+					{
+						hour_start: base.to - 3 * HOUR,
+						status: "unknown",
+						reason: "invalid_state",
+					},
+				],
+			};
+		});
+		await mount("/owner/measurements?view=table&requests=1", { server });
+		expect(shownHours()).toBe("No recorded hours match.");
+		expect(mainText()).not.toMatch(/has a request|no request/i);
+	});
+
+	it("says in the table that the client counts did not load, also on a phone", async () => {
+		const server = fakeServer();
+		server.onRead("/measurements/history", (_body, read) =>
+			read.includes("clients=1")
+				? refused("unavailable", 503)
+				: historyOf(read, "full"),
+		);
+		await mount("/owner/measurements?range=30d&view=table", {
+			server,
+			width: 390,
+		});
+		const feed = hourTable().closest(".vw-feed") as HTMLElement;
+		const notice = allByRole("status", undefined, feed).find((status) =>
+			status.textContent?.includes("The client counts did not load."),
+		) as HTMLElement;
+		expect(notice.classList.contains("vw-notice")).toBe(true);
+		// The notice is before the table, and it is not a text of a wide window only.
+		expect(
+			notice.compareDocumentPosition(hourTable()) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		expect(notice.closest(".vw-only-desk")).toBeNull();
+		expect(hourRows()).toHaveLength(50);
+	});
+
+	it("shows no notice about the client counts when their read gave them", async () => {
+		await mountFilled("full", "/owner/measurements?range=30d&view=table");
+		expect(mainText()).not.toContain("The client counts did not load.");
+	});
+
+	it("names the hours in the time zone of the Profile, also a zone of a half hour", async () => {
+		vi.setSystemTime(Date.UTC(2026, 5, 15, 10, 30));
+		const server = zoneServer("Asia/Kolkata");
+		await mount("/owner/measurements?view=table", { server });
+		expect(mainText()).toContain(
+			"Hours and days show in the time zone of your Profile (Asia/Kolkata).",
+		);
+		expect(mainText()).not.toContain("time zone of this device");
+		// The clock is at 10:30 UTC, and the newest hour starts at 10:00 UTC.
+		expect(hourNames().slice(0, 3)).toEqual([
+			"Jun 15, 15:30",
+			"Jun 15, 14:30",
+			"Jun 15, 13:30",
+		]);
+		const open = hourIds().find(
+			(id) => rowOf(String(id)).children.length === 5,
+		) as number;
+		await click(rowOf(String(open)));
+		const en = createTranslator("en");
+		expect(nameOf(byRole("dialog"))).toBe(
+			`${formatHour(en, open, "Asia/Kolkata").full} to ${formatHour(en, open + HOUR, "Asia/Kolkata").time}`,
+		);
+		expect(nameOf(byRole("dialog"))).toMatch(/:30 to \d\d:30$/);
+	});
+
+	it("has 25 rows for the day that the clock goes back, and names the hour that repeats with its distance from UTC", async () => {
+		// The clocks of New York go back at 06:00 UTC of 2026-11-01.
+		vi.setSystemTime(Date.UTC(2026, 10, 2, 12, 30));
+		const server = zoneServer("America/New_York");
+		await mount("/owner/measurements?range=7d&view=table&size=100", {
+			server,
+		});
+		const names = hourNames();
+		const day = names.filter((name) => name.startsWith("Nov 1,"));
+		expect(day).toHaveLength(25);
+		expect(new Set(names).size).toBe(names.length);
+		expect(day.filter((name) => name.includes("01:00"))).toEqual([
+			"Nov 1, 01:00 (UTC-5)",
+			"Nov 1, 01:00 (UTC-4)",
+		]);
+		// Each other hour has no distance in its name.
+		expect(names.filter((name) => name.includes("UTC"))).toHaveLength(2);
+		const repeated = Date.UTC(2026, 10, 1, 5);
+		expect(cellText(rowOf(String(repeated)).children[0] as Element)).toBe(
+			"Nov 1, 01:00 (UTC-4)",
+		);
+	});
+
+	it("names the repeated hour with its distance from UTC in the detail window", async () => {
+		vi.setSystemTime(Date.UTC(2026, 10, 2, 12, 30));
+		const server = zoneServer("America/New_York");
+		const repeated = Date.UTC(2026, 10, 1, 6);
+		await mount(
+			`/owner/measurements?range=7d&view=table&size=100&hour=${repeated}`,
+			{ server },
+		);
+		expect(nameOf(byRole("dialog"))).toBe("Nov 1, 01:00 (UTC-5) to 02:00");
+	});
+
+	it("has 23 rows for the day that the clock goes forward", async () => {
+		// The clocks of New York go forward at 07:00 UTC of 2026-03-08.
+		vi.setSystemTime(Date.UTC(2026, 2, 9, 12, 30));
+		const server = zoneServer("America/New_York");
+		await mount("/owner/measurements?range=7d&view=table&size=100", {
+			server,
+		});
+		const names = hourNames();
+		const day = names.filter((name) => name.startsWith("Mar 8,"));
+		expect(day).toHaveLength(23);
+		expect(day).not.toContain("Mar 8, 02:00");
+		expect(names.filter((name) => name.includes("UTC"))).toHaveLength(0);
+	});
+
+	it("has rows of one day that add up to the bar of that day, also a day of 25 hours", async () => {
+		vi.setSystemTime(Date.UTC(2026, 10, 2, 12, 30));
+		const server = zoneServer("America/New_York");
+		await mount("/owner/measurements?range=30d", { server });
+		const bar = Array.from(
+			chart("Requests by day").querySelectorAll("tbody tr"),
+			(row) => Array.from(row.children, (cell) => cell.textContent ?? ""),
+		).find((cells) => cells[0] === "Nov 1") as string[];
+		/** Read a count that has digit groups. */
+		const count = (text: string | undefined) =>
+			Number((text ?? "").replace(/,/g, ""));
+		await click(byRole("button", "Table"));
+		await choose(byRole("combobox", "Rows per page"), "100");
+		const day = hourRows().filter(
+			(cells) => cells[0]?.startsWith("Nov 1,") && cells.length === 5,
+		);
+		expect(day.length).toBeGreaterThan(20);
+		const sum = (index: number) =>
+			day.reduce((total, cells) => total + count(cells[index]), 0);
+		expect([sum(1), sum(2), sum(1) + sum(2)]).toEqual([
+			count(bar[1]),
+			count(bar[2]),
+			count(bar[3]),
+		]);
+	});
+
+	it("drops a late answer of a range that the owner left in the table view", async () => {
+		const server = fakeServer();
+		const held = gate();
+		server.onRead("/measurements/history", (_body, read) =>
+			historyReads([read])[0]?.hours === 24 ? held.answer() : historyOf(read),
+		);
+		await mount("/owner/measurements?view=table", { server });
+		await click(byRole("button", "7 days"));
+		const ids = hourIds();
+		expect(ids).toHaveLength(50);
+		const to = rangeEnd();
+		held.open(historyOf(`?from=${to - 24 * HOUR}&to=${to}&clients=1`, "empty"));
+		await settle();
+		expect(mainText()).not.toContain("No data in this range yet");
+		expect(hourIds()).toEqual(ids);
+		expect(shownHours()).toBe("Hours 1 to 50 of 168");
+	});
+
+	it("keeps the focus in the filter when it changes", async () => {
+		await mountCrafted("/owner/measurements?view=table");
+		const filter = byRole("checkbox", "Only hours with requests");
+		filter.focus();
+		await click(filter);
+		expect(location.search).toBe("?view=table&requests=1");
+		// The control is the same element, so the focus did not move.
+		expect(byRole("checkbox", "Only hours with requests")).toBe(filter);
+		expect(document.activeElement).toBe(filter);
+	});
+
+	it("adds no history entry for a view, a range or a filter, and one for an open detail", async () => {
+		const { to } = await mountCrafted("/owner/measurements");
+		const entries = history.length;
+		await click(byRole("button", "Table"));
+		await click(byRole("checkbox", "Only hours with requests"));
+		await click(byRole("button", "7 days"));
+		await click(byRole("button", "24 hours"));
+		expect(history.length).toBe(entries);
+		expect(location.search).toBe("?view=table&requests=1");
+		await click(rowOf(String(to - HOUR)));
+		expect(history.length).toBe(entries + 1);
+		expect(byRole("dialog")).toBeTruthy();
+		// Back closes the detail and keeps the view and the filter.
+		await act(async () => {
+			history.back();
+		});
+		await settle();
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(location.search).toBe("?view=table&requests=1");
+		expect(
+			(byRole("checkbox", "Only hours with requests") as HTMLInputElement)
+				.checked,
+		).toBe(true);
+		expect(hourRows()).toHaveLength(3);
+	});
+
+	it("keeps the open detail with its numbers when a later read gives a range without data", async () => {
+		const server = fakeServer();
+		let fill: HistoryFill = "full";
+		server.onRead("/measurements/history", (_body, read) =>
+			historyOf(read, fill),
+		);
+		const open = Array.from(
+			{ length: 6 },
+			(_, back) => rangeEnd() - (back + 1) * HOUR,
+		).find((start) => {
+			const index = start / HOUR;
+			return index % 29 !== 5 && index % 29 !== 6 && index % 53 !== 17;
+		}) as number;
+		const { poll } = await mount(
+			`/owner/measurements?view=table&hour=${open}`,
+			{ server, pollInterval: 20 },
+		);
+		const numbers = pairs("Numbers of this hour");
+		expect(numbers).toHaveLength(6);
+		fill = "empty";
+		await poll();
+		await poll();
+		expect(byRole("heading", "No data in this range yet")).toBeTruthy();
+		expect(pairs("Numbers of this hour")).toEqual(numbers);
+		expect(textOf(byRole("dialog"))).toContain(
+			"This hour left the selected range.",
+		);
+	});
+
+	it("says that an empty range has no data without the word for a chart", async () => {
+		await mountFilled("empty", "/owner/measurements?view=table");
+		expect(mainText()).toContain(
+			"The history shows here after the next request of a client.",
+		);
+		expect(mainText().replace("Charts Table", "")).not.toMatch(/chart/i);
+	});
+
+	it("explains the sync response time of the table with a help button in its column", async () => {
+		await mountCrafted("/owner/measurements?view=table");
+		const head = hourTable().querySelectorAll("thead th")[3] as HTMLElement;
+		const button = byRole(
+			"button",
+			"Explain: Sync response time (95 of 100)",
+			head,
+		);
+		await focus(button);
+		expect(tip()).toBe(
+			"Of each 100 sync responses of the hour, 95 were ready in this time or less. The time starts when the request arrives and ends when the response starts.",
+		);
+	});
+
+	it("gives the title of the detail window a larger size than its section titles", async () => {
+		const { to } = await mountCrafted(
+			`/owner/measurements?view=table&hour=${rangeEnd() - HOUR}`,
+		);
+		expect(to).toBe(rangeEnd());
+		const dialog = byRole("dialog");
+		expect(dialog.querySelector(".vw-hours-detail")).toBeTruthy();
+		// The window title is the one second-level heading, and each section title is below it.
+		expect(dialog.querySelectorAll("h2")).toHaveLength(1);
+		const sections = Array.from(dialog.querySelectorAll("h3"));
+		expect(sections.map((title) => textOf(title))).toEqual([
+			"Feed answers by time",
+			"Requests by client",
+		]);
+		for (const title of sections)
+			expect(title.className).toBe("vw-hours-subhead");
+	});
+
 	it("shows the table view in Spanish", async () => {
 		document.documentElement.lang = "es";
 		const { to } = await mountCrafted("/owner/measurements?view=table");
 		expect(byRole("button", "Tabla").getAttribute("aria-pressed")).toBe("true");
-		expect(byRole("button", "Gráficos")).toBeTruthy();
+		expect(byRole("button", "Gráficas")).toBeTruthy();
+		// The screen has one Spanish word for a chart.
+		expect(mainText()).not.toMatch(/gráfico/i);
 		expect(byRole("checkbox", "Solo horas con solicitudes")).toBeTruthy();
 		expect(
 			Array.from(
@@ -1739,7 +2186,7 @@ describe("table view of the history", () => {
 			"Hora",
 			"Solicitudes REST",
 			"Solicitudes MCP",
-			"Tiempo de respuesta del feed (p95)",
+			"Respuesta de sincronización (95 de 100)",
 			"Clientes",
 		]);
 		expect(
