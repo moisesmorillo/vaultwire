@@ -251,7 +251,7 @@ export function blobGc(): OwnerApiBlobGc {
 			},
 		},
 		usage: {
-			database: { bytes: 412_000_000, limit_bytes: 2_000_000_000 },
+			database: { bytes: 412_000_000, limit_bytes: 9_000_000_000 },
 			attachments: { bytes: 1_300_000_000, warning_bytes: 4_000_000_000 },
 			backups: { count: 14, bytes: 96_400_000 },
 			measured_at: NOW - 4 * 60_000,
