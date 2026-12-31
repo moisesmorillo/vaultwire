@@ -1,6 +1,8 @@
 /**
  * Data views of the console that the prototype did not draw: tables, fact grids, step lists,
- * forms in a panel, the inspector column and the empty and error states.
+ * forms in a panel, the inspector column and the empty and error states. A table cell breaks
+ * between words. Only an identifier breaks at any character, so a column is never narrower
+ * than a word of its text.
  * @packageDocumentation
  */
 
@@ -8,7 +10,9 @@
 export const DATA_CSS = `.vw-table-wrap{overflow-x:auto;border-top:1px solid var(--vw-hair)}
 .vw-table{width:100%;border-collapse:collapse;font-size:var(--vw-text-md)}
 .vw-table th{text-align:left;font-weight:500;font-size:var(--vw-text-sm);color:var(--vw-muted);padding:11px 12px;white-space:nowrap}
-.vw-table td{padding:13px 12px;border-top:1px solid var(--vw-hair);vertical-align:middle;overflow-wrap:anywhere}
+.vw-table td{padding:13px 12px;border-top:1px solid var(--vw-hair);vertical-align:middle;overflow-wrap:break-word}
+.vw-table :is(code,.vw-wrap,.vw-cell-main small){overflow-wrap:anywhere}
+.vw-table .vw-btn{white-space:nowrap}
 .vw-table tr.is-selected td{background:var(--vw-wash)}
 .vw-table tbody tr.vw-focusable{cursor:pointer}
 .vw-table tbody tr.vw-focusable:hover td{background:var(--vw-wash)}
