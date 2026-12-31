@@ -5,6 +5,7 @@
  */
 import { ACTIVITY_CSS } from "@ui/components/activity.css";
 import { AUTH_CSS } from "@ui/components/auth.css";
+import { CHART_CSS } from "@ui/components/chart.css";
 import { DATA_CSS } from "@ui/components/data.css";
 import { LISTS_CSS } from "@ui/components/lists.css";
 import { OVERLAY_CSS } from "@ui/components/overlay.css";
@@ -27,5 +28,6 @@ export const COMPONENTS_CSS = [
 	SETTINGS_CSS,
 	DATA_CSS,
 	LISTS_CSS,
+	CHART_CSS,
 	FALLBACKS_CSS,
 ].join("\n");

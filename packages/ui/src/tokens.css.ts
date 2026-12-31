@@ -20,6 +20,8 @@ export const DERIVED_TOKEN_NAMES = [
 	"--vw-edge",
 	"--vw-wash",
 	"--vw-ice",
+	"--vw-series-1",
+	"--vw-series-2",
 ] as const;
 
 /**
@@ -38,6 +40,7 @@ export const INPUT_TOKEN_NAMES = [
  * Theme-independent tokens and the derived color tokens, as declarations without a selector.
  * `hair` is a hairline border. `edge` is the border of a form control, with a contrast of 3 or
  * more with the surface around it. `wash` is a faint fill and `ice` an accent-tinted fill.
+ * `series-1` and `series-2` are the colors of the first and the second series of a chart.
  * `light-N` and `dark-N` are white and black at N percent opacity, for sheen and shadow.
  * `cell-x` is the inline padding of a table cell, which a metric above a table also has.
  */
@@ -46,6 +49,8 @@ export const BASE_TOKENS_CSS = [
 	"--vw-edge:color-mix(in srgb,var(--vw-muted) 72%,transparent)",
 	"--vw-wash:color-mix(in srgb,var(--vw-fg) 6%,transparent)",
 	"--vw-ice:color-mix(in srgb,var(--vw-accent) 12%,transparent)",
+	"--vw-series-1:var(--vw-accent)",
+	"--vw-series-2:var(--vw-highlight)",
 	"--vw-light-6:rgb(255 255 255/.06)",
 	"--vw-light-9:rgb(255 255 255/.09)",
 	"--vw-light-13:rgb(255 255 255/.13)",

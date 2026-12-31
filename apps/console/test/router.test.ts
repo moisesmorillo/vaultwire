@@ -26,6 +26,21 @@ describe("console routes", () => {
 		expect(parseRoute("/owner/measurements", "?format=html")).toEqual({
 			screen: "measurements",
 		});
+		expect(parseRoute("/owner/measurements", "?range=7d")).toEqual({
+			screen: "measurements",
+			range: "7d",
+		});
+		expect(parseRoute("/owner/measurements", "?range=30d")).toEqual({
+			screen: "measurements",
+			range: "30d",
+		});
+		// The default range and a range that does not exist leave the route without a range.
+		expect(parseRoute("/owner/measurements", "?range=24h")).toEqual({
+			screen: "measurements",
+		});
+		expect(parseRoute("/owner/measurements", "?range=1y")).toEqual({
+			screen: "measurements",
+		});
 		expect(parseRoute("/owner/memory", "")).toEqual({ screen: "memory" });
 		expect(parseRoute("/owner/memory", "?tab=import")).toEqual({
 			screen: "memory",
@@ -187,6 +202,8 @@ describe("console routes", () => {
 			{ screen: "activity", after: 40, seq: 44 },
 			{ screen: "storage" },
 			{ screen: "measurements" },
+			{ screen: "measurements", range: "7d" },
+			{ screen: "measurements", range: "30d" },
 			{ screen: "memory" },
 			{ screen: "memory", tab: "import" },
 			{ screen: "memory", tab: "health" },

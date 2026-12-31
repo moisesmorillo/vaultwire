@@ -126,7 +126,10 @@ describe.each(SCREENS)("states of %s", (path, read, title) => {
 		expect(byRole("heading", title)).toBeTruthy();
 		expect(allByRole("alert")).toHaveLength(0);
 		await click(byRole("button", "Try again", banner));
-		expect(server.reads.filter((sent) => sent.startsWith(read)).length).toBe(3);
+		// The path without its query, so a second read below the same path does not count.
+		expect(
+			server.reads.filter((sent) => sent.split("?")[0] === read).length,
+		).toBe(3);
 	});
 });
 

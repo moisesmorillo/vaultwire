@@ -1,0 +1,569 @@
+import {
+	binSlots,
+	clientTotals,
+	countScale,
+	HISTORY_RANGES,
+	historyWindow,
+	hourSlots,
+	latencyPosition,
+	latencyScale,
+	nearestSlot,
+	p95Bound,
+	parseRange,
+	RANGE_BIN_HOURS,
+	RANGE_HOURS,
+	runs,
+	thinTicks,
+	timeTicks,
+} from "@console/charts/scale";
+import type { MeasurementHistoryHour } from "@vaultwire/protocol";
+import { describe, expect, it } from "vitest";
+
+/** Length of one hour in milliseconds. */
+const HOUR = 3_600_000;
+
+/** Start of the synthetic range: a whole UTC hour. */
+const START = Date.UTC(2026, 0, 15, 0);
+
+/** Thirteen empty latency buckets. */
+const NO_BUCKETS = Array.from({ length: 13 }, () => 0);
+
+/** One observed hour at `index` hours after the start of the range. */
+function observed(
+	index: number,
+	counts: { rest?: number; mcp?: number } = {},
+	latency: { max: number; p95: number | null } | null = { max: 64, p95: 50 },
+): ObservedHour {
+	return {
+		hour_start: START + index * HOUR,
+		status: "observed",
+		requests_rest: counts.rest ?? 10,
+		requests_mcp: counts.mcp ?? 2,
+		feed_latency: {
+			unit: "milliseconds",
+			sample_count: latency ? 8 : 0,
+			max: latency?.max ?? null,
+			p95_upper_bound: latency?.p95 ?? null,
+			bucket_counts: NO_BUCKETS,
+		},
+	};
+}
+
+/** An hour of the history that has counts. */
+type ObservedHour = Extract<MeasurementHistoryHour, { status: "observed" }>;
+
+/** A history answer of `count` hours from the start with the given hours. */
+function history(count: number, hours: MeasurementHistoryHour[]) {
+	return {
+		from: START,
+		to: START + count * HOUR,
+		hour_ms: HOUR,
+		hours,
+	} as const;
+}
+
+describe("history range", () => {
+	it("has 24 hours, 7 days and 30 days, and reads each other text as 24 hours", () => {
+		expect(HISTORY_RANGES).toEqual(["24h", "7d", "30d"]);
+		expect(RANGE_HOURS).toEqual({ "24h": 24, "7d": 168, "30d": 720 });
+		expect(parseRange("7d")).toBe("7d");
+		expect(parseRange("30d")).toBe("30d");
+		expect(parseRange("24h")).toBe("24h");
+		expect(parseRange(undefined)).toBe("24h");
+		expect(parseRange("90d")).toBe("24h");
+	});
+
+	it("ends the window at the end of the current hour and starts it a whole count of hours before", () => {
+		const now = START + 5 * HOUR + 1_234;
+		expect(historyWindow(24, now, HOUR)).toEqual({
+			from: START + 6 * HOUR - 24 * HOUR,
+			to: START + 6 * HOUR,
+		});
+		// A time at a whole hour is the start of the current hour, not its end.
+		expect(historyWindow(1, START, HOUR)).toEqual({
+			from: START,
+			to: START + HOUR,
+		});
+		const month = historyWindow(720, now, HOUR);
+		expect((month.to - month.from) / HOUR).toBe(720);
+	});
+});
+
+/** Hour of the day of an instant, as the UTC clock shows it. */
+const utcHour = (start: number) => new Date(start).getUTCHours();
+
+/** Bucket bounds of the synthetic history, in milliseconds. */
+const BOUNDS = [
+	5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 30_000,
+];
+
+/** Thirteen bucket counts with the given counts at the given indexes. */
+function buckets(counts: Readonly<Record<number, number>>): number[] {
+	return NO_BUCKETS.map((_, index) => counts[index] ?? 0);
+}
+
+/** One observed hour with feed samples in the given buckets. */
+function sampled(
+	index: number,
+	counts: Readonly<Record<number, number>>,
+	max: number,
+	p95: number | null,
+): MeasurementHistoryHour {
+	const hour = observed(index, {}, { max, p95 });
+	const bucket_counts = buckets(counts);
+	return {
+		...hour,
+		feed_latency: {
+			...hour.feed_latency,
+			sample_count: bucket_counts.reduce((sum, count) => sum + count, 0),
+			bucket_counts,
+		},
+	};
+}
+
+describe("p95 bound of merged buckets", () => {
+	it("is the bound of the bucket that holds the nearest-rank 95th sample", () => {
+		// 100 samples: the 95th is in the bucket up to 50 ms.
+		expect(p95Bound(buckets({ 2: 90, 3: 6, 5: 4 }), BOUNDS, 180)).toBe(50);
+		// 20 samples: rank 19 is in the bucket up to 20 ms.
+		expect(p95Bound(buckets({ 2: 19, 6: 1 }), BOUNDS, 400)).toBe(20);
+	});
+
+	it("is the maximum when that is below the bound of the bucket", () => {
+		expect(p95Bound(buckets({ 3: 10 }), BOUNDS, 31)).toBe(31);
+	});
+
+	it("is null when that sample is above the last bound, and when no sample exists", () => {
+		expect(p95Bound(buckets({ 2: 10, 12: 10 }), BOUNDS, 41_000)).toBeNull();
+		expect(p95Bound(buckets({}), BOUNDS, 0)).toBeNull();
+	});
+});
+
+describe("bins of a range", () => {
+	it("uses one hour for 24 hours, 6 hours for 7 days and one day for 30 days", () => {
+		expect(RANGE_BIN_HOURS).toEqual({ "24h": 1, "7d": 6, "30d": 24 });
+	});
+
+	it("keeps each hour as its own bin, with the p95 bound of the server, for a bin of one hour", () => {
+		const slots = hourSlots(
+			history(3, [observed(0, { rest: 3, mcp: 1 }, { max: 64, p95: 50 })]),
+		);
+		const bins = binSlots(slots, 1, utcHour, BOUNDS, HOUR);
+		expect(bins).toHaveLength(3);
+		expect(bins[0]).toEqual({
+			start: START,
+			end: START + HOUR,
+			hours: 1,
+			observed: 1,
+			state: "observed",
+			rest: 3,
+			mcp: 1,
+			latency: { samples: 8, max: 64, p95: 50 },
+		});
+		expect(bins[1]).toMatchObject({ state: "absent", hours: 1, observed: 0 });
+	});
+
+	it("starts a bin at each multiple of its size on the clock, so the first and the last bin can be short", () => {
+		// The range starts at 00:00 UTC plus 3 hours. Bins of 6 hours start at 06:00, 12:00 and so on.
+		const hours: MeasurementHistoryHour[] = [];
+		const range = {
+			from: START + 3 * HOUR,
+			to: START + 20 * HOUR,
+			hour_ms: HOUR,
+			hours,
+		} as const;
+		const bins = binSlots(hourSlots(range), 6, utcHour, BOUNDS, HOUR);
+		expect(bins.map((bin) => [bin.start - START, bin.hours])).toEqual([
+			[3 * HOUR, 3],
+			[6 * HOUR, 6],
+			[12 * HOUR, 6],
+			[18 * HOUR, 2],
+		]);
+		expect(bins.at(-1)?.end).toBe(START + 20 * HOUR);
+	});
+
+	it("adds the hours with data, and counts them, so a bin with a gap is not a low value without a reason", () => {
+		const bins = binSlots(
+			hourSlots(
+				history(6, [
+					observed(0, { rest: 10, mcp: 1 }),
+					observed(2, { rest: 5, mcp: 0 }),
+					{
+						hour_start: START + 4 * HOUR,
+						status: "unknown",
+						reason: "invalid_state",
+					},
+				]),
+			),
+			6,
+			utcHour,
+			BOUNDS,
+			HOUR,
+		);
+		expect(bins).toHaveLength(1);
+		expect(bins[0]).toMatchObject({
+			state: "observed",
+			hours: 6,
+			observed: 2,
+			rest: 15,
+			mcp: 1,
+		});
+	});
+
+	it("leaves a bin without an observed hour as a gap, and keeps a bin of bad rows apart", () => {
+		const bins = binSlots(
+			hourSlots(
+				history(12, [
+					{
+						hour_start: START + 7 * HOUR,
+						status: "unknown",
+						reason: "invalid_state",
+					},
+				]),
+			),
+			6,
+			utcHour,
+			BOUNDS,
+			HOUR,
+		);
+		expect(bins.map((bin) => bin.state)).toEqual(["absent", "unknown"]);
+		expect(bins[0]).toMatchObject({ rest: 0, mcp: 0, latency: null });
+	});
+
+	it("merges the latency buckets of its hours: the p95 bound of all samples and the longest sample", () => {
+		const bins = binSlots(
+			hourSlots(
+				history(6, [
+					sampled(0, { 2: 50 }, 18, 18),
+					sampled(1, { 2: 40, 3: 6, 5: 4 }, 180, 50),
+					observed(2, {}, null),
+				]),
+			),
+			6,
+			utcHour,
+			BOUNDS,
+			HOUR,
+		);
+		// 100 samples: 90 up to 20 ms, 6 up to 50 ms, 4 up to 200 ms. The 95th is up to 50 ms.
+		expect(bins[0]?.latency).toEqual({ samples: 100, max: 180, p95: 50 });
+	});
+
+	it("has a null p95 when the 95th sample of the bin is above the last bound", () => {
+		const bins = binSlots(
+			hourSlots(
+				history(2, [
+					sampled(0, { 2: 10 }, 18, 18),
+					sampled(1, { 12: 10 }, 41_000, null),
+				]),
+			),
+			24,
+			utcHour,
+			BOUNDS,
+			HOUR,
+		);
+		expect(bins[0]?.latency).toEqual({ samples: 20, max: 41_000, p95: null });
+	});
+
+	it("keeps an observed zero as a zero, also when each hour of the range is zero", () => {
+		const bins = binSlots(
+			hourSlots(
+				history(
+					24,
+					Array.from({ length: 24 }, (_, index) =>
+						observed(index, { rest: 0, mcp: 0 }),
+					),
+				),
+			),
+			24,
+			utcHour,
+			BOUNDS,
+			HOUR,
+		);
+		expect(bins).toHaveLength(1);
+		expect(bins[0]).toMatchObject({
+			state: "observed",
+			observed: 24,
+			rest: 0,
+			mcp: 0,
+		});
+	});
+
+	it("gives one bin for one hour and 30 bins for 720 hours that start at midnight", () => {
+		expect(
+			binSlots(hourSlots(history(1, [observed(0)])), 24, utcHour, BOUNDS, HOUR),
+		).toHaveLength(1);
+		const month = binSlots(
+			hourSlots(
+				history(
+					720,
+					Array.from({ length: 720 }, (_, index) =>
+						observed(index, { rest: 2, mcp: 1 }),
+					),
+				),
+			),
+			24,
+			utcHour,
+			BOUNDS,
+			HOUR,
+		);
+		expect(month).toHaveLength(30);
+		expect(month.every((bin) => bin.rest === 48 && bin.mcp === 24)).toBe(true);
+		expect(binSlots([], 24, utcHour, BOUNDS, HOUR)).toEqual([]);
+	});
+});
+
+describe("hour slots", () => {
+	it("gives one slot for each hour of the range and marks an hour without an entry as absent, not as zero", () => {
+		const slots = hourSlots(
+			history(4, [observed(0, { rest: 3, mcp: 1 }), observed(3, { rest: 0 })]),
+		);
+		expect(slots.map((slot) => slot.state)).toEqual([
+			"observed",
+			"absent",
+			"absent",
+			"observed",
+		]);
+		expect(slots.map((slot) => slot.start)).toEqual([
+			START,
+			START + HOUR,
+			START + 2 * HOUR,
+			START + 3 * HOUR,
+		]);
+		expect(slots[0]).toMatchObject({ rest: 3, mcp: 1 });
+		// An observed zero stays a zero.
+		expect(slots[3]).toMatchObject({ state: "observed", rest: 0, mcp: 2 });
+		expect(slots[1]).toEqual({ start: START + HOUR, state: "absent" });
+	});
+
+	it("keeps an hour with a bad stored row apart from an hour without data", () => {
+		const slots = hourSlots(
+			history(2, [
+				{
+					hour_start: START + HOUR,
+					status: "unknown",
+					reason: "invalid_state",
+				},
+			]),
+		);
+		expect(slots).toEqual([
+			{ start: START, state: "absent" },
+			{ start: START + HOUR, state: "unknown" },
+		]);
+	});
+
+	it("reads a null p95 with samples as above the last bound, and no sample as no latency", () => {
+		const slots = hourSlots(
+			history(3, [
+				observed(0, {}, { max: 41_000, p95: null }),
+				observed(1, {}, null),
+				observed(2, {}, { max: 64, p95: 50 }),
+			]),
+		);
+		expect(slots[0]).toMatchObject({
+			latency: { samples: 8, max: 41_000, p95: null, buckets: NO_BUCKETS },
+		});
+		expect(slots[1]).toMatchObject({ state: "observed", latency: null });
+		expect(slots[2]).toMatchObject({ latency: { max: 64, p95: 50 } });
+	});
+
+	it("handles a range of one hour and of 720 hours", () => {
+		expect(hourSlots(history(1, [observed(0)]))).toHaveLength(1);
+		const month = hourSlots(
+			history(
+				720,
+				Array.from({ length: 720 }, (_, index) => observed(index)),
+			),
+		);
+		expect(month).toHaveLength(720);
+		expect(month.every((slot) => slot.state === "observed")).toBe(true);
+		expect(month.at(-1)?.start).toBe(START + 719 * HOUR);
+	});
+
+	it("ignores an hour outside the range", () => {
+		const slots = hourSlots(history(1, [observed(0), observed(5)]));
+		expect(slots).toHaveLength(1);
+	});
+});
+
+describe("count scale", () => {
+	it("ends at a round number at or above the largest count, with at most five ticks", () => {
+		expect(countScale(87)).toEqual({ top: 100, ticks: [0, 50, 100] });
+		expect(countScale(100)).toEqual({ top: 100, ticks: [0, 50, 100] });
+		expect(countScale(7)).toEqual({ top: 8, ticks: [0, 2, 4, 6, 8] });
+		expect(countScale(1_530)).toEqual({
+			top: 2_000,
+			ticks: [0, 500, 1_000, 1_500, 2_000],
+		});
+		expect(countScale(3)).toEqual({ top: 3, ticks: [0, 1, 2, 3] });
+	});
+
+	it("keeps a real scale when each count is zero", () => {
+		expect(countScale(0)).toEqual({ top: 1, ticks: [0, 1] });
+	});
+
+	it("uses whole numbers only, because a count has no fraction", () => {
+		for (const max of [1, 2, 3, 5, 9, 11, 49, 999, 12_345])
+			for (const tick of countScale(max).ticks)
+				expect(Number.isInteger(tick), `${max}: ${tick}`).toBe(true);
+	});
+});
+
+describe("latency scale", () => {
+	it("covers the values with bucket bounds as ticks and no lane when no value is above the last bound", () => {
+		const scale = latencyScale([20, 50, 64], 30_000);
+		expect(scale).toEqual({
+			bottom: 10,
+			top: 100,
+			ticks: [10, 20, 50, 100],
+			bound: 30_000,
+			overflow: false,
+		});
+		expect(latencyPosition(scale, 10)).toBe(0);
+		expect(latencyPosition(scale, 100)).toBe(1);
+		expect(latencyPosition(scale, 20)).toBeCloseTo(Math.log10(2), 6);
+	});
+
+	it("uses one tick for each factor of ten on a wide range, and never passes the last bound", () => {
+		const scale = latencyScale([3, 20_000], 30_000);
+		expect(scale.bottom).toBe(1);
+		expect(scale.top).toBe(30_000);
+		expect(scale.ticks).toEqual([1, 10, 100, 1_000, 10_000, 30_000]);
+	});
+
+	it("adds a lane above the last bound for a null p95, and puts each longer value in it", () => {
+		const scale = latencyScale([20, null], 30_000);
+		expect(scale.overflow).toBe(true);
+		// The lane is above each value of the scale.
+		expect(latencyPosition(scale, null)).toBeGreaterThan(1);
+		expect(latencyPosition(scale, 41_000)).toBe(latencyPosition(scale, null));
+		expect(latencyPosition(scale, 30_000)).toBeLessThanOrEqual(1);
+	});
+
+	it("keeps a real scale for zero milliseconds, for one value and for no value", () => {
+		const zero = latencyScale([0], 30_000);
+		expect(zero.bottom).toBe(1);
+		expect(latencyPosition(zero, 0)).toBe(0);
+		expect(latencyScale([], 30_000)).toMatchObject({
+			bottom: 1,
+			top: 100,
+		});
+		const one = latencyScale([50], 30_000);
+		expect(one.top).toBeGreaterThan(one.bottom);
+	});
+});
+
+describe("runs", () => {
+	it("splits the values at each gap, so a line never crosses an hour without data", () => {
+		expect(runs([1, 2, null, null, 3, null, 4, 5, 6])).toEqual([
+			{ start: 0, values: [1, 2] },
+			{ start: 4, values: [3] },
+			{ start: 6, values: [4, 5, 6] },
+		]);
+		expect(runs([null, null])).toEqual([]);
+		expect(runs([])).toEqual([]);
+		expect(runs([0, 0])).toEqual([{ start: 0, values: [0, 0] }]);
+	});
+});
+
+describe("time ticks", () => {
+	it("marks each slot that starts at a multiple of the step of the day", () => {
+		const day = Array.from({ length: 24 }, (_, index) => ({
+			start: START + (index + 3) * HOUR,
+		}));
+		expect(timeTicks(day, utcHour, 6)).toEqual([3, 9, 15, 21]);
+		const week = Array.from({ length: 168 }, (_, index) => ({
+			start: START + (index + 3) * HOUR,
+		}));
+		expect(timeTicks(week, utcHour, 24)).toEqual([
+			21, 45, 69, 93, 117, 141, 165,
+		]);
+	});
+
+	it("drops ticks at a regular step until the labels have room", () => {
+		const ticks = [0, 24, 48, 72, 96, 120, 144];
+		// 2 px for each hour: 48 px between two ticks.
+		expect(thinTicks(ticks, 2, 40)).toEqual(ticks);
+		expect(thinTicks(ticks, 1, 40)).toEqual([0, 48, 96, 144]);
+		expect(thinTicks(ticks, 0.4, 40)).toEqual([0, 120]);
+		expect(thinTicks([], 1, 40)).toEqual([]);
+		expect(thinTicks([5], 1, 40)).toEqual([5]);
+	});
+});
+
+describe("nearest slot", () => {
+	it("gives the slot under a horizontal position and stays inside the range", () => {
+		expect(nearestSlot(0, 10, 24)).toBe(0);
+		expect(nearestSlot(9.9, 10, 24)).toBe(0);
+		expect(nearestSlot(10, 10, 24)).toBe(1);
+		expect(nearestSlot(-50, 10, 24)).toBe(0);
+		expect(nearestSlot(9_999, 10, 24)).toBe(23);
+	});
+});
+
+describe("client totals", () => {
+	/** An observed hour with the counts of its clients. */
+	const withClients = (
+		index: number,
+		clients: [string, number, number][],
+		other: [number, number] = [0, 0],
+	): MeasurementHistoryHour => ({
+		...observed(index),
+		clients: clients.map(([client_id, requests_rest, requests_mcp]) => ({
+			client_id,
+			requests_rest,
+			requests_mcp,
+		})),
+		other_clients: { requests_rest: other[0], requests_mcp: other[1] },
+	});
+
+	it("adds the counts of each client over the hours and sorts by the total, largest first", () => {
+		const totals = clientTotals([
+			withClients(0, [
+				["client-agent", 1, 30],
+				["client-laptop", 40, 0],
+			]),
+			withClients(1, [
+				["client-laptop", 25, 0],
+				["client-phone", 5, 0],
+			]),
+		]);
+		expect(totals.clients).toEqual([
+			{ id: "client-laptop", rest: 65, mcp: 0 },
+			{ id: "client-agent", rest: 1, mcp: 30 },
+			{ id: "client-phone", rest: 5, mcp: 0 },
+		]);
+		expect(totals.other).toBeNull();
+	});
+
+	it("keeps the clients past the hour bound apart, whatever their total", () => {
+		const totals = clientTotals([
+			withClients(0, [["client-laptop", 4, 0]], [900, 20]),
+			withClients(1, [["client-laptop", 1, 0]], [100, 0]),
+		]);
+		expect(totals.clients).toEqual([{ id: "client-laptop", rest: 5, mcp: 0 }]);
+		expect(totals.other).toEqual({ rest: 1_000, mcp: 20 });
+	});
+
+	it("orders equal totals by the client ID, so the order does not change between two loads", () => {
+		const totals = clientTotals([
+			withClients(0, [
+				["client-b", 2, 0],
+				["client-a", 1, 1],
+			]),
+		]);
+		expect(totals.clients.map((client) => client.id)).toEqual([
+			"client-a",
+			"client-b",
+		]);
+	});
+
+	it("gives no client for hours without client counts, for a bad hour and for no hour", () => {
+		expect(clientTotals([])).toEqual({ clients: [], other: null });
+		expect(
+			clientTotals([
+				observed(0),
+				{ hour_start: START, status: "unknown", reason: "invalid_state" },
+			]),
+		).toEqual({ clients: [], other: null });
+	});
+});

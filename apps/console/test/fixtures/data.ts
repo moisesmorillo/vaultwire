@@ -5,6 +5,8 @@
 import type {
 	ExportOperationResult,
 	ListClientsResult,
+	MeasurementHistoryHour,
+	MeasurementHistoryResponse,
 	MeasurementResponse,
 	OwnerActivityDetail,
 	OwnerActivityDiff,
@@ -244,6 +246,124 @@ export function measurements(): MeasurementResponse {
 			oldest_rest_lease: { route: "changes", age_ms: 1_200 },
 		},
 	} as MeasurementResponse;
+}
+
+/** How much of a synthetic history range has data. */
+export type HistoryFill = "full" | "sparse" | "empty";
+
+/** Bucket bounds of the synthetic history, in milliseconds. They are the bounds of the server. */
+const LATENCY_BOUNDS = [
+	5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 30_000,
+];
+
+/**
+ * Make the synthetic observations of the hour number `index` since the epoch. The values come
+ * from the index only, so each test and each render gets the same hour. An hour has 40 feed
+ * samples: 39 in one low bucket and the longest one alone in a higher bucket, so the p95 bound is
+ * below the maximum.
+ */
+function historyHour(index: number, clients: boolean): MeasurementHistoryHour {
+	const hour_start = index * 3_600_000;
+	if (index % 53 === 17)
+		return { hour_start, status: "unknown", reason: "invalid_state" };
+	const day = 0.55 + 0.45 * Math.sin(((index % 24) / 24) * Math.PI * 2);
+	const laptop = Math.round(18 + 70 * day + ((index * 37) % 23));
+	const agentRest = (index * 7) % 5;
+	const agentMcp = Math.round(((index * 13) % 11) * (0.5 + day));
+	const otherRest = index % 9 === 4 ? 6 : 0;
+	const low = index % 5 === 0 ? 3 : 2;
+	const slow = index % 31 === 9;
+	const high = slow ? 12 : 4 + ((index * 5) % 3);
+	const max = slow
+		? 41_000
+		: Math.round(
+				(LATENCY_BOUNDS[high - 1] ?? 0) +
+					1 +
+					((index * 11) % ((LATENCY_BOUNDS[high] ?? 0) / 2)),
+			);
+	const bucket_counts = LATENCY_BOUNDS.map(() => 0).concat(0);
+	// In a slow hour, ten samples are above the last bound, so the p95 is there too.
+	bucket_counts[low] = slow ? 30 : 39;
+	bucket_counts[high] = slow ? 10 : 1;
+	return {
+		hour_start,
+		status: "observed",
+		requests_rest: laptop + agentRest + otherRest,
+		requests_mcp: agentMcp,
+		feed_latency: {
+			unit: "milliseconds",
+			sample_count: 40,
+			max,
+			p95_upper_bound: slow ? null : (LATENCY_BOUNDS[low] ?? null),
+			bucket_counts,
+		},
+		...(clients
+			? {
+					clients: [
+						{
+							client_id: "client-laptop",
+							requests_rest: laptop,
+							requests_mcp: 0,
+						},
+						{
+							client_id: "client-agent",
+							requests_rest: agentRest,
+							requests_mcp: agentMcp,
+						},
+					],
+					other_clients: { requests_rest: otherRest, requests_mcp: 0 },
+				}
+			: {}),
+	};
+}
+
+/**
+ * Make a synthetic history answer for the range `from` to `to`. `full` has each hour except
+ * some gaps, and some hours with a bad row. `sparse` has only five of the last hours, as a
+ * service that started to record a short time ago. `empty` has no hour.
+ */
+export function measurementHistory(
+	from: number,
+	to: number,
+	clients: boolean,
+	fill: HistoryFill = "full",
+): MeasurementHistoryResponse {
+	const first = from / 3_600_000;
+	const count = (to - from) / 3_600_000;
+	const indexes = Array.from({ length: count }, (_, offset) => first + offset);
+	const kept =
+		fill === "empty"
+			? []
+			: fill === "sparse"
+				? indexes.filter((_, offset) =>
+						[2, 3, 4, 7, 9].includes(count - 1 - offset),
+					)
+				: indexes.filter((index) => index % 29 !== 5 && index % 29 !== 6);
+	return {
+		from,
+		to,
+		hour_ms: 3_600_000,
+		retention_hours: 720,
+		retained_from: to - 721 * 3_600_000,
+		client_limit: 32,
+		client_range_hours: 168,
+		latency_bucket_upper_bounds_ms: LATENCY_BOUNDS,
+		hours: kept.map((index) => historyHour(index, clients)),
+	};
+}
+
+/** Read the range and the client flag of a history path, and give the synthetic answer. */
+export function historyOf(
+	path: string,
+	fill: HistoryFill = "full",
+): MeasurementHistoryResponse {
+	const query = new URLSearchParams(path.split("?")[1] ?? "");
+	return measurementHistory(
+		Number(query.get("from")),
+		Number(query.get("to")),
+		query.get("clients") === "1",
+		fill,
+	);
 }
 
 /** A memory state with two projects, two machines, issues, a conflict and quarantine. */

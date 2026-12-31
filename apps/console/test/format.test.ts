@@ -2,6 +2,8 @@ import {
 	formatAge,
 	formatBytes,
 	formatCount,
+	formatHour,
+	formatLatency,
 	formatSize,
 	formatUtcDateTime,
 	formatUtcTime,
@@ -48,6 +50,54 @@ describe("console formats", () => {
 		expect(formatUtcDateTime(es, "not a date")).toBe("Desconocido");
 		expect(formatUtcTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe("03:04");
 		expect(formatUtcTime(es, undefined)).toBe("Desconocido");
+	});
+
+	it("shows the hour of a chart in the time zone that the caller gives", () => {
+		const instant = Date.UTC(2026, 0, 15, 3);
+		expect(formatHour(en, instant, "UTC")).toEqual({
+			time: "03:00",
+			day: "Jan 15",
+			full: "Jan 15, 03:00",
+			hour: 3,
+		});
+		// Five hours behind UTC, the same instant is in the evening of the day before.
+		expect(formatHour(en, instant, "America/Bogota")).toEqual({
+			time: "22:00",
+			day: "Jan 14",
+			full: "Jan 14, 22:00",
+			hour: 22,
+		});
+		expect(formatHour(es, instant, "UTC")).toEqual({
+			time: "03:00",
+			day: "15 ene",
+			full: "15 ene, 03:00",
+			hour: 3,
+		});
+		// Midnight is hour 0 of the new day, never hour 24.
+		expect(formatHour(en, Date.UTC(2026, 0, 15), "UTC")).toMatchObject({
+			time: "00:00",
+			hour: 0,
+		});
+		// A zone with a half-hour offset keeps its minutes.
+		expect(formatHour(en, instant, "Asia/Kolkata").time).toBe("08:30");
+	});
+
+	it("uses the time zone of the device when the caller gives none", () => {
+		const instant = Date.UTC(2026, 0, 15, 3);
+		const device = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+		expect(formatHour(en, instant, undefined)).toEqual(
+			formatHour(en, instant, device),
+		);
+	});
+
+	it("shows a latency in milliseconds, and in seconds from one second", () => {
+		expect(formatLatency(en, 0)).toBe("0 ms");
+		expect(formatLatency(en, 64)).toBe("64 ms");
+		expect(formatLatency(en, 999)).toBe("999 ms");
+		expect(formatLatency(en, 1_000)).toBe("1 s");
+		expect(formatLatency(en, 2_500)).toBe("2.5 s");
+		expect(formatLatency(es, 2_500)).toBe("2,5 s");
+		expect(formatLatency(en, 30_000)).toBe("30 s");
 	});
 
 	it("selects the plural form of the language and fills the count", () => {
