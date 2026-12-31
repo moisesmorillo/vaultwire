@@ -158,12 +158,12 @@ describe("clients screen", () => {
 		const panel = byRole("dialog", "Studio laptop");
 		const facts = nameOf(panel.querySelector("dl") as Element);
 		expect(facts).toBe(
-			"Client id client-laptop Kind Device Active grants 1 Cleanup pending 0 Registered yesterday · 2026-01-14 12:00 UTC Last seen 1 minute ago · 2026-01-15 11:59 UTC",
+			"Client id client-laptop Kind Device Active grants 1 Cleanup pending 0 Registered yesterday · 2026-01-14 12:00 Last seen 1 minute ago · 2026-01-15 11:59",
 		);
 		expect(byRole("heading", "Client grants", panel)).toBeTruthy();
 		expect(rows(panel)).toEqual([
-			["grant-live", "2026-01-15 10:00 UTC", "Not pending", "Active"],
-			["grant-old", "2026-01-14 12:00 UTC", "Pending", "Revoked"],
+			["grant-live", "2026-01-15 10:00", "Not pending", "Active"],
+			["grant-old", "2026-01-14 12:00", "Pending", "Revoked"],
 		]);
 		expect(byRole("link", "Studio laptop").getAttribute("aria-current")).toBe(
 			"true",
@@ -187,7 +187,7 @@ describe("clients screen", () => {
 		});
 		await mount("/owner/clients/client-app/grants", { server });
 		expect(rows(byRole("dialog"))).toEqual([
-			["grant-done", "1970-01-01 00:00 UTC", "Complete", "Revoked"],
+			["grant-done", "1970-01-01 00:00", "Complete", "Revoked"],
 		]);
 		server.onRead("/clients/client-app/grants", {
 			...grants("client-app"),

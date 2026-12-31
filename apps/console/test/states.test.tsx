@@ -122,7 +122,9 @@ describe.each(SCREENS)("states of %s", (path, read, title) => {
 		const banner = allByRole("status").find((status) =>
 			status.textContent?.includes("You are offline"),
 		);
-		expect(banner?.textContent).toMatch(/Offline\. Showing data from .+ UTC\./);
+		expect(banner?.textContent).toMatch(
+			/Offline\. Showing data from \d\d:\d\d\./,
+		);
 		expect(byRole("heading", title)).toBeTruthy();
 		expect(allByRole("alert")).toHaveLength(0);
 		await click(byRole("button", "Try again", banner));

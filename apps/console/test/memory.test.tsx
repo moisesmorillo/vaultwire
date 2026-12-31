@@ -605,14 +605,14 @@ describe("memory machines", () => {
 				"Research agent client-agent",
 				"adapter",
 				`github.com/example/alpha ${PROJECT_A}`,
-				"2026-01-15 11:50 UTC Created 2026-01-14 12:00 UTC",
+				"2026-01-15 11:50 Created 2026-01-14 12:00",
 			],
 			// A client without a name shows its id. A grant without a project says so.
 			[
 				"client-importer client-importer",
 				"importer",
 				"No project",
-				"Never Created 2026-01-15 11:00 UTC",
+				"Never Created 2026-01-15 11:00",
 			],
 		]);
 	});
@@ -787,8 +787,8 @@ describe("memory health", () => {
 				textOf(item),
 			),
 		).toEqual([
-			"Replacements stopped for github.com/example/alpha: the project archive is full. First seen 2026-01-15 10:00 UTC",
-			"A memory note does not parse: Agents/Memory/general/broken.md. First seen 2026-01-15 11:00 UTC",
+			"Replacements stopped for github.com/example/alpha: the project archive is full. First seen 2026-01-15 10:00",
+			"A memory note does not parse: Agents/Memory/general/broken.md. First seen 2026-01-15 11:00",
 		]);
 	});
 
@@ -801,7 +801,7 @@ describe("memory health", () => {
 			"A conflict note holds a replacement that arrived after its target changed. Both versions stay in the vault. Compare them in Obsidian, then mark the conflict as resolved.",
 		);
 		expect(part.textContent).toContain(
-			"github.com/example/alpha, opened 2026-01-15 11:30 UTC",
+			"github.com/example/alpha, opened 2026-01-15 11:30",
 		);
 		await click(
 			byRole(

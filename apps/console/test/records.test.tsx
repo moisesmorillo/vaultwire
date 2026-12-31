@@ -112,19 +112,19 @@ describe("memory records screen", () => {
 			[
 				"When the task is one Do the one thing, because it works.",
 				"decision",
-				"2026-01-15 12:00 UTC",
+				"2026-01-15 12:00",
 				"client-agent",
 			],
 			[
 				"When the task is two Do the two thing, because it works.",
 				"decision",
-				"2026-01-15 11:00 UTC",
+				"2026-01-15 11:00",
 				"client-agent",
 			],
 			[
 				"When the task is three Do the three thing, because it works.",
 				"decision",
-				"2026-01-15 10:00 UTC",
+				"2026-01-15 10:00",
 				"client-agent",
 			],
 		]);
@@ -556,7 +556,7 @@ describe("memory record detail", () => {
 			"Memory ID",
 		]);
 		expect(facts[1]).toBe("decision");
-		expect(facts[3]).toContain("2026-01-15 12:00 UTC");
+		expect(facts[3]).toContain("2026-01-15 12:00");
 		expect(facts[5]).toBe("client-agent");
 		expect(facts[7]).toBe(FIRST);
 		expect(rowOf(FIRST).classList.contains("is-selected")).toBe(true);

@@ -78,7 +78,7 @@ function part(title: string): HTMLElement {
 
 /** The save state that shows for one control. */
 function note(title: string): string {
-	const status = part(title).querySelector('[role="status"],[role="alert"]');
+	const status = part(title).querySelector(".vw-pref-note");
 	return status ? textOf(status) : "";
 }
 
@@ -98,7 +98,7 @@ describe("profile screen", () => {
 			allByRole("heading")
 				.filter((heading) => heading.tagName === "H2")
 				.map(textOf),
-		).toEqual(["Account preferences", "This device", "Account"]);
+		).toEqual(["Account preferences", "This device"]);
 		expect(textOf(part("Account preferences"))).toContain(
 			"Saved in your account, the same on each device.",
 		);
@@ -111,16 +111,6 @@ describe("profile screen", () => {
 				.map(textOf),
 		).toEqual(["Theme", "Language", "Time zone", "Device view"]);
 		expect(document.title).toBe("Profile · Vaultwire · Owner console");
-	});
-
-	it("shows what the service gives about the account, and invents no account name", async () => {
-		await profile();
-		const account = part("Account");
-		expect(textOf(account)).toContain("Service vault.example");
-		expect(textOf(account)).toContain("Version 0.0.0-test");
-		expect(textOf(account)).toContain(
-			"Cloudflare Access controls the sign-in. The service does not give the name of the account to the console.",
-		);
 	});
 
 	it("offers the six themes and the system match, the languages and the browser language", async () => {
@@ -149,6 +139,55 @@ describe("profile screen", () => {
 		).toEqual(["Browser language", "English", "Español"]);
 		expect(pressed("Language")).toEqual(["Browser language"]);
 		expect(pressed("Device view")).toEqual(["Compact rings"]);
+	});
+
+	it.each(THEMES.map((theme) => [theme.id, theme.label] as const))(
+		"applies the theme %s at once and saves it",
+		async (id, label) => {
+			const { server } = await profile({ ...STORED, theme: null });
+			await click(byRole("button", label));
+			expect(document.documentElement.getAttribute("data-vw-theme")).toBe(id);
+			expect(byRole("button", label).getAttribute("aria-pressed")).toBe("true");
+			expect(server.changes[0]?.body).toMatchObject({ revision: 4, theme: id });
+			expect(note("Theme")).toBe("Saved");
+			expect(document.cookie).toContain(`vw-theme=${id}`);
+		},
+	);
+
+	it("returns to the system match and removes the theme cookie", async () => {
+		const { server } = await profile();
+		await click(byRole("button", /^Match the system/));
+		expect(document.documentElement.hasAttribute("data-vw-theme")).toBe(false);
+		expect(document.cookie).not.toContain("vw-theme=");
+		expect(server.changes[0]?.body).toMatchObject({ theme: null });
+	});
+
+	it("shows the document and refuses a change until the service answers, without a cache", async () => {
+		document.documentElement.setAttribute("data-vw-theme", "rose-pine");
+		document.documentElement.lang = "es";
+		const server = fakeServer();
+		const held = gate();
+		server.onRead("/preferences", held.answer);
+		await mount("/owner/profile", { server });
+		expect(byRole("heading", "Perfil").tagName).toBe("H1");
+		expect(byRole("button", "Rosé Pine").getAttribute("aria-pressed")).toBe(
+			"true",
+		);
+		expect(
+			(byRole("combobox", "Zona horaria") as HTMLSelectElement).value,
+		).toBe("");
+		expect(blocked(byRole("button", "Nova"))).toBe(true);
+		expect(blocked(byRole("button", "English"))).toBe(true);
+		await click(byRole("button", "Nova"));
+		await choose(byRole("combobox", "Zona horaria"), "UTC");
+		expect(server.changes).toEqual([]);
+		expect(document.documentElement.getAttribute("data-vw-theme")).toBe(
+			"rose-pine",
+		);
+		await act(async () => held.open(STORED));
+		await settle();
+		expect(byRole("button", "Argus").getAttribute("aria-pressed")).toBe("true");
+		expect(blocked(byRole("button", "Nova"))).toBe(false);
 	});
 
 	it("reads the preferences of the service and applies them", async () => {
@@ -202,8 +241,17 @@ describe("profile screen", () => {
 	it("ignores a cache that is not preferences", async () => {
 		localStorage.setItem(PREFERENCES_CACHE_KEY, '{"theme":"neon"');
 		const server = fakeServer();
-		servePreferences(server, STORED);
+		const held = gate();
+		server.onRead("/preferences", held.answer);
 		await mount("/owner/profile", { server, keepPreferences: true });
+		// The start state is the document, not the bad entry.
+		expect(document.documentElement.hasAttribute("data-vw-theme")).toBe(false);
+		expect(
+			byRole("button", /^Match the system/).getAttribute("aria-pressed"),
+		).toBe("true");
+		expect(blocked(byRole("button", "Argus"))).toBe(true);
+		await act(async () => held.open(STORED));
+		await settle();
 		expect(byRole("button", "Argus").getAttribute("aria-pressed")).toBe("true");
 	});
 
@@ -247,23 +295,68 @@ describe("profile screen", () => {
 		expect(server.changes).toEqual([]);
 	});
 
-	it("shows the saving state while the change runs, and sends one change for two clicks", async () => {
+	it("keeps a choice that the owner makes while a change runs, and sends it after the answer at the new revision", async () => {
+		const server = fakeServer();
+		const service = servePreferences(server, STORED);
+		const held = gate();
+		let sent = 0;
+		// The first change stays open. Each later one answers as the service does.
+		server.onChange("/preferences", (body) => {
+			sent += 1;
+			if (sent === 1) return held.answer();
+			service.value = {
+				...(body as OwnerPreferences),
+				revision: (body as OwnerPreferences).revision + 1,
+			};
+			return service.value;
+		});
+		await mount("/owner/profile", { server });
+		await click(byRole("button", "Nova"));
+		expect(note("Theme")).toBe("Saving…");
+		// The choice shows at once, and it is not a cookie or a cache entry before the answer.
+		expect(document.documentElement.getAttribute("data-vw-theme")).toBe("nova");
+		expect(document.cookie).toContain("vw-theme=argus");
+		expect(localStorage.getItem(PREFERENCES_CACHE_KEY)).toContain("argus");
+		// No control refuses a choice while the change runs.
+		expect(blocked(byRole("button", "Alba"))).toBe(false);
+		await click(byRole("button", "Alba"));
+		await click(byRole("button", "Rosé Pine"));
+		await click(byRole("button", "Español"));
+		expect(server.changes).toHaveLength(1);
+		expect(document.documentElement.getAttribute("data-vw-theme")).toBe(
+			"rose-pine",
+		);
+		await act(async () => held.open({ ...STORED, revision: 5, theme: "nova" }));
+		await settle();
+		// One more change holds the latest choice of each field, at the revision of the answer.
+		expect(server.changes).toHaveLength(2);
+		expect(server.changes[1]?.body).toEqual({
+			revision: 5,
+			theme: "rose-pine",
+			language: "es",
+			time_zone: "Asia/Kolkata",
+		});
+		expect(service.value.revision).toBe(6);
+		expect(byRole("button", "Rosé Pine").getAttribute("aria-pressed")).toBe(
+			"true",
+		);
+		expect(byRole("heading", "Perfil")).toBeTruthy();
+		expect(document.cookie).toContain("vw-theme=rose-pine");
+	});
+
+	it("drops the waiting choice when the change that runs is not saved", async () => {
 		const server = fakeServer();
 		servePreferences(server, STORED);
 		const held = gate();
 		server.onChange("/preferences", held.answer);
 		await mount("/owner/profile", { server });
 		await click(byRole("button", "Nova"));
-		expect(note("Theme")).toBe("Saving…");
-		// The choice shows at once.
-		expect(document.documentElement.getAttribute("data-vw-theme")).toBe("nova");
-		expect(blocked(byRole("button", "Alba"))).toBe(true);
-		await click(byRole("button", "Alba"));
-		expect(server.changes).toHaveLength(1);
-		await act(async () => held.open({ ...STORED, revision: 5, theme: "nova" }));
+		await click(byRole("button", "Español"));
+		await act(async () => held.open(refused("forbidden", 403)));
 		await settle();
-		expect(note("Theme")).toBe("Saved");
-		expect(blocked(byRole("button", "Alba"))).toBe(false);
+		expect(server.changes).toHaveLength(1);
+		expect(byRole("button", "Argus").getAttribute("aria-pressed")).toBe("true");
+		expect(pressed("Language")).toEqual(["English"]);
 	});
 
 	it("takes the current value when another device saved first, says so and sends no second change", async () => {
@@ -344,6 +437,65 @@ describe("profile screen", () => {
 			"The service did not confirm the save. This shows the stored value.",
 		);
 		expect(blocked(byRole("button", "Nova"))).toBe(false);
+	});
+
+	it("says that the read failed after a change with an unknown result, and reads again on request", async () => {
+		const { server, service } = await profile();
+		server.onChange("/preferences", () => {
+			service.value = { ...STORED, revision: 5, theme: "nova" };
+			return failed({ kind: "unknown" });
+		});
+		server.onRead("/preferences", () => failed({ kind: "offline" }));
+		await click(byRole("button", "Nova"));
+		expect(note("Theme")).toBe(
+			"The console could not read the stored value. You are offline. Nothing changed. Try again.",
+		);
+		expect(blocked(byRole("button", "Alba"))).toBe(true);
+		const again = byRole("button", "Read again", part("Theme"));
+		server.onRead("/preferences", () => service.value);
+		await click(again);
+		expect(allByRole("button", "Read again")).toEqual([]);
+		expect(note("Theme")).toBe("Saved");
+		expect(blocked(byRole("button", "Alba"))).toBe(false);
+		expect(server.changes).toHaveLength(1);
+	});
+
+	it("offers a new sign-in when the session ended after a change with an unknown result", async () => {
+		const { server } = await profile();
+		server.onChange("/preferences", () => failed({ kind: "unknown" }));
+		server.onRead("/preferences", () => failed({ kind: "session" }));
+		await click(byRole("button", "Nova"));
+		expect(note("Theme")).toMatch(
+			/^The console could not read the stored value\. /,
+		);
+		expect(byRole("button", "Reload and sign in", part("Theme"))).toBeTruthy();
+		expect(blocked(byRole("button", "Alba"))).toBe(true);
+	});
+
+	it("keeps the controls blocked and reads again after a stale revision refusal without the current value", async () => {
+		const { server, service } = await profile();
+		const held = gate();
+		service.value = { ...STORED, revision: 9, theme: "alba" };
+		server.onChange("/preferences", () => refused("stale_revision", 412));
+		server.onRead("/preferences", held.answer);
+		await click(byRole("button", "Nova"));
+		expect(server.preferenceReads).toHaveLength(2);
+		expect(note("Theme")).toBe(
+			"Another device changed your preferences first. Your change was not saved. The console reads the current value now.",
+		);
+		expect(blocked(byRole("button", "Rosé Pine"))).toBe(true);
+		await click(byRole("button", "Rosé Pine"));
+		expect(server.changes).toHaveLength(1);
+		await act(async () => held.open(service.value));
+		await settle();
+		expect(byRole("button", "Alba").getAttribute("aria-pressed")).toBe("true");
+		expect(note("Theme")).toBe(
+			"Another device changed your preferences first. Your change was not saved, and this shows the current value.",
+		);
+		// The next change names the revision of the read, not the old one.
+		server.onChange("/preferences", (body) => body as object);
+		await click(byRole("button", "Rosé Pine"));
+		expect(server.changes[1]?.body).toMatchObject({ revision: 9 });
 	});
 
 	it("returns to the stored value and says why when a change is not sent", async () => {
@@ -428,7 +580,6 @@ describe("first save of the preferences of this browser", () => {
 	it("sends nothing when this browser holds no theme and no language", async () => {
 		const { server } = await profile(NEVER);
 		expect(server.changes).toEqual([]);
-		expect(localStorage.getItem(PREFERENCES_MIGRATED_KEY)).toBe("1");
 	});
 
 	it("sends nothing when the service has saved preferences", async () => {
@@ -461,6 +612,52 @@ describe("first save of the preferences of this browser", () => {
 		);
 		expect(service.value).toEqual({ ...STORED, revision: 1 });
 	});
+
+	it.each([
+		["a refusal of the subject", () => refused("forbidden", 403)],
+		["a service failure", () => refused("unavailable", 503)],
+		["an ended session", () => failed({ kind: "session" })],
+		["an unknown result", () => failed({ kind: "unknown" })],
+	] as const)(
+		"keeps the theme and the language of this browser after %s of the first save",
+		async (_name, answer) => {
+			document.cookie = "vw-theme=nova; Path=/; Secure";
+			document.cookie = "vw-locale=es; Path=/; Secure";
+			document.documentElement.setAttribute("data-vw-theme", "nova");
+			document.documentElement.lang = "es";
+			const server = fakeServer();
+			const service = servePreferences(server, NEVER);
+			server.onChange("/preferences", answer);
+			await mount("/owner/profile", { server });
+			await settle();
+			expect(server.changes).toHaveLength(1);
+			// The old values stay on the screen and in the cookies, and the browser is not done.
+			expect(document.documentElement.getAttribute("data-vw-theme")).toBe(
+				"nova",
+			);
+			expect(byRole("heading", "Perfil")).toBeTruthy();
+			expect(document.cookie).toContain("vw-theme=nova");
+			expect(document.cookie).toContain("vw-locale=es");
+			expect(localStorage.getItem(PREFERENCES_MIGRATED_KEY)).toBeNull();
+			// This page sends nothing more. A later visit sends the first save one time.
+			await act(async () => {
+				window.dispatchEvent(new Event("focus"));
+			});
+			await settle();
+			expect(server.changes).toHaveLength(1);
+			const later = fakeServer();
+			const saved = servePreferences(later, service.value);
+			await mount("/owner/profile", { server: later });
+			expect(later.changes).toEqual([
+				{
+					path: "/preferences",
+					body: { revision: 0, theme: "nova", language: "es", time_zone: null },
+				},
+			]);
+			expect(saved.value.revision).toBe(1);
+			expect(localStorage.getItem(PREFERENCES_MIGRATED_KEY)).toBe("1");
+		},
+	);
 
 	it("tries the first save again on a later visit when it was not sent", async () => {
 		document.cookie = "vw-theme=nova; Path=/; Secure";
@@ -525,7 +722,33 @@ describe("time zone of the profile", () => {
 			Array.from(zoneSelect().options, (option) => option.value),
 		).toContain("America/New_York");
 		await type(byRole("textbox", "Search time zones"), "no such place");
-		expect(textOf(part("Time zone"))).toContain("No time zone has this text.");
+		// A polite live region says that the search found nothing.
+		const said = Array.from(
+			part("Time zone").querySelectorAll('[role="status"]'),
+			textOf,
+		);
+		expect(said).toContain("No time zone has this text.");
+		await type(byRole("textbox", "Search time zones"), "bogo");
+		expect(
+			Array.from(part("Time zone").querySelectorAll('[role="status"]'), textOf),
+		).not.toContain("No time zone has this text.");
+	});
+
+	it("says that this browser does not know a stored time zone, and shows the device time", async () => {
+		const server = fakeServer();
+		servePreferences(server, { ...STORED, time_zone: "Mars/Olympus_Mons" });
+		await mount("/owner/activity", { server });
+		expect(textOf(rowOf("40"))).toContain("2026-01-15 11:58");
+		await click(byRole("link", /^Profile/, byRole("navigation")));
+		expect(zoneSelect().value).toBe("Mars/Olympus_Mons");
+		expect(textOf(part("Time zone"))).toContain(
+			"This browser does not know this time zone. It shows the device time.",
+		);
+	});
+
+	it("shows no such message for a time zone that the browser knows", async () => {
+		await profile();
+		expect(textOf(part("Time zone"))).not.toContain("does not know");
 	});
 
 	it("saves the selected time zone, and the device option as no time zone", async () => {
@@ -637,6 +860,16 @@ describe("device options of the profile", () => {
 			]).toEqual(theme?.swatch);
 		}
 		sheet.remove();
+	});
+
+	it("shows the themes in three columns on a wide window, and gives each control a 44 px target at each width", () => {
+		expect(STYLESHEET).toContain(
+			"@media (min-width:1051px){.vw-pref:has(.vw-palette){max-width:780px}\n.vw-pref .vw-palette{grid-template-columns:repeat(3,1fr)}}",
+		);
+		expect(STYLESHEET).toContain(
+			".vw-pref .vw-btn,.vw-pref :is(.vw-select,.vw-input){min-height:var(--vw-tap)}",
+		);
+		expect(STYLESHEET).toContain("--vw-tap:44px");
 	});
 
 	it("has each text in English and in Spanish", () => {

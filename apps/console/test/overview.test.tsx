@@ -192,8 +192,8 @@ describe("overview screen", () => {
 	it("shows each device with its state and last-seen time, and never a percentage", async () => {
 		await mount("/owner");
 		expect(devices().map((device) => nameOf(device))).toEqual([
-			"Studio laptop Active · Last seen 2026-01-15 11:59 UTC",
-			"Reading tablet Active · Last seen 2026-01-15 11:00 UTC",
+			"Studio laptop Active · Last seen 2026-01-15 11:59",
+			"Reading tablet Active · Last seen 2026-01-15 11:00",
 			"client-phone Revoked · Not seen yet",
 		]);
 		expect(section("Devices").textContent).not.toMatch(/%/);

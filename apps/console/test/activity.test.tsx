@@ -92,10 +92,10 @@ describe("activity screen", () => {
 		expect(pageReads(server.reads)).toEqual(["/activity?limit=50"]);
 		expect(detailReads(server.reads)).toEqual([]);
 		expect(rows()).toEqual([
-			"Projects/plan.md Written Studio laptop 2026-01-15 11:58 UTC",
-			"Projects/roadmap.md Earlier path: Drafts/roadmap.md Renamed Research agent with a long descriptive name 2026-01-15 11:00 UTC",
-			"Agents/Memory/general/old-rule.md Deleted Owner console 2026-01-15 10:00 UTC",
-			"Archive/diagram.png Written client-gone 2026-01-14 12:00 UTC",
+			"Projects/plan.md Written Studio laptop 2026-01-15 11:58",
+			"Projects/roadmap.md Earlier path: Drafts/roadmap.md Renamed Research agent with a long descriptive name 2026-01-15 11:00",
+			"Agents/Memory/general/old-rule.md Deleted Owner console 2026-01-15 10:00",
+			"Archive/diagram.png Written client-gone 2026-01-14 12:00",
 		]);
 	});
 
@@ -147,7 +147,7 @@ describe("activity screen", () => {
 		expect(detail.classList.contains("vw-dialog--detail")).toBe(true);
 		// The key facts are one line, then the other facts in a closed disclosure, then the text.
 		const key = detail.querySelector(".vw-keyfacts") as HTMLElement;
-		expect(textOf(key)).toBe("Written · Studio laptop · 2026-01-15 11:58 UTC");
+		expect(textOf(key)).toBe("Written · Studio laptop · 2026-01-15 11:58");
 		const change = byRole("heading", "Text change", detail);
 		const more = detail.querySelector("details") as HTMLDetailsElement;
 		expect(textOf(more.querySelector("summary") as HTMLElement)).toBe(
@@ -214,7 +214,7 @@ describe("activity screen", () => {
 		const rename = byRole("dialog", "Projects/roadmap.md");
 		expect(textOf(rename)).toContain("Earlier path: Drafts/roadmap.md");
 		expect(textOf(rename)).toContain(
-			"Renamed · Research agent with a long descriptive name · 2026-01-15 11:00 UTC",
+			"Renamed · Research agent with a long descriptive name · 2026-01-15 11:00",
 		);
 		expect(textOf(rename)).toContain("Client ID client-agent");
 		expect(textOf(rename)).toContain(
@@ -1111,7 +1111,7 @@ describe("activity screen", () => {
 			"Actividad · Vaultwire · Consola del propietario",
 		);
 		expect(rows()[0]).toBe(
-			"Projects/plan.md Escritura Studio laptop 2026-01-15 11:58 UTC",
+			"Projects/plan.md Escritura Studio laptop 2026-01-15 11:58",
 		);
 		expect(rows()[2]).toContain("Eliminación Consola del propietario");
 		const detail = byRole("dialog", "Projects/plan.md");
@@ -1672,10 +1672,10 @@ describe("latest changes of the overview", () => {
 		expect(pageReads(server.reads)).toEqual(["/activity?limit=5"]);
 		const list = byRole("list", "Latest changes", section());
 		expect(Array.from(list.children, textOf)).toEqual([
-			"Projects/plan.md Written · Studio laptop · 2026-01-15 11:58 UTC",
-			"Projects/roadmap.md Renamed · Research agent with a long descriptive name · 2026-01-15 11:00 UTC",
-			"Agents/Memory/general/old-rule.md Deleted · Owner console · 2026-01-15 10:00 UTC",
-			"Archive/diagram.png Written · client-gone · 2026-01-14 12:00 UTC",
+			"Projects/plan.md Written · Studio laptop · 2026-01-15 11:58",
+			"Projects/roadmap.md Renamed · Research agent with a long descriptive name · 2026-01-15 11:00",
+			"Agents/Memory/general/old-rule.md Deleted · Owner console · 2026-01-15 10:00",
+			"Archive/diagram.png Written · client-gone · 2026-01-14 12:00",
 		]);
 		expect(
 			allByRole("link", undefined, list).map((link) =>

@@ -15,6 +15,7 @@ import {
 	formatUtcTime,
 	formatZoneMark,
 	isoInstant,
+	knowsTimeZone,
 	setFormatPreferences,
 	zoneOffset,
 } from "@console/format";
@@ -97,6 +98,47 @@ describe("console formats", () => {
 		expect(formatTime(en, Date.UTC(2026, 10, 1, 6, 0))).toBe("01:00");
 	});
 
+	describe("ages across a clock change", () => {
+		afterEach(() => setFormatPreferences({ timeZone: null, locale: "en" }));
+		const hour = 3_600_000;
+
+		it("counts calendar days on a 25-hour day", () => {
+			setFormatPreferences({ timeZone: "America/New_York", locale: "en" });
+			// November 1, 2026 has 25 hours in New York. 23:45 that day is 04:45 UTC on the 2nd.
+			const now = Date.UTC(2026, 10, 2, 4, 45);
+			// 00:15 of the same local date, 24.5 hours before.
+			expect(formatDateTime(en, now - 24.5 * hour)).toBe("2026-11-01 00:15");
+			expect(formatAge(en, now - 24.5 * hour, now)).toBe("24 hours ago");
+			// 23:45 of the date before, 25 hours before.
+			expect(formatAge(en, now - 25 * hour, now)).toBe("yesterday");
+			expect(formatAge(es, now - 25 * hour, now)).toBe("ayer");
+		});
+
+		it("counts calendar days on a 23-hour day", () => {
+			setFormatPreferences({ timeZone: "America/New_York", locale: "en" });
+			// March 8, 2026 has 23 hours in New York. 00:30 on the 9th is 04:30 UTC.
+			const now = Date.UTC(2026, 2, 9, 4, 30);
+			// 23 hours before is 00:30 of the 8th: the date before, and less than 24 hours.
+			expect(formatAge(en, now - 23 * hour, now)).toBe("23 hours ago");
+			// 24 hours before is 23:30 of the 7th: two dates before.
+			expect(formatDateTime(en, now - 24 * hour)).toBe("2026-03-07 23:30");
+			expect(formatAge(en, now - 24 * hour, now)).toBe("2 days ago");
+			expect(formatAge(en, now + 30 * hour, now)).toBe("tomorrow");
+		});
+
+		it("uses the dates of a zone with a 30-minute offset", () => {
+			setFormatPreferences({ timeZone: "Asia/Kolkata", locale: "en" });
+			// 20:00 UTC on January 2 is 01:30 on January 3 in India.
+			const now = Date.UTC(2026, 0, 2, 20, 0);
+			// 25 hours before is 00:30 on January 2 in India: yesterday.
+			expect(formatAge(en, now - 25 * hour, now)).toBe("yesterday");
+			// 26 hours before is 23:30 on January 1 in India: two dates before.
+			expect(formatAge(en, now - 26 * hour, now)).toBe("2 days ago");
+			setFormatPreferences({ timeZone: "UTC", locale: "en" });
+			expect(formatAge(en, now - 26 * hour, now)).toBe("yesterday");
+		});
+	});
+
 	describe("with the time zone of the device", () => {
 		const earlier = process.env.TZ;
 		beforeEach(() => {
@@ -125,6 +167,39 @@ describe("console formats", () => {
 			expect(formatZoneMark(Date.UTC(2026, 0, 2))).toBe("GMT+5:30");
 			setFormatPreferences({ timeZone: "Asia/Kolkata", locale: "es" });
 			expect(formatZoneMark(Date.UTC(2026, 6, 2))).toBe("GMT+5:30");
+		});
+
+		it("follows a new time zone of the device without a new call of the store", () => {
+			setFormatPreferences({ timeZone: null, locale: "en" });
+			expect(formatTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe("22:04");
+			process.env.TZ = "Asia/Kolkata";
+			expect(formatTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe("08:34");
+			expect(formatDateTime(en, Date.UTC(2026, 0, 2, 20, 0))).toBe(
+				"2026-01-03 01:30",
+			);
+		});
+
+		it("throws for no stored text, and says which names the browser knows", () => {
+			for (const text of [
+				"",
+				" ",
+				"Mars/Olympus_Mons",
+				"America/",
+				"a".repeat(300),
+				"UTC\u0000",
+				"Etc/GMT+99",
+			]) {
+				expect(knowsTimeZone(text), text).toBe(false);
+				expect(() =>
+					setFormatPreferences({ timeZone: text, locale: "en" }),
+				).not.toThrow();
+				expect(formatDateTime(en, Date.UTC(2026, 0, 2, 3, 4))).toBe(
+					"2026-01-01 22:04",
+				);
+				expect(formatZoneMark(0)).toBeNull();
+				expect(zoneOffset(text, 0)).toBeNull();
+			}
+			expect(knowsTimeZone("Asia/Kolkata")).toBe(true);
 		});
 
 		it("uses the time zone of the device for a name that the browser does not know", () => {
