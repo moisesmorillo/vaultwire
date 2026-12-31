@@ -3,6 +3,7 @@ import {
 	clients,
 	exportsView,
 	memory,
+	NOW,
 } from "@console/test-fixtures/data";
 import {
 	allByRole,
@@ -14,9 +15,10 @@ import {
 	textOf,
 } from "@console/test-fixtures/mount";
 import { fakeServer, refused } from "@console/test-fixtures/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(() => {
+	vi.useRealTimers();
 	document.body.innerHTML = "";
 	document.documentElement.lang = "";
 	document.documentElement.removeAttribute("data-vw-theme");
@@ -39,7 +41,7 @@ describe("overview screen", () => {
 		expect([...server.reads].sort()).toEqual([
 			"/activity?limit=5",
 			"/clients",
-			"/exports",
+			"/exports?limit=50",
 			"/measurements",
 			"/memory",
 			"/session",
@@ -59,11 +61,27 @@ describe("overview screen", () => {
 	});
 
 	it("lists what needs attention, each with a link to the place that handles it", async () => {
-		await mount("/owner");
+		// The age of the failed backup counts from the instant of the synthetic data.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(NOW);
+		const server = fakeServer();
+		server.onRead("/exports", {
+			...exportsView(),
+			attention: {
+				stale: false,
+				stale_after_hours: 3,
+				last_failed: {
+					created_at: new Date(NOW - 32_400_000).toISOString(),
+					failed_at: new Date(NOW - 10_800_000).toISOString(),
+					kind: "export_storage_unavailable",
+				},
+			},
+		});
+		await mount("/owner", { server });
 		const list = byRole("list", undefined, section("Needs attention"));
 		expect(Array.from(list.children, (item) => nameOf(item))).toEqual([
 			"1 grant waits for provider cleanup on the listed client page. Review",
-			"1 backup export failed. Review",
+			"The last backup failed 3 hours ago. The backup storage was not available. Review",
 			"2 memory issues are open. Review",
 			"1 memory conflict is open. Review",
 			"3 staged import items wait for your review. Review",
@@ -83,6 +101,42 @@ describe("overview screen", () => {
 		expect(location.pathname).toBe("/owner/memory");
 	});
 
+	it("says that the newest complete backup is old, and that none is complete", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(NOW);
+		const server = fakeServer();
+		const view = exportsView();
+		const stale = { stale: true, stale_after_hours: 3, last_failed: null };
+		server.onRead("/exports", {
+			...view,
+			completed: {
+				count: 2,
+				bytes: 2_550_000,
+				latest_created_at: new Date(NOW - 20 * 86_400_000).toISOString(),
+			},
+			attention: stale,
+		});
+		await mount("/owner", { server });
+		expect(textOf(section("Needs attention"))).toContain(
+			"The newest complete backup is from 20 days ago. A backup must end each hour. Review",
+		);
+		server.onRead("/exports", {
+			...view,
+			completed: { count: 0, bytes: 0, latest_created_at: null },
+			attention: stale,
+		});
+		await mount("/owner", { server });
+		expect(textOf(section("Needs attention"))).toContain(
+			"No backup is complete. Review",
+		);
+	});
+
+	it("does not count an old failed export when the last run is complete", async () => {
+		await mount("/owner");
+		// The synthetic list has a failed export that is older than two complete ones.
+		expect(textOf(section("Needs attention"))).not.toContain("backup");
+	});
+
 	it("says when nothing needs attention", async () => {
 		const server = fakeServer();
 		server.onRead("/clients", {
@@ -95,7 +149,7 @@ describe("overview screen", () => {
 			conflicts: [],
 			issues: { ...memory().issues, issues: [] },
 		});
-		server.onRead("/exports", { ...exportsView(), failed: [] });
+		server.onRead("/exports", exportsView());
 		await mount("/owner", { server });
 		expect(section("Needs attention").textContent).toBe(
 			"Needs attentionNothing needs attention.",
@@ -112,7 +166,7 @@ describe("overview screen", () => {
 			conflicts: [],
 			issues: { ...memory().issues, issues: [] },
 		});
-		server.onRead("/exports", { ...exportsView(), failed: [] });
+		server.onRead("/exports", exportsView());
 		return server;
 	}
 
@@ -148,7 +202,7 @@ describe("overview screen", () => {
 		const attention = section("Needs attention");
 		expect(allByRole("list", undefined, attention)[0]?.children.length).toBe(4);
 		expect(textOf(attention)).toContain(
-			"This list is possibly not complete. The console did not read: the backup exports",
+			"This list is possibly not complete. The console did not read: the backups",
 		);
 	});
 

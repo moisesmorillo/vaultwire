@@ -10,9 +10,19 @@ import { DEFAULT_LOCALE_ID, type LocaleId } from "@vaultwire/ui";
 /** Smallest byte count that shows as a number. Below it, the text is a bound. */
 const BYTES_FLOOR = 100_000;
 
-/** Show a byte observation as decimal megabytes. It implies no storage capacity. */
+/**
+ * Show a byte observation as decimal megabytes, and from one gigabyte as decimal gigabytes with
+ * one decimal at most. It implies no storage capacity.
+ */
 export function formatBytes(translator: Translator, bytes: number): string {
 	if (bytes < BYTES_FLOOR) return translator.t("common.underTenthMb");
+	if (bytes >= 1_000_000_000)
+		return translator.t("common.gigabytes", {
+			value: new Intl.NumberFormat(translator.locale, {
+				maximumFractionDigits: 1,
+				useGrouping: false,
+			}).format(bytes / 1_000_000_000),
+		});
 	const value = new Intl.NumberFormat(translator.locale, {
 		minimumFractionDigits: 1,
 		maximumFractionDigits: 1,
@@ -73,11 +83,8 @@ export function formatCompact(translator: Translator, count: number): string {
  * {@link formatBytes} shows a size.
  */
 export function formatLimit(translator: Translator, bytes: number): string {
-	if (bytes < 1_000_000_000) return formatBytes(translator, bytes);
-	const value = new Intl.NumberFormat(translator.locale, {
-		maximumFractionDigits: 1,
-	}).format(bytes / 1_000_000_000);
-	return translator.t("common.gigabytes", { value });
+	// One function holds the gigabyte form, so a limit and an observed size always agree.
+	return formatBytes(translator, bytes);
 }
 
 /** Show a whole number in full, with the digit groups of the language. */
@@ -91,6 +98,28 @@ export function formatDuration(
 	milliseconds: number,
 ): string {
 	return translator.t("common.milliseconds", { value: milliseconds });
+}
+
+/**
+ * Show a time span in milliseconds in its two largest units: seconds, minutes and seconds, or
+ * hours and minutes. A part of a second is not shown. A negative span shows as zero seconds.
+ */
+export function formatElapsed(
+	translator: Translator,
+	milliseconds: number,
+): string {
+	const seconds = Math.max(Math.floor(milliseconds / 1_000), 0);
+	if (seconds < 60) return translator.t("common.seconds", { value: seconds });
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60)
+		return translator.t("common.minutesSeconds", {
+			minutes,
+			seconds: seconds % 60,
+		});
+	return translator.t("common.hoursMinutes", {
+		hours: Math.floor(minutes / 60),
+		minutes: minutes % 60,
+	});
 }
 
 /** Read an instant. `null` for an absent value and for a value that is not a date. */

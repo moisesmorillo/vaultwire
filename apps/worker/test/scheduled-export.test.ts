@@ -57,6 +57,80 @@ describe("scheduled packed exports", () => {
 		);
 	});
 
+	it("logs a scheduled export that failed, with its fixed reason", async () => {
+		const bindings = {
+			...env,
+			SERVICE_ORIGIN: "https://vault.example.test",
+			VAULT_OBJECT_NAME: "stable-vault-object",
+			VAULTS: {
+				idFromName: (name: string) => name,
+				get: () => ({
+					startScheduledPackedExport: async (createdAt: string) => ({
+						epoch: "e".repeat(32),
+						created_at: createdAt,
+						status: "failed",
+						size: null,
+						failure: { kind: "export_capture_failed" },
+					}),
+				}),
+			} as unknown as Env["VAULTS"],
+		} as Env;
+		const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+		await (worker as ScheduledWorker).scheduled?.(
+			{
+				scheduledTime: Date.parse("2026-11-07T04:00:00.000Z"),
+				cron: "0 * * * *",
+			},
+			bindings,
+			{} as ExecutionContext,
+		);
+		expect(log).toHaveBeenCalledWith(
+			JSON.stringify({
+				event: "scheduled_export_failed",
+				reason: "export_capture_failed",
+				created_at: "2026-11-07T04:00:00.000Z",
+			}),
+		);
+	});
+
+	it("logs a scheduled export whose start throws, and throws again for the error metric", async () => {
+		const bindings = {
+			...env,
+			SERVICE_ORIGIN: "https://vault.example.test",
+			VAULT_OBJECT_NAME: "stable-vault-object",
+			VAULTS: {
+				idFromName: (name: string) => name,
+				get: () => ({
+					startScheduledPackedExport: async () => {
+						throw new Error("fault at notes/secret.md");
+					},
+				}),
+			} as unknown as Env["VAULTS"],
+		} as Env;
+		const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+		await expect(
+			(worker as ScheduledWorker).scheduled?.(
+				{
+					scheduledTime: Date.parse("2026-11-07T04:00:00.000Z"),
+					cron: "0 * * * *",
+				},
+				bindings,
+				{} as ExecutionContext,
+			),
+		).rejects.toThrow("fault at notes/secret.md");
+		// The reason is fixed. The line holds no text of the fault.
+		expect(log.mock.calls).toEqual([
+			[
+				JSON.stringify({
+					event: "scheduled_export_failed",
+					reason: "export_start_threw",
+					created_at: "2026-11-07T04:00:00.000Z",
+				}),
+			],
+		]);
+		log.mockRestore();
+	});
+
 	it("does not select a vault when the object name is missing", async () => {
 		const idFromName = vi.fn();
 		const bindings = {

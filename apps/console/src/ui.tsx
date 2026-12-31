@@ -742,13 +742,20 @@ export function Segmented<Value extends string>(
 	);
 }
 
-/** A status chip with a state color. The text carries the state, not the color alone. */
+/**
+ * A status chip with a state color. The text carries the state, not the color alone. With
+ * `icon`, the chip shows that icon in the place of its dot.
+ */
 export function Chip(props: {
 	tone?: "success" | "warning" | "danger" | "accent";
+	icon?: IconName;
 	children: ComponentChildren;
 }): JSX.Element {
 	return (
-		<span class={`vw-chip${props.tone ? ` vw-chip--${props.tone}` : ""}`}>
+		<span
+			class={`vw-chip${props.tone ? ` vw-chip--${props.tone}` : ""}${props.icon ? " vw-chip--icon" : ""}`}
+		>
+			{props.icon ? <Icon name={props.icon} /> : null}
 			{props.children}
 		</span>
 	);

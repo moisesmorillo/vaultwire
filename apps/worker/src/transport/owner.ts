@@ -89,7 +89,7 @@ export type OwnerExportResolver = (
 	/** List export outcomes without exposing private R2 object keys. */
 	list(ownerSubject: string): Promise<readonly ExportOperationResult[] | null>;
 	/**
-	 * Give one page of completed exports with each failed export and the completed totals.
+	 * Give one page of export runs with each failed export and the completed totals.
 	 * `null` for a subject that is not the configured owner.
 	 */
 	listPage(

@@ -44,8 +44,12 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-row-link:hover{text-decoration:underline;text-underline-offset:3px}
 .vw-row-link:focus-visible{outline:2px solid var(--vw-accent);outline-offset:3px}
 .vw-row-link[aria-current]{color:var(--vw-accent)}
+button.vw-row-link{padding:0;border:0;background:none;font:inherit;font-weight:600;text-align:left;cursor:pointer}
 .vw-row--wrap{flex-wrap:wrap}
 .vw-pager{display:flex;gap:10px;margin:14px 0;flex-wrap:wrap}
+.vw-chip--icon:before{content:none}
+.vw-chip--icon .vw-icon{width:13px;height:13px;flex:none}
+.vw-progress{display:block;width:100%;max-width:220px;height:6px;margin-top:6px;accent-color:var(--vw-accent)}
 .vw-list{display:grid;gap:12px;margin:6px 0;font-size:var(--vw-text-md);overflow-wrap:anywhere}
 .vw-list li{min-width:0}
 .vw-list small{display:block}
@@ -218,6 +222,7 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-history-tools{flex:1 0 100%;justify-content:flex-start;margin-left:0}
 .vw-filters{grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px 12px;margin:-6px 0 4px}
 .vw-filter-toggle{display:inline-flex}
+.vw-fact .vw-progress{display:none}
 .vw-filter-panel{display:grid;gap:10px;grid-column:1/-1;grid-row:2}
 .vw-filter-panel[data-open=false]{display:none}
 .vw-filter-tools{grid-column:2;grid-row:1;flex-direction:row;align-items:center;justify-content:end;gap:4px 12px;flex-wrap:wrap}

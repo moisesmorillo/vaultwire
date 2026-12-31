@@ -6,6 +6,7 @@ import {
 	formatCompact,
 	formatCount,
 	formatDateTime,
+	formatElapsed,
 	formatHour,
 	formatLatency,
 	formatLimit,
@@ -29,9 +30,26 @@ describe("console formats", () => {
 	it("shows small byte counts as a bound and larger counts as decimal megabytes", () => {
 		expect(formatBytes(en, 99_999)).toBe("under 0.1 MB");
 		expect(formatBytes(en, 100_000)).toBe("0.1 MB");
-		expect(formatBytes(en, 1_234_567_890)).toBe("1234.6 MB");
+		expect(formatBytes(en, 999_949_999)).toBe("999.9 MB");
+		// From one gigabyte the unit is gigabytes, with one decimal at most.
+		expect(formatBytes(en, 1_000_000_000)).toBe("1 GB");
+		expect(formatBytes(en, 1_234_567_890)).toBe("1.2 GB");
+		expect(formatBytes(en, 4_060_000_000)).toBe("4.1 GB");
+		expect(formatBytes(es, 4_060_000_000)).toBe("4,1 GB");
+		expect(formatBytes(en, 2_000_000_000_000)).toBe("2000 GB");
 		expect(formatBytes(es, 2_500_000)).toBe("2,5 MB");
 		expect(formatBytes(es, 5)).toBe("menos de 0,1 MB");
+	});
+
+	it("shows a time span in its two largest units and drops a part of a second", () => {
+		expect(formatElapsed(en, 0)).toBe("0 s");
+		expect(formatElapsed(en, 59_999)).toBe("59 s");
+		expect(formatElapsed(en, 60_000)).toBe("1 min 0 s");
+		expect(formatElapsed(en, 3_599_000)).toBe("59 min 59 s");
+		expect(formatElapsed(en, 6 * 3_600_000 + 61_000)).toBe("6 h 1 min");
+		expect(formatElapsed(es, 65_000)).toBe("1 min 5 s");
+		// A clock difference between the browser and the service must not show a negative time.
+		expect(formatElapsed(en, -5_000)).toBe("0 s");
 	});
 
 	it("shows the size of a note in bytes, kilobytes or megabytes", () => {

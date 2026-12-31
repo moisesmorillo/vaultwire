@@ -448,7 +448,10 @@ const worker = {
 					}),
 				);
 	},
-	/** Start one timestamp-keyed export only for the canonical service origin. */
+	/**
+	 * Start one timestamp-keyed export only for the canonical service origin. It logs a skipped
+	 * start and a start that failed. The Vault keeps the failed start as a row of the export list.
+	 */
 	async scheduled(controller: ScheduledController, env: Env): Promise<void> {
 		if (
 			!env.VAULT_OBJECT_NAME ||
@@ -458,12 +461,35 @@ const worker = {
 			return;
 		const createdAt = new Date(controller.scheduledTime).toISOString();
 		const stub = env.VAULTS.get(env.VAULTS.idFromName(env.VAULT_OBJECT_NAME));
-		const result = await stub.startScheduledPackedExport(createdAt);
+		let result: Awaited<ReturnType<typeof stub.startScheduledPackedExport>>;
+		try {
+			result = await stub.startScheduledPackedExport(createdAt);
+		} catch (error) {
+			// The start throws when it could store no failed row. The line has a fixed reason and no
+			// text of the fault. The handler throws again, so the invocation counts as an error in
+			// the platform metrics.
+			console.warn(
+				JSON.stringify({
+					event: "scheduled_export_failed",
+					reason: "export_start_threw",
+					created_at: createdAt,
+				}),
+			);
+			throw error;
+		}
 		if (!result)
 			console.info(
 				JSON.stringify({
 					event: "scheduled_export_skipped",
 					reason: "export_already_running",
+					created_at: createdAt,
+				}),
+			);
+		else if (result.status === "failed")
+			console.warn(
+				JSON.stringify({
+					event: "scheduled_export_failed",
+					reason: result.failure?.kind ?? "unknown",
 					created_at: createdAt,
 				}),
 			);

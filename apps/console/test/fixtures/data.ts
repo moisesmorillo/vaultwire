@@ -3,7 +3,6 @@
  * @packageDocumentation
  */
 import type {
-	ExportOperationResult,
 	ListClientsResult,
 	MeasurementHistoryHour,
 	MeasurementHistoryResponse,
@@ -14,6 +13,8 @@ import type {
 	OwnerActivityPage,
 	OwnerApiBlobGc,
 	OwnerApiClientGrants,
+	OwnerApiExportRun,
+	OwnerApiExportStarted,
 	OwnerApiExports,
 	OwnerApiMemory,
 	OwnerApiMemoryImport,
@@ -122,37 +123,101 @@ export function session(memory = true): OwnerApiSession {
 	};
 }
 
-/** Two completed exports and one failed export. */
+/** One run of the export list: complete one hour before {@link NOW} in 40 seconds, or `overrides`. */
+export function exportRun(
+	overrides: Partial<OwnerApiExportRun> = {},
+): OwnerApiExportRun {
+	const startedAt = Date.parse(
+		overrides.started_at ?? new Date(NOW - 3_600_000).toISOString(),
+	);
+	return {
+		epoch: EPOCH,
+		created_at: new Date(startedAt).toISOString(),
+		state: "complete",
+		started_at: new Date(startedAt).toISOString(),
+		finished_at: new Date(startedAt + 40_000).toISOString(),
+		size: 2_500_000,
+		files: 1_250,
+		progress: null,
+		failure: null,
+		download_url: `/owner/exports/${EPOCH}/1/download`,
+		...overrides,
+	};
+}
+
+/** A run that failed three hours before {@link NOW}, after 2 seconds. */
+export function failedRun(
+	overrides: Partial<OwnerApiExportRun> = {},
+): OwnerApiExportRun {
+	return exportRun({
+		started_at: new Date(NOW - 10_800_000).toISOString(),
+		finished_at: new Date(NOW - 10_798_000).toISOString(),
+		state: "failed",
+		size: null,
+		files: null,
+		failure: { kind: "export_storage_unavailable" },
+		download_url: null,
+		...overrides,
+	});
+}
+
+/** A run that started 65 seconds before {@link NOW} and still works. */
+export function runningRun(
+	overrides: Partial<OwnerApiExportRun> = {},
+): OwnerApiExportRun {
+	return exportRun({
+		started_at: new Date(NOW - 65_000).toISOString(),
+		finished_at: null,
+		state: "in_progress",
+		size: null,
+		files: 1_250,
+		progress: {
+			files_done: 500,
+			files_total: 1_250,
+			bytes_done: 20_000_000,
+			bytes_total: 50_000_000,
+		},
+		download_url: null,
+		...overrides,
+	});
+}
+
+/** One page of the export list: two completed exports and one older failed export. */
 export function exportsView(): OwnerApiExports {
+	const second = exportRun({
+		started_at: new Date(NOW - 7_200_000).toISOString(),
+		finished_at: new Date(NOW - 7_197_000).toISOString(),
+		size: 50_000,
+		files: 12,
+		download_url: `/owner/exports/${EPOCH}/2/download`,
+	});
+	const runs = [exportRun(), second, failedRun()];
 	return {
 		next_run: new Date(NOW + 3_600_000).toISOString(),
-		snapshots: [
-			{
-				epoch: EPOCH,
-				created_at: new Date(NOW - 3_600_000).toISOString(),
-				size: 2_500_000,
-				download_url: `/owner/exports/${EPOCH}/1/download`,
-			},
-			{
-				epoch: EPOCH,
-				created_at: new Date(NOW - 7_200_000).toISOString(),
-				size: 50_000,
-				download_url: `/owner/exports/${EPOCH}/2/download`,
-			},
-		],
+		snapshots: [],
+		runs,
+		next_cursor: null,
+		previous_cursor: null,
+		completed: {
+			count: 2,
+			bytes: 2_550_000,
+			latest_created_at: new Date(NOW - 3_600_000).toISOString(),
+		},
+		retained: { count: 2, bytes: 2_550_000 },
+		attention: { stale: false, stale_after_hours: 3, last_failed: null },
 		failed: [
 			{
 				created_at: new Date(NOW - 10_800_000).toISOString(),
 				kind: "export_storage_unavailable",
 			},
 		],
-	} as OwnerApiExports;
+	};
 }
 
 /** The result of an export that the owner started: queued, or `overrides`. */
 export function exportResult(
-	overrides: Partial<ExportOperationResult> = {},
-): ExportOperationResult {
+	overrides: Partial<OwnerApiExportStarted> = {},
+): OwnerApiExportStarted {
 	return {
 		epoch: EPOCH,
 		created_at: new Date(NOW).toISOString(),

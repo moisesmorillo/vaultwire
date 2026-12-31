@@ -25,7 +25,7 @@ afterEach(() => {
 const SCREENS = [
 	["/owner", "/clients", "Overview"],
 	["/owner/clients", "/clients", "Connected clients"],
-	["/owner/exports", "/exports", "Packed baseline exports"],
+	["/owner/exports", "/exports", "Backups"],
 	["/owner/blob-gc", "/blob-gc", "Storage"],
 	["/owner/measurements", "/measurements", "Service measurements"],
 	["/owner/memory", "/memory", "Memory"],

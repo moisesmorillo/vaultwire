@@ -3,6 +3,7 @@ import type {
 	ExportListPage,
 	ExportListPageRequest,
 	ExportOperationResult,
+	ExportRun,
 } from "@vaultwire/protocol";
 import {
 	ExportFailureSchema,
@@ -16,8 +17,10 @@ import type {
 	PackedExportPart,
 	PackedExportRepository,
 	PackedExportWork,
+	StalledExport,
 } from "@worker/application/export";
 import {
+	EXPORT_ARCHIVE_RETENTION_MS,
 	EXPORT_PART_BYTES,
 	MAX_EXPORT_FILE_COUNT,
 	MAX_EXPORT_MANIFEST_BYTES,
@@ -66,6 +69,19 @@ const SNAPSHOT_PIN_INSERT_BATCH = Math.floor(
 const SNAPSHOT_CHUNK_INSERT_BATCH = Math.floor(
 	SQLITE_BOUND_PARAMETER_LIMIT / SNAPSHOT_CHUNK_ROW_PARAMETERS,
 );
+/** Metadata key of the last progress of the active export: JSON with its `id` and the time `at`. */
+const EXPORT_PROGRESS_META_KEY = "export_progress";
+/** Metadata key of the time of the last start that failed and left no export row. */
+const EXPORT_ATTEMPT_FAILED_META_KEY = "export_attempt_failed_at";
+/**
+ * SQL for the last progress time of a `packed_exports` row: the stored progress time when it
+ * belongs to the row, and the start time of the row in each other case.
+ */
+const PROGRESS_AT_SQL = `COALESCE((SELECT CAST(json_extract(value, '$.at') AS INTEGER) FROM meta
+	WHERE key = '${EXPORT_PROGRESS_META_KEY}' AND json_valid(value)
+		AND json_extract(value, '$.id') = packed_exports.id), started_at)`;
+/** Start of the text that a complete row holds in `zip_state` after its cursor: its file count. */
+const STORED_FILE_COUNT_PREFIX = '{"files":';
 /** Native transaction shape for this vault's typed relational tables. */
 type PackedExportTransaction = Parameters<
 	Parameters<DrizzleSqliteDODatabase<typeof vaultSchema>["transaction"]>[0]
@@ -532,7 +548,10 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 		}
 	}
 
-	/** Save the exact next cursor and R2 part receipts if no alarm already advanced it. */
+	/**
+	 * Save the exact next cursor and R2 part receipts if no alarm already advanced it. A saved
+	 * checkpoint is progress: the same transaction stores `now` as the last progress time.
+	 */
 	async checkpoint(
 		exportId: string,
 		observedZipState: string,
@@ -541,6 +560,7 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 			pendingPart: Uint8Array;
 			completedParts: readonly PackedExportPart[];
 		},
+		now: number,
 	): Promise<boolean> {
 		if (checkpoint.pendingPart.byteLength >= EXPORT_PART_BYTES)
 			throw new PackedExportLimitFailure();
@@ -575,33 +595,47 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 				tx,
 				splitExportChunks(exportId, "pending", checkpoint.pendingPart),
 			);
+			noteProgress(tx, exportId, now);
 			return true;
 		});
 	}
 
-	/** Persist one R2 multipart id only while the export row has no upload owner. */
+	/**
+	 * Persist one R2 multipart id only while the export row has no upload owner. An attached
+	 * upload is progress: the same transaction stores `now` as the last progress time.
+	 */
 	async attachUpload(
 		exportId: string,
 		observedZipState: string,
 		uploadId: string,
+		now: number,
 	): Promise<boolean> {
-		const rows = this.db
-			.update(packedExports)
-			.set({ uploadId, status: "uploading" })
-			.where(
-				and(
-					eq(packedExports.id, exportId),
-					eq(packedExports.zipState, observedZipState),
-					eq(packedExports.status, "queued"),
-					isNull(packedExports.uploadId),
-				),
-			)
-			.returning({ id: packedExports.id })
-			.all();
-		return rows.length === 1;
+		return this.db.transaction((tx) => {
+			const rows = tx
+				.update(packedExports)
+				.set({ uploadId, status: "uploading" })
+				.where(
+					and(
+						eq(packedExports.id, exportId),
+						eq(packedExports.zipState, observedZipState),
+						eq(packedExports.status, "queued"),
+						isNull(packedExports.uploadId),
+					),
+				)
+				.returning({ id: packedExports.id })
+				.all();
+			if (rows.length !== 1) return false;
+			noteProgress(tx, exportId, now);
+			return true;
+		});
 	}
 
-	/** Publish completion and release all source pins in the same transaction. */
+	/**
+	 * Publish completion and release all source pins in the same transaction. Nothing reads the
+	 * ZIP cursor or the part list of a complete row: the download and a later start read the row
+	 * and its size. So the row keeps only its file count, as {@link storedFileCount} writes it,
+	 * and the database does not grow by one cursor for each export.
+	 */
 	async complete(
 		exportId: string,
 		observedZipState: string,
@@ -610,9 +644,22 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 		if (!Number.isSafeInteger(size) || size < 1)
 			throw new Error("Invalid packed export size");
 		return this.db.transaction((tx) => {
+			const files =
+				tx
+					.select({ count: sql<number>`COUNT(*)` })
+					.from(packedExportFiles)
+					.where(eq(packedExportFiles.exportId, exportId))
+					.all()[0]?.count ?? 0;
 			const rows = tx
 				.update(packedExports)
-				.set({ status: "complete", finishedAt: Date.now(), size, error: null })
+				.set({
+					status: "complete",
+					finishedAt: Date.now(),
+					size,
+					error: null,
+					zipState: storedFileCount(files),
+					completedParts: "[]",
+				})
 				.where(
 					and(
 						eq(packedExports.id, exportId),
@@ -623,18 +670,15 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 				.returning({ id: packedExports.id })
 				.all();
 			if (rows.length !== 1) return false;
-			tx.delete(exportPins).where(eq(exportPins.exportId, exportId)).run();
-			tx.delete(packedExportFiles)
-				.where(eq(packedExportFiles.exportId, exportId))
-				.run();
-			tx.delete(packedExportChunks)
-				.where(eq(packedExportChunks.exportId, exportId))
-				.run();
+			releaseSources(tx, exportId);
 			return true;
 		});
 	}
 
-	/** Persist failure and release pins after the caller settles all source work. */
+	/**
+	 * Persist failure and release pins after the caller settles all source work. A failed row
+	 * keeps no cursor and no part list, because nothing reads them.
+	 */
 	async fail(
 		exportId: string,
 		observedZipState: string,
@@ -649,6 +693,8 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 					finishedAt: Date.now(),
 					size: null,
 					error: parsedFailure.kind,
+					zipState: "",
+					completedParts: "[]",
 				})
 				.where(
 					and(
@@ -660,13 +706,7 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 				.returning({ id: packedExports.id })
 				.all();
 			if (rows.length !== 1) return;
-			tx.delete(exportPins).where(eq(exportPins.exportId, exportId)).run();
-			tx.delete(packedExportFiles)
-				.where(eq(packedExportFiles.exportId, exportId))
-				.run();
-			tx.delete(packedExportChunks)
-				.where(eq(packedExportChunks.exportId, exportId))
-				.run();
+			releaseSources(tx, exportId);
 		});
 	}
 
@@ -696,15 +736,176 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 	}
 
 	/**
-	 * Give one page of the completed outcomes, newest first, with each failed outcome and the
-	 * totals of each completed outcome. One transaction reads the three parts, so the page and
-	 * the totals describe the same rows. It exposes no object key and changes no row.
+	 * Keep the failure of a capture that rolled back as one failed row. The row has the identity
+	 * `createdAt`, the start and finish time `now`, the fixed reason of `failure`, and no
+	 * manifest, file, pin or chunk. A row with that identity stays as it is and is the answer.
+	 *
+	 * This write must work when the capture cannot. So it is one statement in its own
+	 * transaction, it shares no code with the capture, and it reads one stored value only: the
+	 * epoch, which is part of the identity of the row. It reads no counter. The row has the head
+	 * sequence 0, because a failed row has no snapshot. `null` when the Vault has no epoch.
+	 */
+	async recordCaptureFailure(
+		createdAt: string,
+		now: number,
+		failure: ExportFailure,
+	): Promise<ExportOperationResult | null> {
+		const kind = ExportFailureSchema.parse(failure).kind;
+		return this.storage.transactionSync(() => {
+			this.storage.sql.exec(
+				`INSERT OR IGNORE INTO packed_exports (id, epoch, created_at, head_seq, status, object_key,
+					started_at, finished_at, size, upload_id, zip_state, manifest_size, completed_parts, error)
+				SELECT value || ':' || ?1, value, ?1, 0, 'failed', 'backups/' || value || '/' || ?1 || '.zip',
+					?2, ?2, NULL, NULL, '', 0, '[]', ?3
+				FROM meta WHERE key = 'epoch'`,
+				createdAt,
+				now,
+				kind,
+			);
+			const row = this.storage.sql
+				.exec<{
+					epoch: string;
+					status: string;
+					size: number | null;
+					error: string | null;
+				}>(
+					`SELECT epoch, status, size, error FROM packed_exports
+					WHERE created_at = ? AND epoch = (SELECT value FROM meta WHERE key = 'epoch')`,
+					createdAt,
+				)
+				.toArray()[0];
+			if (!row) return null;
+			return ExportOperationResultSchema.parse({
+				epoch: row.epoch,
+				created_at: createdAt,
+				status: row.status,
+				size: row.size,
+				failure: row.error ? { kind: row.error } : null,
+			});
+		});
+	}
+
+	/**
+	 * Store `now` as the time of a start that failed and left no export row. It is one write of
+	 * one metadata value and reads nothing, so it works when the export tables do not.
+	 */
+	async noteFailedAttempt(now: number): Promise<void> {
+		this.storage.sql.exec(
+			"INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+			EXPORT_ATTEMPT_FAILED_META_KEY,
+			String(now),
+		);
+	}
+
+	/**
+	 * Give each queued or uploading export that made no progress since `progressBefore`. The
+	 * progress time is the time of its last saved checkpoint or attached upload, and its start
+	 * time before the first one. It reads only the row and one metadata value.
+	 */
+	async listStalled(progressBefore: number): Promise<readonly StalledExport[]> {
+		return this.storage.sql
+			.exec<{ id: string; objectKey: string; uploadId: string | null }>(
+				`SELECT id, object_key AS objectKey, upload_id AS uploadId FROM packed_exports
+				WHERE status IN ('queued', 'uploading') AND ${PROGRESS_AT_SQL} < ?
+				ORDER BY started_at, id`,
+				progressBefore,
+			)
+			.toArray();
+	}
+
+	/**
+	 * End each active export that made no progress since `progressBefore` as failed with the
+	 * reason `export_stalled` and the finish time `now`, and delete its pins, file rows,
+	 * chunks, cursor and part list. It reads only the row, so an export with a broken manifest, cursor or part list
+	 * also ends.
+	 */
+	async failStalled(
+		progressBefore: number,
+		now: number,
+	): Promise<readonly StalledExport[]> {
+		return this.storage.transactionSync(() => {
+			const ended = this.storage.sql
+				.exec<{ id: string; objectKey: string; uploadId: string | null }>(
+					`UPDATE packed_exports SET status = 'failed', finished_at = ?, size = NULL, error = 'export_stalled',
+						zip_state = '', completed_parts = '[]'
+					WHERE status IN ('queued', 'uploading') AND ${PROGRESS_AT_SQL} < ?
+					RETURNING id, object_key AS objectKey, upload_id AS uploadId`,
+					now,
+					progressBefore,
+				)
+				.toArray();
+			for (const { id } of ended)
+				for (const table of [
+					"export_pins",
+					"packed_export_files",
+					"packed_export_chunks",
+				])
+					this.storage.sql.exec(`DELETE FROM ${table} WHERE export_id = ?`, id);
+			return ended;
+		});
+	}
+
+	/**
+	 * Delete at most `limit` failed export rows that ended at or before `finishedBefore`, oldest
+	 * first, and give their count. A failed row has no archive and no source row, so nothing else
+	 * goes with it. It deletes no complete row: no code deletes one, and the bucket rule removes
+	 * only its archive.
+	 */
+	async pruneFailed(finishedBefore: number, limit: number): Promise<number> {
+		return this.storage.sql.exec(
+			`DELETE FROM packed_exports WHERE id IN (
+				SELECT id FROM packed_exports
+				WHERE status = 'failed' AND COALESCE(finished_at, started_at) <= ?
+				ORDER BY COALESCE(finished_at, started_at), id LIMIT ?)`,
+			finishedBefore,
+			limit,
+		).rowsWritten;
+	}
+
+	/**
+	 * Replace the ZIP cursor and the part list of at most `limit` finished rows that still hold
+	 * them, and give the count of changed rows. A complete row then holds its file count, from
+	 * the directory of its cursor, and a failed row holds nothing. Rows of a release before
+	 * OAB-127.10 hold a whole cursor for ever. This step is bounded, so no statement rewrites
+	 * each old row at one time. It changes no other column.
+	 */
+	async compactFinished(limit: number): Promise<number> {
+		return this.storage.sql.exec(
+			`UPDATE packed_exports SET completed_parts = '[]', zip_state = CASE
+					WHEN status = 'complete' AND json_valid(zip_state)
+						AND json_type(zip_state, '$.directory') = 'array'
+					THEN json_object('files', max(json_array_length(zip_state, '$.directory') - 1, 0))
+					ELSE '' END
+			WHERE id IN (
+				SELECT id FROM packed_exports
+				WHERE status IN ('complete', 'failed') AND zip_state != ''
+					AND substr(zip_state, 1, ${STORED_FILE_COUNT_PREFIX.length}) != '${STORED_FILE_COUNT_PREFIX}'
+				LIMIT ?)`,
+			limit,
+		).rowsWritten;
+	}
+
+	/**
+	 * Give one page of the runs in each state, newest first, with the totals of each completed
+	 * outcome. One transaction reads each part, so the page and the totals describe the same
+	 * rows. It exposes no object key and changes no row. A failed run is in its page only, so
+	 * the answer has a bound. It parses the ZIP cursor of an active run only. A finished run gives
+	 * its stored file count, and `null` while it still holds the whole cursor of an older release.
 	 * The unique id is the second sort key, so exports with one start time keep one order on
 	 * each page and in the lookup of the newest one.
+	 *
+	 * A complete export that ended {@link EXPORT_ARCHIVE_RETENTION_MS} or more before `now` has
+	 * the state `removed`. The age decides, not a read of the bucket: the lifecycle rule is fixed,
+	 * and a check of each object would cost one R2 request for each row of each list read and of
+	 * each total.
 	 */
 	async listResultPage(
 		request: ExportListPageRequest,
+		now: number,
 	): Promise<ExportListPage> {
+		const removedAt = now - EXPORT_ARCHIVE_RETENTION_MS;
+		/** Finish time of a row, or its start time for a row without one. */
+		const endedAt = sql<number>`COALESCE(${packedExports.finishedAt}, ${packedExports.startedAt})`;
 		return this.db.transaction((tx) => {
 			const columns = {
 				epoch: packedExports.epoch,
@@ -713,27 +914,49 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 				size: packedExports.size,
 				error: packedExports.error,
 			};
-			const completed = tx
-				.select(columns)
+			const page = tx
+				.select({
+					...columns,
+					id: packedExports.id,
+					startedAt: packedExports.startedAt,
+					finishedAt: packedExports.finishedAt,
+					// The prefix test reads the start of the text only. It parses no cursor.
+					files: sql<
+						number | null
+					>`CASE WHEN ${packedExports.status} = 'complete' AND substr(${packedExports.zipState}, 1, ${STORED_FILE_COUNT_PREFIX.length}) = ${STORED_FILE_COUNT_PREFIX} THEN json_extract(${packedExports.zipState}, '$.files') END`,
+				})
 				.from(packedExports)
-				.where(eq(packedExports.status, "complete"))
 				.orderBy(desc(packedExports.startedAt), desc(packedExports.id))
 				.limit(request.limit)
 				.offset(request.offset)
 				.all();
-			const failed = tx
-				.select(columns)
-				.from(packedExports)
-				.where(eq(packedExports.status, "failed"))
-				.orderBy(desc(packedExports.startedAt), desc(packedExports.id))
-				.all();
+			/** Three facts of the stored ZIP cursor of one active row. `null` for a row without a cursor. */
+			const cursorOf = (id: string) =>
+				tx
+					.select({
+						phase: sql<
+							string | null
+						>`CASE WHEN json_valid(${packedExports.zipState}) THEN json_extract(${packedExports.zipState}, '$.phase') END`,
+						memberIndex: sql<
+							number | null
+						>`CASE WHEN json_valid(${packedExports.zipState}) THEN json_extract(${packedExports.zipState}, '$.memberIndex') END`,
+						memberOffset: sql<
+							number | null
+						>`CASE WHEN json_valid(${packedExports.zipState}) THEN json_extract(${packedExports.zipState}, '$.memberOffset') END`,
+					})
+					.from(packedExports)
+					.where(eq(packedExports.id, id))
+					.all()[0];
 			const totals = tx
 				.select({
-					count: sql<number>`COUNT(*)`,
-					bytes: sql<number>`COALESCE(SUM(${packedExports.size}), 0)`,
+					total: sql<number>`COUNT(*)`,
+					count: sql<number>`COALESCE(SUM(${packedExports.status} = 'complete'), 0)`,
+					bytes: sql<number>`COALESCE(SUM(CASE WHEN ${packedExports.status} = 'complete' THEN ${packedExports.size} END), 0)`,
+					retainedCount: sql<number>`COALESCE(SUM(${packedExports.status} = 'complete' AND ${endedAt} > ${removedAt}), 0)`,
+					retainedBytes: sql<number>`COALESCE(SUM(CASE WHEN ${packedExports.status} = 'complete' AND ${endedAt} > ${removedAt} THEN ${packedExports.size} END), 0)`,
+					oldestStartedAt: sql<number | null>`MIN(${packedExports.startedAt})`,
 				})
 				.from(packedExports)
-				.where(eq(packedExports.status, "complete"))
 				.all()[0];
 			const latest = tx
 				.select({ created_at: packedExports.createdAt })
@@ -742,20 +965,84 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 				.orderBy(desc(packedExports.startedAt), desc(packedExports.id))
 				.limit(1)
 				.all()[0];
-			/** Contract form of one stored outcome. */
-			const resultOf = (row: (typeof completed)[number]) => ({
-				epoch: row.epoch,
-				created_at: row.created_at,
-				status: row.status,
-				size: row.size,
-				failure: row.error ? { kind: row.error } : null,
-			});
+			// The last run that ended: the end time decides, so a run that stalled for hours is
+			// newer than a run that started after it and ended before it.
+			const lastTerminal = tx
+				.select({ ...columns, endedAt })
+				.from(packedExports)
+				.where(inArray(packedExports.status, ["complete", "failed"]))
+				.orderBy(
+					desc(endedAt),
+					desc(packedExports.startedAt),
+					desc(packedExports.id),
+				)
+				.limit(1)
+				.all()[0];
+			/** Contract form of one stored run, with its state for the owner. */
+			const runOf = (row: (typeof page)[number]) => {
+				const active = row.status === "queued" || row.status === "uploading";
+				const cursor = active ? cursorOf(row.id) : undefined;
+				const progress = active
+					? readProgress(
+							tx,
+							row.id,
+							cursor?.phase ?? null,
+							cursor?.memberIndex ?? null,
+							cursor?.memberOffset ?? null,
+						)
+					: null;
+				const complete = row.status === "complete";
+				return {
+					epoch: row.epoch,
+					created_at: row.created_at,
+					state: active
+						? "in_progress"
+						: !complete
+							? "failed"
+							: (row.finishedAt ?? row.startedAt) > removedAt
+								? "complete"
+								: "removed",
+					started_at: new Date(row.startedAt).toISOString(),
+					finished_at:
+						row.finishedAt === null
+							? null
+							: new Date(row.finishedAt).toISOString(),
+					size: complete ? row.size : null,
+					files: progress
+						? progress.files_total
+						: typeof row.files === "number" &&
+								Number.isSafeInteger(row.files) &&
+								row.files >= 0
+							? row.files
+							: null,
+					progress,
+					failure:
+						row.status === "failed" && row.error ? { kind: row.error } : null,
+				};
+			};
 			return ExportListPageSchema.parse({
-				completed: completed.map(resultOf),
-				failed: failed.map(resultOf),
+				runs: page.map(runOf),
+				total: totals?.total ?? 0,
 				count: totals?.count ?? 0,
 				bytes: totals?.bytes ?? 0,
+				retained_count: totals?.retainedCount ?? 0,
+				retained_bytes: totals?.retainedBytes ?? 0,
 				latest_created_at: latest?.created_at ?? null,
+				last_terminal: lastTerminal
+					? {
+							epoch: lastTerminal.epoch,
+							created_at: lastTerminal.created_at,
+							status: lastTerminal.status,
+							size: lastTerminal.size,
+							failure: lastTerminal.error ? { kind: lastTerminal.error } : null,
+						}
+					: null,
+				last_terminal_ended_at: timeText(lastTerminal?.endedAt),
+				oldest_started_at: timeText(totals?.oldestStartedAt),
+				vault_created_at: timeText(readMetaTime(tx, "created_at")),
+				failed_attempt_at: timeText(
+					readMetaTime(tx, EXPORT_ATTEMPT_FAILED_META_KEY),
+				),
 			});
 		});
 	}
@@ -790,6 +1077,98 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 			return null;
 		return { key: row.key, size: row.size };
 	}
+}
+
+/** Give the text that a complete row holds in `zip_state`: the count of files in its snapshot. */
+function storedFileCount(files: number): string {
+	return `${STORED_FILE_COUNT_PREFIX}${files}}`;
+}
+
+/** Delete the pins, the file rows and the chunks of one export, so retention can free its sources. */
+function releaseSources(tx: PackedExportTransaction, exportId: string): void {
+	tx.delete(exportPins).where(eq(exportPins.exportId, exportId)).run();
+	tx.delete(packedExportFiles)
+		.where(eq(packedExportFiles.exportId, exportId))
+		.run();
+	tx.delete(packedExportChunks)
+		.where(eq(packedExportChunks.exportId, exportId))
+		.run();
+}
+
+/**
+ * Store `now` as the last progress time of one export. One metadata value holds the id and the
+ * time: only one export is active at a time, so one value is enough and no table changes.
+ */
+function noteProgress(
+	tx: PackedExportTransaction,
+	exportId: string,
+	now: number,
+): void {
+	tx.run(
+		sql`INSERT INTO meta (key, value) VALUES (${EXPORT_PROGRESS_META_KEY}, ${JSON.stringify({ id: exportId, at: now })}) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+	);
+}
+
+/** Read one metadata value as a time in milliseconds. `null` when it is absent or not a time. */
+function readMetaTime(tx: PackedExportTransaction, key: string): number | null {
+	const value = tx.select().from(meta).where(eq(meta.key, key)).all()[0]?.value;
+	if (typeof value !== "string" || !/^\d{1,16}$/.test(value)) return null;
+	return Number(value);
+}
+
+/** UTC text of a time in milliseconds. `null` for a value that is not a valid time. */
+function timeText(time: number | null | undefined): string | null {
+	if (typeof time !== "number" || !Number.isSafeInteger(time)) return null;
+	const date = new Date(time);
+	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/**
+ * Give the work of one active export from its file rows and from three facts of its stored ZIP
+ * cursor. `memberIndex` is the ZIP member that the cursor writes: member 0 is the manifest, and
+ * member `n` is the file with the ordinal `n - 1`. `memberOffset` is the count of bytes that the
+ * cursor read from that member. It counts only in the phases `data` and `descriptor`. In the
+ * phase `local` the cursor points at the next member and still holds the offset of the member
+ * before it, so that offset is not work of the next member. With this rule the bytes done never
+ * go backward from one cursor to the next, and never above the total.
+ * A row without a cursor has done nothing. A value that is not a count gives no work done, and
+ * never an error: the list must show a broken run.
+ */
+function readProgress(
+	tx: PackedExportTransaction,
+	exportId: string,
+	phase: string | null,
+	memberIndex: number | null,
+	memberOffset: number | null,
+): NonNullable<ExportRun["progress"]> {
+	/** A stored cursor fact as a count, or 0 for another value. */
+	const countOf = (value: number | null) =>
+		typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+			? value
+			: 0;
+	const fileOrdinal = countOf(memberIndex) - 1;
+	const totals = tx
+		.select({
+			files: sql<number>`COUNT(*)`,
+			bytes: sql<number>`COALESCE(SUM(${packedExportFiles.size}), 0)`,
+			done: sql<number>`COALESCE(SUM(CASE WHEN ${packedExportFiles.ordinal} < ${fileOrdinal} THEN ${packedExportFiles.size} END), 0)`,
+			current: sql<number>`COALESCE(SUM(CASE WHEN ${packedExportFiles.ordinal} = ${fileOrdinal} THEN ${packedExportFiles.size} END), 0)`,
+		})
+		.from(packedExportFiles)
+		.where(eq(packedExportFiles.exportId, exportId))
+		.all()[0];
+	const files = totals?.files ?? 0;
+	const bytes = totals?.bytes ?? 0;
+	const reads = phase === "data" || phase === "descriptor";
+	const inFile = reads
+		? Math.min(countOf(memberOffset), totals?.current ?? 0)
+		: 0;
+	return {
+		files_done: Math.min(Math.max(fileOrdinal, 0), files),
+		files_total: files,
+		bytes_done: Math.min((totals?.done ?? 0) + inFile, bytes),
+		bytes_total: bytes,
+	};
 }
 
 /** One independently bounded SQLite payload row owned by a packed export. */

@@ -21,7 +21,10 @@ import {
 import { EpochSchema } from "@protocol/schemas/etag";
 import {
 	ExportFailureSchema,
+	ExportOperationResultSchema,
 	ExportSnapshotsSchema,
+	LEGACY_EXPORT_FAILURE_KINDS,
+	ownerExportRunSchema,
 } from "@protocol/schemas/export";
 import { MemoryProjectIdSchema } from "@protocol/schemas/memory";
 import {
@@ -212,41 +215,171 @@ export const OwnerApiListQuerySchema = z
 	})
 	.strict();
 
+/** The exact failure kinds, and `unknown` for a stored value that is not a kind. */
+const ExportReasonSchema = z.union([
+	ExportFailureSchema.shape.kind,
+	z.literal("unknown"),
+]);
+
 /**
- * Body of `GET /exports`. `next_run` is the next full UTC hour. `snapshots` are the completed
- * exports, newest first. `failed` holds the failed exports. An export that still runs is in
- * neither list.
- *
- * A request with a `limit` gets one page of `snapshots` and three more members. `next_cursor`
- * and `previous_cursor` are the cursors of the older and of the newer page, or `null` when the
- * list ends there. `completed` covers each completed export, not only the page: their `count`,
- * the sum of their sizes in `bytes`, and the identity time of the newest one. A request without
- * a `limit` gets each completed export and none of the three members.
+ * A failure kind as a console reads it. A kind that this console does not know becomes
+ * `unknown`, so a newer service can add a kind and the console still shows the list.
  */
-export const OwnerApiExportsSchema = z
-	.object({
-		next_run: z.iso.datetime(),
-		snapshots: ExportSnapshotsSchema,
-		next_cursor: ClientPageCursorSchema.nullable().optional(),
-		previous_cursor: ClientPageCursorSchema.nullable().optional(),
-		completed: z
-			.object({
-				count: z.number().int().nonnegative().safe(),
-				bytes: z.number().int().nonnegative().safe(),
-				latest_created_at: z.iso.datetime().nullable(),
-			})
-			.strict()
-			.optional(),
-		failed: z.array(
-			z
+const ExportReasonAnswerSchema = z
+	.string()
+	.max(64)
+	.transform((value) => {
+		const known = ExportFailureSchema.shape.kind.safeParse(value);
+		return known.success ? known.data : ("unknown" as const);
+	});
+
+/** The failure kinds of a member that a console before OAB-127.10 reads, and `unknown`. */
+const LegacyExportKindSchema = z.enum([
+	...LEGACY_EXPORT_FAILURE_KINDS,
+	"unknown",
+]);
+
+/**
+ * Build the schemas of the export bodies around one schema of a failure kind. The service uses
+ * the exact kinds. The console uses the tolerant kinds. Each other member is the same.
+ */
+function exportBodySchemas<
+	Reason extends z.ZodType<z.infer<typeof ExportReasonSchema>, string>,
+>(
+	reason: Reason,
+	legacy: z.ZodType<z.infer<typeof ExportReasonSchema>, string>,
+) {
+	const run = ownerExportRunSchema(
+		z.object({ kind: reason }).strict().nullable(),
+	);
+	const attention = z
+		.object({
+			stale: z.boolean(),
+			stale_after_hours: z.number().int().positive(),
+			last_failed: z
 				.object({
 					created_at: z.iso.datetime(),
-					kind: z.union([ExportFailureSchema.shape.kind, z.literal("unknown")]),
+					failed_at: z.iso.datetime(),
+					kind: reason,
 				})
-				.strict(),
-		),
-	})
-	.strict();
+				.strict()
+				.nullable(),
+		})
+		.strict();
+	const exports = z
+		.object({
+			next_run: z.iso.datetime(),
+			snapshots: ExportSnapshotsSchema,
+			runs: z.array(run).optional(),
+			next_cursor: ClientPageCursorSchema.nullable().optional(),
+			previous_cursor: ClientPageCursorSchema.nullable().optional(),
+			completed: z
+				.object({
+					count: z.number().int().nonnegative().safe(),
+					bytes: z.number().int().nonnegative().safe(),
+					latest_created_at: z.iso.datetime().nullable(),
+				})
+				.strict()
+				.optional(),
+			retained: z
+				.object({
+					count: z.number().int().nonnegative().safe(),
+					bytes: z.number().int().nonnegative().safe(),
+				})
+				.strict()
+				.optional(),
+			attention: attention.optional(),
+			failed: z.array(
+				z
+					.object({
+						created_at: z.iso.datetime(),
+						kind: legacy,
+						reason: reason.optional(),
+					})
+					.strict(),
+			),
+		})
+		.strict();
+	const started = z
+		.object({
+			epoch: ExportOperationResultSchema.shape.epoch,
+			created_at: ExportOperationResultSchema.shape.created_at,
+			status: ExportOperationResultSchema.shape.status,
+			size: ExportOperationResultSchema.shape.size,
+			failure: z
+				.object({ kind: legacy, reason: reason.optional() })
+				.strict()
+				.nullable(),
+		})
+		.strict();
+	return { run, attention, exports, started };
+}
+
+/** The export bodies as the service sends them, with the exact failure kinds. */
+const exactExportBodies = exportBodySchemas(
+	ExportReasonSchema,
+	LegacyExportKindSchema,
+);
+/** The export bodies as a console reads them, with a tolerant failure kind. */
+const answerExportBodies = exportBodySchemas(
+	ExportReasonAnswerSchema,
+	ExportReasonAnswerSchema,
+);
+
+/**
+ * One export run of `GET /exports`: the run of the Vault with its download. `download_url` is
+ * the Access-protected path of the archive of a `complete` run, and `null` in each other state.
+ */
+export const OwnerApiExportRunSchema = exactExportBodies.run;
+
+/**
+ * What needs the attention of the owner in the exports. `stale` is true when the newest complete
+ * export is older than `stale_after_hours`, or when none is complete and the Vault is older than
+ * that. The bound is three intervals of the hourly schedule. `last_failed` is the run that ended
+ * last, when it failed, and `null` when it is complete or no run ended. `failed_at` is the time
+ * when the service recorded the failure. When a start failed and the service could not store a
+ * run for it, `last_failed` is that start with the kind `unknown`.
+ */
+export const OwnerApiExportAttentionSchema = exactExportBodies.attention;
+
+/**
+ * Body of `GET /exports`. `next_run` is the next full UTC hour. `snapshots` are the completed
+ * exports, newest first. `failed` holds the failed exports. Without a `limit`, an export that
+ * still runs is in neither list.
+ *
+ * A request with a `limit` gets one page of `runs` and six more members. `runs` holds the runs
+ * of the page in each state, newest first: in progress, complete, failed, and complete with a
+ * removed archive. `snapshots` then holds only the runs of the page that have a download, and
+ * `failed` only the failed runs of the page.
+ * `next_cursor` and `previous_cursor` are the cursors of the older and of the newer page of
+ * runs, or `null` when the list ends there. `completed` covers each completed export, not only
+ * the page: their `count`, the sum of their sizes in `bytes`, and the identity time of the
+ * newest one. `retained` covers only the completed exports whose archive remains in the bucket.
+ * `attention` says if the exports need the owner. A request without a `limit` gets each
+ * completed export and none of the six members.
+ *
+ * Compatibility: each console release before OAB-127.10 refuses the whole body when
+ * `failed[].kind` is not one of {@link LEGACY_EXPORT_FAILURE_KINDS} or `unknown`. It removes a
+ * member that it does not know. So `failed[].kind` holds only those values, a newer kind is
+ * `unknown` there, and the new member `failed[].reason` holds the exact kind.
+ */
+export const OwnerApiExportsSchema = exactExportBodies.exports;
+
+/**
+ * Body of `POST /exports`: the state of the started export. A console release before OAB-127.10
+ * accepts only {@link LEGACY_EXPORT_FAILURE_KINDS} in `failure.kind`. So a newer kind is
+ * `export_storage_unavailable` there, and the new member `failure.reason` holds the exact kind.
+ */
+export const OwnerApiExportStartedSchema = exactExportBodies.started;
+
+/**
+ * `GET /exports` as a console reads it. A failure kind that the console does not know is
+ * `unknown`. Each other member has the check of {@link OwnerApiExportsSchema}.
+ */
+export const OwnerApiExportsAnswerSchema = answerExportBodies.exports;
+
+/** `POST /exports` as a console reads it, with the tolerant failure kind. */
+export const OwnerApiExportStartedAnswerSchema = answerExportBodies.started;
 
 /**
  * Body of `GET /blob-gc`: the dry-run inventory and the durable state of the collection.
@@ -484,7 +617,15 @@ export type OwnerApiCsrf = z.infer<typeof OwnerApiCsrfSchema>;
 /** One grant page and its client. */
 export type OwnerApiClientGrants = z.infer<typeof OwnerApiClientGrantsSchema>;
 /** Completed and failed exports with the next run. */
-export type OwnerApiExports = z.infer<typeof OwnerApiExportsSchema>;
+export type OwnerApiExports = z.infer<typeof OwnerApiExportsAnswerSchema>;
+/** One export run of the owner list with its download. */
+export type OwnerApiExportRun = NonNullable<OwnerApiExports["runs"]>[number];
+/** What needs the attention of the owner in the exports. */
+export type OwnerApiExportAttention = NonNullable<OwnerApiExports["attention"]>;
+/** State of a started export, as a console reads it. */
+export type OwnerApiExportStarted = z.infer<
+	typeof OwnerApiExportStartedAnswerSchema
+>;
 /** Blob dry run and durable collection state. */
 export type OwnerApiBlobGc = z.infer<typeof OwnerApiBlobGcSchema>;
 /** Memory administration facts of one transaction. */
