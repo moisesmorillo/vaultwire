@@ -21,12 +21,12 @@ import {
 import { clientName } from "@console/screens/clients";
 import type { TextKey } from "@console/texts";
 import {
-	Facts,
 	failureText,
 	Heading,
 	Icon,
 	Link,
 	Loaded,
+	Metrics,
 	Section,
 	Segmented,
 	Skeleton,
@@ -326,7 +326,7 @@ export function OverviewScreen(): JSX.Element {
 				{(data) => {
 					const attention = attentionOf(data);
 					const unread = unreadOf(data);
-					const listed = translator.t("clients.total.note");
+					const listed = translator.t("overview.clients.note");
 					return (
 						<>
 							<Section title={translator.t("overview.attention")}>
@@ -451,9 +451,9 @@ export function OverviewScreen(): JSX.Element {
 								<Part part={data.measurements}>
 									{({ requests }) => (
 										<>
-											<Facts
+											<Metrics
 												label={translator.t("overview.requests")}
-												facts={[
+												metrics={[
 													{
 														label: translator.t("measure.rest"),
 														value:
@@ -500,9 +500,9 @@ export function OverviewScreen(): JSX.Element {
 								<Part part={data.clients}>
 									{(clients) => (
 										<>
-											<Facts
+											<Metrics
 												label={translator.t("overview.clients")}
-												facts={(["device", "agent", "app"] as const).map(
+												metrics={(["device", "agent", "app"] as const).map(
 													(kind) => ({
 														label: translator.t(`kind.${kind}`),
 														value: formatCount(

@@ -148,7 +148,7 @@ function ScreenOf(props: {
 		case "clients":
 			return <ClientsScreen route={route} />;
 		case "backups":
-			return <BackupsScreen />;
+			return <BackupsScreen route={route} />;
 		case "storage":
 			return <StorageScreen />;
 		case "measurements":

@@ -1,19 +1,27 @@
 /**
  * Backups screen: the packed baseline exports, their schedule, the download of a completed
- * export and the start of a new one.
+ * export and the start of a new one. The service gives the completed exports in pages. The
+ * metrics above the table cover each completed export, not only the page.
+ *
+ * A row of this list has no detail: the service gives no fact of an export that the row does not
+ * show. The download link is the one action of a row.
  * @packageDocumentation
  */
 import { useConsole } from "@console/context";
 import { formatBytes, formatCount, formatUtcDateTime } from "@console/format";
 import { useChanges, useLive } from "@console/hooks";
 import { useTranslator } from "@console/i18n";
+import { type Route, rowsOf } from "@console/router";
 import {
+	ageMetric,
 	Button,
-	Facts,
 	FailureNotice,
 	Heading,
 	Icon,
 	Loaded,
+	Metrics,
+	Pager,
+	Row,
 	Section,
 	TableArea,
 } from "@console/ui";
@@ -28,12 +36,26 @@ import { useState } from "preact/hooks";
 /** Why an export failed, as the API names it. */
 type FailureKind = OwnerApiExports["failed"][number]["kind"];
 
+/** Route of the backups screen. */
+type BackupsRoute = Extract<Route, { screen: "backups" }>;
+
+/** Cursor of the first page of exports. A route to that page has no cursor. */
+const FIRST_PAGE = "v1:0";
+
+/** Give the API path of one page of `limit` completed exports that starts at `cursor`. */
+function exportPagePath(limit: number, cursor: string | undefined): string {
+	const query = new URLSearchParams({ limit: String(limit) });
+	if (cursor !== undefined) query.set("cursor", cursor);
+	return `/exports?${query}`;
+}
+
 /** The backups screen. */
-export function BackupsScreen(): JSX.Element {
+export function BackupsScreen({ route }: { route: BackupsRoute }): JSX.Element {
 	const { api, notify } = useConsole();
 	const translator = useTranslator();
-	const live = useLive("backups", (signal) =>
-		api.read("/exports", OwnerApiExportsSchema, signal),
+	const size = rowsOf(route);
+	const live = useLive(`backups:${size}:${route.cursor ?? ""}`, (signal) =>
+		api.read(exportPagePath(size, route.cursor), OwnerApiExportsSchema, signal),
 	);
 	const changes = useChanges(live, "exports");
 	const [failedKind, setFailedKind] = useState<FailureKind | null>(null);
@@ -82,37 +104,55 @@ export function BackupsScreen(): JSX.Element {
 			<Loaded live={live}>
 				{(data) => {
 					const { snapshots } = data;
-					const bytes = snapshots.reduce(
-						(total, snapshot) => total + snapshot.size,
-						0,
-					);
+					// An answer without the totals holds each completed export in `snapshots`.
+					const completed = data.completed ?? {
+						count: snapshots.length,
+						bytes: snapshots.reduce(
+							(total, snapshot) => total + snapshot.size,
+							0,
+						),
+						latest_created_at: snapshots[0]?.created_at ?? null,
+					};
+					const previous = data.previous_cursor ?? null;
+					const previousRoute: BackupsRoute | null =
+						previous !== null
+							? {
+									screen: "backups",
+									size: route.size,
+									cursor: previous === FIRST_PAGE ? undefined : previous,
+								}
+							: route.cursor !== undefined
+								? { screen: "backups", size: route.size }
+								: null;
 					return (
 						<>
-							<Facts
+							<Metrics
 								label={translator.t("backups.schedule")}
-								facts={[
-									{
-										label: translator.t("backups.last"),
-										value: formatUtcDateTime(
-											translator,
-											snapshots[0]?.created_at,
-										),
-									},
-									{
-										label: translator.t("backups.next"),
-										value: formatUtcDateTime(translator, data.next_run),
-									},
-									...(snapshots.length === 0
+								metrics={[
+									ageMetric(
+										translator,
+										translator.t("backups.last"),
+										completed.latest_created_at,
+										{ absent: translator.t("common.never") },
+									),
+									ageMetric(
+										translator,
+										translator.t("backups.next"),
+										data.next_run,
+										{ help: translator.t("backups.help.next") },
+									),
+									...(completed.count === 0
 										? []
 										: [
 												{
 													label: translator.t("backups.retained"),
 													value: translator.plural(
 														"backups.retained",
-														snapshots.length,
-														{ count: formatCount(snapshots.length) },
+														completed.count,
+														{ count: formatCount(completed.count) },
 													),
-													note: formatBytes(translator, bytes),
+													note: formatBytes(translator, completed.bytes),
+													help: translator.t("backups.help.retained"),
 												},
 											]),
 								]}
@@ -123,8 +163,8 @@ export function BackupsScreen(): JSX.Element {
 										{translator.t("backups.completed.empty")}
 									</p>
 								) : (
-									<TableArea label={translator.t("backups.completed")}>
-										<table class="vw-table vw-table--stack">
+									<TableArea plain label={translator.t("backups.completed")}>
+										<table class="vw-table vw-table--rows">
 											<thead>
 												<tr>
 													<th scope="col">
@@ -133,7 +173,7 @@ export function BackupsScreen(): JSX.Element {
 													<th scope="col" class="vw-num">
 														{translator.t("backups.column.size")}
 													</th>
-													<th scope="col">
+													<th scope="col" class="vw-cell-end">
 														{translator.t("backups.column.download")}
 													</th>
 												</tr>
@@ -145,19 +185,23 @@ export function BackupsScreen(): JSX.Element {
 														snapshot.created_at,
 													);
 													return (
-														<tr
+														<Row
 															key={`${snapshot.epoch}/${snapshot.created_at}`}
+															id={`${snapshot.epoch}/${snapshot.created_at}`}
 														>
 															<th scope="row" class="vw-cell-head">
-																{time}
+																<span class="vw-cell-title">
+																	<Icon name="archive" />
+																	<span class="vw-cell-main">{time}</span>
+																</span>
 															</th>
-															<td
-																class="vw-num"
-																data-label={translator.t("backups.column.size")}
-															>
+															<td class="vw-fact vw-num">
+																<span class="vw-cell-label">
+																	{`${translator.t("backups.column.size")}: `}
+																</span>
 																{formatBytes(translator, snapshot.size)}
 															</td>
-															<td>
+															<td class="vw-cell-end vw-cell-end--action">
 																<a
 																	class="vw-btn vw-btn--outline"
 																	href={snapshot.download_url}
@@ -170,13 +214,29 @@ export function BackupsScreen(): JSX.Element {
 																	{translator.t("backups.download")}
 																</a>
 															</td>
-														</tr>
+														</Row>
 													);
 												})}
 											</tbody>
 										</table>
 									</TableArea>
 								)}
+								{previousRoute || data.next_cursor || route.size ? (
+									<Pager
+										previous={previousRoute}
+										next={
+											data.next_cursor
+												? {
+														screen: "backups",
+														size: route.size,
+														cursor: data.next_cursor,
+													}
+												: null
+										}
+										size={size}
+										resize={(next) => ({ screen: "backups", size: next })}
+									/>
+								) : null}
 							</Section>
 							<Section title={translator.t("backups.failed")}>
 								{data.failed.length === 0 ? (

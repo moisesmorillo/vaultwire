@@ -109,9 +109,6 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-more summary{padding:12px 2px;cursor:pointer;font-size:var(--vw-text-md);border-radius:var(--vw-radius-md)}
 .vw-more summary:focus-visible{outline:2px solid var(--vw-accent);outline-offset:2px}
 .vw-more .vw-pairs{margin-top:4px}
-.vw-fresh{position:sticky;bottom:12px;z-index:1;margin:12px 0 0;border:1px solid var(--vw-edge);background:linear-gradient(100deg,color-mix(in srgb,var(--vw-warning) 11%,transparent),var(--vw-wash) 40%,var(--vw-ice)),var(--vw-panel)}
-.vw-inspector h2:focus-visible{outline:2px solid var(--vw-accent);outline-offset:4px;border-radius:var(--vw-radius-md)}
-.vw-inspector .vw-between{align-items:start}
 .vw-diff{list-style:none;padding:8px 0;margin:10px 0}
 .vw-diff .vw-diff-line{display:grid;grid-template-columns:5ch 5ch 2ch minmax(0,1fr);gap:0 6px;margin:0;padding:4px 6px;border-radius:0}
 .vw-diff-no{color:var(--vw-muted);text-align:right;font-variant-numeric:tabular-nums;user-select:none}
@@ -123,7 +120,8 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 @media (pointer:coarse),(max-width:1050px){.vw-header .vw-btn,.vw-content .vw-btn,.vw-dialog .vw-btn,.vw-nav-item{min-height:var(--vw-tap);min-width:var(--vw-tap)}
 .vw-content :is(.vw-select,.vw-input),.vw-dialog :is(.vw-select,.vw-input){min-height:var(--vw-tap)}
 .vw-switch{margin:10px 0}
-.vw-row-link.vw-path{display:flex;align-items:center;min-height:var(--vw-tap)}}
+.vw-row-link.vw-path{display:flex;align-items:center;min-height:var(--vw-tap)}
+.vw-table--rows .vw-row-link.vw-path{display:inline;min-height:0}}
 @media (max-width:860px){.vw-filters{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:700px){.vw-heading-tools{justify-content:start}
 .vw-table--stack td.vw-when{white-space:normal}
@@ -142,7 +140,5 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-table--stack td[data-label]::before{content:attr(data-label);display:block;color:var(--vw-muted);font-size:var(--vw-text-xs)}
 .vw-table--stack .vw-num{text-align:left;white-space:normal}
 .vw-table--stack tr.is-selected{background:var(--vw-wash)}
-.vw-table--stack.vw-table--line td{display:inline;padding:0;color:var(--vw-muted);font-size:var(--vw-text-sm)}
-.vw-table--stack.vw-table--line td[data-label]::before{content:none}
-.vw-table--stack.vw-table--line td[data-label]+td[data-label]::before{content:"·";display:inline;margin:0 6px}
-.vw-table--stack.vw-table--line td:first-of-type{padding-left:2px}}`;
+.vw-table--rows :is(th.vw-change,td.vw-who){width:auto;min-width:0}
+.vw-table--rows td.vw-when{white-space:nowrap}}`;

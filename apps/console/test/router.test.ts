@@ -1,4 +1,4 @@
-import { parseRoute, routeHref } from "@console/router";
+import { parseRoute, routeHref, rowsOf } from "@console/router";
 import { describe, expect, it } from "vitest";
 
 describe("console routes", () => {
@@ -90,6 +90,63 @@ describe("console routes", () => {
 			).toEqual({ screen: "activity" });
 	});
 
+	it("keeps the page size and the page position of each list in the URL", () => {
+		expect(parseRoute("/owner/clients", "?cursor=v1%3A100&size=100")).toEqual({
+			screen: "clients",
+			cursor: "v1:100",
+			size: 100,
+		});
+		expect(
+			parseRoute("/owner/clients/one/grants", "?list=v1%3A50&size=100"),
+		).toEqual({
+			screen: "clients",
+			clientId: "one",
+			cursor: "v1:50",
+			size: 100,
+		});
+		expect(parseRoute("/owner/exports", "?cursor=v1%3A50&size=100")).toEqual({
+			screen: "backups",
+			cursor: "v1:50",
+			size: 100,
+		});
+		expect(parseRoute("/owner/activity", "?after=12&size=100")).toEqual({
+			screen: "activity",
+			after: 12,
+			size: 100,
+		});
+		expect(routeHref({ screen: "backups", cursor: "v1:50", size: 100 })).toBe(
+			"/owner/exports?cursor=v1%3A50&size=100",
+		);
+		expect(routeHref({ screen: "activity", after: 12, size: 100 })).toBe(
+			"/owner/activity?after=12&size=100",
+		);
+	});
+
+	it("gives the default page size one URL form, and ignores a size that is not offered", () => {
+		for (const size of ["50", "25", "1000", "abc", "100.0", ""])
+			expect(parseRoute("/owner/clients", `?size=${size}`), size).toEqual({
+				screen: "clients",
+			});
+		expect(rowsOf({})).toBe(50);
+		expect(rowsOf({ size: 100 })).toBe(100);
+		expect(routeHref({ screen: "clients", size: 50 })).toBe(
+			"/owner/clients?size=50",
+		);
+	});
+
+	it("keeps one direction of an activity range", () => {
+		expect(parseRoute("/owner/activity", "?before=30&after=12")).toEqual({
+			screen: "activity",
+			before: 30,
+		});
+		expect(routeHref({ screen: "activity", before: 30, after: 12 })).toBe(
+			"/owner/activity?before=30",
+		);
+		expect(parseRoute("/owner/activity", "?after=0")).toEqual({
+			screen: "activity",
+		});
+	});
+
 	it("gives the missing screen for an unknown path or a bad escape", () => {
 		expect(parseRoute("/owner/nothing", "")).toEqual({ screen: "missing" });
 		expect(parseRoute("/owner/clients/%E0%A4%A/grants", "")).toEqual({
@@ -109,7 +166,13 @@ describe("console routes", () => {
 			{ screen: "clients", clientId: "c", cursor: "next" },
 			{ screen: "clients", clientId: "c", grantsCursor: "g2" },
 			{ screen: "clients", clientId: "c", cursor: "n", grantsCursor: "g" },
+			{ screen: "clients", cursor: "v1:100", size: 100 },
+			{ screen: "clients", clientId: "c", cursor: "v1:100", size: 100 },
 			{ screen: "backups" },
+			{ screen: "backups", cursor: "v1:50" },
+			{ screen: "backups", size: 100 },
+			{ screen: "activity", before: 40, size: 100 },
+			{ screen: "activity", after: 40, seq: 44 },
 			{ screen: "storage" },
 			{ screen: "measurements" },
 			{ screen: "memory" },

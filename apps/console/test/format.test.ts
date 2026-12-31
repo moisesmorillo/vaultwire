@@ -1,9 +1,11 @@
 import {
+	formatAge,
 	formatBytes,
 	formatCount,
 	formatSize,
 	formatUtcDateTime,
 	formatUtcTime,
+	isoInstant,
 } from "@console/format";
 import { createTranslator } from "@console/i18n";
 import { describe, expect, it } from "vitest";
@@ -55,5 +57,34 @@ describe("console formats", () => {
 		expect(en.t("clients.revoke.title", { name: "{count}" })).toBe(
 			"Revoke {count}?",
 		);
+	});
+
+	it("shows an instant as its distance from now, in the language of the console", () => {
+		const now = Date.UTC(2026, 0, 15, 12, 0, 0);
+		const minute = 60_000;
+		const day = 86_400_000;
+		expect(formatAge(en, now - 20 * day, now)).toBe("20 days ago");
+		expect(formatAge(en, now + 14 * minute, now)).toBe("in 14 minutes");
+		expect(formatAge(en, now - 3 * 3_600_000, now)).toBe("3 hours ago");
+		expect(formatAge(en, now - 45 * day, now)).toBe("last month");
+		expect(formatAge(en, now - 800 * day, now)).toBe("2 years ago");
+		expect(formatAge(es, now - 20 * day, now)).toBe("hace 20 días");
+		expect(formatAge(es, now + 14 * minute, now)).toBe("dentro de 14 minutos");
+		// The unit is the largest one with a whole part, so 59 minutes is not one hour.
+		expect(formatAge(en, now - 59 * minute, now)).toBe("59 minutes ago");
+		expect(formatAge(en, new Date(now - 2 * day).toISOString(), now)).toBe(
+			"2 days ago",
+		);
+	});
+
+	it("shows a distance below one minute as now, and a bad instant as unknown", () => {
+		const now = Date.UTC(2026, 0, 15, 12, 0, 0);
+		expect(formatAge(en, now - 59_000, now)).toBe("now");
+		expect(formatAge(en, now + 30_000, now)).toBe("now");
+		expect(formatAge(es, now, now)).toBe("ahora");
+		expect(formatAge(en, null, now)).toBe("Unknown");
+		expect(formatAge(es, "not a date", now)).toBe("Desconocido");
+		expect(isoInstant(now)).toBe("2026-01-15T12:00:00.000Z");
+		expect(isoInstant(undefined)).toBeUndefined();
 	});
 });

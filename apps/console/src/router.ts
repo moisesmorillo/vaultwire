@@ -3,6 +3,10 @@
  * server-rendered pages open the screen that replaced them.
  * @packageDocumentation
  */
+import { OWNER_DEFAULT_PAGE_SIZE, OWNER_PAGE_SIZES } from "@vaultwire/protocol";
+
+/** Row count of one list page. The owner selects it, and the URL holds it. */
+export type PageSize = (typeof OWNER_PAGE_SIZES)[number];
 
 /** One place in the console, read from a URL. */
 export type Route =
@@ -17,6 +21,10 @@ export type Route =
 			readonly query?: string;
 			/** Cursor of the range: the page starts below this feed sequence. */
 			readonly before?: number;
+			/** Cursor of the range toward the newest change: the page starts above this sequence. */
+			readonly after?: number;
+			/** Row count of a page. Absent for the default count. */
+			readonly size?: PageSize;
 			/** Feed sequence of the change whose detail is open. */
 			readonly seq?: number;
 	  }
@@ -26,10 +34,18 @@ export type Route =
 			readonly clientId?: string;
 			/** Cursor of the client list page. */
 			readonly cursor?: string;
+			/** Row count of a client page. Absent for the default count. */
+			readonly size?: PageSize;
 			/** Cursor of the grant page of the open client. */
 			readonly grantsCursor?: string;
 	  }
-	| { readonly screen: "backups" }
+	| {
+			readonly screen: "backups";
+			/** Cursor of the page of completed exports. */
+			readonly cursor?: string;
+			/** Row count of a page. Absent for the default count. */
+			readonly size?: PageSize;
+	  }
 	| { readonly screen: "storage" }
 	| { readonly screen: "measurements" }
 	| { readonly screen: "memory" }
@@ -63,7 +79,6 @@ export const OVERVIEW_PATH = `${CONSOLE_ROOT}/`;
 const FIXED: Readonly<Record<string, Route>> = {
 	"": { screen: "overview" },
 	"/": { screen: "overview" },
-	"/exports": { screen: "backups" },
 	"/blob-gc": { screen: "storage" },
 	"/measurements": { screen: "measurements" },
 	"/memory": { screen: "memory" },
@@ -75,6 +90,20 @@ function positive(text: string | undefined): number | undefined {
 	if (text === undefined || !/^[1-9]\d{0,15}$/.test(text)) return undefined;
 	const value = Number(text);
 	return Number.isSafeInteger(value) ? value : undefined;
+}
+
+/**
+ * Read a page size. `undefined` for the default size and for each text that is not a size, so a
+ * route has one form for the default.
+ */
+function pageSize(text: string | undefined): PageSize | undefined {
+	const size = OWNER_PAGE_SIZES.find((item) => String(item) === text);
+	return size === OWNER_DEFAULT_PAGE_SIZE ? undefined : size;
+}
+
+/** Give the row count of a page for a route: its size, or the default size. */
+export function rowsOf(route: { readonly size?: PageSize }): PageSize {
+	return route.size ?? OWNER_DEFAULT_PAGE_SIZE;
 }
 
 /** Keep only the fields that have a value, so equal routes compare as equal. */
@@ -104,11 +133,27 @@ export function parseRoute(pathname: string, search: string): Route {
 			client: value("client"),
 			folder: value("folder"),
 			query: value("q"),
+			// One range has one direction. A URL with both keeps the older direction.
 			before: positive(value("before")),
+			after:
+				positive(value("before")) === undefined
+					? positive(value("after"))
+					: undefined,
+			size: pageSize(value("size")),
 			seq: positive(value("seq")),
 		});
 	if (rest === "/clients")
-		return compact({ screen: "clients", cursor: value("cursor") });
+		return compact({
+			screen: "clients",
+			cursor: value("cursor"),
+			size: pageSize(value("size")),
+		});
+	if (rest === "/exports")
+		return compact({
+			screen: "backups",
+			cursor: value("cursor"),
+			size: pageSize(value("size")),
+		});
 	if (rest === "/memory/records")
 		return compact({ screen: "records", scope: value("scope") });
 	if (rest === "/memory/import")
@@ -120,6 +165,7 @@ export function parseRoute(pathname: string, search: string): Route {
 				screen: "clients",
 				clientId: decodeURIComponent(grants[1]),
 				cursor: value("list"),
+				size: pageSize(value("size")),
 				grantsCursor: value("cursor"),
 			});
 		} catch {
@@ -156,17 +202,29 @@ export function routeHref(route: Route): string {
 				folder: route.folder,
 				q: route.query,
 				before: route.before?.toString(),
+				after: route.before === undefined ? route.after?.toString() : undefined,
+				size: route.size?.toString(),
 				seq: route.seq?.toString(),
 			});
 		case "clients":
 			return route.clientId === undefined
-				? withQuery(`${CONSOLE_ROOT}/clients`, { cursor: route.cursor })
+				? withQuery(`${CONSOLE_ROOT}/clients`, {
+						cursor: route.cursor,
+						size: route.size?.toString(),
+					})
 				: withQuery(
 						`${CONSOLE_ROOT}/clients/${encodeURIComponent(route.clientId)}/grants`,
-						{ cursor: route.grantsCursor, list: route.cursor },
+						{
+							cursor: route.grantsCursor,
+							list: route.cursor,
+							size: route.size?.toString(),
+						},
 					);
 		case "backups":
-			return `${CONSOLE_ROOT}/exports`;
+			return withQuery(`${CONSOLE_ROOT}/exports`, {
+				cursor: route.cursor,
+				size: route.size?.toString(),
+			});
 		case "storage":
 			return `${CONSOLE_ROOT}/blob-gc`;
 		case "measurements":
