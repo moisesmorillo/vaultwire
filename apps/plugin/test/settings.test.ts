@@ -4,9 +4,11 @@ import { getAttentionKey } from "../src/sync/attention";
 import { DeviceJournal } from "../src/sync/device-journal";
 import { projectSyncStatus } from "../src/sync/sync-status";
 import {
+	countFakeDocumentListeners,
 	type FakeElement,
 	fakeDocument,
 	resetFakeDocument,
+	setFakeDocumentHidden,
 } from "../test/fake-dom";
 
 /** Captured text input and callback used by the settings control mock. */
@@ -350,6 +352,13 @@ function createTab(
 	} = {},
 ) {
 	vi.stubGlobal("document", fakeDocument);
+	// The tab starts its clock through `window`, as Obsidian code does.
+	vi.stubGlobal("window", {
+		setInterval: (callback: () => void, delay: number) =>
+			setInterval(callback, delay),
+		clearInterval: (id: number) => clearInterval(id),
+	});
+	const registerInterval = vi.fn((id: number) => id);
 	host.controls.splice(0);
 	host.root = null;
 	host.isMobile = true;
@@ -418,7 +427,7 @@ function createTab(
 	let rejectDeviceNameUpdate = false;
 	const tab = new VaultwireSettingTab(
 		app,
-		{} as Plugin,
+		{ registerInterval } as unknown as Plugin,
 		settings,
 		() => session,
 		credentials,
@@ -448,6 +457,7 @@ function createTab(
 	tab.display();
 	return {
 		tab,
+		registerInterval,
 		settings,
 		localStorage,
 		syncActions,
@@ -1230,11 +1240,64 @@ describe("VaultwireSettingTab status hero", () => {
 			expect(shown()).toBe("3 minutes ago");
 			// The clock changes the text in place. It does not render the panel again.
 			expect(root().querySelector("time")).toBe(element);
-			// A second full render keeps one clock, not two.
+			// A second full render keeps one clock and one listener, not two.
 			test.tab.display();
 			expect(vi.getTimerCount()).toBe(1);
+			expect(countFakeDocumentListeners("visibilitychange")).toBe(1);
+			// Obsidian gets each timer, so a plugin unload clears it.
+			expect(test.registerInterval).toHaveBeenCalledTimes(2);
 			test.tab.hide();
 			expect(vi.getTimerCount()).toBe(0);
+			expect(countFakeDocumentListeners("visibilitychange")).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("skips the clock while the document is hidden and refreshes once when it shows", () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date("2026-11-09T12:00:10.000Z"));
+			createTab({
+				projection: () =>
+					makeProjection({ lastSuccessAt: "2026-11-09T12:00:00.000Z" }),
+			});
+			/** Relative text of the last successful sync. */
+			const shown = () => root().querySelector("time")?.textContent;
+			setFakeDocumentHidden(true);
+			vi.advanceTimersByTime(3 * 60_000);
+			expect(shown()).toBe("now");
+			// The return to the page does not wait for the next tick.
+			setFakeDocumentHidden(false);
+			expect(shown()).toBe("3 minutes ago");
+			vi.advanceTimersByTime(60_000);
+			expect(shown()).toBe("4 minutes ago");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("stops the clock at a plugin unload and when the tab left the page", () => {
+		vi.useFakeTimers();
+		try {
+			/** Gives a projection with one sync time, so the tab has a clock. */
+			const projection = () =>
+				makeProjection({ lastSuccessAt: "2026-11-09T12:00:00.000Z" });
+			// The plugin stops the clock when it unloads.
+			const unloaded = createTab({ projection });
+			expect(vi.getTimerCount()).toBe(1);
+			unloaded.tab.stopClock();
+			expect(vi.getTimerCount()).toBe(0);
+			expect(countFakeDocumentListeners("visibilitychange")).toBe(0);
+			unloaded.tab.stopClock();
+
+			// A tab that left the page without a hide call stops at its next tick.
+			createTab({ projection });
+			expect(vi.getTimerCount()).toBe(1);
+			root().isConnected = false;
+			vi.advanceTimersByTime(15_000);
+			expect(vi.getTimerCount()).toBe(0);
+			expect(countFakeDocumentListeners("visibilitychange")).toBe(0);
 		} finally {
 			vi.useRealTimers();
 		}

@@ -58,6 +58,11 @@ export class FakeElement {
 	parent: FakeElement | null = null;
 	/** Mirrors the `hidden` property of an HTML element. */
 	hidden = false;
+	/**
+	 * Mirrors the `isConnected` property. The fake has no page, so each element counts as
+	 * connected until a test sets false to model an element that left the page.
+	 */
+	isConnected = true;
 	/** Mirrors the `disabled` property of a form control. */
 	disabled = false;
 	/** Mirrors the `type` property of a button. */
@@ -333,8 +338,32 @@ export class FakeElement {
 	}
 }
 
+/** Listeners of the fake document by event name. Reset them with {@link resetFakeDocument}. */
+const documentListeners = new Map<string, Array<() => void>>();
+
+/** Visibility of the fake document. See {@link setFakeDocumentHidden}. */
+let documentHidden = false;
+
 /** The `document` members that the plugin reads, backed by {@link FakeElement}. */
 export const fakeDocument = {
+	/** True while the fake page is not visible, as `document.hidden`. */
+	get hidden(): boolean {
+		return documentHidden;
+	},
+	/** Adds one document listener. Listeners of one event run in the order of registration. */
+	addEventListener(name: string, listener: () => void): void {
+		documentListeners.set(name, [
+			...(documentListeners.get(name) ?? []),
+			listener,
+		]);
+	},
+	/** Removes one document listener by identity. An unknown listener changes nothing. */
+	removeEventListener(name: string, listener: () => void): void {
+		documentListeners.set(
+			name,
+			(documentListeners.get(name) ?? []).filter((item) => item !== listener),
+		);
+	},
 	/** Element that has keyboard focus, or null. */
 	get activeElement(): FakeElement | null {
 		return activeElement;
@@ -349,7 +378,21 @@ export const fakeDocument = {
 	},
 };
 
-/** Clears the shared focus owner. Call it after each test. */
+/** Hides or shows the fake page, then runs each `visibilitychange` listener, as a browser does. */
+export function setFakeDocumentHidden(hidden: boolean): void {
+	documentHidden = hidden;
+	for (const listener of [...(documentListeners.get("visibilitychange") ?? [])])
+		listener();
+}
+
+/** Count of the listeners of one event of the fake document. */
+export function countFakeDocumentListeners(name: string): number {
+	return documentListeners.get(name)?.length ?? 0;
+}
+
+/** Clears the shared focus owner, the document listeners and the hidden state. Call it after each test. */
 export function resetFakeDocument(): void {
 	activeElement = null;
+	documentListeners.clear();
+	documentHidden = false;
 }

@@ -593,6 +593,7 @@ export {
 	ReadNotesBatchCodeSchema,
 } from "@protocol/schemas/query";
 export {
+	CapacityAttentionCodeSchema,
 	ChangeEntrySchema,
 	ChangesPageSchema,
 	HistoryPageEntrySchema,
@@ -610,6 +611,8 @@ export {
 	ReadCursorSchema,
 	ReadFailureResponseSchema,
 	ReadQuerySchema,
+	VAULT_ATTENTION_MAX_CODES,
+	VaultAttentionCodeSchema,
 	VaultReadResponseSchema,
 	VaultReadResultSchema,
 } from "@protocol/schemas/reads";
@@ -825,6 +828,7 @@ export type {
 	QuerySortKey,
 } from "@protocol/types/query";
 export type {
+	CapacityAttentionCode,
 	ChangeEntry,
 	ChangesPage,
 	HistoryPage,

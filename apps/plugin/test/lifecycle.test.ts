@@ -35,6 +35,8 @@ const host = vi.hoisted(() => ({
 	failOpen: false,
 	settingsTab: null as unknown,
 	statusRefreshes: 0,
+	/** Times that the plugin stopped the clock of the settings tab. */
+	clockStops: 0,
 	settingsData: null as unknown,
 	localSettings: null as unknown,
 	/** Device-local name record stored under the device-name key. */
@@ -364,6 +366,11 @@ vi.mock("../src/settings", () => ({
 		refreshStatus(): void {
 			host.statusRefreshes += 1;
 		}
+
+		/** Counts the clock stops that the plugin asks for. */
+		stopClock(): void {
+			host.clockStops += 1;
+		}
 	},
 }));
 
@@ -475,6 +482,7 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 		host.registeredViews.splice(0);
 		host.registeredCommands.splice(0);
 		host.statusRefreshes = 0;
+		host.clockStops = 0;
 		host.settingsData = null;
 		host.deviceNameRecord = null;
 		host.failDeviceNameSave = null;
@@ -1315,6 +1323,14 @@ describe("VaultwirePlugin device-local lifecycle", () => {
 			"loadLocalStorage",
 		]);
 		expect(plugin.attentionReason).toBeNull();
+	});
+
+	it("stops the clock of the settings tab when the plugin unloads", async () => {
+		const plugin = new VaultwirePlugin({} as App, {} as PluginManifest);
+		await plugin.onload();
+		expect(host.clockStops).toBe(0);
+		plugin.onunload();
+		expect(host.clockStops).toBe(1);
 	});
 
 	it("wires the exact Obsidian callback action to the session adapter", async () => {

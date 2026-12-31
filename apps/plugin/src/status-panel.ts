@@ -522,8 +522,10 @@ export class SyncStatusPanel {
 	 * `progress` element whose `value` and `max` are the use and the limit, so the browser draws
 	 * the width and the panel needs no inline style. A use above the limit fills the bar. The bar
 	 * is hidden from assistive technology, because the text beside it gives the same use and
-	 * limit. A server attention code sets the state of a line. Its sentence is in a notice, so
-	 * color is never the only sign. See {@link capacityNote} for the note of the database line.
+	 * limit. A server attention code sets the state of a line. A line in a state gets a warning
+	 * icon and a text for assistive technology beside its name, and its value is bold, so color
+	 * is never the only sign and a line without a bar shows the state too. The sentence of the
+	 * code is in a notice. See {@link capacityNote} for the note of the database line.
 	 */
 	private createCapacity(status: SyncStatusProjection): HTMLElement | null {
 		if (typeof status.capacity === "string") return null;
@@ -542,11 +544,19 @@ export class SyncStatusPanel {
 			if (states.some((view) => view.level === "danger"))
 				item.classList.add("is-danger");
 			else if (states.length > 0) item.classList.add("is-warning");
+			const name = createElement("span", "vw-capacity-name");
+			name.append(createElement("span", "vw-capacity-label", t(line.label)));
+			if (states.length > 0) {
+				// The mark shows on each warned line, also on a line without a bar.
+				const mark = createElement("span", "vw-capacity-mark");
+				mark.append(
+					createIcon("alert"),
+					createElement("span", "vw-sr", t("capacityMark")),
+				);
+				name.append(mark);
+			}
 			const head = createElement("div", "vw-capacity-head");
-			head.append(
-				createElement("span", "vw-capacity-label", t(line.label)),
-				createElement("span", "vw-capacity-value", line.value),
-			);
+			head.append(name, createElement("span", "vw-capacity-value", line.value));
 			item.append(head);
 			if (line.bar) {
 				const bar = createElement("progress", "vw-capacity-bar");

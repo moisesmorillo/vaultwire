@@ -1,4 +1,5 @@
 import {
+	CapacityAttentionCodeSchema,
 	ChangesPageSchema,
 	decodeReadCursor,
 	encodeFileFailure,
@@ -19,6 +20,74 @@ import { describe, expect, it } from "vitest";
 
 const epoch = "a".repeat(32);
 const hash = "b".repeat(64);
+
+describe("vault summary attention codes", () => {
+	/** Builds a valid vault summary with the given attention value. */
+	const summary = (attention: unknown) => ({
+		epoch,
+		head_seq: 3,
+		counts: { live: 1, deleted: 1 },
+		limits: {
+			manifest_page: 256,
+			feed_page: 1000,
+			text_bytes: 1_000_000,
+			blob_bytes: 25_000_000,
+		},
+		capacity: {
+			database_bytes: 1_000,
+			database_limit_bytes: 2_000_000_000,
+			live_file_limit: 10_000,
+			history_pressure_bytes: 900,
+			referenced_blob_bytes: 100,
+		},
+		attention,
+	});
+
+	it("accepts a code that this client version does not know", () => {
+		const parsed = VaultReadResultSchema.parse(
+			summary(["storage_high", "future_code_2", "x"]),
+		);
+		expect(parsed.attention).toEqual(["storage_high", "future_code_2", "x"]);
+	});
+
+	it("rejects a value that is not a short code and an unbounded list", () => {
+		for (const attention of [
+			[""],
+			["Storage_High"],
+			["storage high"],
+			["storage-high"],
+			["<b>x</b>"],
+			["a".repeat(65)],
+			[7],
+			"storage_high",
+			Array.from({ length: 33 }, (_, index) => `code_${index}`),
+		])
+			expect(
+				VaultReadResultSchema.safeParse(summary(attention)).success,
+				JSON.stringify(attention).slice(0, 40),
+			).toBe(false);
+		expect(
+			VaultReadResultSchema.safeParse(
+				summary([
+					"a".repeat(64),
+					...Array.from({ length: 31 }, () => "storage_high"),
+				]),
+			).success,
+		).toBe(true);
+	});
+
+	it("names exactly the codes that the server sends", () => {
+		expect(CapacityAttentionCodeSchema.options).toEqual([
+			"storage_high",
+			"capacity_exceeded",
+			"history_reduced",
+			"blob_storage_high",
+		]);
+		expect(CapacityAttentionCodeSchema.safeParse("future_code").success).toBe(
+			false,
+		);
+	});
+});
 
 describe("canonical bounded read contracts", () => {
 	it("accepts strict metadata shapes and rejects bare revisions", () => {

@@ -363,7 +363,7 @@ Base `/v1`. JSON unless noted. Authentication: `Authorization: Bearer <access to
 
 | Method | Path | Scope | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/v1/vault` | read | `{epoch, head_seq, counts, limits, capacity, attention}` |
+| `GET` | `/v1/vault` | read | `{epoch, head_seq, counts, limits, capacity, attention}`. The server sends only the `attention` codes `storage_high`, `capacity_exceeded`, `history_reduced` and `blob_storage_high`. A client accepts at most 32 codes of 1 through 64 lower-case letters, digits and underscores, and shows a code that it does not know as a general warning, so a later server can add a code |
 | `GET` | `/v1/manifest?page=<token>` | read | `{epoch, head_seq, entries, next_page}` with path, epoch-bound `etag`, `seq, hash, size, kind, deleted, large`; pages contain at most 256 rows and include tombstones |
 | `GET` | `/v1/changes?epoch=E&since=S&limit=N` | read | `{epoch, head_seq, entries}` with immutable feed rows, `seq > S`, ascending, and at most 1,000 entries. `409 epoch_mismatch` if E ≠ epoch. `410 cursor_expired` if S is older than the oldest retained `seq` |
 | `GET` | `/v1/files/*path?rev=R` | read | Content and metadata. Without `rev`: current, `ETag`, and optional `X-Vault-Epoch` observation. With `rev`: send `X-Vault-Epoch` to select that exact revision from `revisions`; without the epoch, receive `410 revision_pruned`. Range reads via `Range: bytes=` (blob) or `?offset=&length=` (text, in UTF-16 code units as Obsidian uses). Response always carries `ETag` |
