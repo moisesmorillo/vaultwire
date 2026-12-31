@@ -1,6 +1,7 @@
 import {
 	OWNER_ACTIVITY_DEFAULT_PAGE,
 	OWNER_ACTIVITY_LIMITS,
+	OWNER_CONSOLE_CLIENT_ID,
 	OwnerActivityDetailRequestSchema,
 	OwnerActivityDetailSchema,
 	OwnerActivityDiffSchema,
@@ -69,6 +70,7 @@ describe("owner activity contracts", () => {
 
 	it("reads a page request from the query of the browser route", () => {
 		expect(OWNER_ACTIVITY_DEFAULT_PAGE).toBe(25);
+		expect(OWNER_CONSOLE_CLIENT_ID).toBe("owner-console");
 		expect(OwnerActivityQuerySchema.parse({})).toEqual({ limit: 25 });
 		expect(
 			OwnerActivityQuerySchema.parse({

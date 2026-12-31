@@ -36,6 +36,12 @@ const NAV: readonly NavEntry[] = [
 		icon: "home",
 	},
 	{
+		route: { screen: "activity" },
+		screens: ["activity"],
+		text: "nav.activity",
+		icon: "activity",
+	},
+	{
 		route: { screen: "clients" },
 		screens: ["clients"],
 		text: "nav.clients",

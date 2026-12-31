@@ -19,6 +19,22 @@ export function formatBytes(translator: Translator, bytes: number): string {
 	return translator.t("common.megabytes", { value });
 }
 
+/**
+ * Show the byte size of one note or file in the largest decimal unit that keeps a whole part:
+ * bytes, kilobytes or megabytes, with at most one decimal.
+ */
+export function formatSize(translator: Translator, bytes: number): string {
+	if (bytes < 1_000) return translator.t("common.bytes", { value: bytes });
+	const mega = bytes >= 1_000_000;
+	const value = new Intl.NumberFormat(translator.locale, {
+		maximumFractionDigits: 1,
+		useGrouping: false,
+	}).format(bytes / (mega ? 1_000_000 : 1_000));
+	return translator.t(mega ? "common.megabytes" : "common.kilobytes", {
+		value,
+	});
+}
+
 /** Show a count. From one thousand, the text is thousands with at most one decimal. */
 export function formatCount(count: number): string {
 	if (count < 1_000) return String(count);

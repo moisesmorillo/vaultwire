@@ -10,6 +10,8 @@ afterEach(() => {
 /** Each screen of the console, with the tabs that it has. */
 const SCREENS: readonly (readonly [string, readonly string[]])[] = [
 	["/owner", []],
+	["/owner/activity?seq=40", []],
+	["/owner/activity?seq=37", []],
 	["/owner/clients/client-agent/grants", []],
 	["/owner/measurements", []],
 	["/owner/exports", []],
@@ -58,6 +60,14 @@ const API_WORDS = [
 	"settled",
 	"storage_error",
 	"not_observed",
+	"put",
+	"delete",
+	"rename",
+	"text",
+	"blob",
+	"binary",
+	"owner_console",
+	"renamed_only",
 ];
 
 /** The API words that the visible text of the document has as complete words. */
@@ -102,6 +112,7 @@ describe("Spanish console", () => {
 describe("document title", () => {
 	it.each([
 		["/owner", "Overview"],
+		["/owner/activity", "Activity"],
 		["/owner/clients", "Clients"],
 		["/owner/measurements", "Measurements"],
 		["/owner/exports", "Backups"],

@@ -485,6 +485,7 @@ export type {
 export {
 	OWNER_ACTIVITY_DEFAULT_PAGE,
 	OWNER_ACTIVITY_LIMITS,
+	OWNER_CONSOLE_CLIENT_ID,
 	OwnerActivityClientSchema,
 	OwnerActivityDetailRequestSchema,
 	OwnerActivityDetailSchema,
