@@ -1,5 +1,33 @@
 # Changelog
 
+## [2.33.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.32.0...worker-v2.33.0) (2026-12-31)
+
+
+### Features
+
+* **console:** add the Activity screen with the client and the text diff of each change (OAB-92.5) ([c50f9bc](https://github.com/moisesmorillo/vaultwire/commit/c50f9bc8e64e459a8638c7582c7fdf8000eccc50))
+* **console:** add the owner console application shell (OAB-92.3) ([fa63953](https://github.com/moisesmorillo/vaultwire/commit/fa6395379bd1c5dd5884740c61f760edd139d513))
+* **ui:** add interface languages and apply the design review rules (OAB-92) ([0effbf7](https://github.com/moisesmorillo/vaultwire/commit/0effbf7911671ec7730dc7f56745bef25fe51503))
+* **worker:** add the activity routes of the owner console API (OAB-92.5) ([14285ae](https://github.com/moisesmorillo/vaultwire/commit/14285ae597151babfd225f069687925a750fa6cd))
+* **worker:** add the owner activity read and its Vault RPC (OAB-92.5) ([b8f81d6](https://github.com/moisesmorillo/vaultwire/commit/b8f81d602fa0878de70792e0e2201da388e4f0ff))
+* **worker:** add the owner console JSON API (OAB-92.3) ([235b2ce](https://github.com/moisesmorillo/vaultwire/commit/235b2ce72bc74c4c3d983de9d245d2a8eebfd952))
+* **worker:** restyle the static pages with the design system (OAB-92.2) ([904bcbe](https://github.com/moisesmorillo/vaultwire/commit/904bcbe4fb4036cbf51ca56d3c4083832b477510))
+* **worker:** retire the server-rendered owner pages and their form routes (OAB-92.3) ([0f91e73](https://github.com/moisesmorillo/vaultwire/commit/0f91e73972026b3a805285366e6836ebb8fd2af6))
+
+
+### Bug Fixes
+
+* **console:** make three change states true and visible (OAB-92.3) ([bee5cf6](https://github.com/moisesmorillo/vaultwire/commit/bee5cf65a21ec0d26a3d108837c480ac993210c2))
+* **console:** show the full device caption and shorten prose lines (OAB-92.3) ([b0586bc](https://github.com/moisesmorillo/vaultwire/commit/b0586bc82c65f08d5b636440ad48c4cc83693869))
+* **ui:** limit the narrow identifier rule to scope rows (OAB-92.2) ([14a6cb0](https://github.com/moisesmorillo/vaultwire/commit/14a6cb095786fe54cc5ee7c4c92f24aea6d5d61f))
+* **worker:** check the observed client generation in a revocation and a removal (OAB-92.3) ([624d5dc](https://github.com/moisesmorillo/vaultwire/commit/624d5dcdff6885a39912d714e4aa6622f8c1784d))
+* **worker:** check the page cursor and the record selection with the protocol schemas (OAB-92.3) ([d31f622](https://github.com/moisesmorillo/vaultwire/commit/d31f622a1e763dc52d08ce03e8c095bae022c3cd))
+* **worker:** give the plain body for an ambiguous Accept header (OAB-92.2) ([c4fcc29](https://github.com/moisesmorillo/vaultwire/commit/c4fcc292cc1cbb9d64fce3c035de792d55fcd1aa))
+* **worker:** leave the delete permission clear at the start (OAB-92.2) ([20aaed2](https://github.com/moisesmorillo/vaultwire/commit/20aaed2828b1225d5a9143e456596ee068eb5cab))
+* **worker:** make Deny the default and correct the review findings (OAB-92.2) ([4fbbe3f](https://github.com/moisesmorillo/vaultwire/commit/4fbbe3f1f85d96fbaf5a8ddb94a1d16615bdcb7d))
+* **worker:** match the activity filters as plain text and check each query pair (OAB-92.5) ([a5df00f](https://github.com/moisesmorillo/vaultwire/commit/a5df00f82601db759c09563c2a91cfe018bdfe2d))
+* **worker:** reject ambiguous change bodies and restore the record refusal order (OAB-92.3) ([b8ef725](https://github.com/moisesmorillo/vaultwire/commit/b8ef725a8ac98c7bcf1eba78ff126811ad564e91))
+
 ## [2.32.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.31.0...worker-v2.32.0) (2026-12-28)
 
 
