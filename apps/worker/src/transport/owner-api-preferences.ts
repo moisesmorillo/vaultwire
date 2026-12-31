@@ -57,7 +57,7 @@ const ChangeBodySchema = OwnerPreferencesChangeRequestSchema.refine(
 );
 
 /**
- * Build the `Set-Cookie` value of one preference cookie of the pages without script. `value` is
+ * Build the `Set-Cookie` value of one preference cookie of the Worker pages. `value` is
  * a registered identifier, or `null` to remove the cookie. The attributes are those that the
  * console writes, and the cookie is not `HttpOnly`, so the console can still replace it.
  */
@@ -70,9 +70,11 @@ function preferenceCookie(name: string, value: string | null): string {
 }
 
 /**
- * Build the answer of a saved change. It sets the `vw-theme` and the `vw-locale` cookie, so the
- * consent page, `/` and `/open` follow the stored theme and language. The system theme and the
- * `auto` language remove their cookie, and those pages then use the request.
+ * Build the answer of a saved change. It sets the `vw-theme` and the `vw-locale` cookie in the
+ * browser that saved, so the pages that read them follow the stored theme and language: the
+ * console document, the consent and device authorization pages, the message pages and `/open`.
+ * The home page `/` reads no cookie. The system theme and the `auto` language remove their
+ * cookie, and those pages then use the request.
  */
 function savedResponse(preferences: OwnerPreferences): Response {
 	const response = apiJson(OwnerPreferencesSchema, preferences);
@@ -103,8 +105,9 @@ function savedResponse(preferences: OwnerPreferences): Response {
  * saved value with the new revision and sets the two page cookies. `412 stale_revision` gives
  * the current value in `preferences` and changes nothing.
  *
- * Both give `403 forbidden` for a subject that the Vault refuses and `503 unavailable` for an
- * absent or failed gateway. The `503` of a change does not say if the change ran, and it is not
+ * Both give `403 forbidden` only when the Vault gives `null` for the subject, and
+ * `503 unavailable` for an absent or failed gateway, for each other result outside the contract
+ * and for a change while the revision counter of the Vault is unreadable. The `503` of a change does not say if the change ran, and it is not
  * in `OWNER_API_REFUSALS_BEFORE_EFFECT_5XX`.
  */
 export function registerOwnerPreferencesRoutes(
@@ -126,7 +129,8 @@ export function registerOwnerPreferencesRoutes(
 			const preferences = await resolve(call.env, call.request).read(
 				call.owner,
 			);
-			if (!preferences) return apiRefusal.forbidden();
+			// Only `null` is the refusal of the Vault. The schema refuses each other bad result.
+			if (preferences === null) return apiRefusal.forbidden();
 			return apiJson(OwnerPreferencesSchema, preferences as OwnerPreferences);
 		}),
 	);
@@ -148,7 +152,10 @@ export function registerOwnerPreferencesRoutes(
 				call.owner,
 				OwnerPreferencesChangeRequestSchema.parse(body),
 			);
-			if (!observed) return apiRefusal.forbidden();
+			// Only `null` proves that the Vault refused the subject before the change. Each other
+			// result that is not of the contract can come after a commit, so the schema makes it
+			// a `503`, which does not say that nothing changed.
+			if (observed === null) return apiRefusal.forbidden();
 			const result = OwnerPreferencesWriteResultSchema.parse(observed);
 			switch (result.status) {
 				case "saved":

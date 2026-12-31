@@ -98,13 +98,13 @@ export const DEFAULT_OWNER_PREFERENCES = {
 } as const satisfies z.infer<typeof OwnerPreferencesSchema>;
 
 /**
- * Decoder of the stored JSON value. A value without a valid revision is refused, and the reader
- * then uses {@link DEFAULT_OWNER_PREFERENCES}. A member that this release does not accept, for
- * example a retired theme, reads as its default, so one bad member does not hide the others.
- * Unknown members are dropped.
+ * Decoder of the stored JSON value: the three values without the revision. The Vault keeps the
+ * revision in its own counter, so a value that does not decode never moves the revision back. A
+ * value that is not an object is refused, and the reader then uses the three defaults. A member
+ * that this release does not accept, for example a retired theme, reads as its default, so one
+ * bad member does not hide the others. Unknown members are dropped.
  */
 export const StoredOwnerPreferencesSchema = z.object({
-	revision: OwnerPreferencesRevisionSchema,
 	theme: OwnerPreferenceValues.theme.catch(DEFAULT_OWNER_PREFERENCES.theme),
 	language: OwnerPreferenceValues.language.catch(
 		DEFAULT_OWNER_PREFERENCES.language,

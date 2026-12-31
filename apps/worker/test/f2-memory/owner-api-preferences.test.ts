@@ -7,7 +7,10 @@ import {
 } from "@vaultwire/protocol";
 import type { ClientRegistryGateway } from "@worker/application/clients";
 import type { Env } from "@worker/env";
-import { OWNER_PREFERENCES_META_KEY } from "@worker/infrastructure/sqlite/owner-preferences";
+import {
+	OWNER_PREFERENCES_META_KEY,
+	OWNER_PREFERENCES_REVISION_META_KEY,
+} from "@worker/infrastructure/sqlite/owner-preferences";
 import {
 	call,
 	memoryEnv,
@@ -264,17 +267,15 @@ describe("owner console API for the preferences", () => {
 	});
 
 	it("refuses a change from another origin before the owner check", async () => {
-		const session = await openApiSession(memoryEnv(env, false));
-		const state = await session.csrf();
+		const bindings = memoryEnv(env, false);
+		// No owner and no service origin: the origin check gives 403, and the owner check would
+		// give 401. So 403 proves that the origin check runs first.
 		for (const origin of ["https://attacker.test", undefined]) {
 			const headers: Record<string, string> = {
-				"Cf-Access-Jwt-Assertion": session.assertion,
-				Cookie: session.cookie,
-				"x-vaultwire-csrf": state,
 				"content-type": "application/json",
 			};
 			if (origin) headers.Origin = origin;
-			const response = await call(session.bindings, ROUTE, {
+			const response = await call(bindings, ROUTE, {
 				method: "POST",
 				headers,
 				body: JSON.stringify(CHANGE),
@@ -282,7 +283,60 @@ describe("owner console API for the preferences", () => {
 			expect(response.status).toBe(403);
 			expect((await errorOf(response)).code).toBe("forbidden");
 		}
+		// The owner at another origin gets the same refusal, and nothing changes.
+		const session = await openApiSession(bindings);
+		const state = await session.csrf();
+		const owner = await call(bindings, ROUTE, {
+			method: "POST",
+			headers: {
+				"Cf-Access-Jwt-Assertion": session.assertion,
+				Origin: "https://attacker.test",
+				Cookie: session.cookie,
+				"x-vaultwire-csrf": state,
+				"content-type": "application/json",
+			},
+			body: JSON.stringify(CHANGE),
+		});
+		expect(owner.status).toBe(403);
 		expect(await readPreferences(session)).toEqual(DEFAULT_OWNER_PREFERENCES);
+	});
+
+	it("gives one 200 and 412 for the rest to simultaneous changes at one revision", async () => {
+		const bindings = memoryEnv(env, false);
+		const themes = ["nox", "nova", "argus", "alba", "rose-pine"] as const;
+		// Each browser has its own CSRF state. A new state replaces the earlier state of a browser.
+		const browsers = await Promise.all(
+			themes.map(async (theme) => {
+				const session = await openApiSession(bindings);
+				return { session, theme, state: await session.csrf() };
+			}),
+		);
+		const responses = await Promise.all(
+			browsers.map(({ session, theme, state }) =>
+				session.send("/preferences", { ...CHANGE, theme }, state),
+			),
+		);
+		expect(responses.map((response) => response.status).sort()).toEqual([
+			200, 412, 412, 412, 412,
+		]);
+		const winnerIndex = responses.findIndex(
+			(response) => response.status === 200,
+		);
+		const winner = OwnerPreferencesSchema.parse(
+			await responses[winnerIndex]?.json(),
+		);
+		expect(winner).toEqual({
+			...CHANGE,
+			theme: themes[winnerIndex],
+			revision: 1,
+		});
+		for (const [index, response] of responses.entries()) {
+			if (index === winnerIndex) continue;
+			expect((await errorOf(response)).preferences).toEqual(winner);
+		}
+		const reader = browsers[0]?.session;
+		if (!reader) throw new Error("The test has no browser");
+		expect(await readPreferences(reader)).toEqual(winner);
 	});
 
 	it("refuses a change without a CSRF state, with an unknown state and with a used state", async () => {
@@ -326,21 +380,80 @@ describe("owner console API for the preferences", () => {
 		expect((await errorOf(response)).code).toBe("invalid_form");
 	});
 
-	it("reads a corrupt stored value as the defaults, never as a 500", async () => {
+	it("reads a corrupt stored value as the defaults at the stored revision, never as a 500", async () => {
 		const bindings = memoryEnv(env, false);
 		const session = await openApiSession(bindings);
-		await apiPost(session, "/preferences", CHANGE);
+		for (const revision of [0, 1, 2])
+			expect(
+				(await apiPost(session, "/preferences", { ...CHANGE, revision }))
+					.status,
+			).toBe(200);
 		await runInDurableObject(vaultOf(bindings), (_instance, state) => {
 			state.storage.sql.exec(
 				"UPDATE meta SET value = ? WHERE key = ?",
-				'{"revision":',
+				'{"theme":',
 				OWNER_PREFERENCES_META_KEY,
 			);
 		});
+		const observed = await readPreferences(session);
+		expect(observed).toEqual({ ...DEFAULT_OWNER_PREFERENCES, revision: 3 });
+		const repaired = await apiPost(session, "/preferences", {
+			...CHANGE,
+			revision: observed.revision,
+		});
+		expect(repaired.status).toBe(200);
+		// A device that still holds revision 1 cannot overwrite the newer value.
+		const old = await apiPost(session, "/preferences", {
+			...CHANGE,
+			revision: 1,
+			theme: "alba",
+		});
+		expect(old.status).toBe(412);
+		expect((await errorOf(old)).preferences).toEqual({
+			...CHANGE,
+			revision: 4,
+		});
+		expect(await readPreferences(session)).toEqual({ ...CHANGE, revision: 4 });
+	});
+
+	it("answers 503 to a change while the revision counter is unreadable, and changes nothing", async () => {
+		const bindings = memoryEnv(env, false);
+		const session = await openApiSession(bindings);
+		await apiPost(session, "/preferences", CHANGE);
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		/** Read the stored value text. */
+		const valueText = () =>
+			runInDurableObject(
+				vaultOf(bindings),
+				(_instance, state) =>
+					state.storage.sql
+						.exec<{ value: string }>(
+							"SELECT value FROM meta WHERE key = ?",
+							OWNER_PREFERENCES_META_KEY,
+						)
+						.one().value,
+			);
+		const before = await valueText();
+		await runInDurableObject(vaultOf(bindings), (_instance, state) => {
+			state.storage.sql.exec(
+				"DELETE FROM meta WHERE key = ?",
+				OWNER_PREFERENCES_REVISION_META_KEY,
+			);
+		});
 		expect(await readPreferences(session)).toEqual(DEFAULT_OWNER_PREFERENCES);
-		const response = await apiPost(session, "/preferences", CHANGE);
-		expect(response.status).toBe(200);
-		expect(await readPreferences(session)).toEqual({ ...CHANGE, revision: 1 });
+		for (const revision of [0, 1]) {
+			const response = await apiPost(session, "/preferences", {
+				...CHANGE,
+				revision,
+				theme: "alba",
+			});
+			expect(response.status).toBe(503);
+			expect(response.headers.getSetCookie()).toEqual([]);
+			const error = await errorOf(response);
+			expect(error.code).toBe("unavailable");
+			expect(OWNER_API_REFUSALS_BEFORE_EFFECT_5XX).not.toContain(error.code);
+		}
+		expect(await valueText()).toBe(before);
 	});
 });
 
@@ -386,6 +499,23 @@ describe("owner console API for the preferences with fake gateways", () => {
 		expect(change.status).toBe(403);
 		expect((await errorOf(change)).code).toBe("forbidden");
 		expect(change.headers.getSetCookie()).toEqual([]);
+	});
+
+	it("answers 503, not a refusal, when the gateway gives no result", async () => {
+		// Only `null` is the refusal of the Vault. Another empty result can come after a commit.
+		for (const empty of [undefined, false, 0, ""]) {
+			const handler = handlerWith({
+				read: async () => empty,
+				write: async () => empty,
+			});
+			const read = await direct(handler, {
+				headers: { "Cf-Access-Jwt-Assertion": await ownerAssertion() },
+			});
+			expect(read.status, String(empty)).toBe(503);
+			const change = await direct(handler, await changeInit(CHANGE));
+			expect(change.status, String(empty)).toBe(503);
+			expect((await errorOf(change)).code).toBe("unavailable");
+		}
 	});
 
 	it("answers 400 when the Vault refuses the time zone", async () => {

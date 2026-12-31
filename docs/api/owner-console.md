@@ -126,11 +126,17 @@ The service stores three preferences of the owner, and each device of the owner 
 - `200`: the saved value with the new revision. The Vault compares the revision and stores the value in one transaction.
 - `400 invalid_form`: a member is absent, a value is not in the table, the body has another member, or the runtime of the Worker does not know the time zone name. The Worker checks the name with `Intl.DateTimeFormat`, so an alias such as `Asia/Kolkata` is valid and an offset such as `+01:00` is not. The Worker gives this refusal before it consumes the CSRF state. An absent member never removes a stored value.
 - `412 stale_revision`: the stored revision is not the sent one. Nothing changed. The body is `{ "code", "message", "preferences" }`, where `preferences` is the current stored value. As for each other `412` of a change, this proves only that this request changed nothing: an earlier copy of the same request possibly ran.
-- `403 forbidden`: the Vault refused the subject. `503 unavailable`: the Vault failed. The `503` does not say if the change ran.
+- `403 forbidden`: the Vault refused the subject, before the change. `503 unavailable`: the Vault failed, gave a result outside the contract, or cannot read its revision counter. The `503` does not say if the change ran.
 
-A saved change also sets the two cookies that the pages without script read (the consent page, `/` and `/open`): `vw-theme` with the theme and `vw-locale` with the language, each with `Path=/; Max-Age=31536000; SameSite=Lax; Secure`. The theme `null` and the language `auto` remove their cookie, and those pages then follow the system color scheme and the `Accept-Language` header. The cookies are not `HttpOnly`, as before, because the console also writes them. Another device gets the cookies when it saves a change, or when its console writes them from the stored value.
+A saved change also sets the two cookies that these Worker pages read: the document of the owner console, the consent and device authorization pages, the message pages and `/open`. The cookies are `vw-theme` with the theme and `vw-locale` with the language, each with `Path=/; Max-Age=31536000; SameSite=Lax; Secure`. The theme `null` and the language `auto` remove their cookie, and those pages then follow the system color scheme and the `Accept-Language` header. The home page `/` reads no cookie and does not change. The cookies are not `HttpOnly`, as before, because the console also writes them. Only the browser that saves a change gets the cookies. The console does not read these routes yet: the console task will apply the stored value on each device.
 
-The Worker keeps the preferences as one JSON value in the `meta` table of the Vault, under the key `owner_preferences_v1`. A stored value that does not decode reads as the defaults at revision 0, and a stored member that a later release does not accept reads as its default. A stored time zone that the runtime no longer knows reads as `null`. No such read is an error, and no read repairs the stored value.
+The Worker keeps the preferences in two rows of the `meta` table of the Vault: the three values as one JSON object under `owner_preferences_v1`, and the revision as a decimal counter under `owner_preferences_revision_v1`. A saved change writes both rows in one transaction. The counter is apart from the values, so the revision never goes back:
+
+- A stored value that does not decode reads as the defaults at the stored revision. The next change must name that revision and gets the next one.
+- A stored member that a later release does not accept reads as its default. A stored time zone that the runtime no longer knows reads as `null`.
+- While the counter is unreadable (its row holds no whole number, or it is absent while a value row exists), a read gives the defaults at revision 0 and each change gets `503 unavailable`, changes nothing and writes one fixed log line. The Worker does not guess a revision, because a change at a guessed revision could overwrite a newer value.
+
+No such read is an error, and no read repairs the stored rows.
 
 ## Activity routes
 

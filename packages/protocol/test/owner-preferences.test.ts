@@ -131,30 +131,35 @@ describe("owner preferences contracts", () => {
 	});
 
 	it("reads a stored value with one bad member as the default of that member", () => {
-		expect(StoredOwnerPreferencesSchema.parse(SAVED)).toEqual(SAVED);
+		const values = {
+			theme: SAVED.theme,
+			language: SAVED.language,
+			time_zone: SAVED.time_zone,
+		};
+		expect(StoredOwnerPreferencesSchema.parse(values)).toEqual(values);
 		expect(
 			StoredOwnerPreferencesSchema.parse({
-				revision: 4,
 				theme: "retired-theme",
 				language: "fr",
 				time_zone: 7,
 				other: true,
 			}),
-		).toEqual({ ...DEFAULT_OWNER_PREFERENCES, revision: 4 });
+		).toEqual({ theme: null, language: "auto", time_zone: null });
 		expect(
-			StoredOwnerPreferencesSchema.parse({ ...SAVED, theme: "gone" }),
-		).toEqual({ ...SAVED, theme: null });
+			StoredOwnerPreferencesSchema.parse({ ...values, theme: "gone" }),
+		).toEqual({ ...values, theme: null });
+		expect(StoredOwnerPreferencesSchema.parse({})).toEqual({
+			theme: null,
+			language: "auto",
+			time_zone: null,
+		});
 	});
 
-	it("refuses a stored value without a valid revision", () => {
-		for (const stored of [
-			null,
-			[],
-			"text",
-			{},
-			{ ...SAVED, revision: -1 },
-			{ ...SAVED, revision: "3" },
-		])
+	it("holds no revision in the stored value, and refuses a value that is not an object", () => {
+		expect(StoredOwnerPreferencesSchema.parse(SAVED)).not.toHaveProperty(
+			"revision",
+		);
+		for (const stored of [null, [], "text", 3])
 			expect(StoredOwnerPreferencesSchema.safeParse(stored).success).toBe(
 				false,
 			);
