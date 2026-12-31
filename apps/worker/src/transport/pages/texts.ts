@@ -32,7 +32,7 @@ export const PAGE_TEXTS = defineCatalog(
 		scopeDeleteTitle: "Delete notes",
 		scopeDeleteText: "Delete notes from your vault.",
 		deleteCaution:
-			"This application will be able to delete notes. Clear this permission if it must not delete notes.",
+			"If you select this permission, the application can delete notes from your vault.",
 		approve: "Approve access",
 		deny: "Deny",
 		memoryHeading: "Memory access",
@@ -122,7 +122,7 @@ export const PAGE_TEXTS = defineCatalog(
 			scopeDeleteTitle: "Eliminar notas",
 			scopeDeleteText: "Eliminar notas de tu bóveda.",
 			deleteCaution:
-				"Esta aplicación podrá eliminar notas. Desmarca este permiso si no debe eliminar notas.",
+				"Si seleccionas este permiso, la aplicación podrá eliminar notas de tu bóveda.",
 			approve: "Aprobar acceso",
 			deny: "Denegar",
 			memoryHeading: "Acceso a la memoria",
