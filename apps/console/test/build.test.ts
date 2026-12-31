@@ -140,12 +140,23 @@ describe("console build", () => {
 		expect(foreign).toEqual([]);
 	});
 
-	it("gives the section tabs a row that fits a phone, and a wrap before a cut name", () => {
-		// Four section tabs with Spanish names need 365 px at the desktop gap, and a 390 px
-		// window gives 358 px.
+	it("keeps the section tabs on one line that scrolls, with a fade at an edge that hides a tab", () => {
+		// Five section tabs do not fit a phone. A second line reads as a second group of tabs.
+		expect(APP_CSS).not.toContain("flex-wrap:wrap;overflow:visible");
 		expect(APP_CSS).toContain(
-			"@media (max-width:480px){.vw-tabs--section{gap:4px 12px;flex-wrap:wrap;overflow:visible}}",
+			".vw-tabs--section{margin-top:30px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}",
 		);
+		expect(APP_CSS).toContain(".vw-tabs--section .vw-tab{flex:none}");
+		expect(APP_CSS).toContain(
+			".vw-tabs--section.is-more-end{mask-image:linear-gradient(to left,transparent,black 44px)}",
+		);
+		expect(APP_CSS).toContain(
+			".vw-tabs--section.is-more-start{mask-image:linear-gradient(to right,transparent,black 44px)}",
+		);
+	});
+
+	it("places the row menu in the window and not in its table, so no table edge cuts it", () => {
+		expect(APP_CSS).toContain(".vw-menu{position:fixed;");
 	});
 
 	it("gives each device of the bar view the same columns, so a track length is not a value", () => {

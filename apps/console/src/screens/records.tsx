@@ -32,7 +32,7 @@ import {
 	OwnerApiRecordsDeletedSchema,
 } from "@vaultwire/protocol";
 import type { JSX } from "preact";
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 
 /** Most records of one deletion. */
 const SELECTION_MAX = MEMORY_RECORD_SELECTION_MAX;
@@ -70,8 +70,10 @@ function RecordText({ record }: { record: MemoryRecord }): JSX.Element {
 
 /** Properties of the detail window of one record. */
 interface RecordDetailProps {
-	/** The record of the newest list. `null` when the list no longer has it. */
+	/** The record of the newest list. `null` when the list does not have it. */
 	record: MemoryRecord | null;
+	/** Sentence for a record that the list does not have. */
+	absent: string;
 	/** True while the record is in the selection for a deletion. */
 	selected: boolean;
 	/** Add the record to the selection, or take it out. `null` when the scope allows no deletion. */
@@ -131,7 +133,7 @@ function RecordDetail(props: RecordDetailProps): JSX.Element {
 				</>
 			) : (
 				<p class="vw-notice" role="status">
-					{translator.t("records.detail.gone")}
+					{props.absent}
 				</p>
 			)}
 		</Dialog>
@@ -170,6 +172,19 @@ export function RecordsScreen({ route }: { route: RecordsRoute }) {
 	const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
 	const [preview, setPreview] = useState<OwnerApiMemoryRecords | null>(null);
 	const view = live.state.data;
+	// The ids that a list of this screen showed. An id that no list showed is not a record that
+	// left: the URL can name a record of another scope.
+	const seen = useRef(new Set<string>());
+	for (const record of view?.records ?? []) seen.current.add(record.memory_id);
+	/** Copy the project id, and say the result. A browser can refuse the copy. */
+	const copyId = async () => {
+		try {
+			await navigator.clipboard.writeText(scope ?? "");
+			notify(translator.t("records.project.copied"));
+		} catch {
+			notify(translator.t("records.project.refused"));
+		}
+	};
 	const chosen = (view?.records ?? []).filter((record) =>
 		selected.has(record.memory_id),
 	);
@@ -268,6 +283,19 @@ export function RecordsScreen({ route }: { route: RecordsRoute }) {
 				}
 				live={live}
 			/>
+			{view && scope !== "general" ? (
+				<p class="vw-idline">
+					<span class="vw-muted">{translator.t("records.project.id")}</span>
+					<code class="vw-mono">{scope}</code>
+					<Button
+						class="vw-btn vw-btn--link"
+						aria-label={translator.t("records.project.copy.label")}
+						onClick={() => void copyId()}
+					>
+						{translator.t("records.project.copy")}
+					</Button>
+				</p>
+			) : null}
 			{missing && failure ? (
 				<FailureState
 					failure={failure}
@@ -445,6 +473,13 @@ export function RecordsScreen({ route }: { route: RecordsRoute }) {
 											(record) => record.memory_id === openId,
 										) ?? null
 									}
+									absent={translator.t(
+										seen.current.has(openId)
+											? "records.detail.gone"
+											: scope === "general"
+												? "records.detail.absent.general"
+												: "records.detail.absent.project",
+									)}
 									selected={selected.has(openId)}
 									toggle={data.suspended ? null : () => toggle(openId)}
 									onClose={close}

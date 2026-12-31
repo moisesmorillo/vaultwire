@@ -423,7 +423,6 @@ export const TEXTS = defineCatalog(
 		"memory.switch.capture": "Capture for {name}",
 		"memory.switch.recall": "Recall for {name}",
 		"memory.switch.done": "The switch changed.",
-		"memory.revoke": "Revoke client",
 		"memory.revoke.label": "Revoke client {name}",
 		"memory.revoke.title": "Revoke {name}?",
 		"memory.revoke.body":
@@ -523,6 +522,14 @@ export const TEXTS = defineCatalog(
 			"This memory is no longer in the list. It was deleted or replaced.",
 		"records.detail.select": "Select for deletion",
 		"records.detail.unselect": "Remove from the selection",
+		"records.detail.absent.project": "This memory is not in this project.",
+		"records.detail.absent.general": "This memory is not in general memory.",
+		"records.project.id": "Project ID",
+		"records.project.copy": "Copy",
+		"records.project.copy.label": "Copy the project ID",
+		"records.project.copied": "The project ID is in the clipboard.",
+		"records.project.refused":
+			"The browser did not allow the copy. Select the ID and copy it.",
 		"records.meta": "{kind} · learned {time} · last written by {writer}",
 		"records.preview": "Preview the deletion",
 		"records.selected.one": "{count} memory selected",
@@ -1182,7 +1189,6 @@ export const TEXTS = defineCatalog(
 			"memory.switch.capture": "Captura de {name}",
 			"memory.switch.recall": "Consulta de {name}",
 			"memory.switch.done": "El interruptor cambió.",
-			"memory.revoke": "Revocar cliente",
 			"memory.revoke.label": "Revocar el cliente {name}",
 			"memory.revoke.title": "¿Revocar {name}?",
 			"memory.revoke.body":
@@ -1287,6 +1293,16 @@ export const TEXTS = defineCatalog(
 				"Este recuerdo ya no está en la lista. Se eliminó o se reemplazó.",
 			"records.detail.select": "Seleccionar para eliminar",
 			"records.detail.unselect": "Quitar de la selección",
+			"records.detail.absent.project":
+				"Este recuerdo no está en este proyecto.",
+			"records.detail.absent.general":
+				"Este recuerdo no está en la memoria general.",
+			"records.project.id": "ID del proyecto",
+			"records.project.copy": "Copiar",
+			"records.project.copy.label": "Copiar el ID del proyecto",
+			"records.project.copied": "El ID del proyecto está en el portapapeles.",
+			"records.project.refused":
+				"El navegador no permitió la copia. Seleccione el ID y cópielo.",
 			"records.meta": "{kind} · aprendido: {time} · última escritura: {writer}",
 			"records.preview": "Vista previa de la eliminación",
 			"records.selected.one": "{count} recuerdo seleccionado",

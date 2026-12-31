@@ -52,8 +52,14 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-list--marks{padding-left:18px;list-style:disc;color:var(--vw-muted)}
 .vw-links{display:flex;gap:9px;flex-wrap:wrap;margin:6px 0}
 .vw-links .vw-btn{max-width:100%;overflow-wrap:anywhere;text-align:left}
-.vw-tabs--section{margin-top:30px}
-@media (max-width:480px){.vw-tabs--section{gap:4px 12px;flex-wrap:wrap;overflow:visible}}
+.vw-tabs--section{margin-top:30px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+.vw-tabs--section::-webkit-scrollbar{display:none}
+.vw-tabs--section .vw-tab{flex:none}
+.vw-tabs--section.is-more-end{mask-image:linear-gradient(to left,transparent,black 44px)}
+.vw-tabs--section.is-more-start{mask-image:linear-gradient(to right,transparent,black 44px)}
+.vw-tabs--section.is-more-start.is-more-end{mask-image:linear-gradient(to right,transparent,black 44px,black calc(100% - 44px),transparent)}
+.vw-idline{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:0 0 14px;font-size:var(--vw-text-sm)}
+.vw-idline code{overflow-wrap:anywhere;user-select:all}
 .vw-records{border-block:1px solid var(--vw-hair)}
 .vw-record-choice{display:flex;gap:13px;align-items:start;cursor:pointer;min-width:0;flex:1}
 .vw-record-choice .vw-check{margin-top:3px}
@@ -130,7 +136,7 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-diff-gap{margin:4px 0;padding:4px 6px;color:var(--vw-muted);text-align:center;white-space:normal}
 .vw-table-wrap--open{overflow:visible}
 .vw-menu-wrap{position:relative;display:inline-flex}
-.vw-menu{position:absolute;z-index:5;top:calc(100% + 4px);right:0;display:grid;width:max-content;min-width:180px;max-width:min(320px,calc(100vw - 32px));padding:6px;border:1px solid var(--vw-hair);border-radius:var(--vw-radius-md);background:var(--vw-panel);box-shadow:0 8px 28px var(--vw-dark-27)}
+.vw-menu{position:fixed;z-index:10;top:0;left:0;box-sizing:border-box;max-height:calc(100vh - 16px);overflow-y:auto;display:grid;width:max-content;min-width:180px;max-width:min(320px,calc(100vw - 32px));padding:6px;border:1px solid var(--vw-hair);border-radius:var(--vw-radius-md);background:var(--vw-panel);box-shadow:0 8px 28px var(--vw-dark-27)}
 .vw-menu-item{min-height:var(--vw-tap);padding:9px 12px;border:0;border-radius:var(--vw-radius-sm);background:none;color:var(--vw-fg);font:inherit;font-size:var(--vw-text-md);text-align:left;white-space:normal;overflow-wrap:break-word;cursor:pointer}
 .vw-menu-item:hover,.vw-menu-item:focus-visible{background:var(--vw-wash)}
 .vw-menu-item:focus-visible{outline:2px solid var(--vw-accent);outline-offset:-2px}

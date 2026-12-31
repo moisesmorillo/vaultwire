@@ -21,7 +21,7 @@ import {
 	refused,
 } from "@console/test-fixtures/server";
 import type { OwnerApiMemoryRecords } from "@vaultwire/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(() => {
 	document.body.innerHTML = "";
@@ -649,13 +649,108 @@ describe("memory record detail", () => {
 		const [first] = next.records;
 		if (first) first.ledger_rev += 1;
 		server.onRead("/memory/records", next);
+		// The preview of the server holds the record as it is now.
+		server.onChange("/memory/records/preview", () => ({
+			...next,
+			records: next.records.slice(0, 1),
+		}));
 		await poll();
 		await click(byRole("button", "Close", byRole("dialog")));
 		await settle();
 		await click(byRole("button", "Preview the deletion"));
 		// The preview asks for the revision that the list shows now, never for the older one.
+		expect(server.changes).toHaveLength(1);
+		expect(server.changes[0]?.path).toBe("/memory/records/preview");
 		expect(server.changes[0]?.body).toMatchObject({
 			items: [{ memory_id: FIRST, ledger_rev: 4 }],
 		});
+		// The selection alone deletes nothing. The owner did not confirm the new revision, so no
+		// deletion holds it, and the confirmation shows the record before a deletion.
+		const confirmation = byRole("dialog");
+		expect(textOf(confirmation)).toContain("When the task is one");
+		expect(
+			byRole(
+				"button",
+				"Delete 1 memory from github.com/example/alpha",
+				confirmation,
+			),
+		).toBeTruthy();
+		expect(
+			server.changes.filter(
+				(change) => change.path === "/memory/records/delete",
+			),
+		).toEqual([]);
+		// The record changes again under the open confirmation. The confirmation ends.
+		const later = records();
+		const [again] = later.records;
+		if (again) again.ledger_rev += 2;
+		server.onRead("/memory/records", later);
+		await poll();
+		expect(allByRole("button", /^Delete 1 memory/)).toHaveLength(0);
+		expect(server.changes).toHaveLength(1);
+	});
+
+	it("says that a record id of a direct URL is not in this project", async () => {
+		await mount(`${PATH}&record=${"9".repeat(32)}`);
+		const dialog = byRole("dialog");
+		expect(
+			byRole(
+				"status",
+				undefined,
+				dialog.querySelector(".vw-dialog-body") as HTMLElement,
+			).textContent,
+		).toBe("This memory is not in this project.");
+		expect(textOf(dialog)).not.toContain("deleted or replaced");
+	});
+
+	it("says that a record id of a direct URL is not in general memory", async () => {
+		await mount(`/owner/memory/records?scope=general&record=${"9".repeat(32)}`);
+		expect(textOf(byRole("dialog"))).toContain(
+			"This memory is not in general memory.",
+		);
+	});
+});
+
+describe("project id on the memories screen", () => {
+	it("shows the id of the project with a copy control", async () => {
+		const writeText = vi.fn(async () => {});
+		vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+		try {
+			await open();
+			expect(mainText()).toContain(`Project ID ${PROJECT_A}`);
+			await click(byRole("button", "Copy the project ID"));
+			expect(writeText.mock.calls).toEqual([[PROJECT_A]]);
+			expect(byRole("status").textContent).toBe(
+				"The project ID is in the clipboard.",
+			);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("says when the browser refuses the copy", async () => {
+		vi.stubGlobal("navigator", {
+			...navigator,
+			clipboard: {
+				writeText: async () => {
+					throw new Error("refused");
+				},
+			},
+		});
+		try {
+			await open();
+			await click(byRole("button", "Copy the project ID"));
+			expect(byRole("status").textContent).toBe(
+				"The browser did not allow the copy. Select the ID and copy it.",
+			);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("shows no project id for general memory", async () => {
+		await mount("/owner/memory/records?scope=general");
+		expect(allByRole("button", "Copy the project ID")).toHaveLength(0);
+		expect(mainText()).not.toContain("Project ID");
 	});
 });
