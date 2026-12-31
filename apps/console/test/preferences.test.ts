@@ -172,6 +172,78 @@ describe("owner preferences store", () => {
 		expect(document.documentElement.getAttribute("data-vw-theme")).toBe("nova");
 	});
 
+	it("never puts a choice that waits for its answer where the first save reads, also with storage blocked", async () => {
+		const refusing = {
+			/** Refuse the read, as a browser with blocked storage does. */
+			getItem() {
+				throw new Error("blocked");
+			},
+			/** Refuse the write, as a browser with blocked storage does. */
+			setItem() {
+				throw new Error("blocked");
+			},
+		} as unknown as Storage;
+		const never: OwnerPreferences = {
+			revision: 0,
+			theme: null,
+			language: "auto",
+			time_zone: null,
+		};
+		const made = started(refusing);
+		made.reads[0]?.({ ok: true, data: never });
+		await turn();
+		void made.store.change("theme", "nova");
+		await turn();
+		expect(made.changes).toHaveLength(1);
+		expect(document.documentElement.getAttribute("data-vw-theme")).toBe("nova");
+		// The answer did not arrive. The choice is in no cookie.
+		expect(document.cookie).not.toContain("vw-theme");
+		made.store.stop();
+		// The owner loads the page again before the answer. The service still has no value.
+		const again = started(refusing);
+		store = again.store;
+		again.reads[0]?.({ ok: true, data: never });
+		await turn();
+		expect(again.changes).toHaveLength(0);
+	});
+
+	it("shows the cached theme and language on the document before it starts", () => {
+		localStorage.setItem(
+			PREFERENCES_CACHE_KEY,
+			JSON.stringify({ ...STORED, language: "es" }),
+		);
+		const hand = handApi();
+		// The application makes the store during its first render, before the first paint.
+		const made = new PreferenceStore({
+			api: hand.api,
+			document,
+			storage: localStorage,
+			interval: 0,
+		});
+		expect(document.documentElement.getAttribute("data-vw-theme")).toBe(
+			"argus",
+		);
+		expect(document.documentElement.lang).toBe("es");
+		expect(made.state).toMatchObject({ loaded: false, locale: "es" });
+		expect(hand.reads).toHaveLength(0);
+	});
+
+	it("follows a new time zone of the device when the window gets the focus", async () => {
+		const earlier = process.env.TZ;
+		const made = started(localStorage);
+		store = made.store;
+		let told = 0;
+		store.subscribe(() => {
+			told += 1;
+		});
+		expect(store.state.deviceZone).toBe("UTC");
+		process.env.TZ = "Europe/Madrid";
+		void store.refresh();
+		expect(store.state.deviceZone).toBe("Europe/Madrid");
+		expect(told).toBe(1);
+		process.env.TZ = earlier;
+	});
+
 	it("sends no change before the service gave the preferences", async () => {
 		const made = started(localStorage);
 		store = made.store;

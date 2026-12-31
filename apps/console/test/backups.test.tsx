@@ -60,8 +60,8 @@ describe("backups screen", () => {
 		);
 		expect(schedule()).toEqual([
 			// A date shows its age first and the exact time after it.
-			"Last snapshot 1 hour ago 2026-01-15 11:00 UTC",
-			"Next run in 1 hour 2026-01-15 13:00 UTC",
+			"Last snapshot 1 hour ago 2026-01-15 11:00",
+			"Next run in 1 hour 2026-01-15 13:00",
 			"Retained 2 snapshots 2.6 MB",
 		]);
 	});
@@ -74,8 +74,8 @@ describe("backups screen", () => {
 				Array.from(row.children, (cell) => cellText(cell)),
 			),
 		).toEqual([
-			["2026-01-15 11:00 UTC", "2.5 MB", "Download"],
-			["2026-01-15 10:00 UTC", "under 0.1 MB", "Download"],
+			["2026-01-15 11:00", "2.5 MB", "Download"],
+			["2026-01-15 10:00", "under 0.1 MB", "Download"],
 		]);
 		// Each link downloads the archive of its own row, not the newest archive.
 		// The download is a document of the server, not a screen of the console.
@@ -86,11 +86,11 @@ describe("backups screen", () => {
 			]),
 		).toEqual([
 			[
-				"Download the export of 2026-01-15 11:00 UTC",
+				"Download the export of 2026-01-15 11:00",
 				`/owner/exports/${EPOCH}/1/download`,
 			],
 			[
-				"Download the export of 2026-01-15 10:00 UTC",
+				"Download the export of 2026-01-15 10:00",
 				`/owner/exports/${EPOCH}/2/download`,
 			],
 		]);
@@ -100,7 +100,7 @@ describe("backups screen", () => {
 		await mount("/owner/exports");
 		const section = byRole("heading", "Failed exports").closest("section");
 		expect(nameOf(byRole("list", undefined, section as HTMLElement))).toBe(
-			"2026-01-15 09:00 UTC — The export storage was not available. export_storage_unavailable",
+			"2026-01-15 09:00 — The export storage was not available. export_storage_unavailable",
 		);
 	});
 
@@ -117,7 +117,7 @@ describe("backups screen", () => {
 		expect(schedule()).toEqual([
 			// No export is complete, so the screen does not call the time unknown.
 			"Last snapshot Never",
-			"Next run in 1 hour 2026-01-15 13:00 UTC",
+			"Next run in 1 hour 2026-01-15 13:00",
 		]);
 	});
 
@@ -329,8 +329,8 @@ describe("backups screen", () => {
 			(value) => nameOf(value),
 		);
 		expect(metrics).toEqual([
-			"hace 1 hora 2026-01-15 11:00 UTC",
-			"dentro de 1 hora 2026-01-15 13:00 UTC",
+			"hace 1 hora 2026-01-15 11:00",
+			"dentro de 1 hora 2026-01-15 13:00",
 			"2 copias 2,6 MB",
 		]);
 		expect(mainText()).toContain("Conservadas");

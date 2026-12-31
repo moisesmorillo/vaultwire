@@ -227,10 +227,10 @@ describe("live updates", () => {
 			server,
 			pollInterval: INTERVAL,
 		});
-		expect(mainText()).toMatch(/Updated \d\d:\d\d UTC/);
+		expect(mainText()).toMatch(/Updated \d\d:\d\d/);
 		server.onRead("/exports", () => failed({ kind: "offline" }));
 		await poll();
-		expect(mainText()).toMatch(/Offline\. Showing data from \d\d:\d\d UTC\./);
+		expect(mainText()).toMatch(/Offline\. Showing data from \d\d:\d\d\./);
 		expect(byRole("heading", "Completed snapshots")).toBeTruthy();
 	});
 

@@ -455,8 +455,8 @@ describe("metrics above a list", () => {
 	it("shows a date as its age first and the exact time below it", async () => {
 		await mount("/owner/exports");
 		expect(metrics("Export schedule")).toEqual([
-			"Last snapshot | 1 hour ago | 2026-01-15 11:00 UTC",
-			"Next run | in 1 hour | 2026-01-15 13:00 UTC",
+			"Last snapshot | 1 hour ago | 2026-01-15 11:00",
+			"Next run | in 1 hour | 2026-01-15 13:00",
 			"Retained | 2 snapshots | 2.6 MB",
 		]);
 		const exact = document.querySelector("dl.vw-metrics time");
@@ -475,8 +475,8 @@ describe("metrics above a list", () => {
 		await mount("/owner/activity");
 		expect(metrics("Totals of this page")).toEqual([
 			"Changes | 4",
-			"Newest change | 2 minutes ago | 2026-01-15 11:58 UTC",
-			"Oldest change | yesterday | 2026-01-14 12:00 UTC",
+			"Newest change | 2 minutes ago | 2026-01-15 11:58",
+			"Oldest change | yesterday | 2026-01-14 12:00",
 		]);
 	});
 });
@@ -646,8 +646,8 @@ describe("paging control", () => {
 		expect(server.reads.at(-1)).toBe("/exports?limit=50&cursor=v1%3A50");
 		// The second page shows an old backup, and the totals still cover each backup.
 		expect(metrics("Export schedule")).toEqual([
-			"Last snapshot | 1 hour ago | 2026-01-15 11:00 UTC",
-			"Next run | in 1 hour | 2026-01-15 13:00 UTC",
+			"Last snapshot | 1 hour ago | 2026-01-15 11:00",
+			"Next run | in 1 hour | 2026-01-15 13:00",
 			"Retained | 70 snapshots | 21.0 MB",
 		]);
 		await click(byRole("link", "Previous"));

@@ -120,8 +120,10 @@ const PREFERENCES = "/preferences";
 
 /**
  * The owner preferences of a fake server whose test set none: the theme and the language that
- * the document shows, as when the owner saved them on this device, and the time zone UTC. The
- * revision is above 0, so the application sends no first save.
+ * the document shows, as when the owner saved them on this device, and the time zone of the
+ * device, which is the default of the service. The test process runs in UTC (see the test
+ * configuration), so a time shows as its UTC value without a zone name. The revision is above
+ * 0, so the application sends no first save.
  */
 function documentPreferences(): OwnerPreferences {
 	const root = document.documentElement;
@@ -132,7 +134,7 @@ function documentPreferences(): OwnerPreferences {
 		language: isLocaleId(root.lang)
 			? (root.lang as OwnerPreferences["language"])
 			: "auto",
-		time_zone: "UTC",
+		time_zone: null,
 	};
 }
 

@@ -16,6 +16,8 @@ export default defineConfig({
 	esbuild: { jsx: "automatic", jsxImportSource: "preact" },
 	test: {
 		environment: "happy-dom",
+		// The device time zone of each test process, so a time string is the same on each machine.
+		env: { TZ: "UTC" },
 		include: ["test/**/*.test.ts", "test/**/*.test.tsx"],
 		passWithNoTests: false,
 		testTimeout: 30_000,

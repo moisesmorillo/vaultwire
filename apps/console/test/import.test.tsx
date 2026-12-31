@@ -110,8 +110,8 @@ describe("memory import screen", () => {
 	it("shows each item with its text, origin, hint, client and expiry", async () => {
 		await open();
 		expect(items()).toEqual([
-			"When a commit message is written Use Conventional Commits. convention · Origin: notes.md · Agent hint: project · Client: client-importer · Expires: 2026-01-16 12:00 UTC Destination project general discard",
-			"When a language is selected Write the repository in English. decision · Origin: notes.md · Agent hint: general · Client: client-importer · Expires: 2026-01-16 12:00 UTC Destination project general discard",
+			"When a commit message is written Use Conventional Commits. convention · Origin: notes.md · Agent hint: project · Client: client-importer · Expires: 2026-01-16 12:00 Destination project general discard",
+			"When a language is selected Write the repository in English. decision · Origin: notes.md · Agent hint: general · Client: client-importer · Expires: 2026-01-16 12:00 Destination project general discard",
 		]);
 	});
 
@@ -182,8 +182,8 @@ describe("memory import screen", () => {
 		// The preview replaces the list, so its heading takes the focus.
 		expect(document.activeElement).toBe(heading);
 		expect(items()).toEqual([
-			"When a commit message is written Use Conventional Commits. convention · Origin: notes.md · Agent hint: project · Client: client-importer · Expires: 2026-01-16 12:00 UTC discard : Discard.",
-			"When a language is selected Write the repository in English. decision · Origin: notes.md · Agent hint: general · Client: client-importer · Expires: 2026-01-16 12:00 UTC general : Publish to general memory.",
+			"When a commit message is written Use Conventional Commits. convention · Origin: notes.md · Agent hint: project · Client: client-importer · Expires: 2026-01-16 12:00 discard : Discard.",
+			"When a language is selected Write the repository in English. decision · Origin: notes.md · Agent hint: general · Client: client-importer · Expires: 2026-01-16 12:00 general : Publish to general memory.",
 		]);
 	});
 
