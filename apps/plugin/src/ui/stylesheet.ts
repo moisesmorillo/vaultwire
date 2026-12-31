@@ -116,8 +116,8 @@ const PLUGIN_PARTS_CSS = `.vw-plug-head{display:flex;flex-wrap:wrap;align-items:
 .vw-item .vw-actions{justify-content:flex-start}
 .vw-plug .vw-facts{grid-template-columns:minmax(0,1fr);gap:2px}
 .vw-plug .vw-facts dd{margin-bottom:8px}}
-@media (pointer:coarse){.vw-plug .vw-btn,.vw-plug .vw-tab,.vw-plug .vw-link,.vw-plug .vw-hero .vw-actions .vw-btn{min-height:var(--vw-tap)}}
-@media (pointer:coarse){.vw-plug.vw-plug.vw-plug .vw-tabs[role=tablist] .vw-tab[role=tab]{min-height:var(--vw-tap)}}`;
+@media (any-pointer:coarse){.vw-plug .vw-btn,.vw-plug .vw-tab,.vw-plug .vw-link,.vw-plug .vw-hero .vw-actions .vw-btn{min-height:var(--vw-tap)}}
+@media (any-pointer:coarse){.vw-plug.vw-plug.vw-plug .vw-tabs[role=tablist] .vw-tab[role=tab]{min-height:var(--vw-tap)}}`;
 
 /**
  * Rules that name the scope root itself, so `scopeCss` cannot make them.
