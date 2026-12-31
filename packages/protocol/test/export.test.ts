@@ -82,6 +82,27 @@ describe("packed export protocol contracts", () => {
 		).toBe(false);
 	});
 
+	it("accepts the four fixed failure kinds of an export and no other", () => {
+		/** Whether a failed export with one failure kind is a valid result. */
+		const accepts = (kind: string) =>
+			ExportOperationResultSchema.safeParse({
+				epoch,
+				created_at: "2026-11-07T03:00:00.000Z",
+				status: "failed",
+				size: null,
+				failure: { kind },
+			}).success;
+		expect(
+			[
+				"export_storage_unavailable",
+				"export_limit_exceeded",
+				"export_source_unavailable",
+				"export_no_database_space",
+			].map(accepts),
+		).toEqual([true, true, true, true]);
+		expect(accepts("export_other")).toBe(false);
+	});
+
 	it("keeps pending exports unavailable and lists complete snapshots with positive sizes", () => {
 		const pending = {
 			epoch,

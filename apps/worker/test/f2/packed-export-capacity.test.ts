@@ -1,8 +1,8 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import type { BlobContentStore } from "@worker/application/blobs";
 import {
-	PackedExportDatabaseSpaceFailure,
-	PackedExportLimitFailure,
+	type PackedArchiveStore,
+	PackedExportService,
 } from "@worker/application/export";
 import {
 	packedExportCaptureBytes,
@@ -13,6 +13,8 @@ import { describe, expect, it } from "vitest";
 
 /** Identity time of each export of these tests. */
 const CREATED_AT = "2026-01-01T00:00:00.000Z";
+/** Identity time of a second export in one vault. */
+const LATER_AT = "2026-01-01T01:00:00.000Z";
 /** Count of live text files without a revision in each seeded vault. */
 const PRUNED_FILES = 24;
 /** UTF-8 bytes of each seeded text. */
@@ -41,8 +43,11 @@ function noBlobReads(): BlobContentStore {
  * capture must copy each of these texts into the database.
  */
 function seedPrunedTexts(storage: DurableObjectStorage): void {
-	const noteHead = () => 1;
-	initializeVaultStorage(storage, () => "e".repeat(32), noteHead);
+	initializeVaultStorage(
+		storage,
+		() => "e".repeat(32),
+		() => 1,
+	);
 	for (let index = 0; index < PRUNED_FILES; index += 1) {
 		const path = `notes/pruned-${String(index).padStart(2, "0")}.md`;
 		storage.sql.exec(
@@ -61,7 +66,7 @@ function seedPrunedTexts(storage: DurableObjectStorage): void {
 	);
 }
 
-/** Count the rows of each export table. A refused capture must leave each count at zero. */
+/** Count the rows of each export table. A refused capture stores its failed row only. */
 function exportRows(storage: DurableObjectStorage): Record<string, number> {
 	return Object.fromEntries(
 		[
@@ -92,7 +97,8 @@ async function withVault(
 
 /**
  * Capture the seeded vault once in its own Durable Object and give the bound of that capture.
- * The bound depends only on the files and the manifest size, and each seeded vault has the same.
+ * The bound depends only on the files and the manifest size. Each seeded vault has the same
+ * files, and each epoch has the same length, so each manifest has the same size.
  */
 async function captureBound(): Promise<number> {
 	let bound = 0;
@@ -131,7 +137,7 @@ describe("database room of a packed export capture", () => {
 		});
 	});
 
-	it("refuses a capture that passes the budget, before any copy, and keeps the database as it was", async () => {
+	it("refuses a capture that passes the budget before any copy and stores only its failed row", async () => {
 		const bound = await captureBound();
 		await withVault(async (storage) => {
 			seedPrunedTexts(storage);
@@ -148,34 +154,94 @@ describe("database room of a packed export capture", () => {
 				{ captureDatabaseBudgetBytes: before + bound - 1 },
 			);
 
-			await expect(tight.capture(CREATED_AT, 3)).rejects.toBeInstanceOf(
-				PackedExportDatabaseSpaceFailure,
-			);
+			const refused = await tight.capture(CREATED_AT, 3);
 
-			expect(queries.filter((query) => /^insert/i.test(query))).toEqual([]);
+			expect(refused).toMatchObject({
+				status: "failed",
+				failure: { kind: "export_no_database_space" },
+				files: [],
+			});
+			expect(queries.filter((query) => /^insert/i.test(query))).toEqual([
+				expect.stringMatching(/^insert into "packed_exports"/),
+			]);
 			expect(exportRows(storage)).toEqual({
-				packed_exports: 0,
+				packed_exports: 1,
 				packed_export_files: 0,
 				packed_export_chunks: 0,
 				export_pins: 0,
 			});
-			expect(storage.sql.databaseSize).toBe(before);
+			expect(
+				storage.sql
+					.exec(
+						"SELECT status, error, started_at, finished_at FROM packed_exports",
+					)
+					.toArray(),
+			).toEqual([
+				{
+					status: "failed",
+					error: "export_no_database_space",
+					started_at: 3,
+					finished_at: 3,
+				},
+			]);
+			// The failed row is one small row: no copied text.
+			expect(storage.sql.databaseSize - before).toBeLessThanOrEqual(8192);
+			// The same identity gives the stored failure again and writes nothing.
+			queries.length = 0;
+			expect(await tight.capture(CREATED_AT, 4)).toMatchObject({
+				status: "failed",
+				failure: { kind: "export_no_database_space" },
+			});
+			expect(queries.filter((query) => /^insert/i.test(query))).toEqual([]);
 
-			// One more byte of budget is enough: the comparison refuses only above the budget.
-			const exact = new SqlitePackedExportStore(
+			// A budget of exactly the size plus the bound is enough: only a larger sum refuses.
+			const room = storage.sql.databaseSize;
+			const exactStore = new SqlitePackedExportStore(
 				storage,
 				noBlobReads(),
 				undefined,
-				{ captureDatabaseBudgetBytes: before + bound },
+				{ captureDatabaseBudgetBytes: room + bound },
 			);
-			await expect(exact.capture(CREATED_AT, 4)).resolves.toMatchObject({
+			await expect(exactStore.capture(LATER_AT, 5)).resolves.toMatchObject({
 				status: "queued",
 			});
-			expect(storage.sql.databaseSize).toBeLessThanOrEqual(before + bound);
+			expect(storage.sql.databaseSize).toBeLessThanOrEqual(room + bound);
 		});
 	});
 
-	it("refuses before any copy a capture whose live content cannot fit the 2 GB archive", async () => {
+	it("gives the refusal as the failed state of the start and lists it for the owner", async () => {
+		await withVault(async (storage) => {
+			seedPrunedTexts(storage);
+			const store = new SqlitePackedExportStore(
+				storage,
+				noBlobReads(),
+				undefined,
+				{ captureDatabaseBudgetBytes: storage.sql.databaseSize },
+			);
+			// A refused start reaches no archive storage, so the service gets none.
+			const service = new PackedExportService(
+				store,
+				{} as unknown as PackedArchiveStore,
+			);
+			const failed = {
+				epoch: storage.sql
+					.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'epoch'")
+					.one().value,
+				created_at: CREATED_AT,
+				status: "failed",
+				size: null,
+				failure: { kind: "export_no_database_space" },
+			};
+
+			// The scheduled start, which skips a busy vault, and the owner start give the same state.
+			expect(await service.start(CREATED_AT, 2, true)).toEqual(failed);
+			expect(await service.start(CREATED_AT, 3)).toEqual(failed);
+			expect(await service.hasPending()).toBe(false);
+			expect(await store.listResults()).toEqual([failed]);
+		});
+	});
+
+	it("refuses before any copy a capture whose live content cannot fit the 2 GB archive and stores its failed row", async () => {
 		await withVault(async (storage) => {
 			seedPrunedTexts(storage);
 			// A blob row holds no bytes in the database. Its size alone passes the archive limit.
@@ -196,18 +262,22 @@ describe("database room of a packed export capture", () => {
 				},
 			});
 
-			await expect(store.capture(CREATED_AT, 2)).rejects.toBeInstanceOf(
-				PackedExportLimitFailure,
-			);
+			expect(await store.capture(CREATED_AT, 2)).toMatchObject({
+				status: "failed",
+				failure: { kind: "export_limit_exceeded" },
+				files: [],
+			});
 
-			expect(queries.filter((query) => /^insert/i.test(query))).toEqual([]);
+			expect(queries.filter((query) => /^insert/i.test(query))).toEqual([
+				expect.stringMatching(/^insert into "packed_exports"/),
+			]);
 			expect(exportRows(storage)).toEqual({
-				packed_exports: 0,
+				packed_exports: 1,
 				packed_export_files: 0,
 				packed_export_chunks: 0,
 				export_pins: 0,
 			});
-			expect(storage.sql.databaseSize).toBe(before);
+			expect(storage.sql.databaseSize - before).toBeLessThanOrEqual(8192);
 		});
 	});
 });
