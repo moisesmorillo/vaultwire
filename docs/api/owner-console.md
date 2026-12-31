@@ -101,7 +101,7 @@ Every route is under `/owner/api/v1` and answers JSON with `Cache-Control: no-st
 | `POST /preferences` | Body `{ "revision", "theme", "language", "time_zone" }`. Saves the three values at the observed revision. `412 stale_revision` with the current value for another revision |
 | `GET /exports?cursor=&limit=` | Completed snapshots with their download URL, failed exports and the time of the next scheduled export. Without `limit` the answer holds each completed snapshot, and a `cursor` gets `400 invalid_form`. With `limit` (`50` or `100`) `snapshots` is one page, newest first, and the answer also has `next_cursor`, `previous_cursor` and `completed`. `completed` is `{ "count", "bytes", "latest_created_at" }` for each completed export, not only for the page. `failed` is whole on each page |
 | `POST /exports` | Body `{}`. Starts an export and gives its state |
-| `GET /blob-gc` | The dry run and the collection state |
+| `GET /blob-gc` | The dry run and the collection state. Also the freed totals of the cleanups and the storage use, when the service can give them |
 | `POST /blob-gc` | Body `{}`. Starts or advances one bounded batch. A `503 blob_gc_unavailable` answer does not say if the batch ran. See [Blob garbage collection API](blob-gc.md) |
 
 A registry or Vault failure gets `503 unavailable`. The archive download stays at `GET /owner/exports/{epoch}/{created_at}/download`, outside the API, because it streams a file.
