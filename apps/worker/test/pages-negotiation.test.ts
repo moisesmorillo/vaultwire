@@ -36,6 +36,35 @@ describe("HTML preference of an error response", () => {
 		expect(prefersHtml(accept)).toBe(false);
 	});
 
+	it("keeps the plain body when the length limit hides a higher preference", () => {
+		const accept = `text/html;q=0.5,${"a/b,".repeat(260)}application/json`;
+		expect(accept.length).toBeGreaterThan(1024);
+		expect(prefersHtml(accept)).toBe(false);
+		// The same ranges inside the limit give the same answer.
+		expect(prefersHtml("text/html;q=0.5,a/b,application/json")).toBe(false);
+	});
+
+	it("does not read a media range inside a quoted parameter value", () => {
+		expect(
+			prefersHtml('application/example;note="a,text/html,b",text/plain;q=0.9'),
+		).toBe(false);
+		expect(
+			prefersHtml('application/example;note="a\\",text/html,b",text/plain'),
+		).toBe(false);
+		// A quote that does not close makes the header ambiguous.
+		expect(prefersHtml('text/html,application/example;note="a')).toBe(false);
+	});
+
+	it("does not match a range that has a media parameter", () => {
+		expect(prefersHtml("text/html;level=2,text/plain;q=0.8")).toBe(false);
+		expect(prefersHtml("text/html;q=0.9;level=2")).toBe(false);
+		expect(prefersHtml('text/html;charset="utf-8"')).toBe(false);
+		// A parameter on another range changes nothing for HTML.
+		expect(
+			prefersHtml("text/html,application/signed-exchange;v=b3;q=0.7"),
+		).toBe(true);
+	});
+
 	it("reads only a bounded part of the header", () => {
 		expect(prefersHtml(`${"a/b,".repeat(400)}text/html`)).toBe(false);
 	});
