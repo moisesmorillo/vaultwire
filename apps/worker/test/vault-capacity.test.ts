@@ -4,10 +4,13 @@ import {
 	FileCommandSchema,
 	formatETag,
 	IdempotencyKeySchema,
+	type OperationDescriptor,
 	TextMutationIntentSchema,
 } from "@vaultwire/protocol";
 import type { BlobStore } from "@worker/application/blobs";
+import { FileOperationDenied } from "@worker/application/files";
 import { prepareTextPayload } from "@worker/application/text-payload";
+import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import {
 	capacityAttention,
 	changeLogicalPayloadBytes,
@@ -15,6 +18,7 @@ import {
 	receiptLogicalPayloadBytes,
 	revisionLogicalPayloadBytes,
 	SQLITE_CAPACITY_LIMITS,
+	SqliteCapacityPolicy,
 } from "@worker/infrastructure/sqlite/capacity";
 import type { TextStoreFixture } from "@worker/test-fixtures/text-files";
 import {
@@ -98,6 +102,98 @@ describe("SQLite capacity observations", () => {
 				SQLITE_CAPACITY_LIMITS.blobAlertBytes,
 			),
 		).toEqual(CapacityAttentionCodeSchema.options);
+	});
+
+	it("pins the product limits: 9 GB database, 7 GB alert, 4.5 GB history pressure", () => {
+		expect(SQLITE_CAPACITY_LIMITS).toEqual({
+			databaseAlertBytes: 7_000_000_000,
+			databaseLimitBytes: 9_000_000_000,
+			liveFileLimit: 10_000,
+			historyPressureLimitBytes: 4_500_000_000,
+			blobAlertBytes: 4_000_000_000,
+		});
+		expect(capacityAttention(6_999_999_999, 0, false, 0)).toEqual([]);
+		expect(capacityAttention(7_000_000_000, 0, false, 0)).toEqual([
+			"storage_high",
+		]);
+		expect(capacityAttention(8_999_999_999, 0, false, 0)).toEqual([
+			"storage_high",
+		]);
+		expect(capacityAttention(9_000_000_000, 0, false, 0)).toEqual([
+			"storage_high",
+			"capacity_exceeded",
+		]);
+	});
+
+	it("keeps the database limit below the 10 GB platform limit with room for service work", () => {
+		const platformLimitBytes = 10_000_000_000;
+		expect(SQLITE_CAPACITY_LIMITS.databaseLimitBytes).toBeLessThanOrEqual(
+			platformLimitBytes - 1_000_000_000,
+		);
+		expect(SQLITE_CAPACITY_LIMITS.databaseAlertBytes).toBeLessThan(
+			SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
+		);
+		expect(SQLITE_CAPACITY_LIMITS.historyPressureLimitBytes).toBe(
+			SQLITE_CAPACITY_LIMITS.databaseLimitBytes / 2,
+		);
+	});
+
+	it("raises the alert and the refusal code at the exact values of an injected small policy", () => {
+		const limits = {
+			databaseAlertBytes: 70,
+			databaseLimitBytes: 90,
+			liveFileLimit: 3,
+			historyPressureLimitBytes: 45,
+			blobAlertBytes: 40,
+		};
+		expect(capacityAttention(69, 2, false, 39, limits)).toEqual([]);
+		expect(capacityAttention(70, 2, false, 39, limits)).toEqual([
+			"storage_high",
+		]);
+		expect(capacityAttention(89, 2, false, 39, limits)).toEqual([
+			"storage_high",
+		]);
+		expect(capacityAttention(90, 2, false, 39, limits)).toEqual([
+			"storage_high",
+			"capacity_exceeded",
+		]);
+		expect(capacityAttention(0, 3, false, 40, limits)).toEqual([
+			"capacity_exceeded",
+			"blob_storage_high",
+		]);
+	});
+
+	it("refuses publication at the exact injected database limit and keeps deletes", () => {
+		const limits = {
+			databaseAlertBytes: 70,
+			databaseLimitBytes: 90,
+			liveFileLimit: 3,
+			historyPressureLimitBytes: 45,
+			blobAlertBytes: 40,
+		};
+		const put: OperationDescriptor = {
+			op: "put",
+			epoch: TEXT_FIXTURE_EPOCH,
+			paths: ["notes/a.md"],
+			precondition: { kind: "absent" },
+		};
+		const deletion: OperationDescriptor = { ...put, op: "delete" };
+		/** Build the injected policy over a storage double that reports one exact database size. */
+		const policyAt = (databaseSize: number) =>
+			new SqliteCapacityPolicy(
+				{ sql: { databaseSize } } as unknown as DurableObjectStorage,
+				limits,
+			);
+		const tx = undefined as unknown as VaultTransaction;
+		expect(policyAt(89).hasMemoryRoom()).toBe(true);
+		expect(policyAt(90).hasMemoryRoom()).toBe(false);
+		expect(policyAt(90).keepsMemoryRows()).toBe(true);
+		expect(policyAt(91).keepsMemoryRows()).toBe(false);
+		expect(() => policyAt(90).assertPublishedSize(tx, put)).not.toThrow();
+		expect(() => policyAt(91).assertPublishedSize(tx, put)).toThrow(
+			FileOperationDenied,
+		);
+		expect(() => policyAt(91).assertPublishedSize(tx, deletion)).not.toThrow();
 	});
 
 	it("counts deterministic UTF-8 JSON payload bytes and null values", () => {

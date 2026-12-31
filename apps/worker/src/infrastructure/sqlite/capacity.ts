@@ -11,12 +11,23 @@ import {
 } from "@worker/infrastructure/sqlite/schema-model";
 import { eq, sql } from "drizzle-orm";
 
-/** Fixed product limits. Test policies may use smaller values through construction. */
+/**
+ * Fixed product limits. Test policies may use smaller values through construction.
+ * - `databaseLimitBytes`: 9 GB of native `sql.databaseSize`. Cloudflare stops one SQLite Durable
+ *   Object at 10 GB on Workers Paid. The 1 GB of room lets the service refuse a write with its
+ *   own answer and still run retention, deletes and export checkpoints.
+ * - `databaseAlertBytes`: 7 GB. The summary reports `storage_high` from this value.
+ * - `liveFileLimit`: live files in the vault.
+ * - `historyPressureLimitBytes`: 4.5 GB of logical history payload, half of the database limit.
+ *   Past it, retention prunes revisions between the 7-day floor and the 30-day age. The value is
+ *   a share of the database, not a work budget: each retention batch has a fixed row count.
+ * - `blobAlertBytes`: referenced R2 blob bytes that raise `blob_storage_high`.
+ */
 export const SQLITE_CAPACITY_LIMITS = Object.freeze({
-	databaseAlertBytes: 1_500_000_000,
-	databaseLimitBytes: 2_000_000_000,
+	databaseAlertBytes: 7_000_000_000,
+	databaseLimitBytes: 9_000_000_000,
 	liveFileLimit: 10_000,
-	historyPressureLimitBytes: 1_000_000_000,
+	historyPressureLimitBytes: 4_500_000_000,
 	blobAlertBytes: 4_000_000_000,
 });
 
@@ -237,6 +248,7 @@ export function readCapacitySummary(
 
 /**
  * Return stable attention codes at exact physical, live-file, and referenced-blob thresholds.
+ * Each threshold is inclusive. `limits` defaults to the product limits. Tests pass smaller values.
  * The result type is the closed code set of the protocol, so a code that clients do not know
  * cannot leave the server without a protocol change.
  */
@@ -245,17 +257,18 @@ export function capacityAttention(
 	liveFiles: number,
 	historyReduced: boolean,
 	referencedBlobBytes: number,
+	limits: SqliteCapacityLimits = SQLITE_CAPACITY_LIMITS,
 ): CapacityAttentionCode[] {
 	const attention: CapacityAttentionCode[] = [];
-	if (databaseBytes >= SQLITE_CAPACITY_LIMITS.databaseAlertBytes)
+	if (databaseBytes >= limits.databaseAlertBytes)
 		attention.push("storage_high");
 	if (
-		databaseBytes >= SQLITE_CAPACITY_LIMITS.databaseLimitBytes ||
-		liveFiles >= SQLITE_CAPACITY_LIMITS.liveFileLimit
+		databaseBytes >= limits.databaseLimitBytes ||
+		liveFiles >= limits.liveFileLimit
 	)
 		attention.push("capacity_exceeded");
 	if (historyReduced) attention.push("history_reduced");
-	if (referencedBlobBytes >= SQLITE_CAPACITY_LIMITS.blobAlertBytes)
+	if (referencedBlobBytes >= limits.blobAlertBytes)
 		attention.push("blob_storage_high");
 	return attention;
 }

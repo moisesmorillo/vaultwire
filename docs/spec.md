@@ -59,7 +59,7 @@ End-to-end encryption; sync while iOS/iPadOS suspends Obsidian; automatic text m
 | Largest note | 56 KB |
 | `.obsidian/` | 8.3 MB (installed plugins; out of scope) |
 
-Design assumption: small and growing. Limits in §12 allow roughly two orders of magnitude of growth (10,000 files, 2 GB) without redesign; beyond that is a deliberate v2 question, not a v1 promise.
+Design assumption: small and growing. Limits in §12 allow roughly two orders of magnitude of growth (10,000 files, 9 GB) without redesign; beyond that is a deliberate v2 question, not a v1 promise.
 
 ## 4. Architecture
 
@@ -985,7 +985,7 @@ Compatibility: each console release before OAB-127.10 refuses a whole body with 
 ### 11.2 Bounded ZIP32 and R2 output
 
 - The encoder writes store-only ZIP32 entries. It rejects unsafe paths and calculates exact local headers, data descriptors, central-directory entries, and end records before R2 output starts.
-- The complete encoded archive must fit the 2 GB product envelope and ZIP32 fields. It contains at most 10,000 current files plus the manifest entry.
+- The complete encoded archive must fit the 2 GB archive limit and ZIP32 fields. This limit is separate from the 9 GB database limit (§12). The archive contains at most 10,000 current files plus the manifest entry.
 - One alarm step emits at most 1 MiB of archive bytes, reads at most 1 MiB of file bytes, and starts at most 16 source ranges. Each file range is at most 64 KiB.
 - Archive R2 writes use `BACKUP_BUCKET` and fixed 5 MiB multipart parts. The final part can be smaller. SQLite stores the upload id, ZIP cursor, CRC state, byte offsets, accepted part receipts, and bounded remainder after each step.
 - Manifest, pending-part, and frozen-text bytes use chunk rows with at most 1,000,000 payload bytes. The complete estimated row stays below the 2,000,000-byte SQLite row limit. Snapshot inserts use at most 100 SQL parameters per statement.
@@ -1019,25 +1019,25 @@ The service holds one vault per host name (`idFromName(host)`), shared by every 
 | Files per vault | 10,000 | `507 capacity_exceeded`; *attention* |
 | Path | 512 bytes, 32 segments | `400 invalid_path` |
 | Feed retention (`changes`) | 30 days | Older cursor → `410 cursor_expired` → full reconciliation |
-| Revision retention (`revisions`) | 30 days, **floor 7 days** (floor approved by owner, §17.1); revisions pinned by an export are exempt | Pruned nightly. If logical payload bytes in `revisions` + `receipts` + `changes` exceed **1 GB**, prune oldest revisions beyond the 7-day floor. Raise *attention* "history reduced". Never cross the floor or remove export pins. |
+| Revision retention (`revisions`) | 30 days, **floor 7 days** (floor approved by owner, §17.1); revisions pinned by an export are exempt | Pruned nightly. If logical payload bytes in `revisions` + `receipts` + `changes` exceed **4.5 GB** (half of the database limit), prune oldest revisions beyond the 7-day floor. Raise *attention* "history reduced". Never cross the floor or remove export pins. |
 | Tombstones (`files.deleted=1`) | kept forever | Negligible size; guarantees deletes are never inferred |
 | Receipts | 30 days (accept window 25 days + 5 min skew) | §6.4 |
 | Memory capture receipts (`memory_receipts`) and resolved memory issues | 30 days | Pruned in the `receipts` retention step, which deletes at most 49 rows of the ordinary receipts, memory receipts and resolved issues per batch, in that order. Expired import items share the batch limit after the other cleanup work. Their lifetime is 24 hours. An issue is pruned when it was created and resolved more than 30 days ago. The retention cursor values do not change. These rows have no logical history byte counter |
-| DO SQLite total | **2 GB** product envelope, including admission storage. Needs Workers Paid. | Alert at 1.5 GB. At 2 GB, every mutation except `delete` returns `507 capacity_exceeded`. Every mutation writes a revision row, so content cannot be accepted without its revision. Reads continue. Raising this envelope is a v2 decision. |
+| DO SQLite total | **9 GB** product envelope, including admission storage. Needs Workers Paid. | Alert at 7 GB. At 9 GB, every mutation except `delete` returns `507 capacity_exceeded`. Every mutation writes a revision row, so content cannot be accepted without its revision. Reads continue. The envelope stays 1 GB below the 10 GB platform limit, so the service refuses a write with its own answer and keeps room for retention and export work. The vault summary reports the limit as `capacity.database_limit_bytes`. A client shows the reported value and does not pin it. |
 | R2 blobs | 10 GB free tier | Alert at 4 GB; GC trigger at 1 GB unreferenced (§16) |
 | Worker memory | 128 MB | No full-vault materialization anywhere; exports and hydration stream per file |
 | Polling | §7.4 | *measure* in F4: requests/day per device, p95 feed latency |
-| Packed baseline | 2 GB exact encoded archive, 10,000 current files, 1 MiB output and source-byte step, 16 source ranges per alarm | Owner-started or scheduled hourly. Archives use `vaultwire-backups`; infra removes `backups/` objects after 15 days. R2 multipart faults resume from the stored cursor. Terminal limit or source faults block download. |
+| Packed baseline | 2 GB exact encoded archive (not raised with the database limit; a larger archive fails with `export_limit_exceeded`), 10,000 current files, 1 MiB output and source-byte step, 16 source ranges per alarm | Owner-started or scheduled hourly. Archives use `vaultwire-backups`; infra removes `backups/` objects after 15 days. R2 multipart faults resume from the stored cursor. Terminal limit or source faults block download. |
 | MCP `query_notes` | 16 predicates, 32 `in` values, 32 projected names, 3 sort keys, `limit` 1 to 100 (default 20), 262,144 page bytes, 65,536 frontmatter bytes, 20 listed errors, 8,000,000 scanned frontmatter bytes, 32,768 cursor characters | `invalid_request` for out-of-bound input. A page ends early with `next_cursor`. A scan at its byte budget returns `coverage.scan_limited: true` |
 | MCP `read_notes` | 25 items, a window of 4 reads, 3,500,000 serialized item bytes per call; each item keeps the `read_note` fragment limit | Items past the budget return `batch_budget_exceeded` without content. After an uncertain read, an overload, or `admission_limited`, unstarted items return `batch_stopped` |
 
-Cloudflare lists 10 GB per SQLite Durable Object on Workers Paid and 1 GB on Workers Free. Its [Durable Object limits](https://developers.cloudflare.com/durable-objects/platform/limits/) give these limits. We read this page on 2026-10-17.
+Cloudflare lists 10 GB per SQLite Durable Object on Workers Paid and 1 GB on Workers Free. Its [Durable Object limits](https://developers.cloudflare.com/durable-objects/platform/limits/) give these limits. We read this page on 2026-10-17 and again on 2026-12-31. A GB is 1,000,000,000 bytes.
 
-SQL queries accept at most 100 bound parameters. Tables can have at most 100 columns. Each string, BLOB, or table row can use at most 2 MB.
+SQL queries accept at most 100 bound parameters. Tables can have at most 100 columns. Each string, BLOB, or table row could use at most 2 MB on 2026-10-17. The page listed 8 MB on 2026-12-31. The code keeps the 2 MB row bound.
 
 The [SQLite storage API](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/), read 2026-10-17, states that `sql.databaseSize` returns database bytes. It also states that `transactionSync` rolls back when its synchronous callback throws.
 
-The 2 GB total cap uses `sql.databaseSize`, including admission storage. Logical history counters do not replace this physical database observation. Retention runs in synchronous transactions of at most 64 selected feed rows or 49 composite-key rows. The native Vault alarm owner schedules continuation separately from the next nightly 03:00 UTC cycle. An alarm for other work, such as the memory index, also runs retention, but not within 60 seconds of a run that left no work. A nightly run is never skipped for that reason.
+The 9 GB total cap uses `sql.databaseSize`, including admission storage. Logical history counters do not replace this physical database observation. Retention runs in synchronous transactions of at most 64 selected feed rows or 49 composite-key rows. The native Vault alarm owner schedules continuation separately from the next nightly 03:00 UTC cycle. An alarm for other work, such as the memory index, also runs retention, but not within 60 seconds of a run that left no work. A nightly run is never skipped for that reason.
 
 History pressure uses logical payload bytes from `revisions`, `receipts`, and `changes`. Transactional `meta` counters track each category and their sum. Publication updates these counters in the same transaction as its rows and receipt. Pruning subtracts the deleted payload bytes in its deletion transaction.
 
@@ -1107,7 +1107,7 @@ Each case is a test (Worker: `@cloudflare/vitest-pool-workers` against the real 
 | AC-40 | Feed replays a rename whose `from_rev` is lower than the live `base[from].rev` | Source side ignored; nothing trashed |
 | AC-41 | After a service-vault restore the new epoch has `rev 3` where a device held `base.rev 8` | *Not applicable in v1. No service-vault restore exists (§11).* Hash comparison wins. The client rewrites its base. A locally changed file becomes a conflict copy |
 | AC-42 | Service-vault restore succeeds, response lost, another client deletes again, retry | *Not applicable in v1. No service-vault restore exists (§11).* `412` on `If-Match` keeps the note deleted |
-| AC-43 | Vault at 10,000 files or 2 GB | Next content mutation `507`; reads and deletes continue; panel shows the limit |
+| AC-43 | Vault at 10,000 files or 9 GB | Next content mutation `507`; reads and deletes continue; panel shows the limit |
 | AC-44 | The same backup is restored twice; a device with a pending edit against the first restored vault switches to the second | *Not applicable in v1. No service-vault restore exists (§11).* The two vaults have different epochs. The pending `If-Match` fails with `epoch_mismatch`. The device re-hydrates by hash. Its edit becomes a conflict copy. No silent overwrite occurs |
 
 ## 14. Delivery phases
@@ -1192,5 +1192,5 @@ The specification is frozen for implementation. Cross-review continues on code a
 
 | Decision | Default if approved | If rejected |
 | --- | --- | --- |
-| History floor of 7 days under the 2 GB capacity cap (§12) | Oldest revisions beyond 7 days are pruned with a visible *attention* item | New revisions are refused with `507 capacity_exceeded` once the cap is hit, history is never reduced |
+| History floor of 7 days under the 9 GB capacity cap (§12) | Oldest revisions beyond 7 days are pruned with a visible *attention* item | New revisions are refused with `507 capacity_exceeded` once the cap is hit, history is never reduced |
 | Blob apply residual window (§7.5) | Blobs are applied automatically with the double-`stat` guard and a 7-day `pre-apply` copy | Blob changes to any locally modified file go to *attention* and are applied only on owner action |
