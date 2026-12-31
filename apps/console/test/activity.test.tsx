@@ -14,6 +14,7 @@ import {
 	mainText,
 	mount,
 	nameOf,
+	press,
 	rowOf,
 	settle,
 	textOf,
@@ -26,9 +27,11 @@ import {
 	refused,
 } from "@console/test-fixtures/server";
 import type { OwnerActivityDiff } from "@vaultwire/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { act } from "preact/test-utils";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(() => {
+	vi.useRealTimers();
 	document.body.innerHTML = "";
 	document.documentElement.lang = "";
 });
@@ -515,12 +518,12 @@ describe("activity screen", () => {
 		expect(described(client)).toBe(
 			"The filter “Client” holds characters that do not show: client⟨U+034F⟩old",
 		);
-		// A plain value has no warning, and a pasted value gets one before the owner applies it.
+		// A plain value has no warning, and a pasted value gets one before the filter applies.
 		await type(folder, "Notes");
 		expect(folder.hasAttribute("aria-describedby")).toBe(false);
 		await type(folder, "No\u200Dtes");
 		expect(described(folder)).toContain("No⟨U+200D⟩tes");
-		await click(byRole("button", "Apply filters"));
+		await press("Enter", folder);
 		expect(pageReads(server.reads).at(-1)).toContain(
 			"path_prefix=No%E2%80%8Dtes",
 		);
@@ -531,13 +534,13 @@ describe("activity screen", () => {
 		server.onRead("/activity", refused("invalid_form", 400));
 		await mount("/owner/activity?folder=Bad&q=plan", { server });
 		expect(textOf(byRole("alert"))).toBe(
-			"The server did not accept these filters. Change the filters and apply them again.",
+			"The server did not accept these filters. Change a filter.",
 		);
 		expect((byRole("textbox", "Folder") as HTMLInputElement).value).toBe("Bad");
 		expect(allByRole("row")).toHaveLength(0);
 		server.onRead("/activity", activityPage());
 		await type(byRole("textbox", "Folder"), "Projects");
-		await click(byRole("button", "Apply filters"));
+		await press("Enter", byRole("textbox", "Folder"));
 		expect(url()).toBe("/owner/activity?folder=Projects&q=plan");
 		expect(allByRole("alert")).toHaveLength(0);
 		expect(rows()).toHaveLength(4);
@@ -548,8 +551,8 @@ describe("activity screen", () => {
 		expect((byRole("textbox", "Folder") as HTMLInputElement).value).toBe(
 			"Projects",
 		);
-		expect(byRole("button", "Apply filters")).toBeTruthy();
-		expect(byRole("link", "Clear filters")).toBeTruthy();
+		expect(allByRole("button", "Apply filters")).toHaveLength(0);
+		expect(byRole("button", "Clear filters")).toBeTruthy();
 	});
 
 	it("says that a change added or removed the line feed at the end of the text, also with other changed lines", async () => {
@@ -837,14 +840,14 @@ describe("activity screen", () => {
 		await choose(byRole("combobox", "Client"), "client-agent");
 		await type(byRole("textbox", "Folder"), "Projects/Año 1");
 		await type(byRole("textbox", "Path contains"), "road&map");
-		await click(byRole("button", "Apply filters"));
+		await press("Enter", byRole("textbox", "Path contains"));
 		expect(url()).toBe(
 			"/owner/activity?client=client-agent&folder=Projects%2FA%C3%B1o+1&q=road%26map",
 		);
 		expect(pageReads(server.reads).at(-1)).toBe(
 			"/activity?limit=50&client=client-agent&path_prefix=Projects%2FA%C3%B1o+1&query=road%26map",
 		);
-		await click(byRole("link", "Clear filters"));
+		await click(byRole("button", "Clear filters"));
 		expect(url()).toBe("/owner/activity");
 		expect(pageReads(server.reads).at(-1)).toBe("/activity?limit=50");
 		expect((byRole("textbox", "Folder") as HTMLInputElement).value).toBe("");
@@ -866,13 +869,13 @@ describe("activity screen", () => {
 		expect((byRole("textbox", "Path contains") as HTMLInputElement).value).toBe(
 			"road",
 		);
-		expect(byRole("link", "Clear filters")).toBeTruthy();
+		expect(byRole("button", "Clear filters")).toBeTruthy();
 	});
 
 	it("drops the range and the open change when the filters change, and keeps them out of an empty filter", async () => {
 		await mount("/owner/activity?before=30&seq=40&q=plan");
 		await type(byRole("textbox", "Path contains"), "");
-		await click(byRole("button", "Apply filters"));
+		await press("Enter", byRole("textbox", "Path contains"));
 		expect(url()).toBe("/owner/activity");
 	});
 
@@ -882,7 +885,7 @@ describe("activity screen", () => {
 		const query = byRole("textbox", "Path contains") as HTMLInputElement;
 		await type(folder, " Projects");
 		await type(query, "\u00A0plan\uFEFF ");
-		await click(byRole("button", "Apply filters"));
+		await press("Enter", query);
 		expect(pageReads(server.reads).at(-1)).toBe(
 			"/activity?limit=50&path_prefix=+Projects&query=%C2%A0plan%EF%BB%BF+",
 		);
@@ -1113,7 +1116,370 @@ describe("activity screen", () => {
 		expect(
 			Array.from(byRole("list", "Líneas cambiadas", detail).children, textOf),
 		).toContain("3 − Eliminada Ship the first part.");
-		expect(byRole("button", "Aplicar filtros")).toBeTruthy();
+		expect(byRole("button", "Filtros")).toBeTruthy();
+		expect(allByRole("button", "Aplicar filtros")).toHaveLength(0);
+	});
+});
+
+describe("automatic filters of the activity screen", () => {
+	/** The filter form. */
+	const form = () => document.querySelector("form.vw-filters") as HTMLElement;
+	/** The folder field. */
+	const folderField = () => byRole("textbox", "Folder") as HTMLInputElement;
+	/** The field of the path text. */
+	const queryField = () =>
+		byRole("textbox", "Path contains") as HTMLInputElement;
+	/** Text of the polite live region of the filters. */
+	const said = () => textOf(byRole("status", undefined, form()));
+
+	/** Write a value in a field, as typing does, without a wait of the real clock. */
+	async function key(element: HTMLInputElement, value: string): Promise<void> {
+		await act(async () => {
+			element.value = value;
+			element.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+	}
+
+	/** Let the fake clock run, with the promises and the renders that follow. */
+	async function advance(milliseconds: number): Promise<void> {
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(milliseconds);
+		});
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(0);
+		});
+	}
+
+	it("applies a text filter 300 ms after the last key, and not before", async () => {
+		const { server } = await mount("/owner/activity");
+		vi.useFakeTimers();
+		await key(folderField(), "Pro");
+		await advance(200);
+		await key(folderField(), "Projects");
+		await advance(299);
+		// The second key started the wait again.
+		expect(url()).toBe("/owner/activity");
+		expect(pageReads(server.reads)).toEqual(["/activity?limit=50"]);
+		await advance(1);
+		expect(url()).toBe("/owner/activity?folder=Projects");
+		expect(pageReads(server.reads)).toEqual([
+			"/activity?limit=50",
+			"/activity?limit=50&path_prefix=Projects",
+		]);
+		expect(allByRole("button", "Apply filters")).toHaveLength(0);
+	});
+
+	it("applies a text filter at once on Enter, and one time only", async () => {
+		const { server } = await mount("/owner/activity");
+		vi.useFakeTimers();
+		await key(queryField(), "plan");
+		await act(async () => {
+			queryField().dispatchEvent(
+				new KeyboardEvent("keydown", {
+					key: "Enter",
+					bubbles: true,
+					cancelable: true,
+				}),
+			);
+		});
+		await advance(0);
+		expect(url()).toBe("/owner/activity?q=plan");
+		await advance(1_000);
+		expect(pageReads(server.reads)).toEqual([
+			"/activity?limit=50",
+			"/activity?limit=50&query=plan",
+		]);
+	});
+
+	it("applies the client at once, with the text that waits", async () => {
+		const { server } = await mount("/owner/activity");
+		vi.useFakeTimers();
+		await key(folderField(), "Projects");
+		await act(async () => {
+			const client = byRole("combobox", "Client") as HTMLSelectElement;
+			client.value = "client-agent";
+			client.dispatchEvent(new Event("change", { bubbles: true }));
+		});
+		await advance(0);
+		expect(url()).toBe("/owner/activity?client=client-agent&folder=Projects");
+		await advance(1_000);
+		expect(pageReads(server.reads)).toEqual([
+			"/activity?limit=50",
+			"/activity?limit=50&client=client-agent&path_prefix=Projects",
+		]);
+	});
+
+	it("replaces the history entry, so Back leaves the screen and a reload keeps the filters", async () => {
+		await mount("/owner");
+		await click(byRole("link", "Activity", byRole("navigation")));
+		const entries = history.length;
+		await choose(byRole("combobox", "Client"), "client-laptop");
+		await type(folderField(), "Projects");
+		await press("Enter", folderField());
+		await type(queryField(), "plan");
+		await press("Enter", queryField());
+		expect(url()).toBe(
+			"/owner/activity?client=client-laptop&folder=Projects&q=plan",
+		);
+		expect(history.length).toBe(entries);
+		history.back();
+		await settle();
+		expect(url()).toBe("/owner");
+		// A reload and a shared link read the filters from the URL.
+		const { server } = await mount(
+			"/owner/activity?client=client-laptop&folder=Projects&q=plan",
+		);
+		expect(folderField().value).toBe("Projects");
+		expect(pageReads(server.reads)).toEqual([
+			"/activity?limit=50&client=client-laptop&path_prefix=Projects&query=plan",
+		]);
+	});
+
+	it("returns to the first page when a filter changes, and keeps the page size", async () => {
+		const { server } = await mount("/owner/activity?q=plan&before=30&size=100");
+		await choose(byRole("combobox", "Client"), "client-agent");
+		expect(url()).toBe("/owner/activity?client=client-agent&q=plan&size=100");
+		expect(pageReads(server.reads).at(-1)).toBe(
+			"/activity?limit=100&client=client-agent&query=plan",
+		);
+	});
+
+	it("drops the answer of an earlier filter that arrives late", async () => {
+		const server = fakeServer();
+		const slow = gate();
+		const late = activityPage({
+			entries: [activityEntry({ seq: 5, path: "Late/old.md" })],
+		});
+		const current = activityPage({
+			entries: [activityEntry({ seq: 6, path: "Current/new.md" })],
+		});
+		await mount("/owner/activity", { server });
+		server.onRead("/activity", (_body: unknown, path: string) =>
+			path.includes("query=old") ? slow.answer() : current,
+		);
+		await type(queryField(), "old");
+		await press("Enter", queryField());
+		await type(queryField(), "new");
+		await press("Enter", queryField());
+		expect(rows()).toEqual([
+			expect.stringContaining("Current/new.md") as unknown as string,
+		]);
+		slow.open(late);
+		await settle();
+		expect(url()).toBe("/owner/activity?q=new");
+		expect(mainText()).not.toContain("Late/old.md");
+		expect(rows()).toHaveLength(1);
+	});
+
+	it("keeps the rows while the new filter loads, and never shows them for a filter that failed", async () => {
+		const server = fakeServer();
+		const slow = gate();
+		await mount("/owner/activity", { server });
+		server.onRead("/activity", slow.answer);
+		await type(folderField(), "Bad");
+		await press("Enter", folderField());
+		// The rows of the earlier filter stay, marked as not current, until the answer arrives.
+		expect(rows()).toHaveLength(4);
+		const stale = table().closest("[aria-busy]") as HTMLElement;
+		expect(stale.getAttribute("aria-busy")).toBe("true");
+		slow.open(refused("unavailable", 503));
+		await settle();
+		expect(allByRole("row")).toHaveLength(0);
+		expect(mainText()).toContain("The service is not available");
+		expect(folderField().value).toBe("Bad");
+	});
+
+	it("keeps the focus in the row count control while the new page size loads", async () => {
+		const server = fakeServer();
+		const slow = gate();
+		await mount("/owner/activity?q=plan&before=30", { server });
+		server.onRead("/activity", slow.answer);
+		const size = byRole("combobox", "Rows per page");
+		size.focus();
+		await choose(size, "100");
+		expect(url()).toBe("/owner/activity?q=plan&size=100");
+		expect(document.activeElement).toBe(size);
+		slow.open(activityPage());
+		await settle();
+		expect(document.activeElement).toBe(byRole("combobox", "Rows per page"));
+		expect(table().closest("[aria-busy]")?.getAttribute("aria-busy")).toBe(
+			"false",
+		);
+	});
+
+	it("sends the current filters at each poll", async () => {
+		const { server, poll } = await mount("/owner/activity", {
+			pollInterval: 20,
+		});
+		await type(folderField(), "Projects");
+		await press("Enter", folderField());
+		const before = pageReads(server.reads).length;
+		await poll();
+		const later = pageReads(server.reads).slice(before);
+		expect(later.length).toBeGreaterThan(0);
+		expect(new Set(later)).toEqual(
+			new Set(["/activity?limit=50&path_prefix=Projects"]),
+		);
+	});
+
+	it("shows one clear control and the count of active filters only while a filter is active", async () => {
+		const { server } = await mount("/owner/activity");
+		expect(allByRole("button", "Clear filters")).toHaveLength(0);
+		expect(form().querySelector(".vw-filter-count")).toBeNull();
+		await choose(byRole("combobox", "Client"), "client-agent");
+		expect(textOf(form().querySelector(".vw-filter-count") as Element)).toBe(
+			"1 active",
+		);
+		// The count follows the controls, also before the wait of a text filter ends.
+		await type(folderField(), "Projects");
+		expect(textOf(form().querySelector(".vw-filter-count") as Element)).toBe(
+			"2 active",
+		);
+		await press("Enter", folderField());
+		expect(allByRole("button", "Clear filters", form())).toHaveLength(1);
+		await click(byRole("button", "Clear filters", form()));
+		expect(url()).toBe("/owner/activity");
+		expect(pageReads(server.reads).at(-1)).toBe("/activity?limit=50");
+		expect(folderField().value).toBe("");
+		expect((byRole("combobox", "Client") as HTMLSelectElement).value).toBe("");
+		expect(allByRole("button", "Clear filters")).toHaveLength(0);
+		expect(form().querySelector(".vw-filter-count")).toBeNull();
+		// The control left the page, so the focus goes to a control that stays.
+		expect(form().contains(document.activeElement)).toBe(true);
+		// Back shows the filters again, in the URL and in the controls.
+		history.back();
+		await settle();
+		expect(url()).toBe("/owner/activity?client=client-agent&folder=Projects");
+		expect(folderField().value).toBe("Projects");
+	});
+
+	it("clears a text that still waits, and does not apply it later", async () => {
+		const { server } = await mount("/owner/activity");
+		vi.useFakeTimers();
+		await key(folderField(), "Projects");
+		await act(async () => {
+			byRole("button", "Clear filters", form()).click();
+		});
+		await advance(1_000);
+		expect(folderField().value).toBe("");
+		expect(url()).toBe("/owner/activity");
+		expect(pageReads(server.reads)).toEqual(["/activity?limit=50"]);
+	});
+
+	it("folds the filters of a phone into one control with the active count", async () => {
+		await mount("/owner/activity?folder=Projects&q=plan", { width: 390 });
+		const toggle = byRole("button", "Filters", form());
+		const panel = document.getElementById(
+			toggle.getAttribute("aria-controls") ?? "",
+		) as HTMLElement;
+		expect(toggle.getAttribute("aria-expanded")).toBe("false");
+		expect(panel.dataset.open).toBe("false");
+		expect(panel.contains(folderField())).toBe(true);
+		expect(panel.contains(byRole("combobox", "Client"))).toBe(true);
+		// The count is the description of the control, and the clear control is outside the fold.
+		expect(
+			textOf(
+				document.getElementById(
+					toggle.getAttribute("aria-describedby") ?? "",
+				) as HTMLElement,
+			),
+		).toBe("2 active");
+		expect(panel.contains(byRole("button", "Clear filters", form()))).toBe(
+			false,
+		);
+		await click(toggle);
+		expect(toggle.getAttribute("aria-expanded")).toBe("true");
+		expect(panel.dataset.open).toBe("true");
+		// A filter change keeps the fold open.
+		await type(folderField(), "Drafts");
+		await press("Enter", folderField());
+		expect(toggle.getAttribute("aria-expanded")).toBe("true");
+		await click(toggle);
+		expect(panel.dataset.open).toBe("false");
+	});
+
+	it("hides the fold of a closed phone control and shows each field on a wide window", async () => {
+		const { APP_CSS } = await import("@console/app.css");
+		// The rule of the fold and the control that opens it belong to the phone layout only.
+		const start = APP_CSS.indexOf("@media (max-width:700px)");
+		const wide = APP_CSS.slice(0, start);
+		const phone = APP_CSS.slice(start);
+		expect(phone).toContain(".vw-filter-panel[data-open=false]{display:none}");
+		expect(phone).toContain(".vw-filter-toggle{display:inline-flex}");
+		expect(wide).not.toContain("[data-open=false]");
+		expect(wide).toContain(".vw-filter-toggle{display:none}");
+		expect(wide).toContain(".vw-filter-panel{display:contents}");
+	});
+
+	it("says that no change matches the filters and offers to clear them, and not for an empty history", async () => {
+		const server = fakeServer();
+		server.onRead("/activity", activityPage({ entries: [] }));
+		await mount("/owner/activity", { server });
+		expect(mainText()).toContain("The history has no change.");
+		expect(allByRole("button", "Clear filters")).toHaveLength(0);
+		await type(folderField(), "Nowhere");
+		await press("Enter", folderField());
+		const empty = document.querySelector(".vw-empty") as HTMLElement;
+		expect(textOf(empty)).toContain("No change matches these filters.");
+		expect(mainText()).not.toContain("The history has no change.");
+		await click(byRole("button", "Clear filters", empty));
+		expect(url()).toBe("/owner/activity");
+		expect(mainText()).toContain("The history has no change.");
+	});
+
+	it("says the result count in a polite live region after a filter change, and keeps the focus in the field", async () => {
+		const server = fakeServer();
+		await mount("/owner/activity", { server });
+		const status = byRole("status", undefined, form());
+		expect(status.getAttribute("aria-live")).toBe("polite");
+		// The first load is not a filter change.
+		expect(said()).toBe("");
+		const field = queryField();
+		field.focus();
+		await type(field, "plan");
+		await press("Enter", field);
+		expect(said()).toBe("4 changes on this page.");
+		expect(document.activeElement).toBe(field);
+		expect(queryField()).toBe(field);
+		server.onRead(
+			"/activity",
+			activityPage({ entries: [activityEntry({ seq: 3 })] }),
+		);
+		await type(field, "plans");
+		await press("Enter", field);
+		expect(said()).toBe("1 change on this page.");
+		server.onRead("/activity", activityPage({ entries: [] }));
+		await type(field, "none");
+		await press("Enter", field);
+		expect(said()).toBe("No change matches these filters.");
+		expect(document.activeElement).toBe(field);
+	});
+
+	it("gives each control a label and the form a name", async () => {
+		await mount("/owner/activity");
+		expect(form().getAttribute("role")).toBe("search");
+		expect(form().getAttribute("aria-label")).toBe("Filters");
+		expect(byRole("combobox", "Client")).toBeTruthy();
+		expect(folderField()).toBeTruthy();
+		expect(queryField()).toBeTruthy();
+	});
+
+	it("shows the filter texts in Spanish", async () => {
+		document.documentElement.lang = "es";
+		await mount("/owner/activity?folder=Projects&q=plan");
+		expect(textOf(form().querySelector(".vw-filter-count") as Element)).toBe(
+			"2 activos",
+		);
+		expect(byRole("button", "Quitar filtros", form())).toBeTruthy();
+		await type(
+			byRole("textbox", "La ruta contiene") as HTMLInputElement,
+			"road",
+		);
+		await press(
+			"Enter",
+			byRole("textbox", "La ruta contiene") as HTMLInputElement,
+		);
+		expect(said()).toBe("4 cambios en esta página.");
 	});
 });
 
