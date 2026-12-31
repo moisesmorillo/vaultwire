@@ -639,8 +639,16 @@ export const TEXTS = defineCatalog(
 		"activity.op.delete": "Deleted",
 		"activity.op.rename": "Renamed",
 		"activity.from": "Earlier path",
-		"activity.path.hidden": "Hidden characters removed",
-		"activity.path.empty": "Path without visible characters",
+		"activity.path.hidden": "Hidden characters show as codes",
+		"activity.filter.hidden":
+			"The filter “{field}” holds characters that do not show: {value}",
+		"activity.filter.refused":
+			"The server did not accept these filters. Change the filters and apply them again.",
+		"activity.detail.more": "Details",
+		"activity.diff.ending.added":
+			"The new text ends with a line feed. The old text did not.",
+		"activity.diff.ending.removed":
+			"The new text has no line feed at its end. The old text had one.",
 		"activity.empty": "The history has no change.",
 		"activity.empty.filtered": "No change matches these filters.",
 		"activity.range.empty":
@@ -661,7 +669,7 @@ export const TEXTS = defineCatalog(
 		"activity.detail.size": "Size",
 		"activity.detail.kind": "Content",
 		"activity.kind.text": "Text",
-		"activity.kind.blob": "Binary file",
+		"activity.kind.blob": "File without text lines",
 		"activity.detail.clientId": "Client ID",
 		"activity.detail.sequence": "Sequence",
 		"activity.detail.notKept": "Not kept",
@@ -680,7 +688,7 @@ export const TEXTS = defineCatalog(
 		"activity.diff.renamed_only":
 			"This change moved the note to a new path. The text did not change.",
 		"activity.diff.binary":
-			"This is a binary file. The console shows no text for it.",
+			"The server keeps this revision as a file without text lines: an attachment, or a note above 1,000,000 bytes. The console shows no text change for it.",
 		"activity.diff.too_large":
 			"A text of this change has more than 256 KiB. The console does not show it.",
 		"activity.diff.predecessor_pruned":
@@ -691,7 +699,7 @@ export const TEXTS = defineCatalog(
 			"This change deleted a path that had no content. No text changed.",
 		"activity.diff.identical": "The two texts are equal.",
 		"activity.diff.same_lines":
-			"Each line is equal. Only the end of the last line changed.",
+			"Each line is equal. Only the end of the text changed.",
 		"activity.diff.empty": "The text is empty.",
 		"activity.diff.too_many":
 			"The note changed. It has too many different lines to compare here: {before} lines before and {after} lines after.",
@@ -1352,8 +1360,16 @@ export const TEXTS = defineCatalog(
 			"activity.op.delete": "Eliminación",
 			"activity.op.rename": "Cambio de nombre",
 			"activity.from": "Ruta anterior",
-			"activity.path.hidden": "Se quitaron caracteres ocultos",
-			"activity.path.empty": "Ruta sin caracteres visibles",
+			"activity.path.hidden": "Los caracteres ocultos se muestran como códigos",
+			"activity.filter.hidden":
+				"El filtro «{field}» contiene caracteres que no se ven: {value}",
+			"activity.filter.refused":
+				"El servidor no aceptó estos filtros. Cambia los filtros y aplícalos de nuevo.",
+			"activity.detail.more": "Detalles",
+			"activity.diff.ending.added":
+				"El texto nuevo termina con un salto de línea. El texto anterior no.",
+			"activity.diff.ending.removed":
+				"El texto nuevo no tiene salto de línea al final. El texto anterior sí.",
 			"activity.empty": "El historial no tiene cambios.",
 			"activity.empty.filtered": "Ningún cambio coincide con estos filtros.",
 			"activity.range.empty":
@@ -1375,7 +1391,7 @@ export const TEXTS = defineCatalog(
 			"activity.detail.size": "Tamaño",
 			"activity.detail.kind": "Contenido",
 			"activity.kind.text": "Texto",
-			"activity.kind.blob": "Archivo binario",
+			"activity.kind.blob": "Archivo sin líneas de texto",
 			"activity.detail.clientId": "ID del cliente",
 			"activity.detail.sequence": "Secuencia",
 			"activity.detail.notKept": "No se conserva",
@@ -1397,7 +1413,7 @@ export const TEXTS = defineCatalog(
 			"activity.diff.renamed_only":
 				"Este cambio movió la nota a una ruta nueva. El texto no cambió.",
 			"activity.diff.binary":
-				"Es un archivo binario. La consola no muestra texto para este archivo.",
+				"El servidor guarda esta revisión como un archivo sin líneas de texto: un adjunto, o una nota de más de 1.000.000 de bytes. La consola no muestra su cambio de texto.",
 			"activity.diff.too_large":
 				"Un texto de este cambio supera 256 KiB. La consola no lo muestra.",
 			"activity.diff.predecessor_pruned":
@@ -1408,7 +1424,7 @@ export const TEXTS = defineCatalog(
 				"Este cambio eliminó una ruta que no tenía contenido. Ningún texto cambió.",
 			"activity.diff.identical": "Los dos textos son iguales.",
 			"activity.diff.same_lines":
-				"Todas las líneas son iguales. Solo cambió el final de la última línea.",
+				"Todas las líneas son iguales. Solo cambió el final del texto.",
 			"activity.diff.empty": "El texto está vacío.",
 			"activity.diff.too_many":
 				"La nota cambió. Tiene demasiadas líneas distintas para compararlas aquí: {before} líneas antes y {after} después.",

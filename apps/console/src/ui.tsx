@@ -474,6 +474,11 @@ export function Loaded<T>(props: LoadedProps<T>): JSX.Element {
 interface DialogProps {
 	/** Title of the dialog. It names the dialog for assistive technology. */
 	title: string;
+	/**
+	 * Content of the title element, for a title that needs markup, such as a path with text runs.
+	 * Its text must say the same as `title`. Without it, the element shows `title`.
+	 */
+	name?: ComponentChildren;
 	/** Runs when the owner closes the dialog with its button or with Escape. */
 	onClose(): void;
 	/** Use the wide form, for a dialog that holds a table. */
@@ -524,7 +529,7 @@ export function Dialog(props: DialogProps): JSX.Element {
 		>
 			<div class="vw-between">
 				<h2 id={id} class="vw-h3 vw-wrap">
-					{props.title}
+					{props.name ?? props.title}
 				</h2>
 				<button
 					type="button"

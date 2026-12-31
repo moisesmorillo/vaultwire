@@ -103,7 +103,35 @@ describe("line diff", () => {
 
 	it("says when two texts are equal, and when only the end of the last line is different", () => {
 		expect(lineDiff("a\nb\n", "a\nb\n")).toEqual({ kind: "identical" });
-		expect(lineDiff("a\nb\n", "a\nb")).toEqual({ kind: "same_lines" });
+		expect(lineDiff("a\nb\n", "a\nb")).toEqual({
+			kind: "same_lines",
+			ending: "removed",
+		});
+		expect(lineDiff("a\nb", "a\nb\n")).toEqual({
+			kind: "same_lines",
+			ending: "added",
+		});
+	});
+
+	it("keeps a change of the final line feed when other lines changed too", () => {
+		const kept = lineDiff("a\nb\n", "x\nb\n");
+		const removed = lineDiff("a\nb\n", "x\nb");
+		const added = lineDiff("a\nb", "x\nb\n");
+		expect(kept).toMatchObject({ kind: "lines", ending: "same" });
+		expect(removed).toMatchObject({ kind: "lines", ending: "removed" });
+		expect(added).toMatchObject({ kind: "lines", ending: "added" });
+		expect(removed).not.toEqual(kept);
+		expect(lineDiff("a\nb", "x\nb")).toMatchObject({ ending: "same" });
+		// A new text and a removed text have no other side to compare the end with.
+		expect(lineDiff("", "a\nb")).toMatchObject({ ending: "same" });
+		expect(lineDiff("a\nb\n", "")).toMatchObject({ ending: "same" });
+		// A carriage return stays a part of its line.
+		expect(lineDiff("a\r\nb\n", "a\nb\n")).toMatchObject({
+			kind: "lines",
+			ending: "same",
+			added: 1,
+			removed: 1,
+		});
 	});
 
 	it("does not compare when the changed parts have too many lines", () => {
