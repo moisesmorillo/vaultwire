@@ -74,6 +74,8 @@ describe("plugin text catalog", () => {
 		expect(english.size(999_960_000)).toBe("1 GB");
 		expect(english.size(1_000_000_000)).toBe("1 GB");
 		expect(english.size(2_000_000_000)).toBe("2 GB");
+		expect(english.size(7_000_000_000)).toBe("7 GB");
+		expect(english.size(9_000_000_000)).toBe("9 GB");
 		expect(english.size(2_560_000_000)).toBe("2.6 GB");
 		expect(spanish.size(99_999)).toBe("menos de 0,1 MB");
 		expect(spanish.size(87_957_504)).toBe("88 MB");

@@ -100,6 +100,37 @@ describe("canonical bounded read contracts", () => {
 		expect(MetadataManifestRowSchema.safeParse(entry).success).toBe(true);
 	});
 
+	it("accepts each positive database limit that a server reports and rejects invalid ones", () => {
+		/** Parse a valid summary with one candidate limit and return whether the schema accepts it. */
+		const summary = (databaseLimitBytes: unknown) =>
+			VaultReadResultSchema.safeParse({
+				epoch,
+				head_seq: 0,
+				counts: { live: 0, deleted: 0 },
+				limits: {
+					manifest_page: 256,
+					feed_page: 1000,
+					text_bytes: 1_000_000,
+					blob_bytes: 25_000_000,
+				},
+				capacity: {
+					database_bytes: 1,
+					database_limit_bytes: databaseLimitBytes,
+					live_file_limit: 10_000,
+					history_pressure_bytes: 1,
+					referenced_blob_bytes: 0,
+				},
+				attention: [],
+			}).success;
+		expect(summary(2_000_000_000)).toBe(true);
+		expect(summary(9_000_000_000)).toBe(true);
+		expect(summary(0)).toBe(false);
+		expect(summary(-1)).toBe(false);
+		expect(summary(1.5)).toBe(false);
+		expect(summary("9000000000")).toBe(false);
+		expect(summary(Number.MAX_SAFE_INTEGER + 1)).toBe(false);
+	});
+
 	it("rejects unknown capacity and attention fields", () => {
 		const result = VaultReadResultSchema.safeParse({
 			epoch,

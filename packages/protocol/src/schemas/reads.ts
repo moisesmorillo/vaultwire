@@ -42,7 +42,10 @@ export const VaultReadResultSchema = z
 		capacity: z
 			.object({
 				database_bytes: SafeSequenceSchema,
-				database_limit_bytes: z.literal(2_000_000_000),
+				// The server owns this value. A client shows it and must not pin it: a strict
+				// literal here made each installed client refuse the summary of a server with
+				// another limit.
+				database_limit_bytes: z.number().int().positive().safe(),
 				live_file_limit: z.literal(10_000),
 				history_pressure_bytes: SafeSequenceSchema,
 				referenced_blob_bytes: SafeSequenceSchema,
