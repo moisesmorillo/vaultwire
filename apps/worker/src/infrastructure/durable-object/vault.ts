@@ -42,6 +42,7 @@ import type {
 } from "@vaultwire/protocol";
 import {
 	BeginClientConsentRequestSchema,
+	ClientGenerationSchema,
 	FeedPreparationObservationSchema,
 	GuideReadOptionsSchema,
 	GuideTokensInputSchema,
@@ -1100,19 +1101,28 @@ export class Vault extends DurableObject<Env> {
 	 * Remove revoked registry records while preserving grant denials and vault history. In the
 	 * same transaction, a removal deletes the kill switches and the owner grant record of the
 	 * removed grants. It adds 1 to the owner revision only when the client held a memory grant
-	 * or an owner grant, so a vault-only client leaves the revision as it is.
+	 * or an owner grant, so a vault-only client leaves the revision as it is. With
+	 * `expectedGeneration`, the transaction removes nothing unless the client has that generation.
 	 */
-	removeClient(ownerSubject: string, clientId: string): boolean {
+	removeClient(
+		ownerSubject: string,
+		clientId: string,
+		expectedGeneration?: number,
+	): boolean {
 		const request = RevokeClientRequestSchema.parse({
 			owner_subject: ownerSubject,
 			client_id: clientId,
 		});
+		const expected = ClientGenerationSchema.nullable().parse(
+			expectedGeneration ?? null,
+		);
 		return this.ctx.storage.transactionSync(() => {
 			const memoryClient = this.memoryOwner.holdsMemoryGrant(request.client_id);
 			if (
 				!this.clientRegistry.removeClient(
 					request.owner_subject,
 					request.client_id,
+					expected,
 				)
 			)
 				return false;
@@ -1120,6 +1130,18 @@ export class Vault extends DurableObject<Env> {
 			this.memoryOwner.pruneDetachedRows();
 			return true;
 		});
+	}
+
+	/** Give the current generation of one client of the owner. `null` when no such client. */
+	readClientGeneration(ownerSubject: string, clientId: string): number | null {
+		const request = RevokeClientRequestSchema.parse({
+			owner_subject: ownerSubject,
+			client_id: clientId,
+		});
+		return this.clientRegistry.readClientGeneration(
+			request.owner_subject,
+			request.client_id,
+		);
 	}
 
 	/** Sweep stale owner registrations without deleting accepted grants or current consent. */
@@ -1147,18 +1169,27 @@ export class Vault extends DurableObject<Env> {
 	/**
 	 * Close the current generation and insert all grant denials in one transaction. When the
 	 * client holds a memory grant or an owner grant, it adds 1 to the owner revision in the same
-	 * transaction. A vault-only client leaves the revision as it is.
+	 * transaction. A vault-only client leaves the revision as it is. With `expectedGeneration`,
+	 * the transaction changes nothing and gives `null` unless the client has that generation.
 	 */
-	revokeClient(ownerSubject: string, clientId: string) {
+	revokeClient(
+		ownerSubject: string,
+		clientId: string,
+		expectedGeneration?: number,
+	) {
 		const request = RevokeClientRequestSchema.parse({
 			owner_subject: ownerSubject,
 			client_id: clientId,
 		});
+		const expected = ClientGenerationSchema.nullable().parse(
+			expectedGeneration ?? null,
+		);
 		return this.ctx.storage.transactionSync(() => {
 			const memoryClient = this.memoryOwner.holdsMemoryGrant(request.client_id);
 			const revoked = this.clientRegistry.revokeClient(
 				request.owner_subject,
 				request.client_id,
+				expected,
 			);
 			this.bumpOwnerRevisionIf(revoked !== null && memoryClient);
 			return revoked;

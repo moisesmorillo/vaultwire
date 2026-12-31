@@ -23,6 +23,10 @@ function cleanupRegistry(
 		async removeClient() {
 			throw new Error("Not used by cleanup tests");
 		},
+		/** Reject the generation read because cleanup does not use it. */
+		async readClientGeneration() {
+			throw new Error("Not used by cleanup tests");
+		},
 		/** Reject stale cleanup because these tests do not render the console. */
 		async sweepStaleClients() {
 			throw new Error("Not used by cleanup tests");

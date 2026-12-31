@@ -7,6 +7,7 @@
  * @packageDocumentation
  */
 import {
+	ClientGenerationSchema,
 	ClientPageCursorSchema,
 	ListClientGrantsResultSchema,
 	OwnerClientSchema,
@@ -64,6 +65,7 @@ export const OwnerApiErrorCodeSchema = z.enum([
 	"invalid_client_name",
 	"client_not_found",
 	"client_removal_blocked",
+	"client_changed",
 	"oauth_cleanup_unavailable",
 	"invalid_action",
 	"invalid_budget",
@@ -124,10 +126,31 @@ export const OwnerApiRenameRequestSchema = z
 	.strict();
 
 /**
- * Body of a change without parameters: revoke, remove, export start and blob collection. The
+ * Body of a change without parameters: export start and blob collection. The
  * object must be empty, so a request with a condition that the route does not know is refused.
  */
 export const OwnerApiEmptyRequestSchema = z.object({}).strict();
+
+/**
+ * Body of `POST /clients/:clientId/revoke` and `POST /clients/:clientId/remove`. `generation` is
+ * the client generation that the owner read. The server makes the change only while the client
+ * still has that generation, in the transaction of the change. Another generation gets
+ * `412 client_changed` and changes nothing.
+ */
+export const OwnerApiClientChangeRequestSchema = z
+	.object({ generation: ClientGenerationSchema })
+	.strict();
+
+/**
+ * The error codes with a 5xx status that a change route gives before it changes data. Each
+ * other 5xx answer of a change does not say if the change ran: its result is unknown.
+ * `oauth_cleanup_unavailable` comes before the revocation. `import_capacity` comes from the
+ * transaction of a publication that changed nothing.
+ */
+export const OWNER_API_REFUSALS_BEFORE_EFFECT_5XX = [
+	"oauth_cleanup_unavailable",
+	"import_capacity",
+] as const satisfies readonly z.infer<typeof OwnerApiErrorCodeSchema>[];
 
 /** Body of each successful change that has no other result. */
 export const OwnerApiDoneSchema = z.object({ ok: z.literal(true) }).strict();
@@ -386,6 +409,10 @@ export const OwnerApiMemoryActionResultSchema = z
 
 /** Code of one owner console API error. */
 export type OwnerApiErrorCode = z.infer<typeof OwnerApiErrorCodeSchema>;
+/** Observed generation of a client revocation or removal. */
+export type OwnerApiClientChangeRequest = z.infer<
+	typeof OwnerApiClientChangeRequestSchema
+>;
 /** Error body of an owner console API route. */
 export type OwnerApiError = z.infer<typeof OwnerApiErrorSchema>;
 /** Service facts and features of the deployment. */

@@ -722,14 +722,28 @@ async function countRows(
 
 /**
  * Send one change to the owner API as the console does: a new CSRF state first, then the JSON
- * body with that state, the browser cookie and the same-origin header.
+ * body with that state, the browser cookie and the same-origin header. A client revocation or
+ * removal without `given` sends the client generation that the API shows now.
  */
 async function sendOwnerChange(
 	bindings: Env,
 	path: string,
-	body: unknown = {},
+	given?: unknown,
 ): Promise<Response> {
 	const assertion = await ownerAssertion();
+	const clientChange = /^(\/clients\/[^/]+)\/(?:revoke|remove)$/.exec(path);
+	let body: unknown = given ?? {};
+	if (clientChange && given === undefined) {
+		const listed = await call(
+			bindings,
+			`/owner/api/v1${clientChange[1]}/grants`,
+			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+		);
+		const { client } = (await listed.json()) as {
+			client: { generation: number } | null;
+		};
+		body = { generation: client?.generation ?? 0 };
+	}
 	const opened = await call(bindings, "/owner/api/v1/csrf", {
 		method: "POST",
 		headers: { "Cf-Access-Jwt-Assertion": assertion, origin: ORIGIN },
