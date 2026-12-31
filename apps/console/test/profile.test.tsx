@@ -7,10 +7,12 @@ import {
 	allByRole,
 	blocked,
 	byRole,
-	choose,
 	click,
+	focus,
 	mainText,
 	mount,
+	pointerClick,
+	press,
 	rowOf,
 	settle,
 	textOf,
@@ -82,9 +84,45 @@ function note(title: string): string {
 	return status ? textOf(status) : "";
 }
 
-/** The select of the time zone. */
-function zoneSelect(): HTMLSelectElement {
-	return byRole("combobox", "Time zone") as HTMLSelectElement;
+/** The input of the time zone, which shows the current choice while its list is closed. */
+function zoneInput(name = "Time zone"): HTMLInputElement {
+	return byRole("combobox", name) as HTMLInputElement;
+}
+
+/** Text of each option that the open list of the time zone shows, in order. */
+function zoneOptions(): string[] {
+	return allByRole("option").map(textOf);
+}
+
+/** The option of the open list whose text starts with `name`. */
+function zoneOption(name: string): HTMLElement {
+	const found = allByRole("option").filter((option) =>
+		textOf(option).startsWith(name),
+	);
+	if (found.length !== 1)
+		throw new Error(`Expected one option ${name}, found ${found.length}`);
+	return found[0] as HTMLElement;
+}
+
+/** The option that the keyboard is on, from `aria-activedescendant` of the input. */
+function activeOption(): string {
+	const id = zoneInput().getAttribute("aria-activedescendant");
+	const option = id ? document.getElementById(id) : null;
+	return option ? textOf(option) : "";
+}
+
+/** Type `text` in the time zone input and press Enter on the first match. */
+async function pickZone(text: string, name = "Time zone"): Promise<void> {
+	await type(zoneInput(name), text);
+	await press("Enter", zoneInput(name));
+}
+
+/** Text of each polite live region of the time zone control. */
+function zoneSaid(): string[] {
+	return Array.from(
+		part("Time zone").querySelectorAll('.vw-zone [role="status"]'),
+		textOf,
+	);
 }
 
 /** Time zone of this test process. */
@@ -173,13 +211,20 @@ describe("profile screen", () => {
 		expect(byRole("button", "Rosé Pine").getAttribute("aria-pressed")).toBe(
 			"true",
 		);
-		expect(
-			(byRole("combobox", "Zona horaria") as HTMLSelectElement).value,
-		).toBe("");
+		expect(zoneInput("Zona horaria").value).toBe(
+			"Igual que este dispositivo (UTC)",
+		);
+		expect(blocked(zoneInput("Zona horaria"))).toBe(true);
 		expect(blocked(byRole("button", "Nova"))).toBe(true);
 		expect(blocked(byRole("button", "English"))).toBe(true);
 		await click(byRole("button", "Nova"));
-		await choose(byRole("combobox", "Zona horaria"), "UTC");
+		// A blocked time zone input opens no list and sends nothing.
+		await focus(zoneInput("Zona horaria"));
+		await pickZone("UTC", "Zona horaria");
+		expect(allByRole("option")).toEqual([]);
+		expect(zoneInput("Zona horaria").value).toBe(
+			"Igual que este dispositivo (UTC)",
+		);
 		expect(server.changes).toEqual([]);
 		expect(document.documentElement.getAttribute("data-vw-theme")).toBe(
 			"rose-pine",
@@ -200,9 +245,7 @@ describe("profile screen", () => {
 		expect(byRole("heading", "Perfil").tagName).toBe("H1");
 		expect(byRole("button", "Argus").getAttribute("aria-pressed")).toBe("true");
 		expect(pressed("Idioma")).toEqual(["Español"]);
-		expect(
-			(byRole("combobox", "Zona horaria") as HTMLSelectElement).value,
-		).toBe("Asia/Kolkata");
+		expect(zoneInput("Zona horaria").value).toBe("Asia/Kolkata (UTC+5:30)");
 		// The next load of the page starts with these values, before the service answers.
 		expect(document.cookie).toContain("vw-theme=argus");
 		expect(document.cookie).toContain("vw-locale=es");
@@ -376,7 +419,7 @@ describe("profile screen", () => {
 		expect(byRole("button", "Rosé Pine").getAttribute("aria-pressed")).toBe(
 			"true",
 		);
-		expect(zoneSelect().value).toBe("Europe/Madrid");
+		expect(zoneInput().value).toMatch(/^Europe\/Madrid \(UTC\+[12]\)$/);
 		expect(note("Theme")).toBe(
 			"Another device changed your preferences first. Your change was not saved, and this shows the current value.",
 		);
@@ -413,7 +456,7 @@ describe("profile screen", () => {
 		// Until that read gives data, no control sends a change.
 		expect(blocked(byRole("button", "Alba"))).toBe(true);
 		await click(byRole("button", "Alba"));
-		await choose(zoneSelect(), "UTC");
+		await pickZone("UTC");
 		expect(server.changes).toHaveLength(1);
 		await act(async () => held.open(service.value));
 		await settle();
@@ -684,54 +727,278 @@ describe("first save of the preferences of this browser", () => {
 });
 
 describe("time zone of the profile", () => {
-	it("offers the time zone of the device first, then UTC, then the names by region with their offset now", async () => {
+	it("is one labelled input that shows the current choice, without a list while it is closed", async () => {
 		await profile();
-		const select = zoneSelect();
-		const options = Array.from(select.options);
-		expect(options[0]?.value).toBe("");
-		expect(options[0]?.textContent).toBe(
-			`Same as this device (${DEVICE_ZONE})`,
-		);
-		expect(options[1]?.value).toBe("UTC");
-		expect(options[1]?.textContent).toBe("UTC");
-		const groups = Array.from(select.querySelectorAll("optgroup"), (group) =>
-			group.getAttribute("label"),
+		expect(document.querySelectorAll("#vw-main select")).toHaveLength(0);
+		expect(allByRole("textbox", undefined, part("Time zone"))).toEqual([
+			zoneInput(),
+		]);
+		expect(zoneInput().value).toBe("Asia/Kolkata (UTC+5:30)");
+		expect(zoneInput().getAttribute("aria-expanded")).toBe("false");
+		expect(zoneInput().getAttribute("aria-autocomplete")).toBe("list");
+		expect(allByRole("listbox")).toEqual([]);
+		await profile({ ...STORED, time_zone: null });
+		expect(zoneInput().value).toBe(`Same as this device (${DEVICE_ZONE})`);
+		await profile({ ...STORED, time_zone: "UTC" });
+		expect(zoneInput().value).toBe("UTC");
+	});
+
+	it("opens the list on focus with the device entry first, then UTC, then the names by region with their offset now", async () => {
+		await profile();
+		await focus(zoneInput());
+		const input = zoneInput();
+		const list = byRole("listbox", "Time zone");
+		expect(input.getAttribute("aria-expanded")).toBe("true");
+		expect(input.getAttribute("aria-controls")).toBe(list.id);
+		const options = zoneOptions();
+		expect(options[0]).toBe(`Same as this device (${DEVICE_ZONE})`);
+		expect(options[1]).toBe("UTC");
+		const groups = Array.from(
+			list.querySelectorAll('[role="group"]'),
+			(group) =>
+				textOf(
+					document.getElementById(
+						group.getAttribute("aria-labelledby") ?? "",
+					) as HTMLElement,
+				),
 		);
 		expect(groups).toEqual(
 			expect.arrayContaining(["Africa", "America", "Asia", "Europe"]),
 		);
 		expect(groups).toEqual([...groups].sort());
-		const bogota = options.find((option) => option.value === "America/Bogota");
-		expect(bogota?.textContent).toBe("America/Bogota (UTC-5)");
-		expect(bogota?.parentElement?.getAttribute("label")).toBe("America");
+		const bogota = zoneOption("America/Bogota");
+		expect(textOf(bogota)).toBe("America/Bogota UTC-5");
 		expect(
-			options.find((option) => option.value === "Asia/Kolkata")?.textContent,
-		).toMatch(/^Asia\/(Kolkata|Calcutta) \(UTC\+5:30\)$/);
-		expect(select.value).toBe("Asia/Kolkata");
+			textOf(
+				document.getElementById(
+					bogota.closest('[role="group"]')?.getAttribute("aria-labelledby") ??
+						"",
+				) as HTMLElement,
+			),
+		).toBe("America");
+		// The stored choice is the selected option, and the keyboard starts on it.
+		const selected = allByRole("option").filter(
+			(option) => option.getAttribute("aria-selected") === "true",
+		);
+		expect(selected.map(textOf)).toEqual([activeOption()]);
+		expect(activeOption()).toMatch(/^Asia\/(Kolkata|Calcutta) UTC\+5:30$/);
+		// The focus stays in the input.
+		expect(document.activeElement).toBe(input);
 	});
 
-	it("finds a time zone by a part of its name and keeps the selected one in the list", async () => {
+	it("shows the match of a search in the document at once, and saves it with Enter", async () => {
+		const { server } = await profile();
+		await type(zoneInput(), "Madrid");
+		expect(zoneOptions().map((text) => text.split(" ")[0])).toEqual([
+			"Europe/Madrid",
+		]);
+		expect(activeOption()).toMatch(/^Europe\/Madrid UTC\+[12]$/);
+		expect(zoneSaid()).toEqual(["1 time zone."]);
+		await press("Enter", zoneInput());
+		expect(server.changes).toEqual([
+			{
+				path: "/preferences",
+				body: {
+					revision: 4,
+					theme: "argus",
+					language: "en",
+					time_zone: "Europe/Madrid",
+				},
+			},
+		]);
+		expect(zoneInput().value).toMatch(/^Europe\/Madrid \(UTC\+[12]\)$/);
+		expect(zoneInput().getAttribute("aria-expanded")).toBe("false");
+		expect(allByRole("option")).toEqual([]);
+		expect(note("Time zone")).toBe("Saved");
+	});
+
+	it.each([["bogota"], ["BOGOTÁ"], ["utc-5"], ["america/bog"]])(
+		"finds America/Bogota with the search %s",
+		async (text) => {
+			await profile();
+			await type(zoneInput(), text);
+			expect(zoneOptions()).toContain("America/Bogota UTC-5");
+		},
+	);
+
+	it("finds a name with a space for its underscore, and each time zone of a region", async () => {
 		await profile();
-		await type(byRole("textbox", "Search time zones"), "bogo");
-		const values = Array.from(zoneSelect().options, (option) => option.value);
-		expect(values).toEqual(["", "UTC", "Asia/Kolkata", "America/Bogota"]);
-		expect(zoneSelect().value).toBe("Asia/Kolkata");
-		// A space finds the underscore of a name.
-		await type(byRole("textbox", "Search time zones"), "new york");
+		await type(zoneInput(), "new york");
+		expect(zoneOptions()).toContain("America/New_York UTC-5");
+		await type(zoneInput(), "europe");
+		const options = zoneOptions();
+		expect(options.length).toBeGreaterThan(20);
+		expect(options.every((text) => text.startsWith("Europe/"))).toBe(true);
+		expect(zoneSaid()).toEqual([`${options.length} time zones.`]);
+	});
+
+	it("moves the active option with the keyboard, and the focus stays in the input", async () => {
+		await profile();
+		const input = zoneInput();
+		await focus(input);
+		await type(input, "san");
+		const options = zoneOptions();
+		expect(options.length).toBeGreaterThan(3);
+		expect(activeOption()).toBe(options[0]);
+		await press("ArrowDown", input);
+		expect(activeOption()).toBe(options[1]);
+		await press("End", input);
+		expect(activeOption()).toBe(options.at(-1));
+		// Down on the last option goes to the first one, and Up on the first one to the last one.
+		await press("ArrowDown", input);
+		expect(activeOption()).toBe(options[0]);
+		await press("ArrowUp", input);
+		expect(activeOption()).toBe(options.at(-1));
+		await press("Home", input);
+		expect(activeOption()).toBe(options[0]);
 		expect(
-			Array.from(zoneSelect().options, (option) => option.value),
-		).toContain("America/New_York");
-		await type(byRole("textbox", "Search time zones"), "no such place");
-		// A polite live region says that the search found nothing.
-		const said = Array.from(
-			part("Time zone").querySelectorAll('[role="status"]'),
-			textOf,
+			allByRole("option").filter((option) =>
+				option.classList.contains("is-active"),
+			),
+		).toHaveLength(1);
+		expect(document.activeElement).toBe(input);
+	});
+
+	it("closes with Escape and shows the earlier choice again, and Down opens the list again", async () => {
+		const { server } = await profile();
+		const input = zoneInput();
+		await type(input, "Madrid");
+		await press("Escape", input);
+		expect(allByRole("option")).toEqual([]);
+		expect(input.value).toBe("Asia/Kolkata (UTC+5:30)");
+		expect(input.getAttribute("aria-expanded")).toBe("false");
+		expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+		// Enter on a closed list sends nothing.
+		await press("Enter", input);
+		expect(server.changes).toEqual([]);
+		await press("ArrowDown", input);
+		expect(zoneOptions().length).toBeGreaterThan(100);
+		expect(activeOption()).toMatch(/^Asia\/(Kolkata|Calcutta) /);
+	});
+
+	it("closes with Tab, and when the focus leaves, without a change", async () => {
+		const { server } = await profile();
+		const input = zoneInput();
+		await type(input, "Madrid");
+		await press("Tab", input);
+		expect(allByRole("option")).toEqual([]);
+		expect(input.value).toBe("Asia/Kolkata (UTC+5:30)");
+		await focus(input);
+		await type(input, "Madrid");
+		expect(zoneOptions()).toHaveLength(1);
+		await act(async () => {
+			input.blur();
+		});
+		await settle();
+		expect(allByRole("option")).toEqual([]);
+		expect(input.value).toBe("Asia/Kolkata (UTC+5:30)");
+		expect(server.changes).toEqual([]);
+	});
+
+	it("selects the option that a pointer presses, and keeps the focus in the input", async () => {
+		const { server } = await profile();
+		await focus(zoneInput());
+		await type(zoneInput(), "bogo");
+		const option = zoneOption("America/Bogota");
+		// The press must not take the focus from the input, or the list closes before the click.
+		const down = new MouseEvent("mousedown", {
+			bubbles: true,
+			cancelable: true,
+		});
+		option.dispatchEvent(down);
+		expect(down.defaultPrevented).toBe(true);
+		await pointerClick(option);
+		expect(server.changes[0]?.body).toMatchObject({
+			revision: 4,
+			time_zone: "America/Bogota",
+		});
+		expect(zoneInput().value).toBe("America/Bogota (UTC-5)");
+		expect(allByRole("option")).toEqual([]);
+		expect(document.activeElement).toBe(zoneInput());
+	});
+
+	it("says in the list and in a live region that a search has no match", async () => {
+		const { server } = await profile();
+		await type(zoneInput(), "No Such Place");
+		expect(allByRole("option")).toEqual([]);
+		expect(
+			textOf(part("Time zone").querySelector(".vw-zone-pop") as Element),
+		).toBe("No time zone matches «No Such Place».");
+		expect(zoneSaid()).toEqual(["No time zone matches «No Such Place»."]);
+		await press("Enter", zoneInput());
+		expect(server.changes).toEqual([]);
+		await type(zoneInput(), "bogo");
+		expect(zoneSaid()).toEqual(["1 time zone."]);
+		await press("Escape", zoneInput());
+		expect(zoneSaid()).toEqual([""]);
+	});
+
+	it("saves the device entry as no time zone, and UTC by its name", async () => {
+		const { server } = await profile();
+		await pickZone("same as");
+		expect(server.changes[0]?.body).toMatchObject({
+			revision: 4,
+			time_zone: null,
+		});
+		expect(zoneInput().value).toBe(`Same as this device (${DEVICE_ZONE})`);
+		await pickZone("utc");
+		expect(server.changes[1]?.body).toMatchObject({
+			revision: 5,
+			time_zone: "UTC",
+		});
+		expect(zoneInput().value).toBe("UTC");
+		// The selected value sends nothing.
+		await pickZone("utc");
+		expect(server.changes).toHaveLength(2);
+	});
+
+	it("returns to the earlier choice and says why when the save fails", async () => {
+		const { server } = await profile();
+		server.failAll({ kind: "offline" });
+		await pickZone("Madrid");
+		expect(server.changes).toHaveLength(1);
+		expect(zoneInput().value).toBe("Asia/Kolkata (UTC+5:30)");
+		expect(note("Time zone")).toBe(
+			"Not saved. You are offline. Nothing changed. Try again when you have a connection.",
 		);
-		expect(said).toContain("No time zone has this text.");
-		await type(byRole("textbox", "Search time zones"), "bogo");
-		expect(
-			Array.from(part("Time zone").querySelectorAll('[role="status"]'), textOf),
-		).not.toContain("No time zone has this text.");
+	});
+
+	it("closes an open list and sends nothing while the stored value is not known", async () => {
+		const { server, service } = await profile();
+		const held = gate();
+		server.onChange("/preferences", () => failed({ kind: "unknown" }));
+		server.onRead("/preferences", held.answer);
+		await focus(zoneInput());
+		expect(zoneOptions().length).toBeGreaterThan(100);
+		await pickZone("Madrid");
+		expect(server.changes).toHaveLength(1);
+		// The read of the stored value runs: the input is blocked and has no list.
+		expect(blocked(zoneInput())).toBe(true);
+		await pickZone("bogota");
+		await press("ArrowDown", zoneInput());
+		expect(allByRole("option")).toEqual([]);
+		expect(server.changes).toHaveLength(1);
+		await act(async () => held.open(service.value));
+		await settle();
+		expect(blocked(zoneInput())).toBe(false);
+		expect(zoneInput().value).toBe("Asia/Kolkata (UTC+5:30)");
+		// The list that the block closed does not open again by itself.
+		expect(allByRole("option")).toEqual([]);
+		expect(zoneInput().getAttribute("aria-expanded")).toBe("false");
+	});
+
+	it("shows the texts of the control in Spanish", async () => {
+		await profile({ ...STORED, language: "es" });
+		await type(zoneInput("Zona horaria"), "Madrid");
+		expect(byRole("listbox", "Zona horaria")).toBeTruthy();
+		const said = () =>
+			Array.from(
+				part("Zona horaria").querySelectorAll('.vw-zone [role="status"]'),
+				textOf,
+			);
+		expect(said()).toEqual(["1 zona horaria."]);
+		await type(zoneInput("Zona horaria"), "zzz");
+		expect(said()).toEqual(["Ninguna zona horaria coincide con «zzz»."]);
 	});
 
 	it("shows the time of an export in the time zone of the owner, below a title without UTC", async () => {
@@ -759,7 +1026,15 @@ describe("time zone of the profile", () => {
 		await mount("/owner/activity", { server });
 		expect(textOf(rowOf("40"))).toContain("2026-01-15 11:58");
 		await click(byRole("link", /^Profile/, byRole("navigation")));
-		expect(zoneSelect().value).toBe("Mars/Olympus_Mons");
+		expect(zoneInput().value).toBe("Mars/Olympus_Mons");
+		// The stored name stays in the list, so the owner sees what is selected.
+		await focus(zoneInput());
+		expect(zoneOptions().slice(0, 3)).toEqual([
+			`Same as this device (${DEVICE_ZONE})`,
+			"UTC",
+			"Mars/Olympus_Mons",
+		]);
+		expect(activeOption()).toBe("Mars/Olympus_Mons");
 		expect(textOf(part("Time zone"))).toContain(
 			"This browser does not know this time zone. It shows the device time.",
 		);
@@ -768,24 +1043,6 @@ describe("time zone of the profile", () => {
 	it("shows no such message for a time zone that the browser knows", async () => {
 		await profile();
 		expect(textOf(part("Time zone"))).not.toContain("does not know");
-	});
-
-	it("saves the selected time zone, and the device option as no time zone", async () => {
-		const { server } = await profile();
-		await choose(zoneSelect(), "America/Bogota");
-		expect(server.changes[0]?.body).toEqual({
-			revision: 4,
-			theme: "argus",
-			language: "en",
-			time_zone: "America/Bogota",
-		});
-		expect(note("Time zone")).toBe("Saved");
-		await choose(zoneSelect(), "");
-		expect(server.changes[1]?.body).toMatchObject({
-			revision: 5,
-			time_zone: null,
-		});
-		expect(zoneSelect().value).toBe("");
 	});
 
 	it("shows each time of another screen in the time zone of the owner, and names it one time", async () => {
@@ -887,6 +1144,10 @@ describe("device options of the profile", () => {
 		);
 		expect(STYLESHEET).toContain(
 			".vw-pref .vw-btn,.vw-pref :is(.vw-select,.vw-input){min-height:var(--vw-tap)}",
+		);
+		// An option of the time zone list is a touch target on a phone and on a touch screen.
+		expect(STYLESHEET).toMatch(
+			/@media \(pointer:coarse\),\(max-width:1050px\)\{[^@]*\.vw-zone-opt\{min-height:var\(--vw-tap\)\}/,
 		);
 		expect(STYLESHEET).toContain("--vw-tap:44px");
 	});
