@@ -25,6 +25,10 @@ export {
 	translate,
 } from "@ui/i18n";
 export {
+	type ClientFacts,
+	type ClientForm,
+	clientForm,
+	clientIcon,
 	ICON_NAMES,
 	ICON_PATHS,
 	type IconName,

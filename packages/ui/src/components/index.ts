@@ -6,6 +6,7 @@
 import { ACTIVITY_CSS } from "@ui/components/activity.css";
 import { AUTH_CSS } from "@ui/components/auth.css";
 import { DATA_CSS } from "@ui/components/data.css";
+import { LISTS_CSS } from "@ui/components/lists.css";
 import { OVERLAY_CSS } from "@ui/components/overlay.css";
 import { FALLBACKS_CSS, PRIMITIVES_CSS } from "@ui/components/primitives.css";
 import { SETTINGS_CSS } from "@ui/components/settings.css";
@@ -25,5 +26,6 @@ export const COMPONENTS_CSS = [
 	AUTH_CSS,
 	SETTINGS_CSS,
 	DATA_CSS,
+	LISTS_CSS,
 	FALLBACKS_CSS,
 ].join("\n");

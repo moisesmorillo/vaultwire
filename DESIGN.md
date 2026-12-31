@@ -201,8 +201,8 @@ The console has a fixed glass sidebar (`clamp(212px, 17.5vw, 274px)`) and one co
 
 | Width | Change |
 | --- | --- |
-| 1050 px and below | The sidebar becomes a drawer. A list with an inspector column becomes one column, and a detail opens as a dialog |
-| 700 px and below | Page padding 16 px, header 56 px, smaller headings, stat grids in two columns |
+| 1050 px and below | The sidebar becomes a drawer. A list with an inspector column becomes one column |
+| 700 px and below | Page padding 16 px, header 56 px, smaller headings, stat grids in two columns. A row table shows each row as a card of two lines, a metric row shows each metric as one line, and a detail window fills the screen |
 | 370 px and below | The smallest heading sizes |
 
 Some screens add 1180, 860, 740 and 480 px for their own grids. Where a control shows only on hover, a coarse pointer gets the rules of a narrow window.
@@ -212,6 +212,12 @@ The reviews of the first release measured each screen at 390, 430, 768, 834, 102
 ### Named Rules
 
 **The Stacked Table Rule.** On a phone a table uses `.vw-table--stack`. Each row becomes a block, the head stays for a screen reader only, and each cell names itself with `data-label`. Do not hide a column with `display: none` to make a table fit.
+
+**The Row Card Rule.** A list whose rows open a detail uses `.vw-table--rows`. A click on each part of a row opens its detail. The row is one Tab stop, and Enter opens the detail. The row keeps one real link for assistive technology, and a control inside the row does only its own action. On a phone each row is a card of two lines. Line 1 has the icon, the name and the end cell (`.vw-cell-end`), which holds the state. Line 2 has the facts (`.vw-fact`) in small text with a dot between two facts. No label shows before a cell. The head and a hidden label in each cell (`.vw-cell-label`) stay for a screen reader. Do not remove a column on a phone.
+
+**The Detail Window Rule.** The detail of a list row opens in a modal window (`.vw-dialog--detail`), not in a column beside the list. On a desktop the window is wide and in the center. On a phone it fills the screen. Escape and a click on the backdrop close it, and the focus goes back to the row. The URL keeps the open item.
+
+**The Shared Edge Rule.** A metric row above a table starts each metric at the text edge of the table cells. The metrics, the paging control and the cells use the `cell-x` token for that edge.
 
 **The Whole Word Rule.** A table cell breaks between words (`overflow-wrap: break-word`). Only an identifier breaks at any character: `code`, `.vw-wrap` and the small line of `.vw-cell-main`. A table button does not wrap.
 
@@ -272,12 +278,15 @@ Quiet by default: a plain button has no fill and no border.
 
 - **Table** (`.vw-table`): no outer border. Hairline between rows, head text at 13 px in `muted`, a selected row on `wash`.
 - **Stat** (`.vw-stat`): a label and a value of 22 px in a grid with a hairline above and below. It is not a card.
-- **Inspector** (`.vw-inspector`): the detail column beside a list, sticky, on `panel`.
+- **Row table** (`.vw-table--rows`): the table of a list. See the Row Card Rule.
+- **Metric row** (`.vw-metrics`): the facts above a table. Each metric has a label, a value of 22 px and a short note. A date shows its age as the value and the exact time as the note. Help text shows on request, with the pointer, the focus or a touch (`.vw-tip`). It is a quiet row with a hairline above and below, not a grid of cards. On a phone each metric is one line, with the label at the left and the value at the right.
+- **Paging control** (`.vw-paging`): "Previous", "Next" and the row count of a page (50 or 100). A direction without a page shows as a blocked button.
+- **Inspector** (`.vw-inspector`): a detail column beside a list, sticky, on `panel`. The console lists do not use it: see the Detail Window Rule.
 - **State** (`.vw-state`) and **empty line** (`.vw-empty`): the loading, empty and error forms of a screen.
 
 ### Layers
 
-- **Dialog** (`.vw-dialog`): 490 px wide, or 760 px with `--wide`, at most 94 percent of the window.
+- **Dialog** (`.vw-dialog`): 490 px wide, or 760 px with `--wide`, at most 94 percent of the window. The `--detail` form is 980 px wide, with a head that stays and a body that scrolls, and it fills the screen of a phone.
 - **Toast** (`.vw-toast`): fill `fg`, text `bg`, at the bottom center, above the safe area.
 
 ### Navigation
@@ -312,8 +321,9 @@ The plugin keeps the native Obsidian settings rows. The scope keeps the system o
 
 - **Do** read each color through a `--vw-` token.
 - **Do** give each control a target of 44 px on a touch device and a visible focus ring.
-- **Do** use `.vw-table--stack` with `data-label` cells for a table on a phone.
-- **Do** open a detail as a dialog at 1050 px and below, and beside the list above it.
+- **Do** use `.vw-table--rows` for a list whose rows open a detail, and `.vw-table--stack` with `data-label` cells for another table on a phone.
+- **Do** open the detail of a list row in the detail window at each width.
+- **Do** select the icon of a client with `clientIcon`, so a client has one icon on each surface.
 - **Do** name the target in the confirmation of a destructive action, and use `.vw-btn--danger` for it.
 - **Do** make Deny the default action of a consent page, and leave the delete permission clear at the start.
 - **Do** show a path with each hidden character and each lost space as a visible code.
