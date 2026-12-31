@@ -97,7 +97,7 @@ The source of each value in this document is `packages/ui` (package `@vaultwire/
 
 Vaultwire is an instrument that one expert owner reads. It shows the state of a vault and of each client that touches it. The surfaces are dark glass on a plain page, with thin hairlines and one accent color.
 
-Color marks a state or a selection. It does not decorate. The owner rejected a generic dashboard look. The system has no grid of identical cards, no tag-style label above a heading and no row of badges.
+Color marks a state or a selection. It does not decorate. The owner rejected a generic dashboard look. The system has no grid of identical cards as a page structure, no tag-style label above a heading and no row of badges.
 
 Three surfaces use the same tokens:
 
@@ -202,7 +202,7 @@ The console has a fixed glass sidebar (`clamp(212px, 17.5vw, 274px)`) and one co
 | Width | Change |
 | --- | --- |
 | 1050 px and below | The sidebar becomes a drawer |
-| 700 px and below | Page padding 16 px, header 56 px, smaller headings, stat grids in two columns. A row table shows each row as a card of two lines, a metric row shows its metrics in one row of equal columns, and a detail window fills the screen |
+| 700 px and below | Page padding 16 px, header 56 px, smaller headings, stat grids in two columns. A row table shows each row as a card of two lines, a metric group shows two cards in each row, and a detail window fills the screen |
 | 370 px and below | The smallest heading sizes |
 
 Some screens add 1180, 860, 740 and 480 px for their own grids. Where a control shows only on hover, a coarse pointer gets the rules of a narrow window.
@@ -217,7 +217,7 @@ The reviews of the first release measured each screen at 390, 430, 768, 834, 102
 
 **The Detail Window Rule.** The detail of a list row opens in a modal window (`.vw-dialog--detail`), not in a column beside the list. On a desktop the window is wide and in the center. On a phone it fills the screen. Escape and a click on the backdrop close it, and the focus goes back to the row. The URL keeps the open item.
 
-**The Shared Edge Rule.** A metric row above a table starts each metric at the text edge of the table cells. The metrics, the paging control and the cells use the `cell-x` token for that edge.
+**The Metric Card Rule.** The metrics above a table are a group of cards of equal width and equal height (`.vw-metrics`). The group does not share a rule with the table. A note about the scope of the metrics is the caption of the group. The paging control and the table cells use the `cell-x` token for their text edge.
 
 **The Whole Word Rule.** A table cell breaks between words (`overflow-wrap: break-word`). Only an identifier breaks at any character: `code`, `.vw-wrap` and the small line of `.vw-cell-main`. A table button does not wrap.
 
@@ -279,7 +279,7 @@ Quiet by default: a plain button has no fill and no border.
 - **Table** (`.vw-table`): no outer border. Hairline between rows, head text at 13 px in `muted`, a selected row on `wash`.
 - **Stat** (`.vw-stat`): a label and a value of 22 px in a grid with a hairline above and below. It is not a card.
 - **Row table** (`.vw-table--rows`): the table of a list. See the Row Card Rule.
-- **Metric row** (`.vw-metrics`): the facts above a table. Each metric has a label, a value of 22 px and a short note. A date shows its age as the value and the exact time as the note. Help text shows on request, with the pointer, the focus or a touch (`.vw-tip`). It is a quiet row with a hairline above and below, not a grid of cards. On a phone the metrics share one row of equal columns, with a small label above the value. A metric can have a short label for that row. The help text of a phone shows below the complete row, so it covers no help button.
+- **Metric cards** (`.vw-metrics` in `.vw-metric-group`): the facts above a table. Each metric is a card with the `wash` surface, a hairline border and the `md` radius. It has a label, a value of 20 px and a short note. A date shows its age as the value and the exact time as the note. Help text shows on request, with the pointer, the focus or a touch (`.vw-tip`). A wide window shows the cards in one row of equal columns. A phone shows two cards in each row, and a last card alone takes the complete row. A metric can have a short label for a phone. The help text of a phone shows below the complete group, so it covers no help button. A card has no shadow, no gradient, no icon and no accent color. A caption (`.vw-metric-caption`) below the cards says what they count.
 - **Paging control** (`.vw-paging`): "Previous", "Next" and the row count of a page (50 or 100). A direction without a page shows as a blocked button. On a phone the row count has its own line, so the two buttons stay on one line. After a step, the screen heading has the focus.
 - **State** (`.vw-state`) and **empty line** (`.vw-empty`): the loading, empty and error forms of a screen.
 
@@ -336,7 +336,7 @@ The plugin keeps the native Obsidian settings rows. The scope keeps the system o
 - **Do not** put a color literal in a component style.
 - **Do not** use `overflow-wrap: anywhere` on a table cell.
 - **Do not** hide a table column on a phone to make the table fit.
-- **Do not** build a grid of identical cards, put a tag-style label above a heading, or line up many badges.
+- **Do not** build a grid of identical cards as a page structure, put a tag-style label above a heading, or line up many badges.
 - **Do not** use a blurred color glow, a color halo or a gradient page background.
 - **Do not** put a colored divider on one side of a row or a card.
 - **Do not** lower the opacity of text to show a state. Use a state color.

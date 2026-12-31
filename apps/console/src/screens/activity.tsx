@@ -913,6 +913,7 @@ function Feed(props: FeedProps): JSX.Element {
 				<>
 					<Metrics
 						label={translator.t("common.pageTotals")}
+						caption={translator.t("common.pageTotals")}
 						metrics={[
 							{
 								label: translator.t("activity.list"),
@@ -932,7 +933,6 @@ function Feed(props: FeedProps): JSX.Element {
 							),
 						]}
 					/>
-					<p class="vw-note">{translator.t("common.pageTotals")}</p>
 					<TableArea plain label={translator.t("activity.list")}>
 						<table class="vw-table vw-table--rows">
 							<thead>

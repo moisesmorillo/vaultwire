@@ -663,6 +663,7 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 						<>
 							<Metrics
 								label={translator.t("common.pageTotals")}
+								caption={translator.t("common.pageTotals")}
 								metrics={[
 									{
 										label: translator.t("clients.total.active"),
@@ -687,7 +688,6 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 									},
 								]}
 							/>
-							<p class="vw-note">{translator.t("common.pageTotals")}</p>
 							{list.clients.length === 0 ? (
 								<p class="vw-empty">{translator.t("clients.empty")}</p>
 							) : (
