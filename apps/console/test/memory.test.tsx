@@ -2,6 +2,7 @@ import { createTranslator } from "@console/i18n";
 import {
 	issueText,
 	parseBudgetCount,
+	projectMatches,
 	targetFacts,
 } from "@console/screens/memory";
 import { memory, PROJECT_A, PROJECT_B } from "@console/test-fixtures/data";
@@ -9,11 +10,13 @@ import {
 	allByRole,
 	blocked,
 	byRole,
+	cellText,
 	click,
 	mainText,
 	mount,
 	nameOf,
 	press,
+	rowOf,
 	settle,
 	textOf,
 	type,
@@ -35,7 +38,7 @@ afterEach(() => {
 
 /** Mount the memory screen at one tab, with an optional change of the state. */
 async function open(
-	tab: "Projects" | "Machines" | "Semantic recall" | "Health",
+	tab: "Projects" | "Import (3)" | "Machines" | "Semantic recall" | "Health",
 	change?: (view: OwnerApiMemory) => void,
 	server: FakeServer = fakeServer(),
 ) {
@@ -54,68 +57,86 @@ function panel(): HTMLElement {
 	return document.querySelector('[role="tabpanel"]') as HTMLElement;
 }
 
-/** Texts of the cells of each row. */
+/** Texts of the cells of each row, as a wide window shows them. */
 function rows(): string[][] {
 	return allByRole("row").map((row) =>
-		Array.from(row.children, (cell) => textOf(cell)),
+		Array.from(row.children, (cell) => cellText(cell)),
 	);
 }
 
+/** Name of the first project of the fixture. */
+const ALPHA = "github.com/example/alpha";
+/** Name of the second project of the fixture. */
+const BETA = "github.com/example/beta";
+
+/** Open the action menu of one project row. */
+async function menuOf(path: string): Promise<HTMLElement> {
+	await click(byRole("button", `Actions: ${path}`));
+	return byRole("menu", `Actions: ${path}`);
+}
+
+/** Select one action in the menu of one project row. */
+async function pick(path: string, action: string): Promise<void> {
+	await click(byRole("menuitem", action, await menuOf(path)));
+}
+
+/** Names of the actions in the menu of one project row. The menu closes again. */
+async function actionsOf(path: string): Promise<string[]> {
+	const names = allByRole("menuitem", undefined, await menuOf(path)).map(
+		(item) => nameOf(item),
+	);
+	await press("Escape", document.activeElement as HTMLElement);
+	return names;
+}
+
 describe("memory screen", () => {
-	it("links to the memories of each project and to general memory", async () => {
+	it("has one project list, and no row of project buttons above it", async () => {
 		await mount("/owner/memory");
 		expect(byRole("heading", "Memory").tagName).toBe("H1");
 		expect(mainText()).toContain(
 			"Projects, machines and limits of agent memory.",
 		);
-		const part = byRole("heading", "Memories").closest(
-			"section",
-		) as HTMLElement;
-		expect(part.textContent).toContain("Read what agents learned.");
+		expect(allByRole("heading", "Memories")).toHaveLength(0);
+		expect(document.querySelector(".vw-links")).toBe(null);
+		// Each scope is one row with one real link: general memory first, then each project.
 		expect(
-			allByRole("link", undefined, part).map((link) => [
-				link.textContent,
-				link.getAttribute("href"),
-			]),
+			allByRole("row").map((row) => {
+				const link = byRole("link", undefined, row);
+				return [row.dataset.row, link.textContent, link.getAttribute("href")];
+			}),
 		).toEqual([
-			["github.com/example/alpha", `/owner/memory/records?scope=${PROJECT_A}`],
-			["github.com/example/beta", `/owner/memory/records?scope=${PROJECT_B}`],
-			["General memory", "/owner/memory/records?scope=general"],
+			["general", "General memory", "/owner/memory/records?scope=general"],
+			[PROJECT_A, ALPHA, `/owner/memory/records?scope=${PROJECT_A}`],
+			[PROJECT_B, BETA, `/owner/memory/records?scope=${PROJECT_B}`],
 		]);
 	});
 
-	it("links to the staged import items of a project, with their count", async () => {
+	it.each([
+		["general", "/owner/memory/records?scope=general"],
+		[PROJECT_A, `/owner/memory/records?scope=${PROJECT_A}`],
+	])("opens the memories of %s for a click on its row", async (id, url) => {
 		await mount("/owner/memory");
-		const part = byRole("heading", "Import").closest("section") as HTMLElement;
-		expect(part.textContent).toContain(
-			"Review staged items before publication.",
-		);
-		const link = byRole("link", "github.com/example/alpha (3 items)", part);
-		await click(link);
-		expect(location.pathname + location.search).toBe(
-			`/owner/memory/import?project=${PROJECT_A}`,
-		);
+		// The click is on a cell and not on the link, so the whole row is the target.
+		await click(rowOf(id).lastElementChild as HTMLElement);
+		expect(location.pathname + location.search).toBe(url);
+		expect(byRole("heading", "Memories").tagName).toBe("H1");
 	});
 
-	it("hides the import section when no item is staged", async () => {
-		await open("Projects", (view) => {
-			view.imports = {};
-		});
-		expect(allByRole("heading", "Import")).toHaveLength(0);
+	it("opens the memories of a row with Enter, and the row is one Tab stop", async () => {
+		await mount("/owner/memory");
+		const row = rowOf(PROJECT_B);
+		expect(row.tabIndex).toBe(0);
+		expect(byRole("link", undefined, row).tabIndex).toBe(-1);
+		await press("Enter", row);
+		expect(location.search).toBe(`?scope=${PROJECT_B}`);
 	});
 
-	it("counts one staged item in the singular", async () => {
-		await open("Projects", (view) => {
-			view.imports = { [PROJECT_A]: 1 };
-		});
-		expect(byRole("link", "github.com/example/alpha (1 item)")).toBeTruthy();
-	});
-
-	it("has four sections as tabs that the arrow keys move between", async () => {
+	it("has five sections as tabs that the arrow keys move between", async () => {
 		await mount("/owner/memory");
 		const tabs = allByRole("tab");
 		expect(tabs.map((tab) => tab.textContent)).toEqual([
 			"Projects",
+			"Import (3)",
 			"Machines",
 			"Semantic recall",
 			"Health",
@@ -125,18 +146,222 @@ describe("memory screen", () => {
 			"false",
 			"false",
 			"false",
+			"false",
 		]);
-		expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1, -1]);
+		expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1, -1, -1]);
 		expect(panel().getAttribute("aria-labelledby")).toBe(tabs[0]?.id);
 		(tabs[0] as HTMLElement).focus();
 		await press("ArrowRight", tabs[0] as HTMLElement);
-		expect(document.activeElement).toBe(byRole("tab", "Machines"));
-		expect(byRole("tab", "Machines").getAttribute("aria-selected")).toBe(
+		expect(document.activeElement).toBe(byRole("tab", "Import (3)"));
+		expect(byRole("tab", "Import (3)").getAttribute("aria-selected")).toBe(
 			"true",
 		);
-		await press("ArrowLeft", byRole("tab", "Machines"));
+		await press("ArrowLeft", byRole("tab", "Import (3)"));
 		await press("ArrowLeft", byRole("tab", "Projects"));
 		expect(byRole("tab", "Health").getAttribute("aria-selected")).toBe("true");
+	});
+
+	it("keeps the section in the URL, and replaces the history entry", async () => {
+		await mount("/owner/memory");
+		const entries = history.length;
+		await click(byRole("tab", "Machines"));
+		expect(location.pathname + location.search).toBe(
+			"/owner/memory?tab=machines",
+		);
+		await click(byRole("tab", "Projects"));
+		expect(location.pathname + location.search).toBe("/owner/memory");
+		expect(history.length).toBe(entries);
+		await mount("/owner/memory?tab=health");
+		expect(byRole("tab", "Health").getAttribute("aria-selected")).toBe("true");
+	});
+
+	it("explains alias, staged and general memory in plain words where they first show", async () => {
+		await mount("/owner/memory");
+		const totals = document.querySelector(".vw-metrics") as HTMLElement;
+		expect(totals.getAttribute("aria-label")).toBe("Memory totals");
+		expect(
+			Array.from(totals.querySelectorAll(".vw-metric"), (metric) => [
+				// The name of a metric is the first text of its term, before the help button.
+				metric.querySelector("dt")?.firstChild?.textContent,
+				textOf(metric.querySelector(".vw-metric-value") as Element),
+			]),
+		).toEqual([
+			["Projects", "2"],
+			["Aliases", "2"],
+			["Staged items", "3"],
+		]);
+		/** Give the help text that a help button describes. */
+		const help = (name: string) => {
+			const id = byRole("button", `About: ${name}`).getAttribute(
+				"aria-describedby",
+			);
+			return document.getElementById(id ?? "")?.textContent;
+		};
+		expect(help("Aliases")).toBe(
+			"An alias is one address of a repository. A project can have more than one, for example after a rename. Agents find the project by each active alias.",
+		);
+		expect(help("Staged items")).toBe(
+			"A staged item is a memory that an agent brought from another tool. It is not memory yet: agents do not read it before you publish it.",
+		);
+		expect(help("General memory")).toBe(
+			"General memory holds what applies to each project. Each agent with memory reads it, in each project.",
+		);
+		// The help button is in the row of general memory, and a click on it opens no memories.
+		await click(byRole("button", "About: General memory", rowOf("general")));
+		expect(location.pathname).toBe("/owner/memory");
+	});
+});
+
+describe("memory import section", () => {
+	it("is a tab that always exists, also when no item is staged", async () => {
+		await open("Projects", (view) => {
+			view.imports = {};
+		});
+		const tab = byRole("tab", "Import");
+		await click(tab);
+		expect(location.search).toBe("?tab=import");
+		expect(panel().textContent).toContain(
+			"Import brings the memories of another tool into Vaultwire. An agent stages each memory for one project.",
+		);
+		expect(byRole("heading", "Staged items", panel())).toBeTruthy();
+		expect(panel().textContent).toContain("No staged items.");
+		expect(panel().textContent).toContain(
+			"To import, ask an agent that has the Vaultwire memory plugin to import the memory of another tool. Its items then wait here for your review. An item that you do not publish expires.",
+		);
+		expect(allByRole("row")).toHaveLength(0);
+	});
+
+	it("lists each project with staged items, and a click on the row opens them", async () => {
+		await mount("/owner/memory?tab=import");
+		expect(byRole("tab", "Import (3)").getAttribute("aria-selected")).toBe(
+			"true",
+		);
+		expect(rows()).toEqual([[ALPHA, "3"]]);
+		const row = rowOf(`import:${PROJECT_A}`);
+		expect(byRole("link", ALPHA, row).getAttribute("href")).toBe(
+			`/owner/memory/import?project=${PROJECT_A}`,
+		);
+		expect(textOf(row)).toContain("3 staged items");
+		await click(row.lastElementChild as HTMLElement);
+		expect(location.pathname + location.search).toBe(
+			`/owner/memory/import?project=${PROJECT_A}`,
+		);
+		// The import screen returns to this section.
+		await click(
+			byRole(
+				"link",
+				"Memory",
+				document.getElementById("vw-main") as HTMLElement,
+			),
+		);
+		expect(location.pathname + location.search).toBe(
+			"/owner/memory?tab=import",
+		);
+	});
+
+	it("counts one staged item in the singular, and shows the id of a project that the list does not have", async () => {
+		await open("Import (3)", (view) => {
+			view.imports = { [PROJECT_A]: 1, ["e".repeat(32)]: 2 };
+		});
+		expect(textOf(rowOf(`import:${PROJECT_A}`))).toContain("1 staged item");
+		expect(rows()).toEqual([
+			[ALPHA, "1"],
+			["e".repeat(32), "2"],
+		]);
+	});
+
+	it("explains staged where the section shows it", async () => {
+		await mount("/owner/memory?tab=import");
+		const button = byRole("button", "About: Staged items", panel());
+		expect(
+			document.getElementById(button.getAttribute("aria-describedby") ?? "")
+				?.textContent,
+		).toContain("It is not memory yet");
+	});
+});
+
+describe("memory project search", () => {
+	it("filters the list by project name or alias, in the browser", async () => {
+		const { server } = await mount("/owner/memory");
+		const reads = server.reads.length;
+		const search = byRole("textbox", "Search by project or alias");
+		await type(search, "ALPHA-old");
+		expect(allByRole("row").map((row) => row.dataset.row)).toEqual([PROJECT_A]);
+		// A screen reader hears the count of the rows that stay.
+		expect(panel().querySelector("[aria-live=polite]")?.textContent).toBe(
+			"The list shows 1 of 2 projects.",
+		);
+		await type(search, "beta");
+		expect(allByRole("row").map((row) => row.dataset.row)).toEqual([PROJECT_B]);
+		await type(search, "general");
+		expect(allByRole("row").map((row) => row.dataset.row)).toEqual(["general"]);
+		await type(search, "");
+		expect(allByRole("row")).toHaveLength(3);
+		// The read gives each project, so a search sends no request.
+		expect(server.reads.length).toBe(reads);
+	});
+
+	it("says when no project matches", async () => {
+		await mount("/owner/memory");
+		await type(byRole("textbox", "Search by project or alias"), "no such");
+		expect(allByRole("row")).toHaveLength(0);
+		expect(panel().textContent).toContain("No project matches this search.");
+	});
+
+	it("matches a name, an id and an alias without a difference of letter case", () => {
+		const [alpha] = memory().state.projects;
+		if (!alpha) throw new Error("The fixture has a project");
+		for (const text of ["", "  ", "Example/ALPHA", PROJECT_A, "alpha-old"])
+			expect(projectMatches(alpha, text), text).toBe(true);
+		expect(projectMatches(alpha, "beta")).toBe(false);
+	});
+});
+
+describe("memory row menu", () => {
+	it("holds the actions of a row behind one button", async () => {
+		await mount("/owner/memory");
+		// No action is a button of its own in the list.
+		expect(
+			allByRole("button", undefined, panel())
+				.filter((button) => button.closest("tbody") !== null)
+				.map((button) => nameOf(button)),
+		).toEqual([
+			"About: General memory",
+			`Actions: ${ALPHA}`,
+			`Actions: ${BETA}`,
+		]);
+		const button = byRole("button", `Actions: ${ALPHA}`);
+		expect(button.getAttribute("aria-haspopup")).toBe("menu");
+		expect(button.getAttribute("aria-expanded")).toBe("false");
+		const menu = await menuOf(ALPHA);
+		expect(button.getAttribute("aria-expanded")).toBe("true");
+		const items = allByRole("menuitem", undefined, menu);
+		expect(items.map((item) => nameOf(item))).toEqual([
+			"Suspend",
+			`Withdraw ${ALPHA}`,
+		]);
+		// The first action has the focus, and the arrow keys move between the actions.
+		expect(document.activeElement).toBe(items[0]);
+		await press("ArrowDown", items[0] as HTMLElement);
+		expect(document.activeElement).toBe(items[1]);
+		await press("ArrowDown", items[1] as HTMLElement);
+		expect(document.activeElement).toBe(items[0]);
+		await press("End", items[0] as HTMLElement);
+		expect(document.activeElement).toBe(items[1]);
+		await press("Escape", items[1] as HTMLElement);
+		expect(allByRole("menu")).toHaveLength(0);
+		expect(document.activeElement).toBe(button);
+		// A click on the menu button does not open the memories of the row.
+		expect(location.pathname).toBe("/owner/memory");
+	});
+
+	it("closes for a press outside the menu", async () => {
+		await mount("/owner/memory");
+		await menuOf(ALPHA);
+		await press("ArrowDown");
+		document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+		await settle();
+		expect(allByRole("menu")).toHaveLength(0);
 	});
 });
 
@@ -146,15 +371,29 @@ describe("memory projects", () => {
 		expect(panel().textContent).toContain(
 			"A suspended project stops all its grants.",
 		);
-		expect(rows().map((row) => row.slice(0, 4))).toEqual([
+		expect(rows().slice(1)).toEqual([
 			[
 				`github.com/example/alpha ${PROJECT_A}`,
 				"active",
 				"1",
-				"github.com/example/alpha active Withdraw github.com/example/alpha-old withdrawn",
+				"2 aliases github.com/example/alpha github.com/example/alpha-old withdrawn",
+				"",
 			],
-			[`github.com/example/beta ${PROJECT_B}`, "suspended", "0", ""],
+			[
+				`github.com/example/beta ${PROJECT_B}`,
+				"suspended",
+				"0",
+				"0 aliases",
+				"",
+			],
 		]);
+		// The aliases are folded under their count, and the count is what a phone shows.
+		const fold = rowOf(PROJECT_A).querySelector(
+			"details",
+		) as HTMLDetailsElement;
+		expect(fold.open).toBe(false);
+		expect(textOf(fold.querySelector("summary") as Element)).toBe("2 aliases");
+		expect(textOf(rowOf(PROJECT_A))).toContain("1 grant");
 	});
 
 	it("says when no project exists", async () => {
@@ -162,12 +401,14 @@ describe("memory projects", () => {
 			view.state.projects = [];
 		});
 		expect(panel().textContent).toContain("No memory projects.");
+		// General memory needs no project.
+		expect(allByRole("row").map((row) => row.dataset.row)).toEqual(["general"]);
 	});
 
 	it("suspends an active project without a confirmation, with the revision that the screen shows", async () => {
 		const { server } = await open("Projects");
 		const reads = server.reads.length;
-		await click(byRole("button", "Suspend: github.com/example/alpha"));
+		await pick(ALPHA, "Suspend");
 		expect(allByRole("dialog")).toHaveLength(0);
 		expect(server.changes).toEqual([
 			{
@@ -189,7 +430,7 @@ describe("memory projects", () => {
 
 	it("resumes a suspended project", async () => {
 		const { server } = await open("Projects");
-		await click(byRole("button", "Resume: github.com/example/beta"));
+		await pick(BETA, "Resume");
 		expect(server.changes[0]?.body).toMatchObject({
 			action: {
 				action: "set_project_state",
@@ -202,10 +443,9 @@ describe("memory projects", () => {
 
 	it("offers Delete only for a project without grants, and asks first", async () => {
 		const { server } = await open("Projects");
-		expect(
-			allByRole("button", /^Delete/).map((button) => nameOf(button)),
-		).toEqual(["Delete: github.com/example/beta"]);
-		await click(byRole("button", "Delete: github.com/example/beta"));
+		expect(await actionsOf(ALPHA)).not.toContain("Delete");
+		expect(await actionsOf(BETA)).toEqual(["Resume", "Delete"]);
+		await pick(BETA, "Delete");
 		const dialog = byRole("dialog", "Delete github.com/example/beta?");
 		expect(dialog.textContent).toContain(
 			"Delete github.com/example/beta and its aliases. You cannot undo this action.",
@@ -228,7 +468,7 @@ describe("memory projects", () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => refused("project_in_use", 409));
 		await open("Projects", undefined, server);
-		await click(byRole("button", "Delete: github.com/example/beta"));
+		await pick(BETA, "Delete");
 		await click(byRole("button", "Confirm: delete"));
 		expect(byRole("alert", undefined, byRole("dialog")).textContent).toBe(
 			"The project has a live grant, an open conflict or memory records. Revoke its machines and resolve its conflicts first. A project with memory records cannot be deleted yet.",
@@ -237,8 +477,13 @@ describe("memory projects", () => {
 
 	it("offers Withdraw only for an active alias, and asks first", async () => {
 		const { server } = await open("Projects");
-		expect(allByRole("button", /^Withdraw/)).toHaveLength(1);
-		await click(byRole("button", "Withdraw github.com/example/alpha"));
+		// The withdrawn alias of alpha has no action, and beta has no alias.
+		expect(
+			[...(await actionsOf(ALPHA)), ...(await actionsOf(BETA))].filter((name) =>
+				name.startsWith("Withdraw"),
+			),
+		).toEqual([`Withdraw ${ALPHA}`]);
+		await pick(ALPHA, `Withdraw ${ALPHA}`);
 		const dialog = byRole("dialog", "Withdraw github.com/example/alpha?");
 		expect(dialog.textContent).toContain(
 			"Withdraw github.com/example/alpha from github.com/example/alpha. Grants pinned to this alias stop.",
@@ -257,7 +502,7 @@ describe("memory projects", () => {
 
 	it("sends nothing when the owner cancels a confirmation", async () => {
 		const { server } = await open("Projects");
-		await click(byRole("button", "Withdraw github.com/example/alpha"));
+		await pick(ALPHA, `Withdraw ${ALPHA}`);
 		await click(byRole("button", "Cancel"));
 		expect(allByRole("dialog")).toHaveLength(0);
 		expect(server.changes).toEqual([]);
@@ -280,7 +525,7 @@ describe("memory projects", () => {
 			server.onChange("/memory/actions", () => refused(code, status));
 			await open("Projects", undefined, server);
 			const reads = server.reads.length;
-			await click(byRole("button", "Suspend: github.com/example/alpha"));
+			await pick(ALPHA, "Suspend");
 			expect(byRole("alert").textContent).toBe(text);
 			// A refusal often means that another tab changed the state.
 			expect(server.reads.slice(reads)).toEqual(["/memory"]);
@@ -299,8 +544,8 @@ describe("memory projects", () => {
 			return refused("stale_revision", 412);
 		});
 		await open("Projects", undefined, server);
-		await click(byRole("button", "Suspend: github.com/example/alpha"));
-		await click(byRole("button", "Suspend: github.com/example/alpha"));
+		await pick(ALPHA, "Suspend");
+		await pick(ALPHA, "Suspend");
 		expect(
 			server.changes.map(
 				(change) =>
@@ -316,14 +561,14 @@ describe("memory projects", () => {
 		const held = gate();
 		server.onChange("/memory/actions", held.answer);
 		await open("Projects", undefined, server);
-		const button = byRole(
-			"button",
-			"Suspend: github.com/example/alpha",
-		) as HTMLButtonElement;
-		await click(button);
-		expect(blocked(button)).toBe(true);
-		await click(button);
-		await click(byRole("button", "Resume: github.com/example/beta"));
+		await pick(ALPHA, "Suspend");
+		// While the action runs, no menu opens, so no second action can start.
+		for (const path of [ALPHA, BETA]) {
+			const button = byRole("button", `Actions: ${path}`);
+			expect(blocked(button)).toBe(true);
+			await click(button);
+			expect(allByRole("menu")).toHaveLength(0);
+		}
 		expect(server.changes).toHaveLength(1);
 		held.open({ owner_revision: 8 });
 		await settle();
@@ -333,7 +578,7 @@ describe("memory projects", () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => failed({ kind: "offline" }));
 		await open("Projects", undefined, server);
-		await click(byRole("button", "Suspend: github.com/example/alpha"));
+		await pick(ALPHA, "Suspend");
 		const alert = byRole("alert").textContent;
 		expect(alert).toContain(
 			"The console did not get the result of this change. The change is possibly complete.",
@@ -345,7 +590,7 @@ describe("memory projects", () => {
 		const server = fakeServer();
 		await open("Projects", undefined, server);
 		server.failAll({ kind: "offline" });
-		await click(byRole("button", "Suspend: github.com/example/alpha"));
+		await pick(ALPHA, "Suspend");
 		expect(byRole("alert").textContent).toBe(
 			"You are offline. Nothing changed. Try again.",
 		);
@@ -752,20 +997,18 @@ function movedState(): OwnerApiMemory {
 	return next;
 }
 
-/** Each confirmation of the memory screen: its tab, its opener, its confirm button and its action. */
+/**
+ * Each confirmation of the memory screen: its tab, its opener, its confirm button and its action.
+ * The opener of a project confirmation is the row of the project and the action in its menu.
+ */
 const CONFIRMATIONS = [
 	[
 		"Projects",
-		"Withdraw github.com/example/alpha",
+		`${ALPHA} > Withdraw ${ALPHA}`,
 		"Confirm: withdraw",
 		"withdraw_alias",
 	],
-	[
-		"Projects",
-		"Delete: github.com/example/beta",
-		"Confirm: delete",
-		"delete_project",
-	],
+	["Projects", `${BETA} > Delete`, "Confirm: delete", "delete_project"],
 	[
 		"Machines",
 		"Revoke client Research agent",
@@ -773,6 +1016,13 @@ const CONFIRMATIONS = [
 		"revoke_client",
 	],
 ] as const;
+
+/** Open one confirmation of {@link CONFIRMATIONS}. */
+async function openConfirmation(opener: string): Promise<void> {
+	const [path, action] = opener.split(" > ");
+	if (path && action) await pick(path, action);
+	else await click(byRole("button", opener));
+}
 
 describe.each(CONFIRMATIONS)(
 	"memory confirmation of %s: %s",
@@ -787,7 +1037,7 @@ describe.each(CONFIRMATIONS)(
 					: refused("stale_revision", 412),
 			);
 			await open(tab, undefined, server);
-			await click(byRole("button", opener));
+			await openConfirmation(opener);
 			// Another place changes the state. This screen did not read it yet.
 			server.onRead("/memory", movedState());
 			await click(byRole("button", confirm));
@@ -818,7 +1068,7 @@ describe.each(CONFIRMATIONS)(
 				pollInterval: 40,
 			});
 			if (tab !== "Projects") await click(byRole("tab", tab));
-			await click(byRole("button", opener));
+			await openConfirmation(opener);
 			expect(byRole("button", confirm)).toBeTruthy();
 			server.onRead("/memory", movedState());
 			await poll();
@@ -836,7 +1086,7 @@ describe.each(CONFIRMATIONS)(
 				pollInterval: 40,
 			});
 			if (tab !== "Projects") await click(byRole("tab", tab));
-			await click(byRole("button", opener));
+			await openConfirmation(opener);
 			await poll();
 			await click(byRole("button", confirm));
 			expect(sentRevisions(server)).toEqual([7]);
@@ -933,7 +1183,7 @@ describe("memory confirmation", () => {
 			server,
 			pollInterval: 40,
 		});
-		await click(byRole("button", "Withdraw github.com/example/alpha"));
+		await pick(ALPHA, `Withdraw ${ALPHA}`);
 		expect(textOf(byRole("dialog"))).toContain(
 			"Withdraw github.com/example/alpha from github.com/example/alpha.",
 		);
@@ -943,7 +1193,7 @@ describe("memory confirmation", () => {
 			allByRole("button", "Close", byRole("dialog"))[0] as HTMLElement,
 		);
 		// The new dialog names the project that the alias belongs to now.
-		await click(byRole("button", "Withdraw github.com/example/alpha"));
+		await pick(BETA, `Withdraw ${ALPHA}`);
 		expect(textOf(byRole("dialog"))).toContain(
 			"Withdraw github.com/example/alpha from github.com/example/beta.",
 		);
@@ -955,7 +1205,7 @@ describe("memory confirmation", () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => refused("alias_gone", 404));
 		await open("Projects", undefined, server);
-		await click(byRole("button", "Withdraw github.com/example/alpha"));
+		await pick(ALPHA, `Withdraw ${ALPHA}`);
 		await click(byRole("button", "Confirm: withdraw"));
 		expect(allByRole("button", "Confirm: withdraw")).toHaveLength(0);
 		expect(textOf(byRole("dialog"))).toContain(
@@ -967,7 +1217,7 @@ describe("memory confirmation", () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => refused("project_in_use", 409));
 		await open("Projects", undefined, server);
-		await click(byRole("button", "Delete: github.com/example/beta"));
+		await pick(BETA, "Delete");
 		await click(byRole("button", "Confirm: delete"));
 		expect(byRole("button", "Confirm: delete")).toBeTruthy();
 	});
@@ -1029,11 +1279,10 @@ describe("focus on the memory screen", () => {
 		const held = gate();
 		server.onChange("/memory/actions", held.answer);
 		await open("Projects", undefined, server);
-		const suspend = byRole("button", "Suspend: github.com/example/alpha");
-		suspend.focus();
-		await click(suspend);
-		expect(blocked(suspend)).toBe(true);
-		expect(document.activeElement).toBe(suspend);
+		const button = byRole("button", `Actions: ${ALPHA}`);
+		await pick(ALPHA, "Suspend");
+		expect(blocked(button)).toBe(true);
+		expect(document.activeElement).toBe(button);
 		const next = memory();
 		next.state.owner_revision = 8;
 		const [alpha] = next.state.projects;
@@ -1041,10 +1290,10 @@ describe("focus on the memory screen", () => {
 		server.onRead("/memory", next);
 		held.open({ owner_revision: 8 });
 		await settle();
-		// The same control is now the Resume button, and it still has the focus.
-		expect(document.activeElement).toBe(
-			byRole("button", "Resume: github.com/example/alpha"),
-		);
+		// The same control now holds the Resume action, and it still has the focus.
+		expect(document.activeElement).toBe(button);
+		expect(button.isConnected).toBe(true);
+		expect(await actionsOf(ALPHA)).toContain("Resume");
 	});
 
 	it("keeps the focus on a switch after it changes", async () => {
@@ -1061,7 +1310,7 @@ describe("focus on the memory screen", () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => refused("project_in_use", 409));
 		await open("Projects", undefined, server);
-		await click(byRole("button", "Delete: github.com/example/beta"));
+		await pick(BETA, "Delete");
 		const confirm = byRole("button", "Confirm: delete");
 		confirm.focus();
 		await click(confirm);

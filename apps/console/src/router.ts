@@ -48,11 +48,17 @@ export type Route =
 	  }
 	| { readonly screen: "storage" }
 	| { readonly screen: "measurements" }
-	| { readonly screen: "memory" }
+	| {
+			readonly screen: "memory";
+			/** Section of the memory screen. Absent for the project list. */
+			readonly tab?: MemoryTab;
+	  }
 	| {
 			readonly screen: "records";
 			/** A project id or `general`. Absent when the URL names none. */
 			readonly scope?: string;
+			/** Memory id of the record whose detail is open. */
+			readonly record?: string;
 	  }
 	| {
 			readonly screen: "import";
@@ -61,6 +67,12 @@ export type Route =
 	  }
 	| { readonly screen: "appearance" }
 	| { readonly screen: "missing" };
+
+/** Sections of the memory screen that a URL names. The project list is the section of a URL without a name. */
+export const MEMORY_TABS = ["import", "machines", "recall", "health"] as const;
+
+/** One section of the memory screen that a URL names. */
+export type MemoryTab = (typeof MEMORY_TABS)[number];
 
 /** Name of a screen. */
 export type Screen = Route["screen"];
@@ -81,7 +93,6 @@ const FIXED: Readonly<Record<string, Route>> = {
 	"/": { screen: "overview" },
 	"/blob-gc": { screen: "storage" },
 	"/measurements": { screen: "measurements" },
-	"/memory": { screen: "memory" },
 	"/appearance": { screen: "appearance" },
 };
 
@@ -154,8 +165,17 @@ export function parseRoute(pathname: string, search: string): Route {
 			cursor: value("cursor"),
 			size: pageSize(value("size")),
 		});
+	if (rest === "/memory")
+		return compact({
+			screen: "memory",
+			tab: MEMORY_TABS.find((tab) => tab === value("tab")),
+		});
 	if (rest === "/memory/records")
-		return compact({ screen: "records", scope: value("scope") });
+		return compact({
+			screen: "records",
+			scope: value("scope"),
+			record: value("record"),
+		});
 	if (rest === "/memory/import")
 		return compact({ screen: "import", project: value("project") });
 	const grants = /^\/clients\/([^/]+)\/grants$/.exec(rest);
@@ -230,10 +250,11 @@ export function routeHref(route: Route): string {
 		case "measurements":
 			return `${CONSOLE_ROOT}/measurements`;
 		case "memory":
-			return `${CONSOLE_ROOT}/memory`;
+			return withQuery(`${CONSOLE_ROOT}/memory`, { tab: route.tab });
 		case "records":
 			return withQuery(`${CONSOLE_ROOT}/memory/records`, {
 				scope: route.scope,
+				record: route.record,
 			});
 		case "import":
 			return withQuery(`${CONSOLE_ROOT}/memory/import`, {

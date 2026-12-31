@@ -187,6 +187,8 @@ const ROLE_SELECTORS: Readonly<Record<string, string>> = {
 	navigation: "nav",
 	complementary: "aside",
 	list: "ul,ol",
+	menu: "[role=menu]",
+	menuitem: "[role=menuitem]",
 };
 
 /** Name of a form control: its own label, else the text of the label element around it. */

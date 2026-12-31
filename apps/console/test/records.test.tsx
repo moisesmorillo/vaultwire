@@ -1,11 +1,15 @@
+import { APP_CSS } from "@console/app.css";
 import { EPOCH, PROJECT_A, records } from "@console/test-fixtures/data";
 import {
 	allByRole,
 	blocked,
 	byRole,
+	cellText,
 	click,
 	mainText,
 	mount,
+	press,
+	rowOf,
 	settle,
 	textOf,
 } from "@console/test-fixtures/mount";
@@ -59,6 +63,15 @@ function previewServer(): FakeServer {
 	return server;
 }
 
+/** Memory id of the first record of the fixture. */
+const FIRST = "1".repeat(32);
+
+/** Open the detail of one record with a click on its row, and give the detail window. */
+async function detail(id: string): Promise<HTMLElement> {
+	await click(rowOf(id).lastElementChild as HTMLElement);
+	return byRole("dialog");
+}
+
 /** Select the records at these positions and open the preview. */
 async function preview(...positions: number[]): Promise<HTMLElement> {
 	const boxes = allByRole("checkbox");
@@ -89,14 +102,41 @@ describe("memory records screen", () => {
 	it("shows each record with its condition, learning, kind, time and writer", async () => {
 		await open();
 		expect(
-			Array.from(document.querySelectorAll(".vw-records > li"), (item) =>
-				textOf(item),
+			Array.from(document.querySelectorAll("thead th"), (cell) => textOf(cell)),
+		).toEqual(["Memory", "Kind", "Learned", "Last written by"]);
+		expect(
+			allByRole("row").map((row) =>
+				Array.from(row.children, (cell) => cellText(cell)),
 			),
 		).toEqual([
-			"When the task is one Do the one thing, because it works. decision · learned 2026-01-15 12:00 UTC · last written by client-agent",
-			"When the task is two Do the two thing, because it works. decision · learned 2026-01-15 11:00 UTC · last written by client-agent",
-			"When the task is three Do the three thing, because it works. decision · learned 2026-01-15 10:00 UTC · last written by client-agent",
+			[
+				"When the task is one Do the one thing, because it works.",
+				"decision",
+				"2026-01-15 12:00 UTC",
+				"client-agent",
+			],
+			[
+				"When the task is two Do the two thing, because it works.",
+				"decision",
+				"2026-01-15 11:00 UTC",
+				"client-agent",
+			],
+			[
+				"When the task is three Do the three thing, because it works.",
+				"decision",
+				"2026-01-15 10:00 UTC",
+				"client-agent",
+			],
 		]);
+		// Each cell names its column for assistive technology, also on a phone.
+		expect(textOf(rowOf(FIRST))).toContain("Last written by: client-agent");
+		// Each row has one real link to its detail and one named selection control.
+		expect(byRole("link", undefined, rowOf(FIRST)).getAttribute("href")).toBe(
+			`${PATH}&record=${FIRST}`,
+		);
+		expect(
+			byRole("checkbox", "Select: When the task is one", rowOf(FIRST)),
+		).toBeTruthy();
 	});
 
 	it("shows stored text as text, never as markup or as a link", async () => {
@@ -107,12 +147,22 @@ describe("memory records screen", () => {
 			first.learning = "<b>bold</b> <script>alert(2)</script>";
 			first.writer = "<i>writer</i>";
 		});
-		const item = document.querySelector(".vw-records > li") as HTMLElement;
-		expect(item.querySelector("img,script,i,a,bdi *")).toBe(null);
-		expect(item.textContent).toContain('<img src=x onerror="alert(1)">');
-		expect(item.textContent).toContain("<b>bold</b> <script>alert(2)</script>");
-		// Text of an agent cannot change the direction of the text around it.
-		expect(item.querySelectorAll("bdi").length).toBeGreaterThanOrEqual(2);
+		for (const item of [rowOf(FIRST), await detail(FIRST)]) {
+			expect(item.querySelector("img,script,i,b,bdi *")).toBe(null);
+			// The only link is the link of the row to its detail.
+			expect(
+				Array.from(item.querySelectorAll("a"), (link) =>
+					link.getAttribute("href"),
+				).filter((href) => href !== `${PATH}&record=${FIRST}`),
+			).toEqual([]);
+			expect(item.textContent).toContain('<img src=x onerror="alert(1)">');
+			expect(item.textContent).toContain(
+				"<b>bold</b> <script>alert(2)</script>",
+			);
+			expect(item.textContent).toContain("<i>writer</i>");
+			// Text of an agent cannot change the direction of the text around it.
+			expect(item.querySelectorAll("bdi").length).toBeGreaterThanOrEqual(3);
+		}
 	});
 
 	it("counts one memory in the singular and says when the list is empty", async () => {
@@ -138,7 +188,11 @@ describe("memory records screen", () => {
 		);
 		expect(allByRole("checkbox")).toHaveLength(0);
 		expect(allByRole("button", "Preview the deletion")).toHaveLength(0);
-		expect(document.querySelectorAll(".vw-records > li")).toHaveLength(3);
+		expect(allByRole("row")).toHaveLength(3);
+		// The detail of a record still opens, and it offers no selection.
+		const dialog = await detail(FIRST);
+		expect(dialog.textContent).toContain("Do the one thing, because it works.");
+		expect(allByRole("button", "Select for deletion")).toHaveLength(0);
 	});
 
 	it("says when the list is not complete and when recall skips records", async () => {
@@ -471,5 +525,137 @@ describe("memory records screen", () => {
 		document.documentElement.lang = "es";
 		await open();
 		expect(byRole("heading", "Recuerdos")).toBeTruthy();
+	});
+});
+
+describe("memory record list on a phone", () => {
+	it("gives the name of a row the full first line when the row has no end cell", () => {
+		// Line 1 ends with an empty part of the full width. A name with a basis of zero fits
+		// beside that part, gets no room and breaks after each letter. One pixel ends that.
+		expect(APP_CSS).toContain(".vw-table--rows .vw-cell-head{flex-basis:1px}");
+	});
+});
+
+describe("memory record detail", () => {
+	it("opens the full record in a window for a click on its row, and the URL names it", async () => {
+		await open();
+		const dialog = await detail(FIRST);
+		expect(location.pathname + location.search).toBe(`${PATH}&record=${FIRST}`);
+		expect(dialog.classList.contains("vw-dialog--detail")).toBe(true);
+		expect(byRole("heading", "When the task is one", dialog)).toBeTruthy();
+		expect(textOf(dialog.querySelector(".vw-record-text") as Element)).toBe(
+			"Do the one thing, because it works.",
+		);
+		const facts = Array.from(dialog.querySelectorAll("dl > *"), (item) =>
+			textOf(item),
+		);
+		expect(facts.filter((_, index) => index % 2 === 0)).toEqual([
+			"Kind",
+			"Learned",
+			"Last written by",
+			"Memory ID",
+		]);
+		expect(facts[1]).toBe("decision");
+		expect(facts[3]).toContain("2026-01-15 12:00 UTC");
+		expect(facts[5]).toBe("client-agent");
+		expect(facts[7]).toBe(FIRST);
+		expect(rowOf(FIRST).classList.contains("is-selected")).toBe(true);
+	});
+
+	it("opens with Enter on the row, and not for a click on the selection control", async () => {
+		await open();
+		await click(allByRole("checkbox")[0] as HTMLElement);
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(mainText()).toContain("1 memory selected");
+		await press("Enter", rowOf(FIRST));
+		expect(byRole("dialog")).toBeTruthy();
+	});
+
+	it("closes to the list, and returns the focus to the row", async () => {
+		await open();
+		const dialog = await detail(FIRST);
+		await click(byRole("button", "Close", dialog));
+		await settle();
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(location.pathname + location.search).toBe(PATH);
+		expect(document.activeElement).toBe(rowOf(FIRST));
+	});
+
+	it("opens from a URL that names the record, and closes to the list of the scope", async () => {
+		await mount(`${PATH}&record=${"2".repeat(32)}`);
+		const dialog = byRole("dialog");
+		expect(byRole("heading", "When the task is two", dialog)).toBeTruthy();
+		await click(byRole("button", "Close", dialog));
+		expect(location.pathname + location.search).toBe(PATH);
+	});
+
+	it("selects the record for deletion from its detail", async () => {
+		await open();
+		const dialog = await detail(FIRST);
+		await click(byRole("button", "Select for deletion", dialog));
+		expect(byRole("button", "Remove from the selection", dialog)).toBeTruthy();
+		await click(byRole("button", "Close", dialog));
+		await settle();
+		expect(mainText()).toContain("1 memory selected");
+		expect((allByRole("checkbox")[0] as HTMLInputElement).checked).toBe(true);
+	});
+
+	it("shows the current text when a poll brings a new revision of the open record", async () => {
+		const server = fakeServer();
+		const { poll } = await mount(PATH, { server, pollInterval: 40 });
+		const dialog = await detail(FIRST);
+		expect(dialog.textContent).toContain("Do the one thing, because it works.");
+		const next = records();
+		const [first] = next.records;
+		if (!first) throw new Error("The fixture has a record");
+		first.ledger_rev += 1;
+		first.learning = "Do the newer thing.";
+		server.onRead("/memory/records", next);
+		await poll();
+		expect(textOf(byRole("dialog"))).toContain("Do the newer thing.");
+		expect(textOf(byRole("dialog"))).not.toContain("Do the one thing");
+		expect(server.changes).toEqual([]);
+	});
+
+	it("says that the record left when a poll no longer brings it, and offers no selection", async () => {
+		const server = fakeServer();
+		const { poll } = await mount(PATH, { server, pollInterval: 40 });
+		const dialog = await detail(FIRST);
+		expect(byRole("button", "Select for deletion", dialog)).toBeTruthy();
+		const next = records();
+		next.records.shift();
+		server.onRead("/memory/records", next);
+		await poll();
+		const now = byRole("dialog");
+		expect(
+			byRole(
+				"status",
+				undefined,
+				now.querySelector(".vw-dialog-body") as HTMLElement,
+			).textContent,
+		).toBe("This memory is no longer in the list. It was deleted or replaced.");
+		expect(textOf(now)).not.toContain("Do the one thing");
+		expect(allByRole("button", "Select for deletion")).toHaveLength(0);
+		expect(server.changes).toEqual([]);
+	});
+
+	it("keeps a selection that the owner made in the detail out of a deletion after the record changed", async () => {
+		const server = previewServer();
+		const { poll } = await mount(PATH, { server, pollInterval: 40 });
+		const dialog = await detail(FIRST);
+		await click(byRole("button", "Select for deletion", dialog));
+		// Another place replaces the record between the selection and the preview.
+		const next = records();
+		const [first] = next.records;
+		if (first) first.ledger_rev += 1;
+		server.onRead("/memory/records", next);
+		await poll();
+		await click(byRole("button", "Close", byRole("dialog")));
+		await settle();
+		await click(byRole("button", "Preview the deletion"));
+		// The preview asks for the revision that the list shows now, never for the older one.
+		expect(server.changes[0]?.body).toMatchObject({
+			items: [{ memory_id: FIRST, ledger_rev: 4 }],
+		});
 	});
 });

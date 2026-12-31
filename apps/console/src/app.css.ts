@@ -128,6 +128,25 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-diff-sign{text-align:center;font-weight:700}
 .vw-diff-text{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
 .vw-diff-gap{margin:4px 0;padding:4px 6px;color:var(--vw-muted);text-align:center;white-space:normal}
+.vw-table-wrap--open{overflow:visible}
+.vw-menu-wrap{position:relative;display:inline-flex}
+.vw-menu{position:absolute;z-index:5;top:calc(100% + 4px);right:0;display:grid;width:max-content;min-width:180px;max-width:min(320px,calc(100vw - 32px));padding:6px;border:1px solid var(--vw-hair);border-radius:var(--vw-radius-md);background:var(--vw-panel);box-shadow:0 8px 28px var(--vw-dark-27)}
+.vw-menu-item{min-height:var(--vw-tap);padding:9px 12px;border:0;border-radius:var(--vw-radius-sm);background:none;color:var(--vw-fg);font:inherit;font-size:var(--vw-text-md);text-align:left;white-space:normal;overflow-wrap:break-word;cursor:pointer}
+.vw-menu-item:hover,.vw-menu-item:focus-visible{background:var(--vw-wash)}
+.vw-menu-item:focus-visible{outline:2px solid var(--vw-accent);outline-offset:-2px}
+.vw-menu-item.is-danger{color:var(--vw-danger)}
+.vw-term{position:relative;display:inline-flex;align-items:center;gap:2px}
+.vw-term .vw-tip-text{top:100%;left:0}
+.vw-find{max-width:420px;margin:16px 0 10px;padding-inline:var(--vw-cell-x)}
+.vw-find .vw-input{box-sizing:border-box;width:100%;margin:0}
+.vw-fold{display:inline-block;vertical-align:top}
+.vw-fold summary{width:fit-content;cursor:pointer;border-radius:4px}
+.vw-fold summary:focus-visible{outline:2px solid var(--vw-accent);outline-offset:2px}
+.vw-fold ul{display:grid;gap:4px;margin:6px 0 2px;font-size:var(--vw-text-sm);white-space:normal;overflow-wrap:break-word}
+.vw-record-text{max-width:70ch;margin:14px 0 6px;font-size:var(--vw-text-md);white-space:pre-wrap;overflow-wrap:anywhere}
+.vw-cell-title--top{align-items:start}
+.vw-pick{display:flex;flex:none;margin:-11px;padding:13px 12px 12px;cursor:pointer}
+@media (min-width:701px){.vw-clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--vw-muted);font-size:var(--vw-text-sm)}}
 .vw-main{min-width:0}
 .vw-content{min-width:0}
 @media (pointer:coarse),(max-width:1050px){.vw-header .vw-btn,.vw-content .vw-btn,.vw-dialog .vw-btn,.vw-nav-item{min-height:var(--vw-tap);min-width:var(--vw-tap)}
@@ -161,4 +180,7 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-table--rows :is(th.vw-change,td.vw-who){width:auto;min-width:0}
 .vw-table--rows td.vw-when{white-space:nowrap}
 .vw-fact-id{font:var(--vw-text-xs)/1.5 var(--vw-font-mono)}
-.vw-fact-id:before{content:'·';margin:0 6px}}`;
+.vw-fact-id:before{content:'·';margin:0 6px}
+.vw-table--rows .vw-cell-head{flex-basis:1px}
+.vw-table--rows .vw-fact--fold:has([open]){flex:0 0 100%;box-sizing:border-box;padding-left:28px;white-space:normal}
+.vw-table--rows .vw-fact--fold:has([open]):before{content:none}}`;

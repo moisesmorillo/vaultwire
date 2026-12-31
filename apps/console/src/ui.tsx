@@ -235,13 +235,18 @@ export function TableArea(props: {
 	label: string;
 	/** Draw no line above the table. */
 	plain?: boolean;
+	/**
+	 * Let a row menu or a help text of the table show past the edge of the area. The area then
+	 * does not scroll, so use it only for a table whose cells wrap at each width.
+	 */
+	open?: boolean;
 	children: ComponentChildren;
 }): JSX.Element {
 	return (
 		// biome-ignore lint/a11y/useSemanticElements: a field set is for form controls. This group holds a table.
 		<div
 			role="group"
-			class={`vw-table-wrap vw-focusable${props.plain ? " vw-table-wrap--plain" : ""}`}
+			class={`vw-table-wrap vw-focusable${props.plain ? " vw-table-wrap--plain" : ""}${props.open ? " vw-table-wrap--open" : ""}`}
 			aria-label={props.label}
 			// biome-ignore lint/a11y/noNoninteractiveTabindex: a region that scrolls needs the keyboard focus, or a keyboard user cannot read the hidden columns.
 			tabIndex={0}
@@ -912,13 +917,13 @@ export function Pager(props: PagerProps): JSX.Element {
 type TipState = "auto" | "open" | "closed";
 
 /**
- * The help text of a metric, behind a small button. It shows while the pointer is on the button,
+ * The help text of a metric or of a term, behind a small button. It shows while the pointer is on the button,
  * while the button has the focus, and after a touch. A second touch, a touch on another part of
  * the page and Escape close it. Escape also closes a text that the pointer opened, when the
  * button does not have the focus. The text is the description of the button, so a screen reader
  * reads it with the button.
  */
-function Tip(props: { label: string; text: string }): JSX.Element {
+export function Tip(props: { label: string; text: string }): JSX.Element {
 	const translator = useTranslator();
 	const id = useId();
 	const wrap = useRef<HTMLSpanElement>(null);

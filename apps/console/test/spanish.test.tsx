@@ -16,7 +16,12 @@ const SCREENS: readonly (readonly [string, readonly string[]])[] = [
 	["/owner/measurements", []],
 	["/owner/exports", []],
 	["/owner/blob-gc", []],
-	["/owner/memory", ["Máquinas", "Consulta semántica", "Salud"]],
+	[
+		"/owner/memory",
+		["Importación (3)", "Máquinas", "Consulta semántica", "Salud"],
+	],
+	["/owner/memory?tab=import", []],
+	[`/owner/memory/records?scope=${PROJECT_A}&record=${"1".repeat(32)}`, []],
 	[`/owner/memory/records?scope=${PROJECT_A}`, []],
 	[`/owner/memory/import?project=${PROJECT_A}`, []],
 	["/owner/appearance", []],

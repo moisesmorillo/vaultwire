@@ -5,9 +5,11 @@
  * @packageDocumentation
  */
 import { useConsole } from "@console/context";
-import { formatUtcDateTime } from "@console/format";
+import { formatCount, formatUtcDateTime } from "@console/format";
 import { type Changes, useChanges, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
+import { type MenuAction, RowMenu } from "@console/menu";
+import type { MemoryTab, Route } from "@console/router";
 import type { TextKey } from "@console/texts";
 import {
 	Button,
@@ -15,10 +17,14 @@ import {
 	ConfirmDialog,
 	FailureNotice,
 	Heading,
+	Icon,
 	Link,
 	Loaded,
+	Metrics,
+	Row,
 	Section,
 	TableArea,
+	Tip,
 } from "@console/ui";
 import {
 	MEMORY_SEMANTIC_BUDGET_MAX,
@@ -61,11 +67,21 @@ export function parseBudgetCount(text: string): number | null {
 	return value <= BUDGET_MAX ? value : null;
 }
 
-/** Sections of the screen, which the tabs select. */
-const TABS = ["projects", "machines", "recall", "health"] as const;
+/** Sections of the screen, which the tabs select. The URL names each one but the first. */
+const TABS = ["projects", "import", "machines", "recall", "health"] as const;
 
 /** One section of the screen. */
 type Tab = (typeof TABS)[number];
+
+/** Give the route of one section of the screen. */
+function tabRoute(tab: Tab): Route {
+	return { screen: "memory", tab: tab === "projects" ? undefined : tab };
+}
+
+/** Give the route of the memories of one scope: a project id or `general`. */
+function recordsRoute(scope: string): Route {
+	return { screen: "records", scope };
+}
 
 /** A destructive action that waits for the confirmation of the owner. */
 interface Pending {
@@ -202,156 +218,361 @@ export function issueText(
 	);
 }
 
-/** The projects section. */
+/** One project of the owner state. */
+type Project = MemoryOwnerState["projects"][number];
+
+/**
+ * Tell if a project matches the search text: its name, its id or one of its aliases contains the
+ * text, without a difference between capital and small letters. An empty text matches each one.
+ */
+export function projectMatches(project: Project, search: string): boolean {
+	const needle = search.trim().toLocaleLowerCase();
+	return [
+		project.display_path,
+		project.project_id,
+		...project.aliases.map((alias) => alias.display),
+	].some((text) => text.toLocaleLowerCase().includes(needle));
+}
+
+/** The aliases of one project, folded under their count. */
+function Aliases({ project }: { project: Project }): JSX.Element {
+	const translator = useTranslator();
+	const count = translator.plural("memory.row.aliases", project.aliases.length);
+	if (project.aliases.length === 0) return <>{count}</>;
+	return (
+		<details class="vw-fold">
+			<summary>{count}</summary>
+			<ul>
+				{project.aliases.map((alias) => (
+					<li key={alias.remote_key}>
+						<bdi>{alias.display}</bdi>
+						{alias.state === "active" ? null : (
+							<span class="vw-muted">
+								{` ${translator.t(`memory.state.${alias.state}`)}`}
+							</span>
+						)}
+					</li>
+				))}
+			</ul>
+		</details>
+	);
+}
+
+/**
+ * The projects section: one list with general memory first, then each project. A row opens the
+ * memories of its scope. The search runs in the browser, because the read gives each project.
+ */
 function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 	const translator = useTranslator();
-	const { state } = props.data;
+	const { navigate } = useConsole();
+	const { state, imports } = props.data;
 	const { changes, act, ask } = props.actions;
 	const { busy } = changes;
 	const revision = state.owner_revision;
-	if (state.projects.length === 0)
-		return <p class="vw-empty">{translator.t("memory.projects.empty")}</p>;
+	const [search, setSearch] = useState("");
+	const searchId = useId();
+	const general = translator.t("memory.general");
+	const shown = state.projects.filter((project) =>
+		projectMatches(project, search),
+	);
+	const showGeneral = general
+		.toLocaleLowerCase()
+		.includes(search.trim().toLocaleLowerCase());
+	/** Give the actions of one project, for its row menu. */
+	const actionsOf = (project: Project): MenuAction[] => {
+		const active = project.state === "active";
+		const path = project.display_path;
+		return [
+			{
+				id: "state",
+				label: translator.t(active ? "memory.suspend" : "memory.resume"),
+				run: () =>
+					void act(
+						`state:${project.project_id}`,
+						{
+							action: "set_project_state",
+							project_id: project.project_id,
+							state: active ? "suspended" : "active",
+						},
+						translator.t(active ? "memory.suspend.done" : "memory.resume.done"),
+						revision,
+					),
+			},
+			...project.aliases
+				.filter((alias) => alias.state === "active")
+				.map((alias) => ({
+					id: `withdraw:${alias.remote_key}`,
+					label: translator.t("memory.withdraw.label", {
+						alias: alias.display,
+					}),
+					danger: true,
+					run: () =>
+						ask({
+							id: `withdraw:${alias.remote_key}`,
+							title: translator.t("memory.withdraw.title", {
+								alias: alias.display,
+							}),
+							body: translator.t("memory.withdraw.body", {
+								alias: alias.display,
+								path,
+							}),
+							confirm: translator.t("memory.withdraw.confirm"),
+							done: translator.t("memory.withdraw.done"),
+							action: {
+								action: "withdraw_alias",
+								remote_key: alias.remote_key,
+							},
+							revision,
+						}),
+				})),
+			...(project.grants === 0
+				? [
+						{
+							id: "delete",
+							label: translator.t("memory.delete"),
+							danger: true,
+							run: () =>
+								ask({
+									id: `delete:${project.project_id}`,
+									title: translator.t("memory.delete.title", { path }),
+									body: translator.t("memory.delete.body", { path }),
+									confirm: translator.t("memory.delete.confirm"),
+									done: translator.t("memory.delete.done"),
+									action: {
+										action: "delete_project",
+										project_id: project.project_id,
+									},
+									revision,
+								}),
+						},
+					]
+				: []),
+		];
+	};
 	return (
-		<TableArea label={translator.t("memory.tab.projects")}>
-			<table class="vw-table vw-table--stack">
-				<thead>
-					<tr>
-						<th scope="col">{translator.t("memory.column.project")}</th>
-						<th scope="col">{translator.t("common.state")}</th>
-						<th scope="col" class="vw-num">
-							{translator.t("memory.column.grants")}
-						</th>
-						<th scope="col">{translator.t("memory.column.aliases")}</th>
-						<th scope="col">{translator.t("common.actions")}</th>
-					</tr>
-				</thead>
-				<tbody>
-					{state.projects.map((project) => {
-						const active = project.state === "active";
-						const path = project.display_path;
-						return (
-							<tr key={project.project_id}>
-								<th scope="row" class="vw-cell-head">
-									<span class="vw-cell-main">
-										<bdi>{path}</bdi>
-										<small>{project.project_id}</small>
-									</span>
+		<>
+			<Metrics
+				label={translator.t("memory.totals")}
+				metrics={[
+					{
+						label: translator.t("memory.tab.projects"),
+						value: formatCount(state.projects.length),
+					},
+					{
+						label: translator.t("memory.column.aliases"),
+						value: formatCount(
+							state.projects.reduce(
+								(sum, project) => sum + project.aliases.length,
+								0,
+							),
+						),
+						help: translator.t("memory.help.alias"),
+					},
+					{
+						label: translator.t("memory.staged"),
+						short: translator.t("memory.staged.short"),
+						value: formatCount(
+							Object.values(imports).reduce((sum, count) => sum + count, 0),
+						),
+						help: translator.t("memory.help.staged"),
+					},
+				]}
+			/>
+			<label class="vw-field vw-find" for={searchId}>
+				<span>{translator.t("memory.search")}</span>
+				<input
+					id={searchId}
+					class="vw-input"
+					type="search"
+					autocomplete="off"
+					value={search}
+					onInput={(event) => setSearch(event.currentTarget.value)}
+				/>
+			</label>
+			<p class="vw-sr" aria-live="polite">
+				{search.trim()
+					? translator.t("memory.search.count", {
+							shown: shown.length,
+							total: state.projects.length,
+						})
+					: ""}
+			</p>
+			{showGeneral || shown.length > 0 ? (
+				<TableArea plain open label={translator.t("memory.tab.projects")}>
+					<table class="vw-table vw-table--rows">
+						<thead>
+							<tr>
+								<th scope="col">{translator.t("memory.column.project")}</th>
+								<th scope="col">{translator.t("common.state")}</th>
+								<th scope="col" class="vw-num">
+									{translator.t("memory.column.grants")}
 								</th>
-								<td data-label={translator.t("common.state")}>
-									<Chip tone={active ? "success" : "warning"}>
-										{translator.t(`memory.state.${project.state}`)}
-									</Chip>
-								</td>
-								<td
-									class="vw-num"
-									data-label={translator.t("memory.column.grants")}
+								<th scope="col">{translator.t("memory.column.aliases")}</th>
+								<th scope="col" class="vw-cell-end">
+									<span class="vw-sr">{translator.t("common.actions")}</span>
+								</th>
+							</tr>
+						</thead>
+						<tbody>
+							{showGeneral ? (
+								<Row
+									id="general"
+									onOpen={() => navigate(recordsRoute("general"))}
 								>
-									{project.grants}
-								</td>
-								<td data-label={translator.t("memory.column.aliases")}>
-									<ul class="vw-list">
-										{project.aliases.map((alias) => (
-											<li key={alias.remote_key} class="vw-row vw-row--wrap">
-												<bdi>{alias.display}</bdi>
-												<span class="vw-muted">
-													{translator.t(`memory.state.${alias.state}`)}
+									<th scope="row" class="vw-cell-head">
+										<span class="vw-cell-title">
+											<Icon name="layers" />
+											<span class="vw-term">
+												<Link
+													route={recordsRoute("general")}
+													class="vw-row-link"
+													skipTab
+												>
+													{general}
+												</Link>
+												<Tip
+													label={general}
+													text={translator.t("memory.help.general")}
+												/>
+											</span>
+										</span>
+									</th>
+									<td colSpan={4} />
+								</Row>
+							) : null}
+							{shown.map((project) => {
+								const path = project.display_path;
+								const route = recordsRoute(project.project_id);
+								return (
+									<Row
+										key={project.project_id}
+										id={project.project_id}
+										onOpen={() => navigate(route)}
+									>
+										<th scope="row" class="vw-cell-head">
+											<span class="vw-cell-title">
+												<Icon name="folder" />
+												<span class="vw-cell-main">
+													<Link route={route} class="vw-row-link" skipTab>
+														<bdi>{path}</bdi>
+													</Link>
+													<small class="vw-only-desk">
+														{project.project_id}
+													</small>
 												</span>
-												{alias.state === "active" ? (
-													<Button
-														class="vw-btn vw-btn--link"
-														blocked={busy}
-														aria-label={translator.t("memory.withdraw.label", {
-															alias: alias.display,
-														})}
-														onClick={() =>
-															ask({
-																id: `withdraw:${alias.remote_key}`,
-																title: translator.t("memory.withdraw.title", {
-																	alias: alias.display,
-																}),
-																body: translator.t("memory.withdraw.body", {
-																	alias: alias.display,
-																	path,
-																}),
-																confirm: translator.t(
-																	"memory.withdraw.confirm",
-																),
-																done: translator.t("memory.withdraw.done"),
-																action: {
-																	action: "withdraw_alias",
-																	remote_key: alias.remote_key,
-																},
-																revision,
-															})
-														}
-													>
-														{translator.t("memory.withdraw")}
-													</Button>
-												) : null}
-											</li>
-										))}
-									</ul>
-								</td>
-								<td data-label={translator.t("common.actions")}>
-									<div class="vw-row vw-row--wrap">
-										<Button
-											class="vw-btn vw-btn--outline"
-											blocked={busy}
-											aria-label={`${translator.t(active ? "memory.suspend" : "memory.resume")}: ${path}`}
-											onClick={() =>
-												void act(
-													`state:${project.project_id}`,
-													{
-														action: "set_project_state",
-														project_id: project.project_id,
-														state: active ? "suspended" : "active",
-													},
-													translator.t(
-														active
-															? "memory.suspend.done"
-															: "memory.resume.done",
-													),
-													revision,
-												)
-											}
-										>
-											{translator.t(
-												active ? "memory.suspend" : "memory.resume",
-											)}
-										</Button>
-										{project.grants === 0 ? (
-											<Button
-												class="vw-btn vw-btn--danger"
-												blocked={busy}
-												aria-label={`${translator.t("memory.delete")}: ${path}`}
-												onClick={() =>
-													ask({
-														id: `delete:${project.project_id}`,
-														title: translator.t("memory.delete.title", {
-															path,
-														}),
-														body: translator.t("memory.delete.body", { path }),
-														confirm: translator.t("memory.delete.confirm"),
-														done: translator.t("memory.delete.done"),
-														action: {
-															action: "delete_project",
-															project_id: project.project_id,
-														},
-														revision,
-													})
+											</span>
+										</th>
+										<td class="vw-fact">
+											<span class="vw-cell-label">
+												{`${translator.t("common.state")}: `}
+											</span>
+											<Chip
+												tone={
+													project.state === "active" ? "success" : "warning"
 												}
 											>
-												{translator.t("memory.delete")}
-											</Button>
-										) : null}
-									</div>
-								</td>
+												{translator.t(`memory.state.${project.state}`)}
+											</Chip>
+										</td>
+										<td class="vw-fact vw-num">
+											<span class="vw-only-desk">
+												{formatCount(project.grants)}
+											</span>
+											<span class="vw-only-phone">
+												{translator.plural("memory.row.grants", project.grants)}
+											</span>
+										</td>
+										<td class="vw-fact vw-fact--fold">
+											<Aliases project={project} />
+										</td>
+
+										<td class="vw-cell-end vw-cell-end--action">
+											<RowMenu
+												label={translator.t("memory.row.actions", { path })}
+												actions={actionsOf(project)}
+												blocked={busy}
+											/>
+										</td>
+									</Row>
+								);
+							})}
+						</tbody>
+					</table>
+				</TableArea>
+			) : null}
+			{state.projects.length === 0 ? (
+				<p class="vw-empty">{translator.t("memory.projects.empty")}</p>
+			) : shown.length === 0 && search.trim() ? (
+				<p class="vw-empty">{translator.t("memory.search.none")}</p>
+			) : null}
+		</>
+	);
+}
+
+/**
+ * The import section. It is always there, also with no staged item, and it says what import is
+ * and how items arrive. A row opens the staged items of its project.
+ */
+function Imports({ data }: { data: OwnerApiMemory }): JSX.Element {
+	const translator = useTranslator();
+	const { navigate } = useConsole();
+	const staged = Object.entries(data.imports);
+	const title = translator.t("memory.staged");
+	return (
+		<>
+			<div class="vw-term vw-subhead">
+				<h2 class="vw-h3">{title}</h2>
+				<Tip label={title} text={translator.t("memory.help.staged")} />
+			</div>
+			{staged.length === 0 ? (
+				<div class="vw-empty vw-prose">
+					<p>{translator.t("import.empty")}</p>
+					<p>{translator.t("memory.import.arrive")}</p>
+				</div>
+			) : (
+				<TableArea plain label={title}>
+					<table class="vw-table vw-table--rows">
+						<thead>
+							<tr>
+								<th scope="col">{translator.t("memory.column.project")}</th>
+								<th scope="col" class="vw-cell-end">
+									{title}
+								</th>
 							</tr>
-						);
-					})}
-				</tbody>
-			</table>
-		</TableArea>
+						</thead>
+						<tbody>
+							{staged.map(([projectId, count]) => {
+								const route: Route = { screen: "import", project: projectId };
+								return (
+									<Row
+										key={projectId}
+										id={`import:${projectId}`}
+										onOpen={() => navigate(route)}
+									>
+										<th scope="row" class="vw-cell-head">
+											<span class="vw-cell-title">
+												<Icon name="folder" />
+												<span class="vw-cell-main">
+													<Link route={route} class="vw-row-link" skipTab>
+														<bdi>{projectPath(data.state, projectId)}</bdi>
+													</Link>
+												</span>
+											</span>
+										</th>
+										<td class="vw-cell-end">
+											<span class="vw-only-desk">{formatCount(count)}</span>
+											<span class="vw-only-phone">
+												{translator.plural("memory.import.row", count)}
+											</span>
+										</td>
+									</Row>
+								);
+							})}
+						</tbody>
+					</table>
+				</TableArea>
+			)}
+		</>
 	);
 }
 
@@ -718,86 +939,29 @@ function Health(props: { data: OwnerApiMemory; actions: Actions }) {
 	);
 }
 
-/** Links to the memories of each scope and to the staged imports of each project. */
-function Shortcuts({ data }: { data: OwnerApiMemory }): JSX.Element {
-	const translator = useTranslator();
-	const { state, imports } = data;
-	const staged = state.projects.filter(
-		(project) => imports[project.project_id],
-	);
-	return (
-		<>
-			<Section
-				title={translator.t("memory.memories")}
-				note={translator.t("memory.memories.note")}
-			>
-				<ul class="vw-links">
-					{state.projects.map((project) => (
-						<li key={project.project_id}>
-							<Link
-								route={{ screen: "records", scope: project.project_id }}
-								class="vw-btn vw-btn--outline"
-							>
-								<bdi>{project.display_path}</bdi>
-							</Link>
-						</li>
-					))}
-					<li>
-						<Link
-							route={{ screen: "records", scope: "general" }}
-							class="vw-btn vw-btn--outline"
-						>
-							{translator.t("memory.general")}
-						</Link>
-					</li>
-				</ul>
-			</Section>
-			{staged.length > 0 ? (
-				<Section
-					title={translator.t("memory.import")}
-					note={translator.t("memory.import.note")}
-				>
-					<ul class="vw-links">
-						{staged.map((project) => (
-							<li key={project.project_id}>
-								<Link
-									route={{ screen: "import", project: project.project_id }}
-									class="vw-btn vw-btn--outline"
-								>
-									<bdi>
-										{translator.plural(
-											"memory.import.link",
-											imports[project.project_id] ?? 0,
-											{ path: project.display_path },
-										)}
-									</bdi>
-								</Link>
-							</li>
-						))}
-					</ul>
-				</Section>
-			) : null}
-		</>
-	);
-}
-
 /** Title and note texts of each tab. */
 const TAB_TEXTS: Readonly<Record<Tab, readonly [TextKey, TextKey | null]>> = {
 	projects: ["memory.tab.projects", "memory.projects.note"],
+	import: ["memory.import", "memory.import.note"],
 	machines: ["memory.tab.machines", "memory.machines.note"],
 	recall: ["memory.tab.recall", "memory.recall.note"],
 	health: ["memory.tab.health", null],
 };
 
-/** The memory screen. */
-export function MemoryScreen(): JSX.Element {
-	const { api, notify } = useConsole();
+/**
+ * The memory screen. `tab` is the section that the URL names, so a link can open one section
+ * and the Back button of the browser leaves the screen. Without it, the project list shows.
+ */
+export function MemoryScreen(props: { tab?: MemoryTab }): JSX.Element {
+	const { api, navigate, notify } = useConsole();
 	const translator = useTranslator();
 	const live = useLive("memory", (signal) =>
 		api.read("/memory", OwnerApiMemorySchema, signal),
 	);
 	const changes = useChanges(live, "memory");
-	const [tab, setTab] = useState<Tab>("projects");
+	const tab: Tab = props.tab ?? "projects";
+	/** Show another section. It replaces the history entry, so Back leaves the screen. */
+	const setTab = (next: Tab) => navigate(tabRoute(next), { replace: true });
 	const [pending, setPending] = useState<Pending | null>(null);
 	const tabsId = useId();
 	const shown = live.state.data?.state.owner_revision;
@@ -882,9 +1046,12 @@ export function MemoryScreen(): JSX.Element {
 				{(data) => {
 					const [, note] = TAB_TEXTS[tab];
 					const panel = { data, actions };
+					const staged = Object.values(data.imports).reduce(
+						(sum, count) => sum + count,
+						0,
+					);
 					return (
 						<>
-							<Shortcuts data={data} />
 							<div
 								class="vw-tabs vw-tabs--section"
 								role="tablist"
@@ -903,7 +1070,11 @@ export function MemoryScreen(): JSX.Element {
 										onClick={() => setTab(name)}
 										onKeyDown={onTabKey}
 									>
-										{translator.t(TAB_TEXTS[name][0])}
+										{name === "import" && staged > 0
+											? translator.t("memory.import.count", {
+													count: formatCount(staged),
+												})
+											: translator.t(TAB_TEXTS[name][0])}
 									</button>
 								))}
 							</div>
@@ -920,6 +1091,7 @@ export function MemoryScreen(): JSX.Element {
 									/>
 								) : null}
 								{tab === "projects" ? <Projects {...panel} /> : null}
+								{tab === "import" ? <Imports data={data} /> : null}
 								{tab === "machines" ? <Machines {...panel} /> : null}
 								{tab === "recall" ? (
 									<Recall
