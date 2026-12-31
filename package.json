@@ -20,11 +20,11 @@
 		"check": "bun run lint && bun run docs:check && bun run typecheck && bun run test && bun run build"
 	},
 	"devDependencies": {
-		"@ast-grep/napi": "0.51.0",
-		"@biomejs/biome": "2.5.15",
+		"@ast-grep/napi": "0.51.4",
+		"@biomejs/biome": "2.6.12",
 		"@microsoft/tsdoc": "0.17.1",
-		"@types/bun": "1.4.3",
-		"typescript": "7.0.2",
-		"vitest": "5.0.4"
+		"@types/bun": "1.5.0",
+		"typescript": "7.1.2",
+		"vitest": "5.1.2"
 	}
 }
