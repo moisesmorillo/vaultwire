@@ -85,6 +85,7 @@ describe("console frame", () => {
 		await mount("/owner/clients");
 		expect(navNames()).toEqual([
 			"Overview",
+			"Activity",
 			"Clients",
 			"Measurements",
 			"Backups",
@@ -96,10 +97,8 @@ describe("console frame", () => {
 			(link) => link.getAttribute("aria-current") === "page",
 		);
 		expect(current.map(nameOf)).toEqual(["Clients"]);
-		// The frame promises no screen that does not exist.
-		expect(document.body.textContent).not.toMatch(
-			/Activity|Folders|Requests\b/,
-		);
+		// The frame promises no screen that does not exist. Activity exists since OAB-92.5.
+		expect(document.body.textContent).not.toMatch(/Folders|Requests\b/);
 	});
 
 	it("shows the host and the Worker version of the session", async () => {
@@ -197,8 +196,9 @@ describe("console frame", () => {
 	it("shows the frame in Spanish when the document language is Spanish", async () => {
 		document.documentElement.lang = "es";
 		await mount("/owner/exports");
-		expect(navNames().slice(0, 3)).toEqual([
+		expect(navNames().slice(0, 4)).toEqual([
 			"Resumen",
+			"Actividad",
 			"Clientes",
 			"Mediciones",
 		]);

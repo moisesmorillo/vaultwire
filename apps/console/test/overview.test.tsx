@@ -34,9 +34,10 @@ function devices(): Element[] {
 }
 
 describe("overview screen", () => {
-	it("reads the clients, the exports, the measurements and the memory state once each", async () => {
+	it("reads the changes, the clients, the exports, the measurements and the memory state once each", async () => {
 		const { server } = await mount("/owner");
 		expect([...server.reads].sort()).toEqual([
+			"/activity?limit=5",
 			"/clients",
 			"/exports",
 			"/measurements",

@@ -8,6 +8,19 @@
 export type Route =
 	| { readonly screen: "overview" }
 	| {
+			readonly screen: "activity";
+			/** Client ID of the client filter. */
+			readonly client?: string;
+			/** Folder of the folder filter. */
+			readonly folder?: string;
+			/** Text that the path must contain. */
+			readonly query?: string;
+			/** Cursor of the range: the page starts below this feed sequence. */
+			readonly before?: number;
+			/** Feed sequence of the change whose detail is open. */
+			readonly seq?: number;
+	  }
+	| {
 			readonly screen: "clients";
 			/** Client whose inspector is open. */
 			readonly clientId?: string;
@@ -50,6 +63,13 @@ const FIXED: Readonly<Record<string, Route>> = {
 	"/appearance": { screen: "appearance" },
 };
 
+/** Read a positive whole number of decimal digits. `undefined` for each other text. */
+function positive(text: string | undefined): number | undefined {
+	if (text === undefined || !/^[1-9]\d{0,15}$/.test(text)) return undefined;
+	const value = Number(text);
+	return Number.isSafeInteger(value) ? value : undefined;
+}
+
 /** Keep only the fields that have a value, so equal routes compare as equal. */
 function compact<T extends object>(route: T): T {
 	return Object.fromEntries(
@@ -70,6 +90,15 @@ export function parseRoute(pathname: string, search: string): Route {
 	const value = (name: string) => query.get(name) || undefined;
 	const fixed = FIXED[rest];
 	if (fixed) return fixed;
+	if (rest === "/activity")
+		return compact({
+			screen: "activity",
+			client: value("client"),
+			folder: value("folder"),
+			query: value("q"),
+			before: positive(value("before")),
+			seq: positive(value("seq")),
+		});
 	if (rest === "/clients")
 		return compact({ screen: "clients", cursor: value("cursor") });
 	if (rest === "/memory/records")
@@ -110,6 +139,14 @@ export function routeHref(route: Route): string {
 		case "overview":
 		case "missing":
 			return CONSOLE_ROOT;
+		case "activity":
+			return withQuery(`${CONSOLE_ROOT}/activity`, {
+				client: route.client,
+				folder: route.folder,
+				q: route.query,
+				before: route.before?.toString(),
+				seq: route.seq?.toString(),
+			});
 		case "clients":
 			return route.clientId === undefined
 				? withQuery(`${CONSOLE_ROOT}/clients`, { cursor: route.cursor })

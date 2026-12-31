@@ -1,6 +1,7 @@
 import {
 	formatBytes,
 	formatCount,
+	formatSize,
 	formatUtcDateTime,
 	formatUtcTime,
 } from "@console/format";
@@ -17,6 +18,15 @@ describe("console formats", () => {
 		expect(formatBytes(en, 1_234_567_890)).toBe("1234.6 MB");
 		expect(formatBytes(es, 2_500_000)).toBe("2,5 MB");
 		expect(formatBytes(es, 5)).toBe("menos de 0,1 MB");
+	});
+
+	it("shows the size of a note in bytes, kilobytes or megabytes", () => {
+		expect(formatSize(en, 0)).toBe("0 B");
+		expect(formatSize(en, 999)).toBe("999 B");
+		expect(formatSize(en, 1_000)).toBe("1 kB");
+		expect(formatSize(en, 2_048)).toBe("2 kB");
+		expect(formatSize(es, 262_144)).toBe("262,1 kB");
+		expect(formatSize(en, 1_500_000)).toBe("1.5 MB");
 	});
 
 	it("shortens counts from one thousand", () => {

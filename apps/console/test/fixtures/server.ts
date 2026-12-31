@@ -11,6 +11,8 @@ import {
 	type ConsoleApi,
 } from "@console/api";
 import {
+	activityDetail,
+	activityPage,
 	blobGc,
 	clients,
 	exportResult,
@@ -115,6 +117,7 @@ export function fakeServer(): FakeServer {
 	const reads = new Map<string, Answer>([
 		["/session", session()],
 		["/clients", clients()],
+		["/activity", activityPage()],
 		["/measurements", measurements()],
 		["/exports", exportsView()],
 		["/blob-gc", blobGc()],
@@ -128,16 +131,24 @@ export function fakeServer(): FakeServer {
 		reads: [],
 		changes: [],
 		api: {
-			/** Answer a read from the table. A grants path gives the grants of its client. */
+			/**
+			 * Answer a read from the table. A grants path gives the grants of its client, and an
+			 * activity path with a sequence gives the detail of that change.
+			 */
 			async read<T>(path: string, schema: AnswerSchema<T>) {
 				server.reads.push(path);
 				if (failure) return failed(failure);
 				const bare = path.split("?")[0] ?? path;
 				const answer = reads.get(path) ?? reads.get(bare);
 				const grantsOf = /^\/clients\/([^/]+)\/grants$/.exec(bare);
+				const changeOf = /^\/activity\/(\d+)$/.exec(bare);
 				const value =
 					answer ??
-					(grantsOf?.[1] ? grants(decodeURIComponent(grantsOf[1])) : null);
+					(grantsOf?.[1]
+						? grants(decodeURIComponent(grantsOf[1]))
+						: changeOf?.[1]
+							? activityDetail(Number(changeOf[1]))
+							: null);
 				if (value === null) return refused("not_found", 404);
 				return toResult<T>(
 					typeof value === "function" ? await value(null, path) : value,

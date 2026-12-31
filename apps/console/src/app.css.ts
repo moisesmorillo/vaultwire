@@ -86,12 +86,39 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-btn[aria-disabled=true]{opacity:.6}
 .vw-table-wrap.vw-focusable:focus-visible{outline:2px solid var(--vw-accent);outline-offset:2px}
 .vw-stat dd small{display:block;font-weight:400;letter-spacing:0;margin-top:4px}
+.vw-path{overflow-wrap:anywhere;min-width:0}
+.vw-path-mark{display:inline-flex;align-items:center;gap:5px;color:var(--vw-warning);font:var(--vw-text-xs)/1.5 var(--vw-font-body,inherit)}
+.vw-cell-main small.vw-path-mark{color:var(--vw-warning);font-family:inherit}
+.vw-path-mark .vw-icon{flex:none;width:14px;height:14px}
+.vw-table th.vw-change{width:40%;min-width:13rem}
+.vw-table td.vw-who{min-width:8.5rem}
+.vw-table td.vw-when{white-space:nowrap;font-variant-numeric:tabular-nums}
+.vw-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) auto;gap:12px 14px;align-items:end;margin:4px 0 6px}
+.vw-filters .vw-field label{font-size:var(--vw-text-sm);color:var(--vw-muted)}
+.vw-filters .vw-select{width:100%;min-width:0;padding:12px;font-size:16px}
+.vw-changes{border-block:1px solid var(--vw-hair);font-size:var(--vw-text-md)}
+.vw-changes li{display:grid;gap:2px;padding:10px 0;min-width:0}
+.vw-changes li+li{border-top:1px solid var(--vw-hair)}
+.vw-changes small{color:var(--vw-muted);font-size:var(--vw-text-sm);overflow-wrap:break-word}
+.vw-changes .vw-row-link{justify-self:start;max-width:100%}
+.vw-inspector .vw-between{align-items:start}
+.vw-diff{list-style:none;padding:8px 0;margin:10px 0}
+.vw-diff .vw-diff-line{display:grid;grid-template-columns:5ch 5ch 2ch minmax(0,1fr);gap:0 6px;margin:0;padding:4px 6px;border-radius:0}
+.vw-diff-no{color:var(--vw-muted);text-align:right;font-variant-numeric:tabular-nums;user-select:none}
+.vw-diff-sign{text-align:center;font-weight:700}
+.vw-diff-text{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+.vw-diff-gap{margin:4px 0;padding:4px 6px;color:var(--vw-muted);text-align:center;white-space:normal}
 .vw-main{min-width:0}
 .vw-content{min-width:0}
 @media (pointer:coarse),(max-width:1050px){.vw-header .vw-btn,.vw-content .vw-btn,.vw-dialog .vw-btn,.vw-nav-item{min-height:var(--vw-tap);min-width:var(--vw-tap)}
 .vw-content :is(.vw-select,.vw-input),.vw-dialog :is(.vw-select,.vw-input){min-height:var(--vw-tap)}
-.vw-switch{margin:10px 0}}
+.vw-switch{margin:10px 0}
+.vw-row-link.vw-path{display:flex;align-items:center;min-height:var(--vw-tap)}}
+@media (max-width:860px){.vw-filters{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:700px){.vw-heading-tools{justify-content:start}
+.vw-table--stack td.vw-when{white-space:normal}
+.vw-table--stack :is(th.vw-change,td.vw-who){width:auto;min-width:0}
+.vw-diff .vw-diff-line{grid-template-columns:4ch 4ch 2ch minmax(0,1fr);gap:0 4px;padding-inline:2px}
 .vw-pairs{grid-template-columns:minmax(0,1fr)}
 .vw-pairs dt{margin-top:6px}
 .vw-record-side{margin-left:32px}

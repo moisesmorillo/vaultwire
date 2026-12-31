@@ -39,6 +39,46 @@ describe("console routes", () => {
 		});
 	});
 
+	it("reads the filters, the range and the open change of the activity screen", () => {
+		expect(parseRoute("/owner/activity", "")).toEqual({ screen: "activity" });
+		const route = parseRoute(
+			"/owner/activity",
+			"?client=client-a&folder=Projects%2FOne&q=plan&before=120&seq=118",
+		);
+		expect(route).toEqual({
+			screen: "activity",
+			client: "client-a",
+			folder: "Projects/One",
+			query: "plan",
+			before: 120,
+			seq: 118,
+		});
+		expect(routeHref(route)).toBe(
+			"/owner/activity?client=client-a&folder=Projects%2FOne&q=plan&before=120&seq=118",
+		);
+		expect(routeHref({ screen: "activity" })).toBe("/owner/activity");
+		expect(
+			parseRoute("/owner/activity", routeHref(route).split("?")[1] ?? ""),
+		).toEqual(route);
+	});
+
+	it("ignores an activity range or change that is not a positive whole number", () => {
+		for (const bad of [
+			"0",
+			"-1",
+			"1.5",
+			"abc",
+			"1e3",
+			"01",
+			" 5",
+			"99999999999999999",
+		])
+			expect(
+				parseRoute("/owner/activity", `?before=${bad}&seq=${bad}`),
+				bad,
+			).toEqual({ screen: "activity" });
+	});
+
 	it("gives the missing screen for an unknown path or a bad escape", () => {
 		expect(parseRoute("/owner/nothing", "")).toEqual({ screen: "missing" });
 		expect(parseRoute("/owner/clients/%E0%A4%A/grants", "")).toEqual({

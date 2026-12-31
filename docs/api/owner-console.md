@@ -41,7 +41,8 @@ The Worker serves the same document at each page URL, so a reload or a shared li
 - The application reads the detail of a change one time, when the owner opens it, and not at the interval. A detail holds up to two texts of 256 KiB. While a detail is open, a poll that brings new changes does not move the list: the list keeps the rows that the owner read, and a notice offers the new changes.
 - The detail is a column beside the list, or a dialog at 1050 px and below. The focus returns to the row of the change when it closes.
 - The line diff runs in the browser. It shows the changed lines with 3 lines of context, each with a sign and a spoken label, not by color alone. When the two texts have too many different lines to compare (the product of the two changed line counts is more than 4,000,000, after the equal start and end are removed), the application says so and shows no diff.
-- A path can hold a character that does not show or that changes the text direction. The application shows such a path without those characters and marks it, so one path cannot look like another. The diff shows each such character of a note line as a visible code.
+- A path can hold a character that does not show or that changes the text direction. The application shows such a path without those characters and marks it, so one path cannot look like another. The diff shows each control character and each direction character of a note line as a visible code, such as `⟨U+202E⟩`. The application does not find two visible characters that look the same.
+- The diff gives at most 2,000 lines to the page and says how many more lines do not show.
 
 ### Changes in the application
 

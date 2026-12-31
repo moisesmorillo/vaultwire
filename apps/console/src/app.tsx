@@ -19,6 +19,7 @@ import {
 	savePreferences,
 } from "@console/preferences";
 import { parseRoute, type Route, routeHref } from "@console/router";
+import { ActivityScreen } from "@console/screens/activity";
 import { AppearanceScreen } from "@console/screens/appearance";
 import { BackupsScreen } from "@console/screens/backups";
 import { ClientsScreen } from "@console/screens/clients";
@@ -95,6 +96,7 @@ const MEMORY_SCREENS: readonly Route["screen"][] = [
 /** Title text of each screen, for the document title and the missing-facts state. */
 const SCREEN_TITLES: Readonly<Record<Route["screen"], TextKey>> = {
 	overview: "nav.overview",
+	activity: "nav.activity",
 	clients: "nav.clients",
 	measurements: "nav.measurements",
 	backups: "nav.backups",
@@ -141,6 +143,8 @@ function ScreenOf(props: {
 	switch (route.screen) {
 		case "overview":
 			return <OverviewScreen />;
+		case "activity":
+			return <ActivityScreen route={route} />;
 		case "clients":
 			return <ClientsScreen route={route} />;
 		case "backups":

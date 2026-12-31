@@ -11,6 +11,13 @@ import { useLive } from "@console/hooks";
 import { type PluralKey, useTranslator } from "@console/i18n";
 import { SYNC_VIEWS, type SyncView } from "@console/preferences";
 import type { Route } from "@console/router";
+import {
+	activityPagePath,
+	operationText,
+	originText,
+	PathMark,
+	PathName,
+} from "@console/screens/activity";
 import { clientName } from "@console/screens/clients";
 import type { TextKey } from "@console/texts";
 import {
@@ -28,6 +35,8 @@ import {
 	ListClientsResultSchema,
 	type MeasurementResponse,
 	MeasurementResponseSchema,
+	type OwnerActivityPage,
+	OwnerActivityPageSchema,
 	type OwnerApiExports,
 	OwnerApiExportsSchema,
 	type OwnerApiMemory,
@@ -47,6 +56,8 @@ interface OverviewData {
 	measurements: ApiResult<MeasurementResponse>;
 	/** Completed and failed exports. */
 	exports: ApiResult<OwnerApiExports>;
+	/** The newest vault changes. */
+	activity: ApiResult<OwnerActivityPage>;
 	/**
 	 * Memory state. `"off"` when the deployment has no agent memory. `"unknown"` when the session
 	 * facts did not load, so the console does not know and did not ask.
@@ -56,6 +67,9 @@ interface OverviewData {
 
 /** One registered client of the API. */
 type OwnerClient = ListClientsResult["clients"][number];
+
+/** Most vault changes that the overview shows. */
+const LATEST_CHANGES = 5;
 
 /** Icon of each device view in the view control. */
 export const VIEW_ICONS: Readonly<Record<SyncView, IconName>> = {
@@ -228,20 +242,26 @@ export function OverviewScreen(): JSX.Element {
 	const live = useLive<OverviewData>(
 		`overview:${memory}`,
 		async (signal): Promise<ApiResult<OverviewData>> => {
-			const [clients, measurements, exports, read] = await Promise.all([
-				api.read("/clients", ListClientsResultSchema, signal),
-				api.read("/measurements", MeasurementResponseSchema, signal),
-				api.read("/exports", OwnerApiExportsSchema, signal),
-				memory === "on"
-					? api.read("/memory", OwnerApiMemorySchema, signal)
-					: null,
-			]);
+			const [clients, measurements, exports, activity, read] =
+				await Promise.all([
+					api.read("/clients", ListClientsResultSchema, signal),
+					api.read("/measurements", MeasurementResponseSchema, signal),
+					api.read("/exports", OwnerApiExportsSchema, signal),
+					api.read(
+						activityPagePath({}, LATEST_CHANGES),
+						OwnerActivityPageSchema,
+						signal,
+					),
+					memory === "on"
+						? api.read("/memory", OwnerApiMemorySchema, signal)
+						: null,
+				]);
 			const state: OverviewData["memory"] =
 				read ?? (memory === "off" ? "off" : "unknown");
 			const parts = [clients, measurements, exports];
 			// An ended session, a version difference and a complete outage are states of the
 			// complete screen. Only a page reload recovers the first two.
-			const ended = [...parts, ...(read ? [read] : [])].find(
+			const ended = [...parts, activity, ...(read ? [read] : [])].find(
 				(part) =>
 					!part.ok &&
 					(part.failure.kind === "session" || part.failure.kind === "mismatch"),
@@ -251,7 +271,7 @@ export function OverviewScreen(): JSX.Element {
 			if (failure) return { ok: false, failure };
 			return {
 				ok: true,
-				data: { clients, measurements, exports, memory: state },
+				data: { clients, measurements, exports, activity, memory: state },
 			};
 		},
 	);
@@ -313,6 +333,45 @@ export function OverviewScreen(): JSX.Element {
 										) : null}
 									</div>
 								) : null}
+							</Section>
+							<Section
+								title={translator.t("overview.activity")}
+								tools={
+									<Link
+										route={{ screen: "activity" }}
+										class="vw-btn vw-btn--link"
+									>
+										{translator.t("overview.activity.all")}
+									</Link>
+								}
+							>
+								<Part part={data.activity}>
+									{(page) =>
+										page.entries.length === 0 ? (
+											<p class="vw-empty">{translator.t("activity.empty")}</p>
+										) : (
+											<ul
+												class="vw-changes"
+												aria-label={translator.t("overview.activity")}
+											>
+												{page.entries.slice(0, LATEST_CHANGES).map((entry) => (
+													<li key={entry.seq}>
+														<Link
+															route={{ screen: "activity", seq: entry.seq }}
+															class="vw-row-link vw-path"
+														>
+															<PathName path={entry.path} />
+														</Link>
+														<PathMark path={entry.path} />
+														<small>
+															{`${operationText(translator, entry)} · ${originText(translator, entry)} · ${formatUtcDateTime(translator, entry.at)}`}
+														</small>
+													</li>
+												))}
+											</ul>
+										)
+									}
+								</Part>
 							</Section>
 							<Section
 								title={translator.t("overview.devices")}

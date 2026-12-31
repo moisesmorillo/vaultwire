@@ -73,6 +73,9 @@ export async function mount(
 		});
 	}
 	control.setURL(`${ORIGIN}${path}`);
+	// `setURL` moves the location and not the history entry. Without this line, a later
+	// `history.back()` opens the URL that an earlier test left in the entry.
+	history.replaceState(null, "", `${ORIGIN}${path}`);
 	control.setViewport({ width: options.width ?? 1440, height: 900 });
 	document.body.innerHTML = '<div id="app"></div>';
 	const root = document.getElementById("app") as HTMLElement;

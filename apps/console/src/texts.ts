@@ -620,6 +620,89 @@ export const TEXTS = defineCatalog(
 			"A change in another tab of this browser runs now. Your change waits for it.",
 		"clients.review.changed":
 			"This client changed after you opened this dialog. Close the dialog and review the client.",
+		// Activity
+		"nav.activity": "Activity",
+		"activity.lead":
+			"The changes of the vault, newest first. The history keeps a change for about 30 days.",
+		"activity.filters": "Filters",
+		"activity.filter.client": "Client",
+		"activity.filter.client.all": "All clients",
+		"activity.filter.folder": "Folder",
+		"activity.filter.query": "Path contains",
+		"activity.filter.apply": "Apply filters",
+		"activity.filter.clear": "Clear filters",
+		"activity.list": "Changes",
+		"activity.column.change": "Note or file",
+		"activity.column.operation": "Change",
+		"activity.column.time": "Time",
+		"activity.op.put": "Written",
+		"activity.op.delete": "Deleted",
+		"activity.op.rename": "Renamed",
+		"activity.from": "Earlier path",
+		"activity.path.hidden": "Hidden characters removed",
+		"activity.path.empty": "Path without visible characters",
+		"activity.empty": "The history has no change.",
+		"activity.empty.filtered": "No change matches these filters.",
+		"activity.range.empty":
+			"No change matches in this range. Older changes exist.",
+		"activity.range.short":
+			"The server examined one range of the history. Older changes can match.",
+		"activity.range.next": "Search older changes",
+		"activity.older": "Older changes",
+		"activity.newest": "Newest changes",
+		"activity.floor":
+			"This is the oldest change that the history keeps. Older changes are no longer kept.",
+		"activity.fresh": "New changes arrived. The list stays as you read it.",
+		"activity.fresh.show": "Show the new changes",
+		"activity.select": "Select a change to see its detail.",
+		"activity.detail.title": "Change {seq}",
+		"activity.detail.facts": "Facts of the change",
+		"activity.detail.revision": "Revision",
+		"activity.detail.size": "Size",
+		"activity.detail.kind": "Content",
+		"activity.kind.text": "Text",
+		"activity.kind.blob": "Binary file",
+		"activity.detail.clientId": "Client ID",
+		"activity.detail.sequence": "Sequence",
+		"activity.detail.notKept": "Not kept",
+		"activity.detail.gone":
+			"This change is not in the history. The history keeps a change for about 30 days.",
+		"activity.detail.failed": "The detail did not load.",
+		"activity.diff.title": "Text change",
+		"activity.diff.summary": "Added lines: {added}. Removed lines: {removed}.",
+		"activity.diff.legend": "A line with + is new. A line with − was removed.",
+		"activity.diff.lines": "Changed lines",
+		"activity.diff.added": "Added",
+		"activity.diff.removed": "Removed",
+		"activity.diff.created": "This change created the note. Each line is new.",
+		"activity.diff.deleted":
+			"This change deleted the note. These lines were its last text.",
+		"activity.diff.renamed_only":
+			"This change moved the note to a new path. The text did not change.",
+		"activity.diff.binary":
+			"This is a binary file. The console shows no text for it.",
+		"activity.diff.too_large":
+			"A text of this change has more than 256 KiB. The console does not show it.",
+		"activity.diff.predecessor_pruned":
+			"The history no longer keeps the text before this change, so the console cannot compare.",
+		"activity.diff.revision_pruned":
+			"The history no longer keeps the text of this change.",
+		"activity.diff.already_absent":
+			"This change deleted a path that had no content. No text changed.",
+		"activity.diff.identical": "The two texts are equal.",
+		"activity.diff.same_lines":
+			"Each line is equal. Only the end of the last line changed.",
+		"activity.diff.empty": "The text is empty.",
+		"activity.diff.too_many":
+			"The note changed. It has too many different lines to compare here: {before} lines before and {after} lines after.",
+		"activity.diff.cut":
+			"The view shows the first {shown} lines. {cut} more lines do not show.",
+		"activity.diff.skipped.one": "{count} line without change",
+		"activity.diff.skipped.other": "{count} lines without change",
+		"overview.activity": "Latest changes",
+		"overview.activity.all": "All activity",
+		"common.bytes": "{value} B",
+		"common.kilobytes": "{value} kB",
 	},
 	{
 		es: {
@@ -1250,6 +1333,93 @@ export const TEXTS = defineCatalog(
 				"Un cambio en otra pestaña de este navegador está en curso. Tu cambio lo espera.",
 			"clients.review.changed":
 				"Este cliente cambió después de que abriste este diálogo. Cierra el diálogo y revisa el cliente.",
+			// Activity
+			"nav.activity": "Actividad",
+			"activity.lead":
+				"Los cambios de la bóveda, del más reciente al más antiguo. El historial conserva un cambio unos 30 días.",
+			"activity.filters": "Filtros",
+			"activity.filter.client": "Cliente",
+			"activity.filter.client.all": "Todos los clientes",
+			"activity.filter.folder": "Carpeta",
+			"activity.filter.query": "La ruta contiene",
+			"activity.filter.apply": "Aplicar filtros",
+			"activity.filter.clear": "Quitar filtros",
+			"activity.list": "Cambios",
+			"activity.column.change": "Nota o archivo",
+			"activity.column.operation": "Cambio",
+			"activity.column.time": "Fecha y hora",
+			"activity.op.put": "Escritura",
+			"activity.op.delete": "Eliminación",
+			"activity.op.rename": "Cambio de nombre",
+			"activity.from": "Ruta anterior",
+			"activity.path.hidden": "Se quitaron caracteres ocultos",
+			"activity.path.empty": "Ruta sin caracteres visibles",
+			"activity.empty": "El historial no tiene cambios.",
+			"activity.empty.filtered": "Ningún cambio coincide con estos filtros.",
+			"activity.range.empty":
+				"Ningún cambio coincide en este tramo. Hay cambios más antiguos.",
+			"activity.range.short":
+				"El servidor examinó un tramo del historial. Puede haber coincidencias más antiguas.",
+			"activity.range.next": "Buscar en cambios más antiguos",
+			"activity.older": "Cambios más antiguos",
+			"activity.newest": "Cambios más recientes",
+			"activity.floor":
+				"Este es el cambio más antiguo que conserva el historial. Los cambios anteriores ya no se conservan.",
+			"activity.fresh":
+				"Llegaron cambios nuevos. La lista sigue como la leíste.",
+			"activity.fresh.show": "Mostrar los cambios nuevos",
+			"activity.select": "Elige un cambio para ver su detalle.",
+			"activity.detail.title": "Cambio {seq}",
+			"activity.detail.facts": "Datos del cambio",
+			"activity.detail.revision": "Revisión",
+			"activity.detail.size": "Tamaño",
+			"activity.detail.kind": "Contenido",
+			"activity.kind.text": "Texto",
+			"activity.kind.blob": "Archivo binario",
+			"activity.detail.clientId": "ID del cliente",
+			"activity.detail.sequence": "Secuencia",
+			"activity.detail.notKept": "No se conserva",
+			"activity.detail.gone":
+				"Este cambio no está en el historial. El historial conserva un cambio unos 30 días.",
+			"activity.detail.failed": "El detalle no se cargó.",
+			"activity.diff.title": "Cambio del texto",
+			"activity.diff.summary":
+				"Líneas añadidas: {added}. Líneas eliminadas: {removed}.",
+			"activity.diff.legend":
+				"Una línea con + es nueva. Una línea con − se eliminó.",
+			"activity.diff.lines": "Líneas cambiadas",
+			"activity.diff.added": "Añadida",
+			"activity.diff.removed": "Eliminada",
+			"activity.diff.created":
+				"Este cambio creó la nota. Todas las líneas son nuevas.",
+			"activity.diff.deleted":
+				"Este cambio eliminó la nota. Estas líneas eran su último texto.",
+			"activity.diff.renamed_only":
+				"Este cambio movió la nota a una ruta nueva. El texto no cambió.",
+			"activity.diff.binary":
+				"Es un archivo binario. La consola no muestra texto para este archivo.",
+			"activity.diff.too_large":
+				"Un texto de este cambio supera 256 KiB. La consola no lo muestra.",
+			"activity.diff.predecessor_pruned":
+				"El historial ya no conserva el texto anterior a este cambio, así que la consola no puede comparar.",
+			"activity.diff.revision_pruned":
+				"El historial ya no conserva el texto de este cambio.",
+			"activity.diff.already_absent":
+				"Este cambio eliminó una ruta que no tenía contenido. Ningún texto cambió.",
+			"activity.diff.identical": "Los dos textos son iguales.",
+			"activity.diff.same_lines":
+				"Todas las líneas son iguales. Solo cambió el final de la última línea.",
+			"activity.diff.empty": "El texto está vacío.",
+			"activity.diff.too_many":
+				"La nota cambió. Tiene demasiadas líneas distintas para compararlas aquí: {before} líneas antes y {after} después.",
+			"activity.diff.cut":
+				"La vista muestra las primeras {shown} líneas. Faltan {cut} líneas más.",
+			"activity.diff.skipped.one": "{count} línea sin cambios",
+			"activity.diff.skipped.other": "{count} líneas sin cambios",
+			"overview.activity": "Últimos cambios",
+			"overview.activity.all": "Toda la actividad",
+			"common.bytes": "{value} B",
+			"common.kilobytes": "{value} kB",
 		},
 	},
 );

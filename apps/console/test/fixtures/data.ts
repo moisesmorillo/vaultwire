@@ -6,6 +6,10 @@ import type {
 	ExportOperationResult,
 	ListClientsResult,
 	MeasurementResponse,
+	OwnerActivityDetail,
+	OwnerActivityDiff,
+	OwnerActivityEntry,
+	OwnerActivityPage,
 	OwnerApiBlobGc,
 	OwnerApiClientGrants,
 	OwnerApiExports,
@@ -385,5 +389,105 @@ export function importView(): OwnerApiMemoryImport {
 			},
 		],
 		more: 4,
+	};
+}
+
+/** Make one synthetic vault change of the laptop. `overrides` replaces any field. */
+export function activityEntry(
+	overrides: Partial<OwnerActivityEntry> = {},
+): OwnerActivityEntry {
+	return {
+		seq: 40,
+		at: NOW - 120_000,
+		op: "put",
+		path: "Projects/plan.md",
+		from_path: null,
+		rev: 3,
+		size: 2_048,
+		kind: "text",
+		origin: "client",
+		client: { id: "client-laptop", name: "Studio laptop", kind: "device" },
+		...overrides,
+	};
+}
+
+/**
+ * A page of four changes, newest first: a write of the laptop, a rename of the agent, a delete
+ * of the owner console and a binary write of a client that the registry no longer lists.
+ */
+export function activityPage(
+	overrides: Partial<OwnerActivityPage> = {},
+): OwnerActivityPage {
+	return {
+		entries: [
+			activityEntry(),
+			activityEntry({
+				seq: 39,
+				at: NOW - 3_600_000,
+				op: "rename",
+				path: "Projects/roadmap.md",
+				from_path: "Drafts/roadmap.md",
+				rev: 1,
+				size: 512,
+				client: {
+					id: "client-agent",
+					name: "Research agent with a long descriptive name",
+					kind: "agent",
+				},
+			}),
+			activityEntry({
+				seq: 38,
+				at: NOW - 7_200_000,
+				op: "delete",
+				path: "Agents/Memory/general/old-rule.md",
+				rev: 4,
+				size: 0,
+				origin: "owner_console",
+				client: null,
+			}),
+			activityEntry({
+				seq: 37,
+				at: NOW - 86_400_000,
+				path: "Archive/diagram.png",
+				rev: 1,
+				size: 1_500_000,
+				kind: "blob",
+				client: { id: "client-gone", name: "client-gone", kind: null },
+			}),
+		],
+		next_before: null,
+		floor_reached: false,
+		...overrides,
+	};
+}
+
+/** Text of the plan note before the change 40. */
+export const PLAN_BEFORE =
+	"# Plan\n\nShip the first part.\nKeep the list short.\n";
+/** Text of the plan note after the change 40. */
+export const PLAN_AFTER =
+	"# Plan\n\nShip the first part this week.\nKeep the list short.\nAsk for a review.\n";
+
+/** Diff state of each change of {@link activityPage}. */
+const ACTIVITY_DIFFS: Readonly<Record<number, OwnerActivityDiff>> = {
+	40: { state: "text", before: PLAN_BEFORE, after: PLAN_AFTER },
+	39: { state: "renamed_only" },
+	38: { state: "deleted", before: "Old rule of the agents.\n" },
+	37: { state: "binary" },
+};
+
+/**
+ * The detail of one change of {@link activityPage}. A sequence that the page does not hold gives
+ * a write of the plan note with that sequence. `diff` replaces the diff state.
+ */
+export function activityDetail(
+	seq = 40,
+	diff?: OwnerActivityDiff,
+): OwnerActivityDetail {
+	return {
+		entry:
+			activityPage().entries.find((entry) => entry.seq === seq) ??
+			activityEntry({ seq }),
+		diff: diff ?? ACTIVITY_DIFFS[seq] ?? { state: "revision_pruned" },
 	};
 }

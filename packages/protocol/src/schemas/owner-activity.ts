@@ -57,6 +57,12 @@ export const OwnerActivityPageRequestSchema = z
 	})
 	.strict();
 
+/**
+ * Origin of a change that the owner made in the console, such as a memory record deletion. No
+ * OAuth client has this ID. The `client` filter takes it to select those changes.
+ */
+export const OWNER_CONSOLE_CLIENT_ID = "owner-console";
+
 /** Entries of a page when the browser route gets no `limit`. */
 export const OWNER_ACTIVITY_DEFAULT_PAGE = 25;
 

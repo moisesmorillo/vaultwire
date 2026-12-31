@@ -7,6 +7,7 @@
  */
 import {
 	OWNER_ACTIVITY_LIMITS,
+	OWNER_CONSOLE_CLIENT_ID,
 	type OwnerActivityDetail,
 	OwnerActivityDetailRequestSchema,
 	OwnerActivityDetailSchema,
@@ -23,7 +24,7 @@ import {
  * a memory record deletion. No OAuth client has this ID, so each device applies that change. The
  * writers and the activity read use this one value.
  */
-export const OWNER_CONSOLE_ORIGIN = "owner-console";
+export const OWNER_CONSOLE_ORIGIN = OWNER_CONSOLE_CLIENT_ID;
 
 /** One feed row with the facts of its revision and of its client, as storage holds them. */
 export interface ActivityChangeRow {
