@@ -20,7 +20,6 @@ import type {
 	StalledExport,
 } from "@worker/application/export";
 import {
-	EXPORT_ARCHIVE_RETENTION_MS,
 	EXPORT_PART_BYTES,
 	MAX_EXPORT_FILE_COUNT,
 	MAX_EXPORT_MANIFEST_BYTES,
@@ -28,6 +27,10 @@ import {
 	PackedExportSourceFailure,
 	PackedExportStorageFailure,
 } from "@worker/application/export";
+import {
+	exportArchiveRemovedBefore,
+	isExportArchiveRetained,
+} from "@worker/application/export-retention";
 import { ZIP32_SOURCE_RANGE_BYTES } from "@worker/application/export-zip";
 import { FileOperationDenied } from "@worker/application/files";
 import {
@@ -921,7 +924,7 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 	 * The unique id is the second sort key, so exports with one start time keep one order on
 	 * each page and in the lookup of the newest one.
 	 *
-	 * A complete export that ended {@link EXPORT_ARCHIVE_RETENTION_MS} or more before `now` has
+	 * A complete export that ended `EXPORT_ARCHIVE_RETENTION_MS` or more before `now` has
 	 * the state `removed`. The age decides, not a read of the bucket: the lifecycle rule is fixed,
 	 * and a check of each object would cost one R2 request for each row of each list read and of
 	 * each total.
@@ -930,7 +933,8 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 		request: ExportListPageRequest,
 		now: number,
 	): Promise<ExportListPage> {
-		const removedAt = now - EXPORT_ARCHIVE_RETENTION_MS;
+		// The totals in SQL and the state of each row use the one retention rule.
+		const removedAt = exportArchiveRemovedBefore(now);
 		/** Finish time of a row, or its start time for a row without one. */
 		const endedAt = sql<number>`COALESCE(${packedExports.finishedAt}, ${packedExports.startedAt})`;
 		return this.db.transaction((tx) => {
@@ -1026,7 +1030,7 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 						? "in_progress"
 						: !complete
 							? "failed"
-							: (row.finishedAt ?? row.startedAt) > removedAt
+							: isExportArchiveRetained(row.finishedAt ?? row.startedAt, now)
 								? "complete"
 								: "removed",
 					started_at: new Date(row.startedAt).toISOString(),

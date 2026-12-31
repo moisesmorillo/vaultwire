@@ -1,7 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import type { BlobContentStore } from "@worker/application/blobs";
 import {
-	EXPORT_ARCHIVE_RETENTION_MS,
 	EXPORT_COMPACT_BATCH,
 	EXPORT_FAILED_PRUNE_BATCH,
 	EXPORT_STALLED_MS,
@@ -10,6 +9,7 @@ import {
 	PackedExportService,
 	PackedExportStorageFailure,
 } from "@worker/application/export";
+import { EXPORT_ARCHIVE_RETENTION_MS } from "@worker/application/export-retention";
 import { SqlitePackedExportStore } from "@worker/infrastructure/sqlite/packed-exports";
 import { describe, expect, it, vi } from "vitest";
 
