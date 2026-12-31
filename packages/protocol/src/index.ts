@@ -559,6 +559,29 @@ export {
 	type OwnerApiSession,
 	OwnerApiSessionSchema,
 } from "@protocol/schemas/owner-api";
+export {
+	DEFAULT_OWNER_PREFERENCES,
+	OWNER_LANGUAGES,
+	OWNER_PREFERENCES_TIME_ZONE_MAX,
+	OWNER_THEME_IDS,
+	type OwnerLanguage,
+	OwnerLanguageSchema,
+	type OwnerPreferences,
+	type OwnerPreferencesChangeRequest,
+	OwnerPreferencesChangeRequestSchema,
+	type OwnerPreferencesReadRequest,
+	OwnerPreferencesReadRequestSchema,
+	OwnerPreferencesRevisionSchema,
+	OwnerPreferencesSchema,
+	type OwnerPreferencesWriteRequest,
+	OwnerPreferencesWriteRequestSchema,
+	type OwnerPreferencesWriteResult,
+	OwnerPreferencesWriteResultSchema,
+	type OwnerThemeId,
+	OwnerThemeIdSchema,
+	OwnerTimeZoneSchema,
+	StoredOwnerPreferencesSchema,
+} from "@protocol/schemas/owner-preferences";
 export { PathSchema } from "@protocol/schemas/path";
 export {
 	McpQueryNotesInputSchema,

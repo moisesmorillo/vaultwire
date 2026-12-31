@@ -31,6 +31,7 @@ import {
 	MemoryOwnerStateSchema,
 	MemoryRecordRefSchema,
 } from "@protocol/schemas/memory-owner";
+import { OwnerPreferencesSchema } from "@protocol/schemas/owner-preferences";
 import { z } from "zod";
 
 /** Path prefix of every owner console API route. */
@@ -50,6 +51,7 @@ export const OWNER_API_CSRF_HEADER = "x-vaultwire-csrf";
  * - Memory actions: `invalid_action` 400, `invalid_budget` 400, `confirm_zero_required` 400,
  *   `alias_gone`, `project_gone`, `grant_gone`, `conflict_gone` and `memory_state_unavailable`
  *   404, `project_in_use` 409, `stale_revision` 412.
+ * - Preferences: `stale_revision` 412 with the current `preferences`.
  * - Records: `invalid_selection` 400, `form_used` 403, `project_suspended` 409,
  *   `records_changed` 412.
  * - Import: `import_invalid` 400, `import_form_used` 403, `import_suspended` 409,
@@ -91,13 +93,15 @@ export const OwnerApiErrorCodeSchema = z.enum([
 /**
  * Error body of every API route, except the blob collection failure, which keeps its
  * `BlobGcOperationFailureSchema` body with status 503. `limit` is present only for
- * `import_capacity`.
+ * `import_capacity`. `preferences` is present only for the `stale_revision` answer of
+ * `POST /preferences`: the current stored value, which the refused change did not alter.
  */
 export const OwnerApiErrorSchema = z
 	.object({
 		code: OwnerApiErrorCodeSchema,
 		message: z.string().min(1).max(512),
 		limit: z.string().min(1).max(64).optional(),
+		preferences: OwnerPreferencesSchema.optional(),
 	})
 	.strict();
 
