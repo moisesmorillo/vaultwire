@@ -196,8 +196,6 @@ export interface HourLabel {
 	readonly day: string;
 	/** Day and time, for a value readout. */
 	readonly full: string;
-	/** Hour of the day, 0 through 23, for the place of the axis labels. */
-	readonly hour: number;
 }
 
 /** Formatters of {@link formatHour} by language and time zone. To make one is slow. */
@@ -243,5 +241,5 @@ export function formatHour(
 		parts.find((found) => found.type === type)?.value ?? "00";
 	const time = `${part("hour")}:${part("minute")}`;
 	const day = formats.day.format(date);
-	return { time, day, full: `${day}, ${time}`, hour: Number(part("hour")) };
+	return { time, day, full: `${day}, ${time}` };
 }

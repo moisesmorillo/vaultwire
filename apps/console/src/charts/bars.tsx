@@ -49,6 +49,25 @@ interface BarListProps {
 	class?: string;
 }
 
+/**
+ * The fill of the second series: its color with stripes of the page color. It goes in the
+ * `defs` of an SVG, and a mark uses it as `url(#id)`.
+ */
+export function Stripes({ id }: { id: string }): JSX.Element {
+	return (
+		<pattern
+			id={id}
+			width="6"
+			height="6"
+			patternUnits="userSpaceOnUse"
+			patternTransform="rotate(45)"
+		>
+			<rect width="6" height="6" class="vw-chart-s2" />
+			<line x1="1" y1="0" x2="1" y2="6" class="vw-chart-stripe" />
+		</pattern>
+	);
+}
+
 /** Give the percentage of a value on the scale, with at most one decimal. */
 function percent(value: number, max: number): string {
 	return `${Math.round((value / max) * 1000) / 10}%`;
@@ -68,16 +87,7 @@ export function BarList(props: BarListProps): JSX.Element {
 			{drawn ? (
 				<svg class="vw-sr" width="0" height="0" aria-hidden="true">
 					<defs>
-						<pattern
-							id={pattern}
-							width="6"
-							height="6"
-							patternUnits="userSpaceOnUse"
-							patternTransform="rotate(45)"
-						>
-							<rect width="6" height="6" class="vw-chart-s2" />
-							<line x1="1" y1="0" x2="1" y2="6" class="vw-chart-stripe" />
-						</pattern>
+						<Stripes id={pattern} />
 					</defs>
 				</svg>
 			) : null}

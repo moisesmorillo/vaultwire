@@ -292,7 +292,11 @@ export const TEXTS = defineCatalog(
 		"measure.freshness.fresh": "fresh",
 		"measure.freshness.stale": "stale",
 		"measure.help": "Explain: {subject}",
-		"measure.today": "Today (UTC day)",
+		"measure.today": "UTC day {day}",
+		"measure.today.unknown": "UTC day, date unknown",
+		"measure.window.unknown":
+			"The service did not say which time this data covers.",
+		"measure.window": "UTC day {day}. Recorded from {from} to {to} UTC.",
 		"measure.rest": "REST requests",
 		"measure.mcp": "MCP requests",
 		"measure.lowerBound": "Observed lower bound. {status}, {freshness}.",
@@ -300,7 +304,7 @@ export const TEXTS = defineCatalog(
 			"Requests that the service counted since 00:00 UTC. The real count can be higher, because a request that the service did not record is not here. This is not a billing number.",
 		"measure.p95": "Feed answer time (p95)",
 		"measure.p95.help":
-			"Of each 100 feed answers of today, 95 were ready in this time or less. The time starts when the request arrives and ends when the answer starts. It does not include the download or the work of the plugin.",
+			"Of each 100 feed answers of this UTC day, 95 were ready in this time or less. The time starts when the request arrives and ends when the answer starts. It does not include the download or the work of the plugin.",
 		"measure.slots": "Read slots in use",
 		"measure.slots.value": "{held} of {limit}",
 		"measure.slots.label": "{held} of {limit} read slots in use",
@@ -328,7 +332,7 @@ export const TEXTS = defineCatalog(
 		"measure.chart.latency.24": "Feed answer time by day",
 		"measure.chart.latency.help":
 			"Time to prepare a feed answer. The line is a time that 95 of each 100 answers of that hour or day did not pass. The faint band above it goes up to the slowest answer. Each step of the scale is some times the step below, so short and long times fit in one chart.",
-		"measure.series.p95": "95 of 100 answers, at most",
+		"measure.series.p95": "Time for 95 of 100 answers",
 		"measure.series.max": "Slowest answer",
 		"measure.series.band": "Up to the slowest answer",
 		"measure.series.samples": "Answers measured",
@@ -343,7 +347,9 @@ export const TEXTS = defineCatalog(
 		"measure.chart.legend": "Series of {title}",
 		"measure.readout.requests": "{hour}: REST {rest}, MCP {mcp}, total {total}",
 		"measure.readout.latency":
-			"{hour}: 95 of 100 answers at most {p95}, slowest {max}, {samples} answers",
+			"{hour}: 95 of 100 answers {p95}, slowest {max}, {samples} answers",
+		"measure.readout.within": "took {value} or less",
+		"measure.readout.over": "took more than {value}",
 		"measure.readout.state": "{hour}: {state}",
 		"measure.readout.hours": "{text}, hours with data: {hours}",
 		"measure.column.hour": "Time",
@@ -353,33 +359,36 @@ export const TEXTS = defineCatalog(
 		"measure.chart.clients.week":
 			"This chart shows the last {days} days. The service gives client counts for at most {days} days.",
 		"measure.chart.clients.empty": "No client made a request in this range.",
+		"measure.chart.clients.failed": "The client counts did not load.",
 		"measure.clients.unnamed": "Other clients",
 		"measure.clients.split": "REST {rest} · MCP {mcp}",
 		"measure.storage": "Storage",
 		"measure.storage.of": "{value} of {limit}",
 		"measure.database": "Database",
 		"measure.database.help":
-			"Size of the database that holds the notes and their history, read when this page loaded. The bar shows the size as a part of the limit of the service.",
+			"Size of the database that holds the notes and their history, read when this page loaded.",
+		"measure.database.help.limit":
+			"{text} The bar shows the size as a part of the limit of the service.",
 		"measure.blobs": "Attachments",
 		"measure.blobs.help":
 			"Size of the attachments that a file or a kept revision uses. Each attachment counts one time. This is not the size of the complete bucket. The service has no limit for it.",
 		"measure.unknownReason": "Unknown ({reason})",
-		"measure.clients": "Clients today",
+		"measure.clients": "Clients of the UTC day",
 		"measure.column.client": "Client",
 		"measure.column.total": "Total",
 		"measure.column.lastFeed": "Last feed request",
 		"measure.column.interval": "Time between feed requests",
 		"measure.interval.help":
-			"The shortest time between two feed requests of this client today was {min}. The longest time was {max}.",
+			"The shortest time between two feed requests of this client in this UTC day was {min}. The longest time was {max}.",
 		"measure.interval.subject": "{column}, {client}",
 		"measure.lastFeed.short": "last request",
 		"measure.interval.unknown": "Unknown",
 		"measure.interval.unknown.help":
-			"The service needs two feed requests of this client today to calculate this time.",
+			"The service needs two feed requests of this client in this UTC day to calculate this time.",
 		"measure.interval.outOfOrder":
 			"Some feed requests of this client arrived out of order, so the service cannot calculate this time.",
 		"measure.clients.empty":
-			"No client has a recorded request today. That does not mean zero requests.",
+			"No client has a recorded request in this UTC day. That does not mean zero requests.",
 		"measure.clients.link": "Connected clients",
 		"measure.diag": "Diagnostics",
 		"measure.diag.span": "{from} to {to}",
@@ -1113,7 +1122,11 @@ export const TEXTS = defineCatalog(
 			"measure.freshness.fresh": "reciente",
 			"measure.freshness.stale": "desactualizado",
 			"measure.help": "Explicación: {subject}",
-			"measure.today": "Hoy (día UTC)",
+			"measure.today": "Día UTC {day}",
+			"measure.today.unknown": "Día UTC, fecha desconocida",
+			"measure.window.unknown":
+				"El servicio no dijo qué tiempo cubren estos datos.",
+			"measure.window": "Día UTC {day}. Registrado de {from} a {to} UTC.",
 			"measure.rest": "Solicitudes REST",
 			"measure.mcp": "Solicitudes MCP",
 			"measure.lowerBound": "Mínimo observado. {status}, {freshness}.",
@@ -1121,7 +1134,7 @@ export const TEXTS = defineCatalog(
 				"Solicitudes que el servicio contó desde las 00:00 UTC. El número real puede ser mayor, porque aquí no está una solicitud que el servicio no registró. No es un número de facturación.",
 			"measure.p95": "Tiempo de respuesta del feed (p95)",
 			"measure.p95.help":
-				"De cada 100 respuestas del feed de hoy, 95 estuvieron listas en este tiempo o menos. El tiempo empieza cuando llega la solicitud y termina cuando empieza la respuesta. No incluye la descarga ni el trabajo del plugin.",
+				"De cada 100 respuestas del feed de este día UTC, 95 estuvieron listas en este tiempo o menos. El tiempo empieza cuando llega la solicitud y termina cuando empieza la respuesta. No incluye la descarga ni el trabajo del plugin.",
 			"measure.slots": "Ranuras de lectura en uso",
 			"measure.slots.value": "{held} de {limit}",
 			"measure.slots.label": "{held} de {limit} ranuras de lectura en uso",
@@ -1149,7 +1162,7 @@ export const TEXTS = defineCatalog(
 			"measure.chart.latency.24": "Tiempo de respuesta del feed por día",
 			"measure.chart.latency.help":
 				"Tiempo para preparar una respuesta del feed. La línea es un tiempo que 95 de cada 100 respuestas de esa hora o de ese día no superaron. La banda tenue sobre ella llega hasta la respuesta más lenta. Cada paso de la escala es varias veces el paso anterior, para que los tiempos cortos y largos quepan en una gráfica.",
-			"measure.series.p95": "95 de cada 100 respuestas, como máximo",
+			"measure.series.p95": "Tiempo de 95 de cada 100 respuestas",
 			"measure.series.max": "Respuesta más lenta",
 			"measure.series.band": "Hasta la respuesta más lenta",
 			"measure.series.samples": "Respuestas medidas",
@@ -1166,7 +1179,9 @@ export const TEXTS = defineCatalog(
 			"measure.readout.requests":
 				"{hour}: REST {rest}, MCP {mcp}, total {total}",
 			"measure.readout.latency":
-				"{hour}: 95 de cada 100 respuestas como máximo {p95}, la más lenta {max}, {samples} respuestas",
+				"{hour}: 95 de cada 100 respuestas {p95}, la más lenta {max}, {samples} respuestas",
+			"measure.readout.within": "tardaron {value} o menos",
+			"measure.readout.over": "tardaron más de {value}",
 			"measure.readout.state": "{hour}: {state}",
 			"measure.readout.hours": "{text}, horas con datos: {hours}",
 			"measure.column.hour": "Periodo",
@@ -1177,33 +1192,36 @@ export const TEXTS = defineCatalog(
 				"Esta gráfica muestra los últimos {days} días. El servicio da los conteos por cliente de {days} días como máximo.",
 			"measure.chart.clients.empty":
 				"Ningún cliente hizo solicitudes en este rango.",
+			"measure.chart.clients.failed": "Los conteos por cliente no cargaron.",
 			"measure.clients.unnamed": "Otros clientes",
 			"measure.clients.split": "REST {rest} · MCP {mcp}",
 			"measure.storage": "Almacenamiento",
 			"measure.storage.of": "{value} de {limit}",
 			"measure.database": "Base de datos",
 			"measure.database.help":
-				"Tamaño de la base de datos que guarda las notas y su historial, leído cuando cargó esta página. La barra muestra el tamaño como parte del límite del servicio.",
+				"Tamaño de la base de datos que guarda las notas y su historial, leído cuando cargó esta página.",
+			"measure.database.help.limit":
+				"{text} La barra muestra el tamaño como parte del límite del servicio.",
 			"measure.blobs": "Adjuntos",
 			"measure.blobs.help":
 				"Tamaño de los adjuntos que usa un archivo o una revisión conservada. Cada adjunto cuenta una vez. No es el tamaño del bucket completo. El servicio no tiene un límite para él.",
 			"measure.unknownReason": "Desconocido ({reason})",
-			"measure.clients": "Clientes de hoy",
+			"measure.clients": "Clientes del día UTC",
 			"measure.column.client": "Cliente",
 			"measure.column.total": "Total",
 			"measure.column.lastFeed": "Última solicitud del feed",
 			"measure.column.interval": "Tiempo entre solicitudes del feed",
 			"measure.interval.help":
-				"El tiempo más corto entre dos solicitudes del feed de este cliente hoy fue {min}. El más largo fue {max}.",
+				"El tiempo más corto entre dos solicitudes del feed de este cliente en este día UTC fue {min}. El más largo fue {max}.",
 			"measure.interval.subject": "{column}, {client}",
 			"measure.lastFeed.short": "última solicitud",
 			"measure.interval.unknown": "Desconocido",
 			"measure.interval.unknown.help":
-				"El servicio necesita dos solicitudes del feed de este cliente hoy para calcular este tiempo.",
+				"El servicio necesita dos solicitudes del feed de este cliente en este día UTC para calcular este tiempo.",
 			"measure.interval.outOfOrder":
 				"Algunas solicitudes del feed de este cliente llegaron fuera de orden, así que el servicio no puede calcular este tiempo.",
 			"measure.clients.empty":
-				"Ningún cliente tiene solicitudes registradas hoy. Eso no significa cero solicitudes.",
+				"Ningún cliente tiene solicitudes registradas en este día UTC. Eso no significa cero solicitudes.",
 			"measure.clients.link": "Clientes conectados",
 			"measure.diag": "Diagnóstico",
 			"measure.diag.span": "{from} a {to}",

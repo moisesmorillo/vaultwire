@@ -61,25 +61,21 @@ describe("console formats", () => {
 			time: "03:00",
 			day: "Jan 15",
 			full: "Jan 15, 03:00",
-			hour: 3,
 		});
 		// Five hours behind UTC, the same instant is in the evening of the day before.
 		expect(formatHour(en, instant, "America/Bogota")).toEqual({
 			time: "22:00",
 			day: "Jan 14",
 			full: "Jan 14, 22:00",
-			hour: 22,
 		});
 		expect(formatHour(es, instant, "UTC")).toEqual({
 			time: "03:00",
 			day: "15 ene",
 			full: "15 ene, 03:00",
-			hour: 3,
 		});
 		// Midnight is hour 0 of the new day, never hour 24.
 		expect(formatHour(en, Date.UTC(2026, 0, 15), "UTC")).toMatchObject({
 			time: "00:00",
-			hour: 0,
 		});
 		// A zone with a half-hour offset keeps its minutes.
 		expect(formatHour(en, instant, "Asia/Kolkata").time).toBe("08:30");

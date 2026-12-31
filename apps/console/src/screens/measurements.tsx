@@ -29,7 +29,6 @@ import {
 	formatBytes,
 	formatCompact,
 	formatDuration,
-	formatHour,
 	formatLimit,
 	formatSpan,
 	formatUtcDateTime,
@@ -75,7 +74,18 @@ type StorageValue = MeasurementResponse["storage"]["database_bytes"];
  */
 interface History {
 	readonly main: MeasurementHistoryResponse;
-	readonly clients: MeasurementHistoryResponse;
+	/** A failure when the second read failed. The charts of `main` show without it. */
+	readonly clients: ApiResult<MeasurementHistoryResponse>;
+}
+
+/** Give the UTC date of an instant as `2026-01-15`. The measured day is a UTC day. */
+function utcDay(instant: number): string {
+	return new Date(instant).toISOString().slice(0, 10);
+}
+
+/** Give the UTC time of an instant as `00:01`. */
+function utcTime(instant: number): string {
+	return new Date(instant).toISOString().slice(11, 16);
 }
 
 /** A registered client, as the client list of the owner has it. */
@@ -150,7 +160,8 @@ interface TodayFact {
 }
 
 /**
- * The numbers of the current UTC day: requests, feed answer time and read slots. It is a
+ * The numbers of the UTC day of the answer: requests, feed answer time and read slots. Its
+ * name has the date of that day and not "today": an answer can be of the day before. It is a
  * description list. Each term has a help button in place of a note about the kind of number.
  */
 function Today({ view }: { view: MeasurementResponse }): JSX.Element {
@@ -193,7 +204,14 @@ function Today({ view }: { view: MeasurementResponse }): JSX.Element {
 		},
 	];
 	return (
-		<dl class="vw-stats" aria-label={translator.t("measure.today")}>
+		<dl
+			class="vw-stats"
+			aria-label={
+				view.day_start === null
+					? translator.t("measure.today.unknown")
+					: translator.t("measure.today", { day: utcDay(view.day_start) })
+			}
+		>
 			{facts.map((fact) => (
 				<div class="vw-stat" key={fact.label}>
 					<dt class="vw-help-row">
@@ -216,15 +234,33 @@ function Today({ view }: { view: MeasurementResponse }): JSX.Element {
  * last row, whatever their total.
  */
 function ClientsChart(props: {
-	history: MeasurementHistoryResponse;
+	/** The hours with client counts, or the failure of their read. */
+	history: ApiResult<MeasurementHistoryResponse>;
 	clients: Day["clients"];
 	/** True when the selected range is longer than the range of this chart. */
 	shorter: boolean;
 }): JSX.Element {
 	const translator = useTranslator();
-	const { history } = props;
-	const totals = clientTotals(history.hours);
 	const title = translator.t("measure.chart.clients");
+	if (!props.history.ok)
+		return (
+			<div class="vw-chart">
+				<ChartHead
+					title={title}
+					help={translator.t("measure.chart.clients.help", {
+						limit: MEASUREMENT_HISTORY_LIMITS.clientsPerHour,
+					})}
+				/>
+				<p class="vw-notice vw-notice--warning" role="status">
+					{translator.t("measure.chart.clients.failed")}{" "}
+					{failureText(translator, props.history.failure)}
+				</p>
+			</div>
+		);
+	const history = props.history.data;
+	const totals = clientTotals(history.hours);
+	// Only an observed hour says that a client made no request. No such hour is no data.
+	const observed = history.hours.some((hour) => hour.status === "observed");
 	/** Make the row of one client or of the group of the other clients. */
 	const row = (
 		key: string,
@@ -268,7 +304,11 @@ function ClientsChart(props: {
 				</p>
 			) : null}
 			{rows.length === 0 ? (
-				<p class="vw-empty">{translator.t("measure.chart.clients.empty")}</p>
+				<p class="vw-empty">
+					{translator.t(
+						observed ? "measure.chart.clients.empty" : "measure.hour.absent",
+					)}
+				</p>
 			) : (
 				<BarList label={title} rows={rows} max={largest} />
 			)}
@@ -307,11 +347,12 @@ function HistoryCharts(props: {
 	const shown =
 		HISTORY_RANGES.find((range) => covers(data, range)) ?? props.range;
 	const size = RANGE_BIN_HOURS[shown];
-	// A bin starts at a multiple of its size on the clock of the hour labels.
+	// The one place that selects the time zone of the bins and of their labels.
+	const timeZone = DEVICE_TIME_ZONE;
 	const bins = binSlots(
 		hourSlots(data.main),
 		size,
-		(start) => formatHour(translator, start, DEVICE_TIME_ZONE).hour,
+		timeZone,
 		data.main.latency_bucket_upper_bounds_ms,
 		data.main.hour_ms,
 	);
@@ -335,16 +376,17 @@ function HistoryCharts(props: {
 			{notice}
 			<p class="vw-note">{translator.t("measure.history.zone")}</p>
 			<div class="vw-charts" aria-busy={!current}>
-				<RequestsChart bins={bins} size={size} />
+				<RequestsChart bins={bins} size={size} timeZone={timeZone} />
 				<LatencyChart
 					bins={bins}
 					size={size}
+					timeZone={timeZone}
 					bound={data.main.latency_bucket_upper_bounds_ms.at(-1) ?? 0}
 				/>
 				<ClientsChart
 					history={data.clients}
 					clients={props.clients}
-					shorter={data.clients !== data.main}
+					shorter={!data.clients.ok || data.clients.data !== data.main}
 				/>
 			</div>
 		</>
@@ -371,7 +413,16 @@ function Storage({ view }: { view: MeasurementResponse }): JSX.Element {
 			key: name,
 			name: label,
 			after: (
-				<Help subject={label} text={translator.t(`measure.${name}.help`)} />
+				<Help
+					subject={label}
+					text={
+						name === "database" && part
+							? translator.t("measure.database.help.limit", {
+									text: translator.t("measure.database.help"),
+								})
+							: translator.t(`measure.${name}.help`)
+					}
+				/>
 			),
 			value,
 		};
@@ -404,7 +455,7 @@ function Storage({ view }: { view: MeasurementResponse }): JSX.Element {
 	);
 }
 
-/** The time between the feed requests of one client of today, with a help text. */
+/** The time between the feed requests of one client in the UTC day, with a help text. */
 function Interval(props: {
 	client: MeasurementResponse["requests"]["clients"][number];
 	/** Name of the client, for the name of the help button. */
@@ -463,86 +514,110 @@ function Interval(props: {
  */
 function ClientsToday({ view, clients }: Day): JSX.Element {
 	const translator = useTranslator();
-	if (view.requests.clients.length === 0)
-		return <p class="vw-empty">{translator.t("measure.clients.empty")}</p>;
-	return (
-		<TableArea plain label={translator.t("measure.clients")}>
-			<table class="vw-table vw-table--rows">
-				<thead>
-					<tr>
-						<th scope="col">{translator.t("measure.column.client")}</th>
-						<th scope="col" class="vw-num">
-							REST
-						</th>
-						<th scope="col" class="vw-num">
-							MCP
-						</th>
-						<th scope="col" class="vw-num">
-							{translator.t("measure.column.total")}
-						</th>
-						<th scope="col">{translator.t("measure.column.lastFeed")}</th>
-						<th scope="col">{translator.t("measure.column.interval")}</th>
-					</tr>
-				</thead>
-				<tbody>
-					{view.requests.clients.map((client) => {
-						const known = clients.get(client.client_id);
-						const name = nameOf(clients, client.client_id);
-						// The text is a day and a time, or one word for an absent time.
-						const [day, ...time] = formatUtcDateTime(
-							translator,
-							client.last_feed_request_at,
-						).split(" ");
-						return (
-							<Row key={client.client_id} id={client.client_id}>
-								<th scope="row" class="vw-cell-head">
-									<span class="vw-cell-title">
-										<Icon
-											name={clientIcon({
-												kind: known?.kind ?? null,
-												name: known?.name ?? "",
-											})}
-										/>
-										<span class="vw-cell-main">
-											{name}
-											{name === client.client_id ? null : (
-												<small class="vw-only-desk"> {client.client_id}</small>
-											)}
-										</span>
-									</span>
-								</th>
-								<td class="vw-fact vw-num">
-									<span class="vw-only-phone">REST </span>
-									{formatCompact(translator, client.requests_rest)}
-								</td>
-								<td class="vw-fact vw-num">
-									<span class="vw-only-phone">MCP </span>
-									{formatCompact(translator, client.requests_mcp)}
-								</td>
-								<td class="vw-num vw-cell-end">
-									{formatCompact(
-										translator,
-										client.requests_rest + client.requests_mcp,
-									)}
-								</td>
-								<td class="vw-fact">
-									<span class="vw-only-phone">
-										{`${translator.t("measure.lastFeed.short")} `}
-									</span>
-									{time.length > 0 ? (
-										<span class="vw-only-desk">{`${day} `}</span>
-									) : null}
-									{time.length > 0 ? time.join(" ") : day}
-								</td>
-								<td>
-									<Interval client={client} name={name} />
-								</td>
-							</Row>
-						);
+	// The answer says which time it covers. The page does not call it "today".
+	const { day_start: day, observed_from: from, observed_through: to } = view;
+	const window = (
+		<p class="vw-note">
+			{day === null || from === null || to === null
+				? translator.t("measure.window.unknown")
+				: translator.t("measure.window", {
+						day: utcDay(day),
+						from: utcTime(from),
+						to: utcTime(to),
 					})}
-				</tbody>
-			</table>
-		</TableArea>
+		</p>
+	);
+	if (view.requests.clients.length === 0)
+		return (
+			<>
+				{window}
+				<p class="vw-empty">{translator.t("measure.clients.empty")}</p>
+			</>
+		);
+	return (
+		<>
+			{window}
+			<TableArea plain label={translator.t("measure.clients")}>
+				<table class="vw-table vw-table--rows">
+					<thead>
+						<tr>
+							<th scope="col">{translator.t("measure.column.client")}</th>
+							<th scope="col" class="vw-num">
+								REST
+							</th>
+							<th scope="col" class="vw-num">
+								MCP
+							</th>
+							<th scope="col" class="vw-num">
+								{translator.t("measure.column.total")}
+							</th>
+							<th scope="col">{translator.t("measure.column.lastFeed")}</th>
+							<th scope="col">{translator.t("measure.column.interval")}</th>
+						</tr>
+					</thead>
+					<tbody>
+						{view.requests.clients.map((client) => {
+							const known = clients.get(client.client_id);
+							const name = nameOf(clients, client.client_id);
+							// The text is a day and a time, or one word for an absent time.
+							const [day, ...time] = formatUtcDateTime(
+								translator,
+								client.last_feed_request_at,
+							).split(" ");
+							return (
+								<Row key={client.client_id} id={client.client_id}>
+									<th scope="row" class="vw-cell-head">
+										<span class="vw-cell-title">
+											<Icon
+												name={clientIcon({
+													kind: known?.kind ?? null,
+													name: known?.name ?? "",
+												})}
+											/>
+											<span class="vw-cell-main">
+												{name}
+												{name === client.client_id ? null : (
+													<small class="vw-only-desk">
+														{" "}
+														{client.client_id}
+													</small>
+												)}
+											</span>
+										</span>
+									</th>
+									<td class="vw-fact vw-num">
+										<span class="vw-only-phone">REST </span>
+										{formatCompact(translator, client.requests_rest)}
+									</td>
+									<td class="vw-fact vw-num">
+										<span class="vw-only-phone">MCP </span>
+										{formatCompact(translator, client.requests_mcp)}
+									</td>
+									<td class="vw-num vw-cell-end">
+										{formatCompact(
+											translator,
+											client.requests_rest + client.requests_mcp,
+										)}
+									</td>
+									<td class="vw-fact">
+										<span class="vw-only-phone">
+											{`${translator.t("measure.lastFeed.short")} `}
+										</span>
+										{time.length > 0 ? (
+											<span class="vw-only-desk">{`${day} `}</span>
+										) : null}
+										{time.length > 0 ? time.join(" ") : day}
+									</td>
+									<td>
+										<Interval client={client} name={name} />
+									</td>
+								</Row>
+							);
+						})}
+					</tbody>
+				</table>
+			</TableArea>
+		</>
 	);
 }
 
@@ -836,10 +911,10 @@ export function MeasurementsScreen(): JSX.Element {
 			const main = await read(hours, withClients);
 			if (!main.ok) return main;
 			if (withClients)
-				return { ok: true, data: { main: main.data, clients: main.data } };
+				return { ok: true, data: { main: main.data, clients: main } };
+			// A failure of this read stays with the chart of the clients.
 			const clients = await read(clientRangeHours, true);
-			if (!clients.ok) return clients;
-			return { ok: true, data: { main: main.data, clients: clients.data } };
+			return { ok: true, data: { main: main.data, clients } };
 		},
 		true,
 	);

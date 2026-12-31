@@ -1,7 +1,8 @@
 /**
  * Numbers behind the measurement charts: the range of a history read, the hours of that range
  * with their gaps, the scales of the axes and the totals of each client. This module draws
- * nothing and reads no clock, so each function gives the same answer for the same input.
+ * nothing and reads no clock, so each function gives the same answer for the same input. Each
+ * function that needs a local day or a local hour has the time zone as a parameter.
  * @packageDocumentation
  */
 import type {
@@ -185,19 +186,61 @@ export interface Bin {
 	readonly mcp: number;
 	/** Latency of the observed hours. `null` when no hour has a feed sample. */
 	readonly latency: BinLatency | null;
+	/**
+	 * Count of hours of the complete bin. It is `hours`, except for a first or a last bin that
+	 * the range cuts: that bin has the nominal size, so 10 hours of a day show as 10 of 24.
+	 */
+	readonly full: number;
 }
 
-/** Give the bin of some slots in a row. `slots` holds one slot or more. */
+/** Formatters of {@link localHour} by time zone. To make one is slow. */
+const LOCAL_FORMATS = new Map<string | undefined, Intl.DateTimeFormat>();
+
+/**
+ * Give the calendar date and the hour of the day, 0 through 23, of an instant in a time zone.
+ * `timeZone` is an IANA name, or `undefined` for the time zone of the device. The date is a
+ * key to compare two instants, not a text to show.
+ */
+export function localHour(
+	instant: number,
+	timeZone: string | undefined,
+): { date: string; hour: number } {
+	let format = LOCAL_FORMATS.get(timeZone);
+	if (!format) {
+		format = new Intl.DateTimeFormat("en-US", {
+			timeZone,
+			year: "numeric",
+			month: "numeric",
+			day: "numeric",
+			hour: "numeric",
+			hourCycle: "h23",
+		});
+		LOCAL_FORMATS.set(timeZone, format);
+	}
+	const parts = format.formatToParts(instant);
+	/** Give the text of one part of the date. */
+	const part = (type: Intl.DateTimeFormatPartTypes) =>
+		parts.find((found) => found.type === type)?.value ?? "";
+	return {
+		date: `${part("year")}-${part("month")}-${part("day")}`,
+		hour: Number(part("hour")),
+	};
+}
+
+/**
+ * Give the bin of some slots in a row. `slots` holds one slot or more. `full` is the count of
+ * hours of the complete bin.
+ */
 function binOf(
 	slots: readonly HourSlot[],
 	bounds: readonly number[],
 	hourMs: number,
+	full: number,
 ): Bin {
 	const observed = slots.filter((slot) => slot.state === "observed");
 	const measured = observed.flatMap((slot) =>
 		slot.latency ? [slot.latency] : [],
 	);
-	const only = measured.length === 1 ? measured[0] : undefined;
 	const max = Math.max(0, ...measured.map((latency) => latency.max));
 	const buckets = measured.reduce<number[]>(
 		(sums, latency) =>
@@ -227,33 +270,50 @@ function binOf(
 							0,
 						),
 						max,
-						// One hour keeps the bound of the server. More hours merge their buckets.
-						p95: only ? only.p95 : p95Bound(buckets, bounds, max),
+						// The rule of the server for one hour gives the bound of the merged buckets.
+						p95: p95Bound(buckets, bounds, max),
 					},
+		full,
 	};
 }
 
 /**
- * Put the slots of a range in bins of `size` hours. A bin starts at each slot whose hour of the
- * day is a multiple of `size`. `hourOf` gives that hour in the time zone of the labels, so a bin
- * of 24 hours is one day of that time zone. The first and the last bin hold fewer hours when
- * the range does not start or end at such an hour. `bounds` has the latency bucket bounds of
- * the server, and `hourMs` is the length of one slot.
+ * Put the slots of a range in bins of `size` hours: 1, or a divisor of 24. A bin of more than
+ * one hour holds the slots of one local calendar date and one block of `size` hours of the
+ * local clock, in the time zone `timeZone`. So a bin of 24 hours is one local day, also a day
+ * of 23 or 25 hours at a change of the clock, and a day without a midnight. The first and the
+ * last bin hold fewer hours when the range cuts their block. `bounds` has the latency bucket
+ * bounds of the server, and `hourMs` is the length of one slot.
  */
 export function binSlots(
 	slots: readonly HourSlot[],
 	size: number,
-	hourOf: (start: number) => number,
+	timeZone: string | undefined,
 	bounds: readonly number[],
 	hourMs: number,
 ): Bin[] {
-	const groups: HourSlot[][] = [];
+	if (size === 1) return slots.map((slot) => binOf([slot], bounds, hourMs, 1));
+	/** Give the key of the local block of an instant. */
+	const blockOf = (instant: number) => {
+		const { date, hour } = localHour(instant, timeZone);
+		return `${date}#${Math.floor(hour / size)}`;
+	};
+	const groups: { key: string; slots: HourSlot[] }[] = [];
 	for (const slot of slots) {
+		const key = blockOf(slot.start);
 		const open = groups.at(-1);
-		if (!open || hourOf(slot.start) % size === 0) groups.push([slot]);
-		else open.push(slot);
+		if (open?.key === key) open.slots.push(slot);
+		else groups.push({ key, slots: [slot] });
 	}
-	return groups.map((group) => binOf(group, bounds, hourMs));
+	return groups.map((group, index) => {
+		const first = group.slots[0]?.start ?? 0;
+		const end = (group.slots.at(-1)?.start ?? first) + hourMs;
+		// The range cuts a bin when the hour before it, or the hour after it, is in its block.
+		const cut =
+			(index === 0 && blockOf(first - hourMs) === group.key) ||
+			(index === groups.length - 1 && blockOf(end) === group.key);
+		return binOf(group.slots, bounds, hourMs, cut ? size : group.slots.length);
+	});
 }
 
 /** A linear axis of counts that starts at zero. */
@@ -313,7 +373,8 @@ const OVERFLOW_POSITION = 1.14;
 
 /**
  * Give the latency axis of some values. `null` is a p95 above the last bucket bound. `bound` is
- * that last bound, from the server. The axis covers each value at or below the bound. A narrow
+ * that last bound, from the server. The axis covers each value at or below the bound, and ends
+ * at the smallest 1, 2 or 5 of a power of ten that is not below the longest of them. A narrow
  * axis has a tick at each 1, 2 and 5 of a power of ten, which are the bucket bounds of the
  * server. A wide axis has a tick at each power of ten. Without a value it goes from 1 to 100.
  */
@@ -326,9 +387,15 @@ export function latencyScale(
 	);
 	const lowest = Math.max(1, inside.length ? Math.min(...inside) : 1);
 	const highest = Math.max(1, inside.length ? Math.max(...inside) : 100);
-	const bottom = 10 ** Math.floor(Math.log10(lowest));
-	let top = Math.min(bound, 10 ** Math.ceil(Math.log10(highest)));
-	if (top <= bottom) top = bottom * 10;
+	let bottom = 10 ** Math.floor(Math.log10(lowest));
+	const power = 10 ** Math.floor(Math.log10(highest));
+	const factor = [1, 2, 5].find((step) => step * power >= highest) ?? 10;
+	let top = Math.min(bound, factor * power);
+	// An axis needs two different ends. It grows down, so it does not pass the longest value.
+	if (top <= bottom) {
+		if (bottom > 1) bottom /= 10;
+		else top = 10;
+	}
 	const decades = Math.log10(top / bottom);
 	const factors = decades <= 2 ? [1, 2, 5] : [1];
 	const ticks: number[] = [];
@@ -389,18 +456,25 @@ export function runs(values: readonly (number | null)[]): Run[] {
 }
 
 /**
- * Give the indexes of the slots that get a label on the time axis: each slot whose hour of the
- * day is a multiple of `every`. `hourOf` gives that hour in the time zone of the labels. With 6,
- * a chart of hours marks each sixth hour. With 24, a chart marks the first hour of each day.
+ * Give the indexes of the bins that get a label on the time axis, for bins of `size` hours in
+ * the time zone `timeZone`. A chart of hours marks each bin whose local hour is a multiple of
+ * 6. A chart of larger bins marks the first bin of each local day: the bin whose hour before
+ * its start is in another local date. `hourMs` is the length of one hour.
  */
 export function timeTicks(
-	slots: readonly { readonly start: number }[],
-	hourOf: (start: number) => number,
-	every: number,
+	bins: readonly { readonly start: number }[],
+	size: number,
+	timeZone: string | undefined,
+	hourMs: number,
 ): number[] {
-	return slots.flatMap((slot, index) =>
-		hourOf(slot.start) % every === 0 ? [index] : [],
-	);
+	return bins.flatMap((bin, index) => {
+		const { date, hour } = localHour(bin.start, timeZone);
+		const marked =
+			size === 1
+				? hour % 6 === 0
+				: localHour(bin.start - hourMs, timeZone).date !== date;
+		return marked ? [index] : [];
+	});
 }
 
 /**
@@ -425,15 +499,33 @@ export function thinTicks(
 
 /**
  * Give the index of the slot under a horizontal position. `x` is in pixels from the start of the
- * first slot. A position outside the plot gives the first or the last slot.
+ * first slot. A position outside the plot gives the first or the last slot. The caller gives
+ * one slot or more and a width above zero: a chart frame always has them.
  */
 export function nearestSlot(
 	x: number,
 	slotWidth: number,
 	count: number,
 ): number {
-	if (count <= 0 || slotWidth <= 0) return 0;
 	return Math.min(count - 1, Math.max(0, Math.floor(x / slotWidth)));
+}
+
+/** Pixels between the cursor of a chart and its readout box. */
+const TIP_GAP = 12;
+
+/**
+ * Give the left side of the readout box of a chart, in pixels from the left side of the chart.
+ * `x` is the place of the cursor. The box of `tipWidth` pixels goes after the cursor in the
+ * first half of a chart of `chartWidth` pixels, and before it in the second half. It never
+ * leaves the chart: it then covers the cursor. A box wider than the chart starts at the left.
+ */
+export function tipLeft(
+	x: number,
+	tipWidth: number,
+	chartWidth: number,
+): number {
+	const wanted = x > chartWidth / 2 ? x - TIP_GAP - tipWidth : x + TIP_GAP;
+	return Math.max(0, Math.min(chartWidth - tipWidth, wanted));
 }
 
 /** Request counts of one client, or of a group of clients, over a range. */

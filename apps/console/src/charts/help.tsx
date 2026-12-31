@@ -45,7 +45,8 @@ function overlaps(a: Box, b: Box): boolean {
  * `view`. `others` are the other help buttons. The text is centered on its button and stays
  * inside the sides of the window. It goes below the button. When it would cover another help
  * button there, or pass the end of the window, it goes above the button. When neither place is
- * free, it goes below the buttons that it would cover, so each help button stays in reach.
+ * free, it goes below the buttons that it would cover, or above them, so each help button
+ * stays in reach. It never leaves the window: without a free place it covers what it must.
  */
 export function placeTip(
 	anchor: Box,
@@ -70,15 +71,34 @@ export function placeTip(
 	const above = anchor.top - TIP_GAP - tip.height;
 	if (fits(below) && covered(below).length === 0) return { left, top: below };
 	if (fits(above) && covered(above).length === 0) return { left, top: above };
-	let top = below;
-	// Each step passes one button or more, so the count of buttons bounds the loop.
-	for (let step = 0; step <= others.length; step += 1) {
-		const blocked = covered(top);
-		if (blocked.length === 0) break;
-		top =
-			Math.max(...blocked.map((other) => other.top + other.height)) + TIP_GAP;
-	}
-	return { left, top };
+	/**
+	 * Move from a place past the buttons that the text covers there, down or up, to a place
+	 * that covers none. Each step passes one button or more, so their count bounds the loop.
+	 */
+	const past = (start: number, down: boolean) => {
+		let top = start;
+		for (let step = 0; step <= others.length; step += 1) {
+			const blocked = covered(top);
+			if (blocked.length === 0) break;
+			top = down
+				? Math.max(...blocked.map((other) => other.top + other.height)) +
+					TIP_GAP
+				: Math.min(...blocked.map((other) => other.top)) - TIP_GAP - tip.height;
+		}
+		return top;
+	};
+	const lower = past(below, true);
+	if (fits(lower)) return { left, top: lower };
+	const upper = past(above, false);
+	if (fits(upper)) return { left, top: upper };
+	// No place is free. The text stays in the window, and Escape closes it.
+	return {
+		left,
+		top: Math.max(
+			VIEW_EDGE,
+			Math.min(view.height - VIEW_EDGE - tip.height, lower),
+		),
+	};
 }
 
 /** Closes the help text that shows now. `null` when none shows. */

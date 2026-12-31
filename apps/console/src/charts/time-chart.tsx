@@ -6,6 +6,7 @@
  * data draws nothing, so it shows as a gap and never as a zero.
  * @packageDocumentation
  */
+import { Stripes } from "@console/charts/bars";
 import { Help } from "@console/charts/help";
 import {
 	type Bin,
@@ -16,9 +17,9 @@ import {
 	runs,
 	thinTicks,
 	timeTicks,
+	tipLeft,
 } from "@console/charts/scale";
 import {
-	DEVICE_TIME_ZONE,
 	formatCompact,
 	formatHour,
 	formatLatency,
@@ -26,8 +27,15 @@ import {
 	type HourLabel,
 } from "@console/format";
 import { type Translator, useTranslator } from "@console/i18n";
+import { MEASUREMENT_HISTORY_LIMITS } from "@vaultwire/protocol";
 import type { ComponentChildren, JSX } from "preact";
-import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import {
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "preact/hooks";
 
 /** Height of a time chart in CSS pixels, with its axis labels. */
 const CHART_HEIGHT = 212;
@@ -189,7 +197,10 @@ interface ReaderProps {
  * The control that reads one hour of a chart. It covers the plot. The pointer selects the hour
  * under it, and the arrow keys move by one hour, so each exact value is in reach without a
  * mouse. It is a slider for assistive technology: its value text is the sentence of the hour.
- * The readout box shows on hover and on focus only, and goes away with Escape.
+ * The readout box shows on hover and on focus only, and goes away with Escape, also when the
+ * control does not have the focus. A press takes the focus, so a tap selects the hour under
+ * the finger and the readout stays when the pointer of the touch leaves. The box stays inside
+ * the chart.
  */
 function Reader(props: ReaderProps): JSX.Element {
 	const { frame, count, readout } = props;
@@ -198,6 +209,24 @@ function Reader(props: ReaderProps): JSX.Element {
 	const shown = active === null ? null : Math.min(active, last);
 	const now = shown ?? last;
 	const current = readout(now);
+	const tip = useRef<HTMLDivElement>(null);
+	const x = frame.left + (now + 0.5) * frame.slot;
+	// The box has the width of its text, so its place needs a layout.
+	useLayoutEffect(() => {
+		const box = tip.current;
+		if (box)
+			box.style.left = `${px(tipLeft(x, box.offsetWidth, frame.width))}px`;
+	});
+	const open = shown !== null;
+	useEffect(() => {
+		if (!open) return;
+		/** Close the readout on Escape, wherever the focus is. */
+		const onEscape = (event: KeyboardEvent) => {
+			if (event.key === "Escape") setActive(null);
+		};
+		document.addEventListener("keydown", onEscape);
+		return () => document.removeEventListener("keydown", onEscape);
+	}, [open]);
 	/** Select the hour under the pointer. */
 	const point = (event: PointerEvent) => {
 		const { left } = (
@@ -220,14 +249,11 @@ function Reader(props: ReaderProps): JSX.Element {
 			End: last,
 		};
 		const next = moves[event.key];
-		if (event.key === "Escape") setActive(null);
-		else if (next !== undefined) {
+		if (next !== undefined) {
 			event.preventDefault();
 			setActive(Math.min(last, Math.max(0, next)));
 		}
 	};
-	const x = frame.left + (now + 0.5) * frame.slot;
-	const before = x > frame.width / 2;
 	return (
 		<div
 			class="vw-chart-reader vw-focusable"
@@ -240,9 +266,18 @@ function Reader(props: ReaderProps): JSX.Element {
 			aria-valuenow={now}
 			aria-valuetext={current.text}
 			onPointerMove={point}
-			onPointerDown={point}
+			onPointerDown={(event) => {
+				// The focus first: it selects the last hour, and then the press selects its own.
+				(event.currentTarget as HTMLElement).focus();
+				point(event);
+			}}
 			onPointerLeave={(event) => {
-				if (document.activeElement !== event.currentTarget) setActive(null);
+				// A touch leaves when the finger lifts. Its selection stays with the focus.
+				if (
+					event.pointerType !== "touch" &&
+					document.activeElement !== event.currentTarget
+				)
+					setActive(null);
 			}}
 			onFocus={() => setActive((value) => value ?? last)}
 			onBlur={() => setActive(null)}
@@ -254,11 +289,7 @@ function Reader(props: ReaderProps): JSX.Element {
 						class="vw-chart-cursor"
 						style={{ left: `${px(x)}px`, height: `${frame.base}px` }}
 					/>
-					<div
-						class={`vw-chart-tip${before ? " is-before" : ""}`}
-						aria-hidden="true"
-						style={{ left: `${px(before ? x - 12 : x + 12)}px` }}
-					>
+					<div class="vw-chart-tip" aria-hidden="true" ref={tip}>
 						<span class="vw-chart-tip-hour">{current.hour}</span>
 						{current.state === null ? null : (
 							<span class="vw-chart-tip-state">{current.state}</span>
@@ -295,6 +326,8 @@ interface PlotProps {
 	bins: readonly Bin[];
 	/** Hours of one complete bin. */
 	size: number;
+	/** Time zone of the labels. `undefined` is the time zone of the device. */
+	timeZone: string | undefined;
 	/** Label of the start of each bin, in the order of the bins. */
 	labels: readonly HourLabel[];
 	valueTicks: readonly ValueTick[];
@@ -309,11 +342,13 @@ interface PlotProps {
 function Plot(props: PlotProps): JSX.Element {
 	const { frame, bins, labels } = props;
 	const days = props.size > 1;
-	const hours = new Map(
-		bins.map((bin, index) => [bin.start, labels[index]?.hour ?? 0]),
-	);
 	const ticks = thinTicks(
-		timeTicks(bins, (start) => hours.get(start) ?? 0, days ? 24 : 6),
+		timeTicks(
+			bins,
+			props.size,
+			props.timeZone,
+			MEASUREMENT_HISTORY_LIMITS.hourMs,
+		),
 		frame.slot,
 		days ? 58 : 54,
 	);
@@ -407,7 +442,7 @@ interface BinTexts {
 }
 
 /**
- * Give the texts of each bin in the time zone of the hour labels. A bin of one hour has the day
+ * Give the texts of each bin in the time zone `timeZone`. A bin of one hour has the day
  * and the time. A bin of some hours has the day and the two times of its span. A bin of 24
  * hours has the day.
  */
@@ -415,10 +450,9 @@ function textsOf(
 	translator: Translator,
 	bins: readonly Bin[],
 	size: number,
+	timeZone: string | undefined,
 ): BinTexts {
-	const starts = bins.map((bin) =>
-		formatHour(translator, bin.start, DEVICE_TIME_ZONE),
-	);
+	const starts = bins.map((bin) => formatHour(translator, bin.start, timeZone));
 	return {
 		starts,
 		names: bins.map((bin, index) => {
@@ -426,17 +460,20 @@ function textsOf(
 			if (!start) return "";
 			if (size === 1) return start.full;
 			if (size >= 24) return start.day;
-			const end = formatHour(translator, bin.end, DEVICE_TIME_ZONE);
+			const end = formatHour(translator, bin.end, timeZone);
 			return `${start.full}–${end.time}`;
 		}),
 	};
 }
 
-/** Text of the count of hours with data of a bin, as "5 of 24". */
+/**
+ * Text of the count of hours with data of a bin, as "5 of 24". The second number is the count
+ * of hours of the complete bin, so a bin that the range cuts does not read as complete.
+ */
 function coverage(translator: Translator, bin: Bin): string {
 	return translator.t("measure.samples.value", {
 		count: bin.observed,
-		total: bin.hours,
+		total: bin.full,
 	});
 }
 
@@ -468,6 +505,8 @@ interface TimeChartProps {
 	bins: readonly Bin[];
 	/** Hours of one complete bin: 1, 6 or 24. */
 	size: 1 | 6 | 24;
+	/** Time zone of the bins and of their labels. `undefined` is the time zone of the device. */
+	timeZone: string | undefined;
 }
 
 /** Properties of the common parts of a time chart. */
@@ -497,7 +536,7 @@ function Shell(props: ShellProps): JSX.Element {
 	const { bins, size, title } = props;
 	const [ref, width] = useWidth();
 	const frame = frameOf(width, bins.length);
-	const texts = textsOf(translator, bins, size);
+	const texts = textsOf(translator, bins, size, props.timeZone);
 	const drawing = props.draw(frame);
 	const columns: readonly Column[] =
 		size === 1
@@ -553,6 +592,7 @@ function Shell(props: ShellProps): JSX.Element {
 					frame={frame}
 					bins={bins}
 					size={size}
+					timeZone={props.timeZone}
 					labels={texts.starts}
 					valueTicks={drawing.ticks}
 				>
@@ -565,37 +605,40 @@ function Shell(props: ShellProps): JSX.Element {
 					readout={readout}
 				/>
 			</div>
-			<table class="vw-sr">
-				<caption>{translator.t("measure.chart.table", { title })}</caption>
-				<thead>
-					<tr>
-						<th scope="col">{translator.t("measure.column.hour")}</th>
-						{columns.map((column) => (
-							<th scope="col" key={column.name}>
-								{column.name}
-							</th>
-						))}
-					</tr>
-				</thead>
-				<tbody>
-					{bins.map((bin, index) => {
-						if (bin.state === "absent") return null;
-						const values = valuesOf(index);
-						return (
-							<tr key={bin.start}>
-								<th scope="row">{texts.names[index]}</th>
-								{typeof values === "string" ? (
-									<td colSpan={columns.length}>{values}</td>
-								) : (
-									values.cells.map((cell, at) => (
-										<td key={columns[at]?.name}>{cell}</td>
-									))
-								)}
-							</tr>
-						);
-					})}
-				</tbody>
-			</table>
+			{/* A table ignores a width, so the hidden box is around it. */}
+			<div class="vw-sr">
+				<table>
+					<caption>{translator.t("measure.chart.table", { title })}</caption>
+					<thead>
+						<tr>
+							<th scope="col">{translator.t("measure.column.hour")}</th>
+							{columns.map((column) => (
+								<th scope="col" key={column.name}>
+									{column.name}
+								</th>
+							))}
+						</tr>
+					</thead>
+					<tbody>
+						{bins.map((bin, index) => {
+							if (bin.state === "absent") return null;
+							const values = valuesOf(index);
+							return (
+								<tr key={bin.start}>
+									<th scope="row">{texts.names[index]}</th>
+									{typeof values === "string" ? (
+										<td colSpan={columns.length}>{values}</td>
+									) : (
+										values.cells.map((cell, at) => (
+											<td key={columns[at]?.name}>{cell}</td>
+										))
+									)}
+								</tr>
+							);
+						})}
+					</tbody>
+				</table>
+			</div>
 		</div>
 	);
 }
@@ -622,11 +665,12 @@ export function RequestsChart(props: TimeChartProps): JSX.Element {
 		const bar = (bin: Bin, index: number) => {
 			if (bin.state !== "observed") return null;
 			const x = frame.left + index * frame.slot + (frame.slot - thick) / 2;
-			const rest = frame.base - yOf(bin.rest);
+			// A count above zero has 2 px or more, so a small one does not round to nothing.
+			const rest = bin.rest > 0 ? Math.max(2, frame.base - yOf(bin.rest)) : 0;
 			// The space between the two parts comes off the upper part, so the total keeps its height.
 			const space = bin.rest > 0 && bin.mcp > 0 ? 2 : 0;
 			const mcp = Math.max(
-				bin.mcp > 0 ? 1.5 : 0,
+				bin.mcp > 0 ? 2 : 0,
 				frame.base - yOf(bin.mcp) - space,
 			);
 			return (
@@ -674,16 +718,7 @@ export function RequestsChart(props: TimeChartProps): JSX.Element {
 			marks: (
 				<>
 					<defs>
-						<pattern
-							id={pattern}
-							width="6"
-							height="6"
-							patternUnits="userSpaceOnUse"
-							patternTransform="rotate(45)"
-						>
-							<rect width="6" height="6" class="vw-chart-s2" />
-							<line x1="1" y1="0" x2="1" y2="6" class="vw-chart-stripe" />
-						</pattern>
+						<Stripes id={pattern} />
 					</defs>
 					{bins.map(bar)}
 				</>
@@ -698,6 +733,7 @@ export function RequestsChart(props: TimeChartProps): JSX.Element {
 		<Shell
 			bins={bins}
 			size={size}
+			timeZone={props.timeZone}
 			title={translator.t(`measure.chart.requests.${size}`)}
 			help={translator.t("measure.chart.requests.help")}
 			legend={series}
@@ -815,6 +851,7 @@ export function LatencyChart(
 		<Shell
 			bins={bins}
 			size={size}
+			timeZone={props.timeZone}
 			title={translator.t(`measure.chart.latency.${size}`)}
 			help={translator.t("measure.chart.latency.help")}
 			legend={[
@@ -828,10 +865,11 @@ export function LatencyChart(
 			]}
 			values={(bin, hour) => {
 				if (!bin.latency) return translator.t("measure.hour.noFeed");
+				const known = bin.latency.p95 !== null;
 				const cells = [
-					bin.latency.p95 === null
-						? translator.t("measure.above", { value: limit })
-						: formatLatency(translator, bin.latency.p95),
+					known
+						? formatLatency(translator, bin.latency.p95 ?? 0)
+						: translator.t("measure.above", { value: limit }),
 					formatLatency(translator, bin.latency.max),
 					formatWhole(translator, bin.latency.samples),
 				];
@@ -839,7 +877,10 @@ export function LatencyChart(
 					cells,
 					text: translator.t("measure.readout.latency", {
 						hour,
-						p95: cells[0],
+						p95: translator.t(
+							known ? "measure.readout.within" : "measure.readout.over",
+							{ value: known ? cells[0] : limit },
+						),
 						max: cells[1],
 						samples: cells[2],
 					}),
