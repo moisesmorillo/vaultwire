@@ -56,7 +56,7 @@ describe("live updates", () => {
 		await wait(3);
 		const polled = server.reads.filter((read) => read !== "/session");
 		expect(polled.length).toBeGreaterThanOrEqual(3);
-		expect(new Set(polled)).toEqual(new Set(["/clients"]));
+		expect(new Set(polled)).toEqual(new Set(["/clients?limit=50"]));
 		// The session facts do not change, so the application reads them once.
 		expect(server.reads.filter((read) => read === "/session")).toHaveLength(1);
 	});
@@ -69,7 +69,7 @@ describe("live updates", () => {
 		server.reads.length = 0;
 		await wait(3);
 		expect(server.reads.length).toBeGreaterThanOrEqual(2);
-		expect(new Set(server.reads)).toEqual(new Set(["/exports"]));
+		expect(new Set(server.reads)).toEqual(new Set(["/exports?limit=50"]));
 	});
 
 	it("sends no request while the tab is hidden, and loads at once when it shows again", async () => {
@@ -82,7 +82,7 @@ describe("live updates", () => {
 		await wait(3);
 		expect(server.reads).toEqual([]);
 		await setVisibility("visible");
-		expect(server.reads).toEqual(["/exports"]);
+		expect(server.reads).toEqual(["/exports?limit=50"]);
 	});
 
 	it("never sends a second load while one is open", async () => {
@@ -96,11 +96,11 @@ describe("live updates", () => {
 		server.onRead("/exports", held.answer);
 		server.reads.length = 0;
 		await wait(4);
-		expect(server.reads).toEqual(["/exports"]);
+		expect(server.reads).toEqual(["/exports?limit=50"]);
 		// A hidden and shown tab does not add a load either.
 		await setVisibility("hidden");
 		await setVisibility("visible");
-		expect(server.reads).toEqual(["/exports"]);
+		expect(server.reads).toEqual(["/exports?limit=50"]);
 		if (data.ok) held.open(data.data);
 		await poll();
 		expect(server.reads.length).toBeGreaterThanOrEqual(2);
@@ -133,7 +133,7 @@ describe("live updates", () => {
 		expect(byRole("link", "Reading tablet")).toBe(row);
 		expect(byRole("button", "Revoke")).toBe(revoke);
 		expect(document.activeElement).toBe(revoke);
-		expect(byRole("complementary", "Reading tablet")).toBeTruthy();
+		expect(byRole("dialog", "Reading tablet")).toBeTruthy();
 		expect(allByRole("status", "Loading…")).toHaveLength(0);
 	});
 
@@ -156,11 +156,11 @@ describe("live updates", () => {
 			pollInterval: INTERVAL,
 		});
 		await click(byRole("button", "Revoke"));
-		const dialog = byRole("dialog");
+		const dialog = byRole("dialog", "Revoke Reading tablet?");
 		const confirm = byRole("button", "Confirm: revoke", dialog);
 		confirm.focus();
 		await poll();
-		expect(byRole("dialog")).toBe(dialog);
+		expect(byRole("dialog", "Revoke Reading tablet?")).toBe(dialog);
 		expect(document.activeElement).toBe(confirm);
 	});
 
@@ -200,7 +200,7 @@ describe("live updates", () => {
 		await mount("/owner/exports", { server, pollInterval: 60_000 });
 		server.reads.length = 0;
 		await click(byRole("button", "Create export now"));
-		expect(server.reads).toEqual(["/exports"]);
+		expect(server.reads).toEqual(["/exports?limit=50"]);
 	});
 
 	it("says when the data was last updated, and marks it when a load fails", async () => {

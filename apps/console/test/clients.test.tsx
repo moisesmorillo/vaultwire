@@ -1,12 +1,14 @@
-import { client, clients, grants } from "@console/test-fixtures/data";
+import { client, clients, grants, NOW } from "@console/test-fixtures/data";
 import {
 	allByRole,
 	blocked,
 	byRole,
+	cellText,
 	click,
 	mainText,
 	mount,
 	nameOf,
+	rowOf,
 	settle,
 	textOf,
 	type,
@@ -18,19 +20,31 @@ import {
 	gate,
 	refused,
 } from "@console/test-fixtures/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+beforeEach(() => {
+	// The ages of the client facts count from the instant of the synthetic data.
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(NOW);
+});
 
 afterEach(() => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 	document.body.innerHTML = "";
 	document.documentElement.lang = "";
 });
 
-/** Texts of the cells of each client row. */
-function rows(): string[][] {
-	return allByRole("row").map((row) =>
-		Array.from(row.children, (cell) => nameOf(cell)),
+/** Texts of the cells of each table row of `within`, as a wide window shows them. */
+function rows(within: ParentNode = document): string[][] {
+	return allByRole("row", undefined, within).map((row) =>
+		Array.from(row.children, (cell) => cellText(cell)),
 	);
+}
+
+/** Names of the open dialogs, in document order. The details window is the first one. */
+function dialogs(): string[] {
+	return allByRole("dialog").map(nameOf);
 }
 
 /** A server with one revoked client that the owner can remove. */
@@ -61,34 +75,39 @@ describe("clients screen", () => {
 			"Manage registered clients and retained grant history.",
 		);
 		expect(rows()).toEqual([
-			["Studio laptop client-laptop", "device", "1", "Active"],
-			["Reading tablet client-tablet", "device", "1", "Active"],
-			// A client without a name shows its id as the name.
-			["client-phone client-phone", "device", "0", "Revoked"],
+			["Studio laptop client-laptop", "Device", "1", "Active"],
+			["Reading tablet client-tablet", "Device", "1", "Active"],
+			// A client without a name shows its id as the name, one time.
+			["client-phone", "Device", "0", "Revoked"],
 			[
 				"Research agent with a long descriptive name client-agent",
-				"agent",
+				"Agent",
 				"2",
 				"Active",
 			],
-			["Notes app client-app", "app", "0", "No grants"],
+			["Notes app client-app", "App", "0", "No grants"],
 		]);
 		expect(mainText()).toContain(
-			"Grant counts show retained grant history. Active registry grants do not prove that provider tokens are current or unexpired.",
+			"The counts include old grants that the history keeps. An active grant is a permission that you did not revoke. It does not show that the client is connected now.",
 		);
 	});
 
-	it("shows the totals of the listed page and says that they cover that page only", async () => {
+	it("shows the totals of the client page and says one time that they cover this page", async () => {
 		await mount("/owner/clients");
 		const totals = document.querySelector(
-			'dl[aria-label="Listed-page registry totals"]',
+			'dl[aria-label="Totals of this page"]',
 		);
-		const facts = Array.from(totals?.children ?? [], (fact) => nameOf(fact));
-		expect(facts).toEqual([
-			"Active grants on listed page 4 Listed client page only.",
-			"Revoked grants on listed page 3 Listed client page only.",
-			"Cleanup pending on listed page 1 Listed client page only.",
+		const facts = Array.from(totals?.children ?? [], (fact) => [
+			fact.querySelector("dt")?.firstChild?.textContent,
+			fact.querySelector(".vw-metric-value")?.textContent,
 		]);
+		expect(facts).toEqual([
+			["Active grants", "4"],
+			["Revoked grants", "3"],
+			["Cleanup pending", "1"],
+		]);
+		expect(mainText().match(/Totals of this page/g)).toHaveLength(1);
+		expect(mainText()).not.toMatch(/listed/i);
 	});
 
 	it("shows a kind that the server does not know as unknown", async () => {
@@ -111,41 +130,40 @@ describe("clients screen", () => {
 
 	it("opens the next client page with the cursor of the server", async () => {
 		const server = fakeServer();
-		server.onRead("/clients", { ...clients(), next_cursor: "v1:32" });
-		server.onRead("/clients?cursor=v1%3A32", {
+		server.onRead("/clients", { ...clients(), next_cursor: "v1:50" });
+		server.onRead("/clients?limit=50&cursor=v1%3A50", {
 			clients: [client({ client_id: "client-late", name: "Late client" })],
 			next_cursor: null,
+			previous_cursor: "v1:0",
 		});
 		await mount("/owner/clients", { server });
-		await click(byRole("link", "Next page"));
+		await click(byRole("link", "Next"));
 		expect(location.pathname + location.search).toBe(
-			"/owner/clients?cursor=v1%3A32",
+			"/owner/clients?cursor=v1%3A50",
 		);
 		expect(rows().map((row) => row[0])).toEqual(["Late client client-late"]);
-		expect(allByRole("link", "Next page")).toHaveLength(0);
-		await click(byRole("link", "First page"));
+		// The last page has no next page. The control stays, and it is blocked.
+		expect(allByRole("link", "Next")).toHaveLength(0);
+		expect(blocked(byRole("button", "Next"))).toBe(true);
+		await click(byRole("link", "Previous"));
 		expect(location.pathname + location.search).toBe("/owner/clients");
 		expect(rows()).toHaveLength(5);
 	});
 
-	it("opens the details of a client beside the list, with its facts and grants", async () => {
+	it("opens the details of a client in a window above the list, with its facts and grants", async () => {
 		const { server } = await mount("/owner/clients");
 		await click(byRole("link", "Studio laptop"));
 		expect(location.pathname).toBe("/owner/clients/client-laptop/grants");
 		expect(server.reads).toContain("/clients/client-laptop/grants");
-		const panel = byRole("complementary", "Studio laptop");
+		const panel = byRole("dialog", "Studio laptop");
 		const facts = nameOf(panel.querySelector("dl") as Element);
 		expect(facts).toBe(
-			"Client id client-laptop Kind device Active grants 1 Cleanup pending 0 Registered 2026-01-14 12:00 UTC Last seen 2026-01-15 11:59 UTC",
+			"Client id client-laptop Kind Device Active grants 1 Cleanup pending 0 Registered yesterday · 2026-01-14 12:00 UTC Last seen 1 minute ago · 2026-01-15 11:59 UTC",
 		);
 		expect(byRole("heading", "Client grants", panel)).toBeTruthy();
-		expect(
-			allByRole("row", undefined, panel).map((row) =>
-				Array.from(row.children, (cell) => nameOf(cell)),
-			),
-		).toEqual([
-			["grant-live", "2026-01-15 10:00 UTC", "Active", "Not pending"],
-			["grant-old", "2026-01-14 12:00 UTC", "Revoked", "Pending"],
+		expect(rows(panel)).toEqual([
+			["grant-live", "2026-01-15 10:00 UTC", "Not pending", "Active"],
+			["grant-old", "2026-01-14 12:00 UTC", "Pending", "Revoked"],
 		]);
 		expect(byRole("link", "Studio laptop").getAttribute("aria-current")).toBe(
 			"true",
@@ -168,22 +186,20 @@ describe("clients screen", () => {
 			],
 		});
 		await mount("/owner/clients/client-app/grants", { server });
-		expect(
-			nameOf(
-				allByRole("row", undefined, byRole("complementary"))[0] as Element,
-			),
-		).toContain("Revoked Complete");
+		expect(rows(byRole("dialog"))).toEqual([
+			["grant-done", "1970-01-01 00:00 UTC", "Complete", "Revoked"],
+		]);
 		server.onRead("/clients/client-app/grants", {
 			...grants("client-app"),
 			grants: [],
 		});
 		await mount("/owner/clients/client-app/grants", { server });
-		expect(byRole("complementary").textContent).toContain("No grants.");
+		expect(byRole("dialog").textContent).toContain("No grants.");
 	});
 
 	it("shows a client that the list does not have as unknown, with its grants and no counts", async () => {
 		await mount("/owner/clients/client-gone/grants");
-		const panel = byRole("complementary", "Unknown client");
+		const panel = byRole("dialog", "Unknown client");
 		expect(nameOf(panel.querySelector("dl") as Element)).toBe(
 			"Client id client-gone Kind Unknown Active grants Unknown Cleanup pending Unknown",
 		);
@@ -202,14 +218,14 @@ describe("clients screen", () => {
 			grants: [],
 		});
 		await mount("/owner/clients/client-laptop/grants", { server });
-		await click(byRole("link", "Next page", byRole("complementary")));
+		await click(byRole("link", "Next page", byRole("dialog")));
 		expect(location.search).toBe("?cursor=g2");
-		expect(byRole("complementary").textContent).toContain("No grants.");
+		expect(byRole("dialog").textContent).toContain("No grants.");
 	});
 
 	it("renames a client and shows the new data", async () => {
 		const { server } = await mount("/owner/clients/client-laptop/grants");
-		const panel = byRole("complementary");
+		const panel = byRole("dialog");
 		await click(byRole("button", "Rename", panel));
 		const field = byRole("textbox", "Name", panel) as HTMLInputElement;
 		expect(field.value).toBe("Studio laptop");
@@ -221,7 +237,7 @@ describe("clients screen", () => {
 			{ path: "/clients/client-laptop/rename", body: { name: "Desk laptop" } },
 		]);
 		expect(server.reads.length).toBeGreaterThan(readsBefore);
-		expect(byRole("status").textContent).toBe("The client has a new name.");
+		expect(byRole("status", "The client has a new name.", panel)).toBeTruthy();
 		expect(allByRole("textbox", "Name")).toHaveLength(0);
 	});
 
@@ -262,7 +278,8 @@ describe("clients screen", () => {
 			"Every grant of this client stops now. The client must ask for access again.",
 		);
 		await click(byRole("button", "Cancel", dialog));
-		expect(allByRole("dialog")).toHaveLength(0);
+		// The details window stays, and the confirmation leaves.
+		expect(dialogs()).toEqual(["Studio laptop"]);
 		expect(server.changes).toEqual([]);
 		expect(document.activeElement).toBe(opener);
 	});
@@ -274,13 +291,13 @@ describe("clients screen", () => {
 		expect(server.changes).toEqual([
 			{ path: "/clients/client-laptop/revoke", body: { generation: 1 } },
 		]);
-		expect(allByRole("dialog")).toHaveLength(0);
-		expect(byRole("status").textContent).toBe("The client is revoked.");
+		expect(dialogs()).toEqual(["Studio laptop"]);
+		expect(byRole("status", "The client is revoked.")).toBeTruthy();
 	});
 
 	it("offers Revoke for a revoked client too, because it runs the pending cleanup again", async () => {
 		await mount("/owner/clients/client-phone/grants");
-		const panel = byRole("complementary");
+		const panel = byRole("dialog");
 		expect(panel.textContent).toContain(
 			"Provider cleanup is pending. Select Revoke to run the cleanup again.",
 		);
@@ -295,7 +312,7 @@ describe("clients screen", () => {
 		await mount("/owner/clients/client-laptop/grants", { server });
 		await click(byRole("button", "Revoke"));
 		await click(byRole("button", "Confirm: revoke"));
-		const dialog = byRole("dialog");
+		const dialog = byRole("dialog", "Revoke Studio laptop?");
 		expect(byRole("alert", undefined, dialog).textContent).toBe(
 			"OAuth cleanup is unavailable. The client was not revoked.",
 		);
@@ -382,7 +399,7 @@ describe("clients screen", () => {
 		expect(server.changes).toHaveLength(1);
 		held.open({ ok: true });
 		await settle();
-		expect(allByRole("dialog")).toHaveLength(0);
+		expect(dialogs()).toEqual(["Studio laptop"]);
 	});
 
 	it("says that the result is unknown when no answer arrived, and reads the client again", async () => {
@@ -394,15 +411,19 @@ describe("clients screen", () => {
 		await click(byRole("button", "Revoke"));
 		const reads = server.reads.length;
 		await click(byRole("button", "Confirm: revoke"));
-		const alert = byRole("alert", undefined, byRole("dialog")).textContent;
+		const alert = byRole(
+			"alert",
+			undefined,
+			byRole("dialog", "Revoke Studio laptop?"),
+		).textContent;
 		expect(alert).toContain(
 			"The console did not get the result of this change. The change is possibly complete.",
 		);
 		expect(alert).not.toContain("Nothing changed");
 		// The grant facts behind the dialog are newer than the change.
 		expect(server.reads.slice(reads).sort()).toEqual([
-			"/clients",
 			"/clients/client-laptop/grants",
+			"/clients?limit=50",
 		]);
 	});
 
@@ -412,9 +433,10 @@ describe("clients screen", () => {
 		await click(byRole("button", "Revoke"));
 		server.failAll({ kind: "offline" });
 		await click(byRole("button", "Confirm: revoke"));
-		expect(byRole("alert", undefined, byRole("dialog")).textContent).toBe(
-			"You are offline. Nothing changed. Try again.",
-		);
+		expect(
+			byRole("alert", undefined, byRole("dialog", "Revoke Studio laptop?"))
+				.textContent,
+		).toBe("You are offline. Nothing changed. Try again.");
 	});
 
 	it("offers a new sign-in when the session ended before a change", async () => {
@@ -441,38 +463,30 @@ describe("clients screen", () => {
 		expect(byRole("alert").textContent).toBe("A new server rule.");
 	});
 
-	it("shows the details as a dialog on a phone and returns the focus to the same row", async () => {
+	it("shows the details as a full-screen window on a phone and returns the focus to the same row", async () => {
 		await mount("/owner/clients", { width: 390 });
-		expect(allByRole("complementary", /./)).toHaveLength(0);
-		const row = byRole("link", "Reading tablet");
-		await click(row);
+		expect(allByRole("dialog")).toHaveLength(0);
+		await click(byRole("link", "Reading tablet"));
 		const dialog = byRole("dialog", "Reading tablet");
 		expect(dialog.textContent).toContain("client-tablet");
 		expect(byRole("button", "Revoke", dialog)).toBeTruthy();
 		await click(byRole("button", "Close", dialog));
 		expect(allByRole("dialog")).toHaveLength(0);
 		expect(location.pathname).toBe("/owner/clients");
-		expect(document.activeElement).toBe(byRole("link", "Reading tablet"));
+		expect(document.activeElement).toBe(rowOf("client-tablet"));
 	});
 
-	it.each([768, 834, 1024, 1050])(
-		"shows the details as a dialog at %i pixels, where the list has no room beside them",
+	it.each([390, 768, 834, 1024, 1050, 1051, 1280, 1440, 1920])(
+		"shows the details in a modal window at %i pixels, and never beside the list",
 		async (width) => {
 			await mount("/owner/clients/client-tablet/grants", { width });
-			expect(allByRole("complementary", /./)).toHaveLength(0);
-			const dialog = byRole("dialog", "Reading tablet");
+			const dialog = byRole("dialog", "Reading tablet") as HTMLDialogElement;
+			expect(dialog.open).toBe(true);
+			expect(dialog.classList.contains("vw-dialog--detail")).toBe(true);
 			expect(byRole("button", "Revoke", dialog)).toBeTruthy();
+			expect(document.querySelectorAll("aside.vw-inspector")).toHaveLength(0);
 			// The list stays behind the dialog.
 			expect(byRole("link", "Notes app")).toBeTruthy();
-		},
-	);
-
-	it.each([1051, 1280, 1440])(
-		"shows the details beside the list at %i pixels",
-		async (width) => {
-			await mount("/owner/clients/client-tablet/grants", { width });
-			expect(allByRole("dialog")).toHaveLength(0);
-			expect(byRole("complementary", "Reading tablet")).toBeTruthy();
 		},
 	);
 
@@ -517,7 +531,7 @@ describe("clients screen", () => {
 		held.open({ ok: true });
 		await settle();
 		expect(location.pathname).toBe("/owner/clients/client-tablet/grants");
-		expect(byRole("complementary", "Reading tablet")).toBeTruthy();
+		expect(byRole("dialog", "Reading tablet")).toBeTruthy();
 	});
 
 	it("does not show a late failure of one client under another client", async () => {
@@ -530,7 +544,7 @@ describe("clients screen", () => {
 		await click(byRole("link", "Reading tablet"));
 		held.open(refused("oauth_cleanup_unavailable", 409));
 		await settle();
-		const details = byRole("complementary", "Reading tablet");
+		const details = byRole("dialog", "Reading tablet");
 		expect(allByRole("alert", undefined, details)).toHaveLength(0);
 		expect(allByRole("alert")).toHaveLength(0);
 		expect(byRole("status", /Studio laptop/).textContent).toBe(
@@ -539,7 +553,7 @@ describe("clients screen", () => {
 		// The owner returns to the first client: the failure belongs there.
 		await click(byRole("link", "Studio laptop"));
 		expect(
-			allByRole("alert", undefined, byRole("complementary", "Studio laptop")),
+			allByRole("alert", undefined, byRole("dialog", "Studio laptop")),
 		).toHaveLength(1);
 	});
 
@@ -564,7 +578,7 @@ describe("clients screen", () => {
 		});
 		await poll();
 		expect(allByRole("button", "Confirm: remove")).toHaveLength(0);
-		expect(textOf(byRole("dialog"))).toContain(
+		expect(textOf(byRole("dialog", "Remove Old phone?"))).toContain(
 			"The grants of this client changed after this confirmation opened.",
 		);
 		expect(server.changes).toEqual([]);
@@ -684,13 +698,13 @@ describe("clients screen", () => {
 			const reads = server.reads.length;
 			await click(byRole("button", "Confirm: revoke"));
 			// The decision has no object now, so no confirm button stays.
-			expect(allByRole("dialog")).toHaveLength(0);
+			expect(dialogs()).toEqual(["Studio laptop"]);
 			expect(allByRole("button", "Confirm: revoke")).toHaveLength(0);
 			expect(byRole("alert").textContent).toBe(text);
 			expect(server.changes).toHaveLength(1);
 			expect(server.reads.slice(reads).sort()).toEqual([
-				"/clients",
 				"/clients/client-laptop/grants",
+				"/clients?limit=50",
 			]);
 		},
 	);
@@ -717,7 +731,7 @@ describe("clients screen", () => {
 		await click(byRole("button", "Revoke"));
 		await click(byRole("button", "Confirm: revoke"));
 		await click(byRole("link", "Reading tablet"));
-		const details = byRole("complementary", "Reading tablet");
+		const details = byRole("dialog", "Reading tablet");
 		expect(blocked(byRole("button", "Rename", details))).toBe(true);
 		expect(blocked(byRole("button", "Revoke", details))).toBe(true);
 		const notice = byRole("status", /Studio laptop/, details);
@@ -746,9 +760,10 @@ describe("clients screen", () => {
 		server.onRead("/clients", read.answer);
 		held.open(failed({ kind: "offline" }));
 		await settle();
-		const details = byRole("complementary", "Reading tablet");
+		const details = byRole("dialog", "Reading tablet");
 		expect(blocked(byRole("button", "Rename", details))).toBe(true);
-		expect(byRole("status", /Studio laptop/, details).textContent).toBe(
+		// The window also shows the status message of the console, which names the failure.
+		expect(byRole("status", /is not known yet/, details).textContent).toBe(
 			"The result of a change of Studio laptop is not known yet. The console reads the data again. You can change this client after that.",
 		);
 		read.open(clients());
@@ -778,7 +793,11 @@ describe("clients screen", () => {
 		const reads = server.reads.length;
 		await click(byRole("button", "Confirm: remove"));
 		expect(server.changes).toHaveLength(1);
-		const alert = byRole("alert", undefined, byRole("dialog")).textContent;
+		const alert = byRole(
+			"alert",
+			undefined,
+			byRole("dialog", "Remove Old phone?"),
+		).textContent;
 		expect(alert).toContain("The change is possibly complete.");
 		expect(alert).not.toContain("Nothing changed");
 		expect(alert).not.toContain("revocation");
@@ -815,23 +834,19 @@ describe("clients screen", () => {
 		expect(location.pathname).toBe("/owner/clients/client-laptop/grants");
 		expect(history.state).toEqual({ opened: true });
 		expect(push).toHaveBeenCalledTimes(1);
-		await click(
-			byRole("button", "Close", byRole("complementary", "Studio laptop")),
-		);
+		await click(byRole("button", "Close", byRole("dialog", "Studio laptop")));
 		// The close goes back to the list entry. It adds no entry that Back opens again.
 		expect(back).toHaveBeenCalledTimes(1);
 		expect(push).toHaveBeenCalledTimes(1);
 		expect(location.pathname).toBe("/owner/clients");
-		expect(allByRole("complementary", /./)).toHaveLength(0);
+		expect(allByRole("dialog", /./)).toHaveLength(0);
 	});
 
 	it("replaces the entry of details that opened from a direct URL", async () => {
 		await mount("/owner/clients/client-tablet/grants");
 		const push = vi.spyOn(history, "pushState");
 		const back = vi.spyOn(history, "back");
-		await click(
-			byRole("button", "Close", byRole("complementary", "Reading tablet")),
-		);
+		await click(byRole("button", "Close", byRole("dialog", "Reading tablet")));
 		// No list entry is behind these details, so Back must leave the console as before.
 		expect(location.pathname).toBe("/owner/clients");
 		expect(back).not.toHaveBeenCalled();
@@ -845,12 +860,10 @@ describe("clients screen", () => {
 		await click(byRole("link", "Studio laptop"));
 		expect(location.pathname).toBe("/owner/clients/client-laptop/grants");
 		expect(history.state).toBeNull();
-		await click(
-			byRole("button", "Close", byRole("complementary", "Studio laptop")),
-		);
+		await click(byRole("button", "Close", byRole("dialog", "Studio laptop")));
 		expect(location.pathname).toBe("/owner/clients");
 		expect(back).not.toHaveBeenCalled();
-		expect(allByRole("complementary", /./)).toHaveLength(0);
+		expect(allByRole("dialog", /./)).toHaveLength(0);
 	});
 
 	it("shows each text in Spanish", async () => {
@@ -863,7 +876,7 @@ describe("clients screen", () => {
 		expect(byRole("heading", "Clientes conectados")).toBeTruthy();
 		expect(rows()[4]).toEqual([
 			"Notes app client-app",
-			"aplicación",
+			"Aplicación",
 			"0",
 			"Sin concesiones",
 		]);

@@ -1,7 +1,8 @@
 /**
  * Activity screen: the changes of the vault newest first, with the client of each change, the
  * filters by client, folder and path, and for one change its facts and the diff of its text. The
- * detail is a column beside the list, or a dialog on a narrow window.
+ * detail opens in a modal window above the list: a wide window in the center of a desktop, and
+ * the full screen of a phone.
  *
  * Paths and note text are hostile input. The screen writes them as text nodes only, shows a
  * path through {@link safePath} and a note line through {@link visibleControls}.
@@ -10,21 +11,26 @@
 import type { ApiResult } from "@console/api";
 import { useConsole } from "@console/context";
 import { type DiffLine, type LineDiff, lineDiff } from "@console/diff";
-import { formatSize, formatUtcDateTime } from "@console/format";
-import { useLive, useMedia } from "@console/hooks";
+import { formatCount, formatSize, formatUtcDateTime } from "@console/format";
+import { useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
 import { boundedLoad } from "@console/poller";
-import type { Route } from "@console/router";
+import { type Route, rowsOf } from "@console/router";
 import { safePath, visibleControls } from "@console/safe-text";
 import { clientName } from "@console/screens/clients";
 import {
+	ageMetric,
 	Button,
 	Dialog,
 	failureText,
+	findRow,
 	Heading,
 	Icon,
 	Link,
 	Loaded,
+	Metrics,
+	Pager,
+	Row,
 	reload,
 	Skeleton,
 	TableArea,
@@ -32,7 +38,6 @@ import {
 import {
 	type ListClientsResult,
 	ListClientsResultSchema,
-	OWNER_ACTIVITY_DEFAULT_PAGE,
 	OWNER_ACTIVITY_LIMITS,
 	OWNER_CONSOLE_CLIENT_ID,
 	type OwnerActivityDetail,
@@ -44,12 +49,6 @@ import {
 } from "@vaultwire/protocol";
 import type { JSX } from "preact";
 import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
-
-/**
- * Media query of the window widths where the detail of a change is a dialog. Up to this width
- * the list and the detail are one column, so a detail below a long list would be off the screen.
- */
-const DETAIL_DIALOG_QUERY = "(max-width: 1050px)";
 
 /** Route of the activity screen. */
 type ActivityRoute = Extract<Route, { screen: "activity" }>;
@@ -70,11 +69,15 @@ interface ActivityData {
  * the largest entry count.
  */
 export function activityPagePath(
-	route: Pick<ActivityRoute, "client" | "folder" | "query" | "before">,
+	route: Pick<
+		ActivityRoute,
+		"client" | "folder" | "query" | "before" | "after"
+	>,
 	limit: number,
 ): string {
 	const query = new URLSearchParams({ limit: String(limit) });
 	if (route.before !== undefined) query.set("before", String(route.before));
+	else if (route.after !== undefined) query.set("after", String(route.after));
 	if (route.client !== undefined) query.set("client", route.client);
 	if (route.folder !== undefined) query.set("path_prefix", route.folder);
 	if (route.query !== undefined) query.set("query", route.query);
@@ -146,15 +149,6 @@ export function originText(
 	entry: OwnerActivityEntry,
 ): string {
 	return entry.client === null ? translator.t("app.name") : entry.client.name;
-}
-
-/** Find the list link of a change, which gets the focus back when its detail closes. */
-function rowLink(seq: number): HTMLElement | null {
-	return (
-		Array.from(document.querySelectorAll<HTMLElement>("a[data-row]")).find(
-			(link) => link.dataset.row === String(seq),
-		) ?? null
-	);
 }
 
 /** Sign of a changed line. The minus is the minus sign, not a hyphen. */
@@ -518,6 +512,7 @@ function Filters(props: {
 					// A filter is literal: the form sends each value as the owner wrote it.
 					folder: folder || undefined,
 					query: query || undefined,
+					size: route.size,
 				});
 			}}
 		>
@@ -577,7 +572,10 @@ function Filters(props: {
 					{translator.t("activity.filter.apply")}
 				</Button>
 				{filtered ? (
-					<Link route={{ screen: "activity" }} class="vw-btn vw-btn--link">
+					<Link
+						route={{ screen: "activity", size: route.size }}
+						class="vw-btn vw-btn--link"
+					>
 						{translator.t("activity.filter.clear")}
 					</Link>
 				) : null}
@@ -598,16 +596,6 @@ function Filters(props: {
 	);
 }
 
-/** Tell if two pages show the same changes and the same range end. */
-function samePage(a: OwnerActivityPage, b: OwnerActivityPage): boolean {
-	return (
-		a.next_before === b.next_before &&
-		a.floor_reached === b.floor_reached &&
-		a.entries.length === b.entries.length &&
-		a.entries.every((entry, index) => entry.seq === b.entries[index]?.seq)
-	);
-}
-
 /** Tell if the current history entry is a detail that opened from the list. See `navigate`. */
 function openedFromList(): boolean {
 	return (history.state as { opened?: boolean } | null)?.opened === true;
@@ -621,27 +609,24 @@ interface FeedProps {
 	range: string;
 	/** Newest page that the poll gave. */
 	page: OwnerActivityPage;
-	/** True when the detail is a modal dialog above the list. */
-	dialog: boolean;
 }
 
 /**
- * The list of changes with its range links. While a detail is open, the list keeps the page
- * that showed when the detail opened, so a poll does not move the rows under the owner. A notice
- * then offers the new changes. The notice is the last part of the list and stays at the lower
- * edge of the window, so it moves no row and no link when it comes. Behind a modal dialog the
- * list is inert, so no notice shows there, and the list is current again when the dialog closes.
+ * The facts of the page, the list of changes and the paging control. While a detail is open, the
+ * list keeps the page that showed when the detail opened. The detail is a modal window, so the
+ * list behind it is inert, and a poll must not move the row that gets the focus back. The list is
+ * current again when the detail closes. "Previous" goes toward the newest change and "Next"
+ * toward the oldest one, because the list is newest first.
  */
 function Feed(props: FeedProps): JSX.Element {
+	const { navigate } = useConsole();
 	const translator = useTranslator();
 	const { route, range, page } = props;
 	const held = useRef<{ range: string; page: OwnerActivityPage } | null>(null);
-	const [, render] = useState(0);
 	if (route.seq === undefined) held.current = null;
 	else if (held.current === null || held.current.range !== range)
 		held.current = { range, page };
 	const shown = held.current?.page ?? page;
-	const fresh = !props.dialog && shown !== page && !samePage(shown, page);
 	const filtered =
 		route.client !== undefined ||
 		route.folder !== undefined ||
@@ -651,10 +636,18 @@ function Feed(props: FeedProps): JSX.Element {
 		folder: route.folder,
 		query: route.query,
 	};
+	const list: ActivityRoute = {
+		screen: "activity",
+		...filters,
+		size: route.size,
+	};
 	const older: ActivityRoute | null =
-		shown.next_before === null
+		shown.next_before === null ? null : { ...list, before: shown.next_before };
+	const newer: ActivityRoute | null =
+		shown.next_after === null || shown.next_after === undefined
 			? null
-			: { screen: "activity", ...filters, before: shown.next_before };
+			: { ...list, after: shown.next_after };
+	const ranged = route.before !== undefined || route.after !== undefined;
 	const empty = shown.entries.length === 0;
 	// A second detail replaces the first one. The entry keeps what it was: a detail that opened
 	// from the list, or a detail of a direct link, which has no list entry behind it.
@@ -673,73 +666,106 @@ function Feed(props: FeedProps): JSX.Element {
 					)}
 				</p>
 			) : (
-				<TableArea plain label={translator.t("activity.list")}>
-					<table class="vw-table vw-table--stack vw-table--line">
-						<thead>
-							<tr>
-								<th scope="col">{translator.t("activity.column.change")}</th>
-								<th scope="col">{translator.t("activity.column.operation")}</th>
-								<th scope="col">{translator.t("activity.filter.client")}</th>
-								<th scope="col">{translator.t("activity.column.time")}</th>
-							</tr>
-						</thead>
-						<tbody>
-							{shown.entries.map((entry) => {
-								const selected = entry.seq === route.seq;
-								return (
-									<tr
-										key={entry.seq}
-										class={selected ? "is-selected" : undefined}
-									>
-										<th scope="row" class="vw-cell-head vw-change">
-											<span class="vw-cell-main">
-												<Link
-													route={{ ...route, seq: entry.seq }}
-													class="vw-row-link vw-path"
-													current={selected ? "true" : undefined}
-													row={String(entry.seq)}
-													opened={opened}
-													replace={replaces}
-												>
-													<PathName path={entry.path} />
-												</Link>
-												<PathMark path={entry.path} />
-												{entry.from_path === null ? null : (
-													<small>
-														{`${translator.t("activity.from")}: `}
-														<PathName path={entry.from_path} />{" "}
-														<PathMark path={entry.from_path} />
-													</small>
-												)}
-											</span>
-										</th>
-										<td data-label={translator.t("activity.column.operation")}>
-											{operationText(translator, entry)}
-										</td>
-										<td
-											// A client without a name shows its ID, which has no place to wrap.
-											class={
-												entry.client?.name === entry.client?.id &&
-												entry.client !== null
-													? "vw-who vw-wrap"
-													: "vw-who"
+				<>
+					<Metrics
+						label={translator.t("common.pageTotals")}
+						metrics={[
+							{
+								label: translator.t("activity.list"),
+								value: formatCount(shown.entries.length),
+							},
+							ageMetric(
+								translator,
+								translator.t("activity.total.newest"),
+								shown.entries[0]?.at,
+							),
+							ageMetric(
+								translator,
+								translator.t("activity.total.oldest"),
+								shown.entries.at(-1)?.at,
+							),
+						]}
+					/>
+					<p class="vw-note">{translator.t("common.pageTotals")}</p>
+					<TableArea plain label={translator.t("activity.list")}>
+						<table class="vw-table vw-table--rows">
+							<thead>
+								<tr>
+									<th scope="col">{translator.t("activity.column.change")}</th>
+									<th scope="col">
+										{translator.t("activity.column.operation")}
+									</th>
+									<th scope="col">{translator.t("activity.filter.client")}</th>
+									<th scope="col">{translator.t("activity.column.time")}</th>
+								</tr>
+							</thead>
+							<tbody>
+								{shown.entries.map((entry) => {
+									const selected = entry.seq === route.seq;
+									const detail: ActivityRoute = { ...route, seq: entry.seq };
+									return (
+										<Row
+											key={entry.seq}
+											id={String(entry.seq)}
+											selected={selected}
+											onOpen={() =>
+												navigate(detail, { opened, replace: replaces })
 											}
-											data-label={translator.t("activity.filter.client")}
 										>
-											{originText(translator, entry)}
-										</td>
-										<td
-											class="vw-when"
-											data-label={translator.t("activity.column.time")}
-										>
-											{formatUtcDateTime(translator, entry.at)}
-										</td>
-									</tr>
-								);
-							})}
-						</tbody>
-					</table>
-				</TableArea>
+											<th scope="row" class="vw-cell-head vw-change">
+												<span class="vw-cell-title">
+													<Icon
+														name={
+															entry.kind === "blob" ? "archive" : "document"
+														}
+													/>
+													<span class="vw-cell-main">
+														<Link
+															route={detail}
+															class="vw-row-link vw-path"
+															current={selected ? "true" : undefined}
+															skipTab
+															opened={opened}
+															replace={replaces}
+														>
+															<PathName path={entry.path} />
+														</Link>
+														<PathMark path={entry.path} />
+														{entry.from_path === null ? null : (
+															<small class="vw-only-desk">
+																{`${translator.t("activity.from")}: `}
+																<PathName path={entry.from_path} />{" "}
+																<PathMark path={entry.from_path} />
+															</small>
+														)}
+													</span>
+												</span>
+											</th>
+											<td class="vw-cell-end">
+												<span class="vw-cell-label">
+													{`${translator.t("activity.column.operation")}: `}
+												</span>
+												{operationText(translator, entry)}
+											</td>
+											<td class="vw-fact vw-fact--fill vw-who">
+												<span class="vw-cell-label">
+													{`${translator.t("activity.filter.client")}: `}
+												</span>
+												{originText(translator, entry)}
+											</td>
+											<td class="vw-fact vw-when">
+												<span class="vw-cell-label">
+													{`${translator.t("activity.column.time")}: `}
+												</span>
+												{formatUtcDateTime(translator, entry.at)}
+											</td>
+										</Row>
+									);
+								})}
+							</tbody>
+						</table>
+					</TableArea>
+				</>
 			)}
 			{!empty && older && filtered ? (
 				<p class="vw-note">{translator.t("activity.range.short")}</p>
@@ -747,36 +773,20 @@ function Feed(props: FeedProps): JSX.Element {
 			{shown.floor_reached ? (
 				<p class="vw-note">{translator.t("activity.floor")}</p>
 			) : null}
-			{older || route.before !== undefined ? (
-				<p class="vw-pager">
-					{route.before !== undefined ? (
-						<Link
-							route={{ screen: "activity", ...filters }}
-							class="vw-btn vw-btn--outline"
-						>
+			{older || newer || ranged || route.size ? (
+				<Pager
+					previous={newer}
+					next={older}
+					nextText={empty ? translator.t("activity.range.next") : undefined}
+					size={rowsOf(route)}
+					resize={(size) => ({ screen: "activity", ...filters, size })}
+				>
+					{ranged ? (
+						<Link route={list} class="vw-btn vw-btn--outline">
 							{translator.t("activity.newest")}
 						</Link>
 					) : null}
-					{older ? (
-						<Link route={older} class="vw-btn vw-btn--outline">
-							{translator.t(empty ? "activity.range.next" : "activity.older")}
-						</Link>
-					) : null}
-				</p>
-			) : null}
-			{fresh ? (
-				<div class="vw-banner vw-fresh" role="status">
-					<span class="vw-wrap">{translator.t("activity.fresh")}</span>
-					<Button
-						class="vw-btn vw-btn--outline vw-push"
-						onClick={() => {
-							held.current = { range, page };
-							render((count) => count + 1);
-						}}
-					>
-						{translator.t("activity.fresh.show")}
-					</Button>
-				</div>
+				</Pager>
 			) : null}
 		</div>
 	);
@@ -795,17 +805,17 @@ export function ActivityScreen({
 }): JSX.Element {
 	const { api, navigate } = useConsole();
 	const translator = useTranslator();
-	const asDialog = useMedia(DETAIL_DIALOG_QUERY);
 	const { seq } = route;
+	const limit = rowsOf(route);
 	const filterKey = `${route.client ?? ""}\n${route.folder ?? ""}\n${route.query ?? ""}`;
-	const range = `${filterKey}\n${route.before ?? ""}`;
+	const range = `${filterKey}\n${route.before ?? ""}\n${route.after ?? ""}\n${limit}`;
 	// The open change is not in the key: the list does not load again when a detail opens.
 	const live = useLive<ActivityData>(
 		`activity:${range}`,
 		async (signal): Promise<ApiResult<ActivityData>> => {
 			const [page, clients] = await Promise.all([
 				api.read(
-					activityPagePath(route, OWNER_ACTIVITY_DEFAULT_PAGE),
+					activityPagePath(route, limit),
 					OwnerActivityPageSchema,
 					signal,
 				),
@@ -828,22 +838,6 @@ export function ActivityScreen({
 		if (openedFromList()) history.back();
 		else navigate(closeRoute, { replace: true });
 	};
-	const title = useId();
-	const inspectorTitle = useRef<HTMLHeadingElement>(null);
-	/** Change that showed at the last render. `undefined` for a list without a detail. */
-	const shownSeq = useRef(seq);
-	// Follow the detail beside the list with the focus. A detail that the owner opens gets the
-	// focus on its title, so a keyboard or screen reader user is at the detail and hears its
-	// name. A detail that closes gives the focus to its row, or to the screen title when the
-	// current list no longer has the row. A detail of the first render moves no focus. A dialog
-	// does its own focus work.
-	useEffect(() => {
-		const before = shownSeq.current;
-		shownSeq.current = seq;
-		if (before === seq || asDialog) return;
-		if (seq !== undefined) inspectorTitle.current?.focus();
-		else if (before !== undefined) (rowLink(before) ?? screenTitle())?.focus();
-	}, [seq, asDialog]);
 	const { state } = live;
 	const refused =
 		state.data === null &&
@@ -875,69 +869,29 @@ export function ActivityScreen({
 								: ((detail.result?.ok ? detail.result.data.entry : null) ??
 									data.page.entries.find((entry) => entry.seq === seq) ??
 									null);
-						const body =
-							seq === undefined ? null : <DetailBody read={detail} />;
 						const fallback = translator.t("activity.detail.title", {
 							seq: seq ?? "",
 						});
-						const name = opened ? <PathName path={opened.path} /> : fallback;
 						return (
-							<div class={body && !asDialog ? "vw-columns" : undefined}>
-								<Feed
-									route={route}
-									range={range}
-									page={data.page}
-									dialog={asDialog && seq !== undefined}
-								/>
-								{body && seq !== undefined ? (
-									asDialog ? (
-										<Dialog
-											title={opened ? safePath(opened.path).text : fallback}
-											name={name}
-											wide
-											onClose={close}
-											restore={() => rowLink(seq) ?? screenTitle()}
-										>
-											{body}
-										</Dialog>
-									) : (
-										<aside
-											class="vw-inspector"
-											aria-labelledby={title}
-											onKeyDown={(event) => {
-												if (event.key !== "Escape" || event.defaultPrevented)
-													return;
-												event.preventDefault();
-												close();
-											}}
-										>
-											<div class="vw-between">
-												<h2
-													id={title}
-													ref={inspectorTitle}
-													tabIndex={-1}
-													class="vw-h3 vw-path vw-focusable"
-												>
-													{name}
-												</h2>
-												<button
-													type="button"
-													class="vw-btn vw-btn--icon"
-													aria-label={translator.t("common.close")}
-													onClick={close}
-												>
-													<Icon name="close" />
-												</button>
-											</div>
-											{body}
-										</aside>
-									)
-								) : data.page.entries.length > 0 ? (
-									<p class="vw-note vw-only-wide">
-										{translator.t("activity.select")}
-									</p>
-								) : null}
-							</div>
+							<>
+								<Feed route={route} range={range} page={data.page} />
+								{seq === undefined ? null : (
+									<Dialog
+										title={opened ? safePath(opened.path).text : fallback}
+										name={
+											<span class="vw-path">
+												{opened ? <PathName path={opened.path} /> : fallback}
+											</span>
+										}
+										detail
+										onClose={close}
+										// The row can leave the list while the detail is open.
+										restore={() => findRow(String(seq)) ?? screenTitle()}
+									>
+										<DetailBody read={detail} />
+									</Dialog>
+								)}
+							</>
 						);
 					}}
 				</Loaded>

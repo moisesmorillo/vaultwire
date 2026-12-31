@@ -1,18 +1,25 @@
 /**
- * Shared parts of the console screens: icon, link, heading, sections, data states, notices and
- * dialogs. Each text is a text node, so server data never becomes markup.
+ * Shared parts of the console screens: icon, link, heading, sections, data states, notices,
+ * dialogs, and the list pattern (row table, detail window, paging control and metrics). Each text
+ * is a text node, so server data never becomes markup.
  * @packageDocumentation
  */
 import type { ApiFailure } from "@console/api";
 import { useConsole } from "@console/context";
-import { formatUtcTime } from "@console/format";
+import {
+	formatAge,
+	formatUtcDateTime,
+	formatUtcTime,
+	isoInstant,
+} from "@console/format";
 import type { Live } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
-import { type Route, routeHref } from "@console/router";
+import { type PageSize, type Route, routeHref } from "@console/router";
 import type { TextKey } from "@console/texts";
+import { OWNER_PAGE_SIZES } from "@vaultwire/protocol";
 import { ICON_PATHS, type IconName } from "@vaultwire/ui";
 import type { ComponentChildren, JSX } from "preact";
-import { useEffect, useId, useRef } from "preact/hooks";
+import { useEffect, useId, useRef, useState } from "preact/hooks";
 
 /** One decorative line icon. The control around it needs its own text or label. */
 export function Icon({ name }: { name: IconName }): JSX.Element {
@@ -81,6 +88,11 @@ interface LinkProps {
 	current?: "page" | "true";
 	/** Value of a `data-row` attribute, which a dialog uses to return the focus. */
 	row?: string;
+	/**
+	 * Keep the link out of the Tab order. Use it for the link of a table row that is a Tab stop
+	 * itself. The link stays a link for assistive technology.
+	 */
+	skipTab?: boolean;
 	/** Runs after the navigation starts. */
 	onGo?: () => void;
 	/** Replace the current history entry, for a move between two details of one list. */
@@ -103,6 +115,7 @@ export function Link(props: LinkProps): JSX.Element {
 			aria-label={props.label}
 			aria-current={props.current}
 			data-row={props.row}
+			tabIndex={props.skipTab ? -1 : undefined}
 			onClick={(event) => {
 				if (
 					event.button !== 0 ||
@@ -484,6 +497,14 @@ interface DialogProps {
 	/** Use the wide form, for a dialog that holds a table. */
 	wide?: boolean;
 	/**
+	 * Use the detail form, for the detail of a list row: a wide window in the center of a desktop
+	 * and the full screen of a phone, with a head that stays and a body that scrolls. A click on
+	 * the backdrop closes this form.
+	 */
+	detail?: boolean;
+	/** Icon before the title. */
+	icon?: IconName;
+	/**
 	 * Find the element that gets the focus after the dialog leaves. Without it, the element that
 	 * had the focus when the dialog opened gets it back.
 	 */
@@ -495,7 +516,8 @@ interface DialogProps {
  * A modal dialog. It opens when it mounts and keeps the focus inside. When it leaves, the focus
  * returns to the control that opened it, also in a browser that does not focus a clicked control.
  * While it is open, it shows the status message of the console, because the page behind it is
- * inert and can be under the dialog.
+ * inert and can be under the dialog. Escape closes each form. A click on the backdrop closes
+ * the detail form only: another form asks a question, and a click beside it is not an answer.
  */
 export function Dialog(props: DialogProps): JSX.Element {
 	const translator = useTranslator();
@@ -517,30 +539,56 @@ export function Dialog(props: DialogProps): JSX.Element {
 			if (target?.isConnected) target.focus();
 		};
 	}, [dialogChanged]);
+	const head = (
+		<>
+			<h2 id={id} class={`vw-h3 vw-wrap${props.icon ? " vw-cell-title" : ""}`}>
+				{props.icon ? <Icon name={props.icon} /> : null}
+				{props.icon ? (
+					<span class="vw-cell-main">{props.name ?? props.title}</span>
+				) : (
+					(props.name ?? props.title)
+				)}
+			</h2>
+			<button
+				type="button"
+				class="vw-btn vw-btn--icon"
+				aria-label={translator.t("common.close")}
+				onClick={props.onClose}
+			>
+				<Icon name="close" />
+			</button>
+		</>
+	);
 	return (
+		// biome-ignore lint/a11y/useKeyWithClickEvents: the click is on the backdrop, which the keyboard cannot reach. Escape closes the dialog through the cancel event.
 		<dialog
 			ref={element}
-			class={`vw-dialog${props.wide ? " vw-dialog--wide" : ""}`}
+			class={`vw-dialog${props.wide ? " vw-dialog--wide" : ""}${props.detail ? " vw-dialog--detail" : ""}`}
 			aria-labelledby={id}
 			onCancel={(event) => {
+				// The cancel event of a dialog inside this one must not close this one.
+				if (event.target !== event.currentTarget) return;
 				event.preventDefault();
 				props.onClose();
 			}}
+			onClick={(event) => {
+				// The detail form has no padding, so only a click on the backdrop has the dialog
+				// element as its target.
+				if (props.detail && event.target === event.currentTarget)
+					props.onClose();
+			}}
 		>
-			<div class="vw-between">
-				<h2 id={id} class="vw-h3 vw-wrap">
-					{props.name ?? props.title}
-				</h2>
-				<button
-					type="button"
-					class="vw-btn vw-btn--icon"
-					aria-label={translator.t("common.close")}
-					onClick={props.onClose}
-				>
-					<Icon name="close" />
-				</button>
-			</div>
-			{props.children}
+			{props.detail ? (
+				<>
+					<div class="vw-dialog-head">{head}</div>
+					<div class="vw-dialog-body">{props.children}</div>
+				</>
+			) : (
+				<>
+					<div class="vw-between">{head}</div>
+					{props.children}
+				</>
+			)}
 			{/* The page behind a modal dialog is inert, so the status message shows here. */}
 			<div class={status ? "vw-toast vw-toast--dialog" : "vw-sr"} role="status">
 				{status}
@@ -681,5 +729,282 @@ export function Chip(props: {
 		<span class={`vw-chip${props.tone ? ` vw-chip--${props.tone}` : ""}`}>
 			{props.children}
 		</span>
+	);
+}
+
+/** Selector of the controls of a row. A click on one of them does only the action of that control. */
+const ROW_CONTROLS = "a,button,input,select,textarea,summary,label";
+
+/** Find the table row of an item, which gets the focus back when the detail of the item closes. */
+export function findRow(id: string): HTMLElement | null {
+	return (
+		Array.from(document.querySelectorAll<HTMLElement>("tr[data-row]")).find(
+			(row) => row.dataset.row === id,
+		) ?? null
+	);
+}
+
+/** Properties of a table row. */
+interface RowProps {
+	/** Id of the item of the row. {@link findRow} finds the row by it. */
+	id: string;
+	/** True while the detail of this row is open. */
+	selected?: boolean;
+	/**
+	 * Open the detail of the row. Without it, the row has no detail: it is not a Tab stop and a
+	 * click on it does nothing.
+	 */
+	onOpen?(): void;
+	children: ComponentChildren;
+}
+
+/**
+ * One row of a row table (`vw-table--rows`). A click on each part of a row with a detail opens
+ * the detail. The row is a Tab stop, and Enter on it opens the detail. A click or a key on a
+ * control inside the row does only the action of that control. The row keeps one real link for
+ * assistive technology: put a {@link Link} with `skipTab` in its first cell.
+ */
+export function Row(props: RowProps): JSX.Element {
+	const { onOpen } = props;
+	if (!onOpen)
+		return (
+			<tr
+				data-row={props.id}
+				class={props.selected ? "is-selected" : undefined}
+			>
+				{props.children}
+			</tr>
+		);
+	return (
+		<tr
+			data-row={props.id}
+			class={`vw-focusable${props.selected ? " is-selected" : ""}`}
+			// The row opens its detail, so the keyboard must reach it. The link inside the row is
+			// out of the Tab order, so a row is one stop.
+			tabIndex={0}
+			onClick={(event) => {
+				const control =
+					event.target instanceof Element
+						? event.target.closest(ROW_CONTROLS)
+						: null;
+				if (control && event.currentTarget.contains(control)) return;
+				// A drag that selects text in the row is not a click on the row.
+				if (getSelection()?.toString()) return;
+				onOpen();
+			}}
+			onKeyDown={(event) => {
+				if (event.key !== "Enter" || event.target !== event.currentTarget)
+					return;
+				event.preventDefault();
+				onOpen();
+			}}
+		>
+			{props.children}
+		</tr>
+	);
+}
+
+/** Properties of the paging control of a list. */
+interface PagerProps {
+	/** Route of the page before this one. `null` when this page is the first one. */
+	previous: Route | null;
+	/** Route of the page after this one. `null` when this page is the last one. */
+	next: Route | null;
+	/** Row count of a page now. */
+	size: PageSize;
+	/** Give the route of the first page with another row count. */
+	resize(size: PageSize): Route;
+	/** Text of the next link, when the plain word is not enough. */
+	nextText?: string;
+	/** More links, before the two page links. */
+	children?: ComponentChildren;
+}
+
+/**
+ * The paging control of a list: "Previous", "Next" and the row count of a page. The position and
+ * the row count are in the URL, and the service gives each page. A direction without a page
+ * shows as a blocked button, so the two controls keep their places.
+ */
+export function Pager(props: PagerProps): JSX.Element {
+	const { navigate } = useConsole();
+	const translator = useTranslator();
+	const id = useId();
+	/** One direction: a link when a page exists there, else a blocked button. */
+	const step = (route: Route | null, text: string) =>
+		route ? (
+			<Link route={route} class="vw-btn vw-btn--outline">
+				{text}
+			</Link>
+		) : (
+			<Button class="vw-btn vw-btn--outline" blocked>
+				{text}
+			</Button>
+		);
+	return (
+		<nav class="vw-paging" aria-label={translator.t("common.paging")}>
+			{props.children}
+			{step(props.previous, translator.t("common.previous"))}
+			{step(props.next, props.nextText ?? translator.t("common.next"))}
+			<div class="vw-paging-size">
+				<label for={id}>{translator.t("common.rows")}</label>
+				<select
+					id={id}
+					class="vw-select"
+					value={String(props.size)}
+					onChange={(event) => {
+						const size = OWNER_PAGE_SIZES.find(
+							(item) => String(item) === event.currentTarget.value,
+						);
+						if (size !== undefined && size !== props.size)
+							navigate(props.resize(size));
+					}}
+				>
+					{OWNER_PAGE_SIZES.map((size) => (
+						<option key={size} value={String(size)}>
+							{size}
+						</option>
+					))}
+				</select>
+			</div>
+		</nav>
+	);
+}
+
+/** How the help text of a metric shows: by pointer and focus, always, or never. */
+type TipState = "auto" | "open" | "closed";
+
+/**
+ * The help text of a metric, behind a small button. It shows while the pointer is on the button,
+ * while the button has the focus, and after a touch. A second touch and Escape close it. The
+ * text is the description of the button, so a screen reader reads it with the button.
+ */
+function Tip(props: { label: string; text: string }): JSX.Element {
+	const translator = useTranslator();
+	const id = useId();
+	const [state, setState] = useState<TipState>("auto");
+	return (
+		// biome-ignore lint/a11y/noStaticElementInteractions: the pointer events only reset the state that Escape set. The button inside is the control.
+		<span
+			class={`vw-tip${state === "auto" ? "" : ` is-${state}`}`}
+			onMouseLeave={() => {
+				if (state === "closed") setState("auto");
+			}}
+		>
+			<button
+				type="button"
+				class="vw-tip-btn vw-focusable"
+				aria-label={translator.t("common.help", { label: props.label })}
+				aria-describedby={id}
+				aria-expanded={state === "open"}
+				onClick={(event) => {
+					// Some browsers do not focus a button on a click. The focus lets a touch beside
+					// the button close the text.
+					event.currentTarget.focus();
+					setState(state === "open" ? "closed" : "open");
+				}}
+				onBlur={() => setState("auto")}
+				onKeyDown={(event) => {
+					if (event.key !== "Escape" || state === "closed") return;
+					// Escape closes the help text and not the dialog around it.
+					event.preventDefault();
+					event.stopPropagation();
+					setState("closed");
+				}}
+			>
+				<Icon name="info" />
+			</button>
+			<span id={id} role="tooltip" class="vw-tip-text">
+				{props.text}
+			</span>
+		</span>
+	);
+}
+
+/** One metric of a metric row. */
+export interface Metric {
+	/** Name of the metric. */
+	label: string;
+	/** Value of the metric. */
+	value: ComponentChildren;
+	/** Short note below the value: a unit, an exact time or a limit. */
+	note?: ComponentChildren;
+	/** Help text in plain words, which shows on request. */
+	help?: string;
+}
+
+/**
+ * The row of metrics above a table. It is a description list of quiet facts, not a grid of
+ * cards. Each metric starts at the text edge of the table cells below it.
+ */
+export function Metrics(props: {
+	/** Name of the row for assistive technology. */
+	label: string;
+	metrics: readonly Metric[];
+}): JSX.Element {
+	return (
+		<dl class="vw-metrics" aria-label={props.label}>
+			{props.metrics.map((metric) => (
+				<div class="vw-metric" key={metric.label}>
+					<dt>
+						{metric.label}
+						{metric.help ? (
+							<Tip label={metric.label} text={metric.help} />
+						) : null}
+					</dt>
+					<dd>
+						<span class="vw-metric-value">{metric.value}</span>
+						{metric.note ? (
+							<span class="vw-metric-note">{metric.note}</span>
+						) : null}
+					</dd>
+				</div>
+			))}
+		</dl>
+	);
+}
+
+/**
+ * Make the metric of an instant. Its value is the age of the instant, such as "20 days ago", and
+ * its note is the exact UTC time. An absent instant shows `absent` and no note.
+ */
+export function ageMetric(
+	translator: Translator,
+	label: string,
+	at: string | number | null | undefined,
+	options: { absent?: string; help?: string } = {},
+): Metric {
+	const iso = isoInstant(at);
+	if (iso === undefined)
+		return {
+			label,
+			value: options.absent ?? translator.t("common.unknown"),
+			help: options.help,
+		};
+	return {
+		label,
+		value: formatAge(translator, at),
+		note: <time dateTime={iso}>{formatUtcDateTime(translator, at)}</time>,
+		help: options.help,
+	};
+}
+
+/**
+ * An instant as its age with the exact UTC time after it, for a fact of a detail. An absent
+ * instant shows `absent`.
+ */
+export function Age(props: {
+	at: string | number | null | undefined;
+	absent?: string;
+}): JSX.Element {
+	const translator = useTranslator();
+	const iso = isoInstant(props.at);
+	if (iso === undefined)
+		return <>{props.absent ?? translator.t("common.unknown")}</>;
+	return (
+		<>
+			{formatAge(translator, props.at)}
+			{" · "}
+			<time dateTime={iso}>{formatUtcDateTime(translator, props.at)}</time>
+		</>
 	);
 }

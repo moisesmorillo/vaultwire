@@ -276,9 +276,10 @@ describe("overview screen", () => {
 		await mount("/owner");
 		const part = section("Clients by kind");
 		expect(textOf(part.querySelector("dl") as Element)).toBe(
-			"device 3 agent 1 app 1",
+			"Device 3 Agent 1 App 1",
 		);
-		expect(part.textContent).toContain("Listed client page only.");
+		expect(part.textContent).toContain("Counts of the first page of clients.");
+		expect(part.textContent).not.toMatch(/listed/i);
 		await click(byRole("link", "Manage clients", part));
 		expect(location.pathname).toBe("/owner/clients");
 	});

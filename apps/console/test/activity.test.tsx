@@ -8,12 +8,13 @@ import {
 import {
 	allByRole,
 	byRole,
+	cellText,
 	choose,
 	click,
 	mainText,
 	mount,
 	nameOf,
-	press,
+	rowOf,
 	settle,
 	textOf,
 	type,
@@ -32,9 +33,11 @@ afterEach(() => {
 	document.documentElement.lang = "";
 });
 
-/** Text of each row of the change list. */
+/** Text of each row of the change list, as a wide window shows it. */
 function rows(): string[] {
-	return allByRole("row").map(textOf);
+	return allByRole("row").map((row) =>
+		Array.from(row.children, (cell) => cellText(cell)).join(" "),
+	);
 }
 
 /** The reads of the change list that the application sent, without the other reads. */
@@ -80,9 +83,9 @@ describe("activity screen", () => {
 		).toBe("page");
 	});
 
-	it("reads one page of 25 changes and lists them newest first with the client of each", async () => {
+	it("reads one page of 50 changes and lists them newest first with the client of each", async () => {
 		const { server } = await mount("/owner/activity");
-		expect(pageReads(server.reads)).toEqual(["/activity?limit=25"]);
+		expect(pageReads(server.reads)).toEqual(["/activity?limit=50"]);
 		expect(detailReads(server.reads)).toEqual([]);
 		expect(rows()).toEqual([
 			"Projects/plan.md Written Studio laptop 2026-01-15 11:58 UTC",
@@ -130,14 +133,14 @@ describe("activity screen", () => {
 		]);
 	});
 
-	it("opens the detail beside the list with the facts and the changed lines", async () => {
+	it("opens the detail in a window above the list with the facts and the changed lines", async () => {
 		const { server } = await mount("/owner/activity");
-		expect(mainText()).toContain("Select a change to see its detail.");
+		expect(allByRole("dialog")).toHaveLength(0);
 		await click(byRole("link", "Projects/plan.md"));
 		expect(url()).toBe("/owner/activity?seq=40");
 		expect(detailReads(server.reads)).toEqual(["/activity/40"]);
-		const detail = byRole("complementary", "Projects/plan.md");
-		expect(allByRole("dialog")).toHaveLength(0);
+		const detail = byRole("dialog", "Projects/plan.md");
+		expect(detail.classList.contains("vw-dialog--detail")).toBe(true);
 		// The key facts are one line, then the other facts in a closed disclosure, then the text.
 		const key = detail.querySelector(".vw-keyfacts") as HTMLElement;
 		expect(textOf(key)).toBe("Written · Studio laptop · 2026-01-15 11:58 UTC");
@@ -204,7 +207,7 @@ describe("activity screen", () => {
 
 	it("shows the earlier path and the client facts of a rename, and no client ID for the owner console", async () => {
 		await mount("/owner/activity?seq=39");
-		const rename = byRole("complementary", "Projects/roadmap.md");
+		const rename = byRole("dialog", "Projects/roadmap.md");
 		expect(textOf(rename)).toContain("Earlier path: Drafts/roadmap.md");
 		expect(textOf(rename)).toContain(
 			"Renamed · Research agent with a long descriptive name · 2026-01-15 11:00 UTC",
@@ -214,10 +217,7 @@ describe("activity screen", () => {
 			"This change moved the note to a new path. The text did not change.",
 		);
 		await click(byRole("link", "Agents/Memory/general/old-rule.md"));
-		const removal = byRole(
-			"complementary",
-			"Agents/Memory/general/old-rule.md",
-		);
+		const removal = byRole("dialog", "Agents/Memory/general/old-rule.md");
 		expect(textOf(removal)).toContain("Deleted · Owner console ·");
 		expect(textOf(removal)).not.toContain("Client ID");
 		expect(diffLines(removal)).toEqual(["1 − Removed Old rule of the agents."]);
@@ -284,7 +284,7 @@ describe("activity screen", () => {
 		const server = fakeServer();
 		server.onRead("/activity/40", activityDetail(40, diff));
 		await mount("/owner/activity?seq=40", { server });
-		const detail = byRole("complementary", "Projects/plan.md");
+		const detail = byRole("dialog", "Projects/plan.md");
 		expect(textOf(detail)).toContain(text);
 		expect(allByRole("list", "Changed lines", detail)).toHaveLength(lists);
 	});
@@ -305,7 +305,7 @@ describe("activity screen", () => {
 			}),
 		);
 		await mount("/owner/activity?seq=40", { server });
-		const detail = byRole("complementary", "Projects/plan.md");
+		const detail = byRole("dialog", "Projects/plan.md");
 		expect(textOf(detail)).toContain(
 			"The note changed. It has too many different lines to compare here: 2001 lines before and 2000 lines after.",
 		);
@@ -429,7 +429,7 @@ describe("activity screen", () => {
 			"Notes/ab.md",
 			"Notes/c.md Earlier path: Notes/⟨U+200B⟩ Hidden characters show as codes",
 		]);
-		const detail = byRole("complementary", "Photos/⟨U+202E⟩gpj.exe");
+		const detail = byRole("dialog", "Photos/⟨U+202E⟩gpj.exe");
 		expect(textOf(detail)).toContain("Hidden characters show as codes");
 		// A line that only got a hidden character shows it, so the two lines are not equal.
 		expect(diffLines(detail)).toEqual([
@@ -480,7 +480,7 @@ describe("activity screen", () => {
 		]);
 		// A path without such a letter is one run.
 		expect(plain?.querySelectorAll("bdi")).toHaveLength(1);
-		const heading = byRole("heading", /invoice/, byRole("complementary"));
+		const heading = byRole("heading", /invoice/, byRole("dialog"));
 		expect(heading.querySelectorAll("bdi")).toHaveLength(4);
 	});
 
@@ -490,7 +490,7 @@ describe("activity screen", () => {
 		);
 		// The server gets the values of the URL without a change.
 		expect(pageReads(server.reads)).toEqual([
-			"/activity?limit=25&client=client%CD%8Fold&path_prefix=Notes%2Fa%E2%80%8Bb&query=pl%E2%80%AEan",
+			"/activity?limit=50&client=client%CD%8Fold&path_prefix=Notes%2Fa%E2%80%8Bb&query=pl%E2%80%AEan",
 		]);
 		const folder = byRole("textbox", "Folder") as HTMLInputElement;
 		const query = byRole("textbox", "Path contains") as HTMLInputElement;
@@ -567,20 +567,20 @@ describe("activity screen", () => {
 			activityDetail(38, { state: "text", before: "a\nb\n", after: "x\nb\n" }),
 		);
 		await mount("/owner/activity?seq=40", { server });
-		expect(textOf(byRole("complementary"))).toContain(
+		expect(textOf(byRole("dialog"))).toContain(
 			"The new text has no line feed at its end. The old text had one.",
 		);
 		await click(byRole("link", "Projects/roadmap.md"));
-		expect(textOf(byRole("complementary"))).toContain(
+		expect(textOf(byRole("dialog"))).toContain(
 			"The new text ends with a line feed. The old text did not.",
 		);
 		await click(byRole("link", "Agents/Memory/general/old-rule.md"));
-		expect(diffLines(byRole("complementary"))).toEqual([
+		expect(diffLines(byRole("dialog"))).toEqual([
 			"1 − Removed a",
 			"1 + Added x",
 			"2 2 b",
 		]);
-		expect(textOf(byRole("complementary"))).not.toContain("line feed");
+		expect(textOf(byRole("dialog"))).not.toContain("line feed");
 	});
 
 	it("reads the detail one time and does not read it again at the interval", async () => {
@@ -597,67 +597,38 @@ describe("activity screen", () => {
 		expect(url()).toBe("/owner/activity?seq=39");
 	});
 
-	it("does not move the list at a poll while a detail is open, and offers the new changes", async () => {
-		const server = fakeServer();
-		const { poll } = await mount("/owner/activity?seq=40", {
-			server,
-			pollInterval: 20,
-		});
-		const before = rows();
-		server.onRead(
-			"/activity",
-			activityPage({
-				entries: [
-					activityEntry({ seq: 41, path: "Inbox/new-note.md" }),
-					...activityPage().entries,
-				],
-			}),
-		);
-		await poll();
-		expect(rows()).toEqual(before);
-		const notice = byRole(
-			"status",
-			/^New changes arrived\. The list stays as you read it\./,
-		);
-		// The notice comes after the list, so it does not move a row that the owner reads.
-		expect(
-			table().compareDocumentPosition(notice) &
-				Node.DOCUMENT_POSITION_FOLLOWING,
-		).not.toBe(0);
-		expect(notice.classList.contains("vw-fresh")).toBe(true);
-		await click(byRole("button", "Show the new changes", notice));
-		expect(rows()).toHaveLength(5);
-		expect(rows()[0]).toContain("Inbox/new-note.md");
-		expect(allByRole("button", "Show the new changes")).toHaveLength(0);
-		// The detail stays open and the application did not read it again.
-		expect(byRole("complementary", "Projects/plan.md")).toBeTruthy();
-		expect(detailReads(server.reads)).toEqual(["/activity/40"]);
-	});
-
-	it("shows no notice of new changes behind the dialog of a narrow window", async () => {
-		const server = fakeServer();
-		const { poll } = await mount("/owner/activity?seq=40", {
-			server,
-			pollInterval: 20,
-			width: 390,
-		});
-		const before = rows();
-		server.onRead(
-			"/activity",
-			activityPage({
-				entries: [
-					activityEntry({ seq: 41, path: "Inbox/new-note.md" }),
-					...activityPage().entries,
-				],
-			}),
-		);
-		await poll();
-		// The page behind a modal dialog is inert. Its rows stay, and no notice shows there.
-		expect(rows()).toEqual(before);
-		expect(allByRole("button", "Show the new changes")).toHaveLength(0);
-		await click(byRole("button", "Close", byRole("dialog")));
-		expect(rows()[0]).toContain("Inbox/new-note.md");
-	});
+	it.each([390, 1440])(
+		"does not move the list at a poll while a detail is open at %i pixels, and shows the new changes when it closes",
+		async (width) => {
+			const server = fakeServer();
+			const { poll } = await mount("/owner/activity?seq=40", {
+				server,
+				pollInterval: 20,
+				width,
+			});
+			const before = rows();
+			server.onRead(
+				"/activity",
+				activityPage({
+					entries: [
+						activityEntry({ seq: 41, path: "Inbox/new-note.md" }),
+						...activityPage().entries,
+					],
+				}),
+			);
+			await poll();
+			// The page behind a modal window is inert. Its rows stay, so the row of the open
+			// change keeps its place for the focus.
+			expect(rows()).toEqual(before);
+			// The detail stays open and the application did not read it again.
+			expect(byRole("dialog", "Projects/plan.md")).toBeTruthy();
+			expect(detailReads(server.reads)).toEqual(["/activity/40"]);
+			await click(byRole("button", "Close", byRole("dialog")));
+			expect(rows()).toHaveLength(5);
+			expect(rows()[0]).toContain("Inbox/new-note.md");
+			expect(document.activeElement).toBe(rowOf("40"));
+		},
+	);
 
 	it("shows a new change at the next poll while no detail is open", async () => {
 		const server = fakeServer();
@@ -676,7 +647,6 @@ describe("activity screen", () => {
 		);
 		await poll();
 		expect(rows()[0]).toContain("Inbox/new-note.md");
-		expect(allByRole("button", "Show the new changes")).toHaveLength(0);
 	});
 
 	it("shows the list of the current data again after the detail closes", async () => {
@@ -694,7 +664,7 @@ describe("activity screen", () => {
 		await poll();
 		expect(rows()).toHaveLength(4);
 		await click(
-			byRole("button", "Close", byRole("complementary", "Projects/plan.md")),
+			byRole("button", "Close", byRole("dialog", "Projects/plan.md")),
 		);
 		expect(url()).toBe("/owner/activity");
 		expect(rows()).toHaveLength(1);
@@ -721,28 +691,22 @@ describe("activity screen", () => {
 		expect(document.activeElement).toBe(byRole("heading", "Activity"));
 	});
 
-	it("moves the focus to the title of the detail beside the list, and closes it with Escape", async () => {
+	it("closes the detail window with Escape and returns the focus to the row", async () => {
 		await mount("/owner/activity");
-		const row = byRole("link", "Projects/roadmap.md");
-		row.focus();
-		await click(row);
-		const detail = byRole("complementary", "Projects/roadmap.md");
-		const title = byRole("heading", "Projects/roadmap.md", detail);
-		expect(document.activeElement).toBe(title);
-		// Another row moves the focus to the title of the new detail.
-		await click(byRole("link", "Projects/plan.md"));
-		expect(document.activeElement).toBe(
-			byRole("heading", "Projects/plan.md", byRole("complementary")),
-		);
-		await press("Escape", document.activeElement as HTMLElement);
-		expect(allByRole("complementary")).toHaveLength(0);
+		await click(byRole("link", "Projects/roadmap.md"));
+		const detail = byRole("dialog", "Projects/roadmap.md");
+		expect(byRole("heading", "Projects/roadmap.md", detail)).toBeTruthy();
+		// The browser sends this event for the Escape key.
+		detail.dispatchEvent(new Event("cancel", { cancelable: true }));
+		await settle();
+		expect(allByRole("dialog")).toHaveLength(0);
 		expect(url()).toBe("/owner/activity");
-		expect(document.activeElement).toBe(byRole("link", "Projects/plan.md"));
+		expect(document.activeElement).toBe(rowOf("39"));
 	});
 
-	it("does not take the focus for a detail that a direct URL opens", async () => {
+	it("opens the detail window for a direct URL, and does not put the focus on its title", async () => {
 		await mount("/owner/activity?seq=40");
-		expect(byRole("complementary", "Projects/plan.md")).toBeTruthy();
+		expect(byRole("dialog", "Projects/plan.md")).toBeTruthy();
 		expect(document.activeElement?.tagName).not.toBe("H2");
 	});
 
@@ -757,10 +721,10 @@ describe("activity screen", () => {
 		expect(url()).toBe("/owner/activity?seq=39");
 		expect(history.length).toBe(entries);
 		await click(
-			byRole("button", "Close", byRole("complementary", "Projects/roadmap.md")),
+			byRole("button", "Close", byRole("dialog", "Projects/roadmap.md")),
 		);
 		expect(url()).toBe("/owner/activity");
-		expect(allByRole("complementary")).toHaveLength(0);
+		expect(allByRole("dialog")).toHaveLength(0);
 		history.back();
 		await settle();
 		expect(url()).toBe("/owner/exports");
@@ -774,12 +738,12 @@ describe("activity screen", () => {
 		await click(byRole("link", "Projects/roadmap.md"));
 		expect(url()).toBe("/owner/activity?seq=39");
 		await click(
-			byRole("button", "Close", byRole("complementary", "Projects/roadmap.md")),
+			byRole("button", "Close", byRole("dialog", "Projects/roadmap.md")),
 		);
 		// The entry before these details is the other screen, so the close does not go back.
 		expect(url()).toBe("/owner/activity");
 		expect(byRole("heading", "Activity")).toBeTruthy();
-		expect(allByRole("complementary")).toHaveLength(0);
+		expect(allByRole("dialog")).toHaveLength(0);
 		history.back();
 		await settle();
 		expect(url()).toBe("/owner");
@@ -790,29 +754,29 @@ describe("activity screen", () => {
 		await click(byRole("link", "Projects/roadmap.md"));
 		expect(url()).toBe("/owner/activity?folder=Projects&seq=39");
 		await click(
-			byRole("button", "Close", byRole("complementary", "Projects/roadmap.md")),
+			byRole("button", "Close", byRole("dialog", "Projects/roadmap.md")),
 		);
 		expect(url()).toBe("/owner/activity?folder=Projects");
-		expect(allByRole("complementary")).toHaveLength(0);
+		expect(allByRole("dialog")).toHaveLength(0);
 	});
 
 	it("shows no text of an earlier opening while a detail loads again", async () => {
 		const server = fakeServer();
 		await mount("/owner/activity", { server });
 		await click(byRole("link", "Projects/plan.md"));
-		expect(textOf(byRole("complementary"))).toContain("Ship the first part");
-		await click(byRole("button", "Close", byRole("complementary")));
+		expect(textOf(byRole("dialog"))).toContain("Ship the first part");
+		await click(byRole("button", "Close", byRole("dialog")));
 		const slow = gate();
 		server.onRead("/activity/40", slow.answer);
 		await click(byRole("link", "Projects/plan.md"));
-		const loading = byRole("complementary", "Projects/plan.md");
+		const loading = byRole("dialog", "Projects/plan.md");
 		expect(textOf(loading)).not.toContain("Ship the first part");
 		expect(allByRole("list", "Changed lines", loading)).toHaveLength(0);
 		slow.open(
 			activityDetail(40, { state: "created", after: "A new first text.\n" }),
 		);
 		await settle();
-		expect(diffLines(byRole("complementary"))).toEqual([
+		expect(diffLines(byRole("dialog"))).toEqual([
 			"1 + Added A new first text.",
 		]);
 	});
@@ -821,14 +785,14 @@ describe("activity screen", () => {
 		await mount("/owner/activity", { width: 834 });
 		await click(byRole("link", "Projects/roadmap.md"));
 		const dialog = byRole("dialog", "Projects/roadmap.md");
-		expect(allByRole("complementary")).toHaveLength(0);
+		expect(document.querySelectorAll("aside.vw-inspector")).toHaveLength(0);
 		expect(textOf(dialog)).toContain(
 			"This change moved the note to a new path. The text did not change.",
 		);
 		expect(allByRole("status", undefined, dialog)).toHaveLength(1);
 		await click(byRole("button", "Close", dialog));
 		expect(allByRole("dialog")).toHaveLength(0);
-		expect(document.activeElement).toBe(byRole("link", "Projects/roadmap.md"));
+		expect(document.activeElement).toBe(rowOf("39"));
 		expect(url()).toBe("/owner/activity");
 	});
 
@@ -840,17 +804,17 @@ describe("activity screen", () => {
 		await settle();
 		expect(allByRole("dialog")).toHaveLength(0);
 		expect(url()).toBe("/owner/activity?folder=Projects");
-		expect(document.activeElement).toBe(byRole("link", "Projects/plan.md"));
+		expect(document.activeElement).toBe(rowOf("40"));
 	});
 
-	it("returns the focus to the row when the detail beside the list closes", async () => {
+	it("returns the focus to the row when the detail window of a wide screen closes", async () => {
 		await mount("/owner/activity");
 		await click(byRole("link", "Archive/diagram.png"));
 		await click(
-			byRole("button", "Close", byRole("complementary", "Archive/diagram.png")),
+			byRole("button", "Close", byRole("dialog", "Archive/diagram.png")),
 		);
-		expect(allByRole("complementary")).toHaveLength(0);
-		expect(document.activeElement).toBe(byRole("link", "Archive/diagram.png"));
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(document.activeElement).toBe(rowOf("37"));
 	});
 
 	it("sends the filters to the server and keeps them in the URL", async () => {
@@ -878,11 +842,11 @@ describe("activity screen", () => {
 			"/owner/activity?client=client-agent&folder=Projects%2FA%C3%B1o+1&q=road%26map",
 		);
 		expect(pageReads(server.reads).at(-1)).toBe(
-			"/activity?limit=25&client=client-agent&path_prefix=Projects%2FA%C3%B1o+1&query=road%26map",
+			"/activity?limit=50&client=client-agent&path_prefix=Projects%2FA%C3%B1o+1&query=road%26map",
 		);
 		await click(byRole("link", "Clear filters"));
 		expect(url()).toBe("/owner/activity");
-		expect(pageReads(server.reads).at(-1)).toBe("/activity?limit=25");
+		expect(pageReads(server.reads).at(-1)).toBe("/activity?limit=50");
 		expect((byRole("textbox", "Folder") as HTMLInputElement).value).toBe("");
 	});
 
@@ -891,7 +855,7 @@ describe("activity screen", () => {
 			"/owner/activity?client=client-old&folder=Drafts&q=road",
 		);
 		expect(pageReads(server.reads)).toEqual([
-			"/activity?limit=25&client=client-old&path_prefix=Drafts&query=road",
+			"/activity?limit=50&client=client-old&path_prefix=Drafts&query=road",
 		]);
 		expect((byRole("combobox", "Client") as HTMLSelectElement).value).toBe(
 			"client-old",
@@ -920,7 +884,7 @@ describe("activity screen", () => {
 		await type(query, "\u00A0plan\uFEFF ");
 		await click(byRole("button", "Apply filters"));
 		expect(pageReads(server.reads).at(-1)).toBe(
-			"/activity?limit=25&path_prefix=+Projects&query=%C2%A0plan%EF%BB%BF+",
+			"/activity?limit=50&path_prefix=+Projects&query=%C2%A0plan%EF%BB%BF+",
 		);
 		const after = byRole("textbox", "Path contains") as HTMLInputElement;
 		expect(after.value).toBe("\u00A0plan\uFEFF ");
@@ -995,18 +959,20 @@ describe("activity screen", () => {
 		const server = fakeServer();
 		server.onRead("/activity", activityPage({ next_before: 37 }));
 		server.onRead(
-			"/activity?limit=25&before=37",
+			"/activity?limit=50&before=37",
 			activityPage({
 				entries: [activityEntry({ seq: 36, path: "Archive/older.md" })],
 			}),
 		);
 		await mount("/owner/activity", { server });
 		expect(allByRole("link", "Newest changes")).toHaveLength(0);
-		await click(byRole("link", "Older changes"));
+		// The list is newest first, so the next page holds the older changes.
+		await click(byRole("link", "Next"));
 		expect(url()).toBe("/owner/activity?before=37");
 		expect(rows()).toHaveLength(1);
 		expect(rows()[0]).toContain("Archive/older.md");
-		expect(allByRole("link", "Older changes")).toHaveLength(0);
+		expect(allByRole("link", "Next")).toHaveLength(0);
+		expect(byRole("button", "Next").getAttribute("aria-disabled")).toBe("true");
 		await click(byRole("link", "Newest changes"));
 		expect(url()).toBe("/owner/activity");
 		expect(rows()).toHaveLength(4);
@@ -1016,7 +982,7 @@ describe("activity screen", () => {
 		const server = fakeServer();
 		server.onRead("/activity", activityPage({ entries: [], next_before: 900 }));
 		server.onRead(
-			"/activity?limit=25&before=900&query=plan",
+			"/activity?limit=50&before=900&query=plan",
 			activityPage({ entries: [], next_before: 400 }),
 		);
 		const { poll } = await mount("/owner/activity?q=plan", {
@@ -1031,12 +997,12 @@ describe("activity screen", () => {
 		await poll();
 		// A poll reads the same range again. It never follows the cursor.
 		expect(new Set(pageReads(server.reads))).toEqual(
-			new Set(["/activity?limit=25&query=plan"]),
+			new Set(["/activity?limit=50&query=plan"]),
 		);
 		await click(byRole("link", "Search older changes"));
 		expect(url()).toBe("/owner/activity?q=plan&before=900");
 		expect(pageReads(server.reads).at(-1)).toBe(
-			"/activity?limit=25&before=900&query=plan",
+			"/activity?limit=50&before=900&query=plan",
 		);
 		expect(byRole("link", "Search older changes").getAttribute("href")).toBe(
 			"/owner/activity?q=plan&before=400",
@@ -1050,7 +1016,7 @@ describe("activity screen", () => {
 		expect(mainText()).toContain(
 			"The server examined one range of the history. Older changes can match.",
 		);
-		expect(byRole("link", "Older changes").getAttribute("href")).toBe(
+		expect(byRole("link", "Next").getAttribute("href")).toBe(
 			"/owner/activity?q=md&before=20",
 		);
 	});
@@ -1074,7 +1040,7 @@ describe("activity screen", () => {
 		const server = fakeServer();
 		server.onRead("/activity/40", refused("not_found", 404));
 		await mount("/owner/activity?seq=40", { server });
-		const gone = byRole("complementary", "Projects/plan.md");
+		const gone = byRole("dialog", "Projects/plan.md");
 		expect(textOf(gone)).toContain(
 			"This change is not in the history. The history keeps a change for about 30 days.",
 		);
@@ -1084,7 +1050,7 @@ describe("activity screen", () => {
 
 		server.onRead("/activity/39", failed({ kind: "offline" }));
 		await click(byRole("link", "Projects/roadmap.md"));
-		const offline = byRole("complementary", "Projects/roadmap.md");
+		const offline = byRole("dialog", "Projects/roadmap.md");
 		expect(textOf(byRole("alert", undefined, offline))).toContain(
 			"The detail did not load.",
 		);
@@ -1095,7 +1061,7 @@ describe("activity screen", () => {
 			"/activity/39",
 			"/activity/39",
 		]);
-		expect(textOf(byRole("complementary", "Projects/roadmap.md"))).toContain(
+		expect(textOf(byRole("dialog", "Projects/roadmap.md"))).toContain(
 			"The text did not change.",
 		);
 	});
@@ -1108,7 +1074,7 @@ describe("activity screen", () => {
 		await click(byRole("link", "Projects/roadmap.md"));
 		slow.open(activityDetail(40));
 		await settle();
-		const detail = byRole("complementary", "Projects/roadmap.md");
+		const detail = byRole("dialog", "Projects/roadmap.md");
 		expect(textOf(detail)).toContain("The text did not change.");
 		expect(textOf(detail)).not.toContain("Ship the first part");
 	});
@@ -1117,7 +1083,7 @@ describe("activity screen", () => {
 		const server = fakeServer();
 		server.onRead("/activity/7", refused("not_found", 404));
 		await mount("/owner/activity?seq=7", { server });
-		expect(byRole("complementary", "Change 7")).toBeTruthy();
+		expect(byRole("dialog", "Change 7")).toBeTruthy();
 	});
 
 	it("shows the version state when an answer does not match the contract", async () => {
@@ -1140,7 +1106,7 @@ describe("activity screen", () => {
 			"Projects/plan.md Escritura Studio laptop 2026-01-15 11:58 UTC",
 		);
 		expect(rows()[2]).toContain("Eliminación Consola del propietario");
-		const detail = byRole("complementary", "Projects/plan.md");
+		const detail = byRole("dialog", "Projects/plan.md");
 		expect(textOf(detail)).toContain(
 			"Líneas añadidas: 2. Líneas eliminadas: 1.",
 		);

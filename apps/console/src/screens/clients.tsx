@@ -1,27 +1,31 @@
 /**
  * Clients screen: the registered clients, and for one client its facts, its grants and the
- * rename, revoke and remove actions. The details are a column beside the list, or a dialog on a
- * narrow window.
+ * rename, revoke and remove actions. The details open in a modal window above the list: a wide
+ * window in the center of a desktop, and the full screen of a phone.
  * @packageDocumentation
  */
 import type { ApiResult } from "@console/api";
 import { useConsole } from "@console/context";
 import { formatCount, formatUtcDateTime } from "@console/format";
-import { type Changes, useChanges, useLive, useMedia } from "@console/hooks";
+import { type Changes, useChanges, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
-import { parseRoute, type Route } from "@console/router";
+import { parseRoute, type Route, rowsOf } from "@console/router";
 import {
+	Age,
 	Button,
 	Chip,
 	ConfirmDialog,
 	Dialog,
-	Facts,
 	FailureNotice,
 	failureText,
+	findRow,
 	Heading,
 	Icon,
 	Link,
 	Loaded,
+	Metrics,
+	Pager,
+	Row,
 	Skeleton,
 	TableArea,
 } from "@console/ui";
@@ -32,14 +36,9 @@ import {
 	OwnerApiClientGrantsSchema,
 	OwnerApiDoneSchema,
 } from "@vaultwire/protocol";
+import { clientIcon } from "@vaultwire/ui";
 import type { JSX } from "preact";
 import { useEffect, useId, useRef, useState } from "preact/hooks";
-
-/**
- * Media query of the window widths where the client details are a dialog. Up to this width the
- * list and the details are one column, so details below a long list would be off the screen.
- */
-const DETAILS_DIALOG_QUERY = "(max-width: 1050px)";
 
 /** Give the id of the client whose details the URL shows now. `null` when it shows none. */
 function openClientId(): string | null {
@@ -61,14 +60,24 @@ interface ClientsData {
 	details: OwnerApiClientGrants | null;
 	/** Id of the client that `details` belongs to. */
 	detailsOf: string | undefined;
-	/** Cursor of the client page that `list` holds. */
-	listOf: string | undefined;
+	/** Cursor and row count of the client page that `list` holds. */
+	listOf: string;
 }
 
 /** Add a cursor to an API path. */
 function withCursor(path: string, cursor: string | undefined): string {
 	return cursor ? `${path}?cursor=${encodeURIComponent(cursor)}` : path;
 }
+
+/** Give the API path of one client page of `limit` rows that starts at `cursor`. */
+function clientPagePath(limit: number, cursor: string | undefined): string {
+	const query = new URLSearchParams({ limit: String(limit) });
+	if (cursor !== undefined) query.set("cursor", cursor);
+	return `/clients?${query}`;
+}
+
+/** Cursor of the first client page. A route to that page has no cursor. */
+const FIRST_PAGE = "v1:0";
 
 /** Text of a client kind. A client without a kind shows as unknown. */
 export function kindText(
@@ -95,15 +104,6 @@ function ClientState({ client }: { client: OwnerClient }): JSX.Element {
 		<Chip tone="success">{translator.t("common.active")}</Chip>
 	) : (
 		<Chip>{translator.t("common.revoked")}</Chip>
-	);
-}
-
-/** Find the list link of a client, which gets the focus back when its details close. */
-function rowLink(clientId: string): HTMLElement | null {
-	return (
-		Array.from(document.querySelectorAll<HTMLElement>("a[data-row]")).find(
-			(link) => link.dataset.row === clientId,
-		) ?? null
 	);
 }
 
@@ -238,7 +238,11 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 			setRenaming(false);
 			if (id === "remove")
 				navigate(
-					{ screen: "clients", cursor: props.route.cursor },
+					{
+						screen: "clients",
+						cursor: props.route.cursor,
+						size: props.route.size,
+					},
 					{ replace: true },
 				);
 		}
@@ -278,12 +282,15 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 				{client ? (
 					<>
 						<dt>{translator.t("clients.fact.created")}</dt>
-						<dd>{formatUtcDateTime(translator, client.created_at)}</dd>
+						<dd>
+							<Age at={client.created_at} />
+						</dd>
 						<dt>{translator.t("clients.fact.lastSeen")}</dt>
 						<dd>
-							{client.last_seen_at === null
-								? translator.t("common.never")
-								: formatUtcDateTime(translator, client.last_seen_at)}
+							<Age
+								at={client.last_seen_at}
+								absent={translator.t("common.never")}
+							/>
 						</dd>
 					</>
 				) : null}
@@ -406,37 +413,33 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 				<p class="vw-empty">{translator.t("grants.empty")}</p>
 			) : (
 				<TableArea label={translator.t("grants.title")}>
-					<table class="vw-table vw-table--stack">
+					<table class="vw-table vw-table--rows">
 						<thead>
 							<tr>
 								<th scope="col">{translator.t("grants.column.grant")}</th>
 								<th scope="col">{translator.t("grants.column.granted")}</th>
-								<th scope="col">{translator.t("common.state")}</th>
 								<th scope="col">{translator.t("grants.column.cleanup")}</th>
+								<th scope="col" class="vw-cell-end">
+									{translator.t("common.state")}
+								</th>
 							</tr>
 						</thead>
 						<tbody>
 							{details.grants.map((grant) => (
-								<tr key={grant.grant_id}>
-									<td
-										class="vw-mono"
-										data-label={translator.t("grants.column.grant")}
-									>
-										{grant.grant_id}
-									</td>
-									<td data-label={translator.t("grants.column.granted")}>
+								<Row key={grant.grant_id} id={`grant:${grant.grant_id}`}>
+									<th scope="row" class="vw-cell-head">
+										<span class="vw-fact--id">{grant.grant_id}</span>
+									</th>
+									<td class="vw-fact">
+										<span class="vw-cell-label">
+											{`${translator.t("grants.column.granted")}: `}
+										</span>
 										{formatUtcDateTime(translator, grant.created_at)}
 									</td>
-									<td data-label={translator.t("common.state")}>
-										{grant.revoked ? (
-											<Chip>{translator.t("common.revoked")}</Chip>
-										) : (
-											<Chip tone="success">
-												{translator.t("common.active")}
-											</Chip>
-										)}
-									</td>
-									<td data-label={translator.t("grants.column.cleanup")}>
+									<td class="vw-fact">
+										<span class="vw-cell-label">
+											{`${translator.t("grants.column.cleanup")}: `}
+										</span>
 										{translator.t(
 											grant.cleanup_pending
 												? "grants.cleanup.pending"
@@ -445,7 +448,19 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 													: "grants.cleanup.none",
 										)}
 									</td>
-								</tr>
+									<td class="vw-cell-end">
+										<span class="vw-cell-label">
+											{`${translator.t("common.state")}: `}
+										</span>
+										{grant.revoked ? (
+											<Chip>{translator.t("common.revoked")}</Chip>
+										) : (
+											<Chip tone="success">
+												{translator.t("common.active")}
+											</Chip>
+										)}
+									</td>
+								</Row>
 							))}
 						</tbody>
 					</table>
@@ -511,14 +526,15 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 	const { api, navigate } = useConsole();
 	const translator = useTranslator();
-	const asDialog = useMedia(DETAILS_DIALOG_QUERY);
 	const { clientId } = route;
+	const size = rowsOf(route);
+	const listKey = `${size}:${route.cursor ?? ""}`;
 	const live = useLive<ClientsData>(
-		`clients:${route.cursor ?? ""}:${clientId ?? ""}:${route.grantsCursor ?? ""}`,
+		`clients:${listKey}:${clientId ?? ""}:${route.grantsCursor ?? ""}`,
 		async (signal): Promise<ApiResult<ClientsData>> => {
 			const [list, details] = await Promise.all([
 				api.read(
-					withCursor("/clients", route.cursor),
+					clientPagePath(size, route.cursor),
 					ListClientsResultSchema,
 					signal,
 				),
@@ -541,23 +557,26 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 					list: list.data,
 					details: details?.data ?? null,
 					detailsOf: clientId,
-					listOf: route.cursor,
+					listOf: listKey,
 				},
 			};
 		},
 		true,
 	);
 	const changes = useChanges(live, "clients");
-	const closeRoute: ClientsRoute = { screen: "clients", cursor: route.cursor };
+	const listRoute: ClientsRoute = {
+		screen: "clients",
+		cursor: route.cursor,
+		size: route.size,
+	};
 	/**
 	 * Close the details. Details that opened from the list go back to the list entry of the
 	 * history, so Back does not open them again. Details from a direct URL replace their entry.
 	 */
 	const close = () => {
 		if ((history.state as { opened?: boolean } | null)?.opened) history.back();
-		else navigate(closeRoute, { replace: true });
+		else navigate(listRoute, { replace: true });
 	};
-	const title = useId();
 	return (
 		<>
 			<Heading
@@ -568,53 +587,44 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 			<Loaded live={live}>
 				{(data) => {
 					// With kept data, the list or the details can belong to the earlier URL.
-					if (data.listOf !== route.cursor) return <Skeleton />;
+					if (data.listOf !== listKey) return <Skeleton />;
 					const { list } = data;
 					const details = data.detailsOf === clientId ? data.details : null;
 					const total = (count: (client: OwnerClient) => number) =>
 						formatCount(
 							list.clients.reduce((sum, client) => sum + count(client), 0),
 						);
-					const note = translator.t("clients.total.note");
 					const open =
 						details?.client ??
 						list.clients.find((client) => client.client_id === clientId) ??
 						null;
 					const openName = open ? clientName(open) : (clientId ?? "");
-					const body =
-						clientId === undefined ? null : details === null ? (
-							<Skeleton />
-						) : (
-							<ClientDetails
-								key={clientId}
-								clientId={clientId}
-								details={details}
-								route={route}
-								changes={changes}
-								refresh={live.refresh}
-								nameOf={(id) => {
-									const listed = list.clients.find(
-										(item) => item.client_id === id,
-									);
-									return listed ? clientName(listed) : id;
-								}}
-								current={() => {
-									const newest = live.peek().data;
-									return newest?.detailsOf === clientId
-										? (newest.details?.client ?? null)
-										: null;
-								}}
-							/>
-						);
+					// Second details replace the first ones and keep what the entry was: details
+					// from the list, or details of a direct link with no list entry behind them.
+					const opened =
+						clientId === undefined ||
+						(history.state as { opened?: boolean } | null)?.opened === true;
+					const replace = clientId !== undefined;
+					const previous = list.previous_cursor ?? null;
+					const previousRoute: ClientsRoute | null =
+						previous !== null
+							? {
+									screen: "clients",
+									size: route.size,
+									cursor: previous === FIRST_PAGE ? undefined : previous,
+								}
+							: route.cursor !== undefined
+								? { screen: "clients", size: route.size }
+								: null;
 					return (
 						<>
-							<Facts
-								label={translator.t("clients.totals")}
-								facts={[
+							<Metrics
+								label={translator.t("common.pageTotals")}
+								metrics={[
 									{
 										label: translator.t("clients.total.active"),
 										value: total((client) => client.active_grant_count),
-										note,
+										help: translator.t("clients.help.active"),
 									},
 									{
 										label: translator.t("clients.total.revoked"),
@@ -622,167 +632,169 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 											(client) =>
 												client.grant_count - client.active_grant_count,
 										),
-										note,
+										help: translator.t("clients.help.revoked"),
 									},
 									{
 										label: translator.t("clients.total.cleanup"),
 										value: total((client) => client.cleanup_pending_count),
-										note,
+										help: translator.t("clients.help.cleanup"),
 									},
 								]}
 							/>
-							<div class={body && !asDialog ? "vw-columns" : undefined}>
-								<div class="vw-wrap">
-									{list.clients.length === 0 ? (
-										<p class="vw-empty">{translator.t("clients.empty")}</p>
+							<p class="vw-note">{translator.t("common.pageTotals")}</p>
+							{list.clients.length === 0 ? (
+								<p class="vw-empty">{translator.t("clients.empty")}</p>
+							) : (
+								<>
+									<TableArea plain label={translator.t("clients.title")}>
+										<table class="vw-table vw-table--rows">
+											<thead>
+												<tr>
+													<th scope="col">
+														{translator.t("clients.column.client")}
+													</th>
+													<th scope="col">
+														{translator.t("clients.column.kind")}
+													</th>
+													<th scope="col" class="vw-num">
+														{translator.t("clients.column.grants")}
+													</th>
+													<th scope="col" class="vw-cell-end">
+														{translator.t("common.state")}
+													</th>
+												</tr>
+											</thead>
+											<tbody>
+												{list.clients.map((client) => {
+													const selected = client.client_id === clientId;
+													const detail: ClientsRoute = {
+														...listRoute,
+														clientId: client.client_id,
+													};
+													return (
+														<Row
+															key={client.client_id}
+															id={client.client_id}
+															selected={selected}
+															onOpen={() =>
+																navigate(detail, { opened, replace })
+															}
+														>
+															<th scope="row" class="vw-cell-head">
+																<span class="vw-cell-title">
+																	<Icon name={clientIcon(client)} />
+																	<span class="vw-cell-main">
+																		<Link
+																			route={detail}
+																			class="vw-row-link"
+																			current={selected ? "true" : undefined}
+																			skipTab
+																			opened={opened}
+																			replace={replace}
+																		>
+																			{clientName(client)}
+																		</Link>
+																		{/* The name is the id when the client has no name. */}
+																		{clientName(client) ===
+																		client.client_id ? null : (
+																			<small class="vw-only-desk">
+																				{client.client_id}
+																			</small>
+																		)}
+																	</span>
+																</span>
+															</th>
+															<td class="vw-fact">
+																<span class="vw-cell-label">
+																	{`${translator.t("clients.column.kind")}: `}
+																</span>
+																{kindText(translator, client.kind)}
+															</td>
+															<td class="vw-fact vw-num">
+																<span class="vw-only-desk">
+																	{formatCount(client.active_grant_count)}
+																</span>
+																<span class="vw-only-phone">
+																	{translator.plural(
+																		"clients.row.grants",
+																		client.active_grant_count,
+																		{
+																			count: formatCount(
+																				client.active_grant_count,
+																			),
+																		},
+																	)}
+																</span>
+															</td>
+															<td class="vw-cell-end">
+																<span class="vw-cell-label">
+																	{`${translator.t("common.state")}: `}
+																</span>
+																<ClientState client={client} />
+															</td>
+														</Row>
+													);
+												})}
+											</tbody>
+										</table>
+									</TableArea>
+									<p class="vw-note">{translator.t("clients.footnote")}</p>
+								</>
+							)}
+							{previousRoute || list.next_cursor || route.size ? (
+								<Pager
+									previous={previousRoute}
+									next={
+										list.next_cursor
+											? {
+													screen: "clients",
+													size: route.size,
+													cursor: list.next_cursor,
+												}
+											: null
+									}
+									size={size}
+									resize={(next) => ({ screen: "clients", size: next })}
+								/>
+							) : null}
+							{clientId !== undefined ? (
+								<Dialog
+									title={
+										open || details === null
+											? openName
+											: translator.t("clients.unknown")
+									}
+									detail
+									icon={open ? clientIcon(open) : "key"}
+									onClose={close}
+									restore={() => findRow(clientId)}
+								>
+									{details === null ? (
+										<Skeleton />
 									) : (
-										<>
-											<TableArea plain label={translator.t("clients.title")}>
-												<table class="vw-table vw-table--stack">
-													<thead>
-														<tr>
-															<th scope="col">
-																{translator.t("clients.column.client")}
-															</th>
-															<th scope="col">
-																{translator.t("clients.column.kind")}
-															</th>
-															<th scope="col" class="vw-num">
-																{translator.t("clients.column.grants")}
-															</th>
-															<th scope="col">
-																{translator.t("common.state")}
-															</th>
-														</tr>
-													</thead>
-													<tbody>
-														{list.clients.map((client) => {
-															const selected = client.client_id === clientId;
-															return (
-																<tr
-																	key={client.client_id}
-																	class={selected ? "is-selected" : undefined}
-																>
-																	<th scope="row" class="vw-cell-head">
-																		<span class="vw-cell-main">
-																			<Link
-																				route={{
-																					screen: "clients",
-																					clientId: client.client_id,
-																					cursor: route.cursor,
-																				}}
-																				class="vw-row-link"
-																				current={selected ? "true" : undefined}
-																				row={client.client_id}
-																				// Second details replace the first ones and keep what
-																				// the entry was: details from the list, or details
-																				// of a direct link with no list entry behind them.
-																				opened={
-																					clientId === undefined ||
-																					(
-																						history.state as {
-																							opened?: boolean;
-																						} | null
-																					)?.opened === true
-																				}
-																				replace={clientId !== undefined}
-																			>
-																				{clientName(client)}
-																			</Link>
-																			<small>{client.client_id}</small>
-																		</span>
-																	</th>
-																	<td
-																		data-label={translator.t(
-																			"clients.column.kind",
-																		)}
-																	>
-																		{kindText(translator, client.kind)}
-																	</td>
-																	<td
-																		class="vw-num"
-																		data-label={translator.t(
-																			"clients.column.grants",
-																		)}
-																	>
-																		{formatCount(client.active_grant_count)}
-																	</td>
-																	<td data-label={translator.t("common.state")}>
-																		<ClientState client={client} />
-																	</td>
-																</tr>
-															);
-														})}
-													</tbody>
-												</table>
-											</TableArea>
-											<p class="vw-note">{translator.t("clients.footnote")}</p>
-										</>
+										<ClientDetails
+											key={clientId}
+											clientId={clientId}
+											details={details}
+											route={route}
+											changes={changes}
+											refresh={live.refresh}
+											nameOf={(id) => {
+												const listed = list.clients.find(
+													(item) => item.client_id === id,
+												);
+												return listed ? clientName(listed) : id;
+											}}
+											current={() => {
+												const newest = live.peek().data;
+												return newest?.detailsOf === clientId
+													? (newest.details?.client ?? null)
+													: null;
+											}}
+										/>
 									)}
-									{route.cursor || list.next_cursor ? (
-										<p class="vw-pager">
-											{route.cursor ? (
-												<Link
-													route={{ screen: "clients" }}
-													class="vw-btn vw-btn--outline"
-												>
-													{translator.t("common.firstPage")}
-												</Link>
-											) : null}
-											{list.next_cursor ? (
-												<Link
-													route={{
-														screen: "clients",
-														cursor: list.next_cursor,
-													}}
-													class="vw-btn vw-btn--outline"
-												>
-													{translator.t("common.nextPage")}
-												</Link>
-											) : null}
-										</p>
-									) : null}
-								</div>
-								{body && clientId !== undefined ? (
-									asDialog ? (
-										<Dialog
-											title={openName}
-											wide
-											onClose={close}
-											restore={() => rowLink(clientId)}
-										>
-											{body}
-										</Dialog>
-									) : (
-										<aside class="vw-inspector" aria-labelledby={title}>
-											<div class="vw-between">
-												<h2 id={title} class="vw-h3 vw-wrap">
-													{open || details === null
-														? openName
-														: translator.t("clients.unknown")}
-												</h2>
-												<button
-													type="button"
-													class="vw-btn vw-btn--icon"
-													aria-label={translator.t("common.close")}
-													onClick={() => {
-														const row = rowLink(clientId);
-														close();
-														row?.focus();
-													}}
-												>
-													<Icon name="close" />
-												</button>
-											</div>
-											{body}
-										</aside>
-									)
-								) : list.clients.length > 0 && clientId === undefined ? (
-									<p class="vw-note vw-only-wide">
-										{translator.t("clients.select")}
-									</p>
-								) : null}
-							</div>
+								</Dialog>
+							) : null}
 						</>
 					);
 				}}

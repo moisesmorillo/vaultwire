@@ -78,3 +78,41 @@ export function formatUtcTime(
 		? date.toISOString().slice(11, 16)
 		: translator.t("common.unknown");
 }
+
+/** Seconds of each unit of an age, from the largest unit. A month has 30 days here. */
+const AGE_UNITS: readonly (readonly [Intl.RelativeTimeFormatUnit, number])[] = [
+	["year", 31_536_000],
+	["month", 2_592_000],
+	["day", 86_400],
+	["hour", 3_600],
+	["minute", 60],
+];
+
+/**
+ * Show an instant as its distance from `now` in the language of the console, such as
+ * "20 days ago" or "in 14 minutes". The unit is the largest one that has a whole part. A distance
+ * below one minute shows as "now". An absent or bad instant shows as unknown. `now` is in
+ * milliseconds since the epoch.
+ */
+export function formatAge(
+	translator: Translator,
+	value: string | number | null | undefined,
+	now: number = Date.now(),
+): string {
+	const date = instant(value);
+	if (!date) return translator.t("common.unknown");
+	const format = new Intl.RelativeTimeFormat(translator.locale, {
+		numeric: "auto",
+	});
+	const seconds = (date.getTime() - now) / 1_000;
+	const unit = AGE_UNITS.find(([, size]) => Math.abs(seconds) >= size);
+	if (!unit) return format.format(0, "second");
+	return format.format(Math.trunc(seconds / unit[1]), unit[0]);
+}
+
+/** Give the ISO 8601 text of an instant, for a `time` element. `undefined` for a bad instant. */
+export function isoInstant(
+	value: string | number | null | undefined,
+): string | undefined {
+	return instant(value)?.toISOString();
+}

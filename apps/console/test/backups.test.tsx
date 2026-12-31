@@ -1,8 +1,14 @@
-import { EPOCH, exportResult, exportsView } from "@console/test-fixtures/data";
+import {
+	EPOCH,
+	exportResult,
+	exportsView,
+	NOW,
+} from "@console/test-fixtures/data";
 import {
 	allByRole,
 	blocked,
 	byRole,
+	cellText,
 	click,
 	mainText,
 	mount,
@@ -15,17 +21,34 @@ import {
 	gate,
 	refused,
 } from "@console/test-fixtures/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+beforeEach(() => {
+	// The ages of the metrics count from the instant of the synthetic data.
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(NOW);
+});
 
 afterEach(() => {
+	vi.useRealTimers();
 	document.body.innerHTML = "";
 	document.documentElement.lang = "";
 });
 
-/** Texts of the facts of the export schedule. */
+/**
+ * Texts of the metrics of the export schedule: the label, the value and the note of each. The
+ * help text of a metric shows on request, so it is not a part of these texts.
+ */
 function schedule(): string[] {
 	const list = document.querySelector('dl[aria-label="Export schedule"]');
-	return Array.from(list?.children ?? [], (fact) => nameOf(fact));
+	return Array.from(list?.children ?? [], (metric) =>
+		[
+			metric.querySelector("dt")?.firstChild?.textContent ?? "",
+			...Array.from(metric.querySelectorAll("dd > span"), (part) =>
+				(part.textContent ?? "").trim(),
+			),
+		].join(" "),
+	);
 }
 
 describe("backups screen", () => {
@@ -36,8 +59,9 @@ describe("backups screen", () => {
 			"Exports run hourly at :00 UTC and remain available for 15 days. Only completed exports can be downloaded.",
 		);
 		expect(schedule()).toEqual([
-			"Last snapshot 2026-01-15 11:00 UTC",
-			"Next run 2026-01-15 13:00 UTC",
+			// A date shows its age first and the exact time after it.
+			"Last snapshot 1 hour ago 2026-01-15 11:00 UTC",
+			"Next run in 1 hour 2026-01-15 13:00 UTC",
 			"Retained 2 snapshots 2.6 MB",
 		]);
 	});
@@ -47,7 +71,7 @@ describe("backups screen", () => {
 		expect(byRole("heading", "Completed snapshots")).toBeTruthy();
 		expect(
 			allByRole("row").map((row) =>
-				Array.from(row.children, (cell) => cell.textContent),
+				Array.from(row.children, (cell) => cellText(cell)),
 			),
 		).toEqual([
 			["2026-01-15 11:00 UTC", "2.5 MB", "Download"],
@@ -91,8 +115,9 @@ describe("backups screen", () => {
 		expect(mainText()).toContain("No completed exports.");
 		expect(mainText()).toContain("No failed exports.");
 		expect(schedule()).toEqual([
-			"Last snapshot Unknown",
-			"Next run 2026-01-15 13:00 UTC",
+			// No export is complete, so the screen does not call the time unknown.
+			"Last snapshot Never",
+			"Next run in 1 hour 2026-01-15 13:00 UTC",
 		]);
 	});
 
@@ -116,7 +141,7 @@ describe("backups screen", () => {
 		expect(allByRole("status").map((status) => status.textContent)).toContain(
 			"The export started. It appears in the list when it is complete.",
 		);
-		expect(server.reads.slice(reads)).toEqual(["/exports"]);
+		expect(server.reads.slice(reads)).toEqual(["/exports?limit=50"]);
 	});
 
 	it("shows a running start and sends one request for two clicks", async () => {
@@ -171,7 +196,7 @@ describe("backups screen", () => {
 			server.onRead("/exports", held.answer);
 			const reads = server.reads.length;
 			await click(byRole("button", "Create export now"));
-			expect(server.reads.slice(reads)).toEqual(["/exports"]);
+			expect(server.reads.slice(reads)).toEqual(["/exports?limit=50"]);
 			// No new start can run before that read ends.
 			const button = byRole("button", "Create export now");
 			expect(blocked(button)).toBe(true);
@@ -212,7 +237,7 @@ describe("backups screen", () => {
 		expect(byRole("alert").textContent).toContain(
 			"The console did not get the result of this change. The change is possibly complete.",
 		);
-		expect(server.reads.slice(reads)).toContain("/exports");
+		expect(server.reads.slice(reads)).toContain("/exports?limit=50");
 		const button = byRole("button", "Create export now");
 		expect(blocked(button)).toBe(true);
 		await click(button);
@@ -253,7 +278,7 @@ describe("backups screen", () => {
 		held.open(exportResult());
 		await settle();
 		// The view that shows the resource now reads the data after the change.
-		expect(server.reads.slice(reads)).toContain("/exports");
+		expect(server.reads.slice(reads)).toContain("/exports?limit=50");
 		expect(blocked(byRole("button", "Create export now"))).toBe(false);
 		expect(allByRole("alert")).toHaveLength(0);
 	});
@@ -299,6 +324,15 @@ describe("backups screen", () => {
 		document.documentElement.lang = "es";
 		await mount("/owner/exports");
 		expect(byRole("button", "Crear exportación ahora")).toBeTruthy();
-		expect(mainText()).toContain("Conservadas 2 copias 2,6 MB");
+		const metrics = Array.from(
+			document.querySelectorAll("dl.vw-metrics .vw-metric dd"),
+			(value) => nameOf(value),
+		);
+		expect(metrics).toEqual([
+			"hace 1 hora 2026-01-15 11:00 UTC",
+			"dentro de 1 hora 2026-01-15 13:00 UTC",
+			"2 copias 2,6 MB",
+		]);
+		expect(mainText()).toContain("Conservadas");
 	});
 });

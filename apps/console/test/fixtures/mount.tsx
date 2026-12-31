@@ -140,6 +140,26 @@ export function textOf(element: Element): string {
 	return spokenText(element).replace(/\s+/g, " ").trim();
 }
 
+/**
+ * Text of a table cell as a wide window shows it: without the spoken column name and without
+ * the text that only the phone layout shows.
+ */
+export function cellText(cell: Element): string {
+	const copy = cell.cloneNode(true) as Element;
+	for (const hidden of copy.querySelectorAll(".vw-cell-label,.vw-only-phone"))
+		hidden.remove();
+	return textOf(copy);
+}
+
+/** Find the table row of one list item by its id. Throws when the list has no such row. */
+export function rowOf(id: string): HTMLElement {
+	const row = Array.from(
+		document.querySelectorAll<HTMLElement>("tr[data-row]"),
+	).find((item) => item.dataset.row === id);
+	if (!row) throw new Error(`No row ${id}`);
+	return row;
+}
+
 /** Accessible name of an element: its label, else its text with single spaces. */
 export function nameOf(element: Element): string {
 	const labelled = element.getAttribute("aria-labelledby");
