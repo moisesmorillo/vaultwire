@@ -104,14 +104,14 @@ describe("memory import screen", () => {
 		expect(server.reads).toContain(`/memory/import?project=${PROJECT_A}`);
 		expect(byRole("heading", "Import").tagName).toBe("H1");
 		expect(mainText()).toContain("github.com/example/alpha");
-		expect(mainText()).toContain("4 more pending.");
+		expect(mainText()).toContain("4 more to review.");
 	});
 
 	it("shows each item with its text, origin, hint, client and expiry", async () => {
 		await open();
 		expect(items()).toEqual([
-			"When a commit message is written Use Conventional Commits. convention · Origin: notes.md · Agent hint: project · Client: client-importer · Expires: 2026-01-16 12:00 Destination project general discard",
-			"When a language is selected Write the repository in English. decision · Origin: notes.md · Agent hint: general · Client: client-importer · Expires: 2026-01-16 12:00 Destination project general discard",
+			"When a commit message is written Use Conventional Commits. Convention · From: notes.md · The agent suggests: Project · Client: client-importer · Expires: 2026-01-16 12:00 Destination Project General memory Discard",
+			"When a language is selected Write the repository in English. Decision · From: notes.md · The agent suggests: General memory · Client: client-importer · Expires: 2026-01-16 12:00 Destination Project General memory Discard",
 		]);
 	});
 
@@ -145,7 +145,7 @@ describe("memory import screen", () => {
 			view.items = [];
 			view.more = 0;
 		});
-		expect(mainText()).toContain("No staged items.");
+		expect(mainText()).toContain("No items to review.");
 		expect(mainText()).not.toContain("more pending");
 		expect(allByRole("button", "Preview import")).toHaveLength(0);
 	});
@@ -182,17 +182,23 @@ describe("memory import screen", () => {
 		// The preview replaces the list, so its heading takes the focus.
 		expect(document.activeElement).toBe(heading);
 		expect(items()).toEqual([
-			"When a commit message is written Use Conventional Commits. convention · Origin: notes.md · Agent hint: project · Client: client-importer · Expires: 2026-01-16 12:00 discard : Discard.",
-			"When a language is selected Write the repository in English. decision · Origin: notes.md · Agent hint: general · Client: client-importer · Expires: 2026-01-16 12:00 general : Publish to general memory.",
+			"When a commit message is written Use Conventional Commits. Convention · From: notes.md · The agent suggests: Project · Client: client-importer · Expires: 2026-01-16 12:00 Discard : The item is deleted. It does not become a memory.",
+			"When a language is selected Write the repository in English. Decision · From: notes.md · The agent suggests: General memory · Client: client-importer · Expires: 2026-01-16 12:00 General memory : The item becomes a general memory, for all projects.",
 		]);
 	});
 
 	it.each([
-		["published_project", "Publish to the project."],
-		["published_general", "Publish to general memory."],
-		["discarded", "Discard."],
-		["duplicate", "Already a memory. Remove the staged item only."],
-		["retired", "Retired memory. Remove the staged item only."],
+		["published_project", "The item becomes a memory of the project."],
+		[
+			"published_general",
+			"The item becomes a general memory, for all projects.",
+		],
+		["discarded", "The item is deleted. It does not become a memory."],
+		["duplicate", "Already a memory. Only the item leaves this list."],
+		[
+			"retired",
+			"This memory was in use before and is not now. Only the item leaves this list.",
+		],
 	])("says the effect %s of a previewed item", async (effect, text) => {
 		const server = previewServer();
 		server.onChange("/memory/import/preview", {
@@ -207,7 +213,7 @@ describe("memory import screen", () => {
 		});
 		await open(server);
 		await preview(0);
-		expect(items()[0]).toContain(`project : ${text}`);
+		expect(items()[0]).toContain(`Project : ${text}`);
 	});
 
 	it("publishes the preview with its binding and says the five counts", async () => {
@@ -226,7 +232,7 @@ describe("memory import screen", () => {
 			},
 		});
 		expect(allByRole("status").map((status) => status.textContent)).toContain(
-			"Published 1 to the project and 0 to general memory, with 0 duplicate, 0 retired and 0 discarded.",
+			"Published 1 to the project and 0 to general memory. 0 were already memories, 0 were no longer in use and 0 were discarded.",
 		);
 		expect(byRole("heading", "Import")).toBeTruthy();
 		expect(server.reads.slice(reads)).toEqual([
@@ -239,7 +245,7 @@ describe("memory import screen", () => {
 		await preview(1);
 		const approval = byRole(
 			"checkbox",
-			"I approve general memory for all projects.",
+			"I approve the publication to general memory, which each agent reads in all projects.",
 		) as HTMLInputElement;
 		expect(approval.required).toBe(true);
 		expect(approval.checked).toBe(false);
@@ -265,14 +271,19 @@ describe("memory import screen", () => {
 			"import_invalid",
 			400,
 			{},
-			"Select 1 to 25 items and confirm general memory separately.",
+			"Select 1 to 25 items. To publish to general memory, also select its approval.",
 		],
-		["import_suspended", 409, {}, "The project is suspended. Nothing changed."],
+		[
+			"import_suspended",
+			409,
+			{},
+			"The project is suspended. Nothing changed. Resume the project in Memory, then try again.",
+		],
 		[
 			"import_changed",
 			412,
 			{},
-			"The selection changed, expired or was already processed. Review the current list.",
+			"The selection changed, expired or was already processed. Examine the current list.",
 		],
 		[
 			"import_capacity",
@@ -403,7 +414,7 @@ describe("memory import screen", () => {
 		await poll();
 		expect(allByRole("button", "Confirm import")).toHaveLength(0);
 		expect(mainText()).toContain(
-			"The staged items changed after this preview opened. Go back to the list, examine it, then select again.",
+			"The items changed after this preview opened. Go back to the list, examine it, then select again.",
 		);
 		expect(
 			server.changes.filter(
@@ -438,7 +449,7 @@ describe("memory import screen", () => {
 			const alert = byRole("alert");
 			expect(textOf(alert)).toContain("The project is suspended");
 			expect(textOf(alert)).toContain(
-				"The project is suspended. Nothing changed.",
+				"The project is suspended. Nothing changed. Resume the project in Memory, then try again.",
 			);
 			// A suspended project is a state of the service, not a load failure.
 			expect(textOf(alert)).not.toContain("did not load");

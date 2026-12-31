@@ -81,13 +81,13 @@ describe("backups screen", () => {
 		await mount("/owner/exports");
 		expect(byRole("heading", "Backups").tagName).toBe("H1");
 		expect(mainText()).toContain(
-			"A backup runs each hour. The service keeps each backup for 15 days.",
+			"The service makes a backup of your vault each hour and keeps each backup for 15 days.",
 		);
 		expect(schedule()).toEqual([
 			// A date shows its age first and the exact time after it.
 			"Last backup 1 hour ago 2026-01-15 11:00",
-			"Next run in 1 hour 2026-01-15 13:00",
-			"Retained 2 backups 2.6 MB",
+			"Next backup in 1 hour 2026-01-15 13:00",
+			"Kept 2 backups 2.6 MB",
 		]);
 	});
 
@@ -99,7 +99,7 @@ describe("backups screen", () => {
 		).toEqual(["Created", "State", "Duration", "Size", "Download"]);
 		expect(rows()).toEqual([
 			["2026-01-15 11:00", "Complete", "40 s", "2.5 MB", "Download"],
-			["2026-01-15 10:00", "Complete", "3 s", "under 0.1 MB", "Download"],
+			["2026-01-15 10:00", "Complete", "3 s", "less than 0.1 MB", "Download"],
 			// A failed run is a row of the same list, with no size and no download.
 			["2026-01-15 09:00", "Failed", "2 s", "", ""],
 		]);
@@ -143,7 +143,7 @@ describe("backups screen", () => {
 		await mount("/owner/exports", { server });
 		expect(rows()[0]).toEqual([
 			"2026-01-15 11:58",
-			"In progress · 500 of 1.3K files",
+			"In progress · 500 of 1.3k files",
 			"1 min 5 s",
 			"",
 			"",
@@ -204,7 +204,7 @@ describe("backups screen", () => {
 		]);
 		expect(allByRole("link", /^Download the backup of/)).toHaveLength(1);
 		// The retained metric counts only the copy that the owner can download.
-		expect(schedule()[2]).toBe("Retained 1 backup 2.5 MB");
+		expect(schedule()[2]).toBe("Kept 1 backup 2.5 MB");
 	});
 
 	it("opens the detail of a run with each fact and the download", async () => {
@@ -219,7 +219,7 @@ describe("backups screen", () => {
 			"Ended: 59 minutes ago · 2026-01-15 11:00",
 			"Duration: 40 s",
 			"Size: 2.5 MB",
-			"Files: 1.3K",
+			"Files: 1.3k",
 		]);
 		expect(
 			byRole("link", /^Download the backup of/, dialog).getAttribute("href"),
@@ -267,7 +267,7 @@ describe("backups screen", () => {
 			"State: In progress",
 			"Started: 1 minute ago · 2026-01-15 11:58",
 			"Duration: 1 min 5 s",
-			"Files: 500 of 1.3K",
+			"Files: 500 of 1.3k",
 			"Data: 20 MB of 50 MB",
 		]);
 		expect(allByRole("progressbar", undefined, byRole("dialog"))).toHaveLength(
@@ -293,7 +293,7 @@ describe("backups screen", () => {
 		});
 		await mount("/owner/exports", { server });
 		expect(attention()).toBe(
-			"Needs attention The newest complete backup is from 5 hours ago. A backup must end each hour.",
+			"Needs attention The newest complete backup is from 5 hours ago. The service must complete one each hour. Select Create a backup now. If that backup fails, read its cause in the list.",
 		);
 	});
 
@@ -318,7 +318,7 @@ describe("backups screen", () => {
 		});
 		await mount("/owner/exports", { server });
 		expect(attention()).toBe(
-			"Needs attention The last backup failed 3 hours ago. The service could not read the vault for the backup. No backup is complete.",
+			"Needs attention The last backup failed 3 hours ago. The service could not read the vault for the backup. No backup is complete. Select Create a backup now.",
 		);
 	});
 
@@ -341,7 +341,7 @@ describe("backups screen", () => {
 		expect(schedule()).toEqual([
 			// No export is complete, so the screen does not call the time unknown.
 			"Last backup Never",
-			"Next run in 1 hour 2026-01-15 13:00",
+			"Next backup in 1 hour 2026-01-15 13:00",
 		]);
 	});
 
@@ -352,7 +352,7 @@ describe("backups screen", () => {
 			retained: { count: 1, bytes: 2_500_000 },
 		});
 		await mount("/owner/exports", { server });
-		expect(schedule()[2]).toBe("Retained 1 backup 2.5 MB");
+		expect(schedule()[2]).toBe("Kept 1 backup 2.5 MB");
 	});
 
 	it("starts an export, says that it runs and reads the list again", async () => {
@@ -588,7 +588,7 @@ describe("backups screen", () => {
 		server.failAll({ kind: "offline" });
 		await click(byRole("button", "Create a backup now"));
 		expect(byRole("alert").textContent).toBe(
-			"You are offline. Nothing changed. Try again.",
+			"You are offline. Nothing changed. Try again when you have a connection.",
 		);
 		expect(blocked(byRole("button", "Create a backup now"))).toBe(false);
 	});
@@ -638,7 +638,7 @@ describe("backups screen", () => {
 			return server;
 		};
 		await mount("/owner/exports", { server: largeServer() });
-		expect(schedule()[2]).toBe("Retained 1.4K backups 4.1 GB");
+		expect(schedule()[2]).toBe("Kept 1.4k backups 4.1 GB");
 		document.body.innerHTML = "";
 		document.documentElement.lang = "es";
 		await mount("/owner/exports", { server: largeServer() });
@@ -666,7 +666,7 @@ describe("backups screen", () => {
 		await mount("/owner/exports");
 		expect(byRole("heading", "Copias de seguridad").tagName).toBe("H1");
 		expect(mainText()).toContain(
-			"Se crea una copia cada hora. El servicio conserva cada copia 15 días.",
+			"El servicio crea una copia de seguridad de tu bóveda cada hora y conserva cada copia 15 días.",
 		);
 	});
 
@@ -737,8 +737,8 @@ describe("backups screen", () => {
 		]);
 		expect(schedule()).toEqual([
 			"Last backup 1 hour ago 2026-01-15 11:00",
-			"Next run in 1 hour 2026-01-15 13:00",
-			"Retained 1 backup 2.5 MB",
+			"Next backup in 1 hour 2026-01-15 13:00",
+			"Kept 1 backup 2.5 MB",
 		]);
 		await click(allByRole("row")[1]?.firstElementChild as HTMLElement);
 		expect(facts(byRole("dialog"))).toEqual([
@@ -774,7 +774,7 @@ describe("backups screen", () => {
 		// The list shows, and the row has the general reason.
 		await click(allByRole("row")[0]?.firstElementChild as HTMLElement);
 		expect(facts(byRole("dialog"))).toContain(
-			"Why it failed: The server gave no cause.",
+			"Why it failed: The service gave no cause.",
 		);
 		await click(byRole("button", "Close", byRole("dialog")));
 		// A start that failed shows the exact reason, not the kind for older consoles.
@@ -787,7 +787,7 @@ describe("backups screen", () => {
 	it("shows each text in Spanish", async () => {
 		document.documentElement.lang = "es";
 		await mount("/owner/exports");
-		expect(byRole("button", "Crear copia ahora")).toBeTruthy();
+		expect(byRole("button", "Crear una copia ahora")).toBeTruthy();
 		const metrics = Array.from(
 			document.querySelectorAll("dl.vw-metrics .vw-metric dd"),
 			(value) => nameOf(value),

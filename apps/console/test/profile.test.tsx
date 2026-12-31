@@ -448,7 +448,7 @@ describe("profile screen", () => {
 		server.onRead("/preferences", () => failed({ kind: "offline" }));
 		await click(byRole("button", "Nova"));
 		expect(note("Theme")).toBe(
-			"The console could not read the stored value. You are offline. Nothing changed. Try again.",
+			"The console could not read the stored value. You are offline. Nothing changed. Try again when you have a connection.",
 		);
 		expect(blocked(byRole("button", "Alba"))).toBe(true);
 		const again = byRole("button", "Read again", part("Theme"));
@@ -505,7 +505,7 @@ describe("profile screen", () => {
 		expect(document.documentElement.lang).toBe("en");
 		expect(pressed("Language")).toEqual(["English"]);
 		expect(note("Language")).toBe(
-			"Not saved. You are offline. Nothing changed. Try again.",
+			"Not saved. You are offline. Nothing changed. Try again when you have a connection.",
 		);
 		expect(server.changes).toHaveLength(1);
 		server.failAll(null);

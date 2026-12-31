@@ -6,7 +6,7 @@
  */
 import type { ApiResult } from "@console/api";
 import { useConsole } from "@console/context";
-import { formatCount, formatDateTime } from "@console/format";
+import { formatCompact, formatDateTime } from "@console/format";
 import { type Changes, useChanges, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
 import { parseRoute, type Route, rowsOf } from "@console/router";
@@ -277,9 +277,17 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 				<dt>{translator.t("clients.fact.kind")}</dt>
 				<dd>{client ? kindText(translator, client.kind) : unknown}</dd>
 				<dt>{translator.t("clients.fact.active")}</dt>
-				<dd>{client ? formatCount(client.active_grant_count) : unknown}</dd>
+				<dd>
+					{client
+						? formatCompact(translator, client.active_grant_count)
+						: unknown}
+				</dd>
 				<dt>{translator.t("clients.fact.cleanup")}</dt>
-				<dd>{client ? formatCount(client.cleanup_pending_count) : unknown}</dd>
+				<dd>
+					{client
+						? formatCompact(translator, client.cleanup_pending_count)
+						: unknown}
+				</dd>
 				{client ? (
 					<>
 						<dt>{translator.t("clients.fact.created")}</dt>
@@ -624,7 +632,8 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 					const { list } = data;
 					const details = data.detailsOf === clientId ? data.details : null;
 					const total = (count: (client: OwnerClient) => number) =>
-						formatCount(
+						formatCompact(
+							translator,
 							list.clients.reduce((sum, client) => sum + count(client), 0),
 						);
 					const open =
@@ -755,14 +764,18 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 															</td>
 															<td class="vw-fact vw-num">
 																<span class="vw-only-desk">
-																	{formatCount(client.active_grant_count)}
+																	{formatCompact(
+																		translator,
+																		client.active_grant_count,
+																	)}
 																</span>
 																<span class="vw-only-phone">
 																	{translator.plural(
 																		"clients.row.grants",
 																		client.active_grant_count,
 																		{
-																			count: formatCount(
+																			count: formatCompact(
+																				translator,
 																				client.active_grant_count,
 																			),
 																		},

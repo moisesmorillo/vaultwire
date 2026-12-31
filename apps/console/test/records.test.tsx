@@ -103,7 +103,7 @@ describe("memory records screen", () => {
 		await open();
 		expect(
 			Array.from(document.querySelectorAll("thead th"), (cell) => textOf(cell)),
-		).toEqual(["Memory", "Kind", "Learned", "Last written by"]);
+		).toEqual(["Memory", "Kind", "Learned", "Last saved by"]);
 		expect(
 			allByRole("row").map((row) =>
 				Array.from(row.children, (cell) => cellText(cell)),
@@ -111,25 +111,25 @@ describe("memory records screen", () => {
 		).toEqual([
 			[
 				"When the task is one Do the one thing, because it works.",
-				"decision",
+				"Decision",
 				"2026-01-15 12:00",
 				"client-agent",
 			],
 			[
 				"When the task is two Do the two thing, because it works.",
-				"decision",
+				"Decision",
 				"2026-01-15 11:00",
 				"client-agent",
 			],
 			[
 				"When the task is three Do the three thing, because it works.",
-				"decision",
+				"Decision",
 				"2026-01-15 10:00",
 				"client-agent",
 			],
 		]);
 		// Each cell names its column for assistive technology, also on a phone.
-		expect(textOf(rowOf(FIRST))).toContain("Last written by: client-agent");
+		expect(textOf(rowOf(FIRST))).toContain("Last saved by: client-agent");
 		// Each row has one real link to its detail and one named selection control.
 		expect(byRole("link", undefined, rowOf(FIRST)).getAttribute("href")).toBe(
 			`${PATH}&record=${FIRST}`,
@@ -202,16 +202,16 @@ describe("memory records screen", () => {
 		});
 		const notices = allByRole("status").map((status) => status.textContent);
 		expect(notices).toContain(
-			"The list is not complete. The server checks the notes again. Open the page later.",
+			"The list is not complete. The service checks the notes again by itself. Open the page later.",
 		);
 		expect(notices).toContain(
-			"Recall skips 2 more records. The issues on the memory page say why.",
+			"Agents do not get 2 more memories. The problems on the Memory page say why.",
 		);
 		await open((view) => {
 			view.suppressed = 1;
 		});
 		expect(mainText()).toContain(
-			"Recall skips 1 more record. The issues on the memory page say why.",
+			"Agents do not get 1 more memory. The problems on the Memory page say why.",
 		);
 	});
 
@@ -552,10 +552,10 @@ describe("memory record detail", () => {
 		expect(facts.filter((_, index) => index % 2 === 0)).toEqual([
 			"Kind",
 			"Learned",
-			"Last written by",
+			"Last saved by",
 			"Memory ID",
 		]);
-		expect(facts[1]).toBe("decision");
+		expect(facts[1]).toBe("Decision");
 		expect(facts[3]).toContain("2026-01-15 12:00");
 		expect(facts[5]).toBe("client-agent");
 		expect(facts[7]).toBe(FIRST);

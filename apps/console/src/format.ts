@@ -1,125 +1,107 @@
 /**
- * Formats of the values that the console shows: byte counts, counts and instants. This module is
- * the one place that selects a time zone: it holds the time zone and the language of the owner,
+ * Formats of the values that the console shows: byte counts, counts, durations and instants. Each
+ * kind of value has one function here, so a value has the same form on each screen. This module
+ * is also the one place that selects a time zone: it holds the time zone and the language of the owner,
  * which the preferences store sets, and each date and time function uses them.
  * @packageDocumentation
  */
 import type { Translator } from "@console/i18n";
 import { DEFAULT_LOCALE_ID, type LocaleId } from "@vaultwire/ui";
 
-/** Smallest byte count that shows as a number. Below it, the text is a bound. */
+/** Smallest byte count that shows as megabytes. Below it, the text of a store is a bound. */
 const BYTES_FLOOR = 100_000;
 
-/**
- * Show a byte observation as decimal megabytes, and from one gigabyte as decimal gigabytes with
- * one decimal at most. It implies no storage capacity.
- */
-export function formatBytes(translator: Translator, bytes: number): string {
-	if (bytes < BYTES_FLOOR) return translator.t("common.underTenthMb");
-	if (bytes >= 1_000_000_000)
-		return translator.t("common.gigabytes", {
-			value: new Intl.NumberFormat(translator.locale, {
-				maximumFractionDigits: 1,
-				useGrouping: false,
-			}).format(bytes / 1_000_000_000),
-		});
-	const value = new Intl.NumberFormat(translator.locale, {
-		minimumFractionDigits: 1,
+/** Give a number with at most one decimal and no digit groups, in the language of the console. */
+function oneDecimal(translator: Translator, value: number): string {
+	return new Intl.NumberFormat(translator.locale, {
 		maximumFractionDigits: 1,
 		useGrouping: false,
-	}).format(bytes / 1_000_000);
-	return translator.t("common.megabytes", { value });
+	}).format(value);
 }
 
 /**
- * Show the byte size of one note or file in the largest decimal unit that keeps a whole part:
- * bytes, kilobytes or megabytes, with at most one decimal.
+ * Show a byte count. This is the one size format of the console: decimal megabytes below one
+ * gigabyte and decimal gigabytes from one gigabyte, with one decimal at most. A count below
+ * 0.1 MB shows as a bound, not as a number. A size and a limit use this same function, so the
+ * two always agree. The text implies no storage capacity.
  */
-export function formatSize(translator: Translator, bytes: number): string {
-	if (bytes < 1_000) return translator.t("common.bytes", { value: bytes });
-	const mega = bytes >= 1_000_000;
-	const value = new Intl.NumberFormat(translator.locale, {
-		maximumFractionDigits: 1,
-		useGrouping: false,
-	}).format(bytes / (mega ? 1_000_000 : 1_000));
-	return translator.t(mega ? "common.megabytes" : "common.kilobytes", {
-		value,
+export function formatBytes(translator: Translator, bytes: number): string {
+	if (bytes < BYTES_FLOOR) return translator.t("common.underTenthMb");
+	const giga = bytes >= 1_000_000_000;
+	return translator.t(giga ? "common.gigabytes" : "common.megabytes", {
+		value: oneDecimal(translator, bytes / (giga ? 1_000_000_000 : 1_000_000)),
 	});
 }
 
 /**
- * Show the size of a store or of a limit: decimal gigabytes with one decimal from one gigabyte,
- * else the megabytes of {@link formatBytes}.
+ * Show the byte size of one note or file. From 0.1 MB the text is the one of
+ * {@link formatBytes}. Below it, where that function gives only a bound, the text is bytes or
+ * decimal kilobytes with one decimal at most, because most notes are that small.
  */
-export function formatStorage(translator: Translator, bytes: number): string {
-	if (bytes < 1_000_000_000) return formatBytes(translator, bytes);
-	const value = new Intl.NumberFormat(translator.locale, {
-		minimumFractionDigits: 1,
-		maximumFractionDigits: 1,
-		useGrouping: false,
-	}).format(bytes / 1_000_000_000);
-	return translator.t("common.gigabytes", { value });
-}
-
-/** Show a count. From one thousand, the text is thousands with at most one decimal. */
-export function formatCount(count: number): string {
-	if (count < 1_000) return String(count);
-	return `${Number((count / 1_000).toFixed(1))}k`;
+export function formatSize(translator: Translator, bytes: number): string {
+	if (bytes >= BYTES_FLOOR) return formatBytes(translator, bytes);
+	if (bytes < 1_000) return translator.t("common.bytes", { value: bytes });
+	return translator.t("common.kilobytes", {
+		// The value never rounds up to the 100 kB where the megabytes start.
+		value: oneDecimal(translator, Math.floor(bytes / 100) / 10),
+	});
 }
 
 /**
- * Show a count in the short form of the language of the console: `1.2K` in English and
- * `1,2 mil` in Spanish, with at most one decimal. A count below one thousand shows in full.
+ * Show a count. This is the one count format of the console. A count below one thousand shows
+ * in full. From there the text is the short form of the language with one decimal at most:
+ * `1.2k` in English and `1,2 mil` in Spanish.
  */
 export function formatCompact(translator: Translator, count: number): string {
-	return new Intl.NumberFormat(translator.locale, {
+	const text = new Intl.NumberFormat(translator.locale, {
 		notation: "compact",
 		maximumFractionDigits: 1,
 	}).format(count);
+	// English writes the thousands with a capital K. The console uses the small letter.
+	return translator.locale === "en" ? text.replace("K", "k") : text;
 }
 
 /**
- * Show a byte limit: decimal gigabytes with at most one decimal from one gigabyte, else as
- * {@link formatBytes} shows a size.
+ * Show a duration in milliseconds. This is the one duration format of the console: whole
+ * milliseconds below one second, seconds with one decimal at most below one minute, then the
+ * two largest units of minutes and seconds or of hours and minutes. A second part that is zero
+ * does not show. A value never rounds up to the next unit, and a negative duration shows as
+ * zero.
  */
-export function formatLimit(translator: Translator, bytes: number): string {
-	// One function holds the gigabyte form, so a limit and an observed size always agree.
-	return formatBytes(translator, bytes);
-}
-
-/** Show a whole number in full, with the digit groups of the language. */
-export function formatWhole(translator: Translator, count: number): string {
-	return new Intl.NumberFormat(translator.locale).format(count);
-}
-
-/** Show a duration in milliseconds with its unit. */
 export function formatDuration(
 	translator: Translator,
 	milliseconds: number,
 ): string {
-	return translator.t("common.milliseconds", { value: milliseconds });
+	const whole = Math.max(Math.floor(milliseconds), 0);
+	if (whole < 1_000)
+		return translator.t("common.milliseconds", { value: whole });
+	if (whole < 60_000)
+		return translator.t("common.seconds", {
+			value: oneDecimal(translator, Math.floor(whole / 100) / 10),
+		});
+	const seconds = Math.floor(whole / 1_000);
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60)
+		return seconds % 60 === 0
+			? translator.t("common.minutes", { value: minutes })
+			: translator.t("common.minutesSeconds", {
+					minutes,
+					seconds: seconds % 60,
+				});
+	const hours = Math.floor(minutes / 60);
+	return minutes % 60 === 0
+		? translator.t("common.hours", { value: hours })
+		: translator.t("common.hoursMinutes", { hours, minutes: minutes % 60 });
 }
 
 /**
- * Show a time span in milliseconds in its two largest units: seconds, minutes and seconds, or
- * hours and minutes. A part of a second is not shown. A negative span shows as zero seconds.
+ * Give the part that `part` is of `whole` as a CSS percentage from `0%` through `100%`, with
+ * one decimal at most. It is for the width of a bar. It is not a text for the owner, so it does
+ * not follow the language.
  */
-export function formatElapsed(
-	translator: Translator,
-	milliseconds: number,
-): string {
-	const seconds = Math.max(Math.floor(milliseconds / 1_000), 0);
-	if (seconds < 60) return translator.t("common.seconds", { value: seconds });
-	const minutes = Math.floor(seconds / 60);
-	if (minutes < 60)
-		return translator.t("common.minutesSeconds", {
-			minutes,
-			seconds: seconds % 60,
-		});
-	return translator.t("common.hoursMinutes", {
-		hours: Math.floor(minutes / 60),
-		minutes: minutes % 60,
-	});
+export function formatShare(part: number, whole: number): string {
+	const percent = Math.min(100, Math.max(0, (part / whole) * 100));
+	return `${Number(percent.toFixed(1))}%`;
 }
 
 /** Read an instant. `null` for an absent value and for a value that is not a date. */
@@ -268,12 +250,6 @@ export function formatTime(
 }
 
 /**
- * Earlier name of {@link formatDateTime}, from when each time was UTC. Only the Backups screen
- * still calls it. It follows the time zone of the owner.
- */
-export const formatUtcDateTime = formatDateTime;
-
-/**
  * Give the short name of the time zone of the owner at an instant, such as `GMT-5`, `CEST` or
  * `UTC`, for the one place of a screen that names the time zone. `null` when the times need no
  * name: the owner selected no time zone, or selected the time zone of this device. The owner who
@@ -373,19 +349,6 @@ export function isoInstant(
 	value: string | number | null | undefined,
 ): string | undefined {
 	return instant(value)?.toISOString();
-}
-
-/** Show a latency: whole milliseconds below one second, then seconds with at most one decimal. */
-export function formatLatency(
-	translator: Translator,
-	milliseconds: number,
-): string {
-	if (milliseconds < 1_000) return formatDuration(translator, milliseconds);
-	const value = new Intl.NumberFormat(translator.locale, {
-		maximumFractionDigits: 1,
-		useGrouping: false,
-	}).format(milliseconds / 1_000);
-	return translator.t("common.seconds", { value });
 }
 
 /**

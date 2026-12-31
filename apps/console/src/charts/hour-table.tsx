@@ -18,9 +18,9 @@ import {
 import { type ClientTotals, clientTotals } from "@console/charts/scale";
 import { useConsole } from "@console/context";
 import {
+	formatCompact,
+	formatDuration,
 	formatHour,
-	formatLatency,
-	formatWhole,
 	zoneOffset,
 } from "@console/format";
 import { type Translator, useTranslator } from "@console/i18n";
@@ -71,11 +71,11 @@ export function clientBars(
 		key,
 		name,
 		detail: translator.t("measure.clients.split", {
-			rest: formatWhole(translator, counts.rest),
-			mcp: formatWhole(translator, counts.mcp),
+			rest: formatCompact(translator, counts.rest),
+			mcp: formatCompact(translator, counts.mcp),
 		}),
 		parts: [{ value: counts.rest }, { value: counts.mcp, second: true }],
-		value: formatWhole(translator, counts.rest + counts.mcp),
+		value: formatCompact(translator, counts.rest + counts.mcp),
 	});
 	const rows = totals.clients.map((client) =>
 		row(`client:${client.id}`, nameOf(client.id), client),
@@ -127,10 +127,10 @@ function p95Text(
 ): string {
 	return p95 === null
 		? translator.t("measure.above.short", {
-				value: formatLatency(translator, last),
+				value: formatDuration(translator, last),
 			})
 		: translator.t("measure.table.atMost", {
-				value: formatLatency(translator, p95),
+				value: formatDuration(translator, p95),
 			});
 }
 
@@ -220,8 +220,8 @@ function HourDetail(props: {
 					? "measure.table.bucket.last"
 					: "measure.table.bucket.middle",
 			{
-				from: from === undefined ? "" : formatLatency(translator, from),
-				to: to === undefined ? "" : formatLatency(translator, to),
+				from: from === undefined ? "" : formatDuration(translator, from),
+				to: to === undefined ? "" : formatDuration(translator, to),
 			},
 		);
 	};
@@ -232,19 +232,19 @@ function HourDetail(props: {
 				aria-label={translator.t("measure.table.detail.numbers")}
 			>
 				<dt>{translator.t("measure.rest")}</dt>
-				<dd>{formatWhole(translator, slot.rest)}</dd>
+				<dd>{formatCompact(translator, slot.rest)}</dd>
 				<dt>{translator.t("measure.mcp")}</dt>
-				<dd>{formatWhole(translator, slot.mcp)}</dd>
+				<dd>{formatCompact(translator, slot.mcp)}</dd>
 				<dt>{translator.t("measure.table.detail.total")}</dt>
-				<dd>{formatWhole(translator, slot.rest + slot.mcp)}</dd>
+				<dd>{formatCompact(translator, slot.rest + slot.mcp)}</dd>
 				<dt>{translator.t("measure.series.samples")}</dt>
-				<dd>{formatWhole(translator, latency?.samples ?? 0)}</dd>
+				<dd>{formatCompact(translator, latency?.samples ?? 0)}</dd>
 				{latency ? (
 					<>
 						<dt>{translator.t("measure.series.p95")}</dt>
 						<dd>{p95Text(translator, latency.p95, last)}</dd>
 						<dt>{translator.t("measure.series.max")}</dt>
-						<dd>{formatLatency(translator, latency.max)}</dd>
+						<dd>{formatDuration(translator, latency.max)}</dd>
 					</>
 				) : null}
 			</dl>
@@ -262,7 +262,7 @@ function HourDetail(props: {
 								? [
 										<dt key={`name:${index}`}>{bucketName(index)}</dt>,
 										<dd key={`count:${index}`}>
-											{formatWhole(translator, count)}
+											{formatCompact(translator, count)}
 										</dd>,
 									]
 								: [],
@@ -397,12 +397,16 @@ function HourCells(props: { row: HourRow; last: number }): JSX.Element {
 	return (
 		<>
 			<td class="vw-fact vw-num">
-				<span class="vw-only-phone">REST </span>
-				{formatWhole(translator, slot.rest)}
+				<span class="vw-only-phone">
+					{`${translator.t("measure.short.rest")} `}
+				</span>
+				{formatCompact(translator, slot.rest)}
 			</td>
 			<td class="vw-fact vw-num">
-				<span class="vw-only-phone">MCP </span>
-				{formatWhole(translator, slot.mcp)}
+				<span class="vw-only-phone">
+					{`${translator.t("measure.short.mcp")} `}
+				</span>
+				{formatCompact(translator, slot.mcp)}
 			</td>
 			<td class="vw-fact vw-num">
 				<span class="vw-only-phone">
@@ -420,7 +424,7 @@ function HourCells(props: { row: HourRow; last: number }): JSX.Element {
 								? translator.t("measure.table.clients.more", {
 										count: counted.count,
 									})
-								: formatWhole(translator, counted.count)}
+								: formatCompact(translator, counted.count)}
 						</span>
 						<span class="vw-only-phone">
 							{translator.plural(
@@ -545,9 +549,9 @@ export function HourTable(props: HourTableProps): JSX.Element {
 									: "measure.table.empty.page",
 							)
 						: translator.t("measure.table.count", {
-								from: formatWhole(translator, page.first + 1),
-								to: formatWhole(translator, page.first + page.rows.length),
-								total: formatWhole(translator, page.total),
+								from: formatCompact(translator, page.first + 1),
+								to: formatCompact(translator, page.first + page.rows.length),
+								total: formatCompact(translator, page.total),
 							})}
 				</p>
 			</div>
@@ -558,14 +562,14 @@ export function HourTable(props: HourTableProps): JSX.Element {
 							<tr>
 								<th scope="col">{translator.t("measure.table.hour")}</th>
 								<th scope="col" class="vw-num">
-									{translator.t("measure.rest")}
+									{translator.t("measure.short.rest")}
 								</th>
 								<th scope="col" class="vw-num">
-									{translator.t("measure.mcp")}
+									{translator.t("measure.short.mcp")}
 								</th>
 								<th scope="col" class="vw-num">
 									<span class="vw-help-row vw-hours-help">
-										{translator.t("measure.p95")}
+										{translator.t("measure.short.p95")}
 										<Help
 											subject={translator.t("measure.p95")}
 											text={translator.t("measure.table.p95.help")}

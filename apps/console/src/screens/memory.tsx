@@ -5,7 +5,7 @@
  * @packageDocumentation
  */
 import { useConsole } from "@console/context";
-import { formatCount, formatDateTime } from "@console/format";
+import { formatCompact, formatDateTime } from "@console/format";
 import { type Changes, useChanges, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
 import { type MenuAction, RowMenu } from "@console/menu";
@@ -403,11 +403,12 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 				metrics={[
 					{
 						label: translator.t("memory.tab.projects"),
-						value: formatCount(state.projects.length),
+						value: formatCompact(translator, state.projects.length),
 					},
 					{
 						label: translator.t("memory.column.aliases"),
-						value: formatCount(
+						value: formatCompact(
+							translator,
 							state.projects.reduce(
 								(sum, project) => sum + project.aliases.length,
 								0,
@@ -418,7 +419,8 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 					{
 						label: translator.t("memory.staged"),
 						short: translator.t("memory.staged.short"),
-						value: formatCount(
+						value: formatCompact(
+							translator,
 							Object.values(imports).reduce((sum, count) => sum + count, 0),
 						),
 						help: translator.t("memory.help.staged"),
@@ -520,7 +522,7 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 										</td>
 										<td class="vw-fact vw-num">
 											<span class="vw-only-desk">
-												{formatCount(project.grants)}
+												{formatCompact(translator, project.grants)}
 											</span>
 											<span class="vw-only-phone">
 												{translator.plural("memory.row.grants", project.grants)}
@@ -605,7 +607,9 @@ function Imports({ data }: { data: OwnerApiMemory }): JSX.Element {
 											</span>
 										</th>
 										<td class="vw-fact vw-num">
-											<span class="vw-only-desk">{formatCount(count)}</span>
+											<span class="vw-only-desk">
+												{formatCompact(translator, count)}
+											</span>
 											<span class="vw-only-phone">
 												{translator.plural("memory.import.row", count)}
 											</span>
@@ -1133,7 +1137,7 @@ export function MemoryScreen(props: { tab?: MemoryTab }): JSX.Element {
 									>
 										{name === "import" && staged > 0
 											? translator.t("memory.import.count", {
-													count: formatCount(staged),
+													count: formatCompact(translator, staged),
 												})
 											: translator.t(TAB_TEXTS[name][0])}
 									</button>

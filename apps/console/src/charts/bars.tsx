@@ -3,6 +3,7 @@
  * and the exact value as text. Each row has the same columns, so the length of a bar is a value.
  * @packageDocumentation
  */
+import { formatShare } from "@console/format";
 import type { ComponentChildren, JSX } from "preact";
 import { useId } from "preact/hooks";
 
@@ -68,11 +69,6 @@ export function Stripes({ id }: { id: string }): JSX.Element {
 	);
 }
 
-/** Give the percentage of a value on the scale, with at most one decimal. */
-function percent(value: number, max: number): string {
-	return `${Math.round((value / max) * 1000) / 10}%`;
-}
-
 /**
  * A list of horizontal bars. The value of each row is text at the end of its row, so no value
  * needs a hover. A bar has a track behind it only when the scale ends at a limit. A row without
@@ -129,8 +125,8 @@ export function BarList(props: BarListProps): JSX.Element {
 														: "vw-chart-bar vw-chart-s1"
 												}
 												fill={part.second ? `url(#${pattern})` : undefined}
-												x={percent(x, max)}
-												width={percent(part.value, max)}
+												x={formatShare(x, max)}
+												width={formatShare(part.value, max)}
 												height="12"
 												rx="2"
 											/>

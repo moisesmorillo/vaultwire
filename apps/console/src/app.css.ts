@@ -265,6 +265,7 @@ button.vw-row-link{padding:0;border:0;background:none;font:inherit;font-weight:6
 .vw-diff .vw-diff-line{grid-template-columns:4ch 4ch 2ch minmax(0,1fr);gap:0 4px;padding-inline:2px}
 .vw-pairs{grid-template-columns:minmax(0,1fr)}
 .vw-pairs dt{margin-top:6px}
+.vw-record--stack .vw-record-choice{flex-basis:100%}
 .vw-record-side{margin-left:32px}
 .vw-devices--bars .vw-device{grid-template-columns:20px minmax(0,1fr)}
 .vw-devices--bars .vw-device :is(b,small){grid-column:2;grid-row:auto;white-space:normal;overflow:visible;overflow-wrap:anywhere}

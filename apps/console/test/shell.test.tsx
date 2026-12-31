@@ -71,7 +71,7 @@ describe("console frame messages", () => {
 		await mount("/owner/clients", { server, sessionRetry: 20 });
 		const banner = byRole("status", /different versions/);
 		expect(banner.textContent).toContain(
-			"The console and the server have different versions. Reload the page to get the current console.",
+			"The console and the service have different versions. Reload the page to get the current console.",
 		);
 		expect(byRole("button", "Reload the page", banner)).toBeTruthy();
 		await new Promise((resolve) => setTimeout(resolve, 120));
@@ -224,8 +224,10 @@ describe("console frame", () => {
 			"Clientes",
 			"Mediciones",
 		]);
-		expect(document.title).toBe("Copias · Vaultwire · Consola del propietario");
-		expect(byRole("button", "Crear copia ahora")).toBeTruthy();
+		expect(document.title).toBe(
+			"Copias de seguridad · Vaultwire · Consola del propietario",
+		);
+		expect(byRole("button", "Crear una copia ahora")).toBeTruthy();
 	});
 
 	it("asks for a new sign-in when the session ended", async () => {
@@ -244,8 +246,8 @@ describe("console frame", () => {
 		expect(mainText()).not.toContain("This page does not exist");
 		expect(navNames()).toContain("Memory");
 		expect(byRole("heading", "Memory").tagName).toBe("H1");
-		expect(textOf(byRole("status", /service facts/))).toContain(
-			"The console could not read the service facts, so it does not know if agent memory is on.",
+		expect(textOf(byRole("status", /service data/))).toContain(
+			"The console could not read the service data, so it does not know if agent memory is on.",
 		);
 		// No memory data is read before the console knows that memory is on.
 		expect(server.reads).not.toContain("/memory");
@@ -263,7 +265,7 @@ describe("console frame", () => {
 		});
 		await settle();
 		expect(server.reads.filter((read) => read === "/session")).toHaveLength(2);
-		expect(allByRole("status", /service facts/)).toHaveLength(0);
+		expect(allByRole("status", /service data/)).toHaveLength(0);
 		expect(byRole("tab", "Projects")).toBeTruthy();
 		expect(server.reads).toContain("/memory");
 	});
@@ -293,12 +295,12 @@ describe("console frame", () => {
 		await mount("/owner", { server });
 		const reads = server.reads.length;
 		server.onRead("/session", session(true));
-		await click(byRole("button", "Read the service facts again"));
+		await click(byRole("button", "Read the service data again"));
 		expect(server.reads.slice(reads)).toContain("/session");
 		// The overview now knows that memory is on, so it reads the memory state.
 		expect(server.reads.slice(reads)).toContain("/memory");
 		expect(navNames()).toContain("Memory");
-		expect(allByRole("status", /service facts/)).toHaveLength(0);
+		expect(allByRole("status", /service data/)).toHaveLength(0);
 	});
 
 	it("removes the memory entry when a later session read says that memory is off", async () => {
@@ -306,7 +308,7 @@ describe("console frame", () => {
 		server.onRead("/session", () => refused("unavailable", 503));
 		await mount("/owner/memory", { server });
 		server.onRead("/session", session(false));
-		await click(byRole("button", "Read the service facts again"));
+		await click(byRole("button", "Read the service data again"));
 		expect(navNames()).not.toContain("Memory");
 		expect(mainText()).toContain("This page does not exist");
 	});

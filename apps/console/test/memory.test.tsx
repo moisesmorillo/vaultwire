@@ -41,7 +41,7 @@ afterEach(() => {
 
 /** Mount the memory screen at one tab, with an optional change of the state. */
 async function open(
-	tab: "Projects" | "Import (3)" | "Machines" | "Semantic recall" | "Health",
+	tab: "Projects" | "Import (3)" | "Agents" | "Search by meaning" | "Health",
 	change?: (view: OwnerApiMemory) => void,
 	server: FakeServer = fakeServer(),
 ) {
@@ -97,7 +97,7 @@ describe("memory screen", () => {
 		await mount("/owner/memory");
 		expect(byRole("heading", "Memory").tagName).toBe("H1");
 		expect(mainText()).toContain(
-			"Projects, machines and limits of agent memory.",
+			"What your agents remember: the projects, the agents that have access and the limits.",
 		);
 		expect(allByRole("heading", "Memories")).toHaveLength(0);
 		expect(document.querySelector(".vw-links")).toBe(null);
@@ -140,8 +140,8 @@ describe("memory screen", () => {
 		expect(tabs.map((tab) => tab.textContent)).toEqual([
 			"Projects",
 			"Import (3)",
-			"Machines",
-			"Semantic recall",
+			"Agents",
+			"Search by meaning",
 			"Health",
 		]);
 		expect(tabs.map((tab) => tab.getAttribute("aria-selected"))).toEqual([
@@ -167,7 +167,7 @@ describe("memory screen", () => {
 	it("keeps the section in the URL, and replaces the history entry", async () => {
 		await mount("/owner/memory");
 		const entries = history.length;
-		await click(byRole("tab", "Machines"));
+		await click(byRole("tab", "Agents"));
 		expect(location.pathname + location.search).toBe(
 			"/owner/memory?tab=machines",
 		);
@@ -190,27 +190,27 @@ describe("memory screen", () => {
 			]),
 		).toEqual([
 			["Projects", "2"],
-			["Aliases", "2"],
-			["Staged items", "3"],
+			["Addresses", "2"],
+			["Imported items to review", "3"],
 		]);
 		/** Give the help text that a help button describes. */
 		const help = (name: string) => {
-			const id = byRole("button", `About: ${name}`).getAttribute(
+			const id = byRole("button", `Help: ${name}`).getAttribute(
 				"aria-describedby",
 			);
 			return document.getElementById(id ?? "")?.textContent;
 		};
-		expect(help("Aliases")).toBe(
-			"An alias is one address of a repository. A project can have more than one, for example after a rename. Agents find the project by each active alias.",
+		expect(help("Addresses")).toBe(
+			"An address is where a repository is, for example github.com/you/notes. A project can have more than one, for example after you rename the repository. Agents find the project by each active address. (Technical name: alias.)",
 		);
-		expect(help("Staged items")).toBe(
-			"A staged item is a memory that an agent brought from another tool. It is not memory yet: agents do not read it before you publish it.",
+		expect(help("Imported items to review")).toBe(
+			"A memory that an agent brought from another tool and that waits for you. It is not memory yet: agents do not read it before you publish it. (Technical name: staged item.)",
 		);
 		expect(help("General memory")).toBe(
-			"General memory holds what applies to each project. Each agent with memory reads it, in each project.",
+			"General memory holds what applies to all your projects. Each agent that has access to memory reads it, in each project.",
 		);
 		// The help button is in the row of general memory, and a click on it opens no memories.
-		await click(byRole("button", "About: General memory", rowOf("general")));
+		await click(byRole("button", "Help: General memory", rowOf("general")));
 		expect(location.pathname).toBe("/owner/memory");
 	});
 });
@@ -224,12 +224,12 @@ describe("memory import section", () => {
 		await click(tab);
 		expect(location.search).toBe("?tab=import");
 		expect(panel().textContent).toContain(
-			"Import brings the memories of another tool into Vaultwire. An agent stages each memory for one project.",
+			"Import brings the memories of another tool into Vaultwire. An agent puts each memory in a list for one project.",
 		);
-		expect(byRole("heading", "Staged items", panel())).toBeTruthy();
-		expect(panel().textContent).toContain("No staged items.");
+		expect(byRole("heading", "Imported items to review", panel())).toBeTruthy();
+		expect(panel().textContent).toContain("No items to review.");
 		expect(panel().textContent).toContain(
-			"To import, ask an agent that has the Vaultwire memory plugin to import the memory of another tool. Its items then wait here for your review. An item that you do not publish expires.",
+			"To import, ask an agent that has the Vaultwire memory plugin to import the memory of another tool. Its items then wait here for you. An item that you do not publish expires.",
 		);
 		expect(allByRole("row")).toHaveLength(0);
 	});
@@ -244,7 +244,7 @@ describe("memory import section", () => {
 		expect(byRole("link", ALPHA, row).getAttribute("href")).toBe(
 			`/owner/memory/import?project=${PROJECT_A}`,
 		);
-		expect(textOf(row)).toContain("3 staged items");
+		expect(textOf(row)).toContain("3 items to review");
 		await click(row.lastElementChild as HTMLElement);
 		expect(location.pathname + location.search).toBe(
 			`/owner/memory/import?project=${PROJECT_A}`,
@@ -266,7 +266,7 @@ describe("memory import section", () => {
 		await open("Import (3)", (view) => {
 			view.imports = { [PROJECT_A]: 1, ["e".repeat(32)]: 2 };
 		});
-		expect(textOf(rowOf(`import:${PROJECT_A}`))).toContain("1 staged item");
+		expect(textOf(rowOf(`import:${PROJECT_A}`))).toContain("1 item to review");
 		expect(rows()).toEqual([
 			[ALPHA, "1"],
 			["e".repeat(32), "2"],
@@ -275,7 +275,7 @@ describe("memory import section", () => {
 
 	it("explains staged where the section shows it", async () => {
 		await mount("/owner/memory?tab=import");
-		const button = byRole("button", "About: Staged items", panel());
+		const button = byRole("button", "Help: Imported items to review", panel());
 		expect(
 			document.getElementById(button.getAttribute("aria-describedby") ?? "")
 				?.textContent,
@@ -287,7 +287,7 @@ describe("memory project search", () => {
 	it("filters the list by project name or alias, in the browser", async () => {
 		const { server } = await mount("/owner/memory");
 		const reads = server.reads.length;
-		const search = byRole("textbox", "Search by project or alias");
+		const search = byRole("textbox", "Search by project or address");
 		await type(search, "ALPHA-old");
 		expect(allByRole("row").map((row) => row.dataset.row)).toEqual([PROJECT_A]);
 		// A screen reader hears the count of the rows that stay.
@@ -306,7 +306,7 @@ describe("memory project search", () => {
 
 	it("says when no project matches", async () => {
 		await mount("/owner/memory");
-		await type(byRole("textbox", "Search by project or alias"), "no such");
+		await type(byRole("textbox", "Search by project or address"), "no such");
 		expect(allByRole("row")).toHaveLength(0);
 		expect(panel().textContent).toContain("No project matches this search.");
 	});
@@ -329,7 +329,7 @@ describe("memory row menu", () => {
 				.filter((button) => button.closest("tbody") !== null)
 				.map((button) => nameOf(button)),
 		).toEqual([
-			"About: General memory",
+			"Help: General memory",
 			`Actions: ${ALPHA}`,
 			`Actions: ${BETA}`,
 		]);
@@ -340,8 +340,8 @@ describe("memory row menu", () => {
 		expect(button.getAttribute("aria-expanded")).toBe("true");
 		const items = allByRole("menuitem", undefined, menu);
 		expect(items.map((item) => nameOf(item))).toEqual([
-			"Suspend",
-			`Withdraw ${ALPHA}`,
+			"Suspend project",
+			`Remove address ${ALPHA}`,
 		]);
 		// The first action has the focus, and the arrow keys move between the actions.
 		expect(document.activeElement).toBe(items[0]);
@@ -372,25 +372,27 @@ describe("memory projects", () => {
 	it("lists each project with its state, grants and aliases, and without its id", async () => {
 		await open("Projects");
 		expect(panel().textContent).toContain(
-			"A suspended project stops all its grants.",
+			"A project is the memory of one repository. While a project is suspended, its agents cannot read or save its memories.",
 		);
 		expect(rows().slice(1)).toEqual([
 			[
 				"github.com/example/alpha",
-				"active",
+				"Active",
 				"1",
-				"2 aliases github.com/example/alpha github.com/example/alpha-old withdrawn",
+				"2 addresses github.com/example/alpha github.com/example/alpha-old Removed",
 				"",
 			],
-			["github.com/example/beta", "suspended", "0", "0 aliases", ""],
+			["github.com/example/beta", "Suspended", "0", "0 addresses", ""],
 		]);
 		// The aliases are folded under their count, and the count is what a phone shows.
 		const fold = rowOf(PROJECT_A).querySelector(
 			"details",
 		) as HTMLDetailsElement;
 		expect(fold.open).toBe(false);
-		expect(textOf(fold.querySelector("summary") as Element)).toBe("2 aliases");
-		expect(textOf(rowOf(PROJECT_A))).toContain("1 grant");
+		expect(textOf(fold.querySelector("summary") as Element)).toBe(
+			"2 addresses",
+		);
+		expect(textOf(rowOf(PROJECT_A))).toContain("1 agent access");
 	});
 
 	it("says when no project exists", async () => {
@@ -405,7 +407,7 @@ describe("memory projects", () => {
 	it("suspends an active project without a confirmation, with the revision that the screen shows", async () => {
 		const { server } = await open("Projects");
 		const reads = server.reads.length;
-		await pick(ALPHA, "Suspend");
+		await pick(ALPHA, "Suspend project");
 		expect(allByRole("dialog")).toHaveLength(0);
 		expect(server.changes).toEqual([
 			{
@@ -421,13 +423,13 @@ describe("memory projects", () => {
 				},
 			},
 		]);
-		expect(byRole("status").textContent).toBe("The project is suspended.");
+		expect(byRole("status").textContent).toBe("Project suspended.");
 		expect(server.reads.slice(reads)).toEqual(["/memory"]);
 	});
 
 	it("resumes a suspended project", async () => {
 		const { server } = await open("Projects");
-		await pick(BETA, "Resume");
+		await pick(BETA, "Resume project");
 		expect(server.changes[0]?.body).toMatchObject({
 			action: {
 				action: "set_project_state",
@@ -435,20 +437,23 @@ describe("memory projects", () => {
 				state: "active",
 			},
 		});
-		expect(byRole("status").textContent).toBe("The project is active.");
+		expect(byRole("status").textContent).toBe("Project resumed.");
 	});
 
 	it("offers Delete only for a project without grants, and asks first", async () => {
 		const { server } = await open("Projects");
-		expect(await actionsOf(ALPHA)).not.toContain("Delete");
-		expect(await actionsOf(BETA)).toEqual(["Resume", "Delete"]);
-		await pick(BETA, "Delete");
-		const dialog = byRole("dialog", "Delete github.com/example/beta?");
+		expect(await actionsOf(ALPHA)).not.toContain("Delete project");
+		expect(await actionsOf(BETA)).toEqual(["Resume project", "Delete project"]);
+		await pick(BETA, "Delete project");
+		const dialog = byRole(
+			"dialog",
+			"Delete the project github.com/example/beta?",
+		);
 		expect(dialog.textContent).toContain(
-			"Delete github.com/example/beta and its aliases. You cannot undo this action.",
+			"This deletes github.com/example/beta and its addresses. You cannot undo this.",
 		);
 		expect(server.changes).toEqual([]);
-		await click(byRole("button", "Confirm: delete", dialog));
+		await click(byRole("button", "Confirm: delete project", dialog));
 		expect(server.changes[0]?.body).toEqual({
 			action: {
 				action: "delete_project",
@@ -458,17 +463,17 @@ describe("memory projects", () => {
 			confirm_zero: false,
 		});
 		expect(allByRole("dialog")).toHaveLength(0);
-		expect(byRole("status").textContent).toBe("The project is deleted.");
+		expect(byRole("status").textContent).toBe("Project deleted.");
 	});
 
 	it("keeps the dialog and says why a project cannot be deleted", async () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => refused("project_in_use", 409));
 		await open("Projects", undefined, server);
-		await pick(BETA, "Delete");
-		await click(byRole("button", "Confirm: delete"));
+		await pick(BETA, "Delete project");
+		await click(byRole("button", "Confirm: delete project"));
 		expect(byRole("alert", undefined, byRole("dialog")).textContent).toBe(
-			"The project has a live grant, an open conflict or memory records. Revoke its machines and resolve its conflicts first. A project with memory records cannot be deleted yet.",
+			"You cannot delete this project now. An agent has access to it, or it has an open conflict, or it has memories. First remove the access of its agents and resolve its conflicts. You cannot delete a project that has memories yet.",
 		);
 	});
 
@@ -477,15 +482,18 @@ describe("memory projects", () => {
 		// The withdrawn alias of alpha has no action, and beta has no alias.
 		expect(
 			[...(await actionsOf(ALPHA)), ...(await actionsOf(BETA))].filter((name) =>
-				name.startsWith("Withdraw"),
+				name.startsWith("Remove address"),
 			),
-		).toEqual([`Withdraw ${ALPHA}`]);
-		await pick(ALPHA, `Withdraw ${ALPHA}`);
-		const dialog = byRole("dialog", "Withdraw github.com/example/alpha?");
-		expect(dialog.textContent).toContain(
-			"Withdraw github.com/example/alpha from github.com/example/alpha. Grants pinned to this alias stop.",
+		).toEqual([`Remove address ${ALPHA}`]);
+		await pick(ALPHA, `Remove address ${ALPHA}`);
+		const dialog = byRole(
+			"dialog",
+			"Remove the address github.com/example/alpha?",
 		);
-		await click(byRole("button", "Confirm: withdraw", dialog));
+		expect(dialog.textContent).toContain(
+			"Agents no longer find github.com/example/alpha by github.com/example/alpha. An agent that got its access through this address loses that access.",
+		);
+		await click(byRole("button", "Confirm: remove address", dialog));
 		expect(server.changes[0]?.body).toEqual({
 			action: {
 				action: "withdraw_alias",
@@ -494,27 +502,39 @@ describe("memory projects", () => {
 			},
 			confirm_zero: false,
 		});
-		expect(byRole("status").textContent).toBe("The alias is withdrawn.");
+		expect(byRole("status").textContent).toBe("Address removed.");
 	});
 
 	it("sends nothing when the owner cancels a confirmation", async () => {
 		const { server } = await open("Projects");
-		await pick(ALPHA, `Withdraw ${ALPHA}`);
+		await pick(ALPHA, `Remove address ${ALPHA}`);
 		await click(byRole("button", "Cancel"));
 		expect(allByRole("dialog")).toHaveLength(0);
 		expect(server.changes).toEqual([]);
 	});
 
 	it.each([
-		["alias_gone", 404, "The alias is no longer active."],
+		[
+			"alias_gone",
+			404,
+			"This address is no longer active. Examine the project again.",
+		],
 		["project_gone", 404, "The project no longer exists."],
-		["invalid_action", 400, "The form is not valid."],
+		[
+			"invalid_action",
+			400,
+			"The service did not accept this request. Reload the page, then try again.",
+		],
 		[
 			"stale_revision",
 			412,
-			"The memory state changed. Review it and try again.",
+			"The state of agent memory changed. Examine it, then try again.",
 		],
-		["memory_state_unavailable", 404, "The memory state is not available."],
+		[
+			"memory_state_unavailable",
+			404,
+			"The service could not read the state of agent memory. Try again in a moment.",
+		],
 	])(
 		"says why the server refused with %s, and reads the state again",
 		async (code, status, text) => {
@@ -522,7 +542,7 @@ describe("memory projects", () => {
 			server.onChange("/memory/actions", () => refused(code, status));
 			await open("Projects", undefined, server);
 			const reads = server.reads.length;
-			await pick(ALPHA, "Suspend");
+			await pick(ALPHA, "Suspend project");
 			expect(byRole("alert").textContent).toBe(text);
 			// A refusal often means that another tab changed the state.
 			expect(server.reads.slice(reads)).toEqual(["/memory"]);
@@ -541,8 +561,8 @@ describe("memory projects", () => {
 			return refused("stale_revision", 412);
 		});
 		await open("Projects", undefined, server);
-		await pick(ALPHA, "Suspend");
-		await pick(ALPHA, "Suspend");
+		await pick(ALPHA, "Suspend project");
+		await pick(ALPHA, "Suspend project");
 		expect(
 			server.changes.map(
 				(change) =>
@@ -558,7 +578,7 @@ describe("memory projects", () => {
 		const held = gate();
 		server.onChange("/memory/actions", held.answer);
 		await open("Projects", undefined, server);
-		await pick(ALPHA, "Suspend");
+		await pick(ALPHA, "Suspend project");
 		// While the action runs, no menu opens, so no second action can start.
 		for (const path of [ALPHA, BETA]) {
 			const button = byRole("button", `Actions: ${path}`);
@@ -575,7 +595,7 @@ describe("memory projects", () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => failed({ kind: "offline" }));
 		await open("Projects", undefined, server);
-		await pick(ALPHA, "Suspend");
+		await pick(ALPHA, "Suspend project");
 		const alert = byRole("alert").textContent;
 		expect(alert).toContain(
 			"The console did not get the result of this change. The change is possibly complete.",
@@ -587,61 +607,61 @@ describe("memory projects", () => {
 		const server = fakeServer();
 		await open("Projects", undefined, server);
 		server.failAll({ kind: "offline" });
-		await pick(ALPHA, "Suspend");
+		await pick(ALPHA, "Suspend project");
 		expect(byRole("alert").textContent).toBe(
-			"You are offline. Nothing changed. Try again.",
+			"You are offline. Nothing changed. Try again when you have a connection.",
 		);
 	});
 });
 
 describe("memory machines", () => {
 	it("lists each live grant with its client, role, project and last use", async () => {
-		await open("Machines");
+		await open("Agents");
 		expect(panel().textContent).toContain(
-			"Each row is one live memory grant. Revoke a machine that you no longer use.",
+			"Each row is one access of an agent to memory. Remove the access of an agent that you no longer use.",
 		);
 		expect(rows().map((row) => row.slice(0, 4))).toEqual([
 			[
 				"Research agent client-agent",
-				"adapter",
+				"Reads and saves memories",
 				`github.com/example/alpha ${PROJECT_A}`,
-				"2026-01-15 11:50 Created 2026-01-14 12:00",
+				"2026-01-15 11:50 Access approved 2026-01-14 12:00",
 			],
 			// A client without a name shows its id. A grant without a project says so.
 			[
 				"client-importer client-importer",
-				"importer",
+				"Imports memories",
 				"No project",
-				"Never Created 2026-01-15 11:00",
+				"Never Access approved 2026-01-15 11:00",
 			],
 		]);
 	});
 
 	it("says when no machine is enrolled", async () => {
-		await open("Machines", (view) => {
+		await open("Agents", (view) => {
 			view.state.grants = [];
 		});
-		expect(panel().textContent).toContain("No enrolled machines.");
+		expect(panel().textContent).toContain("No agent has access to memory.");
 	});
 
 	it("shows capture and recall as switches with their state", async () => {
-		await open("Machines");
+		await open("Agents");
 		expect(
 			allByRole("switch").map((control) => [
 				nameOf(control),
 				control.getAttribute("aria-checked"),
 			]),
 		).toEqual([
-			["Capture for Research agent", "true"],
-			["Recall for Research agent", "false"],
-			["Capture for client-importer", "true"],
-			["Recall for client-importer", "true"],
+			["Research agent can save memories", "true"],
+			["Research agent can read memories", "false"],
+			["client-importer can save memories", "true"],
+			["client-importer can read memories", "true"],
 		]);
 	});
 
 	it("changes one switch and always sends both values", async () => {
-		const { server } = await open("Machines");
-		await click(byRole("switch", "Recall for Research agent"));
+		const { server } = await open("Agents");
+		await click(byRole("switch", "Research agent can read memories"));
 		expect(server.changes[0]?.body).toEqual({
 			action: {
 				action: "set_grant_controls",
@@ -652,8 +672,8 @@ describe("memory machines", () => {
 			},
 			confirm_zero: false,
 		});
-		expect(byRole("status").textContent).toBe("The switch changed.");
-		await click(byRole("switch", "Capture for client-importer"));
+		expect(byRole("status").textContent).toBe("The permission changed.");
+		await click(byRole("switch", "client-importer can save memories"));
 		expect(server.changes[1]?.body).toMatchObject({
 			action: {
 				grant_id: "memory-grant-2",
@@ -666,19 +686,21 @@ describe("memory machines", () => {
 	it("says when the grant of a switch is no longer live", async () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => refused("grant_gone", 404));
-		await open("Machines", undefined, server);
-		await click(byRole("switch", "Capture for Research agent"));
-		expect(byRole("alert").textContent).toBe("The grant is no longer live.");
+		await open("Agents", undefined, server);
+		await click(byRole("switch", "Research agent can save memories"));
+		expect(byRole("alert").textContent).toBe(
+			"This access no longer exists. Examine the list again.",
+		);
 	});
 
 	it("asks before it revokes a client and says that vault grants stop too", async () => {
-		const { server } = await open("Machines");
-		await pick("Research agent", "Revoke client Research agent");
-		const dialog = byRole("dialog", "Revoke Research agent?");
+		const { server } = await open("Agents");
+		await pick("Research agent", "Remove access of Research agent");
+		const dialog = byRole("dialog", "Remove the access of Research agent?");
 		expect(dialog.textContent).toContain(
-			"Revoke Research agent. Every grant of this client stops, its vault grants included.",
+			"Research agent loses all its access: to agent memory and to your vault. To connect again, it must ask for access and you must approve it.",
 		);
-		await click(byRole("button", "Confirm: revoke client", dialog));
+		await click(byRole("button", "Confirm: remove access", dialog));
 		expect(server.changes[0]?.body).toEqual({
 			action: {
 				action: "revoke_client",
@@ -687,47 +709,47 @@ describe("memory machines", () => {
 			},
 			confirm_zero: false,
 		});
-		expect(byRole("status").textContent).toBe("The client is revoked.");
+		expect(byRole("status").textContent).toBe("Access removed.");
 	});
 });
 
 describe("memory semantic recall", () => {
 	it("shows the budget, who set it and its use", async () => {
-		await open("Semantic recall");
+		await open("Search by meaning");
 		expect(panel().textContent).toContain(
-			"The budget is a safety cap. Past the cap, recall uses text only.",
+			"An agent finds memories by their meaning, not only by their words. This limit is a safety limit for the searches by meaning. Above the limit, agents find memories by their words only.",
 		);
 		expect(panel().textContent).toContain(
-			"Budget set by the owner: 200 recalls per day, 4000 per month.",
+			"Limit that you set: 200 searches per day, 4000 per month.",
 		);
 		expect(panel().textContent).toContain(
-			"Semantic use: 12 recalls today, 340 this month, 5 held in reserve.",
+			"Use: 12 searches today, 340 this month. The service keeps 5 of the monthly limit for its own repair work.",
 		);
 		expect(
-			(byRole("textbox", "Recalls per UTC day") as HTMLInputElement).value,
+			(byRole("textbox", "Searches per UTC day") as HTMLInputElement).value,
 		).toBe("200");
 		expect(
-			(byRole("textbox", "Recalls per UTC month") as HTMLInputElement).value,
+			(byRole("textbox", "Searches per UTC month") as HTMLInputElement).value,
 		).toBe("4000");
 	});
 
 	it("says when the budget is the default, when recall is off and when use is not counted", async () => {
-		await open("Semantic recall", (view) => {
+		await open("Search by meaning", (view) => {
 			view.budget_source = "default";
 			view.state.budget = { daily_recalls: 0, monthly_recalls: 100 };
 			view.issues.budget_use = null;
 		});
 		expect(panel().textContent).toContain(
-			"Default budget: 0 recalls per day, 100 per month. Semantic recall is off.",
+			"Default limit: 0 searches per day, 100 per month. The search by meaning is off.",
 		);
-		expect(panel().textContent).toContain("Semantic use: not counted yet.");
+		expect(panel().textContent).toContain("Use: not counted yet.");
 	});
 
 	it("saves a new budget", async () => {
-		const { server } = await open("Semantic recall");
-		await type(byRole("textbox", "Recalls per UTC day"), "50");
-		await type(byRole("textbox", "Recalls per UTC month"), "900");
-		await click(byRole("button", "Save budget"));
+		const { server } = await open("Search by meaning");
+		await type(byRole("textbox", "Searches per UTC day"), "50");
+		await type(byRole("textbox", "Searches per UTC month"), "900");
+		await click(byRole("button", "Save limit"));
 		expect(server.changes[0]?.body).toEqual({
 			action: {
 				action: "set_semantic_budget",
@@ -736,14 +758,14 @@ describe("memory semantic recall", () => {
 			},
 			confirm_zero: false,
 		});
-		expect(byRole("status").textContent).toBe("The budget is saved.");
+		expect(byRole("status").textContent).toBe("Limit saved.");
 	});
 
 	it("sends the confirmation of a zero budget only when the owner checks it", async () => {
-		const { server } = await open("Semantic recall");
-		await type(byRole("textbox", "Recalls per UTC day"), "0");
-		await click(byRole("checkbox", "Confirm a zero budget"));
-		await click(byRole("button", "Save budget"));
+		const { server } = await open("Search by meaning");
+		await type(byRole("textbox", "Searches per UTC day"), "0");
+		await click(byRole("checkbox", "Confirm a limit of zero"));
+		await click(byRole("button", "Save limit"));
 		expect(server.changes[0]?.body).toMatchObject({
 			action: { budget: { daily_recalls: 0, monthly_recalls: 4000 } },
 			confirm_zero: true,
@@ -753,23 +775,23 @@ describe("memory semantic recall", () => {
 	it.each([
 		[
 			"invalid_budget",
-			"Write whole numbers from 0 through 1000000. The daily budget cannot exceed the monthly budget.",
+			"Write whole numbers from 0 through 1000000. The daily limit cannot be larger than the monthly limit.",
 		],
 		[
 			"confirm_zero_required",
-			"Confirm the zero budget. Zero stops semantic recall and indexing.",
+			"Confirm the limit of zero. With zero, agents find memories by their words only.",
 		],
 	])(
 		"keeps the form and says why the server refused with %s",
 		async (code, text) => {
 			const server = fakeServer();
 			server.onChange("/memory/actions", () => refused(code, 400));
-			await open("Semantic recall", undefined, server);
-			await type(byRole("textbox", "Recalls per UTC day"), "0");
-			await click(byRole("button", "Save budget"));
+			await open("Search by meaning", undefined, server);
+			await type(byRole("textbox", "Searches per UTC day"), "0");
+			await click(byRole("button", "Save limit"));
 			expect(byRole("alert").textContent).toBe(text);
 			expect(
-				(byRole("textbox", "Recalls per UTC day") as HTMLInputElement).value,
+				(byRole("textbox", "Searches per UTC day") as HTMLInputElement).value,
 			).toBe("0");
 		},
 	);
@@ -778,17 +800,19 @@ describe("memory semantic recall", () => {
 describe("memory health", () => {
 	it("lists each open issue with its sentence and first-seen time", async () => {
 		await open("Health");
-		const part = byRole("heading", "Issues").closest("section") as HTMLElement;
+		const part = byRole("heading", "Problems").closest(
+			"section",
+		) as HTMLElement;
 		expect(part.textContent).toContain(
-			"The server closes an issue when a later check or capture passes.",
+			"A problem needs no action from you unless its text says so. The service closes a problem by itself when a later check or a later save is successful.",
 		);
 		expect(
 			Array.from(byRole("list", undefined, part).children, (item) =>
 				textOf(item),
 			),
 		).toEqual([
-			"Replacements stopped for github.com/example/alpha: the project archive is full. First seen 2026-01-15 10:00",
-			"A memory note does not parse: Agents/Memory/general/broken.md. First seen 2026-01-15 11:00",
+			"Agents cannot replace memories in github.com/example/alpha: the project is at its limit of replaced memories. First seen 2026-01-15 10:00",
+			"The service cannot read the format of a memory note: Agents/Memory/general/broken.md. First seen 2026-01-15 11:00",
 		]);
 	});
 
@@ -798,7 +822,7 @@ describe("memory health", () => {
 			"section",
 		) as HTMLElement;
 		expect(part.textContent).toContain(
-			"A conflict note holds a replacement that arrived after its target changed. Both versions stay in the vault. Compare them in Obsidian, then mark the conflict as resolved.",
+			"A conflict is a memory that has two versions: an agent replaced it after another change. Both versions stay in your vault. Compare them in Obsidian, then mark the conflict as resolved.",
 		);
 		expect(part.textContent).toContain(
 			"github.com/example/alpha, opened 2026-01-15 11:30",
@@ -817,7 +841,7 @@ describe("memory health", () => {
 			},
 			confirm_zero: false,
 		});
-		expect(byRole("status").textContent).toBe("The conflict is resolved.");
+		expect(byRole("status").textContent).toBe("Conflict marked as resolved.");
 	});
 
 	it("says when the conflict is no longer open", async () => {
@@ -825,17 +849,23 @@ describe("memory health", () => {
 		server.onChange("/memory/actions", () => refused("conflict_gone", 404));
 		await open("Health", undefined, server);
 		await click(byRole("button", /^Mark /));
-		expect(byRole("alert").textContent).toBe("The conflict is no longer open.");
+		expect(byRole("alert").textContent).toBe(
+			"The conflict is no longer open. Examine the list again.",
+		);
 	});
 
 	it("lists the quarantine files and says when more exist", async () => {
 		await open("Health");
-		const part = byRole("heading", "Quarantine").closest(
+		const part = byRole("heading", "Files set aside").closest(
 			"section",
 		) as HTMLElement;
-		expect(part.textContent).toContain("Recall never reads these files.");
+		expect(part.textContent).toContain(
+			"Files in the quarantine folder of agent memory. Agents never read these files.",
+		);
 		expect(part.textContent).toContain("Agents/Memory/quarantine/old.md");
-		expect(part.textContent).toContain("More files exist.");
+		expect(part.textContent).toContain(
+			"The folder has more files than this list shows.",
+		);
 	});
 
 	it("says when no issue, conflict or quarantine file exists", async () => {
@@ -844,10 +874,12 @@ describe("memory health", () => {
 			view.conflicts = [];
 			view.quarantine = { paths: [], more: false };
 		});
-		expect(panel().textContent).toContain("No open memory issues.");
+		expect(panel().textContent).toContain("No open problems.");
 		expect(panel().textContent).toContain("No open conflicts.");
-		expect(panel().textContent).toContain("No files in quarantine.");
-		expect(panel().textContent).not.toContain("More files exist.");
+		expect(panel().textContent).toContain("No files set aside.");
+		expect(panel().textContent).not.toContain(
+			"The folder has more files than this list shows.",
+		);
 	});
 });
 
@@ -869,39 +901,39 @@ describe("memory issue sentences", () => {
 	it.each([
 		[
 			"database",
-			"Capture stopped for github.com/example/alpha: the vault database is full.",
+			"Agents cannot save new memories in github.com/example/alpha: the database of your vault is full.",
 		],
 		[
 			"vault_files",
-			"Capture stopped for github.com/example/alpha: the vault is at its file limit.",
+			"Agents cannot save new memories in github.com/example/alpha: the vault is at its file limit.",
 		],
 		[
 			"pilot_files",
-			"Capture stopped for github.com/example/alpha: the memory folder is at its file limit.",
+			"Agents cannot save new memories in github.com/example/alpha: the memory folder is at its file limit.",
 		],
 		[
 			"active_entries",
-			"Capture stopped for github.com/example/alpha: the project is at its active entry limit.",
+			"Agents cannot save new memories in github.com/example/alpha: the project is at its limit of memories. Delete memories that you do not need.",
 		],
 		[
 			"archive",
-			"Replacements stopped for github.com/example/alpha: the project archive is full.",
+			"Agents cannot replace memories in github.com/example/alpha: the project is at its limit of replaced memories.",
 		],
 		[
 			"conflicts",
-			"Replacements stopped for github.com/example/alpha: the project has too many open conflicts. Resolve a conflict first. It clears after the next replacement passes.",
+			"Agents cannot replace memories in github.com/example/alpha: the project has too many open conflicts. Resolve a conflict first. This problem closes after the next successful replacement.",
 		],
 		[
 			"reconcile",
-			"Capture stopped for github.com/example/alpha: the database has no room for a repair pass.",
+			"Agents cannot save new memories in github.com/example/alpha: the database has no space for a repair.",
 		],
 		[
 			"new_limit",
-			"Capture stopped for github.com/example/alpha at the limit new_limit.",
+			"Agents cannot save new memories in github.com/example/alpha. It is at the limit new_limit.",
 		],
 		[
 			"limit",
-			"Capture stopped for github.com/example/alpha at the limit limit.",
+			"Agents cannot save new memories in github.com/example/alpha. It is at the limit limit.",
 		],
 	])(
 		"names the project and the reason of the capacity limit %s",
@@ -914,16 +946,19 @@ describe("memory issue sentences", () => {
 
 	it("shows the id of a project that the list does not have", () => {
 		expect(sentence("capacity", "unknown-project:database")).toBe(
-			"Capture stopped for unknown-project: the vault database is full.",
+			"Agents cannot save new memories in unknown-project: the database of your vault is full.",
 		);
 	});
 
 	it.each([
 		["oversized", "A memory note is too large to read: note.md."],
-		["invalid", "A memory note does not parse: note.md."],
+		[
+			"invalid",
+			"The service cannot read the format of a memory note: note.md.",
+		],
 		[
 			"mismatch",
-			"A memory note has authority fields that differ from the ledger, so recall skips it: note.md.",
+			"A memory note has data that does not agree with the records of the service, so agents do not get it: note.md.",
 		],
 		[
 			"misnamed",
@@ -931,28 +966,28 @@ describe("memory issue sentences", () => {
 		],
 		[
 			"duplicate",
-			"A memory note repeats another current fact, so recall skips it: note.md.",
+			"A memory note repeats another memory, so agents do not get it: note.md.",
 		],
 		[
 			"unbound",
-			"A file in a memory folder is not bound to a memory record: note.md.",
+			"A file in a memory folder is not a memory of the service: note.md.",
 		],
 		[
 			"inactive",
-			"A file is at the path of a retired, superseded or withdrawn memory record: note.md.",
+			"A file is in the place of a memory that is no longer in use: note.md.",
 		],
 		[
 			"index_debt",
-			"A memory record waits for semantic indexing, so recall finds it by text only: note.md.",
+			"A memory is not yet ready for the search by meaning, so agents find it by its words only: note.md.",
 		],
-		["projection_error", "Memory could not process a change to note.md."],
+		["projection_error", "The service could not process a change to note.md."],
 		[
 			"configuration",
-			"The server is not configured for semantic memory (note.md).",
+			"The service is not set up for the search by meaning (note.md).",
 		],
 		[
 			"issue_overflow",
-			"More issues are open than the server records. Fix the listed issues first.",
+			"More problems are open than the service records. Correct the problems of this list first.",
 		],
 	])("gives the sentence of the issue kind %s", (kind, text) => {
 		expect(sentence(kind, "note.md")).toBe(text);
@@ -1001,15 +1036,20 @@ function movedState(): OwnerApiMemory {
 const CONFIRMATIONS = [
 	[
 		"Projects",
-		`${ALPHA} > Withdraw ${ALPHA}`,
-		"Confirm: withdraw",
+		`${ALPHA} > Remove address ${ALPHA}`,
+		"Confirm: remove address",
 		"withdraw_alias",
 	],
-	["Projects", `${BETA} > Delete`, "Confirm: delete", "delete_project"],
 	[
-		"Machines",
-		"Research agent > Revoke client Research agent",
-		"Confirm: revoke client",
+		"Projects",
+		`${BETA} > Delete project`,
+		"Confirm: delete project",
+		"delete_project",
+	],
+	[
+		"Agents",
+		"Research agent > Remove access of Research agent",
+		"Confirm: remove access",
 		"revoke_client",
 	],
 ] as const;
@@ -1045,10 +1085,10 @@ describe.each(CONFIRMATIONS)(
 			const dialog = byRole("dialog");
 			expect(allByRole("button", confirm)).toHaveLength(0);
 			expect(textOf(dialog)).toContain(
-				"The memory state changed. Review it and try again.",
+				"The state of agent memory changed. Examine it, then try again.",
 			);
 			expect(textOf(dialog)).toContain(
-				"The memory state changed after this confirmation opened, so the console sent nothing new.",
+				"The state of agent memory changed after this confirmation opened, so the console sent nothing new.",
 			);
 			// The dialog has the close control of its header and the Close button of its actions.
 			const close = allByRole("button", "Close", dialog).at(-1) as HTMLElement;
@@ -1099,9 +1139,9 @@ describe("memory confirmation of a target that changed at the same revision", ()
 			server,
 			pollInterval: 40,
 		});
-		await click(byRole("tab", "Machines"));
-		await pick("Research agent", "Revoke client Research agent");
-		expect(byRole("button", "Confirm: revoke client")).toBeTruthy();
+		await click(byRole("tab", "Agents"));
+		await pick("Research agent", "Remove access of Research agent");
+		expect(byRole("button", "Confirm: remove access")).toBeTruthy();
 		// A rename of a client does not move the owner revision.
 		const renamed = memory();
 		const grant = renamed.state.grants[0];
@@ -1111,7 +1151,7 @@ describe("memory confirmation of a target that changed at the same revision", ()
 		await poll();
 		const dialog = byRole("dialog");
 		expect(textOf(dialog)).toContain("Research agent");
-		expect(allByRole("button", "Confirm: revoke client")).toHaveLength(0);
+		expect(allByRole("button", "Confirm: remove access")).toHaveLength(0);
 		expect(textOf(dialog)).toContain(
 			"Close this window, examine the current state, then decide again.",
 		);
@@ -1124,9 +1164,9 @@ describe("memory confirmation of a target that changed at the same revision", ()
 			server,
 			pollInterval: 40,
 		});
-		await click(byRole("tab", "Machines"));
-		await pick("Research agent", "Revoke client Research agent");
-		const confirm = byRole("button", "Confirm: revoke client");
+		await click(byRole("tab", "Agents"));
+		await pick("Research agent", "Remove access of Research agent");
+		const confirm = byRole("button", "Confirm: remove access");
 		const renamed = memory();
 		const grant = renamed.state.grants[0];
 		if (!grant) throw new Error("The fixture has a grant");
@@ -1180,9 +1220,9 @@ describe("memory confirmation", () => {
 			server,
 			pollInterval: 40,
 		});
-		await pick(ALPHA, `Withdraw ${ALPHA}`);
+		await pick(ALPHA, `Remove address ${ALPHA}`);
 		expect(textOf(byRole("dialog"))).toContain(
-			"Withdraw github.com/example/alpha from github.com/example/alpha.",
+			"Agents no longer find github.com/example/alpha by github.com/example/alpha.",
 		);
 		server.onRead("/memory", movedState());
 		await poll();
@@ -1190,11 +1230,11 @@ describe("memory confirmation", () => {
 			allByRole("button", "Close", byRole("dialog"))[0] as HTMLElement,
 		);
 		// The new dialog names the project that the alias belongs to now.
-		await pick(BETA, `Withdraw ${ALPHA}`);
+		await pick(BETA, `Remove address ${ALPHA}`);
 		expect(textOf(byRole("dialog"))).toContain(
-			"Withdraw github.com/example/alpha from github.com/example/beta.",
+			"Agents no longer find github.com/example/beta by github.com/example/alpha.",
 		);
-		await click(byRole("button", "Confirm: withdraw"));
+		await click(byRole("button", "Confirm: remove address"));
 		expect(sentRevisions(server)).toEqual([9]);
 	});
 
@@ -1202,11 +1242,11 @@ describe("memory confirmation", () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => refused("alias_gone", 404));
 		await open("Projects", undefined, server);
-		await pick(ALPHA, `Withdraw ${ALPHA}`);
-		await click(byRole("button", "Confirm: withdraw"));
-		expect(allByRole("button", "Confirm: withdraw")).toHaveLength(0);
+		await pick(ALPHA, `Remove address ${ALPHA}`);
+		await click(byRole("button", "Confirm: remove address"));
+		expect(allByRole("button", "Confirm: remove address")).toHaveLength(0);
 		expect(textOf(byRole("dialog"))).toContain(
-			"The alias is no longer active.",
+			"This address is no longer active. Examine the project again.",
 		);
 	});
 
@@ -1214,9 +1254,9 @@ describe("memory confirmation", () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => refused("project_in_use", 409));
 		await open("Projects", undefined, server);
-		await pick(BETA, "Delete");
-		await click(byRole("button", "Confirm: delete"));
-		expect(byRole("button", "Confirm: delete")).toBeTruthy();
+		await pick(BETA, "Delete project");
+		await click(byRole("button", "Confirm: delete project"));
+		expect(byRole("button", "Confirm: delete project")).toBeTruthy();
 	});
 });
 
@@ -1232,12 +1272,12 @@ describe("memory budget form", () => {
 	])(
 		"sends nothing for the daily text %j and the monthly text %j",
 		async (daily, monthly) => {
-			const { server } = await open("Semantic recall");
-			await type(byRole("textbox", "Recalls per UTC day"), daily);
-			await type(byRole("textbox", "Recalls per UTC month"), monthly);
+			const { server } = await open("Search by meaning");
+			await type(byRole("textbox", "Searches per UTC day"), daily);
+			await type(byRole("textbox", "Searches per UTC month"), monthly);
 			// An empty field with the zero confirmation was a valid stop request.
-			await click(byRole("checkbox", "Confirm a zero budget"));
-			await click(byRole("button", "Save budget"));
+			await click(byRole("checkbox", "Confirm a limit of zero"));
+			await click(byRole("button", "Save limit"));
 			expect(server.changes).toEqual([]);
 			expect(byRole("alert").textContent).toBe(
 				"Write a whole number from 0 through 1000000 in each field. An empty field is not zero.",
@@ -1251,13 +1291,13 @@ describe("memory budget form", () => {
 	);
 
 	it("sends nothing when the daily budget is larger than the monthly budget", async () => {
-		const { server } = await open("Semantic recall");
-		await type(byRole("textbox", "Recalls per UTC day"), "500");
-		await type(byRole("textbox", "Recalls per UTC month"), "100");
-		await click(byRole("button", "Save budget"));
+		const { server } = await open("Search by meaning");
+		await type(byRole("textbox", "Searches per UTC day"), "500");
+		await type(byRole("textbox", "Searches per UTC month"), "100");
+		await click(byRole("button", "Save limit"));
 		expect(server.changes).toEqual([]);
 		expect(byRole("alert").textContent).toBe(
-			"The daily budget cannot exceed the monthly budget.",
+			"The daily limit cannot be larger than the monthly limit.",
 		);
 	});
 
@@ -1277,7 +1317,7 @@ describe("focus on the memory screen", () => {
 		server.onChange("/memory/actions", held.answer);
 		await open("Projects", undefined, server);
 		const button = byRole("button", `Actions: ${ALPHA}`);
-		await pick(ALPHA, "Suspend");
+		await pick(ALPHA, "Suspend project");
 		expect(blocked(button)).toBe(true);
 		expect(document.activeElement).toBe(button);
 		const next = memory();
@@ -1290,12 +1330,12 @@ describe("focus on the memory screen", () => {
 		// The same control now holds the Resume action, and it still has the focus.
 		expect(document.activeElement).toBe(button);
 		expect(button.isConnected).toBe(true);
-		expect(await actionsOf(ALPHA)).toContain("Resume");
+		expect(await actionsOf(ALPHA)).toContain("Resume project");
 	});
 
 	it("keeps the focus on a switch after it changes", async () => {
-		const { server } = await open("Machines");
-		const control = byRole("switch", "Capture for Research agent");
+		const { server } = await open("Agents");
+		const control = byRole("switch", "Research agent can save memories");
 		control.focus();
 		await click(control);
 		expect(server.changes).toHaveLength(1);
@@ -1307,12 +1347,14 @@ describe("focus on the memory screen", () => {
 		const server = fakeServer();
 		server.onChange("/memory/actions", () => refused("project_in_use", 409));
 		await open("Projects", undefined, server);
-		await pick(BETA, "Delete");
-		const confirm = byRole("button", "Confirm: delete");
+		await pick(BETA, "Delete project");
+		const confirm = byRole("button", "Confirm: delete project");
 		confirm.focus();
 		await click(confirm);
 		expect(byRole("dialog").contains(document.activeElement)).toBe(true);
-		expect(document.activeElement).toBe(byRole("button", "Confirm: delete"));
+		expect(document.activeElement).toBe(
+			byRole("button", "Confirm: delete project"),
+		);
 	});
 });
 
@@ -1326,8 +1368,8 @@ function nextState(change?: (view: OwnerApiMemory) => void): OwnerApiMemory {
 
 describe("memory row menu with the events of a real pointer and keyboard", () => {
 	it.each([
-		[BETA, "Delete", "Delete"],
-		[ALPHA, `Withdraw ${ALPHA}`, "Withdraw"],
+		[BETA, "Delete project", "Delete the project"],
+		[ALPHA, `Remove address ${ALPHA}`, "Remove the address"],
 	])(
 		"opens the confirmation of %s > %s, and not the memories of the row",
 		async (path, action, word) => {
@@ -1340,8 +1382,8 @@ describe("memory row menu with the events of a real pointer and keyboard", () =>
 	);
 
 	it.each([
-		[ALPHA, "Suspend"],
-		[BETA, "Resume"],
+		[ALPHA, "Suspend project"],
+		[BETA, "Resume project"],
 	])("sends %s > %s one time, and stays on the list", async (path, action) => {
 		const { server } = await open("Projects");
 		await pointerClick(byRole("menuitem", action, await menuOf(path)));
@@ -1351,7 +1393,7 @@ describe("memory row menu with the events of a real pointer and keyboard", () =>
 
 	it("does the action for Enter on it, and stays on the list", async () => {
 		await open("Projects");
-		await enterKey(byRole("menuitem", "Delete", await menuOf(BETA)));
+		await enterKey(byRole("menuitem", "Delete project", await menuOf(BETA)));
 		expect(location.pathname).toBe("/owner/memory");
 		expect(byRole("dialog")).toBeTruthy();
 	});
@@ -1384,7 +1426,7 @@ describe("memory row menu with the events of a real pointer and keyboard", () =>
 		const menu = await menuOf(ALPHA);
 		// The padding of the menu is the menu element itself.
 		await pointerClick(menu);
-		await press("ArrowDown", byRole("menuitem", "Suspend", menu));
+		await press("ArrowDown", byRole("menuitem", "Suspend project", menu));
 		await pointerClick(byRole("button", `Actions: ${ALPHA}`));
 		expect(seen).toEqual([]);
 		expect(location.pathname).toBe("/owner/memory");
@@ -1417,8 +1459,8 @@ describe("memory row menu with the events of a real pointer and keyboard", () =>
 
 describe("memory row menu while another place changes the state", () => {
 	it.each([
-		[ALPHA, "Suspend", "Resume", 0, "suspended"],
-		[BETA, "Resume", "Suspend", 1, "active"],
+		[ALPHA, "Suspend project", "Resume project", 0, "suspended"],
+		[BETA, "Resume project", "Suspend project", 1, "active"],
 	] as const)(
 		"closes the menu of %s when a poll turns %s into %s, and sends nothing",
 		async (path, shown, other, at, state) => {
@@ -1448,8 +1490,8 @@ describe("memory row menu while another place changes the state", () => {
 	);
 
 	it.each([
-		[ALPHA, "Suspend"],
-		[BETA, "Resume"],
+		[ALPHA, "Suspend project"],
+		[BETA, "Resume project"],
 	])(
 		"closes the menu of %s with %s when a poll brings a new revision, so no action holds a revision that the owner did not read",
 		async (path, action) => {
@@ -1470,8 +1512,8 @@ describe("memory row menu while another place changes the state", () => {
 	);
 
 	it.each([
-		[ALPHA, "Suspend"],
-		[BETA, "Resume"],
+		[ALPHA, "Suspend project"],
+		[BETA, "Resume project"],
 	])(
 		"sends %s > %s at the revision of the open menu, and stops at the refusal of the server",
 		async (path, action) => {
@@ -1484,7 +1526,7 @@ describe("memory row menu while another place changes the state", () => {
 			await click(byRole("menuitem", action, menu));
 			expect(sentRevisions(server)).toEqual([7]);
 			expect(mainText()).toContain(
-				"The memory state changed. Review it and try again.",
+				"The state of agent memory changed. Examine it, then try again.",
 			);
 			expect(allByRole("dialog")).toHaveLength(0);
 		},
@@ -1499,7 +1541,7 @@ describe("memory row menu while another place changes the state", () => {
 		expect(menu.isConnected).toBe(true);
 		expect(
 			allByRole("menuitem", undefined, menu).map((item) => nameOf(item)),
-		).toEqual(["Suspend", `Withdraw ${ALPHA}`]);
+		).toEqual(["Suspend project", `Remove address ${ALPHA}`]);
 	});
 
 	it("moves the focus to the title when a poll removes the row of the open menu", async () => {
@@ -1523,7 +1565,7 @@ describe("memory row menu while another place changes the state", () => {
 		const menu = await menuOf(ALPHA);
 		await press("End", document.activeElement as HTMLElement);
 		expect(document.activeElement).toBe(
-			byRole("menuitem", `Withdraw ${ALPHA}`, menu),
+			byRole("menuitem", `Remove address ${ALPHA}`, menu),
 		);
 		server.onRead("/memory", movedState());
 		await poll();
@@ -1540,29 +1582,29 @@ describe("memory confirmation that a change ended", () => {
 	it("stays ended when the target gets its old facts back, until the owner closes it", async () => {
 		const server = fakeServer();
 		const { poll } = await mount("/owner/memory", { server, pollInterval: 40 });
-		await click(byRole("tab", "Machines"));
-		await pick("Research agent", "Revoke client Research agent");
-		expect(byRole("button", "Confirm: revoke client")).toBeTruthy();
+		await click(byRole("tab", "Agents"));
+		await pick("Research agent", "Remove access of Research agent");
+		expect(byRole("button", "Confirm: remove access")).toBeTruthy();
 		const renamed = memory();
 		const grant = renamed.state.grants[0];
 		if (!grant) throw new Error("The fixture has a grant");
 		grant.client_name = "Another machine";
 		server.onRead("/memory", renamed);
 		await poll();
-		expect(allByRole("button", "Confirm: revoke client")).toHaveLength(0);
+		expect(allByRole("button", "Confirm: remove access")).toHaveLength(0);
 		// The name changes back. The owner did not review the facts again.
 		server.onRead("/memory", memory());
 		await poll();
 		const dialog = byRole("dialog");
-		expect(allByRole("button", "Confirm: revoke client")).toHaveLength(0);
+		expect(allByRole("button", "Confirm: remove access")).toHaveLength(0);
 		expect(textOf(dialog)).toContain(
 			"Close this window, examine the current state, then decide again.",
 		);
 		expect(server.changes).toEqual([]);
 		// A new confirmation is a new review.
 		await click(allByRole("button", "Close", dialog)[0] as HTMLElement);
-		await pick("Research agent", "Revoke client Research agent");
-		await click(byRole("button", "Confirm: revoke client"));
+		await pick("Research agent", "Remove access of Research agent");
+		await click(byRole("button", "Confirm: remove access"));
 		expect(sentRevisions(server)).toEqual([7]);
 	});
 });
@@ -1570,7 +1612,7 @@ describe("memory confirmation that a change ended", () => {
 describe("memory search result", () => {
 	it("shows only the row of general memory for its name, and no empty message", async () => {
 		await open("Projects");
-		await type(byRole("textbox", "Search by project or alias"), "general");
+		await type(byRole("textbox", "Search by project or address"), "general");
 		expect(allByRole("row").map((row) => row.dataset.row)).toEqual(["general"]);
 		expect(mainText()).not.toContain("No project matches this search.");
 	});
@@ -1578,16 +1620,18 @@ describe("memory search result", () => {
 
 describe("memory machines menu", () => {
 	it("holds Revoke in the menu of the row, like a project row", async () => {
-		await open("Machines");
+		await open("Agents");
 		expect(allByRole("button", /^Revoke/)).toHaveLength(0);
 		const button = byRole("button", "Actions: Research agent");
 		expect(button.getAttribute("aria-haspopup")).toBe("menu");
 		const menu = await menuOf("Research agent");
 		expect(
 			allByRole("menuitem", undefined, menu).map((item) => nameOf(item)),
-		).toEqual(["Revoke client Research agent"]);
+		).toEqual(["Remove access of Research agent"]);
 		await pointerClick(byRole("menuitem", undefined, menu));
-		expect(byRole("dialog", "Revoke Research agent?")).toBeTruthy();
+		expect(
+			byRole("dialog", "Remove the access of Research agent?"),
+		).toBeTruthy();
 	});
 });
 
@@ -1602,8 +1646,8 @@ describe("memory section tabs on a phone", () => {
 		try {
 			await mount("/owner/memory?tab=health", { width: 390 });
 			expect(seen).toEqual(["Health"]);
-			await click(byRole("tab", "Machines"));
-			expect(seen).toEqual(["Health", "Machines"]);
+			await click(byRole("tab", "Agents"));
+			expect(seen).toEqual(["Health", "Agents"]);
 		} finally {
 			spy.mockRestore();
 		}

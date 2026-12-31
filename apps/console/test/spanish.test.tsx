@@ -18,7 +18,7 @@ const SCREENS: readonly (readonly [string, readonly string[]])[] = [
 	["/owner/blob-gc", []],
 	[
 		"/owner/memory",
-		["Importación (3)", "Máquinas", "Consulta semántica", "Salud"],
+		["Importación (3)", "Agentes", "Búsqueda por significado", "Salud"],
 	],
 	["/owner/memory?tab=import", []],
 	[`/owner/memory/records?scope=${PROJECT_A}&record=${"1".repeat(32)}`, []],
@@ -100,17 +100,17 @@ describe("Spanish console", () => {
 		},
 	);
 
-	it("uses the word consulta for a recall", async () => {
+	it("uses the word búsqueda for a recall", async () => {
 		document.documentElement.lang = "es";
 		await mount("/owner/memory");
 		for (const tab of allByRole("tab")) {
 			await click(tab);
 			expect(document.body.textContent).not.toMatch(
-				/recuperaci[oó]n|\brecall\b/i,
+				/recuperaci[oó]n|consultas?|\brecall\b/i,
 			);
 		}
-		await click(byRole("tab", "Consulta semántica"));
-		expect(document.body.textContent).toMatch(/consultas? por día/i);
+		await click(byRole("tab", "Búsqueda por significado"));
+		expect(document.body.textContent).toMatch(/búsquedas? por día/i);
 	});
 });
 

@@ -46,8 +46,10 @@ describe("console build", () => {
 		// The tolerant export schemas and the rows for an older service (OAB-127.10) added about 2,500.
 		// The script was then 421,634 characters.
 		// The Overview of OAB-127.13 added about 2,700: the kinds bar with its legend, the short ids and icons of the devices, the short age, the retry of a section, the input watch for the title focus, and their texts in two languages. The requests chart is the code of the Measurements screen, so it added almost nothing.
-		// The script is 424,320 characters, and the bound is that size plus about 780.
-		expect(script.length).toBeLessThan(425_100);
+		// The script was then 424,320 characters.
+		// The plain words of OAB-127.15 added about 12,800: longer sentences that say what the owner does, in two languages, and a help text for each of the 15 diagnostics facts. The code became smaller, because one function now formats each kind of number.
+		// The script is 437,075 characters, and the bound is that size plus about 780.
+		expect(script.length).toBeLessThan(437_860);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {

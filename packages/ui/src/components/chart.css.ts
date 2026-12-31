@@ -59,6 +59,7 @@ export const CHART_CSS = `.vw-help-wrap{position:relative;display:inline-flex;ve
 .vw-bars li{grid-template-columns:minmax(0,1fr) minmax(7ch,auto)}
 .vw-bar-name{grid-column:1/-1}
 .vw-bars li.is-plain .vw-bar-name{grid-column:auto}
+.vw-bars li.is-plain{grid-template-columns:auto minmax(7ch,1fr)}
 .vw-bars--plain li{grid-template-columns:minmax(0,1fr)}
 .vw-chart-tip{min-width:132px;max-width:232px}}
 @media (forced-colors:active){.vw-chart-s1,.vw-chart-s2,.vw-chart-zero{fill:CanvasText}

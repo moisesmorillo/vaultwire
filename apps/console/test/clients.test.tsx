@@ -72,23 +72,23 @@ describe("clients screen", () => {
 		await mount("/owner/clients");
 		expect(byRole("heading", "Connected clients").tagName).toBe("H1");
 		expect(mainText()).toContain(
-			"Manage registered clients and retained grant history.",
+			"A client is a device, an agent or an app that you connected to your vault. Here you remove its access or delete it.",
 		);
 		expect(rows()).toEqual([
 			["Studio laptop client-laptop", "Device", "1", "Active"],
 			["Reading tablet client-tablet", "Device", "1", "Active"],
 			// A client without a name shows its id as the name, one time.
-			["client-phone", "Device", "0", "Revoked"],
+			["client-phone", "Device", "0", "Access removed"],
 			[
 				"Research agent with a long descriptive name client-agent",
 				"Agent",
 				"2",
 				"Active",
 			],
-			["Notes app client-app", "App", "0", "No grants"],
+			["Notes app client-app", "App", "0", "No access"],
 		]);
 		expect(mainText()).toContain(
-			"The counts include old grants that the history keeps. An active grant is a permission that you did not revoke. It does not show that the client is connected now.",
+			"The numbers include old accesses that the history keeps. An active access is a permission that you did not remove. It does not show that the client is connected now.",
 		);
 	});
 
@@ -102,9 +102,9 @@ describe("clients screen", () => {
 			fact.querySelector(".vw-metric-value")?.textContent,
 		]);
 		expect(facts).toEqual([
-			["Active grants", "4"],
-			["Revoked grants", "3"],
-			["Cleanup pending", "1"],
+			["Active accesses", "4"],
+			["Removed accesses", "3"],
+			["Removal not complete", "1"],
 		]);
 		expect(mainText().match(/Totals of this page/g)).toHaveLength(1);
 		expect(mainText()).not.toMatch(/listed/i);
@@ -158,12 +158,12 @@ describe("clients screen", () => {
 		const panel = byRole("dialog", "Studio laptop");
 		const facts = nameOf(panel.querySelector("dl") as Element);
 		expect(facts).toBe(
-			"Client id client-laptop Kind Device Active grants 1 Cleanup pending 0 Registered yesterday · 2026-01-14 12:00 Last seen 1 minute ago · 2026-01-15 11:59",
+			"Client ID client-laptop Kind Device Active accesses 1 Removal not complete 0 Registered yesterday · 2026-01-14 12:00 Last activity 1 minute ago · 2026-01-15 11:59",
 		);
-		expect(byRole("heading", "Client grants", panel)).toBeTruthy();
+		expect(byRole("heading", "Accesses of this client", panel)).toBeTruthy();
 		expect(rows(panel)).toEqual([
-			["grant-live", "2026-01-15 10:00", "Not pending", "Active"],
-			["grant-old", "2026-01-14 12:00", "Pending", "Revoked"],
+			["grant-live", "2026-01-15 10:00", "Not removed", "Active"],
+			["grant-old", "2026-01-14 12:00", "Not complete", "Access removed"],
 		]);
 		expect(byRole("link", "Studio laptop").getAttribute("aria-current")).toBe(
 			"true",
@@ -187,24 +187,24 @@ describe("clients screen", () => {
 		});
 		await mount("/owner/clients/client-app/grants", { server });
 		expect(rows(byRole("dialog"))).toEqual([
-			["grant-done", "1970-01-01 00:00", "Complete", "Revoked"],
+			["grant-done", "1970-01-01 00:00", "Complete", "Access removed"],
 		]);
 		server.onRead("/clients/client-app/grants", {
 			...grants("client-app"),
 			grants: [],
 		});
 		await mount("/owner/clients/client-app/grants", { server });
-		expect(byRole("dialog").textContent).toContain("No grants.");
+		expect(byRole("dialog").textContent).toContain("No accesses.");
 	});
 
 	it("shows a client that the list does not have as unknown, with its grants and no counts", async () => {
 		await mount("/owner/clients/client-gone/grants");
 		const panel = byRole("dialog", "Unknown client");
 		expect(nameOf(panel.querySelector("dl") as Element)).toBe(
-			"Client id client-gone Kind Unknown Active grants Unknown Cleanup pending Unknown",
+			"Client ID client-gone Kind Unknown Active accesses Unknown Removal not complete Unknown",
 		);
 		expect(allByRole("row", undefined, panel)).toHaveLength(2);
-		expect(allByRole("button", "Remove", panel)).toHaveLength(0);
+		expect(allByRole("button", "Delete client", panel)).toHaveLength(0);
 	});
 
 	it("opens the next grant page with the cursor of the server", async () => {
@@ -220,7 +220,7 @@ describe("clients screen", () => {
 		await mount("/owner/clients/client-laptop/grants", { server });
 		await click(byRole("link", "Next page", byRole("dialog")));
 		expect(location.search).toBe("?cursor=g2");
-		expect(byRole("dialog").textContent).toContain("No grants.");
+		expect(byRole("dialog").textContent).toContain("No accesses.");
 	});
 
 	it("renames a client and shows the new data", async () => {
@@ -270,12 +270,12 @@ describe("clients screen", () => {
 
 	it("asks before it revokes a client, and sends nothing on cancel", async () => {
 		const { server } = await mount("/owner/clients/client-laptop/grants");
-		const opener = byRole("button", "Revoke");
+		const opener = byRole("button", "Remove access");
 		opener.focus();
 		await click(opener);
-		const dialog = byRole("dialog", "Revoke Studio laptop?");
+		const dialog = byRole("dialog", "Remove the access of Studio laptop?");
 		expect(dialog.textContent).toContain(
-			"Every grant of this client stops now. The client must ask for access again.",
+			"The client can no longer read or change your vault. To connect again, the client must ask for access and you must approve it.",
 		);
 		await click(byRole("button", "Cancel", dialog));
 		// The details window stays, and the confirmation leaves.
@@ -286,22 +286,22 @@ describe("clients screen", () => {
 
 	it("revokes a client after the confirmation", async () => {
 		const { server } = await mount("/owner/clients/client-laptop/grants");
-		await click(byRole("button", "Revoke"));
-		await click(byRole("button", "Confirm: revoke"));
+		await click(byRole("button", "Remove access"));
+		await click(byRole("button", "Confirm: remove access"));
 		expect(server.changes).toEqual([
 			{ path: "/clients/client-laptop/revoke", body: { generation: 1 } },
 		]);
 		expect(dialogs()).toEqual(["Studio laptop"]);
-		expect(byRole("status", "The client is revoked.")).toBeTruthy();
+		expect(byRole("status", "Access removed.")).toBeTruthy();
 	});
 
 	it("offers Revoke for a revoked client too, because it runs the pending cleanup again", async () => {
 		await mount("/owner/clients/client-phone/grants");
 		const panel = byRole("dialog");
 		expect(panel.textContent).toContain(
-			"Provider cleanup is pending. Select Revoke to run the cleanup again.",
+			"The removal of the access is not complete: the service did not delete the sign-in keys of this client. Select Remove access to try again.",
 		);
-		expect(byRole("button", "Revoke", panel)).toBeTruthy();
+		expect(byRole("button", "Remove access", panel)).toBeTruthy();
 	});
 
 	it("keeps the dialog and says when OAuth cleanup is unavailable", async () => {
@@ -310,31 +310,31 @@ describe("clients screen", () => {
 			refused("oauth_cleanup_unavailable", 503),
 		);
 		await mount("/owner/clients/client-laptop/grants", { server });
-		await click(byRole("button", "Revoke"));
-		await click(byRole("button", "Confirm: revoke"));
-		const dialog = byRole("dialog", "Revoke Studio laptop?");
+		await click(byRole("button", "Remove access"));
+		await click(byRole("button", "Confirm: remove access"));
+		const dialog = byRole("dialog", "Remove the access of Studio laptop?");
 		expect(byRole("alert", undefined, dialog).textContent).toBe(
-			"OAuth cleanup is unavailable. The client was not revoked.",
+			"The service could not remove the access now. The client still has access. Try again in a moment.",
 		);
 	});
 
 	it("offers Remove only for a registered client without active grants", async () => {
 		await mount("/owner/clients/client-laptop/grants");
-		expect(allByRole("button", "Remove")).toHaveLength(0);
+		expect(allByRole("button", "Delete client")).toHaveLength(0);
 		// Generation 0 marks a client that has no registration to remove.
 		await mount("/owner/clients/client-app/grants");
-		expect(allByRole("button", "Remove")).toHaveLength(0);
+		expect(allByRole("button", "Delete client")).toHaveLength(0);
 	});
 
 	it("blocks Remove while provider cleanup is pending and says why", async () => {
 		await mount("/owner/clients/client-phone/grants");
-		const remove = byRole("button", "Remove") as HTMLButtonElement;
+		const remove = byRole("button", "Delete client") as HTMLButtonElement;
 		expect(blocked(remove)).toBe(true);
 		const reason = document.getElementById(
 			remove.getAttribute("aria-describedby") ?? "",
 		);
 		expect(reason?.textContent).toBe(
-			"Complete provider cleanup before removal.",
+			"You cannot delete this client yet. Select Remove access again to complete the removal.",
 		);
 	});
 
@@ -352,17 +352,17 @@ describe("clients screen", () => {
 			next_cursor: null,
 		});
 		await mount("/owner/clients/client-old/grants", { server });
-		await click(byRole("button", "Remove"));
-		const dialog = byRole("dialog", "Remove Old phone?");
+		await click(byRole("button", "Delete client"));
+		const dialog = byRole("dialog", "Delete the client Old phone?");
 		expect(dialog.textContent).toContain(
-			"The client leaves this list. Vault content and the denial of its grants stay.",
+			"The client leaves this list. Your vault does not change, and the client gets no access back.",
 		);
-		await click(byRole("button", "Confirm: remove", dialog));
+		await click(byRole("button", "Confirm: delete client", dialog));
 		expect(server.changes).toEqual([
 			{ path: "/clients/client-old/remove", body: { generation: 1 } },
 		]);
 		expect(location.pathname).toBe("/owner/clients");
-		expect(byRole("status").textContent).toBe("The client is removed.");
+		expect(byRole("status").textContent).toBe("Client deleted.");
 	});
 
 	it("says when the server refuses the removal", async () => {
@@ -377,10 +377,10 @@ describe("clients screen", () => {
 			refused("client_removal_blocked", 409),
 		);
 		await mount("/owner/clients/client-old/grants", { server });
-		await click(byRole("button", "Remove"));
-		await click(byRole("button", "Confirm: remove"));
+		await click(byRole("button", "Delete client"));
+		await click(byRole("button", "Confirm: delete client"));
 		expect(byRole("alert").textContent).toBe(
-			"Client removal needs revocation and complete provider cleanup.",
+			"You cannot delete this client yet. It has access, or the removal of its access is not complete. Select Remove access first.",
 		);
 		expect(location.pathname).toBe("/owner/clients/client-old/grants");
 	});
@@ -390,8 +390,11 @@ describe("clients screen", () => {
 		const held = gate();
 		server.onChange("/clients/client-laptop/revoke", held.answer);
 		await mount("/owner/clients/client-laptop/grants", { server });
-		await click(byRole("button", "Revoke"));
-		const confirm = byRole("button", "Confirm: revoke") as HTMLButtonElement;
+		await click(byRole("button", "Remove access"));
+		const confirm = byRole(
+			"button",
+			"Confirm: remove access",
+		) as HTMLButtonElement;
 		await click(confirm);
 		expect(blocked(confirm)).toBe(true);
 		expect(confirm.textContent).toBe("Working…");
@@ -408,13 +411,13 @@ describe("clients screen", () => {
 			failed({ kind: "offline" }),
 		);
 		await mount("/owner/clients/client-laptop/grants", { server });
-		await click(byRole("button", "Revoke"));
+		await click(byRole("button", "Remove access"));
 		const reads = server.reads.length;
-		await click(byRole("button", "Confirm: revoke"));
+		await click(byRole("button", "Confirm: remove access"));
 		const alert = byRole(
 			"alert",
 			undefined,
-			byRole("dialog", "Revoke Studio laptop?"),
+			byRole("dialog", "Remove the access of Studio laptop?"),
 		).textContent;
 		expect(alert).toContain(
 			"The console did not get the result of this change. The change is possibly complete.",
@@ -430,13 +433,18 @@ describe("clients screen", () => {
 	it("says that nothing changed when the change did not leave the browser", async () => {
 		const server = fakeServer();
 		await mount("/owner/clients/client-laptop/grants", { server });
-		await click(byRole("button", "Revoke"));
+		await click(byRole("button", "Remove access"));
 		server.failAll({ kind: "offline" });
-		await click(byRole("button", "Confirm: revoke"));
+		await click(byRole("button", "Confirm: remove access"));
 		expect(
-			byRole("alert", undefined, byRole("dialog", "Revoke Studio laptop?"))
-				.textContent,
-		).toBe("You are offline. Nothing changed. Try again.");
+			byRole(
+				"alert",
+				undefined,
+				byRole("dialog", "Remove the access of Studio laptop?"),
+			).textContent,
+		).toBe(
+			"You are offline. Nothing changed. Try again when you have a connection.",
+		);
 	});
 
 	it("offers a new sign-in when the session ended before a change", async () => {
@@ -445,8 +453,8 @@ describe("clients screen", () => {
 			failed({ kind: "session" }),
 		);
 		await mount("/owner/clients/client-laptop/grants", { server });
-		await click(byRole("button", "Revoke"));
-		await click(byRole("button", "Confirm: revoke"));
+		await click(byRole("button", "Remove access"));
+		await click(byRole("button", "Confirm: remove access"));
 		const alert = byRole("alert");
 		expect(alert.textContent).toContain("Your session ended.");
 		expect(byRole("button", "Reload and sign in", alert)).toBeTruthy();
@@ -458,8 +466,8 @@ describe("clients screen", () => {
 			refused("brand_new_code", 409, { message: "A new server rule." }),
 		);
 		await mount("/owner/clients/client-laptop/grants", { server });
-		await click(byRole("button", "Revoke"));
-		await click(byRole("button", "Confirm: revoke"));
+		await click(byRole("button", "Remove access"));
+		await click(byRole("button", "Confirm: remove access"));
 		expect(byRole("alert").textContent).toBe("A new server rule.");
 	});
 
@@ -469,7 +477,7 @@ describe("clients screen", () => {
 		await click(byRole("link", "Reading tablet"));
 		const dialog = byRole("dialog", "Reading tablet");
 		expect(dialog.textContent).toContain("client-tablet");
-		expect(byRole("button", "Revoke", dialog)).toBeTruthy();
+		expect(byRole("button", "Remove access", dialog)).toBeTruthy();
 		await click(byRole("button", "Close", dialog));
 		expect(allByRole("dialog")).toHaveLength(0);
 		expect(location.pathname).toBe("/owner/clients");
@@ -483,7 +491,7 @@ describe("clients screen", () => {
 			const dialog = byRole("dialog", "Reading tablet") as HTMLDialogElement;
 			expect(dialog.open).toBe(true);
 			expect(dialog.classList.contains("vw-dialog--detail")).toBe(true);
-			expect(byRole("button", "Revoke", dialog)).toBeTruthy();
+			expect(byRole("button", "Remove access", dialog)).toBeTruthy();
 			expect(document.querySelectorAll("aside.vw-inspector")).toHaveLength(0);
 			// The list stays behind the dialog.
 			expect(byRole("link", "Notes app")).toBeTruthy();
@@ -492,13 +500,13 @@ describe("clients screen", () => {
 
 	it("shows the status of a change inside the open dialog on a phone", async () => {
 		await mount("/owner/clients/client-laptop/grants", { width: 390 });
-		await click(byRole("button", "Revoke"));
-		await click(byRole("button", "Confirm: revoke"));
+		await click(byRole("button", "Remove access"));
+		await click(byRole("button", "Confirm: remove access"));
 		// The details dialog is modal, so a message behind it is not visible.
 		const dialog = byRole("dialog", "Studio laptop");
-		const status = byRole("status", "The client is revoked.", dialog);
+		const status = byRole("status", "Access removed.", dialog);
 		expect(dialog.contains(status)).toBe(true);
-		expect(allByRole("status", "The client is revoked.")).toHaveLength(1);
+		expect(allByRole("status", "Access removed.")).toHaveLength(1);
 	});
 
 	it("does not leave another screen when a removal ends late, and names the client", async () => {
@@ -506,8 +514,8 @@ describe("clients screen", () => {
 		const held = gate();
 		server.onChange("/clients/client-old/remove", held.answer);
 		await mount("/owner/clients/client-old/grants", { server });
-		await click(byRole("button", "Remove"));
-		await click(byRole("button", "Confirm: remove"));
+		await click(byRole("button", "Delete client"));
+		await click(byRole("button", "Confirm: delete client"));
 		// The owner does not wait for the answer.
 		await click(byRole("link", "Backups"));
 		expect(location.pathname).toBe("/owner/exports");
@@ -516,7 +524,7 @@ describe("clients screen", () => {
 		expect(location.pathname).toBe("/owner/exports");
 		expect(byRole("heading", "Backups")).toBeTruthy();
 		expect(byRole("status", /Old phone/).textContent).toBe(
-			"Old phone: The client is removed.",
+			"Old phone: Client deleted.",
 		);
 	});
 
@@ -525,8 +533,8 @@ describe("clients screen", () => {
 		const held = gate();
 		server.onChange("/clients/client-old/remove", held.answer);
 		await mount("/owner/clients/client-old/grants", { server });
-		await click(byRole("button", "Remove"));
-		await click(byRole("button", "Confirm: remove"));
+		await click(byRole("button", "Delete client"));
+		await click(byRole("button", "Confirm: delete client"));
 		await click(byRole("link", "Reading tablet"));
 		held.open({ ok: true });
 		await settle();
@@ -539,8 +547,8 @@ describe("clients screen", () => {
 		const held = gate();
 		server.onChange("/clients/client-laptop/revoke", held.answer);
 		await mount("/owner/clients/client-laptop/grants", { server });
-		await click(byRole("button", "Revoke"));
-		await click(byRole("button", "Confirm: revoke"));
+		await click(byRole("button", "Remove access"));
+		await click(byRole("button", "Confirm: remove access"));
 		await click(byRole("link", "Reading tablet"));
 		held.open(refused("oauth_cleanup_unavailable", 409));
 		await settle();
@@ -548,7 +556,7 @@ describe("clients screen", () => {
 		expect(allByRole("alert", undefined, details)).toHaveLength(0);
 		expect(allByRole("alert")).toHaveLength(0);
 		expect(byRole("status", /Studio laptop/).textContent).toBe(
-			"Studio laptop: the change failed. OAuth cleanup is unavailable. The client was not revoked.",
+			"Studio laptop: the change failed. The service could not remove the access now. The client still has access. Try again in a moment.",
 		);
 		// The owner returns to the first client: the failure belongs there.
 		await click(byRole("link", "Studio laptop"));
@@ -563,8 +571,8 @@ describe("clients screen", () => {
 			server,
 			pollInterval: 40,
 		});
-		await click(byRole("button", "Remove"));
-		expect(byRole("button", "Confirm: remove")).toBeTruthy();
+		await click(byRole("button", "Delete client"));
+		expect(byRole("button", "Confirm: delete client")).toBeTruthy();
 		const active = client({
 			client_id: "client-old",
 			name: "Old phone",
@@ -577,9 +585,9 @@ describe("clients screen", () => {
 			next_cursor: null,
 		});
 		await poll();
-		expect(allByRole("button", "Confirm: remove")).toHaveLength(0);
-		expect(textOf(byRole("dialog", "Remove Old phone?"))).toContain(
-			"The grants of this client changed after this confirmation opened.",
+		expect(allByRole("button", "Confirm: delete client")).toHaveLength(0);
+		expect(textOf(byRole("dialog", "Delete the client Old phone?"))).toContain(
+			"The accesses of this client changed after this confirmation opened.",
 		);
 		expect(server.changes).toEqual([]);
 	});
@@ -590,8 +598,8 @@ describe("clients screen", () => {
 			server,
 			pollInterval: 40,
 		});
-		await click(byRole("button", "Remove"));
-		expect(byRole("dialog", "Remove Old phone?")).toBeTruthy();
+		await click(byRole("button", "Delete client"));
+		expect(byRole("dialog", "Delete the client Old phone?")).toBeTruthy();
 		// The owner removed the client in another tab, and a new client registered with its id.
 		const again = client({
 			client_id: "client-old",
@@ -607,11 +615,11 @@ describe("clients screen", () => {
 		});
 		await poll();
 		// The dialog keeps the name that the owner decided about, and it has no confirm button.
-		const dialog = byRole("dialog", "Remove Old phone?");
-		expect(allByRole("dialog", "Remove New phone?")).toHaveLength(0);
-		expect(allByRole("button", "Confirm: remove")).toHaveLength(0);
+		const dialog = byRole("dialog", "Delete the client Old phone?");
+		expect(allByRole("dialog", "Delete the client New phone?")).toHaveLength(0);
+		expect(allByRole("button", "Confirm: delete client")).toHaveLength(0);
 		expect(textOf(dialog)).toContain(
-			"This client changed after you opened this dialog. Close the dialog and review the client.",
+			"This client changed after you opened this window. Close the window and examine the client again.",
 		);
 		expect(server.changes).toEqual([]);
 	});
@@ -627,8 +635,10 @@ describe("clients screen", () => {
 				server,
 				pollInterval: 40,
 			});
-			await click(byRole("button", "Revoke"));
-			expect(byRole("dialog", "Revoke Studio laptop?")).toBeTruthy();
+			await click(byRole("button", "Remove access"));
+			expect(
+				byRole("dialog", "Remove the access of Studio laptop?"),
+			).toBeTruthy();
 			const next = client(change);
 			server.onRead("/clients", { clients: [next], next_cursor: null });
 			server.onRead("/clients/client-laptop/grants", {
@@ -637,8 +647,10 @@ describe("clients screen", () => {
 				next_cursor: null,
 			});
 			await poll();
-			expect(byRole("dialog", "Revoke Studio laptop?")).toBeTruthy();
-			expect(allByRole("button", "Confirm: revoke")).toHaveLength(0);
+			expect(
+				byRole("dialog", "Remove the access of Studio laptop?"),
+			).toBeTruthy();
+			expect(allByRole("button", "Confirm: remove access")).toHaveLength(0);
 			expect(server.changes).toEqual([]);
 		},
 	);
@@ -649,9 +661,9 @@ describe("clients screen", () => {
 			server,
 			pollInterval: 40,
 		});
-		await click(byRole("button", "Revoke"));
+		await click(byRole("button", "Remove access"));
 		await poll();
-		await click(byRole("button", "Confirm: revoke"));
+		await click(byRole("button", "Confirm: remove access"));
 		expect(server.changes).toEqual([
 			{ path: "/clients/client-laptop/revoke", body: { generation: 1 } },
 		]);
@@ -663,8 +675,8 @@ describe("clients screen", () => {
 			server,
 			pollInterval: 40,
 		});
-		await click(byRole("button", "Revoke"));
-		const confirm = byRole("button", "Confirm: revoke");
+		await click(byRole("button", "Remove access"));
+		const confirm = byRole("button", "Confirm: remove access");
 		const next = client({ generation: 2 });
 		server.onRead("/clients", { clients: [next], next_cursor: null });
 		server.onRead("/clients/client-laptop/grants", {
@@ -683,7 +695,7 @@ describe("clients screen", () => {
 		[
 			"client_changed",
 			412,
-			"The client changed after you read it. Nothing changed. Review the client and decide again.",
+			"The client changed after you read it. Nothing changed. Examine the client and decide again.",
 		],
 		["client_not_found", 404, "The client no longer exists."],
 	])(
@@ -694,12 +706,12 @@ describe("clients screen", () => {
 				refused(code, status),
 			);
 			await mount("/owner/clients/client-laptop/grants", { server });
-			await click(byRole("button", "Revoke"));
+			await click(byRole("button", "Remove access"));
 			const reads = server.reads.length;
-			await click(byRole("button", "Confirm: revoke"));
+			await click(byRole("button", "Confirm: remove access"));
 			// The decision has no object now, so no confirm button stays.
 			expect(dialogs()).toEqual(["Studio laptop"]);
-			expect(allByRole("button", "Confirm: revoke")).toHaveLength(0);
+			expect(allByRole("button", "Confirm: remove access")).toHaveLength(0);
 			expect(byRole("alert").textContent).toBe(text);
 			expect(server.changes).toHaveLength(1);
 			expect(server.reads.slice(reads).sort()).toEqual([
@@ -728,12 +740,12 @@ describe("clients screen", () => {
 		const held = gate();
 		server.onChange("/clients/client-laptop/revoke", held.answer);
 		await mount("/owner/clients/client-laptop/grants", { server });
-		await click(byRole("button", "Revoke"));
-		await click(byRole("button", "Confirm: revoke"));
+		await click(byRole("button", "Remove access"));
+		await click(byRole("button", "Confirm: remove access"));
 		await click(byRole("link", "Reading tablet"));
 		const details = byRole("dialog", "Reading tablet");
 		expect(blocked(byRole("button", "Rename", details))).toBe(true);
-		expect(blocked(byRole("button", "Revoke", details))).toBe(true);
+		expect(blocked(byRole("button", "Remove access", details))).toBe(true);
 		const notice = byRole("status", /Studio laptop/, details);
 		expect(notice.textContent).toBe(
 			"A change of Studio laptop runs now. You can change this client when it ends.",
@@ -753,8 +765,8 @@ describe("clients screen", () => {
 		const read = gate();
 		server.onChange("/clients/client-laptop/revoke", held.answer);
 		await mount("/owner/clients/client-laptop/grants", { server });
-		await click(byRole("button", "Revoke"));
-		await click(byRole("button", "Confirm: revoke"));
+		await click(byRole("button", "Remove access"));
+		await click(byRole("button", "Confirm: remove access"));
 		await click(byRole("link", "Reading tablet"));
 		// No read ends, so no data proves what the change did.
 		server.onRead("/clients", read.answer);
@@ -779,7 +791,7 @@ describe("clients screen", () => {
 		});
 		await mount("/owner/clients/client-gone/grants", { server });
 		// No generation was read, so no revocation can name one.
-		expect(blocked(byRole("button", "Revoke"))).toBe(true);
+		expect(blocked(byRole("button", "Remove access"))).toBe(true);
 	});
 
 	it("does not send a removal again, or say that a revoke is missing, after a refused state", async () => {
@@ -789,14 +801,14 @@ describe("clients screen", () => {
 			refused("csrf_rejected", 403),
 		);
 		await mount("/owner/clients/client-old/grants", { server });
-		await click(byRole("button", "Remove"));
+		await click(byRole("button", "Delete client"));
 		const reads = server.reads.length;
-		await click(byRole("button", "Confirm: remove"));
+		await click(byRole("button", "Confirm: delete client"));
 		expect(server.changes).toHaveLength(1);
 		const alert = byRole(
 			"alert",
 			undefined,
-			byRole("dialog", "Remove Old phone?"),
+			byRole("dialog", "Delete the client Old phone?"),
 		).textContent;
 		expect(alert).toContain("The change is possibly complete.");
 		expect(alert).not.toContain("Nothing changed");
@@ -810,11 +822,13 @@ describe("clients screen", () => {
 			refused("oauth_cleanup_unavailable", 409),
 		);
 		await mount("/owner/clients/client-laptop/grants", { server });
-		await click(byRole("button", "Revoke"));
-		const confirm = byRole("button", "Confirm: revoke");
+		await click(byRole("button", "Remove access"));
+		const confirm = byRole("button", "Confirm: remove access");
 		confirm.focus();
 		await click(confirm);
-		expect(document.activeElement).toBe(byRole("button", "Confirm: revoke"));
+		expect(document.activeElement).toBe(
+			byRole("button", "Confirm: remove access"),
+		);
 		expect(document.activeElement).not.toBe(document.body);
 	});
 
@@ -878,7 +892,7 @@ describe("clients screen", () => {
 			"Notes app client-app",
 			"Aplicación",
 			"0",
-			"Sin concesiones",
+			"Sin acceso",
 		]);
 		await click(byRole("button", "Cambiar nombre"));
 		await click(byRole("button", "Guardar nombre"));

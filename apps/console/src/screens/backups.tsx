@@ -18,7 +18,7 @@ import {
 	formatBytes,
 	formatCompact,
 	formatDateTime,
-	formatElapsed,
+	formatDuration,
 	formatSize,
 } from "@console/format";
 import { useChanges, useLive } from "@console/hooks";
@@ -152,7 +152,7 @@ function runTime(
 	if (run.started_at === null) return null;
 	if (run.finished_at === null && run.state !== "in_progress") return null;
 	const end = run.finished_at === null ? now : Date.parse(run.finished_at);
-	return formatElapsed(translator, end - Date.parse(run.started_at));
+	return formatDuration(translator, end - Date.parse(run.started_at));
 }
 
 /**
