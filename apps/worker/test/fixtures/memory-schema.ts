@@ -14,12 +14,23 @@ export function dropTablesAfterSchema10(storage: DurableObjectStorage): void {
 }
 
 /**
- * Drop the schema-23 hourly measurement history table from an initialized vault, so a test can
- * form an exact schema-22 or older fixture.
+ * Drop the schema-24 history indexes from an initialized vault, so a test can form an exact
+ * schema-23 or older fixture.
+ */
+export function dropHistoryIndexes(storage: DurableObjectStorage): void {
+	storage.sql.exec("DROP INDEX IF EXISTS revisions_at");
+	storage.sql.exec("DROP INDEX IF EXISTS changes_at");
+	storage.sql.exec("DROP INDEX IF EXISTS export_pins_revision");
+}
+
+/**
+ * Drop the schema-23 hourly measurement history table and the schema-24 history indexes from an
+ * initialized vault, so a test can form an exact schema-22 or older fixture.
  */
 export function dropMeasurementHistoryTable(
 	storage: DurableObjectStorage,
 ): void {
+	dropHistoryIndexes(storage);
 	storage.sql.exec("DROP TABLE IF EXISTS measurement_hours");
 }
 

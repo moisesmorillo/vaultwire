@@ -27,6 +27,7 @@ import {
 	selectionOf,
 	sql,
 } from "@worker/test-fixtures/f2-memory-records";
+import { dropHistoryIndexes } from "@worker/test-fixtures/memory-schema";
 import { expect, it } from "vitest";
 
 /** A synthetic import with inert HTML and a URL. */
@@ -180,6 +181,7 @@ it.each(["capture", "stage"])(
 			storage.sql.exec("DELETE FROM memory_registry");
 			storage.sql.exec("UPDATE meta SET value='21' WHERE key='schema_version'");
 			storage.sql.exec("DROP TABLE measurement_hours");
+			dropHistoryIndexes(storage);
 			initializeVaultStorage(storage, crypto.randomUUID.bind(crypto), Date.now);
 		});
 		if (operation === "stage") {

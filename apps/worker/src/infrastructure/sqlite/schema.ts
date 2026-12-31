@@ -22,9 +22,10 @@ import {
  * the owner set (`memory_semantic_budget`). Version 20 adds the local vectors of current memory
  * records (`memory_local_vectors`). Version 21 adds unpublished imports (`memory_import_items`).
  * Version 22 retires the pilot projection without a DDL change. Version 23 adds the hourly
- * measurement history (`measurement_hours`).
+ * measurement history (`measurement_hours`). Version 24 adds the history indexes
+ * (`revisions_at`, `changes_at`, `export_pins_revision`).
  */
-export const SCHEMA_VERSION = 23;
+export const SCHEMA_VERSION = 24;
 
 /** Narrow FTS5 DDL unsupported by the relational model and kept at its engine-specific seam. */
 const FTS_SCHEMA = `CREATE VIRTUAL TABLE files_fts USING fts5(
@@ -139,6 +140,18 @@ const OPERATION_ADMISSIONS_SCHEMA = (() => {
 	);
 })();
 
+/**
+ * Schema 24 creates only three indexes over existing tables: `revisions_at`, `changes_at` and
+ * `export_pins_revision`. Retention and the feed floor read by them, so their work does not grow
+ * with the database.
+ */
+const HISTORY_INDEX_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter(
+	(statement) =>
+		statement.startsWith("CREATE INDEX `revisions_at`") ||
+		statement.startsWith("CREATE INDEX `changes_at`") ||
+		statement.startsWith("CREATE INDEX `export_pins_revision`"),
+);
+
 /** Schema 23 creates only the hourly measurement history table. */
 const MEASUREMENT_HISTORY_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter(
 	(statement) => statement.startsWith("CREATE TABLE `measurement_hours`"),
@@ -178,7 +191,8 @@ const RELATIONAL_SCHEMA_16 = RELATIONAL_CREATE_STATEMENTS.filter(
 		!BUDGET_SCHEMA.includes(statement) &&
 		!LOCAL_VECTOR_SCHEMA.includes(statement) &&
 		!IMPORT_SCHEMA.includes(statement) &&
-		!MEASUREMENT_HISTORY_SCHEMA.includes(statement),
+		!MEASUREMENT_HISTORY_SCHEMA.includes(statement) &&
+		!HISTORY_INDEX_SCHEMA.includes(statement),
 ).map((statement) =>
 	statement === OPERATION_ADMISSIONS_SCHEMA_14
 		? OPERATION_ADMISSIONS_SCHEMA
@@ -235,11 +249,14 @@ const RELATIONAL_SCHEMA_20 = [...RELATIONAL_SCHEMA_19, ...LOCAL_VECTOR_SCHEMA];
 /** Schema 21 adds the unpublished staging rows. Schema 22 has the same DDL. */
 const RELATIONAL_SCHEMA_21 = [...RELATIONAL_SCHEMA_20, ...IMPORT_SCHEMA];
 
-/** Current relational DDL includes the hourly measurement history. */
-const RELATIONAL_SCHEMA = [
+/** Schema 23 adds the hourly measurement history. */
+const RELATIONAL_SCHEMA_23 = [
 	...RELATIONAL_SCHEMA_21,
 	...MEASUREMENT_HISTORY_SCHEMA,
 ];
+
+/** Current relational DDL includes the history indexes. */
+const RELATIONAL_SCHEMA = [...RELATIONAL_SCHEMA_23, ...HISTORY_INDEX_SCHEMA];
 
 /** Relational DDL introduced only by schema 8. */
 const PACKED_EXPORT_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter((statement) =>
@@ -298,7 +315,8 @@ const MEMORY_SCHEMA = RELATIONAL_CREATE_STATEMENTS.filter(
 		!BUDGET_SCHEMA.includes(statement) &&
 		!LOCAL_VECTOR_SCHEMA.includes(statement) &&
 		!IMPORT_SCHEMA.includes(statement) &&
-		!MEASUREMENT_HISTORY_SCHEMA.includes(statement),
+		!MEASUREMENT_HISTORY_SCHEMA.includes(statement) &&
+		!HISTORY_INDEX_SCHEMA.includes(statement),
 );
 
 /**
@@ -316,7 +334,8 @@ const RELATIONAL_SCHEMA_10 = RELATIONAL_CREATE_STATEMENTS.filter(
 		!BUDGET_SCHEMA.includes(statement) &&
 		!LOCAL_VECTOR_SCHEMA.includes(statement) &&
 		!IMPORT_SCHEMA.includes(statement) &&
-		!MEASUREMENT_HISTORY_SCHEMA.includes(statement),
+		!MEASUREMENT_HISTORY_SCHEMA.includes(statement) &&
+		!HISTORY_INDEX_SCHEMA.includes(statement),
 );
 
 /** Schema-7 DDL excludes the later packed-export, blob-GC, and memory objects. */
@@ -395,7 +414,8 @@ const SCHEMA_14 = [
 			!BUDGET_SCHEMA.includes(statement) &&
 			!LOCAL_VECTOR_SCHEMA.includes(statement) &&
 			!IMPORT_SCHEMA.includes(statement) &&
-			!MEASUREMENT_HISTORY_SCHEMA.includes(statement),
+			!MEASUREMENT_HISTORY_SCHEMA.includes(statement) &&
+			!HISTORY_INDEX_SCHEMA.includes(statement),
 	),
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
@@ -460,13 +480,20 @@ const SCHEMA_22 = SCHEMA_21;
 
 /** Schema 23 includes the hourly measurement history table. */
 const SCHEMA_23 = [
+	...RELATIONAL_SCHEMA_23,
+	FTS_SCHEMA,
+	...OWNER_REGISTRY_SCHEMA,
+].join("\n");
+
+/** Schema 24 includes the history indexes. */
+const SCHEMA_24 = [
 	...RELATIONAL_SCHEMA,
 	FTS_SCHEMA,
 	...OWNER_REGISTRY_SCHEMA,
 ].join("\n");
 
 /** Bootstrap DDL for new vaults. */
-export const SCHEMA = SCHEMA_23;
+export const SCHEMA = SCHEMA_24;
 
 /** Platform catalog table used to persist native Durable Object alarm state. */
 const ALARM_METADATA_TABLE = "_cf_METADATA";
@@ -556,7 +583,7 @@ function isCanonicalSafeInteger(value: string, nonNegative: boolean): boolean {
 }
 
 /**
- * Creates a fresh schema-23 vault, upgrades exact schema-6 through schema-22 stores, or validates schema 23.
+ * Creates a fresh schema-24 vault, upgrades exact schema-6 through schema-23 stores, or validates schema 24.
  * Older and unsupported stores fail without repair, replacement, or epoch changes.
  * All DDL and initial metadata writes run synchronously in one Durable SQLite transaction.
  * @param storage - The native storage belonging to this vault Durable Object.
@@ -638,6 +665,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -676,6 +705,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -712,6 +743,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -746,6 +779,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -778,6 +813,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -808,6 +845,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -836,6 +875,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -862,6 +903,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -886,6 +929,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -908,6 +953,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -928,6 +975,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -946,6 +995,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -962,6 +1013,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -976,6 +1029,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -988,6 +1043,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -998,6 +1055,8 @@ export function initializeVaultStorage(
 			upgradeSchema21(tx, now);
 			validateCurrentSchema(tx, SCHEMA_22, "22");
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -1006,6 +1065,16 @@ export function initializeVaultStorage(
 			readAndValidateMetadata(tx, "22");
 			validateExpectedObjects(actualObjects, SCHEMA_22);
 			upgradeSchema22(tx);
+			validateCurrentSchema(tx, SCHEMA_23, "23");
+			upgradeSchema23(tx);
+			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
+			return;
+		}
+		if (version === "23") {
+			rejectUnexpectedCatalogObjects(catalogObjects, tableKinds, SCHEMA_23);
+			readAndValidateMetadata(tx, "23");
+			validateExpectedObjects(actualObjects, SCHEMA_23);
+			upgradeSchema23(tx);
 			validateCurrentSchema(tx, SCHEMA, String(SCHEMA_VERSION));
 			return;
 		}
@@ -1303,6 +1372,18 @@ function upgradeSchema22(tx: VaultTransaction): void {
 	for (const statement of MEASUREMENT_HISTORY_SCHEMA)
 		tx.run(sql.raw(statement));
 	tx.run(sql`UPDATE meta SET value = '23' WHERE key = 'schema_version'`);
+}
+
+/**
+ * Add the three history indexes. SQLite builds each index with one read of its table inside the
+ * version transaction, so the work grows with the stored history. A database that this upgrade
+ * meets was written under the earlier 2 GB limit, which bounds that read. `revisions_at` reads
+ * the whole `revisions` table with its text. Older Workers reject version 24, so recovery is
+ * roll-forward only.
+ */
+function upgradeSchema23(tx: VaultTransaction): void {
+	for (const statement of HISTORY_INDEX_SCHEMA) tx.run(sql.raw(statement));
+	tx.run(sql`UPDATE meta SET value = '24' WHERE key = 'schema_version'`);
 }
 
 /** Validate catalog objects and metadata after one atomic version upgrade. */

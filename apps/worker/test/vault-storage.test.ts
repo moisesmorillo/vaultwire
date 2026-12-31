@@ -88,11 +88,16 @@ describe("Vault SQLite persistence", () => {
 		expect(ftsDdl).toContain(
 			"tokenize = 'trigram case_sensitive 0 remove_diacritics 1'",
 		);
-		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(71);
-		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-1)).toMatch(
+		expect(RELATIONAL_SCHEMA_STATEMENTS).toHaveLength(74);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.slice(-3)).toEqual([
+			"CREATE INDEX `changes_at` ON `changes` (`at`);",
+			"CREATE INDEX `export_pins_revision` ON `export_pins` (`path`,`rev`);",
+			"CREATE INDEX `revisions_at` ON `revisions` (`at`,`path`,`rev`);",
+		]);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-4)).toMatch(
 			/^CREATE TABLE `measurement_hours`/,
 		);
-		expect(RELATIONAL_SCHEMA_STATEMENTS.slice(-4, -1)).toEqual([
+		expect(RELATIONAL_SCHEMA_STATEMENTS.slice(-7, -4)).toEqual([
 			expect.stringMatching(/^CREATE TABLE `memory_import_items`/),
 			expect.stringMatching(
 				/^CREATE UNIQUE INDEX `memory_import_items_project_fingerprint`/,
@@ -101,24 +106,24 @@ describe("Vault SQLite persistence", () => {
 				/^CREATE INDEX `memory_import_items_grant_created`/,
 			),
 		]);
-		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-16)).toBe(routeStatement);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-19)).toBe(routeStatement);
 		expect(
-			RELATIONAL_SCHEMA_STATEMENTS.slice(-15, -11).every((statement) =>
+			RELATIONAL_SCHEMA_STATEMENTS.slice(-18, -14).every((statement) =>
 				/^CREATE (TABLE|INDEX) `memory_recall_/.test(statement),
 			),
 		).toBe(true);
-		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-11)).toBe(recordsStatement);
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-14)).toBe(recordsStatement);
 		expect(
-			RELATIONAL_SCHEMA_STATEMENTS.slice(-10, -6).every((statement) =>
+			RELATIONAL_SCHEMA_STATEMENTS.slice(-13, -9).every((statement) =>
 				/^CREATE (TABLE|INDEX) `memory_(external_calls|semantic_use)/.test(
 					statement,
 				),
 			),
 		).toBe(true);
-		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-6)).toMatch(
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-9)).toMatch(
 			/^CREATE TABLE `memory_semantic_budget`/,
 		);
-		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-5)).toMatch(
+		expect(RELATIONAL_SCHEMA_STATEMENTS.at(-8)).toMatch(
 			/^CREATE TABLE `memory_local_vectors`/,
 		);
 	});

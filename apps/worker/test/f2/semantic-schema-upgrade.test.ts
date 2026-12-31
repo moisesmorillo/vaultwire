@@ -57,11 +57,11 @@ function freshVault(label: string) {
 
 describe("schema-18 semantic tables", () => {
 	it("creates both tables in a fresh vault at schema 23", async () => {
-		expect(SCHEMA_VERSION).toBe(23);
+		expect(SCHEMA_VERSION).toBe(24);
 		await runInDurableObject(
 			freshVault("semantic-fresh"),
 			(_instance, state) => {
-				expect(metaValue(state.storage, "schema_version")).toBe("23");
+				expect(metaValue(state.storage, "schema_version")).toBe("24");
 				expect(semanticTables(state.storage)).toEqual([
 					"memory_external_calls",
 					"memory_semantic_use",
@@ -98,7 +98,7 @@ describe("schema-18 semantic tables", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "23" } : row,
+						row.key === "schema_version" ? { ...row, value: "24" } : row,
 					),
 				);
 				expect(
