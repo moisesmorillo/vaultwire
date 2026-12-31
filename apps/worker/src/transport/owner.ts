@@ -35,6 +35,10 @@ import {
 	registerOwnerMemoryApiRoutes,
 } from "@worker/transport/owner-api-memory";
 import {
+	type OwnerPreferencesResolver,
+	registerOwnerPreferencesRoutes,
+} from "@worker/transport/owner-api-preferences";
+import {
 	registerOwnerAppRoutes,
 	serveOwnerApp,
 } from "@worker/transport/owner-app";
@@ -196,7 +200,8 @@ function prefersMeasurementHtml(accept: string | null): boolean {
 /**
  * Build the handler of every `/owner` route. Without `resolveMemoryOwner`, or when it gives
  * `null` for a request, the memory API and the memory page URLs answer 404. Without
- * `resolveActivity`, the activity routes answer 503.
+ * `resolveActivity`, the activity routes answer 503. Without `resolvePreferences`, the
+ * preference routes answer 503.
  */
 export function createOwnerHandler(
 	resolveRegistry: OwnerRegistryResolver,
@@ -205,6 +210,7 @@ export function createOwnerHandler(
 	resolveBlobGc?: OwnerBlobGcResolver,
 	resolveMemoryOwner?: OwnerApiMemoryResolver,
 	resolveActivity?: OwnerActivityResolver,
+	resolvePreferences?: OwnerPreferencesResolver,
 ): ExportedHandler<Env> {
 	const app = new Hono<{ Bindings: Env }>();
 	registerOwnerApiRoutes(app, {
@@ -215,6 +221,7 @@ export function createOwnerHandler(
 		activity: resolveActivity,
 	});
 	registerOwnerMeasurementHistoryRoute(app, resolveMeasurements);
+	registerOwnerPreferencesRoutes(app, resolveRegistry, resolvePreferences);
 	if (resolveMemoryOwner)
 		registerOwnerMemoryApiRoutes(app, resolveRegistry, resolveMemoryOwner);
 	// An unknown API route answers in JSON, as each other API route does.

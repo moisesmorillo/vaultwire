@@ -39,6 +39,7 @@ import {
 	type OwnerExportResolver,
 } from "@worker/transport/owner";
 import type { OwnerApiMemoryResolver } from "@worker/transport/owner-api-memory";
+import type { OwnerPreferencesResolver } from "@worker/transport/owner-api-preferences";
 import { withMessagePage } from "@worker/transport/pages/message";
 import { createWorker } from "@worker/transport/worker";
 
@@ -269,6 +270,28 @@ function resolveActivity(
 	};
 }
 
+/**
+ * Expose only the owner preference operations of the configured canonical Vault object. The
+ * Vault checks the subject again before each read and each change.
+ */
+function resolvePreferences(
+	env: Env,
+	_request: Request,
+): ReturnType<OwnerPreferencesResolver> {
+	const stub = env.VAULTS.get(
+		env.VAULTS.idFromName(configuredVaultObjectName(env)),
+	);
+	return {
+		read: async (ownerSubject) =>
+			await stub.readOwnerPreferences({ owner_subject: ownerSubject }),
+		write: async (ownerSubject, change) =>
+			await stub.writeOwnerPreferences({
+				owner_subject: ownerSubject,
+				...change,
+			}),
+	};
+}
+
 /** Select the owner memory operations of the configured Vault, or `null` when memory is off. */
 function resolveMemoryOwner(
 	env: Env,
@@ -318,6 +341,7 @@ function createLocalAuthHandler(): ExportedHandler<Env> {
 		resolveBlobGc,
 		resolveMemoryOwner,
 		resolveActivity,
+		resolvePreferences,
 	);
 	return {
 		/** Route owner pages to verified Access handlers and all other local auth paths to consent. */
