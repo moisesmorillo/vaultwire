@@ -235,7 +235,7 @@ describe("production owner console", () => {
 		expect(confirmed.status).toBe(200);
 		expect(await confirmed.json()).toMatchObject({ phase: "marking" });
 		expect(csrfRegistry.consumeOwnerCsrf).toHaveBeenCalledOnce();
-		expect(collectBlobGc).toHaveBeenCalledWith("synthetic-owner");
+		expect(collectBlobGc).toHaveBeenCalledWith("synthetic-owner", false);
 		const response = await SELF.fetch(
 			"https://service.test/owner/api/v1/clients",
 			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
