@@ -39,6 +39,17 @@ describe("component CSS", () => {
 			expect(declared.has(token), `${token} is an input`).toBe(false);
 	});
 
+	it("breaks a table cell between words, and only an identifier at any character", () => {
+		// `anywhere` lets the table make a column narrower than a word: "Download" became two lines.
+		expect(COMPONENTS_CSS).toContain(
+			".vw-table td{padding:13px 12px;border-top:1px solid var(--vw-hair);vertical-align:middle;overflow-wrap:break-word}",
+		);
+		expect(COMPONENTS_CSS).toContain(
+			".vw-table :is(code,.vw-wrap,.vw-cell-main small){overflow-wrap:anywhere}",
+		);
+		expect(COMPONENTS_CSS).toContain(".vw-table .vw-btn{white-space:nowrap}");
+	});
+
 	it("holds no color literal, so a theme controls every color", () => {
 		expect(COMPONENTS_CSS).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
 		expect(COMPONENTS_CSS).not.toMatch(/\brgba?\(/);
