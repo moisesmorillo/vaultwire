@@ -734,6 +734,25 @@ describe("time zone of the profile", () => {
 		).not.toContain("No time zone has this text.");
 	});
 
+	it("shows the time of an export in the time zone of the owner, below a title without UTC", async () => {
+		const server = fakeServer();
+		servePreferences(server, STORED);
+		await mount("/owner/exports", { server });
+		/** Give the titles of the columns of the table. */
+		const heads = () =>
+			Array.from(document.querySelectorAll("thead th"), textOf);
+		const titles = heads();
+		expect(titles).toContain("Created");
+		expect(titles.join(" ")).not.toContain("UTC");
+		// 11:00 UTC is 16:30 in India.
+		expect(textOf(document.body)).toContain("2026-01-15 16:30");
+		document.documentElement.lang = "es";
+		const spanish = fakeServer();
+		servePreferences(spanish, { ...STORED, language: "es" });
+		await mount("/owner/exports", { server: spanish });
+		expect(heads()).toContain("Creada");
+	});
+
 	it("says that this browser does not know a stored time zone, and shows the device time", async () => {
 		const server = fakeServer();
 		servePreferences(server, { ...STORED, time_zone: "Mars/Olympus_Mons" });

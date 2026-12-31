@@ -1,4 +1,4 @@
-import { DEVICE_TIME_ZONE, formatHour } from "@console/format";
+import { formatHour } from "@console/format";
 import { createTranslator } from "@console/i18n";
 import {
 	type HistoryFill,
@@ -16,7 +16,12 @@ import {
 	settle,
 	textOf,
 } from "@console/test-fixtures/mount";
-import { fakeServer, gate, refused } from "@console/test-fixtures/server";
+import {
+	fakeServer,
+	gate,
+	refused,
+	servePreferences,
+} from "@console/test-fixtures/server";
 import type {
 	MeasurementHistoryHour,
 	MeasurementResponse,
@@ -177,7 +182,7 @@ async function mountCrafted() {
 	const to = historyReads(server.reads)[0]?.to ?? 0;
 	/** Label of the hour that starts `back` hours before the end of the range. */
 	const label = (back: number) =>
-		formatHour(createTranslator("en"), to - back * HOUR, DEVICE_TIME_ZONE).full;
+		formatHour(createTranslator("en"), to - back * HOUR, undefined).full;
 	return { ...mounted, label };
 }
 
@@ -705,6 +710,70 @@ describe("history charts", () => {
 	});
 });
 
+describe("time zone of the measurements", () => {
+	/** Mount the screen with one observed hour, and the time zone that the owner saved. */
+	async function mountZone(zone: string | null) {
+		const server = fakeServer();
+		servePreferences(server, {
+			revision: 4,
+			theme: null,
+			language: "en",
+			time_zone: zone,
+		});
+		server.onRead("/measurements/history", (_body, read) => {
+			const base = historyOf(read, "empty");
+			return { ...base, hours: [hour(base.to - HOUR, 41, 3, null)] };
+		});
+		await mount("/owner/measurements", { server });
+		return { server, to: historyReads(server.reads)[0]?.to ?? 0 };
+	}
+
+	it("shows the hours and the days of the charts in the time zone of the Profile, and says so", async () => {
+		const { to } = await mountZone("Asia/Kolkata");
+		const en = createTranslator("en");
+		expect(mainText()).toContain(
+			"Hours and days show in the time zone of your Profile (Asia/Kolkata).",
+		);
+		expect(mainText()).not.toContain("time zone of this device");
+		const control = reader("Requests by hour");
+		await focus(control);
+		const here = formatHour(en, to - HOUR, "Asia/Kolkata").full;
+		// The device of the test is in UTC, so its label of the same hour is another text.
+		expect(here).not.toBe(formatHour(en, to - HOUR, undefined).full);
+		expect(here).toMatch(/:30$/);
+		expect(control.getAttribute("aria-valuetext")).toBe(
+			`${here}: REST 41, MCP 3, total 44`,
+		);
+	});
+
+	it("uses the time zone of the device for an owner without a saved time zone, and says so", async () => {
+		const { to } = await mountZone(null);
+		expect(mainText()).toContain(
+			"Hours and days show in the time zone of this device.",
+		);
+		const control = reader("Requests by hour");
+		await focus(control);
+		expect(control.getAttribute("aria-valuetext")).toBe(
+			`${formatHour(createTranslator("en"), to - HOUR, undefined).full}: REST 41, MCP 3, total 44`,
+		);
+	});
+
+	it("puts no UTC label beside a time of the time zone of the owner", async () => {
+		await mountZone("Asia/Kolkata");
+		// The time of the last feed request of a client, and the spans of the diagnostics.
+		expect(
+			allByRole("row").some((row) =>
+				textOf(row).includes("last request 2026-01-15 17:29"),
+			),
+		).toBe(true);
+		expect(mainText()).not.toMatch(/\d\d:\d\d UTC to /);
+		// The measured day is a UTC day, and its recorded times are UTC times.
+		expect(mainText()).toContain(
+			"UTC day 2026-01-15. Recorded from 00:01 to 12:00 UTC.",
+		);
+	});
+});
+
 describe("storage", () => {
 	/** Widths of the drawn parts of the storage bars: the track, then the size. */
 	const widths = () =>
@@ -853,7 +922,7 @@ describe("clients of today", () => {
 				"REST 1.2K",
 				"MCP 0",
 				"1.2K",
-				"last request 2026-01-15 11:59 UTC",
+				"last request 2026-01-15 11:59",
 				"5–30 s",
 			],
 			[
@@ -861,7 +930,7 @@ describe("clients of today", () => {
 				"REST 40",
 				"MCP 290",
 				"330",
-				"last request 2026-01-15 11:58 UTC",
+				"last request 2026-01-15 11:58",
 				"Unknown",
 			],
 		]);
@@ -967,13 +1036,13 @@ describe("diagnostics", () => {
 		// It is the last block of the screen.
 		expect(fold.parentElement?.lastElementChild).toBe(fold);
 		expect(pairs("Diagnostics")).toEqual([
-			"Day 2026-01-15 00:00 UTC to 2026-01-15 23:59 UTC",
-			"Recorded 2026-01-15 00:01 UTC to 2026-01-15 12:00 UTC",
+			"Day 2026-01-15 00:00 to 2026-01-15 23:59",
+			"Recorded 2026-01-15 00:01 to 2026-01-15 12:00",
 			"Coverage partial",
 			"Request data observed, fresh",
 			"Latency data observed, fresh",
 			"Latency samples kept 2K of 5K The daily limit removed older samples.",
-			"Sample window 2026-01-15 00:02 UTC to 2026-01-15 11:59 UTC",
+			"Sample window 2026-01-15 00:02 to 2026-01-15 11:59",
 			"Server instance isolate-test The numbers below are of the instance that answered this page. They start again when the instance restarts.",
 			"Read slots 2 in use, 4 free, limit 6",
 			"Longest time of one read 30000 ms",
@@ -993,7 +1062,7 @@ describe("diagnostics", () => {
 		});
 		expect(pairs("Diagnostics").slice(5)).toEqual([
 			"Latency samples kept 2K of 2K The daily limit removed no sample.",
-			"Sample window 2026-01-15 00:02 UTC to 2026-01-15 11:59 UTC",
+			"Sample window 2026-01-15 00:02 to 2026-01-15 11:59",
 			"Server instance Unknown",
 		]);
 	});
