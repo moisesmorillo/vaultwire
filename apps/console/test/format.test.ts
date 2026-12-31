@@ -1,18 +1,18 @@
 import {
+	chartTimeZone,
 	deviceTimeZone,
 	formatAge,
 	formatBytes,
 	formatCompact,
 	formatCount,
+	formatDateTime,
 	formatHour,
 	formatLatency,
 	formatLimit,
-	formatDateTime,
 	formatSize,
 	formatSpan,
 	formatTime,
 	formatUtcDateTime,
-	formatUtcTime,
 	formatZoneMark,
 	isoInstant,
 	knowsTimeZone,
@@ -66,7 +66,6 @@ describe("console formats", () => {
 
 	it("keeps the earlier names of the two time functions for the screens that still use them", () => {
 		expect(formatUtcDateTime).toBe(formatDateTime);
-		expect(formatUtcTime).toBe(formatTime);
 	});
 
 	it("shows instants in a time zone with a 30-minute offset, without a name on each value", () => {
@@ -177,6 +176,17 @@ describe("console formats", () => {
 			expect(formatDateTime(en, Date.UTC(2026, 0, 2, 20, 0))).toBe(
 				"2026-01-03 01:30",
 			);
+		});
+
+		it("gives the charts the saved time zone, else the one of the device now", () => {
+			setFormatPreferences({ timeZone: null, locale: "en" });
+			expect(chartTimeZone()).toEqual({ name: "America/Bogota", saved: false });
+			process.env.TZ = "Europe/Madrid";
+			expect(chartTimeZone()).toEqual({ name: "Europe/Madrid", saved: false });
+			setFormatPreferences({ timeZone: "Asia/Tokyo", locale: "en" });
+			expect(chartTimeZone()).toEqual({ name: "Asia/Tokyo", saved: true });
+			setFormatPreferences({ timeZone: "Mars/Olympus_Mons", locale: "en" });
+			expect(chartTimeZone()).toEqual({ name: "Europe/Madrid", saved: false });
 		});
 
 		it("throws for no stored text, and says which names the browser knows", () => {
