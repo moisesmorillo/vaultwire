@@ -43,6 +43,11 @@ export interface ThemeDefinition {
 	readonly scheme: "dark" | "light";
 	/** One value for each color role. */
 	readonly colors: Readonly<Record<ThemeColorRole, string>>;
+	/**
+	 * Colors of the parts of a divided bar, in the order of the parts. Each becomes the custom
+	 * property `--vw-category-N`, from 1. See `@ui/themes/categories` for the rule.
+	 */
+	readonly categories: readonly string[];
 	/** Two colors of the menu preview swatch: base, then highlight. */
 	readonly swatch: readonly [string, string];
 }

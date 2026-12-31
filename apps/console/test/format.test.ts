@@ -131,6 +131,72 @@ describe("console formats", () => {
 			expect(formatAge(es, now - 25 * hour, now)).toBe("ayer");
 		});
 
+		it("gives the age with short unit names on request", () => {
+			setFormatPreferences({ timeZone: null, locale: "en" });
+			const now = Date.UTC(2026, 0, 15, 12, 0);
+			expect(formatAge(en, now - 2 * 60_000, now, "short")).toBe("2 min. ago");
+			expect(formatAge(es, now - 2 * 60_000, now, "short")).toBe("hace 2 min");
+			expect(formatAge(en, now - 2 * 60_000, now)).toBe("2 minutes ago");
+		});
+
+		it("shortens only the minutes and the hours in the short form, in each language", () => {
+			setFormatPreferences({ timeZone: "UTC", locale: "en" });
+			const now = Date.UTC(2026, 0, 15, 12, 0);
+			const day = 24 * hour;
+			/** The short ages of one language, from one minute to two years. */
+			const ages = (translator: typeof en) =>
+				[
+					60_000,
+					4 * 60_000,
+					hour,
+					5 * hour,
+					day,
+					3 * day,
+					31 * day,
+					335 * day,
+					366 * day,
+					800 * day,
+				].map((distance) =>
+					formatAge(translator, now - distance, now, "short"),
+				);
+			expect(ages(en)).toEqual([
+				"1 min. ago",
+				"4 min. ago",
+				"1 hr. ago",
+				"5 hr. ago",
+				"yesterday",
+				"3 days ago",
+				"last month",
+				"11 months ago",
+				"last year",
+				"2 years ago",
+			]);
+			// The short Spanish form of a month is "m" and of a year is "a". These show in full.
+			expect(ages(es)).toEqual([
+				"hace 1 min",
+				"hace 4 min",
+				"hace 1 h",
+				"hace 5 h",
+				"ayer",
+				"hace 3 días",
+				"el mes pasado",
+				"hace 11 meses",
+				"el año pasado",
+				"hace 2 años",
+			]);
+		});
+
+		it("shows a time after now as now in the short form", () => {
+			setFormatPreferences({ timeZone: "UTC", locale: "en" });
+			const now = Date.UTC(2026, 0, 15, 12, 0);
+			// The clock of a device can be before the clock of the service.
+			expect(formatAge(en, now + 4 * 60_000, now, "short")).toBe("now");
+			expect(formatAge(es, now + 4 * 60_000, now, "short")).toBe("ahora");
+			expect(formatAge(es, now + 3 * 24 * hour, now, "short")).toBe("ahora");
+			// The long form keeps the direction.
+			expect(formatAge(en, now + 4 * 60_000, now)).toBe("in 4 minutes");
+		});
+
 		it("counts calendar days on a 23-hour day", () => {
 			setFormatPreferences({ timeZone: "America/New_York", locale: "en" });
 			// March 8, 2026 has 23 hours in New York. 00:30 on the 9th is 04:30 UTC.

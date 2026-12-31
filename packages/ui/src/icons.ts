@@ -164,10 +164,18 @@ const FORM_ICONS: Readonly<Record<ClientForm, IconName>> = {
 };
 
 /**
+ * Give the icon of a client form, for a surface that shows a form without one client, such as
+ * the legend of a count of clients by form.
+ */
+export function formIcon(form: ClientForm): IconName {
+	return FORM_ICONS[form];
+}
+
+/**
  * Give the icon of a client. Each surface that draws a client uses this one function, so a
  * client has the same icon in a table, in a detail and in the device rings. See
  * {@link clientForm} for the rule.
  */
 export function clientIcon(client: ClientFacts): IconName {
-	return FORM_ICONS[clientForm(client)];
+	return formIcon(clientForm(client));
 }

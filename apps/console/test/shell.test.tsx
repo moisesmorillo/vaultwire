@@ -319,9 +319,9 @@ describe("console frame", () => {
 		await mount("/owner", { server });
 		// The overview does not wait without end: it shows the parts that do not need the session.
 		expect(allByRole("status", "Loading…")).toHaveLength(0);
-		expect(mainText()).toContain("REST requests");
+		expect(mainText()).toContain("Requests by hour");
 		expect(mainText()).toContain(
-			"The console did not read: the state of agent memory",
+			"The console did not read the state of agent memory.",
 		);
 	});
 });

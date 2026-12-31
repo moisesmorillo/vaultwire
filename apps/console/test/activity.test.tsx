@@ -1712,7 +1712,7 @@ describe("latest changes of the overview", () => {
 		await mount("/owner", { server });
 		expect(textOf(section())).toContain("This part did not load.");
 		expect(byRole("heading", "Devices")).toBeTruthy();
-		expect(mainText()).toContain("Requests today");
+		expect(mainText()).toContain("Requests by hour");
 		expect(server.reads).toContain(clients() ? "/clients" : "");
 	});
 
@@ -1722,7 +1722,7 @@ describe("latest changes of the overview", () => {
 		server.onRead("/activity", slow.answer);
 		await mount("/owner", { server });
 		expect(byRole("heading", "Devices")).toBeTruthy();
-		expect(mainText()).toContain("Requests today");
+		expect(mainText()).toContain("Requests by hour");
 		expect(allByRole("list", "Latest changes")).toHaveLength(0);
 		expect(textOf(section())).toContain("Loading");
 		slow.open(activityPage());
@@ -1736,7 +1736,7 @@ describe("latest changes of the overview", () => {
 		await mount("/owner", { server });
 		expect(textOf(section())).toContain("This part did not load.");
 		expect(byRole("heading", "Devices")).toBeTruthy();
-		expect(mainText()).toContain("Requests today");
+		expect(mainText()).toContain("Requests by hour");
 		expect(allByRole("button", "Reload the page")).toHaveLength(0);
 	});
 

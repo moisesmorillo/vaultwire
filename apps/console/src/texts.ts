@@ -134,9 +134,9 @@ export const TEXTS = defineCatalog(
 		"overview.attention": "Needs attention",
 		"overview.attention.none": "Nothing needs attention.",
 		"overview.attention.cleanup.one":
-			"{count} grant waits for provider cleanup on the listed client page.",
+			"{count} revoked access was not removed completely.",
 		"overview.attention.cleanup.other":
-			"{count} grants wait for provider cleanup on the listed client page.",
+			"{count} revoked accesses were not removed completely.",
 		"overview.attention.issues.one": "{count} memory issue is open.",
 		"overview.attention.issues.other": "{count} memory issues are open.",
 		"overview.attention.conflicts.one": "{count} memory conflict is open.",
@@ -149,15 +149,14 @@ export const TEXTS = defineCatalog(
 		"overview.devices": "Devices",
 		"overview.devices.empty":
 			"No device is connected. Connect Obsidian with the Vaultwire plugin.",
-		"overview.devices.lastSeen": "Last seen {time}",
 		"overview.devices.neverSeen": "Not seen yet",
 		"overview.devices.more":
-			"The list shows the devices of the first client page.",
-		"overview.requests": "Requests today",
-		"overview.requests.more": "All measurements",
+			"This list has only the devices among the first {count} clients.",
+		"overview.requests": "Requests",
+		"overview.requests.more": "See all measurements",
 		"overview.clients": "Clients by kind",
 		"overview.clients.manage": "Manage clients",
-		"overview.clients.note": "Counts of the first page of clients.",
+		"overview.clients.note": "Counts of the first {count} clients.",
 		"view.bars": "Bars",
 		"view.compact": "Compact rings",
 		"view.large": "Large rings",
@@ -365,7 +364,6 @@ export const TEXTS = defineCatalog(
 		"measure.window": "UTC day {day}. Recorded from {from} to {to} UTC.",
 		"measure.rest": "REST requests",
 		"measure.mcp": "MCP requests",
-		"measure.lowerBound": "Observed lower bound. {status}, {freshness}.",
 		"measure.requests.help":
 			"Requests that the service counted since 00:00 UTC. The real count can be higher, because a request that the service did not record is not here. This is not a billing number.",
 		"measure.p95": "Sync response time (95 of 100)",
@@ -394,7 +392,7 @@ export const TEXTS = defineCatalog(
 		"measure.chart.requests.6": "Requests for each 6 hours",
 		"measure.chart.requests.24": "Requests by day",
 		"measure.chart.requests.help":
-			"Requests that the service counted in the time of each bar. A place without a bar has no data: the service recorded nothing there. That does not mean zero requests.",
+			"Requests that the service recorded in the time of each bar. The real number can be higher, because the service does not record each request. A place without a bar has no data. That does not mean zero requests.",
 		"measure.chart.latency.1": "Feed answer time by hour",
 		"measure.chart.latency.6": "Feed answer time for each 6 hours",
 		"measure.chart.latency.24": "Feed answer time by day",
@@ -771,15 +769,16 @@ export const TEXTS = defineCatalog(
 		"session.unknown":
 			"The console could not read the service facts, so it does not know if agent memory is on. It tries again by itself.",
 		"overview.unread.none":
-			"No item needs attention in the data that loaded. The console did not read:",
+			"No item needs attention in the data that loaded. The console did not read {list}.",
 		"overview.unread.more":
-			"This list is possibly not complete. The console did not read:",
+			"This list is possibly not complete. The console did not read {list}.",
 		"overview.unread.clients": "the registered clients",
-		"overview.unread.clientPages": "the client pages after the first page",
+		"overview.unread.clientPages": "the clients after the first {count}",
 		"overview.unread.exports": "the backups",
 		"overview.unread.memory": "the state of agent memory",
 		"overview.part.failed": "This part did not load.",
-		"overview.devices.emptyPage": "No device is on the first client page.",
+		"overview.devices.emptyPage":
+			"No device is among the first {count} clients.",
 		"measure.status.observed": "observed",
 		"measure.status.unknown": "unknown",
 		"measure.coverage.partial": "partial",
@@ -938,6 +937,17 @@ export const TEXTS = defineCatalog(
 		"activity.diff.skipped.other": "{count} lines without change",
 		"overview.activity": "Latest changes",
 		"overview.activity.all": "All activity",
+		// Overview charts (OAB-127.13)
+		"overview.requests.sum":
+			"Last 24 hours: {rest} REST and {mcp} MCP requests in the hours with data.",
+		"overview.requests.newest": "The newest hour with data starts at {time}.",
+		"form.laptop": "Computer",
+		"form.phone": "Phone",
+		"form.tablet": "Tablet",
+		"form.device": "Other device",
+		"form.agent": "Agent",
+		"form.app": "App",
+		"form.unknown": "Unknown kind",
 		"common.bytes": "{value} B",
 		"common.kilobytes": "{value} kB",
 		"profile.account": "Account preferences",
@@ -1093,9 +1103,9 @@ export const TEXTS = defineCatalog(
 			"overview.attention": "Requiere atención",
 			"overview.attention.none": "Nada requiere atención.",
 			"overview.attention.cleanup.one":
-				"{count} concesión espera la limpieza del proveedor en la página de clientes listada.",
+				"{count} acceso revocado no se eliminó por completo.",
 			"overview.attention.cleanup.other":
-				"{count} concesiones esperan la limpieza del proveedor en la página de clientes listada.",
+				"{count} accesos revocados no se eliminaron por completo.",
 			"overview.attention.issues.one":
 				"Hay {count} incidencia de memoria abierta.",
 			"overview.attention.issues.other":
@@ -1112,15 +1122,14 @@ export const TEXTS = defineCatalog(
 			"overview.devices": "Dispositivos",
 			"overview.devices.empty":
 				"No hay dispositivos conectados. Conecta Obsidian con el plugin de Vaultwire.",
-			"overview.devices.lastSeen": "Visto por última vez: {time}",
 			"overview.devices.neverSeen": "Aún sin actividad",
 			"overview.devices.more":
-				"La lista muestra los dispositivos de la primera página de clientes.",
-			"overview.requests": "Solicitudes de hoy",
-			"overview.requests.more": "Todas las mediciones",
+				"Esta lista solo tiene los dispositivos de los primeros {count} clientes.",
+			"overview.requests": "Solicitudes",
+			"overview.requests.more": "Ver todas las mediciones",
 			"overview.clients": "Clientes por tipo",
 			"overview.clients.manage": "Administrar clientes",
-			"overview.clients.note": "Conteos de la primera página de clientes.",
+			"overview.clients.note": "Conteos de los primeros {count} clientes.",
 			"view.bars": "Barras",
 			"view.compact": "Anillos compactos",
 			"view.large": "Anillos grandes",
@@ -1329,7 +1338,6 @@ export const TEXTS = defineCatalog(
 			"measure.window": "Día UTC {day}. Registrado de {from} a {to} UTC.",
 			"measure.rest": "Solicitudes REST",
 			"measure.mcp": "Solicitudes MCP",
-			"measure.lowerBound": "Mínimo observado. {status}, {freshness}.",
 			"measure.requests.help":
 				"Solicitudes que el servicio contó desde las 00:00 UTC. El número real puede ser mayor, porque aquí no está una solicitud que el servicio no registró. No es un número de facturación.",
 			"measure.p95": "Respuesta de sincronización (95 de 100)",
@@ -1358,7 +1366,7 @@ export const TEXTS = defineCatalog(
 			"measure.chart.requests.6": "Solicitudes cada 6 horas",
 			"measure.chart.requests.24": "Solicitudes por día",
 			"measure.chart.requests.help":
-				"Solicitudes que el servicio contó en el tiempo de cada barra. Un lugar sin barra no tiene datos: el servicio no registró nada ahí. Eso no significa cero solicitudes.",
+				"Solicitudes que el servicio registró en el tiempo de cada barra. El número real puede ser mayor, porque el servicio no registra cada solicitud. Un lugar sin barra no tiene datos. Eso no significa cero solicitudes.",
 			"measure.chart.latency.1": "Tiempo de respuesta del feed por hora",
 			"measure.chart.latency.6": "Tiempo de respuesta del feed cada 6 horas",
 			"measure.chart.latency.24": "Tiempo de respuesta del feed por día",
@@ -1750,17 +1758,17 @@ export const TEXTS = defineCatalog(
 			"session.unknown":
 				"La consola no pudo leer los datos del servicio, así que no sabe si la memoria de agentes está activa. Lo intenta otra vez por sí sola.",
 			"overview.unread.none":
-				"Nada requiere atención en los datos que cargaron. La consola no leyó:",
+				"Nada requiere atención en los datos que cargaron. La consola no leyó {list}.",
 			"overview.unread.more":
-				"Es posible que esta lista no esté completa. La consola no leyó:",
+				"Es posible que esta lista no esté completa. La consola no leyó {list}.",
 			"overview.unread.clients": "los clientes registrados",
 			"overview.unread.clientPages":
-				"las páginas de clientes después de la primera",
+				"los clientes después de los primeros {count}",
 			"overview.unread.exports": "las copias de seguridad",
 			"overview.unread.memory": "el estado de la memoria de agentes",
 			"overview.part.failed": "Esta parte no cargó.",
 			"overview.devices.emptyPage":
-				"No hay ningún dispositivo en la primera página de clientes.",
+				"No hay ningún dispositivo entre los primeros {count} clientes.",
 			"measure.status.observed": "observado",
 			"measure.status.unknown": "desconocido",
 			"measure.coverage.partial": "parcial",
@@ -1922,6 +1930,17 @@ export const TEXTS = defineCatalog(
 			"activity.diff.skipped.other": "{count} líneas sin cambios",
 			"overview.activity": "Últimos cambios",
 			"overview.activity.all": "Toda la actividad",
+			"overview.requests.sum":
+				"Últimas 24 horas: {rest} solicitudes REST y {mcp} MCP en las horas con datos.",
+			"overview.requests.newest":
+				"La hora más reciente con datos empieza a las {time}.",
+			"form.laptop": "Computadora",
+			"form.phone": "Teléfono",
+			"form.tablet": "Tableta",
+			"form.device": "Otro dispositivo",
+			"form.agent": "Agente",
+			"form.app": "Aplicación",
+			"form.unknown": "Tipo desconocido",
 			"common.bytes": "{value} B",
 			"common.kilobytes": "{value} kB",
 			"profile.account": "Preferencias de la cuenta",

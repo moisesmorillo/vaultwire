@@ -70,6 +70,25 @@ describe.each(SCREENS)("states of %s", (path, read, title) => {
 		const server = fakeServer();
 		server.failAll({ kind: "unexpected", status: 500 });
 		await mount(path, { server });
+		if (path === "/owner") {
+			// Each section of the overview has its own failure and its own retry. The state of
+			// the complete screen is for an ended session, a version difference and no network.
+			expect(allByRole("alert")).toHaveLength(0);
+			// The newest changes and the chart try again by themselves. The parts that come from
+			// the reads of the screen have a control.
+			const notice = allByRole("status").find(
+				(status) =>
+					status.textContent?.includes("This part did not load.") &&
+					status.querySelector("button"),
+			);
+			expect(notice?.textContent).toContain(
+				"The server gave an answer that is not an answer of the console API.",
+			);
+			server.failAll(null);
+			await click(byRole("button", "Try again", notice));
+			expect(document.querySelectorAll(".vw-devices > *").length).toBe(3);
+			return;
+		}
 		const alert = byRole("alert");
 		expect(alert.textContent).toContain("The data did not load");
 		expect(alert.textContent).toContain("Your data did not change.");
@@ -113,9 +132,8 @@ describe.each(SCREENS)("states of %s", (path, read, title) => {
 		const server = fakeServer();
 		// The interval is long, so no automatic load comes between the click and the count.
 		const { poll } = await mount(path, { server, pollInterval: 300 });
-		// Each read of the overview must fail for the state of the complete screen.
-		const reads =
-			path === "/owner" ? ["/clients", "/measurements", "/exports"] : [read];
+		// Without a network no section of the overview can load, so one failed read is enough.
+		const reads = [read];
 		for (const name of reads)
 			server.onRead(name, () => failed({ kind: "offline" }));
 		await poll();

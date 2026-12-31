@@ -1,3 +1,4 @@
+import { DARK_CATEGORY_COLORS } from "@ui/themes/categories";
 import type { ThemeDefinition } from "@ui/themes/registry";
 
 /**
@@ -21,5 +22,6 @@ export const ARGUS: ThemeDefinition = {
 		warning: "#ffc48c",
 		danger: "#ffb5b7",
 	},
+	categories: DARK_CATEGORY_COLORS,
 	swatch: ["#0e4539", "#71eac0"],
 };

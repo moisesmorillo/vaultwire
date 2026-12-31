@@ -1,3 +1,4 @@
+import { DARK_CATEGORY_COLORS } from "@ui/themes/categories";
 import type { ThemeDefinition } from "@ui/themes/registry";
 
 /** Nox: midnight blue with cyan accents. The reference theme of the design. */
@@ -18,5 +19,6 @@ export const NOX: ThemeDefinition = {
 		warning: "#ffc48c",
 		danger: "#ffacae",
 	},
+	categories: DARK_CATEGORY_COLORS,
 	swatch: ["#09324e", "#74ecff"],
 };

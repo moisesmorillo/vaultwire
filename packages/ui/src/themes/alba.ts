@@ -1,3 +1,4 @@
+import { LIGHT_CATEGORY_COLORS } from "@ui/themes/categories";
 import type { ThemeDefinition } from "@ui/themes/registry";
 
 /**
@@ -21,5 +22,6 @@ export const ALBA: ThemeDefinition = {
 		warning: "#81480e",
 		danger: "#98303d",
 	},
+	categories: LIGHT_CATEGORY_COLORS,
 	swatch: ["#f5fcff", "#93cfe6"],
 };

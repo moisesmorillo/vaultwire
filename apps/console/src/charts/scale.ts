@@ -52,6 +52,20 @@ export function historyWindow(
 	return { from: to - hours * hourMs, to };
 }
 
+/**
+ * Give the API path of a read of the last `hours` hours at the time `now`, with or without the
+ * counts of each client. {@link historyWindow} gives the bounds.
+ */
+export function historyPath(
+	hours: number,
+	now: number,
+	hourMs: number,
+	clients: boolean,
+): string {
+	const { from, to } = historyWindow(hours, now, hourMs);
+	return `/measurements/history?from=${from}&to=${to}&clients=${clients ? 1 : 0}`;
+}
+
 /** Feed latency of one hour that has a sample or more. */
 export interface SlotLatency {
 	/** Count of samples of the hour. */
