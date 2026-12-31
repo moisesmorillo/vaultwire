@@ -28,6 +28,8 @@ import type {
 	NoteQueryResponse,
 	OperationDescriptor,
 	OperationIntent,
+	OwnerActivityDetail,
+	OwnerActivityPage,
 	RenameReservation,
 	TextMutationBeginResult,
 	TextMutationIntent,
@@ -113,6 +115,10 @@ import {
 	parseMemoryDeletion,
 } from "@worker/application/memory-owner";
 import type { MemorySemanticPorts } from "@worker/application/memory-semantic";
+import {
+	readOwnerActivityDetail,
+	readOwnerActivityPage,
+} from "@worker/application/owner-activity";
 import type { Env } from "@worker/env";
 import { isMemoryEnabled } from "@worker/infrastructure/auth/oauth";
 import { cloudflareMemorySemantic } from "@worker/infrastructure/cloudflare/memory-semantic";
@@ -134,6 +140,7 @@ import { SqliteMemoryRecall } from "@worker/infrastructure/sqlite/memory-recall"
 import { SqliteMemoryRecords } from "@worker/infrastructure/sqlite/memory-records";
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { SqliteNoteQueryStore } from "@worker/infrastructure/sqlite/note-query";
+import { SqliteOwnerActivity } from "@worker/infrastructure/sqlite/owner-activity";
 import { SqlitePackedExportStore } from "@worker/infrastructure/sqlite/packed-exports";
 import { SqliteReadStore } from "@worker/infrastructure/sqlite/reads";
 import { SqliteRetentionStore } from "@worker/infrastructure/sqlite/retention";
@@ -249,6 +256,8 @@ export class Vault extends DurableObject<Env> {
 	private readonly textStore: SqliteTextStore;
 	private readonly measurementStore: SqliteMeasurementsStore;
 	private readonly measurementGateway: MeasurementGateway;
+	/** Read-only feed and revision storage of the owner activity read. */
+	private readonly ownerActivity: SqliteOwnerActivity;
 	private readonly readStore: SqliteReadStore;
 	private readonly searchStore: SqliteSearchStore;
 	/** Runs structured frontmatter queries over the authoritative `files` table. */
@@ -302,6 +311,7 @@ export class Vault extends DurableObject<Env> {
 		this.memoryOwner = new SqliteMemoryOwner(ctx.storage, Date.now);
 		this.measurementStore = new SqliteMeasurementsStore(ctx.storage);
 		this.measurementGateway = createMeasurementGateway(this.measurementStore);
+		this.ownerActivity = new SqliteOwnerActivity(ctx.storage);
 		this.admissionAuthority = new SqliteAdmissionAuthority(ctx.storage, {
 			now: Date.now,
 			newTicketId: () =>
@@ -1241,6 +1251,36 @@ export class Vault extends DurableObject<Env> {
 		return MeasurementResponseSchema.parse(
 			this.measurementGateway.read(this.measurementStore.readStorage()),
 		);
+	}
+
+	/**
+	 * Read one newest-first page of vault changes for the owner console. It checks the configured
+	 * owner first, and another caller gets `null`, also for an invalid request. `input` is an
+	 * `OwnerActivityPageRequest`, and an invalid one from the owner throws. The read changes no
+	 * row. The result holds note paths, so the caller must not log it.
+	 */
+	async readOwnerActivity(
+		ownerSubject: string,
+		input: unknown,
+	): Promise<OwnerActivityPage | null> {
+		if (!this.isConfiguredOwner(ownerSubject)) return null;
+		await this.initialization;
+		return readOwnerActivityPage(this.ownerActivity, input);
+	}
+
+	/**
+	 * Read one vault change with the texts that its diff needs, for the owner console. It checks
+	 * the configured owner first. Another caller gets `null`, and so does a sequence that the feed
+	 * does not hold. `input` is an `OwnerActivityDetailRequest`, and an invalid one from the owner
+	 * throws. The read changes no row. The result holds note text, so the caller must not log it.
+	 */
+	async readOwnerActivityDetail(
+		ownerSubject: string,
+		input: unknown,
+	): Promise<OwnerActivityDetail | null> {
+		if (!this.isConfiguredOwner(ownerSubject)) return null;
+		await this.initialization;
+		return readOwnerActivityDetail(this.ownerActivity, input);
 	}
 
 	/** Read current epoch metadata after current revocation and operation scope checks. */
