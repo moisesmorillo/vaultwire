@@ -79,14 +79,22 @@ export const TEXTS = defineCatalog(
 		nothingPending: "Nothing needs your attention.",
 		factCapacity: "Capacity",
 		capacityUnknown: "Unknown",
-		capacityUsed: "{used} of {limit} used",
+		capacityOf: "{used} of {limit}",
+		capacityDatabase: "Notes and history",
+		capacityAttachments: "Attachments",
+		capacityFiles: "Files",
+		capacityLimitsSource: "The server sets these limits.",
+		capacityNoteStorageHigh: "Storage is almost full.",
+		capacityNoteHistoryReduced: "The server removed old history to save space.",
+		capacityNoteAttachmentsHigh: "Attachments use a lot of storage.",
+		capacityNoteLimitReached:
+			"The vault reached a limit. The server accepts only deletions.",
 		sizeMegabytes: "{value} MB",
 		sizeGigabytes: "{value} GB",
 		sizeUnderTenthMb: "less than 0.1 MB",
-		factServerFiles: "Server files",
-		serverFiles: "{live} live, {deleted} deleted",
-		factLastSuccess: "Last successful sync (UTC)",
-		factLastFailure: "Last sync failure (UTC)",
+		factDeletedFiles: "Deleted files on the server",
+		factLastSuccess: "Last successful sync",
+		factLastFailure: "Last sync failure",
 		capacityWarning: "Server capacity warning: {code}",
 		requestFailed: "Sync request failed. {details}.",
 		transportNetwork: "network",
@@ -351,14 +359,23 @@ export const TEXTS = defineCatalog(
 			nothingPending: "Nada requiere tu atención.",
 			factCapacity: "Capacidad",
 			capacityUnknown: "Desconocida",
-			capacityUsed: "{used} de {limit} usados",
+			capacityOf: "{used} de {limit}",
+			capacityDatabase: "Notas e historial",
+			capacityAttachments: "Adjuntos",
+			capacityFiles: "Archivos",
+			capacityLimitsSource: "El servidor fija estos límites.",
+			capacityNoteStorageHigh: "El almacenamiento está casi lleno.",
+			capacityNoteHistoryReduced:
+				"El servidor eliminó historial antiguo para ahorrar espacio.",
+			capacityNoteAttachmentsHigh: "Los adjuntos usan mucho almacenamiento.",
+			capacityNoteLimitReached:
+				"La bóveda llegó a un límite. El servidor solo acepta eliminaciones.",
 			sizeMegabytes: "{value} MB",
 			sizeGigabytes: "{value} GB",
 			sizeUnderTenthMb: "menos de 0,1 MB",
-			factServerFiles: "Archivos en el servidor",
-			serverFiles: "Activos: {live}. Eliminados: {deleted}.",
-			factLastSuccess: "Última sincronización correcta (UTC)",
-			factLastFailure: "Último fallo de sincronización (UTC)",
+			factDeletedFiles: "Archivos eliminados en el servidor",
+			factLastSuccess: "Última sincronización correcta",
+			factLastFailure: "Último fallo de sincronización",
 			capacityWarning: "Aviso de capacidad del servidor: {code}",
 			requestFailed: "Falló la solicitud de sincronización. {details}.",
 			transportNetwork: "Error de red",
@@ -645,6 +662,14 @@ export interface PluginText {
 	 * {@link SIZE_FLOOR_BYTES} gives a bound, not a number.
 	 */
 	size(bytes: number): string;
+	/**
+	 * Tells how long before `now` the time `at` was, in the words of the language: "now" below
+	 * one minute, then whole minutes, hours or days, rounded down. Both values are epoch
+	 * milliseconds. A time after `now`, as a device clock that runs behind gives, shows as "now".
+	 */
+	relativeTime(at: number, now: number): string;
+	/** Shows one time in epoch milliseconds as a date and a time of the device time zone. */
+	dateTime(at: number): string;
 }
 
 /** Smallest byte count that shows as a number. Below it, the text is "less than 0.1 MB". */
@@ -652,6 +677,15 @@ const SIZE_FLOOR_BYTES = 100_000;
 
 /** Bytes in one decimal megabyte. */
 const MEGABYTE = 1_000_000;
+
+/** Milliseconds in one minute. */
+const MINUTE_MS = 60_000;
+
+/** Milliseconds in one hour. */
+const HOUR_MS = 60 * MINUTE_MS;
+
+/** Milliseconds in one day of 24 hours. */
+const DAY_MS = 24 * HOUR_MS;
 
 /**
  * Makes the texts of one language. Each result is plain text. Put it in a text node or in a
@@ -661,6 +695,11 @@ const MEGABYTE = 1_000_000;
 export function createPluginText(locale: LocaleId): PluginText {
 	const numbers = new Intl.NumberFormat(locale);
 	const decimals = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+	const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+	const dates = new Intl.DateTimeFormat(locale, {
+		dateStyle: "medium",
+		timeStyle: "medium",
+	});
 	return {
 		locale,
 		t: (key, values) => translate(TEXTS, locale, key, values),
@@ -694,5 +733,15 @@ export function createPluginText(locale: LocaleId): PluginText {
 						value: decimals.format(megabytes / 1_000),
 					});
 		},
+		relativeTime: (at, now) => {
+			const elapsed = Math.max(0, now - at);
+			if (elapsed < MINUTE_MS) return relative.format(0, "second");
+			if (elapsed < HOUR_MS)
+				return relative.format(-Math.floor(elapsed / MINUTE_MS), "minute");
+			if (elapsed < DAY_MS)
+				return relative.format(-Math.floor(elapsed / HOUR_MS), "hour");
+			return relative.format(-Math.floor(elapsed / DAY_MS), "day");
+		},
+		dateTime: (at) => dates.format(at),
 	};
 }

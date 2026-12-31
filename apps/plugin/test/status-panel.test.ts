@@ -411,8 +411,11 @@ describe("SyncStatusPanel", () => {
 		expect(rendered).toContain("4xx");
 		expect(rendered).toContain("admission_limited");
 		expect(rendered).toContain("retry in 30 s");
-		expect(rendered).toContain("2026-11-09T12:00:00.000Z");
-		expect(rendered).toContain("2026-11-09T11:59:00.000Z");
+		expect(
+			container
+				.querySelectorAll("time")
+				.map((time) => time.getAttribute("datetime")),
+		).toEqual(["2026-11-09T11:59:00.000Z", "2026-11-09T12:00:00.000Z"]);
 		expect(rendered).not.toContain("Service measurements");
 	});
 
@@ -682,8 +685,16 @@ describe("SyncStatusPanel", () => {
 		await controller.syncNow();
 		const recovered = render();
 		expect(recovered.failure).toBeNull();
-		expect(recovered.capacity).toEqual({ used: 512, limit: 2_000_000_000 });
-		expect(fact(container, "Capacity")).toBe("less than 0.1 MB of 2 GB used");
+		expect(recovered.capacity).toEqual({
+			used: 512,
+			limit: 2_000_000_000,
+			attachmentBytes: 0,
+			fileLimit: 10_000,
+		});
+		expect(
+			capacityLine(container, "database")?.querySelector(".vw-capacity-value")
+				?.textContent,
+		).toBe("less than 0.1 MB of 2 GB");
 		expect(container.texts().some((text) => text.includes("retry in"))).toBe(
 			false,
 		);
@@ -838,11 +849,13 @@ describe("SyncStatusPanel", () => {
 		);
 		panel.render(container as unknown as HTMLElement, {
 			...makeStatus(),
-			capacity: { used: 512, limit: 4096 },
+			capacity: { used: 512, limit: 4096, attachmentBytes: 0, fileLimit: 7 },
 		});
-		expect(fact(container, "Capacity")).toBe(
-			"less than 0.1 MB of less than 0.1 MB used",
-		);
+		expect(fact(container, "Capacity")).toBeUndefined();
+		expect(
+			capacityLine(container, "database")?.querySelector(".vw-capacity-value")
+				?.textContent,
+		).toBe("less than 0.1 MB of less than 0.1 MB");
 	});
 });
 
@@ -896,7 +909,7 @@ describe("SyncStatusPanel contract", () => {
 			},
 		);
 		const rendered = container.texts().join("\n");
-		expect(fact(container, "Server files")).toBe("12 live, 3 deleted");
+		expect(fact(container, "Deleted files on the server")).toBe("3");
 		expect(rendered).toContain("Server capacity warning: storage_high");
 		expect(rendered).toContain("Server capacity warning: history_reduced");
 		expect(rendered).toContain(
@@ -1295,7 +1308,12 @@ describe("SyncStatusPanel contract", () => {
 		const status: SyncStatusProjection = {
 			...makeStatus(),
 			state: "attention",
-			capacity: { used: 1_234_567, limit: 2_000_000_000 },
+			capacity: {
+				used: 1_234_567,
+				limit: 2_000_000_000,
+				attachmentBytes: 0,
+				fileLimit: 10_000,
+			},
 			attention: [
 				{
 					key: getAttentionKey({
@@ -1327,7 +1345,10 @@ describe("SyncStatusPanel contract", () => {
 		expect(itemLines(container, "notas/b.md")).toEqual([
 			"conflict_unknown_code",
 		]);
-		expect(fact(container, "Capacidad")).toBe("1,2 MB de 2 GB usados");
+		expect(
+			capacityLine(container, "database")?.querySelector(".vw-capacity-value")
+				?.textContent,
+		).toBe("1,2 MB de 2 GB");
 		container
 			.findButton(
 				"Descartar notas/a.md: El texto local entró en conflicto con una versión remota más reciente",
@@ -1587,9 +1608,7 @@ describe("SyncStatusPanel contract", () => {
 		expect(itemLines(container, "notas/b.md")).toEqual([
 			"Falló la aplicación remota y necesita recuperación",
 		]);
-		expect(fact(container, "Archivos en el servidor")).toBe(
-			"Activos: 1. Eliminados: 1.",
-		);
+		expect(fact(container, "Archivos eliminados en el servidor")).toBe("1");
 		panel.render(container as unknown as HTMLElement, {
 			...makeStatus(),
 			failure: {
@@ -1601,5 +1620,318 @@ describe("SyncStatusPanel contract", () => {
 		expect(container.texts()).toContain(
 			"Falló la solicitud de sincronización. 4xx. admission_limited. reintento en 30 s.",
 		);
+	});
+});
+
+/** One capacity line of the panel by its kind, or null when the panel does not show it. */
+function capacityLine(
+	container: FakeElement,
+	kind: "database" | "attachments" | "files",
+): FakeElement | null {
+	return container.querySelector(`li[data-capacity="${kind}"]`);
+}
+
+/**
+ * Label, value, bar and state of one capacity line, as the owner sees them. The bar is a
+ * `progress` element, so the browser draws the width from its `value` and `max` attributes.
+ */
+function readCapacityLine(line: FakeElement | null) {
+	const bar = line?.querySelector("progress.vw-capacity-bar");
+	return {
+		label: line?.querySelector(".vw-capacity-label")?.textContent,
+		value: line?.querySelector(".vw-capacity-value")?.textContent,
+		bar: bar
+			? `${bar.getAttribute("value")} of ${bar.getAttribute("max")}`
+			: null,
+		barHidden: bar ? bar.getAttribute("aria-hidden") : null,
+		warning: line?.classList.contains("is-warning") ?? false,
+		danger: line?.classList.contains("is-danger") ?? false,
+		notes: line
+			?.querySelectorAll(".vw-capacity-note")
+			.map((note) => note.textContent),
+	};
+}
+
+/** Builds a status with a server summary of the given database limit and file limit. */
+function makeCapacityStatus(
+	limit: number,
+	fileLimit: number,
+	capacityWarnings: string[] = [],
+): SyncStatusProjection {
+	return {
+		...makeStatus(),
+		state: "settled",
+		capacity: {
+			used: 1_000_000_000,
+			limit,
+			attachmentBytes: 34_500_000,
+			fileLimit,
+		},
+		counts: { live: 312, deleted: 3 },
+		capacityWarnings,
+	};
+}
+
+describe("SyncStatusPanel capacity and last sync", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		resetFakeDocument();
+	});
+
+	it("renders three capacity lines from a 2 GB server summary", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		new SyncStatusPanel(makeActions()).render(
+			container as unknown as HTMLElement,
+			makeCapacityStatus(2_000_000_000, 10_000),
+		);
+
+		expect(readCapacityLine(capacityLine(container, "database"))).toEqual({
+			label: "Notes and history",
+			value: "1 GB of 2 GB",
+			bar: "1000000000 of 2000000000",
+			barHidden: "true",
+			warning: false,
+			danger: false,
+			notes: [],
+		});
+		expect(readCapacityLine(capacityLine(container, "attachments"))).toEqual({
+			label: "Attachments",
+			value: "34.5 MB",
+			bar: null,
+			barHidden: null,
+			warning: false,
+			danger: false,
+			notes: [],
+		});
+		expect(readCapacityLine(capacityLine(container, "files"))).toEqual({
+			label: "Files",
+			value: "312 of 10,000",
+			bar: "312 of 10000",
+			barHidden: "true",
+			warning: false,
+			danger: false,
+			notes: [],
+		});
+		expect(container.texts()).toContain("The server sets these limits.");
+		expect(fact(container, "Deleted files on the server")).toBe("3");
+		expect(fact(container, "Capacity")).toBeUndefined();
+	});
+
+	it("takes each limit from a 9 GB server summary", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		new SyncStatusPanel(makeActions()).render(
+			container as unknown as HTMLElement,
+			makeCapacityStatus(9_000_000_000, 50_000),
+		);
+
+		const database = readCapacityLine(capacityLine(container, "database"));
+		expect(database.value).toBe("1 GB of 9 GB");
+		expect(database.bar).toBe("1000000000 of 9000000000");
+		const files = readCapacityLine(capacityLine(container, "files"));
+		expect(files.value).toBe("312 of 50,000");
+		expect(files.bar).toBe("312 of 50000");
+	});
+
+	it("keeps a bar inside its track for a use above the limit and for zero use", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const panel = new SyncStatusPanel(makeActions());
+		panel.render(container as unknown as HTMLElement, {
+			...makeCapacityStatus(2_000_000_000, 10_000),
+			capacity: {
+				used: 2_500_000_000,
+				limit: 2_000_000_000,
+				attachmentBytes: 0,
+				fileLimit: 10_000,
+			},
+			counts: { live: 0, deleted: 0 },
+		});
+
+		const database = readCapacityLine(capacityLine(container, "database"));
+		expect(database.bar).toBe("2000000000 of 2000000000");
+		expect(database.value).toBe("2.5 GB of 2 GB");
+		const files = readCapacityLine(capacityLine(container, "files"));
+		expect(files.bar).toBe("0 of 10000");
+		expect(files.value).toBe("0 of 10,000");
+	});
+
+	it("shows the placeholder and no capacity line without a server summary", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		new SyncStatusPanel(makeActions()).render(
+			container as unknown as HTMLElement,
+			makeStatus(),
+		);
+
+		expect(fact(container, "Capacity")).toBe("Unknown");
+		expect(container.querySelectorAll("li[data-capacity]")).toEqual([]);
+		expect(container.texts()).not.toContain("The server sets these limits.");
+	});
+
+	it("sets the warning state of a line only from the server attention codes", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const panel = new SyncStatusPanel(makeActions());
+		/** Renders one summary with the given codes and reads the three lines. */
+		const lines = (codes: string[], used = 1_000_000_000) => {
+			panel.render(container as unknown as HTMLElement, {
+				...makeCapacityStatus(2_000_000_000, 10_000, codes),
+				capacity: {
+					used,
+					limit: 2_000_000_000,
+					attachmentBytes: 34_500_000,
+					fileLimit: 10_000,
+				},
+			});
+			return {
+				database: readCapacityLine(capacityLine(container, "database")),
+				attachments: readCapacityLine(capacityLine(container, "attachments")),
+				files: readCapacityLine(capacityLine(container, "files")),
+			};
+		};
+
+		// A nearly full database without a server code stays in the normal state.
+		const quiet = lines([], 1_999_999_999);
+		expect(quiet.database.warning).toBe(false);
+		expect(quiet.database.danger).toBe(false);
+
+		// The server code sets the state, also for a low use.
+		const high = lines(["storage_high"], 1);
+		expect(high.database.warning).toBe(true);
+		expect(high.database.notes).toEqual(["Storage is almost full."]);
+		expect(high.files.warning).toBe(false);
+		expect(high.attachments.warning).toBe(false);
+
+		const reduced = lines(["history_reduced"]);
+		expect(reduced.database.warning).toBe(true);
+		expect(reduced.database.notes).toEqual([
+			"The server removed old history to save space.",
+		]);
+
+		const blobs = lines(["blob_storage_high"]);
+		expect(blobs.attachments.warning).toBe(true);
+		expect(blobs.attachments.notes).toEqual([
+			"Attachments use a lot of storage.",
+		]);
+		expect(blobs.database.warning).toBe(false);
+
+		const full = lines(["storage_high", "capacity_exceeded"]);
+		expect(full.database.danger).toBe(true);
+		expect(full.database.warning).toBe(false);
+		expect(full.files.danger).toBe(true);
+		expect(full.attachments.danger).toBe(false);
+		expect(full.database.notes).toEqual(["Storage is almost full."]);
+		expect(container.texts()).toContain(
+			"The vault reached a limit. The server accepts only deletions.",
+		);
+
+		const unknown = lines(["future_code"]);
+		expect(unknown.database.warning).toBe(false);
+		expect(unknown.files.warning).toBe(false);
+		expect(unknown.attachments.warning).toBe(false);
+	});
+
+	it("renders the capacity lines and the times in Spanish", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const now = Date.parse("2026-11-09T12:03:10.000Z");
+		new SyncStatusPanel(
+			makeActions(),
+			createPluginText("es"),
+			() => now,
+		).render(container as unknown as HTMLElement, {
+			...makeCapacityStatus(9_000_000_000, 10_000, ["storage_high"]),
+			capacity: {
+				used: 12_400_000,
+				limit: 9_000_000_000,
+				attachmentBytes: 0,
+				fileLimit: 10_000,
+			},
+			lastSuccessAt: "2026-11-09T12:00:00.000Z",
+		});
+
+		const database = readCapacityLine(capacityLine(container, "database"));
+		expect(database.label).toBe("Notas e historial");
+		expect(database.value).toBe("12,4 MB de 9 GB");
+		expect(database.bar).toBe("12400000 of 9000000000");
+		expect(database.notes).toEqual(["El almacenamiento está casi lleno."]);
+		expect(readCapacityLine(capacityLine(container, "attachments")).label).toBe(
+			"Adjuntos",
+		);
+		expect(readCapacityLine(capacityLine(container, "files")).value).toBe(
+			"312 de 10.000",
+		);
+		expect(container.querySelector("time")?.textContent).toBe("hace 3 minutos");
+		expect(fact(container, "Última sincronización correcta")).toContain(
+			"hace 3 minutos",
+		);
+	});
+
+	it("shows the last sync as a relative time that follows the clock", () => {
+		vi.stubGlobal("document", fakeDocument);
+		const container = new FakeElement("div");
+		const success = "2026-11-09T12:00:00.000Z";
+		const failure = "2026-11-09T11:00:00.000Z";
+		const clock = { now: Date.parse("2026-11-09T12:00:20.000Z") };
+		const panel = new SyncStatusPanel(
+			makeActions(),
+			createPluginText("en"),
+			() => clock.now,
+		);
+		panel.render(container as unknown as HTMLElement, {
+			...makeStatus(),
+			lastSuccessAt: success,
+			lastFailureAt: failure,
+		});
+		/** The two time elements of the panel: last success, then last failure. */
+		const times = () => container.querySelectorAll("time");
+		const exact = new Intl.DateTimeFormat("en", {
+			dateStyle: "medium",
+			timeStyle: "medium",
+		});
+
+		expect(times().map((time) => time.getAttribute("datetime"))).toEqual([
+			success,
+			failure,
+		]);
+		expect(times().map((time) => time.textContent)).toEqual([
+			"now",
+			"1 hour ago",
+		]);
+		expect(
+			container
+				.querySelectorAll(".vw-time-exact")
+				.map((line) => line.textContent),
+		).toEqual([
+			exact.format(new Date(success)),
+			exact.format(new Date(failure)),
+		]);
+		expect(fact(container, "Last successful sync")).toContain("now");
+
+		// The clock moves. The same elements get the new text, without a new render.
+		const [successTime] = times();
+		clock.now = Date.parse("2026-11-09T12:03:05.000Z");
+		panel.refreshTimes();
+		expect(times()[0]).toBe(successTime);
+		expect(times().map((time) => time.textContent)).toEqual([
+			"3 minutes ago",
+			"1 hour ago",
+		]);
+		clock.now = Date.parse("2026-11-09T14:30:00.000Z");
+		panel.refreshTimes();
+		expect(times().map((time) => time.textContent)).toEqual([
+			"2 hours ago",
+			"3 hours ago",
+		]);
+		clock.now = Date.parse("2026-11-12T12:00:00.000Z");
+		panel.refreshTimes();
+		expect(times()[0]?.textContent).toBe("3 days ago");
+
+		// A device clock behind the sync time never shows a future time.
+		clock.now = Date.parse("2026-11-09T11:59:00.000Z");
+		panel.refreshTimes();
+		expect(times()[0]?.textContent).toBe("now");
 	});
 });

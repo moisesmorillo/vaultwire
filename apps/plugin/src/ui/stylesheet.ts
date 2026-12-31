@@ -28,8 +28,10 @@ export const OBSIDIAN_HOST_TOKENS = [
 ].join(";");
 
 /**
- * Rules of the parts that only the plugin has: tab panels, the sync sections, the file lists and
- * the item rows. They hold no selector of the scope. {@link renderPluginStylesheet} scopes them.
+ * Rules of the parts that only the plugin has: tab panels, the sync sections, the capacity
+ * lines, the file lists and the item rows. A capacity value and a time never wrap, so no line
+ * break falls inside a number. A capacity bar is a `progress` element. Its fill takes the text
+ * color of the bar, so one rule for each state colors it in each engine. They hold no selector of the scope. {@link renderPluginStylesheet} scopes them.
  * They read colors only through the tokens.
  */
 const PLUGIN_PARTS_CSS = `.vw-plug-title{margin:0 0 4px}
@@ -47,6 +49,21 @@ const PLUGIN_PARTS_CSS = `.vw-plug-title{margin:0 0 4px}
 .vw-item .vw-actions{margin:0;gap:8px;flex-wrap:wrap}
 .vw-plug .vw-facts{margin:8px 0 0}
 .vw-plug .vw-facts dd{font-variant-numeric:tabular-nums}
+.vw-capacity{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:14px}
+.vw-capacity-line{display:grid;gap:6px;margin:0;padding:0}
+.vw-capacity-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 16px;font-size:var(--vw-text-sm)}
+.vw-capacity-label{color:var(--vw-fg)}
+.vw-capacity-value{color:var(--vw-muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.vw-capacity-bar{appearance:none;-webkit-appearance:none;display:block;width:100%;height:6px;border:0;border-radius:3px;background:var(--vw-hair);color:var(--vw-accent);overflow:hidden}
+.vw-capacity-bar::-webkit-progress-bar{background:transparent}
+.vw-capacity-bar::-webkit-progress-value{background:currentColor;border-radius:3px}
+.vw-capacity-bar::-moz-progress-bar{background:currentColor;border-radius:3px}
+.vw-capacity-line.is-warning .vw-capacity-bar{color:var(--vw-warning)}
+.vw-capacity-line.is-danger .vw-capacity-bar{color:var(--vw-danger)}
+.vw-capacity-note{color:var(--vw-fg);font-size:var(--vw-text-sm);line-height:1.5}
+.vw-capacity-source{margin:10px 0 0;color:var(--vw-muted);font-size:var(--vw-text-sm)}
+.vw-time,.vw-time-exact{white-space:nowrap}
+.vw-time-exact{display:block;color:var(--vw-muted);font-size:var(--vw-text-xs)}
 .vw-plug .vw-notice{color:var(--vw-fg)}
 .vw-plug .vw-notice--warning{color:var(--vw-warning)}
 .vw-plug .vw-notice--danger{color:var(--vw-danger)}
