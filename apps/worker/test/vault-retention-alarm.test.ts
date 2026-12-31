@@ -821,8 +821,126 @@ describe("Vault retention alarm lifecycle", () => {
 					warning_bytes: SQLITE_CAPACITY_LIMITS.blobAlertBytes,
 				},
 				backups: { count: 0, bytes: 0 },
+				measured_at: expect.any(Number),
 			});
 			expect(facts?.usage.database.bytes).toBeGreaterThan(0);
+		});
+	});
+
+	it("measures the storage use at most one time in 10 minutes", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (instance, state) => {
+			Reflect.set(instance, "env", { ...env, OWNER_SUBJECT: "owner" });
+			const store = Reflect.get(instance, "measurementStore") as {
+				readStorage(): unknown;
+			};
+			const scan = vi.spyOn(store, "readStorage");
+			const clock = vi.spyOn(Date, "now");
+			try {
+				const start = 1_900_000_000_000;
+				clock.mockReturnValue(start);
+				const first = await instance.readStorageFacts("owner");
+				expect(first?.usage.measured_at).toBe(start);
+				expect(scan).toHaveBeenCalledTimes(1);
+
+				// A reference that arrives later shows only after the next measurement.
+				state.storage.sql.exec(
+					"INSERT INTO revisions(path,rev,hash,size,kind,blob_hash,deleted,origin,at) VALUES ('a.pdf',1,?,9,'blob',?,0,'fixture',1)",
+					"f2".repeat(32),
+					"f2".repeat(32),
+				);
+				// Each poll of the console in the next 10 minutes reads no row for the use.
+				for (const later of [15_000, 300_000, 599_999]) {
+					clock.mockReturnValue(start + later);
+					const again = await instance.readStorageFacts("owner");
+					expect(again?.usage).toEqual(first?.usage);
+				}
+				expect(scan).toHaveBeenCalledTimes(1);
+
+				clock.mockReturnValue(start + 600_000);
+				const fresh = await instance.readStorageFacts("owner");
+				expect(scan).toHaveBeenCalledTimes(2);
+				expect(fresh?.usage.measured_at).toBe(start + 600_000);
+				expect(fresh?.usage.attachments.bytes).toBe(9);
+			} finally {
+				clock.mockRestore();
+			}
+		});
+	});
+
+	it("counts as backups only the archives that the storage still keeps", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (instance, state) => {
+			Reflect.set(instance, "env", { ...env, OWNER_SUBJECT: "owner" });
+			const now = 1_900_000_000_000;
+			const day = 86_400_000;
+			/** Record one export that started 60 seconds before `finishedAt`. */
+			const record = (
+				id: string,
+				status: string,
+				finishedAt: number | null,
+				size: number | null,
+			) =>
+				state.storage.sql.exec(
+					"INSERT INTO packed_exports(id,epoch,created_at,head_seq,status,object_key,started_at,finished_at,size,zip_state,manifest_size,completed_parts) VALUES (?,?,?,1,?,?,?,?,?,'{}',0,'[]')",
+					id,
+					"0123456789abcdef0123456789abcdef",
+					`2026-01-01T00:00:00.${id}Z`,
+					status,
+					`backups/${id}.zip`,
+					(finishedAt ?? now) - 60_000,
+					finishedAt,
+					size,
+				);
+			record("001", "complete", now - 60_000, 100);
+			record("002", "complete", now - 15 * day + 1, 20);
+			// The storage removed these two archives: they ended 15 days before, or more.
+			record("003", "complete", now - 15 * day, 4_000);
+			record("004", "complete", now - 400 * day, 8_000);
+			record("005", "failed", now - 60_000, null);
+			record("006", "uploading", null, null);
+			const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+			try {
+				expect(
+					(await instance.readStorageFacts("owner"))?.usage.backups,
+				).toEqual({ count: 2, bytes: 120 });
+			} finally {
+				clock.mockRestore();
+			}
+		});
+	});
+
+	it("starts no cleanup from a continuation request when no cleanup is active", async () => {
+		const { stub, name } = configuredVault();
+		await runInDurableObject(stub, async (instance) => {
+			Reflect.set(instance, "env", {
+				...env,
+				OWNER_SUBJECT: "owner",
+				VAULT_OBJECT_NAME: name,
+			});
+			// The cleanup that the owner saw ended before the request arrived.
+			expect(await instance.collectBlobGcBatch("owner", true)).toMatchObject({
+				phase: "idle",
+			});
+			expect(await instance.readBlobGcStatus("owner")).toMatchObject({
+				phase: "idle",
+			});
+			// The request without the member starts one, and a continuation then advances it.
+			const bucket = Reflect.get(
+				Reflect.get(instance, "blobGcService") as object,
+				"objects",
+			) as BlobGcObjectStore;
+			vi.spyOn(bucket, "list").mockResolvedValue({
+				objects: [],
+				cursor: "next-page",
+			});
+			expect(await instance.collectBlobGcBatch("owner")).toMatchObject({
+				phase: "marking",
+			});
+			vi.spyOn(bucket, "list").mockResolvedValue({ objects: [], cursor: null });
+			expect(await instance.collectBlobGcBatch("owner", true)).toMatchObject({
+				phase: "deleting",
+			});
 		});
 	});
 });

@@ -21,13 +21,14 @@ The answer of `GET /owner/api/v1/blob-gc` can have two more members. Both are ab
 | `run` | `null` while no run is active. During a run: `freed_count` and `freed_bytes` of the files that this run removed so far. The service counts a file only after R2 confirmed its delete. |
 | `last` | The last run that ended: `finished_at`, `freed_count`, `freed_bytes`. `null` when the service recorded none. |
 
-`usage` gives what uses the storage, in bytes. A `null` size means that the service could not measure it now.
+`usage` gives what uses the storage, in bytes. A `null` size means that the service could not measure it. The Vault measures at most one time in 10 minutes and keeps the value in memory, because a measurement scans each file and revision reference and the export rows. A read inside that time gets the kept value and reads no row for it.
 
 | Member | Meaning |
 | --- | --- |
-| `database` | `bytes` of the SQLite store of the notes and their history, and `limit_bytes`, the size at which the service refuses new content. |
+| `database` | `bytes` of the whole SQLite database of the vault (notes, history and each other record of the service), and `limit_bytes`, the size at which the service refuses new content. |
 | `attachments` | `bytes` of the attachment files that a current file or a kept version uses, and `warning_bytes`, the size at which the service reports high use. Attachments have no limit. |
-| `backups` | `count` and `bytes` of each completed backup that the service recorded, or `null` when that read failed. |
+| `backups` | `count` and `bytes` of the complete backups whose archive the storage still keeps, or `null` when that read failed. The bucket removes an archive 15 days after its backup ended, so an older backup does not count. The rule is `isExportArchiveRetained` in `apps/worker/src/application/export-retention.ts`. |
+| `measured_at` | The Unix time in milliseconds of the measurement. |
 
 The Vault keeps the cleanup facts as one JSON text in the optional `meta` row `blob_gc_cleanup_v1`. The row needs no schema version. An absent row and a row that does not decode read as no facts. The row records what the runs of the owner removed. It controls no removal and starts no run.
 

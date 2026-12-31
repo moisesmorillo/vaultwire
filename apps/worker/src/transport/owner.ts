@@ -113,8 +113,14 @@ export type OwnerBlobGcResolver = (
 	preview(ownerSubject: string): Promise<BlobGcPreview | null>;
 	/** Return durable phase and mark measurement for the verified owner. */
 	status(ownerSubject: string): Promise<BlobGcStatus | null>;
-	/** Start or advance one bounded confirmed collection batch. */
-	collect(ownerSubject: string): Promise<BlobGcStatus | null>;
+	/**
+	 * Start or advance one bounded confirmed collection batch. With `continueOnly`, it only
+	 * advances an active run and never starts one.
+	 */
+	collect(
+		ownerSubject: string,
+		continueOnly?: boolean,
+	): Promise<BlobGcStatus | null>;
 	/** Read the cleanup facts and the storage use. `null` for another subject. */
 	facts?(
 		ownerSubject: string,

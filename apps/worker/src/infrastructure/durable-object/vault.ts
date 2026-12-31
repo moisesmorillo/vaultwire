@@ -172,6 +172,7 @@ import {
 	initializeVaultStorage,
 } from "@worker/infrastructure/sqlite/schema";
 import { SqliteSearchStore } from "@worker/infrastructure/sqlite/search";
+import { SqliteStorageUse } from "@worker/infrastructure/sqlite/storage-use";
 import { SqliteTextStore } from "@worker/infrastructure/sqlite/text-files";
 import { SqliteTransferGrants } from "@worker/infrastructure/sqlite/transfer-grants";
 
@@ -188,6 +189,8 @@ function nativeReadFailure(error: unknown): {
 /** Fixed log text of a refused blob cleanup. It holds no stored data. */
 const BLOB_GC_REFUSED_LOG =
 	"blob cleanup refused: this is not the configured vault object";
+/** Longest age in milliseconds of the kept storage use before a read measures again. */
+const STORAGE_USE_MAX_AGE_MS = 600_000;
 /** Delay between bounded maintenance batches after an alarm finds more work. */
 const RETENTION_CONTINUATION_MS = 60_000;
 /**
@@ -304,6 +307,10 @@ export class Vault extends DurableObject<Env> {
 	private readonly blobGcService: BlobGcService;
 	/** Cleanup facts of the blob collection, in the SQLite store. */
 	private readonly blobGcStore: SqliteBlobGcStore;
+	/** Reader of the backups that the storage still keeps. */
+	private readonly storageUseStore: SqliteStorageUse;
+	/** The last measurement of the storage use, or `null` before the first one. */
+	private storageUseCache: StorageUsage | null = null;
 	/** Signed one-use attachment transfer grants (schema 14), keyed by token hash. */
 	private readonly transferGrants: SqliteTransferGrants;
 	/** Folder-guide configuration, parsed once from `MCP_FOLDER_GUIDE_NAME` at construction. */
@@ -439,6 +446,7 @@ export class Vault extends DurableObject<Env> {
 		const blobGcRepository = new SqliteBlobGcStore(ctx.storage);
 		blobGcRepository.markInterruptedDeleteUnknown();
 		this.blobGcStore = blobGcRepository;
+		this.storageUseStore = new SqliteStorageUse(ctx.storage);
 		this.blobGcService = new BlobGcService(
 			blobGcRepository,
 			new R2BlobGcStore(env.R2_BUCKET),
@@ -672,12 +680,21 @@ export class Vault extends DurableObject<Env> {
 	 * Start or continue one explicitly confirmed collection batch and request its next alarm. An
 	 * earlier pending alarm, such as one for the memory index, stays. `null` for another subject
 	 * and in an object that is not the configured one, which starts and continues nothing.
+	 *
+	 * With `continueOnly`, the request never starts a run: it advances an active run by one
+	 * batch, and when no run is active it changes nothing and gives the idle status. So a
+	 * request for the next step of a run that ended in the meantime removes nothing.
 	 */
-	async collectBlobGcBatch(ownerSubject: string): Promise<BlobGcStatus | null> {
+	async collectBlobGcBatch(
+		ownerSubject: string,
+		continueOnly = false,
+	): Promise<BlobGcStatus | null> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
 		if (!this.blobGcAllowed()) return null;
-		const status = await this.blobGcService.startBatch();
+		const status = continueOnly
+			? await this.blobGcService.collectBatch()
+			: await this.blobGcService.startBatch();
 		if (status.phase !== "idle" && status.delete_state === "idle")
 			await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
 		return status;
@@ -687,45 +704,61 @@ export class Vault extends DurableObject<Env> {
 	 * Give the verified owner the cleanup facts and what uses the storage. Gives `null` to
 	 * another subject. The read changes no row.
 	 *
-	 * The database size and the attachment size come from the measurement read, and each is
-	 * `null` when that read does not know it. The limits are the capacity limits of this
-	 * service. The backups are each completed export that the store recorded, or `null` when
-	 * that read fails.
+	 * The storage use is a kept measurement ({@link storageUse}), so it can be some minutes old.
 	 */
 	async readStorageFacts(
 		ownerSubject: string,
 	): Promise<{ cleanup: BlobGcCleanup; usage: StorageUsage } | null> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
+		return {
+			cleanup: await this.blobGcStore.cleanup(),
+			usage: this.storageUse(Date.now()),
+		};
+	}
+
+	/**
+	 * Give what uses the storage, measured at most one time in {@link STORAGE_USE_MAX_AGE_MS}.
+	 * A measurement scans the references of each file and revision and the export rows, so a
+	 * poll of the console inside that time gets the kept value and reads no row for it. The
+	 * value lives in the memory of this object: a new instance measures one time again.
+	 * `measured_at` tells the reader how old the value is.
+	 *
+	 * The database size and the attachment size are `null` when the measurement read does not
+	 * know them. The limits are the capacity limits of this service. The backups are the
+	 * complete exports whose archive the storage still keeps, or `null` when that read fails.
+	 */
+	private storageUse(now: number): StorageUsage {
+		const kept = this.storageUseCache;
+		if (
+			kept !== null &&
+			now >= kept.measured_at &&
+			now - kept.measured_at < STORAGE_USE_MAX_AGE_MS
+		)
+			return kept;
 		const storage = this.measurementStore.readStorage();
 		/** The observed value, or `null` for an unknown one. */
 		const observed = (value: (typeof storage)["database_bytes"]) =>
 			value.status === "observed" ? value.value : null;
 		let backups: StorageUsage["backups"] = null;
 		try {
-			// The totals cover each completed export. The page of one row is not used.
-			const page = await this.packedExportService.listPage({
-				limit: 1,
-				offset: 0,
-			});
-			backups = { count: page.count, bytes: page.bytes };
+			backups = this.storageUseStore.retainedBackups(now);
 		} catch {
 			console.warn("storage use could not read the backups");
 		}
-		return {
-			cleanup: await this.blobGcStore.cleanup(),
-			usage: StorageUsageSchema.parse({
-				database: {
-					bytes: observed(storage.database_bytes),
-					limit_bytes: SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
-				},
-				attachments: {
-					bytes: observed(storage.referenced_blob_bytes),
-					warning_bytes: SQLITE_CAPACITY_LIMITS.blobAlertBytes,
-				},
-				backups,
-			}),
-		};
+		this.storageUseCache = StorageUsageSchema.parse({
+			database: {
+				bytes: observed(storage.database_bytes),
+				limit_bytes: SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
+			},
+			attachments: {
+				bytes: observed(storage.referenced_blob_bytes),
+				warning_bytes: SQLITE_CAPACITY_LIMITS.blobAlertBytes,
+			},
+			backups,
+			measured_at: now,
+		});
+		return this.storageUseCache;
 	}
 
 	/** Match the verified Access subject to the one configured owner identity. */

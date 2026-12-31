@@ -527,6 +527,7 @@ export {
 	OWNER_DEFAULT_PAGE_SIZE,
 	OWNER_PAGE_SIZES,
 	type OwnerApiBlobGc,
+	OwnerApiBlobGcRequestSchema,
 	OwnerApiBlobGcSchema,
 	type OwnerApiClientChangeRequest,
 	OwnerApiClientChangeRequestSchema,
