@@ -1020,7 +1020,7 @@ describe("owner console API for measurements, backups and storage", () => {
 		});
 		expect(batch.status).toBe(200);
 		expect(await batch.json()).toMatchObject({ phase: "marking" });
-		expect(collect).toHaveBeenCalledWith("synthetic-owner");
+		expect(collect).toHaveBeenCalledWith("synthetic-owner", false);
 
 		const failing = createOwnerHandler(
 			() => registry as unknown as ClientRegistryGateway,
@@ -1074,6 +1074,7 @@ describe("owner console API for measurements, backups and storage", () => {
 				database: { bytes: 1_000, limit_bytes: 2_000 },
 				attachments: { bytes: 300, warning_bytes: 4_000 },
 				backups: { count: 2, bytes: 90 },
+				measured_at: 1_800_000_000_000,
 			},
 		};
 		/** Read the blob collection through a handler whose facts come from `read`. */
@@ -1128,6 +1129,45 @@ describe("owner console API for measurements, backups and storage", () => {
 			preview: { count: 2, bytes: 17 },
 			status,
 		});
+	});
+
+	it("passes a continuation request to the collection and refuses an unknown member", async () => {
+		const assertion = await ownerAssertion();
+		const registry = fakeRegistry();
+		const status = {
+			phase: "idle" as const,
+			marked_count: 0,
+			marked_bytes: 0,
+			delete_state: "idle" as const,
+			failure: null,
+		};
+		const calls: (boolean | undefined)[] = [];
+		const handler = createOwnerHandler(
+			() => registry as unknown as ClientRegistryGateway,
+			undefined,
+			undefined,
+			() => ({
+				preview: async () => ({ count: 0, bytes: 0 }),
+				status: async () => status,
+				collect: async (_owner: string, continueOnly?: boolean) => {
+					calls.push(continueOnly);
+					return status;
+				},
+			}),
+		);
+		/** Send one cleanup request with this body. */
+		const post = (body: string) =>
+			direct(handler, "/owner/api/v1/blob-gc", {
+				method: "POST",
+				headers: changeHeaders(assertion),
+				body,
+			});
+		expect((await post("{}")).status).toBe(200);
+		expect((await post('{"continue":true}')).status).toBe(200);
+		expect(calls).toEqual([false, true]);
+		for (const body of ['{"continue":false}', '{"force":true}'])
+			expect((await post(body)).status, body).toBe(400);
+		expect(calls).toHaveLength(2);
 	});
 
 	it("does not answer a lost collection result with a refusal that proves no change", async () => {

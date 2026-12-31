@@ -5,6 +5,7 @@ import {
 	BlobGcStatusSchema,
 	encodeFileFailure,
 	FileFailureSchema,
+	OwnerApiBlobGcRequestSchema,
 	OwnerApiBlobGcSchema,
 	StorageUsageSchema,
 } from "@vaultwire/protocol";
@@ -81,8 +82,12 @@ describe("blob garbage collection contracts", () => {
 			database: { bytes: 1_000, limit_bytes: 2_000 },
 			attachments: { bytes: null, warning_bytes: 4_000 },
 			backups: { count: 3, bytes: 900 },
+			measured_at: 1_800_000_000_000,
 		};
 		expect(StorageUsageSchema.parse(usage)).toEqual(usage);
+		// The service does not measure on each read, so it always says when it measured.
+		const { measured_at: _measured, ...untimed } = usage;
+		expect(StorageUsageSchema.safeParse(untimed).success).toBe(false);
 		expect(
 			StorageUsageSchema.parse({ ...usage, backups: null }).backups,
 		).toBeNull();
@@ -93,6 +98,19 @@ describe("blob garbage collection contracts", () => {
 				database: { bytes: 1, limit_bytes: 0 },
 			}).success,
 		).toBe(false);
+	});
+
+	it("lets a cleanup request ask for a continuation only, and refuses another member", () => {
+		expect(OwnerApiBlobGcRequestSchema.parse({})).toEqual({});
+		expect(OwnerApiBlobGcRequestSchema.parse({ continue: true })).toEqual({
+			continue: true,
+		});
+		expect(
+			OwnerApiBlobGcRequestSchema.safeParse({ continue: false }).success,
+		).toBe(false);
+		expect(OwnerApiBlobGcRequestSchema.safeParse({ force: true }).success).toBe(
+			false,
+		);
 	});
 
 	it("keeps the cleanup facts and the storage use optional in the owner body", () => {
@@ -114,6 +132,7 @@ describe("blob garbage collection contracts", () => {
 				database: { bytes: 1, limit_bytes: 2 },
 				attachments: { bytes: 3, warning_bytes: 4 },
 				backups: null,
+				measured_at: 7,
 			},
 		};
 		expect(OwnerApiBlobGcSchema.parse(full)).toEqual(full);

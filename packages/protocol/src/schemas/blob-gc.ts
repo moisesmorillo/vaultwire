@@ -74,12 +74,16 @@ export const BlobGcCleanupSchema = z
  * What uses the storage of the vault, in bytes. A `null` size means that the service could not
  * measure it now. The server owns each limit, so a client must not pin a value.
  *
- * - `database` is the SQLite store of the notes and their history. `limit_bytes` is the size at
- *   which the service refuses new content.
+ * - `database` is the whole SQLite database of the vault: the notes, their history and each
+ *   other record of the service. `limit_bytes` is the size at which the service refuses new
+ *   content.
  * - `attachments` is the sum of the attachment files that a current file or a kept version uses.
  *   It has no limit. `warning_bytes` is the size at which the service reports high use.
- * - `backups` covers each completed backup that the service recorded, or `null` when the service
- *   could not read them.
+ * - `backups` covers each completed backup whose archive the storage still keeps: the storage
+ *   removes an archive 15 days after the backup ended. `null` when the service could not read
+ *   them.
+ * - `measured_at` is the Unix time in milliseconds of the measurement. The service does not
+ *   measure on each read, so the values can be some minutes old.
  */
 export const StorageUsageSchema = z
 	.object({
@@ -99,6 +103,7 @@ export const StorageUsageSchema = z
 			.object({ count: CleanupAmountSchema, bytes: CleanupAmountSchema })
 			.strict()
 			.nullable(),
+		measured_at: CleanupTimeSchema,
 	})
 	.strict();
 

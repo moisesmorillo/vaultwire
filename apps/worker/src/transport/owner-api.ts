@@ -26,6 +26,7 @@ import {
 	type OwnerActivityPageRequest,
 	OwnerActivityPageSchema,
 	OwnerActivityQuerySchema,
+	OwnerApiBlobGcRequestSchema,
 	OwnerApiBlobGcSchema,
 	OwnerApiClientChangeRequestSchema,
 	OwnerApiClientGrantsSchema,
@@ -171,8 +172,14 @@ export interface OwnerApiGateways {
 		preview(ownerSubject: string): Promise<unknown | null>;
 		/** Read the durable phase and the mark totals. */
 		status(ownerSubject: string): Promise<unknown | null>;
-		/** Start or continue one bounded collection batch. It throws when the batch fails. */
-		collect(ownerSubject: string): Promise<unknown | null>;
+		/**
+		 * Start or continue one bounded collection batch. With `continueOnly` it starts no run.
+		 * It throws when the batch fails.
+		 */
+		collect(
+			ownerSubject: string,
+			continueOnly?: boolean,
+		): Promise<unknown | null>;
 		/**
 		 * Read the cleanup facts and the storage use, as `{ cleanup, usage }`. `null` for another
 		 * subject. A gateway without it gives a read without these two members.
@@ -566,7 +573,8 @@ async function findListedClient(
  *   vault changes newest first, and one change with the texts of its diff. Both answers hold
  *   note paths, and the second holds note text, so both have `no-store, no-transform`. No
  *   handler logs a value of them.
- * - `GET /blob-gc`, `POST /blob-gc` (one bounded batch). Both keep the `503` body
+ * - `GET /blob-gc`, `POST /blob-gc` (one bounded batch; with `continue: true` it starts no
+ *   run). Both keep the `503` body
  *   `blob_gc_unavailable` with `retry-after`. On the `POST`, that body does not say if the
  *   batch ran: the failure can come after the batch committed.
  *
@@ -928,15 +936,15 @@ export function registerOwnerApiRoutes(
 				registry,
 				gateways.blobGc !== undefined,
 				API_BODY_LIMIT,
-				OwnerApiEmptyRequestSchema,
+				OwnerApiBlobGcRequestSchema,
 			);
 			if (begun instanceof Response) return begun;
-			const { call } = begun;
+			const { call, body } = begun;
 			if (!gateways.blobGc) return apiRefusal.unavailable();
 			try {
 				const status = await gateways
 					.blobGc(call.env, call.request)
-					.collect(call.owner);
+					.collect(call.owner, body.continue === true);
 				if (!status) return apiRefusal.forbidden();
 				return apiJson(
 					BlobGcStatusSchema,

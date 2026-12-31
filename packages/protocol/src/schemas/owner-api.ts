@@ -138,6 +138,15 @@ export const OwnerApiRenameRequestSchema = z
 export const OwnerApiEmptyRequestSchema = z.object({}).strict();
 
 /**
+ * Body of `POST /blob-gc`. Without a member, the request starts a cleanup when none is active,
+ * and else runs the next step. With `continue: true`, it only runs the next step of an active
+ * cleanup and never starts one: when the cleanup that the owner saw is over, nothing changes.
+ */
+export const OwnerApiBlobGcRequestSchema = z
+	.object({ continue: z.literal(true).optional() })
+	.strict();
+
+/**
  * Body of `POST /clients/:clientId/revoke` and `POST /clients/:clientId/remove`. `generation` is
  * the client generation that the owner read. The server makes the change only while the client
  * still has that generation, in the transaction of the change. Another generation gets
