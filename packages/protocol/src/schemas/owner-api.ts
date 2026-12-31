@@ -13,8 +13,10 @@ import {
 	OwnerClientSchema,
 } from "@protocol/schemas/auth";
 import {
+	BlobGcCleanupSchema,
 	BlobGcPreviewSchema,
 	BlobGcStatusSchema,
+	StorageUsageSchema,
 } from "@protocol/schemas/blob-gc";
 import { EpochSchema } from "@protocol/schemas/etag";
 import {
@@ -237,9 +239,18 @@ export const OwnerApiExportsSchema = z
 	})
 	.strict();
 
-/** Body of `GET /blob-gc`: the dry-run inventory and the durable state of the collection. */
+/**
+ * Body of `GET /blob-gc`: the dry-run inventory and the durable state of the collection.
+ * `cleanup` and `usage` are present when the service can give them: the facts of the active
+ * and of the last cleanup, and what uses the storage.
+ */
 export const OwnerApiBlobGcSchema = z
-	.object({ preview: BlobGcPreviewSchema, status: BlobGcStatusSchema })
+	.object({
+		preview: BlobGcPreviewSchema,
+		status: BlobGcStatusSchema,
+		cleanup: BlobGcCleanupSchema.optional(),
+		usage: StorageUsageSchema.optional(),
+	})
 	.strict();
 
 /** Most conflicts and quarantine paths in one memory body. */

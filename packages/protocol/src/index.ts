@@ -107,16 +107,20 @@ export {
 	BaseValidationResultSchema,
 } from "@protocol/schemas/bases";
 export type {
+	BlobGcCleanup,
 	BlobGcFailure,
 	BlobGcOperationFailure,
 	BlobGcPreview,
 	BlobGcStatus,
+	StorageUsage,
 } from "@protocol/schemas/blob-gc";
 export {
+	BlobGcCleanupSchema,
 	BlobGcFailureSchema,
 	BlobGcOperationFailureSchema,
 	BlobGcPreviewSchema,
 	BlobGcStatusSchema,
+	StorageUsageSchema,
 } from "@protocol/schemas/blob-gc";
 export type { ByteRangeSelection } from "@protocol/schemas/blobs";
 export {
