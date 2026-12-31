@@ -108,6 +108,7 @@ export {
 } from "@protocol/schemas/bases";
 export type {
 	BlobGcCleanup,
+	BlobGcCleanupTotals,
 	BlobGcFailure,
 	BlobGcOperationFailure,
 	BlobGcPreview,
@@ -116,6 +117,7 @@ export type {
 } from "@protocol/schemas/blob-gc";
 export {
 	BlobGcCleanupSchema,
+	BlobGcCleanupTotalsSchema,
 	BlobGcFailureSchema,
 	BlobGcOperationFailureSchema,
 	BlobGcPreviewSchema,

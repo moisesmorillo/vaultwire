@@ -1,5 +1,6 @@
 import {
 	BlobGcCleanupSchema,
+	BlobGcCleanupTotalsSchema,
 	BlobGcFailureSchema,
 	BlobGcPreviewSchema,
 	BlobGcStatusSchema,
@@ -50,7 +51,7 @@ describe("blob garbage collection contracts", () => {
 		).toBe(false);
 	});
 
-	it("accepts the facts of a run and of the last cleanup, and no automatic plan", () => {
+	it("accepts the facts of a run, of the last cleanup, of the plan and of the retries", () => {
 		const cleanup = {
 			run: { freed_count: 12, freed_bytes: 640 },
 			last: {
@@ -58,23 +59,40 @@ describe("blob garbage collection contracts", () => {
 				freed_count: 24,
 				freed_bytes: 1_280,
 			},
+			automatic: { enabled: true, next_at: 1_800_086_400_000 },
+			retry: { failures: 3, next_at: 1_800_000_240_000 },
+			stopped: { continue_at: 1_800_003_600_000 },
 		};
 		expect(BlobGcCleanupSchema.parse(cleanup)).toEqual(cleanup);
-		const never = { run: null, last: null };
+		const never = {
+			run: null,
+			last: null,
+			automatic: { enabled: false, next_at: null },
+			retry: null,
+			stopped: null,
+		};
 		expect(BlobGcCleanupSchema.parse(never)).toEqual(never);
-		// The service starts no cleanup by itself, so the contract has no automatic plan.
+		// A retry at the limit and a stop of unknown age have no time.
 		expect(
 			BlobGcCleanupSchema.safeParse({
 				...never,
-				automatic: { last_started_at: null, next_at: 5 },
+				retry: { failures: 8, next_at: null },
+				stopped: { continue_at: null },
 			}).success,
-		).toBe(false);
+		).toBe(true);
 		expect(
 			BlobGcCleanupSchema.safeParse({
 				...never,
-				run: { freed_count: -1, freed_bytes: 0 },
+				retry: { failures: 0, next_at: null },
 			}).success,
 		).toBe(false);
+		expect(
+			BlobGcCleanupSchema.safeParse({ run: null, last: null }).success,
+		).toBe(false);
+		expect(BlobGcCleanupTotalsSchema.parse({ run: null, last: null })).toEqual({
+			run: null,
+			last: null,
+		});
 	});
 
 	it("accepts storage use with the limits that the server reports", () => {
@@ -127,7 +145,13 @@ describe("blob garbage collection contracts", () => {
 		expect(OwnerApiBlobGcSchema.parse(body)).toEqual(body);
 		const full = {
 			...body,
-			cleanup: { run: null, last: null },
+			cleanup: {
+				run: null,
+				last: null,
+				automatic: { enabled: false, next_at: null },
+				retry: null,
+				stopped: null,
+			},
 			usage: {
 				database: { bytes: 1, limit_bytes: 2 },
 				attachments: { bytes: 3, warning_bytes: 4 },

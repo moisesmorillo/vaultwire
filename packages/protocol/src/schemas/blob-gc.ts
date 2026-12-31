@@ -46,9 +46,17 @@ const CleanupAmountSchema = z.number().int().nonnegative().safe();
  *
  * - `run` is `null` while no cleanup runs. During a run, `freed_count` and `freed_bytes` are the
  *   files that this run removed so far.
- * - `last` is the last cleanup that ended, or `null` when the service recorded none.
- *
- * Only the owner starts a cleanup. The service starts none by itself.
+ * - `last` is the last cleanup that ended, or `null` when the service recorded none. An
+ *   automatic run that removed nothing does not replace it.
+ * - `automatic.enabled` tells if the deployment lets the service start a cleanup each night.
+ *   `automatic.next_at` is the time of the next automatic start, or `null` when none is planned.
+ * - `retry` is `null` while the last step of a run did not fail. After a failure, `failures` is
+ *   the count of failed steps in sequence, and `next_at` is the time of the next try of the
+ *   service. `next_at` is `null` when the service stopped its tries at the limit. Then only a
+ *   request of the owner tries again.
+ * - `stopped` is `null` except while the delete state is `unknown`. `continue_at` is the time
+ *   from which a request of the owner continues the cleanup, or `null` when the service does
+ *   not know when the state started.
  */
 export const BlobGcCleanupSchema = z
 	.object({
@@ -67,8 +75,34 @@ export const BlobGcCleanupSchema = z
 			})
 			.strict()
 			.nullable(),
+		automatic: z
+			.object({
+				enabled: z.boolean(),
+				next_at: CleanupTimeSchema.nullable(),
+			})
+			.strict(),
+		retry: z
+			.object({
+				failures: z.number().int().positive().safe(),
+				next_at: CleanupTimeSchema.nullable(),
+			})
+			.strict()
+			.nullable(),
+		stopped: z
+			.object({ continue_at: CleanupTimeSchema.nullable() })
+			.strict()
+			.nullable(),
 	})
 	.strict();
+
+/**
+ * The part of {@link BlobGcCleanupSchema} that a run records: the active run and the last
+ * cleanup that ended. The other parts come from the control state of the service.
+ */
+export const BlobGcCleanupTotalsSchema = BlobGcCleanupSchema.pick({
+	run: true,
+	last: true,
+}).strict();
 
 /**
  * What uses the storage of the vault, in bytes. A `null` size means that the service could not
@@ -117,7 +151,9 @@ export type BlobGcOperationFailure = z.infer<
 >;
 /** Validated durable collection phase and mark measurement. */
 export type BlobGcStatus = z.infer<typeof BlobGcStatusSchema>;
-/** Validated facts of the active and of the last cleanup. */
+/** Validated run totals of the active and of the last cleanup. */
+export type BlobGcCleanupTotals = z.infer<typeof BlobGcCleanupTotalsSchema>;
+/** Validated facts of the active, the last and the automatic cleanup, and of its retries. */
 export type BlobGcCleanup = z.infer<typeof BlobGcCleanupSchema>;
 /** Validated storage use with the limits of the server. */
 export type StorageUsage = z.infer<typeof StorageUsageSchema>;
