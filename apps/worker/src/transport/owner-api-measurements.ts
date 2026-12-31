@@ -42,7 +42,8 @@ export type OwnerMeasurementHistoryResolver = (
 /**
  * Register `GET /measurements/history?from=&to=&clients=`. `from` and `to` are Unix millisecond
  * times at a whole UTC hour, `from` inclusive and `to` exclusive, with 1 through 720 hours
- * between them. `clients=1` adds the counts of each client of each hour.
+ * between them. `clients=1` adds the counts of each client of each hour, and then the range
+ * holds at most 168 hours.
  *
  * The refusals are those of each owner read: `401` without a verified owner and `404` on
  * another host. A query that the schema refuses gives `400 invalid_form`. A subject that the

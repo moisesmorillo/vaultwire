@@ -95,7 +95,7 @@ Every route is under `/owner/api/v1` and answers JSON with `Cache-Control: no-st
 | `GET /activity?before=&limit=&client=&path_prefix=&query=` | One page of vault changes, newest first. See "Activity routes" below |
 | `GET /activity/{seq}` | One change and the state of its texts. `404 not_found` for a sequence that the feed does not hold |
 | `GET /measurements` | The body of `GET /owner/measurements?format=json` |
-| `GET /measurements/history?from=&to=&clients=` | The observations of 1 through 720 UTC hours. See "Hourly history" in [Service measurements API](measurements.md) |
+| `GET /measurements/history?from=&to=&clients=` | The observations of 1 through 720 UTC hours, or 1 through 168 with `clients=1`. See "Hourly history" in [Service measurements API](measurements.md) |
 | `GET /exports` | Completed snapshots with their download URL, failed exports and the time of the next scheduled export |
 | `POST /exports` | Body `{}`. Starts an export and gives its state |
 | `GET /blob-gc` | The dry run and the collection state |

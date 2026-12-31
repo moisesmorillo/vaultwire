@@ -17,7 +17,6 @@ import {
 	MEASUREMENT_HISTORY_LIMITS,
 	MeasurementHistoryRangeSchema,
 	MeasurementHistoryResponseSchema,
-	MeasurementHourSchema,
 } from "@vaultwire/protocol";
 
 /** Largest count of hour rows that one prune call deletes. A day adds 24 rows. */
@@ -36,7 +35,8 @@ export interface MeasurementHistoryStore {
 	/**
 	 * Read the row of `hourStart`, apply `change` and write the result, in one transaction.
 	 * `change` gets `null` when the row is absent. When the stored value is not valid, the store
-	 * does not call `change` and leaves the row as it is.
+	 * does not call `change` and leaves the row as it is. The store validates the result of
+	 * `change` before the write, and throws for a value that the hour schema refuses.
 	 */
 	updateHour(
 		hourStart: number,
@@ -252,7 +252,7 @@ export function createMeasurementHistory(
 		)
 			return;
 		store.updateHour(hourStart, (current) =>
-			MeasurementHourSchema.parse(change(current ?? emptyHour(hourStart))),
+			change(current ?? emptyHour(hourStart)),
 		);
 	};
 	return {
@@ -283,6 +283,7 @@ export function createMeasurementHistory(
 				retention_hours: MEASUREMENT_HISTORY_LIMITS.retentionHours,
 				retained_from: oldest,
 				client_limit: MEASUREMENT_HISTORY_LIMITS.clientsPerHour,
+				client_range_hours: MEASUREMENT_HISTORY_LIMITS.clientRangeHours,
 				latency_bucket_upper_bounds_ms: [
 					...MEASUREMENT_HISTORY_LATENCY_BOUNDS_MS,
 				],

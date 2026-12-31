@@ -493,10 +493,23 @@ export class Vault extends DurableObject<Env> {
 		)
 			return false;
 		const historyMore = this.retentionStore.runBatch(now).more;
-		const hoursMore = this.measurementHistory.prune(now);
-		const more = historyMore || hoursMore;
+		const more = historyMore || this.pruneMeasurementHours(now);
 		this.retentionIdleSince = more ? null : now;
 		return more;
+	}
+
+	/**
+	 * Delete one bounded batch of measurement hours older than 30 days, and give `true` when
+	 * older hours remain. A failure logs a fixed text and gives `false`, so it never stops the
+	 * other work of the alarm. The next retention batch tries again.
+	 */
+	private pruneMeasurementHours(now: number): boolean {
+		try {
+			return this.measurementHistory.prune(now);
+		} catch {
+			console.warn("measurement history prune failed");
+			return false;
+		}
 	}
 
 	/** Start one Access-authorized idempotent export and request its first alarm step. */
@@ -1275,7 +1288,8 @@ export class Vault extends DurableObject<Env> {
 	 * subject gets `null` before any read. `input` is an
 	 * {@link OwnerMeasurementHistoryRequestSchema} value.
 	 *
-	 * @throws If `input` is not valid, for example a range longer than 720 hours.
+	 * @throws If `input` is not valid, for example a range longer than 720 hours, or longer than
+	 * 168 hours with clients.
 	 */
 	async readMeasurementHistory(input: unknown) {
 		const request = OwnerMeasurementHistoryRequestSchema.parse(input);

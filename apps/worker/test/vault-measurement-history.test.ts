@@ -319,6 +319,30 @@ describe("Vault measurement history operations", () => {
 		});
 	});
 
+	it("continues the other alarm work when the prune of the hours fails", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, async (instance, state) => {
+			Reflect.set(instance, "measurementHistory", {
+				prune: () => {
+					throw new Error("synthetic failure");
+				},
+			});
+			let exportBatches = 0;
+			Reflect.set(instance, "packedExportService", {
+				runBatch: async () => {
+					exportBatches += 1;
+					return false;
+				},
+			});
+			const started = Date.now();
+			await expect(instance.alarm()).resolves.toBeUndefined();
+			expect(exportBatches).toBe(1);
+			// A failed prune counts as no more hours: the alarm does not retry each minute.
+			const next = await state.storage.getAlarm();
+			expect((next ?? 0) - started).toBeGreaterThan(61_000);
+		});
+	});
+
 	it("prunes old hours in the retention step of the alarm", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 		await runInDurableObject(stub, async (instance, state) => {

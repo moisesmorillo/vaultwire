@@ -38,6 +38,7 @@ describe("measurement history contracts", () => {
 			hourMs: HOUR,
 			retentionHours: 720,
 			clientsPerHour: 32,
+			clientRangeHours: 168,
 		});
 		expect(MEASUREMENT_HISTORY_LATENCY_BOUNDS_MS).toEqual([
 			5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 30_000,
@@ -106,6 +107,44 @@ describe("measurement history contracts", () => {
 		);
 	});
 
+	it("bounds a range with clients to 168 hours", () => {
+		const request = {
+			owner_subject: "synthetic-owner",
+			from: START,
+			to: START + 168 * HOUR,
+			include_clients: true,
+		};
+		expect(
+			OwnerMeasurementHistoryRequestSchema.safeParse(request).success,
+		).toBe(true);
+		expect(
+			OwnerMeasurementHistoryRequestSchema.safeParse({
+				...request,
+				to: START + 169 * HOUR,
+			}).success,
+		).toBe(false);
+		expect(
+			OwnerMeasurementHistoryRequestSchema.safeParse({
+				...request,
+				to: START + 169 * HOUR,
+				include_clients: false,
+			}).success,
+		).toBe(true);
+		const query = { from: String(START), clients: "1" };
+		expect(
+			OwnerMeasurementHistoryQuerySchema.safeParse({
+				...query,
+				to: String(START + 168 * HOUR),
+			}).success,
+		).toBe(true);
+		expect(
+			OwnerMeasurementHistoryQuerySchema.safeParse({
+				...query,
+				to: String(START + 169 * HOUR),
+			}).success,
+		).toBe(false);
+	});
+
 	it.each([
 		["an empty range", START, START],
 		["a reversed range", START + HOUR, START],
@@ -118,7 +157,7 @@ describe("measurement history contracts", () => {
 				owner_subject: "synthetic-owner",
 				from,
 				to,
-				include_clients: true,
+				include_clients: false,
 			}).success,
 		).toBe(false);
 	});
@@ -159,6 +198,7 @@ describe("measurement history contracts", () => {
 			retention_hours: 720,
 			retained_from: START - 720 * HOUR,
 			client_limit: 32,
+			client_range_hours: 168,
 			latency_bucket_upper_bounds_ms: [
 				...MEASUREMENT_HISTORY_LATENCY_BOUNDS_MS,
 			],
