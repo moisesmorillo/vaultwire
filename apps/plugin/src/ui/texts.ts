@@ -19,6 +19,7 @@ import {
  */
 export const TEXTS = defineCatalog(
 	{
+		versionLabel: "Version {version}",
 		tabsLabel: "Vaultwire settings sections",
 		tabConnection: "Connection",
 		tabSync: "Sync",
@@ -296,6 +297,7 @@ export const TEXTS = defineCatalog(
 	},
 	{
 		es: {
+			versionLabel: "Versión {version}",
 			tabsLabel: "Secciones de los ajustes de Vaultwire",
 			tabConnection: "Conexión",
 			tabSync: "Sincronización",

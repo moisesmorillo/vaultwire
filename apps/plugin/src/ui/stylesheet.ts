@@ -34,6 +34,10 @@ export const OBSIDIAN_HOST_TOKENS = [
  * color of the bar, so one rule for each state colors it in each engine. They hold no selector of the scope. {@link renderPluginStylesheet} scopes them.
  * They read colors only through the tokens.
  *
+ * The version of the plugin is quiet secondary text at the end of the title line. When the line
+ * has no room, it goes below the title, and the title stays on one line. The owner can select
+ * the visible version. The name for a screen reader is not a part of a selection.
+ *
  * A settings tab is a `button`, so the Obsidian button rules also select it. Obsidian styles a
  * pressed button with `button:not(.clickable-icon).mobile-tap` and a focused one with
  * `button:focus-visible`, and a theme can style `:hover` the same way. Each of these has two
@@ -42,7 +46,10 @@ export const OBSIDIAN_HOST_TOKENS = [
  * button shadow, no button height and no movement. `mobile-tap` is the class that Obsidian
  * sets on a touched button, so it gets the pressed background.
  */
-const PLUGIN_PARTS_CSS = `.vw-plug-title{margin:0 0 4px}
+const PLUGIN_PARTS_CSS = `.vw-plug-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:0 16px;margin:0 0 4px}
+.vw-plug-title{margin:0;white-space:nowrap}
+.vw-version{position:relative;min-width:0;overflow-wrap:anywhere;color:var(--vw-muted);font-size:var(--vw-text-sm);font-variant-numeric:tabular-nums;user-select:text;-webkit-user-select:text;cursor:text}
+.vw-version .vw-sr{user-select:none;-webkit-user-select:none}
 .vw-tabpanel{padding-top:4px}
 .vw-plug .vw-tabs .vw-tab,.vw-plug .vw-tabs .vw-tab:is(:hover,:active,:focus-visible,.mobile-tap){height:auto;box-shadow:none;transform:none;filter:none}
 .vw-plug .vw-tabs .vw-tab.mobile-tap{background:var(--vw-ice)}
