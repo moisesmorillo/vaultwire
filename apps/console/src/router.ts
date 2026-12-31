@@ -3,6 +3,11 @@
  * server-rendered pages open the screen that replaced them.
  * @packageDocumentation
  */
+import {
+	HISTORY_RANGES,
+	type HistoryRange,
+	parseRange,
+} from "@console/charts/scale";
 import { OWNER_DEFAULT_PAGE_SIZE, OWNER_PAGE_SIZES } from "@vaultwire/protocol";
 
 /** Row count of one list page. The owner selects it, and the URL holds it. */
@@ -47,7 +52,11 @@ export type Route =
 			readonly size?: PageSize;
 	  }
 	| { readonly screen: "storage" }
-	| { readonly screen: "measurements" }
+	| {
+			readonly screen: "measurements";
+			/** Range of the charts. Absent for the default range, the first of the ranges. */
+			readonly range?: HistoryRange;
+	  }
 	| {
 			readonly screen: "memory";
 			/** Section of the memory screen. Absent for the project list. */
@@ -92,7 +101,6 @@ const FIXED: Readonly<Record<string, Route>> = {
 	"": { screen: "overview" },
 	"/": { screen: "overview" },
 	"/blob-gc": { screen: "storage" },
-	"/measurements": { screen: "measurements" },
 	"/appearance": { screen: "appearance" },
 };
 
@@ -153,6 +161,13 @@ export function parseRoute(pathname: string, search: string): Route {
 			size: pageSize(value("size")),
 			seq: positive(value("seq")),
 		});
+	if (rest === "/measurements") {
+		const range = parseRange(value("range"));
+		return compact({
+			screen: "measurements",
+			range: range === HISTORY_RANGES[0] ? undefined : range,
+		});
+	}
 	if (rest === "/clients")
 		return compact({
 			screen: "clients",
@@ -248,7 +263,9 @@ export function routeHref(route: Route): string {
 		case "storage":
 			return `${CONSOLE_ROOT}/blob-gc`;
 		case "measurements":
-			return `${CONSOLE_ROOT}/measurements`;
+			return withQuery(`${CONSOLE_ROOT}/measurements`, {
+				range: route.range === HISTORY_RANGES[0] ? undefined : route.range,
+			});
 		case "memory":
 			return withQuery(`${CONSOLE_ROOT}/memory`, { tab: route.tab });
 		case "records":

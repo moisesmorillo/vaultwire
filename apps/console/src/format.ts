@@ -1,6 +1,7 @@
 /**
  * Formats of the values that the console shows: byte counts, counts and UTC instants. They match
- * the formats of the retired server-rendered pages.
+ * the formats of the retired server-rendered pages. The hour labels of the charts are the
+ * exception: they show the time of a time zone, in {@link formatHour} only.
  * @packageDocumentation
  */
 import type { Translator } from "@console/i18n";
@@ -39,6 +40,11 @@ export function formatSize(translator: Translator, bytes: number): string {
 export function formatCount(count: number): string {
 	if (count < 1_000) return String(count);
 	return `${Number((count / 1_000).toFixed(1))}k`;
+}
+
+/** Show a whole number in full, with the digit groups of the language. */
+export function formatWhole(translator: Translator, count: number): string {
+	return new Intl.NumberFormat(translator.locale).format(count);
 }
 
 /** Show a duration in milliseconds with its unit. */
@@ -115,4 +121,81 @@ export function isoInstant(
 	value: string | number | null | undefined,
 ): string | undefined {
 	return instant(value)?.toISOString();
+}
+
+/** Show a latency: whole milliseconds below one second, then seconds with at most one decimal. */
+export function formatLatency(
+	translator: Translator,
+	milliseconds: number,
+): string {
+	if (milliseconds < 1_000) return formatDuration(translator, milliseconds);
+	const value = new Intl.NumberFormat(translator.locale, {
+		maximumFractionDigits: 1,
+		useGrouping: false,
+	}).format(milliseconds / 1_000);
+	return translator.t("common.seconds", { value });
+}
+
+/**
+ * Time zone of the hour labels today: `undefined`, which is the time zone of the device. A
+ * caller passes it to {@link formatHour}. A later task passes the time zone of the owner there.
+ */
+export const DEVICE_TIME_ZONE: string | undefined = undefined;
+
+/** Texts of one hour of a chart, in one time zone. */
+export interface HourLabel {
+	/** Time of day on a 24-hour clock, as `HH:mm`. */
+	readonly time: string;
+	/** Day and short month, in the order of the language: `Jan 15` or `15 ene`. */
+	readonly day: string;
+	/** Day and time, for a value readout. */
+	readonly full: string;
+	/** Hour of the day, 0 through 23, for the place of the axis labels. */
+	readonly hour: number;
+}
+
+/** Formatters of {@link formatHour} by language and time zone. To make one is slow. */
+const HOUR_FORMATS = new Map<
+	string,
+	{ clock: Intl.DateTimeFormat; day: Intl.DateTimeFormat }
+>();
+
+/**
+ * Give the label texts of the hour that starts at `value`, a Unix time in milliseconds. This is
+ * the only function that makes an hour label, so it is the only place that selects a time zone.
+ * `timeZone` is an IANA name, or `undefined` for the time zone of the device. Throws a
+ * `RangeError` when the name is not a time zone.
+ */
+export function formatHour(
+	translator: Translator,
+	value: number,
+	timeZone: string | undefined,
+): HourLabel {
+	const key = `${translator.locale}|${timeZone ?? ""}`;
+	let formats = HOUR_FORMATS.get(key);
+	if (!formats) {
+		const zone = timeZone === undefined ? {} : { timeZone };
+		formats = {
+			clock: new Intl.DateTimeFormat("en", {
+				...zone,
+				hour: "2-digit",
+				minute: "2-digit",
+				hourCycle: "h23",
+			}),
+			day: new Intl.DateTimeFormat(translator.locale, {
+				...zone,
+				day: "numeric",
+				month: "short",
+			}),
+		};
+		HOUR_FORMATS.set(key, formats);
+	}
+	const date = new Date(value);
+	const parts = formats.clock.formatToParts(date);
+	/** Give the digits of one part of the clock time. */
+	const part = (type: "hour" | "minute") =>
+		parts.find((found) => found.type === type)?.value ?? "00";
+	const time = `${part("hour")}:${part("minute")}`;
+	const day = formats.day.format(date);
+	return { time, day, full: `${day}, ${time}`, hour: Number(part("hour")) };
 }
