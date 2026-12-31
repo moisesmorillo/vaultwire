@@ -93,19 +93,22 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-table th.vw-change{width:40%;min-width:13rem}
 .vw-table td.vw-who{min-width:8.5rem}
 .vw-table td.vw-when{white-space:nowrap;font-variant-numeric:tabular-nums}
-.vw-filters{display:grid;grid-template-columns:repeat(3,minmax(0,15rem));gap:8px 14px;align-items:end;margin:4px 0 6px}
+.vw-filters{display:grid;grid-template-columns:repeat(3,minmax(0,15rem)) minmax(8rem,1fr);gap:8px 14px;align-items:end;margin:4px 0 6px}
 .vw-filter-panel{display:contents}
 .vw-filter-toggle{display:none}
 .vw-filter-toggle .vw-icon{width:16px;height:16px}
 .vw-filter-toggle[aria-expanded=true] .vw-icon{transform:rotate(90deg)}
-.vw-filter-tools{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;min-height:40px;min-width:0;grid-column:1/-1}
-@media (min-width:1280px){.vw-filters{grid-template-columns:repeat(3,minmax(0,15rem)) minmax(0,1fr)}
-.vw-filter-tools{grid-column:auto}}
+.vw-filter-tools{display:flex;flex-direction:column;align-items:start;justify-content:end;min-width:0}
+.vw-filter-tools .vw-btn{padding-inline:0}
+@media (min-width:1280px){.vw-filter-tools{flex-direction:row;align-items:center;justify-content:start;gap:12px;min-height:40px}}
 .vw-filter-count{color:var(--vw-muted);font-size:var(--vw-text-sm);white-space:nowrap}
 .vw-filters .vw-field label{font-size:var(--vw-text-sm);color:var(--vw-muted)}
 .vw-filters .vw-select{width:100%;min-width:0;padding:0 12px;font-size:16px}
 .vw-filters :is(.vw-select,.vw-input){box-sizing:border-box;height:40px;margin:0}
-.vw-feed[aria-busy=true]{opacity:.6}
+.vw-feed{position:relative}
+.vw-feed[aria-busy=true]:before{content:'';position:absolute;z-index:1;top:0;left:0;right:0;height:2px;background:var(--vw-accent);transform-origin:left;animation:vw-feed-busy 1.1s ease-out infinite}
+@keyframes vw-feed-busy{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.vw-table--rows tr[aria-disabled=true]{cursor:default}
 .vw-empty p{margin:0 0 12px}
 .vw-changes{border-block:1px solid var(--vw-hair);font-size:var(--vw-text-md)}
 .vw-changes li{display:grid;gap:2px;padding:10px 0;min-width:0}
@@ -137,8 +140,7 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-filter-toggle{display:inline-flex}
 .vw-filter-panel{display:grid;gap:10px;grid-column:1/-1;grid-row:2}
 .vw-filter-panel[data-open=false]{display:none}
-.vw-filter-tools{grid-column:2;grid-row:1;justify-content:end}
-.vw-feed .vw-table-wrap--plain{margin-top:6px}
+.vw-filter-tools{grid-column:2;grid-row:1;flex-direction:row;align-items:center;justify-content:end;gap:4px 12px;flex-wrap:wrap}
 .vw-filter-panel[data-open=true]~.vw-filter-tools{grid-column:1/-1;grid-row:3;justify-content:start}
 .vw-table--stack td.vw-when{white-space:normal}
 .vw-table--stack :is(th.vw-change,td.vw-who){width:auto;min-width:0}

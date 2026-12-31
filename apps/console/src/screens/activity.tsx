@@ -16,7 +16,7 @@ import { formatCount, formatSize, formatUtcDateTime } from "@console/format";
 import { type Live, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
 import { boundedLoad } from "@console/poller";
-import { type Route, rowsOf } from "@console/router";
+import { parseRoute, type Route, routeHref, rowsOf } from "@console/router";
 import { safePath, visibleControls } from "@console/safe-text";
 import { clientName } from "@console/screens/clients";
 import {
@@ -545,7 +545,15 @@ interface FiltersProps {
  * The filter form. It has no button to apply: the client filter applies at once, and a text
  * filter applies {@link FILTER_WAIT} milliseconds after the last key, or at once on Enter. A new
  * filter replaces the history entry and starts at the newest change. The controls follow the URL
- * when another action changes it, for example Back. The form never changes a value: a value with
+ * when another action changes it, for example Back.
+ *
+ * An edit applies only to the place where the owner made it. When the URL is not the URL of the
+ * route that the form shows, a navigation started and the edit does not apply. The check reads
+ * the URL at that moment, because the cleanup of an effect runs later than a navigation. While a
+ * detail is open, an edit waits, and it applies when the detail closes. No wait starts while a
+ * text composition is open: the text that is not committed is not a filter.
+ *
+ * The form never changes a value: a value with
  * a hidden or direction character stays as it is, and a sentence below the form shows the value
  * with its codes. A phone folds the fields into one control. The form stays mounted while the
  * list changes, so the focus stays in a field.
@@ -561,7 +569,11 @@ function Filters(props: FiltersProps): JSX.Element {
 	// The values that the route got from this form. Other values in the route came from outside.
 	const applied = useRef(values);
 	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	// True between the start and the end of a text composition of an input method.
+	const composing = useRef(false);
+	const element = useRef<HTMLFormElement>(null);
 	const id = useId();
+	const href = routeHref(route);
 	/** Stop the wait of a text filter. */
 	const stop = () => {
 		if (timer.current !== null) clearTimeout(timer.current);
@@ -570,6 +582,11 @@ function Filters(props: FiltersProps): JSX.Element {
 	/** Put the values of the controls in the URL now, when they differ from the ones there. */
 	const apply = () => {
 		stop();
+		// A navigation changes the URL at once and the route of this render later.
+		const here = parseRoute(location.pathname, location.search);
+		if (routeHref(here) !== href) return;
+		// The detail is a modal window. A new filter would close it and drop its focus.
+		if (route.seq !== undefined) return;
 		const next = draft.current;
 		const last = applied.current;
 		if (
@@ -599,11 +616,12 @@ function Filters(props: FiltersProps): JSX.Element {
 		draft.current = { ...draft.current, ...part };
 		setValues(draft.current);
 	};
-	/** Keep a new text and start the wait again. */
+	/** Keep a new text and start the wait again, except during a text composition. */
 	const write = (part: Partial<FilterValues>) => {
 		change(part);
 		stop();
-		timer.current = setTimeout(() => applyRef.current(), FILTER_WAIT);
+		if (!composing.current)
+			timer.current = setTimeout(() => applyRef.current(), FILTER_WAIT);
 	};
 	/** Apply a text filter at once on Enter. Enter that ends a text composition is not one. */
 	const onKey = (event: KeyboardEvent) => {
@@ -627,12 +645,37 @@ function Filters(props: FiltersProps): JSX.Element {
 		draft.current = applied.current;
 		setValues(applied.current);
 	}, [client, folder, query]);
-	useEffect(
-		() => () => {
+	// An edit that could not apply, because a detail was open or a navigation ran, applies at
+	// the new place when no wait and no composition is open.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the effect runs for each new place, which `href` names.
+	useEffect(() => {
+		if (timer.current === null && !composing.current) applyRef.current();
+	}, [href]);
+	useEffect(() => {
+		const form = element.current;
+		/** Stop the wait: the text of an open composition is not committed. */
+		const start = () => {
+			composing.current = true;
 			if (timer.current !== null) clearTimeout(timer.current);
-		},
-		[],
-	);
+			timer.current = null;
+		};
+		/**
+		 * Start the wait for the committed text. Some browsers send the last input event before
+		 * this event and some after it, and each order starts one wait.
+		 */
+		const end = () => {
+			composing.current = false;
+			if (timer.current !== null) clearTimeout(timer.current);
+			timer.current = setTimeout(() => applyRef.current(), FILTER_WAIT);
+		};
+		form?.addEventListener("compositionstart", start);
+		form?.addEventListener("compositionend", end);
+		return () => {
+			form?.removeEventListener("compositionstart", start);
+			form?.removeEventListener("compositionend", end);
+			if (timer.current !== null) clearTimeout(timer.current);
+		};
+	}, []);
 	const fields = [
 		{ name: "client", label: "activity.filter.client", value: values.client },
 		{ name: "folder", label: "activity.filter.folder", value: values.folder },
@@ -645,6 +688,7 @@ function Filters(props: FiltersProps): JSX.Element {
 	return (
 		// biome-ignore lint/a11y/useSemanticElements: a form keeps the submit event, and the role also names the landmark in a browser without the search element.
 		<form
+			ref={element}
 			class="vw-filters"
 			role="search"
 			aria-label={translator.t("activity.filters")}
@@ -795,14 +839,16 @@ function emptyText(
 interface FeedProps {
 	/** Route of the screen. */
 	route: ActivityRoute;
-	/** Name of the filters and the range of `page`. A new name is a new list. */
+	/** Name of the filters and the range that `page` belongs to. A new name is a new list. */
 	range: string;
 	/** Newest page that the poll gave. */
 	page: OwnerActivityPage;
 	/**
 	 * True while `page` belongs to earlier filters or an earlier range and the read of the
-	 * current ones runs. The list then shows dimmed, and assistive technology hears that it
-	 * changes. It still takes input, so a control of the list that has the focus keeps it.
+	 * current ones runs. The list then shows a progress line, and assistive technology hears
+	 * that it changes. Its rows open no detail and its pager is blocked, because a row and a
+	 * cursor of the earlier filters are not valid for the current ones. Each control keeps its
+	 * place in the focus order.
 	 */
 	busy: boolean;
 	/** Remove each filter. The empty result of a filter offers it. */
@@ -811,7 +857,8 @@ interface FeedProps {
 
 /**
  * The facts of the page, the list of changes and the paging control. While a detail is open, the
- * list keeps the page that showed when the detail opened. The detail is a modal window, so the
+ * list keeps the page that showed when the detail opened, also when the filters of the URL change
+ * behind the detail and their read runs or fails. The detail is a modal window, so the
  * list behind it is inert, and a poll must not move the row that gets the focus back. The list is
  * current again when the detail closes. "Previous" goes toward the newest change and "Next"
  * toward the oldest one, because the list is newest first.
@@ -822,7 +869,10 @@ function Feed(props: FeedProps): JSX.Element {
 	const { route, range, page } = props;
 	const held = useRef<{ range: string; page: OwnerActivityPage } | null>(null);
 	if (route.seq === undefined) held.current = null;
-	else if (held.current === null || held.current.range !== range)
+	else if (
+		held.current === null ||
+		(!props.busy && held.current.range !== range)
+	)
 		held.current = { range, page };
 	const shown = held.current?.page ?? page;
 	const filtered = isFiltered(route);
@@ -904,6 +954,7 @@ function Feed(props: FeedProps): JSX.Element {
 											key={entry.seq}
 											id={String(entry.seq)}
 											selected={selected}
+											blocked={props.busy}
 											onOpen={() =>
 												navigate(detail, { opened, replace: replaces })
 											}
@@ -916,16 +967,23 @@ function Feed(props: FeedProps): JSX.Element {
 														}
 													/>
 													<span class="vw-cell-main">
-														<Link
-															route={detail}
-															class="vw-row-link vw-path"
-															current={selected ? "true" : undefined}
-															skipTab
-															opened={opened}
-															replace={replaces}
-														>
-															<PathName path={entry.path} />
-														</Link>
+														{props.busy ? (
+															// A row that is not current has no link to a detail.
+															<span class="vw-row-link vw-path">
+																<PathName path={entry.path} />
+															</span>
+														) : (
+															<Link
+																route={detail}
+																class="vw-row-link vw-path"
+																current={selected ? "true" : undefined}
+																skipTab
+																opened={opened}
+																replace={replaces}
+															>
+																<PathName path={entry.path} />
+															</Link>
+														)}
 														<PathMark path={entry.path} />
 														{entry.from_path === null ? null : (
 															<small>
@@ -971,17 +1029,22 @@ function Feed(props: FeedProps): JSX.Element {
 			) : null}
 			{older || newer || ranged || route.size ? (
 				<Pager
+					blocked={props.busy}
 					previous={newer}
 					next={older}
 					nextText={empty ? translator.t("activity.range.next") : undefined}
 					size={rowsOf(route)}
 					resize={(size) => ({ screen: "activity", ...filters, size })}
 				>
-					{ranged ? (
+					{!ranged ? null : props.busy ? (
+						<Button class="vw-btn vw-btn--outline" blocked>
+							{translator.t("activity.newest")}
+						</Button>
+					) : (
 						<Link route={list} class="vw-btn vw-btn--outline">
 							{translator.t("activity.newest")}
 						</Link>
-					) : null}
+					)}
 				</Pager>
 			) : null}
 		</div>
@@ -1037,9 +1100,10 @@ export function ActivityScreen({
 	const { state } = live;
 	const fresh = state.data?.range === range;
 	// The rows of earlier filters stay only while the read of the current ones runs. After a
-	// failure of that read, the screen shows the failure and no row of other filters.
+	// failure of that read, the screen shows the failure and no row of other filters. An open
+	// detail keeps the list that showed it, so a failed read behind it does not remove the detail.
 	const shown: Live<ActivityData> =
-		fresh || state.failure === null
+		fresh || state.failure === null || seq !== undefined
 			? live
 			: { ...live, state: { ...state, data: null } };
 	const refused =
@@ -1110,7 +1174,7 @@ export function ActivityScreen({
 							<>
 								<Feed
 									route={route}
-									range={range}
+									range={data.range}
 									page={data.page}
 									busy={!fresh}
 									onClear={clear}

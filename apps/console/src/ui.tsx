@@ -763,6 +763,11 @@ interface RowProps {
 	 * click on it does nothing.
 	 */
 	onOpen?(): void;
+	/**
+	 * True while the row cannot open its detail, for example while its data is not current. The
+	 * row keeps its place in the Tab order, has `aria-disabled`, and ignores a click and Enter.
+	 */
+	blocked?: boolean;
 	children: ComponentChildren;
 }
 
@@ -790,7 +795,9 @@ export function Row(props: RowProps): JSX.Element {
 			// The row opens its detail, so the keyboard must reach it. The link inside the row is
 			// out of the Tab order, so a row is one stop.
 			tabIndex={0}
+			aria-disabled={props.blocked ? "true" : undefined}
 			onClick={(event) => {
+				if (props.blocked) return;
 				const control =
 					event.target instanceof Element
 						? event.target.closest(ROW_CONTROLS)
@@ -804,7 +811,7 @@ export function Row(props: RowProps): JSX.Element {
 				if (event.key !== "Enter" || event.target !== event.currentTarget)
 					return;
 				event.preventDefault();
-				onOpen();
+				if (!props.blocked) onOpen();
 			}}
 		>
 			{props.children}
@@ -829,6 +836,11 @@ interface PagerProps {
 	resize(size: PageSize): Route;
 	/** Text of the next link, when the plain word is not enough. */
 	nextText?: string;
+	/**
+	 * True while the list does not show the data of its place, so a cursor of the list is not
+	 * valid. The two directions then show as blocked buttons, and the row count keeps its value.
+	 */
+	blocked?: boolean;
 	/** More links, before the two page links. */
 	children?: ComponentChildren;
 }
@@ -845,7 +857,7 @@ export function Pager(props: PagerProps): JSX.Element {
 	const id = useId();
 	/** One direction: a link when a page exists there, else a blocked button. */
 	const step = (route: Route | null, text: string) =>
-		route ? (
+		route && !props.blocked ? (
 			<Link
 				route={route}
 				class="vw-btn vw-btn--outline"
@@ -871,7 +883,13 @@ export function Pager(props: PagerProps): JSX.Element {
 					id={id}
 					class="vw-select"
 					value={String(props.size)}
+					aria-disabled={props.blocked ? "true" : undefined}
 					onChange={(event) => {
+						if (props.blocked) {
+							// A select has no read-only state, so the control takes its value back.
+							event.currentTarget.value = String(props.size);
+							return;
+						}
 						const size = OWNER_PAGE_SIZES.find(
 							(item) => String(item) === event.currentTarget.value,
 						);
