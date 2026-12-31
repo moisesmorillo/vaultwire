@@ -6,9 +6,9 @@
  * @packageDocumentation
  */
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { Lang, parse } from "@ast-grep/napi";
+import { Lang, parse, type SgNode } from "@ast-grep/napi";
 import { build, type Plugin } from "esbuild";
 
 const packageDirectory = fileURLToPath(new URL(".", import.meta.url));
@@ -61,25 +61,43 @@ const PURE_PROTOCOL: Plugin = {
 	},
 };
 
+/** A protocol source file that {@link shakeProtocolSource} prepared. */
+export interface ShakenSource {
+	/** Text for the bundler. Its exports and their values are the ones of the source. */
+	text: string;
+	/** Count of top-level constants that got the marker. */
+	calls: number;
+	/** Count of imports of the schema library that became a namespace import, 0 or 1. */
+	imports: number;
+}
+
 /**
- * Keeps only the English error texts of the schema library. The library exports each language
- * in one namespace object, so the bundle would hold about 40 languages that the console never
- * shows: it shows its own texts for a failure, not the texts of the library.
+ * Functions of the protocol package that only build a schema or a JSON Schema document from
+ * their arguments. A top-level constant may hold the result of one and get the marker of
+ * {@link shakeProtocolSource}. Add a name here only after a read of the function: it must
+ * change nothing outside its result.
  */
-const ENGLISH_SCHEMA_TEXTS: Plugin = {
-	name: "english-schema-texts",
-	/** Replace the language index of the library with one that has English only. */
-	setup(context) {
-		context.onLoad(
-			{ filter: /[\\/]zod[\\/]v4[\\/]locales[\\/]index\.js$/ },
-			(file) => ({
-				contents: 'export { default as en } from "./en.js";',
-				resolveDir: dirname(file.path),
-				loader: "js",
-			}),
-		);
-	},
-};
+const PURE_PROTOCOL_HELPERS: readonly string[] = [
+	"exportBodySchemas",
+	"toAdditiveOutputJsonSchema",
+	"transferUrlSchema",
+];
+
+/**
+ * Tell if the call that makes a top-level constant may get the marker. The call must start
+ * with the schema library (`z.object(…)`), with a schema constant (`NameSchema.extend(…)`),
+ * with `Object.freeze`, or with a function of {@link PURE_PROTOCOL_HELPERS}. `call` is the
+ * source text of the call.
+ */
+function isPureCall(call: string): boolean {
+	const head = /^[A-Za-z_$][\w$]*/.exec(call)?.[0] ?? "";
+	return (
+		head === "z" ||
+		/^[A-Z]\w*Schema$/.test(head) ||
+		/^Object\s*\.\s*freeze\s*\(/.test(call) ||
+		PURE_PROTOCOL_HELPERS.includes(head)
+	);
+}
 
 /**
  * Prepare the text of one protocol source file for the script bundle. The result has the same
@@ -95,11 +113,42 @@ const ENGLISH_SCHEMA_TEXTS: Plugin = {
  *
  * The marker is correct only while no constant of the protocol package is made for an effect,
  * for example an entry in a shared registry. {@link PURE_PROTOCOL} has the same condition for a
- * complete module.
+ * complete module. So the function refuses what it does not know, and a new form needs a
+ * decision here. It throws an error that names `name`, the file, when:
+ *
+ * - a call that makes a top-level constant is not one that {@link isPureCall} accepts,
+ * - the file imports a value from the schema library in a form other than
+ *   `import { z } from "zod"`, which would keep the complete library again without a sign,
+ * - a position of the parser does not give the text of its node.
  */
-export function shakeProtocolSource(text: string): string {
-	const calls: [start: number, end: number][] = [];
+export function shakeProtocolSource(
+	text: string,
+	name = "source",
+): ShakenSource {
+	const edits: [start: number, end: number, replacement: string][] = [];
+	let calls = 0;
+	let imports = 0;
+	/** Record the replacement of the text of one node, after a check of its position. */
+	const replace = (node: SgNode, replacement: string) => {
+		const { start, end } = node.range();
+		// A position that does not give the text of the node would damage the file.
+		if (text.slice(start.index, end.index) !== node.text())
+			throw new Error(`${name}: the parser position does not match the text`);
+		edits.push([start.index, end.index, replacement]);
+	};
 	for (const statement of parse(Lang.TypeScript, text).root().children()) {
+		if (statement.kind() === "import_statement") {
+			const line = statement.text();
+			if (statement.field("source")?.text().slice(1, -1) !== "zod") continue;
+			if (/^import\s+type\b/.test(line)) continue;
+			if (line !== 'import { z } from "zod";')
+				throw new Error(
+					`${name}: the import of the schema library has a form that the console build does not know: ${line}`,
+				);
+			replace(statement, 'import * as z from "zod";');
+			imports += 1;
+			continue;
+		}
 		const declaration =
 			statement.kind() === "export_statement"
 				? statement.field("declaration")
@@ -109,37 +158,78 @@ export function shakeProtocolSource(text: string): string {
 		for (const declarator of declaration.children()) {
 			const value = declarator.field("value");
 			if (value?.kind() !== "call_expression") continue;
-			const { start, end } = value.range();
-			// A position that does not give the text of the call would damage the file.
-			if (text.slice(start.index, end.index) !== value.text())
-				throw new Error("The parser position does not match the source text");
-			calls.push([start.index, end.index]);
+			const call = value.text();
+			if (!isPureCall(call))
+				throw new Error(
+					`${name}: the constant ${declarator.field("name")?.text()} comes from a call that the console build does not know to be free of effects: ${call.slice(0, 60)}`,
+				);
+			replace(value, `/* @__PURE__ */ (() => ${call})()`);
+			calls += 1;
 		}
 	}
 	let result = text;
-	// From the end to the start, so an edit does not move the position of an earlier call.
-	for (const [start, end] of calls.reverse())
-		result = `${result.slice(0, start)}/* @__PURE__ */ (() => ${result.slice(start, end)})()${result.slice(end)}`;
-	return result.replace(
-		/^import \{ z \} from "zod";$/m,
-		'import * as z from "zod";',
-	);
+	// From the end to the start, so an edit does not move the position of an earlier one.
+	edits.sort((first, second) => second[0] - first[0]);
+	for (const [start, end, replacement] of edits)
+		result = `${result.slice(0, start)}${replacement}${result.slice(end)}`;
+	return { text: result, calls, imports };
 }
 
-/** Gives each source file of the protocol package to {@link shakeProtocolSource}. */
+/**
+ * Gives each source file of the protocol package to {@link shakeProtocolSource}. A build in
+ * which no constant got the marker or no import changed fails: the step then does nothing, and
+ * the script would grow without another sign.
+ */
 const SHAKE_PROTOCOL: Plugin = {
 	name: "shake-protocol",
-	/** Load each protocol source file as its prepared text. */
+	/** Load each protocol source file as its prepared text, and count what changed. */
 	setup(context) {
+		let calls = 0;
+		let imports = 0;
+		context.onStart(() => {
+			calls = 0;
+			imports = 0;
+		});
 		context.onLoad(
 			{ filter: /[\\/]packages[\\/]protocol[\\/]src[\\/].*\.ts$/ },
-			async (file) => ({
-				contents: shakeProtocolSource(await readFile(file.path, "utf8")),
-				loader: "ts",
-			}),
+			async (file) => {
+				const shaken = shakeProtocolSource(
+					await readFile(file.path, "utf8"),
+					relative(packageDirectory, file.path),
+				);
+				calls += shaken.calls;
+				imports += shaken.imports;
+				return { contents: shaken.text, loader: "ts" };
+			},
+		);
+		context.onEnd(() =>
+			calls > 0 && imports > 0
+				? null
+				: {
+						errors: [
+							{
+								text: `The console build prepared no protocol source: ${calls} marked constants and ${imports} rewritten imports of the schema library. Both must be above zero.`,
+							},
+						],
+					},
 		);
 	},
 };
+
+/**
+ * Plugins of the script bundle, in their order. {@link PURE_PROTOCOL} is still necessary after
+ * {@link SHAKE_PROTOCOL}: without it the script has 44,229 characters more, because a file
+ * also holds statements that are not constants.
+ *
+ * An earlier plugin replaced the language index of the schema library with one that has English
+ * only. The namespace import of {@link shakeProtocolSource} made it redundant: the bundler now
+ * removes the language object, and the script was the same byte for byte with and without that
+ * plugin. A build test keeps the other languages out of the script.
+ */
+export const SCRIPT_PLUGINS: readonly Plugin[] = [
+	PURE_PROTOCOL,
+	SHAKE_PROTOCOL,
+];
 
 /** Bundle the application script. Throws when esbuild reports an error. */
 async function bundleScript(): Promise<string> {
@@ -147,7 +237,7 @@ async function bundleScript(): Promise<string> {
 		...SHARED_OPTIONS,
 		entryPoints: [resolve(packageDirectory, "src/main.tsx")],
 		platform: "browser",
-		plugins: [PURE_PROTOCOL, ENGLISH_SCHEMA_TEXTS, SHAKE_PROTOCOL],
+		plugins: [...SCRIPT_PLUGINS],
 		metafile: process.env.CONSOLE_BUILD_META !== undefined,
 		minify: true,
 		jsx: "automatic",
