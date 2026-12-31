@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { createMeasurementGateway } from "@worker/application/measurements";
+import { SQLITE_CAPACITY_LIMITS } from "@worker/infrastructure/sqlite/capacity";
 import { SqliteMeasurementsStore } from "@worker/infrastructure/sqlite/measurements";
 import { describe, expect, it } from "vitest";
 
@@ -44,6 +45,22 @@ function insertRetainedBlob(
 }
 
 describe("native Vault measurement storage", () => {
+	it("reports the database limit of the capacity policy with each storage read", async () => {
+		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		await runInDurableObject(stub, (_instance, state) => {
+			const store = new SqliteMeasurementsStore(state.storage);
+			expect(store.readStorage().database_limit_bytes).toBe(
+				SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
+			);
+			const response = createMeasurementGateway(store, () => 1_000).read(
+				store.readStorage(),
+			);
+			expect(response.storage.database_limit_bytes).toBe(
+				SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
+			);
+		});
+	});
+
 	it("counts each referenced hash once and excludes deleted references", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 		await runInDurableObject(stub, (_instance, state) => {

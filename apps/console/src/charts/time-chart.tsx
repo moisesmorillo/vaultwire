@@ -19,7 +19,7 @@ import {
 } from "@console/charts/scale";
 import {
 	DEVICE_TIME_ZONE,
-	formatCount,
+	formatCompact,
 	formatHour,
 	formatLatency,
 	formatWhole,
@@ -104,7 +104,7 @@ function useWidth(): [{ current: HTMLDivElement | null }, number] {
 }
 
 /** How a legend or a readout draws the mark of one series. */
-type KeyKind = "bar" | "bar-hatched" | "line" | "line-faint";
+type KeyKind = "bar" | "bar-hatched" | "line" | "band";
 
 /** A small picture of the mark of one series, beside its name. */
 function Key({ kind }: { kind: KeyKind }): JSX.Element {
@@ -126,14 +126,10 @@ function Key({ kind }: { kind: KeyKind }): JSX.Element {
 						/>
 					))}
 				</>
+			) : kind === "band" ? (
+				<rect width="20" height="10" class="vw-chart-band" />
 			) : (
-				<line
-					x1="1"
-					y1="5"
-					x2="19"
-					y2="5"
-					class={`vw-chart-line ${kind === "line" ? "is-first" : "is-faint"}`}
-				/>
+				<line x1="1" y1="5" x2="19" y2="5" class="vw-chart-line" />
 			)}
 		</svg>
 	);
@@ -436,20 +432,6 @@ function textsOf(
 	};
 }
 
-/** Give the readout of a bin that has a state and no value. */
-function stateReadout(
-	translator: Translator,
-	hour: string,
-	state: string,
-): Readout {
-	return {
-		hour,
-		state,
-		rows: [],
-		text: translator.t("measure.readout.state", { hour, state }),
-	};
-}
-
 /** Text of the count of hours with data of a bin, as "5 of 24". */
 function coverage(translator: Translator, bin: Bin): string {
 	return translator.t("measure.samples.value", {
@@ -458,29 +440,26 @@ function coverage(translator: Translator, bin: Bin): string {
 	});
 }
 
-/**
- * Add the hours with data to the readout of a bin of more than one hour. A bin with a gap has
- * lower sums than a complete one, and this row gives the reason.
- */
-function withCoverage(
-	translator: Translator,
-	bin: Bin,
-	size: number,
-	readout: Readout,
-): Readout {
-	if (size === 1) return readout;
-	const value = coverage(translator, bin);
-	return {
-		...readout,
-		rows: [
-			...readout.rows,
-			{ name: translator.t("measure.series.hours"), value },
-		],
-		text: translator.t("measure.readout.hours", {
-			text: readout.text,
-			hours: value,
-		}),
-	};
+/** One column of the values of a chart: a series, or one more fact of a bin. */
+interface Column {
+	readonly name: string;
+	/** Mark of the series of the column. Absent for a fact without a mark. */
+	readonly kind?: KeyKind;
+}
+
+/** The values of one bin, for the readout and for the table. */
+interface BinValues {
+	/** Text of the value of each column, in the order of the columns. */
+	readonly cells: readonly string[];
+	/** The complete sentence of the bin for a screen reader. */
+	readonly text: string;
+}
+
+/** What a chart draws in a frame. */
+interface Drawing {
+	readonly ticks: readonly ValueTick[];
+	/** The marks of the chart, as SVG. */
+	readonly marks: ComponentChildren;
 }
 
 /** Properties of a time chart. */
@@ -491,6 +470,136 @@ interface TimeChartProps {
 	size: 1 | 6 | 24;
 }
 
+/** Properties of the common parts of a time chart. */
+interface ShellProps extends TimeChartProps {
+	title: string;
+	/** Help text of the chart. */
+	help: string;
+	legend: readonly LegendEntry[];
+	columns: readonly Column[];
+	/**
+	 * Give the values of an observed bin, or the text of why it has none. `name` is the name of
+	 * the bin, for the sentence.
+	 */
+	values(bin: Bin, name: string): BinValues | string;
+	/** Give the axis labels and the marks for a frame. */
+	draw(frame: Frame): Drawing;
+}
+
+/**
+ * The parts that each time chart has: the head, the legend, the plot, the reader and the table
+ * for a screen reader. A bin without data and a bin of bad rows get their text here. A bin of
+ * more than one hour also shows how many of its hours have data: a bin with a gap has lower
+ * sums than a complete one, and this count gives the reason.
+ */
+function Shell(props: ShellProps): JSX.Element {
+	const translator = useTranslator();
+	const { bins, size, title } = props;
+	const [ref, width] = useWidth();
+	const frame = frameOf(width, bins.length);
+	const texts = textsOf(translator, bins, size);
+	const drawing = props.draw(frame);
+	const columns: readonly Column[] =
+		size === 1
+			? props.columns
+			: [...props.columns, { name: translator.t("measure.series.hours") }];
+	/** Give the values of the bin at an index, or the text of why it has none. */
+	const valuesOf = (index: number): BinValues | string => {
+		const bin = bins[index];
+		if (!bin || bin.state === "absent")
+			return translator.t("measure.hour.absent");
+		if (bin.state === "unknown") return translator.t("measure.hour.unknown");
+		const values = props.values(bin, texts.names[index] ?? "");
+		if (typeof values === "string" || size === 1) return values;
+		const hours = coverage(translator, bin);
+		return {
+			cells: [...values.cells, hours],
+			text: translator.t("measure.readout.hours", {
+				text: values.text,
+				hours,
+			}),
+		};
+	};
+	/** Give the readout of the bin at an index. */
+	const readout = (index: number): Readout => {
+		const hour = texts.names[index] ?? "";
+		const values = valuesOf(index);
+		if (typeof values === "string")
+			return {
+				hour,
+				state: values,
+				rows: [],
+				text: translator.t("measure.readout.state", { hour, state: values }),
+			};
+		return {
+			hour,
+			state: null,
+			rows: columns.map((column, at) => ({
+				...column,
+				value: values.cells[at] ?? "",
+			})),
+			text: values.text,
+		};
+	};
+	return (
+		<div class="vw-chart">
+			<ChartHead title={title} help={props.help} />
+			<Legend
+				label={translator.t("measure.chart.legend", { title })}
+				entries={props.legend}
+			/>
+			<div class="vw-chart-plot" ref={ref}>
+				<Plot
+					frame={frame}
+					bins={bins}
+					size={size}
+					labels={texts.starts}
+					valueTicks={drawing.ticks}
+				>
+					{drawing.marks}
+				</Plot>
+				<Reader
+					label={translator.t("measure.chart.keys", { title })}
+					frame={frame}
+					count={bins.length}
+					readout={readout}
+				/>
+			</div>
+			<table class="vw-sr">
+				<caption>{translator.t("measure.chart.table", { title })}</caption>
+				<thead>
+					<tr>
+						<th scope="col">{translator.t("measure.column.hour")}</th>
+						{columns.map((column) => (
+							<th scope="col" key={column.name}>
+								{column.name}
+							</th>
+						))}
+					</tr>
+				</thead>
+				<tbody>
+					{bins.map((bin, index) => {
+						if (bin.state === "absent") return null;
+						const values = valuesOf(index);
+						return (
+							<tr key={bin.start}>
+								<th scope="row">{texts.names[index]}</th>
+								{typeof values === "string" ? (
+									<td colSpan={columns.length}>{values}</td>
+								) : (
+									values.cells.map((cell, at) => (
+										<td key={columns[at]?.name}>{cell}</td>
+									))
+								)}
+							</tr>
+						);
+					})}
+				</tbody>
+			</table>
+		</div>
+	);
+}
+
 /**
  * Requests of each bin, REST and MCP, as one stacked bar: REST below and MCP above, with
  * stripes. A bin without data has no bar. An observed bin with zero requests has a small mark on
@@ -499,125 +608,71 @@ interface TimeChartProps {
 export function RequestsChart(props: TimeChartProps): JSX.Element {
 	const translator = useTranslator();
 	const { bins, size } = props;
-	const [ref, width] = useWidth();
 	const pattern = useId();
-	const title = translator.t(`measure.chart.requests.${size}`);
-	const frame = frameOf(width, bins.length);
-	const texts = textsOf(translator, bins, size);
 	const scale = countScale(
 		Math.max(0, ...bins.map((bin) => bin.rest + bin.mcp)),
 	);
-	const plotHeight = frame.base - frame.top;
-	/** Vertical place of a count. */
-	const yOf = (count: number) => frame.base - (count / scale.top) * plotHeight;
-	const thick = Math.max(1, Math.min(BAR_MAX, frame.slot - 2));
-	/** Draw the stacked bar of one observed bin. */
-	const bar = (bin: Bin, index: number) => {
-		if (bin.state !== "observed") return null;
-		const x = frame.left + index * frame.slot + (frame.slot - thick) / 2;
-		const rest = frame.base - yOf(bin.rest);
-		// The space between the two parts comes off the upper part, so the total keeps its height.
-		const space = bin.rest > 0 && bin.mcp > 0 ? 2 : 0;
-		const mcp = Math.max(
-			bin.mcp > 0 ? 1.5 : 0,
-			frame.base - yOf(bin.mcp) - space,
-		);
-		return (
-			<g key={bin.start} data-hour={bin.start}>
-				{bin.rest + bin.mcp === 0 ? (
-					<rect
-						class="vw-chart-zero"
-						x={px(x)}
-						y={frame.base - 2}
-						width={px(thick)}
-						height="2"
-					/>
-				) : null}
-				{bin.rest > 0 ? (
-					bin.mcp > 0 ? (
+	/** Give the axis labels and the bars for a frame. */
+	const draw = (frame: Frame): Drawing => {
+		/** Vertical place of a count. */
+		const yOf = (count: number) =>
+			frame.base - (count / scale.top) * (frame.base - frame.top);
+		const thick = Math.max(1, Math.min(BAR_MAX, frame.slot - 2));
+		/** Draw the stacked bar of one observed bin. */
+		const bar = (bin: Bin, index: number) => {
+			if (bin.state !== "observed") return null;
+			const x = frame.left + index * frame.slot + (frame.slot - thick) / 2;
+			const rest = frame.base - yOf(bin.rest);
+			// The space between the two parts comes off the upper part, so the total keeps its height.
+			const space = bin.rest > 0 && bin.mcp > 0 ? 2 : 0;
+			const mcp = Math.max(
+				bin.mcp > 0 ? 1.5 : 0,
+				frame.base - yOf(bin.mcp) - space,
+			);
+			return (
+				<g key={bin.start} data-hour={bin.start}>
+					{bin.rest + bin.mcp === 0 ? (
 						<rect
-							class="vw-chart-bar vw-chart-s1"
+							class="vw-chart-zero"
 							x={px(x)}
-							y={px(frame.base - rest)}
+							y={frame.base - 2}
 							width={px(thick)}
-							height={px(rest)}
+							height="2"
 						/>
-					) : (
+					) : null}
+					{bin.rest > 0 ? (
+						bin.mcp > 0 ? (
+							<rect
+								class="vw-chart-bar vw-chart-s1"
+								x={px(x)}
+								y={px(frame.base - rest)}
+								width={px(thick)}
+								height={px(rest)}
+							/>
+						) : (
+							<path
+								class="vw-chart-bar vw-chart-s1"
+								d={barPath(x, frame.base - rest, thick, rest)}
+							/>
+						)
+					) : null}
+					{bin.mcp > 0 ? (
 						<path
-							class="vw-chart-bar vw-chart-s1"
-							d={barPath(x, frame.base - rest, thick, rest)}
+							class="vw-chart-bar is-hatched"
+							fill={`url(#${pattern})`}
+							d={barPath(x, frame.base - rest - space - mcp, thick, mcp)}
 						/>
-					)
-				) : null}
-				{bin.mcp > 0 ? (
-					<path
-						class="vw-chart-bar is-hatched"
-						fill={`url(#${pattern})`}
-						d={barPath(x, frame.base - rest - space - mcp, thick, mcp)}
-					/>
-				) : null}
-			</g>
-		);
-	};
-	/** Give the readout of the bin at an index. */
-	const readout = (index: number): Readout => {
-		const bin = bins[index];
-		const hour = texts.names[index] ?? "";
-		if (!bin || bin.state === "absent")
-			return stateReadout(
-				translator,
-				hour,
-				translator.t("measure.hour.absent"),
+					) : null}
+				</g>
 			);
-		if (bin.state === "unknown")
-			return stateReadout(
-				translator,
-				hour,
-				translator.t("measure.hour.unknown"),
-			);
-		const rest = formatWhole(translator, bin.rest);
-		const mcp = formatWhole(translator, bin.mcp);
-		const total = formatWhole(translator, bin.rest + bin.mcp);
-		return withCoverage(translator, bin, size, {
-			hour,
-			state: null,
-			rows: [
-				{ kind: "bar", name: "REST", value: rest },
-				{ kind: "bar-hatched", name: "MCP", value: mcp },
-				{ name: translator.t("measure.column.total"), value: total },
-			],
-			text: translator.t("measure.readout.requests", {
-				hour,
-				rest,
-				mcp,
-				total,
-			}),
-		});
-	};
-	return (
-		<div class="vw-chart">
-			<ChartHead
-				title={title}
-				help={translator.t("measure.chart.requests.help")}
-			/>
-			<Legend
-				label={translator.t("measure.chart.legend", { title })}
-				entries={[
-					{ kind: "bar", name: "REST" },
-					{ kind: "bar-hatched", name: "MCP" },
-				]}
-			/>
-			<div class="vw-chart-plot" ref={ref}>
-				<Plot
-					frame={frame}
-					bins={bins}
-					size={size}
-					labels={texts.starts}
-					valueTicks={scale.ticks.map((tick) => ({
-						y: yOf(tick),
-						text: formatCount(tick),
-					}))}
-				>
+		};
+		return {
+			ticks: scale.ticks.map((tick) => ({
+				y: yOf(tick),
+				text: formatCompact(translator, tick),
+			})),
+			marks: (
+				<>
 					<defs>
 						<pattern
 							id={pattern}
@@ -631,235 +686,166 @@ export function RequestsChart(props: TimeChartProps): JSX.Element {
 						</pattern>
 					</defs>
 					{bins.map(bar)}
-				</Plot>
-				<Reader
-					label={translator.t("measure.chart.keys", { title })}
-					frame={frame}
-					count={bins.length}
-					readout={readout}
-				/>
-			</div>
-			<table class="vw-sr">
-				<caption>{translator.t("measure.chart.table", { title })}</caption>
-				<thead>
-					<tr>
-						<th scope="col">{translator.t("measure.column.hour")}</th>
-						<th scope="col">REST</th>
-						<th scope="col">MCP</th>
-						<th scope="col">{translator.t("measure.column.total")}</th>
-						{size === 1 ? null : (
-							<th scope="col">{translator.t("measure.series.hours")}</th>
-						)}
-					</tr>
-				</thead>
-				<tbody>
-					{bins.map((bin, index) =>
-						bin.state === "absent" ? null : (
-							<tr key={bin.start}>
-								<th scope="row">{texts.names[index]}</th>
-								{bin.state === "unknown" ? (
-									<td colSpan={size === 1 ? 3 : 4}>
-										{translator.t("measure.hour.unknown")}
-									</td>
-								) : (
-									<>
-										<td>{formatWhole(translator, bin.rest)}</td>
-										<td>{formatWhole(translator, bin.mcp)}</td>
-										<td>{formatWhole(translator, bin.rest + bin.mcp)}</td>
-										{size === 1 ? null : <td>{coverage(translator, bin)}</td>}
-									</>
-								)}
-							</tr>
-						),
-					)}
-				</tbody>
-			</table>
-		</div>
+				</>
+			),
+		};
+	};
+	const series: readonly LegendEntry[] = [
+		{ kind: "bar", name: "REST" },
+		{ kind: "bar-hatched", name: "MCP" },
+	];
+	return (
+		<Shell
+			bins={bins}
+			size={size}
+			title={translator.t(`measure.chart.requests.${size}`)}
+			help={translator.t("measure.chart.requests.help")}
+			legend={series}
+			columns={[...series, { name: translator.t("measure.column.total") }]}
+			values={(bin, hour) => {
+				const rest = formatWhole(translator, bin.rest);
+				const mcp = formatWhole(translator, bin.mcp);
+				const total = formatWhole(translator, bin.rest + bin.mcp);
+				return {
+					cells: [rest, mcp, total],
+					text: translator.t("measure.readout.requests", {
+						hour,
+						rest,
+						mcp,
+						total,
+					}),
+				};
+			}}
+			draw={draw}
+		/>
 	);
 }
 
 /**
- * Feed answer time of each bin. The strong step line is the p95 upper bound, and the faint step
- * line is the longest answer. `bound` is the last bucket bound of the server in milliseconds: a
- * p95 above it has no number, so it draws in a lane above the axis that names the bound. The
- * axis is logarithmic. A bin without a feed sample leaves a gap.
+ * Feed answer time of each bin. The step line is the p95 upper bound, and the faint band above
+ * it goes up to the longest answer, so the two marks never cross. `bound` is the last bucket
+ * bound of the server in milliseconds: a p95 above it has no number, so it draws in a lane
+ * above the axis that names the bound. The axis is logarithmic. A bin without a feed sample
+ * leaves a gap.
  */
 export function LatencyChart(
 	props: TimeChartProps & { bound: number },
 ): JSX.Element {
 	const translator = useTranslator();
 	const { bins, size, bound } = props;
-	const [ref, width] = useWidth();
-	const title = translator.t(`measure.chart.latency.${size}`);
-	const frame = frameOf(width, bins.length);
-	const texts = textsOf(translator, bins, size);
 	const measured = bins.map((bin) => bin.latency);
 	const scale = latencyScale(
 		measured.flatMap((latency) => (latency ? [latency.p95, latency.max] : [])),
 		bound,
 	);
-	const above = translator.t("measure.above", {
-		value: formatLatency(translator, bound),
-	});
-	const mainTop = frame.top + (scale.overflow ? LANE_HEIGHT : 0);
-	const lane = frame.top + LANE_BAND / 2;
-	/** Vertical place of a duration. A value above the last bound is in the lane. */
-	const yOf = (value: number | null) => {
-		const position = latencyPosition(scale, value);
-		return position > 1 ? lane : frame.base - position * (frame.base - mainTop);
-	};
-	/** Draw the step line of one value of each measured bin. It stops at a bin without a sample. */
-	const steps = (
-		pick: (latency: NonNullable<Bin["latency"]>) => number | null,
-		form: string,
-	) =>
-		runs(measured.map((latency) => (latency ? yOf(pick(latency)) : null))).map(
-			(run) => {
-				const first = frame.left + run.start * frame.slot;
-				return (
-					<path
-						key={run.start}
-						class={`vw-chart-line ${form}`}
-						d={run.values
-							.map(
-								(y, offset) =>
-									`${offset === 0 ? `M${px(first)},${px(y)}` : `V${px(y)}`}H${px(first + (offset + 1) * frame.slot)}`,
-							)
-							.join("")}
-					/>
-				);
-			},
+	const limit = formatLatency(translator, bound);
+	/** Give the axis labels, the bands and the line for a frame. */
+	const draw = (frame: Frame): Drawing => {
+		const mainTop = frame.top + (scale.overflow ? LANE_HEIGHT : 0);
+		const lane = frame.top + LANE_BAND / 2;
+		/** Vertical place of a duration. A value above the last bound is in the lane. */
+		const yOf = (value: number | null) => {
+			const position = latencyPosition(scale, value);
+			return position > 1
+				? lane
+				: frame.base - position * (frame.base - mainTop);
+		};
+		const heights = measured.map((latency) =>
+			latency ? yOf(latency.p95) : null,
 		);
-	/** Text of a p95 bound: its duration, or that it is above the last bound. */
-	const p95Text = (p95: number | null) =>
-		p95 === null ? above : formatLatency(translator, p95);
-	/** Give the readout of the bin at an index. */
-	const readout = (index: number): Readout => {
-		const bin = bins[index];
-		const hour = texts.names[index] ?? "";
-		if (!bin || bin.state === "absent")
-			return stateReadout(
-				translator,
-				hour,
-				translator.t("measure.hour.absent"),
-			);
-		if (bin.state === "unknown")
-			return stateReadout(
-				translator,
-				hour,
-				translator.t("measure.hour.unknown"),
-			);
-		if (!bin.latency)
-			return stateReadout(
-				translator,
-				hour,
-				translator.t("measure.hour.noFeed"),
-			);
-		const p95 = p95Text(bin.latency.p95);
-		const max = formatLatency(translator, bin.latency.max);
-		const samples = formatWhole(translator, bin.latency.samples);
-		return withCoverage(translator, bin, size, {
-			hour,
-			state: null,
-			rows: [
-				{
-					kind: "line",
-					name: translator.t("measure.series.p95"),
-					value: p95,
-				},
-				{
-					kind: "line-faint",
-					name: translator.t("measure.series.max"),
-					value: max,
-				},
-				{ name: translator.t("measure.series.samples"), value: samples },
-			],
-			text: translator.t("measure.readout.latency", {
-				hour,
-				p95,
-				max,
-				samples,
-			}),
-		});
-	};
-	const valueTicks: ValueTick[] = scale.ticks.map((tick) => ({
-		y: yOf(tick),
-		text: formatLatency(translator, tick),
-	}));
-	if (scale.overflow)
-		valueTicks.push({
-			y: lane,
-			lane: true,
-			text: translator.t("measure.above.short", {
-				value: formatLatency(translator, bound),
-			}),
-		});
-	return (
-		<div class="vw-chart">
-			<ChartHead
-				title={title}
-				help={translator.t("measure.chart.latency.help")}
-			/>
-			<Legend
-				label={translator.t("measure.chart.legend", { title })}
-				entries={[
-					{ kind: "line", name: translator.t("measure.series.p95") },
-					{ kind: "line-faint", name: translator.t("measure.series.max") },
-				]}
-			/>
-			<div class="vw-chart-plot" ref={ref}>
-				<Plot
-					frame={frame}
-					bins={bins}
-					size={size}
-					labels={texts.starts}
-					valueTicks={valueTicks}
-				>
-					{steps((latency) => latency.max, "is-faint")}
-					{steps((latency) => latency.p95, "is-first")}
-				</Plot>
-				<Reader
-					label={translator.t("measure.chart.keys", { title })}
-					frame={frame}
-					count={bins.length}
-					readout={readout}
+		/** The step line of the p95 bound. It stops at a bin without a sample. */
+		const line = runs(heights).map((run) => {
+			const first = frame.left + run.start * frame.slot;
+			return (
+				<path
+					key={run.start}
+					class="vw-chart-line"
+					d={run.values
+						.map(
+							(y, offset) =>
+								`${offset === 0 ? `M${px(first)},${px(y)}` : `V${px(y)}`}H${px(first + (offset + 1) * frame.slot)}`,
+						)
+						.join("")}
 				/>
-			</div>
-			<table class="vw-sr">
-				<caption>{translator.t("measure.chart.table", { title })}</caption>
-				<thead>
-					<tr>
-						<th scope="col">{translator.t("measure.column.hour")}</th>
-						<th scope="col">{translator.t("measure.series.p95")}</th>
-						<th scope="col">{translator.t("measure.series.max")}</th>
-						<th scope="col">{translator.t("measure.series.samples")}</th>
-					</tr>
-				</thead>
-				<tbody>
-					{bins.map((bin, index) =>
-						bin.state === "absent" ? null : (
-							<tr key={bin.start}>
-								<th scope="row">{texts.names[index]}</th>
-								{bin.state === "unknown" || !bin.latency ? (
-									<td colSpan={3}>
-										{translator.t(
-											bin.state === "unknown"
-												? "measure.hour.unknown"
-												: "measure.hour.noFeed",
-										)}
-									</td>
-								) : (
-									<>
-										<td>{p95Text(bin.latency.p95)}</td>
-										<td>{formatLatency(translator, bin.latency.max)}</td>
-										<td>{formatWhole(translator, bin.latency.samples)}</td>
-									</>
-								)}
-							</tr>
-						),
-					)}
-				</tbody>
-			</table>
-		</div>
+			);
+		});
+		/**
+		 * The band of each measured bin, from the p95 line up to the slowest answer. A slowest
+		 * answer above the last bound ends the band at the lane. A bin whose two values have
+		 * one place has no band.
+		 */
+		const bands = measured.map((latency, index) => {
+			const low = heights[index];
+			if (!latency || low === null || low === undefined) return null;
+			const high = Math.min(low, yOf(latency.max));
+			if (low - high < 0.5) return null;
+			return (
+				<rect
+					key={bins[index]?.start}
+					class="vw-chart-band"
+					x={px(frame.left + index * frame.slot)}
+					y={px(high)}
+					width={px(frame.slot)}
+					height={px(low - high)}
+				/>
+			);
+		});
+		const ticks: ValueTick[] = scale.ticks.map((tick) => ({
+			y: yOf(tick),
+			text: formatLatency(translator, tick),
+		}));
+		if (scale.overflow)
+			ticks.push({
+				y: lane,
+				lane: true,
+				text: translator.t("measure.above.short", { value: limit }),
+			});
+		return {
+			ticks,
+			marks: (
+				<>
+					{bands}
+					{line}
+				</>
+			),
+		};
+	};
+	const p95 = translator.t("measure.series.p95");
+	return (
+		<Shell
+			bins={bins}
+			size={size}
+			title={translator.t(`measure.chart.latency.${size}`)}
+			help={translator.t("measure.chart.latency.help")}
+			legend={[
+				{ kind: "line", name: p95 },
+				{ kind: "band", name: translator.t("measure.series.band") },
+			]}
+			columns={[
+				{ kind: "line", name: p95 },
+				{ kind: "band", name: translator.t("measure.series.max") },
+				{ name: translator.t("measure.series.samples") },
+			]}
+			values={(bin, hour) => {
+				if (!bin.latency) return translator.t("measure.hour.noFeed");
+				const cells = [
+					bin.latency.p95 === null
+						? translator.t("measure.above", { value: limit })
+						: formatLatency(translator, bin.latency.p95),
+					formatLatency(translator, bin.latency.max),
+					formatWhole(translator, bin.latency.samples),
+				];
+				return {
+					cells,
+					text: translator.t("measure.readout.latency", {
+						hour,
+						p95: cells[0],
+						max: cells[1],
+						samples: cells[2],
+					}),
+				};
+			}}
+			draw={draw}
+		/>
 	);
 }

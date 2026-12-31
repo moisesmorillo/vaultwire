@@ -260,6 +260,11 @@ export const MeasurementResponseSchema = z
 			.object({
 				database_bytes: ValueObservationSchema,
 				referenced_blob_bytes: ValueObservationSchema,
+				/**
+				 * Byte limit of the database in the capacity policy of the service. A response of
+				 * an older service does not have it. The referenced blobs have no limit.
+				 */
+				database_limit_bytes: CountSchema.optional(),
 			})
 			.strict(),
 		/** Process-local counters for the Worker that served this owner request. */

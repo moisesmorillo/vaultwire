@@ -16,6 +16,7 @@ import {
 	thinTicks,
 	timeTicks,
 } from "@console/charts/scale";
+import { measurementHistory } from "@console/test-fixtures/data";
 import type { MeasurementHistoryHour } from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
 
@@ -120,6 +121,37 @@ function sampled(
 		},
 	};
 }
+
+describe("latency of a drawn bin", () => {
+	it.each([1, 6, 24] as const)(
+		"never has a p95 above the slowest answer, for bins of %i hours of the synthetic history",
+		(size) => {
+			const answer = measurementHistory(
+				START,
+				START + 720 * HOUR,
+				false,
+				"full",
+			);
+			const last = answer.latency_bucket_upper_bounds_ms.at(-1) ?? 0;
+			const measured = binSlots(
+				hourSlots(answer),
+				size,
+				utcHour,
+				answer.latency_bucket_upper_bounds_ms,
+				HOUR,
+			).flatMap((bin) => (bin.latency ? [bin.latency] : []));
+			expect(measured.length).toBeGreaterThan(20);
+			// The synthetic history has slow hours, so the test covers a p95 without a number.
+			if (size === 1)
+				expect(measured.some((latency) => latency.p95 === null)).toBe(true);
+			for (const latency of measured) {
+				// A p95 without a number is above the last bound, so the slowest answer is there too.
+				if (latency.p95 === null) expect(latency.max).toBeGreaterThan(last);
+				else expect(latency.p95).toBeLessThanOrEqual(latency.max);
+			}
+		},
+	);
+});
 
 describe("p95 bound of merged buckets", () => {
 	it("is the bound of the bucket that holds the nearest-rank 95th sample", () => {

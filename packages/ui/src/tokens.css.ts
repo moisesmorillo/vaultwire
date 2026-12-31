@@ -49,7 +49,7 @@ export const BASE_TOKENS_CSS = [
 	"--vw-edge:color-mix(in srgb,var(--vw-muted) 72%,transparent)",
 	"--vw-wash:color-mix(in srgb,var(--vw-fg) 6%,transparent)",
 	"--vw-ice:color-mix(in srgb,var(--vw-accent) 12%,transparent)",
-	"--vw-series-1:var(--vw-accent)",
+	"--vw-series-1:var(--vw-info)",
 	"--vw-series-2:var(--vw-highlight)",
 	"--vw-light-6:rgb(255 255 255/.06)",
 	"--vw-light-9:rgb(255 255 255/.09)",

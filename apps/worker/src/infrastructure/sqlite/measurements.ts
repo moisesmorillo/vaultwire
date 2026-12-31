@@ -6,6 +6,7 @@ import type {
 	MeasurementStorage,
 	MeasurementStore,
 } from "@worker/application/measurements";
+import { SQLITE_CAPACITY_LIMITS } from "@worker/infrastructure/sqlite/capacity";
 import { vaultSchema } from "@worker/infrastructure/sqlite/schema-model";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
@@ -82,6 +83,7 @@ export class SqliteMeasurementsStore implements MeasurementStore {
 						status: "unknown",
 						reason: "storage_error",
 					},
+					database_limit_bytes: SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
 				};
 			const referenced = blobSummary.bytes;
 			if (
@@ -93,6 +95,7 @@ export class SqliteMeasurementsStore implements MeasurementStore {
 			return {
 				database_bytes: { status: "observed", value: databaseBytes },
 				referenced_blob_bytes: { status: "observed", value: referenced },
+				database_limit_bytes: SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
 			};
 		} catch {
 			return unknownStorage();
@@ -100,10 +103,14 @@ export class SqliteMeasurementsStore implements MeasurementStore {
 	}
 }
 
-/** Build unknown storage fields when a read fails or references disagree on byte size. */
+/**
+ * Build unknown storage fields when a read fails or references disagree on byte size. The
+ * database limit is a constant of the capacity policy, so it stays known.
+ */
 function unknownStorage(): MeasurementStorage {
 	return {
 		database_bytes: { status: "unknown", reason: "storage_error" },
 		referenced_blob_bytes: { status: "unknown", reason: "storage_error" },
+		database_limit_bytes: SQLITE_CAPACITY_LIMITS.databaseLimitBytes,
 	};
 }

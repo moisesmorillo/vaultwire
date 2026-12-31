@@ -42,6 +42,29 @@ export function formatCount(count: number): string {
 	return `${Number((count / 1_000).toFixed(1))}k`;
 }
 
+/**
+ * Show a count in the short form of the language of the console: `1.2K` in English and
+ * `1,2 mil` in Spanish, with at most one decimal. A count below one thousand shows in full.
+ */
+export function formatCompact(translator: Translator, count: number): string {
+	return new Intl.NumberFormat(translator.locale, {
+		notation: "compact",
+		maximumFractionDigits: 1,
+	}).format(count);
+}
+
+/**
+ * Show a byte limit: decimal gigabytes with at most one decimal from one gigabyte, else as
+ * {@link formatBytes} shows a size.
+ */
+export function formatLimit(translator: Translator, bytes: number): string {
+	if (bytes < 1_000_000_000) return formatBytes(translator, bytes);
+	const value = new Intl.NumberFormat(translator.locale, {
+		maximumFractionDigits: 1,
+	}).format(bytes / 1_000_000_000);
+	return translator.t("common.gigabytes", { value });
+}
+
 /** Show a whole number in full, with the digit groups of the language. */
 export function formatWhole(translator: Translator, count: number): string {
 	return new Intl.NumberFormat(translator.locale).format(count);
@@ -134,6 +157,29 @@ export function formatLatency(
 		useGrouping: false,
 	}).format(milliseconds / 1_000);
 	return translator.t("common.seconds", { value });
+}
+
+/**
+ * Show the span between two durations in milliseconds with one unit, such as `5–30 s`. The unit
+ * is milliseconds when the longer one is below one second, else seconds. Seconds have one
+ * decimal below ten seconds and none from there. Two ends with the same text show as one time.
+ */
+export function formatSpan(
+	translator: Translator,
+	shortest: number,
+	longest: number,
+): string {
+	const seconds = longest >= 1_000;
+	const format = new Intl.NumberFormat(translator.locale, {
+		maximumFractionDigits: seconds && longest < 10_000 ? 1 : 0,
+		useGrouping: false,
+	});
+	const [from, to] = [shortest, longest].map((value) =>
+		format.format(seconds ? value / 1_000 : value),
+	);
+	return translator.t(seconds ? "common.seconds" : "common.milliseconds", {
+		value: from === to ? to : `${from}–${to}`,
+	});
 }
 
 /**

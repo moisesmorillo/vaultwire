@@ -1,10 +1,13 @@
 import {
 	formatAge,
 	formatBytes,
+	formatCompact,
 	formatCount,
 	formatHour,
 	formatLatency,
+	formatLimit,
 	formatSize,
+	formatSpan,
 	formatUtcDateTime,
 	formatUtcTime,
 	isoInstant,
@@ -136,5 +139,33 @@ describe("console formats", () => {
 		expect(formatAge(es, "not a date", now)).toBe("Desconocido");
 		expect(isoInstant(now)).toBe("2026-01-15T12:00:00.000Z");
 		expect(isoInstant(undefined)).toBeUndefined();
+	});
+});
+
+describe("numbers in the language of the console", () => {
+	it("shows a count in full below one thousand, then in the short form of the language", () => {
+		expect(formatCompact(en, 999)).toBe("999");
+		expect(formatCompact(en, 1_240)).toBe("1.2K");
+		expect(formatCompact(en, 2_000)).toBe("2K");
+		// Spanish has the decimal comma and its own word for thousands.
+		expect(formatCompact(es, 1_240)).toBe("1,2\u00a0mil");
+		expect(formatCompact(es, 2_000)).toBe("2\u00a0mil");
+		expect(formatCompact(es, 290)).toBe("290");
+	});
+
+	it("shows a span of two durations with one unit", () => {
+		// From ten seconds, tenths of a second say nothing.
+		expect(formatSpan(en, 4_900, 30_200)).toBe("5–30 s");
+		expect(formatSpan(en, 1_200, 4_900)).toBe("1.2–4.9 s");
+		expect(formatSpan(es, 1_200, 4_900)).toBe("1,2–4,9 s");
+		expect(formatSpan(en, 40, 800)).toBe("40–800 ms");
+		// Two ends with the same text show one time.
+		expect(formatSpan(en, 30_100, 30_300)).toBe("30 s");
+	});
+
+	it("shows a byte limit in gigabytes from one gigabyte, without a decimal that is zero", () => {
+		expect(formatLimit(en, 2_000_000_000)).toBe("2 GB");
+		expect(formatLimit(es, 1_500_000_000)).toBe("1,5 GB");
+		expect(formatLimit(en, 500_000_000)).toBe("500.0 MB");
 	});
 });

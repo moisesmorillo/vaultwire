@@ -33,9 +33,9 @@ export const CHART_CSS = `.vw-help-wrap{position:relative;display:inline-flex;ve
 .vw-chart-s2{fill:var(--vw-series-2)}
 .vw-chart-stripe{stroke:var(--vw-bg);stroke-width:2}
 .vw-chart-zero{fill:var(--vw-edge)}
-.vw-chart-line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
-.vw-chart-line.is-first{stroke:var(--vw-series-1)}
-.vw-chart-line.is-faint{stroke:var(--vw-muted);stroke-width:1}
+.vw-chart-line{fill:none;stroke:var(--vw-series-1);stroke-width:2;stroke-linejoin:round;stroke-linecap:butt}
+.vw-chart-band{fill:var(--vw-series-1);fill-opacity:.24}
+.vw-bar-track{fill:var(--vw-hair)}
 .vw-chart-reader{position:absolute;inset:0;border-radius:var(--vw-radius-sm);touch-action:pan-y}
 .vw-chart-cursor{position:absolute;top:0;width:1px;margin-left:-.5px;background:var(--vw-muted);pointer-events:none}
 .vw-chart-tip{position:absolute;top:0;z-index:2;box-sizing:border-box;width:max-content;min-width:150px;max-width:300px;padding:8px 11px;border:1px solid var(--vw-edge);border-radius:var(--vw-radius-md);background:var(--vw-panel);color:var(--vw-fg);box-shadow:0 8px 28px var(--vw-dark-20);font-size:var(--vw-text-sm);line-height:1.45;pointer-events:none}
@@ -53,11 +53,13 @@ export const CHART_CSS = `.vw-help-wrap{position:relative;display:inline-flex;ve
 .vw-bar-name small{color:var(--vw-muted);font-size:var(--vw-text-xs);font-variant-numeric:tabular-nums}
 .vw-bar{display:block;width:100%;height:12px;overflow:visible}
 .vw-bar-value{font-weight:600;font-variant-numeric:tabular-nums;text-align:right;overflow-wrap:anywhere}
+.vw-bars li.is-plain .vw-bar-value{grid-column:-2}
 .vw-bars--plain li{grid-template-columns:minmax(0,220px) minmax(0,1fr)}
 .vw-bars--plain .vw-bar-value{text-align:left}
 @media (max-width:700px){.vw-charts{gap:28px}
 .vw-bars li{grid-template-columns:minmax(0,1fr) minmax(7ch,auto)}
 .vw-bar-name{grid-column:1/-1}
+.vw-bars li.is-plain .vw-bar-name{grid-column:auto}
 .vw-bars--plain li{grid-template-columns:minmax(0,1fr)}
 .vw-chart-tip{min-width:132px;max-width:232px}}
 @media (forced-colors:active){.vw-chart-s1,.vw-chart-s2,.vw-chart-zero{fill:CanvasText}
