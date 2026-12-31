@@ -15,8 +15,8 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-heading-copy{min-width:0;flex:1 1 320px}
 .vw-heading h1{outline-offset:6px;border-radius:var(--vw-radius-sm);overflow-wrap:anywhere}
 .vw-heading-tools{flex-wrap:wrap;justify-content:end;padding-top:6px}
-.vw-lead{margin-top:8px;max-width:72ch;color:var(--vw-muted);font-size:var(--vw-text-md);overflow-wrap:anywhere}
-.vw-note{margin:8px 0 12px;max-width:80ch;color:var(--vw-muted);font-size:var(--vw-text-sm);overflow-wrap:anywhere}
+.vw-lead{margin-top:8px;max-width:60ch;color:var(--vw-muted);font-size:var(--vw-text-md);overflow-wrap:anywhere}
+.vw-note{margin:8px 0 12px;max-width:62ch;color:var(--vw-muted);font-size:var(--vw-text-sm);overflow-wrap:anywhere}
 .vw-section h2{min-width:0;overflow-wrap:anywhere}
 .vw-subhead{margin:22px 0 10px}
 .vw-loading{display:grid;gap:14px;padding:26px 0}
@@ -71,7 +71,11 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-segmented{width:fit-content;max-width:100%;flex-wrap:wrap}
 .vw-device{text-decoration:none}
 .vw-devices--bars .vw-device .vw-icon{color:var(--vw-muted)}
+@media (min-width:701px){.vw-devices--bars .vw-device{grid-template-columns:26px minmax(0,160px) minmax(60px,1fr) max-content}
+.vw-devices--bars .vw-device small{overflow:visible}}
 .vw-meter{max-width:260px}
+.vw-prose{max-width:58ch}
+.vw-prose p,.vw-note,.vw-lead{text-wrap:pretty}
 .vw-dialog{overflow:auto}
 .vw-dialog .vw-table-wrap{margin-top:6px}
 .vw-toast{font-size:var(--vw-text-sm)}
