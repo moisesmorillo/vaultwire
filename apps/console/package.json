@@ -16,9 +16,10 @@
 	"dependencies": {
 		"@vaultwire/protocol": "workspace:*",
 		"@vaultwire/ui": "workspace:*",
-		"zod": "4.1.5"
+		"zod": "4.6.7"
 	},
 	"devDependencies": {
+		"@ast-grep/napi": "0.51.4",
 		"@vaultwire/tooling": "workspace:*",
 		"esbuild": "0.28.2",
 		"happy-dom": "21.0.4",

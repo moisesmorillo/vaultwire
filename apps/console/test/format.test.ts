@@ -12,6 +12,8 @@ import {
 	formatSize,
 	formatSpan,
 	formatTime,
+	formatUtcDay,
+	formatUtcTime,
 	formatZoneMark,
 	isoInstant,
 	knowsTimeZone,
@@ -101,6 +103,14 @@ describe("console formats", () => {
 		expect(zoneOffset("Asia/Kolkata", Date.UTC(2026, 0, 2))).toBe("UTC+5:30");
 		expect(zoneOffset("Asia/Kathmandu", Date.UTC(2026, 0, 2))).toBe("UTC+5:45");
 		expect(zoneOffset("UTC", Date.UTC(2026, 0, 2))).toBe("UTC+0");
+	});
+
+	it("shows the day and the time of a measured UTC day in UTC for each owner time zone", () => {
+		// A measured day is a UTC day, so its date and its recorded times do not follow the owner.
+		setFormatPreferences({ timeZone: "Asia/Kolkata", locale: "es" });
+		expect(formatUtcDay(Date.UTC(2026, 0, 2, 23, 59))).toBe("2026-01-02");
+		expect(formatUtcTime(Date.UTC(2026, 0, 2, 23, 59))).toBe("23:59");
+		expect(formatUtcTime(Date.UTC(2026, 0, 2, 0, 1, 59))).toBe("00:01");
 	});
 
 	it("follows a daylight saving change of the time zone", () => {
