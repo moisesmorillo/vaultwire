@@ -399,21 +399,55 @@ describe("backups screen", () => {
 		);
 	});
 
-	it("says that the database had no room when the service refused the export for that reason", async () => {
+	it("says that the database had no room when the service refused the backup for that reason", async () => {
 		const server = fakeServer();
 		server.onChange(
 			"/exports",
 			exportResult({
 				status: "failed",
-				failure: { kind: "export_no_database_space" },
+				// The kind for older consoles is general. The reason is the exact kind.
+				failure: {
+					kind: "export_storage_unavailable",
+					reason: "export_no_database_space",
+				},
 			}),
 		);
 		await mount("/owner/exports", { server });
-		await click(byRole("button", "Create export now"));
+		await click(byRole("button", "Create a backup now"));
 		expect(byRole("alert").textContent).toBe(
-			"The export failed. The database had no room to prepare the export. Delete files that you do not need.",
+			"The backup failed. The database had no room to prepare the backup. Delete files that you do not need.",
 		);
 	});
+
+	it.each([
+		[
+			"export_no_database_space",
+			"The database had no room to prepare the backup. Delete files that you do not need.",
+		],
+		["export_limit_exceeded", "The backup was larger than its limit."],
+	] as const)(
+		"raises needs attention when the last backup failed with %s",
+		async (kind, text) => {
+			const server = fakeServer();
+			server.onRead("/exports", {
+				...exportsView(),
+				attention: {
+					stale: false,
+					stale_after_hours: 3,
+					last_failed: {
+						created_at: new Date(NOW - 3_600_000).toISOString(),
+						failed_at: new Date(NOW - 3_600_000).toISOString(),
+						kind,
+					},
+				},
+			});
+			await mount("/owner/exports", { server });
+			expect(attention()).toContain("Needs attention");
+			expect(attention()).toContain(
+				`The last backup failed 1 hour ago. ${text}`,
+			);
+		},
+	);
 
 	it("says that the result is unknown after an outage, reads the list and lets no start run before that read", async () => {
 		const server = fakeServer();

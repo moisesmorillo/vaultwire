@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import type { BlobContentStore } from "@worker/application/blobs";
 import {
+	exportAttention,
 	type PackedArchiveStore,
 	PackedExportService,
 } from "@worker/application/export";
@@ -63,6 +64,22 @@ function seedPrunedTexts(storage: DurableObjectStorage): void {
 	storage.sql.exec(
 		"UPDATE meta SET value = ? WHERE key IN ('live_file_count', 'head_seq')",
 		String(PRUNED_FILES),
+	);
+}
+
+/**
+ * Add one live blob file of 2 GB to a seeded vault. A blob row holds no bytes in the database:
+ * its size alone passes the archive limit.
+ */
+function seedOversizedBlob(storage: DurableObjectStorage): void {
+	storage.sql.exec(
+		"INSERT INTO files (path, path_key, rev, seq, hash, size, kind, content, blob_hash, renamed_to, deleted, updated_at, origin) VALUES ('big.bin', 'big.bin', 1, 99, ?, 2000000000, 'blob', NULL, ?, NULL, 0, 1, 'test')",
+		"b".repeat(64),
+		"b".repeat(64),
+	);
+	storage.sql.exec(
+		"UPDATE meta SET value = ? WHERE key = 'live_file_count'",
+		String(PRUNED_FILES + 1),
 	);
 }
 
@@ -241,19 +258,56 @@ describe("database room of a packed export capture", () => {
 		});
 	});
 
+	it.each([
+		["export_no_database_space", false],
+		["export_limit_exceeded", true],
+	] as const)(
+		"raises the attention of the owner list with %s after a refused capture",
+		async (kind, oversized) => {
+			await withVault(async (storage) => {
+				seedPrunedTexts(storage);
+				if (oversized) seedOversizedBlob(storage);
+				const store = new SqlitePackedExportStore(
+					storage,
+					noBlobReads(),
+					undefined,
+					// The oversized vault has ample database room: only the archive limit refuses it.
+					oversized
+						? undefined
+						: { captureDatabaseBudgetBytes: storage.sql.databaseSize },
+				);
+				const service = new PackedExportService(
+					store,
+					{} as unknown as PackedArchiveStore,
+				);
+				const now = Date.parse(CREATED_AT);
+
+				expect(await service.start(CREATED_AT, now, true)).toMatchObject({
+					status: "failed",
+					failure: { kind },
+				});
+
+				const page = await service.listPage({ offset: 0, limit: 50 }, now + 1);
+				expect(exportAttention(page, now + 1).last_failed).toEqual({
+					created_at: CREATED_AT,
+					failed_at: CREATED_AT,
+					kind,
+				});
+				// Nothing stays pinned or copied, so retention and the next run are free.
+				expect(exportRows(storage)).toEqual({
+					packed_exports: 1,
+					packed_export_files: 0,
+					packed_export_chunks: 0,
+					export_pins: 0,
+				});
+			});
+		},
+	);
+
 	it("refuses before any copy a capture whose live content cannot fit the 2 GB archive and stores its failed row", async () => {
 		await withVault(async (storage) => {
 			seedPrunedTexts(storage);
-			// A blob row holds no bytes in the database. Its size alone passes the archive limit.
-			storage.sql.exec(
-				"INSERT INTO files (path, path_key, rev, seq, hash, size, kind, content, blob_hash, renamed_to, deleted, updated_at, origin) VALUES ('big.bin', 'big.bin', 1, 99, ?, 2000000000, 'blob', NULL, ?, NULL, 0, 1, 'test')",
-				"b".repeat(64),
-				"b".repeat(64),
-			);
-			storage.sql.exec(
-				"UPDATE meta SET value = ? WHERE key = 'live_file_count'",
-				String(PRUNED_FILES + 1),
-			);
+			seedOversizedBlob(storage);
 			const before = storage.sql.databaseSize;
 			const queries: string[] = [];
 			const store = new SqlitePackedExportStore(storage, noBlobReads(), {
