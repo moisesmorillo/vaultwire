@@ -428,6 +428,39 @@ describe("SyncTransport", () => {
 		});
 	});
 
+	it.each([10_000, 50_000])(
+		"reads the live file limit %d from the server summary",
+		async (limit) => {
+			const session = new ResponseSession();
+			session.responses.push({
+				status: 200,
+				headers: {},
+				text: JSON.stringify({
+					epoch,
+					head_seq: 4,
+					counts: { live: 2, deleted: 1 },
+					limits: {
+						manifest_page: 256,
+						feed_page: 1000,
+						text_bytes: 1_000_000,
+						blob_bytes: 25_000_000,
+					},
+					capacity: {
+						database_bytes: 512,
+						database_limit_bytes: 2_000_000_000,
+						live_file_limit: limit,
+						history_pressure_bytes: 0,
+						referenced_blob_bytes: 0,
+					},
+					attention: [],
+				}),
+			});
+			const transport = new SyncTransport("https://service.test", session);
+			const summary = await transport.vault();
+			expect(summary.capacity.live_file_limit).toBe(limit);
+		},
+	);
+
 	it.each([2_000_000_000, 9_000_000_000])(
 		"reads the database limit %d from the server summary",
 		async (limit) => {
