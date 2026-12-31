@@ -483,6 +483,7 @@ export {
 	type OwnerApiCsrf,
 	OwnerApiCsrfSchema,
 	OwnerApiDoneSchema,
+	OwnerApiEmptyRequestSchema,
 	type OwnerApiError,
 	type OwnerApiErrorCode,
 	OwnerApiErrorCodeSchema,

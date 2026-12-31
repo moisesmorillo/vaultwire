@@ -193,20 +193,31 @@ function recordBody(record: MemoryRecordEntry) {
 	};
 }
 
+/**
+ * Cache rule of an answer that carries memory text or stored paths. `no-transform` stops an edge
+ * feature that rewrites a body, for example an e-mail address in a learning.
+ */
+const TEXT_ANSWER = { "cache-control": "no-store, no-transform" } as const;
+
 /** Build the response of one record view. `records` replaces the list for a preview. */
 function recordsResponse(
 	view: MemoryRecordsView,
 	records: readonly MemoryRecordEntry[] = view.records,
 ): Response {
-	return apiJson(OwnerApiMemoryRecordsSchema, {
-		scope: view.scope,
-		label: view.label,
-		suspended: view.suspended,
-		epoch: view.epoch,
-		complete: view.complete,
-		suppressed: view.suppressed,
-		records: records.map(recordBody),
-	});
+	return apiJson(
+		OwnerApiMemoryRecordsSchema,
+		{
+			scope: view.scope,
+			label: view.label,
+			suspended: view.suspended,
+			epoch: view.epoch,
+			complete: view.complete,
+			suppressed: view.suppressed,
+			records: records.map(recordBody),
+		},
+		200,
+		TEXT_ANSWER,
+	);
 }
 
 /** Records of `view` that `selection` names, or `null` when one is absent or changed. */
@@ -226,24 +237,29 @@ function selectedRecords(
 
 /** Build the response of one import view. */
 function importResponse(view: ImportView): Response {
-	return apiJson(OwnerApiMemoryImportSchema, {
-		project: view.project,
-		label: view.label,
-		epoch: view.epoch,
-		more: view.more,
-		...(view.binding === undefined ? {} : { binding: view.binding }),
-		items: view.items.map((item) => ({
-			id: item.id,
-			kind: item.kind,
-			condition: item.condition,
-			learning: item.learning,
-			origin: item.origin,
-			client: item.client,
-			hint: item.hint,
-			expires_at: item.expiresAt,
-			...(item.choice === undefined ? {} : { choice: item.choice }),
-		})),
-	});
+	return apiJson(
+		OwnerApiMemoryImportSchema,
+		{
+			project: view.project,
+			label: view.label,
+			epoch: view.epoch,
+			more: view.more,
+			...(view.binding === undefined ? {} : { binding: view.binding }),
+			items: view.items.map((item) => ({
+				id: item.id,
+				kind: item.kind,
+				condition: item.condition,
+				learning: item.learning,
+				origin: item.origin,
+				client: item.client,
+				hint: item.hint,
+				expires_at: item.expiresAt,
+				...(item.choice === undefined ? {} : { choice: item.choice }),
+			})),
+		},
+		200,
+		TEXT_ANSWER,
+	);
 }
 
 /** Build the response of one import refusal. It never repeats staged text or request values. */
@@ -317,11 +333,14 @@ export function registerOwnerMemoryApiRoutes(
 
 	/**
 	 * Check the origin, the owner and the body of a memory change. `fresh` says whether the CSRF
-	 * state was valid. It is consumed in both cases.
+	 * state was valid. It is consumed in both cases. Without `stateOptional`, an absent or
+	 * malformed state header or browser cookie gets `400 invalid_form`. With it, that request
+	 * continues with `fresh` false, and no route changes data with a state that is not fresh.
 	 */
 	const change = async (
 		context: OwnerApiContext,
 		limit?: number,
+		stateOptional = false,
 	): Promise<
 		| {
 				call: OwnerApiCall;
@@ -336,7 +355,9 @@ export function registerOwnerMemoryApiRoutes(
 		const memory = resolveMemory(call.env, call.request);
 		if (!memory) return apiRefusal.notFound();
 		const body = await readJsonBody(call.request, limit);
-		if (!body || !readCsrf(call.request)) return apiRefusal.invalidForm();
+		if (!body) return apiRefusal.invalidForm();
+		if (!stateOptional && !readCsrf(call.request))
+			return apiRefusal.invalidForm();
 		return { call, memory, body, fresh: await consumeCsrf(call, registry) };
 	};
 
@@ -347,19 +368,24 @@ export function registerOwnerMemoryApiRoutes(
 			if (begun instanceof Response) return begun;
 			const view = await begun.memory.readMemoryAdminView(begun.call.owner);
 			if (!view) return apiRefusal.unauthorized();
-			return apiJson(OwnerApiMemorySchema, {
-				state: view.state,
-				imports: view.imports,
-				issues: view.issues,
-				budget_source: view.budgetSource,
-				conflicts: view.conflicts.map((conflict) => ({
-					conflict_id: conflict.conflictId,
-					project_id: conflict.projectId,
-					path: conflict.path,
-					created_at: conflict.createdAt,
-				})),
-				quarantine: view.quarantine,
-			});
+			return apiJson(
+				OwnerApiMemorySchema,
+				{
+					state: view.state,
+					imports: view.imports,
+					issues: view.issues,
+					budget_source: view.budgetSource,
+					conflicts: view.conflicts.map((conflict) => ({
+						conflict_id: conflict.conflictId,
+						project_id: conflict.projectId,
+						path: conflict.path,
+						created_at: conflict.createdAt,
+					})),
+					quarantine: view.quarantine,
+				},
+				200,
+				TEXT_ANSWER,
+			);
 		}),
 	);
 
@@ -437,7 +463,9 @@ export function registerOwnerMemoryApiRoutes(
 		app.post(
 			path(route),
 			guarded(async (context) => {
-				const begun = await change(context, RECORD_BODY_LIMIT);
+				// An absent or malformed state or cookie is a state that is not fresh, as on the
+				// retired record form. The answer then says what is true for the selection.
+				const begun = await change(context, RECORD_BODY_LIMIT, true);
 				if (begun instanceof Response) return begun;
 				const { call, memory, body, fresh } = begun;
 				const scope = typeof body.scope === "string" ? body.scope : "";

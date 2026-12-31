@@ -511,25 +511,55 @@ describe("owner memory record deletion", () => {
 			(await postRecords(bindings, "preview", selection, used)).response.status,
 		).toBe(200);
 		const before = await facts(bindings);
-		// Without the browser cookie the state binds nothing, so the request is not valid.
-		for (const [state, status, expected] of [
-			[used, 403, "form_used"],
-			[{ ...used, cookie: "" }, 400, "invalid_form"],
+		// A state without its browser cookie, or without its header, is a state that is not fresh.
+		for (const [state, headers] of [
+			[used, {}],
+			[{ ...used, cookie: "" }, {}],
+			[used, { "x-vaultwire-csrf": "" }],
+			[{ csrf: "not-a-uuid", cookie: used.cookie }, {}],
 		] as const) {
 			const { response, code, text } = await postRecords(
 				bindings,
 				"delete",
 				selection,
 				state,
+				headers,
 			);
-			expect([response.status, code]).toEqual([status, expected]);
-			if (expected === "form_used")
-				expect(text).toContain("already used or is too old");
+			expect([response.status, code]).toEqual([403, "form_used"]);
+			// The message tells the owner how to recover.
+			expect(text).toContain("already used or is too old");
+			expect(text).toContain("Select the memories again.");
 		}
 		expect(await facts(bindings)).toEqual(before);
 		expect((await openRecords(bindings, projectId)).text).toContain(
 			WRONG.condition,
 		);
+	});
+
+	it("says that a memory changed before it says that the state is not fresh", async () => {
+		const bindings = memoryEnv();
+		const { projectId, wrong } = await project(bindings);
+		const confirm = await preview(bindings, projectId, [wrong]);
+		await sql(
+			bindings,
+			"UPDATE memory_ledger SET ledger_rev = ledger_rev + 1 WHERE memory_id = ?",
+			wrong,
+		);
+		const before = await facts(bindings);
+		for (const step of ["preview", "delete"] as const) {
+			const { response, code } = await postRecords(
+				bindings,
+				step,
+				confirm.selection,
+				{ ...confirm.state, cookie: "" },
+			);
+			expect([step, response.status, code]).toEqual([
+				step,
+				412,
+				"records_changed",
+			]);
+		}
+		expect(await facts(bindings)).toEqual(before);
 	});
 
 	it("stops a foreign origin, a request without Access and another owner", async () => {

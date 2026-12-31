@@ -179,7 +179,7 @@ describe("owner memory records", () => {
 		const { token, projectId } = await enrollProject(bindings);
 		await capture(bindings, token, FIRST);
 		const { headers } = (await openRecords(bindings, projectId)).response;
-		expect(headers.get("cache-control")).toBe("no-store");
+		expect(headers.get("cache-control")).toBe("no-store, no-transform");
 		expect(headers.get("x-content-type-options")).toBe("nosniff");
 		const page = await call(
 			bindings,
@@ -195,7 +195,7 @@ describe("owner memory records", () => {
 			"form-action 'none'",
 		])
 			expect(policy).toContain(rule);
-		expect(page.headers.get("cache-control")).toBe("no-store");
+		expect(page.headers.get("cache-control")).toBe("no-store, no-transform");
 		// The document is the same for every scope: record text never enters it.
 		expect(await page.text()).not.toContain(FIRST.condition);
 	});

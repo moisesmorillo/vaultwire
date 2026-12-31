@@ -749,7 +749,9 @@ describe("owner memory page", () => {
 		expect((await call(bindings, "/owner/api/v1/memory")).status).toBe(401);
 		const page = await readOwnerMemory(bindings, await ownerAssertion());
 		expect(page.response.status).toBe(200);
-		expect(page.response.headers.get("cache-control")).toBe("no-store");
+		expect(page.response.headers.get("cache-control")).toBe(
+			"no-store, no-transform",
+		);
 		expect(page.view?.state.projects).toEqual([
 			expect.objectContaining({
 				project_id,
