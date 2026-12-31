@@ -190,6 +190,25 @@ describe("console build", () => {
 		expect(unsafe).toEqual([]);
 	});
 
+	it("makes each date text and each time text in the format module", async () => {
+		const directory = new URL("../src/", import.meta.url);
+		const files = (await readdir(directory, { recursive: true })).filter(
+			(name) => /\.tsx?$/.test(name) && name !== "format.ts",
+		);
+		const own: string[] = [];
+		for (const name of files) {
+			const text = await readFile(new URL(name, directory), "utf8");
+			// A date made here does not follow the time zone and the formats of the owner.
+			if (
+				/toISOString\(|toUTCString\(|toLocale(?:Date|Time)?String\(|toDateString\(|toTimeString\(/.test(
+					text,
+				)
+			)
+				own.push(name);
+		}
+		expect(own).toEqual([]);
+	});
+
 	it("is a step of each Wrangler configuration, so each Worker bundle has the current files", async () => {
 		const directory = new URL("../../worker/", import.meta.url);
 		const configs = (await readdir(directory)).filter((name) =>
