@@ -95,7 +95,8 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-table td.vw-when{white-space:nowrap;font-variant-numeric:tabular-nums}
 .vw-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) auto;gap:12px 14px;align-items:end;margin:4px 0 6px}
 .vw-filters .vw-field label{font-size:var(--vw-text-sm);color:var(--vw-muted)}
-.vw-filters .vw-select{width:100%;min-width:0;padding:12px;font-size:16px}
+.vw-filters .vw-select{width:100%;min-width:0;padding:0 12px;font-size:16px}
+.vw-filters :is(.vw-select,.vw-input){box-sizing:border-box;height:48px;margin:0}
 .vw-changes{border-block:1px solid var(--vw-hair);font-size:var(--vw-text-md)}
 .vw-changes li{display:grid;gap:2px;padding:10px 0;min-width:0}
 .vw-changes li+li{border-top:1px solid var(--vw-hair)}

@@ -101,8 +101,7 @@ export function PathName({ path }: { path: string }): JSX.Element {
 		<span dir="ltr">
 			{parts.flatMap((part, index) => [
 				index > 0 ? "/" : null,
-				// The parts of one path have a fixed order.
-				// biome-ignore lint/suspicious/noArrayIndexKey: the index is the identity of a part.
+				// The parts of one path have a fixed order, so the index is the identity of a part.
 				<bdi key={index}>{safePath(part).text}</bdi>,
 			])}
 		</span>
