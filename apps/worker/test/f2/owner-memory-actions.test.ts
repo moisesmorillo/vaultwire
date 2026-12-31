@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import type { MemoryOwnerState } from "@vaultwire/protocol";
+import type { MemoryOwnerState, OwnerApiMemory } from "@vaultwire/protocol";
 import type { Env } from "@worker/env";
 import {
 	approveMemoryConsent,
@@ -8,17 +8,17 @@ import {
 	issueMemoryToken,
 	memoryEnv as memoryEnvOf,
 	ORIGIN,
-	openOwnerMemory,
 	ownerAssertion,
-	postOwnerMemory,
 	projectIdOf,
+	readOwnerMemory,
 	registerClient,
 	SESSION,
+	sendOwnerChange,
+	sendOwnerMemoryAction,
 	vaultOf,
 } from "@worker/test-fixtures/f2-memory-oauth";
 import { createOwnerHandler } from "@worker/transport/owner";
-import type { OwnerMemoryPageGateway } from "@worker/transport/owner-memory";
-import { renderMemoryPage } from "@worker/transport/owner-pages/memory";
+import type { OwnerApiMemoryGateway } from "@worker/transport/owner-api-memory";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(() => {
@@ -102,55 +102,65 @@ async function seedFile(bindings: Env, path: string): Promise<void> {
 	);
 }
 
-/** Body of the owner memory page. */
-async function page(bindings: Env): Promise<string> {
-	const opened = await openOwnerMemory(bindings, await ownerAssertion());
+/** Memory facts that the owner API gives for the memory screen. */
+async function view(bindings: Env): Promise<OwnerApiMemory> {
+	const opened = await readOwnerMemory(bindings, await ownerAssertion());
 	expect(opened.response.status).toBe(200);
-	return opened.html;
+	if (!opened.view) throw new Error("the memory state has no body");
+	return opened.view;
 }
 
-describe("owner memory page content", () => {
-	it("shows every working control and no control for record deletion or promotion", async () => {
+/** An owner action without the revision. {@link sendOwnerMemoryAction} adds the current one. */
+type Action = Record<string, unknown> & { action: string };
+
+/** Send one action at the current revision and expect that the server applied it. */
+async function apply(
+	bindings: Env,
+	action: Action,
+	confirmZero = false,
+): Promise<void> {
+	const response = await sendOwnerMemoryAction(bindings, action, confirmZero);
+	expect([action.action, response.status]).toEqual([action.action, 200]);
+}
+
+/** Status, code and message of one refused change. */
+async function refusalOf(
+	response: Response,
+): Promise<[number, string, string]> {
+	const body = (await response.json()) as { code: string; message: string };
+	return [response.status, body.code, body.message];
+}
+
+describe("owner memory state of the API", () => {
+	it("gives every fact of the memory screen and has no action for record deletion or promotion", async () => {
 		const bindings = memoryEnv();
 		await enroll(bindings);
-		const html = await page(bindings);
-		for (const action of [
-			"/owner/memory/aliases/withdraw",
-			"/owner/memory/grants/controls",
-			"/owner/memory/grants/revoke",
-			"/owner/memory/budget",
-		])
-			expect(html).toContain(`action="${action}"`);
-		for (const heading of [
-			"Projects",
-			"Enrolled machines",
-			"Semantic recall",
-			"Issues",
-			"Conflicts",
-			"Quarantine",
-		])
-			expect(html).toContain(`<h2>${heading}</h2>`);
-		expect(html).toContain("Default budget");
-		expect(html).toContain('name="daily_recalls" value="1000"');
-		expect(html).toContain('name="monthly_recalls" value="25000"');
-		expect(html).toContain("2500 held in reserve");
-		expect(html).toContain("No open memory issues.");
-		expect(html).toContain("No open conflicts.");
-		expect(html).toContain("No files in quarantine.");
-		expect(html).not.toMatch(/promot|records\/deletions/i);
-		expect(html).not.toContain("<script");
-		const forms = html.split("<form").length - 1;
-		expect(html.split('name="csrf"').length - 1).toBe(forms);
-		expect(html.split('name="expected_owner_revision"').length - 1).toBe(forms);
+		const memory = await view(bindings);
+		expect(memory.state.projects).toHaveLength(1);
+		expect(memory.state.grants).toHaveLength(1);
+		expect(memory.state.budget).toEqual({
+			daily_recalls: 1000,
+			monthly_recalls: 25000,
+		});
+		expect(memory.budget_source).toBe("default");
+		expect(memory.issues.issues).toEqual([]);
+		expect(memory.conflicts).toEqual([]);
+		expect(memory.quarantine).toEqual({ paths: [], more: false });
+		expect(memory.imports).toEqual({});
+		for (const action of ["promote_record", "delete_records"])
+			expect(
+				await refusalOf(await sendOwnerMemoryAction(bindings, { action })),
+			).toEqual([400, "invalid_action", "The form is not valid."]);
+		expect((await stateOf(bindings)).owner_revision).toBe(
+			memory.state.owner_revision,
+		);
 	});
 
-	it("shows issues, conflicts and quarantine files, and escapes stored text", async () => {
+	it("gives issues, conflicts and quarantine files, and stored text as exact data", async () => {
 		const bindings = memoryEnv();
 		await enroll(bindings);
 		const project = (await stateOf(bindings)).projects[0]?.project_id ?? "";
 		const hostile = `<script>alert("x")</script>'&`;
-		const escaped =
-			"&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;&#39;&amp;";
 		await sql(
 			bindings,
 			"UPDATE client_generations SET name = ?",
@@ -166,235 +176,118 @@ describe("owner memory page content", () => {
 		await seedConflict(bindings, project, `conflict ${hostile}`);
 		await seedFile(bindings, `Agents/Memory/quarantine/file ${hostile}.md`);
 		await seedFile(bindings, "Agents/Memory/quarantine0.md");
-		const html = await page(bindings);
-		for (const label of ["client", "issue", "conflict", "file"])
-			expect(html).toContain(`${label} ${escaped}`);
-		expect(html).not.toContain("<script");
-		expect(html).not.toContain("quarantine0.md");
-		expect(html).toContain(
-			"Replacements stopped for github.com/org/repo: the project has too many open conflicts.",
+		const opened = await readOwnerMemory(bindings, await ownerAssertion());
+		// JSON with `nosniff` cannot run as a document. The console writes each value as text.
+		expect(opened.response.headers.get("content-type")).toBe(
+			"application/json; charset=utf-8",
 		);
-		expect(html).toContain("Both versions stay in the vault.");
+		expect(opened.response.headers.get("x-content-type-options")).toBe(
+			"nosniff",
+		);
+		const memory = opened.view;
+		expect(memory?.state.grants[0]?.client_name).toBe(`client ${hostile}`);
+		expect(memory?.issues.issues).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					kind: "invalid",
+					subject: `issue ${hostile}`,
+				}),
+				// The console says that replacements stopped for this project.
+				expect.objectContaining({
+					kind: "capacity",
+					scope: project,
+					subject: `${project}:conflicts`,
+				}),
+			]),
+		);
+		expect(memory?.conflicts).toEqual([
+			expect.objectContaining({
+				project_id: project,
+				path: `conflict ${hostile}`,
+			}),
+		]);
+		expect(memory?.quarantine.paths).toEqual([
+			`Agents/Memory/quarantine/file ${hostile}.md`,
+		]);
 	});
 
 	it("bounds the quarantine list and says that more files exist", async () => {
 		const bindings = memoryEnv();
 		for (let n = 100; n < 165; n += 1)
 			await seedFile(bindings, `Agents/Memory/quarantine/${n}.md`);
-		const html = await page(bindings);
-		expect(html).toContain("quarantine/163.md");
-		expect(html).not.toContain("quarantine/164.md");
-		expect(html).toContain("More files exist.");
+		const { quarantine } = await view(bindings);
+		expect(quarantine.paths).toContain("Agents/Memory/quarantine/163.md");
+		expect(quarantine.paths).not.toContain("Agents/Memory/quarantine/164.md");
+		expect(quarantine.more).toBe(true);
 	});
 
-	it("escapes hostile text in every stored field of the page", () => {
-		const hostile = `"><script>alert('x')</script>&`;
-		const escaped =
-			"&quot;&gt;&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;&amp;";
-		const id = "0".repeat(32);
-		const project: MemoryOwnerState["projects"][number] = {
-			project_id: id,
-			display_path: "",
-			state: "active",
-			grants: 0,
-			aliases: [],
-		};
-		/** Render the page with changed owner state. */
-		const render = (state: Partial<MemoryOwnerState>) =>
-			renderMemoryPage({
-				csrf: "csrf",
-				view: {
-					state: {
-						owner_revision: 0,
-						projects: [],
-						grants: [],
-						budget: { daily_recalls: 1, monthly_recalls: 1 },
-						...state,
-					},
-					imports: {},
-					issues: { issues: [], budget_use: null },
-					budgetSource: "default",
-					conflicts: [],
-					quarantine: { paths: [], more: false },
-				},
-			});
-		const projects = render({
-			projects: [
-				{
-					...project,
-					display_path: `path ${hostile}`,
-					aliases: [
-						{
-							remote_key: `key ${hostile}`,
-							display: `alias ${hostile}`,
-							state: "active",
-						},
-					],
-				},
-			],
-		});
-		const grant = {
-			grant_id: `grant ${hostile}`,
-			client_id: `client ${hostile}`,
-			client_name: `name ${hostile}`,
-			role: "adapter",
-			project_id: id,
-			created_at: 1,
-			last_used_at: null,
-			capture_enabled: true,
-			recall_enabled: true,
-		} as const;
-		const machines = render({
-			projects: [{ ...project, display_path: `cell ${hostile}` }],
-			grants: [grant],
-		});
-		const orphan = render({ grants: [{ ...grant, project_id: hostile }] });
-		expect(projects).toContain(
-			`<span class="client-name">path ${escaped}</span>`,
-		);
-		expect(projects).toContain(`<li>alias ${escaped} `);
-		expect(projects).toContain(`name="remote_key" value="key ${escaped}"`);
-		expect(machines).toContain(`name="grant_id" value="grant ${escaped}"`);
-		expect(machines).toContain(
-			`<span class="client-id">client ${escaped}</span>`,
-		);
-		expect(machines).toContain(`<td>cell ${escaped}</td>`);
-		expect(orphan).toContain(`<td>${escaped}</td>`);
-		for (const html of [projects, machines, orphan])
-			expect(html).not.toContain("<script");
-	});
-
-	it("serves the page only on the service origin", async () => {
+	it("gives the state only on the service origin", async () => {
 		const bindings = memoryEnv();
 		const headers = { "Cf-Access-Jwt-Assertion": await ownerAssertion() };
-		const path = "/owner/memory";
-		expect(
-			(await call(bindings, path, { headers }, "https://other.test")).status,
-		).toBe(404);
-		// The Worker entry refuses the other host first, so this handler runs alone.
-		const readMemoryAdminView = vi.fn(async () => null);
-		const handler = createOwnerHandler(
-			() => {
-				throw new Error("the registry must not run");
-			},
-			undefined,
-			undefined,
-			undefined,
-			() => ({ readMemoryAdminView }) as unknown as OwnerMemoryPageGateway,
-		);
-		const response = await handler.fetch?.(
-			new Request(`https://other.test${path}`, { headers }) as Request<
-				unknown,
-				IncomingRequestCfProperties
-			>,
-			bindings,
-			{} as ExecutionContext,
-		);
-		expect(response?.status).toBe(404);
-		expect(readMemoryAdminView).not.toHaveBeenCalled();
+		for (const path of ["/owner/api/v1/memory", "/owner/memory"]) {
+			expect(
+				(await call(bindings, path, { headers }, "https://other.test")).status,
+			).toBe(404);
+			// The Worker entry refuses the other host first, so this handler runs alone.
+			const readMemoryAdminView = vi.fn(async () => null);
+			const handler = createOwnerHandler(
+				() => {
+					throw new Error("the registry must not run");
+				},
+				undefined,
+				undefined,
+				undefined,
+				() => ({ readMemoryAdminView }) as unknown as OwnerApiMemoryGateway,
+			);
+			const response = await handler.fetch?.(
+				new Request(`https://other.test${path}`, { headers }) as Request<
+					unknown,
+					IncomingRequestCfProperties
+				>,
+				bindings,
+				{} as ExecutionContext,
+			);
+			expect(response?.status).toBe(404);
+			expect(readMemoryAdminView).not.toHaveBeenCalled();
+		}
 	});
 
-	it("links the page from the owner navigation only when memory is on", async () => {
+	it("says in the session whether memory is on, so the console shows its navigation", async () => {
 		for (const enabled of [true, false]) {
-			const response = await call(memoryEnv(enabled), "/owner/clients", {
+			const response = await call(memoryEnv(enabled), "/owner/api/v1/session", {
 				headers: { "Cf-Access-Jwt-Assertion": await ownerAssertion() },
 			});
-			expect((await response.text()).includes('href="/owner/memory"')).toBe(
-				enabled,
-			);
+			expect(await response.json()).toMatchObject({ memory_enabled: enabled });
 		}
-		expect(await page(memoryEnv())).toContain(
-			'<a href="/owner/memory" aria-current="page">Memory</a>',
-		);
 	});
 });
 
-/** One form route with its valid fields for an enrolled vault. */
-async function formRoutes(
-	bindings: Env,
-): Promise<Array<[string, Record<string, string>]>> {
+/** One action of each kind with valid values for an enrolled vault. */
+async function actions(bindings: Env): Promise<Action[]> {
 	const { projects, grants } = await stateOf(bindings);
 	const project = projects[0]?.project_id ?? "";
 	const grant = grants[0]?.grant_id ?? "";
 	const conflict = await seedConflict(bindings, project, "conflict.md");
 	return [
-		["/budget", { daily_recalls: "5", monthly_recalls: "50" }],
-		["/conflicts/resolve", { conflict_id: conflict }],
-		[
-			"/grants/controls",
-			{ grant_id: grant, capture_enabled: "false", recall_enabled: "true" },
-		],
-		[`/projects/${project}/state`, { project_state: "suspended" }],
-		["/aliases/withdraw", { remote_key: "github.com/org/repo" }],
-		["/grants/revoke", { grant_id: grant }],
-		[`/projects/${project}/delete`, {}],
+		{
+			action: "set_semantic_budget",
+			budget: { daily_recalls: 5, monthly_recalls: 50 },
+		},
+		{ action: "resolve_conflict", conflict_id: conflict },
+		{
+			action: "set_grant_controls",
+			grant_id: grant,
+			capture_enabled: false,
+			recall_enabled: true,
+		},
+		{ action: "set_project_state", project_id: project, state: "suspended" },
+		{ action: "withdraw_alias", remote_key: "github.com/org/repo" },
+		{ action: "revoke_client", grant_id: grant },
+		{ action: "delete_project", project_id: project },
 	];
 }
 
-/** One form that the page rendered: its route and its decoded fields. */
-interface RenderedForm {
-	/** Form route. */
-	action: string;
-	/** Submitted values by field name. A browser omits an unchecked box, and so does this map. */
-	fields: Record<string, string>;
-}
-
-/**
- * Return the form number `index` with the route `action` after the first `marker` of the page.
- * Throws when the page has no such form.
- */
-function formAfter(
-	html: string,
-	marker: string,
-	action: string,
-	index = 0,
-): RenderedForm {
-	const start = html.indexOf(marker);
-	if (start < 0) throw new Error(`page has no ${marker}`);
-	const form = [
-		...html
-			.slice(start)
-			.matchAll(/<form[^>]* action="([^"]+)"[^>]*>(.*?)<\/form>/gs),
-	].filter((match) => match[1] === action)[index];
-	if (!form) throw new Error(`page has no form ${action}`);
-	const fields: Record<string, string> = {};
-	for (const [input] of (form[2] ?? "").matchAll(/<input[^>]*>/g)) {
-		const name = input.match(/ name="([^"]*)"/)?.[1];
-		if (name && !input.includes('type="checkbox"'))
-			fields[name] = input.match(/ value="([^"]*)"/)?.[1] ?? "";
-	}
-	return { action, fields };
-}
-
-/**
- * Open the page, pick one rendered form with {@link formAfter} and submit it as a browser does.
- * `typed` replaces the values that the owner types.
- */
-async function submitRendered(
-	bindings: Env,
-	marker: string,
-	action: string,
-	index = 0,
-	typed: Record<string, string> = {},
-): Promise<void> {
-	const assertion = await ownerAssertion();
-	const opened = await openOwnerMemory(bindings, assertion);
-	const form = formAfter(opened.html, marker, action, index);
-	const response = await call(bindings, form.action, {
-		method: "POST",
-		redirect: "manual",
-		headers: {
-			"content-type": "application/x-www-form-urlencoded",
-			origin: ORIGIN,
-			cookie: opened.cookie,
-			"Cf-Access-Jwt-Assertion": assertion,
-		},
-		body: new URLSearchParams({ ...form.fields, ...typed }),
-	});
-	expect([action, response.status]).toEqual([action, 303]);
-}
-
-describe("owner memory page rendered forms", () => {
+describe("owner memory actions on the facts that the API lists", () => {
 	it("turns each switch of one machine off and on, and changes no other switch", async () => {
 		const bindings = memoryEnv();
 		await enroll(bindings);
@@ -413,14 +306,24 @@ describe("owner memory page rendered forms", () => {
 				...grants.filter((grant) => grant.client_id !== second),
 			].map((grant) => [grant.capture_enabled, grant.recall_enabled]);
 		};
-		const action = "/owner/memory/grants/controls";
-		for (const [index, expected] of [
-			[0, [false, true]],
-			[1, [false, false]],
-			[0, [true, false]],
-			[1, [true, true]],
+		for (const [name, expected] of [
+			["capture_enabled", [false, true]],
+			["recall_enabled", [false, false]],
+			["capture_enabled", [true, false]],
+			["recall_enabled", [true, true]],
 		] as const) {
-			await submitRendered(bindings, second, action, index);
+			// The console sends both switches of the listed grant with one value inverted.
+			const listed = (await view(bindings)).state.grants.find(
+				(grant) => grant.client_id === second,
+			);
+			if (!listed) throw new Error("the grant is not listed");
+			await apply(bindings, {
+				action: "set_grant_controls",
+				grant_id: listed.grant_id,
+				capture_enabled: listed.capture_enabled,
+				recall_enabled: listed.recall_enabled,
+				[name]: !listed[name],
+			});
 			expect(await switches()).toEqual([expected, [true, true]]);
 		}
 	});
@@ -442,22 +345,21 @@ describe("owner memory page rendered forms", () => {
 					project.state,
 				]),
 			);
+		expect(
+			(await view(bindings)).state.projects.map((p) => p.project_id).sort(),
+		).toEqual([first, second].sort());
 		for (const id of [first, second]) {
-			const route = `/owner/memory/projects/${id}`;
-			await submitRendered(bindings, id, `${route}/state`);
+			const action = { action: "set_project_state", project_id: id };
+			await apply(bindings, { ...action, state: "suspended" });
 			expect(await states()).toEqual({
 				[first]: "active",
 				[second]: "active",
 				[id]: "suspended",
 			});
-			await submitRendered(bindings, id, `${route}/state`);
+			await apply(bindings, { ...action, state: "active" });
 			expect(await states()).toEqual({ [first]: "active", [second]: "active" });
 		}
-		await submitRendered(
-			bindings,
-			second,
-			`/owner/memory/projects/${second}/delete`,
-		);
+		await apply(bindings, { action: "delete_project", project_id: second });
 		expect(await states()).toEqual({ [first]: "active" });
 	});
 
@@ -469,16 +371,14 @@ describe("owner memory page rendered forms", () => {
 			remote: "git@github.com:org/two.git",
 			project,
 		});
-		const { projects } = await stateOf(bindings);
-		const aliases = projects[0]?.aliases ?? [];
+		const aliases = (await view(bindings)).state.projects[0]?.aliases ?? [];
 		expect(aliases).toHaveLength(2);
 		const last = aliases[1];
 		if (!last) throw new Error("second alias is missing");
-		await submitRendered(
-			bindings,
-			`<li>${last.display} `,
-			"/owner/memory/aliases/withdraw",
-		);
+		await apply(bindings, {
+			action: "withdraw_alias",
+			remote_key: last.remote_key,
+		});
 		expect(
 			(await stateOf(bindings)).projects[0]?.aliases
 				.filter((alias) => alias.state === "active")
@@ -491,17 +391,22 @@ describe("owner memory page rendered forms", () => {
 		const project = await idleProject(bindings);
 		await seedConflict(bindings, project, "first.md", 1);
 		await seedConflict(bindings, project, "second.md", 2);
-		await submitRendered(
-			bindings,
-			"first.md",
-			"/owner/memory/conflicts/resolve",
+		const listed = (await view(bindings)).conflicts.find(
+			(conflict) => conflict.path === "first.md",
 		);
+		await apply(bindings, {
+			action: "resolve_conflict",
+			conflict_id: listed?.conflict_id,
+		});
 		expect(
 			await sql(
 				bindings,
 				"SELECT path FROM memory_conflicts WHERE state = 'open'",
 			),
 		).toEqual([{ path: "second.md" }]);
+		expect((await view(bindings)).conflicts.map((c) => c.path)).toEqual([
+			"second.md",
+		]);
 	});
 
 	it("revokes the machine of the row and runs the provider cleanup", async () => {
@@ -513,7 +418,7 @@ describe("owner memory page rendered forms", () => {
 			remote: REMOTE,
 			project: await projectIdOf(bindings, "github.com/org/repo"),
 		});
-		const { grants } = await stateOf(bindings);
+		const { grants } = (await view(bindings)).state;
 		const target = grants.find((grant) => grant.client_id === second);
 		const kept = grants.find((grant) => grant.client_id !== second);
 		if (!target || !kept) throw new Error("test grants are missing");
@@ -523,7 +428,10 @@ describe("owner memory page rendered forms", () => {
 				key.name.includes(grantId),
 			) ?? [];
 		expect(await providerKeys(target.grant_id)).not.toEqual([]);
-		await submitRendered(bindings, second, "/owner/memory/grants/revoke");
+		await apply(bindings, {
+			action: "revoke_client",
+			grant_id: target.grant_id,
+		});
 		expect(
 			(await stateOf(bindings)).grants.map((grant) => grant.grant_id),
 		).toEqual([kept.grant_id]);
@@ -538,17 +446,18 @@ describe("owner memory page rendered forms", () => {
 		).toEqual([{ cleanup_pending: 0 }]);
 	});
 
-	it("saves the typed budget in the matching periods", async () => {
+	it("saves the listed budget again, and then a typed budget", async () => {
 		const bindings = memoryEnv();
-		const route = "/owner/memory/budget";
-		await submitRendered(bindings, "Semantic recall", route);
+		const listed = (await view(bindings)).state.budget;
+		await apply(bindings, { action: "set_semantic_budget", budget: listed });
 		expect((await stateOf(bindings)).budget).toEqual({
 			daily_recalls: 1_000,
 			monthly_recalls: 25_000,
 		});
-		await submitRendered(bindings, "Semantic recall", route, 0, {
-			daily_recalls: "7",
-			monthly_recalls: "70",
+		expect((await view(bindings)).budget_source).toBe("owner");
+		await apply(bindings, {
+			action: "set_semantic_budget",
+			budget: { daily_recalls: 7, monthly_recalls: 70 },
 		});
 		expect((await stateOf(bindings)).budget).toEqual({
 			daily_recalls: 7,
@@ -557,87 +466,99 @@ describe("owner memory page rendered forms", () => {
 	});
 });
 
-describe("owner memory page forms", () => {
-	it("applies each form once at the observed owner revision", async () => {
+describe("owner memory actions", () => {
+	it("applies each action once at the observed owner revision", async () => {
 		const bindings = memoryEnv();
 		await enroll(bindings);
-		for (const [route, fields] of await formRoutes(bindings)) {
+		for (const action of await actions(bindings)) {
 			const before = (await stateOf(bindings)).owner_revision;
-			const response = await postOwnerMemory(
-				bindings,
-				`/owner/memory${route}`,
-				fields,
-			);
-			expect([route, response.status]).toEqual([route, 303]);
-			expect(response.headers.get("location")).toBe(`${ORIGIN}/owner/memory`);
+			const response = await sendOwnerMemoryAction(bindings, action);
+			expect([action.action, response.status]).toEqual([action.action, 200]);
+			expect(await response.json()).toEqual({ owner_revision: before + 1 });
 			expect(response.headers.get("cache-control")).toBe("no-store");
 			expect((await stateOf(bindings)).owner_revision).toBe(before + 1);
 		}
 		expect((await stateOf(bindings)).projects).toEqual([]);
 	});
 
-	it("refuses a stale or missing revision and shows the current state", async () => {
+	it("refuses a stale or missing revision and keeps the current state", async () => {
 		const bindings = memoryEnv();
 		await enroll(bindings);
-		const routes = await formRoutes(bindings);
+		const list = await actions(bindings);
 		const before = await stateOf(bindings);
-		for (const [route, fields] of routes)
-			for (const [revision, status, message] of [
+		for (const action of list)
+			for (const [revision, status, code, message] of [
 				[
-					String(before.owner_revision - 1),
+					before.owner_revision - 1,
 					412,
+					"stale_revision",
 					"The memory state changed. Review it and try again.",
 				],
-				["", 400, "The form is not valid."],
-				["1e1", 400, "The form is not valid."],
+				[undefined, 400, "invalid", "The form is not valid."],
+				["1e1", 400, "invalid", "The form is not valid."],
+				[1.5, 400, "invalid", "The form is not valid."],
 			] as const) {
-				const response = await postOwnerMemory(
-					bindings,
-					`/owner/memory${route}`,
-					{ ...fields, expected_owner_revision: revision },
-				);
-				expect([route, response.status]).toEqual([route, status]);
-				const html = await response.text();
-				expect(html).toContain(message);
-				expect(html).toContain(
-					`name="expected_owner_revision" value="${before.owner_revision}"`,
-				);
+				const response = await sendOwnerChange(bindings, "/memory/actions", {
+					action: { ...action, expected_owner_revision: revision },
+				});
+				// A budget with a bad revision gets the budget message. Each other action gets this one.
+				const expected =
+					code === "invalid" && action.action === "set_semantic_budget"
+						? [400, "invalid_budget", expect.any(String)]
+						: [status, code === "invalid" ? "invalid_action" : code, message];
+				expect([action.action, ...(await refusalOf(response))]).toEqual([
+					action.action,
+					...expected,
+				]);
 				expect(response.headers.get("cache-control")).toBe("no-store");
 			}
 		expect(await stateOf(bindings)).toEqual(before);
+		// The console reads the state again after a refusal and gets the current revision.
+		expect((await view(bindings)).state.owner_revision).toBe(
+			before.owner_revision,
+		);
 	});
 
 	it("refuses another origin, no Access assertion and a used CSRF value", async () => {
 		const bindings = memoryEnv();
 		await enroll(bindings);
-		const routes = await formRoutes(bindings);
+		const list = await actions(bindings);
 		const before = await stateOf(bindings);
 		const assertion = await ownerAssertion();
-		for (const [route, fields] of routes) {
-			const opened = await openOwnerMemory(bindings, assertion);
-			/** Post the form with changed headers and the CSRF value `csrf`. */
+		for (const action of list) {
+			const state = await call(bindings, "/owner/api/v1/csrf", {
+				method: "POST",
+				headers: { "Cf-Access-Jwt-Assertion": assertion, origin: ORIGIN },
+			});
+			const opened = {
+				csrf: ((await state.json()) as { csrf: string }).csrf,
+				cookie: state.headers.get("set-cookie")?.split(";")[0] ?? "",
+			};
+			/** Send the action with changed headers and the CSRF value `csrf`. */
 			const post = (headers: Record<string, string>, csrf = opened.csrf) =>
-				call(bindings, `/owner/memory${route}`, {
+				call(bindings, "/owner/api/v1/memory/actions", {
 					method: "POST",
-					redirect: "manual",
 					headers: {
-						"content-type": "application/x-www-form-urlencoded",
+						"content-type": "application/json",
 						origin: ORIGIN,
 						cookie: opened.cookie,
 						"Cf-Access-Jwt-Assertion": assertion,
+						"x-vaultwire-csrf": csrf,
 						...headers,
 					},
-					body: new URLSearchParams({
-						csrf,
-						expected_owner_revision: "999",
-						...fields,
+					body: JSON.stringify({
+						action: { ...action, expected_owner_revision: 999 },
 					}),
 				});
 			expect((await post({ origin: "https://evil.test" })).status).toBe(403);
 			expect((await post({ "Cf-Access-Jwt-Assertion": "" })).status).toBe(401);
 			expect((await post({}, crypto.randomUUID())).status).toBe(403);
 			expect((await post({})).status).toBe(412);
-			expect((await post({})).status).toBe(403);
+			expect(await refusalOf(await post({}))).toEqual([
+				403,
+				"csrf_rejected",
+				"Invalid owner form",
+			]);
 		}
 		expect(await stateOf(bindings)).toEqual(before);
 	});
@@ -646,11 +567,11 @@ describe("owner memory page forms", () => {
 		const bindings = memoryEnv();
 		const token = await enroll(bindings);
 		const grant = (await stateOf(bindings)).grants[0]?.grant_id ?? "";
-		const path = "/owner/memory/grants/controls";
-		await postOwnerMemory(bindings, path, {
-			grant_id: grant,
-			capture_enabled: "false",
-			recall_enabled: "true",
+		const controls = { action: "set_grant_controls", grant_id: grant };
+		await apply(bindings, {
+			...controls,
+			capture_enabled: false,
+			recall_enabled: true,
 		});
 		expect((await stateOf(bindings)).grants[0]).toMatchObject({
 			capture_enabled: false,
@@ -658,17 +579,17 @@ describe("owner memory page forms", () => {
 		});
 		const body = { remote: REMOTE, session: SESSION };
 		expect((await handshake(bindings, token, body)).status).toBe(200);
-		await postOwnerMemory(bindings, path, {
-			grant_id: grant,
-			capture_enabled: "true",
-			recall_enabled: "false",
+		await apply(bindings, {
+			...controls,
+			capture_enabled: true,
+			recall_enabled: false,
 		});
 		const refused = await handshake(bindings, token, body);
 		expect(await refused.json()).toMatchObject({ error: "grant_disabled" });
-		const invalid = await postOwnerMemory(bindings, path, {
-			grant_id: grant,
+		const invalid = await sendOwnerMemoryAction(bindings, {
+			...controls,
 			capture_enabled: "yes",
-			recall_enabled: "true",
+			recall_enabled: true,
 		});
 		expect(invalid.status).toBe(400);
 	});
@@ -690,12 +611,11 @@ describe("owner memory page forms", () => {
 				return typeof value === "function" ? value.bind(target) : value;
 			},
 		});
-		const response = await postOwnerMemory(
+		const response = await sendOwnerMemoryAction(
 			{ ...bindings, OAUTH_KV: failing },
-			"/owner/memory/grants/revoke",
-			{ grant_id: grant },
+			{ action: "revoke_client", grant_id: grant },
 		);
-		expect(response.status).toBe(303);
+		expect(response.status).toBe(200);
 		expect((await stateOf(bindings)).grants).toEqual([]);
 		expect(
 			await sql(
@@ -712,45 +632,45 @@ describe("owner memory page forms", () => {
 
 	it("sets a budget, and needs a confirmation for a new zero", async () => {
 		const bindings = memoryEnv();
-		const zero = { daily_recalls: "0", monthly_recalls: "0" };
-		const refused = await postOwnerMemory(
-			bindings,
-			"/owner/memory/budget",
-			zero,
-		);
-		expect(refused.status).toBe(400);
-		expect(await refused.text()).toContain("Confirm the zero budget");
+		const zero = {
+			action: "set_semantic_budget",
+			budget: { daily_recalls: 0, monthly_recalls: 0 },
+		};
+		const refused = await sendOwnerMemoryAction(bindings, zero);
+		expect(await refusalOf(refused)).toEqual([
+			400,
+			"confirm_zero_required",
+			"Confirm the zero budget. Zero stops semantic recall and indexing.",
+		]);
 		expect((await stateOf(bindings)).budget).toEqual({
 			daily_recalls: 1_000,
 			monthly_recalls: 25_000,
 		});
-		const saved = await postOwnerMemory(bindings, "/owner/memory/budget", {
-			...zero,
-			confirm_zero: "on",
-		});
-		expect(saved.status).toBe(303);
+		await apply(bindings, zero, true);
 		expect((await stateOf(bindings)).budget).toEqual({
 			daily_recalls: 0,
 			monthly_recalls: 0,
 		});
-		const html = await page(bindings);
-		expect(html).toContain("Budget set by the owner");
-		expect(html).toContain("Semantic recall is off");
+		// With these two facts the console says that the owner set the budget and recall is off.
+		expect(await view(bindings)).toMatchObject({
+			budget_source: "owner",
+			state: { budget: { daily_recalls: 0, monthly_recalls: 0 } },
+		});
 	});
 
 	it("needs the confirmation for a zero daily value, but not when recall is already off", async () => {
 		const bindings = memoryEnv();
-		const daily = { daily_recalls: "0", monthly_recalls: "50" };
-		const route = "/owner/memory/budget";
-		expect((await postOwnerMemory(bindings, route, daily)).status).toBe(400);
+		const daily = {
+			action: "set_semantic_budget",
+			budget: { daily_recalls: 0, monthly_recalls: 50 },
+		};
+		expect((await sendOwnerMemoryAction(bindings, daily)).status).toBe(400);
 		expect((await stateOf(bindings)).owner_revision).toBe(0);
-		const confirmed = await postOwnerMemory(bindings, route, {
-			...daily,
-			confirm_zero: "on",
+		await apply(bindings, daily, true);
+		await apply(bindings, {
+			action: "set_semantic_budget",
+			budget: { daily_recalls: 0, monthly_recalls: 0 },
 		});
-		expect(confirmed.status).toBe(303);
-		const zero = { daily_recalls: "0", monthly_recalls: "0" };
-		expect((await postOwnerMemory(bindings, route, zero)).status).toBe(303);
 		expect((await stateOf(bindings)).budget).toEqual({
 			daily_recalls: 0,
 			monthly_recalls: 0,
@@ -758,21 +678,24 @@ describe("owner memory page forms", () => {
 	});
 
 	it.each([
-		["5", "4"],
-		["1.5", "10"],
-		["-1", "10"],
-		["", "10"],
-		["1", "1000001"],
+		[5, 4],
+		[1.5, 10],
+		[-1, 10],
+		["", 10],
+		["5", 10],
+		[null, 10],
+		[1, 1000001],
 	])("refuses the budget %s and %s", async (daily, monthly) => {
 		const bindings = memoryEnv();
-		const response = await postOwnerMemory(bindings, "/owner/memory/budget", {
-			daily_recalls: daily,
-			monthly_recalls: monthly,
+		const response = await sendOwnerMemoryAction(bindings, {
+			action: "set_semantic_budget",
+			budget: { daily_recalls: daily, monthly_recalls: monthly },
 		});
-		expect(response.status).toBe(400);
-		expect(await response.text()).toContain(
-			"Write whole numbers from 0 through 1000000",
-		);
+		expect(await refusalOf(response)).toEqual([
+			400,
+			"invalid_budget",
+			expect.stringContaining("Write whole numbers from 0 through 1000000"),
+		]);
 		expect((await stateOf(bindings)).owner_revision).toBe(0);
 	});
 
@@ -780,33 +703,35 @@ describe("owner memory page forms", () => {
 		const bindings = memoryEnv();
 		await enroll(bindings);
 		const project = (await stateOf(bindings)).projects[0]?.project_id ?? "";
-		for (const [route, fields, status, message] of [
+		for (const [action, status, code, message] of [
 			[
-				`/projects/${project}/delete`,
-				{},
+				{ action: "delete_project", project_id: project },
 				409,
+				"project_in_use",
 				"The project has a live grant, an open conflict or memory records. Revoke its machines and resolve its conflicts first.",
 			],
 			[
-				"/grants/revoke",
-				{ grant_id: "absent" },
+				{ action: "revoke_client", grant_id: "absent" },
 				404,
+				"grant_gone",
 				"The grant is no longer live.",
 			],
 			[
-				"/conflicts/resolve",
-				{ conflict_id: "01890000-0000-7000-8000-000000000009" },
+				{
+					action: "resolve_conflict",
+					conflict_id: "01890000-0000-7000-8000-000000000009",
+				},
 				404,
+				"conflict_gone",
 				"The conflict is no longer open.",
 			],
 		] as const) {
-			const response = await postOwnerMemory(
-				bindings,
-				`/owner/memory${route}`,
-				fields,
-			);
-			expect([route, response.status]).toEqual([route, status]);
-			expect(await response.text()).toContain(message);
+			const response = await sendOwnerMemoryAction(bindings, action);
+			expect(await refusalOf(response)).toEqual([
+				status,
+				code,
+				expect.stringContaining(message),
+			]);
 		}
 	});
 });
@@ -820,15 +745,10 @@ describe("memory conflict resolution", () => {
 		const first = await seedConflict(bindings, project, path, 1);
 		const second = await seedConflict(bindings, project, "b.md", 2);
 		const files = await sql(bindings, "SELECT * FROM files");
-		const remove = `/owner/memory/projects/${project}/delete`;
+		const remove = { action: "delete_project", project_id: project };
 		for (const id of [first, second]) {
-			expect((await postOwnerMemory(bindings, remove, {})).status).toBe(409);
-			const resolved = await postOwnerMemory(
-				bindings,
-				"/owner/memory/conflicts/resolve",
-				{ conflict_id: id },
-			);
-			expect(resolved.status).toBe(303);
+			expect((await sendOwnerMemoryAction(bindings, remove)).status).toBe(409);
+			await apply(bindings, { action: "resolve_conflict", conflict_id: id });
 		}
 		expect(
 			await sql(
@@ -837,37 +757,49 @@ describe("memory conflict resolution", () => {
 			),
 		).toEqual([{ n: 2 }]);
 		expect(await sql(bindings, "SELECT * FROM files")).toEqual(files);
-		expect((await postOwnerMemory(bindings, remove, {})).status).toBe(303);
+		await apply(bindings, remove);
 		expect((await stateOf(bindings)).projects).toEqual([]);
 		expect(await sql(bindings, "SELECT * FROM memory_conflicts")).toEqual([]);
 		expect(await sql(bindings, "SELECT * FROM files")).toEqual(files);
 	});
 });
 
-describe("owner memory page repeated fields", () => {
-	it("refuses a form that sends one field two times", async () => {
+describe("owner memory action bodies", () => {
+	it("refuses an action with a field that its kind does not have", async () => {
 		const bindings = memoryEnv();
 		await enroll(bindings);
 		const before = await stateOf(bindings);
-		const assertion = await ownerAssertion();
-		const opened = await openOwnerMemory(bindings, assertion);
-		const response = await call(bindings, "/owner/memory/aliases/withdraw", {
-			method: "POST",
-			redirect: "manual",
-			headers: {
-				"content-type": "application/x-www-form-urlencoded",
-				origin: ORIGIN,
-				cookie: opened.cookie,
-				"Cf-Access-Jwt-Assertion": assertion,
+		for (const body of [
+			{
+				action: {
+					action: "withdraw_alias",
+					remote_key: "github.com/org/repo",
+					expected_owner_revision: before.owner_revision,
+					project_id: before.projects[0]?.project_id,
+				},
 			},
-			body: new URLSearchParams([
-				["csrf", opened.csrf],
-				["expected_owner_revision", opened.revision],
-				["remote_key", "github.com/org/repo"],
-				["remote_key", "github.com/org/repo"],
-			]),
-		});
-		expect(response.status).toBe(400);
+			{
+				action: {
+					action: "withdraw_alias",
+					remote_key: ["github.com/org/repo", "github.com/org/repo"],
+					expected_owner_revision: before.owner_revision,
+				},
+			},
+			{
+				action: {
+					action: "withdraw_alias",
+					remote_key: "github.com/org/repo",
+					expected_owner_revision: before.owner_revision,
+				},
+				other: true,
+			},
+		]) {
+			const response = await sendOwnerChange(bindings, "/memory/actions", body);
+			expect((await refusalOf(response)).slice(0, 2)).toEqual([
+				400,
+				"invalid_action",
+			]);
+		}
 		expect(await stateOf(bindings)).toEqual(before);
 	});
 });

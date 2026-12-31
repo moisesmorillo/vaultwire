@@ -1,9 +1,10 @@
 /**
- * Synthetic memory records of the owner record page tests: an enrolled project, real captures and
- * bulk rows.
+ * Synthetic memory records of the owner record tests: an enrolled project, real captures, bulk
+ * rows, and the requests of the owner API that list, preview and delete records.
  * @packageDocumentation
  */
 import { runInDurableObject } from "cloudflare:test";
+import type { OwnerApiMemoryRecords } from "@vaultwire/protocol";
 import type { Env } from "@worker/env";
 import {
 	call,
@@ -147,78 +148,142 @@ export async function seedRecords(
 	});
 }
 
-/** Open the record page of `scope` as the owner. */
+/** Path prefix of the owner API. */
+const OWNER_API = "/owner/api/v1";
+
+/** One answer of the owner API with its JSON text and its parsed body. */
+export interface ApiAnswer<T> {
+	/** The response. Its body is already read. */
+	response: Response;
+	/** Body text. The tests search it for text that must be absent. */
+	text: string;
+	/** Parsed body of a 200 answer, else `null`. */
+	view: T | null;
+	/** Error code of a refusal, else `null`. */
+	code: string | null;
+}
+
+/** Read the text of a response and parse it by its status. */
+async function answerOf<T>(response: Response): Promise<ApiAnswer<T>> {
+	const text = await response.text();
+	let body: unknown = null;
+	try {
+		body = JSON.parse(text);
+	} catch {
+		// A guard before the API, such as the Access check of a page, answers in plain text.
+	}
+	return {
+		response,
+		text,
+		view: response.ok ? (body as T) : null,
+		code:
+			!response.ok && body && typeof body === "object"
+				? ((body as { code?: string }).code ?? null)
+				: null,
+	};
+}
+
+/** Read the records of `scope` through the owner API as the owner. */
 export async function openRecords(
 	bindings: Env,
 	scope: string,
-	query = "",
-): Promise<{ response: Response; html: string; cookie: string }> {
-	const response = await call(
-		bindings,
-		`/owner/memory/records?scope=${encodeURIComponent(scope)}${query}`,
-		{ headers: { "Cf-Access-Jwt-Assertion": await ownerAssertion() } },
+): Promise<ApiAnswer<OwnerApiMemoryRecords>> {
+	return answerOf(
+		await call(
+			bindings,
+			`${OWNER_API}/memory/records?scope=${encodeURIComponent(scope)}`,
+			{ headers: { "Cf-Access-Jwt-Assertion": await ownerAssertion() } },
+		),
 	);
+}
+
+/** One browser state of the owner API: the CSRF value and the cookie that binds it. */
+export interface OwnerState {
+	/** CSRF value of one change. */
+	csrf: string;
+	/** `name=value` of the browser cookie. */
+	cookie: string;
+}
+
+/** Request a new CSRF state as the console does before each change. */
+export async function openOwnerState(bindings: Env): Promise<OwnerState> {
+	const response = await call(bindings, `${OWNER_API}/csrf`, {
+		method: "POST",
+		headers: {
+			origin: ORIGIN,
+			"Cf-Access-Jwt-Assertion": await ownerAssertion(),
+		},
+	});
+	expect(response.status).toBe(200);
 	return {
-		response,
-		html: await response.clone().text(),
+		csrf: ((await response.json()) as { csrf: string }).csrf,
 		cookie: response.headers.get("set-cookie")?.split(";")[0] ?? "",
 	};
 }
 
-/** Hidden and selected values of one rendered record form. */
-export interface RecordForm {
-	/** CSRF value, scope and epoch of the form. */
-	fields: Record<string, string>;
-	/** Values of all `record` fields in page order. */
-	records: string[];
-	/** Cookie that binds the CSRF value to this browser. */
-	cookie: string;
+/** A record selection of the owner API: the scope, the epoch and the exact record revisions. */
+export interface RecordSelection {
+	/** Project ID or `general`. */
+	scope: string;
+	/** Vault epoch that the list showed. */
+	epoch: string;
+	/** Selected records at the revisions that the list showed. */
+	items: { memory_id: string; ledger_rev: number }[];
 }
 
-/** Read the record form of one page. Absent fields give empty text. */
-export function recordForm(html: string, cookie: string): RecordForm {
-	const form = html.match(/<form[^>]*records[^>]*>.*?<\/form>/s)?.[0] ?? "";
-	/** Value of the first hidden field `name`. */
-	const value = (name: string) =>
-		form.match(new RegExp(`name="${name}" value="([^"]*)"`))?.[1] ?? "";
+/** Select every record of a list, as the console does for checked rows. */
+export function selectionOf(view: OwnerApiMemoryRecords): RecordSelection {
 	return {
-		fields: {
-			csrf: value("csrf"),
-			scope: value("scope"),
-			epoch: value("epoch"),
-		},
-		records: [...form.matchAll(/name="record" value="([^"]*)"/g)].map(
-			(match) => match[1] ?? "",
-		),
-		cookie,
+		scope: view.scope,
+		epoch: view.epoch,
+		items: view.records.map((record) => ({
+			memory_id: record.memory_id,
+			ledger_rev: record.ledger_rev,
+		})),
 	};
 }
 
-/** Post one record form as the owner browser does. `headers` replaces single headers. */
-export async function postRecords(
+/**
+ * Send one owner API change with the given state. Without `state` it requests a new one first,
+ * as the console does. `headers` replaces single headers.
+ */
+export async function postOwnerApi<T>(
+	bindings: Env,
+	path: string,
+	body: unknown,
+	state?: OwnerState,
+	headers: Record<string, string> = {},
+): Promise<ApiAnswer<T>> {
+	const used = state ?? (await openOwnerState(bindings));
+	return answerOf(
+		await call(bindings, `${OWNER_API}${path}`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				origin: ORIGIN,
+				cookie: used.cookie,
+				"x-vaultwire-csrf": used.csrf,
+				"Cf-Access-Jwt-Assertion": await ownerAssertion(),
+				...headers,
+			},
+			body: JSON.stringify(body),
+		}),
+	);
+}
+
+/** Preview or delete one record selection through the owner API. */
+export function postRecords(
 	bindings: Env,
 	step: "preview" | "delete",
-	form: RecordForm,
+	selection: unknown,
+	state?: OwnerState,
 	headers: Record<string, string> = {},
-): Promise<{ response: Response; html: string; cookie: string }> {
-	const response = await call(bindings, `/owner/memory/records/${step}`, {
-		method: "POST",
-		redirect: "manual",
-		headers: {
-			"content-type": "application/x-www-form-urlencoded",
-			origin: ORIGIN,
-			cookie: form.cookie,
-			"Cf-Access-Jwt-Assertion": await ownerAssertion(),
-			...headers,
-		},
-		body: new URLSearchParams([
-			...Object.entries(form.fields),
-			...form.records.map((record) => ["record", record]),
-		]),
-	});
-	return {
-		response,
-		html: await response.clone().text(),
-		cookie: response.headers.get("set-cookie")?.split(";")[0] ?? form.cookie,
-	};
+): Promise<ApiAnswer<OwnerApiMemoryRecords & { deleted?: number }>> {
+	return postOwnerApi(
+		bindings,
+		`/memory/records/${step}`,
+		selection,
+		state,
+		headers,
+	);
 }

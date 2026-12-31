@@ -15,13 +15,13 @@ import {
 	memoryEnv as memoryEnvOf,
 	ORIGIN,
 	openConsent,
-	openOwnerMemory,
 	ownerAssertion,
-	postOwnerMemory,
 	projectIdOf,
+	readOwnerMemory,
 	refreshMemory,
 	registerClient,
 	SESSION,
+	sendOwnerMemoryAction,
 	VAULT_ROUTES,
 	vaultOf,
 } from "@worker/test-fixtures/f2-memory-oauth";
@@ -746,15 +746,19 @@ describe("owner memory page", () => {
 			})
 		).json()) as { project_id: string };
 		expect((await call(bindings, "/owner/memory")).status).toBe(401);
-		const page = await openOwnerMemory(bindings, await ownerAssertion());
+		expect((await call(bindings, "/owner/api/v1/memory")).status).toBe(401);
+		const page = await readOwnerMemory(bindings, await ownerAssertion());
 		expect(page.response.status).toBe(200);
 		expect(page.response.headers.get("cache-control")).toBe("no-store");
-		expect(page.html).toContain(project_id);
-		expect(page.html).toContain("github.com/org/repo");
-		expect(page.csrf).not.toBe("");
+		expect(page.view?.state.projects).toEqual([
+			expect.objectContaining({
+				project_id,
+				display_path: "github.com/org/repo",
+			}),
+		]);
 	});
 
-	it("withdraws an alias and suspends and resumes a project through CSRF forms", async () => {
+	it("withdraws an alias and suspends and resumes a project through the owner API", async () => {
 		const bindings = memoryEnv();
 		const remote = "git@github.com:org/repo.git";
 		const token = await issueMemoryToken(
@@ -772,12 +776,12 @@ describe("owner memory page", () => {
 				session: SESSION,
 			})
 		).json()) as { project_id: string };
-		const suspended = await postOwnerMemory(
-			bindings,
-			`/owner/memory/projects/${project_id}/state`,
-			{ project_state: "suspended" },
-		);
-		expect(suspended.status).toBe(303);
+		const suspended = await sendOwnerMemoryAction(bindings, {
+			action: "set_project_state",
+			project_id: project_id,
+			state: "suspended",
+		});
+		expect(suspended.status).toBe(200);
 		expect(
 			(
 				await handshake(bindings, token.access_token, {
@@ -788,13 +792,13 @@ describe("owner memory page", () => {
 		).toBe(403);
 		expect(
 			(
-				await postOwnerMemory(
-					bindings,
-					`/owner/memory/projects/${project_id}/state`,
-					{ project_state: "active" },
-				)
+				await sendOwnerMemoryAction(bindings, {
+					action: "set_project_state",
+					project_id: project_id,
+					state: "active",
+				})
 			).status,
-		).toBe(303);
+		).toBe(200);
 		expect(
 			(
 				await handshake(bindings, token.access_token, {
@@ -805,11 +809,12 @@ describe("owner memory page", () => {
 		).toBe(200);
 		expect(
 			(
-				await postOwnerMemory(bindings, "/owner/memory/aliases/withdraw", {
+				await sendOwnerMemoryAction(bindings, {
+					action: "withdraw_alias",
 					remote_key: "github.com/org/repo",
 				})
 			).status,
-		).toBe(303);
+		).toBe(200);
 		const denied = await handshake(bindings, token.access_token, {
 			remote,
 			session: SESSION,
@@ -819,24 +824,49 @@ describe("owner memory page", () => {
 		);
 	});
 
-	it("refuses a form without a valid CSRF value", async () => {
+	it("refuses a change without a valid CSRF value", async () => {
 		const bindings = memoryEnv();
 		const assertion = await ownerAssertion();
-		const page = await openOwnerMemory(bindings, assertion);
+		const state = await call(bindings, "/owner/api/v1/csrf", {
+			method: "POST",
+			headers: { origin: ORIGIN, "Cf-Access-Jwt-Assertion": assertion },
+		});
+		const response = await call(bindings, "/owner/api/v1/memory/actions", {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				origin: ORIGIN,
+				cookie: state.headers.get("set-cookie")?.split(";")[0] ?? "",
+				"x-vaultwire-csrf": crypto.randomUUID(),
+				"Cf-Access-Jwt-Assertion": assertion,
+			},
+			body: JSON.stringify({
+				action: {
+					action: "withdraw_alias",
+					remote_key: "github.com/org/repo",
+					expected_owner_revision: 0,
+				},
+				confirm_zero: false,
+			}),
+		});
+		expect(response.status).toBe(403);
+		expect(((await response.json()) as { code: string }).code).toBe(
+			"csrf_rejected",
+		);
+	});
+
+	it("has no form route", async () => {
+		const bindings = memoryEnv();
 		const response = await call(bindings, "/owner/memory/aliases/withdraw", {
 			method: "POST",
 			headers: {
 				"content-type": "application/x-www-form-urlencoded",
 				origin: ORIGIN,
-				cookie: page.cookie,
-				"Cf-Access-Jwt-Assertion": assertion,
+				"Cf-Access-Jwt-Assertion": await ownerAssertion(),
 			},
-			body: new URLSearchParams({
-				csrf: crypto.randomUUID(),
-				remote_key: "github.com/org/repo",
-			}),
+			body: new URLSearchParams({ remote_key: "github.com/org/repo" }),
 		});
-		expect(response.status).toBe(403);
+		expect(response.status).toBe(404);
 	});
 
 	it("refuses an alias key that is not a normalized remote", async () => {
@@ -846,18 +876,26 @@ describe("owner memory page", () => {
 			remote: "git@github.com:org/repo.git",
 			project: "new",
 		});
-		const response = await postOwnerMemory(
-			bindings,
-			"/owner/memory/aliases/withdraw",
-			{ remote_key: "x".repeat(600) },
-		);
+		const response = await sendOwnerMemoryAction(bindings, {
+			action: "withdraw_alias",
+			remote_key: "x".repeat(600),
+		});
 		expect(response.status).toBe(400);
 	});
 
 	it("is absent when memory is disabled", async () => {
 		const bindings = memoryEnv(false);
-		const page = await openOwnerMemory(bindings, await ownerAssertion());
+		const assertion = await ownerAssertion();
+		const page = await readOwnerMemory(bindings, assertion);
 		expect(page.response.status).toBe(404);
+		// The page URL of the console is absent too.
+		expect(
+			(
+				await call(bindings, "/owner/memory", {
+					headers: { "Cf-Access-Jwt-Assertion": assertion },
+				})
+			).status,
+		).toBe(404);
 	});
 });
 
@@ -1030,13 +1068,12 @@ describe("memory binding durability", () => {
 		await vaultOf(bindings).revokeClient("synthetic-owner", reboundClient);
 		expect(
 			(
-				await postOwnerMemory(
-					bindings,
-					`/owner/memory/projects/${second}/delete`,
-					{},
-				)
+				await sendOwnerMemoryAction(bindings, {
+					action: "delete_project",
+					project_id: second,
+				})
 			).status,
-		).toBe(303);
+		).toBe(200);
 		const renewed = await issueMemoryToken(
 			bindings,
 			await registerClient(bindings),
@@ -1083,13 +1120,12 @@ describe("owner memory project cleanup", () => {
 		const abandoned = await projectIdOf(bindings, "github.com/org/repo-1");
 		expect(
 			(
-				await postOwnerMemory(
-					bindings,
-					`/owner/memory/projects/${abandoned}/delete`,
-					{},
-				)
+				await sendOwnerMemoryAction(bindings, {
+					action: "delete_project",
+					project_id: abandoned,
+				})
 			).status,
-		).toBe(303);
+		).toBe(200);
 		await issueMemoryToken(bindings, await registerClient(bindings), {
 			scope: "memory:recall",
 			remote: "git@github.com:org/c.git",
@@ -1107,11 +1143,10 @@ describe("owner memory project cleanup", () => {
 		const project = await projectIdOf(bindings, "github.com/org/repo");
 		expect(
 			(
-				await postOwnerMemory(
-					bindings,
-					`/owner/memory/projects/${project}/delete`,
-					{},
-				)
+				await sendOwnerMemoryAction(bindings, {
+					action: "delete_project",
+					project_id: project,
+				})
 			).status,
 		).toBe(409);
 	});
@@ -1124,10 +1159,14 @@ describe("owner memory project cleanup", () => {
 			remote: "git@github.com:org/repo.git",
 			project: "new",
 		});
-		const before = await openOwnerMemory(bindings, await ownerAssertion());
-		expect(before.html).toContain("<td>active</td><td>1</td>");
+		const before = await readOwnerMemory(bindings, await ownerAssertion());
+		expect(before.view?.state.projects).toEqual([
+			expect.objectContaining({ state: "active", grants: 1 }),
+		]);
 		await vaultOf(bindings).revokeClient("synthetic-owner", clientId);
-		const after = await openOwnerMemory(bindings, await ownerAssertion());
-		expect(after.html).toContain("<td>active</td><td>0</td>");
+		const after = await readOwnerMemory(bindings, await ownerAssertion());
+		expect(after.view?.state.projects).toEqual([
+			expect.objectContaining({ state: "active", grants: 0 }),
+		]);
 	});
 });

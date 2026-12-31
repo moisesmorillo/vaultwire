@@ -8,10 +8,10 @@ import {
 	issueVaultToken,
 	memoryEnv as memoryEnvOf,
 	ORIGIN,
-	postOwnerMemory,
 	projectIdOf,
 	registerClient,
 	SESSION,
+	sendOwnerMemoryAction,
 	vaultOf,
 } from "@worker/test-fixtures/f2-memory-oauth";
 import { fakeSemantic } from "@worker/test-fixtures/memory-semantic-fakes";
@@ -544,13 +544,12 @@ describe("owner memory reconcile alarm", () => {
 		);
 		expect(
 			(
-				await postOwnerMemory(
-					bindings,
-					`/owner/memory/projects/${projectId}/delete`,
-					{},
-				)
+				await sendOwnerMemoryAction(bindings, {
+					action: "delete_project",
+					project_id: projectId,
+				})
 			).status,
-		).toBe(303);
+		).toBe(200);
 		const alarm = await runInDurableObject(vault, (_instance, state) =>
 			state.storage.getAlarm(),
 		);

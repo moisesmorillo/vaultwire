@@ -37,9 +37,24 @@ function assetPath(html: string, extension: "js" | "css"): string {
 	return (found?.[0] ?? "").slice(1, -1);
 }
 
+/** Each page URL of the console. All give the same document. */
+const PAGES = [
+	"/owner",
+	"/owner/",
+	"/owner/appearance",
+	"/owner/clients",
+	"/owner/clients/synthetic-client/grants",
+	"/owner/exports",
+	"/owner/blob-gc",
+	"/owner/measurements?format=html",
+	"/owner/memory",
+	"/owner/memory/records?scope=general",
+	`/owner/memory/import?project=${"0".repeat(32)}`,
+];
+
 describe("owner console application shell", () => {
 	it("needs the owner Access session and the canonical origin", async () => {
-		for (const path of ["/owner", "/owner/", "/owner/appearance"]) {
+		for (const path of PAGES) {
 			const anonymous = await call(bindings(), path);
 			expect(anonymous.status, path).toBe(401);
 			expect(await anonymous.text()).toBe("Unauthorized");
@@ -149,6 +164,84 @@ describe("owner console application shell", () => {
 			const response = await open(path);
 			expect(response.status, path).toBe(404);
 			expect(response.headers.get("cache-control")).toBe("no-store");
+		}
+	});
+
+	it("serves the same document at each page URL, so a reload keeps the screen", async () => {
+		const expected = await (await open("/owner")).text();
+		for (const path of PAGES) {
+			const response = await open(path);
+			expect(response.status, path).toBe(200);
+			expect(response.headers.get("content-security-policy"), path).toBe(
+				POLICY,
+			);
+			expect(await response.text(), path).toBe(expected);
+		}
+	});
+
+	it("serves the document for a browser at the measurement URL and JSON for other clients", async () => {
+		const html = await open("/owner/measurements", {
+			Accept: "text/html,application/xhtml+xml",
+		});
+		expect(html.headers.get("content-type")).toBe("text/html; charset=utf-8");
+		expect(html.headers.get("content-security-policy")).toBe(POLICY);
+		expect((await html.text()).startsWith("<!doctype html>")).toBe(true);
+		const json = await open("/owner/measurements");
+		expect(json.status).toBe(200);
+		expect(json.headers.get("content-type")).toContain("application/json");
+		expect(json.headers.get("content-security-policy")).toBeNull();
+		expect(await json.json()).toHaveProperty("requests");
+	});
+
+	it("gives 404 for a memory page URL while memory is off", async () => {
+		const headers = { "Cf-Access-Jwt-Assertion": await ownerAssertion() };
+		const off = memoryEnv(env, false);
+		for (const path of [
+			"/owner/memory",
+			"/owner/memory/records?scope=general",
+			`/owner/memory/import?project=${"0".repeat(32)}`,
+		]) {
+			const response = await call(off, path, { headers });
+			expect(response.status, path).toBe(404);
+			expect(response.headers.get("cache-control")).toBe("no-store");
+			// The owner check comes first: an anonymous reader does not learn the setting.
+			expect((await call(off, path)).status, path).toBe(401);
+		}
+		expect((await call(off, "/owner/clients", { headers })).status).toBe(200);
+	});
+
+	it("gives 404 for an unknown page URL and for each retired form route", async () => {
+		const headers = {
+			"Cf-Access-Jwt-Assertion": await ownerAssertion(),
+			origin: "https://service.test",
+			"content-type": "application/x-www-form-urlencoded",
+		};
+		expect((await open("/owner/unknown")).status).toBe(404);
+		expect((await open("/owner/clients/a/b/grants")).status).toBe(404);
+		for (const path of [
+			"/owner/clients/synthetic-client/rename",
+			"/owner/clients/synthetic-client/revoke",
+			"/owner/clients/synthetic-client/remove",
+			"/owner/exports",
+			"/owner/blob-gc",
+			"/owner/memory/budget",
+			"/owner/memory/grants/controls",
+			"/owner/memory/grants/revoke",
+			"/owner/memory/aliases/withdraw",
+			"/owner/memory/conflicts/resolve",
+			`/owner/memory/projects/${"0".repeat(32)}/state`,
+			`/owner/memory/projects/${"0".repeat(32)}/delete`,
+			"/owner/memory/records/preview",
+			"/owner/memory/records/delete",
+			"/owner/memory/import/preview",
+			"/owner/memory/import/publish",
+		]) {
+			const response = await call(bindings(), path, {
+				method: "POST",
+				headers,
+				body: "csrf=unused",
+			});
+			expect(response.status, path).toBe(404);
 		}
 	});
 });

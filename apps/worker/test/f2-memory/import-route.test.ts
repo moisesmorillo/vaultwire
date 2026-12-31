@@ -18,7 +18,7 @@ import {
 	enrollProject,
 	openRecords,
 	postRecords,
-	recordForm,
+	selectionOf,
 	sql,
 } from "@worker/test-fixtures/f2-memory-records";
 import { expect, it } from "vitest";
@@ -232,12 +232,9 @@ it("checks the ledger before staging even with a general hint", async () => {
 		result: "duplicate",
 	});
 	const page = await openRecords(b, projectId);
-	const preview = await postRecords(
-		b,
-		"preview",
-		recordForm(page.html, page.cookie),
-	);
-	await postRecords(b, "delete", recordForm(preview.html, preview.cookie));
+	if (!page.view) throw new Error("The record list did not load");
+	const deleted = await postRecords(b, "delete", selectionOf(page.view));
+	expect(deleted.view).toEqual({ deleted: 1 });
 	expect(await (await post(b, token, body)).json()).toEqual({
 		result: "retired",
 	});

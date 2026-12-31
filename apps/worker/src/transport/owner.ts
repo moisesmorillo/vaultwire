@@ -1,67 +1,41 @@
+/**
+ * Owner routes of the Worker: the console application at each page URL, the owner API, the
+ * download of a completed export and the measurement JSON. Each route needs the owner session of
+ * Cloudflare Access. The application reads and changes data only through the API, so this file
+ * has no page renderer and no form route.
+ * @packageDocumentation
+ */
 import type {
 	BlobGcPreview,
 	BlobGcStatus,
-	ClientKind,
 	ExportOperationResult,
-	ExportSnapshot,
 	MeasurementResponse,
 } from "@vaultwire/protocol";
 import {
-	BlobGcOperationFailureSchema,
-	BlobGcPreviewSchema,
-	BlobGcStatusSchema,
 	EpochSchema,
-	ExportSnapshotsSchema,
 	MeasurementResponseSchema,
 	OwnerExportRequestSchema,
 } from "@vaultwire/protocol";
-import type {
-	ClientRegistryGateway,
-	OwnerCleanupExternalCallBudget,
-} from "@worker/application/clients";
-import {
-	consumeOwnerCsrf,
-	listClientGrants,
-	listClients,
-	removeClient,
-	renameClient,
-	revokeClient,
-	storeOwnerCsrf,
-} from "@worker/application/clients";
+import type { ClientRegistryGateway } from "@worker/application/clients";
 import { readSlotCapacitySnapshot } from "@worker/application/read-budget";
 import type { Env } from "@worker/env";
 import { verifyOwnerAccess } from "@worker/infrastructure/auth/access";
-import { createProviderGrantCleanup } from "@worker/infrastructure/auth/oauth";
 import {
 	apiRefusal,
 	registerOwnerApiRoutes,
 } from "@worker/transport/owner-api";
-import { registerOwnerMemoryApiRoutes } from "@worker/transport/owner-api-memory";
 import {
-	OWNER_APP_PAGES,
+	type OwnerApiMemoryResolver,
+	registerOwnerMemoryApiRoutes,
+} from "@worker/transport/owner-api-memory";
+import {
 	registerOwnerAppRoutes,
+	serveOwnerApp,
 } from "@worker/transport/owner-app";
 import {
 	isCanonicalOwnerOrigin,
-	isSameOrigin,
-	isUuid,
 	noStoreText,
-	OWNER_BROWSER_COOKIE,
-	OWNER_STATE_TTL_MS,
-	ownerServiceMetadata,
-	readCookie,
-	readForm,
 } from "@worker/transport/owner-http";
-import {
-	type OwnerMemoryResolver,
-	registerOwnerMemoryRoutes,
-} from "@worker/transport/owner-memory";
-import { renderBlobGcPage } from "@worker/transport/owner-pages/blob-gc";
-import { renderClientsPage } from "@worker/transport/owner-pages/clients";
-import { renderExportsPage } from "@worker/transport/owner-pages/exports";
-import { escapeHtml } from "@worker/transport/owner-pages/format";
-import { renderGrantsPage } from "@worker/transport/owner-pages/grants";
-import { renderMeasurementsPage } from "@worker/transport/owner-pages/measurements";
 import { Hono } from "hono";
 
 /** Cap provider KV calls and registry RPCs, including CSRF, but not inner DO SQL. */
@@ -114,58 +88,6 @@ export type OwnerBlobGcResolver = (
 	/** Start or advance one bounded confirmed collection batch. */
 	collect(ownerSubject: string): Promise<BlobGcStatus | null>;
 };
-
-/**
- * Escaped display label of a stored client kind: the kind value itself, or `Unknown` for a
- * mixed, unclassified, or pre-kind registration and for a client missing from the listing.
- * The result is HTML-escaped, so a value that bypassed the kind schema cannot inject markup.
- * Exported only for unit tests; the owner routes are its only production callers.
- */
-export function clientKindLabel(kind: ClientKind | null | undefined): string {
-	return escapeHtml(kind ?? "Unknown");
-}
-
-/** Select completed export rows and build Access-protected download links. */
-function completedSnapshots(
-	results: readonly ExportOperationResult[],
-): ExportSnapshot[] {
-	return ExportSnapshotsSchema.parse(
-		results.flatMap((result) =>
-			result.status === "complete" && result.size !== null
-				? [
-						{
-							epoch: result.epoch,
-							created_at: result.created_at,
-							size: result.size,
-							download_url: `/owner/exports/${encodeURIComponent(result.epoch)}/${encodeURIComponent(result.created_at)}/download`,
-						},
-					]
-				: [],
-		),
-	);
-}
-
-/** Find one client in at most 32 existing bounded registry pages. */
-async function findListedClient(
-	registry: ClientRegistryGateway,
-	ownerSubject: string,
-	clientId: string,
-): Promise<
-	| Awaited<ReturnType<ClientRegistryGateway["listClients"]>>["clients"][number]
-	| null
-> {
-	let cursor: string | undefined;
-	for (let pageNumber = 0; pageNumber < 32; pageNumber += 1) {
-		const page = await registry.listClients(ownerSubject, cursor);
-		const client = page.clients.find(
-			(candidate) => candidate.client_id === clientId,
-		);
-		if (client) return client;
-		if (page.next_cursor === null || page.next_cursor === cursor) return null;
-		cursor = page.next_cursor;
-	}
-	return null;
-}
 
 /** One supported Accept range and its validated quality weight. */
 interface OwnerAcceptRange {
@@ -246,13 +168,16 @@ function prefersMeasurementHtml(accept: string | null): boolean {
 	);
 }
 
-/** Return a no-store response with a safely rendered finite client page. */
+/**
+ * Build the handler of every `/owner` route. Without `resolveMemoryOwner`, or when it gives
+ * `null` for a request, the memory API and the memory page URLs answer 404.
+ */
 export function createOwnerHandler(
 	resolveRegistry: OwnerRegistryResolver,
 	resolveMeasurements?: OwnerMeasurementResolver,
 	resolveExports?: OwnerExportResolver,
 	resolveBlobGc?: OwnerBlobGcResolver,
-	resolveMemoryOwner?: OwnerMemoryResolver,
+	resolveMemoryOwner?: OwnerApiMemoryResolver,
 ): ExportedHandler<Env> {
 	const app = new Hono<{ Bindings: Env }>();
 	registerOwnerApiRoutes(app, {
@@ -261,162 +186,14 @@ export function createOwnerHandler(
 		exports: resolveExports,
 		blobGc: resolveBlobGc,
 	});
-	if (resolveMemoryOwner) {
+	if (resolveMemoryOwner)
 		registerOwnerMemoryApiRoutes(app, resolveRegistry, resolveMemoryOwner);
-		registerOwnerMemoryRoutes(app, resolveRegistry, resolveMemoryOwner);
-	}
-	registerOwnerAppRoutes(app, OWNER_APP_PAGES);
 	// An unknown API route answers in JSON, as each other API route does.
 	app.all("/owner/api/*", () => apiRefusal.notFound());
-	app.get("/owner/clients", async (context) => {
-		const owner = await verifyOwnerAccess(context.req.raw, context.env);
-		if (!owner) return context.text("Unauthorized", 401);
-		const origin = context.env.SERVICE_ORIGIN;
-		if (!origin || new URL(context.req.url).origin !== origin)
-			return context.text("Not found", 404);
-		const browserId =
-			readCookie(context.req.raw, OWNER_BROWSER_COOKIE) ?? crypto.randomUUID();
-		if (!isUuid(browserId)) return context.text("Unauthorized", 401);
-		const state = crypto.randomUUID();
-		const registry = resolveRegistry(context.env, context.req.raw);
-		await storeOwnerCsrf(registry, {
-			owner_subject: owner.subject,
-			browser_id: browserId,
-			state,
-			expires_at: Date.now() + OWNER_STATE_TTL_MS,
-		});
-		const page = await listClients(
-			registry,
-			owner.subject,
-			context.req.query("cursor"),
-		);
-		const html = renderClientsPage({
-			service: ownerServiceMetadata(context.env),
-			csrf: state,
-			nextCursor: page.next_cursor,
-			encodedCursor: page.next_cursor
-				? encodeURIComponent(page.next_cursor)
-				: null,
-			clients: page.clients.map((client) => ({
-				clientId: escapeHtml(client.client_id),
-				encodedId: encodeURIComponent(client.client_id),
-				name: escapeHtml(client.name),
-				kind: clientKindLabel(client.kind),
-				generation: client.generation,
-				grantCount: client.grant_count,
-				activeGrantCount: client.active_grant_count,
-				cleanupPendingCount: client.cleanup_pending_count,
-			})),
-		});
-		return new Response(html, {
-			headers: {
-				"content-type": "text/html; charset=utf-8",
-				"cache-control": "no-store",
-				"set-cookie": `${OWNER_BROWSER_COOKIE}=${browserId}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=600`,
-			},
-		});
-	});
-
-	app.get("/owner/exports", async (context) => {
-		const owner = await verifyOwnerAccess(context.req.raw, context.env);
-		if (!owner) return noStoreText("Unauthorized", 401);
-		if (!isCanonicalOwnerOrigin(context.req.raw, context.env))
-			return noStoreText("Not found", 404);
-		if (!resolveExports) return noStoreText("Unavailable", 503);
-		try {
-			const gateway = resolveExports(context.env, context.req.raw);
-			const results = await gateway.list(owner.subject);
-			if (!results) return noStoreText("Forbidden", 403);
-			const snapshots = completedSnapshots(results);
-			const failedExports = results.filter(
-				(result) => result.status === "failed",
-			);
-			const browserId =
-				readCookie(context.req.raw, OWNER_BROWSER_COOKIE) ??
-				crypto.randomUUID();
-			if (!isUuid(browserId)) return noStoreText("Unauthorized", 401);
-			const state = crypto.randomUUID();
-			await storeOwnerCsrf(resolveRegistry(context.env, context.req.raw), {
-				owner_subject: owner.subject,
-				browser_id: browserId,
-				state,
-				expires_at: Date.now() + OWNER_STATE_TTL_MS,
-			});
-			const nextRun = new Date(Date.now());
-			nextRun.setUTCHours(nextRun.getUTCHours() + 1, 0, 0, 0);
-			const html = renderExportsPage({
-				service: ownerServiceMetadata(context.env),
-				csrf: state,
-				nextRun: nextRun.toISOString(),
-				lastSnapshot:
-					snapshots[0] === undefined
-						? null
-						: escapeHtml(snapshots[0].created_at),
-				retainedCount: snapshots.length === 0 ? null : snapshots.length,
-				totalBytes:
-					snapshots.length === 0
-						? null
-						: snapshots.reduce((total, snapshot) => total + snapshot.size, 0),
-				snapshots: snapshots.map((snapshot) => ({
-					createdAt: escapeHtml(snapshot.created_at),
-					size: snapshot.size,
-					downloadUrl: escapeHtml(snapshot.download_url),
-				})),
-				failedExports: failedExports.map((result) => ({
-					createdAt: escapeHtml(result.created_at),
-					failure: escapeHtml(result.failure?.kind ?? "unknown"),
-				})),
-			});
-			return new Response(html, {
-				headers: {
-					"content-type": "text/html; charset=utf-8",
-					"cache-control": "no-store",
-					"set-cookie": `${OWNER_BROWSER_COOKIE}=${browserId}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=600`,
-				},
-			});
-		} catch {
-			return noStoreText("Unavailable", 503);
-		}
-	});
-
-	app.post("/owner/exports", async (context) => {
-		if (!isSameOrigin(context.req.raw, context.env))
-			return noStoreText("Forbidden", 403);
-		const owner = await verifyOwnerAccess(context.req.raw, context.env);
-		if (!owner) return noStoreText("Unauthorized", 401);
-		if (!resolveExports) return noStoreText("Unavailable", 503);
-		const form = await readForm(context.req.raw);
-		if (!form) return noStoreText("Invalid owner form", 400);
-		const browserId = readCookie(context.req.raw, OWNER_BROWSER_COOKIE);
-		if (!browserId || !isUuid(browserId) || !isUuid(form.state))
-			return noStoreText("Invalid owner form", 400);
-		const registry = resolveRegistry(context.env, context.req.raw);
-		const accepted = await consumeOwnerCsrf(registry, {
-			owner_subject: owner.subject,
-			browser_id: browserId,
-			state: form.state,
-			now: Date.now(),
-		});
-		if (!accepted) return noStoreText("Invalid owner form", 403);
-		try {
-			const gateway = resolveExports(context.env, context.req.raw);
-			const request = OwnerExportRequestSchema.parse({
-				created_at: new Date().toISOString(),
-			});
-			const result = await gateway.start(owner.subject, request.created_at);
-			if (!result) return noStoreText("Forbidden", 403);
-			return new Response(null, {
-				status: 303,
-				headers: {
-					location: `${context.env.SERVICE_ORIGIN}/owner/exports`,
-					"cache-control": "no-store",
-				},
-			});
-		} catch {
-			return noStoreText("Unavailable", 503);
-		}
-	});
-
+	registerOwnerAppRoutes(
+		app,
+		(env, request) => resolveMemoryOwner?.(env, request) != null,
+	);
 	app.get("/owner/exports/:epoch/:createdAt/download", async (context) => {
 		const owner = await verifyOwnerAccess(context.req.raw, context.env);
 		if (!owner) return noStoreText("Unauthorized", 401);
@@ -454,110 +231,18 @@ export function createOwnerHandler(
 		}
 	});
 
-	app.get("/owner/blob-gc", async (context) => {
-		const owner = await verifyOwnerAccess(context.req.raw, context.env);
-		if (!owner) return noStoreText("Unauthorized", 401);
-		if (!isCanonicalOwnerOrigin(context.req.raw, context.env))
-			return noStoreText("Not found", 404);
-		if (!resolveBlobGc) return noStoreText("Unavailable", 503);
-		try {
-			const gateway = resolveBlobGc(context.env, context.req.raw);
-			const [observedPreview, observedStatus] = await Promise.all([
-				gateway.preview(owner.subject),
-				gateway.status(owner.subject),
-			]);
-			if (!observedPreview || !observedStatus)
-				return noStoreText("Forbidden", 403);
-			const preview = BlobGcPreviewSchema.parse(observedPreview);
-			const status = BlobGcStatusSchema.parse(observedStatus);
-			const browserId =
-				readCookie(context.req.raw, OWNER_BROWSER_COOKIE) ??
-				crypto.randomUUID();
-			if (!isUuid(browserId)) return noStoreText("Unauthorized", 401);
-			const state = crypto.randomUUID();
-			await storeOwnerCsrf(resolveRegistry(context.env, context.req.raw), {
-				owner_subject: owner.subject,
-				browser_id: browserId,
-				state,
-				expires_at: Date.now() + OWNER_STATE_TTL_MS,
-			});
-			return new Response(
-				renderBlobGcPage({
-					csrf: state,
-					service: ownerServiceMetadata(context.env),
-					preview,
-					status,
-				}),
-				{
-					headers: {
-						"content-type": "text/html; charset=utf-8",
-						"cache-control": "no-store",
-						"set-cookie": `${OWNER_BROWSER_COOKIE}=${browserId}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=600`,
-					},
-				},
-			);
-		} catch {
-			return Response.json(
-				BlobGcOperationFailureSchema.parse({
-					kind: "blob_gc_unavailable",
-					retry_after_seconds: 1,
-				}),
-				{
-					status: 503,
-					headers: { "cache-control": "no-store", "retry-after": "1" },
-				},
-			);
-		}
-	});
-
-	app.post("/owner/blob-gc", async (context) => {
-		if (!isSameOrigin(context.req.raw, context.env))
-			return noStoreText("Forbidden", 403);
-		const owner = await verifyOwnerAccess(context.req.raw, context.env);
-		if (!owner) return noStoreText("Unauthorized", 401);
-		if (!resolveBlobGc) return noStoreText("Unavailable", 503);
-		const form = await readForm(context.req.raw);
-		if (!form) return noStoreText("Invalid owner form", 400);
-		const browserId = readCookie(context.req.raw, OWNER_BROWSER_COOKIE);
-		if (!browserId || !isUuid(browserId) || !isUuid(form.state))
-			return noStoreText("Invalid owner form", 400);
-		const registry = resolveRegistry(context.env, context.req.raw);
-		const accepted = await consumeOwnerCsrf(registry, {
-			owner_subject: owner.subject,
-			browser_id: browserId,
-			state: form.state,
-			now: Date.now(),
-		});
-		if (!accepted) return noStoreText("Invalid owner form", 403);
-		try {
-			const observedStatus = await resolveBlobGc(
-				context.env,
-				context.req.raw,
-			).collect(owner.subject);
-			if (!observedStatus) return noStoreText("Forbidden", 403);
-			BlobGcStatusSchema.parse(observedStatus);
-			return new Response(null, {
-				status: 303,
-				headers: {
-					location: `${context.env.SERVICE_ORIGIN}/owner/blob-gc`,
-					"cache-control": "no-store",
-				},
-			});
-		} catch {
-			return Response.json(
-				BlobGcOperationFailureSchema.parse({
-					kind: "blob_gc_unavailable",
-					retry_after_seconds: 1,
-				}),
-				{
-					status: 503,
-					headers: { "cache-control": "no-store", "retry-after": "1" },
-				},
-			);
-		}
-	});
-
+	/**
+	 * The measurement JSON stays at this URL for scripts, and is the default answer. A browser
+	 * that prefers HTML gets the console application, which shows the same measurements.
+	 */
 	app.get("/owner/measurements", async (context) => {
+		const format = context.req.query("format");
+		if (
+			format === "html" ||
+			(format !== "json" &&
+				prefersMeasurementHtml(context.req.header("accept") ?? null))
+		)
+			return serveOwnerApp(context);
 		const owner = await verifyOwnerAccess(context.req.raw, context.env);
 		if (!owner) return noStoreText("Unauthorized", 401);
 		if (!isCanonicalOwnerOrigin(context.req.raw, context.env))
@@ -571,37 +256,6 @@ export function createOwnerHandler(
 				...response,
 				worker_isolate: readSlotCapacitySnapshot(),
 			});
-			const format = context.req.query("format");
-			if (
-				format === "html" ||
-				(format !== "json" &&
-					prefersMeasurementHtml(context.req.header("accept") ?? null))
-			)
-				return new Response(
-					renderMeasurementsPage({
-						...parsed,
-						service: ownerServiceMetadata(context.env),
-						requests: {
-							...parsed.requests,
-							clients: parsed.requests.clients.map((client) => ({
-								...client,
-								client_id: escapeHtml(client.client_id),
-							})),
-						},
-						worker_isolate: parsed.worker_isolate
-							? {
-									...parsed.worker_isolate,
-									isolate_id: escapeHtml(parsed.worker_isolate.isolate_id),
-								}
-							: undefined,
-					}),
-					{
-						headers: {
-							"content-type": "text/html; charset=utf-8",
-							"cache-control": "no-store",
-						},
-					},
-				);
 			return new Response(JSON.stringify(parsed), {
 				headers: {
 					"content-type": "application/json; charset=utf-8",
@@ -613,154 +267,5 @@ export function createOwnerHandler(
 		}
 	});
 
-	app.get("/owner/clients/:clientId/grants", async (context) => {
-		const owner = await verifyOwnerAccess(context.req.raw, context.env);
-		if (!owner) return context.text("Unauthorized", 401);
-		const registry = resolveRegistry(context.env, context.req.raw);
-		const clientId = context.req.param("clientId");
-		const [page, listedClient] = await Promise.all([
-			listClientGrants(
-				registry,
-				owner.subject,
-				clientId,
-				context.req.query("cursor"),
-			),
-			findListedClient(registry, owner.subject, clientId),
-		]);
-		const html = renderGrantsPage({
-			service: ownerServiceMetadata(context.env),
-			clientId: escapeHtml(clientId),
-			clientName: escapeHtml(listedClient?.name ?? "Unknown client"),
-			clientKind: clientKindLabel(listedClient?.kind),
-			activeGrantCount: listedClient?.active_grant_count ?? null,
-			cleanupPendingCount: listedClient?.cleanup_pending_count ?? null,
-			encodedClientId: encodeURIComponent(clientId),
-			nextCursor: page.next_cursor,
-			encodedCursor: page.next_cursor
-				? encodeURIComponent(page.next_cursor)
-				: null,
-			grants: page.grants.map((grant) => ({
-				grantId: escapeHtml(grant.grant_id),
-				createdAt: grant.created_at,
-				revoked: grant.revoked,
-				cleanupPending: grant.cleanup_pending,
-			})),
-		});
-		return new Response(html, {
-			headers: {
-				"content-type": "text/html; charset=utf-8",
-				"cache-control": "no-store",
-			},
-		});
-	});
-
-	app.post("/owner/clients/:clientId/rename", async (context) => {
-		if (!isSameOrigin(context.req.raw, context.env))
-			return context.text("Forbidden", 403);
-		const owner = await verifyOwnerAccess(context.req.raw, context.env);
-		if (!owner) return context.text("Unauthorized", 401);
-		const form = await readForm(context.req.raw);
-		if (!form) return context.text("Invalid owner form", 400);
-		const browserId = readCookie(context.req.raw, OWNER_BROWSER_COOKIE);
-		if (!browserId || !isUuid(browserId) || !isUuid(form.state))
-			return context.text("Invalid owner form", 400);
-		const registry = resolveRegistry(context.env, context.req.raw);
-		const accepted = await consumeOwnerCsrf(registry, {
-			owner_subject: owner.subject,
-			browser_id: browserId,
-			state: form.state,
-			now: Date.now(),
-		});
-		if (!accepted) return context.text("Invalid owner form", 403);
-		if (!form.name || form.name.trim().length > 80)
-			return context.text("Invalid client name", 400);
-		if (
-			!(await renameClient(
-				registry,
-				owner.subject,
-				context.req.param("clientId"),
-				form.name.trim(),
-			))
-		)
-			return context.text("Client not found", 404);
-		return Response.redirect(
-			`${context.env.SERVICE_ORIGIN}/owner/clients`,
-			303,
-		);
-	});
-
-	app.post("/owner/clients/:clientId/remove", async (context) => {
-		if (!isSameOrigin(context.req.raw, context.env))
-			return context.text("Forbidden", 403);
-		const owner = await verifyOwnerAccess(context.req.raw, context.env);
-		if (!owner) return context.text("Unauthorized", 401);
-		const form = await readForm(context.req.raw);
-		if (!form) return context.text("Invalid owner form", 400);
-		const browserId = readCookie(context.req.raw, OWNER_BROWSER_COOKIE);
-		if (!browserId || !isUuid(browserId) || !isUuid(form.state))
-			return context.text("Invalid owner form", 400);
-		const registry = resolveRegistry(context.env, context.req.raw);
-		const accepted = await consumeOwnerCsrf(registry, {
-			owner_subject: owner.subject,
-			browser_id: browserId,
-			state: form.state,
-			now: Date.now(),
-		});
-		if (!accepted) return context.text("Invalid owner form", 403);
-		if (
-			!(await removeClient(
-				registry,
-				owner.subject,
-				context.req.param("clientId"),
-			))
-		)
-			return context.text(
-				"Client removal needs revocation and complete provider cleanup",
-				409,
-			);
-		return Response.redirect(
-			`${context.env.SERVICE_ORIGIN}/owner/clients`,
-			303,
-		);
-	});
-
-	app.post("/owner/clients/:clientId/revoke", async (context) => {
-		if (!isSameOrigin(context.req.raw, context.env))
-			return context.text("Forbidden", 403);
-		const owner = await verifyOwnerAccess(context.req.raw, context.env);
-		if (!owner) return context.text("Unauthorized", 401);
-		const form = await readForm(context.req.raw);
-		if (!form) return context.text("Invalid owner form", 400);
-		const browserId = readCookie(context.req.raw, OWNER_BROWSER_COOKIE);
-		if (!browserId || !isUuid(browserId) || !isUuid(form.state))
-			return context.text("Invalid owner form", 400);
-		const registry = resolveRegistry(context.env, context.req.raw);
-		const budget: OwnerCleanupExternalCallBudget = {
-			remainingCalls: OWNER_CLEANUP_EXTERNAL_CALL_LIMIT,
-		};
-		budget.remainingCalls -= 1;
-		const accepted = await consumeOwnerCsrf(registry, {
-			owner_subject: owner.subject,
-			browser_id: browserId,
-			state: form.state,
-			now: Date.now(),
-		});
-		if (!accepted) return context.text("Invalid owner form", 403);
-		if (!context.env.OAUTH_KV)
-			return context.text("OAuth cleanup is unavailable", 503);
-		const provider = createProviderGrantCleanup(context.env);
-		const result = await revokeClient(
-			registry,
-			provider,
-			owner.subject,
-			context.req.param("clientId"),
-			budget,
-		);
-		if (!result) return context.text("Client not found", 404);
-		return Response.redirect(
-			`${context.env.SERVICE_ORIGIN}/owner/clients`,
-			303,
-		);
-	});
 	return app;
 }

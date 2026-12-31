@@ -7,6 +7,7 @@ import {
 	issueVaultToken,
 	memoryEnv as memoryEnvOf,
 	ORIGIN,
+	ownerAssertion,
 	registerClient,
 	SESSION,
 	vaultOf,
@@ -15,12 +16,14 @@ import {
 	bulkId,
 	capture,
 	enrollProject,
+	type OwnerState,
+	openOwnerState,
 	openRecords,
 	PROJECT_PATH,
 	postRecords,
-	type RecordForm,
-	recordForm,
+	type RecordSelection,
 	seedRecords,
+	selectionOf,
 	sql,
 } from "@worker/test-fixtures/f2-memory-records";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -54,35 +57,64 @@ async function project(bindings: Env) {
 	return { ...enrolled, wrong: wrong.memory_id, right: right.memory_id };
 }
 
-/** Open the list and select the records whose value starts with one of `ids`. */
+/** Read the list and select the records with one of `ids`, at the revisions that the list shows. */
 async function select(
 	bindings: Env,
 	scope: string,
 	ids: readonly string[],
-): Promise<RecordForm> {
-	const { html, cookie } = await openRecords(bindings, scope);
-	const form = recordForm(html, cookie);
+): Promise<RecordSelection> {
+	const { view } = await openRecords(bindings, scope);
+	if (!view) throw new Error("The record list did not load");
+	const selection = selectionOf(view);
 	return {
-		...form,
-		records: form.records.filter((record) =>
-			ids.some((id) => record.startsWith(id)),
-		),
+		...selection,
+		items: selection.items.filter((item) => ids.includes(item.memory_id)),
 	};
 }
 
-/** Select `ids`, open the preview and return the confirm form with its page. */
+/** A previewed selection: what the console sends to delete it, and what the preview showed. */
+interface Preview {
+	/** The selection at the revisions of the preview. */
+	selection: RecordSelection;
+	/** JSON text of the preview. */
+	text: string;
+	/** A new CSRF state for the confirmation, as the console requests before each change. */
+	state: OwnerState;
+}
+
+/** Select `ids`, ask for the preview and return what the confirmation sends. */
 async function preview(
 	bindings: Env,
 	scope: string,
 	ids: readonly string[],
-): Promise<RecordForm & { html: string }> {
+): Promise<Preview> {
 	const shown = await postRecords(
 		bindings,
 		"preview",
 		await select(bindings, scope, ids),
 	);
 	expect(shown.response.status).toBe(200);
-	return { ...recordForm(shown.html, shown.cookie), html: shown.html };
+	if (!shown.view) throw new Error("The preview has no body");
+	return {
+		selection: selectionOf(shown.view),
+		text: shown.text,
+		state: await openOwnerState(bindings),
+	};
+}
+
+/** Send the deletion of a preview with the state of that preview. */
+function confirmDeletion(
+	bindings: Env,
+	confirm: Preview,
+	headers: Record<string, string> = {},
+) {
+	return postRecords(
+		bindings,
+		"delete",
+		confirm.selection,
+		confirm.state,
+		headers,
+	);
 }
 
 /** Every durable row that a deletion can change. Two equal results mean that nothing changed. */
@@ -147,16 +179,13 @@ describe("owner memory record deletion", () => {
 
 		const confirm = await preview(bindings, projectId, [wrong]);
 		expect(await facts(bindings)).toEqual(before);
-		expect(confirm.html).toContain(WRONG.learning);
-		expect(confirm.html).not.toContain(RIGHT.learning);
-		expect(confirm.html).toContain(`Delete 1 memory from ${PROJECT_PATH}`);
-		for (const effect of [
-			"Agents stop getting",
-			"leave the vault",
-			"about 30 days",
-			"with other words",
-		])
-			expect(confirm.html).toContain(effect);
+		// The preview holds the selected record only. The console adds the effects of a deletion.
+		expect(confirm.text).toContain(WRONG.learning);
+		expect(confirm.text).not.toContain(RIGHT.learning);
+		expect(confirm.selection).toMatchObject({
+			scope: projectId,
+			items: [{ memory_id: wrong }],
+		});
 
 		const [ledger] = await sql(
 			bindings,
@@ -169,16 +198,15 @@ describe("owner memory record deletion", () => {
 			"INSERT INTO memory_local_vectors SELECT scope, memory_id, vector_id, epoch, rev, 1, zeroblob(4096) FROM memory_vector_state WHERE memory_id = ?",
 			wrong,
 		);
-		const { response } = await postRecords(bindings, "delete", confirm);
-		expect(response.status).toBe(303);
-		const location = response.headers.get("location") ?? "";
-		expect(location).toBe(
-			`${ORIGIN}/owner/memory/records?scope=${projectId}&deleted=1`,
+		const { response, view: deleted } = await confirmDeletion(
+			bindings,
+			confirm,
 		);
-		const list = await openRecords(bindings, projectId, "&deleted=1");
-		expect(list.html).toContain("Deleted 1 memory.");
-		expect(list.html).not.toContain(WRONG.condition);
-		expect(list.html).toContain(RIGHT.condition);
+		expect(response.status).toBe(200);
+		expect(deleted).toEqual({ deleted: 1 });
+		const list = await openRecords(bindings, projectId);
+		expect(list.text).not.toContain(WRONG.condition);
+		expect(list.text).toContain(RIGHT.condition);
 
 		expect(
 			await sql(
@@ -229,11 +257,14 @@ describe("owner memory record deletion", () => {
 	it("keeps the old text in the history, and a restored note stays out of recall", async () => {
 		const bindings = memoryEnv();
 		const { token, projectId, wrong } = await project(bindings);
-		await postRecords(
-			bindings,
-			"delete",
-			await preview(bindings, projectId, [wrong]),
-		);
+		expect(
+			(
+				await confirmDeletion(
+					bindings,
+					await preview(bindings, projectId, [wrong]),
+				)
+			).response.status,
+		).toBe(200);
 		const vault = (
 			await issueVaultToken(bindings, await registerClient(bindings), ORIGIN)
 		).access_token;
@@ -281,23 +312,25 @@ describe("owner memory record deletion", () => {
 				await select(bindings, projectId, ids),
 			);
 			expect(refused.response.status).toBe(400);
-			expect(refused.html).toContain("Select from 1 through 64 memories.");
-			expect(refused.html).toContain("70 memories");
+			expect(refused.code).toBe("invalid_selection");
+			expect(refused.text).toContain("Select from 1 through 64 memories.");
 			const direct = await postRecords(
 				bindings,
 				"delete",
 				await select(bindings, projectId, ids),
 			);
-			expect(direct.response.status).toBe(400);
+			expect([direct.response.status, direct.code]).toEqual([
+				400,
+				"invalid_selection",
+			]);
 		}
 		expect(await facts(bindings)).toEqual(before);
 		const confirm = await preview(bindings, projectId, all.slice(0, 64));
-		expect(confirm.html).toContain(`Delete 64 memories from ${PROJECT_PATH}`);
-		const done = await postRecords(bindings, "delete", confirm);
-		expect([done.response.status, done.html]).toEqual([303, ""]);
-		expect(done.response.headers.get("location")).toContain("&deleted=64");
-		expect((await openRecords(bindings, projectId)).html).toContain(
-			"6 memories",
+		expect(confirm.selection.items).toHaveLength(64);
+		const done = await confirmDeletion(bindings, confirm);
+		expect([done.response.status, done.view]).toEqual([200, { deleted: 64 }]);
+		expect((await openRecords(bindings, projectId)).view?.records).toHaveLength(
+			6,
 		);
 		const live = (await liveFiles(bindings)) as Record<string, number>;
 		expect(live.counted).toBe(live.stored);
@@ -306,24 +339,30 @@ describe("owner memory record deletion", () => {
 	it("refuses a malformed or repeated selection", async () => {
 		const bindings = memoryEnv();
 		const { projectId, wrong } = await project(bindings);
-		const valid = `${wrong}.1`;
+		const valid = { memory_id: wrong, ledger_rev: 1 };
 		const before = await facts(bindings);
-		for (const records of [
+		for (const items of [
 			[valid, valid],
-			[valid, "x"],
-			[wrong],
-			[`${wrong}.-1`],
-			[`${wrong}.1.1`],
-			[`${wrong.toUpperCase()}.1`],
+			[valid, { memory_id: "x", ledger_rev: 1 }],
+			[{ memory_id: wrong }],
+			[{ memory_id: wrong, ledger_rev: -1 }],
+			[{ memory_id: wrong, ledger_rev: 1.1 }],
+			[{ memory_id: wrong, ledger_rev: "1" }],
+			[{ memory_id: wrong.toUpperCase(), ledger_rev: 1 }],
+			[{ ...valid, extra: true }],
 		])
 			for (const step of ["preview", "delete"] as const) {
-				const form = await select(bindings, projectId, []);
-				const { response, html } = await postRecords(bindings, step, {
-					...form,
-					records,
+				const selection = await select(bindings, projectId, []);
+				const { response, code, text } = await postRecords(bindings, step, {
+					...selection,
+					items,
 				});
-				expect([records, response.status]).toEqual([records, 400]);
-				expect(html).toContain("Select from 1 through 64 memories.");
+				expect([items, response.status, code]).toEqual([
+					items,
+					400,
+					"invalid_selection",
+				]);
+				expect(text).toContain("Select from 1 through 64 memories.");
 			}
 		expect(await facts(bindings)).toEqual(before);
 	});
@@ -340,10 +379,9 @@ describe("owner memory record deletion", () => {
 			const confirm = await preview(bindings, projectId, [wrong, right]);
 			await sql(bindings, change, wrong);
 			const before = await facts(bindings);
-			const { response, html } = await postRecords(bindings, "delete", confirm);
-			expect(response.status).toBe(412);
-			expect(html).toContain("changed or are already deleted");
-			expect(html).toContain(RIGHT.condition);
+			const { response, code, text } = await confirmDeletion(bindings, confirm);
+			expect([response.status, code]).toEqual([412, "records_changed"]);
+			expect(text).toContain("changed or are already deleted");
 			expect(await facts(bindings)).toEqual(before);
 		}
 	});
@@ -352,11 +390,11 @@ describe("owner memory record deletion", () => {
 		const bindings = memoryEnv();
 		const { projectId, wrong } = await project(bindings);
 		/** Confirm with changed fields and return the status. */
-		const confirmWith = async (fields: Record<string, string>) => {
+		const confirmWith = async (fields: Partial<RecordSelection>) => {
 			const confirm = await preview(bindings, projectId, [wrong]);
-			const { response } = await postRecords(bindings, "delete", {
+			const { response } = await confirmDeletion(bindings, {
 				...confirm,
-				fields: { ...confirm.fields, ...fields },
+				selection: { ...confirm.selection, ...fields },
 			});
 			return response.status;
 		};
@@ -370,26 +408,32 @@ describe("owner memory record deletion", () => {
 
 		const confirm = await preview(bindings, projectId, [wrong]);
 		await sql(bindings, "UPDATE memory_projects SET state = 'suspended'");
-		const refused = await postRecords(bindings, "delete", confirm);
-		expect(refused.response.status).toBe(409);
-		expect(refused.html).toContain("Resume the project to delete memories.");
-		expect(refused.html).not.toContain("<form");
-		expect(refused.html).toContain(WRONG.condition);
+		const refused = await confirmDeletion(bindings, confirm);
+		expect([refused.response.status, refused.code]).toEqual([
+			409,
+			"project_suspended",
+		]);
+		expect(refused.text).toContain("Resume the project to delete memories.");
+		// The list says that the project is suspended, so the console offers no selection.
+		const list = await openRecords(bindings, projectId);
+		expect(list.view?.suspended).toBe(true);
+		expect(list.text).toContain(WRONG.condition);
+		// A preview of a suspended project is refused too.
+		expect(
+			(await postRecords(bindings, "preview", confirm.selection)).code,
+		).toBe("project_suspended");
 		expect(await facts(bindings)).toEqual(before);
 	});
 
 	it("checks revision, epoch and project state again in the Vault transaction", async () => {
 		const bindings = memoryEnv();
 		const { projectId, wrong, right } = await project(bindings);
-		const { fields, records } = await preview(bindings, projectId, [
+		const { selection: request } = await preview(bindings, projectId, [
 			wrong,
 			right,
 		]);
-		const items = records.map((record) => {
-			const [id = "", revision] = record.split(".");
-			return { memory_id: id, ledger_rev: Number(revision) };
-		});
-		const request = { scope: projectId, epoch: fields.epoch ?? "", items };
+		const { items } = request;
+
 		const vault = vaultOf(bindings);
 		const before = await facts(bindings);
 		const [first, second] = items;
@@ -425,47 +469,67 @@ describe("owner memory record deletion", () => {
 				`CREATE TRIGGER synthetic_failure BEFORE UPDATE ON memory_ledger WHEN OLD.memory_id = '${right}' BEGIN SELECT RAISE(${action}); END`,
 			);
 			const before = await facts(bindings);
-			const { response } = await postRecords(bindings, "delete", confirm);
-			expect(response.status).toBe(503);
+			const { response, code } = await confirmDeletion(bindings, confirm);
+			expect([response.status, code]).toEqual([503, "unavailable"]);
+
 			expect(await facts(bindings)).toEqual(before);
 		}
 	});
 
-	it("answers a repeated confirm with the current list", async () => {
+	it("deletes one time for a repeated confirm, and says that the list changed", async () => {
 		const bindings = memoryEnv();
 		const { projectId, wrong } = await project(bindings);
 		const confirm = await preview(bindings, projectId, [wrong]);
 		const both = await Promise.all([
-			postRecords(bindings, "delete", confirm),
-			postRecords(bindings, "delete", confirm),
+			confirmDeletion(bindings, confirm),
+			confirmDeletion(bindings, confirm),
 		]);
-		const again = await postRecords(bindings, "delete", confirm);
-		expect(both.map((item) => item.response.status).sort()).toEqual([303, 412]);
+		const again = await confirmDeletion(bindings, confirm);
+		expect(both.map((item) => item.response.status).sort()).toEqual([200, 412]);
 		const repeated = both.find((item) => item.response.status === 412);
 		for (const item of [repeated, again]) {
 			expect(item?.response.status).toBe(412);
-			expect(item?.html).toContain("changed or are already deleted");
-			expect(item?.html).toContain(RIGHT.condition);
-			expect(item?.html).not.toContain(WRONG.condition);
+			expect(item?.code).toBe("records_changed");
+			expect(item?.text).toContain("changed or are already deleted");
+			expect(item?.text).not.toContain(WRONG.condition);
 		}
+		// The console reads the list again after this refusal.
+		const list = await openRecords(bindings, projectId);
+		expect(list.text).toContain(RIGHT.condition);
+		expect(list.text).not.toContain(WRONG.condition);
 		expect(
 			await sql(bindings, "SELECT 1 FROM changes WHERE op = 'delete'"),
 		).toHaveLength(1);
 	});
 
-	it("deletes nothing with a used form whose memories are still current", async () => {
+	it("deletes nothing with a used state whose memories are still current", async () => {
 		const bindings = memoryEnv();
 		const { projectId, wrong } = await project(bindings);
-		const used = await select(bindings, projectId, [wrong]);
-		await postRecords(bindings, "preview", used);
+		const selection = await select(bindings, projectId, [wrong]);
+		const used = await openOwnerState(bindings);
+		expect(
+			(await postRecords(bindings, "preview", selection, used)).response.status,
+		).toBe(200);
 		const before = await facts(bindings);
-		for (const form of [used, { ...used, cookie: "" }]) {
-			const { response, html } = await postRecords(bindings, "delete", form);
-			expect(response.status).toBe(403);
-			expect(html).toContain("already used or is too old");
-			expect(html).toContain(WRONG.condition);
+		// Without the browser cookie the state binds nothing, so the request is not valid.
+		for (const [state, status, expected] of [
+			[used, 403, "form_used"],
+			[{ ...used, cookie: "" }, 400, "invalid_form"],
+		] as const) {
+			const { response, code, text } = await postRecords(
+				bindings,
+				"delete",
+				selection,
+				state,
+			);
+			expect([response.status, code]).toEqual([status, expected]);
+			if (expected === "form_used")
+				expect(text).toContain("already used or is too old");
 		}
 		expect(await facts(bindings)).toEqual(before);
+		expect((await openRecords(bindings, projectId)).text).toContain(
+			WRONG.condition,
+		);
 	});
 
 	it("stops a foreign origin, a request without Access and another owner", async () => {
@@ -478,38 +542,56 @@ describe("owner memory record deletion", () => {
 				[{ origin: "https://evil.test" }, 403],
 				[{ "Cf-Access-Jwt-Assertion": "x" }, 401],
 			] as const) {
-				const { response, html } = await postRecords(
+				const { response, text } = await postRecords(
 					bindings,
 					step,
-					confirm,
+					confirm.selection,
+					confirm.state,
 					headers,
 				);
 				expect(response.status).toBe(status);
-				expect(html).not.toContain(WRONG.condition);
+				expect(text).not.toContain(WRONG.condition);
 			}
 		expect(
 			await vaultOf(bindings).deleteMemoryRecords("other-owner", {
 				scope: projectId,
-				epoch: confirm.fields.epoch ?? "",
+				epoch: confirm.selection.epoch,
 				items: [{ memory_id: wrong, ledger_rev: 1 }],
 			}),
 		).toEqual({ ok: false, code: "not_found" });
 		expect(await facts(bindings)).toEqual(before);
 	});
 
-	it("shows only a plain count from the address", async () => {
+	it("gives the deleted count as a number of the answer, never from the address", async () => {
 		const bindings = memoryEnv();
 		const { projectId } = await project(bindings);
-		for (const value of ["0", "65", "1e1", "%3Cb%3E", "-1"])
-			expect(
-				(await openRecords(bindings, projectId, `&deleted=${value}`)).html,
-			).not.toContain("Deleted");
+		// An address cannot make the list claim a deletion: the list has no such field.
+		const response = await call(
+			bindings,
+			`/owner/api/v1/memory/records?scope=${projectId}&deleted=5`,
+			{ headers: { "Cf-Access-Jwt-Assertion": await ownerAssertion() } },
+		);
+		expect(Object.keys((await response.json()) as object).sort()).toEqual([
+			"complete",
+			"epoch",
+			"label",
+			"records",
+			"scope",
+			"suppressed",
+			"suspended",
+		]);
 	});
 
-	it("offers no form for a scope without memories", async () => {
+	it("gives an empty list for a scope without memories and has no promotion", async () => {
 		const bindings = memoryEnv();
-		const { html } = await openRecords(bindings, "general");
-		expect(html).not.toMatch(/promot/i);
-		expect(html).not.toContain("<form");
+		const { view, text } = await openRecords(bindings, "general");
+		expect(view?.records).toEqual([]);
+		expect(text).not.toMatch(/promot/i);
+		const refused = await postRecords(bindings, "preview", {
+			scope: "general",
+			epoch: view?.epoch,
+			items: [],
+		});
+		expect(refused.code).toBe("invalid_selection");
 	});
 });

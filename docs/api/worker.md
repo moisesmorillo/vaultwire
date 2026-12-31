@@ -4,7 +4,7 @@ This guide describes the current Worker API and its repository configuration. Th
 
 ## Service entry points
 
-The Worker exposes the versioned vault API under `/v1`, the MCP server at `/mcp`, OAuth discovery and consent routes, and Access-protected owner pages. `apps/worker/src/index.ts` composes the routes. The protocol schemas in `packages/protocol` define request and response shapes.
+The Worker exposes the versioned vault API under `/v1`, the MCP server at `/mcp`, OAuth discovery and consent routes, and the Access-protected owner console with its JSON API (see [Owner console](owner-console.md)). `apps/worker/src/index.ts` composes the routes. The protocol schemas in `packages/protocol` define request and response shapes.
 
 Public routes need no authentication. They answer only on `SERVICE_ORIGIN` and only to `GET` and `HEAD`. Other methods continue through normal routing.
 
@@ -26,7 +26,7 @@ The plugin uses `obsidian://vaultwire/callback` for device authorization. The Wo
 
 OAuth uses authorization code with PKCE and rotating refresh tokens. The supported scopes are `vault:read`, `vault:write`, and `vault:delete`. Read is mandatory at consent. Owners can clear either optional scope. Write does not grant delete. Device enrollment requests all three scopes.
 
-The consent form has no client name field. At approval the Worker derives the stored client name from the registered redirect URIs, the registered `client_name`, and the consent browser's platform headers (spec §9). The owner console lists that name, and the owner can rename the client there. The same consent stores the client kind from the registered redirect URIs: `device` (only the plugin callback), `agent` (only loopback redirects), `app` (only remote `https:` redirects), or none for a mixed or unclassified registration. The Kind column on `/owner/clients` and the grants page show the kind, or `Unknown` when none is stored; a re-consent updates it (spec §9).
+The consent form has no client name field. At approval the Worker derives the stored client name from the registered redirect URIs, the registered `client_name`, and the consent browser's platform headers (spec §9). The owner console lists that name, and the owner can rename the client there. The same consent stores the client kind from the registered redirect URIs: `device` (only the plugin callback), `agent` (only loopback redirects), `app` (only remote `https:` redirects), or none for a mixed or unclassified registration. The clients screen at `/owner/clients` and its grant list show the kind, or `Unknown` when none is stored; a re-consent updates it (spec §9).
 
 The Worker validates selected scopes against the authenticated stored consent request before it creates a durable grant. The durable registry remains the authority for current client grants and revocation.
 
