@@ -243,6 +243,7 @@ Releases are automatic. [Release Please](.github/workflows/release-please.yml) o
 ## Project records
 
 - [`docs/spec.md`](docs/spec.md) is the product contract.
+- [`DESIGN.md`](DESIGN.md) is the design system: tokens, themes, components and how to add a theme.
 - [`docs/api`](docs/api) documents the HTTP, measurement and blob cleanup interfaces.
 - Work in progress, done and deferred lives in Vaultwire task notes in the owner's vault. [`AGENTS.md`](AGENTS.md#task-tracking) explains the flow. The retired Backlog.md files stay in the `backlog-archive` tag.
 - [`AGENTS.md`](AGENTS.md) holds the rules for contributors and coding agents.
