@@ -86,6 +86,44 @@ describe("console catalog", () => {
 		expect(HELP_KEY.test("measure.helper")).toBe(false);
 	});
 
+	it("keeps the sentences that the code of the service makes true", () => {
+		const en = TEXTS.en;
+		// A switch is a permission that the owner gives. It is not proof of an ability: the service
+		// refuses a read and a save of an importer.
+		expect(en["memory.switch.capture"]).toBe("Allow {name} to save memories");
+		expect(en["memory.switch.recall"]).toBe("Allow {name} to read memories");
+		expect(en["memory.role.importer"]).toContain("cannot read or save");
+		expect(TEXTS.es["memory.switch.recall"]).toBe(
+			"Permitir que {name} lea recuerdos",
+		);
+		// Some problems stay open until the owner corrects the file.
+		expect(en["memory.issues.note"]).toContain(
+			"correct, move or delete that file in Obsidian",
+		);
+		// The reserve limits the preparation of memories, not the searches.
+		expect(en["memory.use.counts"]).not.toContain("of the monthly limit");
+		// A deleted memory also blocks the deletion of its project, which deletes waiting items.
+		expect(en["error.project_in_use"]).toContain("has or had memories");
+		expect(en["memory.delete.body"]).toContain("imported items");
+		// An importer and an agent with the read switch off do not read general memory.
+		for (const key of ["memory.help.general", "import.confirmGeneral"] as const)
+			expect(en[key]).toContain("Agents with permission to read memories");
+		// One removal removes each current permission, and no text says that a key still works.
+		expect(en["clients.revoke.body"]).toContain("all the current permissions");
+		for (const key of ["clients.help.cleanup", "clients.revoke.retry"] as const)
+			expect(en[key]).not.toMatch(/keys?|tokens?/);
+		// A backup has a download for 15 days. No text says that the storage deleted a file.
+		expect(en["backups.help.next"]).toContain("while another backup runs");
+		for (const [key, text] of Object.entries(en))
+			if (key.startsWith("backups.") || key === "storage.usage.backups.help")
+				expect(text).not.toMatch(/storage removes?d?/);
+		// The response time is of the kept response times, and a late read is not stopped.
+		expect(en["measure.p95.help"]).toContain("Of each 100 that it kept");
+		expect(en["measure.diag.reclaimed.help"]).toContain("did not stop");
+		expect(en["measure.diag.bytes.help"]).toContain("writes");
+		expect(en["import.effect.retired"]).toContain("is not published");
+	});
+
 	it("gives each counted text both plural forms", () => {
 		const keys = Object.keys(TEXTS.en);
 		const lonely = keys.filter(

@@ -47,16 +47,16 @@ describe("console build", () => {
 		// The script was then 421,634 characters.
 		// The Overview of OAB-127.13 added about 2,700: the kinds bar with its legend, the short ids and icons of the devices, the short age, the retry of a section, the input watch for the title focus, and their texts in two languages. The requests chart is the code of the Measurements screen, so it added almost nothing.
 		// The script was then 424,320 characters.
-		// The plain words of OAB-127.15 added about 12,800: longer sentences that say what the owner does, in two languages, and a help text for each of the 15 diagnostics facts. The code became smaller, because one function now formats each kind of number.
-		// The script is 437,075 characters, and the bound is that size plus about 780.
-		expect(script.length).toBeLessThan(437_860);
+		// The plain words of OAB-127.15 added about 16,700: longer sentences that say what the owner does, in two languages, a help text for each of the 15 diagnostics facts, and a text for each limit that stops an import. One key for each repeated text and one function for each kind of number took about 1,000 back.
+		// The script is 441,010 characters, and the bound is that size plus about 780.
+		expect(script.length).toBeLessThan(441_790);
 	});
 
 	it("loads nothing from another origin and runs no text as code or markup", async () => {
 		const { script, style } = await bundleConsole();
 		const hosts = [...`${script}${style}`.matchAll(/https?:\/\/([^/"'`\s)]+)/g)]
 			.map((match) => match[1])
-			// These are names and not addresses that the page loads: the SVG namespace, the schema
+			// These are names and not repository repository addresses that the page loads: the SVG namespace, the schema
 			// dialect name of the schema library, and its template for the parse of an IPv6 host.
 			.filter(
 				(host) =>

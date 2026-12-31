@@ -40,6 +40,7 @@ import {
 	formatCompact,
 	formatDateTime,
 	formatDuration,
+	formatInteger,
 	formatSpan,
 } from "@console/format";
 import { type Live, useLive } from "@console/hooks";
@@ -450,7 +451,7 @@ function Storage({ view }: { view: MeasurementResponse }): JSX.Element {
 	};
 	return (
 		<BarList
-			label={translator.t("measure.storage")}
+			label={translator.t("nav.storage")}
 			class="vw-bars--storage"
 			max={part ? part.limit : null}
 			track
@@ -498,7 +499,7 @@ function Interval(props: {
 			<span class="vw-help-row">
 				{known
 					? formatSpan(translator, known.shortest, known.longest)
-					: translator.t("measure.interval.unknown")}
+					: translator.t("common.unknown")}
 				<Help
 					subject={translator.t("measure.interval.subject", {
 						column: translator.t("measure.column.interval"),
@@ -507,8 +508,12 @@ function Interval(props: {
 					text={
 						known
 							? translator.t("measure.interval.help", {
-									min: formatDuration(translator, known.shortest),
-									max: formatDuration(translator, known.longest),
+									min: translator.t("common.milliseconds", {
+										value: formatInteger(translator, known.shortest),
+									}),
+									max: translator.t("common.milliseconds", {
+										value: formatInteger(translator, known.longest),
+									}),
 								})
 							: translator.t(
 									props.client.poll_cadence_incomplete
@@ -557,7 +562,7 @@ function ClientsToday({ view, clients }: Day): JSX.Element {
 				<table class="vw-table vw-table--rows">
 					<thead>
 						<tr>
-							<th scope="col">{translator.t("measure.column.client")}</th>
+							<th scope="col">{translator.t("clients.column.client")}</th>
 							<th scope="col" class="vw-num">
 								{translator.t("measure.short.rest")}
 							</th>
@@ -605,16 +610,16 @@ function ClientsToday({ view, clients }: Day): JSX.Element {
 										<span class="vw-only-phone">
 											{`${translator.t("measure.short.rest")} `}
 										</span>
-										{formatCompact(translator, client.requests_rest)}
+										{formatInteger(translator, client.requests_rest)}
 									</td>
 									<td class="vw-fact vw-num">
 										<span class="vw-only-phone">
 											{`${translator.t("measure.short.mcp")} `}
 										</span>
-										{formatCompact(translator, client.requests_mcp)}
+										{formatInteger(translator, client.requests_mcp)}
 									</td>
 									<td class="vw-num vw-cell-end">
-										{formatCompact(
+										{formatInteger(
 											translator,
 											client.requests_rest + client.requests_mcp,
 										)}
@@ -704,7 +709,7 @@ function isolateFacts(
 		{
 			label: translator.t("measure.diag.expired"),
 			help: translator.t("measure.diag.expired.help"),
-			value: formatCompact(translator, isolate.expired_count),
+			value: formatInteger(translator, isolate.expired_count),
 		},
 		{
 			label: translator.t("measure.diag.leases"),
@@ -745,7 +750,7 @@ function isolateFacts(
 				grace: formatDuration(translator, grace),
 			}),
 			help: translator.t("measure.diag.reclaimed.help"),
-			value: formatCompact(translator, reclaimed),
+			value: formatInteger(translator, reclaimed),
 		});
 	return facts;
 }
@@ -800,8 +805,8 @@ function Diagnostics({ view }: { view: MeasurementResponse }): JSX.Element {
 			label: translator.t("measure.diag.samples"),
 			help: translator.t("measure.diag.samples.help"),
 			value: translator.t("measure.samples.value", {
-				count: formatCompact(translator, latency.sample_count),
-				total: formatCompact(translator, latency.total_sample_count),
+				count: formatInteger(translator, latency.sample_count),
+				total: formatInteger(translator, latency.total_sample_count),
 			}),
 			note: translator.t(
 				latency.total_sample_count > latency.sample_count
@@ -921,14 +926,14 @@ function Measurements(props: MeasurementsProps): JSX.Element {
 					route={route}
 				/>
 			</Section>
-			<Section title={translator.t("measure.storage")}>
+			<Section title={translator.t("nav.storage")}>
 				<Storage view={view} />
 			</Section>
 			<Section
 				title={translator.t("measure.clients")}
 				tools={
 					<Link route={{ screen: "clients" }} class="vw-btn vw-btn--link">
-						{translator.t("measure.clients.link")}
+						{translator.t("clients.title")}
 					</Link>
 				}
 			>

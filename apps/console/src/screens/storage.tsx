@@ -11,7 +11,7 @@ import { useConsole } from "@console/context";
 import {
 	formatAge,
 	formatBytes,
-	formatCompact,
+	formatInteger,
 	formatShare,
 } from "@console/format";
 import { type Changes, useChanges, useLive } from "@console/hooks";
@@ -58,7 +58,7 @@ function usesOf(
 ): Use[] {
 	return [
 		{
-			label: translator.t("storage.usage.notes"),
+			label: translator.t("measure.database"),
 			help: translator.t("storage.usage.notes.help"),
 			bytes: usage.database.bytes,
 			level: {
@@ -69,7 +69,7 @@ function usesOf(
 			},
 		},
 		{
-			label: translator.t("storage.usage.attachments"),
+			label: translator.t("measure.blobs"),
 			help: translator.t("storage.usage.attachments.help"),
 			bytes: usage.attachments.bytes,
 			level: {
@@ -80,12 +80,12 @@ function usesOf(
 			},
 		},
 		{
-			label: translator.t("storage.usage.backups"),
+			label: translator.t("nav.backups"),
 			help: translator.t("storage.usage.backups.help"),
 			bytes: usage.backups?.bytes ?? null,
 			note: usage.backups
-				? translator.plural("storage.usage.backups", usage.backups.count, {
-						count: formatCompact(translator, usage.backups.count),
+				? translator.plural("backups.retained", usage.backups.count, {
+						count: formatInteger(translator, usage.backups.count),
 					})
 				: undefined,
 		},
@@ -197,7 +197,7 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 							{translator.plural(
 								"storage.stopped.uploads",
 								status.marked_count,
-								{ count: formatCompact(translator, status.marked_count) },
+								{ count: formatInteger(translator, status.marked_count) },
 							)}
 						</p>
 						<p class="vw-free-help">{translator.t("storage.stopped.do")}</p>
@@ -212,8 +212,8 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 		const progress =
 			cleanup && status.phase === "deleting" && total > 0
 				? translator.plural("storage.run.freed", total, {
-						freed: formatCompact(translator, freed),
-						count: formatCompact(translator, total),
+						freed: formatInteger(translator, freed),
+						count: formatInteger(translator, total),
 					})
 				: null;
 		return frame(
@@ -264,7 +264,7 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 								age: formatAge(translator, last.finished_at),
 								bytes: formatBytes(translator, last.freed_bytes),
 								files: translator.plural("storage.files", last.freed_count, {
-									count: formatCompact(translator, last.freed_count),
+									count: formatInteger(translator, last.freed_count),
 								}),
 							})}
 			</p>,
@@ -276,7 +276,7 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 		<>
 			<p class="vw-free-sub">
 				{translator.plural("storage.free.files", preview.count, {
-					count: formatCompact(translator, preview.count),
+					count: formatInteger(translator, preview.count),
 				})}
 			</p>
 			<p class="vw-free-help">{translator.t("storage.free.what")}</p>
@@ -352,7 +352,7 @@ export function StorageScreen(): JSX.Element {
 	return (
 		<>
 			<Heading
-				title={translator.t("storage.title")}
+				title={translator.t("nav.storage")}
 				lead={translator.t("storage.lead")}
 				live={live}
 			/>
@@ -386,7 +386,7 @@ export function StorageScreen(): JSX.Element {
 									<dt>{translator.t("storage.details.selected")}</dt>
 									<dd>
 										{translator.t("storage.details.selected.value", {
-											count: formatCompact(translator, status.marked_count),
+											count: formatInteger(translator, status.marked_count),
 											bytes: formatBytes(translator, status.marked_bytes),
 										})}
 									</dd>
@@ -435,7 +435,7 @@ export function StorageScreen(): JSX.Element {
 									body={translator.plural(
 										"storage.confirm.removes",
 										review.count,
-										{ count: formatCompact(translator, review.count) },
+										{ count: formatInteger(translator, review.count) },
 									)}
 									notes={[
 										translator.t("storage.confirm.keeps"),

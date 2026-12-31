@@ -23,6 +23,7 @@ import {
 	formatCompact,
 	formatDuration,
 	formatHour,
+	formatInteger,
 	type HourLabel,
 } from "@console/format";
 import { type Translator, useTranslator } from "@console/i18n";
@@ -738,9 +739,9 @@ export function RequestsChart(props: TimeChartProps): JSX.Element {
 			legend={series}
 			columns={[...series, { name: translator.t("measure.column.total") }]}
 			values={(bin, hour) => {
-				const rest = formatCompact(translator, bin.rest);
-				const mcp = formatCompact(translator, bin.mcp);
-				const total = formatCompact(translator, bin.rest + bin.mcp);
+				const rest = formatInteger(translator, bin.rest);
+				const mcp = formatInteger(translator, bin.mcp);
+				const total = formatInteger(translator, bin.rest + bin.mcp);
 				return {
 					cells: [rest, mcp, total],
 					text: translator.t("measure.readout.requests", {
@@ -870,7 +871,7 @@ export function LatencyChart(
 						? formatDuration(translator, bin.latency.p95 ?? 0)
 						: translator.t("measure.above", { value: limit }),
 					formatDuration(translator, bin.latency.max),
-					formatCompact(translator, bin.latency.samples),
+					formatInteger(translator, bin.latency.samples),
 				];
 				return {
 					cells,

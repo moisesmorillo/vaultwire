@@ -16,9 +16,9 @@ import { useConsole } from "@console/context";
 import {
 	formatAge,
 	formatBytes,
-	formatCompact,
 	formatDateTime,
 	formatDuration,
+	formatInteger,
 	formatSize,
 } from "@console/format";
 import { useChanges, useLive } from "@console/hooks";
@@ -246,7 +246,7 @@ function RunDetails(props: { run: BackupRun }): JSX.Element {
 	return (
 		<>
 			<dl class="vw-pairs">
-				<dt>{translator.t("backups.column.state")}</dt>
+				<dt>{translator.t("common.state")}</dt>
 				<dd>{translator.t(`backups.state.${run.state}`)}</dd>
 				{run.started_at === null ? null : (
 					<>
@@ -281,8 +281,8 @@ function RunDetails(props: { run: BackupRun }): JSX.Element {
 						<dt>{translator.t("backups.detail.files")}</dt>
 						<dd>
 							{translator.t("backups.of", {
-								done: formatCompact(translator, progress.files_done),
-								total: formatCompact(translator, progress.files_total),
+								done: formatInteger(translator, progress.files_done),
+								total: formatInteger(translator, progress.files_total),
 							})}
 						</dd>
 						<dt>{translator.t("backups.detail.data")}</dt>
@@ -296,7 +296,7 @@ function RunDetails(props: { run: BackupRun }): JSX.Element {
 				) : run.files === null ? null : (
 					<>
 						<dt>{translator.t("backups.detail.files")}</dt>
-						<dd>{formatCompact(translator, run.files)}</dd>
+						<dd>{formatInteger(translator, run.files)}</dd>
 					</>
 				)}
 				{run.state !== "failed" ? null : (
@@ -373,7 +373,7 @@ export function BackupsScreen({ route }: { route: BackupsRoute }): JSX.Element {
 	return (
 		<>
 			<Heading
-				title={translator.t("backups.title")}
+				title={translator.t("nav.backups")}
 				lead={translator.t("backups.lead")}
 				live={live}
 			>
@@ -460,7 +460,7 @@ export function BackupsScreen({ route }: { route: BackupsRoute }): JSX.Element {
 														"backups.retained",
 														retained.count,
 														{
-															count: formatCompact(translator, retained.count),
+															count: formatInteger(translator, retained.count),
 														},
 													),
 													note: formatBytes(translator, retained.bytes),
@@ -469,22 +469,20 @@ export function BackupsScreen({ route }: { route: BackupsRoute }): JSX.Element {
 											]),
 								]}
 							/>
-							<Section title={translator.t("backups.completed")}>
+							<Section title={translator.t("measure.history")}>
 								{runs.length === 0 ? (
 									<p class="vw-empty">
 										{translator.t("backups.completed.empty")}
 									</p>
 								) : (
-									<TableArea plain label={translator.t("backups.completed")}>
+									<TableArea plain label={translator.t("measure.history")}>
 										<table class="vw-table vw-table--rows">
 											<thead>
 												<tr>
 													<th scope="col">
 														{translator.t("backups.column.created")}
 													</th>
-													<th scope="col">
-														{translator.t("backups.column.state")}
-													</th>
+													<th scope="col">{translator.t("common.state")}</th>
 													<th scope="col" class="vw-num">
 														{translator.t("backups.column.duration")}
 													</th>
@@ -530,7 +528,7 @@ export function BackupsScreen({ route }: { route: BackupsRoute }): JSX.Element {
 															</th>
 															<td class="vw-fact">
 																<span class="vw-cell-label">
-																	{`${translator.t("backups.column.state")}: `}
+																	{`${translator.t("common.state")}: `}
 																</span>
 																<Chip
 																	tone={STATE_TONES[run.state]}
@@ -542,11 +540,11 @@ export function BackupsScreen({ route }: { route: BackupsRoute }): JSX.Element {
 																	<>
 																		{" · "}
 																		{translator.t("backups.progress", {
-																			done: formatCompact(
+																			done: formatInteger(
 																				translator,
 																				progress.files_done,
 																			),
-																			total: formatCompact(
+																			total: formatInteger(
 																				translator,
 																				progress.files_total,
 																			),

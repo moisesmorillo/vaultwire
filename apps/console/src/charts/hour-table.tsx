@@ -18,9 +18,9 @@ import {
 import { type ClientTotals, clientTotals } from "@console/charts/scale";
 import { useConsole } from "@console/context";
 import {
-	formatCompact,
 	formatDuration,
 	formatHour,
+	formatInteger,
 	zoneOffset,
 } from "@console/format";
 import { type Translator, useTranslator } from "@console/i18n";
@@ -71,11 +71,11 @@ export function clientBars(
 		key,
 		name,
 		detail: translator.t("measure.clients.split", {
-			rest: formatCompact(translator, counts.rest),
-			mcp: formatCompact(translator, counts.mcp),
+			rest: formatInteger(translator, counts.rest),
+			mcp: formatInteger(translator, counts.mcp),
 		}),
 		parts: [{ value: counts.rest }, { value: counts.mcp, second: true }],
-		value: formatCompact(translator, counts.rest + counts.mcp),
+		value: formatInteger(translator, counts.rest + counts.mcp),
 	});
 	const rows = totals.clients.map((client) =>
 		row(`client:${client.id}`, nameOf(client.id), client),
@@ -232,13 +232,13 @@ function HourDetail(props: {
 				aria-label={translator.t("measure.table.detail.numbers")}
 			>
 				<dt>{translator.t("measure.rest")}</dt>
-				<dd>{formatCompact(translator, slot.rest)}</dd>
+				<dd>{formatInteger(translator, slot.rest)}</dd>
 				<dt>{translator.t("measure.mcp")}</dt>
-				<dd>{formatCompact(translator, slot.mcp)}</dd>
+				<dd>{formatInteger(translator, slot.mcp)}</dd>
 				<dt>{translator.t("measure.table.detail.total")}</dt>
-				<dd>{formatCompact(translator, slot.rest + slot.mcp)}</dd>
+				<dd>{formatInteger(translator, slot.rest + slot.mcp)}</dd>
 				<dt>{translator.t("measure.series.samples")}</dt>
-				<dd>{formatCompact(translator, latency?.samples ?? 0)}</dd>
+				<dd>{formatInteger(translator, latency?.samples ?? 0)}</dd>
 				{latency ? (
 					<>
 						<dt>{translator.t("measure.series.p95")}</dt>
@@ -262,7 +262,7 @@ function HourDetail(props: {
 								? [
 										<dt key={`name:${index}`}>{bucketName(index)}</dt>,
 										<dd key={`count:${index}`}>
-											{formatCompact(translator, count)}
+											{formatInteger(translator, count)}
 										</dd>,
 									]
 								: [],
@@ -400,13 +400,13 @@ function HourCells(props: { row: HourRow; last: number }): JSX.Element {
 				<span class="vw-only-phone">
 					{`${translator.t("measure.short.rest")} `}
 				</span>
-				{formatCompact(translator, slot.rest)}
+				{formatInteger(translator, slot.rest)}
 			</td>
 			<td class="vw-fact vw-num">
 				<span class="vw-only-phone">
 					{`${translator.t("measure.short.mcp")} `}
 				</span>
-				{formatCompact(translator, slot.mcp)}
+				{formatInteger(translator, slot.mcp)}
 			</td>
 			<td class="vw-fact vw-num">
 				<span class="vw-only-phone">
@@ -424,7 +424,7 @@ function HourCells(props: { row: HourRow; last: number }): JSX.Element {
 								? translator.t("measure.table.clients.more", {
 										count: counted.count,
 									})
-								: formatCompact(translator, counted.count)}
+								: formatInteger(translator, counted.count)}
 						</span>
 						<span class="vw-only-phone">
 							{translator.plural(
@@ -549,9 +549,9 @@ export function HourTable(props: HourTableProps): JSX.Element {
 									: "measure.table.empty.page",
 							)
 						: translator.t("measure.table.count", {
-								from: formatCompact(translator, page.first + 1),
-								to: formatCompact(translator, page.first + page.rows.length),
-								total: formatCompact(translator, page.total),
+								from: formatInteger(translator, page.first + 1),
+								to: formatInteger(translator, page.first + page.rows.length),
+								total: formatInteger(translator, page.total),
 							})}
 				</p>
 			</div>
@@ -577,7 +577,7 @@ export function HourTable(props: HourTableProps): JSX.Element {
 									</span>
 								</th>
 								<th scope="col" class="vw-num">
-									{translator.t("measure.table.clients")}
+									{translator.t("nav.clients")}
 								</th>
 							</tr>
 						</thead>

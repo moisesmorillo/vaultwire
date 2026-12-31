@@ -6,7 +6,7 @@
  */
 import type { ApiResult } from "@console/api";
 import { useConsole } from "@console/context";
-import { formatCompact, formatDateTime } from "@console/format";
+import { formatCompact, formatDateTime, formatInteger } from "@console/format";
 import { type Changes, useChanges, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
 import { parseRoute, type Route, rowsOf } from "@console/router";
@@ -274,18 +274,18 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 			<dl class="vw-pairs">
 				<dt>{translator.t("clients.fact.id")}</dt>
 				<dd class="vw-mono">{clientId}</dd>
-				<dt>{translator.t("clients.fact.kind")}</dt>
+				<dt>{translator.t("clients.column.kind")}</dt>
 				<dd>{client ? kindText(translator, client.kind) : unknown}</dd>
-				<dt>{translator.t("clients.fact.active")}</dt>
+				<dt>{translator.t("clients.total.active")}</dt>
 				<dd>
 					{client
-						? formatCompact(translator, client.active_grant_count)
+						? formatInteger(translator, client.active_grant_count)
 						: unknown}
 				</dd>
-				<dt>{translator.t("clients.fact.cleanup")}</dt>
+				<dt>{translator.t("clients.total.cleanup")}</dt>
 				<dd>
 					{client
-						? formatCompact(translator, client.cleanup_pending_count)
+						? formatInteger(translator, client.cleanup_pending_count)
 						: unknown}
 				</dd>
 				{client ? (
@@ -703,7 +703,7 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 														{translator.t("clients.column.kind")}
 													</th>
 													<th scope="col" class="vw-num">
-														{translator.t("clients.column.grants")}
+														{translator.t("clients.total.active")}
 													</th>
 													<th scope="col" class="vw-cell-end">
 														{translator.t("common.state")}
@@ -764,7 +764,7 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 															</td>
 															<td class="vw-fact vw-num">
 																<span class="vw-only-desk">
-																	{formatCompact(
+																	{formatInteger(
 																		translator,
 																		client.active_grant_count,
 																	)}
@@ -774,7 +774,7 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 																		"clients.row.grants",
 																		client.active_grant_count,
 																		{
-																			count: formatCompact(
+																			count: formatInteger(
 																				translator,
 																				client.active_grant_count,
 																			),

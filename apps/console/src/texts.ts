@@ -92,7 +92,7 @@ export const TEXTS = defineCatalog(
 		"error.invalid_client_name": "Write a name of 1 to 80 characters.",
 		"error.client_not_found": "The client no longer exists.",
 		"error.client_removal_blocked":
-			"You cannot delete this client yet. It has access, or the removal of its access is not complete. Select Remove access first.",
+			"You cannot delete this client yet. It has an active permission, or the removal of its access is not complete. Select Remove access first.",
 		"error.oauth_cleanup_unavailable":
 			"The service could not remove the access now. The client still has access. Try again in a moment.",
 		"error.invalid_action":
@@ -102,15 +102,16 @@ export const TEXTS = defineCatalog(
 		"error.confirm_zero_required":
 			"Confirm the limit of zero. With zero, agents find memories by their words only.",
 		"error.alias_gone":
-			"This address is no longer active. Examine the project again.",
+			"This repository address is no longer active. Examine the project again.",
 		"error.project_gone": "The project no longer exists.",
-		"error.grant_gone": "This access no longer exists. Examine the list again.",
+		"error.grant_gone":
+			"This permission no longer exists. Examine the list again.",
 		"error.conflict_gone":
 			"The conflict is no longer open. Examine the list again.",
 		"error.memory_state_unavailable":
 			"The service could not read the state of agent memory. Try again in a moment.",
 		"error.project_in_use":
-			"You cannot delete this project now. An agent has access to it, or it has an open conflict, or it has memories. First remove the access of its agents and resolve its conflicts. You cannot delete a project that has memories yet.",
+			"You cannot delete this project now. An agent has a permission for it, or it has an open conflict, or it has or had memories. Remove the access of its agents and resolve its conflicts, then try again. You cannot delete a project that has or had memories: suspend it.",
 		"error.stale_revision":
 			"The state of agent memory changed. Examine it, then try again.",
 		"error.invalid_selection": "Select from 1 through 64 memories.",
@@ -129,7 +130,7 @@ export const TEXTS = defineCatalog(
 		"error.import_changed":
 			"The selection changed, expired or was already processed. Examine the current list.",
 		"error.import_capacity":
-			"Import stopped at the {limit} limit. Nothing changed.",
+			"The import stopped at a limit of the service. Nothing changed.",
 		"error.blob_gc_unavailable":
 			"The cleanup is not available now. The selected files stay selected. Try again in a moment.",
 		"error.offline":
@@ -138,13 +139,12 @@ export const TEXTS = defineCatalog(
 			"The console did not understand the answer of the service. Reload the page.",
 
 		// Overview
-		"overview.title": "Overview",
 		"overview.attention": "Needs attention",
 		"overview.attention.none": "Nothing needs attention.",
 		"overview.attention.cleanup.one":
-			"The removal of {count} access is not complete. Open Clients and select Remove access again.",
+			"The removal of {count} permission is not complete. Open Clients and select Remove access again.",
 		"overview.attention.cleanup.other":
-			"The removal of {count} accesses is not complete. Open Clients and select Remove access again.",
+			"The removal of {count} permissions is not complete. Open Clients and select Remove access again.",
 		"overview.attention.issues.one":
 			"Agent memory has {count} problem. Open Memory, then Health, to read it.",
 		"overview.attention.issues.other":
@@ -154,9 +154,9 @@ export const TEXTS = defineCatalog(
 		"overview.attention.conflicts.other":
 			"{count} memories have two versions. Compare them in Obsidian, then mark each conflict as resolved in Memory.",
 		"overview.attention.imports.one":
-			"{count} imported memory waits for you. Publish it or discard it in Memory.",
+			"{count} imported item waits for your review. Publish it or discard it in Memory.",
 		"overview.attention.imports.other":
-			"{count} imported memories wait for you. Publish or discard each one in Memory.",
+			"{count} imported items wait for your review. Publish or discard each one in Memory.",
 		"overview.attention.review": "Review",
 		"overview.devices": "Devices",
 		"overview.devices.empty":
@@ -178,34 +178,30 @@ export const TEXTS = defineCatalog(
 		"clients.title": "Connected clients",
 		"clients.lead":
 			"A client is a device, an agent or an app that you connected to your vault. Here you remove its access or delete it.",
-		"clients.total.active": "Active accesses",
-		"clients.total.revoked": "Removed accesses",
+		"clients.total.active": "Active permissions",
+		"clients.total.revoked": "Removed permissions",
 		"clients.total.cleanup": "Removal not complete",
 		"clients.total.active.short": "Active",
 		"clients.total.revoked.short": "Removed",
 		"clients.total.cleanup.short": "Not complete",
 		"clients.help.active":
-			"An access is the permission that you gave a client on the consent page. While an access is active, the client can read and change your vault. Select Remove access to stop it. (Technical name: grant.)",
+			"A permission is what you approved for a client on the consent page. While a permission is active, the client can read and change your vault. Select Remove access to remove all the permissions of a client. (Technical name: grant.)",
 		"clients.help.revoked":
-			"An access that you removed. The client can no longer use it. The list keeps it as history.",
+			"A permission that you removed. The service refuses each request that uses it. The list keeps it as history.",
 		"clients.help.cleanup":
-			"You removed these accesses, and the client can no longer use them. But the service did not yet delete their sign-in keys (tokens). Select Remove access again for that client to delete them. You can delete the client only after that.",
-		"clients.row.grants.one": "{count} active access",
-		"clients.row.grants.other": "{count} active accesses",
+			"You removed these permissions, but the service could not confirm that its sign-in system removed them. Select Remove access again for that client. You can delete the client only after the removal is complete.",
+		"clients.row.grants.one": "{count} active permission",
+		"clients.row.grants.other": "{count} active permissions",
 		"clients.column.client": "Client",
 		"clients.column.kind": "Kind",
-		"clients.column.grants": "Active accesses",
-		"clients.state.none": "No access",
+		"clients.state.none": "No permission",
 		"clients.footnote":
-			"The numbers include old accesses that the history keeps. An active access is a permission that you did not remove. It does not show that the client is connected now.",
+			"The numbers include old permissions that the history keeps. An active permission is one that you did not remove. It does not show that the client is connected now.",
 		"clients.empty": "No connected clients.",
 		"clients.unknown": "Unknown client",
 		"clients.unknown.body":
-			"The client list does not have this client. Its accesses that the history keeps are below.",
+			"The client list does not have this client. Its permissions that the history keeps are below.",
 		"clients.fact.id": "Client ID",
-		"clients.fact.kind": "Kind",
-		"clients.fact.active": "Active accesses",
-		"clients.fact.cleanup": "Removal not complete",
 		"clients.fact.created": "Registered",
 		"clients.fact.lastSeen": "Last activity",
 		"clients.rename": "Rename",
@@ -215,11 +211,11 @@ export const TEXTS = defineCatalog(
 		"clients.revoke": "Remove access",
 		"clients.revoke.title": "Remove the access of {name}?",
 		"clients.revoke.body":
-			"The client can no longer read or change your vault. To connect again, the client must ask for access and you must approve it.",
+			"This removes all the current permissions of this client. The client can no longer read or change your vault. To connect again, the client must ask for access and you must approve it.",
 		"clients.revoke.confirm": "Confirm: remove access",
 		"clients.revoke.done": "Access removed.",
 		"clients.revoke.retry":
-			"The removal of the access is not complete: the service did not delete the sign-in keys of this client. Select Remove access to try again.",
+			"The removal of the access is not complete: the service could not confirm that its sign-in system removed the permissions of this client. Select Remove access to try again.",
 		"clients.remove": "Delete client",
 		"clients.remove.title": "Delete the client {name}?",
 		"clients.remove.body":
@@ -228,19 +224,18 @@ export const TEXTS = defineCatalog(
 		"clients.remove.blocked":
 			"You cannot delete this client yet. Select Remove access again to complete the removal.",
 		"clients.remove.done": "Client deleted.",
-		"grants.title": "Accesses of this client",
-		"grants.column.grant": "Access",
+		"grants.title": "Permissions of this client",
+		"grants.column.grant": "Permission",
 		"grants.column.granted": "Approved",
 		"grants.column.cleanup": "Removal",
 		"grants.cleanup.pending": "Not complete",
 		"grants.cleanup.complete": "Complete",
 		"grants.cleanup.none": "Not removed",
-		"grants.empty": "No accesses.",
+		"grants.empty": "No permissions.",
 
 		// Backups
-		"backups.title": "Backups",
 		"backups.lead":
-			"The service makes a backup of your vault each hour and keeps each backup for 15 days.",
+			"The service starts a backup of your vault each hour. You can download each complete backup for 15 days.",
 		"backups.create": "Create a backup now",
 		"backups.started": "The backup started. The list shows its progress.",
 		"backups.failedNow": "The backup failed. {kind}",
@@ -252,12 +247,10 @@ export const TEXTS = defineCatalog(
 		"backups.retained.one": "{count} backup",
 		"backups.retained.other": "{count} backups",
 		"backups.help.next":
-			"The service makes one backup at the start of each hour, in UTC.",
+			"The service starts one backup at the start of each hour, in UTC. It starts none while another backup runs.",
 		"backups.help.retained":
-			'The backups that you can download now, and their size. The storage removes the file of a backup after 15 days. That backup stays in the list with the state "File removed", and this count does not include it.',
-		"backups.completed": "History",
+			'The backups that you can download now, and their size. A backup has a download for 15 days after it is complete. An older backup stays in the list with the state "Expired", and this count does not include it.',
 		"backups.column.created": "Created",
-		"backups.column.state": "State",
 		"backups.column.duration": "Duration",
 		"backups.column.size": "Size",
 		"backups.column.download": "Download",
@@ -267,7 +260,7 @@ export const TEXTS = defineCatalog(
 		"backups.state.in_progress": "In progress",
 		"backups.state.complete": "Complete",
 		"backups.state.failed": "Failed",
-		"backups.state.removed": "File removed",
+		"backups.state.removed": "Expired",
 		"backups.progress": "{done} of {total} files",
 		"backups.progress.label": "Progress of the backup of {time}",
 		"backups.of": "{done} of {total}",
@@ -278,15 +271,14 @@ export const TEXTS = defineCatalog(
 		"backups.detail.data": "Data",
 		"backups.detail.reason": "Why it failed",
 		"backups.detail.removed":
-			"The storage removed the file of this backup after 15 days. It has no download.",
+			"This backup is more than 15 days old. It has no download.",
 		"backups.attention.stale":
-			"The newest complete backup is from {age}. The service must complete one each hour. Select Create a backup now. If that backup fails, read its cause in the list.",
+			"The newest complete backup is from {age}. The service starts one each hour. Select Create a backup now. If that backup fails, read its cause in the list.",
 		"backups.attention.none":
 			"No backup is complete. Select Create a backup now.",
 		"backups.attention.failed": "The last backup failed {age}. {kind}",
 
 		// Storage
-		"storage.title": "Storage",
 		"storage.lead":
 			"See what uses space, and free the space of files that nothing uses.",
 		"storage.free.value": "{bytes} to free",
@@ -320,19 +312,14 @@ export const TEXTS = defineCatalog(
 		"storage.stopped.uploads.other":
 			"Until this state is resolved, the service refuses the upload of an attachment that has the same content as one of the {count} files that the cleanup selected. Other uploads work.",
 		"storage.usage": "What uses space",
-		"storage.usage.notes": "Notes and history",
 		"storage.usage.notes.help":
 			"The database of the service: the text of your notes, their kept versions, the activity history and the other records of the service. At the limit, the service accepts no new content.",
-		"storage.usage.attachments": "Attachments",
 		"storage.usage.attachments.help":
 			"Images, PDF files and other files that a note or a kept version uses. They have no limit. Above the warning level, the service tells you that the use is high.",
-		"storage.usage.backups": "Backups",
 		"storage.usage.backups.help":
-			"The backups that you can download now. The storage removes a backup after 15 days, and this number does not include it. The cleanup never removes a backup.",
+			"The backups that you can download now. A backup has a download for 15 days, and this number does not include an older backup. The cleanup never removes a backup.",
 		"storage.usage.limit": "of {limit} limit",
 		"storage.usage.warning": "of {limit} warning level",
-		"storage.usage.backups.one": "{count} backup",
-		"storage.usage.backups.other": "{count} backups",
 		"storage.confirm.title": "Free {bytes}?",
 		"storage.confirm.removes.one":
 			"This removes {count} file that no note and no kept version uses.",
@@ -349,7 +336,7 @@ export const TEXTS = defineCatalog(
 		"storage.details": "Details",
 		"storage.details.selected": "Files selected for removal",
 		"storage.details.selected.value": "{count} ({bytes})",
-		"storage.details.request": "Removal in progress",
+		"storage.details.request": "Removal",
 		"storage.delete.idle": "None",
 		"storage.delete.active": "In progress",
 		"storage.delete.unknown": "Result unknown",
@@ -382,13 +369,13 @@ export const TEXTS = defineCatalog(
 		"measure.mcp": "Requests from agents",
 		"measure.p95": "Sync response time",
 		"measure.p95.help":
-			"How fast the service answers the plugin when it asks for changes. Of each 100 responses of this UTC day, 95 were ready in this time or less. The time starts when the request arrives and ends when the response starts. It does not include the download or the work of the plugin. (Technical name: p95 of the feed.)",
+			"How fast the service answers the plugin when it asks for changes. The service keeps a limited number of response times for each UTC day. Of each 100 that it kept, 95 were this time or less. The time starts when the request arrives and ends when the response starts. It does not include the download or the work of the plugin. (Technical name: p95 of the feed.)",
 		"measure.slots": "Reads in progress",
 		"measure.slots.value": "{held} of {limit}",
 		"measure.slots.label": "{held} of {limit} reads in progress",
 		"measure.slots.unknown": "The number of reads in progress is unknown",
 		"measure.slots.help":
-			"Reads of your vault that the service does now, of the most that it does at one time. The number is of the copy of the service that answered this page. Another copy has its own number. (Technical name: read slots.)",
+			"Reads of your vault that the service does now, of the most that it does at one time. The number is of the service instance that answered this page. Another instance has its own number. (Technical name: read slots.)",
 		"measure.history": "History",
 		"measure.range": "Range",
 		"measure.range.24h": "24 hours",
@@ -443,7 +430,6 @@ export const TEXTS = defineCatalog(
 		"measure.chart.clients.failed": "The client counts did not load.",
 		"measure.clients.unnamed": "Other clients",
 		"measure.clients.split": "Plugin {rest} · Agents {mcp}",
-		"measure.storage": "Storage",
 		"measure.storage.of": "{value} of {limit}",
 		"measure.database": "Notes and history",
 		"measure.database.help":
@@ -455,22 +441,19 @@ export const TEXTS = defineCatalog(
 			"Size of the attachments that a note or a kept version uses. Each attachment counts one time. This is not the size of the whole file storage. The service has no limit for it.",
 		"measure.unknownReason": "Unknown ({reason})",
 		"measure.clients": "Clients of the UTC day",
-		"measure.column.client": "Client",
 		"measure.column.total": "Total",
 		"measure.column.lastFeed": "Last sync",
 		"measure.column.interval": "Time between syncs",
 		"measure.interval.help":
 			"The shortest time between two sync requests of this client in this UTC day was {min}. The longest time was {max}.",
 		"measure.interval.subject": "{column}, {client}",
-		"measure.lastFeed.short": "last request",
-		"measure.interval.unknown": "Unknown",
+		"measure.lastFeed.short": "last sync",
 		"measure.interval.unknown.help":
 			"The service needs two sync requests of this client in this UTC day to calculate this time.",
 		"measure.interval.outOfOrder":
 			"Some sync requests of this client arrived out of order, so the service cannot calculate this time.",
 		"measure.clients.empty":
 			"No client has a recorded request in this UTC day. That does not mean zero requests.",
-		"measure.clients.link": "Connected clients",
 		"measure.diag": "Diagnostics",
 		"measure.diag.span": "{from} to {to}",
 		"measure.diag.window": "Day",
@@ -484,7 +467,7 @@ export const TEXTS = defineCatalog(
 		"measure.samples.capped": "The daily limit removed older response times.",
 		"measure.samples.open": "The daily limit removed no response time.",
 		"measure.diag.sampleSpan": "First and last response time",
-		"measure.diag.isolate": "Copy of the service",
+		"measure.diag.isolate": "Service instance",
 		"measure.diag.slots": "Reads at one time",
 		"measure.diag.slots.value":
 			"{active} in use, {available} free, limit {limit}",
@@ -495,16 +478,16 @@ export const TEXTS = defineCatalog(
 		"measure.diag.oldest": "Oldest read of the plugin",
 		"measure.diag.oldest.value": "{route}, {age}",
 		"measure.diag.none": "None",
-		"measure.diag.bytes": "Memory reserved for reads",
-		"measure.diag.bytes.value": "Plugin {rest}, shared {shared}",
-		"measure.diag.reclaimed": "Reads stopped after {grace} of extra time",
+		"measure.diag.bytes": "Working memory in reserve",
+		"measure.diag.bytes.value": "Plugin reads {rest}, other requests {shared}",
+		"measure.diag.reclaimed":
+			"Late reads whose memory was released ({grace} of extra time)",
 		"measure.json": "Raw data (JSON)",
 		"measure.view": "View",
 		"measure.view.charts": "Charts",
 		"measure.view.table": "Table",
 		"measure.table": "History by hour",
 		"measure.table.hour": "Hour",
-		"measure.table.clients": "Clients",
 		"measure.table.clients.count.one": "{count} client",
 		"measure.table.clients.count.other": "{count} clients",
 		"measure.table.clients.more": "{count} or more",
@@ -537,7 +520,6 @@ export const TEXTS = defineCatalog(
 		"measure.table.bucket.last": "Above {from}",
 
 		// Memory
-		"memory.title": "Memory",
 		"memory.lead":
 			"What your agents remember: the projects, the agents that have access and the limits.",
 		"memory.tabs": "Memory sections",
@@ -552,31 +534,31 @@ export const TEXTS = defineCatalog(
 			"Import brings the memories of another tool into Vaultwire. An agent puts each memory in a list for one project. Agents do not read an item of that list. Open a project to examine its items, then publish or discard each one.",
 		"memory.import.arrive":
 			"To import, ask an agent that has the Vaultwire memory plugin to import the memory of another tool. Its items then wait here for you. An item that you do not publish expires.",
-		"memory.import.row.one": "{count} item to review",
-		"memory.import.row.other": "{count} items to review",
-		"memory.staged": "Imported items to review",
-		"memory.staged.short": "To review",
+		"memory.import.row.one": "{count} imported item",
+		"memory.import.row.other": "{count} imported items",
+		"memory.staged": "Imported items",
+		"memory.staged.short": "Imported",
 		"memory.totals": "Memory totals",
 		"memory.help.alias":
-			"An address is where a repository is, for example github.com/you/notes. A project can have more than one, for example after you rename the repository. Agents find the project by each active address. (Technical name: alias.)",
+			"A repository address is where a repository is, for example github.com/you/notes. A project can have more than one, for example after you rename the repository. Agents find the project by each active repository address. (Technical name: alias.)",
 		"memory.help.staged":
 			"A memory that an agent brought from another tool and that waits for you. It is not memory yet: agents do not read it before you publish it. (Technical name: staged item.)",
 		"memory.help.general":
-			"General memory holds what applies to all your projects. Each agent that has access to memory reads it, in each project.",
-		"memory.search": "Search by project or address",
+			"General memory holds what applies to all your projects. Agents with permission to read memories find these memories in each project.",
+		"memory.search": "Search by project or repository address",
 		"memory.search.none": "No project matches this search.",
 		"memory.search.count": "The list shows {shown} of {total} projects.",
 		"memory.row.actions": "Actions: {path}",
-		"memory.row.aliases.one": "{count} address",
-		"memory.row.aliases.other": "{count} addresses",
-		"memory.row.grants.one": "{count} agent access",
-		"memory.row.grants.other": "{count} agent accesses",
+		"memory.row.aliases.one": "{count} repository address",
+		"memory.row.aliases.other": "{count} repository addresses",
+		"memory.row.grants.one": "{count} agent permission",
+		"memory.row.grants.other": "{count} agent permissions",
 		"memory.projects.note":
 			"A project is the memory of one repository. While a project is suspended, its agents cannot read or save its memories.",
 		"memory.projects.empty": "No memory projects.",
 		"memory.column.project": "Project",
-		"memory.column.grants": "Agent accesses",
-		"memory.column.aliases": "Addresses",
+		"memory.column.grants": "Agent permissions",
+		"memory.column.aliases": "Repository addresses",
 		"memory.state.active": "Active",
 		"memory.state.suspended": "Suspended",
 		"memory.state.withdrawn": "Removed",
@@ -587,34 +569,30 @@ export const TEXTS = defineCatalog(
 		"memory.delete": "Delete project",
 		"memory.delete.title": "Delete the project {path}?",
 		"memory.delete.body":
-			"This deletes {path} and its addresses. You cannot undo this.",
+			"This deletes {path}, its repository addresses and its imported items that wait for your review. You cannot undo this.",
 		"memory.delete.confirm": "Confirm: delete project",
 		"memory.delete.done": "Project deleted.",
-		"memory.withdraw.label": "Remove address {alias}",
-		"memory.withdraw.title": "Remove the address {alias}?",
+		"memory.withdraw.label": "Remove repository address {alias}",
+		"memory.withdraw.title": "Remove the repository address {alias}?",
 		"memory.withdraw.body":
-			"Agents no longer find {path} by {alias}. An agent that got its access through this address loses that access.",
-		"memory.withdraw.confirm": "Confirm: remove address",
-		"memory.withdraw.done": "Address removed.",
+			"Agents no longer find {path} by {alias}. An agent that got its permission through this repository address loses that permission.",
+		"memory.withdraw.confirm": "Confirm: remove repository address",
+		"memory.withdraw.done": "Repository address removed.",
 		"memory.machines.note":
-			"Each row is one access of an agent to memory. Remove the access of an agent that you no longer use.",
-		"memory.machines.empty": "No agent has access to memory.",
-		"memory.column.client": "Client",
+			"Each row is one permission of an agent to use memory. Remove the access of an agent that you no longer use.",
+		"memory.machines.empty": "No agent has a permission to use memory.",
 		"memory.column.role": "What it does",
 		"memory.column.lastUsed": "Last used",
-		"memory.column.capture": "Can save",
-		"memory.column.recall": "Can read",
+		"memory.column.capture": "Allow to save",
+		"memory.column.recall": "Allow to read",
 		"memory.noProject": "No project",
-		"memory.created": "Access approved {time}",
-		"memory.switch.capture": "{name} can save memories",
-		"memory.switch.recall": "{name} can read memories",
+		"memory.created": "Permission approved {time}",
+		"memory.switch.capture": "Allow {name} to save memories",
+		"memory.switch.recall": "Allow {name} to read memories",
 		"memory.switch.done": "The permission changed.",
 		"memory.revoke.label": "Remove access of {name}",
-		"memory.revoke.title": "Remove the access of {name}?",
 		"memory.revoke.body":
-			"{name} loses all its access: to agent memory and to your vault. To connect again, it must ask for access and you must approve it.",
-		"memory.revoke.confirm": "Confirm: remove access",
-		"memory.revoke.done": "Access removed.",
+			"{name} loses all its permissions: for agent memory and for your vault. To connect again, it must ask for access and you must approve it.",
 		"memory.recall.note":
 			"An agent finds memories by their meaning, not only by their words. This limit is a safety limit for the searches by meaning. Above the limit, agents find memories by their words only.",
 		"memory.budget.default":
@@ -624,7 +602,7 @@ export const TEXTS = defineCatalog(
 		"memory.budget.off": "The search by meaning is off.",
 		"memory.use.none": "Use: not counted yet.",
 		"memory.use.counts":
-			"Use: {today} searches today, {month} this month. The service keeps {reserve} of the monthly limit for its own repair work.",
+			"Use: {today} searches today, {month} this month. The service also prepares memories for this search, with the same limits. It keeps {reserve} of that monthly preparation for repairs.",
 		"memory.budget.daily": "Searches per UTC day",
 		"memory.budget.monthly": "Searches per UTC month",
 		"memory.budget.confirmZero": "Confirm a limit of zero",
@@ -632,7 +610,7 @@ export const TEXTS = defineCatalog(
 		"memory.budget.done": "Limit saved.",
 		"memory.issues": "Problems",
 		"memory.issues.note":
-			"A problem needs no action from you unless its text says so. The service closes a problem by itself when a later check or a later save is successful.",
+			"Some problems close by themselves, after a later check or a later save is successful. When a problem names a file, correct, move or delete that file in Obsidian. The text of each problem says what to do.",
 		"memory.issues.empty": "No open problems.",
 		"memory.issues.firstSeen": "First seen {time}",
 		"memory.conflicts": "Conflicts",
@@ -645,7 +623,7 @@ export const TEXTS = defineCatalog(
 		"memory.conflicts.done": "Conflict marked as resolved.",
 		"memory.quarantine": "Files set aside",
 		"memory.quarantine.note":
-			"Files in the quarantine folder of agent memory. Agents never read these files.",
+			"Files that are set aside from agent memory, in their own folder. Agents never read these files.",
 		"memory.quarantine.empty": "No files set aside.",
 		"memory.quarantine.more": "The folder has more files than this list shows.",
 
@@ -655,7 +633,7 @@ export const TEXTS = defineCatalog(
 		"issue.capacity.replace":
 			"Agents cannot replace memories in {project}: {reason}",
 		"issue.capacity.limit":
-			"Agents cannot save new memories in {project}. It is at the limit {limit}.",
+			"Agents cannot save new memories in {project}. It is at a limit that this console does not know ({limit}).",
 		"issue.capacity.database": "the database of your vault is full.",
 		"issue.capacity.vault_files": "the vault is at its file limit.",
 		"issue.capacity.pilot_files": "the memory folder is at its file limit.",
@@ -666,31 +644,31 @@ export const TEXTS = defineCatalog(
 		"issue.capacity.conflicts":
 			"the project has too many open conflicts. Resolve a conflict first. This problem closes after the next successful replacement.",
 		"issue.capacity.reconcile": "the database has no space for a repair.",
-		"issue.oversized": "A memory note is too large to read: {subject}.",
+		"issue.oversized":
+			"A memory note is larger than 4,096 bytes, so agents do not get it: {subject}. Make the note shorter in Obsidian.",
 		"issue.invalid":
-			"The service cannot read the format of a memory note: {subject}.",
+			"The service cannot read the format of a memory note, so agents do not get it: {subject}. Correct the note in Obsidian, or delete it.",
 		"issue.mismatch":
-			"A memory note has data that does not agree with the records of the service, so agents do not get it: {subject}.",
+			"A memory note has data that does not agree with the records of the service, so agents do not get it: {subject}. Restore an earlier version of the note in Obsidian, or delete the note.",
 		"issue.misnamed":
-			"A memory note has a file name that does not match its memory ID: {subject}.",
+			"A memory note has a file name that does not match its memory ID, so agents do not get it: {subject}. Give the file the name of its memory ID in Obsidian.",
 		"issue.duplicate":
-			"A memory note repeats another memory, so agents do not get it: {subject}.",
+			"A memory note repeats another memory, so agents do not get it: {subject}. Delete this note in Obsidian, or change its text.",
 		"issue.unbound":
-			"A file in a memory folder is not a memory of the service: {subject}.",
+			"A file in a memory folder is not a memory of the service, so agents do not get it: {subject}. Move it out of the memory folder in Obsidian, or delete it.",
 		"issue.inactive":
-			"A file is in the place of a memory that is no longer in use: {subject}.",
+			"A file is in the place of a memory that is no longer in use, and agents do not get it: {subject}. Move it out of the memory folder in Obsidian, or delete it.",
 		"issue.index_debt":
-			"A memory is not yet ready for the search by meaning, so agents find it by its words only: {subject}.",
+			"A memory is not yet ready for the search by meaning, so agents find it by its words only: {subject}. This problem closes after the next change to that memory.",
 		"issue.projection_error":
-			"The service could not process a change to {subject}.",
+			"The service could not process a change to {subject}. It tries again by itself.",
 		"issue.configuration":
-			"The service is not set up for the search by meaning ({subject}).",
+			"The service has no value for the setting {subject}, so it records no memory. Set this value in the configuration of the service.",
 		"issue.issue_overflow":
 			"More problems are open than the service records. Correct the problems of this list first.",
 
 		// Memory records
 		"records.title": "Memories",
-		"records.back": "Memory",
 		"records.count.one": "{label}: {count} memory, newest first.",
 		"records.count.other": "{label}: {count} memories, newest first.",
 		"records.reads": "This text is what an agent reads.",
@@ -705,7 +683,6 @@ export const TEXTS = defineCatalog(
 			"Agents do not get {count} more memories. The problems on the Memory page say why.",
 		"records.empty": "No memories.",
 		"records.column.memory": "Memory",
-		"records.column.kind": "Kind",
 		"records.column.learned": "Learned",
 		"records.column.writer": "Last saved by",
 		"records.column.id": "Memory ID",
@@ -744,10 +721,8 @@ export const TEXTS = defineCatalog(
 		"records.deleted.other": "Deleted {count} memories.",
 
 		// Memory import
-		"import.title": "Import",
-		"import.preview.title": "Preview import",
-		"import.more": "{count} more to review.",
-		"import.empty": "No items to review.",
+		"import.more": "{count} more imported items.",
+		"import.empty": "No imported items.",
 		"import.meta":
 			"{kind} · From: {origin} · The agent suggests: {hint} · Client: {client} · Expires: {time}",
 		"import.destination": "Destination",
@@ -768,11 +743,11 @@ export const TEXTS = defineCatalog(
 		"import.effect.discarded":
 			"The item is deleted. It does not become a memory.",
 		"import.effect.duplicate":
-			"Already a memory. Only the item leaves this list.",
+			"Already a memory. The item is not published again. It only leaves this list.",
 		"import.effect.retired":
-			"This memory was in use before and is not now. Only the item leaves this list.",
+			"This memory was in use before and is not now. The item is not published. It only leaves this list.",
 		"import.confirmGeneral":
-			"I approve the publication to general memory, which each agent reads in all projects.",
+			"I approve the publication to general memory. Agents with permission to read memories find these memories in each project.",
 		"import.confirm": "Confirm import",
 		"import.back": "Change the selection",
 		"import.published":
@@ -830,9 +805,10 @@ export const TEXTS = defineCatalog(
 		"backups.kind.export_no_database_space":
 			"The database had no room to prepare the backup. Delete files that you do not need.",
 		"backups.kind.unknown": "The service gave no cause.",
-		"memory.role.recall": "Reads memories",
+		"memory.role.recall": "Reads memories. It cannot save them.",
 		"memory.role.adapter": "Reads and saves memories",
-		"memory.role.importer": "Imports memories",
+		"memory.role.importer":
+			"Imports memories only. It cannot read or save them, and the two switches do not change that.",
 		"memory.kind.decision": "Decision",
 		"memory.kind.convention": "Convention",
 		"memory.kind.incident": "Incident",
@@ -844,7 +820,7 @@ export const TEXTS = defineCatalog(
 		"import.review.changed":
 			"The items changed after this preview opened. Go back to the list, examine it, then select again.",
 		"clients.remove.changed":
-			"The accesses of this client changed after this confirmation opened. Close this window and examine the client again.",
+			"The permissions of this client changed after this confirmation opened. Close this window and examine the client again.",
 		"memory.budget.invalid":
 			"Write a whole number from 0 through 1000000 in each field. An empty field is not zero.",
 		"memory.budget.order":
@@ -902,7 +878,6 @@ export const TEXTS = defineCatalog(
 			"The filter “{field}” holds characters that do not show: {value}",
 		"activity.filter.refused":
 			"The service did not accept these filters. Change a filter.",
-		"activity.detail.more": "Details",
 		"activity.diff.ending.added":
 			"The new text ends with a line break. The old text did not.",
 		"activity.diff.ending.removed":
@@ -924,11 +899,9 @@ export const TEXTS = defineCatalog(
 		"activity.detail.title": "Change {seq}",
 		"activity.detail.facts": "Details of the change",
 		"activity.detail.revision": "Version",
-		"activity.detail.size": "Size",
 		"activity.detail.kind": "Content",
 		"activity.kind.text": "Text",
 		"activity.kind.blob": "Attachment or large note",
-		"activity.detail.clientId": "Client ID",
 		"activity.detail.sequence": "Change number",
 		"activity.detail.notKept": "Not kept",
 		"activity.detail.gone":
@@ -1032,24 +1005,36 @@ export const TEXTS = defineCatalog(
 		"measure.diag.sampleSpan.help":
 			"The time of the oldest and of the newest response time that the service kept.",
 		"measure.diag.isolate.help":
-			"The service runs as one or more copies. The numbers below are of the copy that answered this page. They start again when that copy restarts. (Technical name: Worker isolate.)",
+			"The service runs as one or more instances. The numbers below are of the instance that answered this page. They start again when that instance restarts. (Technical name: Worker isolate.)",
 		"measure.diag.slots.help":
-			"How many reads of your vault this copy does at one time, and how many more it can start now. (Technical name: read slots.)",
+			"How many reads of your vault this instance does at one time, and how many more it can start now. (Technical name: read slots.)",
 		"measure.diag.deadline.help":
 			"The longest time that one read can use its place. After this time, the place is free for another read.",
 		"measure.diag.expired.help":
-			"How many reads used all of that time since this copy started. A number that grows shows slow reads.",
+			"How many reads used all of that time since this instance started. A number that grows shows slow reads.",
 		"measure.diag.leases.help":
 			"Reads that started and did not yet end, by their origin: the plugin or the agents. (Technical name: REST and MCP leases.)",
 		"measure.diag.oldest.help":
-			"The read of the plugin that started first and did not yet end, with its address in the service and its age.",
+			"The read of the plugin that started first and did not yet end, with its route in the service and its age.",
 		"measure.diag.bytes.help":
-			"Working memory that this copy holds for the reads in progress. This is not the memory of your agents.",
+			"Working memory that this instance holds for the requests in progress. The first number is for the reads of the plugin. The second number is shared by the requests of agents and by writes. This is not the memory of your agents.",
 		"measure.diag.reclaimed.help":
-			"Reads that did not end in the longest time plus this extra time. The service then released their working memory.",
+			"Reads that did not end in the longest time plus this extra time. The service released the working memory that it held for them. It did not stop these reads.",
 		"common.minutes": "{value} min",
 		"common.hours": "{value} h",
 		"measure.short.p95": "Response time",
+		"error.import_capacity.database":
+			"The import stopped: the database of your vault is full. Nothing changed.",
+		"error.import_capacity.vault_files":
+			"The import stopped: the vault is at its file limit. Nothing changed.",
+		"error.import_capacity.pilot_files":
+			"The import stopped: the memory folder is at its file limit. Nothing changed.",
+		"error.import_capacity.active_entries":
+			"The import stopped: the project is at its limit of memories. Nothing changed. Delete memories that you do not need, or select fewer items.",
+		"error.import_capacity.note_bytes":
+			"The import stopped: one item is too large to be a memory. Nothing changed. Discard that item, then try again.",
+		"common.days": "{value} d",
+		"common.daysHours": "{days} d {hours} h",
 	},
 	{
 		es: {
@@ -1133,7 +1118,7 @@ export const TEXTS = defineCatalog(
 			"error.invalid_client_name": "Escribe un nombre de 1 a 80 caracteres.",
 			"error.client_not_found": "El cliente ya no existe.",
 			"error.client_removal_blocked":
-				"Todavía no puedes eliminar este cliente. Tiene acceso, o el retiro de su acceso no está completo. Primero elige Retirar acceso.",
+				"Todavía no puedes eliminar este cliente. Tiene un permiso activo, o el retiro de su acceso no está completo. Primero elige Retirar acceso.",
 			"error.oauth_cleanup_unavailable":
 				"El servicio no pudo retirar el acceso ahora. El cliente todavía tiene acceso. Inténtalo de nuevo en un momento.",
 			"error.invalid_action":
@@ -1143,16 +1128,16 @@ export const TEXTS = defineCatalog(
 			"error.confirm_zero_required":
 				"Confirma el límite cero. Con cero, los agentes encuentran los recuerdos solo por sus palabras.",
 			"error.alias_gone":
-				"Esta dirección ya no está activa. Examina el proyecto otra vez.",
+				"Esta dirección de repositorio ya no está activa. Examina el proyecto otra vez.",
 			"error.project_gone": "El proyecto ya no existe.",
 			"error.grant_gone":
-				"Este acceso ya no existe. Examina la lista otra vez.",
+				"Este permiso ya no existe. Examina la lista otra vez.",
 			"error.conflict_gone":
 				"El conflicto ya no está abierto. Examina la lista otra vez.",
 			"error.memory_state_unavailable":
 				"El servicio no pudo leer el estado de la memoria de agentes. Inténtalo de nuevo en un momento.",
 			"error.project_in_use":
-				"No puedes eliminar este proyecto ahora. Un agente tiene acceso a él, o tiene un conflicto abierto, o tiene recuerdos. Primero retira el acceso de sus agentes y resuelve sus conflictos. Todavía no puedes eliminar un proyecto que tiene recuerdos.",
+				"No puedes eliminar este proyecto ahora. Un agente tiene un permiso para él, o tiene un conflicto abierto, o tiene o tuvo recuerdos. Retira el acceso de sus agentes y resuelve sus conflictos, e inténtalo de nuevo. No puedes eliminar un proyecto que tiene o tuvo recuerdos: suspéndelo.",
 			"error.stale_revision":
 				"El estado de la memoria de agentes cambió. Examínalo e inténtalo de nuevo.",
 			"error.invalid_selection": "Selecciona de 1 a 64 recuerdos.",
@@ -1171,21 +1156,19 @@ export const TEXTS = defineCatalog(
 			"error.import_changed":
 				"La selección cambió, venció o ya se procesó. Examina la lista actual.",
 			"error.import_capacity":
-				"La importación se detuvo en el límite {limit}. Nada cambió.",
+				"La importación se detuvo en un límite del servicio. Nada cambió.",
 			"error.blob_gc_unavailable":
 				"La limpieza no está disponible ahora. Los archivos seleccionados siguen seleccionados. Inténtalo de nuevo en un momento.",
 			"error.offline":
 				"No tienes conexión. Nada cambió. Inténtalo de nuevo cuando tengas conexión.",
 			"error.unexpected":
 				"La consola no entendió la respuesta del servicio. Recarga la página.",
-
-			"overview.title": "Resumen",
 			"overview.attention": "Requiere atención",
 			"overview.attention.none": "Nada requiere atención.",
 			"overview.attention.cleanup.one":
-				"El retiro de {count} acceso no está completo. Abre Clientes y elige Retirar acceso otra vez.",
+				"El retiro de {count} permiso no está completo. Abre Clientes y elige Retirar acceso otra vez.",
 			"overview.attention.cleanup.other":
-				"El retiro de {count} accesos no está completo. Abre Clientes y elige Retirar acceso otra vez.",
+				"El retiro de {count} permisos no está completo. Abre Clientes y elige Retirar acceso otra vez.",
 			"overview.attention.issues.one":
 				"La memoria de agentes tiene {count} problema. Abre Memoria y luego Salud para leerlo.",
 			"overview.attention.issues.other":
@@ -1195,9 +1178,9 @@ export const TEXTS = defineCatalog(
 			"overview.attention.conflicts.other":
 				"{count} recuerdos tienen dos versiones. Compáralas en Obsidian y luego marca cada conflicto como resuelto en Memoria.",
 			"overview.attention.imports.one":
-				"{count} recuerdo importado te espera. Publícalo o descártalo en Memoria.",
+				"{count} elemento importado espera que lo revises. Publícalo o descártalo en Memoria.",
 			"overview.attention.imports.other":
-				"{count} recuerdos importados te esperan. Publica o descarta cada uno en Memoria.",
+				"{count} elementos importados esperan que los revises. Publica o descarta cada uno en Memoria.",
 			"overview.attention.review": "Revisar",
 			"overview.devices": "Dispositivos",
 			"overview.devices.empty":
@@ -1218,34 +1201,30 @@ export const TEXTS = defineCatalog(
 			"clients.title": "Clientes conectados",
 			"clients.lead":
 				"Un cliente es un dispositivo, un agente o una aplicación que conectaste a tu bóveda. Aquí le retiras el acceso o lo eliminas.",
-			"clients.total.active": "Accesos activos",
-			"clients.total.revoked": "Accesos retirados",
+			"clients.total.active": "Permisos activos",
+			"clients.total.revoked": "Permisos retirados",
 			"clients.total.cleanup": "Retiro incompleto",
 			"clients.total.active.short": "Activos",
 			"clients.total.revoked.short": "Retirados",
 			"clients.total.cleanup.short": "Incompletos",
 			"clients.help.active":
-				"Un acceso es el permiso que le diste a un cliente en la página de consentimiento. Mientras un acceso está activo, el cliente puede leer y cambiar tu bóveda. Elige Retirar acceso para detenerlo. (Nombre técnico: grant.)",
+				"Un permiso es lo que le aprobaste a un cliente en la página de consentimiento. Mientras un permiso está activo, el cliente puede leer y cambiar tu bóveda. Elige Retirar acceso para retirar todos los permisos de un cliente. (Nombre técnico: grant.)",
 			"clients.help.revoked":
-				"Un acceso que retiraste. El cliente ya no puede usarlo. La lista lo conserva como historial.",
+				"Un permiso que retiraste. El servicio rechaza cada solicitud que lo usa. La lista lo conserva como historial.",
 			"clients.help.cleanup":
-				"Retiraste estos accesos y el cliente ya no puede usarlos. Pero el servicio aún no eliminó sus claves de inicio de sesión (tokens). Elige Retirar acceso otra vez en ese cliente para eliminarlas. Solo después puedes eliminar el cliente.",
-			"clients.row.grants.one": "{count} acceso activo",
-			"clients.row.grants.other": "{count} accesos activos",
+				"Retiraste estos permisos, pero el servicio no pudo confirmar que su sistema de inicio de sesión los retiró. Elige Retirar acceso otra vez en ese cliente. Solo puedes eliminar el cliente cuando el retiro esté completo.",
+			"clients.row.grants.one": "{count} permiso activo",
+			"clients.row.grants.other": "{count} permisos activos",
 			"clients.column.client": "Cliente",
 			"clients.column.kind": "Tipo",
-			"clients.column.grants": "Accesos activos",
-			"clients.state.none": "Sin acceso",
+			"clients.state.none": "Sin permiso",
 			"clients.footnote":
-				"Los números incluyen accesos antiguos que el historial conserva. Un acceso activo es un permiso que no retiraste. No indica que el cliente esté conectado ahora.",
+				"Los números incluyen permisos antiguos que el historial conserva. Un permiso activo es uno que no retiraste. No indica que el cliente esté conectado ahora.",
 			"clients.empty": "No hay clientes conectados.",
 			"clients.unknown": "Cliente desconocido",
 			"clients.unknown.body":
-				"La lista de clientes no tiene este cliente. Abajo están sus accesos que el historial conserva.",
+				"La lista de clientes no tiene este cliente. Abajo están sus permisos que el historial conserva.",
 			"clients.fact.id": "ID del cliente",
-			"clients.fact.kind": "Tipo",
-			"clients.fact.active": "Accesos activos",
-			"clients.fact.cleanup": "Retiro incompleto",
 			"clients.fact.created": "Registrado",
 			"clients.fact.lastSeen": "Última actividad",
 			"clients.rename": "Cambiar nombre",
@@ -1255,11 +1234,11 @@ export const TEXTS = defineCatalog(
 			"clients.revoke": "Retirar acceso",
 			"clients.revoke.title": "¿Retirar el acceso de {name}?",
 			"clients.revoke.body":
-				"El cliente ya no puede leer ni cambiar tu bóveda. Para conectarse otra vez, el cliente debe pedir acceso y tú debes aprobarlo.",
+				"Esto retira todos los permisos actuales de este cliente. El cliente ya no puede leer ni cambiar tu bóveda. Para conectarse otra vez, el cliente debe pedir acceso y tú debes aprobarlo.",
 			"clients.revoke.confirm": "Confirmar: retirar acceso",
 			"clients.revoke.done": "Acceso retirado.",
 			"clients.revoke.retry":
-				"El retiro del acceso no está completo: el servicio no eliminó las claves de inicio de sesión de este cliente. Elige Retirar acceso para intentarlo de nuevo.",
+				"El retiro del acceso no está completo: el servicio no pudo confirmar que su sistema de inicio de sesión retiró los permisos de este cliente. Elige Retirar acceso para intentarlo de nuevo.",
 			"clients.remove": "Eliminar cliente",
 			"clients.remove.title": "¿Eliminar el cliente {name}?",
 			"clients.remove.body":
@@ -1268,18 +1247,16 @@ export const TEXTS = defineCatalog(
 			"clients.remove.blocked":
 				"Todavía no puedes eliminar este cliente. Elige Retirar acceso otra vez para completar el retiro.",
 			"clients.remove.done": "Cliente eliminado.",
-			"grants.title": "Accesos de este cliente",
-			"grants.column.grant": "Acceso",
+			"grants.title": "Permisos de este cliente",
+			"grants.column.grant": "Permiso",
 			"grants.column.granted": "Aprobado",
 			"grants.column.cleanup": "Retiro",
 			"grants.cleanup.pending": "Incompleto",
 			"grants.cleanup.complete": "Completo",
 			"grants.cleanup.none": "No retirado",
-			"grants.empty": "Sin accesos.",
-
-			"backups.title": "Copias de seguridad",
+			"grants.empty": "Sin permisos.",
 			"backups.lead":
-				"El servicio crea una copia de seguridad de tu bóveda cada hora y conserva cada copia 15 días.",
+				"El servicio inicia una copia de seguridad de tu bóveda cada hora. Puedes descargar cada copia completa durante 15 días.",
 			"backups.create": "Crear una copia ahora",
 			"backups.started": "La copia comenzó. La lista muestra su progreso.",
 			"backups.failedNow": "La copia falló. {kind}",
@@ -1291,12 +1268,10 @@ export const TEXTS = defineCatalog(
 			"backups.retained.one": "{count} copia",
 			"backups.retained.other": "{count} copias",
 			"backups.help.next":
-				"El servicio crea una copia al inicio de cada hora, en UTC.",
+				"El servicio inicia una copia al inicio de cada hora, en UTC. No inicia ninguna mientras otra copia está en curso.",
 			"backups.help.retained":
-				"Las copias que puedes descargar ahora, y su tamaño. El almacenamiento elimina el archivo de una copia después de 15 días. Esa copia sigue en la lista con el estado «Archivo eliminado», y este número no la cuenta.",
-			"backups.completed": "Historial",
+				"Las copias que puedes descargar ahora, y su tamaño. Una copia tiene descarga durante 15 días después de completarse. Una copia más antigua sigue en la lista con el estado «Vencida», y este número no la cuenta.",
 			"backups.column.created": "Creada",
-			"backups.column.state": "Estado",
 			"backups.column.duration": "Duración",
 			"backups.column.size": "Tamaño",
 			"backups.column.download": "Descarga",
@@ -1306,7 +1281,7 @@ export const TEXTS = defineCatalog(
 			"backups.state.in_progress": "En curso",
 			"backups.state.complete": "Completa",
 			"backups.state.failed": "Fallida",
-			"backups.state.removed": "Archivo eliminado",
+			"backups.state.removed": "Vencida",
 			"backups.progress": "{done} de {total} archivos",
 			"backups.progress.label": "Progreso de la copia de {time}",
 			"backups.of": "{done} de {total}",
@@ -1317,14 +1292,12 @@ export const TEXTS = defineCatalog(
 			"backups.detail.data": "Datos",
 			"backups.detail.reason": "Por qué falló",
 			"backups.detail.removed":
-				"El almacenamiento eliminó el archivo de esta copia después de 15 días. No tiene descarga.",
+				"Esta copia tiene más de 15 días. No tiene descarga.",
 			"backups.attention.stale":
-				"La copia completa más reciente es de {age}. El servicio debe completar una cada hora. Elige Crear una copia ahora. Si esa copia falla, lee su causa en la lista.",
+				"La copia completa más reciente es de {age}. El servicio inicia una cada hora. Elige Crear una copia ahora. Si esa copia falla, lee su causa en la lista.",
 			"backups.attention.none":
 				"Ninguna copia está completa. Elige Crear una copia ahora.",
 			"backups.attention.failed": "La última copia falló {age}. {kind}",
-
-			"storage.title": "Almacenamiento",
 			"storage.lead":
 				"Mira qué ocupa espacio y libera el espacio de los archivos que nada usa.",
 			"storage.free.value": "{bytes} por liberar",
@@ -1349,9 +1322,9 @@ export const TEXTS = defineCatalog(
 			"storage.run.freed.one": "Liberados {freed} de {count} archivo",
 			"storage.run.freed.other": "Liberados {freed} de {count} archivos",
 			"storage.run.self":
-				"El servicio continúa esta limpieza solo. Puedes salir de esta página.",
+				"La limpieza continúa automáticamente. Puedes salir de esta página.",
 			"storage.run.retry":
-				"Un paso falló. El servicio lo intenta de nuevo solo.",
+				"Un paso falló. El servicio lo intenta de nuevo automáticamente.",
 			"storage.stopped.title": "Limpieza detenida",
 			"storage.stopped.body":
 				"El servicio no sabe si su última eliminación terminó. Para proteger tus archivos, no elimina nada más. Tus notas no cambian. Desde esta página no se puede iniciar otra limpieza.",
@@ -1360,19 +1333,14 @@ export const TEXTS = defineCatalog(
 			"storage.stopped.uploads.other":
 				"Hasta que este estado se resuelva, el servicio rechaza la subida de un adjunto con el mismo contenido que uno de los {count} archivos que la limpieza seleccionó. Las demás subidas funcionan.",
 			"storage.usage": "Qué ocupa espacio",
-			"storage.usage.notes": "Notas e historial",
 			"storage.usage.notes.help":
 				"La base de datos del servicio: el texto de tus notas, sus versiones guardadas, el historial de actividad y los demás registros del servicio. En el límite, el servicio no acepta contenido nuevo.",
-			"storage.usage.attachments": "Adjuntos",
 			"storage.usage.attachments.help":
 				"Imágenes, archivos PDF y otros archivos que una nota o una versión guardada usa. No tienen límite. Por encima del nivel de aviso, el servicio te dice que el uso es alto.",
-			"storage.usage.backups": "Copias de seguridad",
 			"storage.usage.backups.help":
-				"Las copias que puedes descargar ahora. El almacenamiento elimina una copia después de 15 días, y este número no la cuenta. La limpieza nunca elimina una copia de seguridad.",
+				"Las copias que puedes descargar ahora. Una copia tiene descarga durante 15 días, y este número no cuenta una copia más antigua. La limpieza nunca elimina una copia de seguridad.",
 			"storage.usage.limit": "de {limit} de límite",
 			"storage.usage.warning": "de {limit} de nivel de aviso",
-			"storage.usage.backups.one": "{count} copia",
-			"storage.usage.backups.other": "{count} copias",
 			"storage.confirm.title": "¿Liberar {bytes}?",
 			"storage.confirm.removes.one":
 				"Esto elimina {count} archivo que ninguna nota y ninguna versión guardada usa.",
@@ -1388,7 +1356,7 @@ export const TEXTS = defineCatalog(
 			"storage.details": "Detalles",
 			"storage.details.selected": "Archivos seleccionados para eliminar",
 			"storage.details.selected.value": "{count} ({bytes})",
-			"storage.details.request": "Eliminación en curso",
+			"storage.details.request": "Eliminación",
 			"storage.delete.idle": "Ninguna",
 			"storage.delete.active": "En curso",
 			"storage.delete.unknown": "Resultado desconocido",
@@ -1422,13 +1390,13 @@ export const TEXTS = defineCatalog(
 			"measure.mcp": "Solicitudes de agentes",
 			"measure.p95": "Tiempo de respuesta de la sincronización",
 			"measure.p95.help":
-				"Qué tan rápido responde el servicio al plugin cuando pide cambios. De cada 100 respuestas de este día UTC, 95 estuvieron listas en este tiempo o menos. El tiempo empieza cuando llega la solicitud y termina cuando empieza la respuesta. No incluye la descarga ni el trabajo del plugin. (Nombre técnico: p95 del feed.)",
+				"Qué tan rápido responde el servicio al plugin cuando pide cambios. El servicio conserva un número limitado de tiempos de respuesta por cada día UTC. De cada 100 que conservó, 95 fueron este tiempo o menos. El tiempo empieza cuando llega la solicitud y termina cuando empieza la respuesta. No incluye la descarga ni el trabajo del plugin. (Nombre técnico: p95 del feed.)",
 			"measure.slots": "Lecturas en curso",
 			"measure.slots.value": "{held} de {limit}",
 			"measure.slots.label": "{held} de {limit} lecturas en curso",
 			"measure.slots.unknown": "No se conoce el número de lecturas en curso",
 			"measure.slots.help":
-				"Lecturas de tu bóveda que el servicio hace ahora, del máximo que hace a la vez. El número es de la copia del servicio que respondió esta página. Otra copia tiene su propio número. (Nombre técnico: ranuras de lectura.)",
+				"Lecturas de tu bóveda que el servicio hace ahora, del máximo que hace a la vez. El número es de la instancia del servicio que respondió esta página. Otra instancia tiene su propio número. (Nombre técnico: ranuras de lectura.)",
 			"measure.history": "Historial",
 			"measure.range": "Rango",
 			"measure.range.24h": "24 horas",
@@ -1488,7 +1456,6 @@ export const TEXTS = defineCatalog(
 			"measure.chart.clients.failed": "Los conteos por cliente no cargaron.",
 			"measure.clients.unnamed": "Otros clientes",
 			"measure.clients.split": "Plugin {rest} · Agentes {mcp}",
-			"measure.storage": "Almacenamiento",
 			"measure.storage.of": "{value} de {limit}",
 			"measure.database": "Notas e historial",
 			"measure.database.help":
@@ -1500,22 +1467,19 @@ export const TEXTS = defineCatalog(
 				"Tamaño de los adjuntos que usa una nota o una versión guardada. Cada adjunto cuenta una vez. No es el tamaño de todo el almacenamiento de archivos. El servicio no tiene un límite para él.",
 			"measure.unknownReason": "Desconocido ({reason})",
 			"measure.clients": "Clientes del día UTC",
-			"measure.column.client": "Cliente",
 			"measure.column.total": "Total",
 			"measure.column.lastFeed": "Última sincronización",
 			"measure.column.interval": "Tiempo entre sincronizaciones",
 			"measure.interval.help":
 				"El tiempo más corto entre dos solicitudes de sincronización de este cliente en este día UTC fue {min}. El más largo fue {max}.",
 			"measure.interval.subject": "{column}, {client}",
-			"measure.lastFeed.short": "última solicitud",
-			"measure.interval.unknown": "Desconocido",
+			"measure.lastFeed.short": "última sincronización",
 			"measure.interval.unknown.help":
 				"El servicio necesita dos solicitudes de sincronización de este cliente en este día UTC para calcular este tiempo.",
 			"measure.interval.outOfOrder":
 				"Algunas solicitudes de sincronización de este cliente llegaron fuera de orden, así que el servicio no puede calcular este tiempo.",
 			"measure.clients.empty":
 				"Ningún cliente tiene solicitudes registradas en este día UTC. Eso no significa cero solicitudes.",
-			"measure.clients.link": "Clientes conectados",
 			"measure.diag": "Diagnóstico",
 			"measure.diag.span": "{from} a {to}",
 			"measure.diag.window": "Día",
@@ -1530,7 +1494,7 @@ export const TEXTS = defineCatalog(
 				"El límite diario quitó tiempos de respuesta anteriores.",
 			"measure.samples.open": "El límite diario no quitó tiempos de respuesta.",
 			"measure.diag.sampleSpan": "Primer y último tiempo de respuesta",
-			"measure.diag.isolate": "Copia del servicio",
+			"measure.diag.isolate": "Instancia del servicio",
 			"measure.diag.slots": "Lecturas a la vez",
 			"measure.diag.slots.value":
 				"{active} en uso, {available} libres, límite {limit}",
@@ -1541,17 +1505,17 @@ export const TEXTS = defineCatalog(
 			"measure.diag.oldest": "Lectura más antigua del plugin",
 			"measure.diag.oldest.value": "{route}, {age}",
 			"measure.diag.none": "Ninguna",
-			"measure.diag.bytes": "Memoria reservada para lecturas",
-			"measure.diag.bytes.value": "Plugin {rest}, compartida {shared}",
+			"measure.diag.bytes": "Memoria de trabajo en reserva",
+			"measure.diag.bytes.value":
+				"Lecturas del plugin {rest}, otras solicitudes {shared}",
 			"measure.diag.reclaimed":
-				"Lecturas detenidas tras {grace} de tiempo extra",
+				"Lecturas tardías con memoria liberada ({grace} de tiempo extra)",
 			"measure.json": "Datos sin procesar (JSON)",
 			"measure.view": "Vista",
 			"measure.view.charts": "Gráficas",
 			"measure.view.table": "Tabla",
 			"measure.table": "Historial por hora",
 			"measure.table.hour": "Hora",
-			"measure.table.clients": "Clientes",
 			"measure.table.clients.count.one": "{count} cliente",
 			"measure.table.clients.count.other": "{count} clientes",
 			"measure.table.clients.more": "{count} o más",
@@ -1583,8 +1547,6 @@ export const TEXTS = defineCatalog(
 			"measure.table.bucket.first": "Hasta {to}",
 			"measure.table.bucket.middle": "Más de {from}, hasta {to}",
 			"measure.table.bucket.last": "Más de {from}",
-
-			"memory.title": "Memoria",
 			"memory.lead":
 				"Lo que recuerdan tus agentes: los proyectos, los agentes que tienen acceso y los límites.",
 			"memory.tabs": "Secciones de la memoria",
@@ -1599,31 +1561,31 @@ export const TEXTS = defineCatalog(
 				"La importación trae a Vaultwire los recuerdos de otra herramienta. Un agente deja cada recuerdo en una lista de un proyecto. Los agentes no leen los elementos de esa lista. Abre un proyecto para examinar sus elementos y luego publica o descarta cada uno.",
 			"memory.import.arrive":
 				"Para importar, pide a un agente que tenga el plugin de memoria de Vaultwire que importe la memoria de otra herramienta. Sus elementos te esperan aquí. Un elemento que no publicas vence.",
-			"memory.import.row.one": "{count} elemento por revisar",
-			"memory.import.row.other": "{count} elementos por revisar",
-			"memory.staged": "Elementos importados por revisar",
-			"memory.staged.short": "Por revisar",
+			"memory.import.row.one": "{count} elemento importado",
+			"memory.import.row.other": "{count} elementos importados",
+			"memory.staged": "Elementos importados",
+			"memory.staged.short": "Importados",
 			"memory.totals": "Totales de la memoria",
 			"memory.help.alias":
-				"Una dirección es donde está un repositorio, por ejemplo github.com/tu/notas. Un proyecto puede tener más de una, por ejemplo después de cambiar el nombre del repositorio. Los agentes encuentran el proyecto por cada dirección activa. (Nombre técnico: alias.)",
+				"Una dirección de repositorio es donde está un repositorio, por ejemplo github.com/tu/notas. Un proyecto puede tener más de una, por ejemplo después de cambiar el nombre del repositorio. Los agentes encuentran el proyecto por cada dirección de repositorio activa. (Nombre técnico: alias.)",
 			"memory.help.staged":
 				"Un recuerdo que un agente trajo de otra herramienta y que te espera. Todavía no es memoria: los agentes no lo leen hasta que lo publicas. (Nombre técnico: elemento staged.)",
 			"memory.help.general":
-				"La memoria general guarda lo que aplica a todos tus proyectos. Cada agente con acceso a la memoria la lee, en cualquier proyecto.",
-			"memory.search": "Buscar por proyecto o dirección",
+				"La memoria general guarda lo que aplica a todos tus proyectos. Los agentes con permiso para leer recuerdos encuentran estos recuerdos en cada proyecto.",
+			"memory.search": "Buscar por proyecto o dirección de repositorio",
 			"memory.search.none": "Ningún proyecto coincide con esta búsqueda.",
 			"memory.search.count": "La lista muestra {shown} de {total} proyectos.",
 			"memory.row.actions": "Acciones: {path}",
-			"memory.row.aliases.one": "{count} dirección",
-			"memory.row.aliases.other": "{count} direcciones",
-			"memory.row.grants.one": "{count} acceso de agentes",
-			"memory.row.grants.other": "{count} accesos de agentes",
+			"memory.row.aliases.one": "{count} dirección de repositorio",
+			"memory.row.aliases.other": "{count} direcciones de repositorio",
+			"memory.row.grants.one": "{count} permiso de agentes",
+			"memory.row.grants.other": "{count} permisos de agentes",
 			"memory.projects.note":
 				"Un proyecto es la memoria de un repositorio. Mientras un proyecto está suspendido, sus agentes no pueden leer ni guardar sus recuerdos.",
 			"memory.projects.empty": "No hay proyectos de memoria.",
 			"memory.column.project": "Proyecto",
-			"memory.column.grants": "Accesos de agentes",
-			"memory.column.aliases": "Direcciones",
+			"memory.column.grants": "Permisos de agentes",
+			"memory.column.aliases": "Direcciones de repositorio",
 			"memory.state.active": "Activo",
 			"memory.state.suspended": "Suspendido",
 			"memory.state.withdrawn": "Retirada",
@@ -1634,34 +1596,31 @@ export const TEXTS = defineCatalog(
 			"memory.delete": "Eliminar proyecto",
 			"memory.delete.title": "¿Eliminar el proyecto {path}?",
 			"memory.delete.body":
-				"Esto elimina {path} y sus direcciones. No puedes deshacer esto.",
+				"Esto elimina {path}, sus direcciones de repositorio y sus elementos importados que aún no revisaste. No puedes deshacer esto.",
 			"memory.delete.confirm": "Confirmar: eliminar proyecto",
 			"memory.delete.done": "Proyecto eliminado.",
-			"memory.withdraw.label": "Retirar dirección {alias}",
-			"memory.withdraw.title": "¿Retirar la dirección {alias}?",
+			"memory.withdraw.label": "Retirar dirección de repositorio {alias}",
+			"memory.withdraw.title": "¿Retirar la dirección de repositorio {alias}?",
 			"memory.withdraw.body":
-				"Los agentes ya no encuentran {path} por {alias}. Un agente que obtuvo su acceso por esta dirección pierde ese acceso.",
-			"memory.withdraw.confirm": "Confirmar: retirar dirección",
-			"memory.withdraw.done": "Dirección retirada.",
+				"Los agentes ya no encuentran {path} por {alias}. Un agente que obtuvo su permiso por esta dirección de repositorio pierde ese permiso.",
+			"memory.withdraw.confirm": "Confirmar: retirar dirección de repositorio",
+			"memory.withdraw.done": "Dirección de repositorio retirada.",
 			"memory.machines.note":
-				"Cada fila es un acceso de un agente a la memoria. Retira el acceso de un agente que ya no uses.",
-			"memory.machines.empty": "Ningún agente tiene acceso a la memoria.",
-			"memory.column.client": "Cliente",
+				"Cada fila es un permiso de un agente para usar la memoria. Retira el acceso de un agente que ya no uses.",
+			"memory.machines.empty":
+				"Ningún agente tiene permiso para usar la memoria.",
 			"memory.column.role": "Qué hace",
 			"memory.column.lastUsed": "Último uso",
-			"memory.column.capture": "Puede guardar",
-			"memory.column.recall": "Puede leer",
+			"memory.column.capture": "Permitir guardar",
+			"memory.column.recall": "Permitir leer",
 			"memory.noProject": "Sin proyecto",
-			"memory.created": "Acceso aprobado: {time}",
-			"memory.switch.capture": "{name} puede guardar recuerdos",
-			"memory.switch.recall": "{name} puede leer recuerdos",
+			"memory.created": "Permiso aprobado: {time}",
+			"memory.switch.capture": "Permitir que {name} guarde recuerdos",
+			"memory.switch.recall": "Permitir que {name} lea recuerdos",
 			"memory.switch.done": "El permiso cambió.",
 			"memory.revoke.label": "Retirar acceso de {name}",
-			"memory.revoke.title": "¿Retirar el acceso de {name}?",
 			"memory.revoke.body":
-				"{name} pierde todo su acceso: a la memoria de agentes y a tu bóveda. Para conectarse otra vez, debe pedir acceso y tú debes aprobarlo.",
-			"memory.revoke.confirm": "Confirmar: retirar acceso",
-			"memory.revoke.done": "Acceso retirado.",
+				"{name} pierde todos sus permisos: para la memoria de agentes y para tu bóveda. Para conectarse otra vez, debe pedir acceso y tú debes aprobarlo.",
 			"memory.recall.note":
 				"Un agente encuentra los recuerdos por su significado, no solo por sus palabras. Este límite es un límite de seguridad para las búsquedas por significado. Por encima del límite, los agentes encuentran los recuerdos solo por sus palabras.",
 			"memory.budget.default":
@@ -1671,7 +1630,7 @@ export const TEXTS = defineCatalog(
 			"memory.budget.off": "La búsqueda por significado está desactivada.",
 			"memory.use.none": "Uso: aún sin conteo.",
 			"memory.use.counts":
-				"Uso: {today} búsquedas hoy, {month} este mes. El servicio guarda {reserve} del límite mensual para su propio trabajo de reparación.",
+				"Uso: {today} búsquedas hoy, {month} este mes. El servicio también prepara los recuerdos para esta búsqueda, con los mismos límites. Guarda {reserve} de esa preparación mensual para reparaciones.",
 			"memory.budget.daily": "Búsquedas por día UTC",
 			"memory.budget.monthly": "Búsquedas por mes UTC",
 			"memory.budget.confirmZero": "Confirmar un límite cero",
@@ -1679,9 +1638,9 @@ export const TEXTS = defineCatalog(
 			"memory.budget.done": "Límite guardado.",
 			"memory.issues": "Problemas",
 			"memory.issues.note":
-				"Un problema no necesita ninguna acción tuya, salvo que su texto lo diga. El servicio cierra un problema por sí solo cuando una comprobación o un guardado posterior sale bien.",
+				"Algunos problemas se cierran solos, cuando una comprobación o un guardado posterior sale bien. Cuando un problema nombra un archivo, corrige, mueve o elimina ese archivo en Obsidian. El texto de cada problema dice qué hacer.",
 			"memory.issues.empty": "No hay problemas abiertos.",
-			"memory.issues.firstSeen": "Vista por primera vez: {time}",
+			"memory.issues.firstSeen": "Visto por primera vez: {time}",
 			"memory.conflicts": "Conflictos",
 			"memory.conflicts.note":
 				"Un conflicto es un recuerdo que tiene dos versiones: un agente lo reemplazó después de otro cambio. Las dos versiones siguen en tu bóveda. Compáralas en Obsidian y luego marca el conflicto como resuelto.",
@@ -1692,7 +1651,7 @@ export const TEXTS = defineCatalog(
 			"memory.conflicts.done": "Conflicto marcado como resuelto.",
 			"memory.quarantine": "Archivos apartados",
 			"memory.quarantine.note":
-				"Archivos en la carpeta de cuarentena de la memoria de agentes. Los agentes nunca leen estos archivos.",
+				"Archivos que están apartados de la memoria de agentes, en su propia carpeta. Los agentes nunca leen estos archivos.",
 			"memory.quarantine.empty": "No hay archivos apartados.",
 			"memory.quarantine.more":
 				"La carpeta tiene más archivos de los que muestra esta lista.",
@@ -1702,7 +1661,7 @@ export const TEXTS = defineCatalog(
 			"issue.capacity.replace":
 				"Los agentes no pueden reemplazar recuerdos en {project}: {reason}",
 			"issue.capacity.limit":
-				"Los agentes no pueden guardar recuerdos nuevos en {project}. Llegó al límite {limit}.",
+				"Los agentes no pueden guardar recuerdos nuevos en {project}. Llegó a un límite que esta consola no conoce ({limit}).",
 			"issue.capacity.database": "la base de datos de tu bóveda está llena.",
 			"issue.capacity.vault_files": "la bóveda llegó a su límite de archivos.",
 			"issue.capacity.pilot_files":
@@ -1716,30 +1675,29 @@ export const TEXTS = defineCatalog(
 			"issue.capacity.reconcile":
 				"la base de datos no tiene espacio para una reparación.",
 			"issue.oversized":
-				"Una nota de memoria es demasiado grande para leerla: {subject}.",
+				"Una nota de memoria tiene más de 4096 bytes, así que los agentes no la reciben: {subject}. Acorta la nota en Obsidian.",
 			"issue.invalid":
-				"El servicio no puede leer el formato de una nota de memoria: {subject}.",
+				"El servicio no puede leer el formato de una nota de memoria, así que los agentes no la reciben: {subject}. Corrige la nota en Obsidian, o elimínala.",
 			"issue.mismatch":
-				"Una nota de memoria tiene datos que no coinciden con los registros del servicio, así que los agentes no la reciben: {subject}.",
+				"Una nota de memoria tiene datos que no coinciden con los registros del servicio, así que los agentes no la reciben: {subject}. Restaura una versión anterior de la nota en Obsidian, o elimina la nota.",
 			"issue.misnamed":
-				"Una nota de memoria tiene un nombre de archivo que no coincide con su id. de memoria: {subject}.",
+				"Una nota de memoria tiene un nombre de archivo que no coincide con su id. de memoria, así que los agentes no la reciben: {subject}. Ponle al archivo el nombre de su id. de memoria en Obsidian.",
 			"issue.duplicate":
-				"Una nota de memoria repite otro recuerdo, así que los agentes no la reciben: {subject}.",
+				"Una nota de memoria repite otro recuerdo, así que los agentes no la reciben: {subject}. Elimina esta nota en Obsidian, o cambia su texto.",
 			"issue.unbound":
-				"Un archivo en una carpeta de memoria no es un recuerdo del servicio: {subject}.",
+				"Un archivo en una carpeta de memoria no es un recuerdo del servicio, así que los agentes no lo reciben: {subject}. Muévelo fuera de la carpeta de memoria en Obsidian, o elimínalo.",
 			"issue.inactive":
-				"Hay un archivo en el lugar de un recuerdo que ya no está en uso: {subject}.",
+				"Hay un archivo en el lugar de un recuerdo que ya no está en uso, y los agentes no lo reciben: {subject}. Muévelo fuera de la carpeta de memoria en Obsidian, o elimínalo.",
 			"issue.index_debt":
-				"Un recuerdo aún no está listo para la búsqueda por significado, así que los agentes lo encuentran solo por sus palabras: {subject}.",
+				"Un recuerdo aún no está listo para la búsqueda por significado, así que los agentes lo encuentran solo por sus palabras: {subject}. Este problema se cierra después del siguiente cambio de ese recuerdo.",
 			"issue.projection_error":
-				"El servicio no pudo procesar un cambio en {subject}.",
+				"El servicio no pudo procesar un cambio en {subject}. Lo intenta de nuevo automáticamente.",
 			"issue.configuration":
-				"El servicio no está configurado para la búsqueda por significado ({subject}).",
+				"El servicio no tiene valor para el ajuste {subject}, así que no registra ningún recuerdo. Define este valor en la configuración del servicio.",
 			"issue.issue_overflow":
 				"Hay más problemas abiertos de los que el servicio registra. Primero corrige los problemas de esta lista.",
 
 			"records.title": "Recuerdos",
-			"records.back": "Memoria",
 			"records.count.one":
 				"{label}: {count} recuerdo, el más reciente primero.",
 			"records.count.other":
@@ -1756,7 +1714,6 @@ export const TEXTS = defineCatalog(
 				"Los agentes no reciben {count} recuerdos más. Los problemas de la página Memoria explican por qué.",
 			"records.empty": "No hay recuerdos.",
 			"records.column.memory": "Recuerdo",
-			"records.column.kind": "Tipo",
 			"records.column.learned": "Aprendido",
 			"records.column.writer": "Guardado por última vez por",
 			"records.column.id": "ID del recuerdo",
@@ -1796,11 +1753,8 @@ export const TEXTS = defineCatalog(
 			"records.delete.confirm.other": "Eliminar {count} recuerdos de {label}",
 			"records.deleted.one": "Se eliminó {count} recuerdo.",
 			"records.deleted.other": "Se eliminaron {count} recuerdos.",
-
-			"import.title": "Importación",
-			"import.preview.title": "Vista previa de la importación",
-			"import.more": "{count} más por revisar.",
-			"import.empty": "No hay elementos por revisar.",
+			"import.more": "{count} elementos importados más.",
+			"import.empty": "No hay elementos importados.",
 			"import.meta":
 				"{kind} · Origen: {origin} · El agente sugiere: {hint} · Cliente: {client} · Vence: {time}",
 			"import.destination": "Destino",
@@ -1821,11 +1775,11 @@ export const TEXTS = defineCatalog(
 			"import.effect.discarded":
 				"El elemento se elimina. No pasa a ser un recuerdo.",
 			"import.effect.duplicate":
-				"Ya es un recuerdo. Solo el elemento sale de esta lista.",
+				"Ya es un recuerdo. El elemento no se publica otra vez. Solo sale de esta lista.",
 			"import.effect.retired":
-				"Este recuerdo estuvo en uso antes y ya no lo está. Solo el elemento sale de esta lista.",
+				"Este recuerdo estuvo en uso antes y ya no lo está. El elemento no se publica. Solo sale de esta lista.",
 			"import.confirmGeneral":
-				"Apruebo la publicación en la memoria general, que cada agente lee en todos los proyectos.",
+				"Apruebo la publicación en la memoria general. Los agentes con permiso para leer recuerdos encuentran estos recuerdos en cada proyecto.",
 			"import.confirm": "Confirmar la importación",
 			"import.back": "Cambiar la selección",
 			"import.published":
@@ -1884,9 +1838,10 @@ export const TEXTS = defineCatalog(
 			"backups.kind.export_no_database_space":
 				"La base de datos no tenía espacio para preparar la copia. Elimina los archivos que no necesitas.",
 			"backups.kind.unknown": "El servicio no indicó la causa.",
-			"memory.role.recall": "Lee recuerdos",
+			"memory.role.recall": "Lee recuerdos. No puede guardarlos.",
 			"memory.role.adapter": "Lee y guarda recuerdos",
-			"memory.role.importer": "Importa recuerdos",
+			"memory.role.importer":
+				"Solo importa recuerdos. No puede leerlos ni guardarlos, y los dos interruptores no cambian eso.",
 			"memory.kind.decision": "Decisión",
 			"memory.kind.convention": "Convención",
 			"memory.kind.incident": "Incidente",
@@ -1898,7 +1853,7 @@ export const TEXTS = defineCatalog(
 			"import.review.changed":
 				"Los elementos cambiaron después de abrir esta vista previa. Vuelve a la lista, examínala y selecciona otra vez.",
 			"clients.remove.changed":
-				"Los accesos de este cliente cambiaron después de abrir esta confirmación. Cierra esta ventana y examina el cliente otra vez.",
+				"Los permisos de este cliente cambiaron después de abrir esta confirmación. Cierra esta ventana y examina el cliente otra vez.",
 			"memory.budget.invalid":
 				"Escribe un número entero de 0 a 1000000 en cada campo. Un campo vacío no es cero.",
 			"memory.budget.order": "El límite diario no puede superar el mensual.",
@@ -1955,7 +1910,6 @@ export const TEXTS = defineCatalog(
 				"El filtro «{field}» contiene caracteres que no se ven: {value}",
 			"activity.filter.refused":
 				"El servicio no aceptó estos filtros. Cambia un filtro.",
-			"activity.detail.more": "Detalles",
 			"activity.diff.ending.added":
 				"El texto nuevo termina con un salto de línea. El texto anterior no.",
 			"activity.diff.ending.removed":
@@ -1977,11 +1931,9 @@ export const TEXTS = defineCatalog(
 			"activity.detail.title": "Cambio {seq}",
 			"activity.detail.facts": "Datos del cambio",
 			"activity.detail.revision": "Versión",
-			"activity.detail.size": "Tamaño",
 			"activity.detail.kind": "Contenido",
 			"activity.kind.text": "Texto",
 			"activity.kind.blob": "Adjunto o nota grande",
-			"activity.detail.clientId": "ID del cliente",
 			"activity.detail.sequence": "Número del cambio",
 			"activity.detail.notKept": "No se conserva",
 			"activity.detail.gone":
@@ -2026,7 +1978,7 @@ export const TEXTS = defineCatalog(
 			"overview.requests.sum":
 				"Últimas 24 horas: {rest} solicitudes de sincronización del plugin y {mcp} solicitudes de agentes, en las horas con datos.",
 			"overview.requests.newest":
-				"La hora más reciente con datos empieza a las {time}.",
+				"La hora más reciente con datos empieza: {time}.",
 			"form.laptop": "Computadora",
 			"form.phone": "Teléfono",
 			"form.tablet": "Tableta",
@@ -2089,24 +2041,36 @@ export const TEXTS = defineCatalog(
 			"measure.diag.sampleSpan.help":
 				"La hora del tiempo de respuesta más antiguo y del más nuevo que el servicio conservó.",
 			"measure.diag.isolate.help":
-				"El servicio funciona como una o más copias. Los números siguientes son de la copia que respondió esta página. Empiezan de nuevo cuando esa copia se reinicia. (Nombre técnico: isolate del Worker.)",
+				"El servicio funciona como una o más instancias. Los números siguientes son de la instancia que respondió esta página. Empiezan de nuevo cuando esa instancia se reinicia. (Nombre técnico: isolate del Worker.)",
 			"measure.diag.slots.help":
-				"Cuántas lecturas de tu bóveda hace esta copia a la vez, y cuántas más puede empezar ahora. (Nombre técnico: ranuras de lectura.)",
+				"Cuántas lecturas de tu bóveda hace esta instancia a la vez, y cuántas más puede empezar ahora. (Nombre técnico: ranuras de lectura.)",
 			"measure.diag.deadline.help":
 				"El tiempo máximo que una lectura puede usar su lugar. Después de este tiempo, el lugar queda libre para otra lectura.",
 			"measure.diag.expired.help":
-				"Cuántas lecturas usaron todo ese tiempo desde que esta copia empezó. Un número que crece indica lecturas lentas.",
+				"Cuántas lecturas usaron todo ese tiempo desde que esta instancia empezó. Un número que crece indica lecturas lentas.",
 			"measure.diag.leases.help":
 				"Lecturas que empezaron y aún no terminaron, por su origen: el plugin o los agentes. (Nombre técnico: leases REST y MCP.)",
 			"measure.diag.oldest.help":
-				"La lectura del plugin que empezó primero y aún no terminó, con su dirección en el servicio y su edad.",
+				"La lectura del plugin que empezó primero y aún no terminó, con su ruta en el servicio y su edad.",
 			"measure.diag.bytes.help":
-				"Memoria de trabajo que esta copia reserva para las lecturas en curso. No es la memoria de tus agentes.",
+				"Memoria de trabajo que esta instancia reserva para las solicitudes en curso. El primer número es para las lecturas del plugin. El segundo número lo comparten las solicitudes de agentes y las escrituras. No es la memoria de tus agentes.",
 			"measure.diag.reclaimed.help":
-				"Lecturas que no terminaron en el tiempo máximo más este tiempo extra. El servicio liberó entonces su memoria de trabajo.",
+				"Lecturas que no terminaron en el tiempo máximo más este tiempo extra. El servicio liberó la memoria de trabajo que reservaba para ellas. No detuvo estas lecturas.",
 			"common.minutes": "{value} min",
 			"common.hours": "{value} h",
 			"measure.short.p95": "Tiempo de respuesta",
+			"error.import_capacity.database":
+				"La importación se detuvo: la base de datos de tu bóveda está llena. Nada cambió.",
+			"error.import_capacity.vault_files":
+				"La importación se detuvo: la bóveda llegó a su límite de archivos. Nada cambió.",
+			"error.import_capacity.pilot_files":
+				"La importación se detuvo: la carpeta de memoria llegó a su límite de archivos. Nada cambió.",
+			"error.import_capacity.active_entries":
+				"La importación se detuvo: el proyecto llegó a su límite de recuerdos. Nada cambió. Elimina recuerdos que no necesites, o selecciona menos elementos.",
+			"error.import_capacity.note_bytes":
+				"La importación se detuvo: un elemento es demasiado grande para ser un recuerdo. Nada cambió. Descarta ese elemento e inténtalo de nuevo.",
+			"common.days": "{value} d",
+			"common.daysHours": "{days} d {hours} h",
 		},
 	},
 );

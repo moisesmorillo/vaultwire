@@ -5,7 +5,7 @@
  * @packageDocumentation
  */
 import { useConsole } from "@console/context";
-import { formatCompact, formatDateTime } from "@console/format";
+import { formatCompact, formatDateTime, formatInteger } from "@console/format";
 import { type Changes, useChanges, useLive } from "@console/hooks";
 import { type Translator, useTranslator } from "@console/i18n";
 import { type MenuAction, RowMenu } from "@console/menu";
@@ -522,7 +522,7 @@ function Projects(props: { data: OwnerApiMemory; actions: Actions }) {
 										</td>
 										<td class="vw-fact vw-num">
 											<span class="vw-only-desk">
-												{formatCompact(translator, project.grants)}
+												{formatInteger(translator, project.grants)}
 											</span>
 											<span class="vw-only-phone">
 												{translator.plural("memory.row.grants", project.grants)}
@@ -608,7 +608,7 @@ function Imports({ data }: { data: OwnerApiMemory }): JSX.Element {
 										</th>
 										<td class="vw-fact vw-num">
 											<span class="vw-only-desk">
-												{formatCompact(translator, count)}
+												{formatInteger(translator, count)}
 											</span>
 											<span class="vw-only-phone">
 												{translator.plural("memory.import.row", count)}
@@ -672,7 +672,7 @@ function Machines(props: { data: OwnerApiMemory; actions: Actions }) {
 			<table class="vw-table vw-table--stack">
 				<thead>
 					<tr>
-						<th scope="col">{translator.t("memory.column.client")}</th>
+						<th scope="col">{translator.t("clients.column.client")}</th>
 						<th scope="col">{translator.t("memory.column.role")}</th>
 						<th scope="col">{translator.t("memory.column.project")}</th>
 						<th scope="col">{translator.t("memory.column.lastUsed")}</th>
@@ -736,12 +736,12 @@ function Machines(props: { data: OwnerApiMemory; actions: Actions }) {
 												run: () =>
 													ask({
 														id: `revoke:${grant.grant_id}`,
-														title: translator.t("memory.revoke.title", {
+														title: translator.t("clients.revoke.title", {
 															name,
 														}),
 														body: translator.t("memory.revoke.body", { name }),
-														confirm: translator.t("memory.revoke.confirm"),
-														done: translator.t("memory.revoke.done"),
+														confirm: translator.t("clients.revoke.confirm"),
+														done: translator.t("clients.revoke.done"),
 														action: {
 															action: "revoke_client",
 															grant_id: grant.grant_id,
@@ -1101,7 +1101,7 @@ export function MemoryScreen(props: { tab?: MemoryTab }): JSX.Element {
 	return (
 		<>
 			<Heading
-				title={translator.t("memory.title")}
+				title={translator.t("nav.memory")}
 				lead={translator.t("memory.lead")}
 				live={live}
 			/>
@@ -1137,7 +1137,7 @@ export function MemoryScreen(props: { tab?: MemoryTab }): JSX.Element {
 									>
 										{name === "import" && staged > 0
 											? translator.t("memory.import.count", {
-													count: formatCompact(translator, staged),
+													count: formatInteger(translator, staged),
 												})
 											: translator.t(TAB_TEXTS[name][0])}
 									</button>

@@ -173,11 +173,11 @@ describe("overview screen", () => {
 		await mount("/owner", { server });
 		const list = byRole("list", undefined, section("Needs attention"));
 		expect(Array.from(list.children, (item) => nameOf(item))).toEqual([
-			"The removal of 1 access is not complete. Open Clients and select Remove access again. Review",
+			"The removal of 1 permission is not complete. Open Clients and select Remove access again. Review",
 			"The last backup failed 3 hours ago. The backup storage was not available. Review",
 			"Agent memory has 2 problems. Open Memory, then Health, to read them. Review",
 			"1 memory has two versions. Compare them in Obsidian, then mark the conflict as resolved in Memory. Review",
-			"3 imported memories wait for you. Publish or discard each one in Memory. Review",
+			"3 imported items wait for your review. Publish or discard each one in Memory. Review",
 		]);
 		expect(
 			allByRole("link", "Review", list).map((link) =>
@@ -211,7 +211,7 @@ describe("overview screen", () => {
 		});
 		await mount("/owner", { server });
 		expect(textOf(section("Needs attention"))).toContain(
-			"The newest complete backup is from 20 days ago. The service must complete one each hour. Select Create a backup now. If that backup fails, read its cause in the list. Review",
+			"The newest complete backup is from 20 days ago. The service starts one each hour. Select Create a backup now. If that backup fails, read its cause in the list. Review",
 		);
 		server.onRead("/exports", {
 			...view,
@@ -354,7 +354,7 @@ describe("overview screen", () => {
 		).toEqual([
 			"Agent memory has 2 problems. Open Memory, then Health, to read them. Review",
 			"1 memory has two versions. Compare them in Obsidian, then mark the conflict as resolved in Memory. Review",
-			"3 imported memories wait for you. Publish or discard each one in Memory. Review",
+			"3 imported items wait for your review. Publish or discard each one in Memory. Review",
 		]);
 		expect(byRole("status", undefined, attention).textContent).toBe(
 			"This list is possibly not complete. The console did not read the registered clients and the backups.",
@@ -500,7 +500,7 @@ describe("overview screen", () => {
 			control.focus();
 		});
 		expect(control.getAttribute("aria-valuetext")).toBe(
-			"Jan 15, 12:00: plugin 1.2k, agents 3, total 1.2k",
+			"Jan 15, 12:00: plugin 1,241, agents 3, total 1,244",
 		);
 		await press("ArrowLeft", control);
 		expect(control.getAttribute("aria-valuetext")).toBe(
@@ -526,7 +526,7 @@ describe("overview screen", () => {
 			),
 		).toEqual([
 			["12", "1", "13"],
-			["1.2k", "3", "1.2k"],
+			["1,241", "3", "1,244"],
 		]);
 	});
 
@@ -534,7 +534,7 @@ describe("overview screen", () => {
 		await mount("/owner", { server: craftedServer() });
 		const part = section("Requests");
 		expect(textOf(part)).toContain(
-			"Last 24 hours: 1.3k sync requests from the plugin and 4 requests from agents, in the hours with data.",
+			"Last 24 hours: 1,253 sync requests from the plugin and 4 requests from agents, in the hours with data.",
 		);
 		await click(byRole("link", "See all measurements", part));
 		expect(location.pathname).toBe("/owner/measurements");
@@ -555,7 +555,7 @@ describe("overview screen", () => {
 		await mount("/owner", { server: craftedServer() });
 		// The clock is 12:00 UTC. The newest hour with data starts at 12:00 UTC.
 		expect(textOf(section("Requests"))).toContain(
-			"Last 24 hours: 1.3k sync requests from the plugin and 4 requests from agents, in the hours with data. The newest hour with data starts at 2026-01-15 12:00.",
+			"Last 24 hours: 1,253 sync requests from the plugin and 4 requests from agents, in the hours with data. The newest hour with data starts at 2026-01-15 12:00.",
 		);
 	});
 
@@ -885,7 +885,7 @@ describe("overview screen", () => {
 					.children[0] as Element,
 			),
 		).toBe(
-			"El retiro de 1 acceso no está completo. Abre Clientes y elige Retirar acceso otra vez. Revisar",
+			"El retiro de 1 permiso no está completo. Abre Clientes y elige Retirar acceso otra vez. Revisar",
 		);
 	});
 
@@ -895,7 +895,7 @@ describe("overview screen", () => {
 		const part = section("Solicitudes");
 		expect(byRole("heading", "Solicitudes por hora", part)).toBeTruthy();
 		expect(textOf(part)).toContain(
-			"Últimas 24 horas: 1,3 mil solicitudes de sincronización del plugin y 4 solicitudes de agentes, en las horas con datos.",
+			"Últimas 24 horas: 1.253 solicitudes de sincronización del plugin y 4 solicitudes de agentes, en las horas con datos.",
 		);
 		expect(byRole("link", "Ver todas las mediciones", part)).toBeTruthy();
 		expect(

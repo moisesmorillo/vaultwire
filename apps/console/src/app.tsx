@@ -111,7 +111,7 @@ const SCREEN_TITLES: Readonly<Record<Route["screen"], TextKey>> = {
 	storage: "nav.storage",
 	memory: "nav.memory",
 	records: "records.title",
-	import: "import.title",
+	import: "memory.import",
 	profile: "nav.profile",
 	missing: "state.notFound.title",
 };

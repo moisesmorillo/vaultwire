@@ -207,7 +207,7 @@ describe("storage screen", () => {
 				"the activity history and the other records of the service",
 			],
 			["Attachments", "Images, PDF files and other files"],
-			["Backups", "The storage removes a backup after 15 days"],
+			["Backups", "A backup has a download for 15 days"],
 		] as const) {
 			const help = byRole("button", `Help: ${label}`);
 			const id = help.getAttribute("aria-describedby") ?? "";
@@ -268,7 +268,7 @@ describe("storage screen", () => {
 		expect(facts.slice(0, 4)).toEqual([
 			["State", "Removing files"],
 			["Files selected for removal", "12 (64 MB)"],
-			["Removal in progress", "None"],
+			["Removal", "None"],
 			["Last step", "No failure"],
 		]);
 	});

@@ -104,7 +104,7 @@ describe("memory import screen", () => {
 		expect(server.reads).toContain(`/memory/import?project=${PROJECT_A}`);
 		expect(byRole("heading", "Import").tagName).toBe("H1");
 		expect(mainText()).toContain("github.com/example/alpha");
-		expect(mainText()).toContain("4 more to review.");
+		expect(mainText()).toContain("4 more imported items.");
 	});
 
 	it("shows each item with its text, origin, hint, client and expiry", async () => {
@@ -145,7 +145,7 @@ describe("memory import screen", () => {
 			view.items = [];
 			view.more = 0;
 		});
-		expect(mainText()).toContain("No items to review.");
+		expect(mainText()).toContain("No imported items.");
 		expect(mainText()).not.toContain("more pending");
 		expect(allByRole("button", "Preview import")).toHaveLength(0);
 	});
@@ -194,10 +194,13 @@ describe("memory import screen", () => {
 			"The item becomes a general memory, for all projects.",
 		],
 		["discarded", "The item is deleted. It does not become a memory."],
-		["duplicate", "Already a memory. Only the item leaves this list."],
+		[
+			"duplicate",
+			"Already a memory. The item is not published again. It only leaves this list.",
+		],
 		[
 			"retired",
-			"This memory was in use before and is not now. Only the item leaves this list.",
+			"This memory was in use before and is not now. The item is not published. It only leaves this list.",
 		],
 	])("says the effect %s of a previewed item", async (effect, text) => {
 		const server = previewServer();
@@ -245,7 +248,7 @@ describe("memory import screen", () => {
 		await preview(1);
 		const approval = byRole(
 			"checkbox",
-			"I approve the publication to general memory, which each agent reads in all projects.",
+			"I approve the publication to general memory. Agents with permission to read memories find these memories in each project.",
 		) as HTMLInputElement;
 		expect(approval.required).toBe(true);
 		expect(approval.checked).toBe(false);
@@ -289,7 +292,7 @@ describe("memory import screen", () => {
 			"import_capacity",
 			507,
 			{ limit: "active_entries" },
-			"Import stopped at the active_entries limit. Nothing changed.",
+			"The import stopped: the project is at its limit of memories. Nothing changed. Delete memories that you do not need, or select fewer items.",
 		],
 	])(
 		"returns to the current list and says why the publication was refused with %s",

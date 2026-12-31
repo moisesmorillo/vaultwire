@@ -224,7 +224,7 @@ describe("row of a list", () => {
 		// The column heads stay in the table for a screen reader.
 		expect(
 			Array.from(document.querySelectorAll("thead th"), (head) => textOf(head)),
-		).toEqual(["Client", "Kind", "Active accesses", "State"]);
+		).toEqual(["Client", "Kind", "Active permissions", "State"]);
 	});
 });
 
@@ -352,8 +352,8 @@ describe("metrics above a list", () => {
 	it("shows the totals of the client page with one note, and no words about a listed page", async () => {
 		await mount("/owner/clients");
 		expect(metrics("Totals of this page")).toEqual([
-			"Active accesses | 4",
-			"Removed accesses | 3",
+			"Active permissions | 4",
+			"Removed permissions | 3",
 			"Removal not complete | 1",
 		]);
 		const text = mainText();
@@ -365,13 +365,13 @@ describe("metrics above a list", () => {
 
 	it("says in plain words what an active grant is, on request, with the pointer, the focus or a touch", async () => {
 		await mount("/owner/clients");
-		const help = byRole("button", "Help: Active accesses");
+		const help = byRole("button", "Help: Active permissions");
 		const tip = document.getElementById(
 			help.getAttribute("aria-describedby") ?? "",
 		);
 		expect(tip?.getAttribute("role")).toBe("tooltip");
 		expect(tip?.textContent).toBe(
-			"An access is the permission that you gave a client on the consent page. While an access is active, the client can read and change your vault. Select Remove access to stop it. (Technical name: grant.)",
+			"A permission is what you approved for a client on the consent page. While a permission is active, the client can read and change your vault. Select Remove access to remove all the permissions of a client. (Technical name: grant.)",
 		);
 		const wrap = help.parentElement as HTMLElement;
 		// Hover and focus show the text through the style sheet. A touch sets a state.
@@ -391,7 +391,7 @@ describe("metrics above a list", () => {
 
 	it("closes the help text with Escape when the pointer opened it, and with a touch outside it", async () => {
 		await mount("/owner/clients");
-		const help = byRole("button", "Help: Active accesses");
+		const help = byRole("button", "Help: Active permissions");
 		const wrap = help.parentElement as HTMLElement;
 		// The pointer is on the button, and the button does not have the focus.
 		await act(async () => {
@@ -434,8 +434,8 @@ describe("metrics above a list", () => {
 				term.querySelector(".vw-only-phone")?.textContent,
 			]),
 		).toEqual([
-			["Active accesses", "Active"],
-			["Removed accesses", "Removed"],
+			["Active permissions", "Active"],
+			["Removed permissions", "Removed"],
 			["Removal not complete", "Not complete"],
 		]);
 		document.documentElement.lang = "es";
@@ -455,7 +455,7 @@ describe("metrics above a list", () => {
 			document.getElementById(help.getAttribute("aria-describedby") ?? "")
 				?.textContent,
 		).toBe(
-			'The backups that you can download now, and their size. The storage removes the file of a backup after 15 days. That backup stays in the list with the state "File removed", and this count does not include it.',
+			'The backups that you can download now, and their size. A backup has a download for 15 days after it is complete. An older backup stays in the list with the state "Expired", and this count does not include it.',
 		);
 	});
 
