@@ -789,11 +789,11 @@ describe("storage", () => {
 	it("shows the database as a part of the limit that the server reports", async () => {
 		await mount("/owner/measurements");
 		expect(items("Storage")).toEqual([
-			"Database 48.0 MB of 2 GB",
+			"Database 48.0 MB of 9 GB",
 			"Attachments Unknown (storage error)",
 		]);
-		// One bar: a track for the limit and the size on it. 48 MB of 2 GB is 2.4%.
-		expect(widths()).toEqual(["100%", "2.4%"]);
+		// One bar: a track for the limit and the size on it. 48 MB of 9 GB shows as 0.5%.
+		expect(widths()).toEqual(["100%", "0.5%"]);
 	});
 
 	it("draws no bar for the attachments, which have no limit", async () => {
@@ -804,10 +804,10 @@ describe("storage", () => {
 			};
 		});
 		expect(items("Storage")).toEqual([
-			"Database 48.0 MB of 2 GB",
+			"Database 48.0 MB of 9 GB",
 			"Attachments 12.0 MB",
 		]);
-		expect(widths()).toEqual(["100%", "2.4%"]);
+		expect(widths()).toEqual(["100%", "0.5%"]);
 	});
 
 	it("names the bar in the help of the database only when the bar shows", async () => {
@@ -2216,7 +2216,7 @@ describe("measurements in Spanish", () => {
 		document.documentElement.lang = "es";
 		await mount("/owner/measurements");
 		expect(items("Día UTC 2026-01-15")[0]).toBe("Solicitudes REST 1,2 mil");
-		expect(items("Almacenamiento")[0]).toBe("Base de datos 48,0 MB de 2 GB");
+		expect(items("Almacenamiento")[0]).toBe("Base de datos 48,0 MB de 9 GB");
 		const cells = Array.from(
 			document.querySelectorAll(".vw-table-wrap tbody tr:first-child > *"),
 			(cell) => textOf(cell),
