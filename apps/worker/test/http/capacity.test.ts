@@ -1,5 +1,8 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
-import type { AuthorizationContext } from "@vaultwire/protocol";
+import {
+	type AuthorizationContext,
+	VaultReadResultSchema,
+} from "@vaultwire/protocol";
 import { bindVaultRoute } from "@worker/infrastructure/durable-object/vault-gateway";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
@@ -7,6 +10,50 @@ import { clearTestVault } from "@worker/test-fixtures/admission";
 import { TEXT_FIXTURE_EPOCH } from "@worker/test-fixtures/text-files";
 import { createWorker } from "@worker/transport/worker";
 import { beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+
+/**
+ * Frozen copy of the vault summary schema that plugin 1.7.1 bundled. It pinned both capacity
+ * limits to literals, so it refuses the summary of a server with another database limit. It is
+ * test data for the deploy order only. Do not update it with the protocol.
+ */
+const PLUGIN_1_7_1_VAULT_SUMMARY_SCHEMA = z
+	.object({
+		epoch: z.string(),
+		head_seq: z.number().int().nonnegative().safe(),
+		counts: z
+			.object({
+				live: z.number().int().nonnegative().safe(),
+				deleted: z.number().int().nonnegative().safe(),
+			})
+			.strict(),
+		limits: z
+			.object({
+				manifest_page: z.literal(256),
+				feed_page: z.literal(1000),
+				text_bytes: z.literal(1_000_000),
+				blob_bytes: z.literal(25_000_000),
+			})
+			.strict(),
+		capacity: z
+			.object({
+				database_bytes: z.number().int().nonnegative().safe(),
+				database_limit_bytes: z.literal(2_000_000_000),
+				live_file_limit: z.literal(10_000),
+				history_pressure_bytes: z.number().int().nonnegative().safe(),
+				referenced_blob_bytes: z.number().int().nonnegative().safe(),
+			})
+			.strict(),
+		attention: z.array(
+			z.enum([
+				"storage_high",
+				"capacity_exceeded",
+				"history_reduced",
+				"blob_storage_high",
+			]),
+		),
+	})
+	.strict();
 
 /** Seed 10,000 live rows through native SQL for the HTTP admission boundary test. */
 async function seedLiveFileLimit(): Promise<void> {
@@ -162,6 +209,30 @@ describe("vault capacity HTTP behavior", () => {
 		});
 		expect(body).not.toHaveProperty("content");
 		expect(checkedBeforeCommit).toBe(true);
+	});
+
+	it("answers a summary that the plugin 1.8.0 schema accepts and the plugin 1.7.1 schema refuses", async () => {
+		const response = await SELF.fetch("https://worker.invalid/v1/vault");
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		const current = VaultReadResultSchema.safeParse(body);
+		expect(current.success).toBe(true);
+		expect(current.data?.capacity.database_limit_bytes).toBe(9_000_000_000);
+
+		const old = PLUGIN_1_7_1_VAULT_SUMMARY_SCHEMA.safeParse(body);
+		expect(old.success).toBe(false);
+		// The database limit is the only field that the old schema refuses.
+		expect(old.error?.issues.map((issue) => issue.path.join("."))).toEqual([
+			"capacity.database_limit_bytes",
+		]);
+		// Control: the same answer with the old limit passes the old schema.
+		const summary = VaultReadResultSchema.parse(body);
+		expect(
+			PLUGIN_1_7_1_VAULT_SUMMARY_SCHEMA.safeParse({
+				...summary,
+				capacity: { ...summary.capacity, database_limit_bytes: 2_000_000_000 },
+			}).success,
+		).toBe(true);
 	});
 
 	it("AC-43 server: returns 507 at capacity while reads and deletes continue", async () => {
