@@ -397,6 +397,35 @@ export function guarded(
 	};
 }
 
+/**
+ * Guard a route whose answers can hold note text or note paths. Each answer, also an error, tells
+ * each cache and each intermediary not to store it and not to transform it.
+ */
+function noteGuarded(
+	handler: (context: OwnerApiContext) => Promise<Response>,
+): (context: OwnerApiContext) => Promise<Response> {
+	const inner = guarded(handler);
+	return async (context) => {
+		const response = await inner(context);
+		response.headers.set("cache-control", NOTE_ANSWER["cache-control"]);
+		return response;
+	};
+}
+
+/**
+ * Read each decoded pair of the query of a request. Gives `null` when one name occurs two times,
+ * because a parser that keeps one value hides the other from the check. A query without a pair
+ * gives an empty object. The result has own members only, also for a name such as `__proto__`.
+ */
+function queryMembers(request: Request): Record<string, string> | null {
+	const members = new Map<string, string>();
+	for (const [name, value] of new URL(request.url).searchParams) {
+		if (members.has(name)) return null;
+		members.set(name, value);
+	}
+	return Object.fromEntries(members);
+}
+
 /** The refusal of a client change that names a generation that the client no longer has. */
 function clientChanged(): Response {
 	return apiError(
@@ -651,11 +680,13 @@ export function registerOwnerApiRoutes(
 
 	app.get(
 		path("/activity"),
-		guarded(async (context) => {
+		noteGuarded(async (context) => {
 			const call = await authorizeRead(context);
 			if (call instanceof Response) return call;
 			if (!gateways.activity) return apiRefusal.unavailable();
-			const query = OwnerActivityQuerySchema.safeParse(context.req.query());
+			const members = queryMembers(call.request);
+			if (!members) return apiRefusal.invalidForm();
+			const query = OwnerActivityQuerySchema.safeParse(members);
 			if (!query.success) return apiRefusal.invalidForm();
 			const page = await gateways
 				.activity(call.env, call.request)
@@ -672,10 +703,14 @@ export function registerOwnerApiRoutes(
 
 	app.get(
 		path("/activity/:seq"),
-		guarded(async (context) => {
+		noteGuarded(async (context) => {
 			const call = await authorizeRead(context);
 			if (call instanceof Response) return call;
 			if (!gateways.activity) return apiRefusal.unavailable();
+			// One change has no query. A name here is an error of the caller, not a filter.
+			const members = queryMembers(call.request);
+			if (!members || Object.keys(members).length > 0)
+				return apiRefusal.invalidForm();
 			const text = context.req.param("seq");
 			const seq = Number(text);
 			if (!SEQ_PATTERN.test(text) || !Number.isSafeInteger(seq))

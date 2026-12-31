@@ -59,7 +59,7 @@ The Worker serves the same document at each page URL, so a reload or a shared li
 
 ## API rules
 
-Every route is under `/owner/api/v1` and answers JSON with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The memory routes that give stored text or vault paths, and the two activity routes, answer with `Cache-Control: no-store, no-transform`.
+Every route is under `/owner/api/v1` and answers JSON with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The memory routes that give stored text or vault paths answer with `Cache-Control: no-store, no-transform`. Each answer of the two activity routes has this value, also each error answer.
 
 - Every route needs a verified Access owner (`401 unauthorized`) and the service origin (`404 not_found`).
 - A read is a `GET`. It never writes CSRF state and sets no cookie.
@@ -107,17 +107,20 @@ The owner accepted that the console shows note paths and note text. Both routes 
 | --- | --- |
 | `limit` | Largest count of entries, from 1 through 50. The default is 25 |
 | `before` | A `next_before` of an earlier answer: the page starts below this sequence |
-| `client` | One exact client ID. `owner-console` selects the changes that the owner made in the console |
-| `path_prefix` | One folder and its subfolders. The match ignores the case of ASCII letters |
-| `query` | A text that the path contains, as plain text without wildcards. The match ignores the case of ASCII letters |
+| `client` | One exact client ID, of 1 through 2,048 UTF-16 code units. `owner-console` selects the changes that the owner made in the console |
+| `path_prefix` | One folder and its subfolders, of 1 through 512 UTF-16 code units |
+| `query` | A text that the path contains, of 1 through 512 UTF-16 code units |
 
-- A value that is not of this contract, or an unknown query name, gets `400 invalid_form`. A filter has at most 512 characters.
+- A value that is not of this contract, an unknown query name, or a query name that occurs two times gets `400 invalid_form`. The route checks each decoded pair of the query.
+- `path_prefix` and `query` match plain text. No character is a wildcard. The match ignores the case of the letters A to Z only: `folder` finds `Folder`, and `DÍA` does not find `día`. The route refuses a NUL character in these two values, because no path holds one. It reads each value in Unicode Normalization Form C, the form of each stored path.
+- For a rename, `path_prefix` and `query` match the new path or the earlier path (`from_path`). So the owner finds a renamed note by its earlier folder or by its earlier name.
+- The filters use the SQLite functions `substr` and `instr` on `lower` values, not `LIKE`, because a Durable Object refuses a `LIKE` pattern above 50 bytes. Measured in local workerd on 20,000 rows with paths of about 500 bytes: a filter that matches no row takes at most 66 ms for `query` and 18 ms for `path_prefix`.
 - An entry has `seq`, `at` (Unix milliseconds), `op` (`put`, `delete` or `rename`), `path`, `from_path` (the source of a rename, else `null`), `rev`, `size` and `kind` (`text` or `blob`), `origin` and `client`. `size` and `kind` are `null` when retention removed the revision.
 - `origin` is `client` or `owner_console`. For `client`, `client` is `{ "id", "name", "kind" }`. The name is the raw ID when the registry has no name, as for a removed client. For `owner_console`, `client` is `null`.
 - One request examines at most 20,000 rows of the feed, newest first, by the primary key. So a page can hold fewer entries than `limit`, or none, and still give `next_before`. `next_before` is `null` only when the feed has no older row. A client that wants an older match sends the cursor.
 - `floor_reached` is `true` on the last page when retention removed older changes. The feed keeps a change for 30 days.
 
-`GET /activity/{seq}` gives `{ "entry", "diff" }`. `diff.state` is one of these:
+`GET /activity/{seq}` gives `{ "entry", "diff" }`. The route has no query: each query name gets `400 invalid_form`. `diff.state` is one of these:
 
 | State | Fields | Meaning |
 | --- | --- | --- |
@@ -125,7 +128,7 @@ The owner accepted that the console shows note paths and note text. Both routes 
 | `created` | `after` | The path had no live content before the change |
 | `deleted` | `before` | The change removed a live text |
 | `renamed_only` | | A rename that kept the content hash |
-| `binary` | | A revision is a blob, which has no inline text |
+| `binary` | | A revision is a blob, which has no inline text. A blob is an attachment, or a note above 1,000,000 bytes |
 | `too_large` | | A text has more than 262,144 UTF-8 bytes |
 | `predecessor_pruned` | | Retention removed the revision before the change |
 | `revision_pruned` | | Retention removed the revision of the change |

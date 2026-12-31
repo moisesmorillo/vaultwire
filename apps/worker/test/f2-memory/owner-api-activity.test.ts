@@ -204,6 +204,12 @@ describe("owner console API for activity", () => {
 		expect((await seqs("client=client-a")).seqs).toEqual([second, first]);
 		expect((await seqs("client=owner-console")).seqs).toEqual([third]);
 		expect((await seqs("path_prefix=Synthetic")).seqs).toEqual([second, first]);
+		// A client ID has its own limit of 2,048 units, above the 512 units of the other filters.
+		expect((await seqs(`client=${"c".repeat(2048)}`)).seqs).toEqual([]);
+		expect(
+			(await get(bindings, `/activity?client=${"c".repeat(2049)}`)).status,
+		).toBe(400);
+		expect((await seqs("path_prefix=sYNTHETIC")).seqs).toEqual([second, first]);
 		expect((await seqs("query=note")).seqs).toEqual([third]);
 		expect((await seqs(`query=${encodeURIComponent("%")}`)).seqs).toEqual([]);
 		expect(
@@ -233,6 +239,196 @@ describe("owner console API for activity", () => {
 		}
 	});
 
+	it("refuses a repeated query name, and each query name on one change, before the read", async () => {
+		const reads: string[] = [];
+		const handler = createOwnerHandler(
+			NO_REGISTRY,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			() => ({
+				readPage: async () => {
+					reads.push("page");
+					return { entries: [], next_before: null, floor_reached: false };
+				},
+				readDetail: async () => {
+					reads.push("detail");
+					return null;
+				},
+			}),
+		);
+		for (const path of [
+			"/activity?limit=1&limit=0",
+			"/activity?limit=1&limit=1",
+			"/activity?query=a&query=b",
+			"/activity?client=client-a&client=client-b",
+			"/activity?before=9&limit=2&before=9",
+			"/activity?path_prefix=a&path_prefix=b",
+			"/activity?__proto__=1",
+			"/activity/1?unknown=1",
+			"/activity/1?limit=1",
+			"/activity/1?seq=2",
+			"/activity/1?=",
+		]) {
+			const response = await direct(handler, `/owner/api/v1${path}`);
+			expect(response.status, path).toBe(400);
+			expect(await errorCode(response)).toBe("invalid_form");
+		}
+		expect(reads).toEqual([]);
+		// A query without a pair is no query.
+		expect((await direct(handler, "/owner/api/v1/activity?")).status).toBe(200);
+		expect((await direct(handler, "/owner/api/v1/activity/1?")).status).toBe(
+			404,
+		);
+		expect(reads).toEqual(["page", "detail"]);
+	});
+
+	it("refuses a NUL character in a filter, on the route and in the Vault", async () => {
+		const bindings = memoryEnv(env, false);
+		await seed(bindings);
+		for (const query of [
+			"query=%00plan",
+			"query=plan%00",
+			"path_prefix=%00",
+			"path_prefix=Synthetic%00",
+		]) {
+			const response = await get(bindings, `/activity?${query}`);
+			expect(response.status, query).toBe(400);
+			expect(await errorCode(response)).toBe("invalid_form");
+		}
+		const refused = await runInDurableObject(
+			vaultOf(bindings),
+			async (vault) => {
+				const outcomes: string[] = [];
+				for (const filter of [
+					{ query: "\u0000plan" },
+					{ path_prefix: "\u0000" },
+				])
+					outcomes.push(
+						await vault
+							.readOwnerActivity("synthetic-owner", { limit: 50, ...filter })
+							.then(
+								() => "answered",
+								() => "refused",
+							),
+					);
+				return outcomes;
+			},
+		);
+		expect(refused).toEqual(["refused", "refused"]);
+	});
+
+	it("matches a long filter and a filter of wildcard characters as plain text", async () => {
+		const bindings = memoryEnv(env, false);
+		const folder = `Carpeta de s\u00edntesis ${"\u00f1".repeat(19)}`;
+		const marks = `${"_".repeat(25)}${"%".repeat(25)}`;
+		const paths = [
+			`${folder}/Nota.md`,
+			`${marks}/b.md`,
+			`${"p".repeat(509)}.md`,
+		];
+		await runInDurableObject(vaultOf(bindings), (_vault, state) => {
+			const db = drizzle(state.storage, { schema: vaultSchema });
+			paths.forEach((path, index) => {
+				db.transaction((tx) =>
+					publishTextAt(
+						tx,
+						{ client_id: "client-a" },
+						path,
+						"text\n",
+						`hash-${index}`,
+						5,
+						AT + index,
+					),
+				);
+			});
+		});
+		/** Paths of the page that a query gives. */
+		const found = async (query: string) => {
+			const response = await get(bindings, `/activity?${query}`);
+			expect(response.status, query).toBe(200);
+			return OwnerActivityPageSchema.parse(await response.json()).entries.map(
+				(entry) => entry.path,
+			);
+		};
+		const text = encodeURIComponent;
+		expect(await found(`path_prefix=${text(folder)}`)).toEqual([paths[0]]);
+		expect(await found(`path_prefix=${text(folder.toUpperCase())}`)).toEqual(
+			[],
+		);
+		expect(await found(`query=${text(`${folder}/nota`)}`)).toEqual([paths[0]]);
+		expect(await found(`path_prefix=${text(marks)}`)).toEqual([paths[1]]);
+		expect(await found(`query=${text(marks)}`)).toEqual([paths[1]]);
+		expect(await found(`query=${text(paths[2] ?? "")}`)).toEqual([paths[2]]);
+		expect(await found(`query=${"q".repeat(512)}`)).toEqual([]);
+		expect(await found(`path_prefix=${"q".repeat(512)}`)).toEqual([]);
+	});
+
+	it("marks each error answer as text that no cache stores or transforms", async () => {
+		const bindings = memoryEnv(env, false);
+		await seed(bindings);
+		/** Status and cache rule of one answer. */
+		const facts = (response: Response) => [
+			response.status,
+			response.headers.get("cache-control"),
+			response.headers.get("x-content-type-options"),
+		];
+		const rule = "no-store, no-transform";
+		for (const path of ["/activity", "/activity/1"]) {
+			expect(facts(await call(bindings, `/owner/api/v1${path}`)), path).toEqual(
+				[401, rule, "nosniff"],
+			);
+			expect(
+				facts(
+					await direct(createOwnerHandler(NO_REGISTRY), `/owner/api/v1${path}`),
+				),
+				path,
+			).toEqual([503, rule, "nosniff"]);
+			expect(
+				facts(
+					await direct(
+						createOwnerHandler(NO_REGISTRY),
+						`/owner/api/v1${path}`,
+						{
+							...env,
+							SERVICE_ORIGIN: "https://other.test",
+						},
+					),
+				),
+				path,
+			).toEqual([404, rule, "nosniff"]);
+		}
+		expect(facts(await get(bindings, "/activity?limit=0"))).toEqual([
+			400,
+			rule,
+			"nosniff",
+		]);
+		expect(facts(await get(bindings, "/activity/1?x=1"))).toEqual([
+			400,
+			rule,
+			"nosniff",
+		]);
+		expect(facts(await get(bindings, "/activity/9999"))).toEqual([
+			404,
+			rule,
+			"nosniff",
+		]);
+		const refusing = createOwnerHandler(
+			NO_REGISTRY,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			() => ({ readPage: async () => null, readDetail: async () => null }),
+		);
+		expect(facts(await direct(refusing, "/owner/api/v1/activity"))).toEqual([
+			403,
+			rule,
+			"nosniff",
+		]);
+	});
+
 	it("gives one change with the texts of its diff", async () => {
 		const bindings = memoryEnv(env, false);
 		const [, second] = await seed(bindings);
@@ -259,7 +455,9 @@ describe("owner console API for activity", () => {
 			const response = await get(bindings, `/activity/${seq}`);
 			expect(response.status, seq).toBe(404);
 			expect(await errorCode(response)).toBe("not_found");
-			expect(response.headers.get("cache-control")).toBe("no-store");
+			expect(response.headers.get("cache-control")).toBe(
+				"no-store, no-transform",
+			);
 		}
 		expect((await get(bindings, "/activity/1/extra")).status).toBe(404);
 	});

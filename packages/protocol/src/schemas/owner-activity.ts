@@ -23,8 +23,18 @@ export const OWNER_ACTIVITY_LIMITS = {
 const SeqSchema = z.number().int().positive().safe();
 /** Unix millisecond timestamp of one change. */
 const TimestampSchema = z.number().int().nonnegative().safe();
-/** Folder or path filter text. The server matches it literally, with no wildcard. */
-const FilterSchema = z.string().min(1).max(OWNER_ACTIVITY_LIMITS.filterChars);
+/**
+ * Folder or path filter text, of 1 through {@link OWNER_ACTIVITY_LIMITS.filterChars} UTF-16 code
+ * units. The server matches it literally, with no wildcard. A NUL character is refused, because no
+ * path holds one and SQLite text functions stop at it. The parsed value is in Unicode
+ * Normalization Form C, the form of each stored path.
+ */
+const FilterSchema = z
+	.string()
+	.min(1)
+	.max(OWNER_ACTIVITY_LIMITS.filterChars)
+	.refine((text) => !text.includes("\u0000"), "a filter holds no NUL character")
+	.transform((text) => text.normalize("NFC"));
 
 /** Whether `text` fits the detail byte limit, counted in UTF-8 bytes. */
 function fitsTextLimit(text: string): boolean {

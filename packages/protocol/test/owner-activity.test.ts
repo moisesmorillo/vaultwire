@@ -68,6 +68,31 @@ describe("owner activity contracts", () => {
 			expect(OwnerActivityPageRequestSchema.safeParse(bad).success).toBe(false);
 	});
 
+	it("refuses a NUL character in a filter and gives each filter in the composed form", () => {
+		for (const filter of [
+			{ query: "\u0000foo" },
+			{ query: "foo\u0000bar" },
+			{ path_prefix: "\u0000" },
+			{ path_prefix: "Folder\u0000" },
+		])
+			expect(
+				OwnerActivityPageRequestSchema.safeParse({ limit: 1, ...filter })
+					.success,
+				JSON.stringify(filter),
+			).toBe(false);
+		expect(
+			OwnerActivityQuerySchema.safeParse({ query: "\u0000foo" }).success,
+		).toBe(false);
+		// The vault stores each path in the composed form, so the filter has the same form.
+		expect(
+			OwnerActivityPageRequestSchema.parse({
+				limit: 1,
+				query: "Di\u0301a",
+				path_prefix: "An\u0303o",
+			}),
+		).toEqual({ limit: 1, query: "D\u00eda", path_prefix: "A\u00f1o" });
+	});
+
 	it("reads a page request from the query of the browser route", () => {
 		expect(OWNER_ACTIVITY_DEFAULT_PAGE).toBe(25);
 		expect(OWNER_CONSOLE_CLIENT_ID).toBe("owner-console");
