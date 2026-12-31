@@ -14,10 +14,24 @@ const CODE_START = "\u27E8";
  * unassigned code points, lone surrogates, the line and paragraph separators, each
  * default-ignorable code point (which adds the variation selectors, the combining grapheme
  * joiner and the Hangul fillers), the direction controls, the blank Braille pattern, each space
- * that is not the plain space, and {@link CODE_START}.
+ * that is not the plain space, and {@link CODE_START}. {@link LOST_SPACES} adds the plain spaces
+ * that a page does not show.
  */
 const CODED_IN_PATH =
-	/[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\u2800\u27E8]|(?! )\p{Zs}/gu;
+	/[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\u2800\u27E8]|(?! )\p{Zs}/u;
+
+/**
+ * Plain spaces that a page does not show in one part of a path: a run at the start, a run at the
+ * end, and a run of two or more. HTML shows a run of spaces as one space and drops the spaces at
+ * the end of a line, so `my  plan.md` would read as `my plan.md`.
+ */
+const LOST_SPACES = /^ +| +$| {2,}/;
+
+/** One pass over a part of a path: the lost spaces first, then each coded character. */
+const CODED_IN_PART = new RegExp(
+	`${LOST_SPACES.source}|${CODED_IN_PATH.source}`,
+	"gu",
+);
 
 /**
  * One alternative for each part of a note line that needs a decision. The first group is an
@@ -37,7 +51,10 @@ export interface SafePath {
 	 * different texts.
 	 */
 	readonly text: string;
-	/** True when the path held one hidden or direction character or more. */
+	/**
+	 * True when the path held one hidden or direction character or more, or a plain space that a
+	 * page does not show.
+	 */
 	readonly hidden: boolean;
 }
 
@@ -49,16 +66,27 @@ function codeOf(character: string): string {
 /**
  * Give the form of a vault path, or of a part of one, that cannot read as another path. Each
  * hidden or direction character shows as its code, also the joiner and the selector of an emoji,
- * because a path is an identity. The start character of a code shows as a code too, so no path
- * can spell the code of another path. The function changes no other visible character, so a path
- * in another script stays as it is. It does not find two visible characters that look the same.
+ * because a path is an identity. A plain space shows as `⟨U+0020⟩` beside another plain space and
+ * at the start or the end of a part between two slashes, where a page does not show it. So the
+ * result of a whole path is the results of its parts with slashes between them. The start
+ * character of a code shows as a code too, so no path can spell the code of another path. The
+ * function changes no other visible character, so a path in another script stays as it is. It
+ * does not find two visible characters that look the same.
  */
 export function safePath(path: string): SafePath {
 	let hidden = false;
-	const text = path.replace(CODED_IN_PATH, (character) => {
-		if (character !== CODE_START) hidden = true;
-		return codeOf(character);
-	});
+	const text = path
+		.split("/")
+		.map((part) =>
+			part.replace(CODED_IN_PART, (match) => {
+				if (match !== CODE_START) hidden = true;
+				// A match of plain spaces can hold more than one space. Each other match is one character.
+				return match.startsWith(" ")
+					? codeOf(" ").repeat(match.length)
+					: codeOf(match);
+			}),
+		)
+		.join("/");
 	return { text, hidden };
 }
 

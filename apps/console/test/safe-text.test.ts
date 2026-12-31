@@ -91,6 +91,54 @@ describe("path that the owner reads", () => {
 		});
 	});
 
+	it("shows a plain space as a code where a page does not show it: beside another space, and at the start or the end of a part", () => {
+		expect(safePath("Projects/my plan.md")).toEqual({
+			text: "Projects/my plan.md",
+			hidden: false,
+		});
+		expect(safePath("Projects/my  plan.md")).toEqual({
+			text: "Projects/my⟨U+0020⟩⟨U+0020⟩plan.md",
+			hidden: true,
+		});
+		expect(safePath("Projects/plan.md ").text).toBe("Projects/plan.md⟨U+0020⟩");
+		expect(safePath(" Projects/plan.md").text).toBe("⟨U+0020⟩Projects/plan.md");
+		// The check runs on each part between two slashes.
+		expect(safePath("Projects /plan.md").text).toBe("Projects⟨U+0020⟩/plan.md");
+		expect(safePath("Projects/ plan.md").text).toBe("Projects/⟨U+0020⟩plan.md");
+		expect(safePath("a/ /b").text).toBe("a/⟨U+0020⟩/b");
+		expect(safePath("a   b").text).toBe("a⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩b");
+	});
+
+	it("never gives the same shown text for two different paths that differ by plain spaces", () => {
+		const paths = [
+			"Projects/my plan.md",
+			"Projects/my  plan.md",
+			"Projects/my   plan.md",
+			"Projects/plan.md",
+			"Projects/plan.md ",
+			"Projects/plan.md  ",
+			" Projects/plan.md",
+			"Projects /plan.md",
+			"Projects/ plan.md",
+			"Projects/my\u00A0plan.md",
+			"Projects/my \u00A0plan.md",
+			// A path that holds the text of the space code is not the path with the space.
+			"Projects/my⟨U+0020⟩ plan.md",
+		];
+		/** The text as a page shows it: runs of spaces are one space, and the ends have none. */
+		const shown = (path: string) =>
+			safePath(path).text.replace(/ +/g, " ").trim();
+		expect(new Set(paths.map(shown)).size).toBe(paths.length);
+		/** The shown text of a path whose parts each have their own run, as a path with a right-to-left letter has. */
+		const parts = (path: string) =>
+			path
+				.split("/")
+				.map((part) => safePath(part).text.replace(/ +/g, " ").trim())
+				.join("/");
+		expect(new Set(paths.map(parts)).size).toBe(paths.length);
+		for (const path of paths) expect(parts(path)).toBe(shown(path));
+	});
+
 	it("shows the joiner and the selector of an emoji in a path, because a path is an identity", () => {
 		expect(safePath("👩\u200D👧.md").text).toBe("👩⟨U+200D⟩👧.md");
 		expect(safePath("❤\uFE0F.md").text).toBe("❤⟨U+FE0F⟩.md");

@@ -92,17 +92,23 @@ const RIGHT_TO_LEFT =
  * The text of a vault path, with each hidden or direction character as a code (see
  * {@link safePath}). The codes are a part of the text, so they are in the name of a link around
  * it. A path with a right-to-left letter has one `bdi` run for each part between two slashes, in
- * a left-to-right run, so the parts keep the path order. Another path is one run.
+ * a left-to-right run, so the parts keep the path order. Another path is one run. Each run has
+ * the left-to-right direction. Without it, a run takes the direction of its first strong letter,
+ * and `אb.md` and `b.mdא` show the same. Some mixes of right-to-left letters and digits can
+ * still look the same.
  */
 export function PathName({ path }: { path: string }): JSX.Element {
-	if (!RIGHT_TO_LEFT.test(path)) return <bdi>{safePath(path).text}</bdi>;
+	if (!RIGHT_TO_LEFT.test(path))
+		return <bdi dir="ltr">{safePath(path).text}</bdi>;
 	const parts = path.split("/");
 	return (
 		<span dir="ltr">
 			{parts.flatMap((part, index) => [
 				index > 0 ? "/" : null,
 				// The parts of one path have a fixed order, so the index is the identity of a part.
-				<bdi key={index}>{safePath(part).text}</bdi>,
+				<bdi key={index} dir="ltr">
+					{safePath(part).text}
+				</bdi>,
 			])}
 		</span>
 	);
@@ -289,8 +295,9 @@ function TextChange({ diff }: { diff: OwnerActivityDiff }): JSX.Element {
 
 /**
  * One change in the reading order of the owner: one line of key facts, the earlier path of a
- * rename, the text change, and then the other facts in a closed disclosure. The text change is
- * what the owner opened the detail for, so it comes before the facts that identify the revision.
+ * rename, the other facts in a closed disclosure, and then the text change. The closed disclosure
+ * is one row, so the text change stays near the top, and a long diff does not put the facts far
+ * below it.
  */
 function ChangeDetail({
 	detail,
@@ -314,12 +321,6 @@ function ChangeDetail({
 					<PathMark path={entry.from_path} />
 				</p>
 			)}
-			<section aria-labelledby={heading}>
-				<h3 id={heading} class="vw-subhead">
-					{translator.t("activity.diff.title")}
-				</h3>
-				<TextChange diff={detail.diff} />
-			</section>
 			<details class="vw-more">
 				<summary>{translator.t("activity.detail.more")}</summary>
 				<dl class="vw-pairs" aria-label={translator.t("activity.detail.facts")}>
@@ -345,6 +346,12 @@ function ChangeDetail({
 					<dd>{entry.seq}</dd>
 				</dl>
 			</details>
+			<section aria-labelledby={heading}>
+				<h3 id={heading} class="vw-subhead">
+					{translator.t("activity.diff.title")}
+				</h3>
+				<TextChange diff={detail.diff} />
+			</section>
 		</>
 	);
 }
@@ -508,8 +515,9 @@ function Filters(props: {
 				navigate({
 					screen: "activity",
 					client: client || undefined,
-					folder: folder.trim() || undefined,
-					query: query.trim() || undefined,
+					// A filter is literal: the form sends each value as the owner wrote it.
+					folder: folder || undefined,
+					query: query || undefined,
 				});
 			}}
 		>
