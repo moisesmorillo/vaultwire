@@ -29,8 +29,22 @@ describe("consent page parts", () => {
 		expect(narrowRule(".vw-scope")).toContain("flex-wrap:wrap");
 	});
 
-	it("lets a button come first on screen without a change of the document order", () => {
-		expect(baseRule(".vw-auth .vw-actions .vw-first")).toBe("order:-1");
+	it("keeps the action buttons in the document order", () => {
+		// The focus order and the default submit button follow the document. A rule that
+		// moves a button on screen would make the two orders different.
+		expect(AUTH_CSS).not.toContain("vw-first");
+		expect(AUTH_CSS).not.toMatch(/[;{]order:/);
+		expect(AUTH_CSS).not.toContain("row-reverse");
+	});
+
+	it("puts a caution of a scope row below the row, clear of the next row", () => {
+		expect(baseRule(".vw-scopes .vw-caution")).toBe("margin:0 0 12px");
+	});
+
+	it("hides a marked control while it is disabled", () => {
+		expect(baseRule('.vw-hide-disabled[aria-disabled="true"]')).toBe(
+			"display:none",
+		);
 	});
 
 	it("removes the frame of a field group and styles its legend as a heading", () => {
