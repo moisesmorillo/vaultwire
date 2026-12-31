@@ -305,7 +305,7 @@ export class Vault extends DurableObject<Env> {
 	private readonly packedExportService: PackedExportService;
 	/** Marks unreachable blobs before bounded R2 deletion and publication-fence changes. */
 	private readonly blobGcService: BlobGcService;
-	/** Cleanup facts of the blob collection, in the SQLite store. */
+	/** Cleanup facts, automatic plan and retry state of the blob collection, in SQLite. */
 	private readonly blobGcStore: SqliteBlobGcStore;
 	/** Reader of the backups that the storage still keeps. */
 	private readonly storageUseStore: SqliteStorageUse;
@@ -484,9 +484,10 @@ export class Vault extends DurableObject<Env> {
 
 	/**
 	 * Run one retention ({@link runRetentionBatch}), export, blob-GC, memory reconcile and memory
-	 * index batch, then schedule continuation or the next nightly cycle. The alarm starts no
-	 * blob-GC run. It only continues a run that the owner started, and only in the configured
-	 * Vault object ({@link continueBlobGc}). The memory index batch
+	 * index batch, then schedule continuation or the next nightly cycle. The blob-GC step
+	 * ({@link continueBlobGc}) runs only in the configured Vault object. It starts the automatic
+	 * cleanup only while the deployment enables it, and it waits longer after each failed step.
+	 * The memory index batch
 	 * runs last, so it never delays the other work. Its next time ({@link MemoryIndexSchedule}) can bring the alarm earlier: at
 	 * least one second from now, or 60 seconds after a failed call. An event that runs while a
 	 * batch waits, such as a capture, can request its own alarm. The schedule never delays that
@@ -498,14 +499,15 @@ export class Vault extends DurableObject<Env> {
 		try {
 			const retentionMore = this.runRetentionBatch(now);
 			const exportsPending = await this.packedExportService.runBatch(now);
-			const gcMore = await this.continueBlobGc();
+			const gcNext = await this.continueBlobGc(now);
 			const memoryMore = this.mutationCoordinator.reconcileMemoryBatch();
 			const indexDue = await this.runMemoryIndexBatch();
-			const next = exportsPending
+			const other = exportsPending
 				? now + EXPORT_CONTINUATION_MS
-				: retentionMore || gcMore || memoryMore
+				: retentionMore || memoryMore
 					? now + RETENTION_CONTINUATION_MS
 					: nextRetentionNightly(now);
+			const next = gcNext === null ? other : Math.min(other, gcNext);
 			await this.scheduleAlarmBy(
 				indexDue === null ? next : Math.min(next, indexDue),
 			);
@@ -640,19 +642,46 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Continue a blob-GC run from the alarm by one bounded batch, and tell if the run needs
-	 * another alarm. It starts no run. An object that is not the configured one runs no batch
-	 * and gives `false`. It logs the refusal only when it holds a run, so an idle object stays
-	 * quiet.
+	 * Tell if the deployment lets the service start a cleanup by itself: the Worker variable
+	 * `BLOB_GC_AUTOMATIC` equals `"on"`. Any other value, or absence, means off.
 	 */
-	private async continueBlobGc(): Promise<boolean> {
+	private automaticBlobGcEnabled(): boolean {
+		return this.env.BLOB_GC_AUTOMATIC === "on";
+	}
+
+	/**
+	 * Do the blob-GC work of one alarm, and give the time at which this work needs the next
+	 * alarm, or `null` when it needs none.
+	 *
+	 * An object that is not the configured one does nothing and gives `null`. It logs the
+	 * refusal only when it holds a run, so an idle object stays quiet. In the configured object:
+	 *
+	 * 1. The switch is read first. While it is on, the automatic cleanup starts when its planned
+	 *    time came. While it is off, the planned time is removed and nothing starts.
+	 * 2. A run with an open or unknown delete state gets no batch.
+	 * 3. After a failed step, the batch waits for the retry time of the store. At the retry
+	 *    limit the alarm stops its tries: the result is `null`.
+	 * 4. One bounded batch runs. A run with more work asks for the continuation interval, or
+	 *    for its retry time after a failure.
+	 */
+	private async continueBlobGc(now: number): Promise<number | null> {
 		if (!this.isConfiguredVault()) {
 			if ((await this.blobGcService.status()).phase !== "idle")
 				console.warn(BLOB_GC_REFUSED_LOG);
-			return false;
+			return null;
 		}
+		if (this.automaticBlobGcEnabled())
+			await this.blobGcStore.startAutomatic(now, nextRetentionNightly(now));
+		else await this.blobGcStore.clearAutomaticPlan();
+		const before = await this.blobGcService.status();
+		if (before.phase === "idle" || before.delete_state !== "idle") return null;
+		const waiting = await this.blobGcStore.retry();
+		if (waiting !== null && (waiting.next_at === null || now < waiting.next_at))
+			return waiting.next_at;
 		const status = await this.blobGcService.collectBatch();
-		return status.phase !== "idle" && status.delete_state === "idle";
+		if (status.phase === "idle" || status.delete_state !== "idle") return null;
+		const retry = await this.blobGcStore.retry();
+		return retry === null ? now + RETENTION_CONTINUATION_MS : retry.next_at;
 	}
 
 	/**
@@ -679,7 +708,11 @@ export class Vault extends DurableObject<Env> {
 
 	/**
 	 * Start or continue one explicitly confirmed collection batch and request its next alarm. An
-	 * earlier pending alarm, such as one for the memory index, stays. `null` for another subject
+	 * earlier pending alarm, such as one for the memory index, stays. After a failed step the
+	 * alarm request uses the retry time of the store, and at the retry limit it asks for none.
+	 * When the delete state is `unknown` for at least the wait of the store, this request
+	 * releases the claim, and the batch sends the delete of the same marked hashes again.
+	 * `null` for another subject
 	 * and in an object that is not the configured one, which starts and continues nothing.
 	 *
 	 * With `continueOnly`, the request never starts a run: it advances an active run by one
@@ -693,11 +726,20 @@ export class Vault extends DurableObject<Env> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
 		if (!this.blobGcAllowed()) return null;
+		// Only this request of the owner releases the claim of an unknown delete state.
+		await this.blobGcStore.releaseUnknownClaim(Date.now());
 		const status = continueOnly
 			? await this.blobGcService.collectBatch()
 			: await this.blobGcService.startBatch();
-		if (status.phase !== "idle" && status.delete_state === "idle")
-			await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
+		if (status.phase !== "idle" && status.delete_state === "idle") {
+			const retry = await this.blobGcStore.retry();
+			if (retry === null)
+				await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
+			else if (retry.next_at !== null)
+				await this.requestAlarmWithin(
+					Math.max(RETENTION_CONTINUATION_MS, retry.next_at - Date.now()),
+				);
+		}
 		return status;
 	}
 
@@ -713,7 +755,7 @@ export class Vault extends DurableObject<Env> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
 		return {
-			cleanup: await this.blobGcStore.cleanup(),
+			cleanup: await this.blobGcStore.cleanup(this.automaticBlobGcEnabled()),
 			usage: this.storageUse(Date.now()),
 		};
 	}

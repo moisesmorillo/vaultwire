@@ -1137,6 +1137,9 @@ describe("owner console API for measurements, backups and storage", () => {
 					freed_count: 24,
 					freed_bytes: 1_280,
 				},
+				automatic: { enabled: true, next_at: 1_800_086_400_000 },
+				retry: null,
+				stopped: null,
 			},
 			usage: {
 				database: { bytes: 1_000, limit_bytes: 2_000 },

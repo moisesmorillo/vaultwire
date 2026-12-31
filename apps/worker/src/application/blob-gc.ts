@@ -16,12 +16,24 @@ export interface BlobGcObject {
 	size: number;
 }
 
+/** One object of the inventory with the time at which the bucket received it. */
+export interface BlobGcListedObject extends BlobGcObject {
+	/** Upload time that the bucket reports, in Unix milliseconds. */
+	uploadedAt: number;
+}
+
+/**
+ * Age in milliseconds below which the cleanup never selects an object. A new upload reaches the
+ * bucket before its reference reaches SQLite, so a new object can have no reference yet.
+ */
+export const BLOB_GC_GRACE_MS = 86_400_000;
+
 /** Read-only R2 inventory and destructive delete operations limited to blob objects. */
 export interface BlobGcObjectStore {
-	/** Return one bounded page of `blobs/` objects, never backups. */
+	/** Return one bounded page of `blobs/` objects with their upload times, never backups. */
 	list(
 		cursor: string | null,
-	): Promise<{ objects: readonly BlobGcObject[]; cursor: string | null }>;
+	): Promise<{ objects: readonly BlobGcListedObject[]; cursor: string | null }>;
 	/** Delete exact content-addressed hashes from `blobs/`. */
 	delete(hashes: readonly string[]): Promise<void>;
 }
@@ -69,13 +81,35 @@ export class BlobGcUnavailable extends Error {
 
 /** Coordinates bounded inventory, atomic marking, deletion, and visible retry state. */
 export class BlobGcService {
-	/** Bind the SQLite authority and namespace-limited object capability. */
+	/**
+	 * Bind the SQLite authority and namespace-limited object capability. `now` gives the Unix
+	 * time in milliseconds for the grace window of {@link BLOB_GC_GRACE_MS}.
+	 */
 	constructor(
 		private readonly repository: BlobGcRepository,
 		private readonly objects: BlobGcObjectStore,
+		private readonly now: () => number = () => Date.now(),
 	) {}
 
-	/** Scan bounded R2 pages and measure reclaimable bytes without changing marks. */
+	/**
+	 * Keep only the objects that the bucket received at least {@link BLOB_GC_GRACE_MS} before
+	 * now. An object without a valid upload time counts as new. The preview and each run, of
+	 * the owner and automatic, use this one filter, so a new object is never selected.
+	 */
+	private settled(objects: readonly BlobGcListedObject[]): BlobGcObject[] {
+		const limit = this.now() - BLOB_GC_GRACE_MS;
+		return validateObjects(
+			objects.filter(
+				({ uploadedAt }) =>
+					Number.isSafeInteger(uploadedAt) && uploadedAt <= limit,
+			),
+		);
+	}
+
+	/**
+	 * Scan bounded R2 pages and measure reclaimable bytes without changing marks. It counts no
+	 * object inside the grace window.
+	 */
 	async preview(): Promise<BlobGcPreview> {
 		const total = { count: 0, bytes: 0 };
 		let cursor: string | null = null;
@@ -86,7 +120,7 @@ export class BlobGcService {
 		) {
 			const page = await this.objects.list(cursor);
 			const measured = await this.repository.preview(
-				validateObjects(page.objects),
+				this.settled(page.objects),
 			);
 			total.count += measured.count;
 			total.bytes += measured.bytes;
@@ -119,7 +153,7 @@ export class BlobGcService {
 				const applied = await this.repository.markAndAdvance(
 					state.runId,
 					state.cursor,
-					validateObjects(page.objects),
+					this.settled(page.objects),
 					validateCursor(page.cursor),
 				);
 				if (!applied)

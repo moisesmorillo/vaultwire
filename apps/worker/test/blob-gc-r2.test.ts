@@ -5,8 +5,9 @@ describe("R2 blob-GC namespace", () => {
 	it("lists only canonical blobs keys and never returns backup keys", async () => {
 		const list = vi.fn(async () => ({
 			objects: [
-				{ key: `blobs/${"a".repeat(64)}`, size: 5 },
-				{ key: "backups/archive.zip", size: 99 },
+				{ key: `blobs/${"a".repeat(64)}`, size: 5, uploaded: new Date(1_234) },
+				{ key: `blobs/${"d".repeat(64)}`, size: 6 },
+				{ key: "backups/archive.zip", size: 99, uploaded: new Date(1) },
 				{ key: "blobs/not-a-hash", size: 1 },
 			],
 			truncated: false,
@@ -16,7 +17,11 @@ describe("R2 blob-GC namespace", () => {
 		const store = new R2BlobGcStore(bucket);
 
 		expect(await store.list(null)).toEqual({
-			objects: [{ hash: "a".repeat(64), size: 5 }],
+			objects: [
+				{ hash: "a".repeat(64), size: 5, uploadedAt: 1_234 },
+				// An object without an upload time has no valid time, so the cleanup keeps it.
+				{ hash: "d".repeat(64), size: 6, uploadedAt: Number.NaN },
+			],
 			cursor: null,
 		});
 		expect(list).toHaveBeenCalledWith({ prefix: "blobs/", limit: 1_000 });

@@ -1,5 +1,9 @@
 import { BlobGcService } from "@worker/application/blob-gc";
-import { SqliteBlobGcStore } from "@worker/infrastructure/sqlite/blob-gc";
+import {
+	BLOB_GC_RETRY_LIMIT,
+	BLOB_GC_UNKNOWN_WAIT_MS,
+	SqliteBlobGcStore,
+} from "@worker/infrastructure/sqlite/blob-gc";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { dropAdmissionRoute } from "@worker/test-fixtures/admission";
 import { dropTablesAfterSchema10 } from "@worker/test-fixtures/memory-schema";
@@ -51,11 +55,11 @@ describe("native blob-GC authority", () => {
 			await repository.start();
 			/** Release the delayed page after another caller completes its run. */
 			let resolveDelayedPage: (page: {
-				objects: (typeof candidate)[];
+				objects: (typeof candidate & { uploadedAt: number })[];
 				cursor: string | null;
 			}) => void = () => undefined;
 			const delayedPage = new Promise<{
-				objects: (typeof candidate)[];
+				objects: (typeof candidate & { uploadedAt: number })[];
 				cursor: string | null;
 			}>((resolve) => {
 				resolveDelayedPage = resolve;
@@ -73,7 +77,10 @@ describe("native blob-GC authority", () => {
 					expect(delayedStore.list).toHaveBeenCalledOnce(),
 				);
 				const fastStore = {
-					list: vi.fn(async () => ({ objects: [candidate], cursor: null })),
+					list: vi.fn(async () => ({
+						objects: [{ ...candidate, uploadedAt: 0 }],
+						cursor: null,
+					})),
 					delete: vi.fn(async () => undefined),
 				};
 				const fastService = new BlobGcService(repository, fastStore);
@@ -85,14 +92,20 @@ describe("native blob-GC authority", () => {
 					marked_count: 0,
 				});
 
-				resolveDelayedPage({ objects: [candidate], cursor: null });
+				resolveDelayedPage({
+					objects: [{ ...candidate, uploadedAt: 0 }],
+					cursor: null,
+				});
 				await delayedRun;
 				expect(await repository.status()).toMatchObject({
 					phase: "idle",
 					marked_count: 0,
 				});
 			} finally {
-				resolveDelayedPage({ objects: [candidate], cursor: null });
+				resolveDelayedPage({
+					objects: [{ ...candidate, uploadedAt: 0 }],
+					cursor: null,
+				});
 				await Promise.allSettled([delayedRun]);
 			}
 		});
@@ -105,11 +118,11 @@ describe("native blob-GC authority", () => {
 			await repository.start();
 			/** Release the old page after the newer run starts at the same cursor. */
 			let resolveDelayedPage: (page: {
-				objects: (typeof candidate)[];
+				objects: (typeof candidate & { uploadedAt: number })[];
 				cursor: string | null;
 			}) => void = () => undefined;
 			const delayedPage = new Promise<{
-				objects: (typeof candidate)[];
+				objects: (typeof candidate & { uploadedAt: number })[];
 				cursor: string | null;
 			}>((resolve) => {
 				resolveDelayedPage = resolve;
@@ -127,7 +140,10 @@ describe("native blob-GC authority", () => {
 					expect(delayedStore.list).toHaveBeenCalledOnce(),
 				);
 				const fastStore = {
-					list: vi.fn(async () => ({ objects: [candidate], cursor: null })),
+					list: vi.fn(async () => ({
+						objects: [{ ...candidate, uploadedAt: 0 }],
+						cursor: null,
+					})),
 					delete: vi.fn(async () => undefined),
 				};
 				const fastService = new BlobGcService(repository, fastStore);
@@ -140,7 +156,10 @@ describe("native blob-GC authority", () => {
 					cursor: null,
 				});
 
-				resolveDelayedPage({ objects: [candidate], cursor: null });
+				resolveDelayedPage({
+					objects: [{ ...candidate, uploadedAt: 0 }],
+					cursor: null,
+				});
 				await delayedRun;
 				expect(await repository.runState()).toMatchObject({
 					phase: "marking",
@@ -148,7 +167,10 @@ describe("native blob-GC authority", () => {
 				});
 				expect(await repository.status()).toMatchObject({ marked_count: 0 });
 			} finally {
-				resolveDelayedPage({ objects: [candidate], cursor: null });
+				resolveDelayedPage({
+					objects: [{ ...candidate, uploadedAt: 0 }],
+					cursor: null,
+				});
 				await Promise.allSettled([delayedRun]);
 			}
 		});
@@ -424,7 +446,7 @@ describe("native blob-GC authority", () => {
 	it("records no cleanup fact before a cleanup, and writes no row for a read", async () => {
 		await withTextStore(async ({ storage }) => {
 			const gc = new SqliteBlobGcStore(storage);
-			expect(await gc.cleanup()).toEqual({ run: null, last: null });
+			expect(await gc.cleanup(false)).toMatchObject({ run: null, last: null });
 			expect(
 				storage.sql
 					.exec("SELECT key FROM meta WHERE key='blob_gc_cleanup_v1'")
@@ -440,7 +462,7 @@ describe("native blob-GC authority", () => {
 			const first = { hash: "1".repeat(64), size: 30 };
 			const second = { hash: "2".repeat(64), size: 12 };
 			await gc.start();
-			expect((await gc.cleanup()).run).toEqual({
+			expect((await gc.cleanup(false)).run).toEqual({
 				freed_count: 0,
 				freed_bytes: 0,
 			});
@@ -451,7 +473,7 @@ describe("native blob-GC authority", () => {
 			const owner = "44444444-4444-4444-8444-444444444444";
 			await gc.claimDeleteBatch(owner);
 			await gc.clear([first], owner);
-			expect((await gc.cleanup()).run).toEqual({
+			expect((await gc.cleanup(false)).run).toEqual({
 				freed_count: 1,
 				freed_bytes: 30,
 			});
@@ -462,7 +484,7 @@ describe("native blob-GC authority", () => {
 			await gc.claimDeleteBatch(owner);
 			now = 9_000;
 			await gc.finish(owner);
-			expect(await gc.cleanup()).toEqual({
+			expect(await gc.cleanup(false)).toMatchObject({
 				run: null,
 				last: {
 					finished_at: 9_000,
@@ -485,7 +507,7 @@ describe("native blob-GC authority", () => {
 			const owner = "44444444-4444-4444-8444-444444444444";
 			await gc.claimDeleteBatch(owner);
 			await gc.recordFailure(owner);
-			expect((await gc.cleanup()).run).toEqual({
+			expect((await gc.cleanup(false)).run).toEqual({
 				freed_count: 0,
 				freed_bytes: 0,
 			});
@@ -498,18 +520,239 @@ describe("native blob-GC authority", () => {
 				"INSERT INTO meta(key,value) VALUES ('blob_gc_cleanup_v1','{\"last\":{\"finished_at\":1}')",
 			);
 			const gc = new SqliteBlobGcStore(storage, () => 0);
-			expect(await gc.cleanup()).toEqual({ run: null, last: null });
+			expect(await gc.cleanup(false)).toMatchObject({ run: null, last: null });
 			expect(await gc.status()).toMatchObject({ phase: "idle" });
 		});
 	});
 
-	it("has no way to start a cleanup by itself", () => {
-		// Only `start`, which the owner request calls, starts a run.
+	/** Mark `candidates` in an active run and remove them, through the last step of the run. */
+	async function freeAll(
+		gc: SqliteBlobGcStore,
+		candidates: readonly { hash: string; size: number }[],
+	): Promise<void> {
+		const run = await gc.runState();
 		expect(
-			Object.getOwnPropertyNames(SqliteBlobGcStore.prototype).filter((name) =>
-				/automatic/i.test(name),
-			),
-		).toEqual([]);
+			await gc.markAndAdvance(run.runId ?? "", null, candidates, null),
+		).toBe(true);
+		if (candidates.length > 0) {
+			const owner = crypto.randomUUID();
+			await gc.claimDeleteBatch(owner);
+			await gc.clear(candidates, owner);
+		}
+		const last = crypto.randomUUID();
+		expect(await gc.claimDeleteBatch(last)).toEqual([]);
+		await gc.finish(last);
+	}
+
+	it("plans the first automatic cleanup and starts nothing when no time is stored", async () => {
+		await withTextStore(async ({ storage }) => {
+			const gc = new SqliteBlobGcStore(storage, () => 0);
+			expect(await gc.startAutomatic(5_000, 9_000)).toBe(false);
+			expect(await gc.status()).toMatchObject({ phase: "idle" });
+			expect((await gc.cleanup(true)).automatic).toEqual({
+				enabled: true,
+				next_at: 9_000,
+			});
+			// Before the planned time nothing starts and the plan stays.
+			expect(await gc.startAutomatic(8_999, 20_000)).toBe(false);
+			expect((await gc.cleanup(true)).automatic.next_at).toBe(9_000);
+		});
+	});
+
+	it("starts the automatic cleanup at its planned time, and not over an active run", async () => {
+		await withTextStore(async ({ storage }) => {
+			const gc = new SqliteBlobGcStore(storage, () => 0);
+			await gc.startAutomatic(0, 9_000);
+			expect(await gc.startAutomatic(9_000, 20_000)).toBe(true);
+			expect(await gc.status()).toMatchObject({ phase: "marking" });
+			expect((await gc.cleanup(true)).automatic.next_at).toBe(20_000);
+			const run = (await gc.runState()).runId;
+			// The next planned time comes while the run is active: no second run starts.
+			expect(await gc.startAutomatic(20_000, 30_000)).toBe(false);
+			expect((await gc.runState()).runId).toBe(run);
+			expect((await gc.cleanup(true)).automatic.next_at).toBe(30_000);
+		});
+	});
+
+	it("removes the plan while the automatic cleanup is off, and reports none", async () => {
+		await withTextStore(async ({ storage }) => {
+			const gc = new SqliteBlobGcStore(storage, () => 0);
+			await gc.startAutomatic(0, 9_000);
+			expect((await gc.cleanup(false)).automatic).toEqual({
+				enabled: false,
+				next_at: null,
+			});
+			await gc.clearAutomaticPlan();
+			// After the switch comes on again, the first call only plans.
+			expect(await gc.startAutomatic(50_000, 60_000)).toBe(false);
+			expect(await gc.status()).toMatchObject({ phase: "idle" });
+		});
+	});
+
+	it("keeps the last cleanup when an automatic run removed nothing", async () => {
+		await withTextStore(async ({ storage }) => {
+			let now = 1_000;
+			const gc = new SqliteBlobGcStore(storage, () => now);
+			await gc.start();
+			await freeAll(gc, [{ hash: "4".repeat(64), size: 30 }]);
+			const last = { finished_at: 1_000, freed_count: 1, freed_bytes: 30 };
+			expect((await gc.cleanup(true)).last).toEqual(last);
+
+			now = 2_000;
+			await gc.startAutomatic(0, 1_500);
+			expect(await gc.startAutomatic(2_000, 9_000)).toBe(true);
+			await freeAll(gc, []);
+			expect(await gc.status()).toMatchObject({ phase: "idle" });
+			expect((await gc.cleanup(true)).last).toEqual(last);
+
+			// An automatic run that removed a file, and an empty run of the owner, are recorded.
+			now = 3_000;
+			expect(await gc.startAutomatic(9_000, 19_000)).toBe(true);
+			await freeAll(gc, [{ hash: "5".repeat(64), size: 7 }]);
+			expect((await gc.cleanup(true)).last).toEqual({
+				finished_at: 3_000,
+				freed_count: 1,
+				freed_bytes: 7,
+			});
+			now = 4_000;
+			await gc.start();
+			await freeAll(gc, []);
+			expect((await gc.cleanup(true)).last).toEqual({
+				finished_at: 4_000,
+				freed_count: 0,
+				freed_bytes: 0,
+			});
+		});
+	});
+
+	it("waits longer after each failed step and stops its tries at the limit", async () => {
+		await withTextStore(async ({ storage }) => {
+			let now = 0;
+			const gc = new SqliteBlobGcStore(storage, () => now);
+			expect(await gc.retry()).toBeNull();
+			await gc.start();
+			const run = (await gc.runState()).runId ?? "";
+			const waits: (number | null)[] = [];
+			for (let failure = 1; failure <= BLOB_GC_RETRY_LIMIT; failure += 1) {
+				await gc.recordInventoryFailure(run, null);
+				const retry = await gc.retry();
+				expect(retry?.failures).toBe(failure);
+				waits.push(retry?.next_at ?? null);
+			}
+			const minute = 60_000;
+			expect(waits).toEqual([
+				minute,
+				2 * minute,
+				4 * minute,
+				8 * minute,
+				16 * minute,
+				32 * minute,
+				60 * minute,
+				null,
+			]);
+			expect((await gc.cleanup(false)).retry).toEqual({
+				failures: BLOB_GC_RETRY_LIMIT,
+				next_at: null,
+			});
+			// A step that succeeds ends the count.
+			now = 5;
+			expect(await gc.markAndAdvance(run, null, [], null)).toBe(true);
+			expect(await gc.retry()).toBeNull();
+			// A failed delete step counts too.
+			await gc.recordFailure();
+			expect(await gc.retry()).toEqual({ failures: 1, next_at: 5 + minute });
+		});
+	});
+
+	it("ends a run by itself when a restart finds a delete claim and no mark", async () => {
+		await withTextStore(async ({ storage }) => {
+			const gc = new SqliteBlobGcStore(storage, () => 7_000);
+			await gc.start();
+			const run = (await gc.runState()).runId ?? "";
+			await gc.markAndAdvance(run, null, [], null);
+			// The claim was taken with no mark, so no delete request went to the bucket.
+			expect(await gc.claimDeleteBatch(crypto.randomUUID())).toEqual([]);
+			new SqliteBlobGcStore(
+				storage,
+				() => 7_000,
+			).markInterruptedDeleteUnknown();
+			expect(await gc.status()).toMatchObject({
+				phase: "idle",
+				delete_state: "idle",
+			});
+			expect(await gc.cleanup(false)).toMatchObject({
+				run: null,
+				stopped: null,
+				last: { finished_at: 7_000, freed_count: 0, freed_bytes: 0 },
+			});
+		});
+	});
+
+	it("keeps an unknown delete with marks until the owner continues after the wait", async () => {
+		await withTextStore(async ({ storage }) => {
+			let now = 10_000;
+			const gc = new SqliteBlobGcStore(storage, () => now);
+			const candidate = { hash: "6".repeat(64), size: 9 };
+			await gc.start();
+			const run = (await gc.runState()).runId ?? "";
+			await gc.markAndAdvance(run, null, [candidate], null);
+			expect(await gc.claimDeleteBatch(crypto.randomUUID())).toEqual([
+				candidate,
+			]);
+			gc.markInterruptedDeleteUnknown();
+			expect(await gc.status()).toMatchObject({
+				phase: "deleting",
+				delete_state: "unknown",
+				marked_count: 1,
+			});
+			const continueAt = 10_000 + BLOB_GC_UNKNOWN_WAIT_MS;
+			expect((await gc.cleanup(false)).stopped).toEqual({
+				continue_at: continueAt,
+			});
+			// A later restart keeps the first time.
+			now = 20_000;
+			gc.markInterruptedDeleteUnknown();
+			expect((await gc.cleanup(false)).stopped).toEqual({
+				continue_at: continueAt,
+			});
+			// Before the wait, nothing releases the claim.
+			now = continueAt - 1;
+			expect(await gc.releaseUnknownClaim(now)).toBe(false);
+			expect(await gc.claimDeleteBatch(crypto.randomUUID())).toBeNull();
+			// After the wait, the request of the owner releases it. The mark stays for the delete.
+			now = continueAt;
+			expect(await gc.releaseUnknownClaim(now)).toBe(true);
+			expect(await gc.status()).toMatchObject({
+				phase: "deleting",
+				delete_state: "idle",
+				marked_count: 1,
+			});
+			expect((await gc.cleanup(false)).stopped).toBeNull();
+			const owner = crypto.randomUUID();
+			expect(await gc.claimDeleteBatch(owner)).toEqual([candidate]);
+			// An open delete that is not unknown is never released.
+			expect(
+				await gc.releaseUnknownClaim(now + 10 * BLOB_GC_UNKNOWN_WAIT_MS),
+			).toBe(false);
+		});
+	});
+
+	it("releases no claim when the control row does not decode", async () => {
+		await withTextStore(async ({ storage }) => {
+			const gc = new SqliteBlobGcStore(storage, () => 0);
+			const candidate = { hash: "7".repeat(64), size: 9 };
+			await gc.start();
+			const run = (await gc.runState()).runId ?? "";
+			await gc.markAndAdvance(run, null, [candidate], null);
+			await gc.claimDeleteBatch(crypto.randomUUID());
+			gc.markInterruptedDeleteUnknown();
+			storage.sql.exec(
+				"UPDATE meta SET value = '{\"next_at\":1' WHERE key = 'blob_gc_control_v1'",
+			);
+			expect(await gc.releaseUnknownClaim(Number.MAX_SAFE_INTEGER)).toBe(false);
+			expect((await gc.cleanup(true)).stopped).toEqual({ continue_at: null });
+			expect(await gc.startAutomatic(Number.MAX_SAFE_INTEGER, 5)).toBe(false);
+		});
 	});
 
 	it("shows no run while the phase is idle, also when a stored run remains", async () => {
@@ -521,7 +764,9 @@ describe("native blob-GC authority", () => {
 					last: null,
 				}),
 			);
-			expect((await new SqliteBlobGcStore(storage).cleanup()).run).toBeNull();
+			expect(
+				(await new SqliteBlobGcStore(storage).cleanup(false)).run,
+			).toBeNull();
 		});
 	});
 });

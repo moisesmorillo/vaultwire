@@ -6,6 +6,7 @@ import {
 } from "cloudflare:test";
 import type { BlobGcObjectStore } from "@worker/application/blob-gc";
 import { Vault } from "@worker/infrastructure/durable-object/vault";
+import type { SqliteBlobGcStore } from "@worker/infrastructure/sqlite/blob-gc";
 import {
 	changeLogicalPayloadBytes,
 	SQLITE_CAPACITY_LIMITS,
@@ -117,12 +118,29 @@ function setAlarmWork(
 	});
 	// These tests are about alarm times. The identity guard of blob cleanup has its own test.
 	Reflect.set(instance, "isConfiguredVault", () => true);
-	Reflect.set(instance, "blobGcService", {
-		collectBatch: async () => ({
-			phase: work.gcMore ? "marking" : "idle",
-			delete_state: "idle",
-		}),
+	/** Give a blob-GC run with more work, or an idle one, as the fake asks. */
+	const gcStatus = async () => ({
+		phase: work.gcMore ? "marking" : "idle",
+		delete_state: "idle",
 	});
+	Reflect.set(instance, "blobGcService", {
+		status: gcStatus,
+		collectBatch: gcStatus,
+	});
+	Reflect.set(instance, "blobGcStore", {
+		startAutomatic: async () => false,
+		clearAutomaticPlan: async () => undefined,
+		retry: async () => null,
+	});
+}
+
+/**
+ * Put `text` at `blobs/<hash>` and give the hash. The local bucket sets the upload time to the
+ * real time, so a test moves the clock of the cleanup to make an object old.
+ */
+async function putBlob(hash: string, text: string): Promise<string> {
+	await env.R2_BUCKET.put(`blobs/${hash}`, text);
+	return hash;
 }
 
 /** Run actual Vault alarm delivery against native SQLite retention. */
@@ -269,6 +287,7 @@ describe("Vault retention alarm lifecycle", () => {
 				await state.storage.deleteAlarm();
 				const requested = Date.now() + 5_000;
 				Reflect.set(instance, "blobGcService", {
+					status: async () => ({ phase: "marking", delete_state: "idle" }),
 					collectBatch: async () => {
 						await state.storage.setAlarm(requested);
 						if (fails) throw new Error("synthetic batch failure");
@@ -737,11 +756,19 @@ describe("Vault retention alarm lifecycle", () => {
 					OWNER_SUBJECT: "owner",
 					VAULT_OBJECT_NAME: name,
 				});
-				for (let step = 0; step < 3; step += 1)
-					await instance.collectBlobGcBatch("owner");
-				expect(await instance.readBlobGcStatus("owner")).toMatchObject({
-					phase: "idle",
-				});
+				// The objects are older than the grace window for this run.
+				const clock = vi
+					.spyOn(Date, "now")
+					.mockReturnValue(Date.now() + DAY_MS + 60_000);
+				try {
+					for (let step = 0; step < 3; step += 1)
+						await instance.collectBlobGcBatch("owner");
+					expect(await instance.readBlobGcStatus("owner")).toMatchObject({
+						phase: "idle",
+					});
+				} finally {
+					clock.mockRestore();
+				}
 			});
 			expect(await env.R2_BUCKET.head(`blobs/${needed}`)).not.toBeNull();
 			expect(await env.R2_BUCKET.head(`blobs/${unused}`)).toBeNull();
@@ -770,20 +797,27 @@ describe("Vault retention alarm lifecycle", () => {
 		});
 	});
 
-	it("starts no cleanup from an alarm, at the nightly time too", async () => {
+	it("starts no cleanup from an alarm while the switch is not on", async () => {
 		const { stub, name } = configuredVault();
 		const unused = "e5".repeat(32);
 		await env.R2_BUCKET.put(`blobs/${unused}`, "unused");
 		try {
 			await runInDurableObject(stub, async (instance, state) => {
-				Reflect.set(instance, "env", { ...env, VAULT_OBJECT_NAME: name });
 				const clock = vi.spyOn(Date, "now");
 				try {
-					const nightly = expectedNextNightlyDeadline(Date.now());
-					for (const now of [nightly, nightly + 60_000, nightly + 86_400_000]) {
-						clock.mockReturnValue(now);
-						await state.storage.deleteAlarm();
-						await instance.alarm();
+					const nightly = expectedNextNightlyDeadline(Date.now()) + 2 * DAY_MS;
+					// Absent, and each value that is not exactly "on", means off.
+					for (const value of [undefined, "", "true", "ON", "off"]) {
+						Reflect.set(instance, "env", {
+							...env,
+							VAULT_OBJECT_NAME: name,
+							BLOB_GC_AUTOMATIC: value,
+						});
+						for (const now of [nightly, nightly + 60_000, nightly + DAY_MS]) {
+							clock.mockReturnValue(now);
+							await state.storage.deleteAlarm();
+							await instance.alarm();
+						}
 					}
 				} finally {
 					clock.mockRestore();
@@ -805,13 +839,293 @@ describe("Vault retention alarm lifecycle", () => {
 		}
 	});
 
+	it("starts the automatic cleanup at night with the switch on, and keeps new and used files", async () => {
+		const { stub, name } = configuredVault();
+		const needed = await putBlob("a7".repeat(32), "needed");
+		const unused = await putBlob("b8".repeat(32), "unused");
+		const fresh = "c9".repeat(32);
+		await env.R2_BUCKET.put("backups/night.zip", "archive");
+		try {
+			await runInDurableObject(stub, async (instance, state) => {
+				Reflect.set(instance, "env", {
+					...env,
+					OWNER_SUBJECT: "owner",
+					VAULT_OBJECT_NAME: name,
+					BLOB_GC_AUTOMATIC: "on",
+				});
+				state.storage.sql.exec(
+					"INSERT INTO revisions(path,rev,hash,size,kind,blob_hash,deleted,origin,at) VALUES ('needed.pdf',1,?,6,'blob',?,0,'fixture',?)",
+					needed,
+					needed,
+					Date.now(),
+				);
+				const clock = vi.spyOn(Date, "now");
+				try {
+					// The first alarm with the switch on only plans the next night.
+					const first = expectedNextNightlyDeadline(Date.now()) + 2 * DAY_MS;
+					clock.mockReturnValue(first);
+					await state.storage.deleteAlarm();
+					await instance.alarm();
+					expect((await instance.readBlobGcStatus("owner"))?.phase).toBe(
+						"idle",
+					);
+					const planned = expectedNextNightlyDeadline(first);
+					expect(
+						(await instance.readStorageFacts("owner"))?.cleanup.automatic,
+					).toEqual({ enabled: true, next_at: planned });
+
+					// A file that arrives 1 hour before the run is inside the grace window. The
+					// local bucket stamps it with the real time, so the list gives it that age.
+					const bucket = Reflect.get(
+						Reflect.get(instance, "blobGcService") as object,
+						"objects",
+					) as BlobGcObjectStore;
+					const list = bucket.list.bind(bucket);
+					vi.spyOn(bucket, "list").mockImplementation(async (cursor) => {
+						const page = await list(cursor);
+						return {
+							...page,
+							objects: page.objects.map((object) =>
+								object.hash === fresh
+									? { ...object, uploadedAt: planned - 3_600_000 }
+									: object,
+							),
+						};
+					});
+					await env.R2_BUCKET.put(`blobs/${fresh}`, "fresh");
+
+					for (let step = 0; step < 4; step += 1) {
+						clock.mockReturnValue(planned + step * 60_000);
+						await state.storage.deleteAlarm();
+						await instance.alarm();
+					}
+					expect(await instance.readBlobGcStatus("owner")).toMatchObject({
+						phase: "idle",
+						delete_state: "idle",
+					});
+					expect(
+						(await instance.readStorageFacts("owner"))?.cleanup.last,
+					).toMatchObject({ freed_count: 1, freed_bytes: 6 });
+				} finally {
+					clock.mockRestore();
+				}
+			});
+			expect(await env.R2_BUCKET.head(`blobs/${unused}`)).toBeNull();
+			expect(await env.R2_BUCKET.head(`blobs/${needed}`)).not.toBeNull();
+			expect(await env.R2_BUCKET.head(`blobs/${fresh}`)).not.toBeNull();
+			expect(await env.R2_BUCKET.head("backups/night.zip")).not.toBeNull();
+		} finally {
+			await env.R2_BUCKET.delete([
+				`blobs/${needed}`,
+				`blobs/${unused}`,
+				`blobs/${fresh}`,
+				"backups/night.zip",
+			]);
+		}
+	});
+
+	it("starts no automatic cleanup in an object that is not the configured one", async () => {
+		const { name } = configuredVault();
+		const other = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const unused = await putBlob("d0".repeat(32), "unused");
+		try {
+			await runInDurableObject(other, async (instance, state) => {
+				Reflect.set(instance, "env", {
+					...env,
+					VAULT_OBJECT_NAME: name,
+					BLOB_GC_AUTOMATIC: "on",
+				});
+				const clock = vi.spyOn(Date, "now");
+				try {
+					const nightly = expectedNextNightlyDeadline(Date.now()) + 2 * DAY_MS;
+					for (const now of [nightly, nightly + DAY_MS, nightly + 2 * DAY_MS]) {
+						clock.mockReturnValue(now);
+						await state.storage.deleteAlarm();
+						await instance.alarm();
+					}
+				} finally {
+					clock.mockRestore();
+				}
+				expect(
+					state.storage.sql
+						.exec(
+							"SELECT key FROM meta WHERE key IN ('blob_gc_control_v1','blob_gc_cleanup_v1')",
+						)
+						.toArray(),
+				).toEqual([]);
+				expect(
+					state.storage.sql
+						.exec("SELECT value FROM meta WHERE key='blob_gc_phase'")
+						.toArray(),
+				).toEqual([{ value: "idle" }]);
+			});
+			expect(await env.R2_BUCKET.head(`blobs/${unused}`)).not.toBeNull();
+		} finally {
+			await env.R2_BUCKET.delete(`blobs/${unused}`);
+		}
+	});
+
+	it("waits longer after each bucket failure and stops its tries at the limit", async () => {
+		const { stub, name } = configuredVault();
+		await runInDurableObject(stub, async (instance, state) => {
+			Reflect.set(instance, "env", {
+				...env,
+				OWNER_SUBJECT: "owner",
+				VAULT_OBJECT_NAME: name,
+			});
+			const bucket = Reflect.get(
+				Reflect.get(instance, "blobGcService") as object,
+				"objects",
+			) as BlobGcObjectStore;
+			const list = vi
+				.spyOn(bucket, "list")
+				.mockRejectedValue(new Error("synthetic bucket failure"));
+			const clock = vi.spyOn(Date, "now");
+			try {
+				// 12:00 UTC, so no nightly time is near a retry time.
+				const start =
+					expectedNextNightlyDeadline(Date.now()) + 2 * DAY_MS + 9 * 3_600_000;
+				clock.mockReturnValue(start);
+				await state.storage.deleteAlarm();
+				// The start of the owner is the first failed step.
+				expect(await instance.collectBlobGcBatch("owner")).toMatchObject({
+					phase: "marking",
+					failure: "blob_gc_unavailable",
+				});
+				expect(await state.storage.getAlarm()).toBe(start + 60_000);
+
+				const minute = 60_000;
+				const waits = [2, 4, 8, 16, 32, 60].map((minutes) => minutes * minute);
+				let now = start + minute;
+				for (const wait of waits) {
+					// An alarm before the retry time runs no batch and keeps that time.
+					const calls = list.mock.calls.length;
+					clock.mockReturnValue(now - 1);
+					await state.storage.deleteAlarm();
+					await instance.alarm();
+					expect(list.mock.calls.length).toBe(calls);
+					expect(await state.storage.getAlarm()).toBe(now);
+
+					clock.mockReturnValue(now);
+					await state.storage.deleteAlarm();
+					await instance.alarm();
+					expect(list.mock.calls.length).toBe(calls + 1);
+					expect(await state.storage.getAlarm()).toBe(now + wait);
+					now += wait;
+				}
+				// The eighth failure in sequence is the limit: the alarm plans no more try.
+				clock.mockReturnValue(now);
+				await state.storage.deleteAlarm();
+				await instance.alarm();
+				expect(await state.storage.getAlarm()).toBe(
+					expectedNextNightlyDeadline(now),
+				);
+				expect(
+					(await instance.readStorageFacts("owner"))?.cleanup.retry,
+				).toEqual({ failures: 8, next_at: null });
+				const calls = list.mock.calls.length;
+				clock.mockReturnValue(expectedNextNightlyDeadline(now));
+				await state.storage.deleteAlarm();
+				await instance.alarm();
+				expect(list.mock.calls.length).toBe(calls);
+
+				// A request of the owner tries again. After a step that succeeds, the alarm
+				// continues at the normal interval.
+				list.mockResolvedValue({ objects: [], cursor: "next-page" });
+				const later = expectedNextNightlyDeadline(now) + 3_600_000;
+				clock.mockReturnValue(later);
+				await state.storage.deleteAlarm();
+				expect(await instance.collectBlobGcBatch("owner")).toMatchObject({
+					phase: "marking",
+					failure: null,
+				});
+				expect(await state.storage.getAlarm()).toBe(later + minute);
+				expect(
+					(await instance.readStorageFacts("owner"))?.cleanup.retry,
+				).toBeNull();
+			} finally {
+				clock.mockRestore();
+			}
+		});
+	});
+
+	it("continues an unknown delete only on a request of the owner after the wait", async () => {
+		const { stub, name } = configuredVault();
+		const marked = "e1".repeat(32);
+		await runInDurableObject(stub, async (instance, state) => {
+			Reflect.set(instance, "env", {
+				...env,
+				OWNER_SUBJECT: "owner",
+				VAULT_OBJECT_NAME: name,
+				BLOB_GC_AUTOMATIC: "on",
+			});
+			const bucket = Reflect.get(
+				Reflect.get(instance, "blobGcService") as object,
+				"objects",
+			) as BlobGcObjectStore;
+			const remove = vi.spyOn(bucket, "delete").mockResolvedValue(undefined);
+			const store = Reflect.get(instance, "blobGcStore") as SqliteBlobGcStore;
+			const clock = vi.spyOn(Date, "now");
+			try {
+				const start = expectedNextNightlyDeadline(Date.now()) + 2 * DAY_MS;
+				clock.mockReturnValue(start);
+				// A run in the delete phase with an open claim, then a restart of the object.
+				await store.start();
+				const run = (await store.runState()).runId ?? "";
+				await store.markAndAdvance(
+					run,
+					null,
+					[{ hash: marked, size: 4 }],
+					null,
+				);
+				await store.claimDeleteBatch(crypto.randomUUID());
+				store.markInterruptedDeleteUnknown();
+				const continueAt = start + 3_600_000;
+				expect(
+					(await instance.readStorageFacts("owner"))?.cleanup.stopped,
+				).toEqual({ continue_at: continueAt });
+
+				// No alarm releases the claim, also long after the wait and with the switch on.
+				for (const now of [start + 60_000, continueAt + DAY_MS]) {
+					clock.mockReturnValue(now);
+					await state.storage.deleteAlarm();
+					await instance.alarm();
+				}
+				// A request of the owner before the wait changes nothing.
+				clock.mockReturnValue(continueAt - 1);
+				expect(await instance.collectBlobGcBatch("owner")).toMatchObject({
+					delete_state: "unknown",
+					marked_count: 1,
+				});
+				expect(remove).not.toHaveBeenCalled();
+
+				// After the wait, it sends the delete of the same marked hash again.
+				clock.mockReturnValue(continueAt);
+				expect(await instance.collectBlobGcBatch("owner")).toMatchObject({
+					phase: "deleting",
+					delete_state: "idle",
+					marked_count: 0,
+				});
+				expect(remove).toHaveBeenCalledExactlyOnceWith([marked]);
+			} finally {
+				clock.mockRestore();
+			}
+		});
+	});
+
 	it("gives the owner the cleanup facts and the storage use, and nothing to another subject", async () => {
 		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
 		await runInDurableObject(stub, async (instance) => {
 			Reflect.set(instance, "env", { ...env, OWNER_SUBJECT: "owner" });
 			expect(await instance.readStorageFacts("another")).toBeNull();
 			const facts = await instance.readStorageFacts("owner");
-			expect(facts?.cleanup).toEqual({ run: null, last: null });
+			expect(facts?.cleanup).toEqual({
+				run: null,
+				last: null,
+				automatic: { enabled: false, next_at: null },
+				retry: null,
+				stopped: null,
+			});
 			expect(facts?.usage).toEqual({
 				database: {
 					bytes: expect.any(Number),
