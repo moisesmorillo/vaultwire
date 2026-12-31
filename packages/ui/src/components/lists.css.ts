@@ -1,11 +1,13 @@
 /**
  * The list pattern of the console: a table whose rows open a detail, the detail window, the
- * paging control and the metric row above a table.
+ * paging control and the metric cards above a table.
  *
- * On a phone the metrics are one row of equal columns, with the label above the value. The
- * help text of a phone shows below the complete row, so it covers no help button. The note
- * below the metrics does not show on a phone, so the first row starts higher. The note stays in
- * the page for a screen reader, and the table starts at the line below the metrics.
+ * The metrics above a table are a group of cards (`.vw-metric-group`). Each card has the same
+ * surface, border, radius and padding. A wide window shows the cards in one row of equal
+ * columns, and the grid gives them one height. A phone shows two cards in each row, and a last
+ * card alone takes the complete row. The help text of a phone shows below the complete group,
+ * so it covers no help button. The caption below the cards (`.vw-metric-caption`) says what
+ * they count, and it shows at each width. The group shares no rule with the table.
  *
  * A row table (`.vw-table--rows`) is a table on a wide window. At 700 px and below each row is
  * a card of two lines: the icon, the name and the end cell on line 1, and the facts in small
@@ -35,14 +37,15 @@ export const LISTS_CSS = `.vw-table--rows .vw-cell-head{text-align:left;font-wei
 .vw-paging{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0;padding-inline:var(--vw-cell-x)}
 .vw-paging .vw-btn{white-space:nowrap}
 .vw-paging-size{display:flex;align-items:center;gap:8px;margin-left:auto;color:var(--vw-muted);font-size:var(--vw-text-sm)}
-.vw-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));border-block:1px solid var(--vw-hair);margin:0}
-.vw-metric{position:relative;padding:14px var(--vw-cell-x) 15px;display:grid;gap:3px;align-content:start;min-width:0}
+.vw-metric-group{margin:0 0 24px}
+.vw-metrics{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:12px;margin:0}
+.vw-metric{position:relative;padding:12px 16px 14px;display:grid;gap:3px;align-content:start;min-width:0;border:1px solid var(--vw-hair);border-radius:var(--vw-radius-md);background:var(--vw-wash)}
 .vw-metric dt{display:flex;align-items:center;gap:2px;min-height:26px;color:var(--vw-muted);font-size:var(--vw-text-sm)}
 .vw-metric dd{margin:0;display:grid;gap:3px;min-width:0}
-.vw-metric-value{color:var(--vw-fg);font-size:22px;font-weight:600;letter-spacing:-.03em;line-height:1.2;font-variant-numeric:tabular-nums;overflow-wrap:break-word}
+.vw-metric-value{color:var(--vw-fg);font-size:20px;font-weight:600;letter-spacing:-.03em;line-height:1.2;font-variant-numeric:tabular-nums;overflow-wrap:break-word}
 .vw-metric-note{color:var(--vw-muted);font-size:var(--vw-text-xs);font-weight:400;letter-spacing:0;overflow-wrap:break-word}
 .vw-metric-note time{font:var(--vw-text-xs)/1.5 var(--vw-font-mono)}
-.vw-metrics+.vw-note{padding-inline:var(--vw-cell-x)}
+.vw-metric-caption{margin:8px 0 0;color:var(--vw-muted);font-size:var(--vw-text-xs)}
 .vw-tip{display:inline-flex}
 .vw-tip-btn.vw-focusable{position:relative;display:inline-grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:50%;background:none;color:var(--vw-muted);cursor:pointer;touch-action:manipulation}
 .vw-tip-btn.vw-focusable:after{content:'';position:absolute;inset:-9px}
@@ -55,8 +58,6 @@ export const LISTS_CSS = `.vw-table--rows .vw-cell-head{text-align:left;font-wei
 .vw-tip.is-closed .vw-tip-text{display:none}
 @media (min-width:701px){.vw-metric:last-child:not(:first-child) .vw-tip-text{left:auto;right:var(--vw-cell-x)}}
 @media (max-width:700px){.vw-table--rows thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-.vw-metrics+.vw-note{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.vw-metrics+.vw-note+.vw-table-wrap{margin-top:-1px}
 .vw-table--rows,.vw-table--rows tbody{display:block}
 .vw-table--rows tbody tr{display:flex;flex-wrap:wrap;align-items:center;min-height:var(--vw-tap);padding:9px var(--vw-cell-x);border-top:1px solid var(--vw-hair)}
 .vw-table--rows tbody tr:before{content:'';order:2;flex:0 0 100%;height:0}
@@ -80,11 +81,12 @@ export const LISTS_CSS = `.vw-table--rows .vw-cell-head{text-align:left;font-wei
 .vw-dialog-body{padding:4px 16px calc(20px + env(safe-area-inset-bottom))}
 .vw-paging{gap:8px}
 .vw-paging-size{flex:0 0 100%;margin-left:0;justify-content:flex-end}
-.vw-metrics{position:relative;grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
-.vw-metric{position:static;gap:1px;padding:8px 4px 9px var(--vw-cell-x)}
+.vw-metric-group{margin-bottom:16px}
+.vw-metrics{position:relative;grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.vw-metric{position:static;gap:1px;padding:9px 12px 11px}
+.vw-metric:last-child:nth-child(odd){grid-column:1/-1}
 .vw-metric dt{font-size:var(--vw-text-xs);line-height:1.2}
 .vw-metric-value{font-size:var(--vw-text-md);letter-spacing:-.01em}
 .vw-metric .vw-tip-btn.vw-focusable{width:22px;height:22px}
 .vw-metric .vw-tip-btn.vw-focusable:after{inset:-11px}
-.vw-metrics+.vw-note{margin:6px 0 4px;font-size:var(--vw-text-xs)}
-.vw-metrics .vw-tip-text{top:100%;left:var(--vw-cell-x);right:var(--vw-cell-x);width:auto;max-width:none}}`;
+.vw-metrics .vw-tip-text{top:calc(100% + 6px);left:0;right:0;width:auto;max-width:none}}`;

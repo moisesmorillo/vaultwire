@@ -1063,7 +1063,7 @@ export interface Metric {
 	/** Name of the metric. */
 	label: string;
 	/**
-	 * Short name for a phone, where three metrics share one row. A wide window and the help
+	 * Short name for a phone, where two cards share one row. A wide window and the help
 	 * button use `label`. Without it, each width shows `label`.
 	 */
 	short?: string;
@@ -1076,40 +1076,47 @@ export interface Metric {
 }
 
 /**
- * The row of metrics above a table. It is a description list of quiet facts, not a grid of
- * cards. Each metric starts at the text edge of the table cells below it.
+ * The group of metric cards above a table. Each metric is one card of the same size: the label
+ * and its help above, the value below. A wide window shows the cards in one row of equal
+ * columns, and a phone shows two in each row. `caption` says what the metrics count, such as
+ * the totals of one page. It shows below the cards and belongs to the group.
  */
 export function Metrics(props: {
-	/** Name of the row for assistive technology. */
+	/** Name of the group for assistive technology. */
 	label: string;
 	metrics: readonly Metric[];
+	/** One short line below the cards. */
+	caption?: string;
 }): JSX.Element {
 	return (
-		<dl class="vw-metrics" aria-label={props.label}>
-			{props.metrics.map((metric) => (
-				<div class="vw-metric" key={metric.label}>
-					<dt>
-						{metric.short === undefined ? (
-							metric.label
-						) : (
-							<>
-								<span class="vw-only-desk">{metric.label}</span>
-								<span class="vw-only-phone">{metric.short}</span>
-							</>
-						)}
-						{metric.help ? (
-							<Tip label={metric.label} text={metric.help} />
-						) : null}
-					</dt>
-					<dd>
-						<span class="vw-metric-value">{metric.value}</span>
-						{metric.note ? (
-							<span class="vw-metric-note">{metric.note}</span>
-						) : null}
-					</dd>
-				</div>
-			))}
-		</dl>
+		<div class="vw-metric-group">
+			<dl class="vw-metrics" aria-label={props.label}>
+				{props.metrics.map((metric) => (
+					<div class="vw-metric" key={metric.label}>
+						<dt>
+							{metric.short === undefined ? (
+								metric.label
+							) : (
+								<>
+									<span class="vw-only-desk">{metric.label}</span>
+									<span class="vw-only-phone">{metric.short}</span>
+								</>
+							)}
+							{metric.help ? (
+								<Tip label={metric.label} text={metric.help} />
+							) : null}
+						</dt>
+						<dd>
+							<span class="vw-metric-value">{metric.value}</span>
+							{metric.note ? (
+								<span class="vw-metric-note">{metric.note}</span>
+							) : null}
+						</dd>
+					</div>
+				))}
+			</dl>
+			{props.caption ? <p class="vw-metric-caption">{props.caption}</p> : null}
+		</div>
 	);
 }
 

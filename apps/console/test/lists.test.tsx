@@ -364,6 +364,29 @@ describe("client icon and kind", () => {
 });
 
 describe("metrics above a list", () => {
+	it("is a group of cards, and the note of the page totals is the caption of the group", async () => {
+		await mount("/owner/clients");
+		const group = document.querySelector(".vw-metric-group") as Element;
+		expect(Array.from(group.children, (child) => child.className)).toEqual([
+			"vw-metrics",
+			"vw-metric-caption",
+		]);
+		expect(textOf(group.lastElementChild as Element)).toBe(
+			"Totals of this page",
+		);
+		expect(group.querySelectorAll(".vw-metric")).toHaveLength(3);
+		// No note floats between the cards and the table.
+		expect(group.nextElementSibling?.classList.contains("vw-note")).toBe(false);
+		await mount("/owner/activity");
+		expect(
+			textOf(document.querySelector(".vw-metric-caption") as Element),
+		).toBe("Totals of this page");
+		// A group that is not the totals of a page has no caption.
+		await mount("/owner/exports");
+		expect(document.querySelector(".vw-metric-group")).toBeTruthy();
+		expect(document.querySelector(".vw-metric-caption")).toBeNull();
+	});
+
 	it("shows the totals of the client page with one note, and no words about a listed page", async () => {
 		await mount("/owner/clients");
 		expect(metrics("Totals of this page")).toEqual([

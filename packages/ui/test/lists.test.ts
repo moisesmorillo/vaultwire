@@ -37,13 +37,13 @@ function onPhone(rule: StyleRule): boolean {
 }
 
 describe("list parts in the component sheet", () => {
-	it("hides the note of the page totals on a phone from the eye only, so the first row starts higher", () => {
-		const phone = declarationsOf(".vw-metrics+.vw-note", PHONE);
-		expect(phone).toContain("position:absolute");
-		expect(phone).toContain("clip-path:inset(50%)");
-		// The note stays in the page for a screen reader.
-		expect(phone).not.toContain("display:none");
-		expect(declarationsOf(".vw-metrics+.vw-note")).not.toContain("position");
+	it("shows the note of a metric group as a caption of the cards, at each width", () => {
+		const caption = declarationsOf(".vw-metric-caption");
+		expect(caption).toContain("margin:8px 0 0");
+		expect(caption).toContain("color:var(--vw-muted)");
+		// No width hides the caption, and no rule puts a note between the cards and the table.
+		expect(declarationsOf(".vw-metric-caption", PHONE)).toBe("");
+		expect(LISTS_CSS).not.toContain(".vw-metrics+.vw-note");
 	});
 
 	it("is a part of each bundle, before the fallback rules", () => {
@@ -54,7 +54,7 @@ describe("list parts in the component sheet", () => {
 		expect(CONSOLE_CSS).toContain(LISTS_CSS);
 	});
 
-	it("declares the one inline padding that the table cells and the metrics share", () => {
+	it("declares the one inline padding that the table cells and the paging control share", () => {
 		expect(BASE_TOKENS_CSS).toContain("--vw-cell-x:12px");
 		// The table cells of the system have this padding as a literal, which a test pins.
 		expect(COMPONENTS_CSS).toContain(".vw-table td{padding:13px 12px;");
@@ -219,33 +219,40 @@ describe("paging control", () => {
 });
 
 describe("metric cards", () => {
-	it("aligns a metric with the text edge of a table cell", () => {
-		expect(declarationsOf(".vw-metric")).toContain(
-			"padding:14px var(--vw-cell-x) 15px",
-		);
-		expect(declarationsOf(".vw-paging")).toContain(
-			"padding-inline:var(--vw-cell-x)",
+	it("draws each metric as a card with its own surface, border and radius from the tokens", () => {
+		const metric = declarationsOf(".vw-metric");
+		expect(metric).toContain("border:1px solid var(--vw-hair)");
+		expect(metric).toContain("border-radius:var(--vw-radius-md)");
+		expect(metric).toContain("background:var(--vw-wash)");
+		expect(metric).toContain("padding:12px 16px 14px");
+		// A card has no shadow, no gradient and no accent color.
+		expect(metric).not.toMatch(/box-shadow|gradient|accent/);
+		// The group shares no rule with the table below it.
+		expect(declarationsOf(".vw-metrics")).not.toContain("border");
+	});
+
+	it("gives the cards of a wide window one row of equal columns, for each count of metrics", () => {
+		const row = declarationsOf(".vw-metrics");
+		expect(row).toContain("display:grid");
+		expect(row).toContain("grid-auto-flow:column");
+		expect(row).toContain("grid-auto-columns:minmax(0,1fr)");
+		expect(row).toContain("gap:12px");
+		// The grid stretches each card to the height of the tallest one.
+		expect(row).not.toContain("align-items");
+		expect(declarationsOf(".vw-metric")).not.toContain("align-self");
+	});
+
+	it("leaves clear space between the group and the table below it", () => {
+		expect(declarationsOf(".vw-metric-group")).toBe("margin:0 0 24px");
+		expect(declarationsOf(".vw-metric-group", PHONE)).toBe(
+			"margin-bottom:16px",
 		);
 	});
 
-	it("is a quiet row of facts, not a grid of decorated cards", () => {
-		const metric = declarationsOf(".vw-metric");
-		for (const decoration of [
-			"border",
-			"background",
-			"box-shadow",
-			"border-radius",
-		])
-			expect(metric, decoration).not.toMatch(
-				new RegExp(`(?:^|;)${decoration}[a-z-]*:`),
-			);
-		// One hairline above and below the row, as the stat grid has.
-		expect(declarationsOf(".vw-metrics")).toContain(
-			"border-block:1px solid var(--vw-hair)",
-		);
-		expect(declarationsOf(".vw-metric-value")).toContain(
-			"font-variant-numeric:tabular-nums",
-		);
+	it("keeps the value modest and its digits in columns", () => {
+		const value = declarationsOf(".vw-metric-value");
+		expect(value).toContain("font-size:20px");
+		expect(value).toContain("font-variant-numeric:tabular-nums");
 	});
 
 	it("opens the help text with the pointer, with the focus and with a touch", () => {
@@ -280,32 +287,31 @@ describe("metric cards", () => {
 		);
 	});
 
-	it("puts the help text of a phone below the complete metric row, so it covers no help button", () => {
-		// The row is the positioned box on a phone, not one metric.
+	it("puts the help text of a phone below the complete metric group, so it covers no help button", () => {
+		// The group is the positioned box on a phone, not one card.
 		expect(declarationsOf(".vw-metrics", PHONE)).toContain("position:relative");
 		expect(declarationsOf(".vw-metric", PHONE)).toContain("position:static");
 		expect(declarationsOf(".vw-metrics .vw-tip-text", PHONE)).toBe(
-			"top:100%;left:var(--vw-cell-x);right:var(--vw-cell-x);width:auto;max-width:none",
+			"top:calc(100% + 6px);left:0;right:0;width:auto;max-width:none",
 		);
-		// The rule for the last metric of a wide window does not apply on a phone.
+		// The rule for the last card of a wide window does not apply on a phone.
 		const last = ".vw-metric:last-child:not(:first-child) .vw-tip-text";
 		expect(declarationsOf(last)).toBe("");
 		expect(declarationsOf(last, WIDE)).toBe("left:auto;right:var(--vw-cell-x)");
 	});
 
-	it("shows the metrics of a phone in one row of equal columns, with the label above the value", () => {
+	it("shows two cards in each row of a phone, and a last card alone takes the row", () => {
 		const row = declarationsOf(".vw-metrics", PHONE);
-		expect(row).toContain("grid-template-columns:none");
-		expect(row).toContain("grid-auto-flow:column");
-		expect(row).toContain("grid-auto-columns:minmax(0,1fr)");
-		// Each metric starts at the text edge of the table cells.
+		expect(row).toContain("grid-auto-flow:row");
+		expect(row).toContain("grid-template-columns:repeat(2,minmax(0,1fr))");
+		expect(row).toContain("gap:8px");
+		expect(declarationsOf(".vw-metric:last-child:nth-child(odd)", PHONE)).toBe(
+			"grid-column:1/-1",
+		);
 		expect(declarationsOf(".vw-metric", PHONE)).toContain(
-			"padding:8px 4px 9px var(--vw-cell-x)",
+			"padding:9px 12px 11px",
 		);
-		expect(declarationsOf(".vw-metric dt", PHONE)).toContain(
-			"font-size:var(--vw-text-xs)",
-		);
-		// The help button is smaller in a narrow column, and its target stays 44 px.
+		// The help button is smaller in a narrow card, and its target stays 44 px.
 		expect(declarationsOf(".vw-metric .vw-tip-btn.vw-focusable", PHONE)).toBe(
 			"width:22px;height:22px",
 		);
@@ -314,10 +320,6 @@ describe("metric cards", () => {
 		).toBe("inset:-11px");
 		// No phone rule puts the value beside the label.
 		expect(declarationsOf(".vw-metric dd", PHONE)).toBe("");
-		// The note of the totals is small text below the row.
-		expect(declarationsOf(".vw-metrics+.vw-note", PHONE)).toContain(
-			"font-size:var(--vw-text-xs)",
-		);
 	});
 
 	it("lets a long name without a break wrap in its cell, and not run below the end cell", () => {
