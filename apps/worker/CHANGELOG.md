@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.35.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.34.0...worker-v2.35.0) (2026-12-31)
+
+
+### Features
+
+* backups that show what happens (OAB-127.10) ([5cfc098](https://github.com/moisesmorillo/vaultwire/commit/5cfc0981d00e680571339b9acc70d05b12df6110))
+* **console:** add the Profile screen with preferences from the service (OAB-127.12) ([0a1d44c](https://github.com/moisesmorillo/vaultwire/commit/0a1d44c5d1a41e859fe8e6963275be14ccccfa1d))
+* **worker:** page the client, backup and activity lists at 50 or 100 rows (OAB-127.1) ([d379d2b](https://github.com/moisesmorillo/vaultwire/commit/d379d2b4ae73bd935011cd590cb0ff663d8baec7))
+* **worker:** run blob cleanup only in the configured vault object and report its totals (OAB-127.8) ([48e3c53](https://github.com/moisesmorillo/vaultwire/commit/48e3c53dc17e16595ef6a5502c3a731ce0ab3549))
+* **worker:** store the owner preferences in the Vault (OAB-127.4) ([251a4c6](https://github.com/moisesmorillo/vaultwire/commit/251a4c69191fb96561b440afdbc6503be0bb5b56))
+
+
+### Bug Fixes
+
+* **console:** correct the review findings of the measurement charts (OAB-127.5) ([35e5ac0](https://github.com/moisesmorillo/vaultwire/commit/35e5ac0d6ffb1ebc79201f77e19e334ee180383c))
+* **console:** give the charts the time zone of the owner (OAB-127.12) ([43a5abb](https://github.com/moisesmorillo/vaultwire/commit/43a5abbb2962c0b892612d7470b9ea79010b71e6))
+* **plugin:** accept unknown attention codes and correct the capacity review findings (OAB-127.6) ([5914b02](https://github.com/moisesmorillo/vaultwire/commit/5914b02d7df134b4173ec2ebee3740ce61143976))
+* **worker:** bound the cursor cleanup and set the script size bound (OAB-127.10) ([ab64a07](https://github.com/moisesmorillo/vaultwire/commit/ab64a071f7f878e6e127fc3cf9be946d67c79f76))
+* **worker:** keep a safe activity cursor above the head and one order for exports with one start time (OAB-127.1) ([a8dbb37](https://github.com/moisesmorillo/vaultwire/commit/a8dbb374368a8d5789e149d004afca6c54437565))
+* **worker:** keep the preferences revision in its own counter (OAB-127.4) ([920d4f4](https://github.com/moisesmorillo/vaultwire/commit/920d4f48b961250aca4449974f86cc46f501b74f))
+* **worker:** measure the storage use at most each 10 minutes, count only kept backups and start no run from a continue request (OAB-127.8) ([c378433](https://github.com/moisesmorillo/vaultwire/commit/c37843324ac72405c093eb7b3689159830df33b3))
+
 ## [2.34.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.33.2...worker-v2.34.0) (2026-12-31)
 
 
