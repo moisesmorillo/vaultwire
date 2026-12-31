@@ -93,10 +93,20 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-table th.vw-change{width:40%;min-width:13rem}
 .vw-table td.vw-who{min-width:8.5rem}
 .vw-table td.vw-when{white-space:nowrap;font-variant-numeric:tabular-nums}
-.vw-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) auto;gap:12px 14px;align-items:end;margin:4px 0 6px}
+.vw-filters{display:grid;grid-template-columns:repeat(3,minmax(0,15rem));gap:8px 14px;align-items:end;margin:4px 0 6px}
+.vw-filter-panel{display:contents}
+.vw-filter-toggle{display:none}
+.vw-filter-toggle .vw-icon{width:16px;height:16px}
+.vw-filter-toggle[aria-expanded=true] .vw-icon{transform:rotate(90deg)}
+.vw-filter-tools{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;min-height:40px;min-width:0;grid-column:1/-1}
+@media (min-width:1280px){.vw-filters{grid-template-columns:repeat(3,minmax(0,15rem)) minmax(0,1fr)}
+.vw-filter-tools{grid-column:auto}}
+.vw-filter-count{color:var(--vw-muted);font-size:var(--vw-text-sm);white-space:nowrap}
 .vw-filters .vw-field label{font-size:var(--vw-text-sm);color:var(--vw-muted)}
 .vw-filters .vw-select{width:100%;min-width:0;padding:0 12px;font-size:16px}
-.vw-filters :is(.vw-select,.vw-input){box-sizing:border-box;height:48px;margin:0}
+.vw-filters :is(.vw-select,.vw-input){box-sizing:border-box;height:40px;margin:0}
+.vw-feed[aria-busy=true]{opacity:.6}
+.vw-empty p{margin:0 0 12px}
 .vw-changes{border-block:1px solid var(--vw-hair);font-size:var(--vw-text-md)}
 .vw-changes li{display:grid;gap:2px;padding:10px 0;min-width:0}
 .vw-changes li+li{border-top:1px solid var(--vw-hair)}
@@ -122,8 +132,14 @@ export const APP_CSS = `.vw-skip{position:fixed;top:8px;left:8px;z-index:9;trans
 .vw-switch{margin:10px 0}
 .vw-row-link.vw-path{display:flex;align-items:center;min-height:var(--vw-tap)}
 .vw-table--rows .vw-row-link.vw-path{display:inline;min-height:0}}
-@media (max-width:860px){.vw-filters{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:700px){.vw-heading-tools{justify-content:start}
+.vw-filters{grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px 12px;margin:-6px 0 4px}
+.vw-filter-toggle{display:inline-flex}
+.vw-filter-panel{display:grid;gap:10px;grid-column:1/-1;grid-row:2}
+.vw-filter-panel[data-open=false]{display:none}
+.vw-filter-tools{grid-column:2;grid-row:1;justify-content:end}
+.vw-feed .vw-table-wrap--plain{margin-top:6px}
+.vw-filter-panel[data-open=true]~.vw-filter-tools{grid-column:1/-1;grid-row:3;justify-content:start}
 .vw-table--stack td.vw-when{white-space:normal}
 .vw-table--stack :is(th.vw-change,td.vw-who){width:auto;min-width:0}
 .vw-diff .vw-diff-line{grid-template-columns:4ch 4ch 2ch minmax(0,1fr);gap:0 4px;padding-inline:2px}
