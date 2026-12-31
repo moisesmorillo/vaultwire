@@ -20,9 +20,11 @@ import type {
 	StalledExport,
 } from "@worker/application/export";
 import {
+	assertPackedArchiveFits,
 	EXPORT_PART_BYTES,
 	MAX_EXPORT_FILE_COUNT,
 	MAX_EXPORT_MANIFEST_BYTES,
+	PackedExportDatabaseSpaceFailure,
 	PackedExportLimitFailure,
 	PackedExportSourceFailure,
 	PackedExportStorageFailure,
@@ -33,6 +35,7 @@ import {
 } from "@worker/application/export-retention";
 import { ZIP32_SOURCE_RANGE_BYTES } from "@worker/application/export-zip";
 import { FileOperationDenied } from "@worker/application/files";
+import { EXPORT_CAPTURE_DATABASE_BUDGET_BYTES } from "@worker/infrastructure/sqlite/capacity";
 import {
 	exportPins,
 	files,
@@ -90,6 +93,59 @@ const PROGRESS_AT_SQL = `COALESCE((SELECT CAST(json_extract(value, '$.at') AS IN
 		AND json_extract(value, '$.id') = packed_exports.id), started_at)`;
 /** Start of the text that a complete row holds in `zip_state` after its cursor: its file count. */
 const STORED_FILE_COUNT_PREFIX = '{"files":';
+/** Bytes of one SQLite page. A stored row can leave almost one page unused. */
+const SQLITE_PAGE_BYTES = 4096;
+/**
+ * Upper bound of the database bytes of one export outside its captured chunks: the ZIP cursor
+ * and the part list of 10,000 files, and the pending remainder of one multipart part.
+ */
+const CAPTURE_STATE_ALLOWANCE_BYTES = 16 * 1024 * 1024;
+/**
+ * Upper bound of the database bytes of one captured file outside its path: the file row with
+ * its hash, the pin row, the two primary keys, the two secondary indexes, each with the export
+ * identity, and unused room in their pages.
+ */
+const CAPTURE_FILE_ALLOWANCE_BYTES = 1024;
+/** How many times the capture stores the path of one file: two rows and four index entries, with room. */
+const CAPTURE_PATH_COPIES = 8;
+
+/** Limits of one packed export store. Only tests pass other values than the defaults. */
+export type PackedExportLimits = Readonly<{
+	/**
+	 * Largest `sql.databaseSize`, in bytes, that a capture may reach. A capture whose upper
+	 * bound passes it writes nothing and throws {@link PackedExportDatabaseSpaceFailure}.
+	 */
+	captureDatabaseBudgetBytes: number;
+}>;
+
+/**
+ * Give an upper bound of the bytes that one capture adds to the database, from its file list
+ * and its manifest size alone. It reads no row. The parts are: the manifest and each live text
+ * without a revision, which the capture copies into chunk rows, with unused page room and
+ * overflow page links for each chunk row; the rows and index entries of each file; and a fixed
+ * allowance for the cursor and the pending part of the upload steps.
+ */
+export function packedExportCaptureBytes(
+	captured: readonly Pick<PackedExportFile, "path" | "size" | "sourceType">[],
+	manifestSize: number,
+): number {
+	const encoder = new TextEncoder();
+	/** Bytes of one chunk row with `size` payload bytes. */
+	const chunkRow = (size: number) =>
+		size + Math.ceil(size / 512) + 2 * SQLITE_PAGE_BYTES;
+	let bytes =
+		CAPTURE_STATE_ALLOWANCE_BYTES +
+		Math.ceil(manifestSize / PACKED_EXPORT_CHUNK_DATA_BYTES) *
+			chunkRow(PACKED_EXPORT_CHUNK_DATA_BYTES);
+	for (const file of captured) {
+		bytes +=
+			CAPTURE_FILE_ALLOWANCE_BYTES +
+			CAPTURE_PATH_COPIES * encoder.encode(file.path).byteLength;
+		if (file.sourceType === "snapshot_text") bytes += chunkRow(file.size);
+	}
+	return bytes;
+}
+
 /** Native transaction shape for this vault's typed relational tables. */
 type PackedExportTransaction = Parameters<
 	Parameters<DrizzleSqliteDODatabase<typeof vaultSchema>["transaction"]>[0]
@@ -104,6 +160,9 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 		private readonly storage: DurableObjectStorage,
 		private readonly blobs: BlobContentStore,
 		logger?: Logger,
+		private readonly limits: PackedExportLimits = {
+			captureDatabaseBudgetBytes: EXPORT_CAPTURE_DATABASE_BUDGET_BYTES,
+		},
 	) {
 		this.db = drizzle(storage, { schema: vaultSchema, logger });
 	}
@@ -260,6 +319,16 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 			const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
 			if (manifestBytes.byteLength > MAX_EXPORT_MANIFEST_BYTES)
 				throw new PackedExportLimitFailure();
+			// Both refusals come before the first write. An archive that cannot fit its limit
+			// needs no copy. A copy that passes the budget could fill the database: SQLite then
+			// rolls the capture back, and each scheduled run repeats it.
+			assertPackedArchiveFits(manifestBytes.byteLength, snapshot);
+			if (
+				this.storage.sql.databaseSize +
+					packedExportCaptureBytes(snapshot, manifestBytes.byteLength) >
+				this.limits.captureDatabaseBudgetBytes
+			)
+				throw new PackedExportDatabaseSpaceFailure();
 			const objectKey = `backups/${epoch}/${createdAt}.zip`;
 			tx.insert(packedExports)
 				.values([

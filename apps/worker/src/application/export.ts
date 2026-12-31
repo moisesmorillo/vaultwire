@@ -308,6 +308,17 @@ export class PackedExportLimitFailure extends Error {
 	}
 }
 
+/**
+ * Mark a capture that would grow the database past its capture budget. The capture throws it
+ * before its first write, so the database stays as it was.
+ */
+export class PackedExportDatabaseSpaceFailure extends Error {
+	/** Mark the missing database room without any size or path in the message. */
+	constructor() {
+		super("Packed export capture has no database room");
+	}
+}
+
 /** Mark R2 outcomes that need a later alarm retry instead of a false terminal failure. */
 export class PackedExportStorageFailure extends Error {
 	/** Preserve a retryable archive-storage boundary without exposing provider details. */
@@ -927,19 +938,51 @@ export function exportAttention(
 
 /** Map captured metadata to ZIP members, with current bytes below `files/`. */
 function archiveMembers(work: PackedExportWork): Zip32Member[] {
+	return packedArchiveMembers(work.manifestSize, work.files);
+}
+
+/**
+ * Give the ZIP members of an archive with a manifest of `manifestSize` bytes and the current
+ * bytes of `files` below `files/`. Throws {@link PackedExportLimitFailure} when the manifest
+ * size or the file count is outside the product limits.
+ */
+export function packedArchiveMembers(
+	manifestSize: number,
+	files: readonly Pick<PackedExportFile, "path" | "size">[],
+): Zip32Member[] {
 	if (
-		!Number.isSafeInteger(work.manifestSize) ||
-		work.manifestSize < 1 ||
-		work.manifestSize > MAX_EXPORT_MANIFEST_BYTES
+		!Number.isSafeInteger(manifestSize) ||
+		manifestSize < 1 ||
+		manifestSize > MAX_EXPORT_MANIFEST_BYTES
 	)
 		throw new PackedExportLimitFailure();
 	const members: Zip32Member[] = [
-		{ name: "manifest.json", size: work.manifestSize },
-		...work.files.map(({ path, size }) => ({ name: `files/${path}`, size })),
+		{ name: "manifest.json", size: manifestSize },
+		...files.map(({ path, size }) => ({ name: `files/${path}`, size })),
 	];
 	if (members.length > MAX_EXPORT_FILE_COUNT + 1)
 		throw new PackedExportLimitFailure();
 	return members;
+}
+
+/**
+ * Throw when the exact encoded archive of these members cannot fit
+ * {@link MAX_EXPORT_ARCHIVE_BYTES} or the ZIP32 fields. A capture calls it before its first
+ * write, so an archive that is too large costs no copy. Throws {@link PackedExportLimitFailure}
+ * for each limit. Another fault of the ZIP encoder, such as an unsafe path, passes unchanged.
+ */
+export function assertPackedArchiveFits(
+	manifestSize: number,
+	files: readonly Pick<PackedExportFile, "path" | "size">[],
+): void {
+	const members = packedArchiveMembers(manifestSize, files);
+	try {
+		createZip32Cursor(members, MAX_EXPORT_ARCHIVE_BYTES);
+	} catch (error) {
+		if (error instanceof Zip32LimitFailure)
+			throw new PackedExportLimitFailure();
+		throw error;
+	}
 }
 
 /** Append one bounded ZIP output chunk to the persisted multipart remainder. */
