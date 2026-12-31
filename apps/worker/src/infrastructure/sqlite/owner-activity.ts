@@ -149,8 +149,8 @@ export class SqliteOwnerActivity implements OwnerActivityStore {
 	 * above `after` and holds at most {@link OWNER_ACTIVITY_SCAN_ROWS} sequences, up to `head`.
 	 * When the range has more matches than `limit`, the newer cursor is the newest returned
 	 * sequence. Otherwise it is the upper bound of the range, or `null` when the range reached the
-	 * head. The older cursor is the sequence above `after`, or `null` when no row exists at
-	 * `after` or below it.
+	 * head. The older cursor is the sequence above `after`, or the sequence above the head for
+	 * a cursor above the head. It is `null` when no row exists at `after` or below it.
 	 */
 	private newer(
 		after: number,
@@ -178,7 +178,9 @@ export class SqliteOwnerActivity implements OwnerActivityStore {
 		const older =
 			sql.exec("SELECT 1 FROM changes WHERE seq <= ? LIMIT 1", after).toArray()
 				.length > 0;
-		const nextBefore = older ? after + 1 : null;
+		// The cursor can be above the head, up to the largest safe integer. The way back then
+		// starts at the head, so the cursor that the page gives is a sequence of the contract.
+		const nextBefore = older ? Math.min(after, head) + 1 : null;
 		if (records.length > limit) {
 			const rows = records.slice(0, limit).reverse().map(rowOf);
 			return { rows, nextBefore, nextAfter: rows[0]?.seq ?? null, pruned };

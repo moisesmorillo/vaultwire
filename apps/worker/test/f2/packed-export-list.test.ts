@@ -18,6 +18,8 @@ type ExportSeed = {
 	hour: number;
 	status: "complete" | "failed" | "queued";
 	size?: number;
+	/** Start time in milliseconds. Without it, each hour has its own start time. */
+	startedAt?: number;
 };
 
 /** Identity time of the export of one hour of a synthetic day. */
@@ -36,7 +38,7 @@ function insertExport(storage: DurableObjectStorage, seed: ExportSeed): void {
 		createdAt(seed.hour),
 		seed.status,
 		`backups/${EPOCH}/${createdAt(seed.hour)}.zip`,
-		1_000 + seed.hour,
+		seed.startedAt ?? 1_000 + seed.hour,
 		seed.status === "queued" ? null : 2_000 + seed.hour,
 		seed.status === "complete" ? (seed.size ?? 10) : null,
 		seed.status === "failed" ? "export_limit_exceeded" : null,
@@ -113,6 +115,35 @@ describe("packed export list page", () => {
 			expect(
 				(await store.listResultPage({ offset: 3, limit: 2 })).completed,
 			).toEqual([]);
+		});
+	});
+
+	it("keeps one order for exports with one start time, across a page edge and for the newest one", async () => {
+		await withVault(async (store, storage) => {
+			for (const hour of [1, 2, 3, 4])
+				insertExport(storage, {
+					hour,
+					status: "complete",
+					startedAt: 5_000,
+				});
+			insertExport(storage, { hour: 5, status: "failed", startedAt: 5_000 });
+			insertExport(storage, { hour: 6, status: "failed", startedAt: 5_000 });
+			const first = await store.listResultPage({ offset: 0, limit: 2 });
+			const second = await store.listResultPage({ offset: 2, limit: 2 });
+			// The id is the second key, so each export is on one page only.
+			expect(first.completed.map((item) => item.created_at)).toEqual([
+				createdAt(4),
+				createdAt(3),
+			]);
+			expect(second.completed.map((item) => item.created_at)).toEqual([
+				createdAt(2),
+				createdAt(1),
+			]);
+			expect(first.latest_created_at).toBe(createdAt(4));
+			expect(first.failed.map((item) => item.created_at)).toEqual([
+				createdAt(6),
+				createdAt(5),
+			]);
 		});
 	});
 

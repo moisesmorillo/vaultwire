@@ -367,6 +367,21 @@ describe("owner activity page", () => {
 		});
 	});
 
+	it("gives an empty page with a safe way back for a cursor above the head, up to the largest sequence", async () => {
+		await withVault(async (vault, storage) => {
+			const seqs = [1, 2, 3].map((rev) =>
+				insertChange(storage, { path: "a.md", rev }),
+			);
+			for (const after of [(seqs[2] ?? 0) + 5, Number.MAX_SAFE_INTEGER])
+				expect(await page(vault, { limit: 2, after }), String(after)).toEqual({
+					entries: [],
+					next_before: (seqs[2] ?? 0) + 1,
+					next_after: null,
+					floor_reached: false,
+				});
+		});
+	});
+
 	it("applies the filters in the newer direction, and keeps the way to newer changes after a short range", async () => {
 		await withVault(async (vault, storage) => {
 			const mine = seedPuts(storage, ["a/1.md", "a/2.md"], "client-a");
