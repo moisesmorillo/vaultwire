@@ -34,6 +34,57 @@ These bytes do not report bucket allocation, orphaned R2 objects, or a fresh R2 
 
 Each value uses `status: "observed"` with a value, or `status: "unknown"` with a safe reason where defined. Known zero and unknown have different representations. Empty latency samples have a null p95. `stale` marks old values without erasing them. `coverage: "unknown"` marks incomplete client coverage; it does not mean that recorded totals are zero.
 
+## Hourly history
+
+`GET /owner/api/v1/measurements/history?from=&to=&clients=` returns the observations of a range of UTC hours to the verified configured owner. It has the guards and the headers of each read of the [owner console API](owner-console.md): `401` without a verified owner, `404` on another host, `403` when the Vault refuses the subject, `503` when the Vault is not available, and `Cache-Control: no-store`. It writes nothing and needs no CSRF state.
+
+`from` and `to` are Unix millisecond times in decimal digits. Each must be at a whole UTC hour. `from` is inclusive and `to` is exclusive. The range holds 1 through 720 hours. `clients=1` adds the counts of each client. `clients=0`, or no `clients`, leaves them out. Each other query, also a repeated name or an unknown name, gets `400 invalid_form`.
+
+```json
+{
+  "from": 1798624800000,
+  "to": 1798632000000,
+  "hour_ms": 3600000,
+  "retention_hours": 720,
+  "retained_from": 1796036400000,
+  "client_limit": 32,
+  "latency_bucket_upper_bounds_ms": [5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 30000],
+  "hours": [
+    {
+      "hour_start": 1798624800000,
+      "status": "observed",
+      "requests_rest": 41,
+      "requests_mcp": 3,
+      "feed_latency": {
+        "unit": "milliseconds",
+        "sample_count": 38,
+        "max": 64,
+        "p95_upper_bound": 64,
+        "bucket_counts": [0, 2, 21, 13, 2, 0, 0, 0, 0, 0, 0, 0, 0]
+      },
+      "clients": [
+        { "client_id": "synthetic-device", "requests_rest": 41, "requests_mcp": 0 },
+        { "client_id": "synthetic-agent", "requests_rest": 0, "requests_mcp": 3 }
+      ],
+      "other_clients": { "requests_rest": 0, "requests_mcp": 0 }
+    },
+    { "hour_start": 1798628400000, "status": "unknown", "reason": "invalid_state" }
+  ]
+}
+```
+
+The service keeps one row for each UTC hour that has an observation. `hours` is in ascending order and holds only the hours of the range that have a row. An hour without an entry has no observation, or is older than the retention. It is never a zero. An entry with `status: "unknown"` is an hour whose stored row is not valid. Its counts are unknown.
+
+The hour of an observation is the hour of its timestamp: the request entry time, or the time when the feed preparation completed. Request counts follow the rules of "Measurement boundaries". An observed hour can have zero requests when only a feed sample fell in it.
+
+`feed_latency.bucket_counts` has 13 counts. Count `i` holds the samples at most bound `i` of `latency_bucket_upper_bounds_ms` and above bound `i - 1`. The last count holds the samples above 30,000 ms. `p95_upper_bound` is a value that the nearest-rank p95 of the hour does not exceed: the upper bound of its bucket, or `max` when that is smaller. It is not the exact p95. Add the bucket counts of some hours to get the same bound for a longer time. An hour without a sample has `sample_count: 0` and `null` for `max` and `p95_upper_bound`.
+
+One hour names at most 32 clients (`client_limit`), in the order of their first request in that hour. The requests of each later client go into `other_clients`. So the client counts plus `other_clients` always equal the hour counts, and a full hour hides the identity of the later clients, not their requests. The bound applies to each hour separately.
+
+The service keeps the 720 hours before the current hour, and the current hour. `retained_from` is the start of the oldest hour that this read can answer. An older hour is absent, also before the nightly maintenance deletes its row. The maintenance deletes at most 64 old rows in one batch and continues after one minute while old rows remain.
+
+Each request or feed sample adds one row read and one row write to the Vault call that records the daily aggregate. A failed history write drops that observation from its hour. The daily aggregate still records it. The daily response does not change.
+
 ## Responding Worker isolate
 
 The owner JSON response includes optional `worker_isolate` observations. It identifies the Worker isolate that served this owner request with an opaque process-local ID. It reports current active and available read slots, the explicit limit, incomplete response leases that reached their 60,000 ms deadline since isolate start, and the deadline in milliseconds. These counters describe this responding Worker isolate only. They are not per-client or service-wide totals, and they reset when the isolate restarts. The owner request can reach a different isolate from a failed read. The expiry count increases once when an incomplete response lease reaches its deadline, even if source completion released local capacity earlier. It does not prove that physical source work stopped or that native memory was released. Older durable measurement projections can omit this optional field.
