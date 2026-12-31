@@ -1,7 +1,8 @@
 /**
  * Owner console API `/owner/api/v1/*`: JSON routes for the browser application of the owner
  * console. This file holds the guards that every route shares and the routes of clients,
- * measurements, backups and blob collection. `owner-api-memory.ts` holds the memory routes.
+ * measurements, backups and blob collection. `owner-api-memory.ts` holds the memory routes, and
+ * `owner-api-preferences.ts` holds the preference routes.
  *
  * Guards of every route: a verified Cloudflare Access owner (`401`) and the canonical service
  * origin (`404`). A change is a `POST` with a JSON object body. It also needs the service origin

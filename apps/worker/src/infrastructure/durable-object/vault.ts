@@ -71,6 +71,12 @@ import {
 	OwnerCsrfConsumeRequestSchema,
 	OwnerMeasurementHistoryRequestSchema,
 	OwnerMeasurementsRequestSchema,
+	type OwnerPreferences,
+	OwnerPreferencesReadRequestSchema,
+	OwnerPreferencesSchema,
+	OwnerPreferencesWriteRequestSchema,
+	type OwnerPreferencesWriteResult,
+	OwnerPreferencesWriteResultSchema,
 	RegisterClientGrantRequestSchema,
 	RegisterMemoryGrantRequestSchema,
 	RenameClientRequestSchema,
@@ -126,6 +132,10 @@ import {
 	readOwnerActivityDetail,
 	readOwnerActivityPage,
 } from "@worker/application/owner-activity";
+import {
+	createOwnerPreferences,
+	type OwnerPreferencesGateway,
+} from "@worker/application/owner-preferences";
 import type { Env } from "@worker/env";
 import { isMemoryEnabled } from "@worker/infrastructure/auth/oauth";
 import { cloudflareMemorySemantic } from "@worker/infrastructure/cloudflare/memory-semantic";
@@ -149,6 +159,7 @@ import { SqliteMemoryRecords } from "@worker/infrastructure/sqlite/memory-record
 import { SqliteMutationCoordinator } from "@worker/infrastructure/sqlite/mutations";
 import { SqliteNoteQueryStore } from "@worker/infrastructure/sqlite/note-query";
 import { SqliteOwnerActivity } from "@worker/infrastructure/sqlite/owner-activity";
+import { SqliteOwnerPreferencesStore } from "@worker/infrastructure/sqlite/owner-preferences";
 import { SqlitePackedExportStore } from "@worker/infrastructure/sqlite/packed-exports";
 import { SqliteReadStore } from "@worker/infrastructure/sqlite/reads";
 import { SqliteRetentionStore } from "@worker/infrastructure/sqlite/retention";
@@ -268,6 +279,7 @@ export class Vault extends DurableObject<Env> {
 	private readonly measurementHistory: MeasurementHistoryGateway;
 	/** Read-only feed and revision storage of the owner activity read. */
 	private readonly ownerActivity: SqliteOwnerActivity;
+	private readonly ownerPreferences: OwnerPreferencesGateway;
 	private readonly readStore: SqliteReadStore;
 	private readonly searchStore: SqliteSearchStore;
 	/** Runs structured frontmatter queries over the authoritative `files` table. */
@@ -325,6 +337,9 @@ export class Vault extends DurableObject<Env> {
 			new SqliteMeasurementHistoryStore(ctx.storage),
 		);
 		this.ownerActivity = new SqliteOwnerActivity(ctx.storage);
+		this.ownerPreferences = createOwnerPreferences(
+			new SqliteOwnerPreferencesStore(ctx.storage),
+		);
 		this.admissionAuthority = new SqliteAdmissionAuthority(ctx.storage, {
 			now: Date.now,
 			newTicketId: () =>
@@ -1332,6 +1347,47 @@ export class Vault extends DurableObject<Env> {
 				to: request.to,
 				include_clients: request.include_clients,
 			}),
+		);
+	}
+
+	/**
+	 * Read the owner preferences. It checks the configured owner first, and another subject gets
+	 * `null` before any read. `input` is an {@link OwnerPreferencesReadRequestSchema} value. A
+	 * Vault without a saved value, or with a stored value that does not decode, gives the
+	 * defaults at revision 0. The read writes nothing.
+	 *
+	 * @throws If `input` is not valid.
+	 */
+	async readOwnerPreferences(input: unknown): Promise<OwnerPreferences | null> {
+		const request = OwnerPreferencesReadRequestSchema.parse(input);
+		if (
+			!this.env.OWNER_SUBJECT ||
+			request.owner_subject !== this.env.OWNER_SUBJECT
+		)
+			return null;
+		await this.initialization;
+		return OwnerPreferencesSchema.parse(this.ownerPreferences.read());
+	}
+
+	/**
+	 * Apply one change of the owner preferences. It checks the configured owner first, and
+	 * another subject gets `null` before any read or write. `input` is an
+	 * {@link OwnerPreferencesWriteRequestSchema} value. The change runs only while the stored
+	 * revision is `input.revision`, in one SQLite transaction. A stale revision gives the current
+	 * value and an unknown time zone gives `invalid_time_zone`, and both store nothing.
+	 *
+	 * @throws If `input` is not valid, for example an absent member. Nothing is stored then.
+	 */
+	async writeOwnerPreferences(
+		input: unknown,
+	): Promise<OwnerPreferencesWriteResult | null> {
+		const { owner_subject, ...change } =
+			OwnerPreferencesWriteRequestSchema.parse(input);
+		if (!this.env.OWNER_SUBJECT || owner_subject !== this.env.OWNER_SUBJECT)
+			return null;
+		await this.initialization;
+		return OwnerPreferencesWriteResultSchema.parse(
+			this.ownerPreferences.write(change),
 		);
 	}
 
