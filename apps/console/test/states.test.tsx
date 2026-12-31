@@ -94,7 +94,8 @@ describe.each(SCREENS)("states of %s", (path, read, title) => {
 
 	it("keeps the old data and says that it is old when a later read fails", async () => {
 		const server = fakeServer();
-		const { poll } = await mount(path, { server, pollInterval: 40 });
+		// The interval is long, so no automatic load comes between the click and the count.
+		const { poll } = await mount(path, { server, pollInterval: 300 });
 		// Each read of the overview must fail for the state of the complete screen.
 		const reads =
 			path === "/owner" ? ["/clients", "/measurements", "/exports"] : [read];

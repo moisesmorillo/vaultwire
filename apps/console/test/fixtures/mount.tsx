@@ -27,7 +27,10 @@ export interface Mounted {
 	root: HTMLElement;
 	/** Remove the application from the document. */
 	unmount(): Promise<void>;
-	/** Wait until the next load of the visible screen ended. It needs a `pollInterval`. */
+	/**
+	 * Wait until a load of the visible screen started after the call and ended. It needs a
+	 * `pollInterval`.
+	 */
 	poll(): Promise<void>;
 }
 
@@ -87,13 +90,23 @@ export async function mount(
 	return {
 		server,
 		root,
-		/** Wait one interval, then let the load and its render settle. */
+		/**
+		 * Wait until a load started after this call, then let it and its render settle. A count
+		 * of intervals is not enough: a slow machine or a longer wait after a failed load moves
+		 * the next load.
+		 */
 		async poll() {
 			if (!options.pollInterval) throw new Error("This mount does not poll");
 			const wait = options.pollInterval + 15;
-			await act(async () => {
-				await new Promise((resolve) => setTimeout(resolve, wait));
-			});
+			const before = server.reads.length;
+			for (let turn = 0; turn < 60; turn += 1) {
+				await act(async () => {
+					await new Promise((resolve) => setTimeout(resolve, wait));
+				});
+				if (server.reads.length > before) break;
+			}
+			if (server.reads.length === before)
+				throw new Error("No load started in the time of 60 intervals");
 			await settle();
 		},
 		/** Unmount and let the cleanup effects run. */
