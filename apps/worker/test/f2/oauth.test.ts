@@ -254,7 +254,8 @@ function trackOwnerCleanupEnv(
 
 /**
  * Send one owner API change for a client as the console does: a new CSRF state from the default
- * Worker, then the change through `send` with that state, the browser cookie and the origin.
+ * Worker, then the change through `send` with that state, the browser cookie, the origin and
+ * the client generation that the API shows now.
  */
 async function sendOwnerClientChange(
 	assertion: string,
@@ -275,6 +276,13 @@ async function sendOwnerClientChange(
 		state.headers.get("set-cookie")?.split(";")[0],
 		"owner browser cookie",
 	);
+	const listed = await SELF.fetch(
+		`https://service.test/owner/api/v1/clients/${encodeURIComponent(clientId)}/grants`,
+		{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+	);
+	const { client } = (await listed.json()) as {
+		client: { generation: number } | null;
+	};
 	return send(
 		new Request(
 			`https://service.test/owner/api/v1/clients/${encodeURIComponent(clientId)}/${change}`,
@@ -287,7 +295,7 @@ async function sendOwnerClientChange(
 					"x-vaultwire-csrf": requireValue(csrf, "owner csrf state"),
 					"Cf-Access-Jwt-Assertion": assertion,
 				},
-				body: "{}",
+				body: JSON.stringify({ generation: client?.generation ?? 0 }),
 			},
 		),
 	);

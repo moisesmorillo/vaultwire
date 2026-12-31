@@ -287,17 +287,34 @@ export class SqliteClientRegistry {
 		});
 	}
 
+	/** Give the current generation of one client of the owner. `null` when no such client. */
+	readClientGeneration(ownerSubject: string, clientId: string): number | null {
+		return this.db.transaction(
+			(tx) =>
+				tx.all<{ generation: number }>(
+					sql`SELECT generation FROM client_generations WHERE client_id = ${clientId} AND owner_subject = ${ownerSubject}`,
+				)[0]?.generation ?? null,
+		);
+	}
+
 	/**
 	 * Delete revoked registry records atomically, but retain durable grant denials.
 	 * A positive generation records revocation. Active grants or pending cleanup prevent deletion.
 	 * Vault files, revisions, changes, and receipts remain outside this operation.
+	 * With `expectedGeneration`, the same transaction deletes nothing unless the client still
+	 * has that generation.
 	 */
-	removeClient(ownerSubject: string, clientId: string): boolean {
+	removeClient(
+		ownerSubject: string,
+		clientId: string,
+		expectedGeneration: number | null = null,
+	): boolean {
 		return this.db.transaction((tx) => {
 			const removable = tx.all<{
 				client_id: string;
 			}>(sql`SELECT client_id FROM client_generations
 				WHERE client_id = ${clientId} AND owner_subject = ${ownerSubject} AND generation > 0
+				AND (${expectedGeneration} IS NULL OR generation = ${expectedGeneration})
 				AND NOT EXISTS (SELECT 1 FROM client_grants WHERE client_id = ${clientId}
 					AND (cleanup_pending = 1 OR NOT EXISTS (
 						SELECT 1 FROM revoked_grants WHERE revoked_grants.grant_id = client_grants.grant_id
@@ -353,16 +370,24 @@ export class SqliteClientRegistry {
 	 *
 	 * The callback issues six data statements. Its bounded scans touch at most 8,192
 	 * client-grant rows per pass and 1,024 consent rows; only 16 cleanup IDs return.
+	 * With `expectedGeneration`, the same transaction changes nothing and gives `null` unless
+	 * the client still has that generation.
 	 */
 	revokeClient(
 		ownerSubject: string,
 		clientId: string,
+		expectedGeneration: number | null = null,
 	): { generation: number; cleanupPending: boolean; grants: string[] } | null {
 		return this.db.transaction((tx) => {
 			const client = tx.all<ClientRow>(
 				sql`SELECT * FROM client_generations WHERE client_id = ${clientId} AND owner_subject = ${ownerSubject}`,
 			)[0];
 			if (!client) return null;
+			if (
+				expectedGeneration !== null &&
+				client.generation !== expectedGeneration
+			)
+				return null;
 			if (!Number.isSafeInteger(client.generation + 1))
 				throw new Error("Client generation is exhausted");
 			const generation = client.generation + 1;

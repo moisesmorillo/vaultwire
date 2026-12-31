@@ -175,6 +175,8 @@ function resolveClientRegistry(
 		registerClientGrant: async (...args) =>
 			await stub.registerClientGrant(...args),
 		removeClient: async (...args) => await stub.removeClient(...args),
+		readClientGeneration: async (...args) =>
+			await stub.readClientGeneration(...args),
 		sweepStaleClients: async (...args) => await stub.sweepStaleClients(...args),
 		listClients: async (...args) => await stub.listClients(...args),
 		listClientGrants: async (...args) => await stub.listClientGrants(...args),

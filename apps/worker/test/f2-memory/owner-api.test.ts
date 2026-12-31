@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import {
 	ListClientsResultSchema,
 	MeasurementResponseSchema,
+	OWNER_API_REFUSALS_BEFORE_EFFECT_5XX,
 	OwnerApiBlobGcSchema,
 	OwnerApiClientGrantsSchema,
 	OwnerApiCsrfSchema,
@@ -539,20 +540,22 @@ describe("owner console API for clients", () => {
 		});
 		expect(renamed.status).toBe(200);
 
-		const early = await apiPost(session, `/clients/${clientId}/remove`, {});
+		const early = await apiPost(session, `/clients/${clientId}/remove`, {
+			generation: 0,
+		});
 		expect(early.status).toBe(409);
 		expect(await early.json()).toEqual({
 			code: "client_removal_blocked",
 			message: "Client removal needs revocation and complete provider cleanup",
 		});
-		const noClient = await apiPost(
-			session,
-			"/clients/absent-client/revoke",
-			{},
-		);
+		const noClient = await apiPost(session, "/clients/absent-client/revoke", {
+			generation: 0,
+		});
 		expect(noClient.status).toBe(404);
 		expect(await errorCode(noClient)).toBe("client_not_found");
-		const revoked = await apiPost(session, `/clients/${clientId}/revoke`, {});
+		const revoked = await apiPost(session, `/clients/${clientId}/revoke`, {
+			generation: 0,
+		});
 		expect(revoked.status).toBe(200);
 		const after = ListClientsResultSchema.parse(
 			await (await apiGet(session, "/clients")).json(),
@@ -563,9 +566,13 @@ describe("owner console API for clients", () => {
 			cleanup_pending_count: 0,
 		});
 		// Revoke stays available on a revoked client, as the cleanup retry.
-		const again = await apiPost(session, `/clients/${clientId}/revoke`, {});
+		const again = await apiPost(session, `/clients/${clientId}/revoke`, {
+			generation: 1,
+		});
 		expect(again.status).toBe(200);
-		const removed = await apiPost(session, `/clients/${clientId}/remove`, {});
+		const removed = await apiPost(session, `/clients/${clientId}/remove`, {
+			generation: 2,
+		});
 		expect(removed.status).toBe(200);
 		const empty = ListClientsResultSchema.parse(
 			await (await apiGet(session, "/clients")).json(),
@@ -573,18 +580,129 @@ describe("owner console API for clients", () => {
 		expect(empty.clients).toEqual([]);
 	});
 
+	it("revokes a client only at the generation that the owner observed", async () => {
+		const bindings = plainEnv();
+		const clientId = await seedClient(bindings, "Observed");
+		const session = await openApiSession(bindings);
+		/** The listed client now. */
+		const listed = async () =>
+			ListClientsResultSchema.parse(
+				await (await apiGet(session, "/clients")).json(),
+			).clients[0];
+		expect((await listed())?.generation).toBe(0);
+		// The owner read another generation. The check is in the transaction of the change.
+		for (const generation of [1, 7]) {
+			const stale = await apiPost(session, `/clients/${clientId}/revoke`, {
+				generation,
+			});
+			expect(stale.status).toBe(412);
+			expect(await stale.json()).toEqual({
+				code: "client_changed",
+				message: "The client changed. Review it and try again.",
+			});
+		}
+		expect(await listed()).toMatchObject({
+			generation: 0,
+			active_grant_count: 1,
+		});
+		const current = await apiPost(session, `/clients/${clientId}/revoke`, {
+			generation: 0,
+		});
+		expect(current.status).toBe(200);
+		expect(await listed()).toMatchObject({
+			generation: 1,
+			active_grant_count: 0,
+		});
+		// The same request again names a generation that is now old.
+		const repeated = await apiPost(session, `/clients/${clientId}/revoke`, {
+			generation: 0,
+		});
+		expect(repeated.status).toBe(412);
+		expect((await listed())?.generation).toBe(1);
+	});
+
+	it("removes a client only at the generation that the owner observed", async () => {
+		const bindings = plainEnv();
+		const clientId = await seedClient(bindings, "Observed");
+		const session = await openApiSession(bindings);
+		expect(
+			(await apiPost(session, `/clients/${clientId}/revoke`, { generation: 0 }))
+				.status,
+		).toBe(200);
+		// The client is ready for removal at generation 1. The owner read generation 0.
+		const stale = await apiPost(session, `/clients/${clientId}/remove`, {
+			generation: 0,
+		});
+		expect(stale.status).toBe(412);
+		expect(await errorCode(stale)).toBe("client_changed");
+		const kept = ListClientsResultSchema.parse(
+			await (await apiGet(session, "/clients")).json(),
+		);
+		expect(kept.clients.map((client) => client.client_id)).toEqual([clientId]);
+		const current = await apiPost(session, `/clients/${clientId}/remove`, {
+			generation: 1,
+		});
+		expect(current.status).toBe(200);
+		// A client that left is not a changed client.
+		const gone = await apiPost(session, `/clients/${clientId}/remove`, {
+			generation: 1,
+		});
+		expect(gone.status).toBe(409);
+	});
+
+	it("needs the observed generation in a revoke and in a removal", async () => {
+		const bindings = plainEnv();
+		const clientId = await seedClient(bindings, "Observed");
+		const session = await openApiSession(bindings);
+		for (const step of ["revoke", "remove"])
+			for (const body of [
+				{},
+				{ generation: "0" },
+				{ generation: -1 },
+				{ generation: 0.5 },
+				{ generation: 0, force: true },
+			]) {
+				const response = await apiPost(
+					session,
+					`/clients/${clientId}/${step}`,
+					body,
+				);
+				expect([step, body, response.status]).toEqual([step, body, 400]);
+				expect(await errorCode(response)).toBe("invalid_form");
+			}
+		const listed = ListClientsResultSchema.parse(
+			await (await apiGet(session, "/clients")).json(),
+		);
+		expect(listed.clients[0]).toMatchObject({
+			generation: 0,
+			active_grant_count: 1,
+		});
+	});
+
 	it("answers 503 for a revoke without the provider store", async () => {
 		const bindings = { ...plainEnv(), OAUTH_KV: undefined } as unknown as Env;
 		const assertion = await ownerAssertion();
-		const registry = fakeRegistry();
+		const registry = {
+			...fakeRegistry(),
+			revokeClient: vi.fn(async () => null),
+		};
 		const handler = createOwnerHandler(
 			() => registry as unknown as ClientRegistryGateway,
 		);
 		const response = await direct(
 			handler,
 			"/owner/api/v1/clients/x/revoke",
-			{ method: "POST", headers: changeHeaders(assertion), body: "{}" },
+			{
+				method: "POST",
+				headers: changeHeaders(assertion),
+				body: '{"generation":0}',
+			},
 			bindings,
+		);
+		// This refusal comes before the revocation, so it proves that nothing changed.
+		expect(registry.revokeClient).not.toHaveBeenCalled();
+		expect(OWNER_API_REFUSALS_BEFORE_EFFECT_5XX).toContain(
+			"oauth_cleanup_unavailable",
 		);
 		expect(response.status).toBe(503);
 		expect(await response.json()).toEqual({
@@ -811,5 +929,40 @@ describe("owner console API for measurements, backups and storage", () => {
 				retry_after_seconds: 1,
 			});
 		}
+	});
+
+	it("does not answer a lost collection result with a refusal that proves no change", async () => {
+		const assertion = await ownerAssertion();
+		const registry = fakeRegistry();
+		let batches = 0;
+		const handler = createOwnerHandler(
+			() => registry as unknown as ClientRegistryGateway,
+			undefined,
+			undefined,
+			() => ({
+				preview: async () => ({ count: 0, bytes: 0 }),
+				status: async () => null,
+				/** The batch commits, then its answer is lost. */
+				collect: async () => {
+					batches += 1;
+					throw new Error("synthetic lost answer");
+				},
+			}),
+		);
+		const response = await direct(handler, "/owner/api/v1/blob-gc", {
+			method: "POST",
+			headers: changeHeaders(assertion),
+			body: "{}",
+		});
+		expect(batches).toBe(1);
+		expect(response.status).toBe(503);
+		const body = (await response.json()) as { kind?: string; code?: string };
+		// The console reads each 5xx of a change as an unknown result, except these codes.
+		expect(OWNER_API_REFUSALS_BEFORE_EFFECT_5XX).not.toContain(body.kind);
+		expect(OWNER_API_REFUSALS_BEFORE_EFFECT_5XX).not.toContain(body.code);
+		expect([...OWNER_API_REFUSALS_BEFORE_EFFECT_5XX].sort()).toEqual([
+			"import_capacity",
+			"oauth_cleanup_unavailable",
+		]);
 	});
 });

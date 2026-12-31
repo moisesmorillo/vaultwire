@@ -70,13 +70,23 @@ async function ownerState(assertion: string) {
 	return { csrf, cookie };
 }
 
-/** Send a removal request through the production owner API. */
+/**
+ * Send a removal request through the production owner API, with the client generation that the
+ * API shows now.
+ */
 async function removeRequest(
 	assertion: string,
 	clientId: string,
 	state: { csrf: string; cookie: string },
 	origin = "https://service.test",
 ) {
+	const listed = await SELF.fetch(
+		`https://service.test/owner/api/v1/clients/${encodeURIComponent(clientId)}/grants`,
+		{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+	);
+	const { client } = (await listed.json()) as {
+		client: { generation: number } | null;
+	};
 	return SELF.fetch(
 		`https://service.test/owner/api/v1/clients/${encodeURIComponent(clientId)}/remove`,
 		{
@@ -88,7 +98,7 @@ async function removeRequest(
 				cookie: state.cookie,
 				"x-vaultwire-csrf": state.csrf,
 			},
-			body: "{}",
+			body: JSON.stringify({ generation: client?.generation ?? 0 }),
 		},
 	);
 }
@@ -334,6 +344,7 @@ describe("owner client cleanup", () => {
 			beginClientConsent: unused,
 			registerClientGrant: unused,
 			removeClient: unused,
+			readClientGeneration: unused,
 			listClientGrants: unused,
 			renameClient: unused,
 			revokeClient: unused,

@@ -18,6 +18,7 @@ import {
 	OWNER_API_CSRF_HEADER,
 	OWNER_API_PREFIX,
 	OwnerApiBlobGcSchema,
+	OwnerApiClientChangeRequestSchema,
 	OwnerApiClientGrantsSchema,
 	OwnerApiCsrfSchema,
 	OwnerApiDoneSchema,
@@ -36,6 +37,7 @@ import type {
 	OwnerCleanupExternalCallBudget,
 } from "@worker/application/clients";
 import {
+	clientMovedFrom,
 	consumeOwnerCsrf,
 	listClientGrants,
 	listClients,
@@ -362,6 +364,15 @@ export function guarded(
 	};
 }
 
+/** The refusal of a client change that names a generation that the client no longer has. */
+function clientChanged(): Response {
+	return apiError(
+		412,
+		"client_changed",
+		"The client changed. Review it and try again.",
+	);
+}
+
 /** The blob collection failure body of the retired page, with its retry hint. */
 function blobGcFailure(): Response {
 	return apiJson(
@@ -398,12 +409,17 @@ async function findListedClient(
  * - `GET /session`, `POST /csrf`.
  * - `GET /clients?cursor=`, `GET /clients/:clientId/grants?cursor=`.
  * - `POST /clients/:clientId/rename` (`400 invalid_client_name`, `404 client_not_found`),
- *   `POST /clients/:clientId/revoke` (`503 oauth_cleanup_unavailable`, `404 client_not_found`),
- *   `POST /clients/:clientId/remove` (`409 client_removal_blocked`).
+ *   `POST /clients/:clientId/revoke` (`503 oauth_cleanup_unavailable` before the change,
+ *   `404 client_not_found`), `POST /clients/:clientId/remove` (`409 client_removal_blocked`).
+ *   Both need the observed client generation and give `412 client_changed` for another one.
  * - `GET /measurements`: the body of `GET /owner/measurements?format=json`.
  * - `GET /exports`, `POST /exports` (the state of the started export).
  * - `GET /blob-gc`, `POST /blob-gc` (one bounded batch). Both keep the `503` body
- *   `blob_gc_unavailable` with `retry-after`.
+ *   `blob_gc_unavailable` with `retry-after`. On the `POST`, that body does not say if the
+ *   batch ran: the failure can come after the batch committed.
+ *
+ * Only the codes of `OWNER_API_REFUSALS_BEFORE_EFFECT_5XX` are 5xx answers that a change gives
+ * before its effect. A handler must not add a 5xx code after an effect to that list.
  */
 export function registerOwnerApiRoutes(
 	app: Hono<{ Bindings: Env }>,
@@ -513,17 +529,23 @@ export function registerOwnerApiRoutes(
 				registry,
 				true,
 				API_BODY_LIMIT,
-				OwnerApiEmptyRequestSchema,
+				OwnerApiClientChangeRequestSchema,
 			);
 			if (begun instanceof Response) return begun;
-			const { call } = begun;
+			const { call, body } = begun;
+			const { generation } = OwnerApiClientChangeRequestSchema.parse(body);
+			const clients = registry(call.env, call.request);
+			const clientId = context.req.param("clientId");
 			const removed = await removeClient(
-				registry(call.env, call.request),
+				clients,
 				call.owner,
-				context.req.param("clientId"),
+				clientId,
+				generation,
 			);
-			return removed
-				? apiJson(OwnerApiDoneSchema, { ok: true })
+			if (removed) return apiJson(OwnerApiDoneSchema, { ok: true });
+			// The removal did not run. This read only selects the reason.
+			return (await clientMovedFrom(clients, call.owner, clientId, generation))
+				? clientChanged()
 				: apiError(
 						409,
 						"client_removal_blocked",
@@ -540,10 +562,11 @@ export function registerOwnerApiRoutes(
 				registry,
 				true,
 				API_BODY_LIMIT,
-				OwnerApiEmptyRequestSchema,
+				OwnerApiClientChangeRequestSchema,
 			);
 			if (begun instanceof Response) return begun;
-			const { call } = begun;
+			const { call, body } = begun;
+			const { generation } = OwnerApiClientChangeRequestSchema.parse(body);
 			// The CSRF call already spent one external call of this request.
 			const budget: OwnerCleanupExternalCallBudget = {
 				remainingCalls: CLEANUP_EXTERNAL_CALL_LIMIT - 1,
@@ -554,15 +577,20 @@ export function registerOwnerApiRoutes(
 					"oauth_cleanup_unavailable",
 					"OAuth cleanup is unavailable",
 				);
+			const clients = registry(call.env, call.request);
+			const clientId = context.req.param("clientId");
 			const result = await revokeClient(
-				registry(call.env, call.request),
+				clients,
 				createProviderGrantCleanup(call.env),
 				call.owner,
-				context.req.param("clientId"),
+				clientId,
 				budget,
+				generation,
 			);
-			return result
-				? apiJson(OwnerApiDoneSchema, { ok: true })
+			if (result) return apiJson(OwnerApiDoneSchema, { ok: true });
+			// The revocation did not run. This read only selects the reason.
+			return (await clientMovedFrom(clients, call.owner, clientId, generation))
+				? clientChanged()
 				: apiError(404, "client_not_found", "Client not found");
 		}),
 	);

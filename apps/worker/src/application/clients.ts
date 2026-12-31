@@ -24,8 +24,20 @@ export interface ClientRegistryGateway {
 		generation: number;
 		consent_id: string;
 	}): Promise<boolean>;
-	/** Delete an owner client only after durable revocation and complete provider cleanup. */
-	removeClient(ownerSubject: string, clientId: string): Promise<boolean>;
+	/**
+	 * Delete an owner client only after durable revocation and complete provider cleanup. With
+	 * `expectedGeneration`, delete it only while it has that generation, in the same transaction.
+	 */
+	removeClient(
+		ownerSubject: string,
+		clientId: string,
+		expectedGeneration?: number,
+	): Promise<boolean>;
+	/** Read the current generation of one client of the owner. `null` when no such client. */
+	readClientGeneration(
+		ownerSubject: string,
+		clientId: string,
+	): Promise<number | null>;
 	/** Delete registrations older than 24 hours with no grants or current consent. */
 	sweepStaleClients(ownerSubject: string): Promise<void>;
 	/** Read a finite client page from the selected vault. */
@@ -45,10 +57,14 @@ export interface ClientRegistryGateway {
 		clientId: string,
 		name: string,
 	): Promise<boolean>;
-	/** Commit generation closure and durable grant denial before provider cleanup. */
+	/**
+	 * Commit generation closure and durable grant denial before provider cleanup. With
+	 * `expectedGeneration`, a client with another generation gives `null` and does not change.
+	 */
 	revokeClient(
 		ownerSubject: string,
 		clientId: string,
+		expectedGeneration?: number,
 	): Promise<{
 		generation: number;
 		cleanup_pending: boolean;
@@ -135,13 +151,32 @@ export async function consumeOwnerCsrf(
 	return registry.consumeOwnerCsrf(input);
 }
 
-/** Remove a revoked client without deleting vault content or durable grant denials. */
+/**
+ * Remove a revoked client without deleting vault content or durable grant denials. With
+ * `expectedGeneration`, the removal runs only while the client has that generation.
+ */
 export async function removeClient(
 	registry: ClientRegistryGateway,
 	ownerSubject: string,
 	clientId: string,
+	expectedGeneration?: number,
 ): Promise<boolean> {
-	return registry.removeClient(ownerSubject, clientId);
+	return registry.removeClient(ownerSubject, clientId, expectedGeneration);
+}
+
+/**
+ * Tell if a client exists with a generation that is not `observed`. A conditional change that
+ * did not run uses this to say why. The answer names the reason only: the condition itself is
+ * in the transaction of the change.
+ */
+export async function clientMovedFrom(
+	registry: ClientRegistryGateway,
+	ownerSubject: string,
+	clientId: string,
+	observed: number,
+): Promise<boolean> {
+	const current = await registry.readClientGeneration(ownerSubject, clientId);
+	return current !== null && current !== observed;
 }
 
 /** Sweep stale registrations before reading a bounded owner page. */
@@ -179,7 +214,8 @@ export async function renameClient(
  *
  * Each pending grant gets at most one provider pass. A grant that does not finish keeps
  * `cleanup_pending` true and logs one `console.warn` with a sanitized reason only.
- * Throws when the budget cannot cover the durable denial RPC.
+ * Throws when the budget cannot cover the durable denial RPC. With `expectedGeneration`, a
+ * client with another generation gives `null`, as an absent client does, and nothing changes.
  */
 export async function revokeClient(
 	registry: ClientRegistryGateway,
@@ -187,11 +223,16 @@ export async function revokeClient(
 	ownerSubject: string,
 	clientId: string,
 	budget: OwnerCleanupExternalCallBudget,
+	expectedGeneration?: number,
 ): Promise<{ generation: number; cleanup_pending: boolean } | null> {
 	if (budget.remainingCalls < 1)
 		throw new Error("Owner cleanup external-call budget is empty");
 	budget.remainingCalls -= 1;
-	const durable = await registry.revokeClient(ownerSubject, clientId);
+	const durable = await registry.revokeClient(
+		ownerSubject,
+		clientId,
+		expectedGeneration,
+	);
 	if (!durable) return null;
 	const incomplete = await cleanupRevokedGrants(
 		registry,

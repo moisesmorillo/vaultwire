@@ -476,8 +476,11 @@ export {
 export {
 	OWNER_API_CSRF_HEADER,
 	OWNER_API_PREFIX,
+	OWNER_API_REFUSALS_BEFORE_EFFECT_5XX,
 	type OwnerApiBlobGc,
 	OwnerApiBlobGcSchema,
+	type OwnerApiClientChangeRequest,
+	OwnerApiClientChangeRequestSchema,
 	type OwnerApiClientGrants,
 	OwnerApiClientGrantsSchema,
 	type OwnerApiCsrf,

@@ -1,7 +1,9 @@
 import {
 	OWNER_API_CSRF_HEADER,
 	OWNER_API_PREFIX,
+	OWNER_API_REFUSALS_BEFORE_EFFECT_5XX,
 	OwnerApiBlobGcSchema,
+	OwnerApiClientChangeRequestSchema,
 	OwnerApiClientGrantsSchema,
 	OwnerApiCsrfSchema,
 	OwnerApiEmptyRequestSchema,
@@ -237,6 +239,42 @@ describe("owner console API contracts", () => {
 		expect(OwnerApiEmptyRequestSchema.safeParse({ force: true }).success).toBe(
 			false,
 		);
+	});
+
+	it("needs the observed generation in a client revocation and removal", () => {
+		expect(OwnerApiClientChangeRequestSchema.parse({ generation: 0 })).toEqual({
+			generation: 0,
+		});
+		expect(OwnerApiClientChangeRequestSchema.parse({ generation: 7 })).toEqual({
+			generation: 7,
+		});
+		for (const body of [
+			{},
+			{ generation: -1 },
+			{ generation: 1.5 },
+			{ generation: "1" },
+			{ generation: null },
+			{ generation: Number.MAX_SAFE_INTEGER + 1 },
+			{ generation: 1, force: true },
+		])
+			expect(
+				[body, OwnerApiClientChangeRequestSchema.safeParse(body).success],
+				JSON.stringify(body),
+			).toEqual([body, false]);
+		expect(OwnerApiErrorCodeSchema.safeParse("client_changed").success).toBe(
+			true,
+		);
+	});
+
+	it("names the only 5xx codes that prove that a change did not run", () => {
+		expect([...OWNER_API_REFUSALS_BEFORE_EFFECT_5XX].sort()).toEqual([
+			"import_capacity",
+			"oauth_cleanup_unavailable",
+		]);
+		for (const code of OWNER_API_REFUSALS_BEFORE_EFFECT_5XX)
+			expect(OwnerApiErrorCodeSchema.safeParse(code).success).toBe(true);
+		// The general outage does not say if the change ran.
+		expect(OWNER_API_REFUSALS_BEFORE_EFFECT_5XX).not.toContain("unavailable");
 	});
 
 	it("accepts only a page cursor that the API gave", () => {

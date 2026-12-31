@@ -141,12 +141,7 @@ describe("owner console API change bodies", () => {
 		const bindings = memoryEnv(env);
 		const clientId = await seedGrants(bindings, 1);
 		const session = await openApiSession(bindings);
-		for (const path of [
-			`/clients/${clientId}/revoke`,
-			`/clients/${clientId}/remove`,
-			"/exports",
-			"/blob-gc",
-		])
+		for (const path of ["/exports", "/blob-gc"])
 			for (const text of [
 				'{"if_generation":1}',
 				'{"confirm":false}',
@@ -162,7 +157,13 @@ describe("owner console API change bodies", () => {
 		);
 		expect(grants.grants.map((grant) => grant.revoked)).toEqual([false]);
 		expect(
-			(await sendText(session, `/clients/${clientId}/revoke`, " {\n} ")).status,
+			(
+				await sendText(
+					session,
+					`/clients/${clientId}/revoke`,
+					' {\n"generation": 0} ',
+				)
+			).status,
 		).toBe(200);
 	});
 

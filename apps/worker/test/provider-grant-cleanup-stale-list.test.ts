@@ -92,6 +92,7 @@ function registry(pending: string[]): ClientRegistryGateway {
 		beginClientConsent: unused,
 		registerClientGrant: unused,
 		removeClient: unused,
+		readClientGeneration: unused,
 		sweepStaleClients: unused,
 		listClients: unused,
 		listClientGrants: unused,
