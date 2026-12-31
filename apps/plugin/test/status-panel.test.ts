@@ -683,7 +683,7 @@ describe("SyncStatusPanel", () => {
 		const recovered = render();
 		expect(recovered.failure).toBeNull();
 		expect(recovered.capacity).toEqual({ used: 512, limit: 2_000_000_000 });
-		expect(fact(container, "Capacity")).toBe("512 of 2,000,000,000 bytes used");
+		expect(fact(container, "Capacity")).toBe("less than 0.1 MB of 2 GB used");
 		expect(container.texts().some((text) => text.includes("retry in"))).toBe(
 			false,
 		);
@@ -840,7 +840,9 @@ describe("SyncStatusPanel", () => {
 			...makeStatus(),
 			capacity: { used: 512, limit: 4096 },
 		});
-		expect(fact(container, "Capacity")).toBe("512 of 4,096 bytes used");
+		expect(fact(container, "Capacity")).toBe(
+			"less than 0.1 MB of less than 0.1 MB used",
+		);
 	});
 });
 
@@ -1325,9 +1327,7 @@ describe("SyncStatusPanel contract", () => {
 		expect(itemLines(container, "notas/b.md")).toEqual([
 			"conflict_unknown_code",
 		]);
-		expect(fact(container, "Capacidad")).toBe(
-			"1.234.567 de 2.000.000.000 bytes usados",
-		);
+		expect(fact(container, "Capacidad")).toBe("1,2 MB de 2 GB usados");
 		container
 			.findButton(
 				"Descartar notas/a.md: El texto local entró en conflicto con una versión remota más reciente",
