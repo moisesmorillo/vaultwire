@@ -102,6 +102,8 @@ button.vw-row-link{padding:0;border:0;background:none;font:inherit;font-weight:6
 .vw-zone-box>.vw-icon{position:absolute;top:14px;left:13px;width:16px;height:16px;color:var(--vw-muted);pointer-events:none}
 .vw-zone .vw-input{box-sizing:border-box;width:100%;min-width:0;height:44px;margin:0;padding:0 12px 0 38px;font-size:16px;text-overflow:ellipsis}
 .vw-zone .vw-input[aria-disabled=true]{opacity:.6;cursor:default}
+.vw-zone .vw-input::placeholder{color:var(--vw-fg);opacity:1}
+.vw-zone .vw-input[aria-expanded=true]::placeholder{color:var(--vw-muted)}
 .vw-zone>.vw-note{margin:8px 0 0}
 .vw-zone-pop{position:absolute;z-index:5;top:48px;left:0;right:0;box-sizing:border-box;max-height:min(340px,45vh);overflow-y:auto;overscroll-behavior:contain;scroll-margin:12px;padding:6px;border:1px solid var(--vw-edge);border-radius:var(--vw-radius-md);background:var(--vw-panel);box-shadow:0 8px 28px var(--vw-dark-27)}
 .vw-zone-region{padding:12px 10px 4px;color:var(--vw-muted);font-size:var(--vw-text-sm)}
