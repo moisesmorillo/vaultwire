@@ -399,6 +399,22 @@ describe("backups screen", () => {
 		);
 	});
 
+	it("says that the database had no room when the service refused the export for that reason", async () => {
+		const server = fakeServer();
+		server.onChange(
+			"/exports",
+			exportResult({
+				status: "failed",
+				failure: { kind: "export_no_database_space" },
+			}),
+		);
+		await mount("/owner/exports", { server });
+		await click(byRole("button", "Create export now"));
+		expect(byRole("alert").textContent).toBe(
+			"The export failed. The database had no room to prepare the export. Delete files that you do not need.",
+		);
+	});
+
 	it("says that the result is unknown after an outage, reads the list and lets no start run before that read", async () => {
 		const server = fakeServer();
 		// A second export has a new server time, so a blind retry can start two exports.
