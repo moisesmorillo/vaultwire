@@ -193,6 +193,8 @@ const ROLE_SELECTORS: Readonly<Record<string, string>> = {
 	spinbutton: "input[type=number]",
 	combobox: "select",
 	row: "tbody tr",
+	columnheader: "thead th",
+	progressbar: "progress",
 	navigation: "nav",
 	complementary: "aside",
 	list: "ul,ol",

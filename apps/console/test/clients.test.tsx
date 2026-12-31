@@ -514,7 +514,7 @@ describe("clients screen", () => {
 		held.open({ ok: true });
 		await settle();
 		expect(location.pathname).toBe("/owner/exports");
-		expect(byRole("heading", "Packed baseline exports")).toBeTruthy();
+		expect(byRole("heading", "Backups")).toBeTruthy();
 		expect(byRole("status", /Old phone/).textContent).toBe(
 			"Old phone: The client is removed.",
 		);

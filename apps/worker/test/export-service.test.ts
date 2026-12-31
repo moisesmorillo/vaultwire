@@ -5,8 +5,12 @@ import type {
 	PackedExportWork,
 } from "@worker/application/export";
 import {
+	EXPORT_INTERVAL_MS,
+	exportAttention,
+	PackedExportLimitFailure,
 	PackedExportService,
 	PackedExportStorageFailure,
+	PackedExportUnrecordedFailure,
 } from "@worker/application/export";
 import { createZip32Cursor } from "@worker/application/export-zip";
 import { describe, expect, it, vi } from "vitest";
@@ -22,6 +26,18 @@ class ExportRepositoryFake implements PackedExportRepository {
 	readBytes = 0;
 	readCalls = 0;
 	checkpointMiss = false;
+	/** Reason of each capture failure that the service recorded. */
+	captureFailures: string[] = [];
+	/** Fault that the next capture throws. `null` when the capture works. */
+	captureFault: Error | null = null;
+	/** Fault that the failure record throws. `null` when the record works. */
+	recordFault: Error | null = null;
+	/** When true, the failure record stores no row and gives `null`. */
+	recordsNothing = false;
+	/** Fault that the failed-attempt signal throws. `null` when the signal works. */
+	signalFault: Error | null = null;
+	/** Time of each start that left the failed-attempt signal. */
+	failedAttempts: number[] = [];
 
 	/** Seed one queued export with a stable manifest and immutable payload. */
 	constructor() {
@@ -66,6 +82,7 @@ class ExportRepositoryFake implements PackedExportRepository {
 
 	/** Return the same timestamp-keyed snapshot to model start idempotency. */
 	async capture(): Promise<PackedExportWork> {
+		if (this.captureFault) throw this.captureFault;
 		return this.work;
 	}
 	/** Refuse a second active export during a scheduled start. */
@@ -161,12 +178,57 @@ class ExportRepositoryFake implements PackedExportRepository {
 			failure: this.work.failure,
 		};
 		return {
-			completed: done ? [result] : [],
-			failed: this.work.status === "failed" ? [result] : [],
+			runs: [],
+			total: 1,
 			count: done ? 1 : 0,
 			bytes: done ? (this.work.size ?? 0) : 0,
+			retained_count: done ? 1 : 0,
+			retained_bytes: done ? (this.work.size ?? 0) : 0,
 			latest_created_at: done ? this.work.created_at : null,
+			last_terminal: this.work.status === "failed" ? result : null,
+			last_terminal_ended_at: null,
+			oldest_started_at: null,
+			vault_created_at: null,
+			failed_attempt_at: null,
 		};
+	}
+	/** Keep the failure of a capture as the terminal state of the one row. */
+	async recordCaptureFailure(
+		createdAt: string,
+		_now: number,
+		failure: NonNullable<PackedExportWork["failure"]>,
+	) {
+		this.captureFailures.push(failure.kind);
+		if (this.recordFault) throw this.recordFault;
+		if (this.recordsNothing) return null;
+		return {
+			epoch: this.work.epoch,
+			created_at: createdAt,
+			status: "failed" as const,
+			size: null,
+			failure,
+		};
+	}
+	/** Keep the time of a start that left no row, or fail when the test sets a fault. */
+	async noteFailedAttempt(now: number) {
+		if (this.signalFault) throw this.signalFault;
+		this.failedAttempts.push(now);
+	}
+	/** Report no stalled run, because the one row of this double never stalls. */
+	async listStalled() {
+		return [];
+	}
+	/** Report no stalled run, because the one row of this double never stalls. */
+	async failStalled() {
+		return [];
+	}
+	/** Delete nothing, because this double holds one row. */
+	async pruneFailed() {
+		return 0;
+	}
+	/** Change nothing, because this double keeps its cursor for the assertions. */
+	async compactFinished() {
+		return 0;
 	}
 	/** Return the exact key and size only after completion. */
 	async getCompletedArchive(
@@ -463,5 +525,206 @@ describe("resumable packed export service", () => {
 		expect(repository.work.size).toBeGreaterThan(5 * 1024 * 1024);
 		expect(archive.completeCalls).toBe(1);
 		expect(archive.headCalls).toBe(2);
+	});
+});
+
+describe("packed export capture failure", () => {
+	it.each([
+		[new PackedExportLimitFailure(), "export_limit_exceeded"],
+		[new Error("disk fault at notes/secret.md"), "export_capture_failed"],
+	])("records the fixed reason of a failed capture", async (fault, kind) => {
+		const repository = new ExportRepositoryFake();
+		repository.captureFault = fault;
+		const service = new PackedExportService(repository, new ArchiveStoreFake());
+		expect(await service.start(createdAt, 5)).toEqual({
+			epoch,
+			created_at: createdAt,
+			status: "failed",
+			size: null,
+			failure: { kind },
+		});
+		expect(repository.captureFailures).toEqual([kind]);
+	});
+});
+
+describe("packed export failure that leaves no row", () => {
+	it.each([
+		["the store throws", true],
+		["the store stores nothing", false],
+	])(
+		"writes the signal and one fixed log line when %s",
+		async (_name, throws) => {
+			const repository = new ExportRepositoryFake();
+			repository.captureFault = new Error("disk fault at notes/secret.md");
+			if (throws)
+				repository.recordFault = new Error("fault at notes/secret.md");
+			else repository.recordsNothing = true;
+			const service = new PackedExportService(
+				repository,
+				new ArchiveStoreFake(),
+			);
+			const error = vi.spyOn(console, "error").mockImplementation(() => {});
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			try {
+				await expect(service.start(createdAt, 5)).rejects.toThrow(
+					PackedExportUnrecordedFailure,
+				);
+				expect(repository.failedAttempts).toEqual([5]);
+				expect(error.mock.calls).toEqual([
+					[
+						JSON.stringify({
+							event_name: "packed_export_failure_record_failed",
+							created_at: createdAt,
+							failure_kind: "export_capture_failed",
+							signal_stored: true,
+						}),
+					],
+				]);
+				// No log line holds the text of a fault.
+				expect(
+					JSON.stringify([error.mock.calls, warn.mock.calls]),
+				).not.toContain("secret");
+			} finally {
+				error.mockRestore();
+				warn.mockRestore();
+			}
+		},
+	);
+
+	it("says in the log line that the signal is not stored when that write also fails", async () => {
+		const repository = new ExportRepositoryFake();
+		repository.captureFault = new Error("fault");
+		repository.recordFault = new Error("fault");
+		repository.signalFault = new Error("fault");
+		const service = new PackedExportService(repository, new ArchiveStoreFake());
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			await expect(service.start(createdAt, 5)).rejects.toThrow(
+				PackedExportUnrecordedFailure,
+			);
+			expect(JSON.parse(String(error.mock.calls[0]?.[0]))).toMatchObject({
+				event_name: "packed_export_failure_record_failed",
+				signal_stored: false,
+			});
+		} finally {
+			error.mockRestore();
+			warn.mockRestore();
+		}
+	});
+});
+
+describe("packed export attention", () => {
+	const now = Date.parse("2026-12-30T12:20:00.000Z");
+	/** A list page with no run, as the base of each case. */
+	const empty = {
+		runs: [],
+		total: 0,
+		count: 0,
+		bytes: 0,
+		retained_count: 0,
+		retained_bytes: 0,
+		latest_created_at: null,
+		last_terminal: null,
+		last_terminal_ended_at: null,
+		oldest_started_at: null,
+		vault_created_at: null,
+		failed_attempt_at: null,
+	};
+	/** UTC text of the instant `intervals` export intervals and `extra` milliseconds before now. */
+	const before = (intervals: number, extra = 0) =>
+		new Date(now - intervals * EXPORT_INTERVAL_MS - extra).toISOString();
+
+	it("names a start that left no run when it is newer than each run that ended", () => {
+		const attempt = before(1);
+		expect(
+			exportAttention({ ...empty, failed_attempt_at: attempt }, now)
+				.last_failed,
+		).toEqual({ created_at: attempt, failed_at: attempt, kind: "unknown" });
+		expect(
+			exportAttention(
+				{
+					...empty,
+					failed_attempt_at: attempt,
+					last_terminal_ended_at: before(0, 1),
+				},
+				now,
+			).last_failed,
+		).toBeNull();
+	});
+
+	it("says that a Vault without a backup is stale when the Vault is older than three intervals", () => {
+		expect(
+			exportAttention({ ...empty, vault_created_at: before(3) }, now).stale,
+		).toBe(false);
+		expect(
+			exportAttention({ ...empty, vault_created_at: before(3, 1) }, now).stale,
+		).toBe(true);
+	});
+
+	it("is quiet for a vault without a run and for a recent complete copy", () => {
+		expect(exportAttention(empty, now)).toEqual({
+			stale: false,
+			stale_after_hours: 3,
+			last_failed: null,
+		});
+		expect(
+			exportAttention({ ...empty, latest_created_at: before(3) }, now).stale,
+		).toBe(false);
+	});
+
+	it("says that the newest complete copy is older than three intervals", () => {
+		expect(
+			exportAttention({ ...empty, latest_created_at: before(3, 1) }, now).stale,
+		).toBe(true);
+	});
+
+	it("says that no copy is complete when runs exist for more than three intervals", () => {
+		expect(
+			exportAttention({ ...empty, oldest_started_at: before(3) }, now).stale,
+		).toBe(false);
+		expect(
+			exportAttention({ ...empty, oldest_started_at: before(3, 1) }, now).stale,
+		).toBe(true);
+	});
+
+	it("names the last run when it failed, and not when it is complete", () => {
+		const failed = {
+			epoch,
+			created_at: before(1),
+			status: "failed" as const,
+			size: null,
+			failure: { kind: "export_stalled" as const },
+		};
+		// The failure time is the time when the run ended, not its start: a stalled run ends
+		// hours after its start.
+		expect(
+			exportAttention(
+				{
+					...empty,
+					last_terminal: { ...failed, created_at: before(7) },
+					last_terminal_ended_at: before(1),
+				},
+				now,
+			).last_failed,
+		).toEqual({
+			created_at: before(7),
+			failed_at: before(1),
+			kind: "export_stalled",
+		});
+		expect(
+			exportAttention(
+				{
+					...empty,
+					last_terminal: {
+						...failed,
+						status: "complete",
+						size: 9,
+						failure: null,
+					},
+				},
+				now,
+			).last_failed,
+		).toBeNull();
 	});
 });

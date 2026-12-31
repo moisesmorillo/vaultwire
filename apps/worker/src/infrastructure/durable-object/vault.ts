@@ -497,7 +497,7 @@ export class Vault extends DurableObject<Env> {
 		const now = Date.now();
 		try {
 			const retentionMore = this.runRetentionBatch(now);
-			const exportsPending = await this.packedExportService.runBatch();
+			const exportsPending = await this.packedExportService.runBatch(now);
 			const gcMore = await this.continueBlobGc();
 			const memoryMore = this.mutationCoordinator.reconcileMemoryBatch();
 			const indexDue = await this.runMemoryIndexBatch();
@@ -590,8 +590,9 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Give one page of completed archives with the failed exports and the totals of each
-	 * completed archive, without exposing bucket keys. `input` is an `ExportListPageRequest`,
+	 * Give one page of export runs in each state with the totals of each
+	 * completed archive, without exposing bucket keys. The time of the read decides which
+	 * archives the bucket rule removed. `input` is an `ExportListPageRequest`,
 	 * and an invalid one throws. Gives `null` to a subject that is not the configured owner.
 	 * The read changes no row.
 	 */
@@ -601,7 +602,7 @@ export class Vault extends DurableObject<Env> {
 	): Promise<ExportListPage | null> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
-		return this.packedExportService.listPage(input);
+		return this.packedExportService.listPage(input, Date.now());
 	}
 
 	/** Stream one completed owner archive only when its export status and size match. */

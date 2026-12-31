@@ -146,9 +146,9 @@ describe("console frame", () => {
 		expect(document.activeElement).toBe(document.body);
 		await click(byRole("link", "Backups", byRole("navigation")));
 		expect(location.pathname).toBe("/owner/exports");
-		const heading = byRole("heading", "Packed baseline exports");
+		const heading = byRole("heading", "Backups");
 		expect(document.activeElement).toBe(heading);
-		expect(server.reads).toContain("/exports");
+		expect(server.reads).toContain("/exports?limit=50");
 		// The back button of the browser changes the URL, then sends this event.
 		history.replaceState(null, "", "/owner");
 		window.dispatchEvent(new PopStateEvent("popstate"));
@@ -161,7 +161,7 @@ describe("console frame", () => {
 		const pages = [
 			["/owner/clients", "Connected clients"],
 			["/owner/clients/client-laptop/grants", "Connected clients"],
-			["/owner/exports", "Packed baseline exports"],
+			["/owner/exports", "Backups"],
 			["/owner/blob-gc", "Storage"],
 			["/owner/measurements?format=html", "Service measurements"],
 			["/owner/memory", "Memory"],
@@ -225,7 +225,7 @@ describe("console frame", () => {
 			"Mediciones",
 		]);
 		expect(document.title).toBe("Copias · Vaultwire · Consola del propietario");
-		expect(byRole("button", "Crear exportación ahora")).toBeTruthy();
+		expect(byRole("button", "Crear copia ahora")).toBeTruthy();
 	});
 
 	it("asks for a new sign-in when the session ended", async () => {

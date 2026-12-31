@@ -442,6 +442,13 @@ describe("packed export after retention of many files", () => {
 					)
 					.toArray();
 				expect(frozen.map((row) => row.text)).toEqual(texts);
+				// Each frozen source has the ordinal of its file in the snapshot, in path order.
+				expect(frozen.map((row) => row.ordinal)).toEqual(
+					texts.map((_text, index) => index),
+				);
+				expect(captured.files.map((file) => file.ordinal)).toEqual(
+					texts.map((_text, index) => index),
+				);
 			});
 		},
 	);
@@ -530,11 +537,16 @@ describe("SQLite packed export store", () => {
 					),
 				).toEqual(sourceBytes);
 				expect(
-					await store.checkpoint(captured.id, "", {
-						zipState: "cursor-no-buffer",
-						pendingPart: new Uint8Array([0, 8, 255, 1]),
-						completedParts: [],
-					}),
+					await store.checkpoint(
+						captured.id,
+						"",
+						{
+							zipState: "cursor-no-buffer",
+							pendingPart: new Uint8Array([0, 8, 255, 1]),
+							completedParts: [],
+						},
+						1,
+					),
 				).toBe(true);
 				expect((await store.nextActive())?.pendingPart).toEqual(
 					new Uint8Array([0, 8, 255, 1]),
@@ -595,8 +607,8 @@ describe("SQLite packed export store", () => {
 				pendingPart: new Uint8Array([1]),
 				completedParts: [],
 			};
-			expect(await store.checkpoint(captured.id, "", next)).toBe(true);
-			expect(await store.checkpoint(captured.id, "", next)).toBe(false);
+			expect(await store.checkpoint(captured.id, "", next, 1)).toBe(true);
+			expect(await store.checkpoint(captured.id, "", next, 1)).toBe(false);
 			await store.fail(captured.id, "", { kind: "export_source_unavailable" });
 			expect(
 				state.storage.sql
@@ -775,7 +787,7 @@ describe("packed export SQLite row bounds", () => {
 				let more = true;
 				let batches = 0;
 				while (more) {
-					more = await service.runBatch();
+					more = await service.runBatch(1);
 					batches += 1;
 					const rows = state.storage.sql
 						.exec<{
@@ -988,7 +1000,7 @@ describe("packed export source retry", () => {
 				const initial = await repository.nextActive();
 				if (!initial) throw new Error("Queued export disappeared");
 
-				await service.runBatch();
+				await service.runBatch(1);
 				const afterFailure = await repository.nextActive();
 				expect(afterFailure?.status).toBe("uploading");
 				expect(afterFailure?.zipState).toBe(initial.zipState);
@@ -999,7 +1011,7 @@ describe("packed export source retry", () => {
 						.toArray(),
 				).toEqual([{ rev: 1 }]);
 
-				await service.runBatch();
+				await service.runBatch(1);
 				const afterRetry = await repository.nextActive();
 				expect(afterRetry?.zipState).not.toBe(initial.zipState);
 				expect(ranges).toEqual([
@@ -1012,7 +1024,7 @@ describe("packed export source retry", () => {
 						.toArray(),
 				).toEqual([{ rev: 1 }]);
 
-				await service.runBatch();
+				await service.runBatch(1);
 				expect(
 					(await repository.listCompleted()).map(({ status }) => status),
 				).toEqual(["complete"]);

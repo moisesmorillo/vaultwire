@@ -8,7 +8,7 @@ import type { ApiFailure, ApiResult } from "@console/api";
 import { useConsole } from "@console/context";
 import { formatCount, formatDateTime } from "@console/format";
 import { useLive } from "@console/hooks";
-import { type PluralKey, useTranslator } from "@console/i18n";
+import { type PluralKey, type Translator, useTranslator } from "@console/i18n";
 import type { SyncView } from "@console/preferences";
 import type { Route } from "@console/router";
 import {
@@ -18,6 +18,7 @@ import {
 	PathMark,
 	PathName,
 } from "@console/screens/activity";
+import { backupAttention } from "@console/screens/backups";
 import { clientName } from "@console/screens/clients";
 import type { TextKey } from "@console/texts";
 import {
@@ -35,10 +36,11 @@ import {
 	ListClientsResultSchema,
 	type MeasurementResponse,
 	MeasurementResponseSchema,
+	OWNER_DEFAULT_PAGE_SIZE,
 	type OwnerActivityPage,
 	OwnerActivityPageSchema,
 	type OwnerApiExports,
-	OwnerApiExportsSchema,
+	OwnerApiExportsAnswerSchema,
 	type OwnerApiMemory,
 	OwnerApiMemorySchema,
 } from "@vaultwire/protocol";
@@ -53,7 +55,7 @@ interface OverviewData {
 	clients: ApiResult<ListClientsResult>;
 	/** Measurements of the current UTC day. */
 	measurements: ApiResult<MeasurementResponse>;
-	/** Completed and failed exports. */
+	/** First page of export runs, with what the backups need from the owner. */
 	exports: ApiResult<OwnerApiExports>;
 	/**
 	 * Memory state. `"off"` when the deployment has no agent memory. `"unknown"` when the session
@@ -70,10 +72,8 @@ const LATEST_CHANGES = 5;
 
 /** One thing that needs the attention of the owner. */
 interface Attention {
-	/** Base key of the counted sentence. */
-	text: PluralKey;
-	/** Count of the sentence. */
-	count: number;
+	/** The sentence that says what needs attention. */
+	text: string;
 	/** Where the owner handles it. */
 	route: Route;
 }
@@ -83,10 +83,14 @@ function dataOf<T>(part: ApiResult<T> | "off" | "unknown"): T | null {
 	return typeof part === "object" && part.ok ? part.data : null;
 }
 
-/** List what needs attention, from counts that the server gave. */
-function attentionOf(data: OverviewData): Attention[] {
+/**
+ * List what needs attention, from counts and facts that the server gave. The backups need
+ * attention when their last run failed or when no complete one is recent.
+ */
+function attentionOf(data: OverviewData, translator: Translator): Attention[] {
 	const clients = dataOf(data.clients);
 	const memory = dataOf(data.memory);
+	const exports = dataOf(data.exports);
 	const cleanup = (clients?.clients ?? []).reduce(
 		(sum, client) => sum + client.cleanup_pending_count,
 		0,
@@ -95,34 +99,23 @@ function attentionOf(data: OverviewData): Attention[] {
 		(sum, count) => sum + count,
 		0,
 	);
-	const items: Attention[] = [
-		{
-			text: "overview.attention.cleanup",
-			count: cleanup,
-			route: { screen: "clients" },
-		},
-		{
-			text: "overview.attention.exports",
-			count: dataOf(data.exports)?.failed.length ?? 0,
-			route: { screen: "backups" },
-		},
-		{
-			text: "overview.attention.issues",
-			count: memory?.issues.issues.length ?? 0,
-			route: { screen: "memory" },
-		},
-		{
-			text: "overview.attention.conflicts",
-			count: memory?.conflicts.length ?? 0,
-			route: { screen: "memory" },
-		},
-		{
-			text: "overview.attention.imports",
-			count: staged,
-			route: { screen: "memory" },
-		},
+	/** One counted sentence, or nothing for a count of zero. */
+	const counted = (text: PluralKey, count: number, route: Route) =>
+		count > 0 ? [{ text: translator.plural(text, count), route }] : [];
+	return [
+		...counted("overview.attention.cleanup", cleanup, { screen: "clients" }),
+		...(exports ? backupAttention(translator, exports) : []).map((text) => ({
+			text,
+			route: { screen: "backups" } as const,
+		})),
+		...counted("overview.attention.issues", memory?.issues.issues.length ?? 0, {
+			screen: "memory",
+		}),
+		...counted("overview.attention.conflicts", memory?.conflicts.length ?? 0, {
+			screen: "memory",
+		}),
+		...counted("overview.attention.imports", staged, { screen: "memory" }),
 	];
-	return items.filter((item) => item.count > 0);
 }
 
 /**
@@ -285,7 +278,11 @@ export function OverviewScreen(): JSX.Element {
 			const [clients, measurements, exports, read] = await Promise.all([
 				api.read("/clients", ListClientsResultSchema, signal),
 				api.read("/measurements", MeasurementResponseSchema, signal),
-				api.read("/exports", OwnerApiExportsSchema, signal),
+				api.read(
+					`/exports?limit=${OWNER_DEFAULT_PAGE_SIZE}`,
+					OwnerApiExportsAnswerSchema,
+					signal,
+				),
 				memory === "on"
 					? api.read("/memory", OwnerApiMemorySchema, signal)
 					: null,
@@ -315,7 +312,7 @@ export function OverviewScreen(): JSX.Element {
 			<Heading title={translator.t("overview.title")} live={live} />
 			<Loaded live={live}>
 				{(data) => {
-					const attention = attentionOf(data);
+					const attention = attentionOf(data, translator);
 					const unread = unreadOf(data);
 					const listed = translator.t("overview.clients.note");
 					return (
@@ -326,9 +323,7 @@ export function OverviewScreen(): JSX.Element {
 										{attention.map((item) => (
 											<li key={item.text}>
 												<Icon name="alert" />
-												<span class="vw-wrap">
-													{translator.plural(item.text, item.count)}
-												</span>
+												<span class="vw-wrap">{item.text}</span>
 												<Link
 													route={item.route}
 													class="vw-btn vw-btn--outline vw-push"

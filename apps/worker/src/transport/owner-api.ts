@@ -13,10 +13,12 @@
 import {
 	BlobGcOperationFailureSchema,
 	BlobGcStatusSchema,
+	type ExportFailure,
 	type ExportListPageRequest,
 	ExportListPageSchema,
 	type ExportOperationResult,
 	ExportOperationResultSchema,
+	LEGACY_EXPORT_FAILURE_KINDS,
 	ListClientsResultSchema,
 	MeasurementResponseSchema,
 	OWNER_API_CSRF_HEADER,
@@ -35,6 +37,7 @@ import {
 	OwnerApiEmptyRequestSchema,
 	type OwnerApiErrorCode,
 	OwnerApiErrorSchema,
+	OwnerApiExportStartedSchema,
 	OwnerApiExportsSchema,
 	OwnerApiListQuerySchema,
 	OwnerApiPageQuerySchema,
@@ -57,6 +60,7 @@ import {
 	revokeClient,
 	storeOwnerCsrf,
 } from "@worker/application/clients";
+import { exportAttention } from "@worker/application/export";
 import { readSlotCapacitySnapshot } from "@worker/application/read-budget";
 import type { Env } from "@worker/env";
 import { verifyOwnerAccess } from "@worker/infrastructure/auth/access";
@@ -136,8 +140,8 @@ export interface OwnerApiGateways {
 		/** List the completed and the failed exports, newest first. `null` for another subject. */
 		list(ownerSubject: string): Promise<readonly unknown[] | null>;
 		/**
-		 * Give one page of completed exports with each failed export and the totals of each
-		 * completed export. `null` for another subject.
+		 * Give one page of export runs in each state with each failed export and the totals of
+		 * each completed export. `null` for another subject.
 		 */
 		listPage(
 			ownerSubject: string,
@@ -504,6 +508,11 @@ async function readStorageFacts(
 	return {};
 }
 
+/** Give the Access-protected download path of the archive of one export. */
+function downloadUrl(epoch: string, createdAt: string): string {
+	return `/owner/exports/${encodeURIComponent(epoch)}/${encodeURIComponent(createdAt)}/download`;
+}
+
 /** Give the completed exports of a result list as snapshots with their download URL. */
 function snapshotsOf(
 	results: readonly ExportOperationResult[],
@@ -515,11 +524,33 @@ function snapshotsOf(
 						epoch: result.epoch,
 						created_at: result.created_at,
 						size: result.size,
-						download_url: `/owner/exports/${encodeURIComponent(result.epoch)}/${encodeURIComponent(result.created_at)}/download`,
+						download_url: downloadUrl(result.epoch, result.created_at),
 					},
 				]
 			: [],
 	);
+}
+
+/** Tell if a failure kind is one that each console before OAB-127.10 accepts. */
+function isLegacyKind(
+	kind: string,
+): kind is (typeof LEGACY_EXPORT_FAILURE_KINDS)[number] {
+	return (LEGACY_EXPORT_FAILURE_KINDS as readonly string[]).includes(kind);
+}
+
+/**
+ * Give one failed export for the `failed` member. `kind` is the member that a console before
+ * OAB-127.10 reads: a newer kind is `unknown` there, and `reason` holds the exact kind. A kind
+ * that those consoles accept has no `reason`, so the body for them stays as it was.
+ */
+function failedEntry(
+	createdAt: string,
+	kind: ExportFailure["kind"] | undefined,
+): z.input<typeof OwnerApiExportsSchema>["failed"][number] {
+	if (kind === undefined) return { created_at: createdAt, kind: "unknown" };
+	return isLegacyKind(kind)
+		? { created_at: createdAt, kind }
+		: { created_at: createdAt, kind: "unknown", reason: kind };
 }
 
 /** Give the failed exports of a result list with their failure kind. */
@@ -528,10 +559,27 @@ function failedOf(
 ): z.input<typeof OwnerApiExportsSchema>["failed"] {
 	return results
 		.filter((result) => result.status === "failed")
-		.map((result) => ({
-			created_at: result.created_at,
-			kind: result.failure?.kind ?? ("unknown" as const),
-		}));
+		.map((result) => failedEntry(result.created_at, result.failure?.kind));
+}
+
+/**
+ * Give the state of a started export for `POST /exports`. A console before OAB-127.10 accepts
+ * no newer kind in `failure.kind`, so a newer kind is `export_storage_unavailable` there, the
+ * general kind of those consoles, and `failure.reason` holds the exact kind.
+ */
+function startedOf(
+	result: ExportOperationResult,
+): z.input<typeof OwnerApiExportStartedSchema> {
+	const kind = result.failure?.kind;
+	return {
+		...result,
+		failure:
+			kind === undefined
+				? null
+				: isLegacyKind(kind)
+					? { kind }
+					: { kind: "export_storage_unavailable", reason: kind },
+	};
 }
 
 /** Find one client in at most 32 bounded registry pages. `null` when no page has it. */
@@ -567,8 +615,9 @@ async function findListedClient(
  * - `GET /measurements`: the body of `GET /owner/measurements?format=json`. The route
  *   `GET /measurements/history` is in `owner-api-measurements.ts`.
  * - `GET /exports?cursor=&limit=`, `POST /exports` (the state of the started export). A
- *   `limit` of 50 or 100 gives one page of completed exports with both cursors and the totals
- *   of each completed export. Without it the answer holds each completed export.
+ *   `limit` of 50 or 100 gives one page of export runs in each state with both cursors, the
+ *   totals of each completed export, the retained copies and what needs attention. Without it
+ *   the answer holds each completed export.
  * - `GET /activity?before=&limit=&client=&path_prefix=&query=` and `GET /activity/:seq`: the
  *   vault changes newest first, and one change with the texts of its diff. Both answers hold
  *   note paths, and the second holds note text, so both have `no-store, no-transform`. No
@@ -854,15 +903,36 @@ export function registerOwnerApiRoutes(
 			const observed = await gateway.listPage(call.owner, { offset, limit });
 			if (!observed) return apiRefusal.forbidden();
 			const page = ExportListPageSchema.parse(observed);
+			const runs = page.runs.map((run) => ({
+				...run,
+				download_url:
+					run.state === "complete"
+						? downloadUrl(run.epoch, run.created_at)
+						: null,
+			}));
 			return apiJson(OwnerApiExportsSchema, {
 				next_run: nextRun.toISOString(),
-				snapshots: snapshotsOf(page.completed),
-				failed: failedOf(page.failed),
+				snapshots: runs.flatMap((run) =>
+					run.download_url !== null && run.size !== null
+						? [
+								{
+									epoch: run.epoch,
+									created_at: run.created_at,
+									size: run.size,
+									download_url: run.download_url,
+								},
+							]
+						: [],
+				),
+				runs,
+				// The failed runs of the page only, so the body has a bound.
+				failed: page.runs
+					.filter((run) => run.state === "failed")
+					.map((run) => failedEntry(run.created_at, run.failure?.kind)),
 				// An empty page ends the list, so a cursor never points at itself.
 				next_cursor:
-					page.completed.length > 0 &&
-					offset + page.completed.length < page.count
-						? `v1:${offset + page.completed.length}`
+					page.runs.length > 0 && offset + page.runs.length < page.total
+						? `v1:${offset + page.runs.length}`
 						: null,
 				previous_cursor:
 					offset > 0 ? `v1:${Math.max(offset - limit, 0)}` : null,
@@ -871,6 +941,8 @@ export function registerOwnerApiRoutes(
 					bytes: page.bytes,
 					latest_created_at: page.latest_created_at,
 				},
+				retained: { count: page.retained_count, bytes: page.retained_bytes },
+				attention: exportAttention(page, Date.now()),
 			});
 		}),
 	);
@@ -896,8 +968,8 @@ export function registerOwnerApiRoutes(
 				.start(call.owner, identity.created_at);
 			if (!result) return apiRefusal.forbidden();
 			return apiJson(
-				ExportOperationResultSchema,
-				result as z.input<typeof ExportOperationResultSchema>,
+				OwnerApiExportStartedSchema,
+				startedOf(ExportOperationResultSchema.parse(result)),
 			);
 		}),
 	);

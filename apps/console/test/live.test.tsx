@@ -217,7 +217,7 @@ describe("live updates", () => {
 		const server = fakeServer();
 		await mount("/owner/exports", { server, pollInterval: 60_000 });
 		server.reads.length = 0;
-		await click(byRole("button", "Create export now"));
+		await click(byRole("button", "Create a backup now"));
 		expect(server.reads).toEqual(["/exports?limit=50"]);
 	});
 
@@ -231,7 +231,7 @@ describe("live updates", () => {
 		server.onRead("/exports", () => failed({ kind: "offline" }));
 		await poll();
 		expect(mainText()).toMatch(/Offline\. Showing data from \d\d:\d\d\./);
-		expect(byRole("heading", "Completed snapshots")).toBeTruthy();
+		expect(byRole("heading", "Backups")).toBeTruthy();
 	});
 
 	it("stops the poll when the session ended", async () => {
@@ -251,8 +251,8 @@ describe("live updates", () => {
 	it("sends a change from a page that stayed open for a long time, with a new request token each time", async () => {
 		// The API client asks for a token before each change, so an old page has no old token.
 		const { server } = await mount("/owner/exports");
-		await click(byRole("button", "Create export now"));
-		await click(byRole("button", "Create export now"));
+		await click(byRole("button", "Create a backup now"));
+		await click(byRole("button", "Create a backup now"));
 		expect(server.changes).toHaveLength(2);
 	});
 });

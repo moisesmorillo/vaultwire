@@ -3,6 +3,7 @@ import {
 	activityPage,
 	client,
 	EPOCH,
+	exportRun,
 	exportsView,
 	NOW,
 } from "@console/test-fixtures/data";
@@ -146,14 +147,18 @@ describe("row of a list", () => {
 
 	it("does only the action of a control inside a row, and opens no detail for it", async () => {
 		await mount("/owner/exports");
-		const download = allByRole("link", /^Download the export of/)[0];
+		const download = allByRole("link", /^Download the backup of/)[0];
 		expect(download).toBeTruthy();
-		// A row of this list has no detail: the server gives no more facts than the row shows.
+		// The row has a detail, and the download inside it is a control of its own.
 		const row = download?.closest("tr") as HTMLElement;
-		expect(row.tabIndex).toBe(-1);
-		await click(row.firstElementChild as HTMLElement);
+		expect(row.tabIndex).toBe(0);
+		// A click on a link of a document leaves the page, so the test stops that default.
+		download?.addEventListener("click", (event) => event.preventDefault());
+		await click(download as HTMLElement);
 		expect(allByRole("dialog")).toHaveLength(0);
 		expect(location.pathname).toBe("/owner/exports");
+		await click(row.firstElementChild as HTMLElement);
+		expect(allByRole("dialog")).toHaveLength(1);
 	});
 
 	it("opens no detail for Enter on a control inside the row", async () => {
@@ -441,23 +446,23 @@ describe("metrics above a list", () => {
 		).toEqual(["Activas", "Revocadas", "Pendientes"]);
 	});
 
-	it("says what the retained count holds today: also a snapshot whose file the storage removed", async () => {
+	it("says what the retained count holds: only the copies that the owner can download", async () => {
 		await mount("/owner/exports");
 		const help = byRole("button", "About: Retained");
 		expect(
 			document.getElementById(help.getAttribute("aria-describedby") ?? "")
 				?.textContent,
 		).toBe(
-			"The count is each completed snapshot of the list. The storage removes the file of a snapshot after 15 days, but the snapshot stays in the list and in the count. The download of such a snapshot fails.",
+			'The backups that you can download now, and their size. The storage removes the file of a backup after 15 days. That backup stays in the list with the state "File removed", and this count does not include it.',
 		);
 	});
 
 	it("shows a date as its age first and the exact time below it", async () => {
 		await mount("/owner/exports");
-		expect(metrics("Export schedule")).toEqual([
-			"Last snapshot | 1 hour ago | 2026-01-15 11:00",
+		expect(metrics("Backup schedule")).toEqual([
+			"Last backup | 1 hour ago | 2026-01-15 11:00",
 			"Next run | in 1 hour | 2026-01-15 13:00",
-			"Retained | 2 snapshots | 2.6 MB",
+			"Retained | 2 backups | 2.6 MB",
 		]);
 		const exact = document.querySelector("dl.vw-metrics time");
 		expect(exact?.getAttribute("datetime")).toBe("2026-01-15T11:00:00.000Z");
@@ -612,7 +617,7 @@ describe("paging control", () => {
 		expect(server.reads).toContain("/activity?limit=100");
 	});
 
-	it("pages the completed backups and keeps the totals of all of them", async () => {
+	it("pages the backup runs and keeps the totals of all of them", async () => {
 		const server = fakeServer();
 		const view = exportsView();
 		server.onRead("/exports", (_body: unknown, path: string) => {
@@ -620,15 +625,14 @@ describe("paging control", () => {
 			const second = query.get("cursor") === "v1:50";
 			return {
 				...view,
-				snapshots: [
-					{
-						epoch: EPOCH,
-						created_at: new Date(
+				runs: [
+					exportRun({
+						started_at: new Date(
 							NOW - (second ? 90_000_000 : 3_600_000),
 						).toISOString(),
 						size: 300_000,
 						download_url: `/owner/exports/${EPOCH}/${second ? 9 : 1}/download`,
-					},
+					}),
 				],
 				next_cursor: second ? null : "v1:50",
 				previous_cursor: second ? "v1:0" : null,
@@ -637,6 +641,7 @@ describe("paging control", () => {
 					bytes: 21_000_000,
 					latest_created_at: new Date(NOW - 3_600_000).toISOString(),
 				},
+				retained: { count: 70, bytes: 21_000_000 },
 			};
 		});
 		await mount("/owner/exports", { server });
@@ -645,10 +650,10 @@ describe("paging control", () => {
 		expect(location.search).toBe("?cursor=v1%3A50");
 		expect(server.reads.at(-1)).toBe("/exports?limit=50&cursor=v1%3A50");
 		// The second page shows an old backup, and the totals still cover each backup.
-		expect(metrics("Export schedule")).toEqual([
-			"Last snapshot | 1 hour ago | 2026-01-15 11:00",
+		expect(metrics("Backup schedule")).toEqual([
+			"Last backup | 1 hour ago | 2026-01-15 11:00",
 			"Next run | in 1 hour | 2026-01-15 13:00",
-			"Retained | 70 snapshots | 21.0 MB",
+			"Retained | 70 backups | 21.0 MB",
 		]);
 		await click(byRole("link", "Previous"));
 		expect(location.search).toBe("");

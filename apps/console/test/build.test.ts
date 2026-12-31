@@ -41,6 +41,9 @@ describe("console build", () => {
 		// The Profile of OAB-127.12 added about 13,500: the preferences store, the time zone formats, the time zone select and their texts in two languages.
 		// The storage screen of OAB-127.8 added about 11,600: its texts in two languages, the question before a cleanup, the progress, the storage use and their schemas.
 		// The table view of the measurement history of OAB-127.14 added about 13,900 characters: the rows, the pages, the detail window of one hour and their texts in two languages.
+		// The script was then 413,001 characters.
+		// The run list of the backups, its detail window, its states and its texts in two languages (OAB-127.10) added about 6,100.
+		// The tolerant export schemas and the rows for an older service (OAB-127.10) added about 2,500.
 		// The script is 413,001 characters, and the bound is that size plus about 1,000.
 		expect(script.length).toBeLessThan(414_000);
 	});

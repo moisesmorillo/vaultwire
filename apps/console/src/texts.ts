@@ -53,6 +53,8 @@ export const TEXTS = defineCatalog(
 		"common.gigabytes": "{value} GB",
 		"common.milliseconds": "{value} ms",
 		"common.seconds": "{value} s",
+		"common.minutesSeconds": "{minutes} min {seconds} s",
+		"common.hoursMinutes": "{hours} h {minutes} min",
 		"common.utc": "{value} UTC",
 
 		// Screen states
@@ -222,33 +224,51 @@ export const TEXTS = defineCatalog(
 		"grants.empty": "No grants.",
 
 		// Backups
-		"backups.title": "Packed baseline exports",
+		"backups.title": "Backups",
 		"backups.lead":
-			"Exports run hourly at :00 UTC and remain available for 15 days. Only completed exports can be downloaded.",
-		"backups.create": "Create export now",
-		"backups.started":
-			"The export started. It appears in the list when it is complete.",
-		"backups.failedNow": "The export failed. {kind}",
-		"backups.schedule": "Export schedule",
-		"backups.last": "Last snapshot",
+			"A backup runs each hour. The service keeps each backup for 15 days.",
+		"backups.create": "Create a backup now",
+		"backups.started": "The backup started. The list shows its progress.",
+		"backups.failedNow": "The backup failed. {kind}",
+		"backups.schedule": "Backup schedule",
+		"backups.last": "Last backup",
 		"backups.next": "Next run",
 		"backups.next.short": "Next",
 		"backups.retained": "Retained",
-		"backups.retained.one": "{count} snapshot",
-		"backups.retained.other": "{count} snapshots",
+		"backups.retained.one": "{count} backup",
+		"backups.retained.other": "{count} backups",
 		"backups.help.next":
-			"The service makes one export at the start of each hour, in UTC.",
+			"The service makes one backup at the start of each hour, in UTC.",
 		"backups.help.retained":
-			"The count is each completed snapshot of the list. The storage removes the file of a snapshot after 15 days, but the snapshot stays in the list and in the count. The download of such a snapshot fails.",
-		"backups.completed": "Completed snapshots",
+			'The backups that you can download now, and their size. The storage removes the file of a backup after 15 days. That backup stays in the list with the state "File removed", and this count does not include it.',
+		"backups.completed": "History",
 		"backups.column.created": "Created",
+		"backups.column.state": "State",
+		"backups.column.duration": "Duration",
 		"backups.column.size": "Size",
 		"backups.column.download": "Download",
 		"backups.download": "Download",
-		"backups.download.label": "Download the export of {time}",
-		"backups.completed.empty": "No completed exports.",
-		"backups.failed": "Failed exports",
-		"backups.failed.empty": "No failed exports.",
+		"backups.download.label": "Download the backup of {time}",
+		"backups.completed.empty": "No backups.",
+		"backups.state.in_progress": "In progress",
+		"backups.state.complete": "Complete",
+		"backups.state.failed": "Failed",
+		"backups.state.removed": "File removed",
+		"backups.progress": "{done} of {total} files",
+		"backups.progress.label": "Progress of the backup of {time}",
+		"backups.of": "{done} of {total}",
+		"backups.detail": "Backup of {time}",
+		"backups.detail.started": "Started",
+		"backups.detail.ended": "Ended",
+		"backups.detail.files": "Files",
+		"backups.detail.data": "Data",
+		"backups.detail.reason": "Why it failed",
+		"backups.detail.removed":
+			"The storage removed the file of this backup after 15 days. It has no download.",
+		"backups.attention.stale":
+			"The newest complete backup is from {age}. A backup must end each hour.",
+		"backups.attention.none": "No backup is complete.",
+		"backups.attention.failed": "The last backup failed {age}. {kind}",
 
 		// Storage
 		"storage.title": "Storage",
@@ -750,15 +770,13 @@ export const TEXTS = defineCatalog(
 			"This screen now shows the current data. Examine it before you decide again.",
 		"session.unknown":
 			"The console could not read the service facts, so it does not know if agent memory is on. It tries again by itself.",
-		"overview.attention.exports.one": "{count} backup export failed.",
-		"overview.attention.exports.other": "{count} backup exports failed.",
 		"overview.unread.none":
 			"No item needs attention in the data that loaded. The console did not read:",
 		"overview.unread.more":
 			"This list is possibly not complete. The console did not read:",
 		"overview.unread.clients": "the registered clients",
 		"overview.unread.clientPages": "the client pages after the first page",
-		"overview.unread.exports": "the backup exports",
+		"overview.unread.exports": "the backups",
 		"overview.unread.memory": "the state of agent memory",
 		"overview.part.failed": "This part did not load.",
 		"overview.devices.emptyPage": "No device is on the first client page.",
@@ -774,11 +792,15 @@ export const TEXTS = defineCatalog(
 		"storage.phase.marking": "Selecting files",
 		"storage.phase.deleting": "Removing files",
 		"backups.kind.export_storage_unavailable":
-			"The export storage was not available.",
+			"The backup storage was not available.",
 		"backups.kind.export_limit_exceeded":
-			"The export was larger than its limit.",
+			"The backup was larger than its limit.",
 		"backups.kind.export_source_unavailable":
 			"The vault data was not available.",
+		"backups.kind.export_capture_failed":
+			"The service could not read the vault for the backup.",
+		"backups.kind.export_stalled":
+			"The backup made no progress for 6 hours, and the service stopped it.",
 		"backups.kind.unknown": "The server gave no cause.",
 		"memory.role.recall": "recall",
 		"memory.role.adapter": "adapter",
@@ -993,6 +1015,8 @@ export const TEXTS = defineCatalog(
 			"common.gigabytes": "{value} GB",
 			"common.milliseconds": "{value} ms",
 			"common.seconds": "{value} s",
+			"common.minutesSeconds": "{minutes} min {seconds} s",
+			"common.hoursMinutes": "{hours} h {minutes} min",
 			"common.utc": "{value} UTC",
 
 			"state.loading": "Cargando…",
@@ -1163,14 +1187,13 @@ export const TEXTS = defineCatalog(
 			"grants.cleanup.none": "No pendiente",
 			"grants.empty": "Sin concesiones.",
 
-			"backups.title": "Exportaciones empaquetadas",
+			"backups.title": "Copias de seguridad",
 			"backups.lead":
-				"Las exportaciones se ejecutan cada hora a las :00 UTC y se conservan 15 días. Solo se pueden descargar las exportaciones completas.",
-			"backups.create": "Crear exportación ahora",
-			"backups.started":
-				"La exportación comenzó. Aparece en la lista cuando está completa.",
-			"backups.failedNow": "La exportación falló. {kind}",
-			"backups.schedule": "Calendario de exportaciones",
+				"Se crea una copia cada hora. El servicio conserva cada copia 15 días.",
+			"backups.create": "Crear copia ahora",
+			"backups.started": "La copia comenzó. La lista muestra su progreso.",
+			"backups.failedNow": "La copia falló. {kind}",
+			"backups.schedule": "Calendario de copias",
 			"backups.last": "Última copia",
 			"backups.next": "Próxima ejecución",
 			"backups.next.short": "Próxima",
@@ -1178,18 +1201,37 @@ export const TEXTS = defineCatalog(
 			"backups.retained.one": "{count} copia",
 			"backups.retained.other": "{count} copias",
 			"backups.help.next":
-				"El servicio crea una exportación al inicio de cada hora, en UTC.",
+				"El servicio crea una copia al inicio de cada hora, en UTC.",
 			"backups.help.retained":
-				"El número cuenta cada copia completa de la lista. El almacenamiento elimina el archivo de una copia después de 15 días, pero la copia sigue en la lista y en el número. La descarga de esa copia falla.",
-			"backups.completed": "Copias completas",
+				"Las copias que puedes descargar ahora, y su tamaño. El almacenamiento elimina el archivo de una copia después de 15 días. Esa copia sigue en la lista con el estado «Archivo eliminado», y este número no la cuenta.",
+			"backups.completed": "Historial",
 			"backups.column.created": "Creada",
+			"backups.column.state": "Estado",
+			"backups.column.duration": "Duración",
 			"backups.column.size": "Tamaño",
 			"backups.column.download": "Descarga",
 			"backups.download": "Descargar",
-			"backups.download.label": "Descargar la exportación de {time}",
-			"backups.completed.empty": "No hay exportaciones completas.",
-			"backups.failed": "Exportaciones fallidas",
-			"backups.failed.empty": "No hay exportaciones fallidas.",
+			"backups.download.label": "Descargar la copia de {time}",
+			"backups.completed.empty": "No hay copias.",
+			"backups.state.in_progress": "En curso",
+			"backups.state.complete": "Completa",
+			"backups.state.failed": "Fallida",
+			"backups.state.removed": "Archivo eliminado",
+			"backups.progress": "{done} de {total} archivos",
+			"backups.progress.label": "Progreso de la copia de {time}",
+			"backups.of": "{done} de {total}",
+			"backups.detail": "Copia de {time}",
+			"backups.detail.started": "Inicio",
+			"backups.detail.ended": "Fin",
+			"backups.detail.files": "Archivos",
+			"backups.detail.data": "Datos",
+			"backups.detail.reason": "Por qué falló",
+			"backups.detail.removed":
+				"El almacenamiento eliminó el archivo de esta copia después de 15 días. No tiene descarga.",
+			"backups.attention.stale":
+				"La copia completa más reciente es de {age}. Una copia debe terminar cada hora.",
+			"backups.attention.none": "Ninguna copia está completa.",
+			"backups.attention.failed": "La última copia falló {age}. {kind}",
 
 			"storage.title": "Almacenamiento",
 			"storage.lead":
@@ -1707,9 +1749,6 @@ export const TEXTS = defineCatalog(
 				"Esta pantalla ya muestra los datos actuales. Examínalos antes de decidir otra vez.",
 			"session.unknown":
 				"La consola no pudo leer los datos del servicio, así que no sabe si la memoria de agentes está activa. Lo intenta otra vez por sí sola.",
-			"overview.attention.exports.one": "{count} exportación de copia falló.",
-			"overview.attention.exports.other":
-				"{count} exportaciones de copia fallaron.",
 			"overview.unread.none":
 				"Nada requiere atención en los datos que cargaron. La consola no leyó:",
 			"overview.unread.more":
@@ -1717,7 +1756,7 @@ export const TEXTS = defineCatalog(
 			"overview.unread.clients": "los clientes registrados",
 			"overview.unread.clientPages":
 				"las páginas de clientes después de la primera",
-			"overview.unread.exports": "las exportaciones de copia",
+			"overview.unread.exports": "las copias de seguridad",
 			"overview.unread.memory": "el estado de la memoria de agentes",
 			"overview.part.failed": "Esta parte no cargó.",
 			"overview.devices.emptyPage":
@@ -1734,10 +1773,14 @@ export const TEXTS = defineCatalog(
 			"storage.phase.marking": "Seleccionando archivos",
 			"storage.phase.deleting": "Eliminando archivos",
 			"backups.kind.export_storage_unavailable":
-				"El almacenamiento de exportaciones no estaba disponible.",
-			"backups.kind.export_limit_exceeded": "La exportación superó su límite.",
+				"El almacenamiento de copias no estaba disponible.",
+			"backups.kind.export_limit_exceeded": "La copia superó su límite.",
 			"backups.kind.export_source_unavailable":
 				"Los datos de la bóveda no estaban disponibles.",
+			"backups.kind.export_capture_failed":
+				"El servicio no pudo leer la bóveda para la copia.",
+			"backups.kind.export_stalled":
+				"La copia no avanzó durante 6 horas y el servicio la detuvo.",
 			"backups.kind.unknown": "El servidor no indicó la causa.",
 			"memory.role.recall": "consulta",
 			"memory.role.adapter": "adaptador",

@@ -817,32 +817,62 @@ describe("owner console API for measurements, backups and storage", () => {
 				failure: null,
 			},
 		]);
+		/** One run of the fake page, with the facts that each state shares. */
+		const run = (hour: number, state: "complete" | "removed" | "failed") => ({
+			epoch,
+			created_at: `2026-12-30T${hour}:00:00.000Z`,
+			state,
+			started_at: `2026-12-30T${hour}:00:01.000Z`,
+			finished_at: `2026-12-30T${hour}:00:41.000Z`,
+			size: state === "failed" ? null : 2048,
+			files: state === "failed" ? null : 12,
+			progress: null,
+			failure: state === "failed" ? { kind: "export_stalled" as const } : null,
+		});
+		const running = {
+			epoch,
+			created_at: "2026-12-30T12:10:00.000Z",
+			state: "in_progress" as const,
+			started_at: "2026-12-30T12:10:00.000Z",
+			finished_at: null,
+			size: null,
+			files: 12,
+			progress: {
+				files_done: 3,
+				files_total: 12,
+				bytes_done: 300,
+				bytes_total: 1200,
+			},
+			failure: null,
+		};
 		const listPage = vi.fn(
 			async (_owner: string, request: { offset: number; limit: number }) => ({
-				completed:
+				runs:
 					request.offset === 0
 						? [
-								{
-									epoch,
-									created_at: "2026-12-30T12:00:00.000Z",
-									status: "complete" as const,
-									size: 2048,
-									failure: null,
-								},
+								running,
+								run(12, "complete"),
+								run(11, "failed"),
+								run(10, "removed"),
 							]
 						: [],
-				failed: [
-					{
-						epoch,
-						created_at: "2026-12-30T11:00:00.000Z",
-						status: "failed" as const,
-						size: null,
-						failure: { kind: "export_limit_exceeded" as const },
-					},
-				],
+				total: 54,
 				count: 51,
 				bytes: 9_000,
+				retained_count: 40,
+				retained_bytes: 7_000,
 				latest_created_at: "2026-12-30T12:00:00.000Z",
+				last_terminal: {
+					epoch,
+					created_at: "2026-12-30T12:00:00.000Z",
+					status: "complete" as const,
+					size: 2048,
+					failure: null,
+				},
+				last_terminal_ended_at: "2026-12-30T12:00:41.000Z",
+				oldest_started_at: "2026-12-01T12:00:00.000Z",
+				vault_created_at: "2026-11-01T00:00:00.000Z",
+				failed_attempt_at: null,
 			}),
 		);
 		const handler = createOwnerHandler(
@@ -888,20 +918,35 @@ describe("owner console API for measurements, backups and storage", () => {
 					download_url: `/owner/exports/${epoch}/2026-12-30T12%3A00%3A00.000Z/download`,
 				},
 			],
+			// The failed runs of the page. A console before OAB-127.10 reads `kind` and accepts
+			// no newer kind there, so the exact kind is in the new member `reason`.
 			failed: [
 				{
 					created_at: "2026-12-30T11:00:00.000Z",
-					kind: "export_limit_exceeded",
+					kind: "unknown",
+					reason: "export_stalled",
 				},
 			],
-			// The cursor counts the exports that the page gave, below the total of 51.
-			next_cursor: "v1:1",
+			// The cursor counts the runs that the page gave, below the total of 54.
+			next_cursor: "v1:4",
 			previous_cursor: null,
 			completed: {
 				count: 51,
 				bytes: 9_000,
 				latest_created_at: "2026-12-30T12:00:00.000Z",
 			},
+			retained: { count: 40, bytes: 7_000 },
+			attention: { stale: false, stale_after_hours: 3, last_failed: null },
+			runs: [
+				{ ...running, download_url: null },
+				{
+					...run(12, "complete"),
+					download_url: `/owner/exports/${epoch}/2026-12-30T12%3A00%3A00.000Z/download`,
+				},
+				{ ...run(11, "failed"), download_url: null },
+				// A copy that the bucket rule removed has no download.
+				{ ...run(10, "removed"), download_url: null },
+			],
 		});
 		expect(listPage).toHaveBeenLastCalledWith("synthetic-owner", {
 			offset: 0,
@@ -944,7 +989,30 @@ describe("owner console API for measurements, backups and storage", () => {
 			"synthetic-owner",
 			"2026-12-30T12:20:00.000Z",
 		);
-		expect(registry.consumeOwnerCsrf).toHaveBeenCalledOnce();
+		// A start that failed with a newer kind keeps a kind that an older console accepts.
+		start.mockResolvedValueOnce({
+			epoch,
+			created_at: "2026-12-30T12:20:00.000Z",
+			status: "failed" as never,
+			size: null,
+			failure: { kind: "export_capture_failed" } as never,
+		});
+		const failedStart = await direct(handler, "/owner/api/v1/exports", {
+			method: "POST",
+			headers: changeHeaders(assertion),
+			body: "{}",
+		});
+		expect(await failedStart.json()).toEqual({
+			epoch,
+			created_at: "2026-12-30T12:20:00.000Z",
+			status: "failed",
+			size: null,
+			failure: {
+				kind: "export_storage_unavailable",
+				reason: "export_capture_failed",
+			},
+		});
+		expect(registry.consumeOwnerCsrf).toHaveBeenCalledTimes(2);
 	});
 
 	it("answers 503 without an export gateway and 403 when the Vault refuses the subject", async () => {

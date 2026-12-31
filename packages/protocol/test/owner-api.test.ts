@@ -1,6 +1,7 @@
 import {
 	ExportListPageRequestSchema,
 	ExportListPageSchema,
+	ExportRunSchema,
 	ListClientsRequestSchema,
 	ListClientsResultSchema,
 	OWNER_API_CSRF_HEADER,
@@ -15,6 +16,10 @@ import {
 	OwnerApiEmptyRequestSchema,
 	OwnerApiErrorCodeSchema,
 	OwnerApiErrorSchema,
+	OwnerApiExportRunSchema,
+	OwnerApiExportStartedAnswerSchema,
+	OwnerApiExportStartedSchema,
+	OwnerApiExportsAnswerSchema,
 	OwnerApiExportsSchema,
 	OwnerApiImportResultSchema,
 	OwnerApiListQuerySchema,
@@ -401,28 +406,250 @@ describe("owner console API contracts", () => {
 			{ offset: 0, limit: 50, order: "asc" },
 		])
 			expect(ExportListPageRequestSchema.safeParse(bad).success).toBe(false);
+		const run = {
+			epoch: EPOCH,
+			created_at: "2026-12-30T12:00:00.000Z",
+			state: "complete",
+			started_at: "2026-12-30T12:00:00.250Z",
+			finished_at: "2026-12-30T12:00:40.000Z",
+			size: 12,
+			files: 3,
+			progress: null,
+			failure: null,
+		};
 		const page = {
-			completed: [
-				{
-					epoch: EPOCH,
-					created_at: "2026-12-30T12:00:00.000Z",
-					status: "complete",
-					size: 12,
-					failure: null,
-				},
-			],
-			failed: [],
+			runs: [run],
+			total: 1,
 			count: 1,
 			bytes: 12,
+			retained_count: 1,
+			retained_bytes: 12,
 			latest_created_at: "2026-12-30T12:00:00.000Z",
+			last_terminal: {
+				epoch: EPOCH,
+				created_at: "2026-12-30T12:00:00.000Z",
+				status: "complete",
+				size: 12,
+				failure: null,
+			},
+			last_terminal_ended_at: "2026-12-30T12:00:40.000Z",
+			oldest_started_at: "2026-12-30T12:00:00.250Z",
+			vault_created_at: "2026-12-01T00:00:00.000Z",
+			failed_attempt_at: null,
 		};
 		expect(ExportListPageSchema.parse(page)).toEqual(page);
+		// A failed run is in the runs only. The page holds no second, unbounded list of them.
+		expect(
+			ExportListPageSchema.safeParse({ ...page, failed: [] }).success,
+		).toBe(false);
 		expect(
 			ExportListPageSchema.safeParse({
 				...page,
-				completed: [{ ...page.completed[0], status: "failed" }],
+				runs: Array.from({ length: 101 }, () => run),
 			}).success,
 		).toBe(false);
+		expect(
+			ExportListPageSchema.safeParse({ ...page, retained_count: -1 }).success,
+		).toBe(false);
+	});
+
+	it("accepts a run only with the members of its state", () => {
+		const complete = {
+			epoch: EPOCH,
+			created_at: "2026-12-30T12:00:00.000Z",
+			state: "complete",
+			started_at: "2026-12-30T12:00:00.250Z",
+			finished_at: "2026-12-30T12:00:40.000Z",
+			size: 12,
+			files: 3,
+			progress: null,
+			failure: null,
+		};
+		const progress = {
+			files_done: 1,
+			files_total: 3,
+			bytes_done: 4,
+			bytes_total: 12,
+		};
+		const running = {
+			...complete,
+			state: "in_progress",
+			finished_at: null,
+			size: null,
+			progress,
+		};
+		const failed = {
+			...complete,
+			state: "failed",
+			size: null,
+			files: null,
+			failure: { kind: "export_capture_failed" },
+		};
+		for (const run of [
+			complete,
+			{ ...complete, state: "removed" },
+			running,
+			failed,
+			{ ...failed, failure: { kind: "export_stalled" } },
+		])
+			expect(ExportRunSchema.parse(run)).toEqual(run);
+		for (const bad of [
+			{ ...complete, state: "failed" },
+			{ ...complete, state: "paused" },
+			{ ...complete, progress },
+			{ ...complete, size: null },
+			{ ...running, finished_at: complete.finished_at },
+			{ ...running, progress: null },
+			{ ...failed, failure: null },
+			{ ...failed, failure: { kind: "notes/secret.md" } },
+			{ ...complete, object_key: "backups/x.zip" },
+		])
+			expect(ExportRunSchema.safeParse(bad).success).toBe(false);
+		// The API run adds the download, and refuses a run without that member.
+		expect(
+			OwnerApiExportRunSchema.parse({ ...complete, download_url: "/d" }),
+		).toEqual({ ...complete, download_url: "/d" });
+		expect(OwnerApiExportRunSchema.safeParse(complete).success).toBe(false);
+	});
+
+	it("gives the runs, the retained copies and the attention of a list page", () => {
+		const body = {
+			next_run: "2026-12-30T13:00:00.000Z",
+			snapshots: [],
+			runs: [],
+			failed: [],
+			next_cursor: null,
+			previous_cursor: null,
+			completed: { count: 2, bytes: 24, latest_created_at: null },
+			retained: { count: 1, bytes: 12 },
+			attention: {
+				stale: true,
+				stale_after_hours: 3,
+				last_failed: {
+					created_at: "2026-12-30T06:00:00.000Z",
+					failed_at: "2026-12-30T12:00:00.000Z",
+					kind: "export_stalled",
+				},
+			},
+		};
+		expect(OwnerApiExportsSchema.parse(body)).toEqual(body);
+		expect(
+			OwnerApiExportsSchema.safeParse({
+				...body,
+				attention: { ...body.attention, stale: "yes" },
+			}).success,
+		).toBe(false);
+	});
+
+	it("keeps the failure kinds that an older console accepts and adds the exact reason", () => {
+		const body = {
+			next_run: "2026-12-30T13:00:00.000Z",
+			snapshots: [],
+			failed: [
+				{
+					created_at: "2026-12-30T12:00:00.000Z",
+					kind: "unknown",
+					reason: "export_stalled",
+				},
+				{
+					created_at: "2026-12-30T11:00:00.000Z",
+					kind: "export_limit_exceeded",
+				},
+			],
+		};
+		expect(OwnerApiExportsSchema.parse(body)).toEqual(body);
+		// The member that an older console reads never holds a newer kind.
+		for (const kind of ["export_stalled", "export_capture_failed"])
+			expect(
+				OwnerApiExportsSchema.safeParse({
+					...body,
+					failed: [{ created_at: "2026-12-30T12:00:00.000Z", kind }],
+				}).success,
+			).toBe(false);
+		const started = {
+			epoch: EPOCH,
+			created_at: "2026-12-30T12:00:00.000Z",
+			status: "failed",
+			size: null,
+			failure: {
+				kind: "export_storage_unavailable",
+				reason: "export_capture_failed",
+			},
+		};
+		expect(OwnerApiExportStartedSchema.parse(started)).toEqual(started);
+		expect(
+			OwnerApiExportStartedSchema.safeParse({
+				...started,
+				failure: { kind: "export_capture_failed" },
+			}).success,
+		).toBe(false);
+	});
+
+	it("reads a failure kind of a newer service as unknown and keeps the list", () => {
+		const run = {
+			epoch: EPOCH,
+			created_at: "2026-12-30T12:00:00.000Z",
+			state: "failed",
+			started_at: "2026-12-30T12:00:00.250Z",
+			finished_at: "2026-12-30T12:00:40.000Z",
+			size: null,
+			files: null,
+			progress: null,
+			failure: { kind: "export_quota_reached" },
+			download_url: null,
+		};
+		const body = {
+			next_run: "2026-12-30T13:00:00.000Z",
+			snapshots: [],
+			runs: [run, { ...run, failure: { kind: "export_stalled" } }],
+			failed: [
+				{
+					created_at: "2026-12-30T12:00:00.000Z",
+					kind: "export_quota_reached",
+					reason: "export_quota_reached",
+				},
+			],
+			attention: {
+				stale: false,
+				stale_after_hours: 3,
+				last_failed: {
+					created_at: "2026-12-30T12:00:00.000Z",
+					failed_at: "2026-12-30T12:00:40.000Z",
+					kind: "export_quota_reached",
+				},
+			},
+		};
+		// The service schema stays exact.
+		expect(OwnerApiExportsSchema.safeParse(body).success).toBe(false);
+		const read = OwnerApiExportsAnswerSchema.parse(body);
+		expect(read.runs?.map((item) => item.failure?.kind)).toEqual([
+			"unknown",
+			"export_stalled",
+		]);
+		expect(read.failed).toEqual([
+			{
+				created_at: "2026-12-30T12:00:00.000Z",
+				kind: "unknown",
+				reason: "unknown",
+			},
+		]);
+		expect(read.attention?.last_failed?.kind).toBe("unknown");
+		// The tolerance covers the kind only. A value that is not text is still refused.
+		expect(
+			OwnerApiExportsAnswerSchema.safeParse({
+				...body,
+				failed: [{ created_at: "2026-12-30T12:00:00.000Z", kind: 7 }],
+			}).success,
+		).toBe(false);
+		expect(
+			OwnerApiExportStartedAnswerSchema.parse({
+				epoch: EPOCH,
+				created_at: "2026-12-30T12:00:00.000Z",
+				status: "failed",
+				size: null,
+				failure: { kind: "export_quota_reached" },
+			}).failure,
+		).toEqual({ kind: "unknown" });
 	});
 
 	it("bounds a record selection from 1 through 64 different records", () => {
