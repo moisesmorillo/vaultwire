@@ -58,11 +58,11 @@ function freshVault(label: string) {
 }
 
 describe("schema-13 capture session table", () => {
-	it("creates the table in a fresh vault at schema 22", async () => {
+	it("creates the table in a fresh vault at schema 23", async () => {
 		await runInDurableObject(
 			freshVault("capture-fresh"),
 			(_instance, state) => {
-				expect(metaValue(state.storage, "schema_version")).toBe("22");
+				expect(metaValue(state.storage, "schema_version")).toBe("23");
 				expect(hasSessionTable(state.storage)).toBe(true);
 			},
 		);
@@ -94,7 +94,7 @@ describe("schema-13 capture session table", () => {
 						.toArray(),
 				).toEqual(
 					before.metadata.map((row) =>
-						row.key === "schema_version" ? { ...row, value: "22" } : row,
+						row.key === "schema_version" ? { ...row, value: "23" } : row,
 					),
 				);
 				expect(

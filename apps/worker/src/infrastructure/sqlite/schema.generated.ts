@@ -70,4 +70,5 @@ export const RELATIONAL_SCHEMA_STATEMENTS = [
 	"CREATE TABLE `memory_import_items` (\n\t`item_id` text PRIMARY KEY NOT NULL,\n\t`project_id` text NOT NULL,\n\t`grant_id` text NOT NULL,\n\t`client_id` text NOT NULL,\n\t`fingerprint` text NOT NULL,\n\t`kind` text NOT NULL,\n\t`condition` text NOT NULL,\n\t`learning` text NOT NULL,\n\t`origin` text NOT NULL,\n\t`scope_hint` text NOT NULL,\n\t`created_at` integer NOT NULL,\n\t`expires_at` integer NOT NULL,\n\tCONSTRAINT \"memory_import_items_kind_check\" CHECK(\"memory_import_items\".\"kind\" IN ('decision', 'convention', 'incident', 'procedure')),\n\tCONSTRAINT \"memory_import_items_hint_check\" CHECK(\"memory_import_items\".\"scope_hint\" IN ('project', 'general'))\n);",
 	"CREATE UNIQUE INDEX `memory_import_items_project_fingerprint` ON `memory_import_items` (`project_id`,`fingerprint`);",
 	"CREATE INDEX `memory_import_items_grant_created` ON `memory_import_items` (`grant_id`,`created_at`);",
+	"CREATE TABLE `measurement_hours` (\n\t`hour_start` integer PRIMARY KEY NOT NULL,\n\t`value` text NOT NULL\n);",
 ] as const;

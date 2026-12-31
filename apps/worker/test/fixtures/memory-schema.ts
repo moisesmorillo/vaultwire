@@ -10,13 +10,25 @@ export function dropTablesAfterSchema10(storage: DurableObjectStorage): void {
 		)
 		.toArray();
 	for (const { name } of tables) storage.sql.exec(`DROP TABLE ${name}`);
+	dropMeasurementHistoryTable(storage);
 }
 
 /**
- * Drop the schema-20 and schema-21 tables from an initialized vault, so a test can form an exact
- * schema-19 fixture.
+ * Drop the schema-23 hourly measurement history table from an initialized vault, so a test can
+ * form an exact schema-22 or older fixture.
+ */
+export function dropMeasurementHistoryTable(
+	storage: DurableObjectStorage,
+): void {
+	storage.sql.exec("DROP TABLE IF EXISTS measurement_hours");
+}
+
+/**
+ * Drop the schema-20, schema-21 and schema-23 tables from an initialized vault, so a test can
+ * form an exact schema-19 fixture.
  */
 export function dropLocalVectorTable(storage: DurableObjectStorage): void {
+	dropMeasurementHistoryTable(storage);
 	storage.sql.exec("DROP TABLE IF EXISTS memory_import_items");
 	storage.sql.exec("DROP TABLE IF EXISTS memory_local_vectors");
 }

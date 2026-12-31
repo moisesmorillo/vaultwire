@@ -12,6 +12,7 @@ it.each([false, true])(
 				const path = "Agents/Memory/_pilot/general/m.md";
 				const other = "Agents/Memory/_pilot0/general/m.md";
 				db.exec("UPDATE meta SET value='21' WHERE key='schema_version'");
+				db.exec("DROP TABLE measurement_hours");
 				db.exec(
 					"INSERT OR REPLACE INTO meta VALUES ('memory_projection','old')",
 				);
@@ -118,7 +119,7 @@ it.each([false, true])(
 					before.meta
 						?.filter((row) => row.key !== "memory_projection")
 						.map((row) =>
-							row.key === "schema_version" ? { ...row, value: "22" } : row,
+							row.key === "schema_version" ? { ...row, value: "23" } : row,
 						),
 				);
 				expect(after.memory_enrollments).toEqual(before.memory_enrollments);

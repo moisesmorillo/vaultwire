@@ -53,7 +53,7 @@ function withVault<T>(body: (storage: DurableObjectStorage) => T): Promise<T> {
 
 describe("schema-19 semantic budget table", () => {
 	it("creates an empty table in a fresh vault, so the default budget applies", async () => {
-		expect(SCHEMA_VERSION).toBe(22);
+		expect(SCHEMA_VERSION).toBe(23);
 		await withVault((storage) => {
 			const owner = new SqliteMemoryOwner(storage, () => 1);
 			expect(MEMORY_SEMANTIC_BUDGET_DEFAULT).toEqual({
@@ -123,7 +123,7 @@ describe("schema-19 semantic budget table", () => {
 			initializeVaultStorage(storage, ...keepIdentity);
 			expect(metadata(storage)).toEqual(
 				before.map((row) =>
-					row.key === "schema_version" ? { ...row, value: "22" } : row,
+					row.key === "schema_version" ? { ...row, value: "23" } : row,
 				),
 			);
 			expect(catalog(storage)).toEqual(expected);
