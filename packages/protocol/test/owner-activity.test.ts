@@ -29,18 +29,18 @@ const ENTRY = {
 describe("owner activity contracts", () => {
 	it("fixes the page, filter and text limits", () => {
 		expect(OWNER_ACTIVITY_LIMITS).toEqual({
-			pageEntries: 50,
+			pageEntries: 100,
 			filterChars: 512,
 			textBytes: 262_144,
 		});
 	});
 
-	it("accepts a page request with a limit from 1 through 50", () => {
-		for (const limit of [1, 50])
+	it("accepts a page request with a limit from 1 through 100", () => {
+		for (const limit of [1, 50, 100])
 			expect(OwnerActivityPageRequestSchema.parse({ limit })).toEqual({
 				limit,
 			});
-		for (const limit of [0, 51, 1.5, -1, "5", undefined])
+		for (const limit of [0, 101, 1.5, -1, "5", undefined])
 			expect(OwnerActivityPageRequestSchema.safeParse({ limit }).success).toBe(
 				false,
 			);
@@ -63,9 +63,33 @@ describe("owner activity contracts", () => {
 			{ limit: 5, query: "" },
 			{ limit: 5, query: "q".repeat(513) },
 			{ limit: 5, path_prefix: "p".repeat(513) },
-			{ limit: 5, after: 3 },
+			{ limit: 5, after: 0 },
+			{ limit: 5, after: 1.5 },
+			{ limit: 5, newer: 3 },
 		])
 			expect(OwnerActivityPageRequestSchema.safeParse(bad).success).toBe(false);
+	});
+
+	it("accepts a cursor of the newer direction, and never both directions", () => {
+		const request = { after: 100, limit: 50, query: "note" };
+		expect(OwnerActivityPageRequestSchema.parse(request)).toEqual(request);
+		expect(
+			OwnerActivityPageRequestSchema.safeParse({
+				limit: 5,
+				before: 9,
+				after: 3,
+			}).success,
+		).toBe(false);
+		expect(OwnerActivityQuerySchema.parse({ after: "120" })).toEqual({
+			after: 120,
+			limit: 25,
+		});
+		for (const bad of [
+			{ after: "0" },
+			{ after: "12a" },
+			{ after: "3", before: "9" },
+		])
+			expect(OwnerActivityQuerySchema.safeParse(bad).success).toBe(false);
 	});
 
 	it("refuses a NUL character in a filter and gives each filter in the composed form", () => {
@@ -114,7 +138,7 @@ describe("owner activity contracts", () => {
 		});
 		for (const bad of [
 			{ limit: "0" },
-			{ limit: "51" },
+			{ limit: "101" },
 			{ limit: "5.0" },
 			{ limit: "05" },
 			{ limit: "" },
@@ -176,6 +200,26 @@ describe("owner activity contracts", () => {
 		}
 	});
 
+	it("accepts the cursor of the newer page, which is absent in an answer of an earlier server", () => {
+		for (const next_after of [7, null]) {
+			const page = {
+				entries: [ENTRY],
+				next_before: null,
+				next_after,
+				floor_reached: false,
+			};
+			expect(OwnerActivityPageSchema.parse(page)).toEqual(page);
+		}
+		expect(
+			OwnerActivityPageSchema.safeParse({
+				entries: [],
+				next_before: null,
+				next_after: 0,
+				floor_reached: false,
+			}).success,
+		).toBe(false);
+	});
+
 	it("refuses a page with a floor and a cursor, with too many entries or with a wrong order", () => {
 		expect(
 			OwnerActivityPageSchema.safeParse({
@@ -186,9 +230,9 @@ describe("owner activity contracts", () => {
 		).toBe(false);
 		expect(
 			OwnerActivityPageSchema.safeParse({
-				entries: Array.from({ length: 51 }, (_, index) => ({
+				entries: Array.from({ length: 101 }, (_, index) => ({
 					...ENTRY,
-					seq: 100 - index,
+					seq: 200 - index,
 				})),
 				next_before: null,
 				floor_reached: false,

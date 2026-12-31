@@ -201,6 +201,16 @@ describe("owner console API for activity", () => {
 		expect(limited.seqs).toEqual([third]);
 		expect(limited.page.next_before).toBe(third);
 		expect((await seqs(`limit=1&before=${third}`)).seqs).toEqual([second]);
+		// The newer direction gives the oldest change above the cursor, and the next cursor.
+		const newer = await seqs(`limit=1&after=${first}`);
+		expect(newer.seqs).toEqual([second]);
+		expect(newer.page.next_after).toBe(second);
+		expect(limited.page.next_after).toBeNull();
+		expect((await seqs("limit=100")).seqs).toEqual([third, second, first]);
+		expect(
+			(await get(bindings, `/activity?before=${third}&after=${first}`)).status,
+		).toBe(400);
+		expect((await get(bindings, "/activity?limit=101")).status).toBe(400);
 		expect((await seqs("client=client-a")).seqs).toEqual([second, first]);
 		expect((await seqs("client=owner-console")).seqs).toEqual([third]);
 		expect((await seqs("path_prefix=Synthetic")).seqs).toEqual([second, first]);
@@ -223,7 +233,7 @@ describe("owner console API for activity", () => {
 		await seed(bindings);
 		for (const query of [
 			"limit=0",
-			"limit=51",
+			"limit=101",
 			"limit=abc",
 			"before=0",
 			"before=-3",

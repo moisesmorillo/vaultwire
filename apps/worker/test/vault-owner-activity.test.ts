@@ -272,6 +272,7 @@ describe("owner activity page", () => {
 					},
 				],
 				next_before: null,
+				next_after: null,
 				floor_reached: false,
 			});
 		});
@@ -310,8 +311,81 @@ describe("owner activity page", () => {
 			expect(await page(vault, { limit: 2, before: seqs[0] })).toEqual({
 				entries: [],
 				next_before: null,
+				// A cursor at the first sequence has no positive cursor of the newer page.
+				next_after: seqs[0] === 1 ? null : (seqs[0] ?? 0) - 1,
 				floor_reached: false,
 			});
+		});
+	});
+
+	it("pages back to newer changes with an exclusive cursor, and gives no cursor at the head", async () => {
+		await withVault(async (vault, storage) => {
+			const seqs = seedPuts(storage, ["1.md", "2.md", "3.md", "4.md", "5.md"]);
+			const newest = await page(vault, { limit: 2 });
+			// The newest page has no newer page.
+			expect(newest.next_after).toBeNull();
+			const middle = await page(vault, {
+				limit: 2,
+				before: newest.next_before,
+			});
+			expect(middle.entries.map((entry) => entry.seq)).toEqual([
+				seqs[2],
+				seqs[1],
+			]);
+			// The cursor of the newer page is the newest change of this page.
+			expect(middle.next_after).toBe(seqs[2]);
+			const back = await page(vault, { limit: 2, after: middle.next_after });
+			expect(back.entries.map((entry) => entry.seq)).toEqual([
+				seqs[4],
+				seqs[3],
+			]);
+			expect(back).toMatchObject({
+				next_after: null,
+				next_before: seqs[3],
+				floor_reached: false,
+			});
+			// The page above a cursor holds the oldest changes above it, newest first.
+			const above = await page(vault, { limit: 2, after: seqs[0] });
+			expect(above.entries.map((entry) => entry.seq)).toEqual([
+				seqs[2],
+				seqs[1],
+			]);
+			expect(above).toMatchObject({
+				next_after: seqs[2],
+				next_before: seqs[1],
+			});
+			// A cursor at the head gives an empty page with the way back to older changes.
+			expect(await page(vault, { limit: 2, after: seqs[4] })).toEqual({
+				entries: [],
+				next_before: (seqs[4] ?? 0) + 1,
+				next_after: null,
+				floor_reached: false,
+			});
+			// A page that starts at the oldest change has no older page.
+			const oldest = await page(vault, { limit: 2, before: seqs[1] });
+			expect(oldest).toMatchObject({ next_before: null, next_after: seqs[0] });
+		});
+	});
+
+	it("applies the filters in the newer direction, and keeps the way to newer changes after a short range", async () => {
+		await withVault(async (vault, storage) => {
+			const mine = seedPuts(storage, ["a/1.md", "a/2.md"], "client-a");
+			seedPuts(storage, ["b/1.md"], "client-b");
+			const late = seedPuts(storage, ["a/3.md"], "client-a");
+			const newer = await page(vault, {
+				limit: 1,
+				after: mine[0],
+				client: "client-a",
+			});
+			expect(newer.entries.map((entry) => entry.seq)).toEqual([mine[1]]);
+			expect(newer.next_after).toBe(mine[1]);
+			const last = await page(vault, {
+				limit: 1,
+				after: newer.next_after,
+				client: "client-a",
+			});
+			expect(last.entries.map((entry) => entry.seq)).toEqual([late[0]]);
+			expect(last.next_after).toBeNull();
 		});
 	});
 
@@ -320,6 +394,7 @@ describe("owner activity page", () => {
 			expect(await page(vault, { limit: 5 })).toEqual({
 				entries: [],
 				next_before: null,
+				next_after: null,
 				floor_reached: false,
 			});
 			seedPuts(storage, ["1.md", "2.md", "3.md"]);
@@ -334,22 +409,24 @@ describe("owner activity page", () => {
 		});
 	});
 
-	it("accepts a limit from 1 through 50 and refuses the others", async () => {
+	it("accepts a limit from 1 through 100 and refuses the others", async () => {
 		await withVault(async (vault, storage) => {
 			seedPuts(
 				storage,
-				Array.from({ length: 60 }, (_, index) => `bulk/${index}.md`),
+				Array.from({ length: 110 }, (_, index) => `bulk/${index}.md`),
 			);
 			expect((await page(vault, { limit: 1 })).entries).toHaveLength(1);
-			const full = await page(vault, { limit: 50 });
-			expect(full.entries).toHaveLength(50);
+			const full = await page(vault, { limit: 100 });
+			expect(full.entries).toHaveLength(100);
 			expect(full.next_before).toBe(full.entries.at(-1)?.seq);
 			for (const bad of [
 				{ limit: 0 },
-				{ limit: 51 },
+				{ limit: 101 },
 				{ limit: 2.5 },
 				{},
 				{ limit: 5, before: 0 },
+				{ limit: 5, after: 0 },
+				{ limit: 5, before: 9, after: 3 },
 				{ limit: 5, unknown: true },
 				null,
 			])

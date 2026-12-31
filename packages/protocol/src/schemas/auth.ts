@@ -140,20 +140,33 @@ export const OwnerClientSchema = z
 			client.cleanup_pending_count <= client.grant_count,
 	);
 
-/** A paged owner listing. The next cursor never implies provider KV completeness. */
+/** Largest count of clients in one owner page. */
+export const OWNER_CLIENT_PAGE_MAX = 100;
+
+/**
+ * A paged owner listing. The next cursor never implies provider KV completeness.
+ * `previous_cursor` is the cursor of the page before this one, or `null` on the first page. It is
+ * present only in the answer of a request that gave a `limit`.
+ */
 export const ListClientsResultSchema = z
 	.object({
-		clients: z.array(OwnerClientSchema).max(32),
+		clients: z.array(OwnerClientSchema).max(OWNER_CLIENT_PAGE_MAX),
 		next_cursor: ClientPageCursorSchema.nullable(),
+		previous_cursor: ClientPageCursorSchema.nullable().optional(),
 	})
 	.strict();
 
-/** Request to list one finite page of clients and their known grant records. */
+/**
+ * Request to list one finite page of clients and their known grant records. `limit` is the
+ * largest count of clients, from 1 through {@link OWNER_CLIENT_PAGE_MAX}. Without it the page
+ * holds at most 32 clients, as before the page size existed.
+ */
 export const ListClientsRequestSchema = z
 	.object({
 		owner_subject: OwnerSubjectSchema,
 		cursor: ClientPageCursorSchema.optional(),
 		grant_cursor: ClientPageCursorSchema.optional(),
+		limit: z.number().int().min(1).max(OWNER_CLIENT_PAGE_MAX).optional(),
 	})
 	.strict();
 

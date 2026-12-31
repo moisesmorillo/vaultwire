@@ -1,6 +1,12 @@
-import type { ExportFailure, ExportOperationResult } from "@vaultwire/protocol";
+import type {
+	ExportFailure,
+	ExportListPage,
+	ExportListPageRequest,
+	ExportOperationResult,
+} from "@vaultwire/protocol";
 import {
 	ExportFailureSchema,
+	ExportListPageSchema,
 	ExportManifestSchema,
 	ExportOperationResultSchema,
 } from "@vaultwire/protocol";
@@ -687,6 +693,69 @@ export class SqlitePackedExportStore implements PackedExportRepository {
 					failure: error ? ExportFailureSchema.parse({ kind: error }) : null,
 				}),
 			);
+	}
+
+	/**
+	 * Give one page of the completed outcomes, newest first, with each failed outcome and the
+	 * totals of each completed outcome. One transaction reads the three parts, so the page and
+	 * the totals describe the same rows. It exposes no object key and changes no row.
+	 */
+	async listResultPage(
+		request: ExportListPageRequest,
+	): Promise<ExportListPage> {
+		return this.db.transaction((tx) => {
+			const columns = {
+				epoch: packedExports.epoch,
+				created_at: packedExports.createdAt,
+				status: packedExports.status,
+				size: packedExports.size,
+				error: packedExports.error,
+			};
+			const completed = tx
+				.select(columns)
+				.from(packedExports)
+				.where(eq(packedExports.status, "complete"))
+				.orderBy(desc(packedExports.startedAt))
+				.limit(request.limit)
+				.offset(request.offset)
+				.all();
+			const failed = tx
+				.select(columns)
+				.from(packedExports)
+				.where(eq(packedExports.status, "failed"))
+				.orderBy(desc(packedExports.startedAt))
+				.all();
+			const totals = tx
+				.select({
+					count: sql<number>`COUNT(*)`,
+					bytes: sql<number>`COALESCE(SUM(${packedExports.size}), 0)`,
+				})
+				.from(packedExports)
+				.where(eq(packedExports.status, "complete"))
+				.all()[0];
+			const latest = tx
+				.select({ created_at: packedExports.createdAt })
+				.from(packedExports)
+				.where(eq(packedExports.status, "complete"))
+				.orderBy(desc(packedExports.startedAt))
+				.limit(1)
+				.all()[0];
+			/** Contract form of one stored outcome. */
+			const resultOf = (row: (typeof completed)[number]) => ({
+				epoch: row.epoch,
+				created_at: row.created_at,
+				status: row.status,
+				size: row.size,
+				failure: row.error ? { kind: row.error } : null,
+			});
+			return ExportListPageSchema.parse({
+				completed: completed.map(resultOf),
+				failed: failed.map(resultOf),
+				count: totals?.count ?? 0,
+				bytes: totals?.bytes ?? 0,
+				latest_created_at: latest?.created_at ?? null,
+			});
+		});
 	}
 
 	/** List completed outcomes for storage-level callers that need only downloadable rows. */

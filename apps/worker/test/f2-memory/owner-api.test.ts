@@ -580,6 +580,42 @@ describe("owner console API for clients", () => {
 		expect(empty.clients).toEqual([]);
 	});
 
+	it("lists the clients at a page size of 50 or 100, with both cursors", async () => {
+		const bindings = plainEnv();
+		for (let index = 0; index < 3; index += 1)
+			await seedClient(bindings, `Synthetic client ${index}`);
+		const session = await openApiSession(bindings);
+		const sized = ListClientsResultSchema.parse(
+			await (await apiGet(session, "/clients?limit=50")).json(),
+		);
+		expect(sized.clients).toHaveLength(3);
+		expect(sized).toMatchObject({ next_cursor: null, previous_cursor: null });
+		const later = ListClientsResultSchema.parse(
+			await (await apiGet(session, "/clients?limit=100&cursor=v1:2")).json(),
+		);
+		expect(later.clients).toHaveLength(1);
+		expect(later).toMatchObject({ next_cursor: null, previous_cursor: "v1:0" });
+		// A list without a size has no earlier cursor, as before the page size existed.
+		const plain = ListClientsResultSchema.parse(
+			await (await apiGet(session, "/clients")).json(),
+		);
+		expect(plain.previous_cursor).toBeUndefined();
+		for (const query of [
+			"limit=32",
+			"limit=0",
+			"limit=500",
+			"limit=50&page=2",
+		]) {
+			const refused = await apiGet(session, `/clients?${query}`);
+			expect(refused.status, query).toBe(400);
+			expect(await errorCode(refused)).toBe("invalid_form");
+		}
+		// The grant page keeps its own query and takes no size.
+		expect(
+			(await apiGet(session, "/clients/absent-client/grants?limit=50")).status,
+		).toBe(400);
+	});
+
 	it("revokes a client only at the generation that the owner observed", async () => {
 		const bindings = plainEnv();
 		const clientId = await seedClient(bindings, "Observed");
@@ -781,10 +817,38 @@ describe("owner console API for measurements, backups and storage", () => {
 				failure: null,
 			},
 		]);
+		const listPage = vi.fn(
+			async (_owner: string, request: { offset: number; limit: number }) => ({
+				completed:
+					request.offset === 0
+						? [
+								{
+									epoch,
+									created_at: "2026-12-30T12:00:00.000Z",
+									status: "complete" as const,
+									size: 2048,
+									failure: null,
+								},
+							]
+						: [],
+				failed: [
+					{
+						epoch,
+						created_at: "2026-12-30T11:00:00.000Z",
+						status: "failed" as const,
+						size: null,
+						failure: { kind: "export_limit_exceeded" as const },
+					},
+				],
+				count: 51,
+				bytes: 9_000,
+				latest_created_at: "2026-12-30T12:00:00.000Z",
+			}),
+		);
 		const handler = createOwnerHandler(
 			() => registry as unknown as ClientRegistryGateway,
 			undefined,
-			() => ({ start, list, download: async () => null }),
+			() => ({ start, list, listPage, download: async () => null }),
 		);
 		const read = await direct(handler, "/owner/api/v1/exports", {
 			headers: { "Cf-Access-Jwt-Assertion": assertion },
@@ -808,6 +872,61 @@ describe("owner console API for measurements, backups and storage", () => {
 			],
 		});
 		expect(registry.storeOwnerCsrf).not.toHaveBeenCalled();
+		// The list without a size never reads a page.
+		expect(listPage).not.toHaveBeenCalled();
+		const paged = await direct(handler, "/owner/api/v1/exports?limit=50", {
+			headers: { "Cf-Access-Jwt-Assertion": assertion },
+		});
+		expect(paged.status).toBe(200);
+		expect(OwnerApiExportsSchema.parse(await paged.json())).toEqual({
+			next_run: "2026-12-30T13:00:00.000Z",
+			snapshots: [
+				{
+					epoch,
+					created_at: "2026-12-30T12:00:00.000Z",
+					size: 2048,
+					download_url: `/owner/exports/${epoch}/2026-12-30T12%3A00%3A00.000Z/download`,
+				},
+			],
+			failed: [
+				{
+					created_at: "2026-12-30T11:00:00.000Z",
+					kind: "export_limit_exceeded",
+				},
+			],
+			// The cursor counts the exports that the page gave, below the total of 51.
+			next_cursor: "v1:1",
+			previous_cursor: null,
+			completed: {
+				count: 51,
+				bytes: 9_000,
+				latest_created_at: "2026-12-30T12:00:00.000Z",
+			},
+		});
+		expect(listPage).toHaveBeenLastCalledWith("synthetic-owner", {
+			offset: 0,
+			limit: 50,
+		});
+		const last = await direct(
+			handler,
+			"/owner/api/v1/exports?limit=50&cursor=v1:50",
+			{ headers: { "Cf-Access-Jwt-Assertion": assertion } },
+		);
+		expect(OwnerApiExportsSchema.parse(await last.json())).toMatchObject({
+			snapshots: [],
+			next_cursor: null,
+			previous_cursor: "v1:0",
+		});
+		expect(listPage).toHaveBeenLastCalledWith("synthetic-owner", {
+			offset: 50,
+			limit: 50,
+		});
+		for (const query of ["limit=32", "cursor=next", "limit=50&limit=100"]) {
+			const refused = await direct(handler, `/owner/api/v1/exports?${query}`, {
+				headers: { "Cf-Access-Jwt-Assertion": assertion },
+			});
+			expect(refused.status, query).toBe(400);
+		}
 		const started = await direct(handler, "/owner/api/v1/exports", {
 			method: "POST",
 			headers: changeHeaders(assertion),
@@ -849,6 +968,7 @@ describe("owner console API for measurements, backups and storage", () => {
 			() => ({
 				start: async () => null,
 				list: async () => null,
+				listPage: async () => null,
 				download: async () => null,
 			}),
 		);

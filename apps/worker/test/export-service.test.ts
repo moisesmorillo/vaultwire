@@ -150,6 +150,24 @@ class ExportRepositoryFake implements PackedExportRepository {
 	async listResults() {
 		return [this.work];
 	}
+	/** Return the one row as a page, with its totals when it is complete. */
+	async listResultPage() {
+		const done = this.work.status === "complete" && this.work.size !== null;
+		const result = {
+			epoch: this.work.epoch,
+			created_at: this.work.created_at,
+			status: this.work.status,
+			size: this.work.size,
+			failure: this.work.failure,
+		};
+		return {
+			completed: done ? [result] : [],
+			failed: this.work.status === "failed" ? [result] : [],
+			count: done ? 1 : 0,
+			bytes: done ? (this.work.size ?? 0) : 0,
+			latest_created_at: done ? this.work.created_at : null,
+		};
+	}
 	/** Return the exact key and size only after completion. */
 	async getCompletedArchive(
 		_id: string,

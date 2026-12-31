@@ -12,6 +12,9 @@
 import {
 	BlobGcOperationFailureSchema,
 	BlobGcStatusSchema,
+	type ExportListPageRequest,
+	ExportListPageSchema,
+	type ExportOperationResult,
 	ExportOperationResultSchema,
 	ListClientsResultSchema,
 	MeasurementResponseSchema,
@@ -31,6 +34,7 @@ import {
 	type OwnerApiErrorCode,
 	OwnerApiErrorSchema,
 	OwnerApiExportsSchema,
+	OwnerApiListQuerySchema,
 	OwnerApiPageQuerySchema,
 	OwnerApiRenameRequestSchema,
 	OwnerApiSessionSchema,
@@ -129,6 +133,14 @@ export interface OwnerApiGateways {
 		start(ownerSubject: string, createdAt: string): Promise<unknown | null>;
 		/** List the completed and the failed exports, newest first. `null` for another subject. */
 		list(ownerSubject: string): Promise<readonly unknown[] | null>;
+		/**
+		 * Give one page of completed exports with each failed export and the totals of each
+		 * completed export. `null` for another subject.
+		 */
+		listPage(
+			ownerSubject: string,
+			request: ExportListPageRequest,
+		): Promise<unknown | null>;
 	};
 	/**
 	 * Vault changes of the configured Vault. Each read gives `null` when the Vault refuses the
@@ -445,6 +457,41 @@ function blobGcFailure(): Response {
 	);
 }
 
+/** Give the offset of a `v1:` page cursor that the query schema accepted. No cursor gives 0. */
+function pageOffset(cursor: string | undefined): number {
+	return cursor === undefined ? 0 : Number(cursor.slice("v1:".length));
+}
+
+/** Give the completed exports of a result list as snapshots with their download URL. */
+function snapshotsOf(
+	results: readonly ExportOperationResult[],
+): z.input<typeof OwnerApiExportsSchema>["snapshots"] {
+	return results.flatMap((result) =>
+		result.status === "complete" && result.size !== null
+			? [
+					{
+						epoch: result.epoch,
+						created_at: result.created_at,
+						size: result.size,
+						download_url: `/owner/exports/${encodeURIComponent(result.epoch)}/${encodeURIComponent(result.created_at)}/download`,
+					},
+				]
+			: [],
+	);
+}
+
+/** Give the failed exports of a result list with their failure kind. */
+function failedOf(
+	results: readonly ExportOperationResult[],
+): z.input<typeof OwnerApiExportsSchema>["failed"] {
+	return results
+		.filter((result) => result.status === "failed")
+		.map((result) => ({
+			created_at: result.created_at,
+			kind: result.failure?.kind ?? ("unknown" as const),
+		}));
+}
+
 /** Find one client in at most 32 bounded registry pages. `null` when no page has it. */
 async function findListedClient(
 	registry: ClientRegistryGateway,
@@ -469,14 +516,17 @@ async function findListedClient(
  * blob collection.
  *
  * - `GET /session`, `POST /csrf`.
- * - `GET /clients?cursor=`, `GET /clients/:clientId/grants?cursor=`.
+ * - `GET /clients?cursor=&limit=`, `GET /clients/:clientId/grants?cursor=`. A `limit` of 50
+ *   or 100 sets the page size and adds `previous_cursor` to the answer.
  * - `POST /clients/:clientId/rename` (`400 invalid_client_name`, `404 client_not_found`),
  *   `POST /clients/:clientId/revoke` (`503 oauth_cleanup_unavailable` before the change,
  *   `404 client_not_found`), `POST /clients/:clientId/remove` (`409 client_removal_blocked`).
  *   Both need the observed client generation and give `412 client_changed` for another one.
  * - `GET /measurements`: the body of `GET /owner/measurements?format=json`. The route
  *   `GET /measurements/history` is in `owner-api-measurements.ts`.
- * - `GET /exports`, `POST /exports` (the state of the started export).
+ * - `GET /exports?cursor=&limit=`, `POST /exports` (the state of the started export). A
+ *   `limit` of 50 or 100 gives one page of completed exports with both cursors and the totals
+ *   of each completed export. Without it the answer holds each completed export.
  * - `GET /activity?before=&limit=&client=&path_prefix=&query=` and `GET /activity/:seq`: the
  *   vault changes newest first, and one change with the texts of its diff. Both answers hold
  *   note paths, and the second holds note text, so both have `no-store, no-transform`. No
@@ -537,7 +587,7 @@ export function registerOwnerApiRoutes(
 		guarded(async (context) => {
 			const call = await authorizeRead(context);
 			if (call instanceof Response) return call;
-			const query = OwnerApiPageQuerySchema.safeParse(context.req.query());
+			const query = OwnerApiListQuerySchema.safeParse(context.req.query());
 			if (!query.success) return apiRefusal.invalidForm();
 			return apiJson(
 				ListClientsResultSchema,
@@ -545,6 +595,7 @@ export function registerOwnerApiRoutes(
 					registry(call.env, call.request),
 					call.owner,
 					query.data.cursor,
+					query.data.limit,
 				),
 			);
 		}),
@@ -736,33 +787,47 @@ export function registerOwnerApiRoutes(
 			const call = await authorizeRead(context);
 			if (call instanceof Response) return call;
 			if (!gateways.exports) return apiRefusal.unavailable();
-			const observed = await gateways
-				.exports(call.env, call.request)
-				.list(call.owner);
-			if (!observed) return apiRefusal.forbidden();
-			const results = ExportOperationResultSchema.array().parse(observed);
+			const members = queryMembers(call.request);
+			if (!members) return apiRefusal.invalidForm();
+			const query = OwnerApiListQuerySchema.safeParse(members);
+			if (!query.success) return apiRefusal.invalidForm();
+			const gateway = gateways.exports(call.env, call.request);
 			const nextRun = new Date(Date.now());
 			nextRun.setUTCHours(nextRun.getUTCHours() + 1, 0, 0, 0);
+			const { limit } = query.data;
+			if (limit === undefined) {
+				// A cursor needs a size. The list without a size is whole.
+				if (query.data.cursor !== undefined) return apiRefusal.invalidForm();
+				const observed = await gateway.list(call.owner);
+				if (!observed) return apiRefusal.forbidden();
+				const results = ExportOperationResultSchema.array().parse(observed);
+				return apiJson(OwnerApiExportsSchema, {
+					next_run: nextRun.toISOString(),
+					snapshots: snapshotsOf(results),
+					failed: failedOf(results),
+				});
+			}
+			const offset = pageOffset(query.data.cursor);
+			const observed = await gateway.listPage(call.owner, { offset, limit });
+			if (!observed) return apiRefusal.forbidden();
+			const page = ExportListPageSchema.parse(observed);
 			return apiJson(OwnerApiExportsSchema, {
 				next_run: nextRun.toISOString(),
-				snapshots: results.flatMap((result) =>
-					result.status === "complete" && result.size !== null
-						? [
-								{
-									epoch: result.epoch,
-									created_at: result.created_at,
-									size: result.size,
-									download_url: `/owner/exports/${encodeURIComponent(result.epoch)}/${encodeURIComponent(result.created_at)}/download`,
-								},
-							]
-						: [],
-				),
-				failed: results
-					.filter((result) => result.status === "failed")
-					.map((result) => ({
-						created_at: result.created_at,
-						kind: result.failure?.kind ?? ("unknown" as const),
-					})),
+				snapshots: snapshotsOf(page.completed),
+				failed: failedOf(page.failed),
+				// An empty page ends the list, so a cursor never points at itself.
+				next_cursor:
+					page.completed.length > 0 &&
+					offset + page.completed.length < page.count
+						? `v1:${offset + page.completed.length}`
+						: null,
+				previous_cursor:
+					offset > 0 ? `v1:${Math.max(offset - limit, 0)}` : null,
+				completed: {
+					count: page.count,
+					bytes: page.bytes,
+					latest_created_at: page.latest_created_at,
+				},
 			});
 		}),
 	);

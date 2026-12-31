@@ -87,6 +87,7 @@ export {
 	ListClientsRequestSchema,
 	ListClientsResultSchema,
 	LocalAuthConfigurationSchema,
+	OWNER_CLIENT_PAGE_MAX,
 	OwnerClientSchema,
 	OwnerCsrfConsumeRequestSchema,
 	OwnerCsrfStateRequestSchema,
@@ -194,12 +195,17 @@ export {
 export { EpochSchema, ETagSchema } from "@protocol/schemas/etag";
 export type {
 	ExportFailure,
+	ExportListPage,
+	ExportListPageRequest,
 	ExportManifest,
 	ExportOperationResult,
 	ExportSnapshot,
 } from "@protocol/schemas/export";
 export {
+	EXPORT_LIST_PAGE_MAX,
 	ExportFailureSchema,
+	ExportListPageRequestSchema,
+	ExportListPageSchema,
 	ExportManifestSchema,
 	ExportOperationResultSchema,
 	ExportSnapshotSchema,
@@ -514,6 +520,8 @@ export {
 	OWNER_API_CSRF_HEADER,
 	OWNER_API_PREFIX,
 	OWNER_API_REFUSALS_BEFORE_EFFECT_5XX,
+	OWNER_DEFAULT_PAGE_SIZE,
+	OWNER_PAGE_SIZES,
 	type OwnerApiBlobGc,
 	OwnerApiBlobGcSchema,
 	type OwnerApiClientChangeRequest,
@@ -533,6 +541,7 @@ export {
 	type OwnerApiImportCounts,
 	OwnerApiImportCountsSchema,
 	OwnerApiImportResultSchema,
+	OwnerApiListQuerySchema,
 	type OwnerApiMemory,
 	type OwnerApiMemoryActionRequest,
 	OwnerApiMemoryActionRequestSchema,

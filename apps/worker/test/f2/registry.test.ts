@@ -248,6 +248,52 @@ describe("durable client registry", () => {
 		expect(nextGrants.next_cursor).toBeNull();
 	});
 
+	it("pages a client listing at the requested size, with the cursor of the page before", async () => {
+		const ownerSubject = "synthetic-owner";
+		const stub = env.VAULTS.get(
+			env.VAULTS.idFromName(`sized-pages-${crypto.randomUUID()}`),
+		);
+		await runInDurableObject(stub, (_instance, state) => {
+			for (let index = 0; index < 120; index += 1) {
+				const id = `page-client-${String(index).padStart(3, "0")}`;
+				state.storage.sql.exec(
+					"INSERT INTO client_generations (client_id, owner_subject, generation, name, created_at, last_seen_at) VALUES (?, ?, 0, ?, 1, NULL)",
+					id,
+					ownerSubject,
+					id,
+				);
+			}
+		});
+		const first = await stub.listClients(ownerSubject, undefined, 50);
+		expect(first.clients).toHaveLength(50);
+		expect(first.next_cursor).toBe("v1:50");
+		expect(first.previous_cursor).toBeNull();
+		const second = await stub.listClients(ownerSubject, "v1:50", 50);
+		expect(second.clients[0]?.client_id).toBe("page-client-050");
+		expect(second.next_cursor).toBe("v1:100");
+		expect(second.previous_cursor).toBe("v1:0");
+		const third = await stub.listClients(ownerSubject, "v1:100", 50);
+		expect(third.clients).toHaveLength(20);
+		expect(third.next_cursor).toBeNull();
+		expect(third.previous_cursor).toBe("v1:50");
+		const wide = await stub.listClients(ownerSubject, undefined, 100);
+		expect(wide.clients).toHaveLength(100);
+		expect(wide.next_cursor).toBe("v1:100");
+		// A cursor that is not a multiple of the size still gives the page before it.
+		const odd = await stub.listClients(ownerSubject, "v1:20", 50);
+		expect(odd.previous_cursor).toBe("v1:0");
+		// A list without a size keeps its 32 rows and has no earlier cursor.
+		const plain = await stub.listClients(ownerSubject);
+		expect(plain.clients).toHaveLength(32);
+		expect(plain.previous_cursor).toBeUndefined();
+		await runInDurableObject(stub, (instance) => {
+			expect(() =>
+				instance.listClients(ownerSubject, undefined, 101),
+			).toThrow();
+			expect(() => instance.listClients(ownerSubject, undefined, 0)).toThrow();
+		});
+	});
+
 	it("limits provider cleanup to sixteen known grants per revocation call", async () => {
 		const clientId = `cleanup-${crypto.randomUUID()}`;
 		const ownerSubject = "synthetic-owner";

@@ -210,6 +210,7 @@ function resolveExports(
 	return {
 		start: async (...args) => await stub.startPackedExport(...args),
 		list: async (...args) => await stub.listPackedExports(...args),
+		listPage: async (...args) => await stub.listPackedExportPage(...args),
 		download: async (...args) => await stub.getPackedExportDownload(...args),
 	};
 }
