@@ -105,7 +105,7 @@ export const TEXTS = defineCatalog(
 		"error.project_suspended":
 			"The project is suspended, so nothing was deleted. Resume the project to delete memories.",
 		"error.records_changed":
-			"Some of these memories changed or are already deleted. This form deleted nothing. The list shows the current memories.",
+			"Some of these memories changed or are already deleted. The list shows the current memories.",
 		"error.import_invalid":
 			"Select 1 to 25 items and confirm general memory separately.",
 		"error.import_form_used": "This form expired or was already used.",
@@ -595,6 +595,10 @@ export const TEXTS = defineCatalog(
 			"Write a whole number from 0 through 1000000 in each field. An empty field is not zero.",
 		"memory.budget.order": "The daily budget cannot exceed the monthly budget.",
 		"clients.late.failed": "{name}: the change failed. {reason}",
+		"clients.busy.running":
+			"A change of {name} runs now. You can change this client when it ends.",
+		"clients.busy.unverified":
+			"The result of a change of {name} is not known yet. The console reads the data again. You can change this client after that.",
 		"clients.late.done": "{name}: {done}",
 		"import.suspended.title": "The project is suspended",
 		"import.suspended.memory": "Open Memory to resume the project",
@@ -712,7 +716,7 @@ export const TEXTS = defineCatalog(
 			"error.project_suspended":
 				"El proyecto está suspendido, así que no se eliminó nada. Reanuda el proyecto para eliminar recuerdos.",
 			"error.records_changed":
-				"Algunos de estos recuerdos cambiaron o ya se eliminaron. Este formulario no eliminó nada. La lista muestra los recuerdos actuales.",
+				"Algunos de estos recuerdos cambiaron o ya se eliminaron. La lista muestra los recuerdos actuales.",
 			"error.import_invalid":
 				"Selecciona de 1 a 25 elementos y confirma la memoria general por separado.",
 			"error.import_form_used": "Este formulario venció o ya se usó.",
@@ -1221,6 +1225,10 @@ export const TEXTS = defineCatalog(
 			"memory.budget.order":
 				"El presupuesto diario no puede superar el mensual.",
 			"clients.late.failed": "{name}: el cambio falló. {reason}",
+			"clients.busy.running":
+				"Un cambio de {name} está en curso. Podrás cambiar este cliente cuando termine.",
+			"clients.busy.unverified":
+				"Todavía no se conoce el resultado de un cambio de {name}. La consola lee los datos otra vez. Después podrás cambiar este cliente.",
 			"clients.late.done": "{name}: {done}",
 			"import.suspended.title": "El proyecto está suspendido",
 			"import.suspended.memory": "Abrir Memoria para reanudar el proyecto",

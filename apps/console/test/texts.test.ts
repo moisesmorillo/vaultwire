@@ -14,6 +14,18 @@ describe("console catalog", () => {
 		expect(catalogProblems(TEXTS)).toEqual([]);
 	});
 
+	it("does not say that nothing changed for a refusal that can follow a change that ran", () => {
+		// A browser can send a change again after its connection dropped. The first copy ran,
+		// and the second copy finds that the selection is gone.
+		for (const key of [
+			"error.records_changed",
+			"error.import_changed",
+		] as const) {
+			expect(TEXTS.en[key]).not.toMatch(/nothing/i);
+			expect(TEXTS.es[key]).not.toMatch(/nada|ningún/i);
+		}
+	});
+
 	it("gives each counted text both plural forms", () => {
 		const keys = Object.keys(TEXTS.en);
 		const lonely = keys.filter(

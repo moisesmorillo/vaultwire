@@ -121,6 +121,19 @@ interface DetailsProps {
 	refresh(): Promise<unknown>;
 	/** Give the newest record of this client, also before the screen rendered it. */
 	current(): OwnerApiClientGrants["client"];
+	/** Give the name that the owner reads for the client `id`: its name, or the id. */
+	nameOf(id: string): string;
+}
+
+/**
+ * Refusal codes that say that the client of a change is not the client that the owner read. The
+ * confirmation or the form then has no object, so it ends and the screen reads the client again.
+ */
+const CLIENT_MOVED: readonly string[] = ["client_changed", "client_not_found"];
+
+/** Give the client id of a change id of this screen, which is `<change>:<client id>`. */
+function changedClient(changeId: string): string {
+	return changeId.slice(changeId.indexOf(":") + 1);
 }
 
 /** A client change that waits for the confirmation of the owner, with the facts that it read. */
@@ -169,6 +182,21 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 		? changes.failed.failure
 		: null;
 	const running = (id: string) => changes.pending === `${id}:${clientId}`;
+	// One change runs for the screen. A change of another client blocks the actions of this
+	// one, so the details say which client it is.
+	const otherPending =
+		changes.pending !== null && changedClient(changes.pending) !== clientId
+			? changedClient(changes.pending)
+			: null;
+	const otherDoubt =
+		changes.pending === null &&
+		changes.unverified &&
+		changes.failed &&
+		changedClient(changes.failed.id) !== clientId
+			? changedClient(changes.failed.id)
+			: null;
+	const other = otherPending ?? otherDoubt;
+	const otherNotice = other === null ? undefined : `${nameField}-other`;
 
 	/**
 	 * Run one client change, then show its result in fresh data. The request can end after the
@@ -186,6 +214,9 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 		if (!result) return;
 		const here = shown.current && openClientId() === clientId;
 		if (!result.ok) {
+			const moved =
+				result.failure.kind === "refused" &&
+				CLIENT_MOVED.includes(result.failure.code);
 			if (!here)
 				notify(
 					translator.t("clients.late.failed", {
@@ -193,6 +224,12 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 						reason: failureText(translator, result.failure),
 					}),
 				);
+			else if (moved) {
+				// The failure then shows in the details, with the current facts below it.
+				setReview(null);
+				setRenaming(false);
+			}
+			if (moved) await props.refresh();
 			return;
 		}
 		notify(here ? done : translator.t("clients.late.done", { name, done }));
@@ -259,6 +296,16 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 			{confirm === null ? (
 				<FailureNotice failure={failure} unverified={changes.unverified} />
 			) : null}
+			{other !== null ? (
+				<p class="vw-notice" role="status" id={otherNotice}>
+					{translator.t(
+						otherPending !== null
+							? "clients.busy.running"
+							: "clients.busy.unverified",
+						{ name: props.nameOf(other) },
+					)}
+				</p>
+			) : null}
 			{renaming ? (
 				<form
 					class="vw-form"
@@ -285,7 +332,12 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 						/>
 					</label>
 					<div class="vw-actions vw-actions--start">
-						<Button type="submit" class="vw-btn vw-btn--primary" blocked={busy}>
+						<Button
+							type="submit"
+							class="vw-btn vw-btn--primary"
+							blocked={busy}
+							aria-describedby={otherNotice}
+						>
 							{running("rename")
 								? translator.t("common.working")
 								: translator.t("clients.rename.save")}
@@ -307,6 +359,7 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 					<Button
 						class="vw-btn vw-btn--outline"
 						blocked={busy}
+						aria-describedby={otherNotice}
 						onClick={() => {
 							setDraft(client?.name ?? "");
 							changes.clear();
@@ -318,6 +371,7 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 					<Button
 						class="vw-btn vw-btn--danger"
 						blocked={busy || client === null}
+						aria-describedby={otherNotice}
 						onClick={() => {
 							changes.clear();
 							openReview("revoke");
@@ -330,7 +384,7 @@ function ClientDetails(props: DetailsProps): JSX.Element {
 							class="vw-btn vw-btn--danger"
 							blocked={busy || removeBlocked}
 							aria-describedby={
-								removeBlocked ? `${nameField}-blocked` : undefined
+								removeBlocked ? `${nameField}-blocked` : otherNotice
 							}
 							onClick={() => {
 								changes.clear();
@@ -538,6 +592,12 @@ export function ClientsScreen({ route }: { route: ClientsRoute }): JSX.Element {
 								route={route}
 								changes={changes}
 								refresh={live.refresh}
+								nameOf={(id) => {
+									const listed = list.clients.find(
+										(item) => item.client_id === id,
+									);
+									return listed ? clientName(listed) : id;
+								}}
 								current={() => {
 									const newest = live.peek().data;
 									return newest?.detailsOf === clientId

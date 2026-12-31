@@ -665,17 +665,94 @@ describe("clients screen", () => {
 		expect(server.changes).toEqual([]);
 	});
 
-	it("says that the client changed when the server refuses the observed generation", async () => {
+	it.each([
+		[
+			"client_changed",
+			412,
+			"The client changed after you read it. Nothing changed. Review the client and decide again.",
+		],
+		["client_not_found", 404, "The client no longer exists."],
+	])(
+		"ends the confirmation and reads the client again when the server answers %s",
+		async (code, status, text) => {
+			const server = fakeServer();
+			server.onChange("/clients/client-laptop/revoke", () =>
+				refused(code, status),
+			);
+			await mount("/owner/clients/client-laptop/grants", { server });
+			await click(byRole("button", "Revoke"));
+			const reads = server.reads.length;
+			await click(byRole("button", "Confirm: revoke"));
+			// The decision has no object now, so no confirm button stays.
+			expect(allByRole("dialog")).toHaveLength(0);
+			expect(allByRole("button", "Confirm: revoke")).toHaveLength(0);
+			expect(byRole("alert").textContent).toBe(text);
+			expect(server.changes).toHaveLength(1);
+			expect(server.reads.slice(reads).sort()).toEqual([
+				"/clients",
+				"/clients/client-laptop/grants",
+			]);
+		},
+	);
+
+	it("ends the rename form and reads the client again when the client no longer exists", async () => {
 		const server = fakeServer();
-		server.onChange("/clients/client-laptop/revoke", () =>
-			refused("client_changed", 412),
+		server.onChange("/clients/client-laptop/rename", () =>
+			refused("client_not_found", 404),
 		);
+		await mount("/owner/clients/client-laptop/grants", { server });
+		await click(byRole("button", "Rename"));
+		const reads = server.reads.length;
+		await click(byRole("button", "Save name"));
+		expect(allByRole("textbox", "Name")).toHaveLength(0);
+		expect(byRole("alert").textContent).toBe("The client no longer exists.");
+		expect(server.reads.length).toBeGreaterThan(reads);
+	});
+
+	it("says which other client has a change that runs, while it blocks the actions", async () => {
+		const server = fakeServer();
+		const held = gate();
+		server.onChange("/clients/client-laptop/revoke", held.answer);
 		await mount("/owner/clients/client-laptop/grants", { server });
 		await click(byRole("button", "Revoke"));
 		await click(byRole("button", "Confirm: revoke"));
-		expect(byRole("alert", undefined, byRole("dialog")).textContent).toBe(
-			"The client changed after you read it. Nothing changed. Review the client and decide again.",
+		await click(byRole("link", "Reading tablet"));
+		const details = byRole("complementary", "Reading tablet");
+		expect(blocked(byRole("button", "Rename", details))).toBe(true);
+		expect(blocked(byRole("button", "Revoke", details))).toBe(true);
+		const notice = byRole("status", /Studio laptop/, details);
+		expect(notice.textContent).toBe(
+			"A change of Studio laptop runs now. You can change this client when it ends.",
 		);
+		expect(
+			byRole("button", "Rename", details).getAttribute("aria-describedby"),
+		).toBe(notice.id);
+		held.open({ ok: true });
+		await settle();
+		expect(allByRole("status", /runs now/)).toHaveLength(0);
+		expect(blocked(byRole("button", "Rename", details))).toBe(false);
+	});
+
+	it("says which other client has a change with an unknown result", async () => {
+		const server = fakeServer();
+		const held = gate();
+		const read = gate();
+		server.onChange("/clients/client-laptop/revoke", held.answer);
+		await mount("/owner/clients/client-laptop/grants", { server });
+		await click(byRole("button", "Revoke"));
+		await click(byRole("button", "Confirm: revoke"));
+		await click(byRole("link", "Reading tablet"));
+		// No read ends, so no data proves what the change did.
+		server.onRead("/clients", read.answer);
+		held.open(failed({ kind: "offline" }));
+		await settle();
+		const details = byRole("complementary", "Reading tablet");
+		expect(blocked(byRole("button", "Rename", details))).toBe(true);
+		expect(byRole("status", /Studio laptop/, details).textContent).toBe(
+			"The result of a change of Studio laptop is not known yet. The console reads the data again. You can change this client after that.",
+		);
+		read.open(clients());
+		await settle();
 	});
 
 	it("does not offer a revocation of a client that the server does not list", async () => {
