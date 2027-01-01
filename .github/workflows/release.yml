@@ -103,7 +103,7 @@ jobs:
             trap 'rm -rf "$download_dir"' EXIT
             for file in apps/plugin/dist/manifest.json apps/plugin/dist/main.js apps/plugin/dist/styles.css; do
               name="$(basename "$file")"
-              if printf '%s\n' "$assets" | grep -Fxq "$name"; then
+              if grep -Fxq "$name" <<<"$assets"; then
                 gh release download "$tag" --pattern "$name" --dir "$download_dir"
                 if ! cmp -s "$file" "$download_dir/$name"; then
                   echo "Published asset ${name} differs from the checked release asset." >&2

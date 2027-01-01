@@ -116,6 +116,8 @@ function runPublicationShell(options: {
 		main?: "matching" | "mismatched";
 		styles?: "matching" | "mismatched";
 	};
+	/** Add more names after the real assets than one pipe buffer can hold. */
+	longAssetList?: boolean;
 }): { status: number | null; stderr: string; root: string; log: string } {
 	const root = mkdtempSync(join(tmpdir(), "plugin-publication-"));
 	const bin = join(root, "bin");
@@ -148,6 +150,7 @@ function runPublicationShell(options: {
 			([name]) => RELEASE_ASSET_FILES[name as keyof typeof RELEASE_ASSET_FILES],
 		)
 		.map((name) => `printf '%s\\n' '${name}'`)
+		.concat(options.longAssetList ? ["seq 1 20000"] : [])
 		.join("; ");
 	const ghStub = `#!/bin/sh
 printf '%s\\n' "$*" >> "$GH_LOG"
@@ -787,6 +790,24 @@ exit 2
 			expect(calls).not.toContain("release upload");
 			expect(calls).not.toContain("release create");
 			expect(calls).not.toContain("--clobber");
+		} finally {
+			rmSync(result.root, { recursive: true, force: true });
+		}
+	});
+
+	it("finds an existing asset at the start of a list that is longer than a pipe buffer", () => {
+		const result = runPublicationShell({
+			releaseExists: true,
+			existingAssets: {
+				manifest: "matching",
+				main: "matching",
+				styles: "matching",
+			},
+			longAssetList: true,
+		});
+		try {
+			expect(result.status, result.stderr).toBe(0);
+			expect(readFileSync(result.log, "utf8")).not.toContain("release upload");
 		} finally {
 			rmSync(result.root, { recursive: true, force: true });
 		}
