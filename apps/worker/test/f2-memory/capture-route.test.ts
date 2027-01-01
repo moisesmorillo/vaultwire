@@ -12,6 +12,7 @@ import {
 	registerClient,
 	SESSION,
 	sendOwnerMemoryAction,
+	settleMemoryReconcile,
 	vaultOf,
 } from "@worker/test-fixtures/f2-memory-oauth";
 import { fakeSemantic } from "@worker/test-fixtures/memory-semantic-fakes";
@@ -191,6 +192,7 @@ async function adapterToken(bindings: Env): Promise<string> {
 			project: "new",
 		},
 	);
+	await settleMemoryReconcile(bindings);
 	return adapter.access_token;
 }
 

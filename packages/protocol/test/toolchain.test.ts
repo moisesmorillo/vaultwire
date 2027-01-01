@@ -56,7 +56,7 @@ describe("repository toolchain configuration", () => {
 			"@biomejs/biome": "2.6.12",
 			"@types/bun": "1.5.0",
 			typescript: "7.1.2",
-			vitest: "5.0.4",
+			vitest: "5.1.2",
 		});
 		expect(pluginVersions).toMatchObject({
 			"@codemirror/view": "6.44.5",
