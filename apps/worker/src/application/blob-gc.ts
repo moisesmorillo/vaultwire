@@ -59,7 +59,12 @@ export interface BlobGcRepository {
 	): Promise<boolean>;
 	/** Record failure only if the inventory run and cursor still match. */
 	recordInventoryFailure(runId: string, cursor: string | null): Promise<void>;
-	/** Claim one durable delete batch without a timeout, or return null while another owner holds it. */
+	/**
+	 * Claim one durable delete batch without a timeout. In the transaction of the claim, check
+	 * each mark of the batch against the references again, remove the mark of an object in use,
+	 * and give only the objects without a reference. Return null, with no claim, while another
+	 * owner holds the claim or when this batch has no object to delete and other marks stay.
+	 */
 	claimDeleteBatch(owner: string): Promise<readonly BlobGcObject[] | null>;
 	/** Record a failure and release only the caller's claim after its R2 request settles. */
 	recordFailure(owner?: string): Promise<void>;
