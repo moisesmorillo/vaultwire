@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.37.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.36.1...worker-v2.37.0) (2027-01-01)
+
+
+### Features
+
+* **worker:** start the automatic backup every 3 hours (OAB-127.19) ([ed82e0c](https://github.com/moisesmorillo/vaultwire/commit/ed82e0cc1a19049f4b75f990284fec14e9228c62))
+
+
+### Bug Fixes
+
+* **deps:** bump hono from 4.9.6 to 5.0.5 ([#407](https://github.com/moisesmorillo/vaultwire/issues/407)) ([eb37c6b](https://github.com/moisesmorillo/vaultwire/commit/eb37c6b704884b80dc78a49005b819534bfb00e7))
+* **deps:** bump yaml from 2.8.1 to 2.9.1 ([#420](https://github.com/moisesmorillo/vaultwire/issues/420)) ([7b6d9f3](https://github.com/moisesmorillo/vaultwire/commit/7b6d9f34cde54b0ed6e28cd274d28032f37dbf7e))
+* **deps:** bump zod from 4.1.5 to 4.6.7 ([#408](https://github.com/moisesmorillo/vaultwire/issues/408)) ([970b277](https://github.com/moisesmorillo/vaultwire/commit/970b27732b6023b282c65b47879581b31e7e2b6e))
+* **worker:** count a late backup from the schedule slots (OAB-127.19) ([4b6fd15](https://github.com/moisesmorillo/vaultwire/commit/4b6fd15c9c2b8b51da5323581a10be2943cfe554))
+
 ## [2.36.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.36.0...worker-v2.36.1) (2026-12-31)
 
 
