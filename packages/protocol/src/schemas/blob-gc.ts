@@ -6,6 +6,9 @@ import { z } from "zod";
  * - `shareFloor` and `shareDivisor`: a run that selects more than `shareFloor` files, and more
  *   than one part in `shareDivisor` of the listed files, removes nothing.
  * - `nightCap`: the most files that one automatic run removes. The next night removes more.
+ * - `reportMarginFloor`, `reportMarginDivisor` and `reportNightFloor`: the most files that an
+ *   automatic run can select under the report that the owner confirmed
+ *   ({@link blobGcReportCeiling}). A run that selects more removes nothing.
  * Only a run of the owner with the exact confirmed numbers passes the first two limits.
  */
 export const BLOB_GC_LIMITS = {
@@ -13,7 +16,28 @@ export const BLOB_GC_LIMITS = {
 	shareDivisor: 5,
 	shareFloor: 25,
 	nightCap: 200,
+	reportMarginFloor: 25,
+	reportMarginDivisor: 10,
+	reportNightFloor: 50,
 } as const;
+
+/**
+ * Give the most files that an automatic run can select while the owner confirmed a report of
+ * `count` files. It is the larger of two numbers:
+ * - `count` plus a margin: one part in `reportMarginDivisor` of `count`, and
+ *   `reportMarginFloor` at least.
+ * - `reportNightFloor`, so a small report does not stop each later normal night.
+ *
+ * A run that selects more removes nothing and stores a new report, which needs a new
+ * confirmation. The other limits of {@link BLOB_GC_LIMITS} apply first and are not changed.
+ */
+export function blobGcReportCeiling(count: number): number {
+	const margin = Math.max(
+		BLOB_GC_LIMITS.reportMarginFloor,
+		Math.floor(count / BLOB_GC_LIMITS.reportMarginDivisor),
+	);
+	return Math.max(count + margin, BLOB_GC_LIMITS.reportNightFloor);
+}
 
 /**
  * What names the report that the owner confirms for the automatic cleanup: the time of the
@@ -92,9 +116,12 @@ const CleanupAmountSchema = z.number().int().nonnegative().safe();
  *   storage. `null` before the first such run and while the switch is off. An automatic run
  *   only counts until the owner confirms the stored report, and again when it selects more
  *   files than the confirmed report and its margin.
- * - `report_confirmed` tells if the owner confirmed exactly the stored `report`. Only then does
- *   an automatic run remove files. `false` without a report, and when the service cannot read
- *   the guard now.
+ * - `report_state` tells what the stored `report` lets the automatic cleanup do. `none`: no
+ *   report. `refused`: a safety rule refused the run of the report (see `refusal`), so the
+ *   owner cannot confirm it, and the next run reports again. `waiting`: the owner can confirm
+ *   it, and no automatic run removes a file before that. `confirmed`: the owner confirmed
+ *   exactly this report in the current activation, and an automatic run can remove files. When
+ *   the service cannot read the guard now, a report that can be confirmed shows as `waiting`.
  * - `refusal` is `null` unless the last run ended before a removal because a safety rule
  *   refused it. `count` is the count of files that the run selected, of `listed` files in the
  *   storage. `too_many`: more than the service removes without the exact numbers that the owner
@@ -184,7 +211,7 @@ export const BlobGcCleanupSchema = z
 			.max(200),
 		held_count: CleanupAmountSchema.nullable(),
 		held_all_until: CleanupTimeSchema.nullable(),
-		report_confirmed: z.boolean(),
+		report_state: z.enum(["none", "refused", "waiting", "confirmed"]),
 	})
 	.strict();
 

@@ -996,7 +996,7 @@ describe("native blob-GC authority", () => {
 		now: number,
 		nextAt: number,
 	): Promise<boolean> {
-		return gc.startAutomatic(now, nextAt, (await gc.cleanup(true)).report);
+		return gc.startAutomatic(now, nextAt, gc.reportKey());
 	}
 
 	/** Make `count` candidates with different hashes and a size of 2 bytes each. */
@@ -1639,7 +1639,16 @@ describe("native blob-GC authority", () => {
 				at: number,
 				confirmed: { at: number; count: number; bytes: number } | null,
 			) => {
-				expect(await gc.startAutomatic(at, at + 10, confirmed)).toBe(true);
+				expect(
+					await gc.startAutomatic(
+						at,
+						at + 10,
+						confirmed && {
+							...confirmed,
+							activation: gc.reportKey()?.activation,
+						},
+					),
+				).toBe(true);
 				await gc.markAndAdvance(
 					(await gc.runState()).runId ?? "",
 					null,
@@ -1724,7 +1733,27 @@ describe("native blob-GC authority", () => {
 		});
 	});
 
-	it("gives a small report a margin of 25 files", async () => {
+	it.each([0, 1])("refuses a report with %i current files", async (files) => {
+		await withTextStore(async ({ storage }) => {
+			if (files) seedCurrentFiles(storage, files);
+			const gc = new SqliteBlobGcStore(storage, () => 1_000);
+			await night(gc, 0, 10);
+			await night(gc, 10, 20);
+			await gc.markAndAdvance(
+				(await gc.runState()).runId ?? "",
+				null,
+				candidatesOf(26),
+				null,
+				100,
+			);
+			expect(await gc.cleanup(true)).toMatchObject({
+				report_state: "refused",
+				refusal: { kind: files ? "too_many" : "few_files" },
+			});
+		});
+	});
+
+	it("gives a small report a ceiling of 50 files", async () => {
 		await withTextStore(async ({ storage }) => {
 			seedCurrentFiles(storage, 100);
 			const gc = new SqliteBlobGcStore(storage, () => 1_000);
@@ -1746,7 +1775,11 @@ describe("native blob-GC authority", () => {
 			await gc.stopAutomatic();
 			await night(gc, 30, 40);
 			await run(40, 2);
-			expect(await run(50, 28)).toMatchObject({ phase: "idle" });
+			expect(await run(50, 50)).toMatchObject({ phase: "deleting" });
+			await gc.stopAutomatic();
+			await night(gc, 60, 70);
+			await run(70, 2);
+			expect(await run(80, 51)).toMatchObject({ phase: "idle" });
 		});
 	});
 
@@ -1765,7 +1798,7 @@ describe("native blob-GC authority", () => {
 				null,
 				50,
 			);
-			const report = (await gc.cleanup(true)).report;
+			const report = gc.reportKey();
 			await night(gc, 20, 30);
 			await gc.markAndAdvance(
 				(await gc.runState()).runId ?? "",

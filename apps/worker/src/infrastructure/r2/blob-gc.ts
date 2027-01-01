@@ -151,12 +151,22 @@ function decodeGuard(text: string): BlobGcGuardState | null {
 	const rawReport = (parsed as Record<string, unknown>).confirmed_report;
 	let confirmedReport: BlobGcReportKey | undefined;
 	if (rawReport !== undefined && rawReport !== null) {
-		const { at, count, bytes } = (
+		const { at, count, bytes, activation } = (
 			typeof rawReport === "object" ? rawReport : {}
 		) as Record<string, unknown>;
 		// A confirmation that does not decode makes the whole guard invalid: it fails closed.
 		if (!isCount(at) || !isCount(count) || !isCount(bytes)) return null;
-		confirmedReport = { at, count, bytes };
+		if (
+			activation !== undefined &&
+			(typeof activation !== "string" || !activation)
+		)
+			return null;
+		confirmedReport = {
+			at,
+			count,
+			bytes,
+			...(activation ? { activation } : {}),
+		};
 	}
 	if (
 		version !== GUARD_FORMAT ||

@@ -84,6 +84,8 @@ export interface BlobGcHold {
  * confirms exactly these values, as the console showed them.
  */
 export interface BlobGcReportKey {
+	/** Random plan id. A legacy confirmation without it cannot authorize a delete. */
+	activation?: string;
 	/** Unix time in milliseconds at which the run made the report. */
 	at: number;
 	/** Count of the files that the report selected. */
@@ -271,14 +273,19 @@ export class BlobGcGuard implements BlobHolds {
 	 * ({@link settle}), one time. A failure of that write changes nothing: the memory keeps it.
 	 */
 	async ready(): Promise<void> {
+		await this.load();
+		if (this.current?.dirty && !this.current.invalid)
+			await this.update((state) => state).catch(() => undefined);
+	}
+
+	/** Refresh the guard without a separate settlement write that could retry a delete step. */
+	private async load(): Promise<void> {
 		const current = this.current;
 		if (
 			current === null ||
 			this.now() - current.readAt >= BLOB_GC_GUARD_MAX_AGE_MS
 		)
 			await this.read();
-		if (this.current?.dirty && !this.current.invalid)
-			await this.update((state) => state).catch(() => undefined);
 	}
 
 	/**
@@ -388,13 +395,14 @@ export class BlobGcGuard implements BlobHolds {
 
 	/**
 	 * Write `changed` with the condition on the version of `base`, without the holds that
-	 * ended. It writes nothing when the bucket already holds that state. It gives `false` when
+	 * ended. Only a forced hold write stores an unchanged state. It gives `false` when
 	 * the condition failed: it then read the newer object, and the caller decides again.
 	 * @throws When the bucket fails.
 	 */
 	private async put(
 		changed: BlobGcGuardState,
 		base: LoadedGuard,
+		force = false,
 	): Promise<boolean> {
 		const now = this.now();
 		const holds: Record<string, BlobGcHold> = {};
@@ -410,6 +418,7 @@ export class BlobGcGuard implements BlobHolds {
 			holds,
 		};
 		if (
+			!force &&
 			!base.dirty &&
 			!base.invalid &&
 			base.version !== null &&
@@ -435,7 +444,8 @@ export class BlobGcGuard implements BlobHolds {
 
 	/**
 	 * Apply `change` to the newest state in the queue of this instance, and write the result
-	 * ({@link put}). After a failed condition it applies `change` to the newer state. With
+	 * ({@link put}). A checked delete forces a write and fails on any change to its stamp.
+	 * Other writes apply `change` again after a conflict. With
 	 * `replace`, it also writes over an object that does not decode.
 	 *
 	 * @throws When the bucket fails, when the object does not decode and `replace` is not set,
@@ -445,6 +455,7 @@ export class BlobGcGuard implements BlobHolds {
 	private update(
 		change: (state: BlobGcGuardState, now: number) => BlobGcGuardState,
 		replace = false,
+		checkedStamp?: number,
 	): Promise<void> {
 		return this.serial(async () => {
 			for (let tries = 0; tries < GUARD_WRITE_TRIES; tries += 1) {
@@ -454,7 +465,17 @@ export class BlobGcGuard implements BlobHolds {
 					throw new Error("The blob cleanup guard is not loaded");
 				if (base.invalid && !replace)
 					throw new Error("The blob cleanup guard does not decode");
-				if (await this.put(change(base.state, this.now()), base)) return;
+				if (checkedStamp !== undefined && checkedStamp !== this.stamp)
+					throw new Error("The checked cleanup guard changed");
+				if (
+					await this.put(
+						change(base.state, this.now()),
+						base,
+						checkedStamp !== undefined,
+					)
+				)
+					return;
+				if (checkedStamp !== undefined) break;
 			}
 			throw new Error("The blob cleanup guard changed during each write");
 		});
@@ -499,7 +520,8 @@ export class BlobGcGuard implements BlobHolds {
 	 * guard stores the position when it differs, and the result is `true`.
 	 *
 	 * `position` reads the position of the database. The guard reads it inside its queue, and
-	 * again after each failed write condition. So it never stores a position that is behind the
+	 * again after each failed write condition. A delete uses `onChecked` to pin the guard stamp
+	 * and stops on a conflict instead. So it never stores a position that is behind the
 	 * one that another writer stored: it compares the newer guard with the database again.
 	 * `identityAt` gives the identity of the change row of the database at a sequence, or `null`.
 	 * @throws When the bucket cannot give or store the guard. The caller then removes nothing.
@@ -507,8 +529,10 @@ export class BlobGcGuard implements BlobHolds {
 	async check(
 		position: () => Promise<BlobGcPosition>,
 		identityAt: (seq: number) => Promise<string | null>,
+		onChecked?: (stamp: number) => void,
 	): Promise<boolean> {
-		await this.ready();
+		if (onChecked) await this.load();
+		else await this.ready();
 		return this.serial(async () => {
 			for (let tries = 0; tries < GUARD_WRITE_TRIES; tries += 1) {
 				const base = this.current;
@@ -519,7 +543,12 @@ export class BlobGcGuard implements BlobHolds {
 					return false;
 				const at = await position();
 				const decision = await this.compare(state, at, identityAt);
-				if (decision === "keep") return true;
+				if (base !== this.current)
+					throw new Error("The cleanup guard changed during the check");
+				if (decision === "keep") {
+					onChecked?.(this.stamp);
+					return true;
+				}
 				const next: BlobGcGuardState =
 					decision === "latch"
 						? { ...state, latchedAt: this.now() }
@@ -529,7 +558,11 @@ export class BlobGcGuard implements BlobHolds {
 								headSeq: at.headSeq,
 								headId: at.headId,
 							};
-				if (await this.put(next, base)) return decision === "advance";
+				if (await this.put(next, base)) {
+					if (decision === "advance") onChecked?.(this.stamp);
+					return decision === "advance";
+				}
+				if (onChecked) break;
 			}
 			throw new Error("The blob cleanup guard changed during each write");
 		});
@@ -574,6 +607,7 @@ export class BlobGcGuard implements BlobHolds {
 		await this.update((newest) => ({
 			...newest,
 			confirmedReport: {
+				...(report.activation ? { activation: report.activation } : {}),
 				at: report.at,
 				count: report.count,
 				bytes: report.bytes,
@@ -595,24 +629,32 @@ export class BlobGcGuard implements BlobHolds {
 	 * still arrive. So its new hold is marked `earlier`: it is pending for the request in
 	 * flight, and after that request it ends by time only. When this instance ends before it
 	 * stores the result, the next instance counts the time from its own start.
+	 * The service passes the stamp from the database check. A conflict stops that step.
 	 * @throws When the hold is not in the bucket. The caller then sends no delete request.
 	 */
-	async beforeDelete(hashes: readonly string[]): Promise<void> {
+	async beforeDelete(
+		hashes: readonly string[],
+		checkedStamp?: number,
+	): Promise<void> {
 		const added = hashes.filter((hash) => !this.inFlight.has(hash));
 		for (const hash of hashes) this.inFlight.add(hash);
 		try {
-			await this.update((newest, now) => {
-				const holds = { ...newest.holds };
-				for (const hash of hashes) {
-					const before = holds[hash];
-					// A hold that ended by time is no earlier uncertainty.
-					holds[hash] =
-						before !== undefined && this.active(newest, before, now)
-							? { at: now, pending: true, earlier: true }
-							: { at: now, pending: true };
-				}
-				return { ...newest, holds };
-			});
+			await this.update(
+				(newest, now) => {
+					const holds = { ...newest.holds };
+					for (const hash of hashes) {
+						const before = holds[hash];
+						// A hold that ended by time is no earlier uncertainty.
+						holds[hash] =
+							before !== undefined && this.active(newest, before, now)
+								? { at: now, pending: true, earlier: true }
+								: { at: now, pending: true };
+					}
+					return { ...newest, holds };
+				},
+				false,
+				checkedStamp,
+			);
 		} catch (error) {
 			for (const hash of added) this.inFlight.delete(hash);
 			throw error;

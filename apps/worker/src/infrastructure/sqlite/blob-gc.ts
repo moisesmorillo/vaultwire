@@ -7,6 +7,7 @@ import {
 	type BlobGcPreview,
 	BlobGcPreviewSchema,
 	type BlobGcStatus,
+	blobGcReportCeiling,
 } from "@vaultwire/protocol";
 import type {
 	BlobGcObject,
@@ -99,29 +100,16 @@ const BLOB_GC_LISTED_PER_FILE = 100;
 /** The report of an automatic run that only counted, as the cleanup facts give it. */
 type BlobGcReport = NonNullable<BlobGcCleanup["report"]>;
 
-/**
- * Smallest count of files by which the selection of an automatic run can pass the count of the
- * confirmed report. A larger report gets one tenth of its count ({@link reportMargin}).
- */
-const BLOB_GC_REPORT_MARGIN_FLOOR = 25;
-
-/**
- * Give the count of files by which the selection of an automatic run can pass the count
- * `count` of the confirmed report: one tenth of it, and {@link BLOB_GC_REPORT_MARGIN_FLOOR} at
- * least. A run that selects more removes nothing and stores a new report.
- */
-function reportMargin(count: number): number {
-	return Math.max(BLOB_GC_REPORT_MARGIN_FLOOR, Math.floor(count / 10));
-}
-
 /** Tell if `confirmed` names exactly the stored `report`: its time and its totals. */
 function sameReport(
-	report: BlobGcReport | null,
+	{ report, activation }: BlobGcControl,
 	confirmed: BlobGcReportKey | null,
 ): boolean {
 	return (
 		report !== null &&
 		confirmed !== null &&
+		activation !== null &&
+		activation === confirmed.activation &&
 		report.at === confirmed.at &&
 		report.count === confirmed.count &&
 		report.bytes === confirmed.bytes
@@ -132,6 +120,8 @@ type BlobGcRefusal = NonNullable<BlobGcCleanup["refusal"]>;
 
 /** Control state of the cleanup apart from the run state. Each time is in Unix milliseconds. */
 interface BlobGcControl {
+	/** Random id of this plan, its report and each automatic step. A restart keeps the id. */
+	activation: string | null;
 	/** Time of the next automatic start, or `null` when none is planned. */
 	next_at: number | null;
 	/** `true` while the active run is one that the service started by itself. */
@@ -142,7 +132,7 @@ interface BlobGcControl {
 	retry_at: number | null;
 	/** Time at which an object start found the delete state `unknown`, or `null`. */
 	unknown_since: number | null;
-	/** `true` from the first plan until the first automatic run, which only reports, ended. */
+	/** The activation still needs a report that passed the selection limits. */
 	report_due: boolean;
 	/** `true` while the active run only reports: it writes no mark and removes nothing. */
 	run_report: boolean;
@@ -166,6 +156,7 @@ interface BlobGcControl {
 
 /** The control state of a vault that recorded none. */
 const NO_CONTROL: BlobGcControl = Object.freeze({
+	activation: null,
 	next_at: null,
 	run_automatic: false,
 	failures: 0,
@@ -237,7 +228,7 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 * caller calls it only in the configured Vault object and only while the deployment enables
 	 * the automatic cleanup.
 	 *
-	 * - No planned time: it stores `nextAt` and starts nothing. So the first enabled alarm, and
+	 * - No plan or no activation id: store `nextAt` with a new random id. The first enabled alarm, and
 	 *   the first one after the switch was off, only plans. It also makes the first run a report
 	 *   run.
 	 * - `now` before the planned time: it changes nothing.
@@ -251,13 +242,15 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	async startAutomatic(
 		now: number,
 		nextAt: number,
-		confirmed: BlobGcReportKey | null = null,
+		confirmed: BlobGcReportKey | null,
 	): Promise<boolean> {
 		return this.db.transaction((tx) => {
 			const control = readControl(tx);
-			if (control.next_at === null) {
+			if (control.next_at === null || control.activation === null) {
+				if (control.run_automatic) return false;
 				writeControl(tx, {
 					...control,
+					activation: crypto.randomUUID(),
 					next_at: nextAt,
 					report_due: true,
 					report: null,
@@ -268,8 +261,18 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 			writeControl(tx, { ...control, next_at: nextAt });
 			return startRun(tx, {
 				automatic: true,
-				report: control.report_due || !sameReport(control.report, confirmed),
+				report: control.report_due || !sameReport(control, confirmed),
 			});
+		});
+	}
+
+	/** Read the eligible report and its private plan id together. A refused report has no key. */
+	reportKey(): BlobGcReportKey | null {
+		return this.db.transaction((tx) => {
+			const { activation, report, report_due } = readControl(tx);
+			if (!activation || !report || report_due) return null;
+			const { at, count, bytes } = report;
+			return { activation, at, count, bytes };
 		});
 	}
 
@@ -287,7 +290,7 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 				readMeta(tx, "blob_gc_phase") === "idle" ||
 				!control.run_automatic ||
 				control.run_report ||
-				sameReport(control.report, confirmed)
+				sameReport(control, confirmed)
 			)
 				return true;
 			if (readMeta(tx, "blob_gc_delete_owner") === "")
@@ -310,12 +313,14 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 		return this.db.transaction((tx) => {
 			const control = readControl(tx);
 			const planned =
+				control.activation !== null ||
 				control.next_at !== null ||
 				control.report_due ||
 				control.report !== null;
 			if (planned)
 				writeControl(tx, {
 					...control,
+					activation: null,
 					next_at: null,
 					report_due: false,
 					report: null,
@@ -426,10 +431,12 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	async cleanup(
 		automaticEnabled: boolean,
 		confirmed = true,
+		confirmation: BlobGcReportKey | null = null,
 	): Promise<BlobGcCleanup> {
 		return this.db.transaction((tx) => {
 			const facts = readCleanup(tx);
 			const control = readControl(tx);
+			const { report } = control;
 			const idle = readMeta(tx, "blob_gc_phase") === "idle";
 			const unknown =
 				readMeta(tx, "blob_gc_delete_owner") !== "" &&
@@ -451,12 +458,21 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 									: control.unknown_since + BLOB_GC_UNKNOWN_WAIT_MS,
 						}
 					: null,
-				report: control.report,
+				report,
 				refusal: control.refusal,
 				held: [],
 				held_count: null,
 				held_all_until: null,
-				report_confirmed: false,
+				report_state:
+					report === null
+						? "none"
+						: control.report_due
+							? "refused"
+							: automaticEnabled &&
+									confirmed &&
+									sameReport(control, confirmation)
+								? "confirmed"
+								: "waiting",
 			};
 		});
 	}
@@ -522,8 +538,8 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 *    ends with the refusal `too_many`. A run of the owner goes on when the owner confirmed
 	 *    exactly the count and the bytes of the selection.
 	 * 3. A report run stores its report and ends.
-	 * 4. An automatic run that selects more files than the confirmed report and its margin
-	 *    ({@link reportMargin}) stores a new report and ends. The owner must confirm that one.
+	 * 4. An automatic run that exceeds the confirmed report ceiling
+	 *    ({@link blobGcReportCeiling}) stores a new report and ends. The owner must confirm that one.
 	 *
 	 * A run that ends here removes its marks and deletes nothing.
 	 */
@@ -619,8 +635,7 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 			else if (
 				control.run_automatic &&
 				(control.report === null ||
-					control.candidates >
-						control.report.count + reportMargin(control.report.count))
+					control.candidates > blobGcReportCeiling(control.report.count))
 			) {
 				// The selection grew past what the owner confirmed: report it, remove nothing.
 				abandonRun(tx, markedAt, null);
@@ -694,6 +709,28 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 			)
 				return null;
 			const control = readControl(tx);
+			// A retry must pass the current file ratio as well as the original selection limits.
+			const kind = refusalKind(tx, control);
+			if (
+				kind !== null ||
+				(control.run_automatic &&
+					(control.report === null ||
+						control.candidates > blobGcReportCeiling(control.report.count)))
+			) {
+				abandonRun(
+					tx,
+					this.now(),
+					kind === null
+						? null
+						: {
+								kind,
+								at: this.now(),
+								count: control.candidates,
+								listed: control.listed,
+							},
+				);
+				return null;
+			}
 			const budget = control.run_automatic
 				? dayBudget(control, this.now())
 				: SQLITE_BLOB_GC_BATCH_SIZE;
@@ -1142,6 +1179,10 @@ function readControl(tx: VaultTransaction): BlobGcControl {
 		)
 			return NO_CONTROL;
 		const more = parsed as Record<string, unknown>;
+		const activation =
+			typeof more.activation === "string" && more.activation
+				? more.activation
+				: null;
 		return {
 			next_at,
 			run_automatic,
@@ -1149,14 +1190,14 @@ function readControl(tx: VaultTransaction): BlobGcControl {
 			retry_at,
 			unknown_since,
 			// A row of an earlier Worker has none of the members below.
+			activation,
 			report_due: more.report_due === true,
 			run_report: more.run_report === true,
 			listed: countOf(more.listed),
 			candidates: countOf(more.candidates),
 			candidate_bytes: countOf(more.candidate_bytes),
 			confirm: BlobGcPreviewSchema.safeParse(more.confirm).data ?? null,
-			report:
-				BlobGcCleanupSchema.shape.report.safeParse(more.report).data ?? null,
+			report: readReport(more.report, activation),
 			refusal:
 				BlobGcCleanupSchema.shape.refusal.safeParse(more.refusal).data ?? null,
 			day: isTimeOrNull(more.day) ? more.day : null,
@@ -1167,9 +1208,24 @@ function readControl(tx: VaultTransaction): BlobGcControl {
 	}
 }
 
-/** Store the control state in the caller's transaction. It makes the row when it is absent. */
+/** Check the private plan id before the strict public schema checks the report fields. */
+function readReport(value: unknown, plan: string | null): BlobGcReport | null {
+	if (!plan || !value || typeof value !== "object" || !("activation" in value))
+		return null;
+	const { activation, ...report } = value;
+	if (activation !== plan) return null;
+	return BlobGcCleanupSchema.shape.report.safeParse(report).data ?? null;
+}
+
+/** Store the plan id with its report. The public cleanup facts never expose the id. */
 function writeControl(tx: VaultTransaction, control: BlobGcControl): void {
-	const value = JSON.stringify(control);
+	const value = JSON.stringify({
+		...control,
+		report: control.report && {
+			...control.report,
+			activation: control.activation,
+		},
+	});
 	tx.insert(meta)
 		.values({ key: BLOB_GC_CONTROL_META_KEY, value })
 		.onConflictDoUpdate({ target: meta.key, set: { value } })

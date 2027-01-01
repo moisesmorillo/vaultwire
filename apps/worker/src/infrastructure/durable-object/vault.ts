@@ -456,6 +456,7 @@ export class Vault extends DurableObject<Env> {
 		this.initialization = ctx.blockConcurrencyWhile(async () => {
 			const alarm = await ctx.storage.getAlarm();
 			const exportPending = await this.packedExportService.hasPending();
+			if (this.isConfiguredVault()) await this.resetObsoleteCleanup();
 			const gcStatus = await this.blobGcService.status();
 			// An object that is not the configured one never continues a run.
 			const gcPending =
@@ -646,7 +647,7 @@ export class Vault extends DurableObject<Env> {
 
 	/**
 	 * Tell if the deployment has the switch of the automatic cleanup on: the Worker variable
-	 * `BLOB_GC_AUTOMATIC` equals `"on"`. Any other value, or absence, means off. The switch
+	 * `BLOB_GC_AUTOMATIC` equals `"on"`. The switch
 	 * alone starts nothing ({@link automaticBlobGcAllowed}).
 	 */
 	private automaticBlobGcEnabled(): boolean {
@@ -660,6 +661,16 @@ export class Vault extends DurableObject<Env> {
 	 */
 	private sharedBucketConfirmed(): boolean {
 		return this.env.BLOB_GC_SHARED_BUCKET_CONFIRMED === "yes";
+	}
+
+	/**
+	 * Keep the plan across enabled restarts. Otherwise discard it before the bucket write.
+	 * Even if that write fails, the next plan gets a different id.
+	 */
+	private async resetObsoleteCleanup(): Promise<void> {
+		if (this.automaticBlobGcAllowed()) return;
+		await this.blobGcStore.stopAutomatic(!this.sharedBucketConfirmed());
+		await this.blobGcService.clearReportConfirmation().catch(() => undefined);
 	}
 
 	/** Tell if the service may start a cleanup by itself: the switch and the confirmation. */
@@ -683,8 +694,8 @@ export class Vault extends DurableObject<Env> {
 	 *    report and its confirmation leave. With the confirmation and no switch, the planned time is
 	 *    removed and an automatic run ends, and a run of the owner goes on. With the
 	 *    confirmation and while no run is active, the guard in the bucket follows the database
-	 *    (`BlobGcService.observeDatabase`). Without the confirmation, the alarm writes no
-	 *    guard state.
+	 *    (`BlobGcService.observeDatabase`). Without the confirmation, the alarm does not
+	 *    advance the guard position.
 	 * 2. A run with an open or unknown delete state gets no batch.
 	 * 3. After a failed step, the batch waits for the retry time of the store. At the retry
 	 *    limit the alarm stops its tries: the result is `null`.
@@ -698,6 +709,7 @@ export class Vault extends DurableObject<Env> {
 			return null;
 		}
 		const confirmed = this.sharedBucketConfirmed();
+		await this.resetObsoleteCleanup();
 		if (this.automaticBlobGcAllowed()) {
 			// The run removes files only for the report that the owner confirmed. When the bucket
 			// cannot give the guard, this alarm starts no run: a later alarm tries again.
@@ -710,12 +722,9 @@ export class Vault extends DurableObject<Env> {
 					nextRetentionNightly(now),
 					report,
 				);
-		} else if (await this.blobGcStore.stopAutomatic(!confirmed))
-			// The report left with the plan, so its confirmation leaves the guard also. A
-			// failure here is safe: the next report has another time, and the old one names none.
-			await this.blobGcService.clearReportConfirmation().catch(() => undefined);
+		}
 		const before = await this.blobGcService.status();
-		// Without the confirmation nothing can delete, so the alarm writes no guard state.
+		// Without the confirmation the alarm cannot advance a run or the guard position.
 		if (!confirmed) return null;
 		if (before.phase === "idle") await this.blobGcService.observeDatabase();
 		if (before.phase === "idle" || before.delete_state !== "idle") return null;
@@ -781,6 +790,7 @@ export class Vault extends DurableObject<Env> {
 		if (!this.sharedBucketConfirmed()) return this.blobGcService.status();
 		// Only this request of the owner releases the claim of an unknown delete state.
 		await this.blobGcStore.releaseUnknownClaim(Date.now());
+		await this.resetObsoleteCleanup();
 		const status = continueOnly
 			? await this.blobGcService.collectBatch()
 			: await this.blobGcService.startBatch(confirm);
@@ -815,27 +825,27 @@ export class Vault extends DurableObject<Env> {
 	 * Store that the owner confirmed the report of the automatic cleanup. `observed` holds the
 	 * time and the totals of the report as the console showed them. The confirmation is stored,
 	 * in the guard outside the database, only while the deployment lets the automatic cleanup
-	 * run and the stored report has exactly these values. Else nothing changes, and the owner
-	 * reads the newer report. It starts no run: the next planned run can then remove files.
+	 * run and the eligible report of this plan matches. Else `blob_gc_report_changed` tells the owner to
+	 * read the newer report. This request starts no run.
 	 * `null` for another subject and in an object that is not the configured one.
 	 */
 	async confirmBlobGcReport(
 		ownerSubject: string,
 		observed: BlobGcReportConfirmation,
-	): Promise<BlobGcStatus | null> {
+	): Promise<BlobGcStatus | "blob_gc_report_changed" | null> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
 		if (!this.blobGcAllowed()) return null;
-		if (!this.automaticBlobGcAllowed()) return this.blobGcService.status();
-		const { report } = await this.blobGcStore.cleanup(true, true);
+		if (!this.automaticBlobGcAllowed()) return "blob_gc_report_changed";
+		const report = this.blobGcStore.reportKey();
 		if (
 			report === null ||
 			report.at !== observed.at ||
 			report.count !== observed.count ||
 			report.bytes !== observed.bytes
 		)
-			return this.blobGcService.status();
-		return this.blobGcService.confirmReport(observed);
+			return "blob_gc_report_changed";
+		return this.blobGcService.confirmReport(report);
 	}
 
 	/**
@@ -853,11 +863,12 @@ export class Vault extends DurableObject<Env> {
 	): Promise<{ cleanup: BlobGcCleanup; usage: StorageUsage } | null> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
+		const guard = await this.blobGcService.guardFacts();
 		const cleanup = await this.blobGcStore.cleanup(
 			this.automaticBlobGcEnabled(),
 			this.sharedBucketConfirmed(),
+			guard?.confirmedReport,
 		);
-		const guard = await this.blobGcService.guardFacts();
 		const now = Date.now();
 		/**
 		 * The refusal that the guard gives, which a restore of the database cannot remove.
@@ -884,12 +895,6 @@ export class Vault extends DurableObject<Env> {
 				held: guard?.held ?? [],
 				held_count: guard?.heldCount ?? null,
 				held_all_until: guard?.holdAllUntil ?? null,
-				report_confirmed:
-					cleanup.report !== null &&
-					guard?.confirmedReport != null &&
-					guard.confirmedReport.at === cleanup.report.at &&
-					guard.confirmedReport.count === cleanup.report.count &&
-					guard.confirmedReport.bytes === cleanup.report.bytes,
 			},
 			usage: this.storageUse(now),
 		};

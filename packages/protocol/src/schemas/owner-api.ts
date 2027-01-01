@@ -54,6 +54,8 @@ export const OWNER_API_CSRF_HEADER = "x-vaultwire-csrf";
  * - `csrf_rejected` 403: the CSRF state is unknown, used or older than ten minutes.
  * - Clients: `invalid_client_name` 400, `client_not_found` 404, `client_removal_blocked` 409,
  *   `oauth_cleanup_unavailable` 503.
+ * - Cleanup: `blob_gc_report_changed` 409: the stored report of the automatic cleanup is not
+ *   the one that the owner confirmed, or it cannot be confirmed. Nothing changed.
  * - Memory actions: `invalid_action` 400, `invalid_budget` 400, `confirm_zero_required` 400,
  *   `alias_gone`, `project_gone`, `grant_gone`, `conflict_gone` and `memory_state_unavailable`
  *   404, `project_in_use` 409, `stale_revision` 412.
@@ -74,6 +76,7 @@ export const OwnerApiErrorCodeSchema = z.enum([
 	"client_not_found",
 	"client_removal_blocked",
 	"client_changed",
+	"blob_gc_report_changed",
 	"oauth_cleanup_unavailable",
 	"invalid_action",
 	"invalid_budget",
