@@ -9,6 +9,7 @@ import { BlobGcService } from "@worker/application/blob-gc";
 import type { BlobStore } from "@worker/application/blobs";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { SqliteBlobGcStore } from "@worker/infrastructure/sqlite/blob-gc";
+import { seedCurrentFiles } from "@worker/test-fixtures/blob-gc";
 import {
 	captureTextStoreState,
 	seedLiveTextState,
@@ -457,10 +458,13 @@ describe("native blob publication", () => {
 		const objectStore = {
 			list: async () => ({ objects: [], cursor: null }),
 			delete: deleteObjects,
+			readGuard: async () => null,
+			writeGuard: async () => undefined,
 		};
 		await withTextStore(
 			async (fixture) => {
 				try {
+					seedCurrentFiles(fixture.storage, 1);
 					const repository = new SqliteBlobGcStore(fixture.storage);
 					const candidate = [{ hash: payload_hash, size: 4 }];
 					await repository.start();
@@ -543,6 +547,7 @@ describe("native blob publication", () => {
 		const capability = blobStore({ hash: payload_hash, size: 4 });
 		await withTextStore(
 			async (fixture) => {
+				seedCurrentFiles(fixture.storage, 1);
 				const gc = new SqliteBlobGcStore(fixture.storage);
 				capability.head = async () => {
 					const candidate = [{ hash: payload_hash, size: 4 }];
@@ -591,13 +596,82 @@ describe("native blob publication", () => {
 					failure: { kind: "blob_gc_in_progress", retry_after_seconds: 1 },
 				});
 				expect(
-					fixture.storage.sql.exec("SELECT path FROM files").toArray(),
+					fixture.storage.sql
+						.exec("SELECT path FROM files WHERE kind='blob'")
+						.toArray(),
 				).toEqual([]);
 			},
 			undefined,
 			capability,
 		);
 	});
+
+	it.each([
+		["before the bucket read", false],
+		["during the bucket read", true],
+	])(
+		"never publishes a content whose removal has an unknown result, held %s",
+		async (_name, late) => {
+			const payload_hash = "9".repeat(64);
+			const capability = blobStore({ hash: payload_hash, size: 4 });
+			await withTextStore(
+				async (fixture) => {
+					/** Hold the content as a stalled delete request does. */
+					const hold = () =>
+						fixture.storage.sql.exec(
+							"INSERT INTO meta(key,value) VALUES (?, '1')",
+							`blob_gc_held:${payload_hash}`,
+						);
+					if (late)
+						capability.head = async () => {
+							hold();
+							return { hash: payload_hash, size: 4 };
+						};
+					else hold();
+					const intent = {
+						op: "put" as const,
+						epoch: TEXT_FIXTURE_EPOCH,
+						paths: ["attachments/again.pdf"],
+						precondition: { kind: "absent" as const },
+						payload_hash,
+						size: 4,
+					};
+					const lease = await fixture.store.beginMutation(
+						TEXT_FIXTURE_CONTEXT,
+						intent,
+						"rest",
+					);
+					if (!lease.ok)
+						throw new Error(`Reserve failed: ${lease.failure.kind}`);
+					const ticket = await fixture.admissions.authorize(
+						TEXT_FIXTURE_CONTEXT,
+						intent,
+						"rest",
+						lease.lease.admission_id,
+					);
+					if (!ticket.ok)
+						throw new Error(`Authorize failed: ${ticket.failure.kind}`);
+					// No mark exists and the generation did not change: only the hold refuses.
+					expect(
+						await fixture.store.commitBlob(
+							TEXT_FIXTURE_CONTEXT,
+							intent,
+							ticket.ticket.id,
+							"rest",
+						),
+					).toMatchObject({
+						ok: false,
+						failure: { kind: "blob_gc_in_progress", retry_after_seconds: 300 },
+					});
+					expect(
+						fixture.storage.sql.exec("SELECT path FROM files").toArray(),
+					).toEqual([]);
+				},
+				undefined,
+				capability,
+			);
+		},
+	);
 
 	it("rejects a key that does not own the active ticket before R2 access", async () => {
 		const payload_hash = "1".repeat(64);

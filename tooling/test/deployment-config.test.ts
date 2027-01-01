@@ -94,6 +94,9 @@ describe("production Worker configuration", () => {
 		expect(productionConfig.vars).not.toHaveProperty("OWNER_SUBJECT");
 		// The automatic blob cleanup stays off in production until a review approves it.
 		expect(productionConfig.vars).not.toHaveProperty("BLOB_GC_AUTOMATIC");
+		expect(productionConfig.vars).not.toHaveProperty(
+			"BLOB_GC_SHARED_BUCKET_CONFIRMED",
+		);
 		const authVars = productionConfig.vars as Record<string, string>;
 		expect(new URL(authVars.ACCESS_TEAM_DOMAIN).protocol).toBe("https:");
 		expect(authVars.ACCESS_AUDIENCE.length).toBeGreaterThan(0);

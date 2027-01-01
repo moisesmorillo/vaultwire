@@ -249,9 +249,12 @@ export function blobGc(): OwnerApiBlobGc {
 				freed_count: 7,
 				freed_bytes: 3_400_000,
 			},
-			automatic: { enabled: false, next_at: null },
+			automatic: { enabled: false, confirmed: false, next_at: null },
 			retry: null,
 			stopped: null,
+			report: null,
+			refusal: null,
+			held_count: 0,
 		},
 		usage: {
 			database: { bytes: 412_000_000, limit_bytes: 9_000_000_000 },

@@ -37,4 +37,28 @@ describe("R2 blob-GC namespace", () => {
 
 		expect(remove).toHaveBeenCalledWith(hashes.map((hash) => `blobs/${hash}`));
 	});
+	it("keeps the rollback guard in one service object outside the attachment prefix", async () => {
+		const stored = new Map<string, string>();
+		const bucket = {
+			get: vi.fn(async (key: string) => {
+				const text = stored.get(key);
+				return text === undefined ? null : { text: async () => text };
+			}),
+			put: vi.fn(async (key: string, text: string) => {
+				stored.set(key, text);
+			}),
+		} as unknown as R2Bucket;
+		const store = new R2BlobGcStore(bucket);
+		expect(await store.readGuard()).toBeNull();
+		await store.writeGuard({ epoch: "e".repeat(32), headSeq: 12 });
+		expect([...stored.keys()]).toEqual(["service/cleanup-guard.json"]);
+		expect(await store.readGuard()).toEqual({
+			epoch: "e".repeat(32),
+			headSeq: 12,
+		});
+		// A guard that does not decode is not an absent guard: the read fails.
+		for (const text of ["{", "{}", '{"epoch":"x","head_seq":-1}'])
+			stored.set("service/cleanup-guard.json", text);
+		await expect(store.readGuard()).rejects.toThrow();
+	});
 });

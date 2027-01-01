@@ -59,19 +59,48 @@ describe("blob garbage collection contracts", () => {
 				freed_count: 24,
 				freed_bytes: 1_280,
 			},
-			automatic: { enabled: true, next_at: 1_800_086_400_000 },
+			automatic: {
+				enabled: true,
+				confirmed: true,
+				next_at: 1_800_086_400_000,
+			},
 			retry: { failures: 3, next_at: 1_800_000_240_000 },
 			stopped: { continue_at: 1_800_003_600_000 },
+			report: { at: 1_800_000_000_000, count: 4, bytes: 90, listed: 300 },
+			refusal: {
+				kind: "too_many",
+				at: 1_800_000_000_000,
+				count: 300,
+				listed: 300,
+			},
+			held_count: 2,
 		};
 		expect(BlobGcCleanupSchema.parse(cleanup)).toEqual(cleanup);
 		const never = {
 			run: null,
 			last: null,
-			automatic: { enabled: false, next_at: null },
+			automatic: { enabled: false, confirmed: false, next_at: null },
 			retry: null,
 			stopped: null,
+			report: null,
+			refusal: null,
+			held_count: 0,
 		};
 		expect(BlobGcCleanupSchema.parse(never)).toEqual(never);
+		// A refusal has one of the three kinds that the service gives.
+		for (const kind of ["too_many", "few_files", "database_restored"])
+			expect(
+				BlobGcCleanupSchema.safeParse({
+					...never,
+					refusal: { kind, at: 1, count: 2, listed: 3 },
+				}).success,
+			).toBe(true);
+		expect(
+			BlobGcCleanupSchema.safeParse({
+				...never,
+				refusal: { kind: "other", at: 1, count: 2, listed: 3 },
+			}).success,
+		).toBe(false);
 		// A retry at the limit and a stop of unknown age have no time.
 		expect(
 			BlobGcCleanupSchema.safeParse({
@@ -148,9 +177,12 @@ describe("blob garbage collection contracts", () => {
 			cleanup: {
 				run: null,
 				last: null,
-				automatic: { enabled: false, next_at: null },
+				automatic: { enabled: false, confirmed: false, next_at: null },
 				retry: null,
 				stopped: null,
+				report: null,
+				refusal: null,
+				held_count: 0,
 			},
 			usage: {
 				database: { bytes: 1, limit_bytes: 2 },
@@ -163,5 +195,37 @@ describe("blob garbage collection contracts", () => {
 		expect(OwnerApiBlobGcSchema.safeParse({ ...full, more: 1 }).success).toBe(
 			false,
 		);
+	});
+
+	it("lets the owner body have no preview when the service could not list the files", () => {
+		const body = {
+			preview: null,
+			status: {
+				phase: "deleting" as const,
+				marked_count: 3,
+				marked_bytes: 9,
+				delete_state: "unknown" as const,
+				failure: "blob_gc_unavailable" as const,
+			},
+		};
+		expect(OwnerApiBlobGcSchema.parse(body)).toEqual(body);
+	});
+
+	it("lets a cleanup request carry the numbers that the owner confirmed, or accept the database, and only one of them", () => {
+		expect(
+			OwnerApiBlobGcRequestSchema.parse({ confirm: { count: 3, bytes: 9 } }),
+		).toEqual({ confirm: { count: 3, bytes: 9 } });
+		expect(
+			OwnerApiBlobGcRequestSchema.parse({ accept_database: true }),
+		).toEqual({ accept_database: true });
+		for (const body of [
+			{ confirm: { count: 3 } },
+			{ confirm: { count: -1, bytes: 9 } },
+			{ accept_database: false },
+			{ continue: true, confirm: { count: 3, bytes: 9 } },
+			{ continue: true, accept_database: true },
+			{ accept_database: true, confirm: { count: 3, bytes: 9 } },
+		])
+			expect(OwnerApiBlobGcRequestSchema.safeParse(body).success).toBe(false);
 	});
 });
