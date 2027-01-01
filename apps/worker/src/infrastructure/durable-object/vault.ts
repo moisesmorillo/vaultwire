@@ -89,6 +89,7 @@ import {
 } from "@vaultwire/protocol";
 import { AdmissionDenied } from "@worker/application/admission";
 import { BlobGcService } from "@worker/application/blob-gc";
+import { BLOB_GC_HELD_RETRY_SECONDS } from "@worker/application/blob-gc-guard";
 import { PackedExportService } from "@worker/application/export";
 import { FileOperationDenied } from "@worker/application/files";
 import {
@@ -305,7 +306,7 @@ export class Vault extends DurableObject<Env> {
 	private readonly packedExportService: PackedExportService;
 	/** Marks unreachable blobs before bounded R2 deletion and publication-fence changes. */
 	private readonly blobGcService: BlobGcService;
-	/** Cleanup facts of the blob collection, in the SQLite store. */
+	/** Cleanup facts, automatic plan and retry state of the blob collection, in SQLite. */
 	private readonly blobGcStore: SqliteBlobGcStore;
 	/** Reader of the backups that the storage still keeps. */
 	private readonly storageUseStore: SqliteStorageUse;
@@ -478,15 +479,17 @@ export class Vault extends DurableObject<Env> {
 				now: Date.now,
 				blobStore: new R2BlobStore(env.R2_BUCKET),
 				admissions: this.admissionAuthority,
+				blobHolds: this.blobGcService.holds,
 			},
 		);
 	}
 
 	/**
 	 * Run one retention ({@link runRetentionBatch}), export, blob-GC, memory reconcile and memory
-	 * index batch, then schedule continuation or the next nightly cycle. The alarm starts no
-	 * blob-GC run. It only continues a run that the owner started, and only in the configured
-	 * Vault object ({@link continueBlobGc}). The memory index batch
+	 * index batch, then schedule continuation or the next nightly cycle. The blob-GC step
+	 * ({@link continueBlobGc}) runs only in the configured Vault object. It starts the automatic
+	 * cleanup only while the deployment enables it, and it waits longer after each failed step.
+	 * The memory index batch
 	 * runs last, so it never delays the other work. Its next time ({@link MemoryIndexSchedule}) can bring the alarm earlier: at
 	 * least one second from now, or 60 seconds after a failed call. An event that runs while a
 	 * batch waits, such as a capture, can request its own alarm. The schedule never delays that
@@ -498,14 +501,15 @@ export class Vault extends DurableObject<Env> {
 		try {
 			const retentionMore = this.runRetentionBatch(now);
 			const exportsPending = await this.packedExportService.runBatch(now);
-			const gcMore = await this.continueBlobGc();
+			const gcNext = await this.continueBlobGc(now);
 			const memoryMore = this.mutationCoordinator.reconcileMemoryBatch();
 			const indexDue = await this.runMemoryIndexBatch();
-			const next = exportsPending
+			const other = exportsPending
 				? now + EXPORT_CONTINUATION_MS
-				: retentionMore || gcMore || memoryMore
+				: retentionMore || memoryMore
 					? now + RETENTION_CONTINUATION_MS
 					: nextRetentionNightly(now);
+			const next = gcNext === null ? other : Math.min(other, gcNext);
 			await this.scheduleAlarmBy(
 				indexDue === null ? next : Math.min(next, indexDue),
 			);
@@ -640,19 +644,72 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Continue a blob-GC run from the alarm by one bounded batch, and tell if the run needs
-	 * another alarm. It starts no run. An object that is not the configured one runs no batch
-	 * and gives `false`. It logs the refusal only when it holds a run, so an idle object stays
-	 * quiet.
+	 * Tell if the deployment has the switch of the automatic cleanup on: the Worker variable
+	 * `BLOB_GC_AUTOMATIC` equals `"on"`. Any other value, or absence, means off. The switch
+	 * alone starts nothing ({@link automaticBlobGcAllowed}).
 	 */
-	private async continueBlobGc(): Promise<boolean> {
+	private automaticBlobGcEnabled(): boolean {
+		return this.env.BLOB_GC_AUTOMATIC === "on";
+	}
+
+	/**
+	 * Tell if the deployment confirms that no other vault and no earlier `Vault` object keeps
+	 * files in the blob bucket: `BLOB_GC_SHARED_BUCKET_CONFIRMED` equals `"yes"`. This object
+	 * knows only its own references, so it cannot check that itself.
+	 */
+	private sharedBucketConfirmed(): boolean {
+		return this.env.BLOB_GC_SHARED_BUCKET_CONFIRMED === "yes";
+	}
+
+	/** Tell if the service may start a cleanup by itself: the switch and the confirmation. */
+	private automaticBlobGcAllowed(): boolean {
+		return this.automaticBlobGcEnabled() && this.sharedBucketConfirmed();
+	}
+
+	/**
+	 * Do the blob-GC work of one alarm, and give the time at which this work needs the next
+	 * alarm, or `null` when it needs none.
+	 *
+	 * An object that is not the configured one does nothing and gives `null`. It logs the
+	 * refusal only when it holds a run, so an idle object stays quiet. In the configured object:
+	 *
+	 * 1. The two settings are read first. Without the confirmation of the bucket
+	 *    ({@link sharedBucketConfirmed}), no cleanup runs: the planned time is removed, each
+	 *    active run ends before its next step with no more removal, also a run of the owner,
+	 *    and no batch runs. With the confirmation and the switch, the automatic cleanup starts
+	 *    when its planned time came. With the confirmation and no switch, the planned time is
+	 *    removed and an automatic run ends, and a run of the owner goes on. With the
+	 *    confirmation and while no run is active, the guard in the bucket follows the database
+	 *    (`BlobGcService.observeDatabase`). Without the confirmation, the alarm writes no
+	 *    guard state.
+	 * 2. A run with an open or unknown delete state gets no batch.
+	 * 3. After a failed step, the batch waits for the retry time of the store. At the retry
+	 *    limit the alarm stops its tries: the result is `null`.
+	 * 4. One bounded batch runs. A run with more work asks for the continuation interval, or
+	 *    for its retry time after a failure.
+	 */
+	private async continueBlobGc(now: number): Promise<number | null> {
 		if (!this.isConfiguredVault()) {
 			if ((await this.blobGcService.status()).phase !== "idle")
 				console.warn(BLOB_GC_REFUSED_LOG);
-			return false;
+			return null;
 		}
+		const confirmed = this.sharedBucketConfirmed();
+		if (this.automaticBlobGcAllowed())
+			await this.blobGcStore.startAutomatic(now, nextRetentionNightly(now));
+		else await this.blobGcStore.stopAutomatic(!confirmed);
+		const before = await this.blobGcService.status();
+		// Without the confirmation nothing can delete, so the alarm writes no guard state.
+		if (!confirmed) return null;
+		if (before.phase === "idle") await this.blobGcService.observeDatabase();
+		if (before.phase === "idle" || before.delete_state !== "idle") return null;
+		const waiting = await this.blobGcStore.retry();
+		if (waiting !== null && (waiting.next_at === null || now < waiting.next_at))
+			return waiting.next_at;
 		const status = await this.blobGcService.collectBatch();
-		return status.phase !== "idle" && status.delete_state === "idle";
+		if (status.phase === "idle" || status.delete_state !== "idle") return null;
+		const retry = await this.blobGcStore.retry();
+		return retry === null ? now + RETENTION_CONTINUATION_MS : retry.next_at;
 	}
 
 	/**
@@ -679,31 +736,72 @@ export class Vault extends DurableObject<Env> {
 
 	/**
 	 * Start or continue one explicitly confirmed collection batch and request its next alarm. An
-	 * earlier pending alarm, such as one for the memory index, stays. `null` for another subject
+	 * earlier pending alarm, such as one for the memory index, stays. After a failed step the
+	 * alarm request uses the retry time of the store, and at the retry limit it asks for none.
+	 * When the delete state is `unknown` for at least the wait of the store, this request
+	 * releases the claim, and the batch sends the delete of the same marked hashes again.
+	 * `null` for another subject
 	 * and in an object that is not the configured one, which starts and continues nothing.
 	 *
 	 * With `continueOnly`, the request never starts a run: it advances an active run by one
 	 * batch, and when no run is active it changes nothing and gives the idle status. So a
 	 * request for the next step of a run that ended in the meantime removes nothing.
+	 *
+	 * `confirm` holds the count and the bytes of the unused files that the owner confirmed. A
+	 * run that selects more than the safety limit removes files only with the exact numbers.
+	 *
+	 * Without the confirmation of the bucket ({@link sharedBucketConfirmed}), the request starts
+	 * and continues nothing, releases no claim, and gives the current status. The cleanup facts
+	 * tell the owner why.
 	 */
 	async collectBlobGcBatch(
 		ownerSubject: string,
 		continueOnly = false,
+		confirm?: BlobGcPreview,
 	): Promise<BlobGcStatus | null> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
 		if (!this.blobGcAllowed()) return null;
+		if (!this.sharedBucketConfirmed()) return this.blobGcService.status();
+		// Only this request of the owner releases the claim of an unknown delete state.
+		await this.blobGcStore.releaseUnknownClaim(Date.now());
 		const status = continueOnly
 			? await this.blobGcService.collectBatch()
-			: await this.blobGcService.startBatch();
-		if (status.phase !== "idle" && status.delete_state === "idle")
-			await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
+			: await this.blobGcService.startBatch(confirm);
+		if (status.phase !== "idle" && status.delete_state === "idle") {
+			const retry = await this.blobGcStore.retry();
+			if (retry === null)
+				await this.requestAlarmWithin(RETENTION_CONTINUATION_MS);
+			else if (retry.next_at !== null)
+				await this.requestAlarmWithin(
+					Math.max(RETENTION_CONTINUATION_MS, retry.next_at - Date.now()),
+				);
+		}
 		return status;
+	}
+
+	/**
+	 * Accept the current database for the cleanup on a request of the owner, after the guard in
+	 * the bucket refused it or did not decode. It moves the guard to the current database,
+	 * clears its latch and starts no run. `null` for another subject and in an object that is
+	 * not the configured one.
+	 */
+	async acceptBlobGcDatabase(
+		ownerSubject: string,
+	): Promise<BlobGcStatus | null> {
+		if (!this.isConfiguredOwner(ownerSubject)) return null;
+		await this.initialization;
+		if (!this.blobGcAllowed()) return null;
+		return this.blobGcService.acceptDatabase();
 	}
 
 	/**
 	 * Give the verified owner the cleanup facts and what uses the storage. Gives `null` to
 	 * another subject. The read changes no row.
+	 *
+	 * The refusal of a database and the held contents come from the guard in the bucket, which
+	 * this instance reads one time. When the bucket cannot give the guard, the held count is
+	 * `null`.
 	 *
 	 * The storage use is a kept measurement ({@link storageUse}), so it can be some minutes old.
 	 */
@@ -712,9 +810,39 @@ export class Vault extends DurableObject<Env> {
 	): Promise<{ cleanup: BlobGcCleanup; usage: StorageUsage } | null> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
+		const cleanup = await this.blobGcStore.cleanup(
+			this.automaticBlobGcEnabled(),
+			this.sharedBucketConfirmed(),
+		);
+		const guard = await this.blobGcService.guardFacts();
+		const now = Date.now();
+		/**
+		 * The refusal that the guard gives, which a restore of the database cannot remove.
+		 * `count` is the count of held contents for the refusal of full holds, and else 0.
+		 */
+		const refused = (
+			kind: "guard_invalid" | "database_restored" | "holds_full",
+			at: number,
+			count = 0,
+		) => ({ kind, at, count, listed: 0 });
 		return {
-			cleanup: await this.blobGcStore.cleanup(),
-			usage: this.storageUse(Date.now()),
+			cleanup: {
+				...cleanup,
+				refusal:
+					guard === null
+						? cleanup.refusal
+						: guard.invalid
+							? refused("guard_invalid", now)
+							: guard.latchedAt !== null
+								? refused("database_restored", guard.latchedAt)
+								: guard.full
+									? refused("holds_full", now, guard.heldCount ?? 0)
+									: cleanup.refusal,
+				held: guard?.held ?? [],
+				held_count: guard?.heldCount ?? null,
+				held_all_until: guard?.holdAllUntil ?? null,
+			},
+			usage: this.storageUse(now),
 		};
 	}
 
@@ -1867,6 +1995,11 @@ export class Vault extends DurableObject<Env> {
 	 * authority call. After the replay and the ticket check, the write gate of the upload runs
 	 * before any bytes reach storage: the MCP gate of `guideTokens`, or on `rest` the stored gate
 	 * of the signed upload grant `uploadGrant` (see {@link Vault.blobGuideGate}).
+	 *
+	 * A new upload of a content that the cleanup guard holds gets `blob_gc_in_progress` here,
+	 * so the client sends no bytes for a refusal. The check reads the guard state in memory. It
+	 * makes one bucket read in the life of this instance, and `blob_storage_unavailable` when
+	 * that read fails.
 	 */
 	async authorizeBlob(
 		context: AuthorizationContext,
@@ -1884,7 +2017,7 @@ export class Vault extends DurableObject<Env> {
 			uploadGrant,
 		);
 		if (!gate.ok) return gate;
-		return this.mutationCoordinator.authorizeBlob(
+		const authorized = await this.mutationCoordinator.authorizeBlob(
 			context,
 			intent,
 			admissionId,
@@ -1892,6 +2025,35 @@ export class Vault extends DurableObject<Env> {
 			key,
 			gate.gate,
 		);
+		// A receipt replay and a refusal go back as they are. A new upload of a content that the
+		// cleanup guard holds is refused here, before the client sends its bytes.
+		if (
+			!authorized.ok ||
+			"response" in authorized ||
+			intent.op !== "put" ||
+			!("payload_hash" in intent) ||
+			typeof intent.payload_hash !== "string"
+		)
+			return authorized;
+		const holds = this.blobGcService.holds;
+		try {
+			// The guard state is in memory after the first read of this instance.
+			await holds.ready();
+		} catch {
+			return {
+				ok: false,
+				failure: { kind: "blob_storage_unavailable", retry_after_seconds: 1 },
+			};
+		}
+		return holds.held(intent.payload_hash)
+			? {
+					ok: false,
+					failure: {
+						kind: "blob_gc_in_progress",
+						retry_after_seconds: BLOB_GC_HELD_RETRY_SECONDS,
+					},
+				}
+			: authorized;
 	}
 
 	/**

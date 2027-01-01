@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.1](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.9.0...vaultwire-v1.9.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **plugin:** give the 44 px touch target to each device with a coarse pointer (OAB-127.18) ([4115c07](https://github.com/moisesmorillo/vaultwire/commit/4115c071eba98feb415b3b15a112fcc55d097996))
+
 ## [1.9.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-v1.8.0...vaultwire-v1.9.0) (2026-12-31)
 
 

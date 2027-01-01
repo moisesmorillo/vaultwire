@@ -1,5 +1,20 @@
 import { z } from "zod";
 
+/**
+ * The safety limits of a cleanup run. The service enforces them and the console shows them.
+ * - `maxCount`: a run that selects more unused files removes nothing.
+ * - `shareFloor` and `shareDivisor`: a run that selects more than `shareFloor` files, and more
+ *   than one part in `shareDivisor` of the listed files, removes nothing.
+ * - `nightCap`: the most files that one automatic run removes. The next night removes more.
+ * Only a run of the owner with the exact confirmed numbers passes the first two limits.
+ */
+export const BLOB_GC_LIMITS = {
+	maxCount: 500,
+	shareDivisor: 5,
+	shareFloor: 25,
+	nightCap: 200,
+} as const;
+
 /** Canonical count and byte total for objects that current references do not protect. */
 export const BlobGcPreviewSchema = z
 	.object({
@@ -46,9 +61,39 @@ const CleanupAmountSchema = z.number().int().nonnegative().safe();
  *
  * - `run` is `null` while no cleanup runs. During a run, `freed_count` and `freed_bytes` are the
  *   files that this run removed so far.
- * - `last` is the last cleanup that ended, or `null` when the service recorded none.
- *
- * Only the owner starts a cleanup. The service starts none by itself.
+ * - `last` is the last cleanup that ended, or `null` when the service recorded none. An
+ *   automatic run that removed nothing does not replace it.
+ * - `automatic.enabled` tells if the deployment lets the service start a cleanup each night.
+ *   `automatic.next_at` is the time of the next automatic start, or `null` when none is planned.
+ * - `retry` is `null` while the last step of a run did not fail. After a failure, `failures` is
+ *   the count of failed steps in sequence, and `next_at` is the time of the next try of the
+ *   service. `next_at` is `null` when the service stopped its tries at the limit. Then only a
+ *   request of the owner tries again.
+ * - `stopped` is `null` except while the delete state is `unknown`. `continue_at` is the time
+ *   from which a request of the owner continues the cleanup, or `null` when the service does
+ *   not know when the state started.
+ * - `automatic.confirmed` tells if the deployment also confirms that no other vault keeps files
+ *   in the same storage. Without it, the service starts no cleanup by itself.
+ * - `report` is the result of the first automatic run after the switch came on. That run
+ *   removes nothing: `count` and `bytes` are the files that it would remove, of `listed` files
+ *   in the storage. `null` before that run and while the switch is off.
+ * - `refusal` is `null` unless the last run ended before a removal because a safety rule
+ *   refused it. `count` is the count of files that the run selected, of `listed` files in the
+ *   storage. `too_many`: more than the service removes without the exact numbers that the owner
+ *   confirmed. `few_files`: the vault has no file, or almost none, and the storage has files.
+ *   `database_restored`: the database does not continue the history that an earlier cleanup
+ *   saw, and each run is refused until the owner accepts the database. `guard_invalid`: the
+ *   guard of the cleanup in the storage does not decode, and each run and each upload of an
+ *   attachment is refused until the owner accepts the database.
+ * - `held` lists the file contents that the service refuses as an upload, because a removal
+ *   request for them has an unknown result. `release_at` is the earliest time at which the
+ *   refusal of a content ends: 24 hours after its last removal request or unknown result. The
+ *   list has at most 200 entries, in the order of `release_at`. `held_count` is the count of
+ *   all of them, or `null` when the service cannot read the guard now. `held_all_until` is the
+ *   time until which the service refuses each attachment upload, after the owner replaced a
+ *   guard that did not decode, or `null`.
+ * - The refusal kind `holds_full` says that the held contents are at the limit of the service.
+ *   No cleanup runs until some of them end. Its `count` is the count of the held contents.
  */
 export const BlobGcCleanupSchema = z
 	.object({
@@ -67,8 +112,71 @@ export const BlobGcCleanupSchema = z
 			})
 			.strict()
 			.nullable(),
+		automatic: z
+			.object({
+				enabled: z.boolean(),
+				confirmed: z.boolean(),
+				next_at: CleanupTimeSchema.nullable(),
+			})
+			.strict(),
+		retry: z
+			.object({
+				failures: z.number().int().positive().safe(),
+				next_at: CleanupTimeSchema.nullable(),
+			})
+			.strict()
+			.nullable(),
+		stopped: z
+			.object({ continue_at: CleanupTimeSchema.nullable() })
+			.strict()
+			.nullable(),
+		report: z
+			.object({
+				at: CleanupTimeSchema,
+				count: CleanupAmountSchema,
+				bytes: CleanupAmountSchema,
+				listed: CleanupAmountSchema,
+			})
+			.strict()
+			.nullable(),
+		refusal: z
+			.object({
+				kind: z.enum([
+					"too_many",
+					"few_files",
+					"database_restored",
+					"guard_invalid",
+					"holds_full",
+				]),
+				at: CleanupTimeSchema,
+				count: CleanupAmountSchema,
+				listed: CleanupAmountSchema,
+			})
+			.strict()
+			.nullable(),
+		held: z
+			.array(
+				z
+					.object({
+						hash: z.string().regex(/^[0-9a-f]{64}$/),
+						release_at: CleanupTimeSchema,
+					})
+					.strict(),
+			)
+			.max(200),
+		held_count: CleanupAmountSchema.nullable(),
+		held_all_until: CleanupTimeSchema.nullable(),
 	})
 	.strict();
+
+/**
+ * The part of {@link BlobGcCleanupSchema} that a run records: the active run and the last
+ * cleanup that ended. The other parts come from the control state of the service.
+ */
+export const BlobGcCleanupTotalsSchema = BlobGcCleanupSchema.pick({
+	run: true,
+	last: true,
+}).strict();
 
 /**
  * What uses the storage of the vault, in bytes. A `null` size means that the service could not
@@ -117,7 +225,9 @@ export type BlobGcOperationFailure = z.infer<
 >;
 /** Validated durable collection phase and mark measurement. */
 export type BlobGcStatus = z.infer<typeof BlobGcStatusSchema>;
-/** Validated facts of the active and of the last cleanup. */
+/** Validated run totals of the active and of the last cleanup. */
+export type BlobGcCleanupTotals = z.infer<typeof BlobGcCleanupTotalsSchema>;
+/** Validated facts of the active, the last and the automatic cleanup, and of its retries. */
 export type BlobGcCleanup = z.infer<typeof BlobGcCleanupSchema>;
 /** Validated storage use with the limits of the server. */
 export type StorageUsage = z.infer<typeof StorageUsageSchema>;

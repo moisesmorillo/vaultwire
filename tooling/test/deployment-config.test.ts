@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { EXPORT_SCHEDULE } from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
 
 /** Raw production configuration text, used to reject local fixture strings in the deployed settings. */
@@ -91,6 +92,11 @@ describe("production Worker configuration", () => {
 			MEMORY_ENABLED: "true",
 		});
 		expect(productionConfig.vars).not.toHaveProperty("OWNER_SUBJECT");
+		// The automatic blob cleanup stays off in production until a review approves it.
+		expect(productionConfig.vars).not.toHaveProperty("BLOB_GC_AUTOMATIC");
+		expect(productionConfig.vars).not.toHaveProperty(
+			"BLOB_GC_SHARED_BUCKET_CONFIRMED",
+		);
 		const authVars = productionConfig.vars as Record<string, string>;
 		expect(new URL(authVars.ACCESS_TEAM_DOMAIN).protocol).toBe("https:");
 		expect(authVars.ACCESS_AUDIENCE.length).toBeGreaterThan(0);
@@ -101,7 +107,24 @@ describe("production Worker configuration", () => {
 		expect(productionConfigText).not.toContain("custom_domain");
 	});
 
-	it("binds the Vault, OAuth KV, blob and backup R2 buckets, and hourly Cron", () => {
+	it("has in each Wrangler configuration with a trigger the Cron of the export schedule", () => {
+		// The Worker starts an export only in the UTC hours of `EXPORT_SCHEDULE`. A trigger with
+		// another hour step would fire at hours that start nothing, or miss hours of the schedule.
+		expect(EXPORT_SCHEDULE.intervalHours).toBe(3);
+		const cron = `0 */${EXPORT_SCHEDULE.intervalHours} * * *`;
+		for (const name of ["wrangler.jsonc", "wrangler.production.jsonc"]) {
+			const text = readFileSync(
+				new URL(`../../apps/worker/${name}`, import.meta.url),
+				"utf8",
+			);
+			const crons = /"triggers":\s*\{\s*"crons":\s*(\[[^\]]*\])/.exec(
+				text,
+			)?.[1];
+			expect(JSON.parse(crons ?? "null"), name).toEqual([cron]);
+		}
+	});
+
+	it("binds the Vault, OAuth KV, blob and backup R2 buckets", () => {
 		const config = productionConfig as {
 			durable_objects?: { bindings?: Array<Record<string, unknown>> };
 			kv_namespaces?: Array<Record<string, unknown>>;
@@ -125,7 +148,6 @@ describe("production Worker configuration", () => {
 			{ binding: "R2_BUCKET", bucket_name: "vaultwire-blobs" },
 			{ binding: "BACKUP_BUCKET", bucket_name: "vaultwire-backups" },
 		]);
-		expect(config.triggers?.crons).toEqual(["0 * * * *"]);
 		expect(config.migrations).toEqual([
 			{
 				tag: "vaultwire-transfer-v1",

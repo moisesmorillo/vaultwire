@@ -1,5 +1,14 @@
 import type { BlobGcPreview, BlobGcStatus } from "@vaultwire/protocol";
 import { BlobGcPreviewSchema, BlobGcStatusSchema } from "@vaultwire/protocol";
+import {
+	BlobGcGuard,
+	type BlobGcGuardFacts,
+	type BlobGcGuardStore,
+	type BlobGcPosition,
+	type BlobHolds,
+} from "@worker/application/blob-gc-guard";
+
+export type { BlobGcPosition } from "@worker/application/blob-gc-guard";
 
 /** Maximum R2 pages read during one owner preview. */
 export const BLOB_GC_MAX_LIST_PAGES = 32;
@@ -16,12 +25,30 @@ export interface BlobGcObject {
 	size: number;
 }
 
-/** Read-only R2 inventory and destructive delete operations limited to blob objects. */
-export interface BlobGcObjectStore {
-	/** Return one bounded page of `blobs/` objects, never backups. */
+/** One object of the inventory with the time at which the bucket received it. */
+export interface BlobGcListedObject extends BlobGcObject {
+	/** Upload time that the bucket reports, in Unix milliseconds. */
+	uploadedAt: number;
+}
+
+/**
+ * Age in milliseconds below which the cleanup never selects an object. A new upload reaches the
+ * bucket before its reference reaches SQLite, so a new object can have no reference yet.
+ */
+export const BLOB_GC_GRACE_MS = 86_400_000;
+
+/** Longest time in milliseconds between two guard checks of a cleanup that does not run. */
+const BLOB_GC_GUARD_CHECK_MS = 600_000;
+
+/**
+ * Read-only R2 inventory and destructive delete operations limited to blob objects, and the
+ * guard object of the cleanup, which lives in the same bucket outside the blob prefix.
+ */
+export interface BlobGcObjectStore extends BlobGcGuardStore {
+	/** Return one bounded page of `blobs/` objects with their upload times, never backups. */
 	list(
 		cursor: string | null,
-	): Promise<{ objects: readonly BlobGcObject[]; cursor: string | null }>;
+	): Promise<{ objects: readonly BlobGcListedObject[]; cursor: string | null }>;
 	/** Delete exact content-addressed hashes from `blobs/`. */
 	delete(hashes: readonly string[]): Promise<void>;
 }
@@ -30,26 +57,45 @@ export interface BlobGcObjectStore {
 export interface BlobGcRepository {
 	/** Count listed objects with no live, retained, or active-export reference. */
 	preview(objects: readonly BlobGcObject[]): Promise<BlobGcPreview>;
-	/** Start a confirmed inventory only when no earlier run is active. */
-	start(): Promise<void>;
+	/**
+	 * Start a confirmed inventory only when no earlier run is active. `confirm` holds the count
+	 * and the bytes of the unused files that the owner confirmed.
+	 */
+	start(confirm?: BlobGcPreview): Promise<void>;
+	/** Give the epoch, the head sequence and the identity of the head change row of the database. */
+	position(): Promise<BlobGcPosition>;
+	/** Give the identity of the change row at `seq`, or `null` when the database has none. */
+	changeIdentity(seq: number): Promise<string | null>;
+	/** End an active run without a removal, because the guard refuses the database. */
+	refuseRestored(): Promise<void>;
 	/** Return the durable run identity, phase, and current R2 cursor. */
 	runState(): Promise<{
 		runId: string | null;
 		phase: BlobGcStatus["phase"];
 		cursor: string | null;
 	}>;
-	/** Apply one inventory page only while its run, phase, and cursor remain current. */
+	/**
+	 * Apply one inventory page only while its run, phase, and cursor remain current. `listed` is
+	 * the count of each file of the page, new ones included. At the last page, the repository
+	 * applies the safety rules to the whole selection and can end the run without a removal.
+	 */
 	markAndAdvance(
 		runId: string,
 		cursor: string | null,
 		objects: readonly BlobGcObject[],
 		nextCursor: string | null,
+		listed: number,
 	): Promise<boolean>;
 	/** Record failure only if the inventory run and cursor still match. */
 	recordInventoryFailure(runId: string, cursor: string | null): Promise<void>;
-	/** Claim one durable delete batch without a timeout, or return null while another owner holds it. */
+	/**
+	 * Claim one durable delete batch without a timeout. In the transaction of the claim, check
+	 * each mark of the batch against the references again, remove the mark of an object in use,
+	 * and give only the objects without a reference. Return null, with no claim, while another
+	 * owner holds the claim or when this batch has no object to delete and other marks stay.
+	 */
 	claimDeleteBatch(owner: string): Promise<readonly BlobGcObject[] | null>;
-	/** Record a failure and release only the caller's claim after its R2 request settles. */
+	/** Record a failure and release only the caller's claim. */
 	recordFailure(owner?: string): Promise<void>;
 	/** Clear exact marks, clear settled failure state, and release the claim in one transaction. */
 	clear(objects: readonly BlobGcObject[], owner: string): Promise<void>;
@@ -69,13 +115,109 @@ export class BlobGcUnavailable extends Error {
 
 /** Coordinates bounded inventory, atomic marking, deletion, and visible retry state. */
 export class BlobGcService {
-	/** Bind the SQLite authority and namespace-limited object capability. */
+	/**
+	 * Bind the SQLite authority and namespace-limited object capability. `now` gives the Unix
+	 * time in milliseconds for the grace window of {@link BLOB_GC_GRACE_MS}.
+	 */
 	constructor(
 		private readonly repository: BlobGcRepository,
 		private readonly objects: BlobGcObjectStore,
-	) {}
+		private readonly now: () => number = () => Date.now(),
+	) {
+		this.guard = new BlobGcGuard(objects, now);
+	}
 
-	/** Scan bounded R2 pages and measure reclaimable bytes without changing marks. */
+	/** Time of the last guard check of {@link observeDatabase}, or `null` before the first. */
+	private observedAt: number | null = null;
+
+	/** The guard state in the bucket: the position, the latch and the holds. */
+	private readonly guard: BlobGcGuard;
+
+	/** The holds that the publication of an attachment must respect. */
+	get holds(): BlobHolds {
+		return this.guard;
+	}
+
+	/**
+	 * Compare the database with the guard in the bucket ({@link BlobGcGuard.check}), and tell if
+	 * a run may go on. When the guard refuses the database, it ends an active run without a
+	 * removal and gives `false`. The refusal is latched in the bucket, so it stays until the
+	 * owner accepts the database ({@link acceptDatabase}).
+	 *
+	 * @throws When the bucket cannot give or store the guard. The caller then removes nothing.
+	 */
+	private async databaseAccepted(): Promise<boolean> {
+		const accepted = await this.guard.check(
+			() => this.repository.position(),
+			(seq) => this.repository.changeIdentity(seq),
+		);
+		if (!accepted) await this.repository.refuseRestored();
+		return accepted;
+	}
+
+	/**
+	 * Give the guard facts for the owner: the latch, a guard that does not decode, and the held
+	 * contents. `null` when the bucket cannot give the guard now.
+	 */
+	async guardFacts(): Promise<BlobGcGuardFacts | null> {
+		try {
+			await this.guard.ready();
+			return this.guard.facts();
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * Check the guard in the bucket while no run is active, at most one time in
+	 * {@link BLOB_GC_GUARD_CHECK_MS}. So the guard follows the database between two cleanups,
+	 * and the screen shows a restored database before a run starts. A bucket failure changes
+	 * nothing: each run makes its own check.
+	 */
+	async observeDatabase(): Promise<void> {
+		const now = this.now();
+		if (
+			this.observedAt !== null &&
+			now - this.observedAt < BLOB_GC_GUARD_CHECK_MS
+		)
+			return;
+		this.observedAt = now;
+		try {
+			await this.databaseAccepted();
+		} catch {
+			// The next run checks the guard again and fails closed.
+		}
+	}
+
+	/**
+	 * Accept the current database on a request of the owner: move the guard to its position,
+	 * also when that position is lower, and clear the latch. It also replaces a guard that does
+	 * not decode. It starts no run.
+	 */
+	async acceptDatabase(): Promise<BlobGcStatus> {
+		await this.guard.accept(await this.repository.position());
+		return this.status();
+	}
+
+	/**
+	 * Keep only the objects that the bucket received at least {@link BLOB_GC_GRACE_MS} before
+	 * now. An object without a valid upload time counts as new. The preview and each run, of
+	 * the owner and automatic, use this one filter, so a new object is never selected.
+	 */
+	private settled(objects: readonly BlobGcListedObject[]): BlobGcObject[] {
+		const limit = this.now() - BLOB_GC_GRACE_MS;
+		return validateObjects(
+			objects.filter(
+				({ uploadedAt }) =>
+					Number.isSafeInteger(uploadedAt) && uploadedAt <= limit,
+			),
+		);
+	}
+
+	/**
+	 * Scan bounded R2 pages and measure reclaimable bytes without changing marks. It counts no
+	 * object inside the grace window.
+	 */
 	async preview(): Promise<BlobGcPreview> {
 		const total = { count: 0, bytes: 0 };
 		let cursor: string | null = null;
@@ -86,7 +228,7 @@ export class BlobGcService {
 		) {
 			const page = await this.objects.list(cursor);
 			const measured = await this.repository.preview(
-				validateObjects(page.objects),
+				this.settled(page.objects),
 			);
 			total.count += measured.count;
 			total.bytes += measured.bytes;
@@ -101,9 +243,14 @@ export class BlobGcService {
 		throw new BlobGcUnavailable();
 	}
 
-	/** Start one collection only after confirmation, then run its first bounded batch. */
-	async startBatch(): Promise<BlobGcStatus> {
-		await this.repository.start();
+	/**
+	 * Start one collection only after confirmation, then run its first bounded batch. `confirm`
+	 * holds the numbers that the owner confirmed. A database that the cleanup guard refuses
+	 * starts nothing.
+	 */
+	async startBatch(confirm?: BlobGcPreview): Promise<BlobGcStatus> {
+		if (!(await this.databaseAccepted())) return this.status();
+		await this.repository.start(confirm);
 		return this.collectBatch();
 	}
 
@@ -113,14 +260,17 @@ export class BlobGcService {
 		if (state.phase === "idle")
 			return BlobGcStatusSchema.parse(await this.repository.status());
 		try {
+			// Each step that can mark or delete checks the cleanup guard first.
+			if (!(await this.databaseAccepted())) return this.status();
 			if (state.phase === "marking") {
 				if (state.runId === null) throw new BlobGcUnavailable();
 				const page = await this.objects.list(state.cursor);
 				const applied = await this.repository.markAndAdvance(
 					state.runId,
 					state.cursor,
-					validateObjects(page.objects),
+					this.settled(page.objects),
 					validateCursor(page.cursor),
+					page.objects.length,
 				);
 				if (!applied)
 					return BlobGcStatusSchema.parse(await this.repository.status());
@@ -129,14 +279,26 @@ export class BlobGcService {
 				const claimed = await this.repository.claimDeleteBatch(owner);
 				if (claimed === null)
 					return BlobGcStatusSchema.parse(await this.repository.status());
+				// The hashes of a delete request that went to the bucket and did not settle yet.
+				let sent: readonly string[] | null = null;
 				try {
 					const marked = validateObjects(claimed);
 					if (marked.length === 0) await this.repository.finish(owner);
 					else {
-						await this.objects.delete(marked.map(({ hash }) => hash));
+						const hashes = marked.map(({ hash }) => hash);
+						// The hold is in the bucket before the request. Without it, no request goes out.
+						await this.guard.beforeDelete(hashes);
+						sent = hashes;
+						await this.objects.delete(hashes);
+						sent = null;
+						// When the bucket does not store this result, the holds stay. That is safe.
+						await this.guard.afterDelete(hashes, true).catch(() => undefined);
 						await this.repository.clear(marked, owner);
 					}
 				} catch {
+					// A rejection does not prove that the request has no effect later.
+					if (sent !== null)
+						await this.guard.afterDelete(sent, false).catch(() => undefined);
 					await this.repository.recordFailure(owner);
 				}
 			}

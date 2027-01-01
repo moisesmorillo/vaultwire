@@ -108,6 +108,7 @@ export {
 } from "@protocol/schemas/bases";
 export type {
 	BlobGcCleanup,
+	BlobGcCleanupTotals,
 	BlobGcFailure,
 	BlobGcOperationFailure,
 	BlobGcPreview,
@@ -115,7 +116,9 @@ export type {
 	StorageUsage,
 } from "@protocol/schemas/blob-gc";
 export {
+	BLOB_GC_LIMITS,
 	BlobGcCleanupSchema,
+	BlobGcCleanupTotalsSchema,
 	BlobGcFailureSchema,
 	BlobGcOperationFailureSchema,
 	BlobGcPreviewSchema,
@@ -526,6 +529,7 @@ export {
 	OwnerActivityQuerySchema,
 } from "@protocol/schemas/owner-activity";
 export {
+	EXPORT_SCHEDULE,
 	OWNER_API_CSRF_HEADER,
 	OWNER_API_PREFIX,
 	OWNER_API_REFUSALS_BEFORE_EFFECT_5XX,

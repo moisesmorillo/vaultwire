@@ -5,6 +5,7 @@ import type {
 	ExportOperationResult,
 } from "@vaultwire/protocol";
 import {
+	EXPORT_SCHEDULE,
 	ExportListPageRequestSchema,
 	ExportListPageSchema,
 	ExportOperationResultSchema,
@@ -41,13 +42,20 @@ export const EXPORT_STEP_OUTPUT_BYTES = 1 * 1024 * 1024;
 export const EXPORT_STEP_SOURCE_BYTES = 1 * 1024 * 1024;
 /** Maximum immutable source reads issued by one native alarm invocation. */
 export const EXPORT_STEP_SOURCE_READS = 16;
+/** Length of one hour in milliseconds. */
+const HOUR_MS = 60 * 60 * 1000;
 /**
- * Time between two scheduled exports, in milliseconds. It is the interval of the Cron Trigger
- * `0 * * * *` of each Wrangler configuration. Change both together.
+ * Time between two scheduled exports, in milliseconds: three hours. It is the interval of the
+ * Cron Trigger of each Wrangler configuration, which fires at minute 0 of each third hour.
+ * Change the protocol value `EXPORT_SCHEDULE` and that trigger together.
  */
-export const EXPORT_INTERVAL_MS = 60 * 60 * 1000;
-/** Count of schedule intervals without a complete export after which the owner must look. */
-export const EXPORT_STALE_INTERVALS = 3;
+export const EXPORT_INTERVAL_MS = EXPORT_SCHEDULE.intervalHours * HOUR_MS;
+/**
+ * Time after the start of a schedule slot in which its export can become complete before the
+ * owner must look, in milliseconds: one hour. A slot is due when this margin passed.
+ * {@link exportAttention} has the rule.
+ */
+export const EXPORT_STALE_MARGIN_MS = HOUR_MS;
 /**
  * Longest time that an active export can stay without progress, in milliseconds: six hours.
  * Progress is a saved checkpoint or an attached upload. An active export without progress for
@@ -862,7 +870,10 @@ function classifyCaptureFailure(error: unknown): ExportFailure {
 export interface ExportAttention {
 	/** True when no complete export is newer than the stale bound. */
 	stale: boolean;
-	/** The stale bound in hours. */
+	/**
+	 * Hours from a backup that started at its slot to the attention, when no later backup is
+	 * complete: one schedule interval and its margin.
+	 */
 	stale_after_hours: number;
 	/**
 	 * The run that ended last when it failed: its identity time, the time when the service
@@ -878,9 +889,14 @@ export interface ExportAttention {
 
 /**
  * Say what the exports of one list page need from the owner at `now`, in milliseconds. The
- * exports are stale when the newest complete one is older than {@link EXPORT_STALE_INTERVALS}
- * schedule intervals. Without a complete export, they are stale when the Vault is older than
- * that: a Vault with no backup at all also needs the owner. Only a new Vault is quiet, because
+ * rule counts from the schedule slots, not from the age of the newest export. The due slot is
+ * the last slot whose start is more than {@link EXPORT_STALE_MARGIN_MS} before `now`. The
+ * exports are stale when the newest complete one has an identity time at or before the slot
+ * that precedes the due slot. So the hours between two slots raise nothing, and a missed slot
+ * raises the attention one hour after its start: four hours after the last backup of a slot.
+ * An owner export between two slots makes the next slot skip while it runs. That export
+ * counts for the skipped slot, and the export of the slot after it has its own hour to end.
+ * Without a complete export, the same rule uses the creation time of the Vault: a Vault with no backup at all also needs the owner. Only a new Vault is quiet, because
  * its first scheduled export is still to come.
  *
  * The last failure is the run that ended last, when it failed. A start that failed and left no
@@ -898,7 +914,7 @@ export function exportAttention(
 	>,
 	now: number,
 ): ExportAttention {
-	const bound = EXPORT_STALE_INTERVALS * EXPORT_INTERVAL_MS;
+	const dueSlot = exportSlotStart(now - EXPORT_STALE_MARGIN_MS - 1);
 	const reference =
 		page.latest_created_at ?? page.vault_created_at ?? page.oldest_started_at;
 	const last = page.last_terminal;
@@ -908,8 +924,10 @@ export function exportAttention(
 		attemptAt !== null &&
 		(endedAt === null || Date.parse(attemptAt) > Date.parse(endedAt));
 	return {
-		stale: reference !== null && now - Date.parse(reference) > bound,
-		stale_after_hours: bound / (60 * 60 * 1000),
+		stale:
+			reference !== null &&
+			Date.parse(reference) <= dueSlot - EXPORT_INTERVAL_MS,
+		stale_after_hours: (EXPORT_INTERVAL_MS + EXPORT_STALE_MARGIN_MS) / HOUR_MS,
 		last_failed: unrecorded
 			? { created_at: attemptAt, failed_at: attemptAt, kind: "unknown" }
 			: last?.status === "failed"
@@ -920,6 +938,32 @@ export function exportAttention(
 					}
 				: null,
 	};
+}
+
+/**
+ * Say if the scheduled time `scheduledTime`, in Unix milliseconds, is in an hour of the export
+ * schedule: a UTC hour that the schedule interval divides (00, 03 and so on to 21). Only the
+ * scheduled time of the event decides. The clock at run time and the time of the last export
+ * do not, so a late or failed run moves no later slot. A trigger that fires at another hour
+ * starts no export.
+ */
+export function isExportSlot(scheduledTime: number): boolean {
+	return (
+		new Date(scheduledTime).getUTCHours() % EXPORT_SCHEDULE.intervalHours === 0
+	);
+}
+
+/** Give the start of the schedule slot that holds the time `at`, in Unix milliseconds. */
+function exportSlotStart(at: number): number {
+	return at - (at % EXPORT_INTERVAL_MS);
+}
+
+/**
+ * Give the start of the first schedule slot after `now`, in Unix milliseconds. At the exact
+ * start of a slot it gives the next one. An owner export and a missed slot do not move it.
+ */
+export function nextExportSlot(now: number): number {
+	return exportSlotStart(now) + EXPORT_INTERVAL_MS;
 }
 
 /** Map captured metadata to ZIP members, with current bytes below `files/`. */

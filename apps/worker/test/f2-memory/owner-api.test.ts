@@ -885,7 +885,7 @@ describe("owner console API for measurements, backups and storage", () => {
 		});
 		expect(read.status).toBe(200);
 		expect(OwnerApiExportsSchema.parse(await read.json())).toEqual({
-			next_run: "2026-12-30T13:00:00.000Z",
+			next_run: "2026-12-30T15:00:00.000Z",
 			snapshots: [
 				{
 					epoch,
@@ -909,7 +909,7 @@ describe("owner console API for measurements, backups and storage", () => {
 		});
 		expect(paged.status).toBe(200);
 		expect(OwnerApiExportsSchema.parse(await paged.json())).toEqual({
-			next_run: "2026-12-30T13:00:00.000Z",
+			next_run: "2026-12-30T15:00:00.000Z",
 			snapshots: [
 				{
 					epoch,
@@ -936,7 +936,7 @@ describe("owner console API for measurements, backups and storage", () => {
 				latest_created_at: "2026-12-30T12:00:00.000Z",
 			},
 			retained: { count: 40, bytes: 7_000 },
-			attention: { stale: false, stale_after_hours: 3, last_failed: null },
+			attention: { stale: false, stale_after_hours: 4, last_failed: null },
 			runs: [
 				{ ...running, download_url: null },
 				{
@@ -1088,17 +1088,17 @@ describe("owner console API for measurements, backups and storage", () => {
 		});
 		expect(batch.status).toBe(200);
 		expect(await batch.json()).toMatchObject({ phase: "marking" });
-		expect(collect).toHaveBeenCalledWith("synthetic-owner", false);
+		expect(collect).toHaveBeenCalledWith("synthetic-owner", false, undefined);
 
 		const failing = createOwnerHandler(
 			() => registry as unknown as ClientRegistryGateway,
 			undefined,
 			undefined,
 			() => ({
-				preview: async () => {
+				preview: async () => ({ count: 2, bytes: 17 }),
+				status: async () => {
 					throw new Error("synthetic failure");
 				},
-				status: async () => status,
 				collect: async () => {
 					throw new Error("synthetic failure");
 				},
@@ -1119,6 +1119,90 @@ describe("owner console API for measurements, backups and storage", () => {
 		}
 	});
 
+	it("gives the state and the facts without a preview when the listing of the files fails", async () => {
+		const assertion = await ownerAssertion();
+		const registry = fakeRegistry();
+		const status = {
+			phase: "deleting" as const,
+			marked_count: 3,
+			marked_bytes: 9,
+			delete_state: "unknown" as const,
+			failure: "blob_gc_unavailable" as const,
+		};
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		try {
+			const handler = createOwnerHandler(
+				() => registry as unknown as ClientRegistryGateway,
+				undefined,
+				undefined,
+				() => ({
+					preview: async () => {
+						throw new Error("synthetic listing failure");
+					},
+					status: async () => status,
+					collect: async () => status,
+				}),
+			);
+			const read = await direct(handler, "/owner/api/v1/blob-gc", {
+				headers: { "Cf-Access-Jwt-Assertion": assertion },
+			});
+			expect(read.status).toBe(200);
+			expect(OwnerApiBlobGcSchema.parse(await read.json())).toEqual({
+				preview: null,
+				status,
+			});
+			expect(warn).toHaveBeenCalledWith("blob cleanup preview unavailable");
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it("passes the confirmed numbers to the start, and accepts the database without a start", async () => {
+		const assertion = await ownerAssertion();
+		const registry = fakeRegistry();
+		const status = {
+			phase: "idle" as const,
+			marked_count: 0,
+			marked_bytes: 0,
+			delete_state: "idle" as const,
+			failure: null,
+		};
+		const collect = vi.fn(async () => status);
+		const accept = vi.fn(async () => status);
+		const handler = createOwnerHandler(
+			() => registry as unknown as ClientRegistryGateway,
+			undefined,
+			undefined,
+			() => ({
+				preview: async () => ({ count: 0, bytes: 0 }),
+				status: async () => status,
+				collect,
+				accept,
+			}),
+		);
+		/** Send one cleanup change with `body`. */
+		const post = (body: string) =>
+			direct(handler, "/owner/api/v1/blob-gc", {
+				method: "POST",
+				headers: changeHeaders(assertion),
+				body,
+			});
+		expect((await post('{"confirm":{"count":3,"bytes":9}}')).status).toBe(200);
+		expect(collect).toHaveBeenCalledWith("synthetic-owner", false, {
+			count: 3,
+			bytes: 9,
+		});
+		expect(accept).not.toHaveBeenCalled();
+		expect((await post('{"accept_database":true}')).status).toBe(200);
+		expect(accept).toHaveBeenCalledWith("synthetic-owner");
+		expect(collect).toHaveBeenCalledOnce();
+		for (const body of [
+			'{"accept_database":true,"continue":true}',
+			'{"confirm":{"count":3}}',
+		])
+			expect((await post(body)).status).toBe(400);
+	});
+
 	it("adds the cleanup facts and the storage use to the blob collection read", async () => {
 		const assertion = await ownerAssertion();
 		const registry = fakeRegistry();
@@ -1137,6 +1221,18 @@ describe("owner console API for measurements, backups and storage", () => {
 					freed_count: 24,
 					freed_bytes: 1_280,
 				},
+				automatic: {
+					enabled: true,
+					confirmed: true,
+					next_at: 1_800_086_400_000,
+				},
+				report: null,
+				refusal: null,
+				held: [],
+				held_count: 0,
+				held_all_until: null,
+				retry: null,
+				stopped: null,
 			},
 			usage: {
 				database: { bytes: 1_000, limit_bytes: 2_000 },

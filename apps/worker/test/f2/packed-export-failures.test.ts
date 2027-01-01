@@ -3,6 +3,8 @@ import type { BlobContentStore } from "@worker/application/blobs";
 import {
 	EXPORT_COMPACT_BATCH,
 	EXPORT_FAILED_PRUNE_BATCH,
+	EXPORT_INTERVAL_MS,
+	EXPORT_STALE_MARGIN_MS,
 	EXPORT_STALLED_MS,
 	exportAttention,
 	type PackedArchiveStore,
@@ -277,28 +279,25 @@ describe("packed export failure record with a broken Vault", () => {
 			while (await service.runBatch(NOW + 20));
 			expect(storedExports(storage)).toMatchObject([{ status: "complete" }]);
 			const later = await store.listResultPage({ offset: 0, limit: 50 }, NOW);
-			expect(exportAttention(later, Date.now()).last_failed).toBeNull();
+			expect(exportAttention(later, NOW + 30).last_failed).toBeNull();
 		});
 	});
 
-	it("says that a Vault without a backup is stale when it is older than the bound", async () => {
+	it("says that a Vault without a backup is stale when the first slot after its creation passed with its margin", async () => {
 		await withService(async (service, storage) => {
+			// NOW is the start of a UTC day, so it is the start of a slot.
+			expect(NOW % EXPORT_INTERVAL_MS).toBe(0);
 			storage.sql.exec(
 				"UPDATE meta SET value = ? WHERE key = 'created_at'",
 				String(NOW),
 			);
-			const hour = 60 * 60 * 1000;
-			const young = await service.listPage(
-				{ offset: 0, limit: 50 },
-				NOW + hour,
-			);
-			expect(exportAttention(young, NOW + hour).stale).toBe(false);
-			const old = await service.listPage(
-				{ offset: 0, limit: 50 },
-				NOW + 3 * hour + 1,
-			);
+			// The next slot is 3 hours later, and its margin is one hour.
+			const end = NOW + EXPORT_INTERVAL_MS + EXPORT_STALE_MARGIN_MS;
+			const young = await service.listPage({ offset: 0, limit: 50 }, end);
+			expect(exportAttention(young, end).stale).toBe(false);
+			const old = await service.listPage({ offset: 0, limit: 50 }, end + 1);
 			expect(old.total).toBe(0);
-			expect(exportAttention(old, NOW + 3 * hour + 1).stale).toBe(true);
+			expect(exportAttention(old, end + 1).stale).toBe(true);
 		});
 	});
 });
@@ -321,7 +320,7 @@ describe("packed export stored cursor", () => {
 				{ status: "complete", zip_state: '{"files":0}', completed_parts: "[]" },
 			]);
 			expect(
-				(await store.listResultPage({ offset: 0, limit: 50 }, Date.now()))
+				(await store.listResultPage({ offset: 0, limit: 50 }, NOW + 1_500))
 					.runs[0],
 			).toMatchObject({ state: "complete", files: 0 });
 			expect(await service.start(CREATED_AT, NOW + 2_000)).toMatchObject({

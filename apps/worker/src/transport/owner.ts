@@ -115,12 +115,16 @@ export type OwnerBlobGcResolver = (
 	status(ownerSubject: string): Promise<BlobGcStatus | null>;
 	/**
 	 * Start or advance one bounded confirmed collection batch. With `continueOnly`, it only
-	 * advances an active run and never starts one.
+	 * advances an active run and never starts one. `confirm` holds the numbers of the unused
+	 * files that the owner confirmed.
 	 */
 	collect(
 		ownerSubject: string,
 		continueOnly?: boolean,
+		confirm?: BlobGcPreview,
 	): Promise<BlobGcStatus | null>;
+	/** Accept the current database after the cleanup guard refused it. Starts no run. */
+	accept?(ownerSubject: string): Promise<BlobGcStatus | null>;
 	/** Read the cleanup facts and the storage use. `null` for another subject. */
 	facts?(
 		ownerSubject: string,

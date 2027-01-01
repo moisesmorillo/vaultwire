@@ -1,12 +1,17 @@
-import { R2BlobGcStore } from "@worker/infrastructure/r2/blob-gc";
+import { env } from "cloudflare:test";
+import {
+	BLOB_GC_GUARD_KEY,
+	R2BlobGcStore,
+} from "@worker/infrastructure/r2/blob-gc";
 import { describe, expect, it, vi } from "vitest";
 
 describe("R2 blob-GC namespace", () => {
 	it("lists only canonical blobs keys and never returns backup keys", async () => {
 		const list = vi.fn(async () => ({
 			objects: [
-				{ key: `blobs/${"a".repeat(64)}`, size: 5 },
-				{ key: "backups/archive.zip", size: 99 },
+				{ key: `blobs/${"a".repeat(64)}`, size: 5, uploaded: new Date(1_234) },
+				{ key: `blobs/${"d".repeat(64)}`, size: 6 },
+				{ key: "backups/archive.zip", size: 99, uploaded: new Date(1) },
 				{ key: "blobs/not-a-hash", size: 1 },
 			],
 			truncated: false,
@@ -16,7 +21,11 @@ describe("R2 blob-GC namespace", () => {
 		const store = new R2BlobGcStore(bucket);
 
 		expect(await store.list(null)).toEqual({
-			objects: [{ hash: "a".repeat(64), size: 5 }],
+			objects: [
+				{ hash: "a".repeat(64), size: 5, uploadedAt: 1_234 },
+				// An object without an upload time has no valid time, so the cleanup keeps it.
+				{ hash: "d".repeat(64), size: 6, uploadedAt: Number.NaN },
+			],
 			cursor: null,
 		});
 		expect(list).toHaveBeenCalledWith({ prefix: "blobs/", limit: 1_000 });
@@ -31,5 +40,55 @@ describe("R2 blob-GC namespace", () => {
 		await store.delete(hashes);
 
 		expect(remove).toHaveBeenCalledWith(hashes.map((hash) => `blobs/${hash}`));
+	});
+	it("keeps the guard in one service object outside the attachment prefix, and writes it only on the version that it read", async () => {
+		await env.R2_BUCKET.delete(BLOB_GC_GUARD_KEY);
+		const store = new R2BlobGcStore(env.R2_BUCKET);
+		const state = {
+			epoch: "e".repeat(32),
+			headSeq: 12,
+			headId: "1".repeat(64),
+			latchedAt: null,
+			holdAllUntil: null,
+			holds: { [`${"a".repeat(64)}`]: { at: 5, pending: true } },
+		};
+		try {
+			expect(await store.readGuard()).toEqual({ kind: "absent" });
+			const first = await store.writeGuard(state, null);
+			expect(first).toEqual(expect.any(String));
+			expect(BLOB_GC_GUARD_KEY).toBe("service/cleanup-guard.json");
+			expect(await store.readGuard()).toEqual({
+				kind: "state",
+				version: first,
+				state,
+			});
+			// A second create, and a write on a version that is not the stored one, change nothing.
+			expect(await store.writeGuard({ ...state, headSeq: 1 }, null)).toBeNull();
+			const second = await store.writeGuard({ ...state, headSeq: 13 }, first);
+			expect(second).not.toBeNull();
+			// The delayed write of sequence 10 arrives after the write of sequence 13.
+			expect(
+				await store.writeGuard({ ...state, headSeq: 10 }, first),
+			).toBeNull();
+			expect(await store.readGuard()).toMatchObject({
+				version: second,
+				state: { headSeq: 13 },
+			});
+			// A guard that does not decode is not an absent guard, and it can be replaced.
+			for (const text of [
+				"{",
+				"{}",
+				'{"epoch":"x","head_seq":-1}',
+				JSON.stringify({ epoch: "e".repeat(32), head_seq: 12 }),
+			]) {
+				await env.R2_BUCKET.put(BLOB_GC_GUARD_KEY, text);
+				const read = await store.readGuard();
+				expect(read).toEqual({ kind: "invalid", version: expect.any(String) });
+				if (read.kind !== "invalid") throw new Error("unreachable");
+				expect(await store.writeGuard(state, read.version)).not.toBeNull();
+			}
+		} finally {
+			await env.R2_BUCKET.delete(BLOB_GC_GUARD_KEY);
+		}
 	});
 });
