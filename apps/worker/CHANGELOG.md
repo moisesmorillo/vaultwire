@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.39.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.38.1...worker-v2.39.0) (2027-01-01)
+
+
+### Features
+
+* **worker:** turn the automatic cleanup on behind a confirmed report (OAB-127.11) ([0baddbb](https://github.com/moisesmorillo/vaultwire/commit/0baddbbfb29c12ff45ed7a82df5aa02b7a158f90))
+
+
+### Bug Fixes
+
+* **worker:** check each gate again after a guard conflict and bind a confirmation to one activation (OAB-127.11) ([9e99e14](https://github.com/moisesmorillo/vaultwire/commit/9e99e144d81abcb5dc0a8abcecbdb11b7d36bd83))
+* **worker:** keep bucket requests out of the vault start when the cleanup is off (OAB-127.11) ([604d98f](https://github.com/moisesmorillo/vaultwire/commit/604d98fe7079a488ff90a3bdfef7576c78ef60ec))
+
 ## [2.38.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.38.0...worker-v2.38.1) (2027-01-01)
 
 
