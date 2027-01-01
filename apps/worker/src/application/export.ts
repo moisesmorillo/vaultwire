@@ -51,10 +51,9 @@ const HOUR_MS = 60 * 60 * 1000;
  */
 export const EXPORT_INTERVAL_MS = EXPORT_SCHEDULE.intervalHours * HOUR_MS;
 /**
- * Time after a schedule slot in which its export can become complete before the owner must
- * look, in milliseconds: one hour. The exports are stale when the newest complete one is older
- * than {@link EXPORT_INTERVAL_MS} plus this margin. An export has the time of its slot as its
- * identity, so this is the time that one export has to end.
+ * Time after the start of a schedule slot in which its export can become complete before the
+ * owner must look, in milliseconds: one hour. A slot is due when this margin passed.
+ * {@link exportAttention} has the rule.
  */
 export const EXPORT_STALE_MARGIN_MS = HOUR_MS;
 /**
@@ -871,7 +870,10 @@ function classifyCaptureFailure(error: unknown): ExportFailure {
 export interface ExportAttention {
 	/** True when no complete export is newer than the stale bound. */
 	stale: boolean;
-	/** The stale bound in hours. */
+	/**
+	 * Hours from a backup that started at its slot to the attention, when no later backup is
+	 * complete: one schedule interval and its margin.
+	 */
 	stale_after_hours: number;
 	/**
 	 * The run that ended last when it failed: its identity time, the time when the service
@@ -887,11 +889,14 @@ export interface ExportAttention {
 
 /**
  * Say what the exports of one list page need from the owner at `now`, in milliseconds. The
- * exports are stale when the newest complete one is older than one schedule interval and its
- * margin ({@link EXPORT_INTERVAL_MS} plus {@link EXPORT_STALE_MARGIN_MS}): four hours. So the
- * hours between two slots raise nothing, and one missed slot does. Without a complete export,
- * they are stale when the Vault is older than
- * that: a Vault with no backup at all also needs the owner. Only a new Vault is quiet, because
+ * rule counts from the schedule slots, not from the age of the newest export. The due slot is
+ * the last slot whose start is more than {@link EXPORT_STALE_MARGIN_MS} before `now`. The
+ * exports are stale when the newest complete one has an identity time at or before the slot
+ * that precedes the due slot. So the hours between two slots raise nothing, and a missed slot
+ * raises the attention one hour after its start: four hours after the last backup of a slot.
+ * An owner export between two slots makes the next slot skip while it runs. That export
+ * counts for the skipped slot, and the export of the slot after it has its own hour to end.
+ * Without a complete export, the same rule uses the creation time of the Vault: a Vault with no backup at all also needs the owner. Only a new Vault is quiet, because
  * its first scheduled export is still to come.
  *
  * The last failure is the run that ended last, when it failed. A start that failed and left no
@@ -909,7 +914,7 @@ export function exportAttention(
 	>,
 	now: number,
 ): ExportAttention {
-	const bound = EXPORT_INTERVAL_MS + EXPORT_STALE_MARGIN_MS;
+	const dueSlot = exportSlotStart(now - EXPORT_STALE_MARGIN_MS - 1);
 	const reference =
 		page.latest_created_at ?? page.vault_created_at ?? page.oldest_started_at;
 	const last = page.last_terminal;
@@ -919,8 +924,10 @@ export function exportAttention(
 		attemptAt !== null &&
 		(endedAt === null || Date.parse(attemptAt) > Date.parse(endedAt));
 	return {
-		stale: reference !== null && now - Date.parse(reference) > bound,
-		stale_after_hours: bound / HOUR_MS,
+		stale:
+			reference !== null &&
+			Date.parse(reference) <= dueSlot - EXPORT_INTERVAL_MS,
+		stale_after_hours: (EXPORT_INTERVAL_MS + EXPORT_STALE_MARGIN_MS) / HOUR_MS,
 		last_failed: unrecorded
 			? { created_at: attemptAt, failed_at: attemptAt, kind: "unknown" }
 			: last?.status === "failed"
@@ -946,12 +953,17 @@ export function isExportSlot(scheduledTime: number): boolean {
 	);
 }
 
+/** Give the start of the schedule slot that holds the time `at`, in Unix milliseconds. */
+function exportSlotStart(at: number): number {
+	return at - (at % EXPORT_INTERVAL_MS);
+}
+
 /**
  * Give the start of the first schedule slot after `now`, in Unix milliseconds. At the exact
  * start of a slot it gives the next one. An owner export and a missed slot do not move it.
  */
 export function nextExportSlot(now: number): number {
-	return now - (now % EXPORT_INTERVAL_MS) + EXPORT_INTERVAL_MS;
+	return exportSlotStart(now) + EXPORT_INTERVAL_MS;
 }
 
 /** Map captured metadata to ZIP members, with current bytes below `files/`. */

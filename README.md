@@ -146,12 +146,10 @@ Each client needs separate consent. To revoke a client, open the Access-protecte
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/screenshots/measurements.png" alt="Service measurements"></td>
-    <td width="50%"><img src="docs/assets/screenshots/exports.png" alt="Hourly backups"></td>
+    <td colspan="2" align="center"><img width="50%" src="docs/assets/screenshots/measurements.png" alt="Service measurements"></td>
   </tr>
   <tr>
-    <td align="center"><b>Measurements</b><br/>Requests, feed latency, storage and read slots</td>
-    <td align="center"><b>Backups</b><br/>Hourly packed exports with 15-day retention</td>
+    <td colspan="2" align="center"><b>Measurements</b><br/>Requests, feed latency, storage and read slots</td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/assets/screenshots/consent.png" alt="OAuth consent page"></td>
