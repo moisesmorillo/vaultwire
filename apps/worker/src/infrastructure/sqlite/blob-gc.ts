@@ -359,7 +359,22 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 		});
 	}
 
-	/** Hold one durable delete claim without a timeout across the full R2 request. */
+	/**
+	 * Take the durable delete claim for the next batch of marks, and give the objects that the
+	 * caller deletes. The claim has no timeout and holds across the full R2 request.
+	 *
+	 * The transaction of the claim checks each mark of the batch again against the references
+	 * ({@link referencedHashes}): a current file, a kept version and a backup in progress. It
+	 * removes the mark of an object in use and advances the publication generation, and it
+	 * never gives that object. So the decision to delete reads the references of this instant,
+	 * not those of the time of the mark. After it, the mark refuses each publication of that
+	 * content until the delete settles.
+	 *
+	 * The result is `null`, and no claim is taken, while another caller holds the claim, outside
+	 * the delete phase, and when each object of this batch is in use while other marks stay. The
+	 * next call then reads the next marks. The result is empty, with the claim, when no mark
+	 * stays: the caller then ends the run ({@link finish}).
+	 */
 	async claimDeleteBatch(
 		owner: string,
 	): Promise<readonly BlobGcObject[] | null> {
@@ -370,14 +385,30 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 				readMeta(tx, "blob_gc_delete_owner") !== ""
 			)
 				return null;
-			writeMeta(tx, "blob_gc_delete_owner", owner);
-			writeMeta(tx, "blob_gc_delete_state", "active");
-			return tx
+			const marked = tx
 				.select({ hash: blobGc.hash, size: blobGc.size })
 				.from(blobGc)
 				.orderBy(blobGc.hash)
 				.limit(SQLITE_BLOB_GC_BATCH_SIZE)
 				.all();
+			const used = this.referencedHashes(
+				marked.map(({ hash }) => hash),
+				tx,
+			);
+			const unused = marked.filter(({ hash }) => !used.has(hash));
+			if (used.size > 0) {
+				tx.delete(blobGc)
+					.where(inArray(blobGc.hash, [...used]))
+					.run();
+				incrementGeneration(tx);
+				const left =
+					tx.select({ hash: blobGc.hash }).from(blobGc).limit(1).all().length >
+					0;
+				if (unused.length === 0 && left) return null;
+			}
+			writeMeta(tx, "blob_gc_delete_owner", owner);
+			writeMeta(tx, "blob_gc_delete_state", "active");
+			return unused;
 		});
 	}
 
