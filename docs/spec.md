@@ -338,7 +338,7 @@ Versions 4 and 5 do not change relational table DDL. Versions 1 through 4 remain
 
 ### 5.3 R2 layout
 
-- `blobs/<sha256>`: immutable. Written **before** the DO transaction that references it (§6.3). Unreferenced blobs are harmless. The owner removes them, or the nightly automatic cleanup when the deployment turns it on (§16). The default is off.
+- `blobs/<sha256>`: immutable. Written **before** the DO transaction that references it (§6.3). Unreferenced blobs are harmless. The owner removes them, or the nightly automatic cleanup when the deployment turns it on with its two settings (§16). The default is off.
 - Blob PUT requests declare both `X-Content-SHA256` and `X-Content-Size`. The digest contains exactly 64 lowercase hexadecimal characters. The size is a canonical nonnegative decimal without leading zeroes, at most 25,000,000.
 - Both headers must appear together. Existing inline clients may omit both. A supplied declaration binds the exact raw bytes and is verified before publication, also for inline text.
 - Missing blob declarations or malformed headers return `400 invalid_request`. Declared or measured blob overflow returns `413 blob_too_large`. Other measured length or digest mismatches return `422 blob_integrity_mismatch`.

@@ -1,5 +1,20 @@
 import { z } from "zod";
 
+/**
+ * The safety limits of a cleanup run. The service enforces them and the console shows them.
+ * - `maxCount`: a run that selects more unused files removes nothing.
+ * - `shareFloor` and `shareDivisor`: a run that selects more than `shareFloor` files, and more
+ *   than one part in `shareDivisor` of the listed files, removes nothing.
+ * - `nightCap`: the most files that one automatic run removes. The next night removes more.
+ * Only a run of the owner with the exact confirmed numbers passes the first two limits.
+ */
+export const BLOB_GC_LIMITS = {
+	maxCount: 500,
+	shareDivisor: 5,
+	shareFloor: 25,
+	nightCap: 200,
+} as const;
+
 /** Canonical count and byte total for objects that current references do not protect. */
 export const BlobGcPreviewSchema = z
 	.object({
@@ -57,6 +72,19 @@ const CleanupAmountSchema = z.number().int().nonnegative().safe();
  * - `stopped` is `null` except while the delete state is `unknown`. `continue_at` is the time
  *   from which a request of the owner continues the cleanup, or `null` when the service does
  *   not know when the state started.
+ * - `automatic.confirmed` tells if the deployment also confirms that no other vault keeps files
+ *   in the same storage. Without it, the service starts no cleanup by itself.
+ * - `report` is the result of the first automatic run after the switch came on. That run
+ *   removes nothing: `count` and `bytes` are the files that it would remove, of `listed` files
+ *   in the storage. `null` before that run and while the switch is off.
+ * - `refusal` is `null` unless the last run ended before a removal because a safety rule
+ *   refused it. `count` is the count of files that the run selected, of `listed` files in the
+ *   storage. `too_many`: more than the service removes without the exact numbers that the owner
+ *   confirmed. `few_files`: the vault has no file, or almost none, and the storage has files.
+ *   `database_restored`: the database is older than the one that an earlier cleanup saw, and
+ *   each run is refused until the owner accepts the database.
+ * - `held_count` is the count of file contents whose removal has an unknown result. The service
+ *   never accepts an upload of one of these contents again.
  */
 export const BlobGcCleanupSchema = z
 	.object({
@@ -78,6 +106,7 @@ export const BlobGcCleanupSchema = z
 		automatic: z
 			.object({
 				enabled: z.boolean(),
+				confirmed: z.boolean(),
 				next_at: CleanupTimeSchema.nullable(),
 			})
 			.strict(),
@@ -92,6 +121,25 @@ export const BlobGcCleanupSchema = z
 			.object({ continue_at: CleanupTimeSchema.nullable() })
 			.strict()
 			.nullable(),
+		report: z
+			.object({
+				at: CleanupTimeSchema,
+				count: CleanupAmountSchema,
+				bytes: CleanupAmountSchema,
+				listed: CleanupAmountSchema,
+			})
+			.strict()
+			.nullable(),
+		refusal: z
+			.object({
+				kind: z.enum(["too_many", "few_files", "database_restored"]),
+				at: CleanupTimeSchema,
+				count: CleanupAmountSchema,
+				listed: CleanupAmountSchema,
+			})
+			.strict()
+			.nullable(),
+		held_count: CleanupAmountSchema,
 	})
 	.strict();
 

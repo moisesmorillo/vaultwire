@@ -18,6 +18,12 @@ interface WorkerBindings {
 	 */
 	BLOB_GC_AUTOMATIC?: string;
 	/**
+	 * The second setting of the automatic cleanup. Only the exact value `"yes"` states that the
+	 * owner confirmed that no other vault, and no earlier `Vault` object, keeps files in the blob
+	 * bucket. Without it, `BLOB_GC_AUTOMATIC` starts nothing, and the console says why.
+	 */
+	BLOB_GC_SHARED_BUCKET_CONFIRMED?: string;
+	/**
 	 * Optional MCP `serverInfo.title` for this deployment. Trimmed. Empty, whitespace-only, or
 	 * longer than 100 UTF-16 code units after trimming means the default "Vaultwire".
 	 */

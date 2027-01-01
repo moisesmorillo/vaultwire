@@ -27,6 +27,7 @@ import {
 	Tip,
 } from "@console/ui";
 import {
+	BLOB_GC_LIMITS,
 	BlobGcStatusSchema,
 	type OwnerApiBlobGc,
 	OwnerApiBlobGcSchema,
@@ -35,7 +36,10 @@ import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 
 /** The count and the size of the unused files that the owner read when the question opened. */
-type Review = OwnerApiBlobGc["preview"];
+type Review = NonNullable<OwnerApiBlobGc["preview"]>;
+
+/** The safety rule that ended the last cleanup, as the cleanup facts give it. */
+type Refusal = NonNullable<NonNullable<OwnerApiBlobGc["cleanup"]>["refusal"]>;
 
 /** One use of the storage: its name, its help, its size and the level that the bar measures. */
 interface Use {
@@ -164,6 +168,65 @@ interface FreeCardProps {
 	onContinue(): void;
 }
 
+/** Properties of the notices below the main card. */
+interface NoticesProps {
+	/** The cleanup facts of the newest read. */
+	cleanup: NonNullable<OwnerApiBlobGc["cleanup"]>;
+	/** Changes of the cleanup. */
+	changes: Changes;
+	/** Open the question before the owner accepts an older database. */
+	onAccept(): void;
+}
+
+/** Give the text of the safety rule that ended the last cleanup. */
+function refusalText(translator: Translator, refusal: Refusal): string {
+	const values = {
+		age: formatAge(translator, refusal.at),
+		count: formatInteger(translator, refusal.count),
+		listed: formatInteger(translator, refusal.listed),
+	};
+	if (refusal.kind === "database_restored")
+		return translator.t("storage.refused.database");
+	return translator.t(
+		refusal.kind === "too_many"
+			? "storage.refused.many"
+			: "storage.refused.few",
+		values,
+	);
+}
+
+/**
+ * The warnings about the cleanup: the safety rule that ended the last cleanup, and the missing
+ * second setting of the automatic cleanup. Only the refusal of an older database has an action.
+ */
+function Notices(props: NoticesProps): JSX.Element {
+	const translator = useTranslator();
+	const { refusal, automatic } = props.cleanup;
+	return (
+		<>
+			{refusal ? (
+				<div class="vw-notice vw-notice--warning">
+					<p>{refusalText(translator, refusal)}</p>
+					{refusal.kind === "database_restored" ? (
+						<Button
+							class="vw-btn vw-btn--outline"
+							blocked={props.changes.busy}
+							onClick={props.onAccept}
+						>
+							{translator.t("storage.accept.action")}
+						</Button>
+					) : null}
+				</div>
+			) : null}
+			{automatic.enabled && !automatic.confirmed ? (
+				<div class="vw-notice vw-notice--warning">
+					<p>{translator.t("storage.auto.blocked")}</p>
+				</div>
+			) : null}
+		</>
+	);
+}
+
 /**
  * The main card. It answers how much space a cleanup frees. While a cleanup runs it shows the
  * progress, and it has no action then. It has one primary action at most.
@@ -289,16 +352,43 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 		);
 	}
 	const last = cleanup?.last ?? null;
-	// The line of the next automatic cleanup, only while the service has it on and planned.
-	// A planned time that came shows no line: the run starts at the next alarm.
-	const planned = cleanup?.automatic.enabled ? cleanup.automatic.next_at : null;
-	const automatic =
-		planned === null || planned === undefined || planned <= now ? null : (
-			<p class="vw-free-help">
-				{translator.t("storage.auto", {
-					when: formatAge(translator, planned, now),
-				})}
-			</p>
+	// The line of the next automatic cleanup, only while the service has its two settings and
+	// a planned time. A planned time that came shows no line: the run starts at the next alarm.
+	const planned =
+		cleanup?.automatic.enabled && cleanup.automatic.confirmed
+			? cleanup.automatic.next_at
+			: null;
+	const report = cleanup?.report ?? null;
+	const automatic = (
+		<>
+			{planned === null || planned === undefined || planned <= now ? null : (
+				<p class="vw-free-help">
+					{translator.t("storage.auto", {
+						when: formatAge(translator, planned, now),
+					})}
+				</p>
+			)}
+			{report === null ? null : (
+				<p class="vw-free-help">
+					{translator.t("storage.report", {
+						age: formatAge(translator, report.at, now),
+						files: translator.plural("storage.free.files", report.count, {
+							count: formatInteger(translator, report.count),
+						}),
+						bytes: formatBytes(translator, report.bytes),
+						listed: formatInteger(translator, report.listed),
+					})}
+				</p>
+			)}
+		</>
+	);
+	if (preview === null)
+		return frame(
+			translator.t("storage.nocount.title"),
+			<>
+				<p class="vw-free-help">{translator.t("storage.nocount.body")}</p>
+				{automatic}
+			</>,
 		);
 	if (preview.count === 0)
 		return frame(
@@ -333,13 +423,16 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 			<p class="vw-free-help">{translator.t("storage.free.what")}</p>
 			{automatic}
 		</>,
-		<Button
-			class="vw-btn vw-btn--primary"
-			blocked={props.changes.busy}
-			onClick={props.onFree}
-		>
-			{translator.t("storage.free.action")}
-		</Button>,
+		// The service refuses each start on an older database, so the card offers none.
+		cleanup?.refusal?.kind === "database_restored" ? null : (
+			<Button
+				class="vw-btn vw-btn--primary"
+				blocked={props.changes.busy}
+				onClick={props.onFree}
+			>
+				{translator.t("storage.free.action")}
+			</Button>
+		),
 	);
 }
 
@@ -354,36 +447,55 @@ export function StorageScreen(): JSX.Element {
 	const [review, setReview] = useState<Review | null>(null);
 	// The question before the owner continues a stopped cleanup.
 	const [resume, setResume] = useState(false);
+	// The question before the owner accepts an older database for the cleanup.
+	const [accept, setAccept] = useState(false);
 	const data = live.state.data;
 
-	// Say the freed size when a cleanup that this screen showed ends.
+	// Say the freed size when a cleanup that this screen showed ends. A cleanup that removed
+	// nothing keeps the facts of the earlier one: only a new end time is a new result.
 	const wasRunning = useRef(false);
+	const endBefore = useRef<number | null>(null);
 	const running = data ? data.status.phase !== "idle" : null;
 	const lastFreed = data?.cleanup?.last?.freed_bytes;
+	const lastEnd = data?.cleanup?.last?.finished_at ?? null;
 	useEffect(() => {
 		if (running === null) return;
-		if (wasRunning.current && !running && lastFreed !== undefined)
+		if (
+			wasRunning.current &&
+			!running &&
+			lastFreed !== undefined &&
+			lastEnd !== endBefore.current
+		)
 			notify(
 				translator.t("storage.done", {
 					bytes: formatBytes(translator, lastFreed),
 				}),
 			);
 		wasRunning.current = running;
-	}, [running, lastFreed, notify, translator]);
+		endBefore.current = lastEnd;
+	}, [running, lastFreed, lastEnd, notify, translator]);
 
 	/**
-	 * Send one cleanup request, then read the facts again. With `started`, the request starts a
-	 * cleanup that the owner confirmed. Without it, the request runs the next step of a cleanup.
-	 * `kind` names the change for the busy state. The request that continues a stopped cleanup
-	 * is the same one: the service releases the stop only after its wait.
+	 * Send one cleanup request, then read the facts again. With `confirmed`, the request starts
+	 * a cleanup with the numbers that the owner confirmed. Without it, the request runs the next
+	 * step of a cleanup. `kind` names the change for the busy state. The request that continues
+	 * a stopped cleanup is the same one: the service releases the stop only after its wait.
+	 * With `kind` "accept", the request accepts the database and starts nothing.
 	 */
-	const send = async (started: boolean, kind = started ? "free" : "step") => {
+	const send = async (
+		confirmed: Review | null,
+		kind = confirmed ? "free" : "step",
+	) => {
 		const result = await changes.run(kind, () =>
 			// A next step sends `continue`, so the service starts no cleanup when the one that
 			// the owner saw ended after the last read.
 			api.change(
 				"/blob-gc",
-				started ? {} : { continue: true },
+				kind === "accept"
+					? { accept_database: true }
+					: confirmed
+						? { confirm: confirmed }
+						: { continue: true },
 				BlobGcStatusSchema,
 			),
 		);
@@ -391,7 +503,11 @@ export function StorageScreen(): JSX.Element {
 		if (result.ok) {
 			setReview(null);
 			setResume(false);
-			if (started) notify(translator.t("storage.started"));
+			setAccept(false);
+			// A safety rule of the service can refuse the start: the answer then has no cleanup.
+			if (confirmed && result.data.phase !== "idle")
+				notify(translator.t("storage.started"));
+			if (kind === "accept") notify(translator.t("storage.accepted"));
 		}
 		// After an unknown result, the change state reads the facts by itself.
 		if (!result.ok && result.failure.kind === "unknown") return;
@@ -403,7 +519,7 @@ export function StorageScreen(): JSX.Element {
 		facts !== null &&
 		facts.status.phase === "idle" &&
 		facts.status.delete_state === "idle" &&
-		facts.preview.count === read.count &&
+		facts.preview?.count === read.count &&
 		facts.preview.bytes === read.bytes;
 
 	return (
@@ -432,7 +548,17 @@ export function StorageScreen(): JSX.Element {
 									setResume(true);
 								}}
 							/>
-							{review ? null : (
+							{cleanup ? (
+								<Notices
+									cleanup={cleanup}
+									changes={changes}
+									onAccept={() => {
+										changes.clear();
+										setAccept(true);
+									}}
+								/>
+							) : null}
+							{review || resume || accept ? null : (
 								<FailureNotice
 									failure={changes.failed?.failure ?? null}
 									unverified={changes.unverified}
@@ -468,11 +594,15 @@ export function StorageScreen(): JSX.Element {
 											<dt>{translator.t("storage.details.auto")}</dt>
 											<dd>
 												{translator.t(
-													cleanup.automatic.enabled
-														? "storage.auto.on"
-														: "storage.auto.off",
+													!cleanup.automatic.enabled
+														? "storage.auto.off"
+														: cleanup.automatic.confirmed
+															? "storage.auto.on"
+															: "storage.auto.unconfirmed",
 												)}
 											</dd>
+											<dt>{translator.t("storage.details.held")}</dt>
+											<dd>{formatInteger(translator, cleanup.held_count)}</dd>
 										</>
 									) : null}
 									{cleanup?.last ? (
@@ -489,7 +619,7 @@ export function StorageScreen(): JSX.Element {
 										<Button
 											class="vw-btn vw-btn--outline"
 											blocked={changes.busy}
-											onClick={() => void send(false)}
+											onClick={() => void send(null)}
 										>
 											{changes.pending === "step"
 												? translator.t("common.working")
@@ -499,7 +629,51 @@ export function StorageScreen(): JSX.Element {
 								) : null}
 								<p class="vw-note">{translator.t("storage.details.steps")}</p>
 								<p class="vw-note">{translator.t("storage.details.safety")}</p>
+								<p class="vw-note">
+									{translator.t("storage.details.limits", {
+										max: formatInteger(translator, BLOB_GC_LIMITS.maxCount),
+										floor: formatInteger(translator, BLOB_GC_LIMITS.shareFloor),
+										divisor: formatInteger(
+											translator,
+											BLOB_GC_LIMITS.shareDivisor,
+										),
+										night: formatInteger(translator, BLOB_GC_LIMITS.nightCap),
+									})}
+								</p>
+								<p class="vw-note">
+									{translator.t("storage.details.held.note")}
+								</p>
 							</details>
+							{accept ? (
+								<ConfirmDialog
+									title={translator.t("storage.accept.title")}
+									body={translator.t("storage.accept.body")}
+									notes={[
+										translator.t("storage.accept.when"),
+										translator.t("storage.confirm.undo"),
+									]}
+									confirm={translator.t("storage.accept.action")}
+									pending={changes.pending === "accept"}
+									failure={changes.failed?.failure ?? null}
+									unverified={changes.unverified}
+									invalid={
+										cleanup?.refusal?.kind === "database_restored" ||
+										changes.pending !== null
+											? undefined
+											: translator.t("storage.confirm.changed")
+									}
+									onClose={() => setAccept(false)}
+									onConfirm={() => {
+										// The newest facts can be ahead of the render that the owner saw.
+										if (
+											live.peek().data?.cleanup?.refusal?.kind !==
+											"database_restored"
+										)
+											return;
+										void send(null, "accept");
+									}}
+								/>
+							) : null}
 							{resume ? (
 								<ConfirmDialog
 									title={translator.t("storage.resume.title")}
@@ -523,7 +697,7 @@ export function StorageScreen(): JSX.Element {
 										// The newest facts can be ahead of the render that the owner saw.
 										if (live.peek().data?.status.delete_state !== "unknown")
 											return;
-										void send(false, "resume");
+										void send(null, "resume");
 									}}
 								/>
 							) : null}
@@ -555,7 +729,7 @@ export function StorageScreen(): JSX.Element {
 									onConfirm={() => {
 										// The newest facts can be ahead of the render that the owner saw.
 										if (!same(live.peek().data, review)) return;
-										void send(true);
+										void send(review);
 									}}
 								/>
 							) : null}

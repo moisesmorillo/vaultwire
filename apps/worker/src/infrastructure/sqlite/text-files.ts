@@ -63,6 +63,10 @@ import {
 	type VaultTransaction,
 } from "@worker/infrastructure/sqlite/admission";
 import {
+	BLOB_GC_HELD_RETRY_SECONDS,
+	isBlobHeld,
+} from "@worker/infrastructure/sqlite/blob-gc-held";
+import {
 	addLogicalPayload,
 	changeLogicalPayloadBytes,
 	revisionLogicalPayloadBytes,
@@ -270,10 +274,13 @@ export class SqliteTextStore {
 			size: operationIntent.size,
 		});
 		const gcGeneration = this.capturePublicationFence(declaration.payload_hash);
-		if (gcGeneration === null)
+		if (typeof gcGeneration !== "number")
 			return {
 				ok: false,
-				failure: { kind: "blob_gc_in_progress", retry_after_seconds: 1 },
+				failure: {
+					kind: "blob_gc_in_progress",
+					retry_after_seconds: gcGeneration.retry,
+				},
 			};
 		let evidence: BlobEvidence | undefined;
 		try {
@@ -321,15 +328,20 @@ export class SqliteTextStore {
 		}
 	}
 
-	/** Capture the generation fence and reject an already marked hash before R2 metadata I/O. */
-	private capturePublicationFence(hash: string): number | null {
+	/**
+	 * Capture the generation fence before R2 metadata I/O. Instead of the generation, it gives
+	 * the seconds before a next try for a hash that a cleanup marked, and for a hash that the
+	 * cleanup holds for all time because the result of a delete request is not known.
+	 */
+	private capturePublicationFence(hash: string): number | { retry: number } {
 		return this.db.transaction((tx) => {
+			if (isBlobHeld(tx, hash)) return { retry: BLOB_GC_HELD_RETRY_SECONDS };
 			const marked = tx
 				.select({ hash: blobGc.hash })
 				.from(blobGc)
 				.where(eq(blobGc.hash, hash))
 				.all()[0];
-			if (marked) return null;
+			if (marked) return { retry: 1 };
 			return parseBlobGcGeneration(
 				tx
 					.select({ value: meta.value })
@@ -725,12 +737,20 @@ export class SqliteTextStore {
 	}
 }
 
-/** Reject a blob publish when collection changed authority after its R2 HEAD evidence. */
+/**
+ * Reject a blob publish when collection changed authority after its R2 HEAD evidence, and when
+ * the cleanup holds the hash for all time.
+ */
 function assertBlobGcPublicationFence(
 	tx: VaultTransaction,
 	hash: string,
 	observedGeneration: number,
 ): void {
+	if (isBlobHeld(tx, hash))
+		throw new FileOperationDenied({
+			kind: "blob_gc_in_progress",
+			retry_after_seconds: BLOB_GC_HELD_RETRY_SECONDS,
+		});
 	const marked = tx
 		.select({ hash: blobGc.hash })
 		.from(blobGc)

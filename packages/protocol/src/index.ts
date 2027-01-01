@@ -116,6 +116,7 @@ export type {
 	StorageUsage,
 } from "@protocol/schemas/blob-gc";
 export {
+	BLOB_GC_LIMITS,
 	BlobGcCleanupSchema,
 	BlobGcCleanupTotalsSchema,
 	BlobGcFailureSchema,
