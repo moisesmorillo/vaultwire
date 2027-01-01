@@ -74,7 +74,7 @@ Mac / iPad / iPhone                     ChatGPT / claude.ai / Claude Code
      ├─ /mcp             MCP server (same operations, same authorization)
      ├─ /authorize /token /register   OAuth 2.1 (workers-oauth-provider, grants in KV)
      ├─ /owner/*         owner console (behind Cloudflare Access; /owner redirects to /owner/)
-     └─ (hourly scheduled trigger starts a packed baseline; the owner console can also start one; Vault alarms resume work, §11)
+     └─ (a scheduled trigger starts a packed baseline every 3 hours; the owner console can also start one; Vault alarms resume work, §11)
                               ▼
             Durable Object "Vault" (SQLite) — sole authority
             files, revisions, changes, FTS, receipts, clients, revocations
@@ -959,7 +959,7 @@ A guide token (§8, Folder guides) is bound to the caller grant, the vault epoch
 
 ## 11. Backup and restore
 
-The Access-protected owner console starts packed current-file snapshots. A Workers Cron Trigger also starts one export each hour at `0 * * * *`. Both write archives to the dedicated R2 bucket `vaultwire-backups`; blob payloads remain in `vaultwire-blobs`. The `cloudflare-infra` lifecycle rule deletes objects under `backups/` after 15 days and aborts incomplete multipart uploads after seven days. Worker code does not prune archives. The separate `exports` table remains reserved for the former GitHub design. `packed_exports`, `packed_export_files`, and `export_pins` store resumable baseline work.
+The Access-protected owner console starts packed current-file snapshots. A Workers Cron Trigger also starts one export every 3 hours at `0 */3 * * *`: at 00:00, 03:00 and so on to 21:00 UTC. The handler starts an export only when the scheduled time of the event is in one of these UTC hours, so a trigger at another hour starts nothing. The scheduled time decides, not the clock at run time and not the time of the last export. So a late or failed run moves no later slot, and a missed slot gives one export at the next slot and no extra run. An export that the owner starts does not move the schedule. `next_run` of `GET /owner/api/v1/exports` is the next of these slots after the read. The protocol value `EXPORT_SCHEDULE` holds the interval. Exports from the earlier hourly schedule stay as they are and end by the same 15-day rule. Both write archives to the dedicated R2 bucket `vaultwire-backups`; blob payloads remain in `vaultwire-blobs`. The `cloudflare-infra` lifecycle rule deletes objects under `backups/` after 15 days and aborts incomplete multipart uploads after seven days. Worker code does not prune archives. The separate `exports` table remains reserved for the former GitHub design. `packed_exports`, `packed_export_files`, and `export_pins` store resumable baseline work.
 
 ### 11.1 Consistent current-file cut
 
@@ -978,7 +978,7 @@ The owner starts an export from `/owner/exports`. The server assigns a canonical
 
 ### 11.1.1 Owner list of runs
 
-`GET /owner/api/v1/exports?limit=` gives one page of runs in each state: in progress, complete, failed, and removed. A run in progress carries its file and byte progress from the stored ZIP cursor. A complete run is `removed` when it ended 15 days ago or earlier, because the lifecycle rule deleted its archive. The age decides, not a read of the bucket. A removed run has no download and stays in the list. `retained` counts only the complete runs whose archive remains. `attention` is stale when the newest complete export is older than three schedule intervals, or when none is complete and the Vault is older than that. It names the run that ended last when that run failed, with the time when the service recorded the failure. It also names a start that failed and left no row.
+`GET /owner/api/v1/exports?limit=` gives one page of runs in each state: in progress, complete, failed, and removed. A run in progress carries its file and byte progress from the stored ZIP cursor. A complete run is `removed` when it ended 15 days ago or earlier, because the lifecycle rule deleted its archive. The age decides, not a read of the bucket. A removed run has no download and stays in the list. `retained` counts only the complete runs whose archive remains. `attention` is stale when the newest complete export is older than 4 hours (`stale_after_hours`: one schedule interval of 3 hours and a margin of one hour for the export to end), or when none is complete and the Vault is older than that. It names the run that ended last when that run failed, with the time when the service recorded the failure. It also names a start that failed and left no row.
 
 A failed run is in its page only, so the body has a bound. The progress counts the bytes of a file only while the cursor reads that file, so it never goes backward and never above the total.
 
@@ -1029,7 +1029,7 @@ The service holds one vault per host name (`idFromName(host)`), shared by every 
 | R2 blobs | 10 GB free tier | Alert at 4 GB; GC trigger at 1 GB unreferenced (§16) |
 | Worker memory | 128 MB | No full-vault materialization anywhere; exports and hydration stream per file |
 | Polling | §7.4 | *measure* in F4: requests/day per device, p95 feed latency |
-| Packed baseline | 2 GB exact encoded archive (not raised with the database limit; a larger archive fails with `export_limit_exceeded`), 10,000 current files, 1 MiB output and source-byte step, 16 source ranges per alarm | Owner-started or scheduled hourly. Archives use `vaultwire-backups`; infra removes `backups/` objects after 15 days. R2 multipart faults resume from the stored cursor. Terminal limit or source faults block download. |
+| Packed baseline | 2 GB exact encoded archive (not raised with the database limit; a larger archive fails with `export_limit_exceeded`), 10,000 current files, 1 MiB output and source-byte step, 16 source ranges per alarm | Owner-started or scheduled every 3 hours. Archives use `vaultwire-backups`; infra removes `backups/` objects after 15 days. R2 multipart faults resume from the stored cursor. Terminal limit or source faults block download. |
 | MCP `query_notes` | 16 predicates, 32 `in` values, 32 projected names, 3 sort keys, `limit` 1 to 100 (default 20), 262,144 page bytes, 65,536 frontmatter bytes, 20 listed errors, 8,000,000 scanned frontmatter bytes, 32,768 cursor characters | `invalid_request` for out-of-bound input. A page ends early with `next_cursor`. A scan at its byte budget returns `coverage.scan_limited: true` |
 | MCP `read_notes` | 25 items, a window of 4 reads, 3,500,000 serialized item bytes per call; each item keeps the `read_note` fragment limit | Items past the budget return `batch_budget_exceeded` without content. After an uncertain read, an overload, or `admission_limited`, unstarted items return `batch_stopped` |
 

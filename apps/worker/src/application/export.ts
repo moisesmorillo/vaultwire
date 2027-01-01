@@ -5,6 +5,7 @@ import type {
 	ExportOperationResult,
 } from "@vaultwire/protocol";
 import {
+	EXPORT_SCHEDULE,
 	ExportListPageRequestSchema,
 	ExportListPageSchema,
 	ExportOperationResultSchema,
@@ -41,13 +42,21 @@ export const EXPORT_STEP_OUTPUT_BYTES = 1 * 1024 * 1024;
 export const EXPORT_STEP_SOURCE_BYTES = 1 * 1024 * 1024;
 /** Maximum immutable source reads issued by one native alarm invocation. */
 export const EXPORT_STEP_SOURCE_READS = 16;
+/** Length of one hour in milliseconds. */
+const HOUR_MS = 60 * 60 * 1000;
 /**
- * Time between two scheduled exports, in milliseconds. It is the interval of the Cron Trigger
- * `0 * * * *` of each Wrangler configuration. Change both together.
+ * Time between two scheduled exports, in milliseconds: three hours. It is the interval of the
+ * Cron Trigger of each Wrangler configuration, which fires at minute 0 of each third hour.
+ * Change the protocol value `EXPORT_SCHEDULE` and that trigger together.
  */
-export const EXPORT_INTERVAL_MS = 60 * 60 * 1000;
-/** Count of schedule intervals without a complete export after which the owner must look. */
-export const EXPORT_STALE_INTERVALS = 3;
+export const EXPORT_INTERVAL_MS = EXPORT_SCHEDULE.intervalHours * HOUR_MS;
+/**
+ * Time after a schedule slot in which its export can become complete before the owner must
+ * look, in milliseconds: one hour. The exports are stale when the newest complete one is older
+ * than {@link EXPORT_INTERVAL_MS} plus this margin. An export has the time of its slot as its
+ * identity, so this is the time that one export has to end.
+ */
+export const EXPORT_STALE_MARGIN_MS = HOUR_MS;
 /**
  * Longest time that an active export can stay without progress, in milliseconds: six hours.
  * Progress is a saved checkpoint or an attached upload. An active export without progress for
@@ -878,8 +887,10 @@ export interface ExportAttention {
 
 /**
  * Say what the exports of one list page need from the owner at `now`, in milliseconds. The
- * exports are stale when the newest complete one is older than {@link EXPORT_STALE_INTERVALS}
- * schedule intervals. Without a complete export, they are stale when the Vault is older than
+ * exports are stale when the newest complete one is older than one schedule interval and its
+ * margin ({@link EXPORT_INTERVAL_MS} plus {@link EXPORT_STALE_MARGIN_MS}): four hours. So the
+ * hours between two slots raise nothing, and one missed slot does. Without a complete export,
+ * they are stale when the Vault is older than
  * that: a Vault with no backup at all also needs the owner. Only a new Vault is quiet, because
  * its first scheduled export is still to come.
  *
@@ -898,7 +909,7 @@ export function exportAttention(
 	>,
 	now: number,
 ): ExportAttention {
-	const bound = EXPORT_STALE_INTERVALS * EXPORT_INTERVAL_MS;
+	const bound = EXPORT_INTERVAL_MS + EXPORT_STALE_MARGIN_MS;
 	const reference =
 		page.latest_created_at ?? page.vault_created_at ?? page.oldest_started_at;
 	const last = page.last_terminal;
@@ -909,7 +920,7 @@ export function exportAttention(
 		(endedAt === null || Date.parse(attemptAt) > Date.parse(endedAt));
 	return {
 		stale: reference !== null && now - Date.parse(reference) > bound,
-		stale_after_hours: bound / (60 * 60 * 1000),
+		stale_after_hours: bound / HOUR_MS,
 		last_failed: unrecorded
 			? { created_at: attemptAt, failed_at: attemptAt, kind: "unknown" }
 			: last?.status === "failed"
@@ -920,6 +931,27 @@ export function exportAttention(
 					}
 				: null,
 	};
+}
+
+/**
+ * Say if the scheduled time `scheduledTime`, in Unix milliseconds, is in an hour of the export
+ * schedule: a UTC hour that the schedule interval divides (00, 03 and so on to 21). Only the
+ * scheduled time of the event decides. The clock at run time and the time of the last export
+ * do not, so a late or failed run moves no later slot. A trigger that fires at another hour
+ * starts no export.
+ */
+export function isExportSlot(scheduledTime: number): boolean {
+	return (
+		new Date(scheduledTime).getUTCHours() % EXPORT_SCHEDULE.intervalHours === 0
+	);
+}
+
+/**
+ * Give the start of the first schedule slot after `now`, in Unix milliseconds. At the exact
+ * start of a slot it gives the next one. An owner export and a missed slot do not move it.
+ */
+export function nextExportSlot(now: number): number {
+	return now - (now % EXPORT_INTERVAL_MS) + EXPORT_INTERVAL_MS;
 }
 
 /** Map captured metadata to ZIP members, with current bytes below `files/`. */

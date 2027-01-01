@@ -885,7 +885,7 @@ describe("owner console API for measurements, backups and storage", () => {
 		});
 		expect(read.status).toBe(200);
 		expect(OwnerApiExportsSchema.parse(await read.json())).toEqual({
-			next_run: "2026-12-30T13:00:00.000Z",
+			next_run: "2026-12-30T15:00:00.000Z",
 			snapshots: [
 				{
 					epoch,
@@ -909,7 +909,7 @@ describe("owner console API for measurements, backups and storage", () => {
 		});
 		expect(paged.status).toBe(200);
 		expect(OwnerApiExportsSchema.parse(await paged.json())).toEqual({
-			next_run: "2026-12-30T13:00:00.000Z",
+			next_run: "2026-12-30T15:00:00.000Z",
 			snapshots: [
 				{
 					epoch,
@@ -936,7 +936,7 @@ describe("owner console API for measurements, backups and storage", () => {
 				latest_created_at: "2026-12-30T12:00:00.000Z",
 			},
 			retained: { count: 40, bytes: 7_000 },
-			attention: { stale: false, stale_after_hours: 3, last_failed: null },
+			attention: { stale: false, stale_after_hours: 4, last_failed: null },
 			runs: [
 				{ ...running, download_url: null },
 				{

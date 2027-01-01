@@ -3,6 +3,8 @@ import type { BlobContentStore } from "@worker/application/blobs";
 import {
 	EXPORT_COMPACT_BATCH,
 	EXPORT_FAILED_PRUNE_BATCH,
+	EXPORT_INTERVAL_MS,
+	EXPORT_STALE_MARGIN_MS,
 	EXPORT_STALLED_MS,
 	exportAttention,
 	type PackedArchiveStore,
@@ -287,18 +289,19 @@ describe("packed export failure record with a broken Vault", () => {
 				"UPDATE meta SET value = ? WHERE key = 'created_at'",
 				String(NOW),
 			);
-			const hour = 60 * 60 * 1000;
+			// The bound is one schedule interval of 3 hours and its margin of one hour.
+			const bound = EXPORT_INTERVAL_MS + EXPORT_STALE_MARGIN_MS;
 			const young = await service.listPage(
 				{ offset: 0, limit: 50 },
-				NOW + hour,
+				NOW + bound,
 			);
-			expect(exportAttention(young, NOW + hour).stale).toBe(false);
+			expect(exportAttention(young, NOW + bound).stale).toBe(false);
 			const old = await service.listPage(
 				{ offset: 0, limit: 50 },
-				NOW + 3 * hour + 1,
+				NOW + bound + 1,
 			);
 			expect(old.total).toBe(0);
-			expect(exportAttention(old, NOW + 3 * hour + 1).stale).toBe(true);
+			expect(exportAttention(old, NOW + bound + 1).stale).toBe(true);
 		});
 	});
 });

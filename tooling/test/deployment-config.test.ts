@@ -101,7 +101,7 @@ describe("production Worker configuration", () => {
 		expect(productionConfigText).not.toContain("custom_domain");
 	});
 
-	it("binds the Vault, OAuth KV, blob and backup R2 buckets, and hourly Cron", () => {
+	it("binds the Vault, OAuth KV, blob and backup R2 buckets, and the Cron of each third hour", () => {
 		const config = productionConfig as {
 			durable_objects?: { bindings?: Array<Record<string, unknown>> };
 			kv_namespaces?: Array<Record<string, unknown>>;
@@ -125,7 +125,7 @@ describe("production Worker configuration", () => {
 			{ binding: "R2_BUCKET", bucket_name: "vaultwire-blobs" },
 			{ binding: "BACKUP_BUCKET", bucket_name: "vaultwire-backups" },
 		]);
-		expect(config.triggers?.crons).toEqual(["0 * * * *"]);
+		expect(config.triggers?.crons).toEqual(["0 */3 * * *"]);
 		expect(config.migrations).toEqual([
 			{
 				tag: "vaultwire-transfer-v1",
