@@ -678,9 +678,10 @@ export class Vault extends DurableObject<Env> {
 	 *    active run ends before its next step with no more removal, also a run of the owner,
 	 *    and no batch runs. With the confirmation and the switch, the automatic cleanup starts
 	 *    when its planned time came. With the confirmation and no switch, the planned time is
-	 *    removed and an automatic run ends, and a run of the owner goes on. While no run is
-	 *    active, the guard in the bucket follows the database
-	 *    (`BlobGcService.observeDatabase`).
+	 *    removed and an automatic run ends, and a run of the owner goes on. With the
+	 *    confirmation and while no run is active, the guard in the bucket follows the database
+	 *    (`BlobGcService.observeDatabase`). Without the confirmation, the alarm writes no
+	 *    guard state.
 	 * 2. A run with an open or unknown delete state gets no batch.
 	 * 3. After a failed step, the batch waits for the retry time of the store. At the retry
 	 *    limit the alarm stops its tries: the result is `null`.
@@ -698,8 +699,9 @@ export class Vault extends DurableObject<Env> {
 			await this.blobGcStore.startAutomatic(now, nextRetentionNightly(now));
 		else await this.blobGcStore.stopAutomatic(!confirmed);
 		const before = await this.blobGcService.status();
-		if (before.phase === "idle") await this.blobGcService.observeDatabase();
+		// Without the confirmation nothing can delete, so the alarm writes no guard state.
 		if (!confirmed) return null;
+		if (before.phase === "idle") await this.blobGcService.observeDatabase();
 		if (before.phase === "idle" || before.delete_state !== "idle") return null;
 		const waiting = await this.blobGcStore.retry();
 		if (waiting !== null && (waiting.next_at === null || now < waiting.next_at))
@@ -814,16 +816,15 @@ export class Vault extends DurableObject<Env> {
 		);
 		const guard = await this.blobGcService.guardFacts();
 		const now = Date.now();
-		/** The refusal that the guard gives, which a restore of the database cannot remove. */
+		/**
+		 * The refusal that the guard gives, which a restore of the database cannot remove.
+		 * `count` is the count of held contents for the refusal of full holds, and else 0.
+		 */
 		const refused = (
-			kind: "guard_invalid" | "database_restored",
+			kind: "guard_invalid" | "database_restored" | "holds_full",
 			at: number,
-		) => ({
-			kind,
-			at,
-			count: 0,
-			listed: 0,
-		});
+			count = 0,
+		) => ({ kind, at, count, listed: 0 });
 		return {
 			cleanup: {
 				...cleanup,
@@ -834,9 +835,12 @@ export class Vault extends DurableObject<Env> {
 							? refused("guard_invalid", now)
 							: guard.latchedAt !== null
 								? refused("database_restored", guard.latchedAt)
-								: cleanup.refusal,
+								: guard.full
+									? refused("holds_full", now, guard.heldCount ?? 0)
+									: cleanup.refusal,
 				held: guard?.held ?? [],
 				held_count: guard?.heldCount ?? null,
+				held_all_until: guard?.holdAllUntil ?? null,
 			},
 			usage: this.storageUse(now),
 		};

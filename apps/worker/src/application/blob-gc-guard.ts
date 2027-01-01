@@ -23,6 +23,19 @@ export const BLOB_GC_HELD_RETRY_SECONDS = 300;
 /** Largest count of held contents that {@link BlobGcGuard.facts} lists. */
 export const BLOB_GC_HELD_LIST_LIMIT = 200;
 
+/**
+ * Milliseconds after which an instance reads the guard object again before it answers an
+ * upload. It bounds the time in which an instance that makes no write does not know a hold that
+ * another instance wrote.
+ */
+export const BLOB_GC_GUARD_MAX_AGE_MS = 60_000;
+
+/**
+ * Count of holds at which no cleanup runs. It bounds the size of the guard object: a delete
+ * request adds at most one batch of 100 holds above it.
+ */
+export const BLOB_GC_HOLD_LIMIT = 1_000;
+
 /** Count of conditional writes that one change tries before it fails. */
 const GUARD_WRITE_TRIES = 4;
 
@@ -46,9 +59,10 @@ export interface BlobGcHold {
 	/** Unix time in milliseconds of the last delete request or of the last unknown result. */
 	at: number;
 	/**
-	 * `true` while the one delete request for the content is in flight and no earlier request
-	 * has an unknown result. Such a hold ends when the request succeeds. `false` after a
-	 * rejected request or a request of an instance that ended: the hold then ends by time only.
+	 * `true` while the first delete request for the content is in flight. Such a hold ends when
+	 * the guard stores that the request succeeded. `false` when a request for the content was
+	 * rejected, has a result that the guard did not store, or came from an instance that ended.
+	 * The hold then ends by time only, also after a later request succeeds.
 	 */
 	pending: boolean;
 }
@@ -92,7 +106,11 @@ export interface BlobGcGuardStore {
 
 /** What the publication of an attachment asks the guard. */
 export interface BlobHolds {
-	/** Load the guard state when this instance did not load it yet. It rejects on a bucket failure. */
+	/**
+	 * Make the guard state of this instance current enough for an upload: read the bucket object
+	 * at the first use and when the last read is older than {@link BLOB_GC_GUARD_MAX_AGE_MS}. It
+	 * rejects on a bucket failure, and the caller then refuses the upload.
+	 */
 	ready(): Promise<void>;
 	/** Tell if no upload may publish `hash` now. `true` also while the state is not loaded. */
 	held(hash: string): boolean;
@@ -104,6 +122,10 @@ export interface BlobGcGuardFacts {
 	invalid: boolean;
 	/** Time of the latched refusal, or `null`. */
 	latchedAt: number | null;
+	/** `true` while the holds are at {@link BLOB_GC_HOLD_LIMIT}. No cleanup runs then. */
+	full: boolean;
+	/** Time until which each content is held, or `null`. */
+	holdAllUntil: number | null;
 	/** Count of held contents, or `null` when the guard does not decode. */
 	heldCount: number | null;
 	/** The held contents with their earliest release times, at most {@link BLOB_GC_HELD_LIST_LIMIT}. */
@@ -128,25 +150,40 @@ interface LoadedGuard {
 	version: string | null;
 	/** `true` when the bucket object does not decode. */
 	invalid: boolean;
+	/** `true` while the state has a change that the bucket does not hold yet. */
+	dirty: boolean;
+	/** Time at which the bucket last gave or took this state. */
+	readAt: number;
 }
+
+/** What the comparison of a database with the guard gives. */
+type GuardDecision = "latch" | "keep" | "advance";
 
 /**
  * Keeps the guard state of one Vault instance and writes each change to the bucket first.
  *
- * Cache rule: the instance reads the bucket object one time, before its first use. After that it
- * answers {@link held} from memory, so an upload makes no bucket read for it. Only this class
- * writes the object, and each write is conditional on the version that the instance read. A
- * failed condition shows another writer: the instance then reads again and applies its change
- * to the newer state. So the memory state is never behind a hold that this instance wrote, and
- * it is behind a hold of another instance only until its own next write. The platform runs one
- * instance of a Durable Object at a time, so another writer is an instance that ended.
+ * Cache rule: the instance reads the bucket object at its first use, with one read that each
+ * caller shares. After that it answers {@link held} from memory. {@link ready} reads the object
+ * again when the last read or write is older than {@link BLOB_GC_GUARD_MAX_AGE_MS}, so an
+ * instance that makes no write is behind a hold of another instance for that time at most. A
+ * read never replaces a state that this instance set after the read started.
+ *
+ * Each change goes through one queue, so two changes of one instance never overlap. Each write
+ * is conditional on the version that the instance read. A failed condition shows another
+ * writer: the instance then reads again and decides again on the newer state.
  *
  * A hold goes to the bucket before its delete request goes out. So a restore of the database
  * cannot remove it, and a new instance finds the request of an instance that ended.
  */
 export class BlobGcGuard implements BlobHolds {
-	/** The loaded state, or `null` before the first read and after a failed condition. */
+	/** The loaded state, or `null` before the first read. */
 	private current: LoadedGuard | null = null;
+	/** Count of the times that {@link current} was set. A read compares it to find a newer state. */
+	private stamp = 0;
+	/** The bucket read in progress, which each caller shares. */
+	private reading: Promise<void> | null = null;
+	/** The end of the last queued change. */
+	private queue: Promise<unknown> = Promise.resolve();
 	/** The content hashes of the delete requests that this instance has in flight. */
 	private readonly inFlight = new Set<string>();
 
@@ -156,42 +193,96 @@ export class BlobGcGuard implements BlobHolds {
 		private readonly now: () => number = () => Date.now(),
 	) {}
 
-	/** Load the state when this instance holds none. It rejects when the bucket cannot answer. */
-	async ready(): Promise<void> {
-		if (this.current === null) await this.load();
+	/** Set the state of this instance and count the change. */
+	private set(loaded: LoadedGuard): void {
+		this.current = loaded;
+		this.stamp += 1;
 	}
 
-	/** Read the bucket object and settle the requests of an instance that ended. */
-	private async load(): Promise<LoadedGuard> {
-		const read = await this.store.readGuard();
-		const loaded: LoadedGuard =
-			read.kind === "state"
-				? {
-						state: this.settle(read.state),
-						version: read.version,
-						invalid: false,
-					}
-				: {
-						state: EMPTY_GUARD,
-						version: read.kind === "invalid" ? read.version : null,
-						invalid: read.kind === "invalid",
-					};
-		this.current = loaded;
-		return loaded;
+	/** Run `work` after each earlier queued change ended, also one that failed. */
+	private serial<T>(work: () => Promise<T>): Promise<T> {
+		const run = this.queue.then(work, work);
+		this.queue = run.catch(() => undefined);
+		return run;
+	}
+
+	/**
+	 * Read the guard state at the first use and when it is older than
+	 * {@link BLOB_GC_GUARD_MAX_AGE_MS}. Then store an unknown result that the read found
+	 * ({@link settle}), one time. A failure of that write changes nothing: the memory keeps it.
+	 */
+	async ready(): Promise<void> {
+		const current = this.current;
+		if (
+			current === null ||
+			this.now() - current.readAt >= BLOB_GC_GUARD_MAX_AGE_MS
+		)
+			await this.read();
+		if (this.current?.dirty && !this.current.invalid)
+			await this.update((state) => state).catch(() => undefined);
+	}
+
+	/**
+	 * Read the bucket object with one request that each concurrent caller shares. The result
+	 * does not replace a state that this instance set after the read started: that state is
+	 * newer than the read.
+	 */
+	private read(): Promise<void> {
+		this.reading ??= (async () => {
+			const stamp = this.stamp;
+			const read = await this.store.readGuard();
+			if (this.stamp === stamp) this.set(this.decode(read));
+		})().finally(() => {
+			this.reading = null;
+		});
+		return this.reading;
+	}
+
+	/** Read the bucket object inside a queued change, after a failed write condition. */
+	private async reload(): Promise<void> {
+		this.set(this.decode(await this.store.readGuard()));
+	}
+
+	/** Make the memory state from a bucket read, with the requests of an ended instance settled. */
+	private decode(read: BlobGcGuardRead): LoadedGuard {
+		const readAt = this.now();
+		if (read.kind !== "state")
+			return {
+				state: EMPTY_GUARD,
+				version: read.kind === "invalid" ? read.version : null,
+				invalid: read.kind === "invalid",
+				dirty: false,
+				readAt,
+			};
+		const state = this.settle(read.state);
+		return {
+			state,
+			version: read.version,
+			invalid: false,
+			dirty: JSON.stringify(state) !== JSON.stringify(read.state),
+			readAt,
+		};
 	}
 
 	/**
 	 * Count each pending hold whose request this instance did not send as a request with an
-	 * unknown result, from now: the instance that sent it ended and cannot report its result.
+	 * unknown result: the instance that sent it ended and cannot report its result. The hold
+	 * gets the time of this instance one time. A later read keeps that time, so the end of the
+	 * hold does not move while the bucket does not hold the change yet.
 	 */
 	private settle(state: BlobGcGuardState): BlobGcGuardState {
 		const now = this.now();
+		const known = this.current?.state.holds ?? {};
 		const holds: Record<string, BlobGcHold> = {};
-		for (const [hash, hold] of Object.entries(state.holds))
+		for (const [hash, hold] of Object.entries(state.holds)) {
+			const before = known[hash];
 			holds[hash] =
-				hold.pending && !this.inFlight.has(hash)
-					? { at: Math.max(hold.at, now), pending: false }
-					: hold;
+				!hold.pending || this.inFlight.has(hash)
+					? hold
+					: before !== undefined && !before.pending
+						? before
+						: { at: Math.max(hold.at, now), pending: false };
+		}
 		return { ...state, holds };
 	}
 
@@ -204,14 +295,23 @@ export class BlobGcGuard implements BlobHolds {
 		);
 	}
 
+	/** Count the holds of `state` that still refuse their content at `now`. */
+	private activeCount(state: BlobGcGuardState, now: number): number {
+		return Object.values(state.holds).filter((hold) =>
+			this.active(state, hold, now),
+		).length;
+	}
+
 	/**
 	 * Tell if no upload may publish `hash` now. It fails closed: `true` before the state is
-	 * loaded and while the guard object does not decode. A hold does not end while the latch is
-	 * set. The marks of an active cleanup refuse their contents in the database, apart from this.
+	 * loaded and while the guard object does not decode. A content with a delete request of this
+	 * instance in flight is held for all that time. A hold does not end while the latch is set.
+	 * The marks of an active cleanup refuse their contents in the database, apart from this.
 	 */
 	held(hash: string): boolean {
 		const current = this.current;
 		if (current === null || current.invalid) return true;
+		if (this.inFlight.has(hash)) return true;
 		const now = this.now();
 		const { state } = current;
 		if (state.holdAllUntil !== null && now < state.holdAllUntil) return true;
@@ -220,111 +320,150 @@ export class BlobGcGuard implements BlobHolds {
 	}
 
 	/**
-	 * Apply `change` to the newest state and write the result with the version condition. It
-	 * first settles the requests of an ended instance and drops the holds that ended. It writes
-	 * nothing when the result equals the stored state. With `replace`, it also writes over an
-	 * object that does not decode.
+	 * Write `changed` with the condition on the version of `base`, without the holds that
+	 * ended. It writes nothing when the bucket already holds that state. It gives `false` when
+	 * the condition failed: it then read the newer object, and the caller decides again.
+	 * @throws When the bucket fails.
+	 */
+	private async put(
+		changed: BlobGcGuardState,
+		base: LoadedGuard,
+	): Promise<boolean> {
+		const now = this.now();
+		const holds: Record<string, BlobGcHold> = {};
+		for (const [hash, hold] of Object.entries(changed.holds))
+			if (this.inFlight.has(hash) || this.active(changed, hold, now))
+				holds[hash] = hold;
+		const next: BlobGcGuardState = {
+			...changed,
+			holdAllUntil:
+				changed.holdAllUntil !== null && now < changed.holdAllUntil
+					? changed.holdAllUntil
+					: null,
+			holds,
+		};
+		if (
+			!base.dirty &&
+			!base.invalid &&
+			base.version !== null &&
+			JSON.stringify(next) === JSON.stringify(base.state)
+		)
+			return true;
+		const version = await this.store.writeGuard(next, base.version);
+		if (version === null) {
+			await this.reload();
+			return false;
+		}
+		this.set({
+			state: next,
+			version,
+			invalid: false,
+			dirty: false,
+			readAt: now,
+		});
+		return true;
+	}
+
+	/**
+	 * Apply `change` to the newest state in the queue of this instance, and write the result
+	 * ({@link put}). After a failed condition it applies `change` to the newer state. With
+	 * `replace`, it also writes over an object that does not decode.
 	 *
 	 * @throws When the bucket fails, when the object does not decode and `replace` is not set,
 	 * or when the condition failed {@link GUARD_WRITE_TRIES} times. The memory state then keeps
 	 * each hold that it had.
 	 */
-	private async update(
+	private update(
 		change: (state: BlobGcGuardState, now: number) => BlobGcGuardState,
 		replace = false,
 	): Promise<void> {
-		for (let tries = 0; tries < GUARD_WRITE_TRIES; tries += 1) {
-			const base = this.current ?? (await this.load());
-			if (base.invalid && !replace)
-				throw new Error("The blob cleanup guard does not decode");
-			const now = this.now();
-			const changed = change(this.settle(base.state), now);
-			const holds: Record<string, BlobGcHold> = {};
-			for (const [hash, hold] of Object.entries(changed.holds))
-				if (this.active(changed, hold, now)) holds[hash] = hold;
-			const next: BlobGcGuardState = {
-				...changed,
-				holdAllUntil:
-					changed.holdAllUntil !== null && now < changed.holdAllUntil
-						? changed.holdAllUntil
-						: null,
-				holds,
-			};
-			if (
-				!base.invalid &&
-				base.version !== null &&
-				JSON.stringify(next) === JSON.stringify(base.state)
-			)
-				return;
-			const version = await this.store.writeGuard(next, base.version);
-			if (version !== null) {
-				this.current = { state: next, version, invalid: false };
-				return;
+		return this.serial(async () => {
+			for (let tries = 0; tries < GUARD_WRITE_TRIES; tries += 1) {
+				if (this.current === null) await this.read();
+				const base = this.current;
+				if (base === null)
+					throw new Error("The blob cleanup guard is not loaded");
+				if (base.invalid && !replace)
+					throw new Error("The blob cleanup guard does not decode");
+				if (await this.put(change(base.state, this.now()), base)) return;
 			}
-			// Another writer changed the object: read it again and apply the change to it.
-			await this.load();
-		}
-		throw new Error("The blob cleanup guard changed during each write");
+			throw new Error("The blob cleanup guard changed during each write");
+		});
 	}
 
 	/**
-	 * Compare the database with the guard, and tell if a cleanup may run on it.
+	 * Compare the position `at` of the database with the guard `state`.
 	 *
-	 * - A guard that does not decode, and a set latch: `false`.
-	 * - No stored position: it stores `position` and gives `true`.
+	 * - No stored position: `advance`.
 	 * - Another epoch, a lower head sequence, or another change row at the sequence of the
-	 *   guard: the database does not continue the history that the guard saw. It sets the latch
-	 *   and gives `false`. The latch stays when a later database has the same numbers again.
-	 * - No change row at the sequence of the guard: retention removed it when the database is at
-	 *   that same sequence, and then the numbers decide. When the database is ahead, the history
-	 *   cannot be compared, and it sets the latch.
-	 * - Else it stores `position` when it differs, and gives `true`.
+	 *   guard: the database does not continue the history that the guard saw. `latch`.
+	 * - No change row at the sequence of the guard: when the database is at that same sequence,
+	 *   the numbers decide. When the database is ahead, the history cannot be compared: `latch`.
+	 * - The same position: `keep`. Else `advance`.
+	 */
+	private async compare(
+		state: BlobGcGuardState,
+		at: BlobGcPosition,
+		identityAt: (seq: number) => Promise<string | null>,
+	): Promise<GuardDecision> {
+		if (state.epoch === null) return "advance";
+		const seen = state.headId === null ? null : await identityAt(state.headSeq);
+		const sameHistory =
+			state.headId === null ||
+			seen === state.headId ||
+			(seen === null && at.headSeq === state.headSeq);
+		if (at.epoch !== state.epoch || at.headSeq < state.headSeq || !sameHistory)
+			return "latch";
+		// A head row that is gone keeps the stored identity of that sequence.
+		return at.headSeq === state.headSeq &&
+			(at.headId === null || at.headId === state.headId)
+			? "keep"
+			: "advance";
+	}
+
+	/**
+	 * Compare the database with the guard ({@link compare}), and tell if a cleanup may run on it.
 	 *
+	 * A guard that does not decode, a set latch, and holds at {@link BLOB_GC_HOLD_LIMIT} give
+	 * `false`. A database that does not continue the history of the guard sets the latch and
+	 * gives `false`. The latch stays when a later database has the same numbers again. Else the
+	 * guard stores the position when it differs, and the result is `true`.
+	 *
+	 * `position` reads the position of the database. The guard reads it inside its queue, and
+	 * again after each failed write condition. So it never stores a position that is behind the
+	 * one that another writer stored: it compares the newer guard with the database again.
 	 * `identityAt` gives the identity of the change row of the database at a sequence, or `null`.
 	 * @throws When the bucket cannot give or store the guard. The caller then removes nothing.
 	 */
 	async check(
-		position: BlobGcPosition,
+		position: () => Promise<BlobGcPosition>,
 		identityAt: (seq: number) => Promise<string | null>,
 	): Promise<boolean> {
 		await this.ready();
-		const current = this.current;
-		if (current === null || current.invalid) return false;
-		const { state } = current;
-		if (state.latchedAt !== null) return false;
-		if (state.epoch !== null) {
-			const seen =
-				state.headId === null ? null : await identityAt(state.headSeq);
-			const sameHistory =
-				state.headId === null ||
-				seen === state.headId ||
-				(seen === null && position.headSeq === state.headSeq);
-			if (
-				position.epoch !== state.epoch ||
-				position.headSeq < state.headSeq ||
-				!sameHistory
-			) {
-				await this.update((newest, now) => ({
-					...newest,
-					latchedAt: newest.latchedAt ?? now,
-				}));
-				return false;
+		return this.serial(async () => {
+			for (let tries = 0; tries < GUARD_WRITE_TRIES; tries += 1) {
+				const base = this.current;
+				if (base === null || base.invalid) return false;
+				const { state } = base;
+				if (state.latchedAt !== null) return false;
+				if (this.activeCount(state, this.now()) >= BLOB_GC_HOLD_LIMIT)
+					return false;
+				const at = await position();
+				const decision = await this.compare(state, at, identityAt);
+				if (decision === "keep") return true;
+				const next: BlobGcGuardState =
+					decision === "latch"
+						? { ...state, latchedAt: this.now() }
+						: {
+								...state,
+								epoch: at.epoch,
+								headSeq: at.headSeq,
+								headId: at.headId,
+							};
+				if (await this.put(next, base)) return decision === "advance";
 			}
-			// A head row that retention removed keeps the stored identity of that sequence.
-			if (position.headSeq === state.headSeq && position.headId === null)
-				return true;
-		}
-		await this.update((newest) =>
-			newest.latchedAt !== null
-				? newest
-				: {
-						...newest,
-						epoch: position.epoch,
-						headSeq: position.headSeq,
-						headId: position.headId,
-					},
-		);
-		return this.current?.state.latchedAt === null;
+			throw new Error("The blob cleanup guard changed during each write");
+		});
 	}
 
 	/**
@@ -350,31 +489,36 @@ export class BlobGcGuard implements BlobHolds {
 
 	/**
 	 * Store a hold for each hash before its delete request goes out. A content without a hold
-	 * gets a pending one. A content with a hold keeps its kind, and its time restarts.
+	 * gets a pending one. A content that has a hold had an earlier request without a stored
+	 * success: a rejected one, one with a result that the bucket did not store, or one of an
+	 * instance that ended. That earlier request can still arrive. So its hold ends by time
+	 * only, and the time restarts now.
 	 * @throws When the hold is not in the bucket. The caller then sends no delete request.
 	 */
 	async beforeDelete(hashes: readonly string[]): Promise<void> {
+		const added = hashes.filter((hash) => !this.inFlight.has(hash));
 		for (const hash of hashes) this.inFlight.add(hash);
 		try {
 			await this.update((newest, now) => {
 				const holds = { ...newest.holds };
 				for (const hash of hashes)
-					holds[hash] = { at: now, pending: holds[hash]?.pending ?? true };
+					holds[hash] = { at: now, pending: holds[hash] === undefined };
 				return { ...newest, holds };
 			});
 		} catch (error) {
-			for (const hash of hashes) this.inFlight.delete(hash);
+			for (const hash of added) this.inFlight.delete(hash);
 			throw error;
 		}
 	}
 
 	/**
 	 * Record the result of the delete request for `hashes`. After a request that succeeded, a
-	 * pending hold ends, and a hold with an earlier unknown result stays for its time. After a
-	 * rejected request, each hold lasts {@link BLOB_GC_HOLD_MS} from now: a rejection does not
-	 * prove that the request has no effect later.
-	 * @throws When the bucket does not store the result. Each hold then stays, with no end in
-	 * this instance, until a later call stores a result or a new instance settles it.
+	 * pending hold ends, and each other hold stays for its time. After a rejected request, each
+	 * hold lasts {@link BLOB_GC_HOLD_MS} from now: a rejection does not prove that the request
+	 * has no effect later.
+	 * @throws When the bucket does not store the result. Each hold then stays in the bucket as
+	 * it was before the request, and this instance holds the contents until a later call
+	 * stores a result. The next request for such a content makes its hold end by time only.
 	 */
 	async afterDelete(
 		hashes: readonly string[],
@@ -391,7 +535,7 @@ export class BlobGcGuard implements BlobHolds {
 			}
 			return { ...newest, holds };
 		});
-		// Only a stored result ends the request: until then its holds stay pending.
+		// Only a stored result ends the request: until then its contents stay held.
 		for (const hash of hashes) this.inFlight.delete(hash);
 	}
 
@@ -399,7 +543,14 @@ export class BlobGcGuard implements BlobHolds {
 	facts(): BlobGcGuardFacts {
 		const current = this.current;
 		if (current === null || current.invalid)
-			return { invalid: true, latchedAt: null, heldCount: null, held: [] };
+			return {
+				invalid: true,
+				latchedAt: null,
+				full: false,
+				holdAllUntil: null,
+				heldCount: null,
+				held: [],
+			};
 		const now = this.now();
 		const { state } = current;
 		const held = Object.entries(state.holds)
@@ -416,6 +567,11 @@ export class BlobGcGuard implements BlobHolds {
 		return {
 			invalid: false,
 			latchedAt: state.latchedAt,
+			full: held.length >= BLOB_GC_HOLD_LIMIT,
+			holdAllUntil:
+				state.holdAllUntil !== null && now < state.holdAllUntil
+					? state.holdAllUntil
+					: null,
 			heldCount: held.length,
 			held: held.slice(0, BLOB_GC_HELD_LIST_LIMIT),
 		};

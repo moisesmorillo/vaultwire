@@ -16,6 +16,10 @@ import type {
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import { isBlobGcRunId } from "@worker/infrastructure/sqlite/blob-gc-id";
 import {
+	changeIdentityText,
+	prunedChangeText,
+} from "@worker/infrastructure/sqlite/change-identity";
+import {
 	blobGc,
 	changes,
 	files,
@@ -278,29 +282,24 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 * Give the identity of the change row at `seq`: the SHA-256 digest of each column of the
 	 * row, as lowercase hexadecimal text. Two databases give the same identity only for the same
 	 * change, so a database that was restored and then changed gives another one at a sequence
-	 * that both have. The digest holds no readable text of the row. `null` when the database has
-	 * no row at `seq`: the sequence is not used, or retention removed the row.
+	 * that both have. The digest holds no readable text of the row. Retention keeps the identity
+	 * of the last row that it removed, so that row still answers. `null` when the database has
+	 * no row at `seq` and did not keep it: the sequence is not used, or retention removed a
+	 * later row also.
 	 */
 	async changeIdentity(seq: number): Promise<string | null> {
-		const row = this.db.transaction(
-			(tx) => tx.select().from(changes).where(eq(changes.seq, seq)).all()[0],
-		);
-		if (!row) return null;
+		const text = this.db.transaction((tx) => {
+			const row = tx
+				.select()
+				.from(changes)
+				.where(eq(changes.seq, seq))
+				.all()[0];
+			return row ? changeIdentityText(row) : prunedChangeText(tx, seq);
+		});
+		if (text === null) return null;
 		const digest = await crypto.subtle.digest(
 			"SHA-256",
-			new TextEncoder().encode(
-				JSON.stringify([
-					row.seq,
-					row.op,
-					row.path,
-					row.rev,
-					row.hash,
-					row.fromPath,
-					row.fromRev,
-					row.origin,
-					row.at,
-				]),
-			),
+			new TextEncoder().encode(text),
 		);
 		return Array.from(new Uint8Array(digest), (byte) =>
 			byte.toString(16).padStart(2, "0"),
@@ -398,6 +397,7 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 				refusal: control.refusal,
 				held: [],
 				held_count: null,
+				held_all_until: null,
 			};
 		});
 	}

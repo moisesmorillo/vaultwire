@@ -148,7 +148,7 @@ export class BlobGcService {
 	 */
 	private async databaseAccepted(): Promise<boolean> {
 		const accepted = await this.guard.check(
-			await this.repository.position(),
+			() => this.repository.position(),
 			(seq) => this.repository.changeIdentity(seq),
 		);
 		if (!accepted) await this.repository.refuseRestored();

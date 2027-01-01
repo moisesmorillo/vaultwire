@@ -7,6 +7,7 @@ import {
 	SQLITE_CAPACITY_LIMITS,
 	subtractLogicalPayload,
 } from "@worker/infrastructure/sqlite/capacity";
+import { recordPrunedChange } from "@worker/infrastructure/sqlite/change-identity";
 import {
 	changes,
 	exportPins,
@@ -134,6 +135,9 @@ export class SqliteRetentionStore {
 				});
 			}
 			subtractLogicalPayload(tx, "changes", bytes);
+			// The rows are in sequence order. The cleanup guard compares with the last one.
+			const last = selected.at(-1);
+			if (last !== undefined) recordPrunedChange(tx, last);
 			const boundary = Math.max(...selected.map(({ seq }) => seq)) + 1;
 			writeMaxCounter(tx, "retention_pruned_feed_seq", boundary);
 			return selected.length;
