@@ -1,13 +1,17 @@
 import type {
 	BlobGcListedObject,
 	BlobGcObjectStore,
-	BlobGcPosition,
 } from "@worker/application/blob-gc";
+import type {
+	BlobGcGuardRead,
+	BlobGcGuardState,
+	BlobGcHold,
+} from "@worker/application/blob-gc-guard";
 
 /**
- * Key of the one object that holds the rollback guard of the cleanup. It is outside the
- * `blobs/` prefix, so no inventory lists it and no cleanup deletes it. A restore of the
- * database does not change it.
+ * Key of the one object that holds the guard of the cleanup: the position of the database, the
+ * latch and the holds. It is outside the `blobs/` prefix, so no inventory lists it and no
+ * cleanup deletes it. A restore of the database does not change it.
  */
 export const BLOB_GC_GUARD_KEY = "service/cleanup-guard.json";
 
@@ -67,30 +71,112 @@ export class R2BlobGcStore implements BlobGcObjectStore {
 	}
 
 	/**
-	 * Read the rollback guard from {@link BLOB_GC_GUARD_KEY}. `null` when the object is absent.
-	 * @throws When the object does not hold an epoch and a head sequence.
+	 * Read the guard object at {@link BLOB_GC_GUARD_KEY}. An absent object and an object that
+	 * does not decode are different results: the second one fails closed in the caller. The
+	 * version is the ETag of the object.
 	 */
-	async readGuard(): Promise<BlobGcPosition | null> {
+	async readGuard(): Promise<BlobGcGuardRead> {
 		const object = await this.bucket.get(BLOB_GC_GUARD_KEY);
-		if (object === null) return null;
-		const parsed: unknown = JSON.parse(await object.text());
-		const { epoch, head_seq } = (parsed ?? {}) as Record<string, unknown>;
-		if (
-			typeof epoch !== "string" ||
-			!/^[0-9a-f]{32}$/.test(epoch) ||
-			typeof head_seq !== "number" ||
-			!Number.isSafeInteger(head_seq) ||
-			head_seq < 0
-		)
-			throw new Error("Invalid blob cleanup rollback guard");
-		return { epoch, headSeq: head_seq };
+		if (object === null) return { kind: "absent" };
+		const state = decodeGuard(await object.text());
+		return state === null
+			? { kind: "invalid", version: object.etag }
+			: { kind: "state", version: object.etag, state };
 	}
 
-	/** Write the rollback guard to {@link BLOB_GC_GUARD_KEY}. */
-	async writeGuard(position: BlobGcPosition): Promise<void> {
-		await this.bucket.put(
+	/**
+	 * Write the guard object only while its ETag is `version`, or only while no object exists
+	 * when `version` is `null`. The bucket applies the condition in the same request as the
+	 * write. Give the new ETag, or `null` when the condition failed.
+	 */
+	async writeGuard(
+		state: BlobGcGuardState,
+		version: string | null,
+	): Promise<string | null> {
+		const written = await this.bucket.put(
 			BLOB_GC_GUARD_KEY,
-			JSON.stringify({ epoch: position.epoch, head_seq: position.headSeq }),
+			JSON.stringify({
+				version: GUARD_FORMAT,
+				epoch: state.epoch,
+				head_seq: state.headSeq,
+				head_id: state.headId,
+				latched_at: state.latchedAt,
+				hold_all_until: state.holdAllUntil,
+				holds: state.holds,
+			}),
+			{
+				onlyIf:
+					version === null
+						? { etagDoesNotMatch: "*" }
+						: { etagMatches: version },
+			},
 		);
+		return written === null ? null : written.etag;
 	}
+}
+
+/** Format number of the guard object. An object with another number does not decode. */
+const GUARD_FORMAT = 2;
+
+/** Tell if `value` is `null` or a Unix time in milliseconds. */
+function isTimeOrNull(value: unknown): value is number | null {
+	return (
+		value === null ||
+		(typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+	);
+}
+
+/** Decode the text of the guard object. `null` for each text that is not a complete guard. */
+function decodeGuard(text: string): BlobGcGuardState | null {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return null;
+	}
+	if (typeof parsed !== "object" || parsed === null) return null;
+	const { version, epoch, head_seq, head_id, latched_at, hold_all_until } =
+		parsed as Record<string, unknown>;
+	const rawHolds = (parsed as Record<string, unknown>).holds;
+	if (
+		version !== GUARD_FORMAT ||
+		!(
+			epoch === null ||
+			(typeof epoch === "string" && /^[0-9a-f]{32}$/.test(epoch))
+		) ||
+		typeof head_seq !== "number" ||
+		!Number.isSafeInteger(head_seq) ||
+		head_seq < 0 ||
+		!(
+			head_id === null ||
+			(typeof head_id === "string" && /^[0-9a-f]{64}$/.test(head_id))
+		) ||
+		!isTimeOrNull(latched_at) ||
+		!isTimeOrNull(hold_all_until) ||
+		typeof rawHolds !== "object" ||
+		rawHolds === null ||
+		Array.isArray(rawHolds)
+	)
+		return null;
+	const holds: Record<string, BlobGcHold> = {};
+	for (const [hash, hold] of Object.entries(rawHolds)) {
+		const { at, pending } = (hold ?? {}) as Record<string, unknown>;
+		if (
+			!/^[0-9a-f]{64}$/.test(hash) ||
+			typeof at !== "number" ||
+			!Number.isSafeInteger(at) ||
+			at < 0 ||
+			typeof pending !== "boolean"
+		)
+			return null;
+		holds[hash] = { at, pending };
+	}
+	return {
+		epoch,
+		headSeq: head_seq,
+		headId: head_id,
+		latchedAt: latched_at,
+		holdAllUntil: hold_all_until,
+		holds,
+	};
 }

@@ -202,7 +202,7 @@ export interface OwnerApiGateways {
 			continueOnly?: boolean,
 			confirm?: { count: number; bytes: number },
 		): Promise<unknown | null>;
-		/** Accept the current database after the rollback guard refused it. It starts no run. */
+		/** Accept the current database after the cleanup guard refused it. It starts no run. */
 		accept?(ownerSubject: string): Promise<unknown | null>;
 		/**
 		 * Read the cleanup facts and the storage use, as `{ cleanup, usage }`. `null` for another

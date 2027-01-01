@@ -14,13 +14,10 @@ import type {
 	BlobGcRepository,
 } from "@worker/application/blob-gc";
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
-import {
-	countHeldBlobs,
-	holdBlobs,
-} from "@worker/infrastructure/sqlite/blob-gc-held";
 import { isBlobGcRunId } from "@worker/infrastructure/sqlite/blob-gc-id";
 import {
 	blobGc,
+	changes,
 	files,
 	meta,
 	packedExportFiles,
@@ -126,6 +123,10 @@ interface BlobGcControl {
 	report: BlobGcReport | null;
 	/** Refusal of the last run, or `null`. */
 	refusal: BlobGcRefusal | null;
+	/** The UTC day, in days from the Unix epoch, that `day_deleted` counts. `null` before a count. */
+	day: number | null;
+	/** Count of the files that the automatic runs removed in the UTC day `day`. */
+	day_deleted: number;
 }
 
 /** The control state of a vault that recorded none. */
@@ -143,6 +144,8 @@ const NO_CONTROL: BlobGcControl = Object.freeze({
 	confirm: null,
 	report: null,
 	refusal: null,
+	day: null,
+	day_deleted: 0,
 });
 
 /** Persists marked blob hashes and derives reachability from authoritative reference owners. */
@@ -229,13 +232,14 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 
 	/**
 	 * Stop the automatic cleanup. The caller calls it at each alarm while the deployment does
-	 * not enable the automatic cleanup. It removes the planned time and the report, so a later
-	 * activation starts with a report run again. It also ends an automatic run that is active:
-	 * the marks leave, the publication generation advances, and the phase is idle. A run with an
-	 * open delete claim stays until that request settles, and a run of the owner stays. It
+	 * not let the service start a cleanup. It removes the planned time and the report, so a
+	 * later activation starts with a report run again. It also ends an automatic run that is
+	 * active: the marks leave, the publication generation advances, and the phase is idle. With
+	 * `all`, it ends a run of the owner in the same way: the caller sets it while the deployment
+	 * lets no cleanup run. A run with an open delete claim stays until that request settles. It
 	 * writes only when something changes.
 	 */
-	async stopAutomatic(): Promise<void> {
+	async stopAutomatic(all = false): Promise<void> {
 		this.db.transaction((tx) => {
 			const control = readControl(tx);
 			if (
@@ -250,7 +254,7 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 					report: null,
 				});
 			if (
-				control.run_automatic &&
+				(all || control.run_automatic) &&
 				readMeta(tx, "blob_gc_phase") !== "idle" &&
 				readMeta(tx, "blob_gc_delete_owner") === ""
 			)
@@ -258,43 +262,64 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 		});
 	}
 
-	/** Give the epoch and the head sequence of the database, for the rollback guard. */
+	/**
+	 * Give the position of the database for the guard: the epoch, the head sequence and the
+	 * identity of the change row at the head sequence ({@link changeIdentity}).
+	 */
 	async position(): Promise<BlobGcPosition> {
-		return this.db.transaction((tx) => ({
+		const { epoch, headSeq } = this.db.transaction((tx) => ({
 			epoch: readMeta(tx, "epoch"),
 			headSeq: parseGeneration(readMeta(tx, "head_seq")),
 		}));
+		return { epoch, headSeq, headId: await this.changeIdentity(headSeq) };
 	}
 
 	/**
-	 * Record that the database is older than the one that an earlier cleanup saw, and end the
-	 * active run without a removal. A run with an open delete claim stays, because its request
-	 * can still settle, and it gets no next batch while the refusal lasts. The refusal stays
-	 * until {@link acceptDatabase}.
+	 * Give the identity of the change row at `seq`: the SHA-256 digest of each column of the
+	 * row, as lowercase hexadecimal text. Two databases give the same identity only for the same
+	 * change, so a database that was restored and then changed gives another one at a sequence
+	 * that both have. The digest holds no readable text of the row. `null` when the database has
+	 * no row at `seq`: the sequence is not used, or retention removed the row.
+	 */
+	async changeIdentity(seq: number): Promise<string | null> {
+		const row = this.db.transaction(
+			(tx) => tx.select().from(changes).where(eq(changes.seq, seq)).all()[0],
+		);
+		if (!row) return null;
+		const digest = await crypto.subtle.digest(
+			"SHA-256",
+			new TextEncoder().encode(
+				JSON.stringify([
+					row.seq,
+					row.op,
+					row.path,
+					row.rev,
+					row.hash,
+					row.fromPath,
+					row.fromRev,
+					row.origin,
+					row.at,
+				]),
+			),
+		);
+		return Array.from(new Uint8Array(digest), (byte) =>
+			byte.toString(16).padStart(2, "0"),
+		).join("");
+	}
+
+	/**
+	 * End the active run without a removal, because the guard refuses the database. A run with
+	 * an open delete claim stays, because its request can still settle, and it gets no next
+	 * batch while the refusal lasts. The refusal itself is latched in the bucket guard, where a
+	 * restore of the database cannot remove it.
 	 */
 	async refuseRestored(): Promise<void> {
 		this.db.transaction((tx) => {
-			const refusal: BlobGcRefusal = {
-				kind: "database_restored",
-				at: this.now(),
-				count: 0,
-				listed: 0,
-			};
 			if (
 				readMeta(tx, "blob_gc_phase") !== "idle" &&
 				readMeta(tx, "blob_gc_delete_owner") === ""
 			)
-				abandonRun(tx, this.now(), refusal);
-			else writeControl(tx, { ...readControl(tx), refusal });
-		});
-	}
-
-	/** Remove the refusal of a restored database after the owner accepted the database. */
-	async acceptDatabase(): Promise<void> {
-		this.db.transaction((tx) => {
-			const control = readControl(tx);
-			if (control.refusal?.kind === "database_restored")
-				writeControl(tx, { ...control, refusal: null });
+				abandonRun(tx, this.now(), null);
 		});
 	}
 
@@ -336,8 +361,10 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 * when a stored run remains from a state that did not end. `automaticEnabled` is the switch
 	 * of the deployment, and `confirmed` is its second setting, which confirms that no other
 	 * vault keeps files in the storage: without both, the report gives no planned time. It also
-	 * gives the report of the first automatic run, the refusal of the last run and the count of
-	 * held contents. A read writes no row.
+	 * gives the report of the first automatic run and the refusal of the last run. The held
+	 * contents and the refusal of a database are in the bucket guard and not in the database:
+	 * `held` is empty and `held_count` is `null` here, and the caller adds the guard facts. A
+	 * read writes no row.
 	 */
 	async cleanup(
 		automaticEnabled: boolean,
@@ -369,7 +396,8 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 					: null,
 				report: control.report,
 				refusal: control.refusal,
-				held_count: countHeldBlobs(tx),
+				held: [],
+				held_count: null,
 			};
 		});
 	}
@@ -422,8 +450,8 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 * file of the page, new ones included.
 	 *
 	 * It counts each object without a reference as selected. It writes a mark for it, except in
-	 * a report run, which writes none, and in an automatic run from {@link BLOB_GC_NIGHT_CAP}
-	 * marks on.
+	 * a report run, which writes none, and in an automatic run from the delete budget that the
+	 * UTC day has left on ({@link dayBudget}).
 	 *
 	 * At the last page, the same transaction applies the safety rules to the whole selection,
 	 * before a delete phase can start:
@@ -454,6 +482,7 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 				return false;
 			const markedAt = this.now();
 			const before = readControl(tx);
+			const budget = dayBudget(before, markedAt);
 			let marked =
 				tx.select({ count: sql<number>`count(*)` }).from(blobGc).all()[0]
 					?.count ?? 0;
@@ -483,7 +512,7 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 					if (
 						alreadyMarked.has(object.hash) ||
 						before.run_report ||
-						(before.run_automatic && marked >= BLOB_GC_NIGHT_CAP)
+						(before.run_automatic && marked >= budget)
 					)
 						continue;
 					tx.insert(blobGc)
@@ -540,10 +569,9 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 * the service sent no delete request under it.
 	 *
 	 * A claim with marks becomes `unknown`: the service has no proof that its delete request
-	 * settled. Each marked hash is then held for all time (`holdBlobs`), because that request
-	 * can still arrive and would remove a new upload of the same content. The first start that
-	 * finds this state records the time, so the owner can continue after
-	 * {@link BLOB_GC_UNKNOWN_WAIT_MS} ({@link releaseUnknownClaim}).
+	 * settled. The bucket guard holds the contents of that request, because it stored them
+	 * before the request went out. The first start that finds this state records the time, so
+	 * the owner can continue after {@link BLOB_GC_UNKNOWN_WAIT_MS} ({@link releaseUnknownClaim}).
 	 */
 	markInterruptedDeleteUnknown(): void {
 		this.db.transaction((tx) => {
@@ -556,16 +584,6 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 			}
 			if (readMeta(tx, "blob_gc_delete_state") === "active")
 				writeMeta(tx, "blob_gc_delete_state", "unknown");
-			// The claim does not say which marks its request held, so each mark is held.
-			holdBlobs(
-				tx,
-				tx
-					.select({ hash: blobGc.hash })
-					.from(blobGc)
-					.all()
-					.map(({ hash }) => hash),
-				this.now(),
-			);
 			const control = readControl(tx);
 			if (control.unknown_since === null)
 				writeControl(tx, { ...control, unknown_since: this.now() });
@@ -583,9 +601,13 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 * not those of the time of the mark. After it, the mark refuses each publication of that
 	 * content until the delete settles.
 	 *
+	 * An automatic run takes at most the delete budget that the UTC day has left
+	 * ({@link dayBudget}), which each automatic run of that day shares. With no budget left, the
+	 * run ends here: its marks leave, and a later night selects them again.
+	 *
 	 * The result is `null`, and no claim is taken, while another caller holds the claim, outside
-	 * the delete phase, and when each object of this batch is in use while other marks stay. The
-	 * next call then reads the next marks. The result is empty, with the claim, when no mark
+	 * the delete phase, when the budget ended the run, and when each object of this batch is in
+	 * use while other marks stay. The next call then reads the next marks. The result is empty, with the claim, when no mark
 	 * stays: the caller then ends the run ({@link finish}).
 	 */
 	async claimDeleteBatch(
@@ -598,12 +620,20 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 				readMeta(tx, "blob_gc_delete_owner") !== ""
 			)
 				return null;
+			const control = readControl(tx);
+			const budget = control.run_automatic
+				? dayBudget(control, this.now())
+				: SQLITE_BLOB_GC_BATCH_SIZE;
 			const marked = tx
 				.select({ hash: blobGc.hash, size: blobGc.size })
 				.from(blobGc)
 				.orderBy(blobGc.hash)
-				.limit(SQLITE_BLOB_GC_BATCH_SIZE)
+				.limit(Math.min(SQLITE_BLOB_GC_BATCH_SIZE, Math.max(budget, 1)))
 				.all();
+			if (budget <= 0 && marked.length > 0) {
+				abandonRun(tx, this.now(), null);
+				return null;
+			}
 			const used = this.referencedHashes(
 				marked.map(({ hash }) => hash),
 				tx,
@@ -626,23 +656,13 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	}
 
 	/**
-	 * Keep a typed failure and release only the caller's delete claim. `unsettled` are the
-	 * objects of a delete request that the bucket rejected. A rejection does not prove that the
-	 * request had no effect or that it has none later, so each of these hashes is held for all
-	 * time. The marks stay for the next try.
+	 * Keep a typed failure and release only the caller's delete claim. The marks stay for the
+	 * next try. The bucket guard holds the contents of a rejected delete request.
 	 */
-	async recordFailure(
-		owner?: string,
-		unsettled: readonly BlobGcObject[] = [],
-	): Promise<void> {
+	async recordFailure(owner?: string): Promise<void> {
 		this.db.transaction((tx) => {
 			if (owner !== undefined) {
 				if (readMeta(tx, "blob_gc_delete_owner") !== owner) return;
-				holdBlobs(
-					tx,
-					unsettled.map(({ hash }) => hash),
-					this.now(),
-				);
 				writeMeta(tx, "blob_gc_delete_owner", "");
 				writeMeta(tx, "blob_gc_delete_state", "");
 			}
@@ -653,8 +673,9 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 
 	/**
 	 * Clear exact marks and release the delete claim in the same transaction. The transaction
-	 * also adds each cleared mark to the freed totals of the run. The caller clears only after
-	 * the object store confirmed the delete, so a failed delete counts nothing.
+	 * also adds each cleared mark to the freed totals of the run, and for an automatic run to the
+	 * delete count of the UTC day. The caller clears only after the object store confirmed the
+	 * delete, so a failed delete counts nothing.
 	 */
 	async clear(objects: readonly BlobGcObject[], owner: string): Promise<void> {
 		this.db.transaction((tx) => {
@@ -683,6 +704,16 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 			}
 			if (removed) {
 				incrementGeneration(tx);
+				const control = readControl(tx);
+				if (control.run_automatic) {
+					const today = utcDay(this.now());
+					writeControl(tx, {
+						...control,
+						day: today,
+						day_deleted:
+							(control.day === today ? control.day_deleted : 0) + freedCount,
+					});
+				}
 				const facts = readCleanup(tx);
 				writeCleanup(tx, {
 					...facts,
@@ -853,10 +884,25 @@ function startRun(tx: VaultTransaction, start: RunStart): boolean {
 		candidates: 0,
 		candidate_bytes: 0,
 		confirm: start.confirm ?? null,
-		refusal:
-			control.refusal?.kind === "database_restored" ? control.refusal : null,
+		refusal: null,
 	});
 	return true;
+}
+
+/** Give the UTC day of `now`, in days from the Unix epoch. */
+function utcDay(now: number): number {
+	return Math.floor(now / 86_400_000);
+}
+
+/**
+ * Give the count of files that the automatic runs may still remove in the UTC day of `now`:
+ * {@link BLOB_GC_NIGHT_CAP} less the files that they removed in that day. Each automatic run
+ * shares it, so a run that a restart delayed to the next day uses the budget of that day, and
+ * the run of that night gets only what is left.
+ */
+function dayBudget(control: BlobGcControl, now: number): number {
+	const used = control.day === utcDay(now) ? control.day_deleted : 0;
+	return Math.max(0, BLOB_GC_NIGHT_CAP - used);
 }
 
 /**
@@ -1040,6 +1086,8 @@ function readControl(tx: VaultTransaction): BlobGcControl {
 				BlobGcCleanupSchema.shape.report.safeParse(more.report).data ?? null,
 			refusal:
 				BlobGcCleanupSchema.shape.refusal.safeParse(more.refusal).data ?? null,
+			day: isTimeOrNull(more.day) ? more.day : null,
+			day_deleted: countOf(more.day_deleted),
 		};
 	} catch {
 		return NO_CONTROL;

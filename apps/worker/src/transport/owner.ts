@@ -123,7 +123,7 @@ export type OwnerBlobGcResolver = (
 		continueOnly?: boolean,
 		confirm?: BlobGcPreview,
 	): Promise<BlobGcStatus | null>;
-	/** Accept the current database after the rollback guard refused it. Starts no run. */
+	/** Accept the current database after the cleanup guard refused it. Starts no run. */
 	accept?(ownerSubject: string): Promise<BlobGcStatus | null>;
 	/** Read the cleanup facts and the storage use. `null` for another subject. */
 	facts?(

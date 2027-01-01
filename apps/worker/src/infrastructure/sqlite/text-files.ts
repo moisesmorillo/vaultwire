@@ -33,6 +33,10 @@ import {
 	type PreparedOperation,
 	prepareOperation,
 } from "@worker/application/admission";
+import {
+	BLOB_GC_HELD_RETRY_SECONDS,
+	type BlobHolds,
+} from "@worker/application/blob-gc-guard";
 import type {
 	BlobEvidence,
 	BlobMetadataReadResult,
@@ -62,10 +66,6 @@ import {
 	type SqliteAdmissionAuthority,
 	type VaultTransaction,
 } from "@worker/infrastructure/sqlite/admission";
-import {
-	BLOB_GC_HELD_RETRY_SECONDS,
-	isBlobHeld,
-} from "@worker/infrastructure/sqlite/blob-gc-held";
 import {
 	addLogicalPayload,
 	changeLogicalPayloadBytes,
@@ -104,6 +104,11 @@ export class SqliteTextStore {
 			now: () => number;
 			logger?: Logger;
 			blobStore?: BlobStore;
+			/**
+			 * The holds of the blob cleanup, which live in the bucket guard. A held content is
+			 * never published. Absent for direct native callers that publish no blob.
+			 */
+			blobHolds?: BlobHolds;
 			/** Optional for direct native callers. Public response reads always supply the shared authority and a ticket. */
 			admissions?: SqliteAdmissionAuthority;
 		},
@@ -273,6 +278,16 @@ export class SqliteTextStore {
 			payload_hash: operationIntent.payload_hash,
 			size: operationIntent.size,
 		});
+		// The guard state is in memory after the first read of this instance, so this makes no
+		// bucket request for an upload. Without the state, no content is published.
+		try {
+			await this.ports.blobHolds?.ready();
+		} catch {
+			return {
+				ok: false,
+				failure: { kind: "blob_storage_unavailable", retry_after_seconds: 1 },
+			};
+		}
 		const gcGeneration = this.capturePublicationFence(declaration.payload_hash);
 		if (typeof gcGeneration !== "number")
 			return {
@@ -316,6 +331,7 @@ export class SqliteTextStore {
 						tx,
 						declaration.payload_hash,
 						gcGeneration,
+						this.ports.blobHolds,
 					);
 					return publishBlob(tx, context, operationIntent, now);
 				},
@@ -331,11 +347,12 @@ export class SqliteTextStore {
 	/**
 	 * Capture the generation fence before R2 metadata I/O. Instead of the generation, it gives
 	 * the seconds before a next try for a hash that a cleanup marked, and for a hash that the
-	 * cleanup holds for all time because the result of a delete request is not known.
+	 * bucket guard holds because the result of a delete request for it is not known.
 	 */
 	private capturePublicationFence(hash: string): number | { retry: number } {
 		return this.db.transaction((tx) => {
-			if (isBlobHeld(tx, hash)) return { retry: BLOB_GC_HELD_RETRY_SECONDS };
+			if (this.ports.blobHolds?.held(hash))
+				return { retry: BLOB_GC_HELD_RETRY_SECONDS };
 			const marked = tx
 				.select({ hash: blobGc.hash })
 				.from(blobGc)
@@ -739,14 +756,16 @@ export class SqliteTextStore {
 
 /**
  * Reject a blob publish when collection changed authority after its R2 HEAD evidence, and when
- * the cleanup holds the hash for all time.
+ * the bucket guard holds the hash. The guard answers from memory, in the same turn as the
+ * commit, so a hold that the cleanup stored during the HEAD read refuses this publish.
  */
 function assertBlobGcPublicationFence(
 	tx: VaultTransaction,
 	hash: string,
 	observedGeneration: number,
+	holds?: BlobHolds,
 ): void {
-	if (isBlobHeld(tx, hash))
+	if (holds?.held(hash))
 		throw new FileOperationDenied({
 			kind: "blob_gc_in_progress",
 			retry_after_seconds: BLOB_GC_HELD_RETRY_SECONDS,
