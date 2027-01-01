@@ -6,6 +6,7 @@ import {
 	BLOB_GC_UNKNOWN_WAIT_MS,
 	SqliteBlobGcStore,
 } from "@worker/infrastructure/sqlite/blob-gc";
+import { sha256Hex } from "@worker/infrastructure/sqlite/change-identity";
 import { SqliteRetentionStore } from "@worker/infrastructure/sqlite/retention";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { dropAdmissionRoute } from "@worker/test-fixtures/admission";
@@ -1093,6 +1094,36 @@ describe("native blob-GC authority", () => {
 			).toEqual([]);
 			expect(await gc.position()).toEqual(before);
 			expect(await gc.changeIdentity(4)).toBeNull();
+			// The database keeps the digest only: no path of the removed row stays in it.
+			const kept = storage.sql
+				.exec<{ value: string }>(
+					"SELECT value FROM meta WHERE key = 'blob_gc_pruned_change_v1'",
+				)
+				.one().value;
+			expect(kept).toBe(JSON.stringify([5, before.headId]));
+			expect(kept).not.toContain("note-");
+			// The identity is the SHA-256 digest of the row text.
+			const digest = await crypto.subtle.digest(
+				"SHA-256",
+				new TextEncoder().encode(
+					JSON.stringify([
+						5,
+						"put",
+						"note-5.md",
+						1,
+						"h",
+						null,
+						null,
+						"fixture",
+						5,
+					]),
+				),
+			);
+			expect(before.headId).toBe(
+				Array.from(new Uint8Array(digest), (byte) =>
+					byte.toString(16).padStart(2, "0"),
+				).join(""),
+			);
 			expect(earlier).not.toBe(before.headId);
 
 			// The vault changes again. The guard compares with the kept identity and follows.
@@ -1571,4 +1602,22 @@ describe("native blob-GC authority", () => {
 			});
 		});
 	});
+});
+
+describe("synchronous SHA-256 of the change identity", () => {
+	it.each([0, 1, 55, 56, 63, 64, 65, 119, 120, 1_000])(
+		"equals the digest of the platform for a text of %i characters",
+		async (length) => {
+			const text = "añ€".repeat(length).slice(0, length);
+			const digest = await crypto.subtle.digest(
+				"SHA-256",
+				new TextEncoder().encode(text),
+			);
+			expect(sha256Hex(text)).toBe(
+				Array.from(new Uint8Array(digest), (byte) =>
+					byte.toString(16).padStart(2, "0"),
+				).join(""),
+			);
+		},
+	);
 });
