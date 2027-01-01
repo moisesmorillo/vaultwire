@@ -499,7 +499,7 @@ describe("storage screen", () => {
 			}),
 		});
 		expect(card().textContent).toContain(
-			"What to do: keep the attachment on your device. Obsidian sends it again by itself when this state is resolved. This page has no action that resolves the state: the service needs an update.",
+			"What to do: keep the attachment on your device. Obsidian sends it again by itself when this state is resolved. One hour after the stop, this page lets you continue the cleanup, and that resolves the state.",
 		);
 	});
 
@@ -571,13 +571,42 @@ describe("storage screen", () => {
 		expect(card().textContent).not.toContain("refuses the upload");
 	});
 
-	it("does not promise a second check before the removal", async () => {
+	it("says that the cleanup keeps a new file and checks each file again before the removal", async () => {
 		await mount("/owner/blob-gc");
 		const details = document.querySelector("main details")?.textContent ?? "";
 		expect(details).toContain(
-			"It makes this check one time, when it selects the file.",
+			"It never selects a file that arrived less than 24 hours before. It selects a file only when no note, no kept version and no running backup uses it. It makes this check again immediately before the removal. From the selection until the removal, the service refuses each new upload of the same content.",
 		);
-		expect(details).not.toMatch(/checks again|Before it removes/);
+		expect(details).not.toContain("one time");
+	});
+
+	it("names no time in the past for the next try of a failed step", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith({
+				...REMOVING,
+				status: { ...REMOVING.status, failure: "blob_gc_unavailable" },
+				cleanup: view({
+					cleanup: { retry: { failures: 3, next_at: NOW - 4 * 60_000 } },
+				}).cleanup,
+			}),
+		});
+		expect(card().textContent).toContain(
+			"A step failed. The service tries it again by itself.",
+		);
+		expect(card().textContent).not.toContain("ago");
+	});
+
+	it("shows no next automatic cleanup when its planned time came", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith(
+				view({
+					cleanup: {
+						automatic: { enabled: true, next_at: NOW - 5 * 60_000 },
+					},
+				}),
+			),
+		});
+		expect(card().textContent).not.toContain("next run");
 	});
 
 	it("gives each help button a touch target of 44 px at phone width", () => {
