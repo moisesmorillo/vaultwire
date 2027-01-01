@@ -286,4 +286,34 @@ describe("blob garbage collection", () => {
 			]);
 		expect(objects.delete).not.toHaveBeenCalled();
 	});
+	it("selects no object whose upload time is after the time of the service, and none from the first 24 hours of the clock", async () => {
+		const page = {
+			objects: [
+				// The clock of the bucket is ahead of the clock of the service.
+				{ hash, size: 13, uploadedAt: 5_000 + 1 },
+				{
+					hash: "b".repeat(64),
+					size: 17,
+					uploadedAt: 5_000 + BLOB_GC_GRACE_MS,
+				},
+				// The clock of the service is behind by more than the window.
+				{ hash: "c".repeat(64), size: 19, uploadedAt: 0 },
+			],
+			cursor: null,
+		};
+		const preview = vi.fn(async (objects: readonly { size: number }[]) => ({
+			count: objects.length,
+			bytes: 0,
+		}));
+		const repository = {
+			preview,
+		} as unknown as ConstructorParameters<typeof BlobGcService>[0];
+		const objects = { list: vi.fn(async () => page), delete: vi.fn() };
+
+		// At time 5,000 the limit is before 0: no object is old enough.
+		expect(
+			await new BlobGcService(repository, objects, () => 5_000).preview(),
+		).toEqual({ count: 0, bytes: 0 });
+		expect(preview).toHaveBeenCalledWith([]);
+	});
 });
