@@ -5,10 +5,14 @@ import {
 	type BlobGcGuardFacts,
 	type BlobGcGuardStore,
 	type BlobGcPosition,
+	type BlobGcReportKey,
 	type BlobHolds,
 } from "@worker/application/blob-gc-guard";
 
-export type { BlobGcPosition } from "@worker/application/blob-gc-guard";
+export type {
+	BlobGcPosition,
+	BlobGcReportKey,
+} from "@worker/application/blob-gc-guard";
 
 /** Maximum R2 pages read during one owner preview. */
 export const BLOB_GC_MAX_LIST_PAGES = 32;
@@ -68,6 +72,11 @@ export interface BlobGcRepository {
 	changeIdentity(seq: number): Promise<string | null>;
 	/** End an active run without a removal, because the guard refuses the database. */
 	refuseRestored(): Promise<void>;
+	/**
+	 * Tell if the active run can go on with `confirmed`, the report that the owner confirmed.
+	 * An automatic run that can remove files ends here without that confirmation.
+	 */
+	reportGate(confirmed: BlobGcReportKey | null): Promise<boolean>;
 	/** Return the durable run identity, phase, and current R2 cursor. */
 	runState(): Promise<{
 		runId: string | null;
@@ -190,6 +199,30 @@ export class BlobGcService {
 	}
 
 	/**
+	 * Give the report that the owner confirmed for the automatic cleanup, from the guard in the
+	 * bucket, or `null`.
+	 * @throws When the bucket cannot give the guard. The caller then starts no automatic run.
+	 */
+	async confirmedReport(): Promise<BlobGcReportKey | null> {
+		await this.guard.ready();
+		return this.guard.confirmedReport();
+	}
+
+	/**
+	 * Store in the guard that the owner confirmed `report`. From then, an automatic run with
+	 * that stored report can remove files. It starts no run.
+	 */
+	async confirmReport(report: BlobGcReportKey): Promise<BlobGcStatus> {
+		await this.guard.confirmReport(report);
+		return this.status();
+	}
+
+	/** Remove the confirmation of a report from the guard, when the automatic cleanup stops. */
+	async clearReportConfirmation(): Promise<void> {
+		await this.guard.clearReport();
+	}
+
+	/**
 	 * Accept the current database on a request of the owner: move the guard to its position,
 	 * also when that position is lower, and clear the latch. It also replaces a guard that does
 	 * not decode. It starts no run.
@@ -262,6 +295,9 @@ export class BlobGcService {
 		try {
 			// Each step that can mark or delete checks the cleanup guard first.
 			if (!(await this.databaseAccepted())) return this.status();
+			// An automatic run removes files only for the report that the owner confirmed.
+			if (!(await this.repository.reportGate(this.guard.confirmedReport())))
+				return this.status();
 			if (state.phase === "marking") {
 				if (state.runId === null) throw new BlobGcUnavailable();
 				const page = await this.objects.list(state.cursor);

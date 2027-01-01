@@ -22,6 +22,7 @@ function guardedRepository() {
 				seq === POSITION.headSeq ? POSITION.headId : null,
 		),
 		refuseRestored: vi.fn(),
+		reportGate: vi.fn(async () => true),
 	};
 }
 

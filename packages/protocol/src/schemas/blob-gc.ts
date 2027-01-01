@@ -15,6 +15,19 @@ export const BLOB_GC_LIMITS = {
 	nightCap: 200,
 } as const;
 
+/**
+ * What names the report that the owner confirms for the automatic cleanup: the time of the
+ * report and its totals, as the console showed them when the owner opened the question. The
+ * service accepts the confirmation only when the stored report has exactly these values.
+ */
+export const BlobGcReportConfirmationSchema = z
+	.object({
+		at: z.number().int().nonnegative().safe(),
+		count: z.number().int().nonnegative().safe(),
+		bytes: z.number().int().nonnegative().safe(),
+	})
+	.strict();
+
 /** Canonical count and byte total for objects that current references do not protect. */
 export const BlobGcPreviewSchema = z
 	.object({
@@ -74,9 +87,14 @@ const CleanupAmountSchema = z.number().int().nonnegative().safe();
  *   not know when the state started.
  * - `automatic.confirmed` tells if the deployment also confirms that no other vault keeps files
  *   in the same storage. Without it, the service starts no cleanup by itself.
- * - `report` is the result of the first automatic run after the switch came on. That run
- *   removes nothing: `count` and `bytes` are the files that it would remove, of `listed` files
- *   in the storage. `null` before that run and while the switch is off.
+ * - `report` is the result of the last automatic run that only counted. That run removes
+ *   nothing: `count` and `bytes` are the files that it would remove, of `listed` files in the
+ *   storage. `null` before the first such run and while the switch is off. An automatic run
+ *   only counts until the owner confirms the stored report, and again when it selects more
+ *   files than the confirmed report and its margin.
+ * - `report_confirmed` tells if the owner confirmed exactly the stored `report`. Only then does
+ *   an automatic run remove files. `false` without a report, and when the service cannot read
+ *   the guard now.
  * - `refusal` is `null` unless the last run ended before a removal because a safety rule
  *   refused it. `count` is the count of files that the run selected, of `listed` files in the
  *   storage. `too_many`: more than the service removes without the exact numbers that the owner
@@ -166,6 +184,7 @@ export const BlobGcCleanupSchema = z
 			.max(200),
 		held_count: CleanupAmountSchema.nullable(),
 		held_all_until: CleanupTimeSchema.nullable(),
+		report_confirmed: z.boolean(),
 	})
 	.strict();
 
@@ -217,6 +236,10 @@ export const StorageUsageSchema = z
 
 /** Validated owner-facing dry-run or durable-mark measurement. */
 export type BlobGcPreview = z.infer<typeof BlobGcPreviewSchema>;
+/** The report that the owner confirms for the automatic cleanup. */
+export type BlobGcReportConfirmation = z.infer<
+	typeof BlobGcReportConfirmationSchema
+>;
 /** Validated transient publication refusal during garbage collection. */
 export type BlobGcFailure = z.infer<typeof BlobGcFailureSchema>;
 /** Validated retry response for owner preview or execution failures. */

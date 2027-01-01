@@ -74,6 +74,36 @@ describe("R2 blob-GC namespace", () => {
 				version: second,
 				state: { headSeq: 13 },
 			});
+			// The report that the owner confirmed is a part of the object. An object without one
+			// has no member for it.
+			const report = { at: 1_700_000_000_000, count: 12, bytes: 3_400 };
+			const third = await store.writeGuard(
+				{ ...state, confirmedReport: report },
+				second,
+			);
+			expect(await store.readGuard()).toMatchObject({
+				state: { confirmedReport: report },
+			});
+			const stored = await env.R2_BUCKET.get(BLOB_GC_GUARD_KEY);
+			expect(await stored?.json()).toMatchObject({ confirmed_report: report });
+			await store.writeGuard(state, third);
+			const plain = await env.R2_BUCKET.get(BLOB_GC_GUARD_KEY);
+			expect(await plain?.json()).not.toHaveProperty("confirmed_report");
+			// A confirmation that does not decode makes the guard invalid: no run trusts it.
+			await env.R2_BUCKET.put(
+				BLOB_GC_GUARD_KEY,
+				JSON.stringify({
+					version: 2,
+					epoch: null,
+					head_seq: 0,
+					head_id: null,
+					latched_at: null,
+					hold_all_until: null,
+					holds: {},
+					confirmed_report: { at: 1, count: "12", bytes: 3 },
+				}),
+			);
+			expect(await store.readGuard()).toMatchObject({ kind: "invalid" });
 			// A guard that does not decode is not an absent guard, and it can be replaced.
 			for (const text of [
 				"{",

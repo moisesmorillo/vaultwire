@@ -8,6 +8,7 @@ import type {
 	BlobAuthorizationResult,
 	BlobGcCleanup,
 	BlobGcPreview,
+	BlobGcReportConfirmation,
 	BlobGcStatus,
 	ClientKind,
 	CurrentEpochOperation,
@@ -677,7 +678,9 @@ export class Vault extends DurableObject<Env> {
 	 *    ({@link sharedBucketConfirmed}), no cleanup runs: the planned time is removed, each
 	 *    active run ends before its next step with no more removal, also a run of the owner,
 	 *    and no batch runs. With the confirmation and the switch, the automatic cleanup starts
-	 *    when its planned time came. With the confirmation and no switch, the planned time is
+	 *    when its planned time came. That run only reports, except when the owner confirmed
+	 *    exactly the stored report ({@link confirmBlobGcReport}). When the switch goes off, the
+	 *    report and its confirmation leave. With the confirmation and no switch, the planned time is
 	 *    removed and an automatic run ends, and a run of the owner goes on. With the
 	 *    confirmation and while no run is active, the guard in the bucket follows the database
 	 *    (`BlobGcService.observeDatabase`). Without the confirmation, the alarm writes no
@@ -695,9 +698,22 @@ export class Vault extends DurableObject<Env> {
 			return null;
 		}
 		const confirmed = this.sharedBucketConfirmed();
-		if (this.automaticBlobGcAllowed())
-			await this.blobGcStore.startAutomatic(now, nextRetentionNightly(now));
-		else await this.blobGcStore.stopAutomatic(!confirmed);
+		if (this.automaticBlobGcAllowed()) {
+			// The run removes files only for the report that the owner confirmed. When the bucket
+			// cannot give the guard, this alarm starts no run: a later alarm tries again.
+			const report = await this.blobGcService
+				.confirmedReport()
+				.catch(() => undefined);
+			if (report !== undefined)
+				await this.blobGcStore.startAutomatic(
+					now,
+					nextRetentionNightly(now),
+					report,
+				);
+		} else if (await this.blobGcStore.stopAutomatic(!confirmed))
+			// The report left with the plan, so its confirmation leaves the guard also. A
+			// failure here is safe: the next report has another time, and the old one names none.
+			await this.blobGcService.clearReportConfirmation().catch(() => undefined);
 		const before = await this.blobGcService.status();
 		// Without the confirmation nothing can delete, so the alarm writes no guard state.
 		if (!confirmed) return null;
@@ -796,6 +812,33 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
+	 * Store that the owner confirmed the report of the automatic cleanup. `observed` holds the
+	 * time and the totals of the report as the console showed them. The confirmation is stored,
+	 * in the guard outside the database, only while the deployment lets the automatic cleanup
+	 * run and the stored report has exactly these values. Else nothing changes, and the owner
+	 * reads the newer report. It starts no run: the next planned run can then remove files.
+	 * `null` for another subject and in an object that is not the configured one.
+	 */
+	async confirmBlobGcReport(
+		ownerSubject: string,
+		observed: BlobGcReportConfirmation,
+	): Promise<BlobGcStatus | null> {
+		if (!this.isConfiguredOwner(ownerSubject)) return null;
+		await this.initialization;
+		if (!this.blobGcAllowed()) return null;
+		if (!this.automaticBlobGcAllowed()) return this.blobGcService.status();
+		const { report } = await this.blobGcStore.cleanup(true, true);
+		if (
+			report === null ||
+			report.at !== observed.at ||
+			report.count !== observed.count ||
+			report.bytes !== observed.bytes
+		)
+			return this.blobGcService.status();
+		return this.blobGcService.confirmReport(observed);
+	}
+
+	/**
 	 * Give the verified owner the cleanup facts and what uses the storage. Gives `null` to
 	 * another subject. The read changes no row.
 	 *
@@ -841,6 +884,12 @@ export class Vault extends DurableObject<Env> {
 				held: guard?.held ?? [],
 				held_count: guard?.heldCount ?? null,
 				held_all_until: guard?.holdAllUntil ?? null,
+				report_confirmed:
+					cleanup.report !== null &&
+					guard?.confirmedReport != null &&
+					guard.confirmedReport.at === cleanup.report.at &&
+					guard.confirmedReport.count === cleanup.report.count &&
+					guard.confirmedReport.bytes === cleanup.report.bytes,
 			},
 			usage: this.storageUse(now),
 		};

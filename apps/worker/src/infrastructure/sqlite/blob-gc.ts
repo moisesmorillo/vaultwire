@@ -11,6 +11,7 @@ import {
 import type {
 	BlobGcObject,
 	BlobGcPosition,
+	BlobGcReportKey,
 	BlobGcRepository,
 } from "@worker/application/blob-gc";
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
@@ -95,8 +96,37 @@ export const BLOB_GC_NIGHT_CAP = BLOB_GC_LIMITS.nightCap;
  */
 const BLOB_GC_LISTED_PER_FILE = 100;
 
-/** The report of the first automatic run, as the cleanup facts give it. */
+/** The report of an automatic run that only counted, as the cleanup facts give it. */
 type BlobGcReport = NonNullable<BlobGcCleanup["report"]>;
+
+/**
+ * Smallest count of files by which the selection of an automatic run can pass the count of the
+ * confirmed report. A larger report gets one tenth of its count ({@link reportMargin}).
+ */
+const BLOB_GC_REPORT_MARGIN_FLOOR = 25;
+
+/**
+ * Give the count of files by which the selection of an automatic run can pass the count
+ * `count` of the confirmed report: one tenth of it, and {@link BLOB_GC_REPORT_MARGIN_FLOOR} at
+ * least. A run that selects more removes nothing and stores a new report.
+ */
+function reportMargin(count: number): number {
+	return Math.max(BLOB_GC_REPORT_MARGIN_FLOOR, Math.floor(count / 10));
+}
+
+/** Tell if `confirmed` names exactly the stored `report`: its time and its totals. */
+function sameReport(
+	report: BlobGcReport | null,
+	confirmed: BlobGcReportKey | null,
+): boolean {
+	return (
+		report !== null &&
+		confirmed !== null &&
+		report.at === confirmed.at &&
+		report.count === confirmed.count &&
+		report.bytes === confirmed.bytes
+	);
+}
 /** The refusal of the last run, as the cleanup facts give it. */
 type BlobGcRefusal = NonNullable<BlobGcCleanup["refusal"]>;
 
@@ -124,7 +154,7 @@ interface BlobGcControl {
 	candidate_bytes: number;
 	/** The numbers that the owner confirmed for the active run, or `null`. */
 	confirm: BlobGcPreview | null;
-	/** Result of the first automatic run after the switch came on, or `null`. */
+	/** Result of the last automatic run that only counted, or `null`. */
 	report: BlobGcReport | null;
 	/** Refusal of the last run, or `null`. */
 	refusal: BlobGcRefusal | null;
@@ -211,10 +241,18 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 *   the first one after the switch was off, only plans. It also makes the first run a report
 	 *   run.
 	 * - `now` before the planned time: it changes nothing.
-	 * - Planned time came: it stores `nextAt`. It starts a run only when no run is active. The
-	 *   first run after a first plan only reports: it writes no mark and removes nothing.
+	 * - Planned time came: it stores `nextAt`. It starts a run only when no run is active.
+	 *
+	 * `confirmed` is the report that the owner confirmed, from the guard outside the database,
+	 * or `null`. The run can remove files only when `confirmed` names exactly the stored report.
+	 * Else the run only reports: it writes no mark, removes nothing and stores a new report. So
+	 * the first run after a plan reports, and each later run reports until the owner confirms.
 	 */
-	async startAutomatic(now: number, nextAt: number): Promise<boolean> {
+	async startAutomatic(
+		now: number,
+		nextAt: number,
+		confirmed: BlobGcReportKey | null = null,
+	): Promise<boolean> {
 		return this.db.transaction((tx) => {
 			const control = readControl(tx);
 			if (control.next_at === null) {
@@ -230,8 +268,31 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 			writeControl(tx, { ...control, next_at: nextAt });
 			return startRun(tx, {
 				automatic: true,
-				report: control.report_due,
+				report: control.report_due || !sameReport(control.report, confirmed),
 			});
+		});
+	}
+
+	/**
+	 * Tell if the active run can go on with `confirmed`, the report that the owner confirmed.
+	 * An automatic run that can remove files needs the confirmation of the stored report at
+	 * each step. Without it the run ends here with no more removal: the marks leave and the
+	 * publication generation advances. A run with an open delete claim stays until its request
+	 * settles, and it also gets `false`. A report run, a run of the owner and no run give `true`.
+	 */
+	async reportGate(confirmed: BlobGcReportKey | null): Promise<boolean> {
+		return this.db.transaction((tx) => {
+			const control = readControl(tx);
+			if (
+				readMeta(tx, "blob_gc_phase") === "idle" ||
+				!control.run_automatic ||
+				control.run_report ||
+				sameReport(control.report, confirmed)
+			)
+				return true;
+			if (readMeta(tx, "blob_gc_delete_owner") === "")
+				abandonRun(tx, this.now(), null);
+			return false;
 		});
 	}
 
@@ -242,16 +303,17 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 * active: the marks leave, the publication generation advances, and the phase is idle. With
 	 * `all`, it ends a run of the owner in the same way: the caller sets it while the deployment
 	 * lets no cleanup run. A run with an open delete claim stays until that request settles. It
-	 * writes only when something changes.
+	 * writes only when something changes. It gives `true` when it removed a plan or a report:
+	 * the caller then also removes the confirmation of the report.
 	 */
-	async stopAutomatic(all = false): Promise<void> {
-		this.db.transaction((tx) => {
+	async stopAutomatic(all = false): Promise<boolean> {
+		return this.db.transaction((tx) => {
 			const control = readControl(tx);
-			if (
+			const planned =
 				control.next_at !== null ||
 				control.report_due ||
-				control.report !== null
-			)
+				control.report !== null;
+			if (planned)
 				writeControl(tx, {
 					...control,
 					next_at: null,
@@ -264,6 +326,7 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 				readMeta(tx, "blob_gc_delete_owner") === ""
 			)
 				abandonRun(tx, this.now(), null);
+			return planned;
 		});
 	}
 
@@ -393,6 +456,7 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 				held: [],
 				held_count: null,
 				held_all_until: null,
+				report_confirmed: false,
 			};
 		});
 	}
@@ -458,6 +522,8 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 *    ends with the refusal `too_many`. A run of the owner goes on when the owner confirmed
 	 *    exactly the count and the bytes of the selection.
 	 * 3. A report run stores its report and ends.
+	 * 4. An automatic run that selects more files than the confirmed report and its margin
+	 *    ({@link reportMargin}) stores a new report and ends. The owner must confirm that one.
 	 *
 	 * A run that ends here removes its marks and deletes nothing.
 	 */
@@ -550,7 +616,19 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 				});
 			} else if (kind !== null)
 				abandonRun(tx, markedAt, { kind, ...selection });
-			else writeMeta(tx, "blob_gc_phase", "deleting");
+			else if (
+				control.run_automatic &&
+				(control.report === null ||
+					control.candidates >
+						control.report.count + reportMargin(control.report.count))
+			) {
+				// The selection grew past what the owner confirmed: report it, remove nothing.
+				abandonRun(tx, markedAt, null);
+				writeControl(tx, {
+					...readControl(tx),
+					report: { ...selection, bytes: control.candidate_bytes },
+				});
+			} else writeMeta(tx, "blob_gc_phase", "deleting");
 			return true;
 		});
 	}

@@ -927,8 +927,8 @@ describe("Vault retention alarm lifecycle", () => {
 	}
 
 	/**
-	 * Bring the automatic cleanup of `instance` past its plan and its report night. Give the
-	 * time of the first night that removes files.
+	 * Bring the automatic cleanup of `instance` past its plan and its report night, and confirm
+	 * the report. Give the time of the first night that removes files.
 	 */
 	async function passReportNight(
 		instance: Vault,
@@ -938,8 +938,19 @@ describe("Vault retention alarm lifecycle", () => {
 		const first = expectedNextNightlyDeadline(FAR_START);
 		await alarmAt(instance, state, clock, first);
 		const reportNight = expectedNextNightlyDeadline(first);
-		await alarmAt(instance, state, clock, reportNight);
+		for (let step = 0; step < 3; step += 1)
+			await alarmAt(instance, state, clock, reportNight + step * 60_000);
+		await confirmReport(instance);
 		return expectedNextNightlyDeadline(reportNight);
+	}
+
+	/** Confirm the stored report as the owner does in the console, and give that report. */
+	async function confirmReport(instance: Vault) {
+		const report = (await instance.readStorageFacts("owner"))?.cleanup.report;
+		if (!report) throw new Error("The Vault stored no report");
+		const { at, count, bytes } = report;
+		await instance.confirmBlobGcReport("owner", { at, count, bytes });
+		return report;
 	}
 
 	it("only reports in the first night after activation, then removes at night, and keeps new and used files", async () => {
@@ -989,11 +1000,62 @@ describe("Vault retention alarm lifecycle", () => {
 						listed: 2,
 					});
 					expect(facts?.last).toBeNull();
+					expect(facts?.report_confirmed).toBe(false);
 					expect(await env.R2_BUCKET.head(`blobs/${unused}`)).not.toBeNull();
+
+					// Without a confirmation, the next night reports again and removes nothing.
+					const secondNight = expectedNextNightlyDeadline(reportNight);
+					for (let step = 0; step < 4; step += 1)
+						await alarmAt(instance, state, clock, secondNight + step * 60_000);
+					expect(await env.R2_BUCKET.head(`blobs/${unused}`)).not.toBeNull();
+					const again = (await instance.readStorageFacts("owner"))?.cleanup;
+					expect(again).toMatchObject({
+						report: { at: secondNight, count: 1, bytes: 6 },
+						report_confirmed: false,
+						last: null,
+					});
+					// A confirmation of other numbers, and one of another subject, change nothing.
+					await instance.confirmBlobGcReport("owner", {
+						at: reportNight,
+						count: 1,
+						bytes: 6,
+					});
+					await instance.confirmBlobGcReport("owner", {
+						at: secondNight,
+						count: 2,
+						bytes: 6,
+					});
+					expect(
+						await instance.confirmBlobGcReport("another", {
+							at: secondNight,
+							count: 1,
+							bytes: 6,
+						}),
+					).toBeNull();
+					expect(
+						(await instance.readStorageFacts("owner"))?.cleanup
+							.report_confirmed,
+					).toBe(false);
+					expect(await bucketGuard()).not.toHaveProperty("confirmed_report");
+					// The owner confirms the stored report. The confirmation is in the bucket.
+					expect(
+						await instance.confirmBlobGcReport("owner", {
+							at: secondNight,
+							count: 1,
+							bytes: 6,
+						}),
+					).toMatchObject({ phase: "idle" });
+					expect(
+						(await instance.readStorageFacts("owner"))?.cleanup
+							.report_confirmed,
+					).toBe(true);
+					expect(await bucketGuard()).toMatchObject({
+						confirmed_report: { at: secondNight, count: 1, bytes: 6 },
+					});
 
 					// A file that arrives 1 hour before the next run is inside the grace window.
 					// The local bucket stamps it with the real time, so the list gives it that age.
-					const planned = expectedNextNightlyDeadline(reportNight);
+					const planned = expectedNextNightlyDeadline(secondNight);
 					const bucket = Reflect.get(
 						Reflect.get(instance, "blobGcService") as object,
 						"objects",
@@ -1021,6 +1083,20 @@ describe("Vault retention alarm lifecycle", () => {
 					expect(
 						(await instance.readStorageFacts("owner"))?.cleanup.last,
 					).toMatchObject({ freed_count: 1, freed_bytes: 6 });
+					expect(await env.R2_BUCKET.head(`blobs/${unused}`)).toBeNull();
+
+					// The switch goes off: the report and its confirmation leave. After the switch
+					// comes on again, the stored confirmation of before is of no use.
+					Reflect.set(instance, "env", {
+						...automaticEnv(name),
+						BLOB_GC_AUTOMATIC: undefined,
+					});
+					const off = expectedNextNightlyDeadline(planned);
+					await alarmAt(instance, state, clock, off);
+					expect(await bucketGuard()).not.toHaveProperty("confirmed_report");
+					expect(
+						(await instance.readStorageFacts("owner"))?.cleanup,
+					).toMatchObject({ report: null, report_confirmed: false });
 				} finally {
 					clock.mockRestore();
 				}
@@ -1749,6 +1825,7 @@ describe("Vault retention alarm lifecycle", () => {
 				held: [],
 				held_count: 0,
 				held_all_until: null,
+				report_confirmed: false,
 			});
 			expect(facts?.usage).toEqual({
 				database: {

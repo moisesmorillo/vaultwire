@@ -13,6 +13,7 @@
 import {
 	BlobGcOperationFailureSchema,
 	BlobGcPreviewSchema,
+	BlobGcReportConfirmationSchema,
 	BlobGcStatusSchema,
 	type ExportFailure,
 	type ExportListPageRequest,
@@ -204,6 +205,14 @@ export interface OwnerApiGateways {
 		): Promise<unknown | null>;
 		/** Accept the current database after the cleanup guard refused it. It starts no run. */
 		accept?(ownerSubject: string): Promise<unknown | null>;
+		/**
+		 * Store that the owner confirmed the report of the automatic cleanup with the time and
+		 * the totals of `observed`. It starts no run.
+		 */
+		confirmReport?(
+			ownerSubject: string,
+			observed: { at: number; count: number; bytes: number },
+		): Promise<unknown | null>;
 		/**
 		 * Read the cleanup facts and the storage use, as `{ cleanup, usage }`. `null` for another
 		 * subject. A gateway without it gives a read without these two members.
@@ -1046,6 +1055,13 @@ export function registerOwnerApiRoutes(
 				if ("accept_database" in body) {
 					if (!gateway.accept) return apiRefusal.unavailable();
 					status = await gateway.accept(call.owner);
+				} else if ("confirm_report" in body) {
+					if (!gateway.confirmReport) return apiRefusal.unavailable();
+					status = await gateway.confirmReport(
+						call.owner,
+						// The request schema checked the member. The parse gives it its type.
+						BlobGcReportConfirmationSchema.parse(body.confirm_report),
+					);
 				} else
 					status = await gateway.collect(
 						call.owner,

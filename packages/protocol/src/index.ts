@@ -112,6 +112,7 @@ export type {
 	BlobGcFailure,
 	BlobGcOperationFailure,
 	BlobGcPreview,
+	BlobGcReportConfirmation,
 	BlobGcStatus,
 	StorageUsage,
 } from "@protocol/schemas/blob-gc";
@@ -122,6 +123,7 @@ export {
 	BlobGcFailureSchema,
 	BlobGcOperationFailureSchema,
 	BlobGcPreviewSchema,
+	BlobGcReportConfirmationSchema,
 	BlobGcStatusSchema,
 	StorageUsageSchema,
 } from "@protocol/schemas/blob-gc";

@@ -250,6 +250,7 @@ function resolveBlobGc(
 		status: async (...args) => await stub.readBlobGcStatus(...args),
 		collect: async (...args) => await stub.collectBlobGcBatch(...args),
 		accept: async (...args) => await stub.acceptBlobGcDatabase(...args),
+		confirmReport: async (...args) => await stub.confirmBlobGcReport(...args),
 		facts: async (...args) => await stub.readStorageFacts(...args),
 	};
 }
