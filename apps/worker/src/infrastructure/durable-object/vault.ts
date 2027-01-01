@@ -89,6 +89,7 @@ import {
 } from "@vaultwire/protocol";
 import { AdmissionDenied } from "@worker/application/admission";
 import { BlobGcService } from "@worker/application/blob-gc";
+import { BLOB_GC_HELD_RETRY_SECONDS } from "@worker/application/blob-gc-guard";
 import { PackedExportService } from "@worker/application/export";
 import { FileOperationDenied } from "@worker/application/files";
 import {
@@ -478,6 +479,7 @@ export class Vault extends DurableObject<Env> {
 				now: Date.now,
 				blobStore: new R2BlobStore(env.R2_BUCKET),
 				admissions: this.admissionAuthority,
+				blobHolds: this.blobGcService.holds,
 			},
 		);
 	}
@@ -671,10 +673,13 @@ export class Vault extends DurableObject<Env> {
 	 * An object that is not the configured one does nothing and gives `null`. It logs the
 	 * refusal only when it holds a run, so an idle object stays quiet. In the configured object:
 	 *
-	 * 1. The two settings are read first. While both allow it, the automatic cleanup starts when
-	 *    its planned time came. Else the planned time is removed, nothing starts, and an
-	 *    automatic run that is active ends before its next step, with no more removal.
-	 *    While no run is active, the rollback guard follows the database
+	 * 1. The two settings are read first. Without the confirmation of the bucket
+	 *    ({@link sharedBucketConfirmed}), no cleanup runs: the planned time is removed, each
+	 *    active run ends before its next step with no more removal, also a run of the owner,
+	 *    and no batch runs. With the confirmation and the switch, the automatic cleanup starts
+	 *    when its planned time came. With the confirmation and no switch, the planned time is
+	 *    removed and an automatic run ends, and a run of the owner goes on. While no run is
+	 *    active, the guard in the bucket follows the database
 	 *    (`BlobGcService.observeDatabase`).
 	 * 2. A run with an open or unknown delete state gets no batch.
 	 * 3. After a failed step, the batch waits for the retry time of the store. At the retry
@@ -688,11 +693,13 @@ export class Vault extends DurableObject<Env> {
 				console.warn(BLOB_GC_REFUSED_LOG);
 			return null;
 		}
+		const confirmed = this.sharedBucketConfirmed();
 		if (this.automaticBlobGcAllowed())
 			await this.blobGcStore.startAutomatic(now, nextRetentionNightly(now));
-		else await this.blobGcStore.stopAutomatic();
+		else await this.blobGcStore.stopAutomatic(!confirmed);
 		const before = await this.blobGcService.status();
 		if (before.phase === "idle") await this.blobGcService.observeDatabase();
+		if (!confirmed) return null;
 		if (before.phase === "idle" || before.delete_state !== "idle") return null;
 		const waiting = await this.blobGcStore.retry();
 		if (waiting !== null && (waiting.next_at === null || now < waiting.next_at))
@@ -740,6 +747,10 @@ export class Vault extends DurableObject<Env> {
 	 *
 	 * `confirm` holds the count and the bytes of the unused files that the owner confirmed. A
 	 * run that selects more than the safety limit removes files only with the exact numbers.
+	 *
+	 * Without the confirmation of the bucket ({@link sharedBucketConfirmed}), the request starts
+	 * and continues nothing, releases no claim, and gives the current status. The cleanup facts
+	 * tell the owner why.
 	 */
 	async collectBlobGcBatch(
 		ownerSubject: string,
@@ -749,6 +760,7 @@ export class Vault extends DurableObject<Env> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
 		if (!this.blobGcAllowed()) return null;
+		if (!this.sharedBucketConfirmed()) return this.blobGcService.status();
 		// Only this request of the owner releases the claim of an unknown delete state.
 		await this.blobGcStore.releaseUnknownClaim(Date.now());
 		const status = continueOnly
@@ -767,9 +779,10 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Accept the current database for the cleanup on a request of the owner, after the rollback
-	 * guard refused it. It moves the guard to the current database and starts no run. `null` for
-	 * another subject and in an object that is not the configured one.
+	 * Accept the current database for the cleanup on a request of the owner, after the guard in
+	 * the bucket refused it or did not decode. It moves the guard to the current database,
+	 * clears its latch and starts no run. `null` for another subject and in an object that is
+	 * not the configured one.
 	 */
 	async acceptBlobGcDatabase(
 		ownerSubject: string,
@@ -784,6 +797,10 @@ export class Vault extends DurableObject<Env> {
 	 * Give the verified owner the cleanup facts and what uses the storage. Gives `null` to
 	 * another subject. The read changes no row.
 	 *
+	 * The refusal of a database and the held contents come from the guard in the bucket, which
+	 * this instance reads one time. When the bucket cannot give the guard, the held count is
+	 * `null`.
+	 *
 	 * The storage use is a kept measurement ({@link storageUse}), so it can be some minutes old.
 	 */
 	async readStorageFacts(
@@ -791,12 +808,37 @@ export class Vault extends DurableObject<Env> {
 	): Promise<{ cleanup: BlobGcCleanup; usage: StorageUsage } | null> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
+		const cleanup = await this.blobGcStore.cleanup(
+			this.automaticBlobGcEnabled(),
+			this.sharedBucketConfirmed(),
+		);
+		const guard = await this.blobGcService.guardFacts();
+		const now = Date.now();
+		/** The refusal that the guard gives, which a restore of the database cannot remove. */
+		const refused = (
+			kind: "guard_invalid" | "database_restored",
+			at: number,
+		) => ({
+			kind,
+			at,
+			count: 0,
+			listed: 0,
+		});
 		return {
-			cleanup: await this.blobGcStore.cleanup(
-				this.automaticBlobGcEnabled(),
-				this.sharedBucketConfirmed(),
-			),
-			usage: this.storageUse(Date.now()),
+			cleanup: {
+				...cleanup,
+				refusal:
+					guard === null
+						? cleanup.refusal
+						: guard.invalid
+							? refused("guard_invalid", now)
+							: guard.latchedAt !== null
+								? refused("database_restored", guard.latchedAt)
+								: cleanup.refusal,
+				held: guard?.held ?? [],
+				held_count: guard?.heldCount ?? null,
+			},
+			usage: this.storageUse(now),
 		};
 	}
 
@@ -1949,6 +1991,11 @@ export class Vault extends DurableObject<Env> {
 	 * authority call. After the replay and the ticket check, the write gate of the upload runs
 	 * before any bytes reach storage: the MCP gate of `guideTokens`, or on `rest` the stored gate
 	 * of the signed upload grant `uploadGrant` (see {@link Vault.blobGuideGate}).
+	 *
+	 * A new upload of a content that the cleanup guard holds gets `blob_gc_in_progress` here,
+	 * so the client sends no bytes for a refusal. The check reads the guard state in memory. It
+	 * makes one bucket read in the life of this instance, and `blob_storage_unavailable` when
+	 * that read fails.
 	 */
 	async authorizeBlob(
 		context: AuthorizationContext,
@@ -1966,7 +2013,7 @@ export class Vault extends DurableObject<Env> {
 			uploadGrant,
 		);
 		if (!gate.ok) return gate;
-		return this.mutationCoordinator.authorizeBlob(
+		const authorized = await this.mutationCoordinator.authorizeBlob(
 			context,
 			intent,
 			admissionId,
@@ -1974,6 +2021,35 @@ export class Vault extends DurableObject<Env> {
 			key,
 			gate.gate,
 		);
+		// A receipt replay and a refusal go back as they are. A new upload of a content that the
+		// cleanup guard holds is refused here, before the client sends its bytes.
+		if (
+			!authorized.ok ||
+			"response" in authorized ||
+			intent.op !== "put" ||
+			!("payload_hash" in intent) ||
+			typeof intent.payload_hash !== "string"
+		)
+			return authorized;
+		const holds = this.blobGcService.holds;
+		try {
+			// The guard state is in memory after the first read of this instance.
+			await holds.ready();
+		} catch {
+			return {
+				ok: false,
+				failure: { kind: "blob_storage_unavailable", retry_after_seconds: 1 },
+			};
+		}
+		return holds.held(intent.payload_hash)
+			? {
+					ok: false,
+					failure: {
+						kind: "blob_gc_in_progress",
+						retry_after_seconds: BLOB_GC_HELD_RETRY_SECONDS,
+					},
+				}
+			: authorized;
 	}
 
 	/**

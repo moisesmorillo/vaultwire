@@ -1,5 +1,14 @@
 import type { BlobGcPreview, BlobGcStatus } from "@vaultwire/protocol";
 import { BlobGcPreviewSchema, BlobGcStatusSchema } from "@vaultwire/protocol";
+import {
+	BlobGcGuard,
+	type BlobGcGuardFacts,
+	type BlobGcGuardStore,
+	type BlobGcPosition,
+	type BlobHolds,
+} from "@worker/application/blob-gc-guard";
+
+export type { BlobGcPosition } from "@worker/application/blob-gc-guard";
 
 /** Maximum R2 pages read during one owner preview. */
 export const BLOB_GC_MAX_LIST_PAGES = 32;
@@ -32,33 +41,16 @@ export const BLOB_GC_GRACE_MS = 86_400_000;
 const BLOB_GC_GUARD_CHECK_MS = 600_000;
 
 /**
- * The position of a vault database: its epoch and its head sequence. The head sequence only
- * grows in one epoch, so a lower one, or another epoch, is the sign of a database of an earlier
- * time or of another vault.
+ * Read-only R2 inventory and destructive delete operations limited to blob objects, and the
+ * guard object of the cleanup, which lives in the same bucket outside the blob prefix.
  */
-export interface BlobGcPosition {
-	/** Epoch of the vault. */
-	epoch: string;
-	/** Sequence of the newest change of the vault. */
-	headSeq: number;
-}
-
-/** Read-only R2 inventory and destructive delete operations limited to blob objects. */
-export interface BlobGcObjectStore {
+export interface BlobGcObjectStore extends BlobGcGuardStore {
 	/** Return one bounded page of `blobs/` objects with their upload times, never backups. */
 	list(
 		cursor: string | null,
 	): Promise<{ objects: readonly BlobGcListedObject[]; cursor: string | null }>;
 	/** Delete exact content-addressed hashes from `blobs/`. */
 	delete(hashes: readonly string[]): Promise<void>;
-	/**
-	 * Read the rollback guard: the highest position that a cleanup saw. It lives in the bucket
-	 * and outside the database, so a restore of the database does not move it back. `null` when
-	 * no guard exists. A guard that does not decode rejects.
-	 */
-	readGuard(): Promise<BlobGcPosition | null>;
-	/** Replace the rollback guard with `position`. */
-	writeGuard(position: BlobGcPosition): Promise<void>;
 }
 
 /** SQLite authority for reachability, durable marks, and resumable GC progress. */
@@ -70,12 +62,12 @@ export interface BlobGcRepository {
 	 * and the bytes of the unused files that the owner confirmed.
 	 */
 	start(confirm?: BlobGcPreview): Promise<void>;
-	/** Give the epoch and the head sequence of the database. */
+	/** Give the epoch, the head sequence and the identity of the head change row of the database. */
 	position(): Promise<BlobGcPosition>;
-	/** Record that the database is older than the guard, and end a run without a removal. */
+	/** Give the identity of the change row at `seq`, or `null` when the database has none. */
+	changeIdentity(seq: number): Promise<string | null>;
+	/** End an active run without a removal, because the guard refuses the database. */
 	refuseRestored(): Promise<void>;
-	/** Remove the refusal of a restored database after the owner accepted the database. */
-	acceptDatabase(): Promise<void>;
 	/** Return the durable run identity, phase, and current R2 cursor. */
 	runState(): Promise<{
 		runId: string | null;
@@ -103,14 +95,8 @@ export interface BlobGcRepository {
 	 * owner holds the claim or when this batch has no object to delete and other marks stay.
 	 */
 	claimDeleteBatch(owner: string): Promise<readonly BlobGcObject[] | null>;
-	/**
-	 * Record a failure and release only the caller's claim. `unsettled` are the objects of a
-	 * delete request that the bucket rejected: the repository never accepts their content again.
-	 */
-	recordFailure(
-		owner?: string,
-		unsettled?: readonly BlobGcObject[],
-	): Promise<void>;
+	/** Record a failure and release only the caller's claim. */
+	recordFailure(owner?: string): Promise<void>;
 	/** Clear exact marks, clear settled failure state, and release the claim in one transaction. */
 	clear(objects: readonly BlobGcObject[], owner: string): Promise<void>;
 	/** Finish after this owner clears the final mark and failure state atomically. */
@@ -137,40 +123,53 @@ export class BlobGcService {
 		private readonly repository: BlobGcRepository,
 		private readonly objects: BlobGcObjectStore,
 		private readonly now: () => number = () => Date.now(),
-	) {}
+	) {
+		this.guard = new BlobGcGuard(objects, now);
+	}
 
 	/** Time of the last guard check of {@link observeDatabase}, or `null` before the first. */
 	private observedAt: number | null = null;
 
+	/** The guard state in the bucket: the position, the latch and the holds. */
+	private readonly guard: BlobGcGuard;
+
+	/** The holds that the publication of an attachment must respect. */
+	get holds(): BlobHolds {
+		return this.guard;
+	}
+
 	/**
-	 * Compare the database with the rollback guard, and tell if a run may go on.
-	 *
-	 * - No guard: it writes the current position and gives `true`.
-	 * - Same epoch and a head sequence at or above the guard: it gives `true`, and it moves the
-	 *   guard up when the database is ahead.
-	 * - Another epoch, or a lower head sequence: the database is not the one that an earlier
-	 *   cleanup saw. It records the refusal, ends a run without a removal, and gives `false`.
-	 *   It never moves the guard then: only {@link acceptDatabase} does.
+	 * Compare the database with the guard in the bucket ({@link BlobGcGuard.check}), and tell if
+	 * a run may go on. When the guard refuses the database, it ends an active run without a
+	 * removal and gives `false`. The refusal is latched in the bucket, so it stays until the
+	 * owner accepts the database ({@link acceptDatabase}).
 	 *
 	 * @throws When the bucket cannot give or store the guard. The caller then removes nothing.
 	 */
 	private async databaseAccepted(): Promise<boolean> {
-		const position = await this.repository.position();
-		const guard = await this.objects.readGuard();
-		if (
-			guard !== null &&
-			(guard.epoch !== position.epoch || position.headSeq < guard.headSeq)
-		) {
-			await this.repository.refuseRestored();
-			return false;
-		}
-		if (guard === null || position.headSeq > guard.headSeq)
-			await this.objects.writeGuard(position);
-		return true;
+		const accepted = await this.guard.check(
+			await this.repository.position(),
+			(seq) => this.repository.changeIdentity(seq),
+		);
+		if (!accepted) await this.repository.refuseRestored();
+		return accepted;
 	}
 
 	/**
-	 * Check the rollback guard while no run is active, at most one time in
+	 * Give the guard facts for the owner: the latch, a guard that does not decode, and the held
+	 * contents. `null` when the bucket cannot give the guard now.
+	 */
+	async guardFacts(): Promise<BlobGcGuardFacts | null> {
+		try {
+			await this.guard.ready();
+			return this.guard.facts();
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * Check the guard in the bucket while no run is active, at most one time in
 	 * {@link BLOB_GC_GUARD_CHECK_MS}. So the guard follows the database between two cleanups,
 	 * and the screen shows a restored database before a run starts. A bucket failure changes
 	 * nothing: each run makes its own check.
@@ -191,12 +190,12 @@ export class BlobGcService {
 	}
 
 	/**
-	 * Accept the current database on a request of the owner: move the rollback guard to its
-	 * position, also when that position is lower, and remove the refusal.
+	 * Accept the current database on a request of the owner: move the guard to its position,
+	 * also when that position is lower, and clear the latch. It also replaces a guard that does
+	 * not decode. It starts no run.
 	 */
 	async acceptDatabase(): Promise<BlobGcStatus> {
-		await this.objects.writeGuard(await this.repository.position());
-		await this.repository.acceptDatabase();
+		await this.guard.accept(await this.repository.position());
 		return this.status();
 	}
 
@@ -246,7 +245,7 @@ export class BlobGcService {
 
 	/**
 	 * Start one collection only after confirmation, then run its first bounded batch. `confirm`
-	 * holds the numbers that the owner confirmed. A database that the rollback guard refuses
+	 * holds the numbers that the owner confirmed. A database that the cleanup guard refuses
 	 * starts nothing.
 	 */
 	async startBatch(confirm?: BlobGcPreview): Promise<BlobGcStatus> {
@@ -261,7 +260,7 @@ export class BlobGcService {
 		if (state.phase === "idle")
 			return BlobGcStatusSchema.parse(await this.repository.status());
 		try {
-			// Each step that can mark or delete checks the rollback guard first.
+			// Each step that can mark or delete checks the cleanup guard first.
 			if (!(await this.databaseAccepted())) return this.status();
 			if (state.phase === "marking") {
 				if (state.runId === null) throw new BlobGcUnavailable();
@@ -280,18 +279,27 @@ export class BlobGcService {
 				const claimed = await this.repository.claimDeleteBatch(owner);
 				if (claimed === null)
 					return BlobGcStatusSchema.parse(await this.repository.status());
-				// The objects of a delete request that went to the bucket and did not settle well.
-				let sent: readonly BlobGcObject[] = [];
+				// The hashes of a delete request that went to the bucket and did not settle yet.
+				let sent: readonly string[] | null = null;
 				try {
 					const marked = validateObjects(claimed);
 					if (marked.length === 0) await this.repository.finish(owner);
 					else {
-						sent = marked;
-						await this.objects.delete(marked.map(({ hash }) => hash));
+						const hashes = marked.map(({ hash }) => hash);
+						// The hold is in the bucket before the request. Without it, no request goes out.
+						await this.guard.beforeDelete(hashes);
+						sent = hashes;
+						await this.objects.delete(hashes);
+						sent = null;
+						// When the bucket does not store this result, the holds stay. That is safe.
+						await this.guard.afterDelete(hashes, true).catch(() => undefined);
 						await this.repository.clear(marked, owner);
 					}
 				} catch {
-					await this.repository.recordFailure(owner, sent);
+					// A rejection does not prove that the request has no effect later.
+					if (sent !== null)
+						await this.guard.afterDelete(sent, false).catch(() => undefined);
+					await this.repository.recordFailure(owner);
 				}
 			}
 		} catch {

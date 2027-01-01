@@ -187,6 +187,8 @@ function refusalText(translator: Translator, refusal: Refusal): string {
 	};
 	if (refusal.kind === "database_restored")
 		return translator.t("storage.refused.database");
+	if (refusal.kind === "guard_invalid")
+		return translator.t("storage.refused.guard");
 	return translator.t(
 		refusal.kind === "too_many"
 			? "storage.refused.many"
@@ -195,9 +197,17 @@ function refusalText(translator: Translator, refusal: Refusal): string {
 	);
 }
 
+/** Tell if only the owner can end `refusal`, with the action that accepts the database. */
+function needsAccept(refusal: Refusal | null | undefined): boolean {
+	return (
+		refusal?.kind === "database_restored" || refusal?.kind === "guard_invalid"
+	);
+}
+
 /**
  * The warnings about the cleanup: the safety rule that ended the last cleanup, and the missing
- * second setting of the automatic cleanup. Only the refusal of an older database has an action.
+ * confirmation of the service, which blocks each cleanup. Only a refusal that the owner ends by
+ * accepting the database has an action.
  */
 function Notices(props: NoticesProps): JSX.Element {
 	const translator = useTranslator();
@@ -207,7 +217,7 @@ function Notices(props: NoticesProps): JSX.Element {
 			{refusal ? (
 				<div class="vw-notice vw-notice--warning">
 					<p>{refusalText(translator, refusal)}</p>
-					{refusal.kind === "database_restored" ? (
+					{needsAccept(refusal) ? (
 						<Button
 							class="vw-btn vw-btn--outline"
 							blocked={props.changes.busy}
@@ -218,9 +228,9 @@ function Notices(props: NoticesProps): JSX.Element {
 					) : null}
 				</div>
 			) : null}
-			{automatic.enabled && !automatic.confirmed ? (
+			{!automatic.confirmed ? (
 				<div class="vw-notice vw-notice--warning">
-					<p>{translator.t("storage.auto.blocked")}</p>
+					<p>{translator.t("storage.blocked")}</p>
 				</div>
 			) : null}
 		</>
@@ -283,7 +293,8 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 					</p>
 				)}
 			</>,
-			ready ? (
+			// Without the confirmation of the service, no request continues a cleanup.
+			ready && cleanup?.automatic.confirmed !== false ? (
 				<Button
 					class="vw-btn vw-btn--outline"
 					blocked={props.changes.busy}
@@ -423,8 +434,10 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 			<p class="vw-free-help">{translator.t("storage.free.what")}</p>
 			{automatic}
 		</>,
-		// The service refuses each start on an older database, so the card offers none.
-		cleanup?.refusal?.kind === "database_restored" ? null : (
+		// The service refuses each start on a database that the owner must accept first, and
+		// without its confirmation. The card then offers none.
+		needsAccept(cleanup?.refusal) ||
+			cleanup?.automatic.confirmed === false ? null : (
 			<Button
 				class="vw-btn vw-btn--primary"
 				blocked={props.changes.busy}
@@ -594,15 +607,19 @@ export function StorageScreen(): JSX.Element {
 											<dt>{translator.t("storage.details.auto")}</dt>
 											<dd>
 												{translator.t(
-													!cleanup.automatic.enabled
-														? "storage.auto.off"
-														: cleanup.automatic.confirmed
+													!cleanup.automatic.confirmed
+														? "storage.auto.unconfirmed"
+														: cleanup.automatic.enabled
 															? "storage.auto.on"
-															: "storage.auto.unconfirmed",
+															: "storage.auto.off",
 												)}
 											</dd>
 											<dt>{translator.t("storage.details.held")}</dt>
-											<dd>{formatInteger(translator, cleanup.held_count)}</dd>
+											<dd>
+												{cleanup.held_count === null
+													? translator.t("common.unknown")
+													: formatInteger(translator, cleanup.held_count)}
+											</dd>
 										</>
 									) : null}
 									{cleanup?.last ? (
@@ -614,7 +631,33 @@ export function StorageScreen(): JSX.Element {
 										</>
 									) : null}
 								</dl>
-								{active && !stopped ? (
+								{cleanup && cleanup.held.length > 0 ? (
+									<details class="vw-more">
+										<summary>{translator.t("storage.held.show")}</summary>
+										<ul>
+											{cleanup.held.map((held) => (
+												<li key={held.hash}>
+													{translator.t("storage.held.item", {
+														id: held.hash.slice(0, 12),
+														when: formatAge(translator, held.release_at),
+													})}
+												</li>
+											))}
+										</ul>
+										{cleanup.held_count !== null &&
+										cleanup.held_count > cleanup.held.length ? (
+											<p class="vw-note">
+												{translator.t("storage.held.more", {
+													shown: formatInteger(translator, cleanup.held.length),
+													count: formatInteger(translator, cleanup.held_count),
+												})}
+											</p>
+										) : null}
+									</details>
+								) : null}
+								{active &&
+								!stopped &&
+								cleanup?.automatic.confirmed !== false ? (
 									<div class="vw-actions vw-actions--start">
 										<Button
 											class="vw-btn vw-btn--outline"
@@ -647,7 +690,11 @@ export function StorageScreen(): JSX.Element {
 							{accept ? (
 								<ConfirmDialog
 									title={translator.t("storage.accept.title")}
-									body={translator.t("storage.accept.body")}
+									body={translator.t(
+										cleanup?.refusal?.kind === "guard_invalid"
+											? "storage.accept.guard"
+											: "storage.accept.body",
+									)}
 									notes={[
 										translator.t("storage.accept.when"),
 										translator.t("storage.confirm.undo"),
@@ -657,18 +704,14 @@ export function StorageScreen(): JSX.Element {
 									failure={changes.failed?.failure ?? null}
 									unverified={changes.unverified}
 									invalid={
-										cleanup?.refusal?.kind === "database_restored" ||
-										changes.pending !== null
+										needsAccept(cleanup?.refusal) || changes.pending !== null
 											? undefined
 											: translator.t("storage.confirm.changed")
 									}
 									onClose={() => setAccept(false)}
 									onConfirm={() => {
 										// The newest facts can be ahead of the render that the owner saw.
-										if (
-											live.peek().data?.cleanup?.refusal?.kind !==
-											"database_restored"
-										)
+										if (!needsAccept(live.peek().data?.cleanup?.refusal))
 											return;
 										void send(null, "accept");
 									}}

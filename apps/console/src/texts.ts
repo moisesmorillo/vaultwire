@@ -296,31 +296,39 @@ export const TEXTS = defineCatalog(
 		"storage.refused.few":
 			"A cleanup stopped {age} and removed nothing. The storage has {listed} files, and the vault of the service has almost no file. This can mean that the service reads the wrong vault. While this lasts, no cleanup removes a file, and no action in this page changes that. Examine the configuration of the service.",
 		"storage.refused.database":
-			"The cleanup is blocked. The database of the service is older than the one that an earlier cleanup read, or it is another database. This occurs after a restore of the database. To this database, a file that arrived after its time looks unused. No cleanup, automatic or yours, removes a file until you accept this database.",
+			"The cleanup is blocked. The database of the service is not the one that an earlier cleanup read: it is older, or it has other changes, or it is another database. This occurs after a restore of the database. To this database, a file that arrived after its time looks unused. Until you accept this database, no cleanup removes a file, and no refusal of a content ends.",
+		"storage.refused.guard":
+			"The cleanup is blocked, and the service refuses each upload of an attachment. The safety record of the cleanup in the storage is damaged. So the service does not know which contents a late removal request can still remove. Your notes sync as before. To repair the record, select “Use this database”.",
 		"storage.accept.action": "Use this database",
 		"storage.accept.title": "Use this database for the cleanup?",
 		"storage.accept.body":
 			"From now on, each cleanup trusts this database. A later cleanup can remove a file that only the newer database used.",
+		"storage.accept.guard":
+			"The service writes a new safety record for this database. It cannot know the contents that the damaged record protected. So it refuses each upload of an attachment for 24 hours from now.",
 		"storage.accept.when":
 			"Accept only when this is the database that your devices sync with now.",
 		"storage.accepted":
 			"The cleanup uses this database now. No cleanup started.",
-		"storage.auto.blocked":
-			"The automatic cleanup is blocked. Its switch is on, but the service has no confirmation that only this vault keeps files in this storage. A file that only another vault uses, or an earlier copy of this vault, has no protection from a cleanup. The service starts no cleanup by itself. Details has the name of the setting.",
+		"storage.blocked":
+			"The cleanup is blocked. The service has no confirmation that only this vault keeps files in this storage. A cleanup removes each file that this vault does not use, also a file that only another vault or an earlier copy of this vault uses. You must make this decision: compare or copy those files first, or accept their loss. Until then, no cleanup starts or continues, by you or by the service. Details has the name of the setting.",
 		"storage.auto.unconfirmed":
-			"Blocked. The setting BLOB_GC_SHARED_BUCKET_CONFIRMED of the service is not “yes”.",
+			"Blocked. The setting BLOB_GC_SHARED_BUCKET_CONFIRMED of the service is not “yes”. No cleanup runs.",
 		"storage.details.held": "Contents that the service refuses",
 		"storage.details.held.note":
-			"The service refuses an upload with the same content as a file whose removal has an unknown result. A late removal request could remove that upload. The refusal has no end, and this page has no action that ends it.",
+			"The service refuses an upload with the same content as a file whose removal request has an unknown result. A late removal request could remove that upload. The refusal of a content ends 24 hours after its last removal request, and not while a cleanup still selects that content. The 24 hours are a margin: the storage gives no time limit for a late request.",
+		"storage.held.show": "Show the refused contents",
+		"storage.held.item":
+			"Content {id}: the refusal ends {when} at the earliest.",
+		"storage.held.more": "The list shows {shown} of {count} contents.",
 		"storage.details.limits":
-			"A cleanup removes nothing when it selects more than {max} files, or more than {floor} files that are more than 1 of each {divisor} files in the storage. You can then start a cleanup here and confirm its numbers. An automatic cleanup removes {night} files in one night at most, and its first run only counts.",
+			"A cleanup removes nothing when it selects more than {max} files, or more than {floor} files that are more than 1 of each {divisor} files in the storage. You can then start a cleanup here and confirm its numbers. The automatic cleanup removes {night} files in one day at most, and its first run only counts.",
 		"storage.free.action": "Free space",
 		"storage.none.title": "Nothing to free",
 		"storage.none.never": "No cleanup has run yet.",
 		"storage.none.nodata": "No data about the last cleanup.",
 		"storage.run.removing": "The service removes the selected files.",
 		"storage.stopped.do":
-			"What to do: keep the attachment on your device. Obsidian cannot send it while the service refuses its content. One hour after the stop, this page lets you continue the cleanup. Then a new cleanup can start. The refusal of this content stays.",
+			"What to do: keep the attachment on your device. Obsidian sends it again by itself when the refusal ends. One hour after the stop, this page lets you continue the cleanup.",
 		"storage.usage.measured": "Measured {age}.",
 		"storage.last": "The last cleanup, {age}, freed {bytes} ({files}).",
 		"storage.files.one": "{count} file",
@@ -349,14 +357,14 @@ export const TEXTS = defineCatalog(
 		"storage.resume.body.other":
 			"The service cannot prove that its earlier removal request ended. It sends the removal of the same {count} files again.",
 		"storage.resume.risk":
-			"Before the removal, the service checks again that nothing uses these files. The earlier request can still arrive later and remove a file with the same content. So the service refuses an upload with the same content as one of these files, and this refusal has no end.",
+			"Before the removal, the service checks again that nothing uses these files. The earlier request can still arrive later and remove a file with the same content. So the service refuses an upload with the same content as a file of that request, for 24 hours after the new removal request. The 24 hours are a margin and not a proof.",
 		"storage.stopped.title": "Cleanup stopped",
 		"storage.stopped.body":
 			"The service does not know if its last removal finished. To keep your files safe, it removes nothing more. Your notes do not change. A new cleanup cannot start while this state lasts.",
 		"storage.stopped.uploads.one":
-			"From the stop, the service refuses the upload of an attachment that has the same content as the {count} file that the cleanup selected. This refusal has no end: the removal request that stopped can still arrive later, and it would remove the new upload. Other uploads work.",
+			"From the stop, the service refuses the upload of an attachment that has the same content as the {count} file that the cleanup selected. The removal request that stopped can still arrive later, and it would remove the new upload. For a file of that request, the refusal ends 24 hours after its last removal request. For another file, it ends with the cleanup. Other uploads work.",
 		"storage.stopped.uploads.other":
-			"From the stop, the service refuses the upload of an attachment that has the same content as one of the {count} files that the cleanup selected. This refusal has no end: the removal request that stopped can still arrive later, and it would remove the new upload. Other uploads work.",
+			"From the stop, the service refuses the upload of an attachment that has the same content as one of the {count} files that the cleanup selected. The removal request that stopped can still arrive later, and it would remove the new upload. For the files of that request, the refusal ends 24 hours after their last removal request. For the other files, it ends with the cleanup. Other uploads work.",
 		"storage.usage": "What uses space",
 		"storage.usage.notes.help":
 			"The database of the service: the text of your notes, their kept versions, the activity history and the other records of the service. At the limit, the service accepts no new content.",
@@ -1362,31 +1370,39 @@ export const TEXTS = defineCatalog(
 			"storage.refused.few":
 				"Una limpieza se detuvo {age} y no eliminó nada. El almacenamiento tiene {listed} archivos, y la bóveda del servicio no tiene casi ninguno. Esto puede significar que el servicio lee la bóveda equivocada. Mientras esto dure, ninguna limpieza elimina un archivo, y ninguna acción de esta página lo cambia. Revisa la configuración del servicio.",
 			"storage.refused.database":
-				"La limpieza está bloqueada. La base de datos del servicio es más antigua que la que leyó una limpieza anterior, o es otra base de datos. Esto ocurre después de restaurar la base de datos. Para esta base de datos, un archivo que llegó después de su fecha parece sin uso. Ninguna limpieza, automática o tuya, elimina un archivo hasta que aceptes esta base de datos.",
+				"La limpieza está bloqueada. La base de datos del servicio no es la que leyó una limpieza anterior: es más antigua, o tiene otros cambios, o es otra base de datos. Esto ocurre después de restaurar la base de datos. Para esta base de datos, un archivo que llegó después de su fecha parece sin uso. Hasta que aceptes esta base de datos, ninguna limpieza elimina un archivo y ningún rechazo de un contenido termina.",
+			"storage.refused.guard":
+				"La limpieza está bloqueada, y el servicio rechaza cada subida de un adjunto. El registro de seguridad de la limpieza en el almacenamiento está dañado. Por eso el servicio no sabe qué contenidos puede eliminar todavía una solicitud de eliminación tardía. Tus notas se sincronizan como antes. Para reparar el registro, selecciona «Usar esta base de datos».",
 			"storage.accept.action": "Usar esta base de datos",
 			"storage.accept.title": "¿Usar esta base de datos para la limpieza?",
 			"storage.accept.body":
 				"Desde ahora, cada limpieza confía en esta base de datos. Una limpieza posterior puede eliminar un archivo que solo la base de datos más nueva usaba.",
+			"storage.accept.guard":
+				"El servicio escribe un registro de seguridad nuevo para esta base de datos. No puede saber qué contenidos protegía el registro dañado. Por eso rechaza cada subida de un adjunto durante 24 horas desde ahora.",
 			"storage.accept.when":
 				"Acepta solo cuando esta sea la base de datos con la que tus dispositivos sincronizan ahora.",
 			"storage.accepted":
 				"La limpieza usa esta base de datos ahora. No empezó ninguna limpieza.",
-			"storage.auto.blocked":
-				"La limpieza automática está bloqueada. Su interruptor está activado, pero el servicio no tiene la confirmación de que solo esta bóveda guarda archivos en este almacenamiento. Un archivo que solo usa otra bóveda, o una copia anterior de esta bóveda, no tiene protección ante una limpieza. El servicio no inicia ninguna limpieza por sí solo. Detalles tiene el nombre del ajuste.",
+			"storage.blocked":
+				"La limpieza está bloqueada. El servicio no tiene la confirmación de que solo esta bóveda guarda archivos en este almacenamiento. Una limpieza elimina cada archivo que esta bóveda no usa, también un archivo que solo usa otra bóveda o una copia anterior de esta bóveda. Tú debes tomar esta decisión: compara o copia esos archivos primero, o acepta su pérdida. Hasta entonces, ninguna limpieza empieza ni continúa, ni tuya ni del servicio. Detalles tiene el nombre del ajuste.",
 			"storage.auto.unconfirmed":
-				"Bloqueada. El ajuste BLOB_GC_SHARED_BUCKET_CONFIRMED del servicio no es «yes».",
+				"Bloqueada. El ajuste BLOB_GC_SHARED_BUCKET_CONFIRMED del servicio no es «yes». Ninguna limpieza se ejecuta.",
 			"storage.details.held": "Contenidos que el servicio rechaza",
 			"storage.details.held.note":
-				"El servicio rechaza una subida con el mismo contenido que un archivo cuya eliminación tiene un resultado desconocido. Una solicitud de eliminación tardía podría eliminar esa subida. El rechazo no tiene fin, y esta página no tiene ninguna acción que lo termine.",
+				"El servicio rechaza una subida con el mismo contenido que un archivo cuya solicitud de eliminación tiene un resultado desconocido. Una solicitud de eliminación tardía podría eliminar esa subida. El rechazo de un contenido termina 24 horas después de su última solicitud de eliminación, y no mientras una limpieza todavía seleccione ese contenido. Las 24 horas son un margen: el almacenamiento no da un límite de tiempo para una solicitud tardía.",
+			"storage.held.show": "Mostrar los contenidos rechazados",
+			"storage.held.item":
+				"Contenido {id}: el rechazo termina {when} como pronto.",
+			"storage.held.more": "La lista muestra {shown} de {count} contenidos.",
 			"storage.details.limits":
-				"Una limpieza no elimina nada cuando selecciona más de {max} archivos, o más de {floor} archivos que son más de 1 de cada {divisor} archivos del almacenamiento. Entonces puedes iniciar una limpieza aquí y confirmar sus números. Una limpieza automática elimina {night} archivos por noche como máximo, y su primera ejecución solo cuenta.",
+				"Una limpieza no elimina nada cuando selecciona más de {max} archivos, o más de {floor} archivos que son más de 1 de cada {divisor} archivos del almacenamiento. Entonces puedes iniciar una limpieza aquí y confirmar sus números. La limpieza automática elimina {night} archivos por día como máximo, y su primera ejecución solo cuenta.",
 			"storage.free.action": "Liberar espacio",
 			"storage.none.title": "Nada por liberar",
 			"storage.none.never": "Todavía no se ha hecho ninguna limpieza.",
 			"storage.none.nodata": "No hay datos sobre la última limpieza.",
 			"storage.run.removing": "El servicio elimina los archivos seleccionados.",
 			"storage.stopped.do":
-				"Qué hacer: conserva el adjunto en tu dispositivo. Obsidian no puede enviarlo mientras el servicio rechace su contenido. Una hora después de la detención, esta página te deja continuar la limpieza. Entonces puede empezar otra limpieza. El rechazo de este contenido sigue.",
+				"Qué hacer: conserva el adjunto en tu dispositivo. Obsidian lo envía de nuevo automáticamente cuando el rechazo termine. Una hora después de la detención, esta página te deja continuar la limpieza.",
 			"storage.usage.measured": "Medido {age}.",
 			"storage.last": "La última limpieza, {age}, liberó {bytes} ({files}).",
 			"storage.files.one": "{count} archivo",
@@ -1418,14 +1434,14 @@ export const TEXTS = defineCatalog(
 			"storage.resume.body.other":
 				"El servicio no puede probar que su solicitud de eliminación anterior terminó. Envía de nuevo la eliminación de los mismos {count} archivos.",
 			"storage.resume.risk":
-				"Antes de la eliminación, el servicio comprueba de nuevo que nada usa estos archivos. La solicitud anterior todavía puede llegar más tarde y eliminar un archivo con el mismo contenido. Por eso el servicio rechaza una subida con el mismo contenido que uno de estos archivos, y este rechazo no tiene fin.",
+				"Antes de la eliminación, el servicio comprueba de nuevo que nada usa estos archivos. La solicitud anterior todavía puede llegar más tarde y eliminar un archivo con el mismo contenido. Por eso el servicio rechaza una subida con el mismo contenido que un archivo de esa solicitud, durante 24 horas después de la nueva solicitud de eliminación. Las 24 horas son un margen y no una prueba.",
 			"storage.stopped.title": "Limpieza detenida",
 			"storage.stopped.body":
 				"El servicio no sabe si su última eliminación terminó. Para proteger tus archivos, no elimina nada más. Tus notas no cambian. No se puede iniciar otra limpieza mientras dure este estado.",
 			"storage.stopped.uploads.one":
-				"Desde la detención, el servicio rechaza la subida de un adjunto con el mismo contenido que el {count} archivo que la limpieza seleccionó. Este rechazo no tiene fin: la solicitud de eliminación que se detuvo todavía puede llegar más tarde, y eliminaría la subida nueva. Las demás subidas funcionan.",
+				"Desde la detención, el servicio rechaza la subida de un adjunto con el mismo contenido que el {count} archivo que la limpieza seleccionó. La solicitud de eliminación que se detuvo todavía puede llegar más tarde, y eliminaría la subida nueva. Para un archivo de esa solicitud, el rechazo termina 24 horas después de su última solicitud de eliminación. Para otro archivo, termina con la limpieza. Las demás subidas funcionan.",
 			"storage.stopped.uploads.other":
-				"Desde la detención, el servicio rechaza la subida de un adjunto con el mismo contenido que uno de los {count} archivos que la limpieza seleccionó. Este rechazo no tiene fin: la solicitud de eliminación que se detuvo todavía puede llegar más tarde, y eliminaría la subida nueva. Las demás subidas funcionan.",
+				"Desde la detención, el servicio rechaza la subida de un adjunto con el mismo contenido que uno de los {count} archivos que la limpieza seleccionó. La solicitud de eliminación que se detuvo todavía puede llegar más tarde, y eliminaría la subida nueva. Para los archivos de esa solicitud, el rechazo termina 24 horas después de su última solicitud de eliminación. Para los demás archivos, termina con la limpieza. Las demás subidas funcionan.",
 			"storage.usage": "Qué ocupa espacio",
 			"storage.usage.notes.help":
 				"La base de datos del servicio: el texto de tus notas, sus versiones guardadas, el historial de actividad y los demás registros del servicio. En el límite, el servicio no acepta contenido nuevo.",

@@ -81,10 +81,15 @@ const CleanupAmountSchema = z.number().int().nonnegative().safe();
  *   refused it. `count` is the count of files that the run selected, of `listed` files in the
  *   storage. `too_many`: more than the service removes without the exact numbers that the owner
  *   confirmed. `few_files`: the vault has no file, or almost none, and the storage has files.
- *   `database_restored`: the database is older than the one that an earlier cleanup saw, and
- *   each run is refused until the owner accepts the database.
- * - `held_count` is the count of file contents whose removal has an unknown result. The service
- *   never accepts an upload of one of these contents again.
+ *   `database_restored`: the database does not continue the history that an earlier cleanup
+ *   saw, and each run is refused until the owner accepts the database. `guard_invalid`: the
+ *   guard of the cleanup in the storage does not decode, and each run and each upload of an
+ *   attachment is refused until the owner accepts the database.
+ * - `held` lists the file contents that the service refuses as an upload, because a removal
+ *   request for them has an unknown result. `release_at` is the earliest time at which the
+ *   refusal of a content ends: 24 hours after its last removal request or unknown result. The
+ *   list has at most 200 entries, in the order of `release_at`. `held_count` is the count of
+ *   all of them, or `null` when the service cannot read the guard now.
  */
 export const BlobGcCleanupSchema = z
 	.object({
@@ -132,14 +137,29 @@ export const BlobGcCleanupSchema = z
 			.nullable(),
 		refusal: z
 			.object({
-				kind: z.enum(["too_many", "few_files", "database_restored"]),
+				kind: z.enum([
+					"too_many",
+					"few_files",
+					"database_restored",
+					"guard_invalid",
+				]),
 				at: CleanupTimeSchema,
 				count: CleanupAmountSchema,
 				listed: CleanupAmountSchema,
 			})
 			.strict()
 			.nullable(),
-		held_count: CleanupAmountSchema,
+		held: z
+			.array(
+				z
+					.object({
+						hash: z.string().regex(/^[0-9a-f]{64}$/),
+						release_at: CleanupTimeSchema,
+					})
+					.strict(),
+			)
+			.max(200),
+		held_count: CleanupAmountSchema.nullable(),
 	})
 	.strict();
 
