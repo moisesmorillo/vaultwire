@@ -23,7 +23,9 @@
 		"VAULT_OBJECT_NAME": "vaultwire",
 		"ACCESS_TEAM_DOMAIN": "https://mmorillo.cloudflareaccess.com",
 		"ACCESS_AUDIENCE": "1ccdb36c95194c63eeb487eb666285ab5832e35cd0e10eb74a4cdd3141a3ed95",
-		"MEMORY_ENABLED": "true"
+		"MEMORY_ENABLED": "true",
+		"BLOB_GC_AUTOMATIC": "on",
+		"BLOB_GC_SHARED_BUCKET_CONFIRMED": "yes"
 	},
 	"durable_objects": {
 		"bindings": [{ "name": "VAULTS", "class_name": "Vault" }]

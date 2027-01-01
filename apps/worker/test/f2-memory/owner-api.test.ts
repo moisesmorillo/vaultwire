@@ -1169,6 +1169,7 @@ describe("owner console API for measurements, backups and storage", () => {
 		};
 		const collect = vi.fn(async () => status);
 		const accept = vi.fn(async () => status);
+		const confirmReport = vi.fn(async () => status);
 		const handler = createOwnerHandler(
 			() => registry as unknown as ClientRegistryGateway,
 			undefined,
@@ -1178,6 +1179,7 @@ describe("owner console API for measurements, backups and storage", () => {
 				status: async () => status,
 				collect,
 				accept,
+				confirmReport,
 			}),
 		);
 		/** Send one cleanup change with `body`. */
@@ -1196,9 +1198,26 @@ describe("owner console API for measurements, backups and storage", () => {
 		expect((await post('{"accept_database":true}')).status).toBe(200);
 		expect(accept).toHaveBeenCalledWith("synthetic-owner");
 		expect(collect).toHaveBeenCalledOnce();
+		// The confirmation of a report carries its time and its totals, and starts nothing.
+		expect(
+			(
+				await post(
+					'{"confirm_report":{"at":1700000000000,"count":3,"bytes":9}}',
+				)
+			).status,
+		).toBe(200);
+		expect(confirmReport).toHaveBeenCalledExactlyOnceWith("synthetic-owner", {
+			at: 1_700_000_000_000,
+			count: 3,
+			bytes: 9,
+		});
+		expect(collect).toHaveBeenCalledOnce();
 		for (const body of [
 			'{"accept_database":true,"continue":true}',
 			'{"confirm":{"count":3}}',
+			'{"confirm_report":{"count":3,"bytes":9}}',
+			'{"confirm_report":{"at":1,"count":3,"bytes":9,"listed":4}}',
+			'{"confirm_report":{"at":1,"count":3,"bytes":9},"continue":true}',
 		])
 			expect((await post(body)).status).toBe(400);
 	});
@@ -1231,6 +1250,7 @@ describe("owner console API for measurements, backups and storage", () => {
 				held: [],
 				held_count: 0,
 				held_all_until: null,
+				report_confirmed: false,
 				retry: null,
 				stopped: null,
 			},

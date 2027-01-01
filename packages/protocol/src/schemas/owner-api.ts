@@ -15,6 +15,7 @@ import {
 import {
 	BlobGcCleanupSchema,
 	BlobGcPreviewSchema,
+	BlobGcReportConfirmationSchema,
 	BlobGcStatusSchema,
 	StorageUsageSchema,
 } from "@protocol/schemas/blob-gc";
@@ -152,12 +153,17 @@ export const OwnerApiEmptyRequestSchema = z.object({}).strict();
  *   its safety limit only when the files that the run selects have exactly these numbers.
  * - `accept_database: true` starts nothing. It tells the service that the owner accepts the
  *   current database after the service found it older than the one of an earlier cleanup.
+ * - `confirm_report` starts nothing. It carries the time and the totals of the report of the
+ *   automatic cleanup that the owner read and confirmed. The service stores the confirmation
+ *   only when its stored report has exactly these values. Then the automatic cleanup can
+ *   remove files.
  */
 export const OwnerApiBlobGcRequestSchema = z.union([
 	z.object({}).strict(),
 	z.object({ continue: z.literal(true) }).strict(),
 	z.object({ confirm: BlobGcPreviewSchema }).strict(),
 	z.object({ accept_database: z.literal(true) }).strict(),
+	z.object({ confirm_report: BlobGcReportConfirmationSchema }).strict(),
 ]);
 
 /**

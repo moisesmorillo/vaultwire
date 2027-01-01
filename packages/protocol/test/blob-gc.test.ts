@@ -3,6 +3,7 @@ import {
 	BlobGcCleanupTotalsSchema,
 	BlobGcFailureSchema,
 	BlobGcPreviewSchema,
+	BlobGcReportConfirmationSchema,
 	BlobGcStatusSchema,
 	encodeFileFailure,
 	FileFailureSchema,
@@ -76,6 +77,7 @@ describe("blob garbage collection contracts", () => {
 			held: [],
 			held_count: 2,
 			held_all_until: null,
+			report_confirmed: false,
 		};
 		expect(BlobGcCleanupSchema.parse(cleanup)).toEqual(cleanup);
 		const never = {
@@ -89,6 +91,7 @@ describe("blob garbage collection contracts", () => {
 			held: [],
 			held_count: 0,
 			held_all_until: null,
+			report_confirmed: false,
 		};
 		expect(BlobGcCleanupSchema.parse(never)).toEqual(never);
 		// The held contents have a hash and a release time. The count can be unknown.
@@ -112,6 +115,13 @@ describe("blob garbage collection contracts", () => {
 		expect(
 			BlobGcCleanupSchema.safeParse({ ...never, held_all_until: -1 }).success,
 		).toBe(false);
+		// The confirmation of the report is a required fact.
+		expect(
+			BlobGcCleanupSchema.parse({ ...never, report_confirmed: true })
+				.report_confirmed,
+		).toBe(true);
+		const { report_confirmed: _removed, ...without } = never;
+		expect(BlobGcCleanupSchema.safeParse(without).success).toBe(false);
 		// A refusal has one of the five kinds that the service gives.
 		for (const kind of [
 			"too_many",
@@ -216,6 +226,7 @@ describe("blob garbage collection contracts", () => {
 				held: [],
 				held_count: 0,
 				held_all_until: null,
+				report_confirmed: false,
 			},
 			usage: {
 				database: { bytes: 1, limit_bytes: 2 },
@@ -251,7 +262,16 @@ describe("blob garbage collection contracts", () => {
 		expect(
 			OwnerApiBlobGcRequestSchema.parse({ accept_database: true }),
 		).toEqual({ accept_database: true });
+		const report = { at: 1_800_000_000_000, count: 3, bytes: 9 };
+		expect(
+			OwnerApiBlobGcRequestSchema.parse({ confirm_report: report }),
+		).toEqual({ confirm_report: report });
+		expect(BlobGcReportConfirmationSchema.parse(report)).toEqual(report);
 		for (const body of [
+			{ confirm_report: { count: 3, bytes: 9 } },
+			{ confirm_report: { ...report, listed: 5 } },
+			{ confirm_report: { ...report, at: -1 } },
+			{ confirm_report: report, continue: true },
 			{ confirm: { count: 3 } },
 			{ confirm: { count: -1, bytes: 9 } },
 			{ accept_database: false },

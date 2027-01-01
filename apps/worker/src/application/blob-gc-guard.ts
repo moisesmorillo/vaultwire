@@ -79,6 +79,19 @@ export interface BlobGcHold {
 	earlier?: true;
 }
 
+/**
+ * What names one report of an automatic run: the time of the report and its totals. The owner
+ * confirms exactly these values, as the console showed them.
+ */
+export interface BlobGcReportKey {
+	/** Unix time in milliseconds at which the run made the report. */
+	at: number;
+	/** Count of the files that the report selected. */
+	count: number;
+	/** Bytes of those files. */
+	bytes: number;
+}
+
 /** The guard state that the bucket object holds. Each time is in Unix milliseconds. */
 export interface BlobGcGuardState {
 	/** Epoch of the database that the last step saw, or `null` before the first step. */
@@ -93,6 +106,11 @@ export interface BlobGcGuardState {
 	holdAllUntil: number | null;
 	/** The holds, by content hash. */
 	holds: Readonly<Record<string, BlobGcHold>>;
+	/**
+	 * The report that the owner confirmed for the automatic cleanup. Absent without one. It is
+	 * here and not in the database, so a restore of the database brings back no confirmation.
+	 */
+	confirmedReport?: BlobGcReportKey;
 }
 
 /** What a read of the guard object gives. `version` names the stored object for a conditional write. */
@@ -140,6 +158,8 @@ export interface BlobGcGuardFacts {
 	holdAllUntil: number | null;
 	/** Count of held contents, or `null` when the guard does not decode. */
 	heldCount: number | null;
+	/** The report that the owner confirmed, or `null`. */
+	confirmedReport: BlobGcReportKey | null;
 	/** The held contents with their earliest release times, at most {@link BLOB_GC_HELD_LIST_LIMIT}. */
 	held: { hash: string; release_at: number }[];
 }
@@ -327,6 +347,9 @@ export class BlobGcGuard implements BlobHolds {
 			this.settled.set(hash, { from: hold.at, at });
 			holds[hash] = { at, pending: false };
 		}
+		// A remembered time is of use only while the bucket still has that pending hold.
+		for (const hash of [...this.settled.keys()])
+			if (state.holds[hash]?.pending !== true) this.settled.delete(hash);
 		return { ...state, holds };
 	}
 
@@ -405,6 +428,8 @@ export class BlobGcGuard implements BlobHolds {
 			dirty: false,
 			readAt: now,
 		});
+		// The bucket holds each settled time now, so no remembered time is of use.
+		this.settled.clear();
 		return true;
 	}
 
@@ -513,13 +538,14 @@ export class BlobGcGuard implements BlobHolds {
 	/**
 	 * Accept `position` on a request of the owner: store it, also when it is lower, and clear
 	 * the latch. The holds stay and end by their times. When the guard object did not decode,
-	 * its holds are lost, so each content is held for {@link BLOB_GC_HOLD_MS} from now.
+	 * its holds are lost, so each content is held for {@link BLOB_GC_HOLD_MS} from now. It also
+	 * removes the confirmation of a report: the owner must confirm a report of this database.
 	 */
 	async accept(position: BlobGcPosition): Promise<void> {
 		await this.ready();
 		const lost = this.current?.invalid === true;
 		await this.update(
-			(newest, now) => ({
+			({ confirmedReport: _removed, ...newest }, now) => ({
 				...newest,
 				epoch: position.epoch,
 				headSeq: position.headSeq,
@@ -529,6 +555,37 @@ export class BlobGcGuard implements BlobHolds {
 			}),
 			true,
 		);
+	}
+
+	/** Give the report that the owner confirmed, or `null`. Call {@link ready} first. */
+	confirmedReport(): BlobGcReportKey | null {
+		const current = this.current;
+		return current === null || current.invalid
+			? null
+			: (current.state.confirmedReport ?? null);
+	}
+
+	/**
+	 * Store `report` as the report that the owner confirmed for the automatic cleanup.
+	 * @throws When the bucket does not store it. No run then removes a file for it.
+	 */
+	async confirmReport(report: BlobGcReportKey): Promise<void> {
+		await this.ready();
+		await this.update((newest) => ({
+			...newest,
+			confirmedReport: {
+				at: report.at,
+				count: report.count,
+				bytes: report.bytes,
+			},
+		}));
+	}
+
+	/** Remove the confirmation of a report. It writes nothing when the guard holds none. */
+	async clearReport(): Promise<void> {
+		await this.ready();
+		if (this.confirmedReport() === null) return;
+		await this.update(({ confirmedReport: _removed, ...newest }) => newest);
 	}
 
 	/**
@@ -603,6 +660,7 @@ export class BlobGcGuard implements BlobHolds {
 				full: false,
 				holdAllUntil: null,
 				heldCount: null,
+				confirmedReport: null,
 				held: [],
 			};
 		const now = this.now();
@@ -627,6 +685,7 @@ export class BlobGcGuard implements BlobHolds {
 					? state.holdAllUntil
 					: null,
 			heldCount: held.length,
+			confirmedReport: state.confirmedReport ?? null,
 			held: held.slice(0, BLOB_GC_HELD_LIST_LIMIT),
 		};
 	}

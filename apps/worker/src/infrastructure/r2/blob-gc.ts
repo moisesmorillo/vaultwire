@@ -6,6 +6,7 @@ import type {
 	BlobGcGuardRead,
 	BlobGcGuardState,
 	BlobGcHold,
+	BlobGcReportKey,
 } from "@worker/application/blob-gc-guard";
 
 /**
@@ -103,6 +104,10 @@ export class R2BlobGcStore implements BlobGcObjectStore {
 				latched_at: state.latchedAt,
 				hold_all_until: state.holdAllUntil,
 				holds: state.holds,
+				// An object without a confirmation keeps the earlier form.
+				...(state.confirmedReport
+					? { confirmed_report: state.confirmedReport }
+					: {}),
 			}),
 			{
 				onlyIf:
@@ -126,6 +131,11 @@ function isTimeOrNull(value: unknown): value is number | null {
 	);
 }
 
+/** Tell if `value` is a safe integer that is not negative: a time, a count or a size. */
+function isCount(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 /** Decode the text of the guard object. `null` for each text that is not a complete guard. */
 function decodeGuard(text: string): BlobGcGuardState | null {
 	let parsed: unknown;
@@ -138,6 +148,16 @@ function decodeGuard(text: string): BlobGcGuardState | null {
 	const { version, epoch, head_seq, head_id, latched_at, hold_all_until } =
 		parsed as Record<string, unknown>;
 	const rawHolds = (parsed as Record<string, unknown>).holds;
+	const rawReport = (parsed as Record<string, unknown>).confirmed_report;
+	let confirmedReport: BlobGcReportKey | undefined;
+	if (rawReport !== undefined && rawReport !== null) {
+		const { at, count, bytes } = (
+			typeof rawReport === "object" ? rawReport : {}
+		) as Record<string, unknown>;
+		// A confirmation that does not decode makes the whole guard invalid: it fails closed.
+		if (!isCount(at) || !isCount(count) || !isCount(bytes)) return null;
+		confirmedReport = { at, count, bytes };
+	}
 	if (
 		version !== GUARD_FORMAT ||
 		!(
@@ -179,5 +199,6 @@ function decodeGuard(text: string): BlobGcGuardState | null {
 		latchedAt: latched_at,
 		holdAllUntil: hold_all_until,
 		holds,
+		...(confirmedReport ? { confirmedReport } : {}),
 	};
 }

@@ -8,6 +8,7 @@
 import type {
 	BlobGcCleanup,
 	BlobGcPreview,
+	BlobGcReportConfirmation,
 	BlobGcStatus,
 	ExportListPage,
 	ExportListPageRequest,
@@ -125,6 +126,11 @@ export type OwnerBlobGcResolver = (
 	): Promise<BlobGcStatus | null>;
 	/** Accept the current database after the cleanup guard refused it. Starts no run. */
 	accept?(ownerSubject: string): Promise<BlobGcStatus | null>;
+	/** Store that the owner confirmed the report `observed` of the automatic cleanup. */
+	confirmReport?(
+		ownerSubject: string,
+		observed: BlobGcReportConfirmation,
+	): Promise<BlobGcStatus | null>;
 	/** Read the cleanup facts and the storage use. `null` for another subject. */
 	facts?(
 		ownerSubject: string,

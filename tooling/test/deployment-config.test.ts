@@ -90,13 +90,22 @@ describe("production Worker configuration", () => {
 			ACCESS_AUDIENCE:
 				"1ccdb36c95194c63eeb487eb666285ab5832e35cd0e10eb74a4cdd3141a3ed95",
 			MEMORY_ENABLED: "true",
+			// Owner decision of 2027-01-01: the history of the earlier Vault object is retired,
+			// so no other object has attachments in the blob bucket that must stay. With that
+			// decision, production lets the cleanup run and starts it each night. A run removes
+			// files only after the owner confirms its report in the console.
+			BLOB_GC_AUTOMATIC: "on",
+			BLOB_GC_SHARED_BUCKET_CONFIRMED: "yes",
 		});
 		expect(productionConfig.vars).not.toHaveProperty("OWNER_SUBJECT");
-		// The automatic blob cleanup stays off in production until a review approves it.
-		expect(productionConfig.vars).not.toHaveProperty("BLOB_GC_AUTOMATIC");
-		expect(productionConfig.vars).not.toHaveProperty(
-			"BLOB_GC_SHARED_BUCKET_CONFIRMED",
-		);
+		// Only production turns the cleanup on: no other configuration names its settings.
+		for (const name of ["wrangler.jsonc", "wrangler.f2.jsonc"])
+			expect(
+				readFileSync(
+					new URL(`../../apps/worker/${name}`, import.meta.url),
+					"utf8",
+				),
+			).not.toContain("BLOB_GC");
 		const authVars = productionConfig.vars as Record<string, string>;
 		expect(new URL(authVars.ACCESS_TEAM_DOMAIN).protocol).toBe("https:");
 		expect(authVars.ACCESS_AUDIENCE.length).toBeGreaterThan(0);

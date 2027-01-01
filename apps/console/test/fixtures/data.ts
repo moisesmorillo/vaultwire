@@ -257,6 +257,7 @@ export function blobGc(): OwnerApiBlobGc {
 			held: [],
 			held_count: 0,
 			held_all_until: null,
+			report_confirmed: false,
 		},
 		usage: {
 			database: { bytes: 412_000_000, limit_bytes: 9_000_000_000 },

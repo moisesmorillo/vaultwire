@@ -589,4 +589,60 @@ describe("blob cleanup guard", () => {
 		await guard.ready();
 		expect(guard.held(A)).toBe(false);
 	});
+
+	it("keeps the report that the owner confirmed in the bucket, and removes it on a clear and when the owner accepts a database", async () => {
+		const store = memoryGuardStore(stateAt(5, "id-5"));
+		const { guard } = guardOver(store);
+		const report = { at: START - 1_000, count: 12, bytes: 3_400 };
+		await guard.ready();
+		expect(guard.confirmedReport()).toBeNull();
+		await guard.confirmReport(report);
+		expect(storedGuard(store).confirmedReport).toEqual(report);
+		// A new instance, as after a restore of the database, reads it from the bucket.
+		const later = guardOver(store).guard;
+		await later.ready();
+		expect(later.confirmedReport()).toEqual(report);
+		expect(later.facts().confirmedReport).toEqual(report);
+		const writes = store.writes;
+		await later.clearReport();
+		expect(storedGuard(store).confirmedReport ?? null).toBeNull();
+		// A clear without a confirmation writes nothing.
+		await later.clearReport();
+		expect(store.writes).toBe(writes + 1);
+		await later.confirmReport(report);
+		await later.accept({ epoch: EPOCH, headSeq: 5, headId: "id-5" });
+		expect(later.confirmedReport()).toBeNull();
+		expect(storedGuard(store).confirmedReport ?? null).toBeNull();
+	});
+
+	it("forgets the time that it gave to a request of an ended instance when that pending hold is gone", async () => {
+		const pending = stateAt(5, null, {
+			holds: { [A]: { at: START - 60_000, pending: true } },
+		});
+		/** Count the requests of ended instances that `guard` still remembers. */
+		const remembered = (guard: BlobGcGuard) =>
+			(Reflect.get(guard, "settled") as Map<string, unknown>).size;
+		// The bucket stored the result: nothing is left to remember.
+		const stored = memoryGuardStore(pending);
+		const first = guardOver(stored).guard;
+		await first.ready();
+		expect(storedGuard(stored).holds[A]).toEqual({ at: START, pending: false });
+		expect(remembered(first)).toBe(0);
+		// The bucket did not store it: the instance remembers the time. Then another writer
+		// removes the hold, and the next read forgets the time.
+		const failing = memoryGuardStore(pending);
+		const write = failing.writeGuard.bind(failing);
+		failing.writeGuard = async () => {
+			throw new Error("synthetic guard write failure");
+		};
+		const second = guardOver(failing);
+		await second.guard.ready();
+		expect(remembered(second.guard)).toBe(1);
+		const read = await failing.readGuard();
+		if (read.kind !== "state") throw new Error("The guard must decode");
+		await write({ ...read.state, holds: {} }, read.version);
+		second.clock.now = START + BLOB_GC_GUARD_MAX_AGE_MS;
+		await second.guard.ready();
+		expect(remembered(second.guard)).toBe(0);
+	});
 });

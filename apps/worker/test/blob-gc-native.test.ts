@@ -581,7 +581,7 @@ describe("native blob-GC authority", () => {
 		await withTextStore(async ({ storage }) => {
 			seedCurrentFiles(storage, 1);
 			const gc = new SqliteBlobGcStore(storage, () => 0);
-			expect(await gc.startAutomatic(5_000, 9_000)).toBe(false);
+			expect(await night(gc, 5_000, 9_000)).toBe(false);
 			expect(await gc.status()).toMatchObject({ phase: "idle" });
 			expect((await gc.cleanup(true)).automatic).toEqual({
 				enabled: true,
@@ -589,7 +589,7 @@ describe("native blob-GC authority", () => {
 				next_at: 9_000,
 			});
 			// Before the planned time nothing starts and the plan stays.
-			expect(await gc.startAutomatic(8_999, 20_000)).toBe(false);
+			expect(await night(gc, 8_999, 20_000)).toBe(false);
 			expect((await gc.cleanup(true)).automatic.next_at).toBe(9_000);
 		});
 	});
@@ -598,13 +598,13 @@ describe("native blob-GC authority", () => {
 		await withTextStore(async ({ storage }) => {
 			seedCurrentFiles(storage, 1);
 			const gc = new SqliteBlobGcStore(storage, () => 0);
-			await gc.startAutomatic(0, 9_000);
-			expect(await gc.startAutomatic(9_000, 20_000)).toBe(true);
+			await night(gc, 0, 9_000);
+			expect(await night(gc, 9_000, 20_000)).toBe(true);
 			expect(await gc.status()).toMatchObject({ phase: "marking" });
 			expect((await gc.cleanup(true)).automatic.next_at).toBe(20_000);
 			const run = (await gc.runState()).runId;
 			// The next planned time comes while the run is active: no second run starts.
-			expect(await gc.startAutomatic(20_000, 30_000)).toBe(false);
+			expect(await night(gc, 20_000, 30_000)).toBe(false);
 			expect((await gc.runState()).runId).toBe(run);
 			expect((await gc.cleanup(true)).automatic.next_at).toBe(30_000);
 		});
@@ -614,7 +614,7 @@ describe("native blob-GC authority", () => {
 		await withTextStore(async ({ storage }) => {
 			seedCurrentFiles(storage, 1);
 			const gc = new SqliteBlobGcStore(storage, () => 0);
-			await gc.startAutomatic(0, 9_000);
+			await night(gc, 0, 9_000);
 			expect((await gc.cleanup(false)).automatic).toEqual({
 				enabled: false,
 				confirmed: true,
@@ -622,7 +622,7 @@ describe("native blob-GC authority", () => {
 			});
 			await gc.stopAutomatic();
 			// After the switch comes on again, the first call only plans.
-			expect(await gc.startAutomatic(50_000, 60_000)).toBe(false);
+			expect(await night(gc, 50_000, 60_000)).toBe(false);
 			expect(await gc.status()).toMatchObject({ phase: "idle" });
 		});
 	});
@@ -638,9 +638,9 @@ describe("native blob-GC authority", () => {
 			expect((await gc.cleanup(true)).last).toEqual(last);
 
 			now = 2_000;
-			await gc.startAutomatic(0, 1_500);
+			await night(gc, 0, 1_500);
 			// The first automatic run only reports.
-			expect(await gc.startAutomatic(2_000, 9_000)).toBe(true);
+			expect(await night(gc, 2_000, 9_000)).toBe(true);
 			await gc.markAndAdvance(
 				(await gc.runState()).runId ?? "",
 				null,
@@ -649,14 +649,14 @@ describe("native blob-GC authority", () => {
 			);
 			expect(await gc.status()).toMatchObject({ phase: "idle" });
 			expect((await gc.cleanup(true)).last).toEqual(last);
-			expect(await gc.startAutomatic(9_000, 19_000)).toBe(true);
+			expect(await night(gc, 9_000, 19_000)).toBe(true);
 			await freeAll(gc, []);
 			expect(await gc.status()).toMatchObject({ phase: "idle" });
 			expect((await gc.cleanup(true)).last).toEqual(last);
 
 			// An automatic run that removed a file, and an empty run of the owner, are recorded.
 			now = 3_000;
-			expect(await gc.startAutomatic(19_000, 29_000)).toBe(true);
+			expect(await night(gc, 19_000, 29_000)).toBe(true);
 			await freeAll(gc, [{ hash: "5".repeat(64), size: 7 }]);
 			expect((await gc.cleanup(true)).last).toEqual({
 				finished_at: 3_000,
@@ -804,7 +804,7 @@ describe("native blob-GC authority", () => {
 			);
 			expect(await gc.releaseUnknownClaim(Number.MAX_SAFE_INTEGER)).toBe(false);
 			expect((await gc.cleanup(true)).stopped).toEqual({ continue_at: null });
-			expect(await gc.startAutomatic(Number.MAX_SAFE_INTEGER, 5)).toBe(false);
+			expect(await night(gc, Number.MAX_SAFE_INTEGER, 5)).toBe(false);
 		});
 	});
 
@@ -987,6 +987,18 @@ describe("native blob-GC authority", () => {
 			expect(marks(storage)).toEqual([deleted.hash]);
 		});
 	});
+	/**
+	 * Call the automatic start as the Vault does in a night, with the stored report as the one
+	 * that the owner confirmed. So the first run reports, and a later run can delete.
+	 */
+	async function night(
+		gc: SqliteBlobGcStore,
+		now: number,
+		nextAt: number,
+	): Promise<boolean> {
+		return gc.startAutomatic(now, nextAt, (await gc.cleanup(true)).report);
+	}
+
 	/** Make `count` candidates with different hashes and a size of 2 bytes each. */
 	function candidatesOf(count: number): { hash: string; size: number }[] {
 		return Array.from({ length: count }, (_, index) => ({
@@ -1190,7 +1202,7 @@ describe("native blob-GC authority", () => {
 					freed += batch.length;
 				}
 			};
-			const late = await startDeletingNight(gc);
+			const late = await startDeletingNight(gc, candidates, 10_000);
 			await gc.markAndAdvance(late, null, candidates, null, 10_000);
 			expect((await gc.status()).marked_count).toBe(BLOB_GC_NIGHT_CAP);
 			// A restart delays the removal to the next UTC day, before that night's run.
@@ -1199,7 +1211,7 @@ describe("native blob-GC authority", () => {
 			expect(await gc.status()).toMatchObject({ phase: "idle" });
 			// The run of the night of day 11 has no budget left: it removes nothing more.
 			now = 11 * DAY + 3 * 3_600_000;
-			expect(await gc.startAutomatic(now, now + DAY)).toBe(true);
+			expect(await night(gc, now, now + DAY)).toBe(true);
 			const second = (await gc.runState()).runId ?? "";
 			await gc.markAndAdvance(second, null, candidates, null, 10_000);
 			expect((await gc.status()).marked_count).toBe(0);
@@ -1207,7 +1219,7 @@ describe("native blob-GC authority", () => {
 			expect(await gc.status()).toMatchObject({ phase: "idle" });
 			// The next UTC day has a new budget.
 			now = 12 * DAY + 3 * 3_600_000;
-			expect(await gc.startAutomatic(now, now + DAY)).toBe(true);
+			expect(await night(gc, now, now + DAY)).toBe(true);
 			const third = (await gc.runState()).runId ?? "";
 			await gc.markAndAdvance(third, null, candidates, null, 10_000);
 			expect(await drain()).toBe(BLOB_GC_NIGHT_CAP);
@@ -1222,7 +1234,7 @@ describe("native blob-GC authority", () => {
 			let now = 20 * DAY + 23 * 3_600_000;
 			const gc = new SqliteBlobGcStore(storage, () => now);
 			const candidates = candidatesOf(BLOB_GC_NIGHT_CAP + 20);
-			const run = await startDeletingNight(gc);
+			const run = await startDeletingNight(gc, candidates, 10_000);
 			await gc.markAndAdvance(run, null, candidates, null, 10_000);
 			// 150 files go on day 20. The other 50 marks wait until day 21.
 			let freed = 0;
@@ -1275,15 +1287,15 @@ describe("native blob-GC authority", () => {
 			const gc = new SqliteBlobGcStore(storage, () => 0);
 			const candidate = { hash: "c".repeat(64), size: 4 };
 			// The first automatic run only reports, so the second one is a run that deletes.
-			await gc.startAutomatic(0, 10);
-			expect(await gc.startAutomatic(10, 20)).toBe(true);
+			await night(gc, 0, 10);
+			expect(await night(gc, 10, 20)).toBe(true);
 			await gc.markAndAdvance(
 				(await gc.runState()).runId ?? "",
 				null,
 				[],
 				null,
 			);
-			expect(await gc.startAutomatic(20, 30)).toBe(true);
+			expect(await night(gc, 20, 30)).toBe(true);
 			const run = (await gc.runState()).runId ?? "";
 			await gc.markAndAdvance(run, null, [candidate], null);
 			expect(await gc.status()).toMatchObject({
@@ -1314,15 +1326,15 @@ describe("native blob-GC authority", () => {
 		await withTextStore(async ({ storage }) => {
 			seedCurrentFiles(storage, 1);
 			const gc = new SqliteBlobGcStore(storage, () => 0);
-			await gc.startAutomatic(0, 10);
-			await gc.startAutomatic(10, 20);
+			await night(gc, 0, 10);
+			await night(gc, 10, 20);
 			await gc.markAndAdvance(
 				(await gc.runState()).runId ?? "",
 				null,
 				[],
 				null,
 			);
-			await gc.startAutomatic(20, 30);
+			await night(gc, 20, 30);
 			const candidate = { hash: "d".repeat(64), size: 4 };
 			await gc.markAndAdvance(
 				(await gc.runState()).runId ?? "",
@@ -1346,9 +1358,9 @@ describe("native blob-GC authority", () => {
 			seedCurrentFiles(storage, 1);
 			const gc = new SqliteBlobGcStore(storage, () => 7_000);
 			const candidates = candidatesOf(3);
-			await gc.startAutomatic(0, 10);
+			await night(gc, 0, 10);
 			expect((await gc.cleanup(true)).report).toBeNull();
-			expect(await gc.startAutomatic(10, 20)).toBe(true);
+			expect(await night(gc, 10, 20)).toBe(true);
 			const run = (await gc.runState()).runId ?? "";
 			const before = generation(storage);
 			await gc.markAndAdvance(run, null, candidates.slice(0, 2), "next", 40);
@@ -1367,7 +1379,7 @@ describe("native blob-GC authority", () => {
 				listed: 50,
 			});
 			// The next night removes.
-			expect(await gc.startAutomatic(20, 30)).toBe(true);
+			expect(await night(gc, 20, 30)).toBe(true);
 			await gc.markAndAdvance(
 				(await gc.runState()).runId ?? "",
 				null,
@@ -1382,8 +1394,8 @@ describe("native blob-GC authority", () => {
 			// After the switch was off, the first run reports again.
 			await gc.stopAutomatic();
 			expect((await gc.cleanup(true)).report).toBeNull();
-			await gc.startAutomatic(40, 50);
-			expect(await gc.startAutomatic(50, 60)).toBe(true);
+			await night(gc, 40, 50);
+			expect(await night(gc, 50, 60)).toBe(true);
 			await gc.markAndAdvance(
 				(await gc.runState()).runId ?? "",
 				null,
@@ -1395,12 +1407,25 @@ describe("native blob-GC authority", () => {
 		});
 	});
 
-	/** Bring the automatic cleanup past its report run, then start the run that deletes. */
-	async function startDeletingNight(gc: SqliteBlobGcStore): Promise<string> {
-		await gc.startAutomatic(0, 10);
-		await gc.startAutomatic(10, 20);
-		await gc.markAndAdvance((await gc.runState()).runId ?? "", null, [], null);
-		expect(await gc.startAutomatic(20, 30)).toBe(true);
+	/**
+	 * Bring the automatic cleanup past its report run, then start the run that deletes. The
+	 * report run selects `reported` among `listed` files, and {@link night} confirms that report.
+	 */
+	async function startDeletingNight(
+		gc: SqliteBlobGcStore,
+		reported: { hash: string; size: number }[] = [],
+		listed = reported.length,
+	): Promise<string> {
+		await night(gc, 0, 10);
+		await night(gc, 10, 20);
+		await gc.markAndAdvance(
+			(await gc.runState()).runId ?? "",
+			null,
+			reported,
+			null,
+			listed,
+		);
+		expect(await night(gc, 20, 30)).toBe(true);
 		return (await gc.runState()).runId ?? "";
 	}
 
@@ -1422,7 +1447,7 @@ describe("native blob-GC authority", () => {
 				listed: 100,
 			});
 			// 25 of 100 is at the floor, and 20 of 100 is at the fraction: both run.
-			expect(await gc.startAutomatic(30, 40)).toBe(true);
+			expect(await night(gc, 30, 40)).toBe(true);
 			run = (await gc.runState()).runId ?? "";
 			await gc.markAndAdvance(run, null, candidatesOf(25), null, 100);
 			expect(await gc.status()).toMatchObject({
@@ -1456,8 +1481,8 @@ describe("native blob-GC authority", () => {
 		await withTextStore(async ({ storage }) => {
 			seedCurrentFiles(storage, 100);
 			const gc = new SqliteBlobGcStore(storage, () => 5_000);
-			const run = await startDeletingNight(gc);
 			const candidates = candidatesOf(BLOB_GC_NIGHT_CAP + 30);
+			const run = await startDeletingNight(gc, candidates, 2_000);
 			await gc.markAndAdvance(run, null, candidates.slice(0, 150), "p2", 2_000);
 			await gc.markAndAdvance(run, "p2", candidates.slice(150), null, 2_000);
 			expect(await gc.status()).toMatchObject({
@@ -1589,7 +1614,7 @@ describe("native blob-GC authority", () => {
 		await withTextStore(async ({ storage }) => {
 			seedCurrentFiles(storage, 1);
 			const gc = new SqliteBlobGcStore(storage, () => 0);
-			await gc.startAutomatic(0, 9_000);
+			await night(gc, 0, 9_000);
 			expect((await gc.cleanup(true, false)).automatic).toEqual({
 				enabled: true,
 				confirmed: false,
@@ -1600,6 +1625,168 @@ describe("native blob-GC authority", () => {
 				confirmed: true,
 				next_at: 9_000,
 			});
+		});
+	});
+
+	it("only reports in each automatic run until the owner confirmed the stored report", async () => {
+		await withTextStore(async ({ storage }) => {
+			seedCurrentFiles(storage, 1);
+			let now = 7_000;
+			const gc = new SqliteBlobGcStore(storage, () => now);
+			const candidates = candidatesOf(3);
+			/** Run one whole automatic run over the candidates, with `confirmed` from the owner. */
+			const run = async (
+				at: number,
+				confirmed: { at: number; count: number; bytes: number } | null,
+			) => {
+				expect(await gc.startAutomatic(at, at + 10, confirmed)).toBe(true);
+				await gc.markAndAdvance(
+					(await gc.runState()).runId ?? "",
+					null,
+					candidates,
+					null,
+					50,
+				);
+				return gc.status();
+			};
+			await gc.startAutomatic(0, 10, null);
+			expect(await run(10, null)).toMatchObject({ phase: "idle" });
+			const first = (await gc.cleanup(true)).report;
+			expect(first).toEqual({ at: 7_000, count: 3, bytes: 6, listed: 50 });
+			// No confirmation: the next night reports again and removes nothing.
+			now = 8_000;
+			expect(await run(20, null)).toMatchObject({
+				phase: "idle",
+				marked_count: 0,
+			});
+			const second = (await gc.cleanup(true)).report;
+			expect(second).toMatchObject({ at: 8_000, count: 3 });
+			// A confirmation of an earlier report, or of other totals, is no confirmation.
+			for (const stale of [
+				first,
+				second && { ...second, count: 4 },
+				second && { ...second, bytes: 7 },
+			]) {
+				now += 1_000;
+				expect(await run(now, stale)).toMatchObject({ phase: "idle" });
+			}
+			// The confirmation of the stored report lets the run remove.
+			const stored = (await gc.cleanup(true)).report;
+			expect(await run(20_000, stored)).toMatchObject({
+				phase: "deleting",
+				marked_count: 3,
+			});
+			// The run did not replace the report.
+			expect((await gc.cleanup(true)).report).toEqual(stored);
+		});
+	});
+
+	it("only reports again when a night selects more than the confirmed report and its margin", async () => {
+		await withTextStore(async ({ storage }) => {
+			seedCurrentFiles(storage, 100);
+			let now = 1_000;
+			const gc = new SqliteBlobGcStore(storage, () => now);
+			/** Run one whole automatic run that selects `count` of 10,000 listed files. */
+			const run = async (at: number, count: number) => {
+				expect(await night(gc, at, at + 10)).toBe(true);
+				await gc.markAndAdvance(
+					(await gc.runState()).runId ?? "",
+					null,
+					candidatesOf(count),
+					null,
+					10_000,
+				);
+				return gc.status();
+			};
+			await night(gc, 0, 10);
+			await run(10, 300);
+			const report = (await gc.cleanup(true)).report;
+			expect(report).toMatchObject({ count: 300 });
+			// 10 percent more is the margin of this report: 330 files pass.
+			now = 2_000;
+			expect(await run(20, 330)).toMatchObject({ phase: "deleting" });
+			await gc.stopAutomatic();
+			await night(gc, 30, 40);
+			await run(40, 300);
+			// 331 files do not pass: the run removes nothing and stores a new report.
+			now = 3_000;
+			expect(await run(50, 331)).toMatchObject({
+				phase: "idle",
+				marked_count: 0,
+			});
+			expect((await gc.cleanup(true)).report).toEqual({
+				at: 3_000,
+				count: 331,
+				bytes: 662,
+				listed: 10_000,
+			});
+			expect(marks(storage)).toEqual([]);
+		});
+	});
+
+	it("gives a small report a margin of 25 files", async () => {
+		await withTextStore(async ({ storage }) => {
+			seedCurrentFiles(storage, 100);
+			const gc = new SqliteBlobGcStore(storage, () => 1_000);
+			/** Run one whole automatic run that selects `count` of 10,000 listed files. */
+			const run = async (at: number, count: number) => {
+				await night(gc, at, at + 10);
+				await gc.markAndAdvance(
+					(await gc.runState()).runId ?? "",
+					null,
+					candidatesOf(count),
+					null,
+					10_000,
+				);
+				return gc.status();
+			};
+			await night(gc, 0, 10);
+			await run(10, 2);
+			expect(await run(20, 27)).toMatchObject({ phase: "deleting" });
+			await gc.stopAutomatic();
+			await night(gc, 30, 40);
+			await run(40, 2);
+			expect(await run(50, 28)).toMatchObject({ phase: "idle" });
+		});
+	});
+
+	it("ends an automatic run before its next delete when the confirmation of its report is gone", async () => {
+		await withTextStore(async ({ storage }) => {
+			seedCurrentFiles(storage, 1);
+			const gc = new SqliteBlobGcStore(storage, () => 1_000);
+			await night(gc, 0, 10);
+			await night(gc, 10, 20);
+			// A report run needs no confirmation.
+			expect(await gc.reportGate(null)).toBe(true);
+			await gc.markAndAdvance(
+				(await gc.runState()).runId ?? "",
+				null,
+				candidatesOf(2),
+				null,
+				50,
+			);
+			const report = (await gc.cleanup(true)).report;
+			await night(gc, 20, 30);
+			await gc.markAndAdvance(
+				(await gc.runState()).runId ?? "",
+				null,
+				candidatesOf(2),
+				null,
+				50,
+			);
+			expect(await gc.status()).toMatchObject({ phase: "deleting" });
+			expect(await gc.reportGate(report)).toBe(true);
+			expect(await gc.status()).toMatchObject({ phase: "deleting" });
+			const before = generation(storage);
+			expect(await gc.reportGate(null)).toBe(false);
+			expect(await gc.status()).toMatchObject({
+				phase: "idle",
+				marked_count: 0,
+			});
+			expect(Number(generation(storage))).toBe(Number(before) + 1);
+			// A run of the owner needs no report.
+			await gc.start();
+			expect(await gc.reportGate(null)).toBe(true);
 		});
 	});
 });
