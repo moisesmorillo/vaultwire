@@ -89,7 +89,11 @@ const CleanupAmountSchema = z.number().int().nonnegative().safe();
  *   request for them has an unknown result. `release_at` is the earliest time at which the
  *   refusal of a content ends: 24 hours after its last removal request or unknown result. The
  *   list has at most 200 entries, in the order of `release_at`. `held_count` is the count of
- *   all of them, or `null` when the service cannot read the guard now.
+ *   all of them, or `null` when the service cannot read the guard now. `held_all_until` is the
+ *   time until which the service refuses each attachment upload, after the owner replaced a
+ *   guard that did not decode, or `null`.
+ * - The refusal kind `holds_full` says that the held contents are at the limit of the service.
+ *   No cleanup runs until some of them end. Its `count` is the count of the held contents.
  */
 export const BlobGcCleanupSchema = z
 	.object({
@@ -142,6 +146,7 @@ export const BlobGcCleanupSchema = z
 					"few_files",
 					"database_restored",
 					"guard_invalid",
+					"holds_full",
 				]),
 				at: CleanupTimeSchema,
 				count: CleanupAmountSchema,
@@ -160,6 +165,7 @@ export const BlobGcCleanupSchema = z
 			)
 			.max(200),
 		held_count: CleanupAmountSchema.nullable(),
+		held_all_until: CleanupTimeSchema.nullable(),
 	})
 	.strict();
 

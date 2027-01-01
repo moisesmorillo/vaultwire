@@ -299,6 +299,10 @@ export const TEXTS = defineCatalog(
 			"The cleanup is blocked. The database of the service is not the one that an earlier cleanup read: it is older, or it has other changes, or it is another database. This occurs after a restore of the database. To this database, a file that arrived after its time looks unused. Until you accept this database, no cleanup removes a file, and no refusal of a content ends.",
 		"storage.refused.guard":
 			"The cleanup is blocked, and the service refuses each upload of an attachment. The safety record of the cleanup in the storage is damaged. So the service does not know which contents a late removal request can still remove. Your notes sync as before. To repair the record, select “Use this database”.",
+		"storage.refused.full":
+			"The cleanup is blocked. The service refuses {count} contents now, which is the limit. Each refusal ends 24 hours after its last removal request. Then a cleanup can start again.",
+		"storage.held.all":
+			"The service refuses each upload of an attachment. This ends {when}. The safety record of the cleanup was replaced, so the service does not know which contents a late removal request can still remove. Your notes sync as before.",
 		"storage.accept.action": "Use this database",
 		"storage.accept.title": "Use this database for the cleanup?",
 		"storage.accept.body":
@@ -1373,6 +1377,10 @@ export const TEXTS = defineCatalog(
 				"La limpieza está bloqueada. La base de datos del servicio no es la que leyó una limpieza anterior: es más antigua, o tiene otros cambios, o es otra base de datos. Esto ocurre después de restaurar la base de datos. Para esta base de datos, un archivo que llegó después de su fecha parece sin uso. Hasta que aceptes esta base de datos, ninguna limpieza elimina un archivo y ningún rechazo de un contenido termina.",
 			"storage.refused.guard":
 				"La limpieza está bloqueada, y el servicio rechaza cada subida de un adjunto. El registro de seguridad de la limpieza en el almacenamiento está dañado. Por eso el servicio no sabe qué contenidos puede eliminar todavía una solicitud de eliminación tardía. Tus notas se sincronizan como antes. Para reparar el registro, selecciona «Usar esta base de datos».",
+			"storage.refused.full":
+				"La limpieza está bloqueada. El servicio rechaza {count} contenidos ahora, que es el límite. Cada rechazo termina 24 horas después de su última solicitud de eliminación. Entonces una limpieza puede empezar de nuevo.",
+			"storage.held.all":
+				"El servicio rechaza cada subida de un adjunto. Esto termina {when}. El registro de seguridad de la limpieza se reemplazó, así que el servicio no sabe qué contenidos puede eliminar todavía una solicitud de eliminación tardía. Tus notas se sincronizan como antes.",
 			"storage.accept.action": "Usar esta base de datos",
 			"storage.accept.title": "¿Usar esta base de datos para la limpieza?",
 			"storage.accept.body":

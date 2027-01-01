@@ -189,6 +189,8 @@ function refusalText(translator: Translator, refusal: Refusal): string {
 		return translator.t("storage.refused.database");
 	if (refusal.kind === "guard_invalid")
 		return translator.t("storage.refused.guard");
+	if (refusal.kind === "holds_full")
+		return translator.t("storage.refused.full", values);
 	return translator.t(
 		refusal.kind === "too_many"
 			? "storage.refused.many"
@@ -211,9 +213,18 @@ function needsAccept(refusal: Refusal | null | undefined): boolean {
  */
 function Notices(props: NoticesProps): JSX.Element {
 	const translator = useTranslator();
-	const { refusal, automatic } = props.cleanup;
+	const { refusal, automatic, held_all_until: heldAll } = props.cleanup;
 	return (
 		<>
+			{heldAll !== null ? (
+				<div class="vw-notice vw-notice--warning">
+					<p>
+						{translator.t("storage.held.all", {
+							when: formatAge(translator, heldAll),
+						})}
+					</p>
+				</div>
+			) : null}
 			{refusal ? (
 				<div class="vw-notice vw-notice--warning">
 					<p>{refusalText(translator, refusal)}</p>
@@ -437,6 +448,7 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 		// The service refuses each start on a database that the owner must accept first, and
 		// without its confirmation. The card then offers none.
 		needsAccept(cleanup?.refusal) ||
+			cleanup?.refusal?.kind === "holds_full" ||
 			cleanup?.automatic.confirmed === false ? null : (
 			<Button
 				class="vw-btn vw-btn--primary"

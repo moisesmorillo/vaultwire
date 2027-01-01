@@ -153,12 +153,14 @@ describe("console build", () => {
 		// The safety rules of the cleanup after the review of OAB-127.11 added about 9,700: about 7,200 of texts in two languages (the refusal with no end of a content after an unknown removal, the three safety refusals, the older database and its question, the blocked automatic cleanup, the report of the first run, the limits), about 2,200 of the Storage screen that shows them, and about 280 of the cleanup schema and its limits.
 		// The script was then 414,094 characters.
 		// The second review of OAB-127.11 added about 3,900: about 3,100 of texts in two languages (the cleanup that is blocked without the confirmation, the damaged safety record, the list of the refused contents and the 24 hours of a refusal) and about 700 of the Storage screen and the cleanup schema for that list.
-		// The script is 418,034 characters, and the bound is that size plus about 750.
+		// The script was then 418,034 characters.
+		// The third review of OAB-127.11 added about 1,300: about 1,100 of texts in two languages (the refusal of each attachment after a replaced safety record, and the limit of the refused contents) and about 200 of the Storage screen and the cleanup schema for them.
+		// The script is 419,312 characters, and the bound is that size plus about 750.
 		//
 		// When a change passes the bound, do not raise it first. Build with `CONSOLE_BUILD_META=<file> bun build.ts` and read in that file which module grew.
 		// Then remove what the change does not need: an import that keeps a complete module or a complete library, a schema that the console does not parse, a text that the catalog has two times.
 		// Raise the bound only for what stays, to the new size plus about 750, and add a line here that says what the new characters hold.
-		expect(script.length).toBeLessThan(418_790);
+		expect(script.length).toBeLessThan(420_060);
 	});
 
 	it("removes each link from a schema to the JSON Schema generator, and refuses a library without them", () => {
