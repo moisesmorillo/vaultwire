@@ -15,7 +15,7 @@ import {
 } from "@worker/infrastructure/sqlite/capacity";
 import type { SqliteMeasurementsStore } from "@worker/infrastructure/sqlite/measurements";
 import { seedCurrentFiles } from "@worker/test-fixtures/blob-gc";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** Milliseconds in one retention day for the alarm continuation fixture. */
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -91,12 +91,46 @@ function seedExpiredFeed(
 }
 
 /**
+ * The Vault objects of the test that runs. The hook after each test removes their alarms, so no
+ * alarm of an ended test runs later on an object that holds stand-ins or fixture rows.
+ */
+const ownedVaults: DurableObjectStub<Vault>[] = [];
+
+/** Record `stub` as an object of the test that runs, and give it back. */
+function own(stub: DurableObjectStub<Vault>): DurableObjectStub<Vault> {
+	ownedVaults.push(stub);
+	return stub;
+}
+
+/** Give a Vault object under a new id, which only the test that runs uses. */
+function ownVault(): DurableObjectStub<Vault> {
+	return own(env.VAULTS.get(env.VAULTS.newUniqueId()));
+}
+
+/**
  * Give a Vault object under a new name, with that name. Blob cleanup runs only in the object of
  * the configured name, so a test of cleanup sets `VAULT_OBJECT_NAME` of the instance to it.
  */
 function configuredVault(): { stub: DurableObjectStub<Vault>; name: string } {
 	const name = `vault-${crypto.randomUUID()}`;
-	return { stub: env.VAULTS.get(env.VAULTS.idFromName(name)), name };
+	return { stub: own(env.VAULTS.get(env.VAULTS.idFromName(name))), name };
+}
+
+/**
+ * Run `body` while the clock that the Vault reads stays at {@link FAR_START}, then give the real
+ * clock back. Use it for a test that compares an alarm time with the clock. The real clock can be
+ * less than one continuation interval before the nightly time, and then the nightly time is the
+ * earlier alarm. An alarm at this mocked time is also decades after the real time, so workerd
+ * does not deliver it. A new object sets its first alarm from the real clock before `body`
+ * starts, so a test that calls the handler removes that alarm first, as the runtime does.
+ */
+async function atFarStart(body: () => Promise<void>): Promise<void> {
+	const clock = vi.spyOn(Date, "now").mockReturnValue(FAR_START);
+	try {
+		await body();
+	} finally {
+		clock.mockRestore();
+	}
 }
 
 /** Install local service fakes that return selected alarm work states. */
@@ -162,6 +196,15 @@ describe("Vault retention alarm lifecycle", () => {
 		await env.R2_BUCKET.delete(BLOB_GC_GUARD_KEY);
 	});
 
+	// A pending alarm stays in the storage of its object after the test. workerd delivers it at
+	// its real time, also while a later test runs, to an instance that can hold stand-ins.
+	afterEach(async () => {
+		for (const stub of ownedVaults.splice(0))
+			await runInDurableObject(stub, (_instance, state) =>
+				state.storage.deleteAlarm(),
+			);
+	});
+
 	it.each([
 		["an export alone", { exportsPending: true }, 1_000],
 		[
@@ -180,77 +223,79 @@ describe("Vault retention alarm lifecycle", () => {
 	])(
 		"schedules %s at its continuation interval",
 		async (_case, work, expectedDelay) => {
-			const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
-			await runInDurableObject(stub, async (instance, state) => {
-				setAlarmWork(instance, work);
-				const before = Date.now();
+			const stub = ownVault();
+			await runInDurableObject(stub, (instance, state) =>
+				atFarStart(async () => {
+					setAlarmWork(instance, work);
+					// The runtime consumes the pending alarm before it calls the handler.
+					await state.storage.deleteAlarm();
 
-				await instance.alarm();
+					await instance.alarm();
 
-				const after = Date.now();
-				const nextAlarm = await state.storage.getAlarm();
-				expect(nextAlarm).not.toBeNull();
-				expect(nextAlarm).toBeGreaterThanOrEqual(before + expectedDelay);
-				expect(nextAlarm).toBeLessThanOrEqual(after + expectedDelay);
-			});
+					expect(await state.storage.getAlarm()).toBe(
+						FAR_START + expectedDelay,
+					);
+				}),
+			);
 		},
 	);
 
 	it("requests an alarm at once when memory reconcile is pending at startup", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const stub = ownVault();
 		await runInDurableObject(stub, async (_instance, state) => {
 			const nightly = await state.storage.getAlarm();
-			const before = Date.now();
-			const vault = new Vault(state, {
-				...env,
-				MEMORY_ENABLED: "true",
-				SERVICE_ORIGIN: "https://service.test",
+			await atFarStart(async () => {
+				const vault = new Vault(state, {
+					...env,
+					MEMORY_ENABLED: "true",
+					SERVICE_ORIGIN: "https://service.test",
+				});
+				await Reflect.get(vault, "initialization");
+				const alarm = await state.storage.getAlarm();
+				expect(alarm).not.toBe(nightly);
+				expect(alarm).toBe(FAR_START + 1);
 			});
-			await Reflect.get(vault, "initialization");
-			const alarm = await state.storage.getAlarm();
-			expect(alarm).not.toBe(nightly);
-			expect(alarm).toBeGreaterThanOrEqual(before + 1);
-			expect(alarm).toBeLessThanOrEqual(Date.now() + 1);
 		});
 	});
 
 	it("requests an alarm at once when a record lacks its local vector at startup", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
-		await runInDurableObject(stub, async (_instance, state) => {
-			const memoryEnv = {
-				...env,
-				MEMORY_ENABLED: "true",
-				SERVICE_ORIGIN: "https://service.test",
-				AI: {} as Ai,
-				MEMORY_VECTORS: {} as Vectorize,
-			};
-			/** Start a new instance with a far alarm and return the alarm that it leaves. */
-			const alarmAfterStart = async () => {
-				await state.storage.setAlarm(FAR_START);
-				const vault = new Vault(state, memoryEnv);
-				await Reflect.get(vault, "initialization");
-				return { vault, alarm: await state.storage.getAlarm() };
-			};
-			const { vault } = await alarmAfterStart();
-			const coordinator = Reflect.get(vault, "mutationCoordinator") as {
-				/** Run one reconcile page and return whether more pages remain. */
-				reconcileMemoryBatch(): boolean;
-			};
-			while (coordinator.reconcileMemoryBatch());
-			expect((await alarmAfterStart()).alarm).toBe(FAR_START);
+		const stub = ownVault();
+		// The clock is fixed for each start, so an alarm "at once" is never a real time.
+		await runInDurableObject(stub, (_instance, state) =>
+			atFarStart(async () => {
+				const memoryEnv = {
+					...env,
+					MEMORY_ENABLED: "true",
+					SERVICE_ORIGIN: "https://service.test",
+					AI: {} as Ai,
+					MEMORY_VECTORS: {} as Vectorize,
+				};
+				/** An alarm time much later than each time that a start can request. */
+				const far = FAR_START + DAY_MS;
+				/** Start a new instance with a far alarm and return the alarm that it leaves. */
+				const alarmAfterStart = async () => {
+					await state.storage.setAlarm(far);
+					const vault = new Vault(state, memoryEnv);
+					await Reflect.get(vault, "initialization");
+					return { vault, alarm: await state.storage.getAlarm() };
+				};
+				const { vault } = await alarmAfterStart();
+				const coordinator = Reflect.get(vault, "mutationCoordinator") as {
+					/** Run one reconcile page and return whether more pages remain. */
+					reconcileMemoryBatch(): boolean;
+				};
+				while (coordinator.reconcileMemoryBatch());
+				expect((await alarmAfterStart()).alarm).toBe(far);
 
-			state.storage.sql.exec(
-				"INSERT INTO memory_registry SELECT 'general', 'old', 'old.md', value, 1, 'fact', 'When tests run', 'Use bun.', 1 FROM meta WHERE key = 'epoch'",
-			);
-			state.storage.sql.exec(
-				"INSERT INTO memory_vector_state SELECT 'old', 'general', 'old', value, 1, 1, 'present', 1, 0, 0, 'present', 'settled', 1 FROM meta WHERE key = 'epoch'",
-			);
-			const before = Date.now();
-			const { alarm } = await alarmAfterStart();
-			expect(alarm).toBeGreaterThanOrEqual(before + 1);
-			expect(alarm).toBeLessThanOrEqual(Date.now() + 1);
-			await state.storage.setAlarm(FAR_START);
-		});
+				state.storage.sql.exec(
+					"INSERT INTO memory_registry SELECT 'general', 'old', 'old.md', value, 1, 'fact', 'When tests run', 'Use bun.', 1 FROM meta WHERE key = 'epoch'",
+				);
+				state.storage.sql.exec(
+					"INSERT INTO memory_vector_state SELECT 'old', 'general', 'old', value, 1, 1, 'present', 1, 0, 0, 'present', 'settled', 1 FROM meta WHERE key = 'epoch'",
+				);
+				expect((await alarmAfterStart()).alarm).toBe(FAR_START + 1);
+			}),
+		);
 	});
 
 	it.each([
@@ -260,35 +305,32 @@ describe("Vault retention alarm lifecycle", () => {
 	])(
 		"requests a memory repair alarm after a committed write with %s",
 		async (_case, pendingDelay, repair, expected) => {
-			const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
-			await runInDurableObject(stub, async (instance, state) => {
-				const pending = Date.now() + pendingDelay;
-				await state.storage.setAlarm(pending);
-				Reflect.set(instance, "textStore", {
-					commitText: async () => ({ ok: true }),
-				});
-				let requests = repair ? 1 : 0;
-				Reflect.set(instance, "mutationCoordinator", {
-					takeMemoryRepairRequest: () => {
-						requests -= 1;
-						return requests >= 0;
-					},
-				});
-				const before = Date.now();
-				await Reflect.apply(instance.commitText, instance, [
-					{},
-					{},
-					"ticket",
-					"text",
-				]);
-				const after = Date.now();
-				const alarm = await state.storage.getAlarm();
-				if (expected === "kept") expect(alarm).toBe(pending);
-				else {
-					expect(alarm).toBeGreaterThanOrEqual(before + 60_000);
-					expect(alarm).toBeLessThanOrEqual(after + 60_000);
-				}
-			});
+			const stub = ownVault();
+			await runInDurableObject(stub, (instance, state) =>
+				atFarStart(async () => {
+					const pending = FAR_START + pendingDelay;
+					await state.storage.setAlarm(pending);
+					Reflect.set(instance, "textStore", {
+						commitText: async () => ({ ok: true }),
+					});
+					let requests = repair ? 1 : 0;
+					Reflect.set(instance, "mutationCoordinator", {
+						takeMemoryRepairRequest: () => {
+							requests -= 1;
+							return requests >= 0;
+						},
+					});
+					await Reflect.apply(instance.commitText, instance, [
+						{},
+						{},
+						"ticket",
+						"text",
+					]);
+					expect(await state.storage.getAlarm()).toBe(
+						expected === "kept" ? pending : FAR_START + 60_000,
+					);
+				}),
+			);
 		},
 	);
 
@@ -298,26 +340,28 @@ describe("Vault retention alarm lifecycle", () => {
 	])(
 		"keeps an earlier alarm that was requested while the alarm ran when %s",
 		async (_case, fails) => {
-			const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
-			await runInDurableObject(stub, async (instance, state) => {
-				setAlarmWork(instance, {});
-				await state.storage.deleteAlarm();
-				const requested = Date.now() + 5_000;
-				Reflect.set(instance, "blobGcService", {
-					status: async () => ({ phase: "marking", delete_state: "idle" }),
-					collectBatch: async () => {
-						await state.storage.setAlarm(requested);
-						if (fails) throw new Error("synthetic batch failure");
-						return { phase: "idle", delete_state: "idle" };
-					},
-				});
+			const stub = ownVault();
+			await runInDurableObject(stub, (instance, state) =>
+				atFarStart(async () => {
+					setAlarmWork(instance, {});
+					await state.storage.deleteAlarm();
+					const requested = FAR_START + 5_000;
+					Reflect.set(instance, "blobGcService", {
+						status: async () => ({ phase: "marking", delete_state: "idle" }),
+						collectBatch: async () => {
+							await state.storage.setAlarm(requested);
+							if (fails) throw new Error("synthetic batch failure");
+							return { phase: "idle", delete_state: "idle" };
+						},
+					});
 
-				const run = instance.alarm();
+					const run = instance.alarm();
 
-				if (fails) await expect(run).rejects.toThrow("synthetic");
-				else await run;
-				expect(await state.storage.getAlarm()).toBe(requested);
-			});
+					if (fails) await expect(run).rejects.toThrow("synthetic");
+					else await run;
+					expect(await state.storage.getAlarm()).toBe(requested);
+				}),
+			);
 		},
 	);
 
@@ -326,28 +370,27 @@ describe("Vault retention alarm lifecycle", () => {
 		["a call failed", { trouble: true }, 60_000],
 		["the batch throws", null, 60_000],
 	])("sets the index alarm when %s", async (_case, result, delay) => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
-		await runInDurableObject(stub, async (instance, state) => {
-			setAlarmWork(instance, {});
-			await state.storage.deleteAlarm();
-			Reflect.set(instance, "memoryIndexer", {
-				runBatch: async () => {
-					if (result === null) throw new Error("synthetic index failure");
-					return { dueAt: Date.now(), ...result };
-				},
-			});
-			const before = Date.now();
+		const stub = ownVault();
+		await runInDurableObject(stub, (instance, state) =>
+			atFarStart(async () => {
+				setAlarmWork(instance, {});
+				await state.storage.deleteAlarm();
+				Reflect.set(instance, "memoryIndexer", {
+					runBatch: async () => {
+						if (result === null) throw new Error("synthetic index failure");
+						return { dueAt: Date.now(), ...result };
+					},
+				});
 
-			await instance.alarm();
+				await instance.alarm();
 
-			const alarm = await state.storage.getAlarm();
-			expect(alarm).toBeGreaterThanOrEqual(before + delay);
-			expect(alarm).toBeLessThanOrEqual(Date.now() + delay);
-		});
+				expect(await state.storage.getAlarm()).toBe(FAR_START + delay);
+			}),
+		);
 	});
 
 	it("runs no index batch for other work inside the retry wait, and runs it after the wait", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const stub = ownVault();
 		await runInDurableObject(stub, async (instance, state) => {
 			const clock = vi.spyOn(Date, "now");
 			try {
@@ -405,7 +448,7 @@ describe("Vault retention alarm lifecycle", () => {
 	});
 
 	it("scans retention at most once per minute during a steady flow of captures", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const stub = ownVault();
 		await runInDurableObject(stub, async (instance, state) => {
 			const clock = vi.spyOn(Date, "now");
 			try {
@@ -457,7 +500,7 @@ describe("Vault retention alarm lifecycle", () => {
 	});
 
 	it("runs the nightly scan also when an idle scan ended seconds before", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const stub = ownVault();
 		await runInDurableObject(stub, async (instance) => {
 			const clock = vi.spyOn(Date, "now");
 			try {
@@ -482,26 +525,28 @@ describe("Vault retention alarm lifecycle", () => {
 	});
 
 	it("keeps the nightly alarm over an eviction and scans at that alarm", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
-		await runInDurableObject(stub, async (instance, state) => {
-			await state.storage.deleteAlarm();
-			await instance.alarm();
-			seedExpiredFeed(state.storage, 1, Date.now());
-		});
-		await evictDurableObject(stub);
-		const alarm = await runInDurableObject(stub, (_instance, state) =>
-			state.storage.getAlarm(),
-		);
-		expect(alarm).toBe(expectedNextNightlyDeadline(Date.now()));
-		// The run is seconds after the idle scan. A new instance has no idle time, so it scans.
-		expect(await runDurableObjectAlarm(stub)).toBe(true);
-		await runInDurableObject(stub, async (_instance, state) => {
-			expect(
-				state.storage.sql.exec("SELECT seq FROM changes").toArray(),
-			).toEqual([]);
-			expect(await state.storage.getAlarm()).toBe(
-				expectedNextNightlyDeadline(Date.now()),
+		const stub = ownVault();
+		// The clock is fixed, so no nightly time passes between a handler and its check.
+		await atFarStart(async () => {
+			const nightly = expectedNextNightlyDeadline(FAR_START);
+			await runInDurableObject(stub, async (instance, state) => {
+				await state.storage.deleteAlarm();
+				await instance.alarm();
+				seedExpiredFeed(state.storage, 1, FAR_START);
+			});
+			await evictDurableObject(stub);
+			const alarm = await runInDurableObject(stub, (_instance, state) =>
+				state.storage.getAlarm(),
 			);
+			expect(alarm).toBe(nightly);
+			// The run is seconds after the idle scan. A new instance has no idle time, so it scans.
+			expect(await runDurableObjectAlarm(stub)).toBe(true);
+			await runInDurableObject(stub, async (_instance, state) => {
+				expect(
+					state.storage.sql.exec("SELECT seq FROM changes").toArray(),
+				).toEqual([]);
+				expect(await state.storage.getAlarm()).toBe(nightly);
+			});
 		});
 	});
 
@@ -511,42 +556,42 @@ describe("Vault retention alarm lifecycle", () => {
 	])(
 		"%s when the owner starts a blob collection",
 		async (_case, pending, expected) => {
-			const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
-			await runInDurableObject(stub, async (instance, state) => {
-				Reflect.set(instance, "env", { ...env, OWNER_SUBJECT: "owner" });
-				// This test is about the alarm time. The identity guard has its own test.
-				Reflect.set(instance, "isConfiguredVault", () => true);
-				Reflect.set(instance, "sharedBucketConfirmed", () => true);
-				Reflect.set(instance, "blobGcService", {
-					startBatch: async () => ({ phase: "marking", delete_state: "idle" }),
-				});
-				const before = Date.now();
-				await state.storage.setAlarm(before + pending);
-				await instance.collectBlobGcBatch("owner");
-				const alarm = await state.storage.getAlarm();
-				expect(alarm).toBeGreaterThanOrEqual(before + expected);
-				expect(alarm).toBeLessThanOrEqual(Date.now() + expected);
-			});
+			const stub = ownVault();
+			await runInDurableObject(stub, (instance, state) =>
+				atFarStart(async () => {
+					Reflect.set(instance, "env", { ...env, OWNER_SUBJECT: "owner" });
+					// This test is about the alarm time. The identity guard has its own test.
+					Reflect.set(instance, "isConfiguredVault", () => true);
+					Reflect.set(instance, "sharedBucketConfirmed", () => true);
+					Reflect.set(instance, "blobGcService", {
+						startBatch: async () => ({
+							phase: "marking",
+							delete_state: "idle",
+						}),
+					});
+					await state.storage.setAlarm(FAR_START + pending);
+					await instance.collectBlobGcBatch("owner");
+					expect(await state.storage.getAlarm()).toBe(FAR_START + expected);
+				}),
+			);
 		},
 	);
 
 	it("keeps the nightly alarm when no export, retention, or GC work remains", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
-		await runInDurableObject(stub, async (instance, state) => {
-			setAlarmWork(instance, {});
-			const before = Date.now();
+		const stub = ownVault();
+		await runInDurableObject(stub, (instance, state) =>
+			atFarStart(async () => {
+				setAlarmWork(instance, {});
+				// The runtime consumes the pending alarm before it calls the handler.
+				await state.storage.deleteAlarm();
 
-			await instance.alarm();
+				await instance.alarm();
 
-			const after = Date.now();
-			const deadlinesDuringAlarm = new Set([
-				expectedNextNightlyDeadline(before),
-				expectedNextNightlyDeadline(after),
-			]);
-			expect([...deadlinesDuringAlarm]).toContain(
-				await state.storage.getAlarm(),
-			);
-		});
+				expect(await state.storage.getAlarm()).toBe(
+					expectedNextNightlyDeadline(FAR_START),
+				);
+			}),
+		);
 	});
 	it.each([
 		[
@@ -571,7 +616,7 @@ describe("Vault retention alarm lifecycle", () => {
 	});
 
 	it("schedules bounded continuation separately from the nightly cycle and resumes after each alarm", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const stub = ownVault();
 		await runInDurableObject(stub, async (instance, state) => {
 			const initialAlarm = await state.storage.getAlarm();
 			expect(initialAlarm).toBeGreaterThan(Date.now());
@@ -620,7 +665,7 @@ describe("Vault retention alarm lifecycle", () => {
 	});
 
 	it("does not poll an unresolved durable blob delete claim", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const stub = ownVault();
 		await runInDurableObject(stub, async (instance, state) => {
 			const owner = "55555555-5555-4555-8555-555555555555";
 			state.storage.sql.exec(
@@ -640,18 +685,16 @@ describe("Vault retention alarm lifecycle", () => {
 				"INSERT INTO blob_gc(hash,size,marked_at) VALUES (?,4,1)",
 				"a".repeat(64),
 			);
-			const before = Date.now();
+			await atFarStart(async () => {
+				// The runtime consumes the pending alarm before it calls the handler.
+				await state.storage.deleteAlarm();
 
-			await instance.alarm();
+				await instance.alarm();
 
-			const after = Date.now();
-			const nextAlarm = await state.storage.getAlarm();
-			expect(
-				new Set([
-					expectedNextNightlyDeadline(before),
-					expectedNextNightlyDeadline(after),
-				]),
-			).toContain(nextAlarm);
+				expect(await state.storage.getAlarm()).toBe(
+					expectedNextNightlyDeadline(FAR_START),
+				);
+			});
 			expect(
 				state.storage.sql.exec("SELECT hash FROM blob_gc").toArray(),
 			).toEqual([{ hash: "a".repeat(64) }]);
@@ -659,21 +702,21 @@ describe("Vault retention alarm lifecycle", () => {
 	});
 
 	it("keeps rows and durable progress intact after a native maintenance fault", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const stub = ownVault();
 		await runInDurableObject(stub, async (instance, state) => {
 			seedExpiredFeed(state.storage, 1, Date.now());
 			state.storage.sql.exec(
 				"UPDATE meta SET value = '0' WHERE key = 'history_changes_bytes'",
 			);
 
-			const before = Date.now();
-			await expect(instance.alarm()).rejects.toThrow(
-				"Invalid logical history metadata",
-			);
-			const after = Date.now();
-			const retryAlarm = await state.storage.getAlarm();
-			expect(retryAlarm).toBeGreaterThanOrEqual(before + 60_000);
-			expect(retryAlarm).toBeLessThanOrEqual(after + 60_000);
+			await atFarStart(async () => {
+				// The runtime consumes the pending alarm before it calls the handler.
+				await state.storage.deleteAlarm();
+				await expect(instance.alarm()).rejects.toThrow(
+					"Invalid logical history metadata",
+				);
+				expect(await state.storage.getAlarm()).toBe(FAR_START + 60_000);
+			});
 
 			expect(
 				state.storage.sql.exec("SELECT seq FROM changes").toArray(),
@@ -690,7 +733,7 @@ describe("Vault retention alarm lifecycle", () => {
 
 	it("removes nothing from the shared bucket in a Vault object that is not the configured one", async () => {
 		const { stub: current, name } = configuredVault();
-		const other = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const other = ownVault();
 		const needed = "c3".repeat(32);
 		const unused = "d4".repeat(32);
 		await env.R2_BUCKET.put(`blobs/${needed}`, "needed");
@@ -800,7 +843,7 @@ describe("Vault retention alarm lifecycle", () => {
 	});
 
 	it("refuses blob cleanup when no vault object name is configured", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const stub = ownVault();
 		await runInDurableObject(stub, async (instance) => {
 			Reflect.set(instance, "env", {
 				...env,
@@ -1499,7 +1542,7 @@ describe("Vault retention alarm lifecycle", () => {
 
 	it("starts no automatic cleanup in an object that is not the configured one", async () => {
 		const { name } = configuredVault();
-		const other = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const other = ownVault();
 		const unused = await putBlob("d0".repeat(32), "unused");
 		try {
 			await runInDurableObject(other, async (instance, state) => {
@@ -1690,7 +1733,7 @@ describe("Vault retention alarm lifecycle", () => {
 	});
 
 	it("gives the owner the cleanup facts and the storage use, and nothing to another subject", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const stub = ownVault();
 		await runInDurableObject(stub, async (instance) => {
 			Reflect.set(instance, "env", { ...env, OWNER_SUBJECT: "owner" });
 			expect(await instance.readStorageFacts("another")).toBeNull();
@@ -1724,7 +1767,7 @@ describe("Vault retention alarm lifecycle", () => {
 	});
 
 	it("measures the storage use at most one time in 10 minutes", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const stub = ownVault();
 		await runInDurableObject(stub, async (instance, state) => {
 			Reflect.set(instance, "env", { ...env, OWNER_SUBJECT: "owner" });
 			const store = Reflect.get(
@@ -1766,7 +1809,7 @@ describe("Vault retention alarm lifecycle", () => {
 	});
 
 	it("counts as backups only the archives that the storage still keeps", async () => {
-		const stub = env.VAULTS.get(env.VAULTS.newUniqueId());
+		const stub = ownVault();
 		await runInDurableObject(stub, async (instance, state) => {
 			Reflect.set(instance, "env", { ...env, OWNER_SUBJECT: "owner" });
 			const now = 1_900_000_000_000;

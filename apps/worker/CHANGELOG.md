@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.38.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.37.0...worker-v2.38.0) (2027-01-01)
+
+
+### Features
+
+* **worker:** start the blob cleanup each night behind a switch, with a grace window and a retry limit (OAB-127.11) ([e831ec2](https://github.com/moisesmorillo/vaultwire/commit/e831ec2e9cc6dc8c33cd71da5020d52b4de058b8))
+
+
+### Bug Fixes
+
+* **worker:** check each mark against the references again in the delete claim (OAB-127.11) ([dced187](https://github.com/moisesmorillo/vaultwire/commit/dced1873d0dd8d73f13aeccd1ec4b273906aaed0))
+* **worker:** close the data loss paths of the cleanup review (OAB-127.11) ([db9659d](https://github.com/moisesmorillo/vaultwire/commit/db9659db08c9cf578d1294aa7bbd5ca053b0a4a0))
+* **worker:** close the guard races of the third cleanup review (OAB-127.11) ([7a02a4b](https://github.com/moisesmorillo/vaultwire/commit/7a02a4bbe5c93c90eb73537c9017d8cc3303cd5b))
+* **worker:** keep each cleanup fence outside the database (OAB-127.11) ([6629f65](https://github.com/moisesmorillo/vaultwire/commit/6629f6567721a41e546e34d5da88ec0ca88b23aa))
+* **worker:** keep each hold for its full time in the guard (OAB-127.11) ([4581db3](https://github.com/moisesmorillo/vaultwire/commit/4581db3de832ad6ffcdb84582b0fa23ddc90978a))
+
 ## [2.37.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.36.1...worker-v2.37.0) (2027-01-01)
 
 
