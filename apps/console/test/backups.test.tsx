@@ -86,7 +86,7 @@ describe("backups screen", () => {
 		expect(schedule()).toEqual([
 			// A date shows its age first and the exact time after it.
 			"Last backup 1 hour ago 2026-01-15 11:00",
-			"Next backup in 1 hour 2026-01-15 13:00",
+			"Next backup in 3 hours 2026-01-15 15:00",
 			"Kept 2 backups 2.6 MB",
 		]);
 	});
@@ -341,7 +341,7 @@ describe("backups screen", () => {
 		expect(schedule()).toEqual([
 			// No export is complete, so the screen does not call the time unknown.
 			"Last backup Never",
-			"Next backup in 1 hour 2026-01-15 13:00",
+			"Next backup in 3 hours 2026-01-15 15:00",
 		]);
 	});
 
@@ -706,7 +706,7 @@ describe("backups screen", () => {
 		const server = fakeServer();
 		// The body of a service before OAB-127.10: a page of completed exports and each failed one.
 		server.onRead("/exports", {
-			next_run: new Date(NOW + 3_600_000).toISOString(),
+			next_run: new Date(NOW + 3 * 3_600_000).toISOString(),
 			snapshots: [
 				{
 					epoch: EPOCH,
@@ -737,7 +737,7 @@ describe("backups screen", () => {
 		]);
 		expect(schedule()).toEqual([
 			"Last backup 1 hour ago 2026-01-15 11:00",
-			"Next backup in 1 hour 2026-01-15 13:00",
+			"Next backup in 3 hours 2026-01-15 15:00",
 			"Kept 1 backup 2.5 MB",
 		]);
 		await click(allByRole("row")[1]?.firstElementChild as HTMLElement);
@@ -794,7 +794,7 @@ describe("backups screen", () => {
 		);
 		expect(metrics).toEqual([
 			"hace 1 hora 2026-01-15 11:00",
-			"dentro de 1 hora 2026-01-15 13:00",
+			"dentro de 3 horas 2026-01-15 15:00",
 			"2 copias 2,6 MB",
 		]);
 		expect(mainText()).toContain("Conservadas");

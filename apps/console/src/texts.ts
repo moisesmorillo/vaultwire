@@ -247,7 +247,7 @@ export const TEXTS = defineCatalog(
 		"backups.retained.one": "{count} backup",
 		"backups.retained.other": "{count} backups",
 		"backups.help.next":
-			"The service starts one backup each {hours} hours, counted from 00:00 UTC. It starts none while another backup runs. A backup that you start does not change these times.",
+			"The service starts one backup each {hours} hours, counted from 00:00 UTC. An automatic backup does not start while another backup runs. The next one then starts at the next {hours}-hour time. A backup that you start does not change these times.",
 		"backups.help.retained":
 			'The backups that you can download now, and their size. A backup has a download for 15 days after it is complete. An older backup stays in the list with the state "Expired", and this count does not include it.',
 		"backups.column.created": "Created",
@@ -1269,7 +1269,7 @@ export const TEXTS = defineCatalog(
 			"backups.retained.one": "{count} copia",
 			"backups.retained.other": "{count} copias",
 			"backups.help.next":
-				"El servicio inicia una copia cada {hours} horas, contadas desde las 00:00 UTC. No inicia ninguna mientras otra copia está en curso. Una copia que inicias tú no cambia estas horas.",
+				"El servicio inicia una copia cada {hours} horas, contadas desde las 00:00 UTC. Una copia automática no se inicia mientras otra copia está en curso. La siguiente se inicia entonces en la próxima hora del horario. Una copia que inicias tú no cambia estas horas.",
 			"backups.help.retained":
 				"Las copias que puedes descargar ahora, y su tamaño. Una copia tiene descarga durante 15 días después de completarse. Una copia más antigua sigue en la lista con el estado «Vencida», y este número no la cuenta.",
 			"backups.column.created": "Creada",
