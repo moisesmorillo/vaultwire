@@ -90,7 +90,7 @@ export function encodeFileFailure(
  */
 export function* encodeFileFailureBodyChunks(
 	body: FileHttpFailure["body"],
-): Iterable<Uint8Array> {
+): Iterable<Uint8Array<ArrayBuffer>> {
 	const encoder = new TextEncoder();
 	yield encoder.encode("{");
 	let separator = "";
