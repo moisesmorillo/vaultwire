@@ -292,7 +292,7 @@ export const TEXTS = defineCatalog(
 		"storage.none.nodata": "No data about the last cleanup.",
 		"storage.run.removing": "The service removes the selected files.",
 		"storage.stopped.do":
-			"What to do: keep the attachment on your device. Obsidian sends it again by itself when this state is resolved. This page has no action that resolves the state: the service needs an update.",
+			"What to do: keep the attachment on your device. Obsidian sends it again by itself when this state is resolved. One hour after the stop, this page lets you continue the cleanup, and that resolves the state.",
 		"storage.usage.measured": "Measured {age}.",
 		"storage.last": "The last cleanup, {age}, freed {bytes} ({files}).",
 		"storage.files.one": "{count} file",
@@ -320,7 +320,7 @@ export const TEXTS = defineCatalog(
 		"storage.resume.body.other":
 			"The service cannot prove that its earlier removal request ended. It sends the removal of the same {count} files again.",
 		"storage.resume.risk":
-			"These files were unused when the cleanup selected them. After the removal, uploads of this content work again.",
+			"Before the removal, the service checks again that nothing uses these files. After the removal, uploads of this content work again.",
 		"storage.stopped.title": "Cleanup stopped",
 		"storage.stopped.body":
 			"The service does not know if its last removal finished. To keep your files safe, it removes nothing more. Your notes do not change. A new cleanup cannot start while this state lasts.",
@@ -365,7 +365,7 @@ export const TEXTS = defineCatalog(
 		"storage.details.steps":
 			"A cleanup runs in small steps: it selects the unused files, then it removes them. The service runs one step each minute.",
 		"storage.details.safety":
-			"The cleanup looks only at attachment files and never at backups. It selects a file only when no note, no kept version and no running backup uses it. It makes this check one time, when it selects the file. From then until the removal, the service refuses each new use of that file.",
+			"The cleanup looks only at attachment files and never at backups. It never selects a file that arrived less than 24 hours before. It selects a file only when no note, no kept version and no running backup uses it. It makes this check again immediately before the removal. From the selection until the removal, the service refuses each new upload of the same content.",
 		"storage.retry.title": "The storage facts are not available now",
 		"storage.retry.body":
 			"The service could not count the unused files. This read removed nothing. Try again in a moment.",
@@ -1329,7 +1329,7 @@ export const TEXTS = defineCatalog(
 			"storage.none.nodata": "No hay datos sobre la última limpieza.",
 			"storage.run.removing": "El servicio elimina los archivos seleccionados.",
 			"storage.stopped.do":
-				"Qué hacer: conserva el adjunto en tu dispositivo. Obsidian lo envía de nuevo solo cuando este estado se resuelva. Esta página no tiene una acción que resuelva el estado: el servicio necesita una actualización.",
+				"Qué hacer: conserva el adjunto en tu dispositivo. Obsidian lo envía de nuevo automáticamente cuando este estado se resuelva. Una hora después de la detención, esta página te deja continuar la limpieza, y eso resuelve el estado.",
 			"storage.usage.measured": "Medido {age}.",
 			"storage.last": "La última limpieza, {age}, liberó {bytes} ({files}).",
 			"storage.files.one": "{count} archivo",
@@ -1361,7 +1361,7 @@ export const TEXTS = defineCatalog(
 			"storage.resume.body.other":
 				"El servicio no puede probar que su solicitud de eliminación anterior terminó. Envía de nuevo la eliminación de los mismos {count} archivos.",
 			"storage.resume.risk":
-				"Estos archivos no tenían uso cuando la limpieza los seleccionó. Después de la eliminación, las subidas de este contenido funcionan de nuevo.",
+				"Antes de la eliminación, el servicio comprueba de nuevo que nada usa estos archivos. Después de la eliminación, las subidas de este contenido funcionan de nuevo.",
 			"storage.stopped.title": "Limpieza detenida",
 			"storage.stopped.body":
 				"El servicio no sabe si su última eliminación terminó. Para proteger tus archivos, no elimina nada más. Tus notas no cambian. No se puede iniciar otra limpieza mientras dure este estado.",
@@ -1388,7 +1388,8 @@ export const TEXTS = defineCatalog(
 			"storage.confirm.undo": "No puedes deshacer esto.",
 			"storage.confirm.changed":
 				"Los números cambiaron mientras esta ventana estaba abierta. Ciérrala y léelos de nuevo.",
-			"storage.started": "La limpieza empezó. El servicio la continúa solo.",
+			"storage.started":
+				"La limpieza empezó. El servicio la continúa automáticamente.",
 			"storage.done": "Limpieza completa. Se liberaron {bytes}.",
 			"storage.details": "Detalles",
 			"storage.details.selected": "Archivos seleccionados para eliminar",
@@ -1406,7 +1407,7 @@ export const TEXTS = defineCatalog(
 			"storage.details.steps":
 				"Una limpieza avanza en pasos pequeños: selecciona los archivos sin uso y después los elimina. El servicio ejecuta un paso cada minuto.",
 			"storage.details.safety":
-				"La limpieza solo mira los adjuntos y nunca las copias de seguridad. Selecciona un archivo solo cuando ninguna nota, ninguna versión guardada y ninguna copia en curso lo usa. Hace esta comprobación una vez, cuando selecciona el archivo. Desde entonces hasta la eliminación, el servicio rechaza cada uso nuevo de ese archivo.",
+				"La limpieza solo mira los adjuntos y nunca las copias de seguridad. Nunca selecciona un archivo que llegó hace menos de 24 horas. Selecciona un archivo solo cuando ninguna nota, ninguna versión guardada y ninguna copia de seguridad en curso lo usa. Hace esta comprobación de nuevo justo antes de la eliminación. Desde la selección hasta la eliminación, el servicio rechaza cada subida nueva del mismo contenido.",
 			"storage.retry.title":
 				"Los datos de almacenamiento no están disponibles ahora",
 			"storage.retry.body":

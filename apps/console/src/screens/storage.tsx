@@ -172,6 +172,8 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 	const translator = useTranslator();
 	const { preview, status, cleanup } = props.data;
 	const id = "vw-free-title";
+	// One reading of the clock for each time that this card compares and shows.
+	const now = Date.now();
 	/** The card with its title, its lines and its optional action. */
 	const frame = (
 		title: string,
@@ -191,7 +193,7 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 	if (status.delete_state === "unknown") {
 		// The service gives the time from which a request of the owner continues the cleanup.
 		const continueAt = cleanup?.stopped?.continue_at ?? null;
-		const ready = continueAt !== null && continueAt <= Date.now();
+		const ready = continueAt !== null && continueAt <= now;
 		return frame(
 			translator.t("storage.stopped.title"),
 			<>
@@ -213,7 +215,7 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 						{ready
 							? translator.t("storage.stopped.ready")
 							: translator.t("storage.stopped.wait", {
-									when: formatAge(translator, continueAt),
+									when: formatAge(translator, continueAt, now),
 								})}
 					</p>
 				)}
@@ -276,20 +278,26 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 								? translator.t("storage.run.limit", {
 										count: formatInteger(translator, cleanup.retry.failures),
 									})
-								: translator.t("storage.run.retry.at", {
-										when: formatAge(translator, cleanup.retry.next_at),
-									})}
+								: cleanup.retry.next_at <= now
+									? // The time of the try came: the text names no time in the past.
+										translator.t("storage.run.retry")
+									: translator.t("storage.run.retry.at", {
+											when: formatAge(translator, cleanup.retry.next_at, now),
+										})}
 				</p>
 			</>,
 		);
 	}
 	const last = cleanup?.last ?? null;
 	// The line of the next automatic cleanup, only while the service has it on and planned.
+	// A planned time that came shows no line: the run starts at the next alarm.
 	const planned = cleanup?.automatic.enabled ? cleanup.automatic.next_at : null;
 	const automatic =
-		planned === null || planned === undefined ? null : (
+		planned === null || planned === undefined || planned <= now ? null : (
 			<p class="vw-free-help">
-				{translator.t("storage.auto", { when: formatAge(translator, planned) })}
+				{translator.t("storage.auto", {
+					when: formatAge(translator, planned, now),
+				})}
 			</p>
 		);
 	if (preview.count === 0)
