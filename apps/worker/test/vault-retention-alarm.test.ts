@@ -924,6 +924,66 @@ describe("Vault retention alarm lifecycle", () => {
 		}
 	});
 
+	it("keeps a file whose kept version comes back between the night that selects it and the removal", async () => {
+		const { stub, name } = configuredVault();
+		const restored = await putBlob("e1".repeat(32), "restored");
+		const unused = await putBlob("f2".repeat(32), "unused");
+		try {
+			await runInDurableObject(stub, async (instance, state) => {
+				Reflect.set(instance, "env", {
+					...env,
+					OWNER_SUBJECT: "owner",
+					VAULT_OBJECT_NAME: name,
+					BLOB_GC_AUTOMATIC: "on",
+				});
+				const clock = vi.spyOn(Date, "now");
+				try {
+					const first = expectedNextNightlyDeadline(Date.now()) + 2 * DAY_MS;
+					clock.mockReturnValue(first);
+					await state.storage.deleteAlarm();
+					await instance.alarm();
+					const planned = expectedNextNightlyDeadline(first);
+					// The run starts and selects the two files, which nothing uses.
+					clock.mockReturnValue(planned);
+					await state.storage.deleteAlarm();
+					await instance.alarm();
+					expect(await instance.readBlobGcStatus("owner")).toMatchObject({
+						phase: "deleting",
+						delete_state: "idle",
+						marked_count: 2,
+					});
+					// Before the removal, a kept version refers to one of them again. The row comes
+					// on a path that is not a publication, as after a database of another time.
+					state.storage.sql.exec(
+						"INSERT INTO revisions(path,rev,hash,size,kind,blob_hash,deleted,origin,at) VALUES ('restored.pdf',1,?,8,'blob',?,0,'fixture',?)",
+						restored,
+						restored,
+						planned,
+					);
+					for (let step = 1; step < 4; step += 1) {
+						clock.mockReturnValue(planned + step * 60_000);
+						await state.storage.deleteAlarm();
+						await instance.alarm();
+					}
+					expect(await instance.readBlobGcStatus("owner")).toMatchObject({
+						phase: "idle",
+						delete_state: "idle",
+						marked_count: 0,
+					});
+					expect(
+						(await instance.readStorageFacts("owner"))?.cleanup.last,
+					).toMatchObject({ freed_count: 1, freed_bytes: 6 });
+				} finally {
+					clock.mockRestore();
+				}
+			});
+			expect(await env.R2_BUCKET.head(`blobs/${restored}`)).not.toBeNull();
+			expect(await env.R2_BUCKET.head(`blobs/${unused}`)).toBeNull();
+		} finally {
+			await env.R2_BUCKET.delete([`blobs/${restored}`, `blobs/${unused}`]);
+		}
+	});
+
 	it("starts no automatic cleanup in an object that is not the configured one", async () => {
 		const { name } = configuredVault();
 		const other = env.VAULTS.get(env.VAULTS.newUniqueId());

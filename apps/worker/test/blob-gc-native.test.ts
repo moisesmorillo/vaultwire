@@ -769,4 +769,160 @@ describe("native blob-GC authority", () => {
 			).toBeNull();
 		});
 	});
+	/**
+	 * Mark `candidates` in a new run and bring the run to the delete phase. Each candidate has no
+	 * reference when the run marks it.
+	 */
+	async function markAll(
+		gc: SqliteBlobGcStore,
+		candidates: readonly { hash: string; size: number }[],
+	): Promise<void> {
+		await gc.start();
+		const run = (await gc.runState()).runId ?? "";
+		expect(await gc.markAndAdvance(run, null, candidates, null)).toBe(true);
+	}
+
+	/** Read the marked hashes in their order. */
+	function marks(storage: DurableObjectStorage): unknown[] {
+		return storage.sql
+			.exec("SELECT hash FROM blob_gc ORDER BY hash")
+			.toArray()
+			.map(({ hash }) => hash);
+	}
+
+	/** Read the publication generation. */
+	function generation(storage: DurableObjectStorage): unknown {
+		return storage.sql
+			.exec("SELECT value FROM meta WHERE key='blob_gc_generation'")
+			.toArray()[0]?.value;
+	}
+
+	it("checks each mark again at delete time and removes no object that a file, a kept version or a backup in progress uses", async () => {
+		await withTextStore(async ({ storage }) => {
+			const gc = new SqliteBlobGcStore(storage);
+			const live = { hash: "1".repeat(64), size: 3 };
+			const version = { hash: "2".repeat(64), size: 5 };
+			const exported = { hash: "3".repeat(64), size: 7 };
+			const unused = { hash: "4".repeat(64), size: 11 };
+			await markAll(gc, [live, version, exported, unused]);
+			expect(generation(storage)).toBe("1");
+			// A reference comes after the mark, on a path that the publication fence does not see:
+			// a database of another time, or a change that is not a publication.
+			storage.sql.exec(
+				"INSERT INTO files(path,path_key,rev,seq,hash,size,kind,content,blob_hash,deleted,updated_at,origin) VALUES ('a.pdf','a.pdf',1,1,?,3,'blob',NULL,?,0,1,'fixture')",
+				live.hash,
+				live.hash,
+			);
+			storage.sql.exec(
+				"INSERT INTO revisions(path,rev,hash,size,kind,blob_hash,deleted,origin,at) VALUES ('old.pdf',1,?,5,'blob',?,0,'fixture',1)",
+				version.hash,
+				version.hash,
+			);
+			storage.sql.exec(
+				"INSERT INTO packed_exports(id,epoch,created_at,head_seq,status,object_key,started_at,zip_state,manifest_size,completed_parts) VALUES ('export-1','0123456789abcdef0123456789abcdef','2026-01-01T00:00:00.000Z',1,'queued','backups/test.zip',1,'{}',0,'[]')",
+			);
+			storage.sql.exec(
+				"INSERT INTO packed_export_files(export_id,ordinal,path,rev,hash,size,source_type) VALUES ('export-1',0,'file.pdf',1,?,7,'revision_blob')",
+				exported.hash,
+			);
+
+			const owner = crypto.randomUUID();
+			// Only the object without a reference goes to the bucket delete.
+			expect(await gc.claimDeleteBatch(owner)).toEqual([unused]);
+			// The marks of the used objects left in the transaction of the claim.
+			expect(marks(storage)).toEqual([unused.hash]);
+			expect(generation(storage)).toBe("2");
+			await gc.clear([unused], owner);
+			expect((await gc.cleanup(false)).run).toEqual({
+				freed_count: 1,
+				freed_bytes: 11,
+			});
+		});
+	});
+
+	it("takes no delete claim for a batch in which each marked object is in use, and continues with the next marks", async () => {
+		await withTextStore(async ({ storage }) => {
+			const gc = new SqliteBlobGcStore(storage);
+			// More marks than one batch: the first batch of 96 is in use, the rest is not.
+			const candidates = Array.from({ length: 98 }, (_, index) => ({
+				hash: index.toString(16).padStart(64, "0"),
+				size: 1,
+			}));
+			await markAll(gc, candidates);
+			for (const { hash } of candidates.slice(0, 96))
+				storage.sql.exec(
+					"INSERT INTO revisions(path,rev,hash,size,kind,blob_hash,deleted,origin,at) VALUES (?,1,?,1,'blob',?,0,'fixture',1)",
+					`${hash}.pdf`,
+					hash,
+					hash,
+				);
+
+			// No object of this batch can go: no claim, no delete request, and the run goes on.
+			expect(await gc.claimDeleteBatch(crypto.randomUUID())).toBeNull();
+			expect(await gc.status()).toMatchObject({
+				phase: "deleting",
+				delete_state: "idle",
+				marked_count: 2,
+				failure: null,
+			});
+			expect(await gc.claimDeleteBatch(crypto.randomUUID())).toEqual(
+				candidates.slice(96),
+			);
+		});
+	});
+
+	it("ends the run without a delete request when each mark of the last batch is in use", async () => {
+		await withTextStore(async ({ storage }) => {
+			const gc = new SqliteBlobGcStore(storage, () => 9_000);
+			const used = { hash: "5".repeat(64), size: 13 };
+			await markAll(gc, [used]);
+			storage.sql.exec(
+				"INSERT INTO revisions(path,rev,hash,size,kind,blob_hash,deleted,origin,at) VALUES ('old.pdf',1,?,13,'blob',?,0,'fixture',1)",
+				used.hash,
+				used.hash,
+			);
+			const owner = crypto.randomUUID();
+			// No mark stays, so the claim is the one of an empty batch and the run can finish.
+			expect(await gc.claimDeleteBatch(owner)).toEqual([]);
+			await gc.finish(owner);
+			expect(await gc.cleanup(false)).toMatchObject({
+				run: null,
+				last: { finished_at: 9_000, freed_count: 0, freed_bytes: 0 },
+			});
+		});
+	});
+
+	it("checks the use of an object by its content and not by its path: memory root, service folder and a deleted file", async () => {
+		await withTextStore(async ({ storage }) => {
+			const gc = new SqliteBlobGcStore(storage);
+			const memory = { hash: "6".repeat(64), size: 3 };
+			const service = { hash: "7".repeat(64), size: 5 };
+			const deleted = { hash: "8".repeat(64), size: 7 };
+			let seq = 0;
+			for (const [path, { hash, size }, gone] of [
+				["Agents/Memory/general/figure.png", memory, 0],
+				[".obsidian/plugins/vaultwire/data.bin", service, 0],
+				["gone.pdf", deleted, 1],
+			] as const) {
+				seq += 1;
+				storage.sql.exec(
+					"INSERT INTO files(path,path_key,rev,seq,hash,size,kind,content,blob_hash,deleted,updated_at,origin) VALUES (?,?,1,?,?,?,'blob',NULL,?,?,1,'fixture')",
+					path,
+					path.toLowerCase(),
+					seq,
+					hash,
+					size,
+					hash,
+					gone,
+				);
+			}
+			// Only the object of the deleted file with no kept version is free.
+			expect(await gc.preview([memory, service, deleted])).toEqual({
+				count: 1,
+				bytes: 7,
+			});
+			await markAll(gc, [memory, service, deleted]);
+			expect(marks(storage)).toEqual([deleted.hash]);
+		});
+	});
 });
