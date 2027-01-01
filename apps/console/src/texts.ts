@@ -290,7 +290,23 @@ export const TEXTS = defineCatalog(
 		"storage.nocount.body":
 			"The service could not count the unused files. This read removed nothing. The other facts of this page are current.",
 		"storage.report":
-			"The first automatic run, {age}, only counted. It found {files} ({bytes}) among {listed} files in the storage, and it removed nothing.",
+			"An automatic run, {age}, only counted. It found {files} ({bytes}) among {listed} files in the storage, and it removed nothing.",
+		"storage.report.waits":
+			"The automatic cleanup waits for your confirmation. It removes no file until you confirm this report: {files} ({bytes}), counted {age}.",
+		"storage.report.action": "Confirm this report",
+		"storage.report.title": "Confirm this report?",
+		"storage.report.body":
+			"After you confirm, the automatic cleanup removes files. Each night it removes the files that this vault does not use then, at most {night} files each day. This report counted {files} ({bytes}).",
+		"storage.report.retired":
+			"This also removes each attachment that only the retired earlier copy of this vault uses.",
+		"storage.report.permanent":
+			"A removed file is gone for all time. You cannot undo this.",
+		"storage.report.margin":
+			"A night that finds more than this report, by more than 25 files and more than one tenth, removes nothing and waits for a new confirmation.",
+		"storage.report.confirmed":
+			"You confirmed this report. The automatic cleanup removes files each night, at most {night} each day.",
+		"storage.report.done":
+			"The service stored your confirmation of the report.",
 		"storage.refused.many":
 			"A cleanup stopped {age} and removed nothing. It selected {count} of {listed} files, and that is more than the safety limit. An automatic cleanup never removes that many files. To remove them, select “Free space” and confirm the numbers.",
 		"storage.refused.few":
@@ -350,7 +366,7 @@ export const TEXTS = defineCatalog(
 		"storage.auto": "Automatic cleanup: next run {when}.",
 		"storage.details.auto": "Automatic cleanup",
 		"storage.auto.on":
-			"On. The service starts a cleanup each night. The first one only counts.",
+			"On. The service starts a cleanup each night. A run removes files only after you confirm its report.",
 		"storage.auto.off": "Off. Only you start a cleanup.",
 		"storage.stopped.wait": "You can continue the cleanup {when}.",
 		"storage.stopped.ready": "You can continue the cleanup now.",
@@ -1368,7 +1384,22 @@ export const TEXTS = defineCatalog(
 			"storage.nocount.body":
 				"El servicio no pudo contar los archivos sin uso. Esta lectura no eliminó nada. Los demás datos de esta página están al día.",
 			"storage.report":
-				"La primera ejecución automática, {age}, solo contó. Encontró {files} ({bytes}) entre {listed} archivos del almacenamiento y no eliminó nada.",
+				"Una ejecución automática, {age}, solo contó. Encontró {files} ({bytes}) entre {listed} archivos del almacenamiento y no eliminó nada.",
+			"storage.report.waits":
+				"La limpieza automática espera tu confirmación. No elimina ningún archivo hasta que confirmes este informe: {files} ({bytes}), contados {age}.",
+			"storage.report.action": "Confirmar este informe",
+			"storage.report.title": "¿Confirmar este informe?",
+			"storage.report.body":
+				"Después de que confirmes, la limpieza automática elimina archivos. Cada noche elimina los archivos que esta bóveda no usa en ese momento, como máximo {night} archivos por día. Este informe contó {files} ({bytes}).",
+			"storage.report.retired":
+				"Esto también elimina cada adjunto que solo usa la copia anterior retirada de esta bóveda.",
+			"storage.report.permanent":
+				"Un archivo eliminado se pierde para siempre. No puedes deshacer esto.",
+			"storage.report.margin":
+				"Una noche que encuentra más que este informe, por más de 25 archivos y más de una décima parte, no elimina nada y espera una nueva confirmación.",
+			"storage.report.confirmed":
+				"Confirmaste este informe. La limpieza automática elimina archivos cada noche, como máximo {night} por día.",
+			"storage.report.done": "El servicio guardó tu confirmación del informe.",
 			"storage.refused.many":
 				"Una limpieza se detuvo {age} y no eliminó nada. Seleccionó {count} de {listed} archivos, y eso supera el límite de seguridad. Una limpieza automática nunca elimina tantos archivos. Para eliminarlos, selecciona «Liberar espacio» y confirma los números.",
 			"storage.refused.few":
@@ -1431,7 +1462,7 @@ export const TEXTS = defineCatalog(
 			"storage.auto": "Limpieza automática: próxima ejecución {when}.",
 			"storage.details.auto": "Limpieza automática",
 			"storage.auto.on":
-				"Activada. El servicio inicia una limpieza cada noche. La primera solo cuenta.",
+				"Activada. El servicio inicia una limpieza cada noche. Una ejecución elimina archivos solo después de que confirmes su informe.",
 			"storage.auto.off": "Desactivada. Solo tú inicias una limpieza.",
 			"storage.stopped.wait": "Puedes continuar la limpieza {when}.",
 			"storage.stopped.ready": "Puedes continuar la limpieza ahora.",

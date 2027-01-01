@@ -38,6 +38,19 @@ import { useEffect, useRef, useState } from "preact/hooks";
 /** The count and the size of the unused files that the owner read when the question opened. */
 type Review = NonNullable<OwnerApiBlobGc["preview"]>;
 
+/**
+ * The report of the automatic cleanup that the owner read when the question opened: its time
+ * and its totals. The confirmation sends exactly these values.
+ */
+interface ReportReview {
+	/** Unix time in milliseconds of the report. */
+	at: number;
+	/** Count of the files that the report selected. */
+	count: number;
+	/** Bytes of those files. */
+	bytes: number;
+}
+
 /** The safety rule that ended the last cleanup, as the cleanup facts give it. */
 type Refusal = NonNullable<NonNullable<OwnerApiBlobGc["cleanup"]>["refusal"]>;
 
@@ -176,6 +189,8 @@ interface NoticesProps {
 	changes: Changes;
 	/** Open the question before the owner accepts an older database. */
 	onAccept(): void;
+	/** Open the question before the owner confirms the report of the automatic cleanup. */
+	onConfirmReport(): void;
 }
 
 /** Give the text of the safety rule that ended the last cleanup. */
@@ -213,7 +228,7 @@ function needsAccept(refusal: Refusal | null | undefined): boolean {
  */
 function Notices(props: NoticesProps): JSX.Element {
 	const translator = useTranslator();
-	const { refusal, automatic, held_all_until: heldAll } = props.cleanup;
+	const { refusal, automatic, report, held_all_until: heldAll } = props.cleanup;
 	return (
 		<>
 			{heldAll !== null ? (
@@ -242,6 +257,30 @@ function Notices(props: NoticesProps): JSX.Element {
 			{!automatic.confirmed ? (
 				<div class="vw-notice vw-notice--warning">
 					<p>{translator.t("storage.blocked")}</p>
+				</div>
+			) : null}
+			{/* The automatic cleanup removes no file before the owner confirms its report. */}
+			{automatic.enabled &&
+			automatic.confirmed &&
+			report !== null &&
+			!props.cleanup.report_confirmed ? (
+				<div class="vw-notice vw-notice--warning">
+					<p>
+						{translator.t("storage.report.waits", {
+							files: translator.plural("storage.free.files", report.count, {
+								count: formatInteger(translator, report.count),
+							}),
+							bytes: formatBytes(translator, report.bytes),
+							age: formatAge(translator, report.at),
+						})}
+					</p>
+					<Button
+						class="vw-btn vw-btn--outline"
+						blocked={props.changes.busy}
+						onClick={props.onConfirmReport}
+					>
+						{translator.t("storage.report.action")}
+					</Button>
 				</div>
 			) : null}
 		</>
@@ -400,6 +439,11 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 						bytes: formatBytes(translator, report.bytes),
 						listed: formatInteger(translator, report.listed),
 					})}
+					{cleanup?.report_confirmed
+						? ` ${translator.t("storage.report.confirmed", {
+								night: formatInteger(translator, BLOB_GC_LIMITS.nightCap),
+							})}`
+						: null}
 				</p>
 			)}
 		</>
@@ -474,6 +518,8 @@ export function StorageScreen(): JSX.Element {
 	const [resume, setResume] = useState(false);
 	// The question before the owner accepts an older database for the cleanup.
 	const [accept, setAccept] = useState(false);
+	// The report of the automatic cleanup that the owner read when its question opened.
+	const [reportReview, setReportReview] = useState<ReportReview | null>(null);
 	const data = live.state.data;
 
 	// Say the freed size when a cleanup that this screen showed ends. A cleanup that removed
@@ -510,17 +556,20 @@ export function StorageScreen(): JSX.Element {
 	const send = async (
 		confirmed: Review | null,
 		kind = confirmed ? "free" : "step",
+		report: ReportReview | null = null,
 	) => {
 		const result = await changes.run(kind, () =>
 			// A next step sends `continue`, so the service starts no cleanup when the one that
 			// the owner saw ended after the last read.
 			api.change(
 				"/blob-gc",
-				kind === "accept"
-					? { accept_database: true }
-					: confirmed
-						? { confirm: confirmed }
-						: { continue: true },
+				report
+					? { confirm_report: report }
+					: kind === "accept"
+						? { accept_database: true }
+						: confirmed
+							? { confirm: confirmed }
+							: { continue: true },
 				BlobGcStatusSchema,
 			),
 		);
@@ -529,6 +578,8 @@ export function StorageScreen(): JSX.Element {
 			setReview(null);
 			setResume(false);
 			setAccept(false);
+			setReportReview(null);
+			if (report) notify(translator.t("storage.report.done"));
 			// A safety rule of the service can refuse the start: the answer then has no cleanup.
 			if (confirmed && result.data.phase !== "idle")
 				notify(translator.t("storage.started"));
@@ -546,6 +597,19 @@ export function StorageScreen(): JSX.Element {
 		facts.status.delete_state === "idle" &&
 		facts.preview?.count === read.count &&
 		facts.preview.bytes === read.bytes;
+
+	/** Tell if facts still show the report that the owner read, without a confirmation. */
+	const sameReport = (facts: OwnerApiBlobGc | null, read: ReportReview) => {
+		const report = facts?.cleanup?.report;
+		return (
+			report !== null &&
+			report !== undefined &&
+			facts?.cleanup?.report_confirmed === false &&
+			report.at === read.at &&
+			report.count === read.count &&
+			report.bytes === read.bytes
+		);
+	};
 
 	return (
 		<>
@@ -581,9 +645,20 @@ export function StorageScreen(): JSX.Element {
 										changes.clear();
 										setAccept(true);
 									}}
+									onConfirmReport={() => {
+										changes.clear();
+										// The question keeps the report that the owner read.
+										const shown = cleanup.report;
+										if (shown)
+											setReportReview({
+												at: shown.at,
+												count: shown.count,
+												bytes: shown.bytes,
+											});
+									}}
 								/>
 							) : null}
-							{review || resume || accept ? null : (
+							{review || resume || accept || reportReview ? null : (
 								<FailureNotice
 									failure={changes.failed?.failure ?? null}
 									unverified={changes.unverified}
@@ -726,6 +801,40 @@ export function StorageScreen(): JSX.Element {
 										if (!needsAccept(live.peek().data?.cleanup?.refusal))
 											return;
 										void send(null, "accept");
+									}}
+								/>
+							) : null}
+							{reportReview ? (
+								<ConfirmDialog
+									title={translator.t("storage.report.title")}
+									body={translator.t("storage.report.body", {
+										files: translator.plural(
+											"storage.free.files",
+											reportReview.count,
+											{ count: formatInteger(translator, reportReview.count) },
+										),
+										bytes: formatBytes(translator, reportReview.bytes),
+										night: formatInteger(translator, BLOB_GC_LIMITS.nightCap),
+									})}
+									notes={[
+										translator.t("storage.report.retired"),
+										translator.t("storage.report.permanent"),
+										translator.t("storage.report.margin"),
+									]}
+									confirm={translator.t("storage.report.action")}
+									pending={changes.pending === "report"}
+									failure={changes.failed?.failure ?? null}
+									unverified={changes.unverified}
+									invalid={
+										sameReport(facts, reportReview) || changes.pending !== null
+											? undefined
+											: translator.t("storage.confirm.changed")
+									}
+									onClose={() => setReportReview(null)}
+									onConfirm={() => {
+										// The newest facts can be ahead of the render that the owner saw.
+										if (!sameReport(live.peek().data, reportReview)) return;
+										void send(null, "report", reportReview);
 									}}
 								/>
 							) : null}
