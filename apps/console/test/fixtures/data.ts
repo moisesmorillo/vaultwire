@@ -204,7 +204,7 @@ export function exportsView(): OwnerApiExports {
 			latest_created_at: new Date(NOW - 3_600_000).toISOString(),
 		},
 		retained: { count: 2, bytes: 2_550_000 },
-		attention: { stale: false, stale_after_hours: 3, last_failed: null },
+		attention: { stale: false, stale_after_hours: 4, last_failed: null },
 		failed: [
 			{
 				created_at: new Date(NOW - 10_800_000).toISOString(),

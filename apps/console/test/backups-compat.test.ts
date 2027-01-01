@@ -83,7 +83,7 @@ describe("export bodies for an older console", () => {
 		};
 		// The service checks its body with this schema before it sends it.
 		const body = OwnerApiExportsSchema.parse({
-			next_run: "2026-12-30T13:00:00.000Z",
+			next_run: "2026-12-30T15:00:00.000Z",
 			snapshots: [],
 			runs: [run],
 			next_cursor: null,
@@ -92,7 +92,7 @@ describe("export bodies for an older console", () => {
 			retained: { count: 0, bytes: 0 },
 			attention: {
 				stale: true,
-				stale_after_hours: 3,
+				stale_after_hours: 4,
 				last_failed: {
 					created_at: run.created_at,
 					failed_at: run.finished_at,
@@ -108,7 +108,7 @@ describe("export bodies for an older console", () => {
 			],
 		});
 		expect(parseAnswer(OldExportsSchema, body)?.data).toEqual({
-			next_run: "2026-12-30T13:00:00.000Z",
+			next_run: "2026-12-30T15:00:00.000Z",
 			snapshots: [],
 			next_cursor: null,
 			previous_cursor: null,
@@ -119,7 +119,7 @@ describe("export bodies for an older console", () => {
 
 	it("refuses a newer kind in the member that the older console reads", () => {
 		const body = {
-			next_run: "2026-12-30T13:00:00.000Z",
+			next_run: "2026-12-30T15:00:00.000Z",
 			snapshots: [],
 			failed: [
 				{ created_at: "2026-12-30T06:00:00.000Z", kind: "export_stalled" },
