@@ -5,6 +5,7 @@ import {
 	runInDurableObject,
 } from "cloudflare:test";
 import type { BlobGcObjectStore } from "@worker/application/blob-gc";
+import { BLOB_GC_HOLD_LIMIT } from "@worker/application/blob-gc-guard";
 import { Vault } from "@worker/infrastructure/durable-object/vault";
 import { BLOB_GC_GUARD_KEY } from "@worker/infrastructure/r2/blob-gc";
 import type { SqliteBlobGcStore } from "@worker/infrastructure/sqlite/blob-gc";
@@ -1263,12 +1264,55 @@ describe("Vault retention alarm lifecycle", () => {
 				expect(await instance.acceptBlobGcDatabase("owner")).toMatchObject({
 					phase: "idle",
 				});
-				expect(
-					(await instance.readStorageFacts("owner"))?.cleanup.refusal,
-				).toBeNull();
+				const after = (await instance.readStorageFacts("owner"))?.cleanup;
+				expect(after?.refusal).toBeNull();
 				expect(await bucketGuard()).toMatchObject({ latched_at: null });
+				// The holds of a damaged guard are lost. The facts show the block of all contents.
+				expect(after?.held_all_until ?? null).toEqual(
+					kind === "guard_invalid" ? expect.any(Number) : null,
+				);
 			});
 		}
+	});
+
+	it("starts no cleanup while the held contents are at their limit, and tells the owner", async () => {
+		const holds = Object.fromEntries(
+			Array.from({ length: BLOB_GC_HOLD_LIMIT }, (_unused, index) => [
+				index.toString(16).padStart(64, "0"),
+				{ at: FAR_START, pending: false },
+			]),
+		);
+		await env.R2_BUCKET.put(
+			BLOB_GC_GUARD_KEY,
+			JSON.stringify({
+				version: 2,
+				epoch: null,
+				head_seq: 0,
+				head_id: null,
+				latched_at: null,
+				hold_all_until: null,
+				holds,
+			}),
+		);
+		const { stub, name } = configuredVault();
+		await runInDurableObject(stub, async (instance, state) => {
+			Reflect.set(instance, "env", automaticEnv(name));
+			seedCurrentFiles(state.storage, 1);
+			const clock = vi.spyOn(Date, "now").mockReturnValue(FAR_START);
+			try {
+				expect(await instance.collectBlobGcBatch("owner")).toMatchObject({
+					phase: "idle",
+				});
+				expect(
+					(await instance.readStorageFacts("owner"))?.cleanup,
+				).toMatchObject({
+					refusal: { kind: "holds_full" },
+					held_count: BLOB_GC_HOLD_LIMIT,
+				});
+			} finally {
+				clock.mockRestore();
+			}
+		});
 	});
 
 	it("refuses each start and each next step without the second setting, and ends a run of the owner at the next alarm", async () => {
@@ -1295,6 +1339,10 @@ describe("Vault retention alarm lifecycle", () => {
 				const clock = vi.spyOn(Date, "now");
 				try {
 					const start = expectedNextNightlyDeadline(FAR_START) + 2 * DAY_MS;
+					// Nothing can delete without the setting, so an idle alarm writes no guard.
+					await env.R2_BUCKET.delete(BLOB_GC_GUARD_KEY);
+					await alarmAt(instance, state, clock, start - 60_000);
+					expect(await env.R2_BUCKET.head(BLOB_GC_GUARD_KEY)).toBeNull();
 					clock.mockReturnValue(start);
 					// The preview stays, and a start does nothing.
 					expect(await instance.previewBlobGc("owner")).toEqual({
@@ -1384,12 +1432,13 @@ describe("Vault retention alarm lifecycle", () => {
 				});
 				expect(await upload(free)).toBe(ticket);
 				expect(await upload(free)).toBe(ticket);
-				// The three uploads made one read of the guard object, and no write.
+				// The three uploads made one read of the guard object. The new instance stored
+				// one time that the result of the earlier request is unknown.
 				expect(
 					get.mock.calls.filter(([key]) => key === BLOB_GC_GUARD_KEY),
 				).toHaveLength(1);
 				expect((await bucketGuard())?.holds).toEqual({
-					[held]: { at: FAR_START - 60_000, pending: true },
+					[held]: { at: FAR_START, pending: false },
 				});
 				// The hold ends 24 hours after the new instance found the request.
 				const cleanup = (await instance.readStorageFacts("owner"))?.cleanup;
@@ -1656,6 +1705,7 @@ describe("Vault retention alarm lifecycle", () => {
 				refusal: null,
 				held: [],
 				held_count: 0,
+				held_all_until: null,
 			});
 			expect(facts?.usage).toEqual({
 				database: {
