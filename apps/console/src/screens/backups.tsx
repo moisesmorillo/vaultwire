@@ -43,6 +43,7 @@ import {
 	TableArea,
 } from "@console/ui";
 import {
+	EXPORT_SCHEDULE,
 	type OwnerApiExportRun,
 	OwnerApiExportStartedAnswerSchema,
 	type OwnerApiExports,
@@ -183,6 +184,7 @@ export function backupAttention(
 				? translator.t("backups.attention.none")
 				: translator.t("backups.attention.stale", {
 						age: formatAge(translator, latest),
+						hours: EXPORT_SCHEDULE.intervalHours,
 					}),
 		);
 	return sentences;
@@ -374,7 +376,9 @@ export function BackupsScreen({ route }: { route: BackupsRoute }): JSX.Element {
 		<>
 			<Heading
 				title={translator.t("nav.backups")}
-				lead={translator.t("backups.lead")}
+				lead={translator.t("backups.lead", {
+					hours: EXPORT_SCHEDULE.intervalHours,
+				})}
 				live={live}
 			>
 				<Button
@@ -447,7 +451,9 @@ export function BackupsScreen({ route }: { route: BackupsRoute }): JSX.Element {
 										translator.t("backups.next"),
 										data.next_run,
 										{
-											help: translator.t("backups.help.next"),
+											help: translator.t("backups.help.next", {
+												hours: EXPORT_SCHEDULE.intervalHours,
+											}),
 											short: translator.t("backups.next.short"),
 										},
 									),

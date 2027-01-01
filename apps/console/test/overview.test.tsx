@@ -162,7 +162,7 @@ describe("overview screen", () => {
 			...exportsView(),
 			attention: {
 				stale: false,
-				stale_after_hours: 3,
+				stale_after_hours: 4,
 				last_failed: {
 					created_at: new Date(NOW - 32_400_000).toISOString(),
 					failed_at: new Date(NOW - 10_800_000).toISOString(),
@@ -199,7 +199,7 @@ describe("overview screen", () => {
 		vi.setSystemTime(NOW);
 		const server = fakeServer();
 		const view = exportsView();
-		const stale = { stale: true, stale_after_hours: 3, last_failed: null };
+		const stale = { stale: true, stale_after_hours: 4, last_failed: null };
 		server.onRead("/exports", {
 			...view,
 			completed: {
@@ -211,7 +211,7 @@ describe("overview screen", () => {
 		});
 		await mount("/owner", { server });
 		expect(textOf(section("Needs attention"))).toContain(
-			"The newest complete backup is from 20 days ago. The service starts one each hour. Select Create a backup now. If that backup fails, read its cause in the list. Review",
+			"The newest complete backup is from 20 days ago. The service starts one each 3 hours. Select Create a backup now. If that backup fails, read its cause in the list. Review",
 		);
 		server.onRead("/exports", {
 			...view,

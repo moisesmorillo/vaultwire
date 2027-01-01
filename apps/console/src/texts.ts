@@ -235,7 +235,7 @@ export const TEXTS = defineCatalog(
 
 		// Backups
 		"backups.lead":
-			"The service starts a backup of your vault each hour. You can download each complete backup for 15 days.",
+			"The service starts a backup of your vault each {hours} hours. You can download each complete backup for 15 days.",
 		"backups.create": "Create a backup now",
 		"backups.started": "The backup started. The list shows its progress.",
 		"backups.failedNow": "The backup failed. {kind}",
@@ -247,7 +247,7 @@ export const TEXTS = defineCatalog(
 		"backups.retained.one": "{count} backup",
 		"backups.retained.other": "{count} backups",
 		"backups.help.next":
-			"The service starts one backup at the start of each hour, in UTC. It starts none while another backup runs.",
+			"The service starts one backup each {hours} hours, counted from 00:00 UTC. It starts none while another backup runs. A backup that you start does not change these times.",
 		"backups.help.retained":
 			'The backups that you can download now, and their size. A backup has a download for 15 days after it is complete. An older backup stays in the list with the state "Expired", and this count does not include it.',
 		"backups.column.created": "Created",
@@ -273,7 +273,7 @@ export const TEXTS = defineCatalog(
 		"backups.detail.removed":
 			"This backup is more than 15 days old. It has no download.",
 		"backups.attention.stale":
-			"The newest complete backup is from {age}. The service starts one each hour. Select Create a backup now. If that backup fails, read its cause in the list.",
+			"The newest complete backup is from {age}. The service starts one each {hours} hours. Select Create a backup now. If that backup fails, read its cause in the list.",
 		"backups.attention.none":
 			"No backup is complete. Select Create a backup now.",
 		"backups.attention.failed": "The last backup failed {age}. {kind}",
@@ -1257,7 +1257,7 @@ export const TEXTS = defineCatalog(
 			"grants.cleanup.none": "No retirado",
 			"grants.empty": "Sin permisos.",
 			"backups.lead":
-				"El servicio inicia una copia de seguridad de tu bóveda cada hora. Puedes descargar cada copia completa durante 15 días.",
+				"El servicio inicia una copia de seguridad de tu bóveda cada {hours} horas. Puedes descargar cada copia completa durante 15 días.",
 			"backups.create": "Crear una copia ahora",
 			"backups.started": "La copia comenzó. La lista muestra su progreso.",
 			"backups.failedNow": "La copia falló. {kind}",
@@ -1269,7 +1269,7 @@ export const TEXTS = defineCatalog(
 			"backups.retained.one": "{count} copia",
 			"backups.retained.other": "{count} copias",
 			"backups.help.next":
-				"El servicio inicia una copia al inicio de cada hora, en UTC. No inicia ninguna mientras otra copia está en curso.",
+				"El servicio inicia una copia cada {hours} horas, contadas desde las 00:00 UTC. No inicia ninguna mientras otra copia está en curso. Una copia que inicias tú no cambia estas horas.",
 			"backups.help.retained":
 				"Las copias que puedes descargar ahora, y su tamaño. Una copia tiene descarga durante 15 días después de completarse. Una copia más antigua sigue en la lista con el estado «Vencida», y este número no la cuenta.",
 			"backups.column.created": "Creada",
@@ -1295,7 +1295,7 @@ export const TEXTS = defineCatalog(
 			"backups.detail.removed":
 				"Esta copia tiene más de 15 días. No tiene descarga.",
 			"backups.attention.stale":
-				"La copia completa más reciente es de {age}. El servicio inicia una cada hora. Elige Crear una copia ahora. Si esa copia falla, lee su causa en la lista.",
+				"La copia completa más reciente es de {age}. El servicio inicia una cada {hours} horas. Elige Crear una copia ahora. Si esa copia falla, lee su causa en la lista.",
 			"backups.attention.none":
 				"Ninguna copia está completa. Elige Crear una copia ahora.",
 			"backups.attention.failed": "La última copia falló {age}. {kind}",

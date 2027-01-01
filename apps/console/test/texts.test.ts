@@ -114,6 +114,18 @@ describe("console catalog", () => {
 			expect(en[key]).not.toMatch(/keys?|tokens?/);
 		// A backup has a download for 15 days. No text says that the storage deleted a file.
 		expect(en["backups.help.next"]).toContain("while another backup runs");
+		// The schedule interval comes from one protocol value, and no backup text says "each hour".
+		for (const catalog of [en, TEXTS.es]) {
+			for (const key of [
+				"backups.lead",
+				"backups.help.next",
+				"backups.attention.stale",
+			] as const)
+				expect(catalog[key]).toContain("{hours}");
+			for (const [key, text] of Object.entries(catalog))
+				if (key.startsWith("backups.") || key.startsWith("storage."))
+					expect(text).not.toMatch(/each hour|hourly|cada hora/);
+		}
 		for (const [key, text] of Object.entries(en))
 			if (key.startsWith("backups.") || key === "storage.usage.backups.help")
 				expect(text).not.toMatch(/storage removes?d?/);
