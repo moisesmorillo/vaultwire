@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.38.1](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.38.0...worker-v2.38.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** bump hono from 5.0.5 to 5.0.8 ([#430](https://github.com/moisesmorillo/vaultwire/issues/430)) ([4be2888](https://github.com/moisesmorillo/vaultwire/commit/4be2888cdf7ba627f5dd074d65ee1a437539e98f))
+
 ## [2.38.0](https://github.com/moisesmorillo/vaultwire/compare/worker-v2.37.0...worker-v2.38.0) (2027-01-01)
 
 
