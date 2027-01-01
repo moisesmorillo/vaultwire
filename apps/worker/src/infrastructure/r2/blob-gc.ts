@@ -160,16 +160,17 @@ function decodeGuard(text: string): BlobGcGuardState | null {
 		return null;
 	const holds: Record<string, BlobGcHold> = {};
 	for (const [hash, hold] of Object.entries(rawHolds)) {
-		const { at, pending } = (hold ?? {}) as Record<string, unknown>;
+		const { at, pending, earlier } = (hold ?? {}) as Record<string, unknown>;
 		if (
 			!/^[0-9a-f]{64}$/.test(hash) ||
 			typeof at !== "number" ||
 			!Number.isSafeInteger(at) ||
 			at < 0 ||
-			typeof pending !== "boolean"
+			typeof pending !== "boolean" ||
+			(earlier !== undefined && earlier !== true)
 		)
 			return null;
-		holds[hash] = { at, pending };
+		holds[hash] = earlier ? { at, pending, earlier } : { at, pending };
 	}
 	return {
 		epoch,

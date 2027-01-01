@@ -17,7 +17,8 @@ import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
 import { isBlobGcRunId } from "@worker/infrastructure/sqlite/blob-gc-id";
 import {
 	changeIdentityText,
-	prunedChangeText,
+	prunedChangeIdentity,
+	sha256Hex,
 } from "@worker/infrastructure/sqlite/change-identity";
 import {
 	blobGc,
@@ -288,22 +289,16 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 * later row also.
 	 */
 	async changeIdentity(seq: number): Promise<string | null> {
-		const text = this.db.transaction((tx) => {
+		return this.db.transaction((tx) => {
 			const row = tx
 				.select()
 				.from(changes)
 				.where(eq(changes.seq, seq))
 				.all()[0];
-			return row ? changeIdentityText(row) : prunedChangeText(tx, seq);
+			return row
+				? sha256Hex(changeIdentityText(row))
+				: prunedChangeIdentity(tx, seq);
 		});
-		if (text === null) return null;
-		const digest = await crypto.subtle.digest(
-			"SHA-256",
-			new TextEncoder().encode(text),
-		);
-		return Array.from(new Uint8Array(digest), (byte) =>
-			byte.toString(16).padStart(2, "0"),
-		).join("");
 	}
 
 	/**
