@@ -113,7 +113,12 @@ describe("console catalog", () => {
 		for (const key of ["clients.help.cleanup", "clients.revoke.retry"] as const)
 			expect(en[key]).not.toMatch(/keys?|tokens?/);
 		// A backup has a download for 15 days. No text says that the storage deleted a file.
-		expect(en["backups.help.next"]).toContain("while another backup runs");
+		expect(en["backups.help.next"]).toContain(
+			"An automatic backup does not start while another backup runs. The next one then starts at the next {hours}-hour time.",
+		);
+		expect(TEXTS.es["backups.help.next"]).toContain(
+			"Una copia automática no se inicia mientras otra copia está en curso. La siguiente se inicia entonces en la próxima hora del horario.",
+		);
 		// The schedule interval comes from one protocol value, and no backup text says "each hour".
 		for (const catalog of [en, TEXTS.es]) {
 			for (const key of [

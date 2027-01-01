@@ -193,7 +193,7 @@ export function exportsView(): OwnerApiExports {
 	});
 	const runs = [exportRun(), second, failedRun()];
 	return {
-		next_run: new Date(NOW + 3_600_000).toISOString(),
+		next_run: new Date(NOW + 3 * 3_600_000).toISOString(),
 		snapshots: [],
 		runs,
 		next_cursor: null,
