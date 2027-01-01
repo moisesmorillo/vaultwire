@@ -456,7 +456,7 @@ export class Vault extends DurableObject<Env> {
 		this.initialization = ctx.blockConcurrencyWhile(async () => {
 			const alarm = await ctx.storage.getAlarm();
 			const exportPending = await this.packedExportService.hasPending();
-			if (this.isConfiguredVault()) await this.resetObsoleteCleanup();
+			if (this.isConfiguredVault()) await this.resetObsoleteCleanup(true);
 			const gcStatus = await this.blobGcService.status();
 			// An object that is not the configured one never continues a run.
 			const gcPending =
@@ -665,12 +665,14 @@ export class Vault extends DurableObject<Env> {
 
 	/**
 	 * Keep the plan across enabled restarts. Otherwise discard it before the bucket write.
-	 * Even if that write fails, the next plan gets a different id.
+	 * Even if that write fails, the next plan gets a different id. At `startup` it changes only
+	 * the database: a bucket request that hangs there would block the vault.
 	 */
-	private async resetObsoleteCleanup(): Promise<void> {
+	private async resetObsoleteCleanup(startup = false): Promise<void> {
 		if (this.automaticBlobGcAllowed()) return;
 		await this.blobGcStore.stopAutomatic(!this.sharedBucketConfirmed());
-		await this.blobGcService.clearReportConfirmation().catch(() => undefined);
+		if (!startup)
+			await this.blobGcService.clearReportConfirmation().catch(() => undefined);
 	}
 
 	/** Tell if the service may start a cleanup by itself: the switch and the confirmation. */

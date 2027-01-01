@@ -1133,22 +1133,32 @@ describe("Vault retention alarm lifecycle", () => {
 							expect(await env.R2_BUCKET.head(`blobs/${hash}`)).toBeNull();
 							return;
 						}
+						const read = vi.spyOn(R2BlobGcStore.prototype, "readGuard");
 						const write = vi.spyOn(R2BlobGcStore.prototype, "writeGuard");
-						if (scenario === "failed clear")
-							write.mockRejectedValueOnce(new Error("offline"));
 						try {
 							const off = new Vault(state, {
 								...settings,
 								BLOB_GC_AUTOMATIC: "off",
 							});
+							// A start must not wait for the bucket: a hung request would block the vault.
+							await off.readBlobGcStatus("owner");
+							expect(read).not.toHaveBeenCalled();
+							expect(write).not.toHaveBeenCalled();
 							expect(
 								(await off.readStorageFacts("owner"))?.cleanup.report,
 							).toBeNull();
-							expect(write).toHaveBeenCalledOnce();
+							// "off restart" has no alarm while the switch is off.
+							if (scenario !== "off restart") {
+								if (scenario === "failed clear")
+									write.mockRejectedValueOnce(new Error("offline"));
+								await alarmAt(off, state, clock, FAR_START);
+								expect(write).toHaveBeenCalled();
+							}
 						} finally {
+							read.mockRestore();
 							write.mockRestore();
 						}
-						if (scenario === "failed clear")
+						if (scenario !== "restored plan")
 							expect(await bucketGuard()).toHaveProperty("confirmed_report");
 						else
 							expect(await bucketGuard()).not.toHaveProperty(
@@ -1205,7 +1215,7 @@ describe("Vault retention alarm lifecycle", () => {
 		},
 	);
 
-	it("clears a confirmation without a plan at an off startup", async () => {
+	it("clears a confirmation without a plan at an alarm with the switch off", async () => {
 		const { stub, name } = configuredVault();
 		await runInDurableObject(stub, async (instance, state) => {
 			const settings = automaticEnv(name);
@@ -1218,7 +1228,7 @@ describe("Vault retention alarm lifecycle", () => {
 					"DELETE FROM meta WHERE key='blob_gc_control_v1'",
 				);
 				const off = new Vault(state, { ...settings, BLOB_GC_AUTOMATIC: "off" });
-				await off.readBlobGcStatus("owner");
+				await alarmAt(off, state, clock, FAR_START);
 				expect(await bucketGuard()).not.toHaveProperty("confirmed_report");
 			} finally {
 				clock.mockRestore();
