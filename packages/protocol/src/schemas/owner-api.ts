@@ -233,6 +233,14 @@ const ExportReasonAnswerSchema = z
 		return known.success ? known.data : ("unknown" as const);
 	});
 
+/**
+ * Schedule of the automatic exports. `intervalHours` is the count of hours between two starts.
+ * A start is at each UTC hour that this count divides, with minute 0: 00:00, 03:00 and so on
+ * to 21:00. The count must divide 24, so that each UTC day has the same hours. The service
+ * starts the exports from this value, and the console names it in its texts.
+ */
+export const EXPORT_SCHEDULE = { intervalHours: 3 } as const;
+
 /** The failure kinds of a member that a console before OAB-127.10 reads, and `unknown`. */
 const LegacyExportKindSchema = z.enum([
 	...LEGACY_EXPORT_FAILURE_KINDS,
@@ -335,7 +343,8 @@ export const OwnerApiExportRunSchema = exactExportBodies.run;
 /**
  * What needs the attention of the owner in the exports. `stale` is true when the newest complete
  * export is older than `stale_after_hours`, or when none is complete and the Vault is older than
- * that. The bound is three intervals of the hourly schedule. `last_failed` is the run that ended
+ * that. The bound is one interval of {@link EXPORT_SCHEDULE} and a margin of one hour: 4 hours.
+ * `last_failed` is the run that ended
  * last, when it failed, and `null` when it is complete or no run ended. `failed_at` is the time
  * when the service recorded the failure. When a start failed and the service could not store a
  * run for it, `last_failed` is that start with the kind `unknown`.
@@ -343,7 +352,8 @@ export const OwnerApiExportRunSchema = exactExportBodies.run;
 export const OwnerApiExportAttentionSchema = exactExportBodies.attention;
 
 /**
- * Body of `GET /exports`. `next_run` is the next full UTC hour. `snapshots` are the completed
+ * Body of `GET /exports`. `next_run` is the next start of {@link EXPORT_SCHEDULE} after the
+ * read. `snapshots` are the completed
  * exports, newest first. `failed` holds the failed exports. Without a `limit`, an export that
  * still runs is in neither list.
  *

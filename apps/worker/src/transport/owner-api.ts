@@ -60,7 +60,7 @@ import {
 	revokeClient,
 	storeOwnerCsrf,
 } from "@worker/application/clients";
-import { exportAttention } from "@worker/application/export";
+import { exportAttention, nextExportSlot } from "@worker/application/export";
 import { readSlotCapacitySnapshot } from "@worker/application/read-budget";
 import type { Env } from "@worker/env";
 import { verifyOwnerAccess } from "@worker/infrastructure/auth/access";
@@ -899,8 +899,7 @@ export function registerOwnerApiRoutes(
 			const query = OwnerApiListQuerySchema.safeParse(members);
 			if (!query.success) return apiRefusal.invalidForm();
 			const gateway = gateways.exports(call.env, call.request);
-			const nextRun = new Date(Date.now());
-			nextRun.setUTCHours(nextRun.getUTCHours() + 1, 0, 0, 0);
+			const nextRun = new Date(nextExportSlot(Date.now()));
 			const { limit } = query.data;
 			if (limit === undefined) {
 				// A cursor needs a size. The list without a size is whole.

@@ -25,7 +25,7 @@ Let ChatGPT or any MCP client read, search and edit your notes with your consent
 - **Your data, your account.** Notes live in a Durable Object SQLite journal and R2 buckets that you own. No third-party sync service sees your vault.
 - **Safe sync by design.** Every change is conditional on the exact revision the device saw. A deletion never happens because a file is absent. A stale revision never overwrites a newer one. A conflict always leaves two visible files.
 - **AI agents with consent.** ChatGPT and other MCP clients connect through OAuth. You approve each client on a consent page behind Cloudflare Access, and you can revoke it at any time.
-- **Hourly backups.** The Worker writes a packed export of the vault every hour and keeps it for 15 days.
+- **Automatic backups.** The Worker writes a packed export of the vault every 3 hours and keeps it for 15 days.
 - **An owner console.** One protected page shows clients, grants, measurements, backups and blob cleanup.
 
 ## How it works
@@ -53,7 +53,7 @@ flowchart LR
     X -- "MCP + OAuth" --> W
     W --> D
     W --> B
-    W -- "hourly export" --> K
+    W -- "export every 3 hours" --> K
     A -. "protects consent and owner console" .- W
 ```
 

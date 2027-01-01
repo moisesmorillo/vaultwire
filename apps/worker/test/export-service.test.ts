@@ -6,7 +6,11 @@ import type {
 } from "@worker/application/export";
 import {
 	EXPORT_INTERVAL_MS,
+	EXPORT_STALE_MARGIN_MS,
+	EXPORT_STALLED_MS,
 	exportAttention,
+	isExportSlot,
+	nextExportSlot,
 	PackedExportLimitFailure,
 	PackedExportService,
 	PackedExportStorageFailure,
@@ -631,9 +635,17 @@ describe("packed export attention", () => {
 		vault_created_at: null,
 		failed_attempt_at: null,
 	};
-	/** UTC text of the instant `intervals` export intervals and `extra` milliseconds before now. */
-	const before = (intervals: number, extra = 0) =>
-		new Date(now - intervals * EXPORT_INTERVAL_MS - extra).toISOString();
+	/** The stale bound: one schedule interval and its margin, in milliseconds. */
+	const bound = EXPORT_INTERVAL_MS + EXPORT_STALE_MARGIN_MS;
+	/** UTC text of the instant `age` milliseconds before now. */
+	const ago = (age: number) => new Date(now - age).toISOString();
+	/** UTC text of the instant `hours` hours before now. */
+	const before = (hours: number) => ago(hours * 3_600_000);
+
+	it("has a schedule interval of 3 hours and a stale bound of 4 hours", () => {
+		expect(EXPORT_INTERVAL_MS).toBe(3 * 3_600_000);
+		expect(bound).toBe(4 * 3_600_000);
+	});
 
 	it("names a start that left no run when it is newer than each run that ended", () => {
 		const attempt = before(1);
@@ -646,46 +658,72 @@ describe("packed export attention", () => {
 				{
 					...empty,
 					failed_attempt_at: attempt,
-					last_terminal_ended_at: before(0, 1),
+					last_terminal_ended_at: ago(1),
 				},
 				now,
 			).last_failed,
 		).toBeNull();
 	});
 
-	it("says that a Vault without a backup is stale when the Vault is older than three intervals", () => {
+	it("says that a Vault without a backup is stale when the Vault is older than the bound", () => {
 		expect(
-			exportAttention({ ...empty, vault_created_at: before(3) }, now).stale,
+			exportAttention({ ...empty, vault_created_at: ago(bound) }, now).stale,
 		).toBe(false);
 		expect(
-			exportAttention({ ...empty, vault_created_at: before(3, 1) }, now).stale,
+			exportAttention({ ...empty, vault_created_at: ago(bound + 1) }, now)
+				.stale,
 		).toBe(true);
 	});
 
 	it("is quiet for a vault without a run and for a recent complete copy", () => {
 		expect(exportAttention(empty, now)).toEqual({
 			stale: false,
-			stale_after_hours: 3,
+			stale_after_hours: 4,
 			last_failed: null,
 		});
 		expect(
-			exportAttention({ ...empty, latest_created_at: before(3) }, now).stale,
+			exportAttention({ ...empty, latest_created_at: ago(bound) }, now).stale,
 		).toBe(false);
 	});
 
-	it("says that the newest complete copy is older than three intervals", () => {
+	it("says that the newest complete copy is older than the bound", () => {
 		expect(
-			exportAttention({ ...empty, latest_created_at: before(3, 1) }, now).stale,
+			exportAttention({ ...empty, latest_created_at: ago(bound + 1) }, now)
+				.stale,
 		).toBe(true);
 	});
 
-	it("says that no copy is complete when runs exist for more than three intervals", () => {
+	it("says that no copy is complete when runs exist for more than the bound", () => {
 		expect(
-			exportAttention({ ...empty, oldest_started_at: before(3) }, now).stale,
+			exportAttention({ ...empty, oldest_started_at: ago(bound) }, now).stale,
 		).toBe(false);
 		expect(
-			exportAttention({ ...empty, oldest_started_at: before(3, 1) }, now).stale,
+			exportAttention({ ...empty, oldest_started_at: ago(bound + 1) }, now)
+				.stale,
 		).toBe(true);
+	});
+
+	it("raises no attention in the hours between two slots, and raises it when a slot passed with its margin", () => {
+		/** Say if the exports are stale at `time` when the newest complete one is of 00:00. */
+		const staleAt = (time: string) =>
+			exportAttention(
+				{ ...empty, latest_created_at: "2026-11-07T00:00:00.000Z" },
+				Date.parse(time),
+			).stale;
+		expect(staleAt("2026-11-07T01:00:00.000Z")).toBe(false);
+		expect(staleAt("2026-11-07T02:00:00.000Z")).toBe(false);
+		expect(staleAt("2026-11-07T03:00:00.000Z")).toBe(false);
+		// The slot of 03:00 gave no complete backup. Its margin ends at 04:00.
+		expect(staleAt("2026-11-07T04:00:00.000Z")).toBe(false);
+		expect(staleAt("2026-11-07T04:00:00.001Z")).toBe(true);
+		expect(staleAt("2026-11-07T05:59:59.999Z")).toBe(true);
+		// The backup of 06:00 is complete: the attention ends.
+		expect(
+			exportAttention(
+				{ ...empty, latest_created_at: "2026-11-07T06:00:00.000Z" },
+				Date.parse("2026-11-07T06:05:00.000Z"),
+			).stale,
+		).toBe(false);
 	});
 
 	it("names the last run when it failed, and not when it is complete", () => {
@@ -726,5 +764,53 @@ describe("packed export attention", () => {
 				now,
 			).last_failed,
 		).toBeNull();
+	});
+});
+
+describe("packed export schedule", () => {
+	it("has a slot at each third UTC hour and at no other hour", () => {
+		const slots = Array.from({ length: 24 }, (_, hour) => hour).filter((hour) =>
+			isExportSlot(Date.UTC(2026, 10, 7, hour)),
+		);
+		expect(slots).toEqual([0, 3, 6, 9, 12, 15, 18, 21]);
+	});
+
+	it("decides the slot from the UTC hour, also for a scheduled time that is some seconds late", () => {
+		expect(isExportSlot(Date.parse("2026-11-07T03:00:41.250Z"))).toBe(true);
+		expect(isExportSlot(Date.parse("2026-11-07T02:59:59.999Z"))).toBe(false);
+		expect(isExportSlot(Date.parse("2026-11-07T04:00:00.000Z"))).toBe(false);
+	});
+
+	it.each([
+		["2026-11-07T00:00:00.000Z", "2026-11-07T03:00:00.000Z"],
+		["2026-11-07T01:30:00.000Z", "2026-11-07T03:00:00.000Z"],
+		["2026-11-07T02:59:59.999Z", "2026-11-07T03:00:00.000Z"],
+		["2026-11-07T03:00:00.000Z", "2026-11-07T06:00:00.000Z"],
+		["2026-11-07T12:20:00.000Z", "2026-11-07T15:00:00.000Z"],
+		["2026-11-07T22:10:00.000Z", "2026-11-08T00:00:00.000Z"],
+	])("gives for %s the next slot %s", (at, next) => {
+		expect(new Date(nextExportSlot(Date.parse(at))).toISOString()).toBe(next);
+	});
+
+	it("keeps the stall bound at 6 hours without progress", () => {
+		expect(EXPORT_STALLED_MS).toBe(6 * 3_600_000);
+	});
+
+	it("starts an owner export at 01:30 UTC, between two slots", async () => {
+		const repository = new ExportRepositoryFake();
+		const service = new PackedExportService(repository, new ArchiveStoreFake());
+		const at = "2026-11-07T01:30:00.000Z";
+		repository.work = {
+			...repository.work,
+			created_at: at,
+			objectKey: `backups/${epoch}/${at}.zip`,
+		};
+		expect(await service.start(at, Date.parse(at))).toEqual({
+			epoch,
+			created_at: at,
+			status: "queued",
+			size: null,
+			failure: null,
+		});
 	});
 });

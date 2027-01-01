@@ -4,6 +4,7 @@ import {
 	type ClientRegistryGateway,
 	cleanupRevokedGrants,
 } from "@worker/application/clients";
+import { isExportSlot } from "@worker/application/export";
 import type { MeasurementGateway } from "@worker/application/measurements";
 import type { MemoryVaultGateway } from "@worker/application/memory";
 import type {
@@ -449,14 +450,17 @@ const worker = {
 				);
 	},
 	/**
-	 * Start one timestamp-keyed export only for the canonical service origin. It logs a skipped
-	 * start and a start that failed. The Vault keeps the failed start as a row of the export list.
+	 * Start one timestamp-keyed export only for the canonical service origin, and only when the
+	 * scheduled time of the event is a slot of the export schedule (each third UTC hour). The
+	 * handler starts nothing else. It logs a skipped start and a start that failed. The Vault
+	 * keeps the failed start as a row of the export list.
 	 */
 	async scheduled(controller: ScheduledController, env: Env): Promise<void> {
 		if (
 			!env.VAULT_OBJECT_NAME ||
 			!canonicalServiceHost(env.SERVICE_ORIGIN) ||
-			!Number.isSafeInteger(controller.scheduledTime)
+			!Number.isSafeInteger(controller.scheduledTime) ||
+			!isExportSlot(controller.scheduledTime)
 		)
 			return;
 		const createdAt = new Date(controller.scheduledTime).toISOString();
