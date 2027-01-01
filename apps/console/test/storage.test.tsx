@@ -1005,6 +1005,47 @@ describe("storage screen", () => {
 		expect(list?.textContent).toContain("The list shows 2 of 12 contents.");
 	});
 
+	it("shows the refusal of each attachment, and not only a count of zero, after a damaged safety record was replaced", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith(
+				view({ cleanup: { held_all_until: NOW + 7_200_000, held_count: 0 } }),
+			),
+		});
+		expect(notices()).toHaveLength(1);
+		expect(notices()[0]?.textContent).toBe(
+			"The service refuses each upload of an attachment. This ends in 2 hours. The safety record of the cleanup was replaced, so the service does not know which contents a late removal request can still remove. Your notes sync as before.",
+		);
+		expect(notices()[0]?.textContent).not.toMatch(JARGON);
+		document.body.innerHTML = "";
+		document.documentElement.lang = "es";
+		await mount("/owner/blob-gc", {
+			server: serverWith(
+				view({ cleanup: { held_all_until: NOW + 7_200_000 } }),
+			),
+		});
+		expect(notices()[0]?.textContent).toContain(
+			"El servicio rechaza cada subida de un adjunto. Esto termina dentro de 2 horas.",
+		);
+	});
+
+	it("says that no cleanup runs while the refused contents are at their limit, and offers no start", async () => {
+		await mount("/owner/blob-gc", {
+			server: serverWith(
+				view({
+					cleanup: {
+						held_count: 1_000,
+						refusal: { kind: "holds_full", at: NOW, count: 1_000, listed: 0 },
+					},
+				}),
+			),
+		});
+		expect(notices()[0]?.textContent).toBe(
+			"The cleanup is blocked. The service refuses 1,000 contents now, which is the limit. Each refusal ends 24 hours after its last removal request. Then a cleanup can start again.",
+		);
+		expect(allByRole("button", "Free space")).toHaveLength(0);
+		expect(allByRole("button", "Use this database")).toHaveLength(0);
+	});
+
 	it("shows no list without a refused content, and says when the count is not known", async () => {
 		await mount("/owner/blob-gc");
 		const details = document.querySelector("main details");

@@ -6,11 +6,13 @@ import {
 	BLOB_GC_UNKNOWN_WAIT_MS,
 	SqliteBlobGcStore,
 } from "@worker/infrastructure/sqlite/blob-gc";
+import { SqliteRetentionStore } from "@worker/infrastructure/sqlite/retention";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { dropAdmissionRoute } from "@worker/test-fixtures/admission";
 import {
 	memoryGuardStore,
 	seedCurrentFiles,
+	storedGuard,
 } from "@worker/test-fixtures/blob-gc";
 import { dropTablesAfterSchema10 } from "@worker/test-fixtures/memory-schema";
 import { withTextStore } from "@worker/test-fixtures/text-files";
@@ -1046,9 +1048,65 @@ describe("native blob-GC authority", () => {
 			expect(await gc.changeIdentity(3)).toBe(first);
 			change(3, "b.md");
 			expect(await gc.changeIdentity(3)).not.toBe(first);
-			// Retention removed the head row: the position has no identity.
+			// A row that left without retention gives no identity.
 			storage.sql.exec("DELETE FROM changes WHERE seq = 3");
 			expect(await gc.position()).toMatchObject({ headSeq: 3, headId: null });
+		});
+	});
+
+	it("keeps the identity of the last change row that retention removed, so a quiet vault passes the guard after 30 days", async () => {
+		await withTextStore(async ({ storage }) => {
+			const gc = new SqliteBlobGcStore(storage);
+			/** Milliseconds in 31 days. */
+			const LATER = 31 * 86_400_000;
+			for (const seq of [4, 5])
+				storage.sql.exec(
+					"INSERT INTO changes(seq,op,path,rev,hash,origin,at) VALUES (?, 'put', ?, 1, 'h', 'fixture', 5)",
+					seq,
+					`note-${seq}.md`,
+				);
+			storage.sql.exec("UPDATE meta SET value = '5' WHERE key = 'head_seq'");
+			// The fixture rows need room in the history counters that retention reduces.
+			storage.sql.exec(
+				"UPDATE meta SET value = '100000' WHERE key IN ('history_changes_bytes', 'history_pressure_bytes')",
+			);
+			const before = await gc.position();
+			const earlier = await gc.changeIdentity(4);
+			expect(before.headId).toMatch(/^[0-9a-f]{64}$/);
+			const guard = memoryGuardStore();
+			const bucket = {
+				...guard,
+				list: async () => ({ objects: [], cursor: null }),
+				delete: async () => undefined,
+			};
+			const service = new BlobGcService(gc, bucket, () => LATER);
+			await service.observeDatabase();
+			expect(storedGuard(guard)).toMatchObject({
+				headSeq: 5,
+				headId: before.headId,
+			});
+
+			// Retention removes both rows. The database keeps the identity of the last one only.
+			new SqliteRetentionStore(storage).runBatch(LATER);
+			expect(
+				storage.sql.exec("SELECT seq FROM changes WHERE seq <= 5").toArray(),
+			).toEqual([]);
+			expect(await gc.position()).toEqual(before);
+			expect(await gc.changeIdentity(4)).toBeNull();
+			expect(earlier).not.toBe(before.headId);
+
+			// The vault changes again. The guard compares with the kept identity and follows.
+			storage.sql.exec(
+				"INSERT INTO changes(seq,op,path,rev,hash,origin,at) VALUES (6, 'put', 'new.md', 1, 'h', 'fixture', ?)",
+				LATER,
+			);
+			storage.sql.exec("UPDATE meta SET value = '6' WHERE key = 'head_seq'");
+			const again = new BlobGcService(gc, bucket, () => LATER);
+			await again.observeDatabase();
+			expect(storedGuard(guard)).toMatchObject({
+				headSeq: 6,
+				latchedAt: null,
+			});
 		});
 	});
 

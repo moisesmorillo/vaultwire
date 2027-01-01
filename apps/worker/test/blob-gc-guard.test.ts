@@ -1,4 +1,6 @@
 import {
+	BLOB_GC_GUARD_MAX_AGE_MS,
+	BLOB_GC_HOLD_LIMIT,
 	BLOB_GC_HOLD_MS,
 	BlobGcGuard,
 	type BlobGcGuardState,
@@ -158,7 +160,7 @@ describe("blob cleanup guard", () => {
 			headSeq,
 			headId: ids[headSeq as keyof typeof ids] ?? null,
 		};
-		expect(await guard.check(position, rows(ids))).toBe(false);
+		expect(await guard.check(async () => position, rows(ids))).toBe(false);
 		expect(storedGuard(store)).toMatchObject({
 			headSeq: 1_000,
 			headId: "id-1000",
@@ -170,31 +172,43 @@ describe("blob cleanup guard", () => {
 		const store = memoryGuardStore(stateAt(50, "id-50"));
 		const { guard } = guardOver(store);
 		const restored = { epoch: EPOCH, headSeq: 10, headId: "id-10" };
-		expect(await guard.check(restored, rows({ 10: "id-10" }))).toBe(false);
+		expect(await guard.check(async () => restored, rows({ 10: "id-10" }))).toBe(
+			false,
+		);
 		// Forty writes later the numbers are equal, and the row is even the same.
 		const again = { epoch: EPOCH, headSeq: 50, headId: "id-50" };
-		expect(await guard.check(again, rows({ 50: "id-50" }))).toBe(false);
+		expect(await guard.check(async () => again, rows({ 50: "id-50" }))).toBe(
+			false,
+		);
 		expect(storedGuard(store).latchedAt).toBe(START);
 		// A new instance reads the latch from the bucket.
 		const later = guardOver(store).guard;
-		expect(await later.check(again, rows({ 50: "id-50" }))).toBe(false);
+		expect(await later.check(async () => again, rows({ 50: "id-50" }))).toBe(
+			false,
+		);
 		const other = { epoch: "f".repeat(32), headSeq: 60, headId: "id-60" };
 		const fresh = memoryGuardStore(stateAt(50, "id-50"));
-		expect(await guardOver(fresh).guard.check(other, rows({}))).toBe(false);
+		expect(
+			await guardOver(fresh).guard.check(async () => other, rows({})),
+		).toBe(false);
 	});
 
 	it("follows a database that is ahead with the same history, and one whose head row retention removed", async () => {
 		const store = memoryGuardStore(stateAt(50, "id-50"));
 		const { guard } = guardOver(store);
 		const ahead = { epoch: EPOCH, headSeq: 56, headId: "id-56" };
-		expect(await guard.check(ahead, rows({ 50: "id-50", 56: "id-56" }))).toBe(
-			true,
-		);
+		expect(
+			await guard.check(async () => ahead, rows({ 50: "id-50", 56: "id-56" })),
+		).toBe(true);
 		expect(storedGuard(store)).toMatchObject({ headSeq: 56, headId: "id-56" });
 		const writes = store.writes;
 		// The same position writes nothing. Retention then removes the head row.
-		expect(await guard.check(ahead, rows({ 56: "id-56" }))).toBe(true);
-		expect(await guard.check({ ...ahead, headId: null }, rows({}))).toBe(true);
+		expect(await guard.check(async () => ahead, rows({ 56: "id-56" }))).toBe(
+			true,
+		);
+		expect(
+			await guard.check(async () => ({ ...ahead, headId: null }), rows({})),
+		).toBe(true);
 		expect(store.writes).toBe(writes);
 		expect(storedGuard(store).latchedAt).toBeNull();
 	});
@@ -205,21 +219,23 @@ describe("blob cleanup guard", () => {
 		);
 		const { guard, clock } = guardOver(store);
 		const restored = { epoch: EPOCH, headSeq: 10, headId: "id-10" };
-		expect(await guard.check(restored, rows({}))).toBe(false);
+		expect(await guard.check(async () => restored, rows({}))).toBe(false);
 		clock.now = START + 5 * BLOB_GC_HOLD_MS;
 		expect(guard.held(A)).toBe(true);
 		expect(guard.facts()).toMatchObject({ latchedAt: START, heldCount: 1 });
 		await guard.accept(restored);
 		expect(storedGuard(store)).toEqual(stateAt(10, "id-10"));
 		expect(guard.held(A)).toBe(false);
-		expect(await guard.check(restored, rows({ 10: "id-10" }))).toBe(true);
+		expect(await guard.check(async () => restored, rows({ 10: "id-10" }))).toBe(
+			true,
+		);
 	});
 
 	it("fails closed on a guard that does not decode, and lets the owner replace it", async () => {
 		const store = memoryGuardStore("{not json");
 		const { guard, clock } = guardOver(store);
 		const position = { epoch: EPOCH, headSeq: 10, headId: "id-10" };
-		expect(await guard.check(position, rows({}))).toBe(false);
+		expect(await guard.check(async () => position, rows({}))).toBe(false);
 		expect(guard.held(A)).toBe(true);
 		expect(guard.facts()).toMatchObject({ invalid: true, heldCount: null });
 		await expect(guard.beforeDelete([A])).rejects.toThrow();
@@ -240,9 +256,9 @@ describe("blob cleanup guard", () => {
 		const fast = guardOver(store).guard;
 		await slow.ready();
 		const at11 = { epoch: EPOCH, headSeq: 11, headId: "id-11" };
-		expect(await fast.check(at11, rows({ 10: "id-10", 11: "id-11" }))).toBe(
-			true,
-		);
+		expect(
+			await fast.check(async () => at11, rows({ 10: "id-10", 11: "id-11" })),
+		).toBe(true);
 		// The slow writer still holds the state of sequence 10. Its write of a hold must not
 		// put sequence 10 back: the condition fails, it reads again, and it keeps sequence 11.
 		await slow.beforeDelete([A]);
@@ -251,5 +267,232 @@ describe("blob cleanup guard", () => {
 			headId: "id-11",
 			holds: { [A]: { at: START, pending: true } },
 		});
+	});
+
+	it("makes one read for two first uses, and does not let a read that ends late replace a newer state", async () => {
+		const store = memoryGuardStore(stateAt(5, null));
+		const read = store.readGuard.bind(store);
+		/** End the wait of the slow read. */
+		let release = () => {};
+		const slow = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let calls = 0;
+		store.readGuard = async () => {
+			calls += 1;
+			const result = await read();
+			// Only the first read ends late, with the state from before the hold.
+			if (calls === 1) await slow;
+			return result;
+		};
+		const { guard, clock } = guardOver(store);
+		const first = guard.ready();
+		/** A delete request that rejects: it records a hold for 24 hours. */
+		const work = (async () => {
+			await guard.beforeDelete([A]);
+			await guard.afterDelete([A], false);
+		})();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		release();
+		await Promise.all([first, guard.ready(), work]);
+		expect(calls).toBe(1);
+		expect(guard.held(A)).toBe(true);
+		expect(storedGuard(store).holds).toEqual({
+			[A]: { at: START, pending: false },
+		});
+
+		// A later read that started before a write of this instance is also older than it.
+		clock.now = START + BLOB_GC_GUARD_MAX_AGE_MS;
+		calls = 0;
+		const slowAgain = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		store.readGuard = async () => {
+			const result = await read();
+			await slowAgain;
+			return result;
+		};
+		const refresh = guard.ready();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		store.readGuard = read;
+		await guard.beforeDelete([B]);
+		await guard.afterDelete([B], false);
+		release();
+		await refresh;
+		expect(guard.held(B)).toBe(true);
+	});
+
+	it("reads the guard again before an upload when its last read is older than the fixed time", async () => {
+		const store = memoryGuardStore(stateAt(5, null));
+		const idle = guardOver(store);
+		const other = guardOver(store).guard;
+		await idle.guard.ready();
+		await other.beforeDelete([A]);
+		await other.afterDelete([A], false);
+		// The instance that makes no write does not know the hold of the other one yet.
+		idle.clock.now = START + BLOB_GC_GUARD_MAX_AGE_MS - 1;
+		await idle.guard.ready();
+		expect(idle.guard.held(A)).toBe(false);
+		idle.clock.now = START + BLOB_GC_GUARD_MAX_AGE_MS;
+		await idle.guard.ready();
+		expect(idle.guard.held(A)).toBe(true);
+		// A read that fails refuses the upload: the state is too old to trust.
+		idle.clock.now = START + 2 * BLOB_GC_GUARD_MAX_AGE_MS;
+		store.fail(true);
+		await expect(idle.guard.ready()).rejects.toThrow();
+	});
+
+	it.each([
+		["stays at sequence 10 in its database, and gets the refusal", 10, false],
+		["reads sequence 11 in its database, and keeps the guard", 11, true],
+	])(
+		"does not put position 10 over position 11 after a write conflict, when it %s",
+		async (_name, after, accepted) => {
+			const store = memoryGuardStore(stateAt(9, "id-9"));
+			const write = store.writeGuard.bind(store);
+			let first = true;
+			// The write of position 10 pauses. Another writer stores position 11 before it.
+			store.writeGuard = async (state, version) => {
+				if (first) {
+					first = false;
+					await write(stateAt(11, "id-11"), version);
+				}
+				return write(state, version);
+			};
+			const ids = { 9: "id-9", 10: "id-10", 11: "id-11" };
+			let reads = 0;
+			/** The database is at sequence 10 for the first read, and then at `after`. */
+			const position = async () => {
+				reads += 1;
+				const headSeq = reads === 1 ? 10 : after;
+				return { epoch: EPOCH, headSeq, headId: `id-${headSeq}` };
+			};
+			const { guard } = guardOver(store);
+			expect(await guard.check(position, rows(ids))).toBe(accepted);
+			expect(storedGuard(store)).toMatchObject({
+				headSeq: 11,
+				headId: "id-11",
+				latchedAt: accepted ? null : START,
+			});
+			// A database that was restored to sequence 10 does not pass.
+			/** A database that was restored to sequence 10. */
+			const restored = async () => ({
+				epoch: EPOCH,
+				headSeq: 10,
+				headId: "id-10",
+			});
+			expect(await guardOver(store).guard.check(restored, rows(ids))).toBe(
+				false,
+			);
+		},
+	);
+
+	it("keeps the hold of a rejected delete whose result it could not store, also after a later delete succeeds", async () => {
+		const store = memoryGuardStore(stateAt(5, null));
+		const { guard, clock } = guardOver(store);
+		await guard.beforeDelete([A]);
+		// The request rejects, and the bucket does not store that result.
+		store.fail(true);
+		await expect(guard.afterDelete([A], false)).rejects.toThrow();
+		store.fail(false);
+		expect(storedGuard(store).holds).toEqual({
+			[A]: { at: START, pending: true },
+		});
+		// The retry succeeds. The first request can still arrive, so the hold stays.
+		clock.now = START + 1_000;
+		await guard.beforeDelete([A]);
+		expect(storedGuard(store).holds).toEqual({
+			[A]: { at: START + 1_000, pending: false },
+		});
+		await guard.afterDelete([A], true);
+		expect(storedGuard(store).holds).toEqual({
+			[A]: { at: START + 1_000, pending: false },
+		});
+		clock.now = START + 1_000 + BLOB_GC_HOLD_MS - 1;
+		expect(guard.held(A)).toBe(true);
+		clock.now = START + 1_000 + BLOB_GC_HOLD_MS;
+		expect(guard.held(A)).toBe(false);
+	});
+
+	it("holds a content while its delete request is in flight, also after the time of an earlier hold", async () => {
+		const store = memoryGuardStore(
+			stateAt(5, null, { holds: { [A]: { at: START, pending: false } } }),
+		);
+		const { guard, clock } = guardOver(store);
+		await guard.beforeDelete([A]);
+		clock.now = START + 2 * BLOB_GC_HOLD_MS;
+		expect(guard.held(A)).toBe(true);
+	});
+
+	it("stores the unknown result of a request of an earlier instance one time, so a later instance does not move its end", async () => {
+		const store = memoryGuardStore(
+			stateAt(5, null, {
+				holds: { [A]: { at: START - 60_000, pending: true } },
+			}),
+		);
+		await guardOver(store).guard.ready();
+		expect(storedGuard(store).holds).toEqual({
+			[A]: { at: START, pending: false },
+		});
+		const later = guardOver(store);
+		later.clock.now = START + 3_600_000;
+		await later.guard.ready();
+		expect(later.guard.facts().held).toEqual([
+			{ hash: A, release_at: START + BLOB_GC_HOLD_MS },
+		]);
+		later.clock.now = START + BLOB_GC_HOLD_MS;
+		expect(later.guard.held(A)).toBe(false);
+	});
+
+	it("keeps the time of the unknown result when it cannot store it and reads the guard again", async () => {
+		const store = memoryGuardStore(
+			stateAt(5, null, {
+				holds: { [A]: { at: START - 60_000, pending: true } },
+			}),
+		);
+		const write = store.writeGuard.bind(store);
+		store.writeGuard = async () => {
+			throw new Error("synthetic guard write failure");
+		};
+		const { guard, clock } = guardOver(store);
+		await guard.ready();
+		clock.now = START + BLOB_GC_GUARD_MAX_AGE_MS;
+		await guard.ready();
+		expect(guard.facts().held).toEqual([
+			{ hash: A, release_at: START + BLOB_GC_HOLD_MS },
+		]);
+		store.writeGuard = write;
+		clock.now = START + 2 * BLOB_GC_GUARD_MAX_AGE_MS;
+		await guard.ready();
+		expect(storedGuard(store).holds).toEqual({
+			[A]: { at: START, pending: false },
+		});
+	});
+
+	it("refuses each run while the holds are at their limit, with no latch, and gives the block of all contents", async () => {
+		const holds = Object.fromEntries(
+			Array.from({ length: BLOB_GC_HOLD_LIMIT }, (_unused, index) => [
+				index.toString(16).padStart(64, "0"),
+				{ at: START, pending: false },
+			]),
+		);
+		const store = memoryGuardStore(
+			stateAt(5, "id-5", { holds, holdAllUntil: START + 1_000 }),
+		);
+		const { guard, clock } = guardOver(store);
+		/** The database stays at the sequence of the guard. */
+		const position = async () => ({ epoch: EPOCH, headSeq: 5, headId: "id-5" });
+		expect(await guard.check(position, rows({ 5: "id-5" }))).toBe(false);
+		expect(guard.facts()).toMatchObject({
+			full: true,
+			latchedAt: null,
+			heldCount: BLOB_GC_HOLD_LIMIT,
+			holdAllUntil: START + 1_000,
+		});
+		expect(storedGuard(store).latchedAt).toBeNull();
+		// The holds end by time. Then a run is accepted again.
+		clock.now = START + BLOB_GC_HOLD_MS;
+		expect(guard.facts()).toMatchObject({ full: false, holdAllUntil: null });
+		expect(await guard.check(position, rows({ 5: "id-5" }))).toBe(true);
 	});
 });
