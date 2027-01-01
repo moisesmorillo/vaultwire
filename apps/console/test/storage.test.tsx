@@ -603,7 +603,10 @@ describe("storage screen", () => {
 			"It never selects a file that arrived less than 24 hours before. It selects a file only when it is not in your vault now, and no kept version and no running backup uses it. It makes this check again immediately before the removal. From the selection until the removal, the service refuses each new upload of the same content.",
 		);
 		expect(details).toContain(
-			"A cleanup removes nothing when it selects more than 500 files, or more than 25 files that are more than 1 of each 5 files in the storage. You can then start a cleanup here and confirm its numbers. The automatic cleanup removes 200 files in one day at most, and its first run only counts.",
+			"A cleanup removes nothing when it selects more than 500 files, or more than 25 files that are more than 1 of each 5 files in the storage. You can then start a cleanup here and confirm its numbers. The automatic cleanup removes 200 files in one UTC day at most, and its first run only counts.",
+		);
+		expect(details).toContain(
+			"The limit is the report count plus 25 files or 10%, whichever is greater. It is at least 50 files.",
 		);
 		expect(details).not.toContain("one time");
 	});
@@ -858,7 +861,7 @@ describe("storage screen", () => {
 					next_at: NOW + 3_600_000,
 				},
 				report: { at, count: 1_240, bytes: 64_000_000, listed: 5_300 },
-				report_confirmed: confirmed,
+				report_state: confirmed ? "confirmed" : "waiting",
 			},
 		});
 
@@ -892,11 +895,15 @@ describe("storage screen", () => {
 			"A removed file is gone for all time. You cannot undo this.",
 		);
 		expect(dialog.textContent).toContain(
-			"A night that finds more than this report, by more than 25 files and more than one tenth, removes nothing and waits for a new confirmation.",
+			"The limit is the report count plus 25 files or 10%, whichever is greater. It is at least 50 files.",
 		);
 		expect(dialog.textContent).not.toMatch(JARGON);
 		expect(server.changes).toEqual([]);
 		await click(byRole("button", "Confirm this report", dialog));
+		expect(document.body.textContent).not.toContain(
+			"The service stored your confirmation of the report.",
+		);
+		expect(notices()[0]?.textContent).toContain("waits for your confirmation");
 		expect(server.changes).toEqual([
 			{
 				path: "/blob-gc",
@@ -909,6 +916,34 @@ describe("storage screen", () => {
 				},
 			},
 		]);
+	});
+
+	it("asks again after a stale report POST", async () => {
+		const server = serverWith(reported(false));
+		server.onChange("/blob-gc", () => refused("blob_gc_report_changed", 409));
+		await mount("/owner/blob-gc", { server });
+		await click(byRole("button", "Confirm this report"));
+		server.onRead("/blob-gc", reported(false, NOW - 60_000));
+		await click(byRole("button", "Confirm this report", byRole("dialog")));
+		expect(allByRole("dialog")).toHaveLength(0);
+		expect(notices()[0]?.textContent).toContain("1 minute ago");
+		expect(byRole("button", "Confirm this report")).toBeTruthy();
+		expect(server.changes).toHaveLength(1);
+	});
+
+	it("offers no confirmation for a refused report", async () => {
+		const facts = reported(false);
+		if (!facts.cleanup) throw new Error("Missing cleanup");
+		facts.cleanup.report_state = "refused";
+		facts.cleanup.refusal = {
+			kind: "too_many",
+			at: NOW,
+			count: 1240,
+			listed: 5300,
+		};
+		await mount("/owner/blob-gc", { server: serverWith(facts) });
+		expect(allByRole("button", "Confirm this report")).toHaveLength(0);
+		expect(notices()[0]?.textContent).toContain("safety limit");
 	});
 
 	it("does not confirm a report that changed after the question opened", async () => {

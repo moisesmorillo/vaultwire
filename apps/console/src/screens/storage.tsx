@@ -263,7 +263,7 @@ function Notices(props: NoticesProps): JSX.Element {
 			{automatic.enabled &&
 			automatic.confirmed &&
 			report !== null &&
-			!props.cleanup.report_confirmed ? (
+			props.cleanup.report_state === "waiting" ? (
 				<div class="vw-notice vw-notice--warning">
 					<p>
 						{translator.t("storage.report.waits", {
@@ -439,7 +439,7 @@ function FreeCard(props: FreeCardProps): JSX.Element {
 						bytes: formatBytes(translator, report.bytes),
 						listed: formatInteger(translator, report.listed),
 					})}
-					{cleanup?.report_confirmed
+					{cleanup?.report_state === "confirmed"
 						? ` ${translator.t("storage.report.confirmed", {
 								night: formatInteger(translator, BLOB_GC_LIMITS.nightCap),
 							})}`
@@ -579,12 +579,18 @@ export function StorageScreen(): JSX.Element {
 			setResume(false);
 			setAccept(false);
 			setReportReview(null);
-			if (report) notify(translator.t("storage.report.done"));
+			// Only the refreshed report can show confirmation. The POST gives only the phase.
 			// A safety rule of the service can refuse the start: the answer then has no cleanup.
 			if (confirmed && result.data.phase !== "idle")
 				notify(translator.t("storage.started"));
 			if (kind === "accept") notify(translator.t("storage.accepted"));
 		}
+		if (
+			!result.ok &&
+			result.failure.kind === "refused" &&
+			result.failure.code === "blob_gc_report_changed"
+		)
+			setReportReview(null);
 		// After an unknown result, the change state reads the facts by itself.
 		if (!result.ok && result.failure.kind === "unknown") return;
 		await live.refresh();
@@ -604,7 +610,7 @@ export function StorageScreen(): JSX.Element {
 		return (
 			report !== null &&
 			report !== undefined &&
-			facts?.cleanup?.report_confirmed === false &&
+			facts?.cleanup?.report_state === "waiting" &&
 			report.at === read.at &&
 			report.count === read.count &&
 			report.bytes === read.bytes
@@ -768,7 +774,8 @@ export function StorageScreen(): JSX.Element {
 											BLOB_GC_LIMITS.shareDivisor,
 										),
 										night: formatInteger(translator, BLOB_GC_LIMITS.nightCap),
-									})}
+									})}{" "}
+									{translator.t("storage.report.margin")}
 								</p>
 								<p class="vw-note">
 									{translator.t("storage.details.held.note")}

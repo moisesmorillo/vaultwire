@@ -302,11 +302,11 @@ export const TEXTS = defineCatalog(
 		"storage.report.permanent":
 			"A removed file is gone for all time. You cannot undo this.",
 		"storage.report.margin":
-			"A night that finds more than this report, by more than 25 files and more than one tenth, removes nothing and waits for a new confirmation.",
+			"The limit is the report count plus 25 files or 10%, whichever is greater. It is at least 50 files. Above it, automatic cleanup removes nothing. Review the next report. Automatic cleanup also stops above 500 files or above both 25 files and 20% of storage files.",
 		"storage.report.confirmed":
 			"You confirmed this report. The automatic cleanup removes files each night, at most {night} each day.",
-		"storage.report.done":
-			"The service stored your confirmation of the report.",
+		"error.blob_gc_report_changed":
+			"This report changed. Read the new report before you confirm.",
 		"storage.refused.many":
 			"A cleanup stopped {age} and removed nothing. It selected {count} of {listed} files, and that is more than the safety limit. An automatic cleanup never removes that many files. To remove them, select “Free space” and confirm the numbers.",
 		"storage.refused.few":
@@ -341,7 +341,7 @@ export const TEXTS = defineCatalog(
 			"Content {id}: the refusal ends {when} at the earliest.",
 		"storage.held.more": "The list shows {shown} of {count} contents.",
 		"storage.details.limits":
-			"A cleanup removes nothing when it selects more than {max} files, or more than {floor} files that are more than 1 of each {divisor} files in the storage. You can then start a cleanup here and confirm its numbers. The automatic cleanup removes {night} files in one day at most, and its first run only counts.",
+			"A cleanup removes nothing when it selects more than {max} files, or more than {floor} files that are more than 1 of each {divisor} files in the storage. You can then start a cleanup here and confirm its numbers. The automatic cleanup removes {night} files in one UTC day at most, and its first run only counts.",
 		"storage.free.action": "Free space",
 		"storage.none.title": "Nothing to free",
 		"storage.none.never": "No cleanup has run yet.",
@@ -1396,10 +1396,11 @@ export const TEXTS = defineCatalog(
 			"storage.report.permanent":
 				"Un archivo eliminado se pierde para siempre. No puedes deshacer esto.",
 			"storage.report.margin":
-				"Una noche que encuentra más que este informe, por más de 25 archivos y más de una décima parte, no elimina nada y espera una nueva confirmación.",
+				"El límite es la cantidad del informe más 25 archivos o el 10%, lo que sea mayor. El mínimo es 50. Si se supera, la limpieza automática no elimina nada. Revisa el próximo informe. La limpieza automática se detiene si supera 500 archivos o si supera tanto 25 archivos como el 20% del total.",
 			"storage.report.confirmed":
 				"Confirmaste este informe. La limpieza automática elimina archivos cada noche, como máximo {night} por día.",
-			"storage.report.done": "El servicio guardó tu confirmación del informe.",
+			"error.blob_gc_report_changed":
+				"El informe cambió. Lee el nuevo informe antes de confirmar.",
 			"storage.refused.many":
 				"Una limpieza se detuvo {age} y no eliminó nada. Seleccionó {count} de {listed} archivos, y eso supera el límite de seguridad. Una limpieza automática nunca elimina tantos archivos. Para eliminarlos, selecciona «Liberar espacio» y confirma los números.",
 			"storage.refused.few":
@@ -1434,7 +1435,7 @@ export const TEXTS = defineCatalog(
 				"Contenido {id}: el rechazo termina {when} como pronto.",
 			"storage.held.more": "La lista muestra {shown} de {count} contenidos.",
 			"storage.details.limits":
-				"Una limpieza no elimina nada cuando selecciona más de {max} archivos, o más de {floor} archivos que son más de 1 de cada {divisor} archivos del almacenamiento. Entonces puedes iniciar una limpieza aquí y confirmar sus números. La limpieza automática elimina {night} archivos por día como máximo, y su primera ejecución solo cuenta.",
+				"Una limpieza no elimina nada cuando selecciona más de {max} archivos, o más de {floor} archivos que son más de 1 de cada {divisor} archivos del almacenamiento. Entonces puedes iniciar una limpieza aquí y confirmar sus números. La limpieza automática elimina {night} archivos por día UTC como máximo, y su primera ejecución solo cuenta.",
 			"storage.free.action": "Liberar espacio",
 			"storage.none.title": "Nada por liberar",
 			"storage.none.never": "Todavía no se ha hecho ninguna limpieza.",
