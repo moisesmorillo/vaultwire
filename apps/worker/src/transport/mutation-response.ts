@@ -177,9 +177,8 @@ function pumpedResponseBody(
  */
 export function fileFailureResponse(failure: FileHttpFailureInput): Response {
 	const result = encodeFileFailure(failure);
-	let chunks: Iterator<Uint8Array> | undefined = encodeFileFailureBodyChunks(
-		result.body,
-	)[Symbol.iterator]();
+	let chunks: Iterator<Uint8Array<ArrayBuffer>> | undefined =
+		encodeFileFailureBodyChunks(result.body)[Symbol.iterator]();
 	return new Response(
 		new ReadableStream<Uint8Array>({
 			type: "bytes",

@@ -27,7 +27,7 @@
 	},
 	"devDependencies": {
 		"@cloudflare/vitest-plugin": "1.13.2",
-		"@cloudflare/workers-types": "4.20251014.0",
+		"@cloudflare/workers-types": "5.20261229.1",
 		"@vaultwire/tooling": "workspace:*",
 		"drizzle-kit": "0.31.11",
 		"fflate": "0.8.4",
