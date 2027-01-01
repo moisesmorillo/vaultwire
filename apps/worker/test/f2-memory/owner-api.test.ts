@@ -1228,6 +1228,7 @@ describe("owner console API for measurements, backups and storage", () => {
 				},
 				report: null,
 				refusal: null,
+				held: [],
 				held_count: 0,
 				retry: null,
 				stopped: null,

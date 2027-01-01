@@ -8,14 +8,17 @@ import {
 } from "@worker/infrastructure/sqlite/blob-gc";
 import { initializeVaultStorage } from "@worker/infrastructure/sqlite/schema";
 import { dropAdmissionRoute } from "@worker/test-fixtures/admission";
-import { seedCurrentFiles } from "@worker/test-fixtures/blob-gc";
+import {
+	memoryGuardStore,
+	seedCurrentFiles,
+} from "@worker/test-fixtures/blob-gc";
 import { dropTablesAfterSchema10 } from "@worker/test-fixtures/memory-schema";
 import { withTextStore } from "@worker/test-fixtures/text-files";
 import { describe, expect, it, vi } from "vitest";
 
-/** The rollback guard members of a fake bucket that holds no guard. */
+/** The guard members of a fake bucket that holds no guard yet. */
 function noGuard() {
-	return { readGuard: async () => null, writeGuard: async () => undefined };
+	return memoryGuardStore();
 }
 
 describe("native blob-GC authority", () => {
@@ -989,60 +992,191 @@ describe("native blob-GC authority", () => {
 		}));
 	}
 
-	/** Read the contents that the service never accepts again. */
-	function held(storage: DurableObjectStorage): unknown[] {
-		return storage.sql
-			.exec(
-				"SELECT key FROM meta WHERE key >= 'blob_gc_held:' AND key < 'blob_gc_held;' ORDER BY key",
-			)
-			.toArray()
-			.map(({ key }) => String(key).slice("blob_gc_held:".length));
-	}
-
-	it("holds the content of a rejected delete for all time, also after a retry removed it", async () => {
-		await withTextStore(async ({ storage }) => {
-			seedCurrentFiles(storage, 1);
-			const gc = new SqliteBlobGcStore(storage);
-			const late = { hash: "9".repeat(64), size: 4 };
-			const clean = { hash: "a".repeat(64), size: 6 };
-			await markAll(gc, [late, clean]);
-			const first = crypto.randomUUID();
-			expect(await gc.claimDeleteBatch(first)).toEqual([late, clean]);
-			// The bucket rejected the request for `late`. Its result is not known.
-			await gc.recordFailure(first, [late]);
-			expect(held(storage)).toEqual([late.hash]);
-			expect((await gc.cleanup(false)).held_count).toBe(1);
-			// The retry removes both, and the hold of `late` stays.
-			const second = crypto.randomUUID();
-			expect(await gc.claimDeleteBatch(second)).toEqual([late, clean]);
-			await gc.clear([late, clean], second);
-			expect(marks(storage)).toEqual([]);
-			expect(held(storage)).toEqual([late.hash]);
-		});
-	});
-
-	it("holds each marked content when a restart finds an open delete claim, and keeps the hold after the owner continues", async () => {
+	it("keeps no hold in the database, which a restore would move back", async () => {
 		await withTextStore(async ({ storage }) => {
 			seedCurrentFiles(storage, 1);
 			let now = 1_000;
 			const gc = new SqliteBlobGcStore(storage, () => now);
 			const stalled = { hash: "b".repeat(64), size: 4 };
-			await markAll(gc, [stalled]);
+			const other = { hash: "c".repeat(64), size: 4 };
+			await markAll(gc, [stalled, other]);
+			const first = crypto.randomUUID();
+			await gc.claimDeleteBatch(first);
+			await gc.recordFailure(first);
 			await gc.claimDeleteBatch(crypto.randomUUID());
 			gc.markInterruptedDeleteUnknown();
-			expect(held(storage)).toEqual([stalled.hash]);
 			now += BLOB_GC_UNKNOWN_WAIT_MS;
 			expect(await gc.releaseUnknownClaim(now)).toBe(true);
-			const retry = crypto.randomUUID();
-			expect(await gc.claimDeleteBatch(retry)).toEqual([stalled]);
-			await gc.clear([stalled], retry);
-			const last = crypto.randomUUID();
-			expect(await gc.claimDeleteBatch(last)).toEqual([]);
-			await gc.finish(last);
+			// The bucket guard owns the holds. The database has no hold row and gives no count.
+			expect(
+				storage.sql
+					.exec("SELECT key FROM meta WHERE key LIKE 'blob_gc_held%'")
+					.toArray(),
+			).toEqual([]);
+			expect(await gc.cleanup(false)).toMatchObject({
+				held: [],
+				held_count: null,
+			});
+		});
+	});
+
+	it("gives the identity of a change row, which differs for another change at the same sequence", async () => {
+		await withTextStore(async ({ storage }) => {
+			const gc = new SqliteBlobGcStore(storage);
+			/** Put one change row at sequence `seq` and make it the head. */
+			const change = (seq: number, path: string) => {
+				storage.sql.exec("DELETE FROM changes WHERE seq = ?", seq);
+				storage.sql.exec(
+					"INSERT INTO changes(seq,op,path,rev,hash,origin,at) VALUES (?, 'put', ?, 1, 'h', 'fixture', 5)",
+					seq,
+					path,
+				);
+				storage.sql.exec(
+					"UPDATE meta SET value = ? WHERE key = 'head_seq'",
+					String(seq),
+				);
+			};
+			expect(await gc.changeIdentity(3)).toBeNull();
+			change(3, "a.md");
+			const first = await gc.changeIdentity(3);
+			expect(first).toMatch(/^[0-9a-f]{64}$/);
+			// The identity holds no text of the row.
+			expect(first).not.toContain("a.md");
+			expect(await gc.position()).toMatchObject({ headSeq: 3, headId: first });
+			expect(await gc.changeIdentity(3)).toBe(first);
+			change(3, "b.md");
+			expect(await gc.changeIdentity(3)).not.toBe(first);
+			// Retention removed the head row: the position has no identity.
+			storage.sql.exec("DELETE FROM changes WHERE seq = 3");
+			expect(await gc.position()).toMatchObject({ headSeq: 3, headId: null });
+		});
+	});
+
+	it("ends each run, also one of the owner, when the caller stops all cleanup", async () => {
+		await withTextStore(async ({ storage }) => {
+			seedCurrentFiles(storage, 1);
+			const gc = new SqliteBlobGcStore(storage, () => 0);
+			const candidate = { hash: "c".repeat(64), size: 4 };
+			await markAll(gc, [candidate]);
+			const before = generation(storage);
+			await gc.stopAutomatic(true);
+			expect(await gc.status()).toMatchObject({
+				phase: "idle",
+				marked_count: 0,
+			});
+			expect(generation(storage)).not.toBe(before);
+			// An open delete claim stays, with its marks.
+			await markAll(gc, [candidate]);
+			await gc.claimDeleteBatch(crypto.randomUUID());
+			await gc.stopAutomatic(true);
+			expect(await gc.status()).toMatchObject({
+				phase: "deleting",
+				delete_state: "active",
+				marked_count: 1,
+			});
+		});
+	});
+
+	it("shares one delete budget among the automatic runs of one UTC day", async () => {
+		await withTextStore(async ({ storage }) => {
+			seedCurrentFiles(storage, 100);
+			/** Milliseconds in one UTC day. */
+			const DAY = 86_400_000;
+			// 23:00 UTC of day 10: the run of this night selects its 200 files.
+			let now = 10 * DAY + 23 * 3_600_000;
+			const gc = new SqliteBlobGcStore(storage, () => now);
+			const candidates = candidatesOf(BLOB_GC_NIGHT_CAP + 100);
+			/** Delete each batch that the budget of the day gives, and give the freed count. */
+			const drain = async () => {
+				let freed = 0;
+				for (;;) {
+					const owner = crypto.randomUUID();
+					const batch = await gc.claimDeleteBatch(owner);
+					if (batch === null) return freed;
+					if (batch.length === 0) {
+						await gc.finish(owner);
+						return freed;
+					}
+					await gc.clear(batch, owner);
+					freed += batch.length;
+				}
+			};
+			const late = await startDeletingNight(gc);
+			await gc.markAndAdvance(late, null, candidates, null, 10_000);
+			expect((await gc.status()).marked_count).toBe(BLOB_GC_NIGHT_CAP);
+			// A restart delays the removal to the next UTC day, before that night's run.
+			now = 11 * DAY + 3_600_000;
+			expect(await drain()).toBe(BLOB_GC_NIGHT_CAP);
 			expect(await gc.status()).toMatchObject({ phase: "idle" });
-			// The run ended, and a late first request can still arrive: the hold stays.
-			expect(held(storage)).toEqual([stalled.hash]);
-			expect((await gc.cleanup(false)).held_count).toBe(1);
+			// The run of the night of day 11 has no budget left: it removes nothing more.
+			now = 11 * DAY + 3 * 3_600_000;
+			expect(await gc.startAutomatic(now, now + DAY)).toBe(true);
+			const second = (await gc.runState()).runId ?? "";
+			await gc.markAndAdvance(second, null, candidates, null, 10_000);
+			expect((await gc.status()).marked_count).toBe(0);
+			expect(await drain()).toBe(0);
+			expect(await gc.status()).toMatchObject({ phase: "idle" });
+			// The next UTC day has a new budget.
+			now = 12 * DAY + 3 * 3_600_000;
+			expect(await gc.startAutomatic(now, now + DAY)).toBe(true);
+			const third = (await gc.runState()).runId ?? "";
+			await gc.markAndAdvance(third, null, candidates, null, 10_000);
+			expect(await drain()).toBe(BLOB_GC_NIGHT_CAP);
+		});
+	});
+
+	it("ends an automatic run that reaches the budget of the day before its delete, and does not limit a run of the owner", async () => {
+		await withTextStore(async ({ storage }) => {
+			seedCurrentFiles(storage, 100);
+			/** Milliseconds in one UTC day. */
+			const DAY = 86_400_000;
+			let now = 20 * DAY + 23 * 3_600_000;
+			const gc = new SqliteBlobGcStore(storage, () => now);
+			const candidates = candidatesOf(BLOB_GC_NIGHT_CAP + 20);
+			const run = await startDeletingNight(gc);
+			await gc.markAndAdvance(run, null, candidates, null, 10_000);
+			// 150 files go on day 20. The other 50 marks wait until day 21.
+			let freed = 0;
+			let batchSize = 0;
+			while (freed < 150) {
+				const owner = crypto.randomUUID();
+				const batch = (await gc.claimDeleteBatch(owner)) ?? [];
+				batchSize = Math.max(batchSize, batch.length);
+				const part = batch.slice(0, 150 - freed);
+				await gc.clear(part, owner);
+				freed += part.length;
+			}
+			now = 21 * DAY + 60_000;
+			const owner = crypto.randomUUID();
+			expect((await gc.claimDeleteBatch(owner))?.length).toBe(50);
+			// Day 21 already removed 170 by another run of the service: only 30 more may go.
+			storage.sql.exec(
+				"UPDATE meta SET value = json_set(value, '$.day', 21, '$.day_deleted', 170) WHERE key = 'blob_gc_control_v1'",
+			);
+			await gc.recordFailure(owner);
+			const next = crypto.randomUUID();
+			const limited = (await gc.claimDeleteBatch(next)) ?? [];
+			expect(limited.length).toBe(30);
+			await gc.clear(limited, next);
+			// The budget is used: the run ends with its marks removed and no more delete.
+			expect(await gc.claimDeleteBatch(crypto.randomUUID())).toBeNull();
+			expect(await gc.status()).toMatchObject({
+				phase: "idle",
+				marked_count: 0,
+			});
+			// A run of the owner with confirmed numbers does not use this budget.
+			await gc.start({
+				count: candidates.length,
+				bytes: 2 * candidates.length,
+			});
+			const manual = (await gc.runState()).runId ?? "";
+			await gc.markAndAdvance(manual, null, candidates, null, 10_000);
+			expect((await gc.status()).marked_count).toBeGreaterThan(
+				BLOB_GC_NIGHT_CAP,
+			);
+			expect((await gc.claimDeleteBatch(crypto.randomUUID()))?.length).toBe(
+				batchSize,
+			);
 		});
 	});
 
@@ -1339,43 +1473,18 @@ describe("native blob-GC authority", () => {
 		});
 	});
 
-	it("ends a run and refuses the next ones while the database is older than the one of an earlier cleanup", async () => {
+	it("ends a run without a removal when the guard refuses the database, and keeps an open delete claim", async () => {
 		await withTextStore(async ({ storage }) => {
 			seedCurrentFiles(storage, 1);
 			const gc = new SqliteBlobGcStore(storage, () => 5_000);
-			const position = await gc.position();
-			expect(position).toEqual({
-				epoch: storage.sql
-					.exec("SELECT value FROM meta WHERE key='epoch'")
-					.toArray()[0]?.value,
-				headSeq: Number(
-					storage.sql
-						.exec("SELECT value FROM meta WHERE key='head_seq'")
-						.toArray()[0]?.value,
-				),
-			});
 			await markAll(gc, [{ hash: "e".repeat(64), size: 4 }]);
 			await gc.refuseRestored();
 			expect(await gc.status()).toMatchObject({
 				phase: "idle",
 				marked_count: 0,
 			});
-			expect((await gc.cleanup(false)).refusal).toMatchObject({
-				kind: "database_restored",
-				at: 5_000,
-			});
-			// A start does not remove this refusal. Only the owner does.
-			await gc.start();
-			expect((await gc.cleanup(false)).refusal?.kind).toBe("database_restored");
-			await gc.acceptDatabase();
+			// The refusal lives in the bucket, where a restore cannot remove it.
 			expect((await gc.cleanup(false)).refusal).toBeNull();
-		});
-	});
-
-	it("keeps an open delete claim and its marks when it refuses a restored database", async () => {
-		await withTextStore(async ({ storage }) => {
-			seedCurrentFiles(storage, 1);
-			const gc = new SqliteBlobGcStore(storage, () => 5_000);
 			await markAll(gc, [{ hash: "f".repeat(64), size: 4 }]);
 			await gc.claimDeleteBatch(crypto.randomUUID());
 			await gc.refuseRestored();
@@ -1384,7 +1493,6 @@ describe("native blob-GC authority", () => {
 				delete_state: "active",
 				marked_count: 1,
 			});
-			expect((await gc.cleanup(false)).refusal?.kind).toBe("database_restored");
 		});
 	});
 

@@ -1,26 +1,33 @@
 import { BLOB_GC_GRACE_MS, BlobGcService } from "@worker/application/blob-gc";
+import type { BlobGcGuardState } from "@worker/application/blob-gc-guard";
+import { memoryGuardStore, storedGuard } from "@worker/test-fixtures/blob-gc";
 import { describe, expect, it, vi } from "vitest";
 
 const hash = "a".repeat(64);
 
 /** The database position that the fakes of these tests give. */
-const POSITION = { epoch: "e".repeat(32), headSeq: 7 };
+const POSITION = { epoch: "e".repeat(32), headSeq: 7, headId: "id-7" };
+
+/** The guard state of a bucket that saw `position` and holds nothing. */
+function guardAt(position: typeof POSITION): BlobGcGuardState {
+	return { ...position, latchedAt: null, holdAllUntil: null, holds: {} };
+}
 
 /** The rollback guard members of a fake repository whose database the guard accepts. */
 function guardedRepository() {
 	return {
 		position: vi.fn(async () => POSITION),
+		changeIdentity: vi.fn(
+			async (seq: number): Promise<string | null> =>
+				seq === POSITION.headSeq ? POSITION.headId : null,
+		),
 		refuseRestored: vi.fn(),
-		acceptDatabase: vi.fn(),
 	};
 }
 
-/** The rollback guard members of a fake bucket that holds the guard of {@link POSITION}. */
+/** The guard members of a fake bucket that holds the guard of {@link POSITION}. */
 function guardedBucket() {
-	return {
-		readGuard: vi.fn(async (): Promise<typeof POSITION | null> => POSITION),
-		writeGuard: vi.fn(),
-	};
+	return memoryGuardStore(guardAt(POSITION));
 }
 
 describe("blob garbage collection", () => {
@@ -387,21 +394,34 @@ describe("blob garbage collection", () => {
 		};
 	}
 
-	/** A fake bucket whose guard object holds `guard`. */
-	function fakeBucket(guard: typeof POSITION | null) {
-		return {
-			readGuard: vi.fn(async () => guard),
-			writeGuard: vi.fn(),
+	/** A fake bucket whose guard object holds `guard`, or none. */
+	function fakeBucket(guard: BlobGcGuardState | string | null) {
+		const store = memoryGuardStore(guard ?? undefined);
+		/** The bucket state in which each delete request of the test arrived. */
+		const seen: BlobGcGuardState[] = [];
+		return Object.assign(store, {
+			seen,
 			list: vi.fn(async () => ({ objects: [], cursor: null })),
-			delete: vi.fn(),
-		};
+			delete: vi.fn(async (_hashes: readonly string[]) => {
+				seen.push(storedGuard(store));
+			}),
+		});
 	}
 
 	it.each([
-		["a lower head sequence", { ...POSITION, headSeq: POSITION.headSeq + 1 }],
-		["another epoch", { epoch: "f".repeat(32), headSeq: 0 }],
+		["a lower head sequence", guardAt({ ...POSITION, headSeq: 8 })],
+		["another epoch", guardAt({ ...POSITION, epoch: "f".repeat(32) })],
+		[
+			"another change row at the sequence of the guard",
+			guardAt({ ...POSITION, headId: "other" }),
+		],
+		[
+			"a latch that an earlier step set",
+			{ ...guardAt(POSITION), latchedAt: 5 },
+		],
+		["no guard that decodes", "{not json"],
 	])(
-		"starts and continues no run when the database has %s than the guard outside the database",
+		"starts and continues no run when the bucket guard shows %s",
 		async (_name, guard) => {
 			for (const phase of ["idle", "marking", "deleting"] as const) {
 				const repository = fakeRepository(phase);
@@ -415,8 +435,16 @@ describe("blob garbage collection", () => {
 				expect(repository.claimDeleteBatch).not.toHaveBeenCalled();
 				expect(bucket.list).not.toHaveBeenCalled();
 				expect(bucket.delete).not.toHaveBeenCalled();
-				// A refused database never moves the guard.
-				expect(bucket.writeGuard).not.toHaveBeenCalled();
+				// A refused database never moves the position of the guard.
+				if (typeof guard !== "string")
+					expect(storedGuard(bucket)).toMatchObject({
+						epoch: guard.epoch,
+						headSeq: guard.headSeq,
+						headId: guard.headId,
+					});
+				// The owner sees the refusal also after a new instance started.
+				const facts = await new BlobGcService(repository, bucket).guardFacts();
+				expect(facts?.invalid || facts?.latchedAt !== null).toBe(true);
 			}
 		},
 	);
@@ -424,70 +452,121 @@ describe("blob garbage collection", () => {
 	it("writes the guard when none exists and when the database is ahead, and not when they are equal", async () => {
 		for (const [guard, writes] of [
 			[null, 1],
-			[{ ...POSITION, headSeq: POSITION.headSeq - 1 }, 1],
-			[POSITION, 0],
+			[guardAt({ ...POSITION, headSeq: 6, headId: "id-6" }), 1],
+			[guardAt(POSITION), 0],
 		] as const) {
-			const repository = fakeRepository("deleting");
+			const repository = fakeRepository("marking");
+			repository.changeIdentity.mockImplementation(async (seq) => `id-${seq}`);
 			const bucket = fakeBucket(guard);
 			await new BlobGcService(repository, bucket).collectBatch();
-			expect(bucket.writeGuard).toHaveBeenCalledTimes(writes);
-			if (writes > 0) expect(bucket.writeGuard).toHaveBeenCalledWith(POSITION);
+			expect(bucket.writes).toBe(writes);
+			expect(storedGuard(bucket)).toEqual(guardAt(POSITION));
 			expect(repository.refuseRestored).not.toHaveBeenCalled();
-			expect(bucket.delete).toHaveBeenCalledOnce();
+			expect(bucket.list).toHaveBeenCalledOnce();
 		}
 	});
 
 	it("counts a step as failed and removes nothing when it cannot read the guard", async () => {
 		const repository = fakeRepository("deleting");
-		const bucket = fakeBucket(POSITION);
-		bucket.readGuard.mockRejectedValue(new Error("synthetic bucket failure"));
+		const bucket = fakeBucket(guardAt(POSITION));
+		bucket.fail(true);
 		await new BlobGcService(repository, bucket).collectBatch();
 		expect(repository.recordFailure).toHaveBeenCalledOnce();
 		expect(repository.claimDeleteBatch).not.toHaveBeenCalled();
 		expect(bucket.delete).not.toHaveBeenCalled();
 	});
 
-	it("moves the guard to the current database only when the owner accepts the database", async () => {
+	it("moves the guard to the current database and clears the latch only when the owner accepts the database", async () => {
 		const repository = fakeRepository("idle");
-		const bucket = fakeBucket({ ...POSITION, headSeq: 900 });
+		const bucket = fakeBucket({
+			...guardAt({ ...POSITION, headSeq: 900, headId: "id-900" }),
+			latchedAt: 5,
+		});
 		const service = new BlobGcService(repository, bucket);
+		await service.observeDatabase();
+		expect(storedGuard(bucket)).toMatchObject({ headSeq: 900, latchedAt: 5 });
 		await service.acceptDatabase();
-		expect(bucket.writeGuard).toHaveBeenCalledWith(POSITION);
-		expect(repository.acceptDatabase).toHaveBeenCalledOnce();
+		expect(storedGuard(bucket)).toEqual(guardAt(POSITION));
+		expect(await service.guardFacts()).toMatchObject({
+			invalid: false,
+			latchedAt: null,
+		});
 	});
 
 	it("checks the guard of an idle cleanup at most one time in 10 minutes", async () => {
 		let now = 1_000_000;
 		const repository = fakeRepository("idle");
-		const bucket = fakeBucket({ ...POSITION, headSeq: 900 });
+		const bucket = fakeBucket(guardAt(POSITION));
 		const service = new BlobGcService(repository, bucket, () => now);
 		await service.observeDatabase();
 		await service.observeDatabase();
-		expect(bucket.readGuard).toHaveBeenCalledOnce();
-		expect(repository.refuseRestored).toHaveBeenCalledOnce();
+		expect(repository.position).toHaveBeenCalledOnce();
 		now += 600_000;
 		await service.observeDatabase();
-		expect(bucket.readGuard).toHaveBeenCalledTimes(2);
+		expect(repository.position).toHaveBeenCalledTimes(2);
 		// A bucket failure of this check changes nothing and fails nothing.
 		now += 600_000;
-		bucket.readGuard.mockRejectedValue(new Error("synthetic bucket failure"));
+		repository.position.mockResolvedValue({ ...POSITION, headSeq: 8 });
+		bucket.fail(true);
 		await expect(service.observeDatabase()).resolves.toBeUndefined();
 	});
 
-	it("gives the objects of a rejected delete request to the repository as unsettled", async () => {
+	it("stores the hold in the bucket before the delete request, and removes it after a delete that succeeded", async () => {
 		const repository = fakeRepository("deleting");
-		const bucket = fakeBucket(POSITION);
-		bucket.delete.mockRejectedValue(new Error("synthetic rejection"));
-		await new BlobGcService(repository, bucket).collectBatch();
-		expect(repository.recordFailure).toHaveBeenCalledWith(expect.any(String), [
-			{ hash, size: 13 },
+		const bucket = fakeBucket(guardAt(POSITION));
+		const service = new BlobGcService(repository, bucket, () => 9_000);
+		await service.collectBatch();
+		expect(bucket.seen).toEqual([
+			{ ...guardAt(POSITION), holds: { [hash]: { at: 9_000, pending: true } } },
 		]);
+		expect(storedGuard(bucket).holds).toEqual({});
+		expect(repository.clear).toHaveBeenCalledOnce();
+		expect(service.holds.held(hash)).toBe(false);
+	});
+
+	it("sends no delete request when it cannot store the hold", async () => {
+		const repository = fakeRepository("deleting");
+		const bucket = fakeBucket(guardAt(POSITION));
+		const service = new BlobGcService(repository, bucket);
+		await service.holds.ready();
+		bucket.writeGuard = async () => {
+			throw new Error("synthetic guard write failure");
+		};
+		await service.collectBatch();
+		expect(bucket.delete).not.toHaveBeenCalled();
+		expect(repository.recordFailure).toHaveBeenCalledWith(expect.any(String));
 		expect(repository.clear).not.toHaveBeenCalled();
+	});
+
+	it("holds only the contents of a rejected delete request, for 24 hours from the rejection", async () => {
+		let now = 9_000;
+		const repository = fakeRepository("deleting");
+		const bucket = fakeBucket(guardAt(POSITION));
+		bucket.delete.mockImplementation(async () => {
+			now = 12_000;
+			throw new Error("synthetic rejection");
+		});
+		const service = new BlobGcService(repository, bucket, () => now);
+		await service.collectBatch();
+		expect(repository.recordFailure).toHaveBeenCalledWith(expect.any(String));
+		expect(repository.clear).not.toHaveBeenCalled();
+		expect(storedGuard(bucket).holds).toEqual({
+			[hash]: { at: 12_000, pending: false },
+		});
+		expect(await service.guardFacts()).toMatchObject({
+			heldCount: 1,
+			held: [{ hash, release_at: 12_000 + 86_400_000 }],
+		});
+		expect(service.holds.held(hash)).toBe(true);
+		expect(service.holds.held("c".repeat(64))).toBe(false);
 	});
 
 	it("gives the numbers that the owner confirmed to the start of the run", async () => {
 		const repository = fakeRepository("idle");
-		await new BlobGcService(repository, fakeBucket(POSITION)).startBatch({
+		await new BlobGcService(
+			repository,
+			fakeBucket(guardAt(POSITION)),
+		).startBatch({
 			count: 3,
 			bytes: 9,
 		});

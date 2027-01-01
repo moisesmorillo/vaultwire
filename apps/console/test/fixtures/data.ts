@@ -230,7 +230,7 @@ export function exportResult(
 
 /**
  * The storage screen while no cleanup runs: 24 unused files of 128.5 MB, the last cleanup two
- * days before, and the automatic cleanup off.
+ * days before, the automatic cleanup off, and the confirmation that lets a cleanup run.
  */
 export function blobGc(): OwnerApiBlobGc {
 	return {
@@ -249,11 +249,12 @@ export function blobGc(): OwnerApiBlobGc {
 				freed_count: 7,
 				freed_bytes: 3_400_000,
 			},
-			automatic: { enabled: false, confirmed: false, next_at: null },
+			automatic: { enabled: false, confirmed: true, next_at: null },
 			retry: null,
 			stopped: null,
 			report: null,
 			refusal: null,
+			held: [],
 			held_count: 0,
 		},
 		usage: {

@@ -120,6 +120,7 @@ function setAlarmWork(
 	});
 	// These tests are about alarm times. The identity guard of blob cleanup has its own test.
 	Reflect.set(instance, "isConfiguredVault", () => true);
+	Reflect.set(instance, "sharedBucketConfirmed", () => true);
 	/** Give a blob-GC run with more work, or an idle one, as the fake asks. */
 	const gcStatus = async () => ({
 		phase: work.gcMore ? "marking" : "idle",
@@ -514,6 +515,7 @@ describe("Vault retention alarm lifecycle", () => {
 				Reflect.set(instance, "env", { ...env, OWNER_SUBJECT: "owner" });
 				// This test is about the alarm time. The identity guard has its own test.
 				Reflect.set(instance, "isConfiguredVault", () => true);
+				Reflect.set(instance, "sharedBucketConfirmed", () => true);
 				Reflect.set(instance, "blobGcService", {
 					startBatch: async () => ({ phase: "marking", delete_state: "idle" }),
 				});
@@ -710,6 +712,7 @@ describe("Vault retention alarm lifecycle", () => {
 					...env,
 					OWNER_SUBJECT: "owner",
 					VAULT_OBJECT_NAME: name,
+					BLOB_GC_SHARED_BUCKET_CONFIRMED: "yes",
 				});
 				const service = Reflect.get(instance, "blobGcService") as object;
 				const bucket = Reflect.get(service, "objects") as BlobGcObjectStore;
@@ -771,6 +774,7 @@ describe("Vault retention alarm lifecycle", () => {
 					...env,
 					OWNER_SUBJECT: "owner",
 					VAULT_OBJECT_NAME: name,
+					BLOB_GC_SHARED_BUCKET_CONFIRMED: "yes",
 				});
 				// The objects are older than the grace window for this run.
 				const clock = vi
@@ -1115,19 +1119,34 @@ describe("Vault retention alarm lifecycle", () => {
 		}
 	});
 
-	it("removes nothing in a database that is older than the one of an earlier cleanup, until the owner accepts it", async () => {
+	/** Read the guard object of the bucket as its stored JSON, or `null`. */
+	async function bucketGuard(): Promise<Record<string, unknown> | null> {
+		const object = await env.R2_BUCKET.get(BLOB_GC_GUARD_KEY);
+		return object === null ? null : await object.json();
+	}
+
+	/** Make `seq` the head of the database, with one change row there for the file `path`. */
+	function setHead(storage: DurableObjectStorage, seq: number, path: string) {
+		storage.sql.exec("DELETE FROM changes WHERE seq = ?", seq);
+		storage.sql.exec(
+			"INSERT INTO changes(seq,op,path,rev,hash,origin,at) VALUES (?, 'put', ?, 1, 'h', 'fixture', ?)",
+			seq,
+			path,
+			FAR_START,
+		);
+		storage.sql.exec(
+			"UPDATE meta SET value = ? WHERE key = 'head_seq'",
+			String(seq),
+		);
+	}
+
+	it("removes nothing in a database that does not continue the history of an earlier cleanup, until the owner accepts it", async () => {
 		const { stub, name } = configuredVault();
 		const unused = await putBlob("a3".repeat(32), "unused");
 		try {
 			await runInDurableObject(stub, async (instance, state) => {
 				Reflect.set(instance, "env", automaticEnv(name));
 				seedCurrentFiles(state.storage, 1);
-				/** Set the head sequence of the database. */
-				const setHead = (seq: number) =>
-					state.storage.sql.exec(
-						"UPDATE meta SET value = ? WHERE key = 'head_seq'",
-						String(seq),
-					);
 				const bucket = Reflect.get(
 					Reflect.get(instance, "blobGcService") as object,
 					"objects",
@@ -1136,14 +1155,16 @@ describe("Vault retention alarm lifecycle", () => {
 				const clock = vi.spyOn(Date, "now");
 				try {
 					// An alarm at head sequence 50 writes the guard outside the database.
-					setHead(50);
+					setHead(state.storage, 50, "fifty.md");
 					const first = expectedNextNightlyDeadline(FAR_START);
 					await alarmAt(instance, state, clock, first);
-					expect(await bucket.readGuard()).toMatchObject({ headSeq: 50 });
+					const written = await bucketGuard();
+					expect(written).toMatchObject({ head_seq: 50, latched_at: null });
+					expect(written?.head_id).toMatch(/^[0-9a-f]{64}$/);
 
 					// The database goes back to sequence 10, as after a restore. A run that it
 					// holds from that time, a start of the owner and the nights remove nothing.
-					setHead(10);
+					setHead(state.storage, 10, "ten.md");
 					const store = Reflect.get(
 						instance,
 						"blobGcStore",
@@ -1155,10 +1176,6 @@ describe("Vault retention alarm lifecycle", () => {
 						[{ hash: unused, size: 6 }],
 						null,
 					);
-					expect(await instance.readBlobGcStatus("owner")).toMatchObject({
-						phase: "deleting",
-						marked_count: 1,
-					});
 					let night = expectedNextNightlyDeadline(first);
 					for (let count = 0; count < 3; count += 1) {
 						await alarmAt(instance, state, clock, night);
@@ -1169,23 +1186,35 @@ describe("Vault retention alarm lifecycle", () => {
 								bytes: 6,
 							}),
 						).toMatchObject({ phase: "idle", marked_count: 0 });
+						// Forty new changes bring the restored database to sequence 50 again,
+						// with another change there. The refusal stays.
+						if (count === 0) setHead(state.storage, 50, "other.md");
+						// Then the numbers pass the guard. The refusal still stays.
+						if (count === 1) setHead(state.storage, 60, "sixty.md");
 						night = expectedNextNightlyDeadline(night);
 					}
 					expect(remove).not.toHaveBeenCalled();
 					expect(
 						(await instance.readStorageFacts("owner"))?.cleanup.refusal,
 					).toMatchObject({ kind: "database_restored" });
-					// The guard did not follow the older database.
-					expect(await bucket.readGuard()).toMatchObject({ headSeq: 50 });
+					// The guard did not follow the other database, and the latch is in the bucket.
+					expect(await bucketGuard()).toMatchObject({
+						head_seq: 50,
+						head_id: written?.head_id,
+						latched_at: expect.any(Number),
+					});
 					expect(await env.R2_BUCKET.head(`blobs/${unused}`)).not.toBeNull();
 
 					// Another subject cannot accept the database. The owner can.
 					expect(await instance.acceptBlobGcDatabase("another")).toBeNull();
-					expect(await bucket.readGuard()).toMatchObject({ headSeq: 50 });
+					expect(await bucketGuard()).toMatchObject({ head_seq: 50 });
 					expect(await instance.acceptBlobGcDatabase("owner")).toMatchObject({
 						phase: "idle",
 					});
-					expect(await bucket.readGuard()).toMatchObject({ headSeq: 10 });
+					expect(await bucketGuard()).toMatchObject({
+						head_seq: 60,
+						latched_at: null,
+					});
 					expect(
 						(await instance.readStorageFacts("owner"))?.cleanup.refusal,
 					).toBeNull();
@@ -1202,6 +1231,179 @@ describe("Vault retention alarm lifecycle", () => {
 		} finally {
 			await env.R2_BUCKET.delete(`blobs/${unused}`);
 		}
+	});
+
+	it("keeps the refusal of a database for a new instance, and offers the owner action for a guard that does not decode", async () => {
+		for (const text of [
+			JSON.stringify({
+				version: 2,
+				epoch: "f".repeat(32),
+				head_seq: 900,
+				head_id: null,
+				latched_at: 5,
+				hold_all_until: null,
+				holds: {},
+			}),
+			"{not a guard",
+		]) {
+			await env.R2_BUCKET.put(BLOB_GC_GUARD_KEY, text);
+			const { stub, name } = configuredVault();
+			await runInDurableObject(stub, async (instance, state) => {
+				Reflect.set(instance, "env", automaticEnv(name));
+				seedCurrentFiles(state.storage, 1);
+				const kind = text.startsWith("{not")
+					? "guard_invalid"
+					: "database_restored";
+				expect(
+					(await instance.readStorageFacts("owner"))?.cleanup.refusal,
+				).toMatchObject({ kind });
+				expect(await instance.collectBlobGcBatch("owner")).toMatchObject({
+					phase: "idle",
+				});
+				expect(await instance.acceptBlobGcDatabase("owner")).toMatchObject({
+					phase: "idle",
+				});
+				expect(
+					(await instance.readStorageFacts("owner"))?.cleanup.refusal,
+				).toBeNull();
+				expect(await bucketGuard()).toMatchObject({ latched_at: null });
+			});
+		}
+	});
+
+	it("refuses each start and each next step without the second setting, and ends a run of the owner at the next alarm", async () => {
+		const { stub, name } = configuredVault();
+		const unused = await putBlob("a4".repeat(32), "unused");
+		try {
+			await runInDurableObject(stub, async (instance, state) => {
+				const confirmed = {
+					...env,
+					OWNER_SUBJECT: "owner",
+					VAULT_OBJECT_NAME: name,
+					BLOB_GC_SHARED_BUCKET_CONFIRMED: "yes",
+				};
+				Reflect.set(instance, "env", {
+					...confirmed,
+					BLOB_GC_SHARED_BUCKET_CONFIRMED: undefined,
+				});
+				seedCurrentFiles(state.storage, 1);
+				const bucket = Reflect.get(
+					Reflect.get(instance, "blobGcService") as object,
+					"objects",
+				) as BlobGcObjectStore;
+				const remove = vi.spyOn(bucket, "delete");
+				const clock = vi.spyOn(Date, "now");
+				try {
+					const start = expectedNextNightlyDeadline(FAR_START) + 2 * DAY_MS;
+					clock.mockReturnValue(start);
+					// The preview stays, and a start does nothing.
+					expect(await instance.previewBlobGc("owner")).toEqual({
+						count: 1,
+						bytes: 6,
+					});
+					for (const continueOnly of [false, true])
+						expect(
+							await instance.collectBlobGcBatch("owner", continueOnly, {
+								count: 1,
+								bytes: 6,
+							}),
+						).toMatchObject({ phase: "idle", marked_count: 0 });
+					expect(
+						(await instance.readStorageFacts("owner"))?.cleanup.automatic,
+					).toMatchObject({ confirmed: false });
+
+					// A run that the owner started with the setting. Then a deploy removes it.
+					Reflect.set(instance, "env", confirmed);
+					expect(await instance.collectBlobGcBatch("owner")).toMatchObject({
+						phase: "deleting",
+						marked_count: 1,
+					});
+					Reflect.set(instance, "env", {
+						...confirmed,
+						BLOB_GC_SHARED_BUCKET_CONFIRMED: "no",
+					});
+					expect(
+						await instance.collectBlobGcBatch("owner", true),
+					).toMatchObject({ phase: "deleting", marked_count: 1 });
+					await alarmAt(instance, state, clock, start + 60_000);
+					expect(await instance.readBlobGcStatus("owner")).toMatchObject({
+						phase: "idle",
+						marked_count: 0,
+					});
+					expect(remove).not.toHaveBeenCalled();
+				} finally {
+					clock.mockRestore();
+				}
+			});
+			expect(await env.R2_BUCKET.head(`blobs/${unused}`)).not.toBeNull();
+		} finally {
+			await env.R2_BUCKET.delete(`blobs/${unused}`);
+		}
+	});
+
+	it("refuses the upload of a held content before its bytes arrive, and lists the held contents for the owner", async () => {
+		const held = "c5".repeat(32);
+		const free = "c6".repeat(32);
+		// A delete request of an instance that ended: its hold is in the bucket and pending.
+		await env.R2_BUCKET.put(
+			BLOB_GC_GUARD_KEY,
+			JSON.stringify({
+				version: 2,
+				epoch: null,
+				head_seq: 0,
+				head_id: null,
+				latched_at: null,
+				hold_all_until: null,
+				holds: { [held]: { at: FAR_START - 60_000, pending: true } },
+			}),
+		);
+		const { stub, name } = configuredVault();
+		await runInDurableObject(stub, async (instance) => {
+			Reflect.set(instance, "env", automaticEnv(name));
+			const ticket = { ok: true, ticket: { id: "1".repeat(32) } };
+			const authorize = vi.fn(async () => ticket);
+			Reflect.set(instance, "mutationCoordinator", {
+				...(Reflect.get(instance, "mutationCoordinator") as object),
+				authorizeBlob: authorize,
+			});
+			Reflect.set(instance, "blobGuideGate", async () => ({ ok: true }));
+			const get = vi.spyOn(env.R2_BUCKET, "get");
+			const clock = vi.spyOn(Date, "now").mockReturnValue(FAR_START);
+			try {
+				/** Ask for the upload of the content `hash`. */
+				const upload = (hash: string) =>
+					instance.authorizeBlob(
+						{} as never,
+						{ op: "put", payload_hash: hash } as never,
+						"admission",
+						"rest",
+					);
+				expect(await upload(held)).toEqual({
+					ok: false,
+					failure: { kind: "blob_gc_in_progress", retry_after_seconds: 300 },
+				});
+				expect(await upload(free)).toBe(ticket);
+				expect(await upload(free)).toBe(ticket);
+				// The three uploads made one read of the guard object, and no write.
+				expect(
+					get.mock.calls.filter(([key]) => key === BLOB_GC_GUARD_KEY),
+				).toHaveLength(1);
+				expect((await bucketGuard())?.holds).toEqual({
+					[held]: { at: FAR_START - 60_000, pending: true },
+				});
+				// The hold ends 24 hours after the new instance found the request.
+				const cleanup = (await instance.readStorageFacts("owner"))?.cleanup;
+				expect(cleanup).toMatchObject({
+					held_count: 1,
+					held: [{ hash: held, release_at: FAR_START + DAY_MS }],
+				});
+				clock.mockReturnValue(FAR_START + DAY_MS);
+				expect(await upload(held)).toBe(ticket);
+			} finally {
+				clock.mockRestore();
+				get.mockRestore();
+			}
+		});
 	});
 
 	it("removes nothing from a storage with files when the vault has no file, at night and on a start of the owner", async () => {
@@ -1295,6 +1497,7 @@ describe("Vault retention alarm lifecycle", () => {
 				...env,
 				OWNER_SUBJECT: "owner",
 				VAULT_OBJECT_NAME: name,
+				BLOB_GC_SHARED_BUCKET_CONFIRMED: "yes",
 			});
 			const bucket = Reflect.get(
 				Reflect.get(instance, "blobGcService") as object,
@@ -1380,6 +1583,7 @@ describe("Vault retention alarm lifecycle", () => {
 				OWNER_SUBJECT: "owner",
 				VAULT_OBJECT_NAME: name,
 				BLOB_GC_AUTOMATIC: "on",
+				BLOB_GC_SHARED_BUCKET_CONFIRMED: "yes",
 			});
 			const bucket = Reflect.get(
 				Reflect.get(instance, "blobGcService") as object,
@@ -1430,10 +1634,6 @@ describe("Vault retention alarm lifecycle", () => {
 					marked_count: 0,
 				});
 				expect(remove).toHaveBeenCalledExactlyOnceWith([marked]);
-				// The first request can still arrive: the content stays refused for all time.
-				expect(
-					(await instance.readStorageFacts("owner"))?.cleanup.held_count,
-				).toBe(1);
 			} finally {
 				clock.mockRestore();
 			}
@@ -1454,6 +1654,7 @@ describe("Vault retention alarm lifecycle", () => {
 				stopped: null,
 				report: null,
 				refusal: null,
+				held: [],
 				held_count: 0,
 			});
 			expect(facts?.usage).toEqual({
@@ -1563,6 +1764,7 @@ describe("Vault retention alarm lifecycle", () => {
 				...env,
 				OWNER_SUBJECT: "owner",
 				VAULT_OBJECT_NAME: name,
+				BLOB_GC_SHARED_BUCKET_CONFIRMED: "yes",
 			});
 			// The cleanup that the owner saw ended before the request arrived.
 			expect(await instance.collectBlobGcBatch("owner", true)).toMatchObject({
