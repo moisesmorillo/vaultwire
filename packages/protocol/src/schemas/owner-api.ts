@@ -341,9 +341,12 @@ const answerExportBodies = exportBodySchemas(
 export const OwnerApiExportRunSchema = exactExportBodies.run;
 
 /**
- * What needs the attention of the owner in the exports. `stale` is true when the newest complete
- * export is older than `stale_after_hours`, or when none is complete and the Vault is older than
- * that. The bound is one interval of {@link EXPORT_SCHEDULE} and a margin of one hour: 4 hours.
+ * What needs the attention of the owner in the exports. `stale` is true when a slot of
+ * {@link EXPORT_SCHEDULE} started more than one hour ago, and the newest complete export is not
+ * newer than the slot before it. Without a complete export, the creation time of the Vault takes
+ * its place. `stale_after_hours` is the time from an export that started at its slot to that
+ * state: one interval and the margin of one hour, so 4 hours. An export that the owner started
+ * between two slots can keep the state quiet for up to one interval more.
  * `last_failed` is the run that ended
  * last, when it failed, and `null` when it is complete or no run ended. `failed_at` is the time
  * when the service recorded the failure. When a start failed and the service could not store a

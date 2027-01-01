@@ -43,7 +43,7 @@ End-to-end encryption; sync while iOS/iPadOS suspends Obsidian; automatic text m
 | Plan | Workers Paid accepted |
 | Legacy | Repo and git history restarted from scratch; worker `obsidian-bridge.mmorillo.dev`, bucket `obsidian-ai-bridge` and KV wiped; nothing migrated |
 | Conflict policy | **Option B**: the confirmed remote operation stands; pending local content is preserved as a conflict copy at a new path; nothing is resurrected automatically |
-| Backup destination | Hourly packed current-file snapshots in the dedicated `vaultwire-backups` R2 bucket. Infra deletes `backups/` objects after 15 days (§11) |
+| Backup destination | Packed current-file snapshots every 3 hours in the dedicated `vaultwire-backups` R2 bucket. Infra deletes `backups/` objects after 15 days (§11) |
 | Phase F4 | Kept: real vault on the Mac with iCloud still active, plugin only on the Mac, max two weeks, in *coexistence mode* (§7.10) |
 | Tracking | Vaultwire task notes in the owner's vault since 2026-12-12 (Backlog.md before that, kept in the `backlog-archive` tag); deferred items carry the label `deferred`; no milestones, no separate roadmap |
 | Agent instructions | One `AGENTS.md` at the repo root; no `CLAUDE.md`, Claude Code reads `AGENTS.md` natively |
@@ -978,7 +978,7 @@ The owner starts an export from `/owner/exports`. The server assigns a canonical
 
 ### 11.1.1 Owner list of runs
 
-`GET /owner/api/v1/exports?limit=` gives one page of runs in each state: in progress, complete, failed, and removed. A run in progress carries its file and byte progress from the stored ZIP cursor. A complete run is `removed` when it ended 15 days ago or earlier, because the lifecycle rule deleted its archive. The age decides, not a read of the bucket. A removed run has no download and stays in the list. `retained` counts only the complete runs whose archive remains. `attention` is stale when the newest complete export is older than 4 hours (`stale_after_hours`: one schedule interval of 3 hours and a margin of one hour for the export to end), or when none is complete and the Vault is older than that. It names the run that ended last when that run failed, with the time when the service recorded the failure. It also names a start that failed and left no row.
+`GET /owner/api/v1/exports?limit=` gives one page of runs in each state: in progress, complete, failed, and removed. A run in progress carries its file and byte progress from the stored ZIP cursor. A complete run is `removed` when it ended 15 days ago or earlier, because the lifecycle rule deleted its archive. The age decides, not a read of the bucket. A removed run has no download and stays in the list. `retained` counts only the complete runs whose archive remains. `attention` is stale by the schedule slots, not by the age of the newest export. The due slot is the last slot that started more than one hour ago: the hour is the margin for its export to end. The exports are stale when the newest complete export is not newer than the slot before the due slot. So a missed slot raises the attention one hour after its start, which is 4 hours (`stale_after_hours`) after the last export of a slot. An owner export between two slots makes the next slot skip while it runs. It counts for that slot, and the export of the following slot has its own hour to end. When no export is complete, the creation time of the Vault takes the place of the newest export. It names the run that ended last when that run failed, with the time when the service recorded the failure. It also names a start that failed and left no row.
 
 A failed run is in its page only, so the body has a bound. The progress counts the bytes of a file only while the cursor reads that file, so it never goes backward and never above the total.
 
@@ -1007,7 +1007,7 @@ The owner follows [Restore a packed baseline into a new local vault](packed-expo
 
 ### 11.5 Entry condition for F4 (R6)
 
-iCloud Drive remains the owner of the live vault through F4 and F5. Before the plugin touches the real vault, the owner keeps one dated copy of the vault outside iCloud, for example a zip in local storage. Hourly packed service snapshots provide an extra recovery copy.
+iCloud Drive remains the owner of the live vault through F4 and F5. Before the plugin touches the real vault, the owner keeps one dated copy of the vault outside iCloud, for example a zip in local storage. Packed service snapshots every 3 hours provide an extra recovery copy.
 
 The service holds one vault per host name (`idFromName(host)`), shared by every enrolled device and every test vault. While the real vault is enrolled, a test vault that publishes a file puts that file into the real vault on the next feed. During F4 and later phases, test vaults enrolled in the deployed service must not create, change, rename or delete service files. Live proofs that write through an enrolled test vault need a second service vault or must wait until the trial ends (observed 2026-11-05).
 
@@ -1174,7 +1174,7 @@ Bun workspaces; Hono; `@cloudflare/workers-oauth-provider`; `@modelcontextprotoc
 
 ## 16. Deferred (tracked as Vaultwire task notes, label `deferred`)
 
-Hourly current-file backups use the `vaultwire-backups` R2 bucket. The infra lifecycle rule retains `backups/` objects for 15 days and aborts incomplete multipart uploads after seven days. Worker code does not prune this bucket.
+Current-file backups every 3 hours use the `vaultwire-backups` R2 bucket. The infra lifecycle rule retains `backups/` objects for 15 days and aborts incomplete multipart uploads after seven days. Worker code does not prune this bucket.
 
 | Item | Why not now | Trigger to reopen | Seam preserved in v1 |
 | --- | --- | --- | --- |
@@ -1182,7 +1182,7 @@ Hourly current-file backups use the `vaultwire-backups` R2 bucket. The infra lif
 | WebSocket push from DO | 15–60 s polling is enough for one owner | Measured latency complaint or request cost > 50% of allowance | Feed is `seq`-based; push only says "new seq", pull unchanged |
 | Embeddings / semantic search | FTS covers the current vault | Agents miss notes by synonym in real use | `search_notes` returns `rev` and snippets; a second backend plugs behind it |
 | `.obsidian/` settings categories | Triggered 2026-11-06 because manual re-configuration became a daily cost | Device proof: device available and BRAT release plugin-v0.1.0 published. Current code target: 0.1.4, with no release authorization. | Implemented in §7.1. Consent and hydration duties stay device-local. The master switch defaults off. Guarded writes retain the documented unobserved-version race. Device proof remains open. |
-| Historical backup history | Packed baselines contain current files only | Owner requires retained revisions or service-side historical restore | Hourly current-file archives use `vaultwire-backups` for 15 days. Incomplete multipart uploads expire after seven days. Service-side import and historical export remain unbuilt. |
+| Historical backup history | Packed baselines contain current files only | Owner requires retained revisions or service-side historical restore | Current-file archives every 3 hours use `vaultwire-backups` for 15 days. Incomplete multipart uploads expire after seven days. Service-side import and historical export remain unbuilt. |
 | Windows / Linux | No device | A device exists | No Node/Electron APIs in the plugin |
 | E2E encryption | Would break server-side search and append | Owner requirement changes | None; would be a redesign |
 

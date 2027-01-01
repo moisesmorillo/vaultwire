@@ -635,16 +635,24 @@ describe("packed export attention", () => {
 		vault_created_at: null,
 		failed_attempt_at: null,
 	};
-	/** The stale bound: one schedule interval and its margin, in milliseconds. */
-	const bound = EXPORT_INTERVAL_MS + EXPORT_STALE_MARGIN_MS;
 	/** UTC text of the instant `age` milliseconds before now. */
 	const ago = (age: number) => new Date(now - age).toISOString();
 	/** UTC text of the instant `hours` hours before now. */
 	const before = (hours: number) => ago(hours * 3_600_000);
+	/** Say if the page `page` is stale at the UTC time `time`. */
+	const staleAt = (
+		page: Partial<
+			Record<
+				"latest_created_at" | "vault_created_at" | "oldest_started_at",
+				string
+			>
+		>,
+		time: string,
+	) => exportAttention({ ...empty, ...page }, Date.parse(time)).stale;
 
-	it("has a schedule interval of 3 hours and a stale bound of 4 hours", () => {
+	it("has a schedule interval of 3 hours and a margin of one hour", () => {
 		expect(EXPORT_INTERVAL_MS).toBe(3 * 3_600_000);
-		expect(bound).toBe(4 * 3_600_000);
+		expect(EXPORT_STALE_MARGIN_MS).toBe(3_600_000);
 	});
 
 	it("names a start that left no run when it is newer than each run that ended", () => {
@@ -665,65 +673,61 @@ describe("packed export attention", () => {
 		).toBeNull();
 	});
 
-	it("says that a Vault without a backup is stale when the Vault is older than the bound", () => {
-		expect(
-			exportAttention({ ...empty, vault_created_at: ago(bound) }, now).stale,
-		).toBe(false);
-		expect(
-			exportAttention({ ...empty, vault_created_at: ago(bound + 1) }, now)
-				.stale,
-		).toBe(true);
-	});
-
-	it("is quiet for a vault without a run and for a recent complete copy", () => {
+	it("is quiet for a vault without a run", () => {
 		expect(exportAttention(empty, now)).toEqual({
 			stale: false,
 			stale_after_hours: 4,
 			last_failed: null,
 		});
-		expect(
-			exportAttention({ ...empty, latest_created_at: ago(bound) }, now).stale,
-		).toBe(false);
 	});
 
-	it("says that the newest complete copy is older than the bound", () => {
-		expect(
-			exportAttention({ ...empty, latest_created_at: ago(bound + 1) }, now)
-				.stale,
-		).toBe(true);
+	it("says that a Vault without a backup is stale when the first slot after its creation passed with its margin", () => {
+		const page = { vault_created_at: "2026-11-07T00:00:00.000Z" };
+		expect(staleAt(page, "2026-11-07T04:00:00.000Z")).toBe(false);
+		expect(staleAt(page, "2026-11-07T04:00:00.001Z")).toBe(true);
 	});
 
-	it("says that no copy is complete when runs exist for more than the bound", () => {
-		expect(
-			exportAttention({ ...empty, oldest_started_at: ago(bound) }, now).stale,
-		).toBe(false);
-		expect(
-			exportAttention({ ...empty, oldest_started_at: ago(bound + 1) }, now)
-				.stale,
-		).toBe(true);
+	it("says that no copy is complete when the slot after the oldest run passed with its margin", () => {
+		const page = { oldest_started_at: "2026-11-07T00:00:00.000Z" };
+		expect(staleAt(page, "2026-11-07T04:00:00.000Z")).toBe(false);
+		expect(staleAt(page, "2026-11-07T04:00:00.001Z")).toBe(true);
 	});
 
 	it("raises no attention in the hours between two slots, and raises it when a slot passed with its margin", () => {
-		/** Say if the exports are stale at `time` when the newest complete one is of 00:00. */
-		const staleAt = (time: string) =>
-			exportAttention(
-				{ ...empty, latest_created_at: "2026-11-07T00:00:00.000Z" },
-				Date.parse(time),
-			).stale;
-		expect(staleAt("2026-11-07T01:00:00.000Z")).toBe(false);
-		expect(staleAt("2026-11-07T02:00:00.000Z")).toBe(false);
-		expect(staleAt("2026-11-07T03:00:00.000Z")).toBe(false);
+		const page = { latest_created_at: "2026-11-07T00:00:00.000Z" };
+		expect(staleAt(page, "2026-11-07T01:00:00.000Z")).toBe(false);
+		expect(staleAt(page, "2026-11-07T02:00:00.000Z")).toBe(false);
+		expect(staleAt(page, "2026-11-07T03:00:00.000Z")).toBe(false);
 		// The slot of 03:00 gave no complete backup. Its margin ends at 04:00.
-		expect(staleAt("2026-11-07T04:00:00.000Z")).toBe(false);
-		expect(staleAt("2026-11-07T04:00:00.001Z")).toBe(true);
-		expect(staleAt("2026-11-07T05:59:59.999Z")).toBe(true);
+		expect(staleAt(page, "2026-11-07T04:00:00.000Z")).toBe(false);
+		expect(staleAt(page, "2026-11-07T04:00:00.001Z")).toBe(true);
+		expect(staleAt(page, "2026-11-07T05:59:59.999Z")).toBe(true);
 		// The backup of 06:00 is complete: the attention ends.
 		expect(
-			exportAttention(
-				{ ...empty, latest_created_at: "2026-11-07T06:00:00.000Z" },
-				Date.parse("2026-11-07T06:05:00.000Z"),
-			).stale,
+			staleAt(
+				{ latest_created_at: "2026-11-07T06:00:00.000Z" },
+				"2026-11-07T06:05:00.000Z",
+			),
 		).toBe(false);
+	});
+
+	it("raises no attention while the backup of the next slot runs, after an owner backup made a slot skip", () => {
+		// The owner backup started at 02:11 and ended at 03:01, so the slot of 03:00 skipped.
+		const page = { latest_created_at: "2026-11-07T02:11:00.000Z" };
+		expect(staleAt(page, "2026-11-07T04:00:00.001Z")).toBe(false);
+		expect(staleAt(page, "2026-11-07T06:00:00.000Z")).toBe(false);
+		// 4 hours after 02:11. The backup of 06:00 runs until 06:50.
+		expect(staleAt(page, "2026-11-07T06:11:00.001Z")).toBe(false);
+		expect(staleAt(page, "2026-11-07T06:49:59.999Z")).toBe(false);
+		expect(
+			staleAt(
+				{ latest_created_at: "2026-11-07T06:00:00.000Z" },
+				"2026-11-07T06:50:00.000Z",
+			),
+		).toBe(false);
+		// The backup of 06:00 did not end in its margin: the attention is true.
+		expect(staleAt(page, "2026-11-07T07:00:00.000Z")).toBe(false);
+		expect(staleAt(page, "2026-11-07T07:00:00.001Z")).toBe(true);
 	});
 
 	it("names the last run when it failed, and not when it is complete", () => {
