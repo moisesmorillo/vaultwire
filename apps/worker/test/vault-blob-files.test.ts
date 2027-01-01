@@ -9,7 +9,11 @@ import { BlobGcService } from "@worker/application/blob-gc";
 import type { BlobStore } from "@worker/application/blobs";
 import { R2BlobStore } from "@worker/infrastructure/r2/blobs";
 import { SqliteBlobGcStore } from "@worker/infrastructure/sqlite/blob-gc";
-import { seedCurrentFiles } from "@worker/test-fixtures/blob-gc";
+import { SqliteTextStore } from "@worker/infrastructure/sqlite/text-files";
+import {
+	memoryGuardStore,
+	seedCurrentFiles,
+} from "@worker/test-fixtures/blob-gc";
 import {
 	captureTextStoreState,
 	seedLiveTextState,
@@ -458,8 +462,7 @@ describe("native blob publication", () => {
 		const objectStore = {
 			list: async () => ({ objects: [], cursor: null }),
 			delete: deleteObjects,
-			readGuard: async () => null,
-			writeGuard: async () => undefined,
+			...memoryGuardStore(),
 		};
 		await withTextStore(
 			async (fixture) => {
@@ -607,27 +610,40 @@ describe("native blob publication", () => {
 	});
 
 	it.each([
-		["before the bucket read", false],
-		["during the bucket read", true],
-	])(
-		"never publishes a content whose removal has an unknown result, held %s",
-		async (_name, late) => {
+		["before the bucket read", "before"],
+		["during the bucket read", "during"],
+		["and the guard cannot be read", "unreadable"],
+	] as const)(
+		"never publishes a content that the bucket guard holds, held %s",
+		async (_name, when) => {
 			const payload_hash = "9".repeat(64);
 			const capability = blobStore({ hash: payload_hash, size: 4 });
+			const head = vi.spyOn(capability, "head");
 			await withTextStore(
 				async (fixture) => {
-					/** Hold the content as a stalled delete request does. */
-					const hold = () =>
-						fixture.storage.sql.exec(
-							"INSERT INTO meta(key,value) VALUES (?, '1')",
-							`blob_gc_held:${payload_hash}`,
-						);
-					if (late)
-						capability.head = async () => {
-							hold();
+					let held = when === "before";
+					const ready = vi.fn(async () => {
+						if (when === "unreadable")
+							throw new Error("synthetic guard read failure");
+					});
+					// The database has no mark and no hold: only the guard state refuses.
+					const store = new SqliteTextStore(
+						fixture.storage,
+						fixture.coordinator,
+						{
+							now: () => 10_000,
+							blobStore: capability,
+							blobHolds: {
+								ready,
+								held: (hash) => held && hash === payload_hash,
+							},
+						},
+					);
+					if (when === "during")
+						head.mockImplementation(async () => {
+							held = true;
 							return { hash: payload_hash, size: 4 };
-						};
-					else hold();
+						});
 					const intent = {
 						op: "put" as const,
 						epoch: TEXT_FIXTURE_EPOCH,
@@ -636,7 +652,7 @@ describe("native blob publication", () => {
 						payload_hash,
 						size: 4,
 					};
-					const lease = await fixture.store.beginMutation(
+					const lease = await store.beginMutation(
 						TEXT_FIXTURE_CONTEXT,
 						intent,
 						"rest",
@@ -651,9 +667,8 @@ describe("native blob publication", () => {
 					);
 					if (!ticket.ok)
 						throw new Error(`Authorize failed: ${ticket.failure.kind}`);
-					// No mark exists and the generation did not change: only the hold refuses.
 					expect(
-						await fixture.store.commitBlob(
+						await store.commitBlob(
 							TEXT_FIXTURE_CONTEXT,
 							intent,
 							ticket.ticket.id,
@@ -661,8 +676,14 @@ describe("native blob publication", () => {
 						),
 					).toMatchObject({
 						ok: false,
-						failure: { kind: "blob_gc_in_progress", retry_after_seconds: 300 },
+						failure:
+							when === "unreadable"
+								? { kind: "blob_storage_unavailable", retry_after_seconds: 1 }
+								: { kind: "blob_gc_in_progress", retry_after_seconds: 300 },
 					});
+					expect(ready).toHaveBeenCalledOnce();
+					// A content that is held before the read costs no request to the bucket.
+					expect(head).toHaveBeenCalledTimes(when === "during" ? 1 : 0);
 					expect(
 						fixture.storage.sql.exec("SELECT path FROM files").toArray(),
 					).toEqual([]);

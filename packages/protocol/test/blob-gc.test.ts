@@ -73,6 +73,7 @@ describe("blob garbage collection contracts", () => {
 				count: 300,
 				listed: 300,
 			},
+			held: [],
 			held_count: 2,
 		};
 		expect(BlobGcCleanupSchema.parse(cleanup)).toEqual(cleanup);
@@ -84,11 +85,30 @@ describe("blob garbage collection contracts", () => {
 			stopped: null,
 			report: null,
 			refusal: null,
+			held: [],
 			held_count: 0,
 		};
 		expect(BlobGcCleanupSchema.parse(never)).toEqual(never);
-		// A refusal has one of the three kinds that the service gives.
-		for (const kind of ["too_many", "few_files", "database_restored"])
+		// The held contents have a hash and a release time. The count can be unknown.
+		const held = [{ hash: "a".repeat(64), release_at: 1_800_000_000_000 }];
+		expect(
+			BlobGcCleanupSchema.parse({ ...never, held, held_count: null }),
+		).toMatchObject({ held, held_count: null });
+		for (const bad of [
+			[{ hash: "A".repeat(64), release_at: 1 }],
+			[{ hash: "a".repeat(64) }],
+			Array.from({ length: 201 }, () => held[0]),
+		])
+			expect(
+				BlobGcCleanupSchema.safeParse({ ...never, held: bad }).success,
+			).toBe(false);
+		// A refusal has one of the four kinds that the service gives.
+		for (const kind of [
+			"too_many",
+			"few_files",
+			"database_restored",
+			"guard_invalid",
+		])
 			expect(
 				BlobGcCleanupSchema.safeParse({
 					...never,
@@ -182,6 +202,7 @@ describe("blob garbage collection contracts", () => {
 				stopped: null,
 				report: null,
 				refusal: null,
+				held: [],
 				held_count: 0,
 			},
 			usage: {

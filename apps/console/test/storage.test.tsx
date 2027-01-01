@@ -484,7 +484,7 @@ describe("storage screen", () => {
 		);
 		// The truth about the result: the refusal of this content does not end.
 		expect(dialog.textContent).toContain(
-			"Before the removal, the service checks again that nothing uses these files. The earlier request can still arrive later and remove a file with the same content. So the service refuses an upload with the same content as one of these files, and this refusal has no end.",
+			"Before the removal, the service checks again that nothing uses these files. The earlier request can still arrive later and remove a file with the same content. So the service refuses an upload with the same content as a file of that request, for 24 hours after the new removal request. The 24 hours are a margin and not a proof.",
 		);
 		expect(dialog.textContent).not.toMatch(
 			/uploads of this content work again/,
@@ -524,7 +524,7 @@ describe("storage screen", () => {
 			}),
 		});
 		expect(card().textContent).toContain(
-			"What to do: keep the attachment on your device. Obsidian cannot send it while the service refuses its content. One hour after the stop, this page lets you continue the cleanup. Then a new cleanup can start. The refusal of this content stays.",
+			"What to do: keep the attachment on your device. Obsidian sends it again by itself when the refusal ends. One hour after the stop, this page lets you continue the cleanup.",
 		);
 	});
 
@@ -576,7 +576,7 @@ describe("storage screen", () => {
 		expect(allByRole("button", "Run the next step now")).toHaveLength(0);
 		// The marks stay, so the service refuses the upload of the same content.
 		expect(main.textContent).toContain(
-			"From the stop, the service refuses the upload of an attachment that has the same content as one of the 12 files that the cleanup selected. This refusal has no end: the removal request that stopped can still arrive later, and it would remove the new upload. Other uploads work.",
+			"From the stop, the service refuses the upload of an attachment that has the same content as one of the 12 files that the cleanup selected. The removal request that stopped can still arrive later, and it would remove the new upload. For the files of that request, the refusal ends 24 hours after their last removal request. For the other files, it ends with the cleanup. Other uploads work.",
 		);
 	});
 
@@ -603,7 +603,7 @@ describe("storage screen", () => {
 			"It never selects a file that arrived less than 24 hours before. It selects a file only when it is not in your vault now, and no kept version and no running backup uses it. It makes this check again immediately before the removal. From the selection until the removal, the service refuses each new upload of the same content.",
 		);
 		expect(details).toContain(
-			"A cleanup removes nothing when it selects more than 500 files, or more than 25 files that are more than 1 of each 5 files in the storage. You can then start a cleanup here and confirm its numbers. An automatic cleanup removes 200 files in one night at most, and its first run only counts.",
+			"A cleanup removes nothing when it selects more than 500 files, or more than 25 files that are more than 1 of each 5 files in the storage. You can then start a cleanup here and confirm its numbers. The automatic cleanup removes 200 files in one day at most, and its first run only counts.",
 		);
 		expect(details).not.toContain("one time");
 	});
@@ -770,27 +770,61 @@ describe("storage screen", () => {
 		expect(byRole("meter", "Attachments")).toBeTruthy();
 	});
 
-	it("says that the automatic cleanup is blocked while the second setting is absent", async () => {
-		await mount("/owner/blob-gc", {
-			server: serverWith(
+	it.each([
+		["off", false],
+		["on", true],
+	])(
+		"blocks each cleanup while the second setting is absent, with the switch %s",
+		async (_name, enabled) => {
+			const server = serverWith(
 				view({
 					cleanup: {
-						automatic: { enabled: true, confirmed: false, next_at: null },
+						automatic: { enabled, confirmed: false, next_at: null },
 					},
 				}),
-			),
+			);
+			await mount("/owner/blob-gc", { server });
+			const notice = notices()[0];
+			expect(notices()).toHaveLength(1);
+			expect(notice?.textContent).toBe(
+				"The cleanup is blocked. The service has no confirmation that only this vault keeps files in this storage. A cleanup removes each file that this vault does not use, also a file that only another vault or an earlier copy of this vault uses. You must make this decision: compare or copy those files first, or accept their loss. Until then, no cleanup starts or continues, by you or by the service. Details has the name of the setting.",
+			);
+			expect(notice?.textContent).not.toMatch(JARGON);
+			const details = document.querySelector("main details")?.textContent ?? "";
+			expect(details).toContain(
+				"Blocked. The setting BLOB_GC_SHARED_BUCKET_CONFIRMED of the service is not “yes”. No cleanup runs.",
+			);
+			// The count stays, and the screen has no action that starts or continues a cleanup.
+			expect(byRole("heading", "128.5 MB to free", card())).toBeTruthy();
+			expect(allByRole("button", "Free space")).toHaveLength(0);
+			expect(card().textContent).not.toContain("next run");
+			expect(server.changes).toEqual([]);
+		},
+	);
+
+	it("offers no next step and no continue action for an active cleanup while the second setting is absent", async () => {
+		const blocked = view({
+			cleanup: {
+				automatic: { enabled: false, confirmed: false, next_at: null },
+			},
+		}).cleanup;
+		await mount("/owner/blob-gc", {
+			server: serverWith({ ...REMOVING, cleanup: blocked }),
 		});
-		const notice = notices()[0];
+		expect(allByRole("button", "Run the next step now")).toHaveLength(0);
+		document.body.innerHTML = "";
+		await mount("/owner/blob-gc", {
+			server: serverWith({
+				...REMOVING,
+				status: { ...REMOVING.status, delete_state: "unknown" },
+				cleanup: blocked
+					? { ...blocked, stopped: { continue_at: NOW - 1 } }
+					: blocked,
+			}),
+		});
+		expect(byRole("heading", "Cleanup stopped", card())).toBeTruthy();
+		expect(allByRole("button", "Continue the cleanup")).toHaveLength(0);
 		expect(notices()).toHaveLength(1);
-		expect(notice?.textContent).toBe(
-			"The automatic cleanup is blocked. Its switch is on, but the service has no confirmation that only this vault keeps files in this storage. A file that only another vault uses, or an earlier copy of this vault, has no protection from a cleanup. The service starts no cleanup by itself. Details has the name of the setting.",
-		);
-		expect(notice?.textContent).not.toMatch(JARGON);
-		const details = document.querySelector("main details")?.textContent ?? "";
-		expect(details).toContain(
-			"Blocked. The setting BLOB_GC_SHARED_BUCKET_CONFIRMED of the service is not “yes”.",
-		);
-		expect(card().textContent).not.toContain("next run");
 	});
 
 	it("shows no blocking notice while the switch is off, and none with the two settings", async () => {
@@ -896,7 +930,7 @@ describe("storage screen", () => {
 		await mount("/owner/blob-gc", { server });
 		const notice = notices()[0];
 		expect(notice?.textContent).toContain(
-			"The cleanup is blocked. The database of the service is older than the one that an earlier cleanup read, or it is another database. This occurs after a restore of the database. To this database, a file that arrived after its time looks unused. No cleanup, automatic or yours, removes a file until you accept this database.",
+			"The cleanup is blocked. The database of the service is not the one that an earlier cleanup read: it is older, or it has other changes, or it is another database. This occurs after a restore of the database. To this database, a file that arrived after its time looks unused. Until you accept this database, no cleanup removes a file, and no refusal of a content ends.",
 		);
 		// The start is refused by the service, so the card offers none.
 		expect(allByRole("button", "Free space")).toHaveLength(0);
@@ -932,15 +966,84 @@ describe("storage screen", () => {
 		expect(byRole("status").textContent).toBe("");
 	});
 
-	it("gives the count of the contents that the service refuses with no end", async () => {
+	it("lists the contents that the service refuses, with the time at which each refusal ends", async () => {
 		await mount("/owner/blob-gc", {
-			server: serverWith(view({ cleanup: { held_count: 12 } })),
+			server: serverWith(
+				view({
+					cleanup: {
+						held_count: 12,
+						held: [
+							{ hash: `${"ab12".repeat(16)}`, release_at: NOW + 3_600_000 },
+							{ hash: `${"cd34".repeat(16)}`, release_at: NOW + 7_200_000 },
+						],
+					},
+				}),
+			),
 		});
-		const details = document.querySelector("main details")?.textContent ?? "";
-		expect(details).toContain("Contents that the service refuses12");
-		expect(details).toContain(
-			"The service refuses an upload with the same content as a file whose removal has an unknown result. A late removal request could remove that upload. The refusal has no end, and this page has no action that ends it.",
+		const details = document.querySelector("main details");
+		expect(details?.textContent).toContain(
+			"Contents that the service refuses12",
 		);
+		expect(details?.textContent).toContain(
+			"The service refuses an upload with the same content as a file whose removal request has an unknown result. A late removal request could remove that upload. The refusal of a content ends 24 hours after its last removal request, and not while a cleanup still selects that content. The 24 hours are a margin: the storage gives no time limit for a late request.",
+		);
+		const list = details?.querySelector("details");
+		expect(list?.hasAttribute("open")).toBe(false);
+		expect(list?.querySelector("summary")?.textContent).toBe(
+			"Show the refused contents",
+		);
+		expect(
+			Array.from(
+				list?.querySelectorAll("li") ?? [],
+				(item) => item.textContent,
+			),
+		).toEqual([
+			"Content ab12ab12ab12: the refusal ends in 1 hour at the earliest.",
+			"Content cd34cd34cd34: the refusal ends in 2 hours at the earliest.",
+		]);
+		// The list has the first contents only, and it says so.
+		expect(list?.textContent).toContain("The list shows 2 of 12 contents.");
+	});
+
+	it("shows no list without a refused content, and says when the count is not known", async () => {
+		await mount("/owner/blob-gc");
+		const details = document.querySelector("main details");
+		expect(details?.textContent).toContain(
+			"Contents that the service refuses0",
+		);
+		expect(details?.querySelector("details")).toBeNull();
+		document.body.innerHTML = "";
+		await mount("/owner/blob-gc", {
+			server: serverWith(view({ cleanup: { held_count: null } })),
+		});
+		expect(document.querySelector("main details")?.textContent).toContain(
+			"Contents that the service refusesUnknown",
+		);
+	});
+
+	it("blocks the cleanup on a damaged safety record, and says that the repair stops attachment uploads for 24 hours", async () => {
+		const damaged = view({
+			cleanup: {
+				refusal: { kind: "guard_invalid", at: NOW, count: 0, listed: 0 },
+			},
+		});
+		const server = serverWith(damaged);
+		server.onChange("/blob-gc", damaged.status);
+		await mount("/owner/blob-gc", { server });
+		const notice = notices()[0];
+		expect(notice?.textContent).toContain(
+			"The cleanup is blocked, and the service refuses each upload of an attachment. The safety record of the cleanup in the storage is damaged. So the service does not know which contents a late removal request can still remove. Your notes sync as before.",
+		);
+		expect(allByRole("button", "Free space")).toHaveLength(0);
+		await click(byRole("button", "Use this database", notice));
+		const dialog = byRole("dialog", "Use this database for the cleanup?");
+		expect(dialog.textContent).toContain(
+			"The service writes a new safety record for this database. It cannot know the contents that the damaged record protected. So it refuses each upload of an attachment for 24 hours from now.",
+		);
+		await click(byRole("button", "Use this database", dialog));
+		expect(server.changes).toEqual([
+			{ path: "/blob-gc", body: { accept_database: true } },
+		]);
 	});
 
 	it("shows each new text in Spanish", async () => {
@@ -950,6 +1053,8 @@ describe("storage screen", () => {
 				view({
 					cleanup: {
 						automatic: { enabled: true, confirmed: false, next_at: null },
+						held_count: 1,
+						held: [{ hash: "ab12".repeat(16), release_at: NOW + 3_600_000 }],
 						refusal: {
 							kind: "database_restored",
 							at: NOW - 3_600_000,
@@ -962,8 +1067,13 @@ describe("storage screen", () => {
 		});
 		const texts = notices().map((notice) => notice.textContent ?? "");
 		expect(texts[0]).toContain("La limpieza está bloqueada.");
-		expect(texts[1]).toContain("La limpieza automática está bloqueada.");
+		expect(texts[1]).toContain(
+			"La limpieza está bloqueada. El servicio no tiene la confirmación",
+		);
 		expect(byRole("button", "Usar esta base de datos")).toBeTruthy();
+		expect(document.querySelector("main details details li")?.textContent).toBe(
+			"Contenido ab12ab12ab12: el rechazo termina dentro de 1 hora como pronto.",
+		);
 	});
 
 	it("shows each text in Spanish", async () => {
