@@ -402,7 +402,7 @@ describe("blob cleanup guard", () => {
 		clock.now = START + 1_000;
 		await guard.beforeDelete([A]);
 		expect(storedGuard(store).holds).toEqual({
-			[A]: { at: START + 1_000, pending: false },
+			[A]: { at: START + 1_000, pending: true, earlier: true },
 		});
 		await guard.afterDelete([A], true);
 		expect(storedGuard(store).holds).toEqual({
@@ -494,5 +494,99 @@ describe("blob cleanup guard", () => {
 		clock.now = START + BLOB_GC_HOLD_MS;
 		expect(guard.facts()).toMatchObject({ full: false, holdAllUntil: null });
 		expect(await guard.check(position, rows({ 5: "id-5" }))).toBe(true);
+	});
+
+	it("counts the 24 hours from the restart when a retry rejects and the bucket does not store that result", async () => {
+		const store = memoryGuardStore(
+			stateAt(5, null, {
+				holds: { [A]: { at: START - 5_000, pending: false } },
+			}),
+		);
+		const { guard, clock } = guardOver(store);
+		// The retry starts. Its hold says that a request is in flight, and that an earlier one
+		// has no stored success.
+		await guard.beforeDelete([A]);
+		expect(storedGuard(store).holds).toEqual({
+			[A]: { at: START, pending: true, earlier: true },
+		});
+		// It rejects 20 seconds later, and the bucket does not store that result.
+		clock.now = START + 20_000;
+		store.fail(true);
+		await expect(guard.afterDelete([A], false)).rejects.toThrow();
+		store.fail(false);
+		// A new instance counts from its own time, which is after the rejection.
+		const later = guardOver(store);
+		later.clock.now = START + 30_000;
+		await later.guard.ready();
+		expect(storedGuard(store).holds).toEqual({
+			[A]: { at: START + 30_000, pending: false },
+		});
+		later.clock.now = START + BLOB_GC_HOLD_MS + 20_000;
+		expect(later.guard.held(A)).toBe(true);
+		later.clock.now = START + 30_000 + BLOB_GC_HOLD_MS;
+		expect(later.guard.held(A)).toBe(false);
+	});
+
+	it("keeps a retry that succeeded held by time, from the time of its request", async () => {
+		const store = memoryGuardStore(
+			stateAt(5, null, {
+				holds: { [A]: { at: START - 5_000, pending: false } },
+			}),
+		);
+		const { guard } = guardOver(store);
+		await guard.beforeDelete([A]);
+		await guard.afterDelete([A], true);
+		expect(storedGuard(store).holds).toEqual({
+			[A]: { at: START, pending: false },
+		});
+	});
+
+	it("does not remove the new hold of another instance when it holds an ended hold of the same content", async () => {
+		const store = memoryGuardStore(
+			stateAt(5, null, { holds: { [A]: { at: START, pending: false } } }),
+		);
+		const first = guardOver(store);
+		await first.guard.ready();
+		// The hold ended. Another instance removes it and starts a new delete of the content.
+		const other = guardOver(store);
+		other.clock.now = START + 2 * BLOB_GC_HOLD_MS;
+		await other.guard.beforeDelete([A]);
+		expect(storedGuard(store).holds).toEqual({
+			[A]: { at: START + 2 * BLOB_GC_HOLD_MS, pending: true },
+		});
+		// The first instance reads again. It must not use the time of its ended hold.
+		first.clock.now = START + 2 * BLOB_GC_HOLD_MS + BLOB_GC_GUARD_MAX_AGE_MS;
+		await first.guard.ready();
+		expect(first.guard.held(A)).toBe(true);
+		expect(storedGuard(store).holds).toEqual({
+			[A]: { at: first.clock.now, pending: false },
+		});
+	});
+
+	it("makes the hold again when a delete rejects and the bucket has no hold for its content", async () => {
+		const store = memoryGuardStore(stateAt(5, null));
+		const { guard, clock } = guardOver(store);
+		await guard.beforeDelete([A]);
+		// Another writer stored a state without the hold.
+		const read = await store.readGuard();
+		if (read.kind !== "state") throw new Error("The guard must decode");
+		await store.writeGuard({ ...read.state, holds: {} }, read.version);
+		clock.now = START + 1_000;
+		await guard.afterDelete([A], false);
+		expect(storedGuard(store).holds).toEqual({
+			[A]: { at: START + 1_000, pending: false },
+		});
+	});
+
+	it("ends a guard read that does not answer in the fixed time as a failed read, and reads again at the next use", async () => {
+		const store = memoryGuardStore(stateAt(5, null));
+		const read = store.readGuard.bind(store);
+		store.readGuard = () => new Promise(() => {});
+		const guard = new BlobGcGuard(store, () => START, 20);
+		await expect(guard.ready()).rejects.toThrow("did not answer");
+		expect(guard.held(A)).toBe(true);
+		store.readGuard = read;
+		await guard.ready();
+		expect(guard.held(A)).toBe(false);
 	});
 });
