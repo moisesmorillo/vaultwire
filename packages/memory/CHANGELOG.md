@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.1](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-memory-v0.5.0...vaultwire-memory-v0.5.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** bump @modelcontextprotocol/server from 2.4.0 to 2.6.0 ([#409](https://github.com/moisesmorillo/vaultwire/issues/409)) ([3810d0b](https://github.com/moisesmorillo/vaultwire/commit/3810d0bf3f63e1472d0df53755eeacc01ae0eb6c))
+* **deps:** bump zod from 4.1.5 to 4.6.7 ([#408](https://github.com/moisesmorillo/vaultwire/issues/408)) ([970b277](https://github.com/moisesmorillo/vaultwire/commit/970b27732b6023b282c65b47879581b31e7e2b6e))
+
 ## [0.5.0](https://github.com/moisesmorillo/vaultwire/compare/vaultwire-memory-v0.4.0...vaultwire-memory-v0.5.0) (2026-12-28)
 
 
