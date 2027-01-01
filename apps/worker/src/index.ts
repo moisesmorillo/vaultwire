@@ -249,6 +249,7 @@ function resolveBlobGc(
 		preview: async (...args) => await stub.previewBlobGc(...args),
 		status: async (...args) => await stub.readBlobGcStatus(...args),
 		collect: async (...args) => await stub.collectBlobGcBatch(...args),
+		accept: async (...args) => await stub.acceptBlobGcDatabase(...args),
 		facts: async (...args) => await stub.readStorageFacts(...args),
 	};
 }

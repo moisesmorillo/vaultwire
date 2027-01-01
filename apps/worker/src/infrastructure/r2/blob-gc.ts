@@ -1,7 +1,15 @@
 import type {
 	BlobGcListedObject,
 	BlobGcObjectStore,
+	BlobGcPosition,
 } from "@worker/application/blob-gc";
+
+/**
+ * Key of the one object that holds the rollback guard of the cleanup. It is outside the
+ * `blobs/` prefix, so no inventory lists it and no cleanup deletes it. A restore of the
+ * database does not change it.
+ */
+export const BLOB_GC_GUARD_KEY = "service/cleanup-guard.json";
 
 /** Maximum keys returned by one R2 inventory request. */
 const R2_BLOB_GC_PAGE_SIZE = 1_000;
@@ -56,5 +64,33 @@ export class R2BlobGcStore implements BlobGcObjectStore {
 		)
 			throw new Error("Invalid blob garbage-collection delete batch");
 		await this.bucket.delete(hashes.map((hash) => `blobs/${hash}`));
+	}
+
+	/**
+	 * Read the rollback guard from {@link BLOB_GC_GUARD_KEY}. `null` when the object is absent.
+	 * @throws When the object does not hold an epoch and a head sequence.
+	 */
+	async readGuard(): Promise<BlobGcPosition | null> {
+		const object = await this.bucket.get(BLOB_GC_GUARD_KEY);
+		if (object === null) return null;
+		const parsed: unknown = JSON.parse(await object.text());
+		const { epoch, head_seq } = (parsed ?? {}) as Record<string, unknown>;
+		if (
+			typeof epoch !== "string" ||
+			!/^[0-9a-f]{32}$/.test(epoch) ||
+			typeof head_seq !== "number" ||
+			!Number.isSafeInteger(head_seq) ||
+			head_seq < 0
+		)
+			throw new Error("Invalid blob cleanup rollback guard");
+		return { epoch, headSeq: head_seq };
+	}
+
+	/** Write the rollback guard to {@link BLOB_GC_GUARD_KEY}. */
+	async writeGuard(position: BlobGcPosition): Promise<void> {
+		await this.bucket.put(
+			BLOB_GC_GUARD_KEY,
+			JSON.stringify({ epoch: position.epoch, head_seq: position.headSeq }),
+		);
 	}
 }

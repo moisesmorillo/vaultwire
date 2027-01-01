@@ -141,13 +141,24 @@ export const OwnerApiRenameRequestSchema = z
 export const OwnerApiEmptyRequestSchema = z.object({}).strict();
 
 /**
- * Body of `POST /blob-gc`. Without a member, the request starts a cleanup when none is active,
- * and else runs the next step. With `continue: true`, it only runs the next step of an active
- * cleanup and never starts one: when the cleanup that the owner saw is over, nothing changes.
+ * Body of `POST /blob-gc`. It has one member at most.
+ *
+ * - Without a member, the request starts a cleanup when none is active, and else runs the next
+ *   step.
+ * - `continue: true` only runs the next step of an active cleanup and never starts one: when
+ *   the cleanup that the owner saw is over, nothing changes.
+ * - `confirm` starts a cleanup as the empty body does, and carries the count and the size of
+ *   the unused files that the owner read and confirmed. The service removes more files than
+ *   its safety limit only when the files that the run selects have exactly these numbers.
+ * - `accept_database: true` starts nothing. It tells the service that the owner accepts the
+ *   current database after the service found it older than the one of an earlier cleanup.
  */
-export const OwnerApiBlobGcRequestSchema = z
-	.object({ continue: z.literal(true).optional() })
-	.strict();
+export const OwnerApiBlobGcRequestSchema = z.union([
+	z.object({}).strict(),
+	z.object({ continue: z.literal(true) }).strict(),
+	z.object({ confirm: BlobGcPreviewSchema }).strict(),
+	z.object({ accept_database: z.literal(true) }).strict(),
+]);
 
 /**
  * Body of `POST /clients/:clientId/revoke` and `POST /clients/:clientId/remove`. `generation` is
@@ -396,12 +407,14 @@ export const OwnerApiExportStartedAnswerSchema = answerExportBodies.started;
 
 /**
  * Body of `GET /blob-gc`: the dry-run inventory and the durable state of the collection.
+ * `preview` is `null` when the service could not list the files now: the state and the facts
+ * come without it, so the owner keeps the recovery actions.
  * `cleanup` and `usage` are present when the service can give them: the facts of the active
  * and of the last cleanup, and what uses the storage.
  */
 export const OwnerApiBlobGcSchema = z
 	.object({
-		preview: BlobGcPreviewSchema,
+		preview: BlobGcPreviewSchema.nullable(),
 		status: BlobGcStatusSchema,
 		cleanup: BlobGcCleanupSchema.optional(),
 		usage: StorageUsageSchema.optional(),

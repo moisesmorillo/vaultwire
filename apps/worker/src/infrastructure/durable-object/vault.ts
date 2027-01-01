@@ -642,11 +642,26 @@ export class Vault extends DurableObject<Env> {
 	}
 
 	/**
-	 * Tell if the deployment lets the service start a cleanup by itself: the Worker variable
-	 * `BLOB_GC_AUTOMATIC` equals `"on"`. Any other value, or absence, means off.
+	 * Tell if the deployment has the switch of the automatic cleanup on: the Worker variable
+	 * `BLOB_GC_AUTOMATIC` equals `"on"`. Any other value, or absence, means off. The switch
+	 * alone starts nothing ({@link automaticBlobGcAllowed}).
 	 */
 	private automaticBlobGcEnabled(): boolean {
 		return this.env.BLOB_GC_AUTOMATIC === "on";
+	}
+
+	/**
+	 * Tell if the deployment confirms that no other vault and no earlier `Vault` object keeps
+	 * files in the blob bucket: `BLOB_GC_SHARED_BUCKET_CONFIRMED` equals `"yes"`. This object
+	 * knows only its own references, so it cannot check that itself.
+	 */
+	private sharedBucketConfirmed(): boolean {
+		return this.env.BLOB_GC_SHARED_BUCKET_CONFIRMED === "yes";
+	}
+
+	/** Tell if the service may start a cleanup by itself: the switch and the confirmation. */
+	private automaticBlobGcAllowed(): boolean {
+		return this.automaticBlobGcEnabled() && this.sharedBucketConfirmed();
 	}
 
 	/**
@@ -656,8 +671,11 @@ export class Vault extends DurableObject<Env> {
 	 * An object that is not the configured one does nothing and gives `null`. It logs the
 	 * refusal only when it holds a run, so an idle object stays quiet. In the configured object:
 	 *
-	 * 1. The switch is read first. While it is on, the automatic cleanup starts when its planned
-	 *    time came. While it is off, the planned time is removed and nothing starts.
+	 * 1. The two settings are read first. While both allow it, the automatic cleanup starts when
+	 *    its planned time came. Else the planned time is removed, nothing starts, and an
+	 *    automatic run that is active ends before its next step, with no more removal.
+	 *    While no run is active, the rollback guard follows the database
+	 *    (`BlobGcService.observeDatabase`).
 	 * 2. A run with an open or unknown delete state gets no batch.
 	 * 3. After a failed step, the batch waits for the retry time of the store. At the retry
 	 *    limit the alarm stops its tries: the result is `null`.
@@ -670,10 +688,11 @@ export class Vault extends DurableObject<Env> {
 				console.warn(BLOB_GC_REFUSED_LOG);
 			return null;
 		}
-		if (this.automaticBlobGcEnabled())
+		if (this.automaticBlobGcAllowed())
 			await this.blobGcStore.startAutomatic(now, nextRetentionNightly(now));
-		else await this.blobGcStore.clearAutomaticPlan();
+		else await this.blobGcStore.stopAutomatic();
 		const before = await this.blobGcService.status();
+		if (before.phase === "idle") await this.blobGcService.observeDatabase();
 		if (before.phase === "idle" || before.delete_state !== "idle") return null;
 		const waiting = await this.blobGcStore.retry();
 		if (waiting !== null && (waiting.next_at === null || now < waiting.next_at))
@@ -718,10 +737,14 @@ export class Vault extends DurableObject<Env> {
 	 * With `continueOnly`, the request never starts a run: it advances an active run by one
 	 * batch, and when no run is active it changes nothing and gives the idle status. So a
 	 * request for the next step of a run that ended in the meantime removes nothing.
+	 *
+	 * `confirm` holds the count and the bytes of the unused files that the owner confirmed. A
+	 * run that selects more than the safety limit removes files only with the exact numbers.
 	 */
 	async collectBlobGcBatch(
 		ownerSubject: string,
 		continueOnly = false,
+		confirm?: BlobGcPreview,
 	): Promise<BlobGcStatus | null> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
@@ -730,7 +753,7 @@ export class Vault extends DurableObject<Env> {
 		await this.blobGcStore.releaseUnknownClaim(Date.now());
 		const status = continueOnly
 			? await this.blobGcService.collectBatch()
-			: await this.blobGcService.startBatch();
+			: await this.blobGcService.startBatch(confirm);
 		if (status.phase !== "idle" && status.delete_state === "idle") {
 			const retry = await this.blobGcStore.retry();
 			if (retry === null)
@@ -741,6 +764,20 @@ export class Vault extends DurableObject<Env> {
 				);
 		}
 		return status;
+	}
+
+	/**
+	 * Accept the current database for the cleanup on a request of the owner, after the rollback
+	 * guard refused it. It moves the guard to the current database and starts no run. `null` for
+	 * another subject and in an object that is not the configured one.
+	 */
+	async acceptBlobGcDatabase(
+		ownerSubject: string,
+	): Promise<BlobGcStatus | null> {
+		if (!this.isConfiguredOwner(ownerSubject)) return null;
+		await this.initialization;
+		if (!this.blobGcAllowed()) return null;
+		return this.blobGcService.acceptDatabase();
 	}
 
 	/**
@@ -755,7 +792,10 @@ export class Vault extends DurableObject<Env> {
 		if (!this.isConfiguredOwner(ownerSubject)) return null;
 		await this.initialization;
 		return {
-			cleanup: await this.blobGcStore.cleanup(this.automaticBlobGcEnabled()),
+			cleanup: await this.blobGcStore.cleanup(
+				this.automaticBlobGcEnabled(),
+				this.sharedBucketConfirmed(),
+			),
 			usage: this.storageUse(Date.now()),
 		};
 	}

@@ -1,14 +1,23 @@
 import {
+	BLOB_GC_LIMITS,
 	type BlobGcCleanup,
+	BlobGcCleanupSchema,
 	type BlobGcCleanupTotals,
 	BlobGcCleanupTotalsSchema,
+	type BlobGcPreview,
+	BlobGcPreviewSchema,
 	type BlobGcStatus,
 } from "@vaultwire/protocol";
 import type {
 	BlobGcObject,
+	BlobGcPosition,
 	BlobGcRepository,
 } from "@worker/application/blob-gc";
 import type { VaultTransaction } from "@worker/infrastructure/sqlite/admission";
+import {
+	countHeldBlobs,
+	holdBlobs,
+} from "@worker/infrastructure/sqlite/blob-gc-held";
 import { isBlobGcRunId } from "@worker/infrastructure/sqlite/blob-gc-id";
 import {
 	blobGc,
@@ -63,6 +72,32 @@ const BLOB_GC_RETRY_MAX_MS = 3_600_000;
  */
 export const BLOB_GC_UNKNOWN_WAIT_MS = 3_600_000;
 
+/**
+ * Largest count of files that a run removes without the exact numbers that the owner confirmed.
+ * An automatic run that selects more removes nothing.
+ */
+export const BLOB_GC_MAX_COUNT = BLOB_GC_LIMITS.maxCount;
+/**
+ * A run that selects more than one file in this count of listed files, which is 20 percent,
+ * needs the exact numbers that the owner confirmed.
+ */
+const BLOB_GC_MAX_SHARE_DIVISOR = BLOB_GC_LIMITS.shareDivisor;
+/** Count of selected files up to which the share rule does not apply, for a small storage. */
+const BLOB_GC_SHARE_FLOOR = BLOB_GC_LIMITS.shareFloor;
+/** Largest count of files that one automatic run removes. The next night removes the next ones. */
+export const BLOB_GC_NIGHT_CAP = BLOB_GC_LIMITS.nightCap;
+/**
+ * Count of listed files for each current file of the vault above which no run removes a file.
+ * A vault with no current file, or with almost none, beside a storage with many files is the
+ * sign of a Vault object that reads the wrong database.
+ */
+const BLOB_GC_LISTED_PER_FILE = 100;
+
+/** The report of the first automatic run, as the cleanup facts give it. */
+type BlobGcReport = NonNullable<BlobGcCleanup["report"]>;
+/** The refusal of the last run, as the cleanup facts give it. */
+type BlobGcRefusal = NonNullable<BlobGcCleanup["refusal"]>;
+
 /** Control state of the cleanup apart from the run state. Each time is in Unix milliseconds. */
 interface BlobGcControl {
 	/** Time of the next automatic start, or `null` when none is planned. */
@@ -75,6 +110,22 @@ interface BlobGcControl {
 	retry_at: number | null;
 	/** Time at which an object start found the delete state `unknown`, or `null`. */
 	unknown_since: number | null;
+	/** `true` from the first plan until the first automatic run, which only reports, ended. */
+	report_due: boolean;
+	/** `true` while the active run only reports: it writes no mark and removes nothing. */
+	run_report: boolean;
+	/** Count of the files that the active run listed so far, new ones included. */
+	listed: number;
+	/** Count of the files that the active run found without a reference so far. */
+	candidates: number;
+	/** Bytes of the files that the active run found without a reference so far. */
+	candidate_bytes: number;
+	/** The numbers that the owner confirmed for the active run, or `null`. */
+	confirm: BlobGcPreview | null;
+	/** Result of the first automatic run after the switch came on, or `null`. */
+	report: BlobGcReport | null;
+	/** Refusal of the last run, or `null`. */
+	refusal: BlobGcRefusal | null;
 }
 
 /** The control state of a vault that recorded none. */
@@ -84,6 +135,14 @@ const NO_CONTROL: BlobGcControl = Object.freeze({
 	failures: 0,
 	retry_at: null,
 	unknown_since: null,
+	report_due: false,
+	run_report: false,
+	listed: 0,
+	candidates: 0,
+	candidate_bytes: 0,
+	confirm: null,
+	report: null,
+	refusal: null,
 });
 
 /** Persists marked blob hashes and derives reachability from authoritative reference owners. */
@@ -125,11 +184,13 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 
 	/**
 	 * Start a confirmed inventory with a new identity and zero freed totals when no earlier run
-	 * remains active. While another run is active it changes nothing.
+	 * remains active. While another run is active it changes nothing. `confirm` holds the count
+	 * and the bytes of the unused files that the owner read and confirmed: only with the exact
+	 * numbers does the run remove more than its safety limit ({@link markAndAdvance}).
 	 */
-	async start(): Promise<void> {
+	async start(confirm?: BlobGcPreview): Promise<void> {
 		this.db.transaction((tx) => {
-			startRun(tx, false);
+			startRun(tx, { automatic: false, report: false, confirm });
 		});
 	}
 
@@ -139,32 +200,101 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 * the automatic cleanup.
 	 *
 	 * - No planned time: it stores `nextAt` and starts nothing. So the first enabled alarm, and
-	 *   the first one after the switch was off, only plans.
+	 *   the first one after the switch was off, only plans. It also makes the first run a report
+	 *   run.
 	 * - `now` before the planned time: it changes nothing.
-	 * - Planned time came: it stores `nextAt`. It starts a run only when no run is active.
+	 * - Planned time came: it stores `nextAt`. It starts a run only when no run is active. The
+	 *   first run after a first plan only reports: it writes no mark and removes nothing.
 	 */
 	async startAutomatic(now: number, nextAt: number): Promise<boolean> {
 		return this.db.transaction((tx) => {
 			const control = readControl(tx);
 			if (control.next_at === null) {
-				writeControl(tx, { ...control, next_at: nextAt });
+				writeControl(tx, {
+					...control,
+					next_at: nextAt,
+					report_due: true,
+					report: null,
+				});
 				return false;
 			}
 			if (now < control.next_at) return false;
 			writeControl(tx, { ...control, next_at: nextAt });
-			return startRun(tx, true);
+			return startRun(tx, {
+				automatic: true,
+				report: control.report_due,
+			});
 		});
 	}
 
 	/**
-	 * Remove the planned time of the automatic cleanup. The caller calls it while the deployment
-	 * does not enable the automatic cleanup. It writes only when a planned time exists.
+	 * Stop the automatic cleanup. The caller calls it at each alarm while the deployment does
+	 * not enable the automatic cleanup. It removes the planned time and the report, so a later
+	 * activation starts with a report run again. It also ends an automatic run that is active:
+	 * the marks leave, the publication generation advances, and the phase is idle. A run with an
+	 * open delete claim stays until that request settles, and a run of the owner stays. It
+	 * writes only when something changes.
 	 */
-	async clearAutomaticPlan(): Promise<void> {
+	async stopAutomatic(): Promise<void> {
 		this.db.transaction((tx) => {
 			const control = readControl(tx);
-			if (control.next_at !== null)
-				writeControl(tx, { ...control, next_at: null });
+			if (
+				control.next_at !== null ||
+				control.report_due ||
+				control.report !== null
+			)
+				writeControl(tx, {
+					...control,
+					next_at: null,
+					report_due: false,
+					report: null,
+				});
+			if (
+				control.run_automatic &&
+				readMeta(tx, "blob_gc_phase") !== "idle" &&
+				readMeta(tx, "blob_gc_delete_owner") === ""
+			)
+				abandonRun(tx, this.now(), null);
+		});
+	}
+
+	/** Give the epoch and the head sequence of the database, for the rollback guard. */
+	async position(): Promise<BlobGcPosition> {
+		return this.db.transaction((tx) => ({
+			epoch: readMeta(tx, "epoch"),
+			headSeq: parseGeneration(readMeta(tx, "head_seq")),
+		}));
+	}
+
+	/**
+	 * Record that the database is older than the one that an earlier cleanup saw, and end the
+	 * active run without a removal. A run with an open delete claim stays, because its request
+	 * can still settle, and it gets no next batch while the refusal lasts. The refusal stays
+	 * until {@link acceptDatabase}.
+	 */
+	async refuseRestored(): Promise<void> {
+		this.db.transaction((tx) => {
+			const refusal: BlobGcRefusal = {
+				kind: "database_restored",
+				at: this.now(),
+				count: 0,
+				listed: 0,
+			};
+			if (
+				readMeta(tx, "blob_gc_phase") !== "idle" &&
+				readMeta(tx, "blob_gc_delete_owner") === ""
+			)
+				abandonRun(tx, this.now(), refusal);
+			else writeControl(tx, { ...readControl(tx), refusal });
+		});
+	}
+
+	/** Remove the refusal of a restored database after the owner accepted the database. */
+	async acceptDatabase(): Promise<void> {
+		this.db.transaction((tx) => {
+			const control = readControl(tx);
+			if (control.refusal?.kind === "database_restored")
+				writeControl(tx, { ...control, refusal: null });
 		});
 	}
 
@@ -204,9 +334,15 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 * Report the active run, the last cleanup that ended, the automatic plan, the retry state
 	 * and the stop of an `unknown` delete state. `run` is `null` while the phase is idle, also
 	 * when a stored run remains from a state that did not end. `automaticEnabled` is the switch
-	 * of the deployment: without it, the report gives no planned time. A read writes no row.
+	 * of the deployment, and `confirmed` is its second setting, which confirms that no other
+	 * vault keeps files in the storage: without both, the report gives no planned time. It also
+	 * gives the report of the first automatic run, the refusal of the last run and the count of
+	 * held contents. A read writes no row.
 	 */
-	async cleanup(automaticEnabled: boolean): Promise<BlobGcCleanup> {
+	async cleanup(
+		automaticEnabled: boolean,
+		confirmed = true,
+	): Promise<BlobGcCleanup> {
 		return this.db.transaction((tx) => {
 			const facts = readCleanup(tx);
 			const control = readControl(tx);
@@ -219,7 +355,8 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 				run: idle ? null : (facts.run ?? { freed_count: 0, freed_bytes: 0 }),
 				automatic: {
 					enabled: automaticEnabled,
-					next_at: automaticEnabled ? control.next_at : null,
+					confirmed,
+					next_at: automaticEnabled && confirmed ? control.next_at : null,
 				},
 				retry: retryOf(tx),
 				stopped: unknown
@@ -230,6 +367,9 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 									: control.unknown_since + BLOB_GC_UNKNOWN_WAIT_MS,
 						}
 					: null,
+				report: control.report,
+				refusal: control.refusal,
+				held_count: countHeldBlobs(tx),
 			};
 		});
 	}
@@ -276,12 +416,34 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 		});
 	}
 
-	/** Apply references and advance only when the observed run, phase, and cursor still match. */
+	/**
+	 * Apply references and advance only when the observed run, phase, and cursor still match.
+	 * `objects` are the files of the page that are old enough, and `listed` is the count of each
+	 * file of the page, new ones included.
+	 *
+	 * It counts each object without a reference as selected. It writes a mark for it, except in
+	 * a report run, which writes none, and in an automatic run from {@link BLOB_GC_NIGHT_CAP}
+	 * marks on.
+	 *
+	 * At the last page, the same transaction applies the safety rules to the whole selection,
+	 * before a delete phase can start:
+	 *
+	 * 1. The storage has files, and the vault has no current file or fewer than one for each
+	 *    {@link BLOB_GC_LISTED_PER_FILE} listed files: the run ends with the refusal `few_files`.
+	 * 2. The selection has more than {@link BLOB_GC_MAX_COUNT} files, or more than
+	 *    {@link BLOB_GC_SHARE_FLOOR} files and more than one fifth of the listed files: the run
+	 *    ends with the refusal `too_many`. A run of the owner goes on when the owner confirmed
+	 *    exactly the count and the bytes of the selection.
+	 * 3. A report run stores its report and ends.
+	 *
+	 * A run that ends here removes its marks and deletes nothing.
+	 */
 	async markAndAdvance(
 		runId: string,
 		cursor: string | null,
 		objects: readonly BlobGcObject[],
 		nextCursor: string | null,
+		listed: number = objects.length,
 	): Promise<boolean> {
 		return this.db.transaction((tx) => {
 			if (
@@ -291,7 +453,13 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 			)
 				return false;
 			const markedAt = this.now();
+			const before = readControl(tx);
+			let marked =
+				tx.select({ count: sql<number>`count(*)` }).from(blobGc).all()[0]
+					?.count ?? 0;
 			let inserted = 0;
+			let candidates = 0;
+			let candidateBytes = 0;
 			for (
 				let offset = 0;
 				offset < objects.length;
@@ -309,7 +477,14 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 						.map(({ hash }) => hash),
 				);
 				for (const object of batch) {
-					if (referenced.has(object.hash) || alreadyMarked.has(object.hash))
+					if (referenced.has(object.hash)) continue;
+					candidates += 1;
+					candidateBytes += object.size;
+					if (
+						alreadyMarked.has(object.hash) ||
+						before.run_report ||
+						(before.run_automatic && marked >= BLOB_GC_NIGHT_CAP)
+					)
 						continue;
 					tx.insert(blobGc)
 						.values({
@@ -319,13 +494,39 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 						})
 						.run();
 					inserted += 1;
+					marked += 1;
 				}
 			}
 			if (inserted > 0) incrementGeneration(tx);
+			const control: BlobGcControl = {
+				...before,
+				listed: before.listed + listed,
+				candidates: before.candidates + candidates,
+				candidate_bytes: before.candidate_bytes + candidateBytes,
+				failures: 0,
+				retry_at: null,
+			};
+			writeControl(tx, control);
 			writeMeta(tx, "blob_gc_cursor", nextCursor ?? "");
-			if (nextCursor === null) writeMeta(tx, "blob_gc_phase", "deleting");
 			writeMeta(tx, "blob_gc_failure", "");
-			clearFailures(tx);
+			if (nextCursor !== null) return true;
+			const kind = refusalKind(tx, control);
+			const selection = {
+				at: markedAt,
+				count: control.candidates,
+				listed: control.listed,
+			};
+			if (control.run_report) {
+				abandonRun(tx, markedAt, kind === null ? null : { kind, ...selection });
+				writeControl(tx, {
+					...readControl(tx),
+					report: { ...selection, bytes: control.candidate_bytes },
+					// A refused report run did not prove a normal night: the next run reports again.
+					report_due: kind !== null,
+				});
+			} else if (kind !== null)
+				abandonRun(tx, markedAt, { kind, ...selection });
+			else writeMeta(tx, "blob_gc_phase", "deleting");
 			return true;
 		});
 	}
@@ -339,8 +540,10 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 	 * the service sent no delete request under it.
 	 *
 	 * A claim with marks becomes `unknown`: the service has no proof that its delete request
-	 * settled. The first start that finds this state records the time, so the owner can
-	 * continue after {@link BLOB_GC_UNKNOWN_WAIT_MS} ({@link releaseUnknownClaim}).
+	 * settled. Each marked hash is then held for all time (`holdBlobs`), because that request
+	 * can still arrive and would remove a new upload of the same content. The first start that
+	 * finds this state records the time, so the owner can continue after
+	 * {@link BLOB_GC_UNKNOWN_WAIT_MS} ({@link releaseUnknownClaim}).
 	 */
 	markInterruptedDeleteUnknown(): void {
 		this.db.transaction((tx) => {
@@ -353,6 +556,16 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 			}
 			if (readMeta(tx, "blob_gc_delete_state") === "active")
 				writeMeta(tx, "blob_gc_delete_state", "unknown");
+			// The claim does not say which marks its request held, so each mark is held.
+			holdBlobs(
+				tx,
+				tx
+					.select({ hash: blobGc.hash })
+					.from(blobGc)
+					.all()
+					.map(({ hash }) => hash),
+				this.now(),
+			);
 			const control = readControl(tx);
 			if (control.unknown_since === null)
 				writeControl(tx, { ...control, unknown_since: this.now() });
@@ -412,11 +625,24 @@ export class SqliteBlobGcStore implements BlobGcRepository {
 		});
 	}
 
-	/** Keep a typed failure and release only the caller's settled delete claim. */
-	async recordFailure(owner?: string): Promise<void> {
+	/**
+	 * Keep a typed failure and release only the caller's delete claim. `unsettled` are the
+	 * objects of a delete request that the bucket rejected. A rejection does not prove that the
+	 * request had no effect or that it has none later, so each of these hashes is held for all
+	 * time. The marks stay for the next try.
+	 */
+	async recordFailure(
+		owner?: string,
+		unsettled: readonly BlobGcObject[] = [],
+	): Promise<void> {
 		this.db.transaction((tx) => {
 			if (owner !== undefined) {
 				if (readMeta(tx, "blob_gc_delete_owner") !== owner) return;
+				holdBlobs(
+					tx,
+					unsettled.map(({ hash }) => hash),
+					this.now(),
+				);
 				writeMeta(tx, "blob_gc_delete_owner", "");
 				writeMeta(tx, "blob_gc_delete_state", "");
 			}
@@ -590,12 +816,23 @@ function writeMeta(tx: VaultTransaction, key: string, value: string): void {
 	tx.update(meta).set({ value }).where(eq(meta.key, key)).run();
 }
 
+/** How a run starts: who started it, whether it only reports, and the confirmed numbers. */
+interface RunStart {
+	/** `true` when the service started the run by itself. */
+	automatic: boolean;
+	/** `true` for a run that writes no mark and removes nothing. */
+	report: boolean;
+	/** The numbers that the owner confirmed, for a run of the owner. */
+	confirm?: BlobGcPreview;
+}
+
 /**
  * Start a run with a new identity and zero freed totals, and give `true`. While another run is
- * active it changes nothing and gives `false`. `automatic` tells if the service started the run
- * by itself. A new run starts with no counted failure.
+ * active it changes nothing and gives `false`. A new run starts with no counted failure and no
+ * counted file. It removes the refusal of an earlier run, except the refusal of a restored
+ * database, which only the owner removes.
  */
-function startRun(tx: VaultTransaction, automatic: boolean): boolean {
+function startRun(tx: VaultTransaction, start: RunStart): boolean {
 	if (readMeta(tx, "blob_gc_phase") !== "idle") return false;
 	writeMeta(tx, "blob_gc_phase", "marking");
 	writeMeta(tx, "blob_gc_cursor", "");
@@ -605,21 +842,30 @@ function startRun(tx: VaultTransaction, automatic: boolean): boolean {
 		...readCleanup(tx),
 		run: { freed_count: 0, freed_bytes: 0 },
 	});
+	const control = readControl(tx);
 	writeControl(tx, {
-		...readControl(tx),
-		run_automatic: automatic,
+		...control,
+		run_automatic: start.automatic,
+		run_report: start.report,
 		failures: 0,
 		retry_at: null,
+		listed: 0,
+		candidates: 0,
+		candidate_bytes: 0,
+		confirm: start.confirm ?? null,
+		refusal:
+			control.refusal?.kind === "database_restored" ? control.refusal : null,
 	});
 	return true;
 }
 
 /**
- * End the run in the caller's transaction: idle phase, no claim, no failure. It records the run
- * as the last cleanup with the end time `now` and the freed totals. An automatic run that
- * removed nothing keeps the earlier last cleanup, so an empty nightly run hides no fact.
+ * End the run in the caller's transaction: idle phase, no claim, no failure. With `record`, it
+ * records the run as the last cleanup with the end time `now` and the freed totals. An
+ * automatic run that removed nothing keeps the earlier last cleanup, so an empty nightly run
+ * hides no fact. Without `record`, only a run that removed a file is recorded.
  */
-function finishRun(tx: VaultTransaction, now: number): void {
+function finishRun(tx: VaultTransaction, now: number, record = true): void {
 	writeMeta(tx, "blob_gc_phase", "idle");
 	writeMeta(tx, "blob_gc_cursor", "");
 	writeMeta(tx, "blob_gc_run_id", "");
@@ -632,7 +878,7 @@ function finishRun(tx: VaultTransaction, now: number): void {
 	writeCleanup(tx, {
 		run: null,
 		last:
-			control.run_automatic && freedCount === 0
+			freedCount === 0 && (control.run_automatic || !record)
 				? facts.last
 				: {
 						finished_at: now,
@@ -643,10 +889,63 @@ function finishRun(tx: VaultTransaction, now: number): void {
 	writeControl(tx, {
 		...control,
 		run_automatic: false,
+		run_report: false,
 		failures: 0,
 		retry_at: null,
 		unknown_since: null,
+		listed: 0,
+		candidates: 0,
+		candidate_bytes: 0,
+		confirm: null,
 	});
+}
+
+/**
+ * End the run before its next removal, in the caller's transaction. Each mark leaves, and the
+ * publication generation advances when a mark left, so an upload of that content works again.
+ * The caller calls it only while no delete claim is open. `refusal` is the safety rule that
+ * ended the run, or `null` when the switch ended it.
+ */
+function abandonRun(
+	tx: VaultTransaction,
+	now: number,
+	refusal: BlobGcRefusal | null,
+): void {
+	if (tx.select({ hash: blobGc.hash }).from(blobGc).limit(1).all().length > 0) {
+		tx.delete(blobGc).run();
+		incrementGeneration(tx);
+	}
+	finishRun(tx, now, false);
+	if (refusal !== null) writeControl(tx, { ...readControl(tx), refusal });
+}
+
+/**
+ * Apply the safety rules to the whole selection of a run, and give the rule that refuses it, or
+ * `null`. See `SqliteBlobGcStore.markAndAdvance` for the rules.
+ */
+function refusalKind(
+	tx: VaultTransaction,
+	control: BlobGcControl,
+): "few_files" | "too_many" | null {
+	const current =
+		tx
+			.select({ count: sql<number>`count(*)` })
+			.from(files)
+			.where(eq(files.deleted, 0))
+			.all()[0]?.count ?? 0;
+	if (control.listed > 0 && current * BLOB_GC_LISTED_PER_FILE < control.listed)
+		return "few_files";
+	const many =
+		control.candidates > BLOB_GC_MAX_COUNT ||
+		(control.candidates > BLOB_GC_SHARE_FLOOR &&
+			control.candidates * BLOB_GC_MAX_SHARE_DIVISOR > control.listed);
+	if (!many) return null;
+	const confirmed =
+		!control.run_automatic &&
+		control.confirm !== null &&
+		control.confirm.count === control.candidates &&
+		control.confirm.bytes === control.candidate_bytes;
+	return confirmed ? null : "too_many";
 }
 
 /**
@@ -691,9 +990,15 @@ function isTimeOrNull(value: unknown): value is number | null {
 	return value === null || (Number.isSafeInteger(value) && Number(value) >= 0);
 }
 
+/** Give `value` when it is a count, and else 0. */
+function countOf(value: unknown): number {
+	return Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : 0;
+}
+
 /**
  * Read the stored control state. An absent row, text that is not JSON and a value of another
- * form give {@link NO_CONTROL}.
+ * form give {@link NO_CONTROL}. A bad value of a member that a later Worker added gives the
+ * value of {@link NO_CONTROL} for that member.
  */
 function readControl(tx: VaultTransaction): BlobGcControl {
 	const value = tx
@@ -717,7 +1022,25 @@ function readControl(tx: VaultTransaction): BlobGcControl {
 			!isTimeOrNull(unknown_since)
 		)
 			return NO_CONTROL;
-		return { next_at, run_automatic, failures, retry_at, unknown_since };
+		const more = parsed as Record<string, unknown>;
+		return {
+			next_at,
+			run_automatic,
+			failures,
+			retry_at,
+			unknown_since,
+			// A row of an earlier Worker has none of the members below.
+			report_due: more.report_due === true,
+			run_report: more.run_report === true,
+			listed: countOf(more.listed),
+			candidates: countOf(more.candidates),
+			candidate_bytes: countOf(more.candidate_bytes),
+			confirm: BlobGcPreviewSchema.safeParse(more.confirm).data ?? null,
+			report:
+				BlobGcCleanupSchema.shape.report.safeParse(more.report).data ?? null,
+			refusal:
+				BlobGcCleanupSchema.shape.refusal.safeParse(more.refusal).data ?? null,
+		};
 	} catch {
 		return NO_CONTROL;
 	}

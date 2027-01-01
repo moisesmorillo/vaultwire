@@ -12,6 +12,7 @@
  */
 import {
 	BlobGcOperationFailureSchema,
+	BlobGcPreviewSchema,
 	BlobGcStatusSchema,
 	type ExportFailure,
 	type ExportListPageRequest,
@@ -193,12 +194,16 @@ export interface OwnerApiGateways {
 		status(ownerSubject: string): Promise<unknown | null>;
 		/**
 		 * Start or continue one bounded collection batch. With `continueOnly` it starts no run.
-		 * It throws when the batch fails.
+		 * `confirm` holds the numbers of the unused files that the owner confirmed. It throws
+		 * when the batch fails.
 		 */
 		collect(
 			ownerSubject: string,
 			continueOnly?: boolean,
+			confirm?: { count: number; bytes: number },
 		): Promise<unknown | null>;
+		/** Accept the current database after the rollback guard refused it. It starts no run. */
+		accept?(ownerSubject: string): Promise<unknown | null>;
 		/**
 		 * Read the cleanup facts and the storage use, as `{ cleanup, usage }`. `null` for another
 		 * subject. A gateway without it gives a read without these two members.
@@ -996,15 +1001,23 @@ export function registerOwnerApiRoutes(
 			if (!gateways.blobGc) return apiRefusal.unavailable();
 			try {
 				const gateway = gateways.blobGc(call.env, call.request);
+				// The listing can fail for a long time, or have too many pages. Its failure must
+				// not hide the state and the recovery actions, so it gives no preview then.
 				const [preview, status, facts] = await Promise.all([
-					gateway.preview(call.owner),
+					gateway.preview(call.owner).then(
+						(result) => ({ result }),
+						() => {
+							console.warn("blob cleanup preview unavailable");
+							return { result: undefined };
+						},
+					),
 					gateway.status(call.owner),
 					readStorageFacts(gateway, call.owner),
 				]);
-				if (!preview || !status || facts === null)
+				if (preview.result === null || !status || facts === null)
 					return apiRefusal.forbidden();
 				return apiJson(OwnerApiBlobGcSchema, {
-					preview,
+					preview: preview.result ?? null,
 					status,
 					...facts,
 				} as z.input<typeof OwnerApiBlobGcSchema>);
@@ -1028,9 +1041,20 @@ export function registerOwnerApiRoutes(
 			const { call, body } = begun;
 			if (!gateways.blobGc) return apiRefusal.unavailable();
 			try {
-				const status = await gateways
-					.blobGc(call.env, call.request)
-					.collect(call.owner, body.continue === true);
+				const gateway = gateways.blobGc(call.env, call.request);
+				let status: unknown | null;
+				if ("accept_database" in body) {
+					if (!gateway.accept) return apiRefusal.unavailable();
+					status = await gateway.accept(call.owner);
+				} else
+					status = await gateway.collect(
+						call.owner,
+						"continue" in body,
+						// The request schema checked the member. The parse gives it its type.
+						"confirm" in body
+							? BlobGcPreviewSchema.parse(body.confirm)
+							: undefined,
+					);
 				if (!status) return apiRefusal.forbidden();
 				return apiJson(
 					BlobGcStatusSchema,
