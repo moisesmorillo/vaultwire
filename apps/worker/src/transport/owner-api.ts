@@ -102,6 +102,21 @@ const SEQ_PATTERN = /^[1-9]\d{0,15}$/;
 /** Hono context of an owner route. */
 export type OwnerApiContext = Context<{ Bindings: Env }>;
 
+/**
+ * Reads a parameter that the path of the matched route declares. The shared handler type does not
+ * hold the path, so the type of the router says that the value can be absent. Throws when the
+ * route does not declare the parameter, which is an error in this file and not in the request.
+ */
+function routeParameter(
+	context: OwnerApiContext,
+	name: "clientId" | "seq",
+): string {
+	const value = context.req.param(name);
+	if (value === undefined)
+		throw new Error(`The route declares no parameter ${name}`);
+	return value;
+}
+
 /** One request that passed the guards of its route. */
 export interface OwnerApiCall {
 	/** Worker environment. */
@@ -701,7 +716,7 @@ export function registerOwnerApiRoutes(
 			const query = OwnerApiPageQuerySchema.safeParse(context.req.query());
 			if (!query.success) return apiRefusal.invalidForm();
 			const clients = registry(call.env, call.request);
-			const clientId = context.req.param("clientId");
+			const clientId = routeParameter(context, "clientId");
 			const [page, client] = await Promise.all([
 				listClientGrants(clients, call.owner, clientId, query.data.cursor),
 				findListedClient(clients, call.owner, clientId),
@@ -722,7 +737,7 @@ export function registerOwnerApiRoutes(
 			const renamed = await renameClient(
 				registry(call.env, call.request),
 				call.owner,
-				context.req.param("clientId"),
+				routeParameter(context, "clientId"),
 				rename.data.name,
 			);
 			return renamed
@@ -745,7 +760,7 @@ export function registerOwnerApiRoutes(
 			const { call, body } = begun;
 			const { generation } = OwnerApiClientChangeRequestSchema.parse(body);
 			const clients = registry(call.env, call.request);
-			const clientId = context.req.param("clientId");
+			const clientId = routeParameter(context, "clientId");
 			const removed = await removeClient(
 				clients,
 				call.owner,
@@ -788,7 +803,7 @@ export function registerOwnerApiRoutes(
 					"OAuth cleanup is unavailable",
 				);
 			const clients = registry(call.env, call.request);
-			const clientId = context.req.param("clientId");
+			const clientId = routeParameter(context, "clientId");
 			const result = await revokeClient(
 				clients,
 				createProviderGrantCleanup(call.env),
@@ -855,7 +870,7 @@ export function registerOwnerApiRoutes(
 			const members = queryMembers(call.request);
 			if (!members || Object.keys(members).length > 0)
 				return apiRefusal.invalidForm();
-			const text = context.req.param("seq");
+			const text = routeParameter(context, "seq");
 			const seq = Number(text);
 			if (!SEQ_PATTERN.test(text) || !Number.isSafeInteger(seq))
 				return apiRefusal.notFound();
