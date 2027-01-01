@@ -848,28 +848,107 @@ describe("storage screen", () => {
 		expect(card().textContent).toContain("Automatic cleanup: next run");
 	});
 
-	it("shows the report of the first automatic run, which removed nothing", async () => {
-		await mount("/owner/blob-gc", {
-			server: serverWith(
-				view({
-					cleanup: {
-						automatic: {
-							enabled: true,
-							confirmed: true,
-							next_at: NOW + 3_600_000,
-						},
-						report: {
-							at: NOW - 3_600_000,
-							count: 1_240,
-							bytes: 64_000_000,
-							listed: 5_300,
-						},
-					},
-				}),
-			),
+	/** The facts of an automatic cleanup that stored a report of 1,240 files. */
+	const reported = (confirmed: boolean, at = NOW - 3_600_000) =>
+		view({
+			cleanup: {
+				automatic: {
+					enabled: true,
+					confirmed: true,
+					next_at: NOW + 3_600_000,
+				},
+				report: { at, count: 1_240, bytes: 64_000_000, listed: 5_300 },
+				report_confirmed: confirmed,
+			},
 		});
+
+	it("shows the report of an automatic run that only counted, and that the cleanup waits for the confirmation", async () => {
+		await mount("/owner/blob-gc", { server: serverWith(reported(false)) });
 		expect(card().textContent).toContain(
-			"The first automatic run, 1 hour ago, only counted. It found 1,240 unused files (64 MB) among 5,300 files in the storage, and it removed nothing.",
+			"An automatic run, 1 hour ago, only counted. It found 1,240 unused files (64 MB) among 5,300 files in the storage, and it removed nothing.",
+		);
+		const notice = notices()[0];
+		expect(notices()).toHaveLength(1);
+		expect(notice?.textContent).toContain(
+			"The automatic cleanup waits for your confirmation. It removes no file until you confirm this report: 1,240 unused files (64 MB), counted 1 hour ago.",
+		);
+		expect(notice?.textContent).not.toMatch(JARGON);
+		expect(byRole("button", "Confirm this report", notice)).toBeTruthy();
+	});
+
+	it("asks before it confirms the report, says that the removal is permanent, and sends the report that the owner read", async () => {
+		const server = serverWith(reported(false));
+		server.onChange("/blob-gc", reported(false).status);
+		await mount("/owner/blob-gc", { server });
+		await click(byRole("button", "Confirm this report"));
+		const dialog = byRole("dialog", "Confirm this report?");
+		expect(dialog.textContent).toContain(
+			"After you confirm, the automatic cleanup removes files. Each night it removes the files that this vault does not use then, at most 200 files each day. This report counted 1,240 unused files (64 MB).",
+		);
+		expect(dialog.textContent).toContain(
+			"This also removes each attachment that only the retired earlier copy of this vault uses.",
+		);
+		expect(dialog.textContent).toContain(
+			"A removed file is gone for all time. You cannot undo this.",
+		);
+		expect(dialog.textContent).toContain(
+			"A night that finds more than this report, by more than 25 files and more than one tenth, removes nothing and waits for a new confirmation.",
+		);
+		expect(dialog.textContent).not.toMatch(JARGON);
+		expect(server.changes).toEqual([]);
+		await click(byRole("button", "Confirm this report", dialog));
+		expect(server.changes).toEqual([
+			{
+				path: "/blob-gc",
+				body: {
+					confirm_report: {
+						at: NOW - 3_600_000,
+						count: 1_240,
+						bytes: 64_000_000,
+					},
+				},
+			},
+		]);
+	});
+
+	it("does not confirm a report that changed after the question opened", async () => {
+		const server = serverWith(reported(false));
+		const mounted = await mount("/owner/blob-gc", { server, pollInterval: 40 });
+		await click(byRole("button", "Confirm this report"));
+		// A newer run stored another report.
+		server.onRead("/blob-gc", reported(false, NOW - 60_000));
+		await mounted.poll();
+		const dialog = byRole("dialog", "Confirm this report?");
+		expect(byRole("alert", undefined, dialog).textContent).toBe(
+			"The numbers changed while this window was open. Close it and read them again.",
+		);
+		// The question has no action that confirms the report of before.
+		expect(allByRole("button", "Confirm this report", dialog)).toHaveLength(0);
+		expect(server.changes).toEqual([]);
+	});
+
+	it("says that the owner confirmed the report, with no action to confirm it again", async () => {
+		await mount("/owner/blob-gc", { server: serverWith(reported(true)) });
+		expect(notices()).toHaveLength(0);
+		expect(allByRole("button", "Confirm this report")).toHaveLength(0);
+		expect(card().textContent).toContain(
+			"You confirmed this report. The automatic cleanup removes files each night, at most 200 each day.",
+		);
+	});
+
+	it("shows the report and its confirmation in Spanish", async () => {
+		document.documentElement.lang = "es";
+		await mount("/owner/blob-gc", { server: serverWith(reported(false)) });
+		expect(notices()[0]?.textContent).toContain(
+			"La limpieza automática espera tu confirmación. No elimina ningún archivo hasta que confirmes este informe: 1.240 archivos sin uso (64 MB), contados hace 1 hora.",
+		);
+		await click(byRole("button", "Confirmar este informe"));
+		const dialog = byRole("dialog", "¿Confirmar este informe?");
+		expect(dialog.textContent).toContain(
+			"Esto también elimina cada adjunto que solo usa la copia anterior retirada de esta bóveda.",
+		);
+		expect(dialog.textContent).toContain(
+			"Un archivo eliminado se pierde para siempre. No puedes deshacer esto.",
 		);
 	});
 
