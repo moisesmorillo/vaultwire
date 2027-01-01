@@ -36,6 +36,12 @@ export const BLOB_GC_GUARD_MAX_AGE_MS = 60_000;
  */
 export const BLOB_GC_HOLD_LIMIT = 1_000;
 
+/**
+ * Milliseconds that one read of the guard object can take. A read that does not answer in this
+ * time ends as a failed read, so one read that hangs does not stop each later upload.
+ */
+export const BLOB_GC_GUARD_READ_TIMEOUT_MS = 5_000;
+
 /** Count of conditional writes that one change tries before it fails. */
 const GUARD_WRITE_TRIES = 4;
 
@@ -65,6 +71,12 @@ export interface BlobGcHold {
 	 * The hold then ends by time only, also after a later request succeeds.
 	 */
 	pending: boolean;
+	/**
+	 * `true` on a pending hold when an earlier request for the content has no stored success.
+	 * Such a hold does not end when the request in flight succeeds: it then ends by time. So
+	 * the bucket tells a request in flight apart from the earlier uncertainty.
+	 */
+	earlier?: true;
 }
 
 /** The guard state that the bucket object holds. Each time is in Unix milliseconds. */
@@ -186,12 +198,39 @@ export class BlobGcGuard implements BlobHolds {
 	private queue: Promise<unknown> = Promise.resolve();
 	/** The content hashes of the delete requests that this instance has in flight. */
 	private readonly inFlight = new Set<string>();
+	/**
+	 * The requests of ended instances that this instance counted as unknown, by content hash:
+	 * `from` is the time of the pending hold that it found, and `at` is the time that it gave.
+	 */
+	private readonly settled = new Map<string, { from: number; at: number }>();
 
-	/** Bind the bucket object and the clock, which gives Unix milliseconds. */
+	/**
+	 * Bind the bucket object, the clock, which gives Unix milliseconds, and the longest time of
+	 * one read of the object in milliseconds.
+	 */
 	constructor(
 		private readonly store: BlobGcGuardStore,
 		private readonly now: () => number = () => Date.now(),
+		private readonly readTimeoutMs = BLOB_GC_GUARD_READ_TIMEOUT_MS,
 	) {}
+
+	/**
+	 * Read the bucket object. It rejects when the bucket fails, and also when the bucket does
+	 * not answer in the read time: the answer of that read is then not used.
+	 */
+	private fetch(): Promise<BlobGcGuardRead> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<never>((_resolve, reject) => {
+			timer = setTimeout(
+				() =>
+					reject(new Error("The blob cleanup guard did not answer in time")),
+				this.readTimeoutMs,
+			);
+		});
+		return Promise.race([this.store.readGuard(), late]).finally(() =>
+			clearTimeout(timer),
+		);
+	}
 
 	/** Set the state of this instance and count the change. */
 	private set(loaded: LoadedGuard): void {
@@ -230,7 +269,7 @@ export class BlobGcGuard implements BlobHolds {
 	private read(): Promise<void> {
 		this.reading ??= (async () => {
 			const stamp = this.stamp;
-			const read = await this.store.readGuard();
+			const read = await this.fetch();
 			if (this.stamp === stamp) this.set(this.decode(read));
 		})().finally(() => {
 			this.reading = null;
@@ -240,7 +279,7 @@ export class BlobGcGuard implements BlobHolds {
 
 	/** Read the bucket object inside a queued change, after a failed write condition. */
 	private async reload(): Promise<void> {
-		this.set(this.decode(await this.store.readGuard()));
+		this.set(this.decode(await this.fetch()));
 	}
 
 	/** Make the memory state from a bucket read, with the requests of an ended instance settled. */
@@ -267,21 +306,26 @@ export class BlobGcGuard implements BlobHolds {
 	/**
 	 * Count each pending hold whose request this instance did not send as a request with an
 	 * unknown result: the instance that sent it ended and cannot report its result. The hold
-	 * gets the time of this instance one time. A later read keeps that time, so the end of the
-	 * hold does not move while the bucket does not hold the change yet.
+	 * gets the time of this instance, which is never before the time of the request. A later
+	 * read of the same request keeps that time, so the end of the hold does not move while the
+	 * bucket does not hold the change yet. A pending hold with another request time is another
+	 * request, and it gets a new time.
 	 */
 	private settle(state: BlobGcGuardState): BlobGcGuardState {
 		const now = this.now();
-		const known = this.current?.state.holds ?? {};
 		const holds: Record<string, BlobGcHold> = {};
 		for (const [hash, hold] of Object.entries(state.holds)) {
-			const before = known[hash];
-			holds[hash] =
-				!hold.pending || this.inFlight.has(hash)
-					? hold
-					: before !== undefined && !before.pending
-						? before
-						: { at: Math.max(hold.at, now), pending: false };
+			if (!hold.pending || this.inFlight.has(hash)) {
+				holds[hash] = hold;
+				continue;
+			}
+			const known = this.settled.get(hash);
+			const at =
+				known !== undefined && known.from === hold.at
+					? known.at
+					: Math.max(hold.at, now);
+			this.settled.set(hash, { from: hold.at, at });
+			holds[hash] = { at, pending: false };
 		}
 		return { ...state, holds };
 	}
@@ -488,11 +532,12 @@ export class BlobGcGuard implements BlobHolds {
 	}
 
 	/**
-	 * Store a hold for each hash before its delete request goes out. A content without a hold
-	 * gets a pending one. A content that has a hold had an earlier request without a stored
-	 * success: a rejected one, one with a result that the bucket did not store, or one of an
-	 * instance that ended. That earlier request can still arrive. So its hold ends by time
-	 * only, and the time restarts now.
+	 * Store a pending hold for each hash before its delete request goes out. A content that has
+	 * a hold that did not end had an earlier request without a stored success: a rejected one, one with a result
+	 * that the bucket did not store, or one of an instance that ended. That earlier request can
+	 * still arrive. So its new hold is marked `earlier`: it is pending for the request in
+	 * flight, and after that request it ends by time only. When this instance ends before it
+	 * stores the result, the next instance counts the time from its own start.
 	 * @throws When the hold is not in the bucket. The caller then sends no delete request.
 	 */
 	async beforeDelete(hashes: readonly string[]): Promise<void> {
@@ -501,8 +546,14 @@ export class BlobGcGuard implements BlobHolds {
 		try {
 			await this.update((newest, now) => {
 				const holds = { ...newest.holds };
-				for (const hash of hashes)
-					holds[hash] = { at: now, pending: holds[hash] === undefined };
+				for (const hash of hashes) {
+					const before = holds[hash];
+					// A hold that ended by time is no earlier uncertainty.
+					holds[hash] =
+						before !== undefined && this.active(newest, before, now)
+							? { at: now, pending: true, earlier: true }
+							: { at: now, pending: true };
+				}
 				return { ...newest, holds };
 			});
 		} catch (error) {
@@ -513,9 +564,10 @@ export class BlobGcGuard implements BlobHolds {
 
 	/**
 	 * Record the result of the delete request for `hashes`. After a request that succeeded, a
-	 * pending hold ends, and each other hold stays for its time. After a rejected request, each
-	 * hold lasts {@link BLOB_GC_HOLD_MS} from now: a rejection does not prove that the request
-	 * has no effect later.
+	 * pending hold without an earlier request ends, and a hold with one lasts
+	 * {@link BLOB_GC_HOLD_MS} from the time of this request. After a rejected request, each
+	 * content is held for {@link BLOB_GC_HOLD_MS} from now, also when the bucket has no hold for
+	 * it: a rejection does not prove that the request has no effect later.
 	 * @throws When the bucket does not store the result. Each hold then stays in the bucket as
 	 * it was before the request, and this instance holds the contents until a later call
 	 * stores a result. The next request for such a content makes its hold end by time only.
@@ -528,11 +580,13 @@ export class BlobGcGuard implements BlobHolds {
 		await this.update((newest, now) => {
 			const holds: Record<string, BlobGcHold> = {};
 			for (const [hash, hold] of Object.entries(newest.holds)) {
-				if (!sent.has(hash)) holds[hash] = hold;
-				else if (!succeeded) holds[hash] = { at: now, pending: false };
-				// A hold that is not pending has an earlier request with an unknown result.
-				else if (!hold.pending) holds[hash] = hold;
+				if (!sent.has(hash) || !hold.pending) holds[hash] = hold;
+				// An earlier request has no stored success: the hold ends by time.
+				else if (hold.earlier) holds[hash] = { at: hold.at, pending: false };
 			}
+			// A rejection holds each content from now, also one whose hold another writer removed.
+			if (!succeeded)
+				for (const hash of hashes) holds[hash] = { at: now, pending: false };
 			return { ...newest, holds };
 		});
 		// Only a stored result ends the request: until then its contents stay held.
