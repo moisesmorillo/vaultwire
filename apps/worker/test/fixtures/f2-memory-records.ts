@@ -15,6 +15,7 @@ import {
 	projectIdOf,
 	registerClient,
 	SESSION,
+	settleMemoryReconcile,
 	vaultOf,
 } from "@worker/test-fixtures/f2-memory-oauth";
 import { expect } from "vitest";
@@ -90,6 +91,7 @@ export async function enrollProject(bindings: Env) {
 		remote: `git@github.com:org/repo.git`,
 		project: "new",
 	});
+	await settleMemoryReconcile(bindings);
 	return {
 		token,
 		clientId,

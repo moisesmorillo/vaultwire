@@ -362,6 +362,25 @@ export function vaultOf(bindings: Env) {
 }
 
 /**
+ * Wait until the Vault has no open memory reconcile and its alarm handler ended. A new Vault and
+ * each project enrollment ask for a reconcile one millisecond later. Without this wait, that
+ * alarm can change rows or the alarm time between two steps of a test. The alarm is `null`
+ * while its handler runs, and the handler sets the next one at its end.
+ */
+export async function settleMemoryReconcile(bindings: Env): Promise<void> {
+	const vault = vaultOf(bindings);
+	await vi.waitFor(
+		() =>
+			runInDurableObject(vault, async (instance, state) => {
+				const coordinator = Reflect.get(instance, "mutationCoordinator");
+				expect(coordinator.memoryReconcilePending()).toBe(false);
+				expect(await state.storage.getAlarm()).not.toBeNull();
+			}),
+		{ timeout: 10_000, interval: 5 },
+	);
+}
+
+/**
  * Return the ID of the project whose display folder is `displayPath`, or, with `prefix`,
  * starts with it.
  */
