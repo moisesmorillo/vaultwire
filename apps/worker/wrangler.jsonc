@@ -13,7 +13,7 @@
 		}
 	],
 	"vars": { "VAULT_OBJECT_NAME": "vaultwire-development" },
-	"triggers": { "crons": ["0 * * * *"] },
+	"triggers": { "crons": ["0 */3 * * *"] },
 	"durable_objects": {
 		"bindings": [{ "name": "VAULTS", "class_name": "Vault" }]
 	},

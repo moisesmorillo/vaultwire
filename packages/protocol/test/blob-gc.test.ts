@@ -1,5 +1,6 @@
 import {
 	BlobGcCleanupSchema,
+	BlobGcCleanupTotalsSchema,
 	BlobGcFailureSchema,
 	BlobGcPreviewSchema,
 	BlobGcStatusSchema,
@@ -50,7 +51,7 @@ describe("blob garbage collection contracts", () => {
 		).toBe(false);
 	});
 
-	it("accepts the facts of a run and of the last cleanup, and no automatic plan", () => {
+	it("accepts the facts of a run, of the last cleanup, of the plan and of the retries", () => {
 		const cleanup = {
 			run: { freed_count: 12, freed_bytes: 640 },
 			last: {
@@ -58,23 +59,100 @@ describe("blob garbage collection contracts", () => {
 				freed_count: 24,
 				freed_bytes: 1_280,
 			},
+			automatic: {
+				enabled: true,
+				confirmed: true,
+				next_at: 1_800_086_400_000,
+			},
+			retry: { failures: 3, next_at: 1_800_000_240_000 },
+			stopped: { continue_at: 1_800_003_600_000 },
+			report: { at: 1_800_000_000_000, count: 4, bytes: 90, listed: 300 },
+			refusal: {
+				kind: "too_many",
+				at: 1_800_000_000_000,
+				count: 300,
+				listed: 300,
+			},
+			held: [],
+			held_count: 2,
+			held_all_until: null,
 		};
 		expect(BlobGcCleanupSchema.parse(cleanup)).toEqual(cleanup);
-		const never = { run: null, last: null };
+		const never = {
+			run: null,
+			last: null,
+			automatic: { enabled: false, confirmed: false, next_at: null },
+			retry: null,
+			stopped: null,
+			report: null,
+			refusal: null,
+			held: [],
+			held_count: 0,
+			held_all_until: null,
+		};
 		expect(BlobGcCleanupSchema.parse(never)).toEqual(never);
-		// The service starts no cleanup by itself, so the contract has no automatic plan.
+		// The held contents have a hash and a release time. The count can be unknown.
+		const held = [{ hash: "a".repeat(64), release_at: 1_800_000_000_000 }];
+		expect(
+			BlobGcCleanupSchema.parse({ ...never, held, held_count: null }),
+		).toMatchObject({ held, held_count: null });
+		for (const bad of [
+			[{ hash: "A".repeat(64), release_at: 1 }],
+			[{ hash: "a".repeat(64) }],
+			Array.from({ length: 201 }, () => held[0]),
+		])
+			expect(
+				BlobGcCleanupSchema.safeParse({ ...never, held: bad }).success,
+			).toBe(false);
+		// The block of all contents has an end time.
+		expect(
+			BlobGcCleanupSchema.parse({ ...never, held_all_until: 1_800_000_000_000 })
+				.held_all_until,
+		).toBe(1_800_000_000_000);
+		expect(
+			BlobGcCleanupSchema.safeParse({ ...never, held_all_until: -1 }).success,
+		).toBe(false);
+		// A refusal has one of the five kinds that the service gives.
+		for (const kind of [
+			"too_many",
+			"few_files",
+			"database_restored",
+			"guard_invalid",
+			"holds_full",
+		])
+			expect(
+				BlobGcCleanupSchema.safeParse({
+					...never,
+					refusal: { kind, at: 1, count: 2, listed: 3 },
+				}).success,
+			).toBe(true);
 		expect(
 			BlobGcCleanupSchema.safeParse({
 				...never,
-				automatic: { last_started_at: null, next_at: 5 },
+				refusal: { kind: "other", at: 1, count: 2, listed: 3 },
 			}).success,
 		).toBe(false);
+		// A retry at the limit and a stop of unknown age have no time.
 		expect(
 			BlobGcCleanupSchema.safeParse({
 				...never,
-				run: { freed_count: -1, freed_bytes: 0 },
+				retry: { failures: 8, next_at: null },
+				stopped: { continue_at: null },
+			}).success,
+		).toBe(true);
+		expect(
+			BlobGcCleanupSchema.safeParse({
+				...never,
+				retry: { failures: 0, next_at: null },
 			}).success,
 		).toBe(false);
+		expect(
+			BlobGcCleanupSchema.safeParse({ run: null, last: null }).success,
+		).toBe(false);
+		expect(BlobGcCleanupTotalsSchema.parse({ run: null, last: null })).toEqual({
+			run: null,
+			last: null,
+		});
 	});
 
 	it("accepts storage use with the limits that the server reports", () => {
@@ -127,7 +205,18 @@ describe("blob garbage collection contracts", () => {
 		expect(OwnerApiBlobGcSchema.parse(body)).toEqual(body);
 		const full = {
 			...body,
-			cleanup: { run: null, last: null },
+			cleanup: {
+				run: null,
+				last: null,
+				automatic: { enabled: false, confirmed: false, next_at: null },
+				retry: null,
+				stopped: null,
+				report: null,
+				refusal: null,
+				held: [],
+				held_count: 0,
+				held_all_until: null,
+			},
 			usage: {
 				database: { bytes: 1, limit_bytes: 2 },
 				attachments: { bytes: 3, warning_bytes: 4 },
@@ -139,5 +228,37 @@ describe("blob garbage collection contracts", () => {
 		expect(OwnerApiBlobGcSchema.safeParse({ ...full, more: 1 }).success).toBe(
 			false,
 		);
+	});
+
+	it("lets the owner body have no preview when the service could not list the files", () => {
+		const body = {
+			preview: null,
+			status: {
+				phase: "deleting" as const,
+				marked_count: 3,
+				marked_bytes: 9,
+				delete_state: "unknown" as const,
+				failure: "blob_gc_unavailable" as const,
+			},
+		};
+		expect(OwnerApiBlobGcSchema.parse(body)).toEqual(body);
+	});
+
+	it("lets a cleanup request carry the numbers that the owner confirmed, or accept the database, and only one of them", () => {
+		expect(
+			OwnerApiBlobGcRequestSchema.parse({ confirm: { count: 3, bytes: 9 } }),
+		).toEqual({ confirm: { count: 3, bytes: 9 } });
+		expect(
+			OwnerApiBlobGcRequestSchema.parse({ accept_database: true }),
+		).toEqual({ accept_database: true });
+		for (const body of [
+			{ confirm: { count: 3 } },
+			{ confirm: { count: -1, bytes: 9 } },
+			{ accept_database: false },
+			{ continue: true, confirm: { count: 3, bytes: 9 } },
+			{ continue: true, accept_database: true },
+			{ accept_database: true, confirm: { count: 3, bytes: 9 } },
+		])
+			expect(OwnerApiBlobGcRequestSchema.safeParse(body).success).toBe(false);
 	});
 });

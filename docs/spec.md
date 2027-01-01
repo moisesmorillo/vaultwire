@@ -43,7 +43,7 @@ End-to-end encryption; sync while iOS/iPadOS suspends Obsidian; automatic text m
 | Plan | Workers Paid accepted |
 | Legacy | Repo and git history restarted from scratch; worker `obsidian-bridge.mmorillo.dev`, bucket `obsidian-ai-bridge` and KV wiped; nothing migrated |
 | Conflict policy | **Option B**: the confirmed remote operation stands; pending local content is preserved as a conflict copy at a new path; nothing is resurrected automatically |
-| Backup destination | Hourly packed current-file snapshots in the dedicated `vaultwire-backups` R2 bucket. Infra deletes `backups/` objects after 15 days (§11) |
+| Backup destination | Packed current-file snapshots every 3 hours in the dedicated `vaultwire-backups` R2 bucket. Infra deletes `backups/` objects after 15 days (§11) |
 | Phase F4 | Kept: real vault on the Mac with iCloud still active, plugin only on the Mac, max two weeks, in *coexistence mode* (§7.10) |
 | Tracking | Vaultwire task notes in the owner's vault since 2026-12-12 (Backlog.md before that, kept in the `backlog-archive` tag); deferred items carry the label `deferred`; no milestones, no separate roadmap |
 | Agent instructions | One `AGENTS.md` at the repo root; no `CLAUDE.md`, Claude Code reads `AGENTS.md` natively |
@@ -74,7 +74,7 @@ Mac / iPad / iPhone                     ChatGPT / claude.ai / Claude Code
      ├─ /mcp             MCP server (same operations, same authorization)
      ├─ /authorize /token /register   OAuth 2.1 (workers-oauth-provider, grants in KV)
      ├─ /owner/*         owner console (behind Cloudflare Access; /owner redirects to /owner/)
-     └─ (hourly scheduled trigger starts a packed baseline; the owner console can also start one; Vault alarms resume work, §11)
+     └─ (a scheduled trigger starts a packed baseline every 3 hours; the owner console can also start one; Vault alarms resume work, §11)
                               ▼
             Durable Object "Vault" (SQLite) — sole authority
             files, revisions, changes, FTS, receipts, clients, revocations
@@ -338,7 +338,7 @@ Versions 4 and 5 do not change relational table DDL. Versions 1 through 4 remain
 
 ### 5.3 R2 layout
 
-- `blobs/<sha256>`: immutable. Written **before** the DO transaction that references it (§6.3). Unreferenced blobs are harmless; no automatic GC in v1 (§16). Only the owner starts a cleanup.
+- `blobs/<sha256>`: immutable. Written **before** the DO transaction that references it (§6.3). Unreferenced blobs are harmless. The owner removes them, or the nightly automatic cleanup, when the deployment has the setting that each cleanup needs, and for the automatic cleanup also its switch (§16). The default is off for both.
 - Blob PUT requests declare both `X-Content-SHA256` and `X-Content-Size`. The digest contains exactly 64 lowercase hexadecimal characters. The size is a canonical nonnegative decimal without leading zeroes, at most 25,000,000.
 - Both headers must appear together. Existing inline clients may omit both. A supplied declaration binds the exact raw bytes and is verified before publication, also for inline text.
 - Missing blob declarations or malformed headers return `400 invalid_request`. Declared or measured blob overflow returns `413 blob_too_large`. Other measured length or digest mismatches return `422 blob_integrity_mismatch`.
@@ -959,7 +959,7 @@ A guide token (§8, Folder guides) is bound to the caller grant, the vault epoch
 
 ## 11. Backup and restore
 
-The Access-protected owner console starts packed current-file snapshots. A Workers Cron Trigger also starts one export each hour at `0 * * * *`. Both write archives to the dedicated R2 bucket `vaultwire-backups`; blob payloads remain in `vaultwire-blobs`. The `cloudflare-infra` lifecycle rule deletes objects under `backups/` after 15 days and aborts incomplete multipart uploads after seven days. Worker code does not prune archives. The separate `exports` table remains reserved for the former GitHub design. `packed_exports`, `packed_export_files`, and `export_pins` store resumable baseline work.
+The Access-protected owner console starts packed current-file snapshots. A Workers Cron Trigger also starts one export every 3 hours at `0 */3 * * *`: at 00:00, 03:00 and so on to 21:00 UTC. The handler starts an export only when the scheduled time of the event is in one of these UTC hours, so a trigger at another hour starts nothing. The scheduled time decides, not the clock at run time and not the time of the last export. So a late or failed run moves no later slot, and a missed slot gives one export at the next slot and no extra run. An export that the owner starts does not move the schedule. `next_run` of `GET /owner/api/v1/exports` is the next of these slots after the read. The protocol value `EXPORT_SCHEDULE` holds the interval. Exports from the earlier hourly schedule stay as they are and end by the same 15-day rule. Both write archives to the dedicated R2 bucket `vaultwire-backups`; blob payloads remain in `vaultwire-blobs`. The `cloudflare-infra` lifecycle rule deletes objects under `backups/` after 15 days and aborts incomplete multipart uploads after seven days. Worker code does not prune archives. The separate `exports` table remains reserved for the former GitHub design. `packed_exports`, `packed_export_files`, and `export_pins` store resumable baseline work.
 
 ### 11.1 Consistent current-file cut
 
@@ -978,7 +978,7 @@ The owner starts an export from `/owner/exports`. The server assigns a canonical
 
 ### 11.1.1 Owner list of runs
 
-`GET /owner/api/v1/exports?limit=` gives one page of runs in each state: in progress, complete, failed, and removed. A run in progress carries its file and byte progress from the stored ZIP cursor. A complete run is `removed` when it ended 15 days ago or earlier, because the lifecycle rule deleted its archive. The age decides, not a read of the bucket. A removed run has no download and stays in the list. `retained` counts only the complete runs whose archive remains. `attention` is stale when the newest complete export is older than three schedule intervals, or when none is complete and the Vault is older than that. It names the run that ended last when that run failed, with the time when the service recorded the failure. It also names a start that failed and left no row.
+`GET /owner/api/v1/exports?limit=` gives one page of runs in each state: in progress, complete, failed, and removed. A run in progress carries its file and byte progress from the stored ZIP cursor. A complete run is `removed` when it ended 15 days ago or earlier, because the lifecycle rule deleted its archive. The age decides, not a read of the bucket. A removed run has no download and stays in the list. `retained` counts only the complete runs whose archive remains. `attention` is stale by the schedule slots, not by the age of the newest export. The due slot is the last slot that started more than one hour ago: the hour is the margin for its export to end. The exports are stale when the newest complete export is not newer than the slot before the due slot. So a missed slot raises the attention one hour after its start, which is 4 hours (`stale_after_hours`) after the last export of a slot. An owner export between two slots makes the next slot skip while it runs. It counts for that slot, and the export of the following slot has its own hour to end. When no export is complete, the creation time of the Vault takes the place of the newest export. It names the run that ended last when that run failed, with the time when the service recorded the failure. It also names a start that failed and left no row.
 
 A failed run is in its page only, so the body has a bound. The progress counts the bytes of a file only while the cursor reads that file, so it never goes backward and never above the total.
 
@@ -1007,7 +1007,7 @@ The owner follows [Restore a packed baseline into a new local vault](packed-expo
 
 ### 11.5 Entry condition for F4 (R6)
 
-iCloud Drive remains the owner of the live vault through F4 and F5. Before the plugin touches the real vault, the owner keeps one dated copy of the vault outside iCloud, for example a zip in local storage. Hourly packed service snapshots provide an extra recovery copy.
+iCloud Drive remains the owner of the live vault through F4 and F5. Before the plugin touches the real vault, the owner keeps one dated copy of the vault outside iCloud, for example a zip in local storage. Packed service snapshots every 3 hours provide an extra recovery copy.
 
 The service holds one vault per host name (`idFromName(host)`), shared by every enrolled device and every test vault. While the real vault is enrolled, a test vault that publishes a file puts that file into the real vault on the next feed. During F4 and later phases, test vaults enrolled in the deployed service must not create, change, rename or delete service files. Live proofs that write through an enrolled test vault need a second service vault or must wait until the trial ends (observed 2026-11-05).
 
@@ -1029,7 +1029,7 @@ The service holds one vault per host name (`idFromName(host)`), shared by every 
 | R2 blobs | 10 GB free tier | Alert at 4 GB; GC trigger at 1 GB unreferenced (§16) |
 | Worker memory | 128 MB | No full-vault materialization anywhere; exports and hydration stream per file |
 | Polling | §7.4 | *measure* in F4: requests/day per device, p95 feed latency |
-| Packed baseline | 2 GB exact encoded archive (not raised with the database limit; a larger archive fails with `export_limit_exceeded`), 10,000 current files, 1 MiB output and source-byte step, 16 source ranges per alarm | Owner-started or scheduled hourly. Archives use `vaultwire-backups`; infra removes `backups/` objects after 15 days. R2 multipart faults resume from the stored cursor. Terminal limit or source faults block download. |
+| Packed baseline | 2 GB exact encoded archive (not raised with the database limit; a larger archive fails with `export_limit_exceeded`), 10,000 current files, 1 MiB output and source-byte step, 16 source ranges per alarm | Owner-started or scheduled every 3 hours. Archives use `vaultwire-backups`; infra removes `backups/` objects after 15 days. R2 multipart faults resume from the stored cursor. Terminal limit or source faults block download. |
 | MCP `query_notes` | 16 predicates, 32 `in` values, 32 projected names, 3 sort keys, `limit` 1 to 100 (default 20), 262,144 page bytes, 65,536 frontmatter bytes, 20 listed errors, 8,000,000 scanned frontmatter bytes, 32,768 cursor characters | `invalid_request` for out-of-bound input. A page ends early with `next_cursor`. A scan at its byte budget returns `coverage.scan_limited: true` |
 | MCP `read_notes` | 25 items, a window of 4 reads, 3,500,000 serialized item bytes per call; each item keeps the `read_note` fragment limit | Items past the budget return `batch_budget_exceeded` without content. After an uncertain read, an overload, or `admission_limited`, unstarted items return `batch_stopped` |
 
@@ -1174,15 +1174,15 @@ Bun workspaces; Hono; `@cloudflare/workers-oauth-provider`; `@modelcontextprotoc
 
 ## 16. Deferred (tracked as Vaultwire task notes, label `deferred`)
 
-Hourly current-file backups use the `vaultwire-backups` R2 bucket. The infra lifecycle rule retains `backups/` objects for 15 days and aborts incomplete multipart uploads after seven days. Worker code does not prune this bucket.
+Current-file backups every 3 hours use the `vaultwire-backups` R2 bucket. The infra lifecycle rule retains `backups/` objects for 15 days and aborts incomplete multipart uploads after seven days. Worker code does not prune this bucket.
 
 | Item | Why not now | Trigger to reopen | Seam preserved in v1 |
 | --- | --- | --- | --- |
-| Blob garbage collection | Initially deferred because orphan detection could race new references during Durable Object I/O | Owner activation through OAB-13; no 1 GB threshold gates the owner action | Implemented in OAB-13. Inventory R2 `blobs/`, then check live files, retained revisions, and active packed-export sources. Transactionally mark candidates, reject stale or marked publication evidence, delete exact marked keys, and clear marks only after R2 confirms deletion. An unresolved post-restart outcome stays fenced and appears as `unknown`. An owner retry cannot clear it. Recover only with settlement or fencing evidence (OAB-41). Never list or delete `backups/`. No automatic cleanup exists: only the owner starts a run. Only the `Vault` object of the configured `VAULT_OBJECT_NAME` lists, marks or deletes, because each object shares one bucket and knows only its own references (OAB-127.8). The Vault keeps the freed totals of the runs in the optional `meta` row `blob_gc_cleanup_v1`, which needs no schema version. See [Blob garbage collection API](api/blob-gc.md). |
+| Blob garbage collection | Initially deferred because orphan detection could race new references during Durable Object I/O | Owner activation through OAB-13; no 1 GB threshold gates the owner action | Implemented in OAB-13. Inventory R2 `blobs/`, then check live files, retained revisions, and active packed-export sources. Transactionally mark candidates, reject stale or marked publication evidence, check each mark against the references again in the transaction that claims its delete, delete exact marked keys, and clear marks only after R2 confirms deletion. An unresolved post-restart outcome stays fenced and appears as `unknown`. No alarm clears it. One hour after a start found it, a confirmed request of the owner releases the claim, and the delete of the same marks goes again (OAB-127.11). A proof needs settlement or fencing evidence (OAB-41). Never list or delete `backups/`. The nightly alarm starts one run each night only while the Worker variable `BLOB_GC_AUTOMATIC` is `on` (OAB-127.11). The default is off, and then only the owner starts a run. No run selects an object that the bucket received less than 24 hours before. Only the `Vault` object of the configured `VAULT_OBJECT_NAME` lists, marks or deletes, because each object shares one bucket and knows only its own references (OAB-127.8). The Vault keeps the freed totals of the runs in the optional `meta` row `blob_gc_cleanup_v1`, which needs no schema version. See [Blob garbage collection API](api/blob-gc.md). |
 | WebSocket push from DO | 15–60 s polling is enough for one owner | Measured latency complaint or request cost > 50% of allowance | Feed is `seq`-based; push only says "new seq", pull unchanged |
 | Embeddings / semantic search | FTS covers the current vault | Agents miss notes by synonym in real use | `search_notes` returns `rev` and snippets; a second backend plugs behind it |
 | `.obsidian/` settings categories | Triggered 2026-11-06 because manual re-configuration became a daily cost | Device proof: device available and BRAT release plugin-v0.1.0 published. Current code target: 0.1.4, with no release authorization. | Implemented in §7.1. Consent and hydration duties stay device-local. The master switch defaults off. Guarded writes retain the documented unobserved-version race. Device proof remains open. |
-| Historical backup history | Packed baselines contain current files only | Owner requires retained revisions or service-side historical restore | Hourly current-file archives use `vaultwire-backups` for 15 days. Incomplete multipart uploads expire after seven days. Service-side import and historical export remain unbuilt. |
+| Historical backup history | Packed baselines contain current files only | Owner requires retained revisions or service-side historical restore | Current-file archives every 3 hours use `vaultwire-backups` for 15 days. Incomplete multipart uploads expire after seven days. Service-side import and historical export remain unbuilt. |
 | Windows / Linux | No device | A device exists | No Node/Electron APIs in the plugin |
 | E2E encryption | Would break server-side search and append | Owner requirement changes | None; would be a redesign |
 

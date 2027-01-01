@@ -141,13 +141,24 @@ export const OwnerApiRenameRequestSchema = z
 export const OwnerApiEmptyRequestSchema = z.object({}).strict();
 
 /**
- * Body of `POST /blob-gc`. Without a member, the request starts a cleanup when none is active,
- * and else runs the next step. With `continue: true`, it only runs the next step of an active
- * cleanup and never starts one: when the cleanup that the owner saw is over, nothing changes.
+ * Body of `POST /blob-gc`. It has one member at most.
+ *
+ * - Without a member, the request starts a cleanup when none is active, and else runs the next
+ *   step.
+ * - `continue: true` only runs the next step of an active cleanup and never starts one: when
+ *   the cleanup that the owner saw is over, nothing changes.
+ * - `confirm` starts a cleanup as the empty body does, and carries the count and the size of
+ *   the unused files that the owner read and confirmed. The service removes more files than
+ *   its safety limit only when the files that the run selects have exactly these numbers.
+ * - `accept_database: true` starts nothing. It tells the service that the owner accepts the
+ *   current database after the service found it older than the one of an earlier cleanup.
  */
-export const OwnerApiBlobGcRequestSchema = z
-	.object({ continue: z.literal(true).optional() })
-	.strict();
+export const OwnerApiBlobGcRequestSchema = z.union([
+	z.object({}).strict(),
+	z.object({ continue: z.literal(true) }).strict(),
+	z.object({ confirm: BlobGcPreviewSchema }).strict(),
+	z.object({ accept_database: z.literal(true) }).strict(),
+]);
 
 /**
  * Body of `POST /clients/:clientId/revoke` and `POST /clients/:clientId/remove`. `generation` is
@@ -232,6 +243,14 @@ const ExportReasonAnswerSchema = z
 		const known = ExportFailureSchema.shape.kind.safeParse(value);
 		return known.success ? known.data : ("unknown" as const);
 	});
+
+/**
+ * Schedule of the automatic exports. `intervalHours` is the count of hours between two starts.
+ * A start is at each UTC hour that this count divides, with minute 0: 00:00, 03:00 and so on
+ * to 21:00. The count must divide 24, so that each UTC day has the same hours. The service
+ * starts the exports from this value, and the console names it in its texts.
+ */
+export const EXPORT_SCHEDULE = { intervalHours: 3 } as const;
 
 /** The failure kinds of a member that a console before OAB-127.10 reads, and `unknown`. */
 const LegacyExportKindSchema = z.enum([
@@ -333,9 +352,13 @@ const answerExportBodies = exportBodySchemas(
 export const OwnerApiExportRunSchema = exactExportBodies.run;
 
 /**
- * What needs the attention of the owner in the exports. `stale` is true when the newest complete
- * export is older than `stale_after_hours`, or when none is complete and the Vault is older than
- * that. The bound is three intervals of the hourly schedule. `last_failed` is the run that ended
+ * What needs the attention of the owner in the exports. `stale` is true when a slot of
+ * {@link EXPORT_SCHEDULE} started more than one hour ago, and the newest complete export is not
+ * newer than the slot before it. Without a complete export, the creation time of the Vault takes
+ * its place. `stale_after_hours` is the time from an export that started at its slot to that
+ * state: one interval and the margin of one hour, so 4 hours. An export that the owner started
+ * between two slots can keep the state quiet for up to one interval more.
+ * `last_failed` is the run that ended
  * last, when it failed, and `null` when it is complete or no run ended. `failed_at` is the time
  * when the service recorded the failure. When a start failed and the service could not store a
  * run for it, `last_failed` is that start with the kind `unknown`.
@@ -343,7 +366,8 @@ export const OwnerApiExportRunSchema = exactExportBodies.run;
 export const OwnerApiExportAttentionSchema = exactExportBodies.attention;
 
 /**
- * Body of `GET /exports`. `next_run` is the next full UTC hour. `snapshots` are the completed
+ * Body of `GET /exports`. `next_run` is the next start of {@link EXPORT_SCHEDULE} after the
+ * read. `snapshots` are the completed
  * exports, newest first. `failed` holds the failed exports. Without a `limit`, an export that
  * still runs is in neither list.
  *
@@ -383,12 +407,14 @@ export const OwnerApiExportStartedAnswerSchema = answerExportBodies.started;
 
 /**
  * Body of `GET /blob-gc`: the dry-run inventory and the durable state of the collection.
+ * `preview` is `null` when the service could not list the files now: the state and the facts
+ * come without it, so the owner keeps the recovery actions.
  * `cleanup` and `usage` are present when the service can give them: the facts of the active
  * and of the last cleanup, and what uses the storage.
  */
 export const OwnerApiBlobGcSchema = z
 	.object({
-		preview: BlobGcPreviewSchema,
+		preview: BlobGcPreviewSchema.nullable(),
 		status: BlobGcStatusSchema,
 		cleanup: BlobGcCleanupSchema.optional(),
 		usage: StorageUsageSchema.optional(),

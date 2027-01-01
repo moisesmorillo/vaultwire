@@ -193,7 +193,7 @@ export function exportsView(): OwnerApiExports {
 	});
 	const runs = [exportRun(), second, failedRun()];
 	return {
-		next_run: new Date(NOW + 3_600_000).toISOString(),
+		next_run: new Date(NOW + 3 * 3_600_000).toISOString(),
 		snapshots: [],
 		runs,
 		next_cursor: null,
@@ -204,7 +204,7 @@ export function exportsView(): OwnerApiExports {
 			latest_created_at: new Date(NOW - 3_600_000).toISOString(),
 		},
 		retained: { count: 2, bytes: 2_550_000 },
-		attention: { stale: false, stale_after_hours: 3, last_failed: null },
+		attention: { stale: false, stale_after_hours: 4, last_failed: null },
 		failed: [
 			{
 				created_at: new Date(NOW - 10_800_000).toISOString(),
@@ -229,8 +229,8 @@ export function exportResult(
 }
 
 /**
- * The storage screen while no cleanup runs: 24 unused files of 128.5 MB, and the last cleanup
- * two days before.
+ * The storage screen while no cleanup runs: 24 unused files of 128.5 MB, the last cleanup two
+ * days before, the automatic cleanup off, and the confirmation that lets a cleanup run.
  */
 export function blobGc(): OwnerApiBlobGc {
 	return {
@@ -249,6 +249,14 @@ export function blobGc(): OwnerApiBlobGc {
 				freed_count: 7,
 				freed_bytes: 3_400_000,
 			},
+			automatic: { enabled: false, confirmed: true, next_at: null },
+			retry: null,
+			stopped: null,
+			report: null,
+			refusal: null,
+			held: [],
+			held_count: 0,
+			held_all_until: null,
 		},
 		usage: {
 			database: { bytes: 412_000_000, limit_bytes: 9_000_000_000 },

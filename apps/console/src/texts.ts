@@ -235,7 +235,7 @@ export const TEXTS = defineCatalog(
 
 		// Backups
 		"backups.lead":
-			"The service starts a backup of your vault each hour. You can download each complete backup for 15 days.",
+			"The service starts a backup of your vault each {hours} hours. You can download each complete backup for 15 days.",
 		"backups.create": "Create a backup now",
 		"backups.started": "The backup started. The list shows its progress.",
 		"backups.failedNow": "The backup failed. {kind}",
@@ -247,7 +247,7 @@ export const TEXTS = defineCatalog(
 		"backups.retained.one": "{count} backup",
 		"backups.retained.other": "{count} backups",
 		"backups.help.next":
-			"The service starts one backup at the start of each hour, in UTC. It starts none while another backup runs.",
+			"The service starts one backup each {hours} hours, counted from 00:00 UTC. An automatic backup does not start while another backup runs. The next one then starts at the next {hours}-hour time. A backup that you start does not change these times.",
 		"backups.help.retained":
 			'The backups that you can download now, and their size. A backup has a download for 15 days after it is complete. An older backup stays in the list with the state "Expired", and this count does not include it.',
 		"backups.column.created": "Created",
@@ -273,7 +273,7 @@ export const TEXTS = defineCatalog(
 		"backups.detail.removed":
 			"This backup is more than 15 days old. It has no download.",
 		"backups.attention.stale":
-			"The newest complete backup is from {age}. The service starts one each hour. Select Create a backup now. If that backup fails, read its cause in the list.",
+			"The newest complete backup is from {age}. The service starts one each {hours} hours. Select Create a backup now. If that backup fails, read its cause in the list.",
 		"backups.attention.none":
 			"No backup is complete. Select Create a backup now.",
 		"backups.attention.failed": "The last backup failed {age}. {kind}",
@@ -285,14 +285,54 @@ export const TEXTS = defineCatalog(
 		"storage.free.files.one": "{count} unused file",
 		"storage.free.files.other": "{count} unused files",
 		"storage.free.what":
-			"An unused file is an attachment that no note and no kept version uses.",
+			"An unused file is an attachment that is not in your vault now and that no kept version uses.",
+		"storage.nocount.title": "The unused files are not counted now",
+		"storage.nocount.body":
+			"The service could not count the unused files. This read removed nothing. The other facts of this page are current.",
+		"storage.report":
+			"The first automatic run, {age}, only counted. It found {files} ({bytes}) among {listed} files in the storage, and it removed nothing.",
+		"storage.refused.many":
+			"A cleanup stopped {age} and removed nothing. It selected {count} of {listed} files, and that is more than the safety limit. An automatic cleanup never removes that many files. To remove them, select “Free space” and confirm the numbers.",
+		"storage.refused.few":
+			"A cleanup stopped {age} and removed nothing. The storage has {listed} files, and the vault of the service has almost no file. This can mean that the service reads the wrong vault. While this lasts, no cleanup removes a file, and no action in this page changes that. Examine the configuration of the service.",
+		"storage.refused.database":
+			"The cleanup is blocked. The database of the service is not the one that an earlier cleanup read: it is older, or it has other changes, or it is another database. This occurs after a restore of the database. To this database, a file that arrived after its time looks unused. Until you accept this database, no cleanup removes a file, and no refusal of a content ends.",
+		"storage.refused.guard":
+			"The cleanup is blocked, and the service refuses each upload of an attachment. The safety record of the cleanup in the storage is damaged. So the service does not know which contents a late removal request can still remove. Your notes sync as before. To repair the record, select “Use this database”.",
+		"storage.refused.full":
+			"The cleanup is blocked. The service refuses {count} contents now, which is the limit. Each refusal ends 24 hours after its last removal request. Then a cleanup can start again.",
+		"storage.held.all":
+			"The service refuses each upload of an attachment. This ends {when}. The safety record of the cleanup was replaced, so the service does not know which contents a late removal request can still remove. Your notes sync as before.",
+		"storage.accept.action": "Use this database",
+		"storage.accept.title": "Use this database for the cleanup?",
+		"storage.accept.body":
+			"From now on, each cleanup trusts this database. A later cleanup can remove a file that only the newer database used.",
+		"storage.accept.guard":
+			"The service writes a new safety record for this database. It cannot know the contents that the damaged record protected. So it refuses each upload of an attachment for 24 hours from now.",
+		"storage.accept.when":
+			"Accept only when this is the database that your devices sync with now.",
+		"storage.accepted":
+			"The cleanup uses this database now. No cleanup started.",
+		"storage.blocked":
+			"The cleanup is blocked. The service has no confirmation that only this vault keeps files in this storage. A cleanup removes each file that this vault does not use, also a file that only another vault or an earlier copy of this vault uses. You must make this decision: compare or copy those files first, or accept their loss. Until then, no cleanup starts or continues, by you or by the service. Details has the name of the setting.",
+		"storage.auto.unconfirmed":
+			"Blocked. The setting BLOB_GC_SHARED_BUCKET_CONFIRMED of the service is not “yes”. No cleanup runs.",
+		"storage.details.held": "Contents that the service refuses",
+		"storage.details.held.note":
+			"The service refuses an upload with the same content as a file whose removal request has an unknown result. A late removal request could remove that upload. The refusal of a content ends 24 hours after its last removal request, and not while a cleanup still selects that content. The 24 hours are a margin: the storage gives no time limit for a late request.",
+		"storage.held.show": "Show the refused contents",
+		"storage.held.item":
+			"Content {id}: the refusal ends {when} at the earliest.",
+		"storage.held.more": "The list shows {shown} of {count} contents.",
+		"storage.details.limits":
+			"A cleanup removes nothing when it selects more than {max} files, or more than {floor} files that are more than 1 of each {divisor} files in the storage. You can then start a cleanup here and confirm its numbers. The automatic cleanup removes {night} files in one day at most, and its first run only counts.",
 		"storage.free.action": "Free space",
 		"storage.none.title": "Nothing to free",
 		"storage.none.never": "No cleanup has run yet.",
 		"storage.none.nodata": "No data about the last cleanup.",
 		"storage.run.removing": "The service removes the selected files.",
 		"storage.stopped.do":
-			"What to do: keep the attachment on your device. Obsidian sends it again by itself when this state is resolved. This page has no action that resolves the state: the service needs an update.",
+			"What to do: keep the attachment on your device. Obsidian sends it again by itself when the refusal ends. One hour after the stop, this page lets you continue the cleanup.",
 		"storage.usage.measured": "Measured {age}.",
 		"storage.last": "The last cleanup, {age}, freed {bytes} ({files}).",
 		"storage.files.one": "{count} file",
@@ -304,13 +344,31 @@ export const TEXTS = defineCatalog(
 		"storage.run.self":
 			"The service continues this cleanup by itself. You can leave this page.",
 		"storage.run.retry": "A step failed. The service tries it again by itself.",
+		"storage.run.retry.at": "A step failed. The service tries it again {when}.",
+		"storage.run.limit":
+			"{count} steps failed in sequence, and the service stopped its tries. To try again, open Details and select “Run the next step now”.",
+		"storage.auto": "Automatic cleanup: next run {when}.",
+		"storage.details.auto": "Automatic cleanup",
+		"storage.auto.on":
+			"On. The service starts a cleanup each night. The first one only counts.",
+		"storage.auto.off": "Off. Only you start a cleanup.",
+		"storage.stopped.wait": "You can continue the cleanup {when}.",
+		"storage.stopped.ready": "You can continue the cleanup now.",
+		"storage.stopped.action": "Continue the cleanup",
+		"storage.resume.title": "Continue the cleanup?",
+		"storage.resume.body.one":
+			"The service cannot prove that its earlier removal request ended. It sends the removal of the same {count} file again.",
+		"storage.resume.body.other":
+			"The service cannot prove that its earlier removal request ended. It sends the removal of the same {count} files again.",
+		"storage.resume.risk":
+			"Before the removal, the service checks again that nothing uses these files. The earlier request can still arrive later and remove a file with the same content. So the service refuses an upload with the same content as a file of that request, for 24 hours after the new removal request. The 24 hours are a margin and not a proof.",
 		"storage.stopped.title": "Cleanup stopped",
 		"storage.stopped.body":
-			"The service does not know if its last removal finished. To keep your files safe, it removes nothing more. Your notes do not change. A new cleanup cannot start from this page.",
+			"The service does not know if its last removal finished. To keep your files safe, it removes nothing more. Your notes do not change. A new cleanup cannot start while this state lasts.",
 		"storage.stopped.uploads.one":
-			"Until this state is resolved, the service refuses the upload of an attachment that has the same content as the {count} file that the cleanup selected. Other uploads work.",
+			"From the stop, the service refuses the upload of an attachment that has the same content as the {count} file that the cleanup selected. The removal request that stopped can still arrive later, and it would remove the new upload. For a file of that request, the refusal ends 24 hours after its last removal request. For another file, it ends with the cleanup. Other uploads work.",
 		"storage.stopped.uploads.other":
-			"Until this state is resolved, the service refuses the upload of an attachment that has the same content as one of the {count} files that the cleanup selected. Other uploads work.",
+			"From the stop, the service refuses the upload of an attachment that has the same content as one of the {count} files that the cleanup selected. The removal request that stopped can still arrive later, and it would remove the new upload. For the files of that request, the refusal ends 24 hours after their last removal request. For the other files, it ends with the cleanup. Other uploads work.",
 		"storage.usage": "What uses space",
 		"storage.usage.notes.help":
 			"The database of the service: the text of your notes, their kept versions, the activity history and the other records of the service. At the limit, the service accepts no new content.",
@@ -322,9 +380,9 @@ export const TEXTS = defineCatalog(
 		"storage.usage.warning": "of {limit} warning level",
 		"storage.confirm.title": "Free {bytes}?",
 		"storage.confirm.removes.one":
-			"This removes {count} file that no note and no kept version uses.",
+			"This removes {count} file that is not in your vault now and that no kept version uses.",
 		"storage.confirm.removes.other":
-			"This removes {count} files that no note and no kept version uses.",
+			"This removes {count} files that are not in your vault now and that no kept version uses.",
 		"storage.confirm.keeps":
 			"Your notes, their history and your backups do not change.",
 		"storage.confirm.undo": "You cannot undo this.",
@@ -348,7 +406,7 @@ export const TEXTS = defineCatalog(
 		"storage.details.steps":
 			"A cleanup runs in small steps: it selects the unused files, then it removes them. The service runs one step each minute.",
 		"storage.details.safety":
-			"The cleanup looks only at attachment files and never at backups. It selects a file only when no note, no kept version and no running backup uses it. It makes this check one time, when it selects the file. From then until the removal, the service refuses each new use of that file.",
+			"The cleanup looks only at attachment files and never at backups. It never selects a file that arrived less than 24 hours before. It selects a file only when it is not in your vault now, and no kept version and no running backup uses it. It makes this check again immediately before the removal. From the selection until the removal, the service refuses each new upload of the same content.",
 		"storage.retry.title": "The storage facts are not available now",
 		"storage.retry.body":
 			"The service could not count the unused files. This read removed nothing. Try again in a moment.",
@@ -1257,7 +1315,7 @@ export const TEXTS = defineCatalog(
 			"grants.cleanup.none": "No retirado",
 			"grants.empty": "Sin permisos.",
 			"backups.lead":
-				"El servicio inicia una copia de seguridad de tu bóveda cada hora. Puedes descargar cada copia completa durante 15 días.",
+				"El servicio inicia una copia de seguridad de tu bóveda cada {hours} horas. Puedes descargar cada copia completa durante 15 días.",
 			"backups.create": "Crear una copia ahora",
 			"backups.started": "La copia comenzó. La lista muestra su progreso.",
 			"backups.failedNow": "La copia falló. {kind}",
@@ -1269,7 +1327,7 @@ export const TEXTS = defineCatalog(
 			"backups.retained.one": "{count} copia",
 			"backups.retained.other": "{count} copias",
 			"backups.help.next":
-				"El servicio inicia una copia al inicio de cada hora, en UTC. No inicia ninguna mientras otra copia está en curso.",
+				"El servicio inicia una copia cada {hours} horas, contadas desde las 00:00 UTC. Una copia automática no se inicia mientras otra copia está en curso. La siguiente se inicia entonces en la próxima hora del horario. Una copia que inicias tú no cambia estas horas.",
 			"backups.help.retained":
 				"Las copias que puedes descargar ahora, y su tamaño. Una copia tiene descarga durante 15 días después de completarse. Una copia más antigua sigue en la lista con el estado «Vencida», y este número no la cuenta.",
 			"backups.column.created": "Creada",
@@ -1295,7 +1353,7 @@ export const TEXTS = defineCatalog(
 			"backups.detail.removed":
 				"Esta copia tiene más de 15 días. No tiene descarga.",
 			"backups.attention.stale":
-				"La copia completa más reciente es de {age}. El servicio inicia una cada hora. Elige Crear una copia ahora. Si esa copia falla, lee su causa en la lista.",
+				"La copia completa más reciente es de {age}. El servicio inicia una cada {hours} horas. Elige Crear una copia ahora. Si esa copia falla, lee su causa en la lista.",
 			"backups.attention.none":
 				"Ninguna copia está completa. Elige Crear una copia ahora.",
 			"backups.attention.failed": "La última copia falló {age}. {kind}",
@@ -1305,14 +1363,54 @@ export const TEXTS = defineCatalog(
 			"storage.free.files.one": "{count} archivo sin uso",
 			"storage.free.files.other": "{count} archivos sin uso",
 			"storage.free.what":
-				"Un archivo sin uso es un adjunto que ninguna nota y ninguna versión guardada usa.",
+				"Un archivo sin uso es un adjunto que no está en tu bóveda ahora y que ninguna versión guardada usa.",
+			"storage.nocount.title": "Los archivos sin uso no están contados ahora",
+			"storage.nocount.body":
+				"El servicio no pudo contar los archivos sin uso. Esta lectura no eliminó nada. Los demás datos de esta página están al día.",
+			"storage.report":
+				"La primera ejecución automática, {age}, solo contó. Encontró {files} ({bytes}) entre {listed} archivos del almacenamiento y no eliminó nada.",
+			"storage.refused.many":
+				"Una limpieza se detuvo {age} y no eliminó nada. Seleccionó {count} de {listed} archivos, y eso supera el límite de seguridad. Una limpieza automática nunca elimina tantos archivos. Para eliminarlos, selecciona «Liberar espacio» y confirma los números.",
+			"storage.refused.few":
+				"Una limpieza se detuvo {age} y no eliminó nada. El almacenamiento tiene {listed} archivos, y la bóveda del servicio no tiene casi ninguno. Esto puede significar que el servicio lee la bóveda equivocada. Mientras esto dure, ninguna limpieza elimina un archivo, y ninguna acción de esta página lo cambia. Revisa la configuración del servicio.",
+			"storage.refused.database":
+				"La limpieza está bloqueada. La base de datos del servicio no es la que leyó una limpieza anterior: es más antigua, o tiene otros cambios, o es otra base de datos. Esto ocurre después de restaurar la base de datos. Para esta base de datos, un archivo que llegó después de su fecha parece sin uso. Hasta que aceptes esta base de datos, ninguna limpieza elimina un archivo y ningún rechazo de un contenido termina.",
+			"storage.refused.guard":
+				"La limpieza está bloqueada, y el servicio rechaza cada subida de un adjunto. El registro de seguridad de la limpieza en el almacenamiento está dañado. Por eso el servicio no sabe qué contenidos puede eliminar todavía una solicitud de eliminación tardía. Tus notas se sincronizan como antes. Para reparar el registro, selecciona «Usar esta base de datos».",
+			"storage.refused.full":
+				"La limpieza está bloqueada. El servicio rechaza {count} contenidos ahora, que es el límite. Cada rechazo termina 24 horas después de su última solicitud de eliminación. Entonces una limpieza puede empezar de nuevo.",
+			"storage.held.all":
+				"El servicio rechaza cada subida de un adjunto. Esto termina {when}. El registro de seguridad de la limpieza se reemplazó, así que el servicio no sabe qué contenidos puede eliminar todavía una solicitud de eliminación tardía. Tus notas se sincronizan como antes.",
+			"storage.accept.action": "Usar esta base de datos",
+			"storage.accept.title": "¿Usar esta base de datos para la limpieza?",
+			"storage.accept.body":
+				"Desde ahora, cada limpieza confía en esta base de datos. Una limpieza posterior puede eliminar un archivo que solo la base de datos más nueva usaba.",
+			"storage.accept.guard":
+				"El servicio escribe un registro de seguridad nuevo para esta base de datos. No puede saber qué contenidos protegía el registro dañado. Por eso rechaza cada subida de un adjunto durante 24 horas desde ahora.",
+			"storage.accept.when":
+				"Acepta solo cuando esta sea la base de datos con la que tus dispositivos sincronizan ahora.",
+			"storage.accepted":
+				"La limpieza usa esta base de datos ahora. No empezó ninguna limpieza.",
+			"storage.blocked":
+				"La limpieza está bloqueada. El servicio no tiene la confirmación de que solo esta bóveda guarda archivos en este almacenamiento. Una limpieza elimina cada archivo que esta bóveda no usa, también un archivo que solo usa otra bóveda o una copia anterior de esta bóveda. Tú debes tomar esta decisión: compara o copia esos archivos primero, o acepta su pérdida. Hasta entonces, ninguna limpieza empieza ni continúa, ni tuya ni del servicio. Detalles tiene el nombre del ajuste.",
+			"storage.auto.unconfirmed":
+				"Bloqueada. El ajuste BLOB_GC_SHARED_BUCKET_CONFIRMED del servicio no es «yes». Ninguna limpieza se ejecuta.",
+			"storage.details.held": "Contenidos que el servicio rechaza",
+			"storage.details.held.note":
+				"El servicio rechaza una subida con el mismo contenido que un archivo cuya solicitud de eliminación tiene un resultado desconocido. Una solicitud de eliminación tardía podría eliminar esa subida. El rechazo de un contenido termina 24 horas después de su última solicitud de eliminación, y no mientras una limpieza todavía seleccione ese contenido. Las 24 horas son un margen: el almacenamiento no da un límite de tiempo para una solicitud tardía.",
+			"storage.held.show": "Mostrar los contenidos rechazados",
+			"storage.held.item":
+				"Contenido {id}: el rechazo termina {when} como pronto.",
+			"storage.held.more": "La lista muestra {shown} de {count} contenidos.",
+			"storage.details.limits":
+				"Una limpieza no elimina nada cuando selecciona más de {max} archivos, o más de {floor} archivos que son más de 1 de cada {divisor} archivos del almacenamiento. Entonces puedes iniciar una limpieza aquí y confirmar sus números. La limpieza automática elimina {night} archivos por día como máximo, y su primera ejecución solo cuenta.",
 			"storage.free.action": "Liberar espacio",
 			"storage.none.title": "Nada por liberar",
 			"storage.none.never": "Todavía no se ha hecho ninguna limpieza.",
 			"storage.none.nodata": "No hay datos sobre la última limpieza.",
 			"storage.run.removing": "El servicio elimina los archivos seleccionados.",
 			"storage.stopped.do":
-				"Qué hacer: conserva el adjunto en tu dispositivo. Obsidian lo envía de nuevo solo cuando este estado se resuelva. Esta página no tiene una acción que resuelva el estado: el servicio necesita una actualización.",
+				"Qué hacer: conserva el adjunto en tu dispositivo. Obsidian lo envía de nuevo automáticamente cuando el rechazo termine. Una hora después de la detención, esta página te deja continuar la limpieza.",
 			"storage.usage.measured": "Medido {age}.",
 			"storage.last": "La última limpieza, {age}, liberó {bytes} ({files}).",
 			"storage.files.one": "{count} archivo",
@@ -1326,13 +1424,32 @@ export const TEXTS = defineCatalog(
 				"La limpieza continúa automáticamente. Puedes salir de esta página.",
 			"storage.run.retry":
 				"Un paso falló. El servicio lo intenta de nuevo automáticamente.",
+			"storage.run.retry.at":
+				"Un paso falló. El servicio lo intenta de nuevo {when}.",
+			"storage.run.limit":
+				"{count} pasos seguidos fallaron y el servicio dejó de intentarlo. Para intentarlo de nuevo, abre Detalles y selecciona «Ejecutar el siguiente paso ahora».",
+			"storage.auto": "Limpieza automática: próxima ejecución {when}.",
+			"storage.details.auto": "Limpieza automática",
+			"storage.auto.on":
+				"Activada. El servicio inicia una limpieza cada noche. La primera solo cuenta.",
+			"storage.auto.off": "Desactivada. Solo tú inicias una limpieza.",
+			"storage.stopped.wait": "Puedes continuar la limpieza {when}.",
+			"storage.stopped.ready": "Puedes continuar la limpieza ahora.",
+			"storage.stopped.action": "Continuar la limpieza",
+			"storage.resume.title": "¿Continuar la limpieza?",
+			"storage.resume.body.one":
+				"El servicio no puede probar que su solicitud de eliminación anterior terminó. Envía de nuevo la eliminación del mismo {count} archivo.",
+			"storage.resume.body.other":
+				"El servicio no puede probar que su solicitud de eliminación anterior terminó. Envía de nuevo la eliminación de los mismos {count} archivos.",
+			"storage.resume.risk":
+				"Antes de la eliminación, el servicio comprueba de nuevo que nada usa estos archivos. La solicitud anterior todavía puede llegar más tarde y eliminar un archivo con el mismo contenido. Por eso el servicio rechaza una subida con el mismo contenido que un archivo de esa solicitud, durante 24 horas después de la nueva solicitud de eliminación. Las 24 horas son un margen y no una prueba.",
 			"storage.stopped.title": "Limpieza detenida",
 			"storage.stopped.body":
-				"El servicio no sabe si su última eliminación terminó. Para proteger tus archivos, no elimina nada más. Tus notas no cambian. Desde esta página no se puede iniciar otra limpieza.",
+				"El servicio no sabe si su última eliminación terminó. Para proteger tus archivos, no elimina nada más. Tus notas no cambian. No se puede iniciar otra limpieza mientras dure este estado.",
 			"storage.stopped.uploads.one":
-				"Hasta que este estado se resuelva, el servicio rechaza la subida de un adjunto con el mismo contenido que el {count} archivo que la limpieza seleccionó. Las demás subidas funcionan.",
+				"Desde la detención, el servicio rechaza la subida de un adjunto con el mismo contenido que el {count} archivo que la limpieza seleccionó. La solicitud de eliminación que se detuvo todavía puede llegar más tarde, y eliminaría la subida nueva. Para un archivo de esa solicitud, el rechazo termina 24 horas después de su última solicitud de eliminación. Para otro archivo, termina con la limpieza. Las demás subidas funcionan.",
 			"storage.stopped.uploads.other":
-				"Hasta que este estado se resuelva, el servicio rechaza la subida de un adjunto con el mismo contenido que uno de los {count} archivos que la limpieza seleccionó. Las demás subidas funcionan.",
+				"Desde la detención, el servicio rechaza la subida de un adjunto con el mismo contenido que uno de los {count} archivos que la limpieza seleccionó. La solicitud de eliminación que se detuvo todavía puede llegar más tarde, y eliminaría la subida nueva. Para los archivos de esa solicitud, el rechazo termina 24 horas después de su última solicitud de eliminación. Para los demás archivos, termina con la limpieza. Las demás subidas funcionan.",
 			"storage.usage": "Qué ocupa espacio",
 			"storage.usage.notes.help":
 				"La base de datos del servicio: el texto de tus notas, sus versiones guardadas, el historial de actividad y los demás registros del servicio. En el límite, el servicio no acepta contenido nuevo.",
@@ -1344,15 +1461,16 @@ export const TEXTS = defineCatalog(
 			"storage.usage.warning": "de {limit} de nivel de aviso",
 			"storage.confirm.title": "¿Liberar {bytes}?",
 			"storage.confirm.removes.one":
-				"Esto elimina {count} archivo que ninguna nota y ninguna versión guardada usa.",
+				"Esto elimina {count} archivo que no está en tu bóveda ahora y que ninguna versión guardada usa.",
 			"storage.confirm.removes.other":
-				"Esto elimina {count} archivos que ninguna nota y ninguna versión guardada usa.",
+				"Esto elimina {count} archivos que no están en tu bóveda ahora y que ninguna versión guardada usa.",
 			"storage.confirm.keeps":
 				"Tus notas, su historial y tus copias de seguridad no cambian.",
 			"storage.confirm.undo": "No puedes deshacer esto.",
 			"storage.confirm.changed":
 				"Los números cambiaron mientras esta ventana estaba abierta. Ciérrala y léelos de nuevo.",
-			"storage.started": "La limpieza empezó. El servicio la continúa solo.",
+			"storage.started":
+				"La limpieza empezó. El servicio la continúa automáticamente.",
 			"storage.done": "Limpieza completa. Se liberaron {bytes}.",
 			"storage.details": "Detalles",
 			"storage.details.selected": "Archivos seleccionados para eliminar",
@@ -1370,7 +1488,7 @@ export const TEXTS = defineCatalog(
 			"storage.details.steps":
 				"Una limpieza avanza en pasos pequeños: selecciona los archivos sin uso y después los elimina. El servicio ejecuta un paso cada minuto.",
 			"storage.details.safety":
-				"La limpieza solo mira los adjuntos y nunca las copias de seguridad. Selecciona un archivo solo cuando ninguna nota, ninguna versión guardada y ninguna copia en curso lo usa. Hace esta comprobación una vez, cuando selecciona el archivo. Desde entonces hasta la eliminación, el servicio rechaza cada uso nuevo de ese archivo.",
+				"La limpieza solo mira los adjuntos y nunca las copias de seguridad. Nunca selecciona un archivo que llegó hace menos de 24 horas. Selecciona un archivo solo cuando no está en tu bóveda ahora, y ninguna versión guardada y ninguna copia de seguridad en curso lo usa. Hace esta comprobación de nuevo justo antes de la eliminación. Desde la selección hasta la eliminación, el servicio rechaza cada subida nueva del mismo contenido.",
 			"storage.retry.title":
 				"Los datos de almacenamiento no están disponibles ahora",
 			"storage.retry.body":

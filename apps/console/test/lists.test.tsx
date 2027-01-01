@@ -501,7 +501,7 @@ describe("metrics above a list", () => {
 		await mount("/owner/exports");
 		expect(metrics("Backup schedule")).toEqual([
 			"Last backup | 1 hour ago | 2026-01-15 11:00",
-			"Next backup | in 1 hour | 2026-01-15 13:00",
+			"Next backup | in 3 hours | 2026-01-15 15:00",
 			"Kept | 2 backups | 2.6 MB",
 		]);
 		const exact = document.querySelector("dl.vw-metrics time");
@@ -513,7 +513,7 @@ describe("metrics above a list", () => {
 		await mount("/owner/exports");
 		const list = document.querySelector("dl.vw-metrics") as Element;
 		expect(textOf(list)).toContain("hace 1 hora");
-		expect(textOf(list)).toContain("dentro de 1 hora");
+		expect(textOf(list)).toContain("dentro de 3 horas");
 	});
 
 	it("shows the facts of the activity page above its table", async () => {
@@ -692,7 +692,7 @@ describe("paging control", () => {
 		// The second page shows an old backup, and the totals still cover each backup.
 		expect(metrics("Backup schedule")).toEqual([
 			"Last backup | 1 hour ago | 2026-01-15 11:00",
-			"Next backup | in 1 hour | 2026-01-15 13:00",
+			"Next backup | in 3 hours | 2026-01-15 15:00",
 			"Kept | 70 backups | 21 MB",
 		]);
 		await click(byRole("link", "Previous"));

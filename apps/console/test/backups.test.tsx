@@ -81,12 +81,12 @@ describe("backups screen", () => {
 		await mount("/owner/exports");
 		expect(byRole("heading", "Backups").tagName).toBe("H1");
 		expect(mainText()).toContain(
-			"The service starts a backup of your vault each hour. You can download each complete backup for 15 days.",
+			"The service starts a backup of your vault each 3 hours. You can download each complete backup for 15 days.",
 		);
 		expect(schedule()).toEqual([
 			// A date shows its age first and the exact time after it.
 			"Last backup 1 hour ago 2026-01-15 11:00",
-			"Next backup in 1 hour 2026-01-15 13:00",
+			"Next backup in 3 hours 2026-01-15 15:00",
 			"Kept 2 backups 2.6 MB",
 		]);
 	});
@@ -289,11 +289,11 @@ describe("backups screen", () => {
 				...view.completed,
 				latest_created_at: new Date(NOW - 5 * 3_600_000).toISOString(),
 			},
-			attention: { stale: true, stale_after_hours: 3, last_failed: null },
+			attention: { stale: true, stale_after_hours: 4, last_failed: null },
 		});
 		await mount("/owner/exports", { server });
 		expect(attention()).toBe(
-			"Needs attention The newest complete backup is from 5 hours ago. The service starts one each hour. Select Create a backup now. If that backup fails, read its cause in the list.",
+			"Needs attention The newest complete backup is from 5 hours ago. The service starts one each 3 hours. Select Create a backup now. If that backup fails, read its cause in the list.",
 		);
 	});
 
@@ -307,7 +307,7 @@ describe("backups screen", () => {
 			retained: { count: 0, bytes: 0 },
 			attention: {
 				stale: true,
-				stale_after_hours: 3,
+				stale_after_hours: 4,
 				// The run started nine hours before and the service ended it three hours before.
 				last_failed: {
 					created_at: new Date(NOW - 32_400_000).toISOString(),
@@ -341,7 +341,7 @@ describe("backups screen", () => {
 		expect(schedule()).toEqual([
 			// No export is complete, so the screen does not call the time unknown.
 			"Last backup Never",
-			"Next backup in 1 hour 2026-01-15 13:00",
+			"Next backup in 3 hours 2026-01-15 15:00",
 		]);
 	});
 
@@ -433,7 +433,7 @@ describe("backups screen", () => {
 				...exportsView(),
 				attention: {
 					stale: false,
-					stale_after_hours: 3,
+					stale_after_hours: 4,
 					last_failed: {
 						created_at: new Date(NOW - 3_600_000).toISOString(),
 						failed_at: new Date(NOW - 3_600_000).toISOString(),
@@ -666,7 +666,7 @@ describe("backups screen", () => {
 		await mount("/owner/exports");
 		expect(byRole("heading", "Copias de seguridad").tagName).toBe("H1");
 		expect(mainText()).toContain(
-			"El servicio inicia una copia de seguridad de tu bóveda cada hora. Puedes descargar cada copia completa durante 15 días.",
+			"El servicio inicia una copia de seguridad de tu bóveda cada 3 horas. Puedes descargar cada copia completa durante 15 días.",
 		);
 	});
 
@@ -706,7 +706,7 @@ describe("backups screen", () => {
 		const server = fakeServer();
 		// The body of a service before OAB-127.10: a page of completed exports and each failed one.
 		server.onRead("/exports", {
-			next_run: new Date(NOW + 3_600_000).toISOString(),
+			next_run: new Date(NOW + 3 * 3_600_000).toISOString(),
 			snapshots: [
 				{
 					epoch: EPOCH,
@@ -737,7 +737,7 @@ describe("backups screen", () => {
 		]);
 		expect(schedule()).toEqual([
 			"Last backup 1 hour ago 2026-01-15 11:00",
-			"Next backup in 1 hour 2026-01-15 13:00",
+			"Next backup in 3 hours 2026-01-15 15:00",
 			"Kept 1 backup 2.5 MB",
 		]);
 		await click(allByRole("row")[1]?.firstElementChild as HTMLElement);
@@ -794,7 +794,7 @@ describe("backups screen", () => {
 		);
 		expect(metrics).toEqual([
 			"hace 1 hora 2026-01-15 11:00",
-			"dentro de 1 hora 2026-01-15 13:00",
+			"dentro de 3 horas 2026-01-15 15:00",
 			"2 copias 2,6 MB",
 		]);
 		expect(mainText()).toContain("Conservadas");

@@ -1,4 +1,5 @@
 import {
+	EXPORT_SCHEDULE,
 	ExportListPageRequestSchema,
 	ExportListPageSchema,
 	ExportRunSchema,
@@ -124,7 +125,7 @@ describe("owner console API contracts", () => {
 
 	it("lists completed and failed exports with the next run", () => {
 		const exports = {
-			next_run: "2026-12-30T13:00:00.000Z",
+			next_run: "2026-12-30T15:00:00.000Z",
 			snapshots: [
 				{
 					epoch: EPOCH,
@@ -368,7 +369,7 @@ describe("owner console API contracts", () => {
 
 	it("gives one page of completed exports with the two cursors and the totals of all of them", () => {
 		const paged = {
-			next_run: "2026-12-30T13:00:00.000Z",
+			next_run: "2026-12-30T15:00:00.000Z",
 			snapshots: [],
 			failed: [],
 			next_cursor: "v1:100",
@@ -514,7 +515,7 @@ describe("owner console API contracts", () => {
 
 	it("gives the runs, the retained copies and the attention of a list page", () => {
 		const body = {
-			next_run: "2026-12-30T13:00:00.000Z",
+			next_run: "2026-12-30T15:00:00.000Z",
 			snapshots: [],
 			runs: [],
 			failed: [],
@@ -524,7 +525,7 @@ describe("owner console API contracts", () => {
 			retained: { count: 1, bytes: 12 },
 			attention: {
 				stale: true,
-				stale_after_hours: 3,
+				stale_after_hours: 4,
 				last_failed: {
 					created_at: "2026-12-30T06:00:00.000Z",
 					failed_at: "2026-12-30T12:00:00.000Z",
@@ -543,7 +544,7 @@ describe("owner console API contracts", () => {
 
 	it("keeps the failure kinds that an older console accepts and adds the exact reason", () => {
 		const body = {
-			next_run: "2026-12-30T13:00:00.000Z",
+			next_run: "2026-12-30T15:00:00.000Z",
 			snapshots: [],
 			failed: [
 				{
@@ -599,7 +600,7 @@ describe("owner console API contracts", () => {
 			download_url: null,
 		};
 		const body = {
-			next_run: "2026-12-30T13:00:00.000Z",
+			next_run: "2026-12-30T15:00:00.000Z",
 			snapshots: [],
 			runs: [run, { ...run, failure: { kind: "export_stalled" } }],
 			failed: [
@@ -611,7 +612,7 @@ describe("owner console API contracts", () => {
 			],
 			attention: {
 				stale: false,
-				stale_after_hours: 3,
+				stale_after_hours: 4,
 				last_failed: {
 					created_at: "2026-12-30T12:00:00.000Z",
 					failed_at: "2026-12-30T12:00:40.000Z",
@@ -736,5 +737,12 @@ describe("owner console API contracts", () => {
 				},
 			}).counts.published_project,
 		).toBe(1);
+	});
+});
+
+describe("export schedule", () => {
+	it("has an interval of 3 hours, which divides the UTC day", () => {
+		expect(EXPORT_SCHEDULE).toEqual({ intervalHours: 3 });
+		expect(24 % EXPORT_SCHEDULE.intervalHours).toBe(0);
 	});
 });
