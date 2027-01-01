@@ -1062,6 +1062,8 @@ export function registerOwnerApiRoutes(
 						// The request schema checked the member. The parse gives it its type.
 						BlobGcReportConfirmationSchema.parse(body.confirm_report),
 					);
+					if (status === "blob_gc_report_changed")
+						return apiError(409, status, "The cleanup report changed");
 				} else
 					status = await gateway.collect(
 						call.owner,

@@ -1,19 +1,42 @@
 import {
+	BLOB_GC_LIMITS,
 	BlobGcCleanupSchema,
 	BlobGcCleanupTotalsSchema,
 	BlobGcFailureSchema,
 	BlobGcPreviewSchema,
 	BlobGcReportConfirmationSchema,
 	BlobGcStatusSchema,
+	blobGcReportCeiling,
 	encodeFileFailure,
 	FileFailureSchema,
 	OwnerApiBlobGcRequestSchema,
 	OwnerApiBlobGcSchema,
+	OwnerApiErrorCodeSchema,
 	StorageUsageSchema,
 } from "@vaultwire/protocol";
 import { describe, expect, it } from "vitest";
 
 describe("blob garbage collection contracts", () => {
+	it("gives the most files that a night can select under a confirmed report", () => {
+		expect(BLOB_GC_LIMITS).toMatchObject({
+			reportMarginFloor: 25,
+			reportMarginDivisor: 10,
+			reportNightFloor: 50,
+		});
+		// A small report does not make a small ceiling for all time.
+		expect(blobGcReportCeiling(0)).toBe(50);
+		expect(blobGcReportCeiling(2)).toBe(50);
+		expect(blobGcReportCeiling(25)).toBe(50);
+		expect(blobGcReportCeiling(26)).toBe(51);
+		// One tenth of a large report is more than 25 files.
+		expect(blobGcReportCeiling(250)).toBe(275);
+		expect(blobGcReportCeiling(1_240)).toBe(1_364);
+		// The conflict of a stale confirmation has a stable code.
+		expect(OwnerApiErrorCodeSchema.parse("blob_gc_report_changed")).toBe(
+			"blob_gc_report_changed",
+		);
+	});
+
 	it("accepts bounded preview and durable status values", () => {
 		expect(BlobGcPreviewSchema.parse({ count: 2, bytes: 12 })).toEqual({
 			count: 2,
@@ -77,7 +100,7 @@ describe("blob garbage collection contracts", () => {
 			held: [],
 			held_count: 2,
 			held_all_until: null,
-			report_confirmed: false,
+			report_state: "none",
 		};
 		expect(BlobGcCleanupSchema.parse(cleanup)).toEqual(cleanup);
 		const never = {
@@ -91,7 +114,7 @@ describe("blob garbage collection contracts", () => {
 			held: [],
 			held_count: 0,
 			held_all_until: null,
-			report_confirmed: false,
+			report_state: "none",
 		};
 		expect(BlobGcCleanupSchema.parse(never)).toEqual(never);
 		// The held contents have a hash and a release time. The count can be unknown.
@@ -116,12 +139,16 @@ describe("blob garbage collection contracts", () => {
 			BlobGcCleanupSchema.safeParse({ ...never, held_all_until: -1 }).success,
 		).toBe(false);
 		// The confirmation of the report is a required fact.
-		expect(
-			BlobGcCleanupSchema.parse({ ...never, report_confirmed: true })
-				.report_confirmed,
-		).toBe(true);
-		const { report_confirmed: _removed, ...without } = never;
+		for (const state of ["none", "refused", "waiting", "confirmed"])
+			expect(
+				BlobGcCleanupSchema.parse({ ...never, report_state: state })
+					.report_state,
+			).toBe(state);
+		const { report_state: _removed, ...without } = never;
 		expect(BlobGcCleanupSchema.safeParse(without).success).toBe(false);
+		expect(
+			BlobGcCleanupSchema.safeParse({ ...never, report_state: "yes" }).success,
+		).toBe(false);
 		// A refusal has one of the five kinds that the service gives.
 		for (const kind of [
 			"too_many",
@@ -226,7 +253,7 @@ describe("blob garbage collection contracts", () => {
 				held: [],
 				held_count: 0,
 				held_all_until: null,
-				report_confirmed: false,
+				report_state: "none",
 			},
 			usage: {
 				database: { bytes: 1, limit_bytes: 2 },

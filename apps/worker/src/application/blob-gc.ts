@@ -155,10 +155,13 @@ export class BlobGcService {
 	 *
 	 * @throws When the bucket cannot give or store the guard. The caller then removes nothing.
 	 */
-	private async databaseAccepted(): Promise<boolean> {
+	private async databaseAccepted(
+		onChecked?: (stamp: number) => void,
+	): Promise<boolean> {
 		const accepted = await this.guard.check(
 			() => this.repository.position(),
 			(seq) => this.repository.changeIdentity(seq),
+			onChecked,
 		);
 		if (!accepted) await this.repository.refuseRestored();
 		return accepted;
@@ -294,7 +297,17 @@ export class BlobGcService {
 			return BlobGcStatusSchema.parse(await this.repository.status());
 		try {
 			// Each step that can mark or delete checks the cleanup guard first.
-			if (!(await this.databaseAccepted())) return this.status();
+			let checkedStamp = -1;
+			if (
+				!(await this.databaseAccepted(
+					state.phase === "deleting"
+						? (stamp) => {
+								checkedStamp = stamp;
+							}
+						: undefined,
+				))
+			)
+				return this.status();
 			// An automatic run removes files only for the report that the owner confirmed.
 			if (!(await this.repository.reportGate(this.guard.confirmedReport())))
 				return this.status();
@@ -323,7 +336,7 @@ export class BlobGcService {
 					else {
 						const hashes = marked.map(({ hash }) => hash);
 						// The hold is in the bucket before the request. Without it, no request goes out.
-						await this.guard.beforeDelete(hashes);
+						await this.guard.beforeDelete(hashes, checkedStamp);
 						sent = hashes;
 						await this.objects.delete(hashes);
 						sent = null;

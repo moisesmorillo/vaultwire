@@ -130,7 +130,7 @@ export type OwnerBlobGcResolver = (
 	confirmReport?(
 		ownerSubject: string,
 		observed: BlobGcReportConfirmation,
-	): Promise<BlobGcStatus | null>;
+	): Promise<BlobGcStatus | "blob_gc_report_changed" | null>;
 	/** Read the cleanup facts and the storage use. `null` for another subject. */
 	facts?(
 		ownerSubject: string,

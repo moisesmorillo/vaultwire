@@ -7,7 +7,10 @@ import {
 import type { BlobGcObjectStore } from "@worker/application/blob-gc";
 import { BLOB_GC_HOLD_LIMIT } from "@worker/application/blob-gc-guard";
 import { Vault } from "@worker/infrastructure/durable-object/vault";
-import { BLOB_GC_GUARD_KEY } from "@worker/infrastructure/r2/blob-gc";
+import {
+	BLOB_GC_GUARD_KEY,
+	R2BlobGcStore,
+} from "@worker/infrastructure/r2/blob-gc";
 import type { SqliteBlobGcStore } from "@worker/infrastructure/sqlite/blob-gc";
 import {
 	changeLogicalPayloadBytes,
@@ -165,6 +168,7 @@ function setAlarmWork(
 		status: gcStatus,
 		collectBatch: gcStatus,
 		observeDatabase: async () => undefined,
+		clearReportConfirmation: async () => undefined,
 	});
 	Reflect.set(instance, "blobGcStore", {
 		startAutomatic: async () => false,
@@ -347,6 +351,7 @@ describe("Vault retention alarm lifecycle", () => {
 					await state.storage.deleteAlarm();
 					const requested = FAR_START + 5_000;
 					Reflect.set(instance, "blobGcService", {
+						clearReportConfirmation: async () => undefined,
 						status: async () => ({ phase: "marking", delete_state: "idle" }),
 						collectBatch: async () => {
 							await state.storage.setAlarm(requested);
@@ -564,6 +569,7 @@ describe("Vault retention alarm lifecycle", () => {
 					Reflect.set(instance, "isConfiguredVault", () => true);
 					Reflect.set(instance, "sharedBucketConfirmed", () => true);
 					Reflect.set(instance, "blobGcService", {
+						clearReportConfirmation: async () => undefined,
 						startBatch: async () => ({
 							phase: "marking",
 							delete_state: "idle",
@@ -953,6 +959,273 @@ describe("Vault retention alarm lifecycle", () => {
 		return report;
 	}
 
+	it.each([
+		"removed",
+		"replaced",
+		"off",
+		"missing activation",
+		"late",
+		"late latch",
+		"late holds",
+		"late limits",
+		"late activation",
+		"late success",
+	])(
+		"checks each delete gate after a guard or activation change: %s",
+		async (change) => {
+			const { stub, name } = configuredVault();
+			const hash = await putBlob("c1".repeat(32), "unused");
+			try {
+				await runInDurableObject(stub, async (instance, state) => {
+					const settings = automaticEnv(name);
+					Reflect.set(instance, "env", settings);
+					seedCurrentFiles(state.storage, 1);
+					const clock = vi.spyOn(Date, "now").mockReturnValue(FAR_START);
+					try {
+						const night = await passReportNight(instance, state, clock);
+						if (change === "off") {
+							const off = new Vault(state, {
+								...settings,
+								BLOB_GC_AUTOMATIC: "off",
+							});
+							await off.readBlobGcStatus("owner");
+							instance = new Vault(state, settings);
+						}
+						const objects = Reflect.get(
+							Reflect.get(instance, "blobGcService"),
+							"objects",
+						) as BlobGcObjectStore;
+						const remove = vi.spyOn(objects, "delete");
+						if (change.startsWith("late")) {
+							vi.spyOn(objects, "readGuard").mockRejectedValueOnce(
+								new Error("offline"),
+							);
+							await alarmAt(instance, state, clock, night);
+							expect((await instance.readBlobGcStatus("owner"))?.phase).toBe(
+								"idle",
+							);
+							expect(remove).not.toHaveBeenCalled();
+							const guard = await bucketGuard();
+							if (!guard) throw new Error("Missing guard");
+							if (change === "late latch") guard.latched_at = night;
+							if (change === "late holds")
+								guard.holds = Object.fromEntries(
+									Array.from({ length: BLOB_GC_HOLD_LIMIT }, (_, index) => [
+										index.toString(16).padStart(64, "0"),
+										{ at: night, pending: false },
+									]),
+								);
+							if (change === "late activation")
+								guard.confirmed_report = {
+									...(guard.confirmed_report as object),
+									activation: "obsolete",
+								};
+							await env.R2_BUCKET.put(BLOB_GC_GUARD_KEY, JSON.stringify(guard));
+						}
+						await alarmAt(instance, state, clock, night + 60_000);
+						if (
+							["late latch", "late holds", "late activation"].includes(change)
+						) {
+							expect((await instance.readBlobGcStatus("owner"))?.phase).toBe(
+								"idle",
+							);
+							expect(remove).not.toHaveBeenCalled();
+							return;
+						}
+						if (change !== "off")
+							expect((await instance.readBlobGcStatus("owner"))?.phase).toBe(
+								"deleting",
+							);
+						if (change === "late limits") {
+							// The first hold write conflicts, then the database no longer passes the file ratio.
+							const guard = await bucketGuard();
+							await env.R2_BUCKET.put(
+								BLOB_GC_GUARD_KEY,
+								JSON.stringify({ ...guard, hold_all_until: night - 1 }),
+							);
+							await alarmAt(instance, state, clock, night + 60_500);
+							expect(remove).not.toHaveBeenCalled();
+							state.storage.sql.exec("UPDATE files SET deleted = 1");
+						}
+						if (change === "missing activation") {
+							const guard = await bucketGuard();
+							if (!guard?.confirmed_report)
+								throw new Error("Missing confirmation");
+							Reflect.deleteProperty(
+								guard.confirmed_report as object,
+								"activation",
+							);
+							await env.R2_BUCKET.put(BLOB_GC_GUARD_KEY, JSON.stringify(guard));
+						}
+						if (change === "removed")
+							await env.R2_BUCKET.delete(BLOB_GC_GUARD_KEY);
+						if (change === "replaced" || change === "late") {
+							const guard = await bucketGuard();
+							if (!guard) throw new Error("Missing guard");
+							delete guard.confirmed_report;
+							await env.R2_BUCKET.put(BLOB_GC_GUARD_KEY, JSON.stringify(guard));
+						}
+						for (let step = 1; step <= 3; step += 1)
+							await alarmAt(
+								instance,
+								state,
+								clock,
+								night + 61_000 + (step - 1) * 61_000,
+							);
+						if (change === "late success") {
+							expect(remove).toHaveBeenCalledExactlyOnceWith([hash]);
+							expect(
+								(await instance.readStorageFacts("owner"))?.cleanup.last
+									?.freed_count,
+							).toBe(1);
+							return;
+						}
+						expect(remove).not.toHaveBeenCalled();
+						expect(await env.R2_BUCKET.head(`blobs/${hash}`)).not.toBeNull();
+					} finally {
+						clock.mockRestore();
+					}
+				});
+			} finally {
+				await env.R2_BUCKET.delete(`blobs/${hash}`);
+			}
+		},
+	);
+
+	it.each(["enabled restart", "off restart", "failed clear", "restored plan"])(
+		"binds confirmation to a plan: %s",
+		async (scenario) => {
+			const { stub, name } = configuredVault();
+			const hash = await putBlob("d4".repeat(32), "unused");
+			try {
+				await runInDurableObject(stub, async (instance, state) => {
+					const settings = automaticEnv(name);
+					Reflect.set(instance, "env", settings);
+					seedCurrentFiles(state.storage, 1);
+					const clock = vi.spyOn(Date, "now").mockReturnValue(FAR_START);
+					try {
+						const night = await passReportNight(instance, state, clock);
+						const original = (await instance.readStorageFacts("owner"))
+							?.cleanup;
+						expect(original?.report_state).toBe("confirmed");
+						const old = state.storage.sql
+							.exec<{ value: string }>(
+								"SELECT value FROM meta WHERE key='blob_gc_control_v1'",
+							)
+							.one().value;
+						const plan = JSON.parse(old);
+						expect(plan.activation).toEqual(expect.any(String));
+						expect(plan.report.activation).toBe(plan.activation);
+						expect(await bucketGuard()).toMatchObject({
+							confirmed_report: { activation: plan.activation },
+						});
+						if (scenario === "enabled restart") {
+							const restart = new Vault(state, { ...settings });
+							expect(
+								(await restart.readStorageFacts("owner"))?.cleanup,
+							).toEqual(original);
+							await alarmAt(restart, state, clock, night);
+							expect((await restart.readBlobGcStatus("owner"))?.phase).toBe(
+								"deleting",
+							);
+							const active = new Vault(state, settings);
+							await alarmAt(active, state, clock, night + 60_000);
+							expect(await env.R2_BUCKET.head(`blobs/${hash}`)).toBeNull();
+							return;
+						}
+						const write = vi.spyOn(R2BlobGcStore.prototype, "writeGuard");
+						if (scenario === "failed clear")
+							write.mockRejectedValueOnce(new Error("offline"));
+						try {
+							const off = new Vault(state, {
+								...settings,
+								BLOB_GC_AUTOMATIC: "off",
+							});
+							expect(
+								(await off.readStorageFacts("owner"))?.cleanup.report,
+							).toBeNull();
+							expect(write).toHaveBeenCalledOnce();
+						} finally {
+							write.mockRestore();
+						}
+						if (scenario === "failed clear")
+							expect(await bucketGuard()).toHaveProperty("confirmed_report");
+						else
+							expect(await bucketGuard()).not.toHaveProperty(
+								"confirmed_report",
+							);
+						// Repeat the exact times and totals so that only the activation distinguishes the reports.
+						const on = new Vault(state, settings);
+						const first = expectedNextNightlyDeadline(FAR_START);
+						await alarmAt(on, state, clock, first);
+						await alarmAt(on, state, clock, expectedNextNightlyDeadline(first));
+						if (scenario === "restored plan") {
+							await confirmReport(on);
+							expect(
+								(await on.readStorageFacts("owner"))?.cleanup,
+							).toMatchObject({
+								report: original?.report,
+								report_state: "confirmed",
+							});
+							expect((await bucketGuard())?.confirmed_report).not.toMatchObject(
+								{ activation: plan.activation },
+							);
+							state.storage.sql.exec(
+								"UPDATE meta SET value=? WHERE key='blob_gc_control_v1'",
+								old,
+							);
+						}
+						const current =
+							scenario === "restored plan" ? new Vault(state, settings) : on;
+						expect(
+							(await current.readStorageFacts("owner"))?.cleanup,
+						).toMatchObject({
+							report: original?.report,
+							report_state: "waiting",
+						});
+						await alarmAt(current, state, clock, night);
+						await alarmAt(current, state, clock, night + 60_000);
+						expect(await env.R2_BUCKET.head(`blobs/${hash}`)).not.toBeNull();
+						if (scenario === "off restart") {
+							await confirmReport(current);
+							expect((await bucketGuard())?.confirmed_report).toMatchObject({
+								activation: expect.any(String),
+							});
+							expect((await bucketGuard())?.confirmed_report).not.toMatchObject(
+								{ activation: plan.activation },
+							);
+						}
+					} finally {
+						clock.mockRestore();
+					}
+				});
+			} finally {
+				await env.R2_BUCKET.delete(`blobs/${hash}`);
+			}
+		},
+	);
+
+	it("clears a confirmation without a plan at an off startup", async () => {
+		const { stub, name } = configuredVault();
+		await runInDurableObject(stub, async (instance, state) => {
+			const settings = automaticEnv(name);
+			Reflect.set(instance, "env", settings);
+			const clock = vi.spyOn(Date, "now").mockReturnValue(FAR_START);
+			try {
+				await passReportNight(instance, state, clock);
+				expect(await bucketGuard()).toHaveProperty("confirmed_report");
+				state.storage.sql.exec(
+					"DELETE FROM meta WHERE key='blob_gc_control_v1'",
+				);
+				const off = new Vault(state, { ...settings, BLOB_GC_AUTOMATIC: "off" });
+				await off.readBlobGcStatus("owner");
+				expect(await bucketGuard()).not.toHaveProperty("confirmed_report");
+			} finally {
+				clock.mockRestore();
+			}
+		});
+	});
+
 	it("only reports in the first night after activation, then removes at night, and keeps new and used files", async () => {
 		const { stub, name } = configuredVault();
 		const needed = await putBlob("a7".repeat(32), "needed");
@@ -1000,7 +1273,7 @@ describe("Vault retention alarm lifecycle", () => {
 						listed: 2,
 					});
 					expect(facts?.last).toBeNull();
-					expect(facts?.report_confirmed).toBe(false);
+					expect(facts?.report_state).toBe("waiting");
 					expect(await env.R2_BUCKET.head(`blobs/${unused}`)).not.toBeNull();
 
 					// Without a confirmation, the next night reports again and removes nothing.
@@ -1011,15 +1284,17 @@ describe("Vault retention alarm lifecycle", () => {
 					const again = (await instance.readStorageFacts("owner"))?.cleanup;
 					expect(again).toMatchObject({
 						report: { at: secondNight, count: 1, bytes: 6 },
-						report_confirmed: false,
+						report_state: "waiting",
 						last: null,
 					});
 					// A confirmation of other numbers, and one of another subject, change nothing.
-					await instance.confirmBlobGcReport("owner", {
-						at: reportNight,
-						count: 1,
-						bytes: 6,
-					});
+					expect(
+						await instance.confirmBlobGcReport("owner", {
+							at: reportNight,
+							count: 1,
+							bytes: 6,
+						}),
+					).toBe("blob_gc_report_changed");
 					await instance.confirmBlobGcReport("owner", {
 						at: secondNight,
 						count: 2,
@@ -1033,9 +1308,8 @@ describe("Vault retention alarm lifecycle", () => {
 						}),
 					).toBeNull();
 					expect(
-						(await instance.readStorageFacts("owner"))?.cleanup
-							.report_confirmed,
-					).toBe(false);
+						(await instance.readStorageFacts("owner"))?.cleanup.report_state,
+					).toBe("waiting");
 					expect(await bucketGuard()).not.toHaveProperty("confirmed_report");
 					// The owner confirms the stored report. The confirmation is in the bucket.
 					expect(
@@ -1046,9 +1320,8 @@ describe("Vault retention alarm lifecycle", () => {
 						}),
 					).toMatchObject({ phase: "idle" });
 					expect(
-						(await instance.readStorageFacts("owner"))?.cleanup
-							.report_confirmed,
-					).toBe(true);
+						(await instance.readStorageFacts("owner"))?.cleanup.report_state,
+					).toBe("confirmed");
 					expect(await bucketGuard()).toMatchObject({
 						confirmed_report: { at: secondNight, count: 1, bytes: 6 },
 					});
@@ -1096,7 +1369,7 @@ describe("Vault retention alarm lifecycle", () => {
 					expect(await bucketGuard()).not.toHaveProperty("confirmed_report");
 					expect(
 						(await instance.readStorageFacts("owner"))?.cleanup,
-					).toMatchObject({ report: null, report_confirmed: false });
+					).toMatchObject({ report: null, report_state: "none" });
 				} finally {
 					clock.mockRestore();
 				}
@@ -1597,6 +1870,12 @@ describe("Vault retention alarm lifecycle", () => {
 					});
 					// The report run saw the same selection and did not end the report phase.
 					expect(facts?.report).toMatchObject({ count: 3, listed: 3 });
+					expect(facts?.report_state).toBe("refused");
+					if (!facts?.report) throw new Error("Missing refused report");
+					expect(
+						await instance.confirmBlobGcReport("owner", facts.report),
+					).toBe("blob_gc_report_changed");
+					expect(await bucketGuard()).not.toHaveProperty("confirmed_report");
 					// The exact numbers of the owner do not pass this rule.
 					for (let step = 0; step < 3; step += 1)
 						expect(
@@ -1825,7 +2104,7 @@ describe("Vault retention alarm lifecycle", () => {
 				held: [],
 				held_count: 0,
 				held_all_until: null,
-				report_confirmed: false,
+				report_state: "none",
 			});
 			expect(facts?.usage).toEqual({
 				database: {

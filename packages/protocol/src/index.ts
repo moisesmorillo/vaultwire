@@ -125,6 +125,7 @@ export {
 	BlobGcPreviewSchema,
 	BlobGcReportConfirmationSchema,
 	BlobGcStatusSchema,
+	blobGcReportCeiling,
 	StorageUsageSchema,
 } from "@protocol/schemas/blob-gc";
 export type { ByteRangeSelection } from "@protocol/schemas/blobs";
